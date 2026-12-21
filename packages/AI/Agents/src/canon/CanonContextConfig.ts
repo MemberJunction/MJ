@@ -73,13 +73,19 @@ export const CANON_CONTEXT_SETTING_KEYS = {
     DreamingEnabled: 'canon.learning.dreamingEnabled',
     /** Wave 6 / Slice 6.3: hard USD cost cap per dreaming cycle (default $1.00). */
     MaxDreamCycleCostUSD: 'canon.learning.maxDreamCycleCostUSD',
+    /** Slice 1: maximum candidate rows scanned per entity per dreaming cycle (default 40). */
+    MaxDreamSampleScanRows: 'canon.learning.maxDreamSampleScanRows',
     /** Wave 6 / Slice 6.3: harness refinement Propose->Probe->Compose->Reflect loop (ships false). */
     HarnessRefinerEnabled: 'canon.learning.harnessRefinerEnabled',
+    /** Slice 2: hard USD cost cap per harness refiner cycle (default $1.00). */
+    MaxHarnessRefinerCostUSD: 'canon.learning.maxHarnessRefinerCostUSD',
+    /** Slice 1: maximum inline memoryToolCalls executed per Loop turn (default 4). */
+    MaxMemoryToolCallsPerTurn: 'canon.memoryTools.maxCallsPerTurn',
     /** Wave 7 / D47: include concept synonyms in rendered prompt text (default true until sponsor rules from scorecard). */
     IncludeSynonymsInPrompt: 'canon.contextResolver.includeSynonymsInPrompt',
     /** Wave 7 / D36: retrospective usage-driven Canon proposals (ships false). */
     RetrospectiveProposalsEnabled: 'canon.retrospective.enabled',
-} as const;
+} as const satisfies Record<keyof CanonContextConfig, string>;
 
 /** Resolved host configuration for {@link CanonContextResolver} and its callers. */
 export interface CanonContextConfig {
@@ -104,8 +110,14 @@ export interface CanonContextConfig {
     readonly DreamingEnabled: boolean;
     /** Wave 6 / Slice 6.3: hard per-cycle USD cap for dreaming (default `1.0`). */
     readonly MaxDreamCycleCostUSD: number;
+    /** Slice 1: maximum rows scanned per entity when dreaming samples from the database (default `40`). */
+    readonly MaxDreamSampleScanRows: number;
     /** Wave 6 / Slice 6.3: harness refiner loop (ships `false`). */
     readonly HarnessRefinerEnabled: boolean;
+    /** Slice 2: hard per-cycle USD cap for harness refiner (default `1.0`). */
+    readonly MaxHarnessRefinerCostUSD: number;
+    /** Slice 1: maximum inline `memoryToolCalls` executed per turn (default `4`). */
+    readonly MaxMemoryToolCallsPerTurn: number;
     /** Wave 7 / D47: write concept synonyms into rendered prompt text (default `true`; retrieval always uses synonyms). */
     readonly IncludeSynonymsInPrompt: boolean;
     /** Wave 7 / D36: retrospective usage-driven proposal generator (ships `false`). */
@@ -130,7 +142,10 @@ export const DEFAULT_CANON_CONTEXT_CONFIG: CanonContextConfig = {
     GoverningPoliciesBeforeActionEnabled: false, // D46 governing policies before action ships OFF by default
     DreamingEnabled: false, // Wave 6 / MJ 6213 dreaming cycles ship OFF by default
     MaxDreamCycleCostUSD: 1.0, // Hard $1.00 USD per-cycle cap when dreaming is enabled
+    MaxDreamSampleScanRows: 40, // Default per-entity scan row cap when sampling dreaming candidates
     HarnessRefinerEnabled: false, // Wave 6 / MJ 6213 harness refiner ships OFF by default
+    MaxHarnessRefinerCostUSD: 1.0, // Hard $1.00 USD per-cycle cap when harness refiner is enabled
+    MaxMemoryToolCallsPerTurn: 4, // Default per-turn cap on inline memoryToolCalls executed for an agent turn
     IncludeSynonymsInPrompt: true, // D47 default retains existing behavior until scorecard informs sponsor ruling
     RetrospectiveProposalsEnabled: false, // D36 retrospective proposals ship OFF by default
 };
@@ -315,10 +330,27 @@ export async function ResolveCanonContextConfig(
             khAppId,
             DEFAULT_CANON_CONTEXT_CONFIG.MaxDreamCycleCostUSD,
         ),
+        MaxDreamSampleScanRows: readIntSetting(
+            CANON_CONTEXT_SETTING_KEYS.MaxDreamSampleScanRows,
+            khAppId,
+            DEFAULT_CANON_CONTEXT_CONFIG.MaxDreamSampleScanRows,
+            1,
+        ),
         HarnessRefinerEnabled:
             ApplicationSettingEngine.Instance.GetSetting(CANON_CONTEXT_SETTING_KEYS.HarnessRefinerEnabled, khAppId)
                 ?.trim()
                 .toLowerCase() === 'true',
+        MaxHarnessRefinerCostUSD: readPositiveFloatSetting(
+            CANON_CONTEXT_SETTING_KEYS.MaxHarnessRefinerCostUSD,
+            khAppId,
+            DEFAULT_CANON_CONTEXT_CONFIG.MaxHarnessRefinerCostUSD,
+        ),
+        MaxMemoryToolCallsPerTurn: readIntSetting(
+            CANON_CONTEXT_SETTING_KEYS.MaxMemoryToolCallsPerTurn,
+            khAppId,
+            DEFAULT_CANON_CONTEXT_CONFIG.MaxMemoryToolCallsPerTurn,
+            1,
+        ),
         IncludeSynonymsInPrompt:
             ApplicationSettingEngine.Instance.GetSetting(CANON_CONTEXT_SETTING_KEYS.IncludeSynonymsInPrompt, khAppId)
                 ?.trim()

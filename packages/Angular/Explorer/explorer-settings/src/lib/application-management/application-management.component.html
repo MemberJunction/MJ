@@ -1,260 +1,192 @@
-<!--
-  Interior chrome — see Section 10 of explorer-chrome-conventions.
--->
-<mj-page-header-interior
-  AriaLabel="Filter applications"
-  Title="Applications"
-  Subtitle="Configure applications and their entity associations">
-  <!-- X-of-Y filtered count earns its meta spot per chrome conventions §2.
-       Partition badges (entities/public) stay dropped — Active/Inactive
-       chips in [toolbar] handle the partition signal. -->
-  <div meta>
-    <mj-stat-badge
-      [Count]="filteredApplications.length"
-      [Total]="applications.length"
-      Label="applications">
-    </mj-stat-badge>
-  </div>
-  <div toolbar>
-    <!-- Concise-chrome control bar: search · Filter. Status lives behind the
-         one Filter button; applied filters show as removable chips below the
-         card. On mobile the popover docks as a bottom sheet. -->
-    <mj-page-search
-      Placeholder="Search applications by name or description..."
-      [Value]="filters$.value.search"
-      (ValueChange)="updateFilter({ search: $event })">
-    </mj-page-search>
-    <mj-filter-popover
-      Label="Filters"
-      Icon="fa-solid fa-filter"
-      [ActiveCount]="TotalActiveFilterCount"
-      [ShowClearAll]="TotalActiveFilterCount > 0"
-      (ClearAllRequested)="clearAllAppliedFilters()">
-      <mj-filter-panel
-        [Fields]="filterFields"
-        [Values]="filterValues"
-        (ValuesChange)="onFilterPanelChange($event)"
-        (Reset)="clearAllAppliedFilters()">
-      </mj-filter-panel>
-    </mj-filter-popover>
-  </div>
-  <div actions>
-    <mj-refresh-button [Loading]="isLoading" (Clicked)="refreshData()"></mj-refresh-button>
-    <button mjButton variant="primary" size="sm" (click)="createNewApplication()" aria-label="Add new application">
-      <i class="fa-solid fa-plus"></i> <span class="mj-action-label">Add Application</span>
-    </button>
-  </div>
-</mj-page-header-interior>
+<div class="id-page">
+  <mj-page-header-interior AriaLabel="Filter applications">
+    <div meta>
+      <span class="id-count-pill">{{ filteredApplications.length }} of {{ applications.length }} applications</span>
+    </div>
+    <div toolbar class="id-toolbar__left">
+      <div class="id-search">
+        <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+        <input
+          type="search"
+          class="id-search__input"
+          placeholder="Search applications by name or description..."
+          [value]="filters$.value.search"
+          (input)="updateFilter({ search: $any($event.target).value })"
+          aria-label="Search applications" />
+      </div>
+      <div class="id-seg" role="group" aria-label="Filter by status">
+        <button type="button" class="id-seg__btn" [class.active]="filters$.value.status === 'all'" [attr.aria-pressed]="filters$.value.status === 'all'" (click)="updateFilter({ status: 'all' })">All</button>
+        <button type="button" class="id-seg__btn" [class.active]="filters$.value.status === 'active'" [attr.aria-pressed]="filters$.value.status === 'active'" (click)="updateFilter({ status: 'active' })">Active</button>
+        <button type="button" class="id-seg__btn" [class.active]="filters$.value.status === 'inactive'" [attr.aria-pressed]="filters$.value.status === 'inactive'" (click)="updateFilter({ status: 'inactive' })">Inactive</button>
+      </div>
+    </div>
+    <div actions>
+      <mj-refresh-button [Loading]="isLoading" (Clicked)="refreshData()"></mj-refresh-button>
+      <button mjButton variant="primary" size="sm" (click)="createNewApplication()" aria-label="Add new application">
+        <i class="fa-solid fa-plus" aria-hidden="true"></i> <span class="mj-action-label">Add Application</span>
+      </button>
+    </div>
+  </mj-page-header-interior>
 
-<!-- Scrollable Content Section — owned by <mj-page-body-interior>. -->
-<mj-page-body-interior>
-    <!-- Loading State -->
   @if (isLoading) {
-    <div class="loading-container" role="status" aria-live="polite">
+    <div class="id-loading" role="status" aria-live="polite">
       <mj-loading text="Loading applications..."></mj-loading>
     </div>
   }
 
-  <!-- Error State -->
   @if (error && !isLoading) {
-    <div class="error-container" role="alert">
-      <div class="error-content">
-        <i class="fa-solid fa-exclamation-triangle error-icon" aria-hidden="true"></i>
-        <p class="error-message">{{ error }}</p>
-        <button mjButton variant="primary" (click)="loadInitialData()">
-          <i class="fa-solid fa-refresh"></i>
-          Try Again
+    <div class="id-error" role="alert">
+      <mj-alert Variant="error" [Message]="error" />
+      <button mjButton variant="primary" size="sm" (click)="loadInitialData()">
+        <i class="fa-solid fa-refresh" aria-hidden="true"></i> Try Again
+      </button>
+    </div>
+  }
+
+  @if (!isLoading && !error) {
+    @if (filteredApplications.length > 0) {
+      <section class="id-panel">
+        <div class="id-table-wrap">
+          <table class="id-table" aria-label="Applications list">
+            <thead>
+              <tr>
+                <th>Application</th>
+                <th>Status</th>
+                <th class="id-num">Entities</th>
+                <th class="id-num">Actions</th>
+                <th class="id-col-chevron"></th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (app of filteredApplications; track app.ID) {
+                <tr
+                  class="id-table__row"
+                  [class.is-expanded]="isAppExpanded(app.ID)"
+                  (click)="toggleAppExpansion(app.ID)">
+                  <td>
+                    <div class="id-entity-cell">
+                      <span class="id-icon-box" aria-hidden="true">
+                        <i [class]="'fa-solid ' + getAppIcon(app)"></i>
+                      </span>
+                      <div class="id-entity-text">
+                        <span class="id-name">{{ app.Name }}</span>
+                        <span class="id-sub">{{ app.Description || 'No description available' }}</span>
+                      </div>
+                    </div>
+                  </td>
+                  <td>
+                    <span class="id-pill" [class.id-pill--green]="getAppStatusLabel(app) === 'Active'" [class.id-pill--neutral]="getAppStatusLabel(app) !== 'Active'">
+                      {{ getAppStatusLabel(app) }}
+                    </span>
+                  </td>
+                  <td class="id-num">{{ getAppEntities(app.ID).length }}</td>
+                  <td class="id-num" (click)="$event.stopPropagation()">
+                    <div class="id-row-actions">
+                      <button type="button" class="id-icon-btn" (click)="editApplication(app)" title="Edit" [attr.aria-label]="'Edit ' + app.Name">
+                        <i class="fa-solid fa-pen" aria-hidden="true"></i>
+                      </button>
+                      <button type="button" class="id-icon-btn id-icon-btn--danger" (click)="confirmDeleteApplication(app)" title="Delete" [attr.aria-label]="'Delete ' + app.Name">
+                        <i class="fa-solid fa-trash-can" aria-hidden="true"></i>
+                      </button>
+                    </div>
+                  </td>
+                  <td class="id-col-chevron" (click)="$event.stopPropagation()">
+                    <button
+                      type="button"
+                      class="id-icon-btn"
+                      [attr.aria-expanded]="isAppExpanded(app.ID)"
+                      [attr.aria-label]="(isAppExpanded(app.ID) ? 'Collapse' : 'Expand') + ' details for ' + app.Name"
+                      (click)="toggleAppExpansion(app.ID)">
+                      <i class="fa-solid" [class.fa-chevron-up]="isAppExpanded(app.ID)" [class.fa-chevron-down]="!isAppExpanded(app.ID)" aria-hidden="true"></i>
+                    </button>
+                  </td>
+                </tr>
+
+                @if (isAppExpanded(app.ID)) {
+                  <tr class="id-expand-row">
+                    <td colspan="5">
+                      <div class="id-meta-grid">
+                        <span class="id-meta-item"><i class="fa-solid fa-database" aria-hidden="true"></i> Entities: <strong>{{ getAppEntities(app.ID).length }}</strong></span>
+                        <span class="id-meta-item"><i class="fa-solid fa-calendar" aria-hidden="true"></i> Created: <strong>{{ app.__mj_CreatedAt | date:'short' }}</strong></span>
+                        <span class="id-meta-item"><i class="fa-solid fa-clock" aria-hidden="true"></i> Updated: <strong>{{ app.__mj_UpdatedAt | date:'short' }}</strong></span>
+                      </div>
+                      <div class="id-sub-section">
+                        <h4 class="id-sub-title"><i class="fa-solid fa-database" aria-hidden="true"></i> Application Entities</h4>
+                        @if (getAppEntities(app.ID).length > 0) {
+                          <div class="id-entities-grid">
+                            @for (appEntity of getAppEntities(app.ID); track appEntity.ID) {
+                              @if (getEntityInfo(appEntity.EntityID); as entity) {
+                                <div class="id-entity-card">
+                                  <strong>{{ entity.DisplayNameOrName }}</strong>
+                                  <span class="id-entity-card__meta">
+                                    @if (appEntity.DefaultForNewUser) {
+                                      <span class="id-pill id-pill--green">Public</span>
+                                    }
+                                    <span class="id-muted">Order: {{ appEntity.Sequence }}</span>
+                                  </span>
+                                </div>
+                              }
+                            }
+                          </div>
+                        } @else {
+                          <p class="id-muted">No entities configured for this application.</p>
+                        }
+                      </div>
+                    </td>
+                  </tr>
+                }
+              }
+            </tbody>
+          </table>
+        </div>
+      </section>
+    } @else {
+      <mj-empty-state
+        [Variant]="IsListNarrowed ? 'no-results' : 'empty'"
+        Icon="fa-solid fa-cubes"
+        Title="No applications found"
+        Message="Try adjusting your filters or create a new application"
+        [ActionText]="IsListNarrowed ? 'Reset filters' : ''"
+        ActionIcon="fa-solid fa-rotate-left"
+        (Action)="resetAllFiltersAndSearch()" />
+    }
+  }
+</div>
+
+<!-- Application Dialog -->
+<mj-application-dialog
+  [visible]="showApplicationDialog"
+  [data]="applicationDialogData"
+  (result)="onApplicationDialogResult($event)">
+</mj-application-dialog>
+
+<!-- Delete Confirmation Dialog -->
+@if (showDeleteConfirm && selectedApp) {
+  <div class="modal-backdrop" (click)="showDeleteConfirm = false" role="presentation">
+    <div class="modal-dialog" (click)="$event.stopPropagation()" role="dialog" aria-modal="true" aria-labelledby="delete-dialog-title" aria-describedby="delete-dialog-description">
+      <div class="modal-header">
+        <h3 class="modal-title" id="delete-dialog-title">
+          <i class="fa-solid fa-exclamation-triangle text-danger" aria-hidden="true"></i>
+          Confirm Delete
+        </h3>
+        <button type="button" mjButton variant="icon" size="sm" class="modal-close" (click)="showDeleteConfirm = false" aria-label="Close dialog">
+          <i class="fa-solid fa-times" aria-hidden="true"></i>
         </button>
       </div>
-    </div>
-  }
-
-  <!-- Applications List -->
-  @if (!isLoading && !error) {
-    <div class="applications-list" role="list">
-        @for (app of filteredApplications; track app.ID) {
-          <div class="app-card" [class.expanded]="isAppExpanded(app.ID)" role="listitem">
-            <div class="app-header" (click)="toggleAppExpansion(app.ID)" role="button" [attr.aria-expanded]="isAppExpanded(app.ID)">
-              <div class="app-info">
-                <div class="app-icon-wrapper">
-                  <i [class]="'fa-solid ' + getAppIcon(app)" aria-hidden="true"></i>
-                </div>
-                <div class="app-details">
-                  <h3 class="app-name">{{ app.Name }}</h3>
-                  <p class="app-description">{{ app.Description || 'No description available' }}</p>
-                </div>
-              </div>
-
-              <div class="app-meta">
-                <span class="status-badge" [class]="getAppStatusClass(app)">
-                  {{ getAppStatusLabel(app) }}
-                </span>
-                <div class="app-actions" (click)="$event.stopPropagation()">
-                  <button
-                    mjButton variant="flat" size="sm"
-                    (click)="editApplication(app)"
-                    title="Edit"
-                    [attr.aria-label]="'Edit ' + app.Name"
-                  >
-                    <i class="fa-solid fa-edit"></i>
-                  </button>
-                  <button
-                    mjButton variant="danger" size="sm"
-                    (click)="confirmDeleteApplication(app)"
-                    title="Delete"
-                    [attr.aria-label]="'Delete ' + app.Name"
-                  >
-                    <i class="fa-solid fa-trash"></i>
-                  </button>
-                </div>
-                <button class="expand-btn" aria-label="Toggle details">
-                  <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
-                </button>
-              </div>
-            </div>
-
-            @if (isAppExpanded(app.ID)) {
-              <div class="app-content">
-                <!-- Mobile-only actions bar -->
-                <div class="mobile-actions-bar" (click)="$event.stopPropagation()">
-                  <span class="status-badge" [class]="getAppStatusClass(app)">
-                    {{ getAppStatusLabel(app) }}
-                  </span>
-                  <div class="mobile-action-buttons">
-                    <button
-                      mjButton variant="flat" size="sm"
-                      (click)="editApplication(app)"
-                      title="Edit"
-                      [attr.aria-label]="'Edit ' + app.Name"
-                    >
-                      <i class="fa-solid fa-edit"></i>
-                      <span class="btn-label">Edit</span>
-                    </button>
-                    <button
-                      mjButton variant="danger" size="sm"
-                      (click)="confirmDeleteApplication(app)"
-                      title="Delete"
-                      [attr.aria-label]="'Delete ' + app.Name"
-                    >
-                      <i class="fa-solid fa-trash"></i>
-                      <span class="btn-label">Delete</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div class="app-stats">
-                  <div class="stat-item">
-                    <i class="fa-solid fa-database" aria-hidden="true"></i>
-                    <span class="stat-label">Entities:</span>
-                    <span class="stat-value">{{ getAppEntities(app.ID).length }}</span>
-                  </div>
-                  <div class="stat-item">
-                    <i class="fa-solid fa-calendar" aria-hidden="true"></i>
-                    <span class="stat-label">Created:</span>
-                    <span class="stat-value">{{ app.__mj_CreatedAt | date:'short' }}</span>
-                  </div>
-                  <div class="stat-item">
-                    <i class="fa-solid fa-clock" aria-hidden="true"></i>
-                    <span class="stat-label">Updated:</span>
-                    <span class="stat-value">{{ app.__mj_UpdatedAt | date:'short' }}</span>
-                  </div>
-                </div>
-
-                <div class="entities-section">
-                  <h4 class="section-title">
-                    <i class="fa-solid fa-database" aria-hidden="true"></i>
-                    Application Entities
-                  </h4>
-
-                  @if (getAppEntities(app.ID).length > 0) {
-                    <div class="entities-grid">
-                      @for (appEntity of getAppEntities(app.ID); track appEntity.ID) {
-                        @if (getEntityInfo(appEntity.EntityID); as entity) {
-                          <div class="entity-item">
-                            <div class="entity-name">{{ entity.DisplayNameOrName }}</div>
-                            <div class="entity-meta">
-                              @if (appEntity.DefaultForNewUser) {
-                                <span class="entity-badge public">Public</span>
-                              }
-                              <span class="entity-sequence">Order: {{ appEntity.Sequence }}</span>
-                            </div>
-                          </div>
-                        }
-                      }
-                    </div>
-                  } @else {
-                    <p class="no-entities">No entities configured for this application</p>
-                  }
-                </div>
-              </div>
-            }
-          </div>
-        }
-
-        @if (filteredApplications.length === 0) {
-          <mj-empty-state
-            [Variant]="IsListNarrowed ? 'no-results' : 'empty'"
-            Icon="fa-solid fa-cubes"
-            Title="No applications found"
-            Message="Try adjusting your filters or create a new application"
-            [ActionText]="IsListNarrowed ? 'Reset filters' : ''"
-            ActionIcon="fa-solid fa-rotate-left"
-            (Action)="resetAllFiltersAndSearch()" />
-        }
-    </div>
-  }
-  </mj-page-body-interior>
-
-  <!-- Application Dialog -->
-  <mj-application-dialog
-    [visible]="showApplicationDialog"
-    [data]="applicationDialogData"
-    (result)="onApplicationDialogResult($event)"
-  ></mj-application-dialog>
-
-  <!-- Delete Confirmation Dialog -->
-  @if (showDeleteConfirm && selectedApp) {
-    <div class="modal-backdrop" (click)="showDeleteConfirm = false" role="presentation">
-      <div
-        class="modal-dialog"
-        (click)="$event.stopPropagation()"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="delete-dialog-title"
-        aria-describedby="delete-dialog-description"
-      >
-        <div class="modal-header">
-          <h3 class="modal-title" id="delete-dialog-title">
-            <i class="fa-solid fa-exclamation-triangle text-danger" aria-hidden="true"></i>
-            Confirm Delete
-          </h3>
-          <button
-            class="modal-close"
-            (click)="showDeleteConfirm = false"
-            aria-label="Close dialog"
-          >
-            <i class="fa-solid fa-times" aria-hidden="true"></i>
-          </button>
-        </div>
-        <div class="modal-body" id="delete-dialog-description">
-          <p>Are you sure you want to delete the application <strong>{{ selectedApp.Name }}</strong>?</p>
-          <mj-alert Variant="warning" Message="This will remove all entity associations for this application." />
-        </div>
-        <div class="modal-footer">
-          <!-- Primary action (Delete) on LEFT per MD3 design guide -->
-          <button mjButton variant="danger" (click)="deleteApplication()" [disabled]="isLoading">
-            @if (isLoading) {
-              <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
-              Deleting...
-            } @else {
-              <i class="fa-solid fa-trash" aria-hidden="true"></i>
-              Delete Application
-            }
-          </button>
-          <button mjButton (click)="showDeleteConfirm = false">
-            Cancel
-          </button>
-        </div>
+      <div class="modal-body" id="delete-dialog-description">
+        <p>Are you sure you want to delete the application <strong>{{ selectedApp.Name }}</strong>?</p>
+        <mj-alert Variant="warning" Message="This will remove all entity associations for this application." />
+      </div>
+      <div class="modal-footer">
+        <button mjButton variant="danger" (click)="deleteApplication()" [disabled]="isLoading">
+          @if (isLoading) {
+            <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> Deleting...
+          } @else {
+            <i class="fa-solid fa-trash" aria-hidden="true"></i> Delete Application
+          }
+        </button>
+        <button mjButton (click)="showDeleteConfirm = false">Cancel</button>
       </div>
     </div>
-  }
+  </div>
+}

@@ -405,8 +405,7 @@ embeds still persist, collections do not.
 
 ---
 
-## Related
-
+## Related Guides & Package References
 - [`packages/MJCore/src/generic/entityTransactionScope.ts`](../packages/MJCore/src/generic/entityTransactionScope.ts) — scope contract and the torn-write history
 - [`packages/MJCore/src/generic/entityCompanion.ts`](../packages/MJCore/src/generic/entityCompanion.ts) — the companion abstraction
 - [`packages/MJCore/src/generic/relatedRecordCollection.ts`](../packages/MJCore/src/generic/relatedRecordCollection.ts) — the typed collection
@@ -415,3 +414,6 @@ embeds still persist, collections do not.
 - [Remote Operations Guide](REMOTE_OPERATIONS_GUIDE.md) — the typed RPC substrate composites use
 - [BaseEntity Server-Side Patterns](BASE_ENTITY_SERVER_PATTERNS.md)
 - [Data access rules](../.claude/rules/data-access.md)
+- [Record Set Processing Guide](RECORD_SET_PROCESSING_GUIDE.md) — Bulk processing pipelines over large record sets
+- [`packages/MJCore/readme.md`](../packages/MJCore/readme.md) — Core `BaseEntity` and transaction abstractions
+- [`packages/GenericDatabaseProvider/README.md`](../packages/GenericDatabaseProvider/README.md) — Provider-level transaction execution

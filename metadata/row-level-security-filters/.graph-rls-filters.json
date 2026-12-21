@@ -73,5 +73,20 @@
       "lastModified": "2026-12-02T00:03:10.082Z",
       "checksum": "20f63b9df0f550f88400279097a8e3fb4c5df6b7f235733845972123ec6b8c7f"
     }
+  },
+  {
+    "fields": {
+      "Name": "Graph: Accessible Contradiction Sweep Verdicts",
+      "Description": "Q5 / D4 / A20 / A26 per-graph visibility filter for MJ: Graph Contradiction Sweep Verdicts (bound across UI, Developer, and Integration roles). Allows Owner unconditionally, or non-Owner callers who have no explicit user-direct None override on the verdict's graph and hold an Admin role or a user/role GraphPermission at Read, Use, or Approve.",
+      "FilterText": "(([GraphID] NOT IN (SELECT [d].[GraphID] FROM [__mj].[GraphPermission] [d] WHERE [d].[UserID] = '{{UserID}}' AND [d].[PermissionLevel] = 'None') AND ([GraphID] IN (SELECT [gp].[GraphID] FROM [__mj].[GraphPermission] [gp] WHERE [gp].[PermissionLevel] IN ('Read', 'Use', 'Approve') AND ([gp].[UserID] = '{{UserID}}' OR [gp].[RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = '{{UserID}}'))) OR '{{UserID}}' IN (SELECT [ur].[UserID] FROM [__mj].[UserRole] [ur] INNER JOIN [__mj].[Role] [r] ON [r].[ID] = [ur].[RoleID] WHERE [ur].[UserID] = '{{UserID}}' AND [r].[Name] IN ('System Administrator', 'Administrator', 'Admin', 'Administration')))) OR '{{UserID}}' IN (SELECT [u].[ID] FROM [__mj].[User] [u] WHERE [u].[ID] = '{{UserID}}' AND LTRIM(RTRIM([u].[Type])) = 'Owner'))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"((\\\"GraphID\\\" NOT IN (SELECT d.\\\"GraphID\\\" FROM \\\"__mj\\\".\\\"GraphPermission\\\" d WHERE d.\\\"UserID\\\" = '{{UserID}}' AND d.\\\"PermissionLevel\\\" = 'None') AND (\\\"GraphID\\\" IN (SELECT gp.\\\"GraphID\\\" FROM \\\"__mj\\\".\\\"GraphPermission\\\" gp WHERE gp.\\\"PermissionLevel\\\" IN ('Read', 'Use', 'Approve') AND (gp.\\\"UserID\\\" = '{{UserID}}' OR gp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}'))) OR '{{UserID}}' IN (SELECT ur.\\\"UserID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur INNER JOIN \\\"__mj\\\".\\\"Role\\\" r ON r.\\\"ID\\\" = ur.\\\"RoleID\\\" WHERE ur.\\\"UserID\\\" = '{{UserID}}' AND LOWER(BTRIM(r.\\\"Name\\\")) IN ('system administrator', 'administrator', 'admin', 'administration')))) OR '{{UserID}}' IN (SELECT u.\\\"ID\\\" FROM \\\"__mj\\\".\\\"User\\\" u WHERE u.\\\"ID\\\" = '{{UserID}}' AND LOWER(BTRIM(u.\\\"Type\\\")) = 'owner'))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "9BAAE736-9CA5-4170-BC8D-41AEABC95D1A"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:14.750Z",
+      "checksum": "dd18c9a5b62ee37e76e5d2b6313f7983a052de7294af341c4c2098765acc5002"
+    }
   }
 ]

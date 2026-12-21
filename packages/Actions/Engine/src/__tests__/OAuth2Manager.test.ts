@@ -150,6 +150,45 @@ describe('OAuth2Manager', () => {
             expect(url).toContain('prompt=consent');
             expect(url).toContain('foo=bar');
         });
+
+        it('should reject reserved OAuth2 parameters in additionalParams (client_id, response_type, redirect_uri, scope, state)', () => {
+            manager = new OAuth2Manager({
+                ...baseConfig,
+                authorizationEndpoint: 'https://auth.example.com/authorize',
+            });
+
+            const reservedParams: Record<string, string>[] = [
+                { client_id: 'evil' },
+                { response_type: 'token' },
+                { redirect_uri: 'https://evil.example/cb' },
+                { scope: 'admin' },
+                { state: 'forged' },
+                { STATE: 'forged' },
+            ];
+
+            for (const additionalParams of reservedParams) {
+                expect(() => manager.getAuthorizationUrl(undefined, additionalParams)).toThrow(/Reserved OAuth2 parameter/);
+            }
+        });
+
+        it('should emit single non-duplicated canonical parameters alongside valid additionalParams', () => {
+            manager = new OAuth2Manager({
+                ...baseConfig,
+                authorizationEndpoint: 'https://auth.example.com/authorize',
+                redirectUri: 'https://app.example.com/callback',
+                scopes: ['read', 'write'],
+            });
+
+            const url = manager.getAuthorizationUrl('csrf-state-123', { prompt: 'consent' });
+            const searchParams = new URL(url).searchParams;
+
+            expect(searchParams.getAll('client_id')).toEqual(['test-client-id']);
+            expect(searchParams.getAll('response_type')).toEqual(['code']);
+            expect(searchParams.getAll('redirect_uri')).toEqual(['https://app.example.com/callback']);
+            expect(searchParams.getAll('scope')).toEqual(['read write']);
+            expect(searchParams.getAll('state')).toEqual(['csrf-state-123']);
+            expect(searchParams.get('prompt')).toBe('consent');
+        });
     });
 
     describe('exchangeAuthorizationCode', () => {
@@ -462,6 +501,87 @@ describe('OAuth2Manager', () => {
             // Expiration should be roughly 1 year from now
             const oneYear = 365 * 24 * 60 * 60 * 1000;
             expect(result.expiresAt).toBeGreaterThan(Date.now() + oneYear - 10000);
+        });
+
+        it('should abort and reject when token endpoint stalls past requestTimeoutMs', async () => {
+            manager = new OAuth2Manager({
+                ...baseConfig,
+                requestTimeoutMs: 500,
+            });
+
+            let requestSignal: AbortSignal | undefined;
+            mockFetch.mockImplementation((_url: string, init?: RequestInit) => {
+                requestSignal = init?.signal ?? undefined;
+                return new Promise<never>((_resolve, reject) => {
+                    requestSignal?.addEventListener('abort', () => reject(new Error('aborted')));
+                });
+            });
+
+            const p = manager.getClientCredentialsToken();
+            const assertion = expect(p).rejects.toThrow(/timed out/i);
+            await vi.advanceTimersByTimeAsync(500);
+            await assertion;
+            expect(requestSignal?.aborted).toBe(true);
+        });
+
+        it('should reject oversized streaming token response without buffering unbounded body', async () => {
+            manager = new OAuth2Manager({
+                ...baseConfig,
+                maxResponseBytes: 64,
+            });
+
+            mockFetch.mockResolvedValue({
+                ok: true,
+                headers: new Headers(),
+                body: new ReadableStream<Uint8Array>({
+                    start(controller) {
+                        controller.enqueue(new Uint8Array(100));
+                        controller.close();
+                    },
+                }),
+            });
+
+            await expect(manager.getClientCredentialsToken()).rejects.toThrow(/maximum allowed size/);
+        });
+
+        it('should reject oversized error response body before parsing', async () => {
+            manager = new OAuth2Manager({
+                ...baseConfig,
+                maxResponseBytes: 32,
+            });
+
+            mockFetch.mockResolvedValue({
+                ok: false,
+                status: 500,
+                statusText: 'Internal Server Error',
+                text: vi.fn().mockResolvedValue('x'.repeat(100)),
+            });
+
+            await expect(manager.getClientCredentialsToken()).rejects.toThrow(/maximum allowed size/);
+        });
+
+        it('should preserve DescribeTokenEndpointFailure redaction on normal error responses', async () => {
+            manager = new OAuth2Manager(baseConfig);
+
+            mockFetch.mockResolvedValue({
+                ok: false,
+                status: 400,
+                statusText: 'Bad Request',
+                text: vi.fn().mockResolvedValue(JSON.stringify({
+                    error: 'invalid_client',
+                    client_secret: 'SUPER_SECRET_VALUE',
+                })),
+            });
+
+            let errorMessage = '';
+            try {
+                await manager.getClientCredentialsToken();
+            } catch (error: unknown) {
+                errorMessage = error instanceof Error ? error.message : String(error);
+            }
+
+            expect(errorMessage).toContain('invalid_client');
+            expect(errorMessage).not.toContain('SUPER_SECRET_VALUE');
         });
     });
 

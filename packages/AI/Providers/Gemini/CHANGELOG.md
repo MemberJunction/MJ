@@ -1,5 +1,94 @@
 # Change Log - @memberjunction/ai-gemini
 
+## 6.3.0-edge.6
+
+### Minor Changes
+
+- b183e15: Add Google's Gemini Decision 2 (`gemini-decision-2`, released 2026-12-15) to `metadata/ai-models/.gemini-decision-models.json`.
+
+  It is a `Decision` model at `PowerRank` 62, served by the existing `GeminiDecision` driver through the same Gemini Decisions API as Gemini Decision 1, so no code change is needed. It has a Google Model Developer row, one Google Inference Provider row (`APIName` `gemini-decision-2`, 262,144 input tokens), and an `Active` Realtime cost row at $0.10 per million input tokens and $0 output, the same price as Gemini Decision 1. It reads text, images, audio, video and PDFs. Its question, option and level limits are Gemini Decision 1's, because both models use the same API. It has no OpenRouter route yet, and MJ holds no calibration for it.
+
+  It is not bound to `Default Decision`. Like the other unbound decision models, it joins that prompt's power-matched fallback list, after Gemini Decision 1 (distance 5 from the target rank 57, against Gemini Decision 1's 4), so routing for existing hosts does not change. The `GeminiDecision` driver comments and the Gemini, Providers and Core READMEs now name both models, and the Gemini README's stale note that MJ sends Gemini decisions text only is corrected: media goes through `DecisionParams.Media`.
+
+- 23a7a6c: Prefer Gemini Live 1 for automatic realtime voice calls when a Google credential is available. Keep existing agent preferences and avatar routing, and offer Gemini Live Duplex 1 in the voice model picker. Live 1 supports typed and spoken turns. Duplex 1 lets both speakers talk at once and supports camera or screen input, overlapping captions and asynchronous tool calls.
+
+  Share realtime transcript and usage handling in AI Core. Keep Gemini Duplex and GPT Live event processing in separate browser-safe provider packages used by the browser and server drivers.
+
+  Keep an active voice call accessible outside Chat with a movable timer. Expand opens the floating controls. Minimize preserves the call, and ending it restores the usual chat button. Users can also minimize the screen share preview while continuing to share.
+
+  During guided tours, check the current MJ view at each stop and offer screen sharing once when the call supports it. The user chooses what to share.
+
+  Let agents find and open saved views directly from Data Explorer Home, including pinned views. Ask for a choice when multiple accessible views share a name.
+
+  While sharing the current Explorer tab in a supported browser, users can separately allow agent navigation, typing in search and filter fields, and scrolling. Control ends when revoked, when the tab is hidden, or when the share changes or ends.
+
+### Patch Changes
+
+- Updated dependencies [e8f3172]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [83a7e6a]
+  - @memberjunction/ai@6.3.0-edge.6
+  - @memberjunction/ai-gemini-live-protocol@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+
+## 6.3.0-edge.5
+
+### Minor Changes
+
+- 7bb2acf: Implement MemberJunction framework-side Content Pipeline and Work Queue substrate fixes:
+  - **RecordSetProcessor & Work Queue bridge (`S0`–`S2`, `S4`–`S6`, `N4`):** Enforce `MaxRecords` before calling `IRecordSetSource.NextBatch`, forward per-record `Signal`/`Attempt`/`MaxAttempts`/`DeliveryID`/`ReportProgress` and `IRecordSetSource.Close()`, refuse `DryRun` on queue-backed runs, settle per-record lease aborts immediately without tripping the run circuit breaker, add an open scope registry seam on `RecordProcessorRegistry` and `RecordProcessExecutor` (with `MaxRecords` on `RunRecordProcessOptions`), and implement `QueueRecordSetSource`, `QueueAwareProcessRunTracker`, and module-load `RegisterQueueScope()` in `@memberjunction/work-queue-engine`.
+  - **Multimodal duration caps, streaming clip slicing, and model-aware fallback (`W1`):** Add `MaxVideoDurationSeconds` / `MaxAudioDurationSeconds` to `FileCapabilities` and optional `modelName` support on `BaseEmbeddings.GetFileCapabilities(modelName?)` (`GeminiEmbedding`: 120s / 80s for `gemini-embedding-2*`, text-only `null` for `gemini-embedding-001` / `text-embedding-004`); add bounded `ContentMediaLoader.DownloadFileToTempFile()` and pluggable `BaseMediaClipProcessor` / `FfmpegMediaClipProcessor` (with container/MIME transcode fallback and duration overshoot verification); probe and window textless audio/video via `FixedWindowSegmenter` (and clamp `TranscriptSegmenter` `MaxChapterMs`) in `SegmentStage`; slice `[StartMs, EndMs]` clips from a single per-`Finalize` temp file with inline byte clamping and capability-gated text fallback in `EmbedStage`.
+  - **Item title in embedded text (`W3`):** Include the owning item's title in `protected EmbedStage.FormatEmbedText()`, deduplicated on whole-phrase boundaries against `Decorator` and `SegmentTitle`.
+  - **Additional extractors & content file type metadata (`N5`):** Add OOXML `.pptx` (with `<p:sldIdLst>` slide ordering, `.rels` notes mapping, and pre-inflate entry filtering) and hardened legacy OLE2 `.doc` / `.ppt` support in `@memberjunction/document-parsing`; extend `WordExtractor` (`docx`, `doc`), register `PresentationExtractor` (`pptx`, `ppt`) and `XmlExtractor` (`xml` — namespace-aware JATS, NISO BITS, and generic XML fallback with `protected` extension points); wire `XML` (`Xml`), `DOC` (`Word`), `PPT` (`Presentation`), and `PPTX` (`Presentation`) in `metadata/content-file-types/.content-file-types.json`; and update `@memberjunction/server-bootstrap`'s class registration manifest.
+  - **Pipeline stage & committer fixes (`#9`, `#10`, `#11`):** Promote `DiscoverStage.ResolveWalkSource` to `protected`, guard all persistence calls against aborted per-record leases, persist children and sweep orphans in `PipelineProcessor.finalizeBatch()`, thread per-record queue context through unique-`RecordID` batch waves in `ProcessBatch` and `finalizeBatch`, propagate `FailureKind` and final-attempt `Failed` commits in `PipelineProcessor`, preserve `DeliveryID` in `PipelineProcessRunTracker`, and set downstream statuses to `Pending` on first extraction in `WorkingRecordCommitter` only when all downstream statuses are null or `'Pending'`.
+
+### Patch Changes
+
+- Updated dependencies [0d6674c]
+- Updated dependencies [7bb2acf]
+- Updated dependencies [30e7f45]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [7ba0ca6]
+  - @memberjunction/global@6.3.0-edge.5
+  - @memberjunction/ai@6.3.0-edge.5
+
+## 6.3.0-edge.4
+
+### Minor Changes
+
+- a6ae336: Add Gemini 4 Live (`gemini-4-live`) to the AI model catalog, and make the Gemini Live driver follow what the model accepts at the session's thinking level. The profile table gets a `gemini-4-live` row whose BLOCKING tools and idle signal depend on its thinking level (BLOCKING is refused above minimal thinking, where only `interactionStatus` IDLE means idle). A model id now takes a row only for its own id or a version of it, so `gemini-4-live-translate` no longer inherits `gemini-4-live`'s facts. A model with no row no longer sends `enableAffectiveDialog`, and `proactiveAudio: false` is never sent, since every current model closes the setup on both. Gemini 4 Live gets the Puck, Charon, Kore, Fenrir and Aoede voice personas (not Ben, which Google refuses on this model). Gemini 4 Live Translate is not added: it ignores tools and text input, so it cannot serve a voice agent. A server-bridged session on a model whose idle signal is `interactionStatus` (Gemini 4 Live above minimal thinking, 3.8 Live Extended Thinking) now holds the turn at `turnComplete` + `IN_PROGRESS` and ends it at `IDLE`, as the browser client does, instead of releasing queued sends while Google is still working.
+- 8c7acb8: Add Google Gemini speech-to-text (`GeminiSpeechToText`) driver support in `@memberjunction/ai-gemini`, register it in the server bootstrap manifests, add active Google Gemini STT catalog models (`Gemini 3.8 Flash (Speech to Text)` and `Gemini 3.5 Flash-Lite (Speech to Text)`), and wire `Gemini 3.8 Flash (Speech to Text)` as the top-priority candidate in the `Default Speech To Text` prompt with automatic failover to Groq and OpenAI Whisper.
+- 10e23d3: Add Google's Nano Banana 3 (`gemini-nano-banana-3`) image generation and editing model to the AI model catalog, make it the default image generation model in the `Default Image Generation` prompt (priority 60, with `Nano Banana 2.1` and `Nano Banana Pro` directly behind for failover), update `GeminiImageGenerator` to default to `gemini-nano-banana-3` with 8K (`imageConfig.imageSize`) support, and refresh `Generate Image` action descriptions.
+
+### Patch Changes
+
+- 191bae5: Fix four interrelated bugs around empty/thought-only LLM completions, retry/failover handling, agent loop bounds, and user-facing pause messages:
+  - `@memberjunction/ai-gemini`: treat empty/thought-only responses (zero visible text and zero tool calls) as retriable failures (`success: false`) in both non-streaming and streaming paths, preserving token usage and rich `modelSpecificResponseDetails` diagnostics (`finishReason`, `thinkingOnly`, `thoughtsTokenCount`, `candidatesTokenCount`).
+  - `@memberjunction/ai-prompts`: normalize empty completions (no visible text and no tool calls) to retriable failures so model failover engages, retry empty completions across all `ValidationBehavior` modes (including `Warn` and `None`), and never return internal validation wrapper objects on failed runs.
+  - `@memberjunction/ai-agents`: guard `LoopAgentType.DetermineNextStep` against empty prompt results, cap consecutive empty/missing-`nextStep` loop failures cleanly at 2 turns instead of spinning into `ProgressStalled`, and format paused runaway-governance runs as friendly plain-English chat messages via `FormatUserFacingPauseMessage` while retaining full diagnostic telemetry on `AIAgentRun` and checkpoints.
+  - `@memberjunction/server`: surface the friendly plain-English pause message on client-facing serialized agent run payloads and task-graph continuation replies while keeping raw telemetry in DB records and logs.
+- a116cdc: Fix Gemini `MALFORMED_FUNCTION_CALL` / non-JSON failures on Loop agent prompts by inheriting `modelSelectionPrompt.ResponseFormat` (e.g. `'JSON'`) in `AIPromptRunner` when the executing system prompt uses `'Any'`, guarding against combining JSON/structured response formats with native tools (`NativeImplicit` in `AIPromptRunner`, `responseMimeType`/`responseSchema`/`responseJsonSchema` + `tools` in `GeminiLLM`, and `response_format` + `tools` in `GroqLLM` and `OpenRouterLLM` via `OpenAILLM.SupportsResponseFormatWithTools`), and adding a single cache-preserving non-streaming recovery retry in `GeminiLLM` when a no-tools request terminates with `MALFORMED_FUNCTION_CALL` or `UNEXPECTED_TOOL_CALL`.
+- de0e568: Fix Gemini volatile-state turn spacing, subclass payload redaction in trailing runtime state, and orphaned leading assistant turns in capped conversation windows:
+  - `@memberjunction/ai-gemini` / `@memberjunction/ai-vertex`: merge trailing framework volatile-state (`<mj-runtime-state>` / `<mj-agent-specialization>`) user messages (by `metadata.volatileState` or tag-prefix fallback matching `AnthropicLLM`/`BedrockLLM`) into a preceding plain user turn instead of inserting a synthetic `'OK'` model separator between a user's question and runtime state (while keeping volatile-state turns separate after `functionResponse` turns for Vertex AI compatibility).
+  - `@memberjunction/ai-agents`: honor subclass payload redaction recorded in `promptParams.data._CURRENT_PAYLOAD` during `PreparePromptParams` when building or refreshing the trailing `<mj-runtime-state>` message in `FinalizePromptParams` and `RefreshRelocatedSpecialization` (while letting `buildVolatileStateMessage` overrides still pass a transformed `payload` to `super`).
+  - `@memberjunction/core-entities`: drop orphaned leading `assistant` messages when `ConversationEngine.AssembleContextWindow` slices a transcript with `maxTailMessages`, so long-conversation windows open cleanly on a `user` turn while preserving 2-message `[assistant, user]` and all-assistant windows.
+- 590017c: Add Live Call Agent Phase 1 core realtime foundations:
+  - Listen-only output modality (`OutputMode: 'audio-and-text' | 'listen-only'`) across Core, OpenAI/xAI/Gemini providers (with native-audio WS 1007 guard), RealtimeClient drivers (GA & beta text frames, zero audio sink), model auto-ranking, and `ListenOnlyTurnCoordinator`.
+  - 60+ minute rolling call compaction (`SpeakerRole`/`SpeakerLabel` attribution, eviction watermark + `ConsumeOldestBatchForCompaction`, `RealtimeRollingCompactor` with pre-rollover hook and OpenAI `conversation.item.delete` pruning).
+  - Server and tool-broker enforced read-only `ToolPolicy` (`ActionSideEffectLevel` fail-closed classifier, monotonic sub-agent propagation, virtual `'ReadOnly'` `AgentUserPolicy` ceiling, and protected `toolPolicy`/`outputMode`/`hostNarrowing` session config keys).
+  - Authoritative monotonic `RealtimeHostNarrowing` across server mint/refresh and browser runtime.
+  - Shared `INotetakerAudioTap` external audio input seam in `RealtimeSessionRuntime`.
+- Updated dependencies [23f0b1d]
+- Updated dependencies [0a2afc0]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [590017c]
+  - @memberjunction/ai@6.3.0-edge.4
+  - @memberjunction/global@6.3.0-edge.4
+
 ## 6.3.0-edge.3
 
 ### Minor Changes

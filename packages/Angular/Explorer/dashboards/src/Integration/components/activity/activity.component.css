@@ -37,20 +37,28 @@
 /* ── Split View ───────────────────────────────────────────── */
 
 .split-view {
-  display: flex;
-  gap: 16px;
+  display: block;
   flex: 1;
   min-height: 0;
   overflow: hidden;
 }
 
-/* ── Run List Panel (left 70%) ────────────────────────────── */
+/* ── Run List Panel ───────────────────────────────────────── */
 
 .run-list-panel {
-  flex: 7;
+  height: 100%;
+  width: 100%;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
+}
+
+.detail-pane-host {
+  height: 100%;
+  width: 100%;
+  min-width: 0;
+  overflow-y: auto;
+  padding-left: 12px;
 }
 
 /* Run rows are now <mj-accordion-panel> (Size="sm", FlushBody). The accordion

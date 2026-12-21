@@ -111,6 +111,8 @@ export function ProjectTaskRowsToSpec(
             description: row.Description ?? '',
             dependsOn: dependsOnByTask.get(row.ID) ?? [],
             ...(config?.layout ? { layout: config.layout } : {}),
+            ...(config?.joinMode ? { joinMode: config.joinMode } : {}),
+            ...(config?.isFinallyStep ? { isFinallyStep: true } : {}),
             ...(config?.policy ? { policy: config.policy } : {}),
         };
 
@@ -145,11 +147,13 @@ function nodeFor(
             return TaskNode.Agent(base, {
                 agentName: row.Agent?.trim() || row.AgentID?.trim() || row.Name,
                 message: config?.agent?.message,
+                ...(config?.agent?.subGraph ? { subGraph: config.agent.subGraph } : {}),
                 ...(config?.agent?.presetName ? { presetName: config.agent.presetName } : {}),
             });
         case 'Action':
             return TaskNode.Action(base, {
                 actionName: row.Action?.trim() || row.ActionID?.trim() || row.Name,
+                ...(config?.compensation ? { compensation: config.compensation } : {}),
                 inputMapping: config?.inputMapping,
                 outputMapping: config?.outputMapping,
             });
@@ -158,7 +162,10 @@ function nodeFor(
                 promptName: row.Prompt?.trim() || row.PromptID?.trim() || row.Name,
             });
         case 'ForEach':
-            return TaskNode.ForEach(base, config?.forEach ?? { collectionPath: '' });
+            return TaskNode.ForEach(base, {
+                ...config?.forEach,
+                collectionPath: config?.forEach?.collectionPath ?? '',
+            });
         case 'While':
             return TaskNode.While(base, config?.while ?? { condition: '' });
         case 'External':
@@ -190,9 +197,12 @@ function nodeFor(
 
 /** The parts of `Task.Configuration` this projection reads. */
 type StoredConfiguration = {
-    agent?: { message?: string; presetName?: string };
+    agent?: Partial<TaskGraphNodeConfigMap['Agent']>;
+    compensation?: TaskGraphNodeConfigMap['Action']['compensation'];
+    isFinallyStep?: boolean;
+    joinMode?: TaskNodeBase['joinMode'];
     human?: { instructions?: string; provider?: string; providerConfiguration?: Record<string, unknown> };
-    forEach?: { collectionPath: string };
+    forEach?: { collectionPath?: string; items?: unknown[] };
     while?: { condition: string };
     stepKind?: TaskGraphNodeKind;
     external?: TaskGraphNodeConfigMap['External'];

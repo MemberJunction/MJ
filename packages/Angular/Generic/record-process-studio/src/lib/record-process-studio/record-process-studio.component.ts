@@ -5,10 +5,11 @@
  * hosts it, but any MJ app can drop it in.
  * @module @memberjunction/ng-record-process-studio
  */
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, Input, OnInit, inject } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Input, OnInit, Output, inject } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { RunView } from '@memberjunction/core';
-import type { MJRecordProcessEntity } from '@memberjunction/core-entities';
+import { type MJRecordProcessEntity, UserInfoEngine } from '@memberjunction/core-entities';
+import { UUIDsEqual } from '@memberjunction/global';
 import { EntityActionUXHostComponent, type EntityActionUXContext, type EntityActionUXResult } from '@memberjunction/ng-entity-action-ux';
 import { MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
 import { RecordProcessEditorComponent } from '../record-process-editor/record-process-editor.component';
@@ -122,13 +123,32 @@ interface ProcessRow {
         .pill.muted{background:var(--mj-bg-surface-sunken);color:var(--mj-text-muted)}
         .rps-editbar{display:flex;align-items:center;gap:14px;margin-bottom:18px}
         .rps-editbar h2{margin:0;font-size:18px;font-weight:700}
+        @media (max-width:768px){
+            .rps-bar{flex-wrap:wrap;gap:8px}
+            .rps-search{flex:1 1 100%;max-width:100%}
+            .rps-spacer{display:none}
+            .rps-head{display:none}
+            .rps-tr:not(.rps-head){display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;padding:14px}
+            .rps-tr:not(.rps-head)>:nth-child(1){flex:1 1 100%;min-width:0}
+            .rps-sub{max-width:100%;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+            .rps-tr:not(.rps-head)>:nth-child(5){margin-left:auto}
+            .rps-table{margin-bottom:76px}
+        }
     `],
 })
 export class RecordProcessStudioComponent extends BaseAngularComponent implements OnInit {
+    private static readonly PREFS_SETTING = 'mj.bulkOperations.studio.prefs.v1';
+
     private cdr = inject(ChangeDetectorRef);
 
     /** Optional: restrict the hub to processes for one entity (e.g. when embedded on an entity page). */
     @Input() EntityID: string | null = null;
+    /** Optional externally provided process ID to open for editing (e.g. from deep link). */
+    @Input() SelectedProcessID: string | null = null;
+    /** Emitted when the active search query changes. */
+    @Output() SearchChange = new EventEmitter<string>();
+    /** Emitted when entering or leaving the edit view for a process. */
+    @Output() EditingIDChange = new EventEmitter<string | null>();
 
     public Mode: 'list' | 'edit' = 'list';
     public EditingID: string | null = null;
@@ -138,6 +158,7 @@ export class RecordProcessStudioComponent extends BaseAngularComponent implement
     public RunDriver: { DriverClass: string; Context: EntityActionUXContext } | null = null;
 
     async ngOnInit(): Promise<void> {
+        this.loadPreferences();
         await this.Reload();
     }
 
@@ -159,8 +180,37 @@ export class RecordProcessStudioComponent extends BaseAngularComponent implement
             ResultType: 'simple',
         });
         this.Processes = result.Success ? (result.Results ?? []) : [];
+        if (this.SelectedProcessID) {
+            const match = this.Processes.find((p) => UUIDsEqual(p.ID, this.SelectedProcessID!));
+            if (match) {
+                this.EditingID = match.ID;
+                this.Mode = 'edit';
+            }
+        }
         this.Loading = false;
         this.cdr.detectChanges();
+    }
+
+    /** Applies an external search query without clobbering unrelated state. */
+    public ApplySearch(query: string): void {
+        if (this.Search === query) return;
+        this.Search = query;
+        this.savePreferences();
+        this.cdr.detectChanges();
+    }
+
+    /** Opens a process for editing by ID if loaded, or returns to the list when null. */
+    public OpenById(processId: string | null): void {
+        if (!processId) {
+            if (this.Mode !== 'list') {
+                this.BackToList();
+            }
+            return;
+        }
+        const match = this.Processes.find((p) => UUIDsEqual(p.ID, processId));
+        if (match && !UUIDsEqual(this.EditingID ?? undefined, match.ID)) {
+            this.Edit(match);
+        }
     }
 
     /** @deprecated Use {@link Reload}. */
@@ -168,16 +218,21 @@ export class RecordProcessStudioComponent extends BaseAngularComponent implement
         return this.Reload();
     }
 
-    OnSearch(event: Event): void { this.Search = (event.target as HTMLInputElement).value; this.cdr.detectChanges(); }
+    OnSearch(event: Event): void {
+        this.Search = (event.target as HTMLInputElement).value;
+        this.savePreferences();
+        this.SearchChange.emit(this.Search);
+        this.cdr.detectChanges();
+    }
 
     /** @deprecated Use {@link OnSearch}. */
     onSearch(event: Event): void {
         return this.OnSearch(event);
     }
 
-    New(): void { this.EditingID = null; this.Mode = 'edit'; this.cdr.detectChanges(); }
-    Edit(p: ProcessRow): void { this.EditingID = p.ID; this.Mode = 'edit'; this.cdr.detectChanges(); }
-    BackToList(): void { this.Mode = 'list'; this.EditingID = null; this.cdr.detectChanges(); }
+    New(): void { this.EditingID = null; this.Mode = 'edit'; this.EditingIDChange.emit(null); this.cdr.detectChanges(); }
+    Edit(p: ProcessRow): void { this.EditingID = p.ID; this.Mode = 'edit'; this.EditingIDChange.emit(p.ID); this.cdr.detectChanges(); }
+    BackToList(): void { this.Mode = 'list'; this.EditingID = null; this.EditingIDChange.emit(null); this.cdr.detectChanges(); }
 
     /** @deprecated Use {@link BackToList}. */
     backToList(): void {
@@ -224,5 +279,29 @@ export class RecordProcessStudioComponent extends BaseAngularComponent implement
     /** @deprecated Use {@link WorkLabel}. */
     workLabel(workType: string): string {
         return this.WorkLabel(workType);
+    }
+
+    private loadPreferences(): void {
+        try {
+            const raw = UserInfoEngine.Instance.GetSetting(RecordProcessStudioComponent.PREFS_SETTING);
+            if (!raw) return;
+            const parsed = JSON.parse(raw) as { Search?: string } | null;
+            if (parsed && typeof parsed === 'object' && typeof parsed.Search === 'string') {
+                this.Search = parsed.Search;
+            }
+        } catch {
+            // Ignore in isolated/test contexts
+        }
+    }
+
+    private savePreferences(): void {
+        try {
+            UserInfoEngine.Instance.SetSettingDebounced(
+                RecordProcessStudioComponent.PREFS_SETTING,
+                JSON.stringify({ Search: this.Search }),
+            );
+        } catch {
+            // Ignore in isolated/test contexts
+        }
     }
 }

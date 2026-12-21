@@ -1,0 +1,236 @@
+{
+  "TestId": "8B8C22CC-57E9-4D58-A779-DB1FDE797B8B",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "234e948d",
+  "RecordedAt": "2026-12-09T17:05:43.038Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "We are on the Integrations Overview tab. I will click the 'Integrations' tab ([4]) to open the Connections section.",
+      "UrlBefore": "http://localhost:4200/app/integrations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Integrations",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 418,
+            "YMin": 13,
+            "XMax": 558,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/integrations"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/integrations/Integrations"
+      }
+    },
+    {
+      "Instruction": "We are on the Integrations (Connections) page. I will click the 'Add Integration' button ([12]) to open the add-connection-wizard.",
+      "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Add Integration",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-connections[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1102,
+            "YMin": 84,
+            "XMax": 1256,
+            "YMax": 117
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/integrations/Integrations"
+      }
+    },
+    {
+      "Instruction": "The New Integration wizard is open with the step indicator ('Choose Integration', 'Configure', 'Test') and the 'Search integrations...' box above the picker grid. I will set checkpointReached to 'add-",
+      "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
+      "Action": {
+        "Method": "type",
+        "Text": "Apollo",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search integrations...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-connections[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[3]/div[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 304,
+            "YMin": 346,
+            "XMax": 976,
+            "YMax": 384
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/integrations/Integrations"
+      }
+    },
+    {
+      "Instruction": "The search box contains 'Apollo' and the grid has narrowed to only the Apollo integration card. I will set checkpointReached to 'add-connection-wizard' and click 'Back to Integrations' ([12]) to close",
+      "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Back to Integrations",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-connections[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 280,
+            "YMin": 165,
+            "XMax": 432,
+            "YMax": 192
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/integrations/Integrations"
+      },
+      "CheckpointsSeen": [
+        "add-connection-wizard"
+      ]
+    },
+    {
+      "Instruction": "We are back on the Integrations page. I will click the 'Configure' button ([14]) on the 'Regression People Feed' connection card to open the Configure Integration slide-in panel.",
+      "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Configure",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-connections[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[2]/button[2]",
+          "BoundingBox": {
+            "XMin": 119,
+            "YMin": 363,
+            "XMax": 227,
+            "YMax": 407
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/integrations/Integrations"
+      }
+    },
+    {
+      "Instruction": "The Configure Integration slide-in panel is open, showing Connection Name, Status toggle, Credential section, and Save Changes/Cancel buttons. I will set checkpointReached to 'configure-slide-in' and ",
+      "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-connections[1]/mj-page-layout[1]/mj-page-body[1]/div[3]/div[3]/button[2]",
+          "BoundingBox": {
+            "XMin": 1055,
+            "YMin": 660,
+            "XMax": 1147,
+            "YMax": 704
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/integrations/Integrations"
+      },
+      "CheckpointsSeen": [
+        "configure-slide-in"
+      ]
+    },
+    {
+      "Instruction": "The Configure Integration slide-in panel is closed. Now I will click the trash-can delete icon ('Delete integration', [16]) on the connection card to trigger the inline delete confirmation overlay.",
+      "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Delete integration",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-connections[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[2]/button[3]",
+          "BoundingBox": {
+            "XMin": 375,
+            "YMin": 374,
+            "XMax": 404,
+            "YMax": 399
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/integrations/Integrations"
+      }
+    },
+    {
+      "Instruction": "The inline delete confirmation overlay is visible on the connection card, reading 'Delete this integration and all its entity maps?' with 'Delete' and 'Cancel' buttons. I will set checkpointReached to",
+      "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-connections[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[2]/div[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 226,
+            "YMin": 311,
+            "XMax": 318,
+            "YMax": 355
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/integrations/Integrations"
+      },
+      "CheckpointsSeen": [
+        "delete-confirm-overlay"
+      ]
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/integrations/Integrations",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

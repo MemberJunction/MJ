@@ -30,7 +30,11 @@ import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
 import { AgentRequestPanelResult } from '@memberjunction/ng-agent-requests';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import type { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
+import {
+    ResolveAgentUserPolicySettingsSchemaFromChain,
+    type AgentUserPolicySettingsSchema,
+    type MJAIAgentEntityExtended,
+} from '@memberjunction/ai-core-plus';
 import {
     AgentDisplayName,
     BuildChiefOfStaffAgentContext,
@@ -264,7 +268,7 @@ export abstract class BaseChiefOfStaffPage extends BaseResourceComponent impleme
         }
         const agent = this.GetAgentById(agentId);
         if (agent) {
-            return Boolean(agent.BaseAgentID && agent.IsPrimaryInstance);
+            return Boolean(agent.BaseAgentID && (agent.InstantiationMode ?? 'None') === 'None' && agent.IsPrimaryInstance);
         }
         const fromRoster = this.AvailableAgents.find((a) => UUIDsEqual(a.ID, agentId));
         return Boolean(fromRoster?.IsDerivedInstance && fromRoster?.IsPrimaryInstance);
@@ -412,11 +416,31 @@ export abstract class BaseChiefOfStaffPage extends BaseResourceComponent impleme
         return this.GetAgentById(this.SelectedAgentID);
     }
 
-    /** Full entity of the currently selected agent when it is a user-owned derived instance. */
+    /**
+     * Effective `UserPolicySettingsSchema` declared on the selected agent (or inherited from
+     * its `BaseAgentID` template / `ParentID` ancestor chain via `AIEngineBase`).
+     */
+    public get SelectedAgentUserPolicySettingsSchema(): AgentUserPolicySettingsSchema | null {
+        if (!this.SelectedAgentID) {
+            return null;
+        }
+        try {
+            const engine = this.aiEngine;
+            if (typeof engine.GetEffectiveAgentUserPolicySettingsSchema === 'function') {
+                return engine.GetEffectiveAgentUserPolicySettingsSchema(this.SelectedAgentID);
+            }
+            const entity = this.SelectedAgentEntity;
+            return entity ? ResolveAgentUserPolicySettingsSchemaFromChain([entity]) : null;
+        } catch {
+            return null;
+        }
+    }
+
+    /** Full entity of the currently selected agent when it is a user-owned personal derived instance. */
     public get SelectedDerivedAgentEntity(): MJAIAgentEntityExtended | null {
         const found = this.SelectedAgentEntity;
         const userId = this.ProviderToUse?.CurrentUser?.ID;
-        if (!found?.BaseAgentID) {
+        if (!found?.BaseAgentID || (found.InstantiationMode ?? 'None') !== 'None') {
             return null;
         }
         if (userId && found.OwnerUserID && !UUIDsEqual(found.OwnerUserID, userId)) {
@@ -442,16 +466,59 @@ export abstract class BaseChiefOfStaffPage extends BaseResourceComponent impleme
     public OpenCreateInstanceModal(initialBaseAgentId?: string | null): void {
         let baseId = initialBaseAgentId ?? null;
         if (!baseId) {
-            const cosTemplate = this.aiEngine.Agents.find(
-                (a) => !a.BaseAgentID && a.Name?.trim().toLowerCase() === CHIEF_OF_STAFF_AGENT_NAME.toLowerCase(),
-            );
-            baseId = cosTemplate?.ID ?? null;
+            baseId = this.resolvePreferredChiefOfStaffTemplateId();
         }
         this.InstanceEditorMode = 'create';
         this.EditingInstanceAgent = null;
         this.InitialInstanceBaseAgentId = baseId;
         this.ShowInstanceEditor = true;
         this.cdr.markForCheck();
+    }
+
+    /**
+     * Selects the highest-priority instantiable Chief of Staff template from `GetInstantiableAgents`
+     * (preferring the most specific L2+ org template over the L1 core root, and `'Required'` over
+     * `'Optional'`). Falls back to the root Chief of Staff catalog agent when none match.
+     */
+    private resolvePreferredChiefOfStaffTemplateId(): string | null {
+        const engine = this.aiEngine;
+        const user = this.ProviderToUse?.CurrentUser;
+        const instantiable =
+            user && typeof engine.GetInstantiableAgents === 'function'
+                ? engine.GetInstantiableAgents(user)
+                : [];
+
+        const cosNameLower = CHIEF_OF_STAFF_AGENT_NAME.toLowerCase();
+        const chainOf = (agent: MJAIAgentEntityExtended): MJAIAgentEntityExtended[] =>
+            typeof engine.GetAgentInheritanceChain === 'function'
+                ? engine.GetAgentInheritanceChain(agent.ID)
+                : [agent];
+
+        const cosCandidates = instantiable
+            .map((a) => {
+                const chain = chainOf(a);
+                const root = chain[0] ?? a;
+                const isCosRooted =
+                    (root.Name?.trim().toLowerCase() ?? '') === cosNameLower ||
+                    (a.Name?.trim().toLowerCase() ?? '') === cosNameLower;
+                return { agent: a, depth: chain.length, isCosRooted };
+            })
+            .filter((entry) => entry.isCosRooted)
+            .sort((a, b) => {
+                if (a.depth !== b.depth) return b.depth - a.depth;
+                const aReq = a.agent.InstantiationMode === 'Required' ? 1 : 0;
+                const bReq = b.agent.InstantiationMode === 'Required' ? 1 : 0;
+                if (aReq !== bReq) return bReq - aReq;
+                return (a.agent.Name ?? '').localeCompare(b.agent.Name ?? '');
+            });
+
+        if (cosCandidates.length > 0) {
+            return cosCandidates[0].agent.ID;
+        }
+        const cosTemplate = engine.Agents.find(
+            (a) => !a.BaseAgentID && a.Name?.trim().toLowerCase() === cosNameLower,
+        );
+        return cosTemplate?.ID ?? null;
     }
 
     public OpenEditInstanceModal(agentOverride?: MJAIAgentEntityExtended | null): void {
@@ -907,7 +974,11 @@ export abstract class BaseChiefOfStaffPage extends BaseResourceComponent impleme
             } else {
                 this.PolicyEntity = policies.length > 0 ? policies[0] : null;
             }
-            this.DraftPolicy = BuildPolicyDraftFromEntity(this.PolicyEntity, this.SelectedAgentName);
+            this.DraftPolicy = BuildPolicyDraftFromEntity(
+                this.PolicyEntity,
+                this.SelectedAgentName,
+                this.SelectedAgentUserPolicySettingsSchema,
+            );
 
             this.Routines = routineRes?.Success
                 ? (routineRes.Results as MJUserRoutineEntity[])

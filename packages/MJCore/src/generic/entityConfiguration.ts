@@ -168,14 +168,75 @@ export function ParseEntityConfiguration(raw: string | IEntityConfiguration | nu
 
 /**
  * Resolves the effective {@link EntitySaveReturnMode} from an entity configuration bag or JSON string.
- * Any value other than `'datestamps_only'` (including `null`, `undefined`, or unrecognized strings)
- * resolves to `'full'`.
+ * Any value other than `'datestamps_only'` or `'datestamps_only_on_update'` (including `null`,
+ * `undefined`, or unrecognized strings) resolves to `'full'`.
  */
 export function ResolveEntitySaveReturnMode(
     raw: string | IEntityConfiguration | null | undefined,
 ): EntitySaveReturnMode {
     const parsed = ParseEntityConfiguration(raw);
-    return parsed?.SaveReturnMode === 'datestamps_only' ? 'datestamps_only' : 'full';
+    if (parsed?.SaveReturnMode === 'datestamps_only') {
+        return 'datestamps_only';
+    }
+    if (parsed?.SaveReturnMode === 'datestamps_only_on_update') {
+        return 'datestamps_only_on_update';
+    }
+    return 'full';
+}
+
+/**
+ * Returns `true` when the given {@link EntitySaveReturnMode} should return only PK + datestamps
+ * (skipping the `BaseView` re-read) for the specified write verb (`isCreate`: `true` for Create,
+ * `false` for Update).
+ */
+export function IsDatestampsOnlyReturnMode(
+    mode: EntitySaveReturnMode | undefined,
+    isCreate: boolean,
+): boolean {
+    if (mode === 'datestamps_only') {
+        return true;
+    }
+    if (mode === 'datestamps_only_on_update') {
+        return !isCreate;
+    }
+    return false;
+}
+
+/**
+ * Resolves whether CodeGen-managed system user-audit columns (`__mj_CreatedByUserID` /
+ * `__mj_UpdatedByUserID`) are enabled for an entity using tri-state precedence:
+ * - `Configuration.TrackUserAuditColumns === true` -> `true` (opts in even when `globalDefault` is `false`)
+ * - `Configuration.TrackUserAuditColumns === false` -> `false` (opts out even when `globalDefault` is `true`)
+ * - `undefined` / `null` / non-boolean -> inherits `globalDefault` (`false` by default).
+ */
+export function ResolveTrackUserAuditColumns(
+    raw: string | IEntityConfiguration | null | undefined,
+    globalDefault: boolean = false,
+): boolean {
+    const parsed = ParseEntityConfiguration(raw);
+    if (typeof parsed?.TrackUserAuditColumns === 'boolean') {
+        return parsed.TrackUserAuditColumns;
+    }
+    return globalDefault;
+}
+
+/**
+ * Resolves whether CodeGen-managed system user-audit columns (`__mj_CreatedByUserID` /
+ * `__mj_UpdatedByUserID`) should be nullable (`true`) or `NOT NULL` (`false`) using
+ * tri-state precedence:
+ * - `Configuration.UserAuditColumnsNullable === true` -> `true` (`NULL`)
+ * - `Configuration.UserAuditColumnsNullable === false` -> `false` (`NOT NULL`)
+ * - `undefined` / `null` / non-boolean -> inherits `globalDefault` (`true` by default).
+ */
+export function ResolveUserAuditColumnsNullable(
+    raw: string | IEntityConfiguration | null | undefined,
+    globalDefault: boolean = true,
+): boolean {
+    const parsed = ParseEntityConfiguration(raw);
+    if (typeof parsed?.UserAuditColumnsNullable === 'boolean') {
+        return parsed.UserAuditColumnsNullable;
+    }
+    return globalDefault;
 }
 
 export function ParseEntityRelationshipConfiguration(
@@ -545,7 +606,7 @@ function inboundHubBoost(count: number | null | undefined): number {
 
 function createdByJoinPenalty(joinField: string | null | undefined): number {
     const field = (joinField ?? '').trim();
-    if (/^(CreatedBy|UpdatedBy|DeletedBy|OwnedBy)/i.test(field)) {
+    if (/^(__mj_)?(CreatedBy|UpdatedBy|DeletedBy|OwnedBy)/i.test(field)) {
         return RELATED_ROLE_SCORE.CreatedByJoin;
     }
     return 0;

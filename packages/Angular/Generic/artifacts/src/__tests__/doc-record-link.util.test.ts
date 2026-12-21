@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ConversationUtility } from '@memberjunction/ai-core-plus';
+import { ConversationUtility, ExtractDocRecordLinks } from '@memberjunction/ai-core-plus';
 import { type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
 import { ArtifactPermissionEngine } from '@memberjunction/core-entities';
 import {
@@ -7,12 +7,10 @@ import {
   CheckDocRecordLinksAccessBatch,
   DOC_LINK_PREVIEW_HREF_READABLE,
   DOC_LINK_PREVIEW_HREF_UNREADABLE,
-  ExtractDocRecordLinks,
   FindActiveDocLinkTrigger,
   RenderDocRecordLinkChipHtml,
   ReplaceDocLinkTriggerWithToken,
   ReplaceDocRecordLinksWithPreviewMarkdown,
-  StripDocRecordLinksToPlainText,
 } from '../lib/utils/doc-record-link.util';
 
 const viewer = { ID: 'user-1', Name: 'Alice', UserRoles: [] } as unknown as UserInfo;
@@ -328,12 +326,6 @@ describe('doc-record-link.util', () => {
     expect(batch.get(links[2].KeySignature)).toBe('readable');
     expect(batch.get(links[3].KeySignature)).toBe('unreadable');
     expect(batch.get(links[4].KeySignature)).toBe('unreadable');
-  });
-
-  it('strips record-mention tokens to their stored display labels for export while leaving plain text intact', () => {
-    const token = ConversationUtility.CreateRecordLink('MJ: Artifacts', 'Pricing Policy', { ID: 'art-1' });
-    const markdown = `# Overview\n\nSee ${token} and plain [[Not A Link]].`;
-    expect(StripDocRecordLinksToPlainText(markdown)).toBe('# Overview\n\nSee Pricing Policy and plain [[Not A Link]].');
   });
 
   it('detects active [[ trigger and replaces it with the chosen token', () => {

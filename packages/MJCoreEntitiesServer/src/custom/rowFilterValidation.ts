@@ -25,6 +25,8 @@ import {
     ValidationErrorType
 } from '@memberjunction/core';
 import { SQLExpressionValidator, UUIDsEqual } from '@memberjunction/global';
+import { RewriteRLSClauseForTargetRelation } from '@memberjunction/generic-database-provider';
+import type { RLSFilterPlatform } from '@memberjunction/sql-parser';
 
 /**
  * Registered token vocabulary for row-filter FilterText (plan §5.2). `{{User*}}`
@@ -40,7 +42,8 @@ const EXACT_REGISTERED_TOKENS: ReadonlySet<string> = new Set([
     'ActingScopeID',
     'ActingCompanyIDs',
     'SupportScopeUserID',
-    'SupportScopeConversationID'
+    'SupportScopeConversationID',
+    'IsAnonymous'
 ]);
 
 const USER_TOKEN_PATTERN = /^User[A-Za-z][A-Za-z0-9_]*$/;
@@ -69,7 +72,7 @@ function UnregisteredTokenMessage(token: string): string {
         `Token {{${token}}} is not in the registered vocabulary ` +
         `({{User*}}, {{ScopeResourceID}}, {{ScopeResourceType}}, {{ActingOrganizationID}}, ` +
         `{{ActingPersonID}}, {{ActingScopeID}}, {{ActingCompanyIDs}}, ` +
-        `{{SupportScopeUserID}}, {{SupportScopeConversationID}}).`
+        `{{SupportScopeUserID}}, {{SupportScopeConversationID}}, {{IsAnonymous}}).`
     );
 }
 
@@ -297,7 +300,8 @@ export function BuildSameEntityErrors(referrers: RowFilterReferrer[], targetEnti
 const UNRESOLVED_TOKEN_PLACEHOLDER = '00000000-0000-0000-0000-000000000000';
 
 /** The provider members the compile probe uses. */
-export type RowFilterProbeProvider = Pick<DatabaseProviderBase, 'ExecuteSQL' | 'QuoteIdentifier' | 'QuoteSchemaAndView'>;
+export type RowFilterProbeProvider = Pick<DatabaseProviderBase, 'ExecuteSQL' | 'QuoteIdentifier' | 'QuoteSchemaAndView'> &
+    Partial<Pick<DatabaseProviderBase, 'PlatformKey' | 'EntityByID'>>;
 
 /** Upper bound for one compile probe. The probe reads no rows; this only bounds a pathological plan. */
 const ROLE_FILTER_PROBE_TIMEOUT_MS = 15000;
@@ -352,9 +356,15 @@ export async function ProbeRoleRowFilterAgainstEntity(
     provider: RowFilterProbeProvider,
     contextUser: UserInfo
 ): Promise<string | null> {
-    const predicate = new RowLevelSecurityFilterInfo({ FilterText: filterText })
+    const markedUp = new RowLevelSecurityFilterInfo({ FilterText: filterText })
         .MarkupFilterText(contextUser, { unresolvedBehavior: 'legacy' })
         .replace(/\{\{\w+\}\}/g, () => UNRESOLVED_TOKEN_PLACEHOLDER);
+    const platform = resolveProbePlatform(provider);
+    const predicate = RewriteRLSClauseForTargetRelation(markedUp, entity, entity.BaseView, platform, {
+        TargetSchemaName: entity.SchemaName,
+        QuoteIdent: (name: string) => provider.QuoteIdentifier(name),
+        EntityByID: typeof provider.EntityByID === 'function' ? (id: string) => provider.EntityByID!(id) : undefined,
+    });
     const sql =
         `SELECT 1 AS ${provider.QuoteIdentifier('Probe')} ` +
         `FROM ${provider.QuoteSchemaAndView(entity.SchemaName, entity.BaseView)} ` +
@@ -371,6 +381,16 @@ export async function ProbeRoleRowFilterAgainstEntity(
         const reason = e instanceof Error ? e.message : String(e);
         return `FilterText does not compile against entity '${entity.Name}' (${entity.SchemaName}.${entity.BaseView}): ${reason}`;
     }
+}
+
+function resolveProbePlatform(provider: RowFilterProbeProvider): RLSFilterPlatform {
+    if (provider.PlatformKey === 'postgresql') {
+        return 'postgresql';
+    }
+    if (provider.PlatformKey === 'sqlserver') {
+        return 'sqlserver';
+    }
+    return provider.QuoteIdentifier('X') === '"X"' ? 'postgresql' : 'sqlserver';
 }
 
 /**

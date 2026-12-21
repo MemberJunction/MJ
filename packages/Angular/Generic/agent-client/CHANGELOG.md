@@ -1,5 +1,35 @@
 # @memberjunction/ng-agent-client
 
+## 6.3.0-edge.6
+
+### Patch Changes
+
+- 77c7987: Share Explorer's client tool dispatcher across chat and realtime. Standard widgets expose scoped navigation and inspection through ComponentUI. Realtime screen and camera indicators follow frame delivery, and shared input requires a live, verified grant. Fix realtime test loading in the xAI and ElevenLabs packages.
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [77c7987]
+- Updated dependencies [83a7e6a]
+  - @memberjunction/global@6.3.0-edge.6
+  - @memberjunction/ai-agent-client@6.3.0-edge.6
+
+## 6.3.0-edge.5
+
+### Patch Changes
+
+- Updated dependencies [0d6674c]
+- Updated dependencies [30e7f45]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [7ba0ca6]
+  - @memberjunction/global@6.3.0-edge.5
+  - @memberjunction/ai-agent-client@6.3.0-edge.5
+
+## 6.3.0-edge.4
+
+### Patch Changes
+
+- @memberjunction/ai-agent-client@6.3.0-edge.4
+- @memberjunction/global@6.3.0-edge.4
+
 ## 6.3.0-edge.3
 
 ### Patch Changes

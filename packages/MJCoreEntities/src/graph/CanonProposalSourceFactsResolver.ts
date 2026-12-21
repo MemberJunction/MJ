@@ -39,7 +39,6 @@ import type {
     MJAIAgentLearningCycleProposalSourceEntity,
     MJAIAgentNoteEntity,
     MJAIAgentRequestEntity,
-    MJAIAgentRunEntity,
     MJContentItemChunkEntity,
     MJContentItemEntity,
     MJContentSourceEntity,
@@ -58,9 +57,14 @@ import {
 } from './canonProposalInternalScopes';
 import type { CanonScorerSourceTrustCeiling } from './CanonProposalScorer';
 import {
+    ResolveGraphOverlayActivationState,
     ResolveGraphOverlaySourcePolicy,
+    ResolveGraphOverlayTargetGraphIDs,
     type CanonSourceKind,
+    type GraphOverlayActivationState,
+    type GraphOverlaySourcePolicy,
 } from './GraphOverlayConfig';
+import { TAXONOMY_IMPORT_SAMPLER_STRATEGY } from './CanonProposalOverrule';
 
 const CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const EDGES_ENTITY = 'MJ: Graph Edges';
@@ -107,6 +111,10 @@ export interface PendingProposalSourceRef {
 /** Input to {@link ResolveProposalSourceFactsOrThrow}. */
 export interface ResolveProposalSourceFactsInput {
     readonly ProposalID?: string | null;
+    readonly SamplerStrategy?: string | null;
+    /** Forces strict taxonomy overlay validation (enabled GraphOverlay and matching target graph) regardless of SamplerStrategy (1355). */
+    readonly RequireStrictTaxonomyBacking?: boolean;
+    readonly TargetGraphID?: string | null;
     readonly AppliedGraphConceptID?: string | null;
     readonly AppliedGraphEdgeID?: string | null;
     readonly PendingSources?: readonly PendingProposalSourceRef[] | null;
@@ -129,6 +137,10 @@ export interface ResolvedProposalSourceFacts {
     readonly DerivedDistinctUserCount: number;
     readonly EvidenceSourceCount: number;
     readonly SourcesVerifiedFromDb: boolean;
+    /** Authoritative persisted `SamplerStrategy` loaded when `ProposalID` is provided. */
+    readonly PersistedSamplerStrategy: string | null;
+    /** Authoritative persisted `SourceTrustCeiling` loaded when `ProposalID` is provided. */
+    readonly PersistedSourceTrustCeiling: CanonScorerSourceTrustCeiling | null;
     /** True ONLY when a persisted proposal's server-locked ApprovalRequestID links to a Canon Source Retraction Review request (Finding 695). */
     readonly IsVerifiedSourceRetractionProposal: boolean;
     /** Authoritative derived trust tier per `PendingSources` index for `TrustTierAtSnapshot` stamping (Finding 657). */
@@ -558,7 +570,7 @@ async function resolveProposerUserFromBatch(
 
 type PersistedProposalMeta = Pick<
     MJAIAgentLearningCycleProposalEntity,
-    'ID' | 'UserID' | 'SamplerStrategy' | 'ProposalType' | 'ApprovalRequestID'
+    'ID' | 'UserID' | 'SamplerStrategy' | 'ProposalType' | 'ApprovalRequestID' | 'SourceTrustCeiling'
 >;
 
 async function collectStage1RefsAndProposerOrThrow(
@@ -596,7 +608,7 @@ async function collectStage1RefsAndProposerOrThrow(
             key: 'persistedProposal',
             params: {
                 EntityName: PROPOSAL_LEDGER_ENTITY,
-                Fields: ['ID', 'UserID', 'SamplerStrategy', 'ProposalType', 'ApprovalRequestID'],
+                Fields: ['ID', 'UserID', 'SamplerStrategy', 'ProposalType', 'ApprovalRequestID', 'SourceTrustCeiling'],
                 ExtraFilter: `[ID] = '${EscapeSQLString(trimmedProposalId)}'`,
                 MaxRows: 1,
                 SkipTotalRowCount: true,
@@ -958,10 +970,60 @@ interface ContentSourceResolutionResult {
     readonly ItemTrustMap: UUIDMap<CanonScorerSourceTrustCeiling>;
 }
 
+interface AuthorizedContentSourceEntry {
+    readonly Policy: GraphOverlaySourcePolicy;
+    readonly ActivationState: GraphOverlayActivationState;
+    readonly TargetGraphIDs: readonly string[];
+}
+
+function resolveConsistentMultiSourceAuthorityTier(
+    tiers: ReadonlyArray<{ readonly ID: string | null; readonly Name: string | null }>,
+): { readonly ID: string | null; readonly Name: string | null } {
+    if (tiers.length === 0) {
+        return { ID: null, Name: null };
+    }
+    const distinctIds = new UUIDSet();
+    const distinctNamesLower = new Set<string>();
+    let firstId: string | null = null;
+    let firstName: string | null = null;
+    let hasIdOnlyEntry = false;
+    let hasNameOnlyEntry = false;
+    let hasBothMatchingEntry = false;
+
+    for (const entry of tiers) {
+        const cleanId = entry.ID?.trim() || null;
+        const cleanName = entry.Name?.trim() || null;
+        if (cleanId) {
+            distinctIds.Add(cleanId);
+            firstId = firstId ?? cleanId;
+        }
+        if (cleanName) {
+            distinctNamesLower.add(cleanName.toLowerCase());
+            firstName = firstName ?? cleanName;
+        }
+        if (cleanId && cleanName) {
+            hasBothMatchingEntry = true;
+        } else if (cleanId) {
+            hasIdOnlyEntry = true;
+        } else if (cleanName) {
+            hasNameOnlyEntry = true;
+        }
+    }
+
+    // Q3: Fail closed cleanly whenever distinct Content Sources disagree on authority tier or mix
+    // uncorrelatable ID-only / Name-only declarations so a human approver assigns the tier explicitly.
+    if (distinctIds.Size > 1 || distinctNamesLower.size > 1 || (hasIdOnlyEntry && hasNameOnlyEntry && !hasBothMatchingEntry)) {
+        return { ID: null, Name: null };
+    }
+    return { ID: firstId, Name: firstName };
+}
+
 async function resolveContentSourcesFromStage2OrThrow(
     buckets: SourceBuckets,
     readable: ReadabilitySets,
     stage2Batch: Map<string, readonly Record<string, unknown>[]>,
+    targetGraphId: string | null,
+    requireEnabledOverlayForDocBacking: boolean,
     readUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<ContentSourceResolutionResult> {
@@ -984,7 +1046,9 @@ async function resolveContentSourcesFromStage2OrThrow(
             trustTiers.push('Untrusted External');
             continue;
         }
-        readableDocCount++;
+        if (!requireEnabledOverlayForDocBacking) {
+            readableDocCount++;
+        }
         if (row.ContentItemID?.trim()) {
             const itemId = row.ContentItemID.trim();
             chunkToItem.Set(chunkId, itemId);
@@ -1020,7 +1084,9 @@ async function resolveContentSourcesFromStage2OrThrow(
             trustTiers.push('Untrusted External');
             continue;
         }
-        readableDocCount++;
+        if (!requireEnabledOverlayForDocBacking) {
+            readableDocCount++;
+        }
         if (row.ContentSourceID?.trim()) {
             contentSourceIds.Add(row.ContentSourceID.trim());
         } else {
@@ -1035,14 +1101,24 @@ async function resolveContentSourcesFromStage2OrThrow(
         }
     }
 
-    const csPolicyById = new UUIDMap<ReturnType<typeof ResolveGraphOverlaySourcePolicy>>();
+    const csEntryById = new UUIDMap<AuthorizedContentSourceEntry>();
     if (contentSourceIds.Size > 0 && provider.EntityByName?.(CONTENT_SOURCES_ENTITY)) {
         const csSpecs: Array<{ readonly key: string; readonly params: RunViewParams }> = [];
-        pushChunkedIdSpecs(csSpecs, 'contentSources', CONTENT_SOURCES_ENTITY, ['ID', 'Configuration'], contentSourceIds);
+        const csFields = requireEnabledOverlayForDocBacking ? ['ID', 'GraphID', 'Configuration'] : ['ID', 'Configuration'];
+        pushChunkedIdSpecs(csSpecs, 'contentSources', CONTENT_SOURCES_ENTITY, csFields, contentSourceIds);
         const csBatch = await runBatchedViewsOrThrow(csSpecs, readUser, provider);
-        for (const cs of collectChunkedBatchRows<Pick<MJContentSourceEntity, 'ID' | 'Configuration'>>(csBatch, 'contentSources')) {
+        for (const cs of collectChunkedBatchRows<Pick<MJContentSourceEntity, 'ID' | 'GraphID' | 'Configuration'>>(csBatch, 'contentSources')) {
             if (cs.ID) {
-                csPolicyById.Set(cs.ID, ResolveGraphOverlaySourcePolicy(cs.Configuration));
+                csEntryById.Set(cs.ID, {
+                    Policy: ResolveGraphOverlaySourcePolicy(
+                        cs.Configuration,
+                        requireEnabledOverlayForDocBacking ? targetGraphId : null,
+                    ),
+                    ActivationState: ResolveGraphOverlayActivationState(cs.Configuration),
+                    TargetGraphIDs: requireEnabledOverlayForDocBacking
+                        ? ResolveGraphOverlayTargetGraphIDs(cs.GraphID, cs.Configuration)
+                        : [],
+                });
             }
         }
     }
@@ -1050,14 +1126,38 @@ async function resolveContentSourcesFromStage2OrThrow(
     let strictestKind: CanonSourceKind | null = null;
     let approverUserId: string | null = null;
     let approverRoleId: string | null = null;
-    let authorityTierId: string | null = null;
-    let authorityTierName: string | null = null;
+    let legacyAuthorityTierId: string | null = null;
+    let legacyAuthorityTierName: string | null = null;
+    const observedTiers: Array<{ readonly ID: string | null; readonly Name: string | null }> = [];
+    const normTargetGraphId = targetGraphId?.trim() || null;
 
     const recordPolicy = (csId: string | null | undefined): CanonScorerSourceTrustCeiling => {
-        const policy = csId ? csPolicyById.Get(csId) : undefined;
-        if (!policy) {
+        const entry = csId ? csEntryById.Get(csId) : undefined;
+        if (!entry) {
             return 'Untrusted External';
         }
+        if (requireEnabledOverlayForDocBacking) {
+            // Q3/Q4 strictness gated to Taxonomy Import only (pipeline & ProcessDocumentation keep pre-existing D61 policy):
+            // 1. Cross-graph Content Sources do not grant backing or tier in an unlisted target graph.
+            // 2. Disabled, invalid, or unconfigured GraphOverlay Content Sources stay Untrusted External with 0 doc backing.
+            // 3. Disagreement across multiple Content Sources clears SourceAuthorityTierID to null.
+            if (
+                normTargetGraphId &&
+                entry.TargetGraphIDs.length > 0 &&
+                !entry.TargetGraphIDs.some((gid) => UUIDsEqual(gid, normTargetGraphId))
+            ) {
+                return 'Untrusted External';
+            }
+            if (
+                entry.ActivationState === 'disabled' ||
+                entry.ActivationState === 'invalid' ||
+                entry.ActivationState === 'unconfigured'
+            ) {
+                return 'Untrusted External';
+            }
+            readableDocCount++;
+        }
+        const policy = entry.Policy;
         if (
             policy.SourceKind &&
             (!strictestKind || SOURCE_KIND_STRICTNESS[policy.SourceKind] > SOURCE_KIND_STRICTNESS[strictestKind])
@@ -1070,11 +1170,17 @@ async function resolveContentSourcesFromStage2OrThrow(
         if (!approverRoleId && policy.SourceApproverRoleID) {
             approverRoleId = policy.SourceApproverRoleID;
         }
-        if (!authorityTierId && policy.AuthorityTierID) {
-            authorityTierId = policy.AuthorityTierID;
-        }
-        if (!authorityTierName && policy.AuthorityTier) {
-            authorityTierName = policy.AuthorityTier;
+        if (requireEnabledOverlayForDocBacking) {
+            if (policy.AuthorityTierID || policy.AuthorityTier) {
+                observedTiers.push({ ID: policy.AuthorityTierID, Name: policy.AuthorityTier });
+            }
+        } else {
+            if (!legacyAuthorityTierId && policy.AuthorityTierID) {
+                legacyAuthorityTierId = policy.AuthorityTierID;
+            }
+            if (!legacyAuthorityTierName && policy.AuthorityTier) {
+                legacyAuthorityTierName = policy.AuthorityTier;
+            }
         }
         return deriveContentSourceTrustTier(policy);
     };
@@ -1092,13 +1198,17 @@ async function resolveContentSourcesFromStage2OrThrow(
         }
     }
 
+    const resolvedTier = requireEnabledOverlayForDocBacking
+        ? resolveConsistentMultiSourceAuthorityTier(observedTiers)
+        : { ID: legacyAuthorityTierId, Name: legacyAuthorityTierName };
+
     return {
         HasReadableDocumentSource: readableDocCount > 0,
         ExplicitSourceKind: strictestKind,
         SourceApproverUserID: approverUserId,
         SourceApproverRoleID: approverRoleId,
-        SourceAuthorityTierID: authorityTierId,
-        SourceAuthorityTierName: authorityTierName,
+        SourceAuthorityTierID: resolvedTier.ID,
+        SourceAuthorityTierName: resolvedTier.Name,
         TrustTiers: trustTiers,
         ChunkTrustMap: chunkTrustMap,
         ItemTrustMap: itemTrustMap,
@@ -1335,11 +1445,18 @@ export async function ResolveProposalSourceFactsOrThrow(
             DerivedDistinctUserCount: 0,
             EvidenceSourceCount: buckets.evidenceSourceCount,
             SourcesVerifiedFromDb: false,
+            PersistedSamplerStrategy: null,
+            PersistedSourceTrustCeiling: null,
             IsVerifiedSourceRetractionProposal: false,
             DerivedTrustTierByPendingIndex: new Map(),
         };
     }
 
+    const effectiveSamplerStrategy = persistedProposal?.SamplerStrategy ?? input.SamplerStrategy ?? null;
+    const requireEnabledOverlayForDocBacking =
+        Boolean(input.RequireStrictTaxonomyBacking) || effectiveSamplerStrategy === TAXONOMY_IMPORT_SAMPLER_STRATEGY;
+    const overlayMemoFlag = requireEnabledOverlayForDocBacking ? 'reqOverlay1' : 'reqOverlay0';
+    const normTargetGraph = input.TargetGraphID?.trim() ? NormalizeUUID(input.TargetGraphID.trim()) : '';
     const activeExtractionMemo = !input.ProposalID?.trim() ? GetActiveCanonExtractionReadMemo() : null;
     const providerPrefix = activeExtractionMemo ? GetExtractionMemoProviderPrefix(provider) : '';
     const isPurePendingDocSources =
@@ -1356,7 +1473,7 @@ export async function ResolveProposalSourceFactsOrThrow(
         !buckets.hasEmployeeStatementSource;
     const docMemoKey =
         isPurePendingDocSources && activeExtractionMemo && proposerUser?.ID
-            ? `${providerPrefix}${NormalizeUUID(proposerUser.ID)}|${(input.PendingSources ?? [])
+            ? `${providerPrefix}${overlayMemoFlag}|${normTargetGraph}|${NormalizeUUID(proposerUser.ID)}|${(input.PendingSources ?? [])
                   .map((s) => `${s.Kind}:${s.EntityID ?? ''}:${s.RecordID ?? ''}`)
                   .join(',')}`
             : null;
@@ -1371,7 +1488,7 @@ export async function ResolveProposalSourceFactsOrThrow(
         activeExtractionMemo &&
         proposerUser?.ID &&
         (buckets.contentChunkIds.Size > 0 || buckets.contentItemIds.Size > 0)
-            ? `${providerPrefix}${NormalizeUUID(proposerUser.ID)}|c:${Array.from(buckets.contentChunkIds).map(NormalizeUUID).sort().join(',')}|i:${Array.from(buckets.contentItemIds).map(NormalizeUUID).sort().join(',')}`
+            ? `${providerPrefix}${overlayMemoFlag}|${normTargetGraph}|${NormalizeUUID(proposerUser.ID)}|c:${Array.from(buckets.contentChunkIds).map(NormalizeUUID).sort().join(',')}|i:${Array.from(buckets.contentItemIds).map(NormalizeUUID).sort().join(',')}`
             : null;
     const cachedContentResult =
         contentMemoKey && activeExtractionMemo
@@ -1395,6 +1512,8 @@ export async function ResolveProposalSourceFactsOrThrow(
             buckets,
             readable,
             stage2Batch,
+            input.TargetGraphID?.trim() || null,
+            requireEnabledOverlayForDocBacking,
             readUser,
             provider,
         ));
@@ -1464,6 +1583,8 @@ export async function ResolveProposalSourceFactsOrThrow(
         DerivedDistinctUserCount: humanAuthors.Size,
         EvidenceSourceCount: buckets.evidenceSourceCount,
         SourcesVerifiedFromDb: true,
+        PersistedSamplerStrategy: persistedProposal?.SamplerStrategy ?? null,
+        PersistedSourceTrustCeiling: persistedProposal?.SourceTrustCeiling ?? null,
         IsVerifiedSourceRetractionProposal: isVerifiedSourceRetractionProposal,
         DerivedTrustTierByPendingIndex: buildPendingSourceTrustMap(buckets, contentResult, directResult),
     };

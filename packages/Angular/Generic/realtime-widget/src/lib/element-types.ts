@@ -1,5 +1,6 @@
-import type { JSONObject } from '@memberjunction/ai';
-import type { IRealtimeSessionLauncher } from '@memberjunction/realtime-runtime';
+import type { JSONObject, RealtimeOutputMode } from '@memberjunction/ai';
+import type { RealtimeToolPolicy } from '@memberjunction/ai-core-plus';
+import type { INotetakerAudioTap, IRealtimeSessionLauncher } from '@memberjunction/realtime-runtime';
 import type { WidgetChannelClass, WidgetChannelResult } from './session/widget-controller';
 import type { WidgetChrome, WidgetEventDetailMap, WidgetPerception, WidgetPreload, WidgetThemeMode } from './types';
 
@@ -58,6 +59,34 @@ export interface RealtimeWidgetElement extends HTMLElement {
   preload: WidgetPreload | string | null;
   /** `session-url` — where the call code is, when it is not beside this script. */
   sessionUrl: string | null;
+
+  /** Granular chrome overrides (kebab-case attributes mirror camelCase properties). */
+  compact: boolean | string | undefined;
+  allowTextReveal: boolean | string | undefined;
+  allowTyping: boolean | string | undefined;
+  showHeader: boolean | string | undefined;
+  showOrb: boolean | string | undefined;
+  showTranscript: boolean | string | undefined;
+  showComposer: boolean | string | undefined;
+  showChannelTabs: boolean | string | undefined;
+  showCaptionsControl: boolean | string | undefined;
+  showDensityPicker: boolean | string | undefined;
+  showMinimize: boolean | string | undefined;
+  showEnd: boolean | string | undefined;
+  showSurfacePanel: boolean | string | undefined;
+  showChannels: boolean | string | undefined;
+  showActivityRail: boolean | string | undefined;
+  showDevLinks: boolean | string | undefined;
+  allowResize: boolean | string | undefined;
+
+  /** Session narrowing & context overrides. */
+  outputMode: RealtimeOutputMode | string | null;
+  toolPolicy: RealtimeToolPolicy | string | null;
+  allowedChannels: string[] | string | null;
+  excludedChannels: string[] | string | null;
+  externalAudioTap: INotetakerAudioTap | null;
+  preferredModelId: string | null;
+  agentIds: string[] | string | null;
 
   /** Starts the call (the consent gate first, when required). */
   start(): Promise<void>;

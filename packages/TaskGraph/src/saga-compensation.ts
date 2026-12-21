@@ -40,6 +40,7 @@ export type SagaExecutionState =
  * it; on a compensation task, the policy for its own failure.
  */
 export interface TaskCompensationStepMetadata {
+    compensateOnFailedStart?: boolean;
     /** The `MJ: Actions` ID of the compensation action. */
     compensationActionId?: string;
     /** The compensation action's name, resolved to `compensationActionId` at submit or dispatch time. */
@@ -132,6 +133,7 @@ export function CompensationFromSpec(spec: ActionCompensationSpec | undefined): 
         ...(asNonEmptyString(spec.compensationActionName) ? { compensationActionName: spec.compensationActionName } : {}),
         ...(inputMapping !== undefined ? { inputMapping } : {}),
         ...(spec.onCompensationFailure ? { onCompensationFailure: spec.onCompensationFailure } : {}),
+        ...(spec.compensateOnFailedStart === true ? { compensateOnFailedStart: true } : {}),
         ...(typeof spec.isIdempotent === 'boolean' ? { isIdempotent: spec.isIdempotent } : {}),
         ...(retryCount !== undefined ? { retryCount } : {}),
     };
@@ -154,6 +156,7 @@ export function ReadTaskCompensationMetadata(configurationJson: string | null | 
             ...(asNonEmptyString(comp.compensationActionName) ? { compensationActionName: asNonEmptyString(comp.compensationActionName) } : {}),
             ...(inputMapping !== undefined ? { inputMapping } : {}),
             ...(onFailure ? { onCompensationFailure: onFailure } : {}),
+            ...(comp.compensateOnFailedStart === true ? { compensateOnFailedStart: true } : {}),
             ...(typeof comp.isIdempotent === 'boolean' ? { isIdempotent: comp.isIdempotent } : {}),
             ...(retryCount !== undefined ? { retryCount } : {}),
         };
@@ -163,6 +166,16 @@ export function ReadTaskCompensationMetadata(configurationJson: string | null | 
 }
 
 /** True for a task that undoes another (a compensation task, or the Human step escalating a failed one). */
+export function IsFinallyAction(row: Pick<MJTaskEntity, 'Configuration' | 'StepType'>): boolean {
+    if (row.StepType !== 'Action' || !row.Configuration) return false;
+    try {
+        const config: { isFinallyStep?: boolean } = JSON.parse(row.Configuration);
+        return config?.isFinallyStep === true;
+    } catch {
+        return false;
+    }
+}
+
 export function IsCompensationTask(row: Pick<MJTaskEntity, 'CompensatesTaskID'>): boolean {
     return !!row.CompensatesTaskID;
 }
@@ -182,11 +195,13 @@ export function SelectTasksToCompensate<T extends SagaTaskRow>(
     const depthByTask = computeTopologicalDepthByTaskId(tasks, dependencies);
     const candidates: Array<CompensationPlanEntry<T> & { Rank: number; CompletedAtMs: number }> = [];
     for (const row of tasks) {
-        if (row.Status !== 'Complete' || IsCompensationTask(row) || !row.ActionID) continue;
+        if (IsCompensationTask(row) || IsFinallyAction(row) || !row.ActionID) continue;
+        const override = ReadTaskCompensationMetadata(row.Configuration);
+        if (row.Status !== 'Complete' && !(row.Status === 'Failed' && override?.compensateOnFailedStart)) continue;
         if (row.StepType && row.StepType !== 'Action') continue;
         const compensation = MergeActionCompensationSpecs(
             actionDefaults.Get(row.ActionID),
-            ReadTaskCompensationMetadata(row.Configuration),
+            override,
         );
         if (!compensation) continue;
         const sequence = readSequenceFromConfiguration(row.Configuration);

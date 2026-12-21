@@ -512,6 +512,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
 
   private destroy$ = new Subject<void>();
   private artifactLoadToken = 0;
+  private versionSelectionToken = 0;
 
   public Artifact: MJArtifactEntity | null = null;
 
@@ -530,6 +531,12 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
    * conversation scope it lists only the versions on the path.
    */
   private artifactVersionIds: string[] = [];
+
+  /** The live room follows the newest artifact version, even when it is on another conversation branch. */
+  public get IsHistoricalVersion(): boolean {
+    const latestId = this.artifactVersionIds[0] ?? this.AllVersions[0]?.ID;
+    return !!latestId && !!this.artifactVersion?.ID && !UUIDsEqual(this.artifactVersion.ID, latestId);
+  }
 
   /** @deprecated Use {@link AllVersions}. */
   public get allVersions(): MJArtifactVersionEntity[] {
@@ -959,25 +966,8 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
   private async switchToVersionNumber(newVersionNumber: number): Promise<void> {
     // Check if we have metadata for this version (AllVersions has lightweight metadata)
     const targetVersion = this.AllVersions.find(v => v.VersionNumber === newVersionNumber);
-    if (targetVersion) {
-      this.SelectedVersionNumber = (targetVersion.VersionNumber as number) || 1;
-      this.ScopeNotice = null;
-
-      // Load full content for the selected version
-      const fullVersion = await this.loadVersionContent(targetVersion.ID);
-      if (fullVersion) {
-        this.artifactVersion = fullVersion;
-        this.JsonContent = this.formatJSON(fullVersion.Content || '{}');
-      }
-
-      // Load attributes and collection data in parallel
-      await Promise.all([
-        this.loadVersionAttributes(),
-        this.loadCollectionAssociations(),
-        this.loadLinksData()
-      ]);
-
-      this.cdr.detectChanges();
+    if (targetVersion && !this.isLoading) {
+      await this.SelectVersion(targetVersion);
     } else {
       // Need to reload to get this version (shouldn't normally happen)
       await this.loadArtifact(newVersionNumber);
@@ -985,6 +975,8 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
   }
 
   ngOnDestroy() {
+    this.artifactLoadToken++;
+    this.versionSelectionToken++;
     this.destroy$.next();
     this.destroy$.complete();
   }
@@ -994,6 +986,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
   }
 
   private clearLoadedArtifactState(): void {
+    this.versionSelectionToken++;
     this.Artifact = null;
     this.artifactVersion = null;
     this.AllVersions = [];
@@ -1213,9 +1206,24 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
 
       const md = this.ProviderToUse;
 
-      // Load artifact — assign to local first to avoid mid-cycle icon flicker
-      const artifactEntity = await md.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', this.CurrentUser);
-      const loaded = await artifactEntity.Load(artifactId);
+      // Overlap artifact entity Load with version list + optional scope RunViews (all need only artifactId/scope).
+      const scope = this.activeScope;
+      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+      const versionQueries: RunViewParams[] = [this.buildVersionListQuery(artifactId)];
+      if (scope) {
+        versionQueries.push(ConversationEngine.BuildScopedDetailIdsQuery(scope));
+      }
+
+      const loadArtifactEntity = async (): Promise<{ entity: MJArtifactEntity; loaded: boolean }> => {
+        const entity = await md.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', this.CurrentUser);
+        const entityLoaded = await entity.Load(artifactId);
+        return { entity, loaded: entityLoaded };
+      };
+
+      const [{ entity: artifactEntity, loaded }, [versionsResult, scopedDetailsResult]] = await Promise.all([
+        loadArtifactEntity(),
+        rv.RunViews<ArtifactVersionListRow>(versionQueries, this.CurrentUser),
+      ]);
       if (!isCurrentLoad()) {
         return;
       }
@@ -1224,17 +1232,6 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
         this.error = 'Access denied or artifact unavailable: you do not have permission to view this artifact.';
         return;
       }
-
-      // Version metadata first (lightweight — no Content field; loaded on-demand for the selected
-      // version). With a scope, batch-load scoped MJ: Conversation Details IDs via first-class RunView
-      // in the same round trip so scope filtering never emits a vwConversationDetails subquery.
-      const scope = this.activeScope;
-      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-      const versionQueries: RunViewParams[] = [this.buildVersionListQuery(artifactId)];
-      if (scope) {
-        versionQueries.push(ConversationEngine.BuildScopedDetailIdsQuery(scope));
-      }
-      const [versionsResult, scopedDetailsResult] = await rv.RunViews<ArtifactVersionListRow>(versionQueries, this.CurrentUser);
       if (!isCurrentLoad()) {
         return;
       }
@@ -1310,18 +1307,17 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
         return;
       }
 
-      // PERF: Process collection and links data in parallel (uses already-fetched batch data)
+      // PERF: Process collection/links associations and load selected version attributes in parallel
       await Promise.all([
         this.processCollectionAssociations(collectionsResult, artifactId, loadToken),
-        this.processLinksData(collectionsResult, convDetailResult, artifactId, loadToken)
+        this.processLinksData(collectionsResult, convDetailResult, artifactId, loadToken),
+        this.loadVersionAttributes(artifactId, loadToken),
       ]);
       if (!isCurrentLoad()) {
         return;
       }
-
-      // Load version attributes (depends on selected version being set)
-      await this.loadVersionAttributes(artifactId, loadToken);
-      if (isCurrentLoad() && this.ShowLivingReportControls) {
+      this.setActiveTabToFirstAvailable();
+      if (this.ShowLivingReportControls) {
         void this.loadLivingReportSchedule(artifactId, loadToken);
       }
     } catch (err) {
@@ -1419,14 +1415,15 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
   }
 
   private async loadVersionAttributes(artifactId: string = this.artifactId, loadToken: number = this.artifactLoadToken): Promise<void> {
-    const isCurrentLoad = () => this.isCurrentArtifactLoad(artifactId, loadToken);
-    if (!this.artifactVersion) return;
+    const version = this.artifactVersion;
+    const isCurrentLoad = () => this.isCurrentArtifactLoad(artifactId, loadToken) && this.artifactVersion === version;
+    if (!version) return;
 
     try {
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
       const result = await rv.RunView<MJArtifactVersionAttributeEntity>({
         EntityName: 'MJ: Artifact Version Attributes',
-        ExtraFilter: `ArtifactVersionID='${this.artifactVersion.ID}'`,
+        ExtraFilter: `ArtifactVersionID='${version.ID}'`,
         ResultType: 'simple'
       }, this.CurrentUser);
       if (!isCurrentLoad()) {
@@ -1738,7 +1735,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
    * inline-editable viewer plugin emits `ContentCommitted`.
    */
   public async OnPluginContentCommitted(serializedContent: string): Promise<void> {
-    if (!this.Artifact || !this.CurrentUser || !this.canEdit) {
+    if (!this.Artifact || !this.CurrentUser || !this.canEdit || this.IsHistoricalVersion) {
       return;
     }
     try {
@@ -1748,7 +1745,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
 
       // Check whether the plugin itself already saved the new version row in the database, plus
       // the unscoped MAX(VersionNumber) so nextVersionNum never collides with another branch's version.
-      const [{ visibleVersions }, unscopedMaxCheck] = await Promise.all([
+      const [{ allVersions, visibleVersions }, unscopedMaxCheck] = await Promise.all([
         this.loadScopedVersionSnapshot(this.Artifact.ID, scope),
         rv.RunView<{ ID: string; VersionNumber: number }>(
           {
@@ -1774,6 +1771,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
         const newestInDb = visibleVersions[0];
         if ((newestInDb.VersionNumber || 0) > currentMaxVersion) {
           this.AllVersions = visibleVersions;
+          this.artifactVersionIds = versionIdsOf(allVersions);
           this.applyVersionScope(this.activeScope);
           const fullNewest = newestInDb.ID ? await this.loadVersionContent(newestInDb.ID) : null;
           const activeVer = fullNewest ?? newestInDb;
@@ -1837,6 +1835,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
         this.artifactVersion = newVer;
         this.SelectedVersionNumber = nextVersionNum;
         this.AllVersions = [newVer, ...this.AllVersions];
+        this.artifactVersionIds.unshift(newVer.ID);
         this.JsonContent = this.formatJSON(serializedContent);
         this.emitVersionSavedEvent(
           newVer.ID,
@@ -2148,17 +2147,23 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
   }
 
   async SelectVersion(version: MJArtifactVersionEntity): Promise<void> {
-    this.SelectedVersionNumber = (version.VersionNumber as number) || 1;
+    const selection = ++this.versionSelectionToken;
     this.ShowVersionDropdown = false;
     this.IsCompareMode = false;
-    this.ScopeNotice = null;
 
-    // Load full content for the selected version (allVersions only has metadata)
+    // Keep the label and the document together until the requested content is available.
     const fullVersion = await this.loadVersionContent(version.ID);
-    if (fullVersion) {
-      this.artifactVersion = fullVersion;
-      this.JsonContent = this.formatJSON(fullVersion.Content || '{}');
+    if (selection !== this.versionSelectionToken) return;
+    if (!fullVersion) {
+      this.notificationService.CreateSimpleNotification(`Could not load v${version.VersionNumber}.`, 'error');
+      return;
     }
+
+    this.ScopeNotice = null;
+    this.SelectedVersionNumber = fullVersion.VersionNumber || 1;
+    this.artifactVersion = fullVersion;
+    this.JsonContent = this.formatJSON(fullVersion.Content || '{}');
+    this.cdr.detectChanges();
 
     // Load attributes and collection data in parallel
     await Promise.all([
@@ -2167,7 +2172,9 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
       this.loadLinksData()
     ]);
 
-    this.cdr.detectChanges();
+    if (selection === this.versionSelectionToken) {
+      this.cdr.detectChanges();
+    }
   }
 
   /** @deprecated Use {@link SelectVersion}. */
@@ -2406,6 +2413,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
             this.artifactVersion = restoredVer;
             this.SelectedVersionNumber = restoredVersionNum;
             this.AllVersions = [restoredVer, ...this.AllVersions.filter(v => !UUIDsEqual(v.ID, restoredVer.ID))];
+            this.artifactVersionIds.unshift(restoredVer.ID);
             this.applyVersionScope(this.activeScope);
             this.JsonContent = this.formatJSON(restoredVer.Content || '{}');
             this.IsCompareMode = false;
@@ -2486,6 +2494,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
         this.artifactVersion = restoredVer;
         this.SelectedVersionNumber = nextVersionNum;
         this.AllVersions = [restoredVer, ...this.AllVersions];
+        this.artifactVersionIds.unshift(restoredVer.ID);
         this.applyVersionScope(this.activeScope);
         this.JsonContent = this.formatJSON(restoredVer.Content || '{}');
         this.IsCompareMode = false;
@@ -2857,10 +2866,51 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
 
   /** True while an export is being prepared: the header button shows progress and ignores clicks. */
   IsExporting = false;
+  public IsTransferDialogOpen = false;
+  public TransferDialogMode: 'import' | 'export' = 'export';
+
+  /** True for collaborative Office/ODF-compatible artifact types that support lossless round-trip transfer. */
+  public get SupportsOfficeRoundTripTransfer(): boolean {
+    const typeName = this.artifact?.Type ?? '';
+    return typeName === 'Markdown Document' || typeName === 'Excel Spreadsheet' || typeName === 'Presentation';
+  }
+
+  /** Opens the drop-in lossless Office/ODF import or export dialog for this artifact. */
+  public OpenOfficeTransferDialog(mode: 'import' | 'export'): void {
+    this.TransferDialogMode = mode;
+    this.IsTransferDialogOpen = true;
+    this.cdr.detectChanges();
+  }
+
+  public async OnOfficeTransferCompleted(): Promise<void> {
+    if (this.TransferDialogMode === 'import' && this.artifactId) {
+      await this.loadArtifact();
+    }
+  }
 
   /** The export formats the loaded viewer offers. The header shows no Export button when empty. */
   get ExportOptions(): ArtifactExportOption[] {
-    return this.pluginViewer?.GetExportOptions() ?? [];
+    const base = this.pluginViewer?.GetExportOptions() ?? [];
+    if (!this.SupportsOfficeRoundTripTransfer || !this.artifactId) {
+      return base;
+    }
+    const roundTrip: ArtifactExportOption[] = [
+      {
+        Key: '__office_roundtrip_export__',
+        Label: 'Round-Trip Export (OpenXML / ODF)…',
+        Icon: 'fa-solid fa-file-shield',
+        Description: 'Lossless patch with comments & tracked changes',
+        Group: 'Lossless Transfer',
+      },
+      {
+        Key: '__office_roundtrip_import__',
+        Label: 'Import New Version (.docx/.xlsx/.pptx/.odt/.ods/.odp)…',
+        Icon: 'fa-solid fa-file-import',
+        Description: 'Update from Office or OpenDocument file',
+        Group: 'Lossless Transfer',
+      },
+    ];
+    return [...base, ...roundTrip];
   }
 
   /** True when the option at `index` starts a new group, so the menu shows the group's heading above it. */
@@ -2881,6 +2931,14 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
 
   /** Runs the chosen Export menu option through the viewer and tells the user if it fails. */
   async OnExport(option: ArtifactExportOption): Promise<void> {
+    if (option.Key === '__office_roundtrip_export__') {
+      this.OpenOfficeTransferDialog('export');
+      return;
+    }
+    if (option.Key === '__office_roundtrip_import__') {
+      this.OpenOfficeTransferDialog('import');
+      return;
+    }
     if (option.DisabledReason || this.IsExporting) {
       return;
     }
@@ -2917,6 +2975,19 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
    */
   OnOpenEntityRecord(event: {entityName: string; compositeKey: CompositeKey}): void {
     this.OpenEntityRecord.emit(event);
+  }
+
+  /**
+   * Handle opening a referenced `MJ: Queries` record from the unified SQL composition viewer.
+   */
+  public OnOpenQueryRecordFromSql(event: { queryId: string; queryName: string }): void {
+    if (!event?.queryId) {
+      return;
+    }
+    this.OpenEntityRecord.emit({
+      entityName: 'MJ: Queries',
+      compositeKey: CompositeKey.FromID(event.queryId),
+    });
   }
 
   /** True once the graph engine reports a graph that projects document relations. */

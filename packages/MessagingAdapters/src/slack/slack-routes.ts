@@ -15,6 +15,9 @@ import { RequestWithRawBody } from '../base/types.js';
 /** Maximum age of a valid Slack request (5 minutes in seconds). */
 const MAX_REQUEST_AGE_SECONDS = 300;
 
+/** A Slack signature header: `v0=` and the 64 hex characters of an HMAC-SHA256 digest. */
+const SLACK_SIGNATURE_PATTERN = /^v0=[0-9a-f]{64}$/;
+
 /**
  * Verify that a Slack webhook request is authentic using HMAC-SHA256.
  *
@@ -65,10 +68,10 @@ export function verifySlackSignature(req: Request, signingSecret: string): boole
 }
 
 /**
- * Check if a Slack request timestamp is too old (> 5 minutes).
+ * Check if a Slack request timestamp is more than 5 minutes from now, in the past or the future.
  *
  * @param timestamp - Unix timestamp string from `x-slack-request-timestamp` header.
- * @returns `true` if the request is older than 5 minutes.
+ * @returns `true` if the timestamp is more than 5 minutes from now.
  */
 function isRequestTooOld(timestamp: string): boolean {
     const requestTime = parseInt(timestamp, 10);
@@ -76,7 +79,21 @@ function isRequestTooOld(timestamp: string): boolean {
         return true;
     }
     const currentTime = Math.floor(Date.now() / 1000);
-    return (currentTime - requestTime) > MAX_REQUEST_AGE_SECONDS;
+    return Math.abs(currentTime - requestTime) > MAX_REQUEST_AGE_SECONDS;
+}
+
+/**
+ * True when the request has Slack signature headers of the right form (`v0=` and a SHA-256 hex
+ * digest, and a numeric timestamp) and the timestamp is within 5 minutes of now. It does not check
+ * the signature itself.
+ */
+export function IsWellFormedSlackRequest(req: Request): boolean {
+    const timestamp = req.headers['x-slack-request-timestamp'];
+    const signature = req.headers['x-slack-signature'];
+    if (typeof timestamp !== 'string' || typeof signature !== 'string') {
+        return false;
+    }
+    return /^\d+$/.test(timestamp) && SLACK_SIGNATURE_PATTERN.test(signature) && !isRequestTooOld(timestamp);
 }
 
 /**

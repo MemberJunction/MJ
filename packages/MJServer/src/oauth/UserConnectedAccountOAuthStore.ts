@@ -1,5 +1,6 @@
 import {
     type IMetadataProvider,
+    IsUniqueViolation,
     LogError,
     Metadata,
     RunView,
@@ -7,6 +8,7 @@ import {
     WellKnownUserSource,
 } from '@memberjunction/core';
 import {
+    AreScopesNonMailboxOnly,
     HasDelegatedAllowlistEntries,
     IsDelegatedEmailDomainAllowed,
     IsDelegatedTenantAllowed,
@@ -46,6 +48,7 @@ import {
     OAUTH_REPLAY_STORE_KEY,
 } from './connectedAccountCatalog.js';
 import { ConnectedAccountOAuthError } from './UserConnectedAccountOAuthHelpers.js';
+import { IsUniqueConstraintError } from '../generic/uniqueConstraint.js';
 
 export * from './connectedAccountCatalog.js';
 
@@ -100,8 +103,10 @@ export interface IUserConnectedAccountOAuthStore {
         Phase: 'start' | 'complete';
         ExternalEmail?: string | null;
         TenantId?: string | null;
+        RequestedScopes?: string | readonly string[] | null;
     }): Promise<ConnectPolicyCheckResult>;
     ConsumeOAuthNonce?(nonce: string, expiresAtMs: number): Promise<boolean>;
+    GetExistingGrantedScopes?(userId: string, typeId: string, accountId?: string | null): Promise<string | null>;
     UpsertConnectedAccountAndToken(
         input: PersistedConnectedAccountTokenInput
     ): Promise<{ ConnectedAccountId: string }>;
@@ -145,12 +150,6 @@ const RESERVED_TOKEN_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
     'id_token',
     'scope',
 ]);
-
-function isUniqueConstraintError(message: string): boolean {
-    return /unique key|unique constraint|duplicate key|cannot insert duplicate|duplicate entry|2627|2601|23505/i.test(
-        message
-    );
-}
 
 /**
  * Default database-backed store reading `MJ: User Connected Account Types` dynamically and
@@ -231,6 +230,47 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
         return Boolean(accountType && accountType.Status === 'Active' && accountType.IsEnabledForOrg);
     }
 
+    public async GetExistingGrantedScopes(
+        userId: string,
+        typeId: string,
+        accountId?: string | null
+    ): Promise<string | null> {
+        try {
+            const systemUser = await this.resolveSystemUser();
+            const rv = this.provider ? RunView.FromMetadataProvider(this.provider) : new RunView();
+            const filterParts = [
+                `UserID='${EscapeSQLString(userId)}'`,
+                `TypeID='${EscapeSQLString(typeId)}'`,
+                `Status <> 'Disconnected'`,
+            ];
+            if (accountId?.trim()) {
+                filterParts.push(`ID='${EscapeSQLString(accountId.trim())}'`);
+            }
+            const res = await rv.RunView<{ GrantedScopes?: string | null }>(
+                {
+                    EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
+                    ExtraFilter: filterParts.join(' AND '),
+                    Fields: ['GrantedScopes'],
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                systemUser
+            );
+            if (!res.Success || res.Results.length === 0) {
+                return null;
+            }
+            const raw = res.Results[0]?.GrantedScopes;
+            return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
+        } catch (error) {
+            LogError(
+                `[UserConnectedAccountOAuthStore] Non-fatal error reading existing GrantedScopes: ${RedactOAuthSecrets(
+                    error instanceof Error ? error.message : String(error)
+                )}`
+            );
+            return null;
+        }
+    }
+
     public async ConsumeOAuthNonce(nonce: string, expiresAtMs: number): Promise<boolean> {
         const globalStore = GetGlobalObjectStore();
         const replayStore = globalStore[OAUTH_REPLAY_STORE_KEY] as ConnectedAccountOAuthReplayStore | undefined;
@@ -256,6 +296,7 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
         Phase: 'start' | 'complete';
         ExternalEmail?: string | null;
         TenantId?: string | null;
+        RequestedScopes?: string | readonly string[] | null;
     }): Promise<ConnectPolicyCheckResult> {
         const accountType = params.AccountType ?? (await this.ResolveAccountType(params.Provider));
         if (!accountType || accountType.Status !== 'Active' || !accountType.IsEnabledForOrg) {
@@ -304,10 +345,13 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
         }
 
         const commRow = commRes.Results[0];
+        const mailboxScopeBlocked =
+            commRow.EnterpriseScopeMode === 'UtilityMailboxesOnly' &&
+            !AreScopesNonMailboxOnly(params.RequestedScopes);
         if (
             commRow.Status !== 'Active' ||
             commRow.AllowUserDelegatedOAuth !== true ||
-            commRow.EnterpriseScopeMode === 'UtilityMailboxesOnly'
+            mailboxScopeBlocked
         ) {
             return {
                 Allowed: false,
@@ -572,8 +616,8 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
                     IdentityChanged: initialMeta.IdentityChanged,
                 };
             }
-            const msg = initialAccount.LatestResult?.CompleteMessage ?? 'unknown error';
-            if (initialWasSaved || !isUniqueConstraintError(msg)) {
+            if (initialWasSaved || !IsUniqueViolation(initialAccount.LatestResult)) {
+                const msg = initialAccount.LatestResult?.CompleteMessage ?? 'unknown error';
                 throw new Error(`Failed to save MJ: User Connected Accounts: ${msg}`);
             }
         } catch (err) {
@@ -581,7 +625,7 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
                 throw err;
             }
             const msg = err instanceof Error ? err.message : String(err);
-            if (initialWasSaved || !isUniqueConstraintError(msg)) {
+            if (initialWasSaved || !IsUniqueConstraintError(msg)) {
                 throw err;
             }
         }
@@ -767,13 +811,13 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
             if (saved) {
                 return;
             }
-            const msg = initial.entity.LatestResult?.CompleteMessage ?? 'unknown error';
-            if (initial.isExisting || !isUniqueConstraintError(msg)) {
+            if (initial.isExisting || !IsUniqueViolation(initial.entity.LatestResult)) {
+                const msg = initial.entity.LatestResult?.CompleteMessage ?? 'unknown error';
                 throw new Error(`Failed to save MJ: User Connected Account Tokens: ${msg}`);
             }
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            if (initial.isExisting || !isUniqueConstraintError(msg)) {
+            if (initial.isExisting || !IsUniqueConstraintError(msg)) {
                 throw err;
             }
         }

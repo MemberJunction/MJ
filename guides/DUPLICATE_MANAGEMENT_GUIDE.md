@@ -286,9 +286,9 @@ by dropping those "ghost" matches at query time ([§5.4](#54-what-a-run-does)).
 Open **Knowledge Hub → Duplicates** (resource `DuplicateDetectionResource`, page title *Record
 Duplicates*).
 
-1. **Pick the entity document** in the header. The list shows every **Active** entity document as
-   *Name (Entity)* — including `Search` documents — so choose the `Record Duplicate` one. On first
-   load the page selects the document of the newest run it can show.
+1. **Pick the entity document** in the header. The list shows every **Active** entity document that
+   names a vector index or vector database, as *Name (Entity)* — including `Search` documents — so
+   choose the `Record Duplicate` one. On first load the page selects the document of the newest run it can show.
 2. **Adjust the thresholds** if you want. The **Potential Match** (30–99%) and **Absolute Match**
    (50–100%) sliders start at the document's values. ⚠️ When you run with values different from the
    document's, the page **saves them onto the entity document** — they are not one-off overrides, and
@@ -1094,8 +1094,8 @@ around in configuration.
   merge logs but leaves the matches' `MergeStatus`, `Action`, `MergedAt` and `RecordMergeLogID`
   untouched (and the run's `ApprovalStatus`), so the merged group stays on the board after the reload.
   Reject it, or start a new run, to clear it.
-- **Dashboard quirks.** The document picker lists every Active document, not only `Record Duplicate`
-  ones; the threshold sliders save onto the document rather than overriding one run; the read-only
+- **Dashboard quirks.** The document picker lists every Active document with a vector index or vector
+  database, not only `Record Duplicate` ones; the threshold sliders save onto the document rather than overriding one run; the read-only
   banner and disabled **Merge Records** button reflect `AllowRecordMerge` only after **Run Detection**
   has been clicked in the session (before that the server refuses the merge with an error toast); the
   `table` display mode the in-app agent can select has no layout, so the board is always a kanban;
@@ -1128,3 +1128,13 @@ around in configuration.
 Related guides: [Entity Search](ENTITY_SEARCH_GUIDE.md) (the other consumer of entity documents),
 [Field-Level Security](FIELD_LEVEL_SECURITY_GUIDE.md),
 [Remote Operations](REMOTE_OPERATIONS_GUIDE.md), [Content Segmentation](CONTENT_SEGMENTATION_GUIDE.md).
+
+---
+
+## Related Guides & Package References
+
+- [Vector Clustering Guide](CLUSTERING_GUIDE.md) — Clustering embeddings for near-duplicate grouping
+- [Canon & Semantic Graphs Guide](CANON_AND_SEMANTIC_GRAPHS_GUIDE.md) — Canonical entity resolution after merge
+- [Content Segmentation Guide](CONTENT_SEGMENTATION_GUIDE.md) — Embedding quality and chunking trade-offs
+- [`packages/AI/Vectors/Dupe/README.md`](../packages/AI/Vectors/Dupe/README.md) — Duplicate detection and scoring package
+- [`packages/AI/Vectors/Sync/README.md`](../packages/AI/Vectors/Sync/README.md) — Keeping vector indexes synchronized with entities

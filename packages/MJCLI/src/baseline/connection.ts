@@ -18,6 +18,7 @@ export interface DbConnectionOverrides {
   password?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
   encrypt?: boolean;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
   trustServerCertificate?: boolean;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
+  instanceName?: string;  // case-violation-ok-legacy-back-compat: optional SQL Server named instance matching mssql/MetadataSync config
 }
 
 export interface DbConnectionParams {
@@ -29,6 +30,7 @@ export interface DbConnectionParams {
   Database: string;
   encrypt?: boolean;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
   trustServerCertificate?: boolean;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
+  instanceName?: string;  // case-violation-ok-legacy-back-compat: optional SQL Server named instance matching mssql/MetadataSync config
 }
 
 export interface QueryRunner {
@@ -67,6 +69,7 @@ async function openMssql(params: DbConnectionParams): Promise<QueryRunner> {
     options: {
       encrypt: params.encrypt ?? false,
       trustServerCertificate: params.trustServerCertificate ?? true,
+      ...(params.instanceName ? { instanceName: params.instanceName } : {}),
       enableArithAbort: true,
     },
     requestTimeout: 600000,

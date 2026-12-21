@@ -103,6 +103,8 @@ export interface IWorkActivityHomeThreadPoster {
 export interface WorkActivityAttentionPassOptions {
     /** Optional list of user IDs to restrict this pass to; when omitted, all opted-in users are eligible. */
     UserIDs?: readonly string[];
+    /** Optional list of `WorkSurfaceType.Code` values to restrict this pass to (case-insensitive). */
+    SurfaceCodes?: readonly string[];
     MaxUsersPerRun?: number;
     MaxItemsPerSurface?: number;
     MaxPendingActivitiesPerUser?: number;
@@ -324,15 +326,21 @@ export async function RunWorkActivityAttentionPass(
 ): Promise<WorkActivityAttentionPassResult> {
     const now = options?.Now ?? new Date();
     const todayKey = FormatUtcDateKey(now);
-    const maxUsers = Math.max(1, Math.floor(options?.MaxUsersPerRun ?? DEFAULT_ATTENTION_PASS_MAX_USERS));
-    const maxPending = Math.max(
-        1,
-        Math.floor(options?.MaxPendingActivitiesPerUser ?? DEFAULT_MAX_PENDING_ACTIVITIES_PER_USER)
-    );
-    const maxDailyCostPerUser = Math.max(
-        0,
-        Number(options?.MaxDailyCostPerUserUSD ?? DEFAULT_MAX_DAILY_COST_PER_USER_USD)
-    );
+    const rawMaxUsers = Number(options?.MaxUsersPerRun);
+    const maxUsers = Number.isFinite(rawMaxUsers)
+        ? Math.max(1, Math.floor(rawMaxUsers))
+        : DEFAULT_ATTENTION_PASS_MAX_USERS;
+    const rawMaxPending = Number(options?.MaxPendingActivitiesPerUser);
+    const maxPending = Number.isFinite(rawMaxPending)
+        ? Math.max(1, Math.floor(rawMaxPending))
+        : DEFAULT_MAX_PENDING_ACTIVITIES_PER_USER;
+    // Fail closed to $0 if a caller passes a non-finite value (e.g. NaN) as MaxDailyCostPerUserUSD
+    const maxDailyCostPerUser =
+        options?.MaxDailyCostPerUserUSD === undefined || options?.MaxDailyCostPerUserUSD === null
+            ? DEFAULT_MAX_DAILY_COST_PER_USER_USD
+            : Number.isFinite(Number(options.MaxDailyCostPerUserUSD))
+              ? Math.max(0, Number(options.MaxDailyCostPerUserUSD))
+              : 0;
     const md =
         options?.Provider ??
         (schedulerContextUser?.OwningProvider as IMetadataProvider | undefined) ??
@@ -373,7 +381,14 @@ export async function RunWorkActivityAttentionPass(
         return result;
     }
     const surfaceById = new UUIDMap<MJWorkSurfaceTypeEntity>();
+    const allowedSurfaceCodes =
+        options?.SurfaceCodes && options.SurfaceCodes.length > 0
+            ? new Set(options.SurfaceCodes.map((c) => c.trim().toLowerCase()).filter(Boolean))
+            : null;
     for (const s of surfaceResult.Results) {
+        if (allowedSurfaceCodes && !allowedSurfaceCodes.has(s.Code.trim().toLowerCase())) {
+            continue;
+        }
         surfaceById.Set(s.ID, s);
     }
     if (surfaceById.Size === 0) {

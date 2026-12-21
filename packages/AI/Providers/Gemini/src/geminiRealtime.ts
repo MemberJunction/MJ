@@ -31,6 +31,8 @@ import {
     AsConfigRecord,
     ResolveRealtimeTiming,
     RenderRealtimeMemorySeed,
+    RenderRealtimeMemorySeedAsContextNote,
+    type RealtimeMemorySeed,
     RenderLateToolResultNote,
     type RealtimeClientTransport,
     type RealtimeReconnectContext,
@@ -66,7 +68,10 @@ import {
     type RealtimeVideoFrame,
     type RealtimeTurnCoverage,
     RealtimeDriverFactsOf,
+    IsRealtimeOutputMode,
     type RealtimeDriverFacts,
+    type RealtimeListenOnlyOptions,
+    type RealtimeOutputMode,
 } from '@memberjunction/ai';
 import {
     ResolveGeminiLiveProfile,
@@ -79,6 +84,7 @@ import {
     type GeminiLiveEndpoint,
     type GeminiLiveResolvedProfile,
 } from './geminiLiveProfiles';
+import { GeminiDuplexSession, MintGeminiDuplexSession } from './geminiDuplexSession';
 import { GeminiBridgedAvatarOutput } from './geminiBridgedAvatar';
 import { ResolveGeminiAvatarVideoBitrateBps } from './geminiAvatarVideoBitrate';
 import { MapGeminiActivityDetection } from './geminiActivityDetection';
@@ -257,6 +263,7 @@ export class GeminiRealtime extends BaseRealtimeModel {
     public static override readonly DriverFacts: Readonly<RealtimeDriverFacts> = {
         ProviderMaxSessionSeconds: 1800,
         SupportedTurnSettings: { Eagerness: 'approximate', SilenceDurationMs: 'exact', Threshold: 'approximate', Coverage: 'exact' },
+        SupportsTrueTextOnlyOutput: false,
     };
 
     /** Gemini Live caps each WebSocket connection at ~10 minutes (600 s). */
@@ -279,6 +286,15 @@ export class GeminiRealtime extends BaseRealtimeModel {
      */
     public override ClientSessionTrustsNativeResumption(transport: RealtimeClientTransport = 'direct'): boolean {
         return transport === 'relay' || this.Endpoint === 'enterprise';
+    }
+
+    /** Keep both Gemini protocols on the same MJ credential without sending it to the browser. */
+    private async mintDuplex(params: RealtimeSessionParams): Promise<ClientRealtimeSessionConfig> {
+        if (this.Endpoint !== 'developer') throw new Error('Gemini Live Duplex requires the Gemini Developer API');
+        const config = await MintGeminiDuplexSession(this.apiKey, params);
+        const avatar = this.AvatarStatusFor(params, {});
+        if (avatar) config.AvatarStatus = avatar;
+        return config;
     }
 
     private geminiClient: GoogleGenAI | null = null;
@@ -334,6 +350,10 @@ export class GeminiRealtime extends BaseRealtimeModel {
      * provider's frames and the MemberJunction realtime contract.
      */
     public async StartSession(params: RealtimeSessionParams): Promise<IRealtimeSession> {
+        if (ResolveGeminiLiveProfile(params.Model, this.Endpoint).UsesDuplexInteractions) {
+            const credentials = await this.mintDuplex(params);
+            return GeminiDuplexSession.Open(credentials, params.Tools ?? []);
+        }
         const config = this.BuildConnectConfig(this.withoutAvatarOnServer(params));
         // Resolved from the built config: on a model with deep-thinking facts, the thinking level it sends decides tool
         // legality and the idle signal.
@@ -421,6 +441,9 @@ export class GeminiRealtime extends BaseRealtimeModel {
      * @returns The minted {@link ClientRealtimeSessionConfig} the browser authenticates + applies.
      */
     public override async CreateClientSession(params: RealtimeSessionParams): Promise<ClientRealtimeSessionConfig> {
+        if (ResolveGeminiLiveProfile(params.Model, this.Endpoint).UsesDuplexInteractions) {
+            return this.mintDuplex(params);
+        }
         const resolvedTiming = ResolveRealtimeTiming({
             Config: params.Config,
             DriverDefaultConnectionSeconds: this.DefaultCallDurationSeconds,
@@ -463,6 +486,8 @@ export class GeminiRealtime extends BaseRealtimeModel {
             throw new Error('Gemini auth-token mint returned no token name');
         }
         const avatarStatus = this.AvatarStatusFor(params, config);
+        const effectiveOutputMode = GeminiRealtime.resolveEffectiveOutputMode(params);
+        const effectiveListenOnly = GeminiRealtime.resolveEffectiveListenOnly(params);
         return {
             Provider: 'gemini',
             Model: params.Model,
@@ -478,6 +503,8 @@ export class GeminiRealtime extends BaseRealtimeModel {
             ConnectionMaxSeconds: resolvedTiming.ConnectionMaxSeconds,
             ReconnectBufferSeconds: resolvedTiming.ReconnectBufferSeconds,
             TrustNativeResumption: resolvedTiming.TrustNativeResumption,
+            ...(effectiveOutputMode ? { OutputMode: effectiveOutputMode } : {}),
+            ...(effectiveListenOnly ? { ListenOnly: effectiveListenOnly } : {}),
         };
     }
 
@@ -501,6 +528,7 @@ export class GeminiRealtime extends BaseRealtimeModel {
                 idleSignal: profile.IdleSignal,
                 supportsScheduling: profile.Tooling.SupportsScheduling,
                 supportsBlocking: profile.Tooling.SupportsBlockingExecution,
+                ...(profile.UserOnlyHistory ? { userOnlyHistory: true } : {}),
                 // Per-model video legality travels with the mint so the browser driver never
                 // has to infer it from the model id. The client cannot import this profile
                 // table (@memberjunction/ai-realtime-client does not depend on the provider
@@ -862,9 +890,16 @@ export class GeminiRealtime extends BaseRealtimeModel {
             const rawBagCompression = cfg.contextWindowCompression;
             const disableAutoResponse = cfg.disableAutoResponse === true;
             delete cfg.disableAutoResponse;
+            delete cfg.outputMode;
+            delete cfg.listenOnly;
             delete cfg.tooling;
             delete cfg.toolBehavior;
             delete cfg.functionCallingBehavior;
+            if (ResolveGeminiLiveProfile(params.Model, this.Endpoint).UserOnlyHistory) {
+                // Live 1 refuses setup.history_config, even when supplied through a provider override.
+                delete cfg.historyConfig;
+                delete cfg.history_config;
+            }
             // Consume the driver-NEUTRAL `voice` key the same way: it is not a Gemini config field
             // (LiveConnectConfig has no `voice`), so spreading it raw sends nothing — the SDK's
             // config converter is a path allowlist and drops unknown keys silently. Gemini takes an
@@ -938,7 +973,77 @@ export class GeminiRealtime extends BaseRealtimeModel {
         this.applyModelLegality(config, params);
         GeminiRealtime.applyZeroDataRetention(config, params);
         this.applyAvatarOutput(config, params);
+        this.applyListenOnlyMode(config, params);
         return config;
+    }
+
+    /** Resolves effective output modality from `params.OutputMode` and `params.Config.outputMode` (monotonic). */
+    private static resolveEffectiveOutputMode(params: RealtimeSessionParams): RealtimeOutputMode | undefined {
+        const bag = AsConfigRecord(params.Config);
+        const bagMode = IsRealtimeOutputMode(bag?.['outputMode']) ? bag['outputMode'] : undefined;
+        if (params.OutputMode === 'listen-only' || bagMode === 'listen-only') {
+            return 'listen-only';
+        }
+        return params.OutputMode ?? bagMode;
+    }
+
+    /** Resolves listen-only turn cadence options from `params.ListenOnly` or `params.Config.listenOnly`. */
+    private static resolveEffectiveListenOnly(params: RealtimeSessionParams): RealtimeListenOnlyOptions | undefined {
+        if (params.ListenOnly) {
+            return params.ListenOnly;
+        }
+        const bag = AsConfigRecord(params.Config);
+        const raw = GeminiRealtime.readObject(bag?.['listenOnly']);
+        return raw ? (raw as RealtimeListenOnlyOptions) : undefined;
+    }
+
+    /**
+     * Applies `'listen-only'` modality legality on top of the built `LiveConnectConfig`:
+     * - Sets `responseModalities: [Modality.TEXT]` ONLY when the resolved model profile declares
+     *   `SupportsTextOnlyResponseModality === true`.
+     * - On native-audio models (`SupportsTextOnlyResponseModality === false`), keeps `[Modality.AUDIO]`
+     *   with `outputAudioTranscription` so Google never closes the WebSocket with error `1007`, while
+     *   `ClientConfig.OutputMode = 'listen-only'` silences playback locally.
+     * - Disables automatic activity detection unless `ListenOnly.TurnCadence === 'vad-silent'`.
+     */
+    private applyListenOnlyMode(config: LiveConnectConfig, params: RealtimeSessionParams): void {
+        const profile = ResolveGeminiLiveProfile(params.Model, this.Endpoint);
+        const outputMode = GeminiRealtime.resolveEffectiveOutputMode(params);
+
+        // Guard against raw config-bag `[Modality.TEXT]` on native-audio profiles (prevents WS 1007).
+        if (!profile.SupportsTextOnlyResponseModality && Array.isArray(config.responseModalities)) {
+            const hasTextOnly =
+                config.responseModalities.length === 1 &&
+                String(config.responseModalities[0]).toUpperCase() === String(Modality.TEXT).toUpperCase();
+            if (hasTextOnly) {
+                config.responseModalities = [Modality.AUDIO];
+                config.outputAudioTranscription = config.outputAudioTranscription ?? {};
+            }
+        }
+
+        if (outputMode !== 'listen-only') {
+            return;
+        }
+
+        // Listen-only never renders an avatar video track.
+        GeminiRealtime.removeVideoOutput(config, params.Model);
+
+        if (profile.SupportsTextOnlyResponseModality) {
+            config.responseModalities = [Modality.TEXT];
+            delete config.speechConfig;
+            delete config.outputAudioTranscription;
+        } else {
+            config.responseModalities = [Modality.AUDIO];
+            config.outputAudioTranscription = config.outputAudioTranscription ?? {};
+        }
+
+        const listenOnly = GeminiRealtime.resolveEffectiveListenOnly(params);
+        if (listenOnly?.TurnCadence !== 'vad-silent') {
+            config.realtimeInputConfig = {
+                ...(config.realtimeInputConfig ?? {}),
+                automaticActivityDetection: { disabled: true },
+            };
+        }
     }
 
     /**
@@ -1509,8 +1614,7 @@ class GeminiRealtimeSession extends BaseRealtimeSession {
 
     /** Accumulates in-flight thought text deltas until finalized on turn completion. */
     private pendingThoughtText = '';
-    private pendingUserTranscript = '';
-    private pendingAssistantTranscript = '';
+    private readonly pendingTranscripts: Record<RealtimeTranscript['Role'], string> = { user: '', assistant: '' };
 
     /** MIME types of model output this session dropped, so each is reported once. */
     private droppedOutputTypes = new Set<string>();
@@ -1704,15 +1808,16 @@ class GeminiRealtimeSession extends BaseRealtimeSession {
         return {
             ...this.driverFacts,
             CanReconfigureTurnMode: false,
-            // Proactive audio is permanently on for the 3.8 line: the model listens while speaking and decides
-            // for itself when to speak. A meeting-mode session (auto activity detection off) is turn-based.
-            FullDuplex: this.profile.ProactiveAudioAlwaysOn && !this.meetingMode,
+            // Live 1 still takes turns with proactive audio. Meeting mode always lets the host drive turns.
+            FullDuplex: (this.profile.FullDuplex ?? this.profile.ProactiveAudioAlwaysOn) && !this.meetingMode,
             SupportsDynamicToolSet: GeminiRealtime.SupportsDynamicToolSet,
             SupportedInboundTracks: inbound,
             MaxInboundVideoStreams: ResolveGeminiMaxInboundVideoStreams(this.profile),
             SupportedOutboundTracks: outbound,
             ProvidesThoughtSummaries: this.profile.SupportsThoughtSummaries,
             SupportsAsynchronousReasoning: !this.profile.Tooling.SupportsBlockingExecution,
+            SupportsTextOnlyOutput: this.profile.SupportsTextOnlyResponseModality,
+            SupportsSilentAudioMode: true,
             UsageBases: this.profile.SupportsInboundVideo ? ['tokens', 'seconds', 'frames'] : ['tokens', 'seconds'],
         };
     }
@@ -2031,20 +2136,30 @@ class GeminiRealtimeSession extends BaseRealtimeSession {
                 GeminiRealtimeSession.closeQuietly(previous);
             }
             if (!handle && context.ConversationSeed && context.ConversationSeed.Entries.length > 0) {
-                const seedTurns = RenderRealtimeMemorySeed(context.ConversationSeed);
-                if (seedTurns.length > 0) {
-                    const turns: Content[] = seedTurns.map((t) => ({
-                        role: t.Role,
-                        parts: t.Texts.map((text) => ({ text })),
-                    }));
-                    this.requireLive().sendClientContent({ turns, turnComplete: false });
-                    this.openClientTurn = true;
-                }
+                this.seedReconnectHistory(context.ConversationSeed);
             }
             this.handleResumed();
         } catch (error) {
             throw error;
         }
+    }
+
+    /** Keep the speaker labels in one user note on Bidi models that reject model-role turns. */
+    private seedReconnectHistory(seed: RealtimeMemorySeed): void {
+        if (this.profile.UserOnlyHistory) {
+            const note = RenderRealtimeMemorySeedAsContextNote(seed);
+            if (!note) {
+                return;
+            }
+            this.SeedInitialContext(note);
+        } else {
+            const turns: Content[] = RenderRealtimeMemorySeed(seed).map((turn) => ({
+                role: turn.Role,
+                parts: turn.Texts.map((text) => ({ text })),
+            }));
+            this.requireLive().sendClientContent({ turns, turnComplete: false });
+        }
+        this.openClientTurn = true;
     }
 
     /**
@@ -2330,16 +2445,21 @@ class GeminiRealtimeSession extends BaseRealtimeSession {
         }
     }
 
-    private flushPendingMemoryTranscripts(role?: 'user' | 'assistant'): void {
-        if ((!role || role === 'user') && this.pendingUserTranscript.trim().length > 0) {
-            const text = this.pendingUserTranscript;
-            this.pendingUserTranscript = '';
-            this.conversationMemory.Record({ Kind: 'user', Text: text });
+    private flushPendingMemoryTranscripts(): void {
+        this.flushTranscript('user');
+        this.flushTranscript('assistant');
+    }
+
+    /** Clear before notifying the host so a tool, turn end and close can all flush the same utterance safely. */
+    private flushTranscript(role: RealtimeTranscript['Role']): void {
+        const text = this.pendingTranscripts[role];
+        this.pendingTranscripts[role] = '';
+        if (!text.trim()) {
+            return;
         }
-        if ((!role || role === 'assistant') && this.pendingAssistantTranscript.trim().length > 0) {
-            const text = this.pendingAssistantTranscript;
-            this.pendingAssistantTranscript = '';
-            this.conversationMemory.Record({ Kind: 'assistant', Text: text });
+        this.conversationMemory.Record({ Kind: role, Text: text });
+        if (this.profile.FinalizeTranscriptsAtBoundary) {
+            this.transcriptHandler?.({ Role: role, Text: text, IsFinal: true });
         }
     }
 
@@ -2424,6 +2544,9 @@ class GeminiRealtimeSession extends BaseRealtimeSession {
         this.live?.close();
         this.live = null;
         this.avatarOutput?.Close(); // reports the avatar seconds generated and not yet reported, while the handler is set
+        if (this.profile.FinalizeTranscriptsAtBoundary) {
+            this.flushPendingMemoryTranscripts();
+        }
         this.clearHandlers();
     }
 
@@ -2488,14 +2611,18 @@ class GeminiRealtimeSession extends BaseRealtimeSession {
             this.avatarOutput?.GenerationComplete();
         }
         if (content.inputTranscription) {
-            this.emitTranscript('user', content.inputTranscription.text, content.inputTranscription.finished, 'normal');
+            this.emitTranscript('user', content.inputTranscription.text, content.inputTranscription.finished);
         }
         if (content.outputTranscription) {
-            this.emitTranscript('assistant', content.outputTranscription.text, content.outputTranscription.finished, 'normal');
+            this.emitTranscript('assistant', content.outputTranscription.text, content.outputTranscription.finished);
         }
         const interactionStatus = GeminiRealtimeSession.interactionStatusOf(content);
         if (content.turnComplete) {
             this.avatarOutput?.TurnComplete();
+            // Each spoken segment is complete even when deeper reasoning keeps the interaction open.
+            if (this.profile.FinalizeTranscriptsAtBoundary) {
+                this.flushPendingMemoryTranscripts();
+            }
         }
         if (this.profile.IdleSignal === 'interactionStatus') {
             // turnComplete is not idle here: above minimal thinking it comes with IN_PROGRESS while Google still works,
@@ -2638,55 +2765,26 @@ class GeminiRealtimeSession extends BaseRealtimeSession {
         }
     }
 
-    /**
-     * Emits a transcript event, defaulting missing text to empty and `finished` to a partial update.
-     */
+    /** Live 1 and reconnect memory share the same transcript accumulator and finalization boundaries. */
     private emitTranscript(
-        role: 'user' | 'assistant',
+        role: RealtimeTranscript['Role'],
         text: string | undefined,
         finished: boolean | undefined,
-        kind?: 'normal' | 'narration',
     ): void {
-        const isFinal = finished ?? false;
-        const normalizedText = text ?? '';
-        if (kind !== 'narration') {
-            if (role === 'assistant' && normalizedText.length > 0) {
-                this.flushPendingMemoryTranscripts('user');
-            }
-            if (role === 'user') {
-                this.pendingUserTranscript += normalizedText;
-                if (isFinal) {
-                    const finalText = this.pendingUserTranscript.trim().length > 0 ? this.pendingUserTranscript : normalizedText;
-                    this.pendingUserTranscript = '';
-                    if (finalText.trim().length > 0) {
-                        this.conversationMemory.Record({
-                            Kind: 'user',
-                            Text: finalText,
-                        });
-                    }
-                }
-            } else {
-                this.pendingAssistantTranscript += normalizedText;
-                if (isFinal) {
-                    const finalText = this.pendingAssistantTranscript.trim().length > 0 ? this.pendingAssistantTranscript : normalizedText;
-                    this.pendingAssistantTranscript = '';
-                    if (finalText.trim().length > 0) {
-                        this.conversationMemory.Record({
-                            Kind: 'assistant',
-                            Text: finalText,
-                        });
-                    }
-                }
+        const fragment = text ?? '';
+        if (role === 'assistant' && fragment.length > 0) {
+            this.flushTranscript('user');
+        }
+        const pending = this.pendingTranscripts[role];
+        // A provider finish may contain the complete utterance, a final delta, or only a marker.
+        this.pendingTranscripts[role] = finished && fragment.startsWith(pending) ? fragment : pending + fragment;
+        if (finished) {
+            this.flushTranscript(role);
+            if (this.profile.FinalizeTranscriptsAtBoundary) {
+                return;
             }
         }
-        if (!this.transcriptHandler) {
-            return;
-        }
-        const t: RealtimeTranscript = { Role: role, Text: normalizedText, IsFinal: isFinal };
-        if (kind === 'narration') {
-            t.Kind = 'narration';
-        }
-        this.transcriptHandler(t);
+        this.transcriptHandler?.({ Role: role, Text: fragment, IsFinal: finished ?? false });
     }
 
     /**
@@ -2737,7 +2835,15 @@ class GeminiRealtimeSession extends BaseRealtimeSession {
         if (!usageMetadata) {
             return;
         }
-        const inputDetails = this.modalityTokenDetails(usageMetadata.promptTokensDetails);
+        let inputDetails = this.modalityTokenDetails(usageMetadata.promptTokensDetails);
+        // Implicit cache hits are a subset of prompt tokens, including the cached audio subset.
+        const cachedAudio = this.modalityTokenDetails(usageMetadata.cacheTokensDetails)?.AudioTokens;
+        if (typeof usageMetadata.cachedContentTokenCount === 'number') {
+            inputDetails = { ...inputDetails, CachedTokens: usageMetadata.cachedContentTokenCount };
+        }
+        if (cachedAudio !== undefined) {
+            inputDetails = { ...inputDetails, CachedAudioTokens: cachedAudio };
+        }
         const outputDetails = this.modalityTokenDetails(usageMetadata.responseTokensDetails);
         this.usageHandler?.({
             InputTokens: usageMetadata.promptTokenCount ?? 0,
@@ -2781,8 +2887,8 @@ class GeminiRealtimeSession extends BaseRealtimeSession {
         this.responseActive = false;
         this.openClientTurn = false;
         this.pendingThoughtText = '';
-        this.pendingUserTranscript = '';
-        this.pendingAssistantTranscript = '';
+        this.pendingTranscripts.user = '';
+        this.pendingTranscripts.assistant = '';
     }
 
     /** Returns the bound live session or throws if it was never attached / already closed. */

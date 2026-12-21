@@ -8,7 +8,8 @@ import { GroupConversations } from '@/data/adapt';
 import type { ConversationSummary } from '@/data/types';
 import { useConversations } from '@/hooks/useConversations';
 import { useMJ } from '@/providers/mj-provider';
-import { Colors, Radius, Shadow, Spacing, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * Conversation list — the app's global navigation root (post-login home).
@@ -27,6 +28,8 @@ import { Colors, Radius, Shadow, Spacing, Type } from '@/theme/tokens';
  * Mockup: `plans/mobile-app-react-native/html/conversation-list.html`.
  */
 export default function ConversationsScreen() {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const { status } = useMJ();
     const { Conversations: conversations, Loading: loading, Error: error, Refresh: refresh } = useConversations();
 
@@ -144,6 +147,7 @@ export default function ConversationsScreen() {
 
 /** Recency-group header (e.g. "Today · 3"), with an optional leading icon. */
 function Section({ label, icon }: { label: string; icon?: React.ReactNode }) {
+    const styles = UseThemedStyles(createStyles);
     return (
         <View style={styles.section}>
             {icon}
@@ -158,6 +162,8 @@ function Section({ label, icon }: { label: string; icon?: React.ReactNode }) {
  * `/chat/[id]` with the conversation's id.
  */
 function ConversationRow({ conv }: { conv: ConversationSummary }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     return (
         <Pressable
             onPress={() => router.push({ pathname: '/chat/[id]', params: { id: conv.Id } })}
@@ -198,6 +204,8 @@ function ConversationRow({ conv }: { conv: ConversationSummary }) {
 
 /** Bottom-of-list navigation card: links to Apps, Data Explorer and Profile. */
 function FooterNav() {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     return (
         <View style={styles.footer}>
             <Pressable style={styles.footerRow} onPress={() => router.push('/apps')}>
@@ -234,7 +242,7 @@ function FooterNav() {
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     safe: { flex: 1, backgroundColor: Colors.bg },
     navTop: {
         height: 56, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14,

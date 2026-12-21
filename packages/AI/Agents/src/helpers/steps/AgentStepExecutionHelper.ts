@@ -31,6 +31,7 @@ import { IsPromptTurnStep, RepeatedFailingStepTracker } from '../../repeated-fai
 import { DEFAULT_AGENT_HELPER_KEY, SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import type { AgentRunContext } from '../AgentRunContext';
 import { AgentPayloadHelper } from '../payload/AgentPayloadHelper';
+import { AnswerNativeStepToolCall } from '../actions/NativeStepToolAnswer';
 import { AgentStepTypeRegistry } from './AgentStepTypeRegistry';
 import { AgentStepValidationHelper } from './AgentStepValidationHelper';
 import { BaseAgentStepExecutionHelper } from './BaseAgentStepExecutionHelper';
@@ -40,6 +41,9 @@ import { BaseAgentStepExecutionHelper } from './BaseAgentStepExecutionHelper';
  */
 @RegisterClass(BaseAgentStepExecutionHelper, DEFAULT_AGENT_HELPER_KEY)
 export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
+    /** Bound consecutive empty-output or missing-nextStep loop turns so the agent aborts cleanly instead of spinning into ProgressStalled. */
+    private static readonly MAX_CONSECUTIVE_EMPTY_OR_MISSING_LOOP_OUTPUTS = 2;
+
     private readonly _validation = new AgentStepValidationHelper();
 
     public override async ExecuteAgentInternal<P = unknown, C = P>(
@@ -61,6 +65,7 @@ export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
         let stepCount = ctx.ResumedCheckpointContext?.StartingStepCount ?? 0;
         let consecutiveFailedSteps = 0;
         let consecutiveUnproductiveRetries = 0;
+        let consecutiveEmptyOrMissingLoopOutputs = 0;
         let previousTokensTotal = ctx.Hooks.CalculateTokenStats().TotalTokens;
         const repeatedFailures =
             ctx.AgentTypeInstance?.UsesActionCircuitBreaker === false ? null : new RepeatedFailingStepTracker();
@@ -189,6 +194,35 @@ export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
                 }
             } else {
                 consecutiveUnproductiveRetries = 0;
+            }
+
+            if (this.isEmptyOrMissingNextStepLoopFailure(nextStep)) {
+                consecutiveEmptyOrMissingLoopOutputs++;
+                const emptyLoopCap = Math.min(
+                    AgentStepExecutionHelper.MAX_CONSECUTIVE_EMPTY_OR_MISSING_LOOP_OUTPUTS,
+                    nextStep.step === 'Failed' ? ctx.MaxConsecutiveFailedSteps : ctx.MaxConsecutiveUnproductiveRetries
+                );
+                if (consecutiveEmptyOrMissingLoopOutputs >= emptyLoopCap) {
+                    ctx.Hooks.LogError(
+                        `⛔ Agent '${params.agent.Name}' reached maximum consecutive empty or missing-nextStep loop outputs ` +
+                            `(${emptyLoopCap}). Forcing termination to avoid spinning into a stall.`,
+                        {
+                            agent: params.agent,
+                            category: 'ExecutionSafetyNet',
+                            metadata: {
+                                consecutiveEmptyOrMissingLoopOutputs,
+                                lastError: nextStep.errorMessage,
+                            },
+                        }
+                    );
+                    nextStep.step = 'Failed';
+                    nextStep.terminate = true;
+                    nextStep.errorMessage =
+                        `Agent terminated after ${consecutiveEmptyOrMissingLoopOutputs} consecutive empty or incomplete loop responses. ` +
+                        `Last error: ${nextStep.errorMessage || 'No output received from model'}`;
+                }
+            } else {
+                consecutiveEmptyOrMissingLoopOutputs = 0;
             }
 
             if (ctx.PausedRunOutcome) {
@@ -432,23 +466,23 @@ export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
         const heldCompletionChange = AgentPayloadHelper.CarriesCompletionChange(nextStep)
             ? nextStep.payloadChangeRequest
             : undefined;
-        const validatedNextStep = await ctx.Hooks.ValidateNextStep<P>(
-            params,
+        const validatedNextStep = this.preserveTurnMetadata(
             nextStep,
-            currentPayload,
-            ctx.AgentRun!,
-            currentStep
+            await ctx.Hooks.ValidateNextStep<P>(params, nextStep, currentPayload, ctx.AgentRun!, currentStep)
         );
 
-        const guardrailCheckedStep = this.NoteHeldCompletionChange(
-            ctx,
-            heldCompletionChange,
-            await ctx.Hooks.CheckExecutionGuardrails<P>(
-                params,
-                validatedNextStep,
-                currentPayload,
-                ctx.AgentRun!,
-                currentStep
+        const guardrailCheckedStep = this.preserveTurnMetadata(
+            validatedNextStep,
+            this.NoteHeldCompletionChange(
+                ctx,
+                heldCompletionChange,
+                await ctx.Hooks.CheckExecutionGuardrails<P>(
+                    params,
+                    validatedNextStep,
+                    currentPayload,
+                    ctx.AgentRun!,
+                    currentStep
+                )
             )
         );
 
@@ -461,66 +495,148 @@ export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
         ctx.Hooks.AppendNativeAssistantTurn(params, guardrailCheckedStep);
         ctx.Hooks.AppendAgentToolResults(params, guardrailCheckedStep);
 
-        if (
-            guardrailCheckedStep.step === 'Retry' &&
-            guardrailCheckedStep.payloadToolCallId &&
-            guardrailCheckedStep.nativeTurn?.sendResultsNatively
-        ) {
-            const toolName = this.NativeToolNameForCall(ctx, guardrailCheckedStep, guardrailCheckedStep.payloadToolCallId);
-            const refusedCompletion = toolName === COMPLETE_TASK_TOOL;
-            const feedback =
-                guardrailCheckedStep.retryInstructions ||
-                (refusedCompletion ? guardrailCheckedStep.message || guardrailCheckedStep.errorMessage : undefined);
-            ctx.Hooks.PushToolResultTurn(
-                params,
-                BuildToolResultTurn(
-                    [
-                        {
-                            toolCallId: guardrailCheckedStep.payloadToolCallId,
-                            toolName,
-                            content:
-                                feedback || (refusedCompletion ? 'The task is not complete yet.' : 'Payload change applied.'),
-                            isError: refusedCompletion,
-                        },
-                    ],
-                    { turnAdded: ctx.PromptTurnCount, messageType: 'action-result' }
-                ) as AgentChatMessage
-            );
-        } else if (
-            guardrailCheckedStep.step === 'Success' &&
-            guardrailCheckedStep.payloadToolCallId &&
-            guardrailCheckedStep.nativeTurn?.sendResultsNatively
-        ) {
-            ctx.Hooks.PushToolResultTurn(
-                params,
-                BuildToolResultTurn(
-                    [
-                        {
-                            toolCallId: guardrailCheckedStep.payloadToolCallId,
-                            toolName: this.NativeToolNameForCall(
-                                ctx,
-                                guardrailCheckedStep,
-                                guardrailCheckedStep.payloadToolCallId
-                            ),
-                            content: 'Task complete.',
-                            isError: false,
-                        },
-                    ],
-                    { turnAdded: ctx.PromptTurnCount, messageType: 'action-result' }
-                ) as AgentChatMessage
-            );
-        } else if (guardrailCheckedStep.step === 'Retry') {
-            const reason =
-                guardrailCheckedStep.retryInstructions || guardrailCheckedStep.message || guardrailCheckedStep.errorMessage;
-            if (reason && !this.AnswerNativeRetryTurn(ctx, params, guardrailCheckedStep, reason)) {
-                params.conversationMessages.push({
-                    role: 'user',
-                    content: `Retrying due to: ${reason}`,
-                });
+        if (guardrailCheckedStep.step === 'Success') {
+            if (guardrailCheckedStep.payloadToolCallId && guardrailCheckedStep.nativeTurn?.sendResultsNatively) {
+                const toolName = this.NativeToolNameForCall(ctx, guardrailCheckedStep, guardrailCheckedStep.payloadToolCallId);
+                this.answerNativePayloadToolCall(
+                    ctx,
+                    params,
+                    guardrailCheckedStep,
+                    toolName === COMPLETE_TASK_TOOL ? 'Task complete.' : 'Payload change applied.',
+                    false
+                );
             }
+        } else if (guardrailCheckedStep.step === 'Retry') {
+            const answeredPayload = this.answerRetryPayloadToolCall(ctx, params, guardrailCheckedStep);
+            const isDeferredStepRetry = Boolean(
+                guardrailCheckedStep.stepToolCall &&
+                (guardrailCheckedStep.pipeline || guardrailCheckedStep.messageIndex !== undefined)
+            );
+            if (!isDeferredStepRetry) {
+                const reason =
+                    guardrailCheckedStep.retryInstructions ||
+                    guardrailCheckedStep.message ||
+                    guardrailCheckedStep.errorMessage;
+                const answeredRemaining = this.AnswerNativeRetryTurn(
+                    ctx,
+                    params,
+                    guardrailCheckedStep,
+                    reason || 'Step validation failed.'
+                );
+                if (reason && !answeredRemaining && !answeredPayload) {
+                    params.conversationMessages.push({
+                        role: 'user',
+                        content: `Retrying due to: ${reason}`,
+                    });
+                }
+            }
+        } else if (guardrailCheckedStep.step === 'Failed') {
+            const failReason =
+                guardrailCheckedStep.errorMessage || guardrailCheckedStep.message || 'Step validation failed.';
+            if (guardrailCheckedStep.payloadToolCallId && guardrailCheckedStep.nativeTurn?.sendResultsNatively) {
+                const toolName = this.NativeToolNameForCall(ctx, guardrailCheckedStep, guardrailCheckedStep.payloadToolCallId);
+                const failedCompletion = toolName === COMPLETE_TASK_TOOL;
+                this.answerNativePayloadToolCall(
+                    ctx,
+                    params,
+                    guardrailCheckedStep,
+                    failedCompletion ? failReason : 'Payload change applied.',
+                    failedCompletion
+                );
+            }
+            if (guardrailCheckedStep.stepToolCall) {
+                AnswerNativeStepToolCall(ctx, params, guardrailCheckedStep, failReason, true);
+            }
+            this.AnswerNativeRetryTurn(ctx, params, guardrailCheckedStep, failReason);
         }
 
         return guardrailCheckedStep;
+    }
+
+    private preserveTurnMetadata<P>(
+        original: BaseAgentNextStep<P>,
+        candidate: BaseAgentNextStep<P>
+    ): BaseAgentNextStep<P> {
+        if (candidate === original) {
+            return candidate;
+        }
+        const needNativeTurn = Boolean(original.nativeTurn && !candidate.nativeTurn);
+        const needPayloadCall = Boolean(original.payloadToolCallId && !candidate.payloadToolCallId);
+        const needStepCall = Boolean(original.stepToolCall && !candidate.stepToolCall);
+        if (!needNativeTurn && !needPayloadCall && !needStepCall) {
+            return candidate;
+        }
+        return {
+            ...candidate,
+            ...(needNativeTurn ? { nativeTurn: original.nativeTurn } : {}),
+            ...(needPayloadCall ? { payloadToolCallId: original.payloadToolCallId } : {}),
+            ...(needStepCall ? { stepToolCall: original.stepToolCall } : {}),
+        };
+    }
+
+    private answerRetryPayloadToolCall<P>(
+        ctx: AgentRunContext,
+        params: ExecuteAgentParams,
+        step: BaseAgentNextStep<P>
+    ): boolean {
+        if (!step.payloadToolCallId || !step.nativeTurn?.sendResultsNatively) {
+            return false;
+        }
+        const toolName = this.NativeToolNameForCall(ctx, step, step.payloadToolCallId);
+        const refusedCompletion = toolName === COMPLETE_TASK_TOOL;
+        if (refusedCompletion) {
+            const feedback = step.retryInstructions || step.message || step.errorMessage || 'The task is not complete yet.';
+            return this.answerNativePayloadToolCall(ctx, params, step, feedback, true);
+        }
+        const isPayloadOnlyTurn =
+            !step.stepToolCall &&
+            !step.errorMessage &&
+            !step.actions?.length &&
+            !step.subAgent &&
+            !step.subAgents?.length;
+        const content = isPayloadOnlyTurn ? (step.retryInstructions || 'Payload change applied.') : 'Payload change applied.';
+        return this.answerNativePayloadToolCall(ctx, params, step, content, false);
+    }
+
+    private answerNativePayloadToolCall<P>(
+        ctx: AgentRunContext,
+        params: ExecuteAgentParams,
+        step: BaseAgentNextStep<P>,
+        content: string,
+        isError: boolean
+    ): boolean {
+        if (!step.payloadToolCallId || !step.nativeTurn?.sendResultsNatively) {
+            return false;
+        }
+        const toolName = this.NativeToolNameForCall(ctx, step, step.payloadToolCallId);
+        const turnMsg = BuildToolResultTurn(
+            [{ toolCallId: step.payloadToolCallId, toolName, content, isError }],
+            { turnAdded: ctx.PromptTurnCount, messageType: 'action-result' }
+        ) as AgentChatMessage;
+        const at = ctx.ActionsHelper.LastToolCallTurnIndex(params.conversationMessages);
+        if (at >= 0) {
+            const answered = ctx.ActionsHelper.ToolCallIdsAnsweredAfter(params.conversationMessages, at);
+            if (answered.has(step.payloadToolCallId)) {
+                return false;
+            }
+            ctx.Hooks.InsertToolResultsAfterCallTurn(params.conversationMessages, at, turnMsg);
+        } else {
+            ctx.Hooks.PushToolResultTurn(params, turnMsg);
+        }
+        return true;
+    }
+
+    private isEmptyOrMissingNextStepLoopFailure(nextStep: BaseAgentNextStep<unknown>): boolean {
+        if (nextStep.terminate || !nextStep.errorMessage) {
+            return false;
+        }
+        if (nextStep.step === 'Failed') {
+            return /no output received from model/i.test(nextStep.errorMessage);
+        }
+        if (nextStep.step === 'Retry') {
+            return /missing nextstep is a required field when taskcomplete is false/i.test(nextStep.errorMessage);
+        }
+        return false;
     }
 
     public override NoteHeldCompletionChange<P>(
@@ -642,6 +758,7 @@ export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
         };
 
         await ctx.Hooks.RaiseFeedbackRequest(params, stepEntity, planPresentation);
+        AnswerNativeStepToolCall(ctx, params, previousDecision, 'Plan presented to user for approval.', false);
 
         return {
             step: 'Chat',

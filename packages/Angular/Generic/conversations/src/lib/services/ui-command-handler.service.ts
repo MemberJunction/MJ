@@ -1,18 +1,27 @@
-import { Injectable, EventEmitter } from '@angular/core';
+import { Injectable, EventEmitter, Injector, Optional } from '@angular/core';
+import type { IMetadataProvider } from '@memberjunction/core';
+import { MJGlobal } from '@memberjunction/global';
 import {
   ActionableCommand,
   AutomaticCommand,
   RefreshDataCommand,
   OpenURLCommand,
   ComposeEmailCommand,
+  InvokeUICommand,
   BuildMailtoURL
 } from '@memberjunction/ai-core-plus';
+import {
+  BaseActionableCommandHandler,
+  type UICommandExecutionResult,
+} from './actionable-command-handler.base';
 import { DataCacheService } from './data-cache.service';
 
 export interface ActionableCommandRequest {
   command: ActionableCommand;
   conversationId?: string | null;
   conversationDetailId?: string | null;
+  /** Optional explicitly scoped metadata/data provider from the conversation surface. */
+  Provider?: IMetadataProvider | null;
   /**
    * Set only on the compose:email over-length fallback: whether the draft body is now on the
    * user's clipboard. The copy overwrites whatever the user had copied, so the host must say it
@@ -20,6 +29,18 @@ export interface ActionableCommandRequest {
    * HTTP, or denied by permissions policy).
    */
   DraftCopiedToClipboard?: boolean;
+  /**
+   * Optional explicit claim flag set synchronously by a host subscriber on `ActionableCommandRequested`
+   * when handling an unregistered `invoke:handler` command. Passive subscribers (e.g. listeners that
+   * only handle `open:resource` or `compose:email`) leave this unset so unregistered `invoke:handler`
+   * commands return a clear failure instead of silently resetting to idle.
+   */
+  Handled?: boolean;
+  /**
+   * Optional result promise attached synchronously by a host subscriber on `ActionableCommandRequested`
+   * when asynchronously handling an unregistered `invoke:handler` command.
+   */
+  ResultPromise?: Promise<UICommandExecutionResult>;
 }
 
 /**
@@ -70,14 +91,22 @@ export class UICommandHandlerService {
   }
 
   constructor(
-    private dataCacheService: DataCacheService
+    private dataCacheService: DataCacheService,
+    @Optional() private injector?: Injector
   ) {}
 
   /**
    * Execute an actionable command (triggered by user clicking a button).
-   * Generic commands like open:url are handled directly; others are emitted to the host.
+   * - `open:url` and within-limit `compose:email` are handled directly.
+   * - `invoke:handler` resolves a client plugin registered via
+   *   `@RegisterClass(BaseActionableCommandHandler, command.handler)` and returns its structured
+   *   {@link UICommandExecutionResult}, falling back to `ActionableCommandRequested` when unregistered.
+   * - Other commands (e.g. `open:resource`) are emitted to the host application.
    */
-  public async ExecuteActionableCommand(command: ActionableCommand, origin?: Omit<ActionableCommandRequest, 'command'>): Promise<void> {
+  public async ExecuteActionableCommand(
+    command: ActionableCommand,
+    origin?: Omit<ActionableCommandRequest, 'command'>
+  ): Promise<UICommandExecutionResult | void> {
     if (command.type === 'open:url') {
       this.handleOpenUrl(command);
       return;
@@ -86,8 +115,13 @@ export class UICommandHandlerService {
     const request: ActionableCommandRequest = {
       command,
       conversationId: origin?.conversationId ?? null,
-      conversationDetailId: origin?.conversationDetailId ?? null
+      conversationDetailId: origin?.conversationDetailId ?? null,
+      Provider: origin?.Provider ?? null,
     };
+
+    if (command.type === 'invoke:handler') {
+      return this.handleInvokeHandler(command, request);
+    }
 
     if (command.type === 'compose:email') {
       const { url, withinLimit } = BuildMailtoURL(command);
@@ -115,8 +149,73 @@ export class UICommandHandlerService {
   }
 
   /** @deprecated Use {@link ExecuteActionableCommand}. */
-  public async executeActionableCommand(command: ActionableCommand, origin?: Omit<ActionableCommandRequest, 'command'>): Promise<void> {
+  public async executeActionableCommand(
+    command: ActionableCommand,
+    origin?: Omit<ActionableCommandRequest, 'command'>
+  ): Promise<UICommandExecutionResult | void> {
     return this.ExecuteActionableCommand(command, origin);
+  }
+
+  private async handleInvokeHandler(
+    command: InvokeUICommand,
+    request: ActionableCommandRequest
+  ): Promise<UICommandExecutionResult | void> {
+    const handlerKey = command.handler?.trim();
+    if (!handlerKey) {
+      return {
+        Success: false,
+        Message: 'Actionable command is missing a handler key.',
+      };
+    }
+
+    const registration = MJGlobal.Instance.ClassFactory.GetRegistration(
+      BaseActionableCommandHandler,
+      handlerKey
+    );
+    if (registration) {
+      const instance = MJGlobal.Instance.ClassFactory.CreateInstance<BaseActionableCommandHandler>(
+        BaseActionableCommandHandler,
+        handlerKey
+      );
+      if (instance && typeof instance.Execute === 'function') {
+        try {
+          return await instance.Execute({
+            Command: command,
+            ConversationId: request.conversationId ?? null,
+            ConversationDetailId: request.conversationDetailId ?? null,
+            Injector: this.injector ?? null,
+            Provider: request.Provider ?? null,
+          });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          return {
+            Success: false,
+            Message: msg || `Handler '${handlerKey}' failed unexpectedly.`,
+          };
+        }
+      }
+    }
+
+    // Unregistered handler: emit to host fallback so an app-level listener can explicitly claim it.
+    this.ActionableCommandRequested.emit(request);
+    if (request.ResultPromise) {
+      try {
+        return await request.ResultPromise;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        return {
+          Success: false,
+          Message: msg || `Handler '${handlerKey}' failed unexpectedly.`,
+        };
+      }
+    }
+    if (request.Handled === true) {
+      return;
+    }
+    return {
+      Success: false,
+      Message: 'This action is not available in this app.',
+    };
   }
 
   /**

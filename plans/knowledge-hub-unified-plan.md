@@ -234,7 +234,7 @@ The defect this plan corrects — across Classify *and* Clustering — is **logi
 ## Phase 6 — ViewType Plug-in Architecture (GREENLIT — Amith, 2026-06-07)
 
 > **Status: GREENLIT and detailed by Amith** (decision D7 = build it). Full verbatim design in
-> [`plans/p6-viewtype-plugin-design-from-amith.md`](./p6-viewtype-plugin-design-from-amith.md).
+> [`plans/complete/data-explorer-user-views/p6-viewtype-plugin-design-from-amith.md`](./complete/data-explorer-user-views/p6-viewtype-plugin-design-from-amith.md).
 > Build **all of the below EXCEPT T6.6 (filtered-view → cluster subset)**, which is queued for a
 > design discussion first.
 
@@ -295,7 +295,7 @@ in the `ng-entity-viewer` switcher dynamically.
 - **D4 (T2.1) — Cluster analysis sharing scope.** Owner-private with explicit share, app-wide, or role-scoped? Affects the `MJ: Cluster Analyses` schema (owner/sharing columns).
 - **D5 (phase ordering) — Confirm Phase 2 (Clustering) before Phase 3 (Setup).** Rationale: seed taxonomy (T3.4) reuses the clustering engine, and clustering is the cleanest place to set the architecture. If the team would rather ship Classify onboarding first, swap Phases 2 and 3 — but then T3.4 must either wait for the engine or ship its fallback single-prompt path first.
 - **D6 (T2.12) — 3D rendering tech.** SVG can't do 3D; pick a renderer (three.js / `regl-scatterplot` / other WebGL). New dependency decision. Keep the 2D SVG path for 2D mode.
-- **D7 (Phase 6 go/no-go) — RESOLVED 2026-06-07: BUILD IT.** Amith greenlit the app-wide ViewType plug-in architecture with a detailed design (see Phase 6 + `plans/p6-viewtype-plugin-design-from-amith.md`). Build all of Phase 6 except T6.6 (filtered-subset), which is queued for discussion.
+- **D7 (Phase 6 go/no-go) — RESOLVED 2026-06-07: BUILD IT.** Amith greenlit the app-wide ViewType plug-in architecture with a detailed design (see Phase 6 + `plans/complete/data-explorer-user-views/p6-viewtype-plugin-design-from-amith.md`). Build all of Phase 6 except T6.6 (filtered-subset), which is queued for discussion.
 - **D8 (T6.1) — Visualization config storage.** `MJ: User View Visualizations` entity vs. JSON-only on `UserView.AdditionalVisualizationsConfig` vs. hybrid (code `@RegisterClass` registry for *types* + JSON/entity for per-view *instances*). Recommendation: hybrid.
 - **D9 (T2.13) — Multi-entity embedding compatibility.** Hard-block mixing entity docs with different embedding models/dimensions (recommended for v1, with a clear UI message), or attempt per-doc projection + alignment (harder, fuzzier)?
 

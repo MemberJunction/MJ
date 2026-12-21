@@ -2,8 +2,10 @@ import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { Metadata, IMetadataProvider, LogError } from '@memberjunction/core';
 import { ApplicationSettingEngine, DashboardEngine, MJDashboardUserPreferenceEntity } from '@memberjunction/core-entities';
 import { NavItem } from './interfaces/nav-item.interface';
+import { UserHasNavItemAuthorization } from './nav-item-authorization';
 import { IsNavItemSettingName, MergeNavItemExtensions, NavItemSetting } from './nav-item-extensions';
 import { TabRequest } from './interfaces/tab-request.interface';
+import { AppShellLayout } from './app-shell-layout';
 
 /**
  * Base class for application definitions in MemberJunction Explorer.
@@ -98,7 +100,8 @@ export class BaseApplication {
   async GetNavItems(): Promise<NavItem[]> {
     const appItems = this.getDefaultNavItems();
     const settings = await this.getNavItemSettings();
-    return settings.length > 0 ? MergeNavItemExtensions(appItems, settings) : appItems;
+    const merged = settings.length > 0 ? MergeNavItemExtensions(appItems, settings) : appItems;
+    return merged.filter((item) => UserHasNavItemAuthorization(item.AuthorizationName, this.Provider));
   }
 
   /** The parsed `DefaultNavItems`, cached; an empty list when unset or invalid. */
@@ -196,6 +199,12 @@ export class BaseApplication {
       }
 
       return tabRequest;
+    }
+
+    // If this application defines explicit nav items but the user is not authorized for any of them,
+    // do not fall through to an app-default dashboard that may bypass tab authorization gates.
+    if (this.DefaultNavItems && this.DefaultNavItems.length > 0) {
+      return null;
     }
 
     // No nav items defined - try to load default dashboard for this app
@@ -301,6 +310,16 @@ export class BaseApplication {
         }
       }
     };
+  }
+
+  /**
+   * The shell chrome this application wants while it is active. Null (the default) means
+   * stock Explorer. The shell calls this every time the application becomes active, so keep
+   * it fast: no network calls, cache anything expensive. Return null for users who should
+   * get stock chrome (staff, say) and a layout for the ones who should not.
+   */
+  async GetShellLayout(): Promise<AppShellLayout | null> {
+    return null;
   }
 
   /**

@@ -43,9 +43,21 @@ vi.mock('@memberjunction/core-entities', () => ({
 
 vi.mock('@memberjunction/ai-core-plus', () => ({ MJAIAgentEntityExtended: class {}, TASK_SECURITY_ENVELOPE_VERSION: 1 }));
 
-// The tenant clone is task-graph's (tested there); here it only has to return a stamped copy, never the input.
+// The execution-user clone is task-graph's (tested there); here it only has to return a copy stamped
+// with the envelope's caller tenant / API-key scope — never the input — or the input when there is none.
 vi.mock('@memberjunction/task-graph', () => ({
-    CloneUserWithTenantContext: (user: object, tenant: object) => ({ ...user, TenantContext: { ...tenant } }),
+    ExecutionUserForEnvelope: (
+        user: object,
+        envelope: { CallerTenantContext?: object; CallerAPIKeyScope?: { RowFilters?: object[]; ActingContext?: object } } | undefined,
+    ) => {
+        if (!envelope?.CallerTenantContext && !envelope?.CallerAPIKeyScope) return user;
+        return {
+            ...user,
+            ...(envelope.CallerTenantContext ? { TenantContext: { ...envelope.CallerTenantContext } } : {}),
+            ...(envelope.CallerAPIKeyScope?.RowFilters ? { APIKeyRowFilters: [...envelope.CallerAPIKeyScope.RowFilters] } : {}),
+            ...(envelope.CallerAPIKeyScope?.ActingContext ? { APIKeyActingContext: { ...envelope.CallerAPIKeyScope.ActingContext } } : {}),
+        };
+    },
 }));
 
 // The action catalog the removals for a tainted turn are read from.
@@ -417,6 +429,18 @@ describe("Reinvoke — under the graph's security envelope (B1)", () => {
         expect(run.Audience).toEqual({ Mode: 'Intersection', UserIDs: ['reader-1'] });
         expect(run.boundActionParams).toEqual({ 'search-action': { OrganizationID: 'org-A' } });
         expect(run.actionChanges).toEqual([{ scope: 'global', mode: 'remove', actionIds: ['egress-action'] }]);
+    });
+
+    it('H7: starts the turn as a clone carrying the envelope\'s caller API-key scope, never the shared submitter', async () => {
+        const h = envelopeHarness();
+        const scope = { RowFilters: [{ EntityID: 'entity-1', PermissionType: 'Read' as const, FilterID: 'filter-1' }], ActingContext: { ActingPersonID: 'person-1' } };
+        await h.deliverer.Reinvoke(params({ SecurityEnvelope: { Version: 1, IsRunTainted: false, CallerAPIKeyScope: scope } }));
+
+        expect(runAgent).toHaveBeenCalledTimes(1);
+        const run = runAgent.mock.calls[0][0];
+        expect(run.contextUser).not.toBe(SUBMITTER);
+        expect(run.contextUser).toMatchObject({ ID: 'submitter-1', APIKeyRowFilters: scope.RowFilters, APIKeyActingContext: scope.ActingContext });
+        expect(SUBMITTER).not.toHaveProperty('APIKeyRowFilters');
     });
 
     it('posts the outcome instead of starting a turn when the submitter cannot be resolved', async () => {

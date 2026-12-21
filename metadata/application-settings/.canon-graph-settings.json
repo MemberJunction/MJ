@@ -13,5 +13,35 @@
       "lastModified": "2026-12-02T00:03:07.605Z",
       "checksum": "71a8a8591db03f8104abd085dca2b72960779b0ad82d0f36717ae95c00abe0d0"
     }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.graph.conceptMatchConcurrency",
+      "Value": "6",
+      "Comments": "Maximum concurrent candidate concept resolutions (embedding, neighbor search, readability filter, and Graph Concept Resolution call) per section."
+    },
+    "primaryKey": {
+      "ID": "B5472D96-B831-4226-9749-1C6B4695D06E"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.731Z",
+      "checksum": "e898b000d8aaa165e1f355faaecfb11def04f81f90293b895490b0dd414e102f"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.graph.docConcurrency",
+      "Value": "7",
+      "Comments": "Maximum concurrent document GraphStage pipelines executed in parallel during batch Canon ingestion and CWRS sweeps so large corpora never burst vendor rate limits."
+    },
+    "primaryKey": {
+      "ID": "F08BB40C-5823-40EC-8FC9-0ED59462DAA9"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.740Z",
+      "checksum": "2d2acdf6afea8cf1255d48070ef1f11238ef20ff6a0a26d09ad5f6ab16fd275d"
+    }
   }
 ]

@@ -1,0 +1,137 @@
+@if (Entity && Enabled) {
+  <div class="ai-filter-bar">
+    <form class="ai-filter-form" (ngSubmit)="OnSubmitPrompt()">
+      <span class="ai-filter-icon" aria-hidden="true">
+        <i class="fa-solid fa-wand-magic-sparkles"></i>
+      </span>
+      <div class="ai-filter-input-wrap" #inputWrapper>
+        <input
+          type="text"
+          class="ai-filter-input"
+          name="aiFilterPrompt"
+          autocomplete="off"
+          role="combobox"
+          [attr.aria-expanded]="HistoryOpen"
+          aria-autocomplete="list"
+          [(ngModel)]="PromptText"
+          (ngModelChange)="OnPromptInputChanged()"
+          (focus)="OnInputFocus()"
+          (keydown)="OnInputKeydown($event)"
+          [disabled]="IsGenerating"
+          placeholder="Just Ask — filter, sort, columns, or view type..."
+          aria-label="Just Ask — filter, sort, columns, or view type"
+          data-ai-filter-input="true" />
+        <button
+          type="button"
+          class="ai-history-trigger"
+          [class.active]="HistoryOpen"
+          [disabled]="IsGenerating"
+          title="Recent prompts & suggestions"
+          aria-label="Recent prompts and suggestions"
+          data-ai-history-trigger="true"
+          (click)="OnToggleHistoryPopover($event)">
+          <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
+        </button>
+      </div>
+      <button
+        mjButton
+        variant="primary"
+        size="sm"
+        type="submit"
+        [disabled]="IsGenerating || !PromptText.trim()"
+        data-ai-filter-submit="true">
+        @if (IsGenerating) {
+          <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+          <span>Updating...</span>
+        } @else {
+          <span>Just Ask</span>
+        }
+      </button>
+      @if (ActivePrompt || PromptText) {
+        <button
+          mjButton
+          variant="flat"
+          size="sm"
+          type="button"
+          [disabled]="IsGenerating"
+          data-ai-filter-clear="true"
+          (click)="OnClearPreview()">
+          Clear
+        </button>
+      }
+    </form>
+
+    @if (HistoryOpen && PopoverOptions.length > 0) {
+      <div
+        class="ai-history-popover"
+        role="listbox"
+        aria-label="Just Ask prompt history and suggestions"
+        data-ai-history-popover="true"
+        [ngStyle]="PopoverStyle">
+        @if (FilteredHistory.length > 0) {
+          <div class="ai-history-section-label">
+            <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
+            <span>Recent for {{ Entity.DisplayNameOrName }}</span>
+          </div>
+          @for (item of FilteredHistory; track item; let idx = $index) {
+            <div
+              class="ai-history-item"
+              role="option"
+              [class.active]="ActivePopoverIndex === idx"
+              [attr.aria-selected]="ActivePopoverIndex === idx"
+              data-ai-history-item="true"
+              (mousedown)="$event.preventDefault()"
+              (click)="OnSelectHistoryItem(item)">
+              <i class="fa-solid fa-arrow-turn-down ai-history-item-icon" aria-hidden="true"></i>
+              <span class="ai-history-item-text">{{ item }}</span>
+              <button
+                type="button"
+                class="ai-history-delete-btn"
+                title="Remove from history"
+                aria-label="Remove prompt from history"
+                data-ai-history-delete="true"
+                (mousedown)="$event.stopPropagation()"
+                (click)="OnDeleteHistoryItem(item, $event)">
+                <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+              </button>
+            </div>
+          }
+        }
+
+        @if (StarterSuggestions.length > 0) {
+          <div class="ai-history-section-label">
+            <i class="fa-solid fa-sparkles" aria-hidden="true"></i>
+            <span>Try asking</span>
+          </div>
+          @for (suggestion of StarterSuggestions; track suggestion; let sIdx = $index) {
+            <div
+              class="ai-history-item ai-history-suggestion"
+              role="option"
+              [class.active]="ActivePopoverIndex === (FilteredHistory.length + sIdx)"
+              [attr.aria-selected]="ActivePopoverIndex === (FilteredHistory.length + sIdx)"
+              data-ai-suggestion-item="true"
+              (mousedown)="$event.preventDefault()"
+              (click)="OnSelectHistoryItem(suggestion)">
+              <i class="fa-solid fa-wand-magic-sparkles ai-history-item-icon" aria-hidden="true"></i>
+              <span class="ai-history-item-text">{{ suggestion }}</span>
+            </div>
+          }
+        }
+      </div>
+    }
+
+    @if (ActiveExplanation) {
+      <div class="ai-filter-explanation" role="status" data-ai-filter-explanation="true">
+        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+        <span>{{ ActiveExplanation }}</span>
+      </div>
+    }
+
+    @if (ErrorMessage) {
+      <div class="ai-filter-error" role="alert" data-ai-filter-error="true">
+        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+        <span>{{ ErrorMessage }}</span>
+      </div>
+    }
+  </div>
+}

@@ -1,3 +1,4 @@
+@let list = NotificationList;
 <div class="notifications-container">
   <!-- Header Section -->
   <div class="notifications-header">
@@ -8,16 +9,16 @@
         </div>
         <div class="title-text">
           <h1>Notifications</h1>
-          @if (UnreadNotifications.length > 0) {
-            <span class="title-subtitle">{{UnreadNotifications.length}} unread</span>
-          } @else if (AllNotifications.length > 0) {
+          @if (list.Unread > 0) {
+            <span class="title-subtitle">{{list.Unread}} unread</span>
+          } @else if (list.Total > 0) {
             <span class="title-subtitle">All caught up</span>
           }
         </div>
       </div>
 
       <div class="header-actions">
-        @if (UnreadNotifications.length > 0) {
+        @if (list.Unread > 0) {
           <button class="action-btn action-btn-ghost"
                   type="button"
                   (click)="markAllAsRead()"
@@ -26,7 +27,7 @@
             <span class="btn-text">Mark All Read</span>
           </button>
         }
-        @if (ReadNotifications.length > 0) {
+        @if (list.Read > 0) {
           <button class="action-btn action-btn-secondary"
                   type="button"
                   (click)="markAllAsUnread()"
@@ -49,7 +50,7 @@
     </div>
 
     <!-- Filters Section -->
-    @if (AllNotifications.length > 0) {
+    @if (list.Total > 0) {
       <div class="filters-section">
         <div class="filters-slider">
           <div class="slider-content">
@@ -62,19 +63,19 @@
                       [attr.aria-pressed]="radioSelected === 'All'"
                       aria-label="Show all notifications">
                 <span class="stat-label">All</span>
-                <span class="stat-count">{{AllNotifications.length}}</span>
+                <span class="stat-count">{{list.Total}}</span>
               </button>
 
               <button class="stat-pill"
                       type="button"
                       [class.active]="radioSelected === 'Unread'"
-                      [class.has-unread]="UnreadNotifications.length > 0"
+                      [class.has-unread]="list.Unread > 0"
                       (click)="selectReadOption('Unread')"
                       [attr.aria-pressed]="radioSelected === 'Unread'"
                       aria-label="Show unread notifications">
                 <span class="stat-label">Unread</span>
-                <span class="stat-count" [class.unread-count]="UnreadNotifications.length > 0">
-                  {{UnreadNotifications.length}}
+                <span class="stat-count" [class.unread-count]="list.Unread > 0">
+                  {{list.Unread}}
                 </span>
               </button>
 
@@ -85,7 +86,7 @@
                       [attr.aria-pressed]="radioSelected === 'Read'"
                       aria-label="Show read notifications">
                 <span class="stat-label">Read</span>
-                <span class="stat-count">{{ReadNotifications.length}}</span>
+                <span class="stat-count">{{list.Read}}</span>
               </button>
             </div>
 
@@ -120,11 +121,11 @@
           </div>
         </div>
 
-        @if (NotificationsToShow.length !== AllNotifications.length) {
+        @if (list.Visible !== list.Total) {
           <div class="filter-info">
             <span class="filter-badge">
               <i class="fa-solid fa-filter" aria-hidden="true"></i>
-              Showing {{NotificationsToShow.length}} of {{AllNotifications.length}}
+              Showing {{list.Visible}} of {{list.Total}}
             </span>
           </div>
         }
@@ -134,13 +135,13 @@
 
   <!-- Notifications Content -->
   <div class="notifications-content">
-    @if (NotificationsToShow.length === 0 && AllNotifications.length === 0) {
+    @if (list.Visible === 0 && list.Total === 0) {
       <mj-empty-state
         Variant="success"
         Icon="fa-solid fa-bell-slash"
         Title="No Notifications"
         Message="You're all caught up! New notifications will appear here." />
-    } @else if (NotificationsToShow.length === 0) {
+    } @else if (list.Visible === 0) {
       <mj-empty-state
         Variant="no-results"
         Icon="fa-solid fa-filter-circle-xmark"
@@ -149,7 +150,7 @@
     } @else {
       <!-- Day-grouped notification list -->
       <div class="notifications-list">
-        @for (group of Groups; track group.Key) {
+        @for (group of list.Groups; track group.Key) {
           <div class="group-label">{{group.Label}}</div>
 
           @for (vm of group.Items; track vm.N.ID) {

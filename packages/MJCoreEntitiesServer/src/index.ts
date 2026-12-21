@@ -1,4 +1,10 @@
 export * from './custom/MJAIPromptEntityServer.server';
+export * from './custom/ownerOnlyWrites';
+export * from './custom/pendingEntityPermissions';
+export * from './custom/MJApplicationRoleEntityServer.server';
+export * from './custom/MJAuthorizationRoleEntityServer.server';
+export * from './custom/MJAuthorizationEntityServer.server';
+export * from './custom/MJActionAuthorizationEntityServer.server';
 export * from './custom/MJEntityDocumentEntityServer.server';
 export * from './custom/MJAIPromptRunEntityServer.server';
 export * from './custom/MJConversationDetailEntityServer.server';
@@ -15,6 +21,7 @@ export * from './custom/graph';
 export * from './custom/canon';
 export * from './custom/MJTemplateContentEntityServer.server';
 export * from './custom/MJUserViewEntityServer.server';
+export * from './custom/smartFilterPreviewRegistry';
 export * from './custom/MJListEntityServer.server';
 export * from './custom/MJListDetailEntityServer.server';
 export * from './custom/MJDataContextItemEntityServer.server';
@@ -34,9 +41,12 @@ export * from './custom/MJCollectionPermissionEntityServer.server';
 export * from './custom/MJCollectionArtifactEntityServer.server';
 export * from './custom/MJArtifactGuestShareLinkEntityServer.server';
 export * from './custom/MJAIAgentNoteEntityServer.server';
+export * from './custom/AIAgentNoteReadSecurityHook';
 export * from './custom/MJAIAgentUserPolicyEntityServer.server';
 export * from './custom/MJAIAgentUserPolicyCommunicationChannelEntityServer.server';
 export * from './custom/MJCommunicationEndpointPrincipalEntityServer.server';
+export * from './custom/MJCommunicationEndpointEntityServer.server';
+export * from './custom/MJCommunicationLogEntityServer.server';
 export * from './custom/MJAIAgentExampleEntityServer.server';
 export * from './custom/MJVectorIndexEntityServer.server';
 export * from './custom/MJTagEntityServer.server';
@@ -46,8 +56,11 @@ export * from './custom/MJTagScopeEntityServer.server';
 export * from './custom/MJScopedNotificationConfigEntityServer.server';
 export * from './custom/MJRecordProcessEntityServer.server';
 export * from './custom/MJScheduledJobEntityServer.server';
+export * from './custom/TelemetryEntitiesServer.server';
 export * from './custom/RecordProcessOnChangeReconciler';
 export * from './custom/MJCompanyIntegrationEntityServer.server';
+export * from './custom/CompanyIntegrationMultiInstance';
+export * from './custom/MultiInstanceUpgradePlanner';
 export * from './custom/MJAIAgentEntityServer.server';
 export * from './custom/MJAIAgentTypeEntityServer.server';
 export * from './custom/MJAIAgentCategoryEntityServer.server';
@@ -100,6 +113,13 @@ export * from './custom/MJRowLevelSecurityFilterEntityServer.server';
 export * from './custom/MJEntityFieldPermissionEntityServer.server';
 export * from './custom/MJEntityEntityServer.server';
 export * from './custom/MJEntityAlternateBaseViewEntityServer.server';
+export * from './custom/MetadataOverrideSecurityPolicy';
+export * from './custom/MetadataOverrideApplyScope';
+export * from './custom/MetadataOverrideStateEvaluator';
+export * from './custom/MetadataOverrideAdvisoryLock';
+export * from './custom/MetadataOverrideApplierService';
+export * from './custom/MetadataOverridePostMigrationTask';
+export * from './custom/MJMetadataOverrideEntityServer.server';
 export * from './custom/fieldPermissionDelta';
 export * from './custom/fieldPermissionReconciler';
 export * from './custom/rowFilterValidation';
@@ -122,6 +142,7 @@ export {
 export * from './custom/MJEntityFormOverrideEntityServer.server';
 export * from './custom/MJEntityFormContributionEntityServer.server';
 export * from './custom/MJRecordChangeEntityServer.server';
+export * from './custom/RecordChangesReadSecurityHook';
 export * from './custom/MJRubricVersionEntityServer.server';
 export * from './custom/MJRubricCriterionEntityServer.server';
 export * from './custom/MJRubricCriterionLevelEntityServer.server';
@@ -159,6 +180,8 @@ export * from './custom/MJGraphLinkEntityServer.server';
 export * from './custom/MJGraphPermissionEntityServer.server';
 export * from './custom/GraphWave7EvidenceGuards.server';
 export * from './custom/GraphWave7EvidenceReadSecurityHooks';
+export * from './custom/GraphContradictionSweepVerdictGuards.server';
+export * from './custom/GraphProposalRecordChangesHelper';
 export * from './custom/GraphMetricTriggerGuards.server';
 export * from './custom/CanonProposalBlindSampleRedactor';
 export * from './custom/graphPermissionGuard';
@@ -181,6 +204,7 @@ export * from './custom/workSurfaceCleanup';
 export * from './custom/workSurfaceOperations';
 export * from './custom/workSurfaceRemoteOperations';
 export {
+    ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS,
     ARTIFACT_POST_RUN_VIEW_PROTECTED_ENTITIES,
     RegisterArtifactPostRunViewProtectedEntityRegistry,
     RegisterWorkingStateContentDeserializer,
@@ -195,6 +219,11 @@ export {
     RunSpreadsheetPatchInWorker,
     type SpreadsheetWorkerExecutionOptions
 } from './custom/SpreadsheetWorkerRunner';
+export * from './custom/RecordAccessCoreSql';
+export * from './custom/RecordAccessEngine';
+export * from './custom/RecordAccessNativeRlsGate';
+export * from './custom/recordAccessPolicyValidation';
+export * from './custom/MJEntityAccessPolicyEntityServer.server';
 export {
     SafeOAuthHttpsFetch,
     type DnsLookupAllFn,

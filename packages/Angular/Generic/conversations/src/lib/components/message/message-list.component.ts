@@ -23,7 +23,7 @@ import { MJConversationDetailEntity, MJConversationEntity, RatingJSON } from '@m
 import { Observable, Subscription, merge } from 'rxjs';
 import { debounceTime, filter, map, skip } from 'rxjs/operators';
 import { BaseEntity, BaseEntityEvent, UserInfo, CompositeKey } from '@memberjunction/core';
-import { MJEvent, MJEventType, MJGlobal, NormalizeUUID, UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { MJEvent, MJEventType, MJGlobal, NormalizeUUID, UUIDMap, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MessageItemComponent, MessageAttachment, MessageArtifactRef, MessagePendingArtifactRef } from './message-item.component';
@@ -35,7 +35,10 @@ import {
 } from '../../events/chat-events';
 import { RealtimeSessionTimelineCardComponent } from '../realtime/realtime-session-timeline-card.component';
 import { LazyArtifactInfo } from '../../models/lazy-artifact-info';
-import { SelectDistinctLatestArtifacts } from '../../utils/distinct-artifacts';
+import {
+  DeduplicateRepeatedArtifactVersionsAcrossMessages,
+  SelectDistinctLatestArtifacts,
+} from '../../utils/distinct-artifacts';
 import {
   BuildConversationTimeline,
   ConversationTimelineItem,
@@ -1239,7 +1242,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     // While artifacts are pre-loaded during initial peripheral data load,
     // new artifacts can be created mid-conversation (e.g., by agent runs)
     // This ensures artifact cards appear in messages immediately without requiring a refresh
-    if (changes['artifactMap'] && this.messages && this.MessageContainerRef) {
+    if ((changes['ArtifactMap'] || changes['artifactMap']) && this.messages && this.MessageContainerRef) {
       this.updateMessages(this.messages);
     }
 
@@ -1778,6 +1781,19 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
       // See `BuildConversationTimeline` in `utils/realtime-session-timeline`.
       const timeline = BuildConversationTimeline(messages);
 
+      // Build cross-message deduped artifact map ONLY across visible non-session messages so a
+      // collapsed realtime-session row can never suppress an artifact card on a later visible reply.
+      const orderedMessageIds: string[] = [];
+      for (const item of timeline) {
+        if (item.Kind !== 'session' && item.Detail.ID) {
+          orderedMessageIds.push(item.Detail.ID);
+        }
+      }
+      this.dedupedArtifactMap = DeduplicateRepeatedArtifactVersionsAcrossMessages(
+        orderedMessageIds,
+        this.ArtifactMap ?? new Map()
+      );
+
       // Remove rendered items (messages AND session blocks) that no longer exist
       const currentKeys = new Set(timeline.map(item => this.getTimelineKey(item)));
       const editingBefore = this.editingDetailId;
@@ -1887,7 +1903,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
 
     for (let i = 0; i < timeline.length; i++) {
       const node = this.nodeForKey(this.getTimelineKey(timeline[i]));
-      if (!node) {
+      if (!node || typeof node.getBoundingClientRect !== 'function') {
         continue;
       }
       const rect = node.getBoundingClientRect();
@@ -1910,15 +1926,31 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     };
   }
 
+  /**
+   * Resolves the first real Element node in an embedded view's `rootNodes`, skipping
+   * Comment/Text anchors (such as `@if` blocks at the root of a consumer `messageRenderer`
+   * slot template) whose lack of `getBoundingClientRect` / `offsetHeight` would otherwise throw.
+   */
+  private firstElementNode(rootNodes: readonly unknown[]): HTMLElement | undefined {
+    for (const node of rootNodes) {
+      if (node && typeof node === 'object' && (node as Node).nodeType === 1) {
+        return node as HTMLElement;
+      }
+    }
+    return undefined;
+  }
+
+  /** Resolves the DOM element for any rendered entry kind. */
+  private elementForEntry(entry: RenderedMessageEntry): HTMLElement | undefined {
+    return entry.kind === 'embedded' || entry.kind === 'spacer'
+      ? this.firstElementNode(entry.ref.rootNodes)
+      : (entry.ref.location.nativeElement as HTMLElement | undefined);
+  }
+
   /** The rendered DOM node for a timeline key, whatever kind of entry backs it. */
   private nodeForKey(key: string): HTMLElement | undefined {
     const entry = this._renderedMessages.get(key);
-    if (!entry) {
-      return undefined;
-    }
-    return entry.kind === 'embedded' || entry.kind === 'spacer'
-      ? (entry.ref.rootNodes[0] as HTMLElement | undefined)
-      : (entry.ref.location.nativeElement as HTMLElement | undefined);
+    return entry ? this.elementForEntry(entry) : undefined;
   }
 
   /**
@@ -1946,9 +1978,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
    * to prevent.
    */
   private rememberHeight(key: string, entry: RenderedMessageEntry): void {
-    const node = entry.kind === 'embedded' || entry.kind === 'spacer'
-      ? (entry.ref.rootNodes[0] as HTMLElement | undefined)
-      : (entry.ref.location.nativeElement as HTMLElement | undefined);
+    const node = this.elementForEntry(entry);
     const height = node?.offsetHeight ?? 0;
     if (height > 0) {
       this._measuredHeights.set(key, height);
@@ -1977,9 +2007,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
       if (entry.kind === 'spacer') {
         return;
       }
-      const node = entry.kind === 'embedded'
-        ? (entry.ref.rootNodes[0] as HTMLElement | undefined)
-        : (entry.ref.location.nativeElement as HTMLElement | undefined);
+      const node = this.elementForEntry(entry);
       const height = node?.offsetHeight ?? 0;
       if (height > 0) {
         this._measuredHeights.set(key, height);
@@ -2049,11 +2077,38 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
       this._scrollFrame = requestAnimationFrame(() => {
         this._scrollFrame = null;
         if (this.messages?.length) {
-          this.updateMessages(this.messages);
+          this.syncMountedWindowOnScroll();
         }
       });
     };
     root.addEventListener('scroll', this._onScroll, { passive: true });
+  }
+
+  /**
+   * Re-evaluates the virtualized mount window after a scroll frame, skipping
+   * {@link updateMessages} completely when no timeline entry needs to mount or
+   * unmount. Without this guard, every scroll frame re-stamps and runs synchronous
+   * `detectChanges()` across every mounted bubble (including actively streaming
+   * replies with diagrams).
+   */
+  private syncMountedWindowOnScroll(): void {
+    if (!this.messages?.length || !this.MessageContainerRef) {
+      return;
+    }
+    const timeline = BuildConversationTimeline(this.messages);
+    const range = this.computeMountedRange(timeline);
+
+    for (let i = 0; i < timeline.length; i++) {
+      const item = timeline[i];
+      const key = this.getTimelineKey(item);
+      const shouldBeMounted = (i >= range.start && i <= range.end)
+        || this.mustStayMounted(item, i, timeline.length);
+      const existing = this._renderedMessages.get(key);
+      if (shouldBeMounted ? (!existing || existing.kind === 'spacer') : (existing && existing.kind !== 'spacer')) {
+        this.updateMessages(this.messages);
+        return;
+      }
+    }
   }
 
   private detachScrollListener(): void {
@@ -2231,7 +2286,10 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
       // Update existing embedded view from messageRenderer slot
       existing.ref.context.$implicit = message;
       existing.ref.context.message = message;
-      existing.ref.markForCheck();
+      if (!existing.ref.destroyed) {
+        existing.ref.markForCheck();
+        existing.ref.detectChanges();
+      }
       return;
     }
     if (existing && existing.kind === 'component' && !useCustomRenderer) {
@@ -2391,6 +2449,11 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
       this._renderedMessages.set(key, { kind: 'embedded', ref: viewRef });
       // Stamp back-ref for parity with the component path.
       (message as unknown as { _viewRef?: EmbeddedViewRef<MessageRendererContext> })._viewRef = viewRef;
+      // Run an immediate check on the embedded view so templates declared in OnPush hosts
+      // paint synchronously on initial load, conversation switch, and newly sent messages.
+      if (!viewRef.destroyed) {
+        viewRef.detectChanges();
+      }
       return;
     }
 
@@ -2584,11 +2647,19 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
   }
 
   /**
+   * Cross-message deduplicated artifact map rebuilt on every `updateMessages` pass.
+   * Suppresses legacy repeated links to an already-displayed artifact version on later turns.
+   */
+  private dedupedArtifactMap: UUIDMap<LazyArtifactInfo[]> | null = null;
+
+  /**
    * Groups a message's artifact list by artifactId, keeping the highest version of
-   * each. Multiple versions of the SAME artifact collapse to one card (latest wins),
-   * while genuinely distinct artifacts are all retained.
+   * each, while omitting unchanged artifact versions already rendered on an earlier message.
    */
   private resolveDistinctArtifacts(messageId: string): LazyArtifactInfo[] {
+    if (this.dedupedArtifactMap) {
+      return this.dedupedArtifactMap.Get(messageId) ?? [];
+    }
     const list = this.ArtifactMap.get(messageId);
     if (!list || list.length === 0) {
       return [];

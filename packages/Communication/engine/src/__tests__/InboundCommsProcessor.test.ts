@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
+    BuildInboundLogIngressAttestation,
     ClassifySmsComplianceKeyword,
     EvaluateInboundEmailSenderAuth,
     ExtractTwilioMediaAttachments,
     InboundCommsProcessor,
     IsEndpointSuppressedForChannel,
     NormalizeInboundAddress,
+    VerifyInboundLogIngressAttestation,
 } from '../index';
 
 const PROVIDER_ID = '11111111-1111-4111-8111-111111111111';
@@ -379,5 +381,115 @@ describe('InboundCommsTypes & InboundCommsProcessor', () => {
 
         // Missing auth -> fail closed
         expect(EvaluateInboundEmailSenderAuth('alice@victim.com').Verified).toBe(false);
+    });
+
+    it('IsEndpointSuppressedForChannel fails closed when endpoint lookup errors or throws', async () => {
+        const failingProvider = {
+            ProviderType: 'Database',
+            RunView: vi.fn(async () => ({
+                Success: false,
+                Results: [],
+                ErrorMessage: 'Transient database error',
+            })),
+        } as unknown as IMetadataProvider;
+
+        const failedRes = await IsEndpointSuppressedForChannel(
+            failingProvider,
+            SMS_TYPE_ID,
+            'SMS',
+            '+15559998888',
+            systemUser
+        );
+        expect(failedRes.Suppressed).toBe(true);
+        expect(failedRes.Reason).toContain('failed closed');
+
+        const throwingProvider = {
+            ProviderType: 'Database',
+            RunView: vi.fn(async () => {
+                throw new Error('Connection reset');
+            }),
+        } as unknown as IMetadataProvider;
+
+        const threwRes = await IsEndpointSuppressedForChannel(
+            throwingProvider,
+            SMS_TYPE_ID,
+            'SMS',
+            '+15559998888',
+            systemUser
+        );
+        expect(threwRes.Suppressed).toBe(true);
+        expect(threwRes.Reason).toContain('failed closed');
+
+        // Positive control: empty endpoint lookup succeeds and returns Suppressed: false
+        const emptyProvider = {
+            ProviderType: 'Database',
+            RunView: vi.fn(async () => ({
+                Success: true,
+                Results: [],
+            })),
+        } as unknown as IMetadataProvider;
+
+        const notFoundRes = await IsEndpointSuppressedForChannel(
+            emptyProvider,
+            SMS_TYPE_ID,
+            'SMS',
+            '+15559998888',
+            systemUser
+        );
+        expect(notFoundRes.Suppressed).toBe(false);
+    });
+
+    it('signs and verifies ingress attestation with dedicated MJ_COMMS_ATTESTATION_SECRET and rejects tampered MACs', () => {
+        const prevAttestation = process.env.MJ_COMMS_ATTESTATION_SECRET;
+        const prevHmac = process.env.MJ_COMMS_HMAC_SECRET;
+        try {
+            process.env.MJ_COMMS_ATTESTATION_SECRET = 'dedicated-attestation-secret-1';
+            delete process.env.MJ_COMMS_HMAC_SECRET;
+
+            const attestation = BuildInboundLogIngressAttestation({
+                CommunicationProviderID: PROVIDER_ID,
+                ProviderKey: 'twilio',
+                ProviderMessageID: 'SM-ATT-001',
+                Channel: 'SMS',
+                FromNormalized: '+15559998888',
+                ToNormalized: '+15550001111',
+                SenderAuthVerified: true,
+                RecordedAtISO: '2026-12-06T00:00:00.000Z',
+            });
+            expect(attestation.AttestationMac).toMatch(/^[0-9a-f]{64}$/);
+
+            const validLog = {
+                Direction: 'Receiving' as const,
+                CommunicationProviderID: PROVIDER_ID,
+                ProviderMessageID: 'SM-ATT-001',
+                ComplianceDecision: JSON.stringify(attestation),
+            };
+            expect(VerifyInboundLogIngressAttestation(validLog, '+15559998888', '+15550001111').Valid).toBe(true);
+
+            // Tampered MAC fails closed
+            const tamperedLog = {
+                ...validLog,
+                ComplianceDecision: JSON.stringify({ ...attestation, AttestationMac: '0'.repeat(64) }),
+            };
+            expect(VerifyInboundLogIngressAttestation(tamperedLog, '+15559998888', '+15550001111').Valid).toBe(false);
+
+            // Unsigned attestation fails closed when MJ_COMMS_ATTESTATION_SECRET is configured
+            const unsignedLog = {
+                ...validLog,
+                ComplianceDecision: JSON.stringify({ ...attestation, AttestationMac: undefined }),
+            };
+            expect(VerifyInboundLogIngressAttestation(unsignedLog, '+15559998888', '+15550001111').Valid).toBe(false);
+        } finally {
+            if (prevAttestation === undefined) {
+                delete process.env.MJ_COMMS_ATTESTATION_SECRET;
+            } else {
+                process.env.MJ_COMMS_ATTESTATION_SECRET = prevAttestation;
+            }
+            if (prevHmac === undefined) {
+                delete process.env.MJ_COMMS_HMAC_SECRET;
+            } else {
+                process.env.MJ_COMMS_HMAC_SECRET = prevHmac;
+            }
+        }
     });
 });

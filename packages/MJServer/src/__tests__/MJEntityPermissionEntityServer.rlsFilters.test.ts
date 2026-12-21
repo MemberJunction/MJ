@@ -10,7 +10,7 @@ vi.mock('../config.js', () => ({
     ___codeGenAPISubmissionDelay: 0,
     ___codeGenAPIURL: 'http://localhost',
 }));
-vi.mock('@memberjunction/core-entities-server', () => ({ ReconcileFieldPermissionsQuietly: vi.fn() }));
+vi.mock('@memberjunction/core-entities-server', () => ({ ReconcileFieldPermissionsQuietly: vi.fn(), ReservePendingEntityPermission: vi.fn(() => null) }));
 vi.mock('@memberjunction/network-utils', () => ({ HttpPost: vi.fn() }));
 
 import { BaseEntity } from '@memberjunction/core';

@@ -67,6 +67,20 @@ describe('ResolveWaitDueAt', () => {
         expect('Value' in fromEpoch && fromEpoch.Value.toISOString()).toBe('2026-11-21T00:00:00.000Z');
     });
 
+    it('N4: refuses an impossible ISO calendar date instead of rolling it over (2027-02-30 is not March 2)', () => {
+        for (const until of ['2027-02-30T00:00:00Z', '2027-02-29', '2027-13-01', '2027-01-01T24:00:00Z']) {
+            expect(ResolveWaitDueAt({ until }, {}, NOW), until).toEqual({ Error: `"${until}" is not a moment in time` });
+        }
+        const fromPayload = ResolveWaitDueAt({ until: 'payload.at' }, { at: '2027-04-31' }, NOW);
+        expect('Error' in fromPayload).toBe(true);
+        const leap = ResolveWaitDueAt({ until: '2028-02-29T00:00:00Z' }, {}, NOW);
+        expect('Value' in leap && leap.Value.toISOString()).toBe('2028-02-29T00:00:00.000Z');
+    });
+
+    it('N4: bare "payload" (no path) is never a moment in time', () => {
+        expect('Error' in ResolveWaitDueAt({ until: 'payload' }, { at: '2027-01-01' }, NOW)).toBe(true);
+    });
+
     it('returns a moment in the past as-is: the wait is simply already over', () => {
         const r = ResolveWaitDueAt({ until: '2020-01-01T00:00:00Z' }, {}, NOW);
         expect('Value' in r && r.Value.getTime()).toBeLessThan(NOW.getTime());

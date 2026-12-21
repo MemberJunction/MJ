@@ -2,12 +2,16 @@ import {
   Component,
   ChangeDetectionStrategy,
   ChangeDetectorRef,
+  EventEmitter,
+  Input,
   OnInit,
   OnDestroy,
+  Output,
   inject,
 } from '@angular/core';
 import { RunView } from '@memberjunction/core';
 import type { MJArchiveRunEntityType } from '@memberjunction/core-entities';
+import { UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 
 /** Summary metrics for the dashboard cards */
@@ -80,6 +84,11 @@ export class ArchiveRunViewerComponent extends BaseAngularComponent implements O
   /** Whether drawer details are loading */
   IsDrawerLoading = false;
 
+  /** Optional externally requested run ID to open on load / deep link. */
+  @Input() SelectedRunId: string | null = null;
+  /** Emitted when the detail drawer opens or closes for a run. */
+  @Output() SelectedRunIdChange = new EventEmitter<string | null>();
+
   private destroyed = false;
 
   ngOnInit(): void {
@@ -94,6 +103,7 @@ export class ArchiveRunViewerComponent extends BaseAngularComponent implements O
   async OpenRunDrawer(run: ArchiveRunSummary): Promise<void> {
     this.SelectedRun = run;
     this.DrawerOpen = true;
+    this.SelectedRunIdChange.emit(run.ID);
     this.cdr.markForCheck();
     await this.loadRunDetails(run.ID);
   }
@@ -103,7 +113,20 @@ export class ArchiveRunViewerComponent extends BaseAngularComponent implements O
     this.DrawerOpen = false;
     this.SelectedRun = null;
     this.RunDetails = [];
+    this.SelectedRunIdChange.emit(null);
     this.cdr.markForCheck();
+  }
+
+  /** Opens the drawer matching a run ID if loaded. */
+  async OpenRunById(runId: string | null): Promise<void> {
+    if (!runId) {
+      if (this.DrawerOpen) this.CloseDrawer();
+      return;
+    }
+    const match = this.Runs.find((r) => UUIDsEqual(r.ID, runId));
+    if (match && !UUIDsEqual(this.SelectedRun?.ID, match.ID)) {
+      await this.OpenRunDrawer(match);
+    }
   }
 
   /** Format bytes into a readable string */
@@ -163,6 +186,12 @@ export class ArchiveRunViewerComponent extends BaseAngularComponent implements O
       const runs = await this.fetchRuns();
       this.Runs = runs;
       this.Metrics = this.computeMetrics(runs);
+      if (this.SelectedRunId) {
+        const match = runs.find((r) => UUIDsEqual(r.ID, this.SelectedRunId));
+        if (match) {
+          void this.OpenRunDrawer(match);
+        }
+      }
     } catch {
       this.Runs = [];
     } finally {

@@ -2,7 +2,7 @@
  * CLI runner for deterministic catalog generation and Gates G1, G2, G4, G5, G7.
  */
 
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -13,6 +13,7 @@ import {
 } from './generator.js';
 import {
   BuildCrossPlatformTokensDocument,
+  CompileTokensCssFromScss,
   FormatTokensJson,
   GenerateCoreTokensTs,
 } from './token-generator.js';
@@ -30,11 +31,22 @@ function getPackageRoot(): string {
   return resolve(here, '..', '..');
 }
 
+function getSourceTokensScssPath(pkgRoot: string): string {
+  return resolve(pkgRoot, '..', '..', 'Angular', 'Generic', 'shared', 'src', 'lib', '_tokens.scss');
+}
+
 function writeGeneratedCatalog(pkgRoot: string): void {
   const catalog = BuildComponentCatalog();
   const catalogPath = resolve(pkgRoot, 'catalog', 'components.json');
   const aiDeclPath = resolve(pkgRoot, 'catalog', 'ai-declarations.d.ts');
-  const tokensCss = readFileSync(resolve(pkgRoot, 'styles', 'tokens.css'), 'utf8');
+  const sourceTokensScssPath = getSourceTokensScssPath(pkgRoot);
+  const tokensCssPath = resolve(pkgRoot, 'styles', 'tokens.css');
+  const tokensCss = existsSync(sourceTokensScssPath)
+    ? CompileTokensCssFromScss(readFileSync(sourceTokensScssPath, 'utf8'))
+    : readFileSync(tokensCssPath, 'utf8');
+  if (existsSync(sourceTokensScssPath)) {
+    writeFileSync(tokensCssPath, tokensCss, 'utf8');
+  }
   const tokensDoc = BuildCrossPlatformTokensDocument(tokensCss);
   const tokensJsonPath = resolve(pkgRoot, 'catalog', 'tokens.json');
   const coreTokensTsPath = resolve(pkgRoot, 'src', 'core', 'tokens.ts');
@@ -44,7 +56,7 @@ function writeGeneratedCatalog(pkgRoot: string): void {
   writeFileSync(aiDeclPath, GenerateAiDeclarations(catalog), 'utf8');
   writeFileSync(tokensJsonPath, FormatTokensJson(tokensDoc), 'utf8');
   writeFileSync(coreTokensTsPath, GenerateCoreTokensTs(tokensDoc), 'utf8');
-  console.log(`Generated ${catalogPath}, ${aiDeclPath}, ${tokensJsonPath}, and ${coreTokensTsPath}`);
+  console.log(`Generated ${tokensCssPath}, ${catalogPath}, ${aiDeclPath}, ${tokensJsonPath}, and ${coreTokensTsPath}`);
 }
 
 function runAllGates(pkgRoot: string): number {
@@ -55,6 +67,12 @@ function runAllGates(pkgRoot: string): number {
   const coreTokensTsText = readFileSync(resolve(pkgRoot, 'src', 'core', 'tokens.ts'), 'utf8');
   const tokensCss = readFileSync(resolve(pkgRoot, 'styles', 'tokens.css'), 'utf8');
   const primitivesCss = readFileSync(resolve(pkgRoot, 'styles', 'primitives.css'), 'utf8');
+  const sourceTokensScssPath = getSourceTokensScssPath(pkgRoot);
+  // Standalone package installs outside the monorepo do not include Explorer's _tokens.scss;
+  // pass undefined in that case so Gate G2 skips the SCSS parity check while monorepo CI enforces it.
+  const sourceTokensScss = existsSync(sourceTokensScssPath)
+    ? readFileSync(sourceTokensScssPath, 'utf8')
+    : undefined;
 
   const schemaJson = JSON.parse(schemaText) as object;
   const catalogJson = JSON.parse(catalogText) as ComponentCatalogDocument;
@@ -65,6 +83,7 @@ function runAllGates(pkgRoot: string): number {
     RunGateG2RegenerateDiff({
       CommittedCatalogJson: catalogText,
       CommittedAiDeclarations: aiDeclText,
+      SourceTokensScss: sourceTokensScss,
       TokensCss: tokensCss,
       CommittedTokensJson: tokensJsonText,
       CommittedCoreTokensTs: coreTokensTsText,

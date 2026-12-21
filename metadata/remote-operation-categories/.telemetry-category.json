@@ -1,0 +1,16 @@
+[
+  {
+    "fields": {
+      "Name": "Telemetry",
+      "Description": "Telemetry consent and the share layer.",
+      "ParentID": null
+    },
+    "primaryKey": {
+      "ID": "00F277FD-7AF5-4D7D-8DD6-DB5D4F5BFF50"
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:27:25.680Z",
+      "checksum": "bcaada2a5b283636aa581780bbd0f2aa5eced19fafc725b15324382879fc463a"
+    }
+  }
+]

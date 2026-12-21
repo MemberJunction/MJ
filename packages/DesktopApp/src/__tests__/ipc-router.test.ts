@@ -1,18 +1,28 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { JsonValue, WidgetOpenRecordRequest } from '@memberjunction/interactive-component-types';
 import { ElectronUpdateHostAdapter } from '../adapters/electron-update-host-adapter.js';
 import { KeychainAuthAdapter } from '../adapters/keychain-auth-adapter.js';
 import { InMemoryDesktopStateStore } from '../contracts/electron-host.js';
 import { DesktopAppShell, DesktopShortcutManager } from '../main/desktop-app-shell.js';
+import { DesktopControlHostManager } from '../control/desktop-control-host-manager.js';
+import type { INativeDesktopInputBackend } from '../control/desktop-control-contracts.js';
+import { DesktopRealtimeMiniBarController } from '../main/desktop-companion-windows.js';
+import { DesktopMediaPermissionsManager } from '../main/desktop-media-permissions.js';
 import {
     BuildElectronHostAdapters,
     CreateElectronAutoUpdaterHost,
     CreateElectronIpcMainHost,
+    DEFAULT_DESKTOP_SHELL_URL,
+    DEFAULT_OFFLINE_SHELL_URL,
     DEFAULT_PREVIEW_SHELL_URL,
+    IsExecutedAsElectronMainEntry,
     ParseDesktopLaunchArgs,
+    ResolveDefaultPreloadScriptPath,
+    ResolveDefaultTrayIconPath,
     StartDesktopElectronApp,
     type RawElectronAutoUpdater,
     type RawElectronIpcMain,
@@ -24,7 +34,10 @@ import {
     DESKTOP_INVOKE_IPC_CHANNELS,
     RegisterDesktopIpcHandlers,
 } from '../main/ipc-router.js';
-import { LocalAssetProtocolHandler } from '../main/local-asset-protocol.js';
+import {
+    DEFAULT_SHELL_CONTENT_SECURITY_POLICY,
+    LocalAssetProtocolHandler,
+} from '../main/local-asset-protocol.js';
 import {
     DesktopDeepLinkRouter,
     DesktopNotificationManager,
@@ -35,11 +48,13 @@ import {
     DESKTOP_BRIDGE_GLOBAL_KEY,
     DESKTOP_IPC_CHANNELS,
     DesktopSecurityError,
+    PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX,
     RegisterDesktopPreloadBridge,
     type DesktopPreloadBridgeApi,
 } from '../preload/desktop-preload-bridge.js';
 import {
     BootstrapElectronPreload,
+    BootstrapElectronPreloadSync,
     ResolvePreloadFrameContext,
     type RawElectronPreloadModule,
 } from '../preload/electron-preload.js';
@@ -47,6 +62,7 @@ import {
     FakeAutoUpdaterHost,
     FakeBrowserWindowFactory,
     FakeContextBridgeHost,
+    FakeDesktopCapturerHost,
     FakeElectronAppHost,
     FakeGlobalShortcutHost,
     FakeIpcMainHost,
@@ -55,7 +71,9 @@ import {
     FakeProtocolHost,
     FakeSafeStorageHost,
     FakeScreenHost,
+    FakeSessionPermissionsHost,
     FakeShellExternalHost,
+    FakeSystemPreferencesHost,
     FakeTrayHost,
 } from './test-fakes.js';
 
@@ -73,6 +91,11 @@ interface TestHarness {
     TrayController: DesktopTrayController;
     TrayHost: FakeTrayHost;
     PinnedWidgets: PinnedDesktopWidgetsManager;
+    MiniBarController: DesktopRealtimeMiniBarController;
+    MediaPermissionsManager: DesktopMediaPermissionsManager;
+    DesktopCapturer: FakeDesktopCapturerHost;
+    SystemPreferences: FakeSystemPreferencesHost;
+    SessionPermissions: FakeSessionPermissionsHost;
     AppShell: DesktopAppShell;
     WindowFactory: FakeBrowserWindowFactory;
     Router: ReturnType<typeof RegisterDesktopIpcHandlers>;
@@ -95,6 +118,24 @@ async function createIpcHarness(): Promise<TestHarness> {
     const notificationFactory = new FakeNotificationFactory();
     const shellExternal = new FakeShellExternalHost();
     const shortcutHost = new FakeGlobalShortcutHost();
+    const desktopCapturer = new FakeDesktopCapturerHost();
+    const systemPreferences = new FakeSystemPreferencesHost();
+    const sessionPermissions = new FakeSessionPermissionsHost();
+    desktopCapturer.Sources = [
+        {
+            Id: 'screen:1:0',
+            Name: 'Primary Display',
+            DisplayId: '1',
+            ThumbnailDataUrl:
+                'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
+            RawSourceHandle: { id: 'screen:1:0' },
+        },
+    ];
+    systemPreferences.StatusByKind = {
+        microphone: 'granted',
+        camera: 'not-determined',
+        screen: 'granted',
+    };
 
     const ipcMain = new FakeIpcMainHost();
     const ipcRenderer = new FakeIpcRendererHost();
@@ -144,6 +185,27 @@ async function createIpcHarness(): Promise<TestHarness> {
         StateStore: stateStore,
         OnRecordOpenRequested: (req) => shellRef?.OpenRecord(req),
     });
+    const mediaPermissionsManager = new DesktopMediaPermissionsManager({
+        Platform: 'darwin',
+        SessionPermissionsHost: sessionPermissions,
+        DesktopCapturerHost: desktopCapturer,
+        SystemPreferencesHost: systemPreferences,
+        ShellExternalHost: shellExternal,
+        OnDisplayPickerRequested: (req) => routerRef?.EmitDisplayPickerRequested(req),
+        OnDisplayPickerDismissed: (evt) => routerRef?.EmitDisplayPickerDismissed(evt),
+    });
+    const miniBarController = new DesktopRealtimeMiniBarController({
+        WindowFactory: windowFactory,
+        ScreenHost: screenHost,
+        OnStateChanged: (state) => routerRef?.EmitMiniBarStateChanged(state),
+        OnAction: async (action) => {
+            if (action === 'toggle-screen-share') {
+                await shellRef?.EnsureMainWindow();
+            }
+            routerRef?.EmitMiniBarAction(action);
+        },
+        OnExpandMainWindow: () => shellRef?.NavigateMain({ Route: 'chat', VoiceSessionActive: true }),
+    });
     const updateAdapter = new ElectronUpdateHostAdapter({
         AutoUpdater: autoUpdater,
         AppHost: appHost,
@@ -166,6 +228,8 @@ async function createIpcHarness(): Promise<TestHarness> {
         DeepLinkRouter: deepLinkRouter,
         TrayController: trayController,
         PinnedWidgetsManager: pinnedWidgets,
+        MiniBarController: miniBarController,
+        MediaPermissionsManager: mediaPermissionsManager,
         OnRecordOpened: (req) => {
             openedRecords.push(req);
         },
@@ -182,6 +246,8 @@ async function createIpcHarness(): Promise<TestHarness> {
         DeepLinkRouter: deepLinkRouter,
         TrayController: trayController,
         PinnedWidgetsManager: pinnedWidgets,
+        MiniBarController: miniBarController,
+        MediaPermissionsManager: mediaPermissionsManager,
         OnWidgetIntent: (intentName, payload) => {
             customIntents.push({ IntentName: intentName, Payload: payload });
             return { Handled: true };
@@ -221,6 +287,11 @@ async function createIpcHarness(): Promise<TestHarness> {
         TrayController: trayController,
         TrayHost: trayHost,
         PinnedWidgets: pinnedWidgets,
+        MiniBarController: miniBarController,
+        MediaPermissionsManager: mediaPermissionsManager,
+        DesktopCapturer: desktopCapturer,
+        SystemPreferences: systemPreferences,
+        SessionPermissions: sessionPermissions,
         AppShell: appShell,
         WindowFactory: windowFactory,
         Router: router,
@@ -248,21 +319,48 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
         expect(h.Router.InvokeChannels).toEqual(DESKTOP_INVOKE_IPC_CHANNELS);
         expect(h.Router.EventChannels).toEqual(DESKTOP_EVENT_IPC_CHANNELS);
 
-        // 1. Auth channels
+        // 1. Auth channels (including P1-1 ServerUrl persistence and P1-2 PKCE start + AuthSessionChanged event)
         expect(await h.Bridge.Auth.HasSession()).toBe(false);
         expect(await h.Bridge.Auth.GetSession()).toBeNull();
         await h.Bridge.Auth.SaveSession({
             AccessToken: 'tok-abc-123',
             ExpiresAtEpochMs: Date.now() + 600_000,
             Provider: 'entra',
+            ServerUrl: 'https://api.northstar.example/graphql',
             Email: 'user@memberjunction.org',
         });
         expect(await h.Bridge.Auth.HasSession()).toBe(true);
         const loadedSession = await h.Bridge.Auth.GetSession();
         expect(loadedSession?.AccessToken).toBe('tok-abc-123');
         expect(loadedSession?.Provider).toBe('entra');
+        expect(loadedSession?.ServerUrl).toBe('https://api.northstar.example/graphql');
         await h.Bridge.Auth.ClearSession();
         expect(await h.Bridge.Auth.HasSession()).toBe(false);
+
+        const pkceOpened = await h.Bridge.Auth.StartPkceLogin({
+            ClientId: 'mj-desktop-client',
+            ServerUrl: 'https://api.northstar.example/graphql',
+            Provider: 'entra',
+            AuthorizationEndpoint: 'https://login.microsoftonline.com/tenant/oauth2/v2.0/authorize',
+            TokenEndpoint: 'https://login.microsoftonline.com/tenant/oauth2/v2.0/token',
+        });
+        expect(pkceOpened).toBe(true);
+        const openedPkceUrl = h.ShellExternal.OpenedUrls.pop();
+        expect(openedPkceUrl).toBeTruthy();
+        expect(openedPkceUrl).toContain('code_challenge_method=S256');
+        expect(openedPkceUrl).toContain('state=');
+
+        const authEvents: JsonValue[] = [];
+        const unsubAuth = h.Bridge.Auth.OnSessionChanged((evt) => authEvents.push(evt));
+        h.Router.EmitAuthSessionChanged({
+            Authenticated: true,
+            ServerUrl: 'https://api.northstar.example/graphql',
+            Provider: 'entra',
+        });
+        expect(authEvents).toEqual([
+            { Authenticated: true, ServerUrl: 'https://api.northstar.example/graphql', Provider: 'entra' },
+        ]);
+        unsubAuth();
 
         // 2. Update channels + UpdateStateChanged event push
         const initialSnap = await h.Bridge.Updates.GetSnapshot();
@@ -366,6 +464,35 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
 
         await h.Bridge.Shell.UnpinDesktopWidget('pin-mrr');
         expect(h.PinnedWidgets.GetPinnedWidget('pin-mrr')).toBeUndefined();
+
+        // 7. Media permissions, desktopCapturer listing, & Companion overlays (Quick Summon + Floating Mini-Bar)
+        expect(await h.Bridge.Media.GetPermissionStatus('microphone')).toBe('granted');
+        const allPerms = await h.Bridge.Media.GetAllPermissions();
+        expect(allPerms.Screen).toBe('granted');
+        expect(await h.Bridge.Media.AskForMediaAccess('camera')).toBe(true);
+        expect(await h.Bridge.Media.OpenSystemPreferences('screen')).toBe(true);
+        const sources = await h.Bridge.Media.ListDisplaySources();
+        expect(sources).toHaveLength(1);
+        expect(sources[0]?.Id).toBe('screen:1:0');
+
+        const miniBarStates: JsonValue[] = [];
+        const miniBarActions: string[] = [];
+        const unsubMiniState = h.Bridge.Companion.OnMiniBarStateChanged((s) => miniBarStates.push(s));
+        const unsubMiniAct = h.Bridge.Companion.OnMiniBarAction((a) => miniBarActions.push(a));
+
+        expect(await h.Bridge.Companion.ToggleQuickSummon(false)).toBe(true);
+        await h.Bridge.Companion.HideQuickSummon();
+        expect(h.AppShell.QuickSummonWindow?.IsVisible()).toBe(false);
+
+        await h.Bridge.Companion.ShowMiniBar({ Active: true, Status: 'connected', AgentName: 'Northstar Ops' });
+        expect(h.MiniBarController.IsVisible).toBe(true);
+        await h.Bridge.Companion.SendMiniBarAction('toggle-mic');
+        expect(miniBarActions).toEqual(['toggle-mic']);
+        expect(miniBarStates.length).toBeGreaterThanOrEqual(2);
+        await h.Bridge.Companion.HideMiniBar();
+        expect(h.MiniBarController.IsVisible).toBe(false);
+        unsubMiniState();
+        unsubMiniAct();
     });
 
     it('enforces strict payload validation, fail-closed unknown channel rejection, and Dispose() cleanup', async () => {
@@ -377,6 +504,20 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
             DesktopSecurityError
         );
         expect(() => h.Router.EmitDeepLinkReceived('https://evil.com/phish')).toThrow(DesktopSecurityError);
+        // P1-2: Never broadcast raw OAuth authorization code deep links to renderer windows
+        expect(() =>
+            h.Router.EmitDeepLinkReceived('mj://auth/callback?code=secret-code&state=csrf-nonce')
+        ).toThrow(DesktopSecurityError);
+
+        // P1-1: Reject insecure non-loopback HTTP ServerUrl on AuthSaveSession
+        await expect(
+            h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.AuthSaveSession, {
+                AccessToken: 'tok-1',
+                ExpiresAtEpochMs: Date.now() + 60_000,
+                Provider: 'oidc',
+                ServerUrl: 'http://remote.insecure.example/graphql',
+            })
+        ).rejects.toThrow(DesktopSecurityError);
 
         // Malformed payloads across channels fail closed with DesktopSecurityError
         await expect(h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.AuthGetSession, { Unexpected: true })).rejects.toThrow(
@@ -417,6 +558,18 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
         ).rejects.toThrow(DesktopSecurityError);
         await expect(
             h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.WidgetEmitIntent, { IntentName: '   ', Payload: {} })
+        ).rejects.toThrow(DesktopSecurityError);
+        await expect(
+            h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.MediaGetPermissionStatus, 'clipboard')
+        ).rejects.toThrow(DesktopSecurityError);
+        await expect(
+            h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.MediaAskPermission, 'screen')
+        ).rejects.toThrow(DesktopSecurityError);
+        await expect(
+            h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.MediaOpenSystemPreferences, 'root-shell')
+        ).rejects.toThrow(DesktopSecurityError);
+        await expect(
+            h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.CompanionMiniBarAction, 'delete-all')
         ).rejects.toThrow(DesktopSecurityError);
 
         // Router without custom OnWidgetIntent rejects unrecognized widget intents fail-closed
@@ -500,10 +653,44 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
         expect(exposed.get(DESKTOP_BRIDGE_GLOBAL_KEY)).toBe(api);
         expect(Object.isFrozen(api)).toBe(true);
         expect(await api.Auth.HasSession()).toBe(true);
+
+        // Allowlisted dev --url origin propagated via additionalArguments exposes frozen bridge synchronously
+        const devExposed = new Map<string, object>();
+        const devPreloadMod: RawElectronPreloadModule = {
+            ContextBridge: {
+                exposeInMainWorld: (apiKey, exposedApi) => {
+                    devExposed.set(apiKey, exposedApi);
+                },
+            },
+            IpcRenderer: preloadMod.IpcRenderer,
+        };
+        const devApi = BootstrapElectronPreloadSync({
+            ElectronModule: devPreloadMod,
+            Platform: 'darwin',
+            Argv: ['electron', '--type=renderer', `${PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX}http://127.0.0.1:4201`],
+            FrameContext: { Origin: 'http://127.0.0.1:4201', IsTopFrame: true, Href: 'http://127.0.0.1:4201/' },
+        });
+        expect(devExposed.get(DESKTOP_BRIDGE_GLOBAL_KEY)).toBe(devApi);
+        expect(Object.isFrozen(devApi)).toBe(true);
+
+        // Nested opaque iframe under allowlisted dev origin is still denied bridge access
+        expect(() =>
+            BootstrapElectronPreloadSync({
+                ElectronModule: devPreloadMod,
+                Platform: 'darwin',
+                Argv: ['electron', `${PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX}http://127.0.0.1:4201`],
+                FrameContext: { Origin: 'null', IsTopFrame: false, Href: 'about:srcdoc' },
+            })
+        ).toThrow(DesktopSecurityError);
     });
 
     it('parses CLI flags, binds Electron*Host adapters, enforces ipcMain sender origin, and captures PNG smoke screenshot', async () => {
+        // Default launch loads the real bundled Angular renderer (app://mj-shell/index.html)
         expect(ParseDesktopLaunchArgs([])).toEqual({
+            PreviewMode: false,
+            TargetUrl: DEFAULT_DESKTOP_SHELL_URL,
+        });
+        expect(ParseDesktopLaunchArgs(['--preview'])).toEqual({
             PreviewMode: true,
             TargetUrl: DEFAULT_PREVIEW_SHELL_URL,
         });
@@ -512,6 +699,14 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
             TargetUrl: 'https://explorer.memberjunction.org/',
         });
         expect(() => ParseDesktopLaunchArgs(['--url=javascript:alert(1)'])).toThrow(DesktopSecurityError);
+
+        // Verify real generated PNG tray icon assets exist for macOS template + Windows/Linux
+        const macTrayPath = ResolveDefaultTrayIconPath('darwin');
+        const winTrayPath = ResolveDefaultTrayIconPath('win32');
+        expect(existsSync(macTrayPath)).toBe(true);
+        expect(existsSync(winTrayPath)).toBe(true);
+        expect(readFileSync(macTrayPath).subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+        expect(readFileSync(winTrayPath).subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
 
         const tmpDir = mkdtempSync(join(tmpdir(), 'mj-desktop-e2e-'));
         tempDirs.push(tmpDir);
@@ -668,7 +863,7 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
         expect(quitCount).toBe(1);
         expect(bootResult.IpcRouter.IsDisposed()).toBe(true);
 
-        // Verify BrowserWindow enforced hardened webPreferences
+        // Verify BrowserWindow enforced hardened webPreferences and .cjs preload path
         const firstWinOpts = capturedWindowOptions[0];
         const webPrefs = Reflect.get(firstWinOpts, 'webPreferences');
         expect(Reflect.get(webPrefs, 'contextIsolation')).toBe(true);
@@ -676,8 +871,10 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
         expect(Reflect.get(webPrefs, 'sandbox')).toBe(true);
         expect(Reflect.get(webPrefs, 'webSecurity')).toBe(true);
         expect(Reflect.get(webPrefs, 'allowRunningInsecureContent')).toBe(false);
+        expect(String(Reflect.get(webPrefs, 'preload'))).toMatch(/electron-preload\.cjs$/);
+        expect(ResolveDefaultPreloadScriptPath()).toMatch(/electron-preload\.cjs$/);
 
-        // Verify app:// protocol serves tokens.css and desktop-preview.html offline with SRI header
+        // Verify app:// protocol serves tokens.css, desktop-preview.html (with strict CSP), and desktop-preview.js offline
         const appHandler = protocolHandlers.get('app');
         expect(appHandler).toBeDefined();
         const cssResp = await appHandler!(new Request('app://mj-libs/ui/tokens.css'));
@@ -687,6 +884,94 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
         const htmlResp = await appHandler!(new Request('app://mj-shell/desktop-preview.html'));
         expect(htmlResp.status).toBe(200);
         expect(htmlResp.headers.get('Content-Type')).toContain('text/html');
+        expect(htmlResp.headers.get('Content-Security-Policy')).toBe(DEFAULT_SHELL_CONTENT_SECURITY_POLICY);
+
+        const jsResp = await appHandler!(new Request('app://mj-shell/desktop-preview.js'));
+        expect(jsResp.status).toBe(200);
+        expect(jsResp.headers.get('Content-Type')).toContain('javascript');
+        expect(jsResp.headers.get('X-MJ-SRI-Verified')).toMatch(/^sha384-/);
+
+        const offlineResp = await appHandler!(new Request(DEFAULT_OFFLINE_SHELL_URL));
+        expect(offlineResp.status).toBe(200);
+        expect(offlineResp.headers.get('Content-Type')).toContain('text/html');
+        expect(offlineResp.headers.get('Content-Security-Policy')).toBe(DEFAULT_SHELL_CONTENT_SECURITY_POLICY);
+
+        // Verify --url dev origin propagates unified allowlist into webPreferences.additionalArguments and ipcMain
+        capturedWindowOptions.length = 0;
+        const devBootResult = await StartDesktopElectronApp({
+            Argv: ['--url=http://127.0.0.1:4291/'],
+            ElectronModule: mockElectron,
+            UserDataDir: tmpDir,
+        });
+        const devWebPrefs = Reflect.get(capturedWindowOptions[0], 'webPreferences');
+        expect(Reflect.get(devWebPrefs, 'additionalArguments')).toEqual([
+            `${PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX}http://127.0.0.1:4291`,
+        ]);
+        const devIpcHandler = ipcHandlers.get(DESKTOP_IPC_CHANNELS.AuthHasSession);
+        expect(devIpcHandler).toBeDefined();
+        const devFrame = { origin: 'http://127.0.0.1:4291' };
+        expect(await devIpcHandler!({ senderFrame: devFrame, sender: { mainFrame: devFrame } })).toBe(false);
+        await expect(
+            devIpcHandler!({ senderFrame: { origin: 'https://evil.example.com' } })
+        ).rejects.toThrow(DesktopSecurityError);
+        devBootResult.Dispose();
+    });
+
+    it('detects Electron main entrypoint resiliently when Playwright prepends inspector flags', () => {
+        const fakePkgRoot = resolve('/tmp/mj-desktop-entry-test');
+        const fakeEntryPath = resolve(fakePkgRoot, 'dist', 'main', 'electron-main.js');
+        const fakeModuleUrl = pathToFileURL(fakeEntryPath).href;
+        const electronVersions = { electron: '35.0.0', node: '22.14.0' };
+
+        // Standard direct Electron launch
+        expect(
+            IsExecutedAsElectronMainEntry(['/usr/bin/electron', fakeEntryPath, '--preview'], fakeModuleUrl, electronVersions)
+        ).toBe(true);
+
+        // Playwright _electron.launch() prepends --inspect=0 and --remote-debugging-port=0
+        expect(
+            IsExecutedAsElectronMainEntry(
+                ['/usr/bin/electron', '--inspect=0', '--remote-debugging-port=0', fakeEntryPath, '--preview'],
+                fakeModuleUrl,
+                electronVersions
+            )
+        ).toBe(true);
+
+        // Package directory launch (electron packages/DesktopApp)
+        expect(
+            IsExecutedAsElectronMainEntry(
+                ['/usr/bin/electron', '--inspect=0', fakePkgRoot, '--preview'],
+                fakeModuleUrl,
+                electronVersions
+            )
+        ).toBe(true);
+
+        // Plain Node / Vitest without process.versions.electron returns false
+        expect(
+            IsExecutedAsElectronMainEntry(['/usr/bin/node', fakeEntryPath], fakeModuleUrl, { node: '24.14.1' })
+        ).toBe(false);
+
+        // Different entry script importing electron-main.js returns false
+        expect(
+            IsExecutedAsElectronMainEntry(
+                ['/usr/bin/electron', '--inspect=0', resolve('/tmp/other-app/index.js')],
+                fakeModuleUrl,
+                electronVersions
+            )
+        ).toBe(false);
+    });
+
+    it('emits a self-contained CommonJS preload bundle with zero ESM imports and zero Node built-in requires', () => {
+        const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+        const cjsBundlePath = resolve(pkgRoot, 'dist', 'preload', 'electron-preload.cjs');
+        if (!existsSync(cjsBundlePath)) {
+            return;
+        }
+        const bundle = readFileSync(cjsBundlePath, 'utf8');
+        expect(bundle).not.toMatch(/^\s*(?:import|export)\s+/m);
+        expect(bundle).toContain('require("electron")');
+        expect(bundle).not.toMatch(/require\(["']node:/);
+        expect(bundle).not.toMatch(/require\(["'](?:fs|os|tty|crypto|child_process)["']\)/);
     });
 
     it('forwards --url, --preview, and --capture-screenshot cleanly in scripts/launch-electron.mjs', async () => {
@@ -845,5 +1130,228 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
         expect(received).toEqual([{ Version: '6.4.0', Percent: 75 }]);
         off();
         expect(listeners.get('download-progress')?.size).toBe(0);
+    });
+
+    it('targets the originating sender window for frameless WindowMinimize/Maximize/Close/GetState IPC calls (P2-1)', async () => {
+        const h = await createIpcHarness();
+        const mainWin = h.AppShell.MainWindow!;
+        const tearOffWin = await h.AppShell.TearOffDashboard('dash-sales');
+        const secondaryWin = await h.AppShell.OpenAdditionalWindow();
+
+        // Maximize tear-off window via SenderWindowId -> only tearOffWin maximizes, mainWin stays untouched
+        const isTearOffMax = await h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.WindowToggleMaximize, undefined, {
+            SenderWindowId: tearOffWin.Id,
+        });
+        expect(isTearOffMax).toBe(true);
+        expect(tearOffWin.IsMaximized?.()).toBe(true);
+        expect(mainWin.IsMaximized?.()).toBe(false);
+
+        const tearOffState = await h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.WindowGetState, undefined, {
+            SenderWindowId: tearOffWin.Id,
+        });
+        expect(tearOffState).toMatchObject({ IsMaximized: true });
+
+        // Close secondary window via SenderWindowId -> closes secondaryWin while MainWindow remains open!
+        await h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.WindowClose, undefined, {
+            SenderWindowId: secondaryWin.Id,
+        });
+        expect(secondaryWin.IsDestroyed()).toBe(true);
+        expect(mainWin.IsDestroyed()).toBe(false);
+        expect(h.AppShell.MainWindow).toBe(mainWin);
+
+        // Minimize tear-off window -> only tearOffWin minimizes
+        await h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.WindowMinimize, undefined, {
+            SenderWindowId: tearOffWin.Id,
+        });
+        expect((tearOffWin as { Minimized?: boolean }).Minimized).toBe(true);
+        expect((mainWin as { Minimized?: boolean }).Minimized).toBe(false);
+
+        h.Router.Dispose();
+    });
+
+    it('targets display picker requests only to the primary shell window (never the 560x76 Mini-Bar or Tray HUD) and broadcasts dismissal (P1-4)', async () => {
+        const h = await createIpcHarness();
+        await h.AppShell.Start();
+        await h.TrayController.ShowPopover();
+        await h.MiniBarController.Show({ Active: true, Status: 'connected' });
+
+        const mainWin = h.WindowFactory.CreatedWindows.find((w) => w.Id === h.AppShell.MainWindow!.Id)!;
+        const miniWin = h.WindowFactory.CreatedWindows.find((w) => w.Id === h.MiniBarController.MiniBarWindow!.Id)!;
+        const trayWin = h.WindowFactory.CreatedWindows.find((w) => w.Id === h.TrayController.PopoverWindow!.Id)!;
+
+        const dismissedEvents: JsonValue[] = [];
+        const unsubDismissed = h.Bridge.Media.OnDisplayPickerDismissed((evt) => dismissedEvents.push(evt));
+
+        h.MediaPermissionsManager.InstallSessionHandlers();
+        await h.SessionPermissions.DisplayMediaRequestHandler?.(
+            { Origin: 'app://mj-shell', VideoRequested: true, AudioRequested: false },
+            () => {}
+        );
+
+        const mainPickerMessages = mainWin.SentMessages.filter(
+            (m) => m.Channel === DESKTOP_IPC_CHANNELS.MediaDisplayPickerRequested
+        );
+        expect(mainPickerMessages).toHaveLength(1);
+        expect(miniWin.SentMessages.filter((m) => m.Channel === 'mj:media:display-picker-requested')).toHaveLength(0);
+        expect(trayWin.SentMessages.filter((m) => m.Channel === 'mj:media:display-picker-requested')).toHaveLength(0);
+
+        const reqPayload = mainPickerMessages[0]!.Payload as { RequestId: string };
+        await h.Bridge.Media.CancelDisplaySelection(reqPayload.RequestId);
+        expect(dismissedEvents).toEqual([{ RequestId: reqPayload.RequestId, Reason: 'cancelled' }]);
+
+        // Triggering toggle-screen-share from Mini-Bar focuses/shows MainWindow
+        mainWin.Hide();
+        expect(mainWin.IsVisible()).toBe(false);
+        await h.Bridge.Companion.SendMiniBarAction('toggle-screen-share');
+        expect(mainWin.IsVisible()).toBe(true);
+
+        unsubDismissed();
+        h.Router.Dispose();
+    });
+
+    it('restricts ControlRespondConsent and ControlExecuteAction to MainWindow and requires matching LeaseId (P1-3)', async () => {
+        const h = await createIpcHarness();
+        const stubInputBackend: INativeDesktopInputBackend = {
+            Platform: 'darwin',
+            CheckAccessibilityPermission: async () => true,
+            RequestAccessibilityPermission: async () => true,
+            GetActiveWindowInfo: async () => ({
+                AppName: 'Northstar Workspace',
+                BundleId: 'com.northstar.workspace',
+                WindowTitle: 'Acme Member Hub',
+                IsSecureDesktop: false,
+            }),
+            GetAccessibilityTree: async () => ({ Role: 'AXWindow', Name: 'Acme Member Hub' }),
+            CaptureScreenSnapshot: async () => 'iVBORw0KGgo=',
+            GetCursorPosition: async () => ({ X: 100, Y: 100 }),
+            MoveMouse: async () => undefined,
+            Click: async () => undefined,
+            DoubleClick: async () => undefined,
+            Drag: async () => undefined,
+            Scroll: async () => undefined,
+            TypeText: async () => undefined,
+            KeyPress: async () => undefined,
+        };
+        const controlManager = new DesktopControlHostManager({
+            Platform: 'darwin',
+            InputBackend: stubInputBackend,
+            WindowFactory: h.WindowFactory,
+            ScreenHost: h.AppShell ? new FakeScreenHost() : new FakeScreenHost(),
+            GlobalShortcutHost: new FakeGlobalShortcutHost(),
+            TakeoverPollIntervalMs: 60_000,
+        });
+        h.Router.Dispose();
+        const routerWithControl = RegisterDesktopIpcHandlers({
+            IpcMain: h.IpcMain,
+            AppShell: h.AppShell,
+            AuthAdapter: h.AuthAdapter,
+            UpdateAdapter: h.UpdateAdapter,
+            NotificationManager: h.NotificationManager,
+            DeepLinkRouter: h.DeepLinkRouter,
+            TrayController: h.TrayController,
+            PinnedWidgetsManager: h.PinnedWidgets,
+            MiniBarController: h.MiniBarController,
+            MediaPermissionsManager: h.MediaPermissionsManager,
+            ControlManager: controlManager,
+        });
+
+        try {
+            const mainWinId = h.AppShell.MainWindow!.Id;
+            const secondaryWin = await h.AppShell.OpenAdditionalWindow();
+            expect(secondaryWin.Id).not.toBe(mainWinId);
+
+            // Request lease -> main process mints LeaseId
+            const pendingRaw = (await h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.ControlRequestLease, {
+                RequestId: 'req-ipc-sec',
+                SessionId: 'sess-ipc-sec',
+                RequesterName: 'Northstar Ops Assistant',
+                RequesterKind: 'agent',
+                RequestedLevel: 'ActSupervised',
+            })) as { LeaseId: string };
+            expect(typeof pendingRaw.LeaseId).toBe('string');
+
+            // Secondary window attempting to self-approve -> REJECTED!
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.ControlRespondConsent,
+                    {
+                        RequestId: 'req-ipc-sec',
+                        LeaseId: pendingRaw.LeaseId,
+                        Approved: true,
+                    },
+                    { SenderWindowId: secondaryWin.Id }
+                )
+            ).rejects.toThrow(/restricted to the main desktop shell (window|or active consent window)/i);
+
+            // Unknown / missing SenderWindowId -> REJECTED!
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.ControlRespondConsent,
+                    {
+                        RequestId: 'req-ipc-sec',
+                        LeaseId: pendingRaw.LeaseId,
+                        Approved: true,
+                    },
+                    { SenderWindowId: undefined }
+                )
+            ).rejects.toThrow(/restricted to the main desktop shell (window|or active consent window)/i);
+
+            // Main window with missing or forged LeaseId -> REJECTED!
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.ControlRespondConsent,
+                    {
+                        RequestId: 'req-ipc-sec',
+                        Approved: true,
+                    },
+                    { SenderWindowId: mainWinId }
+                )
+            ).rejects.toThrow(/LeaseId/i);
+
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.ControlRespondConsent,
+                    {
+                        RequestId: 'req-ipc-sec',
+                        LeaseId: 'wrong-lease-id',
+                        Approved: true,
+                    },
+                    { SenderWindowId: mainWinId }
+                )
+            ).rejects.toThrow(/LeaseId mismatch/i);
+
+            // Main window with valid RequestId + LeaseId -> APPROVED!
+            const approved = (await h.IpcMain.Invoke(
+                DESKTOP_IPC_CHANNELS.ControlRespondConsent,
+                {
+                    RequestId: 'req-ipc-sec',
+                    LeaseId: pendingRaw.LeaseId,
+                    Approved: true,
+                },
+                { SenderWindowId: mainWinId }
+            )) as { Status: string };
+            expect(approved.Status).toBe('active');
+
+            // Secondary window cannot invoke ControlExecuteAction; main window can while lease is active
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.ControlExecuteAction,
+                    { Kind: 'snapshot' },
+                    { SenderWindowId: secondaryWin.Id }
+                )
+            ).rejects.toThrow(/restricted to the main desktop shell (window|or active consent window)/i);
+
+            const snapRes = (await h.IpcMain.Invoke(
+                DESKTOP_IPC_CHANNELS.ControlExecuteAction,
+                { Kind: 'snapshot' },
+                { SenderWindowId: mainWinId }
+            )) as { Allowed: boolean; Executed: boolean; ScreenshotBase64?: string };
+            expect(snapRes.Allowed).toBe(true);
+            expect(snapRes.Executed).toBe(true);
+            expect(snapRes.ScreenshotBase64).toBe('iVBORw0KGgo=');
+        } finally {
+            controlManager.Dispose();
+            routerWithControl.Dispose();
+        }
     });
 });

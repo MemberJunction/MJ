@@ -1,10 +1,27 @@
 {
   "name": "@memberjunction/computer-use",
   "type": "module",
-  "version": "6.3.0-edge.3",
+  "version": "6.3.0-edge.6",
   "description": "MemberJunction: Computer Use - Vision-to-Action engine for driving web browsers via LLM reasoning over screenshots. MJ-independent base layer.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./browser-probe": {
+      "types": "./dist/browser-probe/index.d.ts",
+      "default": "./dist/browser-probe/index.js"
+    }
+  },
+  "typesVersions": {
+    "*": {
+      "browser-probe": [
+        "dist/browser-probe/index.d.ts"
+      ]
+    }
+  },
   "files": [
     "/dist"
   ],
@@ -18,9 +35,10 @@
   "author": "MemberJunction.com",
   "license": "BUSL-1.1",
   "dependencies": {
-    "@memberjunction/global": "6.3.0-edge.3",
-    "@memberjunction/core": "6.3.0-edge.3",
-    "@memberjunction/ai": "6.3.0-edge.3",
+    "@memberjunction/global": "6.3.0-edge.6",
+    "@memberjunction/core": "6.3.0-edge.6",
+    "@memberjunction/ai": "6.3.0-edge.6",
+    "@memberjunction/ai-control-security-core": "6.3.0-edge.6",
     "pngjs": "^3.4.0"
   },
   "peerDependencies": {

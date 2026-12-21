@@ -309,3 +309,18 @@ Note that `guardReplayedReasoningPrefix` in `651899d2b0` only prevents Anthropic
    - Implement `search_available_actions` + `execute_discovered_action` (`actionDiscoveryMode: 'Auto'` at `> 10` actions), `WarmCacheIdleCompactionScheduler` + prefix-forked summarization, `AgentRunWatchdog` Mid-Turn Steering Inbox + `BaseMessagingAdapter` `2.5s` burst debouncer, and `DOMFirst` browser perception mode.
 4. **Step 4 — Unit Tests (`npm run test` per modified package)**:
    - Run and update unit tests across `@memberjunction/ai-core-plus`, `@memberjunction/ai-prompts`, `@memberjunction/ai-agents`, `@memberjunction/actions-base`, `@memberjunction/core-actions`, `@memberjunction/scheduling-engine`, and `@memberjunction/messaging-adapters`.
+
+---
+
+## Related Guides & Package References
+
+- [External Agent Harness Guide](AGENT_HARNESS_GUIDE.md) — CLI harness adapters and external agent runtime architecture
+- [Agent Administrator Guide](AGENT_ADMINISTRATOR_GUIDE.md) — Liveness watchdog, `StuckDetector`, and operational governance
+- [Agent Builder & Extension Guide](AGENT_BUILDER_EXTENSION_GUIDE.md) — `BaseAgent` helper seams and runtime extension points
+- [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) — Designing and structuring MJ agents
+- [Real-Time Co-Agents Guide](REALTIME_CO_AGENTS_GUIDE.md) — Live voice/session co-agents and realtime orchestration
+- [User Routines Guide](USER_ROUTINES_GUIDE.md) — Scheduled routine dispatch and `ResponseDisposition` consumers
+- [AI Usage and Cost Analytics Guide](AI_USAGE_AND_COST_ANALYTICS_GUIDE.md) — Tracking idle compaction and always-on token spend
+- [`@memberjunction/ai-agent-harness` README](../packages/AI/AgentHarness/README.md) — External agent harness runtime package
+- [`@memberjunction/ai-agents` README](../packages/AI/Agents/README.md) — Core `LoopAgentType`, watchdog, and safety gate runtime
+- [`@memberjunction/scheduling-engine` README](../packages/Scheduling/engine/README.md) — Routine scheduling and background execution engine

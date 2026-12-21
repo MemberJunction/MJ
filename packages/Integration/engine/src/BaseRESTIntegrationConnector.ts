@@ -1,8 +1,9 @@
-import { RunView, type UserInfo } from '@memberjunction/core';
+import { Metadata, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { IndexByUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import type { MJCompanyIntegrationEntity, MJIntegrationObjectEntity, MJIntegrationObjectFieldEntity } from '@memberjunction/core-entities';
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
 import { ComputeContentHash } from './ContentHash.js';
+import type { ConnectorRunRecorder } from './ConnectorRunRecorder.js';
 import { SerializeKeyValue } from './KeySerialization.js';
 import { PK_STAT_MIN_ROWS_FOR_SIGNIFICANCE } from './StreamingDiscovery.js';
 import {
@@ -14,6 +15,7 @@ import {
 } from './BaseIntegrationConnector.js';
 import type {
     ExternalRecord,
+    WatermarkType,
     SourceSchemaInfo,
     SourceObjectInfo,
     SourceRelationshipInfo,
@@ -73,6 +75,10 @@ interface PaginatedFetchResult {
     NextPage?: number;
     NextOffset?: number;
     NextCursor?: string;
+    /** Updated watermark (e.g. HTTP ETag) returned by the fetch, when applicable. */
+    NewWatermarkValue?: string;
+    /** Watermark type to persist alongside {@link NewWatermarkValue} (e.g. `'ChangeToken'` for HTTP ETags). */
+    NewWatermarkType?: WatermarkType;
     /** The object's total as the API last stated it (`PaginationState.TotalRecords`); absent when it never said. */
     TotalRecords?: number;
 }
@@ -135,6 +141,45 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         headers: Record<string, string>,
         body?: unknown
     ): Promise<RESTResponse>;
+
+    private runRecorder: ConnectorRunRecorder | null = null;
+    private lastFailedRequest: string | null = null;
+
+    /**
+     * Records every later HTTP call of this connector in the given recorder.
+     * A call is counted as a retry when the same method and URL failed immediately before it.
+     * A call that throws is recorded with status 0.
+     */
+    public AttachRunRecorder(recorder: ConnectorRunRecorder): void {
+        if (!this.runRecorder) this.recordTransportCalls();
+        this.runRecorder = recorder;
+    }
+
+    /** Replaces MakeHTTPRequest on this instance with a version that reports each call. */
+    private recordTransportCalls(): void {
+        const send = this.MakeHTTPRequest.bind(this);
+        this.MakeHTTPRequest = async (auth, url, method, headers, body) => {
+            const request = `${method} ${url}`;
+            const isRetry = this.lastFailedRequest === request;
+            const startedAt = Date.now();
+            let status = 0;
+            let retryAfterSeen = false;
+            try {
+                const response = await send(auth, url, method, headers, body);
+                status = response.Status;
+                retryAfterSeen = response.Headers?.['retry-after'] !== undefined;
+                return response;
+            } finally {
+                this.lastFailedRequest = status === 0 || status >= 400 ? request : null;
+                this.runRecorder?.RecordHTTPCall({
+                    Status: status,
+                    DurationMs: Date.now() - startedAt,
+                    IsRetry: isRetry,
+                    RetryAfterSeen: retryAfterSeen,
+                });
+            }
+        };
+    }
 
     /**
      * Extract the data array from the vendor-specific response envelope.
@@ -558,6 +603,8 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
             NextPage: result.NextPage,
             NextOffset: result.NextOffset,
             NextCursor: result.NextCursor,
+            ...(result.NewWatermarkValue !== undefined ? { NewWatermarkValue: result.NewWatermarkValue } : {}),
+            ...(result.NewWatermarkType !== undefined ? { NewWatermarkType: result.NewWatermarkType } : {}),
             // Carried out so the engine can check a clean scan against it (FETCH_SHORT_OF_SOURCE_TOTAL).
             // Flat endpoints only: a per-parent fetch's total counts one parent's children, not the object.
             SourceTotalRecords: result.TotalRecords,
@@ -624,7 +671,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         // child no longer routes through here — the REST DiscoverySampleRecordStream override drives it via
         // StreamRecordsForDiscovery (which fetches parents live), so FetchWithTemplateVars is sync-exclusive
         // and an unsynced parent correctly yields ZERO_PARENTS ("sync the parent first").
-        const allParentIDs = this.sortIdsStable(await this.loadParentIDs(top.parentObjectID, ctx.ContextUser, []));
+        const allParentIDs = this.sortIdsStable(await this.loadParentIDs(top.parentObjectID, ctx.ContextUser, [], obj, ctx));
         if (allParentIDs.length === 0) {
             const parentObj = IntegrationEngineBase.Instance.GetIntegrationObjectByID(top.parentObjectID);
             return { Records: [], HasMore: false, Warnings: [{
@@ -1117,7 +1164,9 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
             const fkCol = this.findFKColumnToParent(res.parentObjectID, prior.objectID);
             if (fkCol) filters.push({ column: fkCol, value: prior.idValue });
         }
-        const parentIDs = await this.loadParentIDs(res.parentObjectID, ctx.ContextUser, filters);
+        // No hot/cold parent filter at inner levels: it is written for the outermost parent's entity,
+        // and every inner level is already reached only through a parent that passed it.
+        const parentIDs = await this.loadParentIDs(res.parentObjectID, ctx.ContextUser, filters, undefined, ctx);
 
         for (const parentID of parentIDs) {
             const nextPath = this.substituteTemplateVars(path, res.templateVar, parentID);
@@ -1149,6 +1198,16 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
             const cfg = JSON.parse(raw) as Record<string, unknown>;
             const v = cfg[key];
             return (typeof v === 'string' && v.trim().length > 0) ? v.trim() : null;
+        } catch { return null; }
+    }
+
+    private readObjectConfigBoolean(obj: MJIntegrationObjectEntity, key: string): boolean | null {
+        const raw = (obj as unknown as { Configuration?: string | null }).Configuration;
+        if (!raw || typeof raw !== 'string') return null;
+        try {
+            const cfg = JSON.parse(raw) as Record<string, unknown>;
+            const v = cfg[key];
+            return typeof v === 'boolean' ? v : null;
         } catch { return null; }
     }
 
@@ -1252,6 +1311,55 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
     }
 
     /**
+     * Optional raw SQL `ExtraFilter` applied when loading synced parent IDs from the **parent's MJ entity**
+     * on incremental runs (e.g. skipping closed/past events for hot/cold parent tiering).
+     *
+     * Because this filter runs against the local MJ parent entity via `RunView`:
+     * - Use **MJ entity column names**, not source API field names.
+     * - Write cross-database SQL valid on both **SQL Server and PostgreSQL** (avoid dialect-specific
+     *   functions like `GETDATE()`).
+     * - On a multi-level template path it applies to the **outermost** parent (the first template
+     *   variable) only; inner levels are reached through a parent that already passed it.
+     * - Skipped automatically when `ctx.RequiresCompleteSourceSet` is true (full sync, first sync,
+     *   partition-reconcile maps), so orphan sweeps (`deleteOrphanedRecords`) always see all parents and
+     *   never delete or archive children of filtered-out parents, and a first sync imports them once.
+     *
+     * Defaults to `Configuration.parentExtraFilter` on the child `IntegrationObject` metadata when set;
+     * concrete connectors may override for dynamic filters (e.g. rolling ISO date cutoffs).
+     */
+    protected GetParentExtraFilter(
+        _parentObj: MJIntegrationObjectEntity,
+        childObj: MJIntegrationObjectEntity,
+        _ctx: FetchContext
+    ): string | undefined {
+        return this.readObjectConfigString(childObj, 'parentExtraFilter') ?? undefined;
+    }
+
+    /**
+     * True when this object uses HTTP conditional GET (`If-None-Match` → `304 Not Modified`)
+     * for change detection.
+     *
+     * Scoped strictly to **flat, non-paginated objects** (`!SupportsPagination || PaginationType === 'None'`
+     * and no `{var}` template placeholders in `APIPath`), because an object-level ETag represents a single
+     * HTTP resource rather than multi-page or per-parent fan-out endpoints.
+     *
+     * Enabled when `Configuration.useETag === true` or when `IncrementalWatermarkField` is `'ETag'`
+     * (case-insensitive); connectors may also override.
+     */
+    protected SupportsConditionalETag(obj: MJIntegrationObjectEntity): boolean {
+        if (obj.SupportsPagination && obj.PaginationType !== 'None') {
+            return false;
+        }
+        if (this.detectTemplateVars(obj.APIPath).length > 0) {
+            return false;
+        }
+        if ((obj.IncrementalWatermarkField ?? '').trim().toLowerCase() === 'etag') {
+            return true;
+        }
+        return this.readObjectConfigBoolean(obj, 'useETag') === true;
+    }
+
+    /**
      * Loads parent record IDs from the local MJ database.
      * Uses IntegrationEngineBase cache for object/field metadata lookups,
      * then queries the MJ entity via RunView for actual synced record IDs.
@@ -1259,7 +1367,9 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
     private async loadParentIDs(
         parentObjectID: string,
         contextUser: UserInfo,
-        filters?: Array<{ column: string; value: string }>
+        filters?: Array<{ column: string; value: string }>,
+        childObj?: MJIntegrationObjectEntity,
+        ctx?: FetchContext
     ): Promise<string[]> {
         // Use engine cache for metadata lookups
         const parentObj = IntegrationEngineBase.Instance.GetIntegrationObjectByID(parentObjectID);
@@ -1271,11 +1381,16 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         const pkField = parentFields.find(f => f.IsPrimaryKey);
         const pkFieldName = pkField ? pkField.Name : 'ID';
 
-        // Query the parent object's corresponding MJ entity for synced records
+        // Query the parent object's corresponding MJ entity for synced records, scoped to this connection
         const rv = new RunView();
+        const escapedParentName = parentObj.Name.replace(/'/g, "''");
+        const companyIntegrationID = ctx?.CompanyIntegration?.ID;
+        const entityMapFilter = companyIntegrationID
+            ? `CompanyIntegrationID='${companyIntegrationID.replace(/'/g, "''")}' AND ExternalObjectName='${escapedParentName}' AND SyncEnabled=1`
+            : `ExternalObjectName='${escapedParentName}' AND SyncEnabled=1`;
         const entityMapResult = await rv.RunView<{ EntityID: string; Entity: string }>({
             EntityName: 'MJ: Company Integration Entity Maps',
-            ExtraFilter: `ExternalObjectName='${parentObj.Name}' AND SyncEnabled=1`,
+            ExtraFilter: entityMapFilter,
             Fields: ['EntityID', 'Entity'],
             MaxRows: 1,
             SkipTotalRowCount: true,
@@ -1287,11 +1402,32 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         }
 
         const entityName = entityMapResult.Results[0].Entity;
-        // Constrain to the rows satisfying every prior-layer FK (AND). Bare identifiers →
-        // the PG provider auto-quotes them; values are single-quote-escaped.
-        const extraFilter = filters && filters.length > 0
-            ? filters.map(f => `${f.column}='${String(f.value).replace(/'/g, "''")}'`).join(' AND ')
+        // Constrain to the rows satisfying every prior-layer FK (AND) plus any hot/cold parent filter,
+        // and isolate by __mj_integration_InstanceCode on shared multi-instance tables.
+        const clauses: string[] = [];
+        const instanceCode = ctx?.CompanyIntegration?.InstanceCode?.trim();
+        if (instanceCode) {
+            const metaProvider =
+                (ctx?.CompanyIntegration?.ProviderToUse as unknown as IMetadataProvider | undefined) ??
+                IntegrationEngineBase.Instance.ProviderToUse;
+            const parentEntityInfo = metaProvider?.EntityByName?.(entityName);
+            const hasInstanceCol = parentEntityInfo?.Fields.some(
+                f => !f.IsVirtual && f.Name.toLowerCase() === '__mj_integration_instancecode'
+            );
+            if (hasInstanceCol) {
+                clauses.push(`__mj_integration_InstanceCode='${instanceCode.replace(/'/g, "''")}'`);
+            }
+        }
+        if (filters && filters.length > 0) {
+            clauses.push(...filters.map(f => `${f.column}='${String(f.value).replace(/'/g, "''")}'`));
+        }
+        const parentExtra = childObj && ctx && !ctx.RequiresCompleteSourceSet
+            ? this.GetParentExtraFilter(parentObj, childObj, ctx)?.trim()
             : undefined;
+        if (parentExtra) {
+            clauses.push(`(${parentExtra})`);
+        }
+        const extraFilter = clauses.length > 0 ? clauses.join(' AND ') : undefined;
         const idResult = await rv.RunView<Record<string, unknown>>({
             EntityName: entityName,
             Fields: [pkFieldName],
@@ -1316,23 +1452,38 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         ctx: FetchContext
     ): Promise<PaginatedFetchResult> {
         if (!obj.SupportsPagination || obj.PaginationType === 'None') {
-            return this.fetchSinglePage(auth, basePath, obj);
+            return this.fetchSinglePage(auth, basePath, obj, ctx);
         }
 
         return this.fetchPaginatedLoop(auth, basePath, obj, ctx);
     }
 
     /**
-     * Fetches a single non-paginated page.
+     * Fetches a single non-paginated page, honoring HTTP ETag conditional GET
+     * (`If-None-Match` → `304 Not Modified`) when {@link SupportsConditionalETag} is enabled.
      */
     private async fetchSinglePage(
         auth: RESTAuthContext,
         url: string,
-        obj: MJIntegrationObjectEntity
+        obj: MJIntegrationObjectEntity,
+        ctx: FetchContext
     ): Promise<PaginatedFetchResult> {
         const requestURL = this.AppendDefaultQueryParams(url, obj);
-        const headers = this.BuildHeaders(auth);
+        const useETag = this.SupportsConditionalETag(obj);
+        // Copied, never mutated: a connector may return a cached headers object from BuildHeaders,
+        // and the conditional header must not leak into its later requests.
+        const headers = useETag && ctx.WatermarkValue
+            ? { ...this.BuildHeaders(auth), 'If-None-Match': ctx.WatermarkValue }
+            : this.BuildHeaders(auth);
         const response = await this.MakeHTTPRequest(auth, requestURL, 'GET', headers);
+
+        if (useETag && response.Status === 304) {
+            return {
+                Records: [],
+                HasMore: false,
+                ...(ctx.WatermarkValue ? { NewWatermarkValue: ctx.WatermarkValue, NewWatermarkType: 'ChangeToken' as const } : {}),
+            };
+        }
 
         if (response.Status === 403) {
             console.warn(
@@ -1345,7 +1496,12 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
 
         this.validateHTTPResponse(response, requestURL);
         const records = this.NormalizeResponse(response.Body, obj.ResponseDataKey);
-        return { Records: records, HasMore: false };
+        const responseETag = useETag ? (response.Headers['etag'] ?? response.Headers['ETag']) : undefined;
+        return {
+            Records: records,
+            HasMore: false,
+            ...(responseETag ? { NewWatermarkValue: responseETag, NewWatermarkType: 'ChangeToken' as const } : {}),
+        };
     }
 
     /**

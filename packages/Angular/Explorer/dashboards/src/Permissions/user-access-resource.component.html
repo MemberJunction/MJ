@@ -1,40 +1,49 @@
-<mj-page-layout>
-  <mj-page-header
-    Title="User Access Report"
-    Icon="fa-solid fa-user"
-    Subtitle="See every resource a user can access across all registered permission domains">
+<div class="perm-page">
+  <mj-page-header-interior Title="User Access" AriaLabel="User access filters">
+    <div toolbar class="perm-toolbar__left">
+      <span class="perm-select-wrap">
+        <select
+          id="user-select"
+          class="perm-select perm-select--user"
+          aria-label="Select user"
+          [ngModel]="SelectedUserId"
+          (ngModelChange)="OnUserChanged($event)"
+          [disabled]="IsLoadingUsers || IsLoadingPermissions">
+          @for (user of Users; track user.ID) {
+            <option [ngValue]="user.ID">{{ user.Name }}{{ user.Email ? ' — ' + user.Email : '' }}</option>
+          }
+        </select>
+        <i class="fa-solid fa-chevron-down perm-select-caret" aria-hidden="true"></i>
+      </span>
+
+      @if (SelectedUserRoles.length > 0) {
+        <div class="perm-chips" title="Roles assigned to this user">
+          @for (role of SelectedUserRoles; track role) {
+            <span class="perm-chip">{{ role }}</span>
+          }
+        </div>
+      }
+
+      <div class="perm-search">
+        <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+        <input
+          type="text"
+          class="perm-input"
+          aria-label="Filter permissions"
+          placeholder="Filter permissions..."
+          [value]="SearchFilter"
+          (input)="SearchFilter = $any($event.target).value" />
+      </div>
+    </div>
+
     <div actions>
       <mj-refresh-button [Loading]="IsLoadingUsers" [Disabled]="IsLoadingPermissions" (Clicked)="loadUsers()"></mj-refresh-button>
     </div>
-  </mj-page-header>
-
-  <mj-page-body>
+  </mj-page-header-interior>
 
   @if (ErrorMessage) {
     <mj-alert Variant="error">{{ ErrorMessage }}</mj-alert>
   }
-
-  <div class="selector-row">
-    <label class="selector-label" for="user-select">User:</label>
-    <select
-      id="user-select"
-      class="mj-input"
-      [ngModel]="SelectedUserId"
-      (ngModelChange)="OnUserChanged($event)"
-      [disabled]="IsLoadingUsers || IsLoadingPermissions"
-    >
-      @for (user of Users; track user.ID) {
-        <option [ngValue]="user.ID">{{ user.Name }}{{ user.Email ? ' — ' + user.Email : '' }}</option>
-      }
-    </select>
-
-    @if (SelectedUserRoles.length > 0) {
-      <div class="roles-badge" title="Roles assigned to this user">
-        <i class="fa-solid fa-user-tag"></i>
-        <span>{{ SelectedUserRoles.join(', ') }}</span>
-      </div>
-    }
-  </div>
 
   @if (IsLoadingPermissions) {
     <mj-loading text="Loading permissions..." size="medium"></mj-loading>
@@ -47,13 +56,36 @@
       Title="No permissions"
       Message="This user has no permissions granted in any domain." />
   } @else {
+    <div class="perm-kpi-grid">
+      @for (group of DomainGroups; track TrackByDomain($index, group)) {
+        <button
+          type="button"
+          class="perm-kpi-card"
+          [class.perm-kpi-card--active]="SelectedDomainFilter === group.DomainName"
+          (click)="ToggleDomainFilter(group.DomainName)">
+          <div class="perm-kpi-card__top">
+            <span>{{ group.DomainName }}</span>
+            <i [class]="group.Icon"></i>
+          </div>
+          <div class="perm-kpi-card__val">{{ group.Count }}</div>
+          <div class="perm-kpi-card__sub">
+            {{ SelectedDomainFilter === group.DomainName ? 'Filtered · click to show all' : 'Click to filter domain' }}
+          </div>
+        </button>
+      }
+    </div>
+
     <div class="total-summary">
       <strong>{{ TotalCount }}</strong> permission{{ TotalCount === 1 ? '' : 's' }} across
       <strong>{{ DomainGroups.length }}</strong> domain{{ DomainGroups.length === 1 ? '' : 's' }}
+      @if (SelectedDomainFilter) {
+        · Showing <strong>{{ SelectedDomainFilter }}</strong>
+        <button type="button" class="perm-link-btn" (click)="SelectedDomainFilter = null">Show all</button>
+      }
     </div>
 
     <div class="domain-groups">
-      @for (group of DomainGroups; track TrackByDomain($index, group)) {
+      @for (group of FilteredDomainGroups; track TrackByDomain($index, group)) {
         <mj-accordion-panel Size="sm" [FlushBody]="true" [Expanded]="group.Expanded" (ExpandedChange)="onGroupExpandedChange(group, $event)">
           <ng-template mjAccordionTitle>
             <i [class]="group.Icon" class="domain-icon"></i>
@@ -80,7 +112,7 @@
                           <span class="resource-id">{{ row.ResourceID }}</span>
                         }
                       </td>
-                      <td>{{ row.ResourceType }}</td>
+                      <td><span class="perm-pill-neutral">{{ row.ResourceType }}</span></td>
                       <td>
                         <div class="action-chips">
                           @for (action of row.Actions; track action) {
@@ -100,8 +132,11 @@
             </div>
           </ng-template>
         </mj-accordion-panel>
+      } @empty {
+        <mj-empty-state Variant="no-results" Icon="fa-solid fa-magnifying-glass"
+          Title="No matching permissions"
+          Message="Try clearing your search or domain filter." />
       }
     </div>
   }
-  </mj-page-body>
-</mj-page-layout>
+</div>

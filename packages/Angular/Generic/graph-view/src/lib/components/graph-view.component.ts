@@ -16,7 +16,7 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import * as d3 from 'd3';
 import type {
     GraphNode,
@@ -720,16 +720,20 @@ const GRAPH_VIEW_CSS = `
 
                 <g [attr.transform]="'translate(' + PanX + ',' + PanY + ') scale(' + Scale + ')'">
                     <!-- Edges Layer -->
-                    @for (edge of VisibleEdges; track edge.ID) {
+                    @let edges = VisibleEdges;
+                    @let lookup = CreateEdgeLookup(edges);
+                    @for (edge of edges; track edge.ID) {
+                        @let source = lookup ? lookup(edge.SourceID) : undefined;
+                        @let target = lookup ? lookup(edge.TargetID) : undefined;
                         <g>
                             <line
                                 class="mj-edge-path"
                                 [class.is-highlighted]="IsEdgeHighlighted(edge)"
                                 [class.mj-edge-animated]="edge.Animated"
-                                [attr.x1]="GetNodeX(edge.SourceID)"
-                                [attr.y1]="GetNodeY(edge.SourceID)"
-                                [attr.x2]="GetNodeX(edge.TargetID)"
-                                [attr.y2]="GetNodeY(edge.TargetID)"
+                                [attr.x1]="lookup ? NodeX(source) : GetNodeX(edge.SourceID)"
+                                [attr.y1]="lookup ? NodeY(source) : GetNodeY(edge.SourceID)"
+                                [attr.x2]="lookup ? NodeX(target) : GetNodeX(edge.TargetID)"
+                                [attr.y2]="lookup ? NodeY(target) : GetNodeY(edge.TargetID)"
                                 [attr.stroke]="GetEdgeStroke(edge)"
                                 [attr.stroke-width]="GetEdgeStrokeWidth(edge)"
                                 [attr.stroke-dasharray]="GetEdgeDashArray(edge)"
@@ -739,8 +743,8 @@ const GRAPH_VIEW_CSS = `
                             <text
                                 class="mj-edge-text"
                                 [style.fill]="edge.Color || (edge.Animated ? '#fb7185' : '')"
-                                [attr.x]="(GetNodeX(edge.SourceID) + GetNodeX(edge.TargetID)) / 2"
-                                [attr.y]="(GetNodeY(edge.SourceID) + GetNodeY(edge.TargetID)) / 2 - 4">
+                                [attr.x]="(lookup ? NodeX(source) + NodeX(target) : GetNodeX(edge.SourceID) + GetNodeX(edge.TargetID)) / 2"
+                                [attr.y]="(lookup ? NodeY(source) + NodeY(target) : GetNodeY(edge.SourceID) + GetNodeY(edge.TargetID)) / 2 - 4">
                                 {{ edge.Label }}
                             </text>
                         </g>
@@ -1440,14 +1444,53 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
         return count;
     }
 
+    private static readonly defaultX = GraphViewComponent.prototype.GetNodeX;
+    private static readonly defaultY = GraphViewComponent.prototype.GetNodeY;
+
+    /**
+     * Share a lazy first-match index for this check only. A full index on every
+     * animation tick penalizes a large graph with just a few early endpoints.
+     * Keep the original callback sequence when a consumer customizes either axis.
+     */
+    protected CreateEdgeLookup(edges: readonly GraphEdge[]): ((id: string) => GraphNode | undefined) | null {
+        if (this.GetNodeX !== GraphViewComponent.defaultX || this.GetNodeY !== GraphViewComponent.defaultY) {
+            return null;
+        }
+        if (edges.length < 2) {
+            return id => this.Nodes.find(node => UUIDsEqual(node.ID, id));
+        }
+
+        const nodes = this.Nodes;
+        const byID = new UUIDMap<GraphNode>();
+        let next = 0;
+        // UUIDsEqual distinguishes absent IDs from strings that normalize to empty.
+        let missing: GraphNode | undefined;
+        return id => {
+            const cached = id == null ? missing : byID.Get(id);
+            if (cached) return cached;
+            while (next < nodes.length) {
+                const node = nodes[next++];
+                const nodeID = node.ID;
+                if (nodeID == null) {
+                    missing ??= node;
+                } else if (!byID.Has(nodeID)) {
+                    byID.Set(nodeID, node);
+                }
+                if (UUIDsEqual(nodeID, id)) return node;
+            }
+            return undefined;
+        };
+    }
+
+    protected NodeX(node?: GraphNode): number { return node?.X ?? node?.x ?? 0; }
+    protected NodeY(node?: GraphNode): number { return node?.Y ?? node?.y ?? 0; }
+
     public GetNodeX(id: string): number {
-        const node = this.Nodes.find(n => UUIDsEqual(n.ID, id));
-        return node ? (node.X ?? node.x ?? 0) : 0;
+        return this.NodeX(this.Nodes.find(n => UUIDsEqual(n.ID, id)));
     }
 
     public GetNodeY(id: string): number {
-        const node = this.Nodes.find(n => UUIDsEqual(n.ID, id));
-        return node ? (node.Y ?? node.y ?? 0) : 0;
+        return this.NodeY(this.Nodes.find(n => UUIDsEqual(n.ID, id)));
     }
 
     public GetCategoryConfig(category?: string): GraphCategoryConfig {

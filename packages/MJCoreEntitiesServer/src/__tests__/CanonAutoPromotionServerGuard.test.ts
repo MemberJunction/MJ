@@ -25,6 +25,7 @@ import {
     GRAPH_PROPOSAL_AI_REVIEWER_APPROVAL_OPERATION,
     GraphEngine,
     PROPOSAL_LEDGER_ENTITY,
+    TAXONOMY_IMPORT_SAMPLER_STRATEGY,
     type MJGraphConceptEntity,
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
@@ -86,6 +87,9 @@ interface GuardFixtureOptions {
     readonly SupersedesApproved?: boolean;
     readonly CanUse?: boolean;
     readonly FailUserRolesRead?: boolean;
+    readonly SamplerStrategy?: string | null;
+    readonly EmptyProposalSources?: boolean;
+    readonly SingleNoteSource?: boolean;
 }
 
 function buildGuardFixture(opts: GuardFixtureOptions = {}) {
@@ -101,6 +105,7 @@ function buildGuardFixture(opts: GuardFixtureOptions = {}) {
         UserID: ACTING_USER_ID,
         Status: opts.ProposalStatus ?? 'Awaiting Approval',
         ProposalType: isEdge ? 'Create Graph Edge' : 'Create Canon Concept',
+        SamplerStrategy: opts.SamplerStrategy ?? 'Document Extraction',
         SourceTrustCeiling: sourceTrustTier,
         DistinctUserCount: 2,
         ProposingModelID: MODEL_A_ID,
@@ -142,9 +147,28 @@ function buildGuardFixture(opts: GuardFixtureOptions = {}) {
             return { Success: true, Results: filtered, RowCount: filtered.length, TotalRowCount: filtered.length };
         }
         if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
+            if (opts.EmptyProposalSources) {
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
+            }
+            if (opts.SingleNoteSource) {
+                return {
+                    Success: true,
+                    Results: [{ ID: 'ps-note-1', SourceEntityID: 'e-MJ: AI Agent Notes', SourceRecordID: '77777777-7777-4587-8587-000000000001' }],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                };
+            }
             return {
                 Success: true,
                 Results: [{ ID: 'ps-1', SourceEntityID: 'e-MJ: Content Item Chunks', SourceRecordID: CONTENT_CHUNK_ID }],
+                RowCount: 1,
+                TotalRowCount: 1,
+            };
+        }
+        if (params.EntityName === 'MJ: AI Agent Notes') {
+            return {
+                Success: true,
+                Results: [{ ID: '77777777-7777-4587-8587-000000000001', IsCanonical: false, Status: 'Active' }],
                 RowCount: 1,
                 TotalRowCount: 1,
             };
@@ -534,5 +558,226 @@ describe('CanonAutoPromotionServerGuard (Findings 587, 588, 590, 593, 634, 635, 
             ACTING_USER_ID,
         );
         expect(err).toBeNull();
+    });
+
+    it('Q4 (Slice 5): refuses automatic promotion for unbacked Taxonomy Import proposals on the entity server', async () => {
+        const fx = buildGuardFixture({
+            SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+            EmptyProposalSources: true,
+        });
+        const err = await VerifyAutoApprovalInEntityServerAsync(
+            {
+                Kind: 'Concept',
+                ID: CONCEPT_ID,
+                GraphID: GRAPH_ID,
+                GraphIDChanged: false,
+                IsSaved: true,
+                PreviousStatus: 'Proposed',
+                NextStatus: 'Approved',
+                EntityContextUserID: SYS_USER_ID,
+            },
+            'AI Reviewer',
+            fx.token,
+            fx.provider,
+            ACTING_USER_ID,
+        );
+        expect(err).not.toBeNull();
+        expect(err?.Message).toMatch(/Untrusted External|Taxonomy Import/i);
+
+        // L1: Single-note Taxonomy Import (DistinctUserCount = 1, HasDocumentSource = false) is ALSO unbacked and refused!
+        vi.restoreAllMocks();
+        const noteFx = buildGuardFixture({
+            SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+            SingleNoteSource: true,
+        });
+        const noteErr = await VerifyAutoApprovalInEntityServerAsync(
+            {
+                Kind: 'Concept',
+                ID: CONCEPT_ID,
+                GraphID: GRAPH_ID,
+                GraphIDChanged: false,
+                IsSaved: true,
+                PreviousStatus: 'Proposed',
+                NextStatus: 'Approved',
+                EntityContextUserID: SYS_USER_ID,
+            },
+            'AI Reviewer',
+            noteFx.token,
+            noteFx.provider,
+            ACTING_USER_ID,
+        );
+        expect(noteErr).not.toBeNull();
+        expect(noteErr?.Message).toMatch(/Untrusted External|Taxonomy Import/i);
+    });
+
+    it('Pro Finding #2 (1354/1355): refuses automatic promotion to Approved on unbacked Taxonomy Import Concept/Edge unless strict readable backing exists', async () => {
+        for (const scenario of [
+            { Kind: 'Concept' as const, CsEnabled: false, TargetGraphMatch: true, DocReadable: true },
+            { Kind: 'Concept' as const, CsEnabled: true, TargetGraphMatch: false, DocReadable: true },
+            { Kind: 'Concept' as const, CsEnabled: true, TargetGraphMatch: true, DocReadable: false },
+            { Kind: 'Edge' as const, CsEnabled: false, TargetGraphMatch: true, DocReadable: true },
+            { Kind: 'Concept' as const, CsEnabled: true, TargetGraphMatch: true, DocReadable: true },
+        ]) {
+            vi.restoreAllMocks();
+            const isEdge = scenario.Kind === 'Edge';
+            const decisionClasses = [
+                { GraphID: GRAPH_ID, DecisionClass: isEdge ? 'Create Graph Edge' : 'Create Canon Concept:Term', Mode: 'Auto' as const },
+                { GraphID: GRAPH_ID, DecisionClass: GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS, Mode: 'Auto' as const },
+            ];
+            const originProposalId = '33333333-3333-4587-8587-000000000099';
+            const proposalRecord = {
+                ID: PROPOSAL_ID,
+                UserID: SYS_USER_ID,
+                Status: 'Awaiting Approval',
+                ProposalType: isEdge ? 'Create Graph Edge' : 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+                SourceTrustCeiling: 'Verified Active',
+                DistinctUserCount: 0,
+                ProposingModelID: MODEL_A_ID,
+                AIReviewerModelID: MODEL_B_ID,
+                AIReviewerDecision: 'Approve',
+                AppliedGraphConceptID: isEdge ? null : CONCEPT_ID,
+                AppliedGraphEdgeID: isEdge ? EDGE_ID : null,
+                ProposedPayload: JSON.stringify({ graphId: GRAPH_ID }),
+                InnerLoad: async (key: CompositeKey) => String(key.KeyValuePairs[0]?.Value ?? '').toLowerCase() === PROPOSAL_ID.toLowerCase(),
+            };
+            const targetConcept = {
+                ID: CONCEPT_ID,
+                GraphID: GRAPH_ID,
+                Status: 'Proposed',
+                ConceptType: 'Term',
+                ConceptTypeID: 'ct-1',
+                AuthorityTierID: null,
+                InnerLoad: async () => true,
+            };
+            const targetEdge = {
+                ID: EDGE_ID,
+                GraphID: GRAPH_ID,
+                Status: 'Proposed',
+                EdgeType: 'RelatesTo',
+                EdgeTypeID: 'et-1',
+                SourceEntityID: 'e-MJ: Graph Concepts',
+                SourceRecordID: CONCEPT_ID,
+                TargetEntityID: 'e-MJ: Graph Concepts',
+                TargetRecordID: APPROVED_CONCEPT_ID,
+                InnerLoad: async () => true,
+            };
+            const OTHER_GRAPH = '11111111-1111-4587-8587-000000000088';
+            const provider = {
+                CurrentUser: ACTING_USER,
+                Entities: [],
+                EntityByName: (name: string) => ({ ID: `e-${name}`, Name: name }),
+                RunView: async (params: RunViewParams, runAsUser?: UserInfo) => {
+                    const filter = String(params.ExtraFilter ?? '');
+                    if (params.EntityName === 'MJ: Graph Decision Classes') {
+                        const filtered = filter.includes(GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS)
+                            ? decisionClasses.filter((d) => d.DecisionClass === GRAPH_EXTERNAL_AUDIENCE_DECISION_CLASS)
+                            : decisionClasses;
+                        return { Success: true, Results: filtered, RowCount: filtered.length, TotalRowCount: filtered.length };
+                    }
+                    if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
+                        if (filter.includes("'Taxonomy Import'")) {
+                            return {
+                                Success: true,
+                                Results: [{ ID: originProposalId, ApprovalRequestID: null, UserID: ACTING_USER_ID, Status: 'Applied', SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY }],
+                                RowCount: 1,
+                                TotalRowCount: 1,
+                            };
+                        }
+                        return { Success: true, Results: [proposalRecord], RowCount: 1, TotalRowCount: 1 };
+                    }
+                    if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
+                        if (filter.includes(originProposalId)) {
+                            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
+                        }
+                        return {
+                            Success: true,
+                            Results: [{ ID: 'ps-follow-up', SourceEntityID: 'e-MJ: Content Items', SourceRecordID: CONTENT_ITEM_ID }],
+                            RowCount: 1,
+                            TotalRowCount: 1,
+                        };
+                    }
+                    if (params.EntityName === 'MJ: Content Items') {
+                        const readable = scenario.DocReadable || runAsUser?.ID === SYS_USER_ID;
+                        return {
+                            Success: true,
+                            Results: readable ? [{ ID: CONTENT_ITEM_ID, ContentSourceID: CONTENT_SOURCE_ID }] : [],
+                            RowCount: readable ? 1 : 0,
+                            TotalRowCount: readable ? 1 : 0,
+                        };
+                    }
+                    if (params.EntityName === 'MJ: Content Sources') {
+                        return {
+                            Success: true,
+                            Results: [
+                                {
+                                    ID: CONTENT_SOURCE_ID,
+                                    GraphID: scenario.TargetGraphMatch ? GRAPH_ID : OTHER_GRAPH,
+                                    Configuration: JSON.stringify({
+                                        GraphOverlay: {
+                                            Enabled: scenario.CsEnabled,
+                                            TargetGraphs: scenario.TargetGraphMatch ? [{ GraphID: GRAPH_ID }] : [{ GraphID: OTHER_GRAPH }],
+                                            SourceTrustTier: 'Verified Active',
+                                        },
+                                    }),
+                                },
+                            ],
+                            RowCount: 1,
+                            TotalRowCount: 1,
+                        };
+                    }
+                    if (params.EntityName === 'MJ: Users') {
+                        const matchedSys = filter.includes(SYS_USER_ID);
+                        const u = matchedSys ? SYS_USER : ACTING_USER;
+                        return {
+                            Success: true,
+                            Results: [{ ID: u.ID, Name: u.Name, Email: u.Email, Type: u.Type, IsActive: true }],
+                            RowCount: 1,
+                            TotalRowCount: 1,
+                        };
+                    }
+                    return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
+                },
+                GetEntityObject: async (name: string) => {
+                    if (name === PROPOSAL_LEDGER_ENTITY) return proposalRecord;
+                    if (name === 'MJ: Graph Concepts') return targetConcept;
+                    if (name === 'MJ: Graph Edges') return targetEdge;
+                    if (name === 'MJ: Graph Concept Types') return { ID: 'ct-1', Name: 'Term', InnerLoad: async () => true };
+                    if (name === 'MJ: Graph Edge Types') return { ID: 'et-1', Name: 'RelatesTo', InnerLoad: async () => true };
+                    if (name === 'MJ: Graphs') return { ID: GRAPH_ID, Status: 'Active', InnerLoad: async () => true };
+                    throw new Error(`Unexpected entity ${name}`);
+                },
+            } as unknown as IMetadataProvider;
+
+            vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(SYS_USER);
+            vi.spyOn(GraphEngine.Instance, 'Config').mockResolvedValue(undefined);
+            vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
+            vi.spyOn(UserCache.Instance, 'Users', 'get').mockReturnValue([ACTING_USER]);
+
+            const token = FormatAutoPromotionOperationToken(PROPOSAL_ID, ACTING_USER_ID);
+            const err = await VerifyAutoApprovalInEntityServerAsync(
+                {
+                    Kind: scenario.Kind,
+                    ID: isEdge ? EDGE_ID : CONCEPT_ID,
+                    GraphID: GRAPH_ID,
+                    GraphIDChanged: false,
+                    IsSaved: true,
+                    PreviousStatus: 'Proposed',
+                    NextStatus: 'Approved',
+                    EntityContextUserID: SYS_USER_ID,
+                },
+                'AI Reviewer',
+                token,
+                provider,
+                ACTING_USER_ID,
+            );
+            const expectedPass = scenario.CsEnabled && scenario.TargetGraphMatch && scenario.DocReadable;
+            if (expectedPass) {
+                expect(err).toBeNull();
+            } else {
+                expect(err).not.toBeNull();
+                expect(err?.Message).toMatch(/Unbacked Taxonomy Import/i);
+            }
+        }
     });
 });

@@ -2,13 +2,21 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { TestBed } from '@angular/core/testing';
-import type { IMetadataProvider, IRunViewProvider } from '@memberjunction/core';
+import { UserInfo, type IMetadataProvider, type IRunViewProvider } from '@memberjunction/core';
+import { Subject } from 'rxjs';
 import {
   MJArtifactVersionEntity,
+  MJConversationDetailEntity,
+  MJConversationEntity,
   SpreadsheetEngine,
   UserInfoEngine,
   type SpreadsheetProtectedRangeSpec,
 } from '@memberjunction/core-entities';
+import {
+  CommentComposerComponent,
+  CommentMentionTextComponent,
+  type CommentComposerSubmitEvent,
+} from '@memberjunction/ng-base-forms';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { renderComponentFixture, query, capture } from '@memberjunction/ng-test-utils';
 import {
@@ -22,6 +30,10 @@ import {
 import { ArtifactAgentPresenceBarComponent } from '../presence/artifact-agent-presence-bar.component';
 import { ArtifactCommandPaletteComponent } from './artifact-command-palette.component';
 import { MjContextMenuComponent } from '../context-menu/mj-context-menu.component';
+import {
+  StubArtifactEmbedFrameComponent,
+  StubUniversalEmbedPickerComponent,
+} from '../artifact-embed-frame/embed-test-stubs';
 
 @Component({
   standalone: true,
@@ -64,15 +76,15 @@ function makeMockCollaborationSession(): DocumentCollaborationSession {
   return session;
 }
 
-function makeSheetVersion(): MJArtifactVersionEntity {
+function makeSheetVersion(versionNumber = 1, cellValue = 500): MJArtifactVersionEntity {
   const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('Revenue Forecast');
-  SpreadsheetEngine.Instance.SetCell(wb, wb.Worksheets[0].SheetID, 'A1', { Value: 500 });
+  SpreadsheetEngine.Instance.SetCell(wb, wb.Worksheets[0].SheetID, 'A1', { Value: cellValue });
   const ver = Object.create(MJArtifactVersionEntity.prototype) as MJArtifactVersionEntity;
   Object.defineProperties(ver, {
-    ID: { value: 'shv-dom-1', enumerable: true },
+    ID: { value: `shv-dom-${versionNumber}`, enumerable: true },
     ArtifactID: { value: 'art-sheet-dom-1', enumerable: true },
     Name: { value: 'Revenue Forecast', enumerable: true },
-    VersionNumber: { value: 1, enumerable: true },
+    VersionNumber: { value: versionNumber, enumerable: true },
     ContentMode: { value: 'Text', enumerable: true },
     Configuration: { value: null, enumerable: true },
     Content: { value: SpreadsheetEngine.Instance.SerializeWorkbook(wb), enumerable: true },
@@ -81,22 +93,70 @@ function makeSheetVersion(): MJArtifactVersionEntity {
 }
 
 describe('SpreadsheetArtifactViewerComponent DOM', () => {
-  it('mounts read-only by default (B3) and renders the spreadsheet shell', () => {
-    const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
+  function makeReadonlySheetFixture(provider?: IMetadataProvider) {
+    return renderComponentFixture(SpreadsheetArtifactViewerComponent, {
       imports: [
         FormsModule,
         SheetPluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
       inputs: {
-        artifactVersion: makeSheetVersion(),
+        artifactVersion: makeSheetVersion(2),
         readonly: true,
+        ...(provider ? { Provider: provider } : {}),
       },
     });
+  }
+
+  it('keeps saved cells outside the live session and rejoins on return to the latest version', async () => {
+    const createSession = vi.spyOn(DocumentCollaborationService.prototype, 'CreateSession');
+    const permissions = vi.spyOn(DocumentCollaborationService.prototype, 'ResolvePermissionsFromServer')
+      .mockImplementation(async (artifactId) => ({
+        ArtifactID: artifactId, CanRead: true, CanEdit: true, CanShare: true, CanDelete: true,
+        Source: 'Owner', Reason: 'Owner',
+      }));
+    const provider = {
+      CurrentUser: new UserInfo(undefined, { ID: 'viewer' }),
+      EntityByName: vi.fn(),
+    } as Partial<IMetadataProvider> as IMetadataProvider;
+    const f = makeReadonlySheetFixture(provider);
+    await f.whenStable();
+    const viewer = f.componentInstance;
+    const latest = viewer.artifactVersion;
+    const originalSession = viewer.CollaborationSession;
+    expect(originalSession).not.toBeNull();
+    permissions.mockClear();
+
+    f.componentRef.setInput('IsHistoricalVersion', true);
+    f.componentRef.setInput('artifactVersion', makeSheetVersion(1, 123));
+    await f.whenStable();
+    f.detectChanges();
+    expect(permissions).toHaveBeenCalledWith(latest.ArtifactID, provider);
+    expect(viewer.CollaborationSession).toBeNull();
+    expect(viewer.HasUnsavedChanges).toBe(false);
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(viewer.CanEdit).toBe(false);
+    expect(query(f, '[data-address="A1"]')?.textContent).toContain('123');
+
+    f.componentRef.setInput('IsHistoricalVersion', false);
+    f.componentRef.setInput('artifactVersion', latest);
+    await f.whenStable();
+    f.detectChanges();
+    expect(viewer.CollaborationSession).not.toBeNull();
+    expect(viewer.CollaborationSession).not.toBe(originalSession);
+    expect(query(f, '[data-address="A1"]')?.textContent).toContain('500');
+  });
+
+  it('mounts read-only by default (B3) and renders the spreadsheet shell', () => {
+    const f = makeReadonlySheetFixture();
     f.detectChanges();
     expect(f.componentInstance.CanEdit).toBe(false);
     expect(query(f, '.mj-sheets-shell')).not.toBeNull();
@@ -107,9 +167,13 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SheetPluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
@@ -131,9 +195,13 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SheetPluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
@@ -184,9 +252,13 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SheetPluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
@@ -283,9 +355,13 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SheetPluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
@@ -327,9 +403,13 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SheetPluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
@@ -1163,9 +1243,13 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SheetPluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
@@ -1209,9 +1293,13 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SheetPluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
@@ -1261,5 +1349,1143 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     });
     expect(f.componentInstance.Workbook.Worksheets[0].Cells['A1']?.RawValue).toBe(beforeSheet1);
     expect(f.componentInstance.Workbook.Worksheets[1].Cells['A1']?.RawValue).toBeUndefined();
+  });
+
+  describe('Formula Bar Enter Focus/Blur & Excel-Style Formula Cell/Range Pointing', () => {
+    it('commits once on formula bar Enter (no blur double-commit), blurs input, advances active cell (Enter/Shift+Enter/Ctrl+Enter), and focuses grid', () => {
+      const f = createEditableWorkbookFixture('FormulaBarEnterTest', (wb) => {
+        const ws = wb.Worksheets[0];
+        SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'B1', { Value: 10 }, false);
+        SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'B2', { Value: 20 }, true);
+      });
+      const setCellSpy = vi.spyOn(SpreadsheetEngine.Instance, 'SetCell');
+
+      // Select B3, focus formula bar, type 30, press Enter -> commits once, blurs formula bar, moves down to B4, focuses grid
+      f.componentInstance.SelectCell(3, 2);
+      f.detectChanges();
+      const formulaInput = query(f, '[data-testid="sheet-formula-input"]') as HTMLInputElement;
+      const gridContainer = query(f, '[data-testid="sheets-grid-container"]') as HTMLElement;
+      formulaInput.focus();
+      formulaInput.dispatchEvent(new FocusEvent('focus'));
+      f.componentInstance.FormulaBarInput = '30';
+      formulaInput.value = '30';
+      f.detectChanges();
+
+      setCellSpy.mockClear();
+      formulaInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      f.detectChanges();
+
+      expect(setCellSpy).toHaveBeenCalledTimes(1);
+      expect(f.componentInstance.ActiveSheet.Cells['B3']?.RawValue).toBe(30);
+      expect(f.componentInstance.ActiveCellAddress).toBe('B4');
+      expect(f.componentInstance.IsFormulaBarFocused).toBe(false);
+      expect(document.activeElement).toBe(gridContainer);
+
+      // Shift+Enter moves UP one row (B4 -> B3) and returns focus to grid
+      formulaInput.focus();
+      formulaInput.dispatchEvent(new FocusEvent('focus'));
+      f.componentInstance.FormulaBarInput = '40';
+      formulaInput.value = '40';
+      f.detectChanges();
+
+      setCellSpy.mockClear();
+      formulaInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }),
+      );
+      f.detectChanges();
+
+      expect(setCellSpy).toHaveBeenCalledTimes(1);
+      expect(f.componentInstance.ActiveSheet.Cells['B4']?.RawValue).toBe(40);
+      expect(f.componentInstance.ActiveCellAddress).toBe('B3');
+      expect(document.activeElement).toBe(gridContainer);
+
+      // Ctrl+Enter / Cmd+Enter stays on the SAME cell (B3 -> B3) and returns focus to grid
+      formulaInput.focus();
+      formulaInput.dispatchEvent(new FocusEvent('focus'));
+      f.componentInstance.FormulaBarInput = '35';
+      formulaInput.value = '35';
+      f.detectChanges();
+
+      setCellSpy.mockClear();
+      formulaInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }),
+      );
+      f.detectChanges();
+
+      expect(setCellSpy).toHaveBeenCalledTimes(1);
+      expect(f.componentInstance.ActiveSheet.Cells['B3']?.RawValue).toBe(35);
+      expect(f.componentInstance.ActiveCellAddress).toBe('B3');
+      expect(document.activeElement).toBe(gridContainer);
+
+      // Escape in formula bar restores original value and focuses grid without mutating cell
+      formulaInput.focus();
+      formulaInput.dispatchEvent(new FocusEvent('focus'));
+      f.componentInstance.FormulaBarInput = '999';
+      formulaInput.value = '999';
+      f.detectChanges();
+
+      setCellSpy.mockClear();
+      formulaInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      f.detectChanges();
+
+      expect(setCellSpy).not.toHaveBeenCalled();
+      expect(f.componentInstance.ActiveSheet.Cells['B3']?.RawValue).toBe(35);
+      expect(f.componentInstance.FormulaBarInput).toBe('35');
+      expect(document.activeElement).toBe(gridContainer);
+    });
+
+    it('supports inline editor formula drag pointing B2->D4 with visual highlight, auto-closes ) on Enter, and evaluates SUM', () => {
+      const f = createEditableWorkbookFixture('InlineFormulaPointingTest', (wb) => {
+        const ws = wb.Worksheets[0];
+        // Populate B2:D4 with 1..9 (sum = 45)
+        let n = 1;
+        for (let r = 2; r <= 4; r++) {
+          for (let c = 2; c <= 4; c++) {
+            const addr = `${String.fromCharCode(64 + c)}${r}`;
+            SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, addr, { Value: n++ }, r === 4 && c === 4);
+          }
+        }
+      });
+
+      const gridContainer = query(f, '[data-testid="sheets-grid-container"]') as HTMLElement;
+      f.componentInstance.BeginInlineCellEdit(5, 2); // B5
+      f.detectChanges();
+
+      const inlineInput = query(f, '[data-testid="sheet-inline-cell-input"]') as HTMLInputElement;
+      expect(inlineInput).not.toBeNull();
+      inlineInput.focus();
+      f.componentInstance.InlineEditValue = '=SUM(';
+      f.componentInstance.OnInlineEditValueChange('=SUM(');
+      inlineInput.value = '=SUM(';
+      inlineInput.setSelectionRange(5, 5);
+      f.detectChanges();
+
+      const cellB2 = query(f, '[data-testid="sheet-cell-B2"]') as HTMLElement;
+      const cellD4 = query(f, '[data-testid="sheet-cell-D4"]') as HTMLElement;
+      const downEvt = new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true });
+      cellB2.dispatchEvent(downEvt);
+      expect(downEvt.defaultPrevented).toBe(true);
+      expect(f.componentInstance.InlineEditingAddress).toBe('B5');
+      expect(f.componentInstance.InlineEditValue).toBe('=SUM(B2');
+      expect(f.componentInstance.FormulaBarInput).toBe('=SUM(B2');
+
+      // Drag over to D4 via mouseenter -> live updates range and dashed highlight
+      cellD4.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      f.detectChanges();
+      expect(f.componentInstance.InlineEditValue).toBe('=SUM(B2:D4');
+      expect(f.componentInstance.FormulaBarInput).toBe('=SUM(B2:D4');
+      expect(cellB2.classList.contains('formula-pointed')).toBe(true);
+      expect(cellB2.classList.contains('formula-pointed-top')).toBe(true);
+      expect(cellB2.classList.contains('formula-pointed-left')).toBe(true);
+      expect(cellD4.classList.contains('formula-pointed')).toBe(true);
+      expect(cellD4.classList.contains('formula-pointed-bottom')).toBe(true);
+      expect(cellD4.classList.contains('formula-pointed-right')).toBe(true);
+
+      // Mouseup ends drag while keeping focus in inline editor at end of inserted token
+      cellD4.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      f.detectChanges();
+      expect(f.componentInstance.InlineEditingAddress).toBe('B5');
+      expect(document.activeElement).toBe(inlineInput);
+      expect(inlineInput.selectionStart).toBe(10);
+
+      // Press Enter without typing ')' -> auto-closes to =SUM(B2:D4), evaluates 45, clears highlight, advances to B6, focuses grid
+      inlineInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      f.detectChanges();
+
+      expect(f.componentInstance.InlineEditingAddress).toBeNull();
+      expect(f.componentInstance.ActiveSheet.Cells['B5']?.Formula).toBe('=SUM(B2:D4)');
+      expect(f.componentInstance.ActiveSheet.Cells['B5']?.ComputedValue).toBe(45);
+      expect(f.componentInstance.FormulaPointedRange).toBeNull();
+      expect(f.componentInstance.ActiveCellAddress).toBe('B6');
+      expect(document.activeElement).toBe(gridContainer);
+    });
+
+    it('supports formula bar pointing with upward/leftward normalization, multi-arg ranges, and re-click replacement', () => {
+      const f = createEditableWorkbookFixture('FormulaBarPointingTest', (wb) => {
+        const ws = wb.Worksheets[0];
+        SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'A1', { Value: 5 }, false);
+        SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'A2', { Value: 10 }, false);
+        SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'A3', { Value: 15 }, false);
+        SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'C1', { Value: 2 }, false);
+        SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'C2', { Value: 4 }, false);
+        SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'C3', { Value: 6 }, true);
+      });
+
+      f.componentInstance.SelectCell(5, 1); // A5
+      f.detectChanges();
+      const formulaInput = query(f, '[data-testid="sheet-formula-input"]') as HTMLInputElement;
+      formulaInput.focus();
+      formulaInput.dispatchEvent(new FocusEvent('focus'));
+      f.componentInstance.FormulaBarInput = '=SUM(';
+      f.componentInstance.OnFormulaBarInputChange('=SUM(');
+      formulaInput.value = '=SUM(';
+      formulaInput.setSelectionRange(5, 5);
+      f.detectChanges();
+
+      // Drag upward/leftward from A3 -> A1 => normalizes to A1:A3
+      const cellA3 = query(f, '[data-testid="sheet-cell-A3"]') as HTMLElement;
+      const cellA1 = query(f, '[data-testid="sheet-cell-A1"]') as HTMLElement;
+      cellA3.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+      cellA1.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      cellA1.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      cellA1.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      f.detectChanges();
+
+      expect(f.componentInstance.FormulaBarInput).toBe('=SUM(A1:A3');
+      expect(document.activeElement).toBe(formulaInput);
+
+      // Re-click D4 without typing a delimiter -> replaces A1:A3 cleanly (no duplicates), then re-drag D4->B2 -> B2:D4
+      const cellD4 = query(f, '[data-testid="sheet-cell-D4"]') as HTMLElement;
+      const cellB2 = query(f, '[data-testid="sheet-cell-B2"]') as HTMLElement;
+      cellD4.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+      cellB2.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      cellB2.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      f.detectChanges();
+      expect(f.componentInstance.FormulaBarInput).toBe('=SUM(B2:D4');
+
+      // Re-select A1:A3, type ", ", then drag C1:C3 -> multi-arg formula =SUM(A1:A3, C1:C3
+      cellA3.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+      cellA1.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      cellA1.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      f.detectChanges();
+      expect(f.componentInstance.FormulaBarInput).toBe('=SUM(A1:A3');
+
+      f.componentInstance.FormulaBarInput = '=SUM(A1:A3, ';
+      f.componentInstance.OnFormulaBarInputChange('=SUM(A1:A3, ');
+      formulaInput.value = '=SUM(A1:A3, ';
+      formulaInput.setSelectionRange(12, 12);
+      f.detectChanges();
+
+      const cellC1 = query(f, '[data-testid="sheet-cell-C1"]') as HTMLElement;
+      const cellC3 = query(f, '[data-testid="sheet-cell-C3"]') as HTMLElement;
+      cellC1.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+      cellC3.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      cellC3.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      f.detectChanges();
+      expect(f.componentInstance.FormulaBarInput).toBe('=SUM(A1:A3, C1:C3');
+
+      // Press Enter -> auto-closes and evaluates 5+10+15 + 2+4+6 = 42
+      formulaInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      f.detectChanges();
+      expect(f.componentInstance.ActiveSheet.Cells['A5']?.Formula).toBe('=SUM(A1:A3, C1:C3)');
+      expect(f.componentInstance.ActiveSheet.Cells['A5']?.ComputedValue).toBe(42);
+      expect(f.componentInstance.ActiveCellAddress).toBe('A6');
+    });
+
+    it('cycles relative/absolute references with F4 on both single cells and ranges in formula bar and inline editor', () => {
+      const f = createEditableWorkbookFixture('FormulaF4CycleTest');
+      f.componentInstance.SelectCell(1, 3); // C1
+      f.detectChanges();
+
+      const formulaInput = query(f, '[data-testid="sheet-formula-input"]') as HTMLInputElement;
+      formulaInput.focus();
+      formulaInput.dispatchEvent(new FocusEvent('focus'));
+      f.componentInstance.FormulaBarInput = '=A1';
+      formulaInput.value = '=A1';
+      formulaInput.setSelectionRange(3, 3);
+      f.detectChanges();
+
+      const sendF4 = (el: HTMLInputElement) =>
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'F4', bubbles: true, cancelable: true }));
+
+      sendF4(formulaInput);
+      expect(f.componentInstance.FormulaBarInput).toBe('=$A$1');
+      sendF4(formulaInput);
+      expect(f.componentInstance.FormulaBarInput).toBe('=A$1');
+      sendF4(formulaInput);
+      expect(f.componentInstance.FormulaBarInput).toBe('=$A1');
+      sendF4(formulaInput);
+      expect(f.componentInstance.FormulaBarInput).toBe('=A1');
+
+      // Inline cell editor F4 on a picked range
+      f.componentInstance.CancelFormulaBarEdit();
+      f.componentInstance.BeginInlineCellEdit(2, 3); // C2
+      f.detectChanges();
+      const inlineInput = query(f, '[data-testid="sheet-inline-cell-input"]') as HTMLInputElement;
+      inlineInput.focus();
+      f.componentInstance.InlineEditValue = '=SUM(B2:D4';
+      f.componentInstance.OnInlineEditValueChange('=SUM(B2:D4');
+      inlineInput.value = '=SUM(B2:D4';
+      inlineInput.setSelectionRange(10, 10);
+      f.detectChanges();
+
+      sendF4(inlineInput);
+      expect(f.componentInstance.InlineEditValue).toBe('=SUM($B$2:$D$4');
+      expect(f.componentInstance.FormulaBarInput).toBe('=SUM($B$2:$D$4');
+      sendF4(inlineInput);
+      expect(f.componentInstance.InlineEditValue).toBe('=SUM(B$2:D$4');
+      sendF4(inlineInput);
+      expect(f.componentInstance.InlineEditValue).toBe('=SUM($B2:$D4');
+      sendF4(inlineInput);
+      expect(f.componentInstance.InlineEditValue).toBe('=SUM(B2:D4');
+    });
+
+    it('supports cross-sheet tab switching during formula pointing and commits back to Sheet 1 target cell (and restores on Escape)', () => {
+      const f = createEditableWorkbookFixture('CrossSheetPointingTest', (wb) => {
+        const s1 = wb.Worksheets[0];
+        s1.Name = 'Sheet 1';
+        const s2 = SpreadsheetEngine.Instance.AddWorksheet(wb, 'Sheet 2');
+        SpreadsheetEngine.Instance.SetCell(wb, s2.SheetID, 'A1', { Value: 10 }, false);
+        SpreadsheetEngine.Instance.SetCell(wb, s2.SheetID, 'B1', { Value: 20 }, false);
+        SpreadsheetEngine.Instance.SetCell(wb, s2.SheetID, 'A2', { Value: 30 }, false);
+        SpreadsheetEngine.Instance.SetCell(wb, s2.SheetID, 'B2', { Value: 40 }, true);
+      });
+
+      const sheet1 = f.componentInstance.Workbook.Worksheets[0];
+      const sheet2 = f.componentInstance.Workbook.Worksheets[1];
+      const gridContainer = query(f, '[data-testid="sheets-grid-container"]') as HTMLElement;
+
+      // Start inline edit on Sheet 1, E1 with "=SUM("
+      f.componentInstance.BeginInlineCellEdit(1, 5); // E1
+      f.detectChanges();
+      const inlineInput = query(f, '[data-testid="sheet-inline-cell-input"]') as HTMLInputElement;
+      inlineInput.focus();
+      f.componentInstance.InlineEditValue = '=SUM(';
+      f.componentInstance.OnInlineEditValueChange('=SUM(');
+      inlineInput.value = '=SUM(';
+      inlineInput.setSelectionRange(5, 5);
+      f.detectChanges();
+
+      // Click Sheet 2 tab -> stays in formula editing mode without prematurely committing Sheet 1!
+      const sheet2Tab = query(f, `[data-testid="sheet-tab-${sheet2.SheetID}"]`) as HTMLElement;
+      const tabDownEvt = new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true });
+      sheet2Tab.dispatchEvent(tabDownEvt);
+      expect(tabDownEvt.defaultPrevented).toBe(true);
+      sheet2Tab.click();
+      f.detectChanges();
+
+      expect(f.componentInstance.ActiveSheet.SheetID).toBe(sheet2.SheetID);
+      expect(sheet1.Cells['E1']).toBeUndefined();
+      expect(f.componentInstance.FormulaBarInput).toBe('=SUM(');
+      expect(f.componentInstance.FormulaEditOriginSheetID).toBe(sheet1.SheetID);
+      expect(f.componentInstance.FormulaEditOriginAddress).toBe('E1');
+
+      // Drag A1 -> B2 on Sheet 2 -> inserts 'Sheet 2'!A1:B2
+      const s2CellA1 = query(f, '[data-testid="sheet-cell-A1"]') as HTMLElement;
+      const s2CellB2 = query(f, '[data-testid="sheet-cell-B2"]') as HTMLElement;
+      s2CellA1.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+      s2CellB2.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      s2CellB2.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      f.detectChanges();
+
+      expect(f.componentInstance.FormulaBarInput).toBe("=SUM('Sheet 2'!A1:B2");
+      expect(s2CellA1.classList.contains('formula-pointed')).toBe(true);
+      expect(s2CellB2.classList.contains('formula-pointed')).toBe(true);
+
+      // Press Enter in formula bar -> commits back to Sheet 1 E1, evaluates 100, switches back to Sheet 1, moves down to E2, focuses grid
+      const formulaInput = query(f, '[data-testid="sheet-formula-input"]') as HTMLInputElement;
+      formulaInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      f.detectChanges();
+
+      expect(f.componentInstance.ActiveSheet.SheetID).toBe(sheet1.SheetID);
+      expect(sheet1.Cells['E1']?.Formula).toBe("=SUM('Sheet 2'!A1:B2)");
+      expect(sheet1.Cells['E1']?.ComputedValue).toBe(100);
+      expect(f.componentInstance.ActiveCellAddress).toBe('E2');
+      expect(document.activeElement).toBe(gridContainer);
+
+      // Also verify Escape cancels cross-sheet pointing and returns cleanly to Sheet 1 without mutating E2
+      formulaInput.focus();
+      formulaInput.dispatchEvent(new FocusEvent('focus'));
+      f.componentInstance.FormulaBarInput = '=SUM(';
+      f.componentInstance.OnFormulaBarInputChange('=SUM(');
+      formulaInput.value = '=SUM(';
+      formulaInput.setSelectionRange(5, 5);
+      f.detectChanges();
+
+      sheet2Tab.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+      sheet2Tab.click();
+      f.detectChanges();
+      expect(f.componentInstance.ActiveSheet.SheetID).toBe(sheet2.SheetID);
+
+      formulaInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      f.detectChanges();
+      expect(f.componentInstance.ActiveSheet.SheetID).toBe(sheet1.SheetID);
+      expect(f.componentInstance.ActiveCellAddress).toBe('E2');
+      expect(sheet1.Cells['E2']).toBeUndefined();
+      expect(document.activeElement).toBe(gridContainer);
+    });
+
+    it('returns focus cleanly to grid on inline editor Shift+Enter, Ctrl+Enter, Tab, and Escape', () => {
+      const f = createEditableWorkbookFixture('InlineEditorKeyNavTest');
+      const gridContainer = query(f, '[data-testid="sheets-grid-container"]') as HTMLElement;
+
+      // Shift+Enter on B3 commits and moves up to B2, focusing grid
+      f.componentInstance.BeginInlineCellEdit(3, 2);
+      f.detectChanges();
+      let inlineInput = query(f, '[data-testid="sheet-inline-cell-input"]') as HTMLInputElement;
+      inlineInput.focus();
+      f.componentInstance.InlineEditValue = '111';
+      inlineInput.value = '111';
+      inlineInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }),
+      );
+      f.detectChanges();
+      expect(f.componentInstance.ActiveSheet.Cells['B3']?.RawValue).toBe(111);
+      expect(f.componentInstance.ActiveCellAddress).toBe('B2');
+      expect(document.activeElement).toBe(gridContainer);
+
+      // Tab on B2 commits and moves right to C2, focusing grid
+      f.componentInstance.BeginInlineCellEdit(2, 2);
+      f.detectChanges();
+      inlineInput = query(f, '[data-testid="sheet-inline-cell-input"]') as HTMLInputElement;
+      inlineInput.focus();
+      f.componentInstance.InlineEditValue = '222';
+      inlineInput.value = '222';
+      inlineInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+      f.detectChanges();
+      expect(f.componentInstance.ActiveSheet.Cells['B2']?.RawValue).toBe(222);
+      expect(f.componentInstance.ActiveCellAddress).toBe('C2');
+      expect(document.activeElement).toBe(gridContainer);
+
+      // Ctrl+Enter on C2 commits and stays on C2, focusing grid
+      f.componentInstance.BeginInlineCellEdit(2, 3);
+      f.detectChanges();
+      inlineInput = query(f, '[data-testid="sheet-inline-cell-input"]') as HTMLInputElement;
+      inlineInput.focus();
+      f.componentInstance.InlineEditValue = '333';
+      inlineInput.value = '333';
+      inlineInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }),
+      );
+      f.detectChanges();
+      expect(f.componentInstance.ActiveSheet.Cells['C2']?.RawValue).toBe(333);
+      expect(f.componentInstance.ActiveCellAddress).toBe('C2');
+      expect(document.activeElement).toBe(gridContainer);
+
+      // Escape on C2 discards draft, preserves 333, and focuses grid
+      f.componentInstance.BeginInlineCellEdit(2, 3);
+      f.detectChanges();
+      inlineInput = query(f, '[data-testid="sheet-inline-cell-input"]') as HTMLInputElement;
+      inlineInput.focus();
+      f.componentInstance.InlineEditValue = '999';
+      inlineInput.value = '999';
+      inlineInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      f.detectChanges();
+      expect(f.componentInstance.InlineEditingAddress).toBeNull();
+      expect(f.componentInstance.ActiveSheet.Cells['C2']?.RawValue).toBe(333);
+      expect(f.componentInstance.FormulaBarInput).toBe('333');
+      expect(document.activeElement).toBe(gridContainer);
+    });
+  });
+
+  describe('Wave 2C-Sheets: In-Cell WYSIWYG Suggestions, Anchored Margin Cards & Unified @Agent/@User', () => {
+    function makeMockConversation(overrides: Record<string, object | string | boolean | null | Function>): MJConversationEntity {
+      const conv = Object.create(MJConversationEntity.prototype) as MJConversationEntity;
+      const descriptors: PropertyDescriptorMap = {};
+      for (const [k, v] of Object.entries(overrides)) {
+        descriptors[k] = { value: v, writable: true, configurable: true, enumerable: true };
+      }
+      Object.defineProperties(conv, descriptors);
+      return conv;
+    }
+
+    function makeMockDetail(overrides: Record<string, object | string | boolean | null | Function>): MJConversationDetailEntity {
+      const detail = Object.create(MJConversationDetailEntity.prototype) as MJConversationDetailEntity;
+      const descriptors: PropertyDescriptorMap = {};
+      for (const [k, v] of Object.entries(overrides)) {
+        descriptors[k] = { value: v, writable: true, configurable: true, enumerable: true };
+      }
+      Object.defineProperties(detail, descriptors);
+      return detail;
+    }
+
+    it('renders in-cell <del>/<ins> suggestions with numeric delta badge, formula bar hint, and Suggesting/Clean Preview toggle', () => {
+      const f = createEditableWorkbookFixture('InCellWysiwygTest', (wb) => {
+        const ws = wb.Worksheets[0];
+        ws.Name = 'Forecast';
+        SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'C4', {
+          Value: 441000,
+          Style: { FormatType: 'currency', NumberFormatPattern: '$#,##0' },
+        }, false);
+        SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'C5', {
+          Value: 270400,
+          Style: { FormatType: 'currency', NumberFormatPattern: '$#,##0' },
+        }, true);
+      });
+      const sheet = f.componentInstance.ActiveSheet;
+      f.componentInstance.CellSuggestions = [
+        {
+          SuggestionID: 'sug-c4-c5',
+          SheetID: sheet.SheetID,
+          Range: 'C4:C5',
+          ProposedValue: '$470,400',
+          CurrentDisplayValue: '$441,000',
+          Rationale: 'Reflect 12% Q3 renewal lift',
+          AuthorName: 'Analyst',
+          AuthorUserID: 'agent-analyst',
+          IsAgent: true,
+          CreatedAt: new Date().toISOString(),
+          Status: 'pending',
+        },
+        {
+          SuggestionID: 'sug-accepted',
+          SheetID: sheet.SheetID,
+          Range: 'B1',
+          ProposedValue: 'Ignored',
+          CurrentDisplayValue: 'Old',
+          Rationale: 'Already resolved',
+          AuthorName: 'Analyst',
+          AuthorUserID: 'agent-analyst',
+          IsAgent: true,
+          CreatedAt: new Date().toISOString(),
+          Status: 'accepted',
+        },
+      ];
+      f.componentInstance.SelectCell(4, 3); // C4
+      f.detectChanges();
+
+      // Helper matches single cell & range case-insensitively and skips accepted suggestions
+      expect(f.componentInstance.GetCellPendingSuggestions(4, 3)).toHaveLength(1);
+      expect(f.componentInstance.GetCellPendingSuggestions(5, 3)).toHaveLength(1);
+      expect(f.componentInstance.GetCellPendingSuggestions(1, 2)).toHaveLength(0);
+
+      // Grid cell C4 renders <del>, <ins>, numeric delta badge (+29,400), and pending highlight class
+      const cellC4 = query(f, '[data-testid="sheet-cell-C4"]') as HTMLElement;
+      expect(cellC4.classList.contains('has-pending-suggestion')).toBe(true);
+      expect(cellC4.querySelector('del')?.textContent?.trim()).toBe('$441,000');
+      expect(cellC4.querySelector('ins')?.textContent?.trim()).toBe('$470,400');
+      expect(cellC4.querySelector('.mj-sheets-cell-suggestion-delta')?.textContent?.trim()).toBe('+29,400');
+
+      // Formula bar displays proposed value + "(suggested by Analyst; was $441,000)"
+      const formulaHint = query(f, '[data-testid="sheet-formula-suggestion-hint"]') as HTMLElement;
+      expect(formulaHint).not.toBeNull();
+      expect(formulaHint.textContent).toContain('(suggested by Analyst; was $441,000)');
+
+      // Clean Preview toggle hides inline cell redlines while preserving cell value
+      const toggleBtn = query(f, '[data-testid="sheets-redlines-toggle"]') as HTMLButtonElement;
+      expect(toggleBtn).not.toBeNull();
+      expect(toggleBtn.textContent).toContain('Suggesting');
+      toggleBtn.click();
+      f.detectChanges();
+
+      expect(f.componentInstance.ShowInlineSuggestions).toBe(false);
+      expect(toggleBtn.textContent).toContain('Clean Preview');
+      expect(cellC4.classList.contains('has-pending-suggestion')).toBe(false);
+      expect(cellC4.querySelector('del')).toBeNull();
+      expect(cellC4.textContent).toContain('$441,000');
+    });
+
+    it('renders <mj-comment-composer>, <mj-comment-mention-text>, and All/Open/Resolved filter pills inside comments drawer', () => {
+      const f = createEditableWorkbookFixture('DrawerUpgradeTest');
+      const sheet = f.componentInstance.ActiveSheet;
+      f.componentInstance.AnchoredThreads = [
+        {
+          ConversationID: 'conv-open-1',
+          AnchorKey: `${sheet.SheetID}:C4`,
+          AnchorLabel: `${sheet.Name}!C4`,
+          QuotedText: 'C4',
+          Status: 'Open',
+          AgentMode: 'suggest',
+          CreatedAt: new Date().toISOString(),
+          Messages: [
+            {
+              DetailID: 'msg-1',
+              UserName: 'Amith',
+              Role: 'User',
+              Message: 'Check @{"type":"agent","id":"ag-1","name":"Analyst"} and @{"type":"user","id":"u-2","name":"Alice"}',
+              CreatedAt: new Date().toISOString(),
+              Mentions: ['Analyst', 'Alice'],
+            },
+          ],
+        },
+        {
+          ConversationID: 'conv-res-1',
+          AnchorKey: `${sheet.SheetID}:D5`,
+          AnchorLabel: `${sheet.Name}!D5`,
+          QuotedText: 'D5',
+          Status: 'Resolved',
+          AgentMode: 'suggest',
+          CreatedAt: new Date().toISOString(),
+          Messages: [
+            {
+              DetailID: 'msg-2',
+              UserName: 'Alice',
+              Role: 'User',
+              Message: 'Approved Q4 adjustment',
+              CreatedAt: new Date().toISOString(),
+              Mentions: [],
+            },
+          ],
+        },
+      ];
+      f.componentInstance.ToggleCommentsDrawer();
+      f.detectChanges();
+
+      expect(query(f, '[data-testid="sheets-comments-drawer"]')).not.toBeNull();
+      expect(query(f, 'mj-comment-composer[data-testid="sheet-new-comment-composer"]')).not.toBeNull();
+      expect(query(f, 'mj-comment-composer[data-testid="sheet-reply-composer-conv-open-1"]')).not.toBeNull();
+
+      // Mention pills rendered via <mj-comment-mention-text>
+      const threadCard = query(f, '[data-conversation-id="conv-open-1"]') as HTMLElement;
+      expect(threadCard.querySelector('mj-comment-mention-text')).not.toBeNull();
+      expect(threadCard.querySelector('.mj-comment-mention-pill--agent')?.textContent).toContain('@Analyst');
+      expect(threadCard.querySelector('.mj-comment-mention-pill--user')?.textContent).toContain('@Alice');
+
+      // Filter pills filter Open vs Resolved vs All
+      expect(f.componentInstance.FilteredAnchoredThreads).toHaveLength(2);
+      (query(f, '[data-testid="sheet-comments-filter-open"]') as HTMLButtonElement).click();
+      f.detectChanges();
+      expect(f.componentInstance.FilteredAnchoredThreads.map((t) => t.ConversationID)).toEqual(['conv-open-1']);
+      expect(query(f, '[data-conversation-id="conv-res-1"]')).toBeNull();
+
+      (query(f, '[data-testid="sheet-comments-filter-resolved"]') as HTMLButtonElement).click();
+      f.detectChanges();
+      expect(f.componentInstance.FilteredAnchoredThreads.map((t) => t.ConversationID)).toEqual(['conv-res-1']);
+
+      (query(f, '[data-testid="sheet-comments-filter-all"]') as HTMLButtonElement).click();
+      f.detectChanges();
+      expect(f.componentInstance.FilteredAnchoredThreads).toHaveLength(2);
+    });
+
+    it('dispatches ONLY @Agent (never @User) on initial comment create AND reply via InvokeAgentInCommentThread, shows calm shimmer, and refreshes on completion', async () => {
+      const statusStream$ = new Subject<string>();
+      const savedConvs: MJConversationEntity[] = [];
+      const savedDetails: MJConversationDetailEntity[] = [];
+      let nextId = 1;
+
+      const fakeProvider = {
+        CurrentUser: new UserInfo(undefined, { ID: 'user-amith', Name: 'Amith Nagarajan', Email: 'amith@example.com' }),
+        EntityByName: vi.fn((name: string) => (name === 'MJ: Artifacts' ? { ID: 'ent-artifacts-1' } : undefined)),
+        PushStatusUpdates: vi.fn(() => statusStream$.asObservable()),
+        RunView: vi.fn(async (params: { EntityName?: string }) => {
+          if (params?.EntityName === 'MJ: Conversations') {
+            return { Success: true, Results: [...savedConvs], RowCount: savedConvs.length, TotalRowCount: savedConvs.length, ExecutionTime: 0, ErrorMessage: '' };
+          }
+          if (params?.EntityName === 'MJ: Conversation Details') {
+            return { Success: true, Results: [...savedDetails], RowCount: savedDetails.length, TotalRowCount: savedDetails.length, ExecutionTime: 0, ErrorMessage: '' };
+          }
+          return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' };
+        }),
+        GetEntityObject: vi.fn(async (entityName: string) => {
+          if (entityName === 'MJ: Conversations') {
+            const conv = makeMockConversation({
+              ID: '',
+              Name: '',
+              UserID: '',
+              Status: 'Available',
+              LinkedEntityID: '',
+              LinkedRecordID: '',
+              AnchorType: 'SheetRange',
+              AnchorKey: '',
+              AnchorMetadata: null,
+              IsResolved: false,
+              IsArchived: false,
+              NewRecord: vi.fn(),
+              Save: vi.fn(async () => {
+                Object.defineProperty(conv, 'ID', { value: `conv-persisted-${nextId++}`, writable: true, configurable: true, enumerable: true });
+                savedConvs.push(conv);
+                return true;
+              }),
+              Delete: vi.fn(async () => true),
+            });
+            return conv;
+          }
+          const detail = makeMockDetail({
+            ID: '',
+            ConversationID: '',
+            UserID: '',
+            Role: 'User',
+            Message: '',
+            NewRecord: vi.fn(),
+            Save: vi.fn(async () => {
+              Object.defineProperty(detail, 'ID', { value: `det-persisted-${nextId++}`, writable: true, configurable: true, enumerable: true });
+              savedDetails.push(detail);
+              return true;
+            }),
+          });
+          return detail;
+        }),
+      } as Partial<IMetadataProvider> as IMetadataProvider;
+
+      const invokeSpy = vi
+        .spyOn(DocumentCollaborationService.prototype, 'InvokeAgentInCommentThread')
+        .mockResolvedValue({
+          HandledByServer: true,
+          Success: true,
+          SessionID: 'sess-sheet-agent-1',
+          ConversationID: 'conv-persisted-1',
+          AgentID: 'agent-analyst-id',
+          AgentName: 'Analyst',
+          Status: 'Started',
+        });
+      vi.spyOn(DocumentCollaborationService.prototype, 'ResolvePermissionsFromServer')
+        .mockImplementation(async (artifactId) => ({
+          ArtifactID: artifactId,
+          CanRead: true,
+          CanEdit: true,
+          CanShare: true,
+          CanDelete: true,
+          Source: 'Owner',
+          Reason: 'Owner',
+        }));
+
+      const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('AgentDispatchTest');
+      const ver = Object.create(MJArtifactVersionEntity.prototype) as MJArtifactVersionEntity;
+      Object.defineProperties(ver, {
+        ID: { value: '11111111-1111-4111-8111-111111111188', enumerable: true },
+        ArtifactID: { value: '22222222-2222-4222-8222-222222222288', enumerable: true },
+        Name: { value: 'AgentDispatchTest', enumerable: true },
+        VersionNumber: { value: 1, enumerable: true },
+        ContentMode: { value: 'Text', enumerable: true },
+        Configuration: { value: null, enumerable: true },
+        Content: { value: SpreadsheetEngine.Instance.SerializeWorkbook(wb), enumerable: true },
+      });
+
+      const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
+        imports: [
+          FormsModule,
+          SheetPluginViewerStubComponent,
+          StubArtifactEmbedFrameComponent,
+          StubUniversalEmbedPickerComponent,
+          XlsxPreviewStubComponent,
+          ArtifactAgentPresenceBarComponent,
+          ArtifactCommandPaletteComponent,
+          CommentComposerComponent,
+          CommentMentionTextComponent,
+        ],
+        declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
+        providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
+        inputs: {
+          Provider: fakeProvider,
+          artifactVersion: ver,
+          readonly: false,
+        },
+      });
+      await f.whenStable();
+      f.componentInstance.Permissions = {
+        ArtifactID: ver.ArtifactID,
+        CanRead: true,
+        CanEdit: true,
+        CanShare: true,
+        CanDelete: true,
+        Source: 'Owner',
+        Reason: 'Owner',
+      };
+      f.componentInstance.ShowCommentsDrawer = true;
+      f.detectChanges();
+
+      // 1. User-only mention (@Alice) on initial comment create MUST NOT invoke agent
+      const userOnlyEvent: CommentComposerSubmitEvent = {
+        WireText: 'cc @{"type":"user","id":"u-alice","name":"Alice"} please review',
+        PlainText: 'cc @Alice please review',
+        UserMentions: [{ Type: 'user', ID: 'u-alice', Name: 'Alice' }],
+        AgentMentions: [],
+        AgentMode: 'suggest',
+      };
+      await f.componentInstance.CreateAnchoredSheetRangeComment(userOnlyEvent);
+      expect(invokeSpy).not.toHaveBeenCalled();
+
+      // 2. Mixed @User + @Agent on initial comment create dispatches ONLY @Agent
+      const mixedCreateEvent: CommentComposerSubmitEvent = {
+        WireText: '@{"type":"agent","id":"agent-analyst-id","name":"Analyst"} update C4 cc @{"type":"user","id":"u-alice","name":"Alice"}',
+        PlainText: '@Analyst update C4 cc @Alice',
+        UserMentions: [{ Type: 'user', ID: 'u-alice', Name: 'Alice' }],
+        AgentMentions: [{ Type: 'agent', ID: 'agent-analyst-id', Name: 'Analyst' }],
+        AgentMode: 'suggest',
+      };
+      await f.componentInstance.CreateAnchoredSheetRangeComment(mixedCreateEvent);
+      f.detectChanges();
+
+      expect(invokeSpy).toHaveBeenCalledTimes(1);
+      expect(invokeSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          AgentID: 'agent-analyst-id',
+          AgentHandle: 'Analyst',
+          AgentMode: 'suggest',
+          AnchorType: 'SheetRange',
+          LinkedEntityName: 'MJ: Artifacts',
+          LinkedRecordID: ver.ArtifactID,
+        }),
+        fakeProvider,
+      );
+
+      // Calm shimmer pill visible while agent executes
+      const targetThread = f.componentInstance.AnchoredThreads[0];
+      const activeConvId = targetThread.ConversationID;
+      expect(f.componentInstance.WorkingAgentByConversation[activeConvId]).toBe('Analyst');
+      const workingPill = query(f, `[data-testid="sheet-agent-working-${activeConvId}"]`);
+      expect(workingPill?.textContent).toContain('Analyst is working…');
+
+      // Completion event clears shimmer pill and reloads comments + suggestions
+      const runViewSpy = (fakeProvider as unknown as { RunView: ReturnType<typeof vi.fn> }).RunView;
+      runViewSpy.mockClear();
+      statusStream$.next(JSON.stringify({
+        data: {
+          sessionId: 'sess-sheet-agent-1',
+          type: 'complete',
+          success: true,
+        },
+      }));
+      await Promise.resolve();
+      f.detectChanges();
+
+      expect(f.componentInstance.WorkingAgentByConversation[activeConvId]).toBeUndefined();
+      expect(query(f, `[data-testid="sheet-agent-working-${activeConvId}"]`)).toBeNull();
+      expect(runViewSpy).toHaveBeenCalled();
+
+      // 3. Reply with @User only does NOT invoke agent; reply with @Agent invokes InvokeAgentInCommentThread
+      invokeSpy.mockClear();
+      await f.componentInstance.ReplyToAnchoredThread(targetThread, userOnlyEvent);
+      expect(invokeSpy).not.toHaveBeenCalled();
+
+      await f.componentInstance.ReplyToAnchoredThread(targetThread, {
+        WireText: '@{"type":"agent","id":"agent-analyst-id","name":"Analyst"} stress-test D5',
+        PlainText: '@Analyst stress-test D5',
+        UserMentions: [],
+        AgentMentions: [{ Type: 'agent', ID: 'agent-analyst-id', Name: 'Analyst' }],
+        AgentMode: 'edit',
+      });
+      expect(invokeSpy).toHaveBeenCalledTimes(1);
+      expect(invokeSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ConversationID: targetThread.ConversationID,
+          AgentID: 'agent-analyst-id',
+          AgentMode: 'edit',
+        }),
+        fakeProvider,
+      );
+      expect(savedConvs.length).toBeGreaterThanOrEqual(2);
+      expect(savedDetails.length).toBeGreaterThanOrEqual(3);
+    });
+
+    it('rolls back saved MJ: Conversations record if initial detail save fails', async () => {
+      const deleteSpy = vi.fn(async () => true);
+      const notifyErr = vi.fn();
+      const fakeProvider = {
+        CurrentUser: new UserInfo(undefined, { ID: 'user-1', Name: 'Amith' }),
+        EntityByName: vi.fn((name: string) => (name === 'MJ: Artifacts' ? { ID: 'ent-art' } : undefined)),
+        RunView: vi.fn(async () => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' })),
+        GetEntityObject: vi.fn(async (entityName: string) => {
+          if (entityName === 'MJ: Conversations') {
+            const conv = makeMockConversation({
+              ID: '',
+              Name: '',
+              UserID: '',
+              Status: 'Available',
+              LinkedEntityID: '',
+              LinkedRecordID: '',
+              AnchorType: 'SheetRange',
+              AnchorKey: '',
+              AnchorMetadata: null,
+              IsResolved: false,
+              IsArchived: false,
+              NewRecord: vi.fn(),
+              Save: vi.fn(async () => {
+                Object.defineProperty(conv, 'ID', { value: 'conv-rollback-1', writable: true, configurable: true, enumerable: true });
+                return true;
+              }),
+              Delete: deleteSpy,
+            });
+            return conv;
+          }
+          const detail = makeMockDetail({
+            ID: '',
+            ConversationID: '',
+            UserID: '',
+            Role: 'User',
+            Message: '',
+            LatestResult: { Message: 'Detail save boom' },
+            NewRecord: vi.fn(),
+            Save: vi.fn(async () => false),
+          });
+          return detail;
+        }),
+      } as Partial<IMetadataProvider> as IMetadataProvider;
+
+      const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('RollbackTest');
+      const ver = Object.create(MJArtifactVersionEntity.prototype) as MJArtifactVersionEntity;
+      Object.defineProperties(ver, {
+        ID: { value: '11111111-1111-4111-8111-111111111177', enumerable: true },
+        ArtifactID: { value: '22222222-2222-4222-8222-222222222277', enumerable: true },
+        Name: { value: 'RollbackTest', enumerable: true },
+        VersionNumber: { value: 1, enumerable: true },
+        ContentMode: { value: 'Text', enumerable: true },
+        Configuration: { value: null, enumerable: true },
+        Content: { value: SpreadsheetEngine.Instance.SerializeWorkbook(wb), enumerable: true },
+      });
+
+      const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
+        imports: [
+          FormsModule,
+          SheetPluginViewerStubComponent,
+          StubArtifactEmbedFrameComponent,
+          StubUniversalEmbedPickerComponent,
+          XlsxPreviewStubComponent,
+          ArtifactAgentPresenceBarComponent,
+          ArtifactCommandPaletteComponent,
+          CommentComposerComponent,
+          CommentMentionTextComponent,
+        ],
+        declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
+        providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: notifyErr } }],
+        inputs: {
+          Provider: fakeProvider,
+          artifactVersion: ver,
+          readonly: false,
+        },
+      });
+      await f.whenStable();
+      f.componentInstance.Permissions = {
+        ArtifactID: ver.ArtifactID,
+        CanRead: true,
+        CanEdit: true,
+        CanShare: true,
+        CanDelete: true,
+        Source: 'Owner',
+        Reason: 'Owner',
+      };
+      f.componentInstance.NewCommentText = 'Should rollback';
+      await f.componentInstance.CreateAnchoredSheetRangeComment();
+
+      expect(deleteSpy).toHaveBeenCalledTimes(1);
+      expect(f.componentInstance.AnchoredThreads).toHaveLength(0);
+      expect(notifyErr).toHaveBeenCalledWith('Detail save boom', 'error', 4000);
+    });
+
+    it('syncs IsResolved and AnchorMetadata.status on resolve/reopen while preserving restrictedFields, and focuses resolved threads on NavigationAnchor deep link', async () => {
+      const f = createEditableWorkbookFixture('ResolutionAndDeepLinkTest', (wb) => {
+        const s1 = wb.Worksheets[0];
+        s1.Name = 'Main';
+        const s2 = SpreadsheetEngine.Instance.AddWorksheet(wb, 'Risk');
+        SpreadsheetEngine.Instance.SetCell(wb, s2.SheetID, 'D5', { Value: 260000 }, true);
+      });
+      const riskSheet = f.componentInstance.Workbook.Worksheets[1];
+      const saveSpy = vi.fn(async () => true);
+      const mockConv = makeMockConversation({
+        ID: 'conv-sync-1',
+        IsResolved: false,
+        IsArchived: false,
+        AnchorMetadata: JSON.stringify({
+          sheetId: riskSheet.SheetID,
+          range: 'D5',
+          restrictedFields: ['Salary'],
+          status: 'Open',
+        }),
+        Save: saveSpy,
+      });
+
+      const compRecord = f.componentInstance as unknown as {
+        persistedThreadConversations?: Map<string, MJConversationEntity>;
+      };
+      compRecord.persistedThreadConversations?.set('conv-sync-1', mockConv);
+
+      const thread = {
+        ConversationID: 'conv-sync-1',
+        AnchorKey: `${riskSheet.SheetID}:D5`,
+        AnchorLabel: 'Risk!D5',
+        QuotedText: 'D5',
+        Status: 'Open' as const,
+        AgentMode: 'suggest' as const,
+        CreatedAt: new Date().toISOString(),
+        Messages: [],
+      };
+      f.componentInstance.AnchoredThreads = [thread];
+
+      await f.componentInstance.ResolveAnchoredThread(thread);
+      expect(thread.Status).toBe('Resolved');
+      expect(mockConv.IsResolved).toBe(true);
+      const resolvedMeta = JSON.parse(mockConv.AnchorMetadata!) as Record<string, unknown>;
+      expect(resolvedMeta['status']).toBe('Resolved');
+      expect(resolvedMeta['restrictedFields']).toEqual(['Salary']);
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+
+      // Deep-link to resolved thread while filter is 'open' -> opens drawer, switches filter to 'all', jumps to Risk!D5, focuses card
+      f.componentInstance.ShowCommentsDrawer = false;
+      f.componentInstance.CommentStatusFilter = 'open';
+      f.componentRef.setInput('NavigationAnchor', {
+        Sheet: 'Risk',
+        Range: 'D5',
+        ConversationID: 'conv-sync-1',
+        OpenComments: true,
+      });
+      f.detectChanges();
+
+      expect(f.componentInstance.ShowCommentsDrawer).toBe(true);
+      expect(f.componentInstance.CommentStatusFilter).toBe('all');
+      expect(f.componentInstance.ActiveSheet.Name).toBe('Risk');
+      expect(f.componentInstance.SelectedRange).toBe('D5');
+      expect(f.componentInstance.FocusedConversationID).toBe('conv-sync-1');
+      f.componentInstance.SetCommentStatusFilter('all');
+      f.detectChanges();
+      const focusedCard = query(f, '[data-conversation-id="conv-sync-1"]') as HTMLElement;
+      expect(focusedCard).not.toBeNull();
+      expect(focusedCard.classList.contains('is-focused')).toBe(true);
+
+      // Reopen updates both IsResolved and AnchorMetadata.status while preserving restrictedFields
+      await f.componentInstance.ReopenAnchoredThread(thread);
+      expect(thread.Status).toBe('Open');
+      expect(mockConv.IsResolved).toBe(false);
+      const reopenedMeta = JSON.parse(mockConv.AnchorMetadata!) as Record<string, unknown>;
+      expect(reopenedMeta['status']).toBe('Open');
+      expect(reopenedMeta['restrictedFields']).toEqual(['Salary']);
+    });
+
+    it('keeps composer compact until focused, renders anchored threads above cell suggestions, resolves friendly sheet names, and resolves d.Agent for AI messages', async () => {
+      const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('ForecastWorkbook');
+      const ws = wb.Worksheets[0];
+      ws.SheetID = 'sheet-forecast';
+      ws.Name = 'Forecast';
+      SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'C2', { Value: 441000 }, false);
+      SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'C3', { Value: 270400 }, true);
+
+      const now = new Date();
+      const mockConv = makeMockConversation({
+        ID: 'conv-forecast-1',
+        Name: 'sheet-forecast:C2:C3',
+        UserID: 'user-1',
+        LinkedEntityID: '',
+        LinkedRecordID: '',
+        AnchorType: 'SheetRange',
+        AnchorKey: 'sheet-forecast:C2:C3',
+        AnchorMetadata: null,
+        AnchorMetadataObject: null,
+        IsResolved: false,
+        IsArchived: false,
+        __mj_CreatedAt: now,
+      });
+      const aiDetail = makeMockDetail({
+        ID: 'det-ai-1',
+        ConversationID: 'conv-forecast-1',
+        Role: 'AI',
+        User: 'Amith',
+        Message: 'Proposed +12% uplift on C2 and +9% on C3.',
+        __mj_CreatedAt: now,
+      });
+      Object.defineProperty(aiDetail, 'Agent', { value: 'Sage', enumerable: true });
+
+      const userDetail = makeMockDetail({
+        ID: 'det-user-1',
+        ConversationID: 'conv-forecast-1',
+        Role: 'User',
+        User: 'Amith',
+        Message: '@{"type":"agent","id":"ag-sage","name":"Sage"} check C2:C3',
+        __mj_CreatedAt: now,
+      });
+
+      const fakeProvider = {
+        CurrentUser: new UserInfo(undefined, { ID: 'user-1', Name: 'Amith' }),
+        EntityByName: vi.fn((name: string) => (name === 'MJ: Artifacts' ? { ID: 'ent-art' } : undefined)),
+        RunView: vi.fn(async (params: { EntityName: string }) => {
+          if (params.EntityName === 'MJ: Conversations') {
+            return { Success: true, Results: [mockConv], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '' };
+          }
+          if (params.EntityName === 'MJ: Conversation Details') {
+            return { Success: true, Results: [userDetail, aiDetail], RowCount: 2, TotalRowCount: 2, ExecutionTime: 0, ErrorMessage: '' };
+          }
+          return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' };
+        }),
+      } as Partial<IMetadataProvider> as IMetadataProvider;
+
+      vi.spyOn(DocumentCollaborationService.prototype, 'ResolvePermissionsFromServer')
+        .mockImplementation(async (artifactId) => ({
+          ArtifactID: artifactId,
+          CanRead: true,
+          CanEdit: true,
+          CanShare: true,
+          CanDelete: true,
+          Source: 'Owner',
+          Reason: 'Owner',
+        }));
+
+      const ver = Object.create(MJArtifactVersionEntity.prototype) as MJArtifactVersionEntity;
+      Object.defineProperties(ver, {
+        ID: { value: '11111111-1111-4111-8111-111111111188', enumerable: true },
+        ArtifactID: { value: '22222222-2222-4222-8222-222222222288', enumerable: true },
+        Name: { value: 'ForecastWorkbook', enumerable: true },
+        VersionNumber: { value: 1, enumerable: true },
+        ContentMode: { value: 'Text', enumerable: true },
+        Configuration: { value: null, enumerable: true },
+        Content: { value: SpreadsheetEngine.Instance.SerializeWorkbook(wb), enumerable: true },
+      });
+
+      const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
+        imports: [
+          FormsModule,
+          SheetPluginViewerStubComponent,
+          StubArtifactEmbedFrameComponent,
+          StubUniversalEmbedPickerComponent,
+          XlsxPreviewStubComponent,
+          ArtifactAgentPresenceBarComponent,
+          ArtifactCommandPaletteComponent,
+          CommentComposerComponent,
+          CommentMentionTextComponent,
+        ],
+        declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
+        providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
+        inputs: {
+          Provider: fakeProvider,
+          artifactVersion: ver,
+          readonly: false,
+        },
+      });
+      await f.whenStable();
+      await (f.componentInstance as unknown as { loadPersistedSheetRangeComments: () => Promise<void> }).loadPersistedSheetRangeComments();
+      f.componentInstance.Permissions = {
+        ArtifactID: ver.ArtifactID,
+        CanRead: true,
+        CanEdit: true,
+        CanShare: true,
+        CanDelete: true,
+        Source: 'Owner',
+        Reason: 'Owner',
+      };
+      f.componentInstance.SelectedRange = 'C2:C3';
+      f.componentInstance.CellSuggestions = [
+        {
+          SuggestionID: 'sug-c2',
+          SheetID: 'Forecast',
+          Range: 'C2',
+          ProposedValue: '=B2*1.12',
+          CurrentDisplayValue: '$441,000',
+          Rationale: 'Renewal lift',
+          AuthorName: 'Sage',
+          AuthorUserID: 'ag-sage',
+          IsAgent: true,
+          CreatedAt: new Date().toISOString(),
+          Status: 'pending',
+        },
+      ];
+      f.componentInstance.ShowCommentsDrawer = true;
+      f.detectChanges();
+
+      // 1. Real agent name resolved from d.Agent when Role === 'AI' (does not fall back to d.User or 'AI Assistant')
+      expect(f.componentInstance.AnchoredThreads).toHaveLength(1);
+      expect(f.componentInstance.AnchoredThreads[0].Messages[1].UserName).toBe('Sage');
+      expect(f.componentInstance.AnchoredThreads[0].AnchorLabel).toBe('Forecast!C2:C3');
+
+      // 2. Friendly anchor chip shown in composer preview, thread card, and hover bubble
+      const anchorPreview = query(f, '[data-testid="sheet-anchor-preview"]') as HTMLElement;
+      expect(anchorPreview.textContent).toContain('Forecast!C2:C3');
+      expect(anchorPreview.textContent).not.toContain('sheet-forecast:');
+      const threadCard = query(f, '[data-testid="sheet-thread-conv-forecast-1"]') as HTMLElement;
+      expect(threadCard.querySelector('.mj-sheets-thread-anchor-chip')?.textContent?.trim()).toBe('Forecast!C2:C3');
+
+      // 3. Anchored comment thread sits ABOVE paired Cell Suggestions section
+      const threadsList = query(f, '[data-testid="sheet-threads-list"]') as HTMLElement;
+      const sugSection = query(f, '[data-testid="sheet-suggestions-section"]') as HTMLElement;
+      expect(threadsList.contains(threadCard)).toBe(true);
+      expect(threadsList.contains(sugSection)).toBe(true);
+      expect(
+        Boolean(threadCard.compareDocumentPosition(sugSection) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ).toBe(true);
+
+      // 4. Compact unfocused/empty composer expands on focusin and collapses on focusout
+      const composerBox = query(f, '.mj-sheets-new-comment-box') as HTMLElement;
+      expect(composerBox.classList.contains('is-compact')).toBe(true);
+      composerBox.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      f.detectChanges();
+      expect(composerBox.classList.contains('is-compact')).toBe(false);
+      composerBox.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: document.body }));
+      f.detectChanges();
+      expect(composerBox.classList.contains('is-compact')).toBe(true);
+
+      // 5. Cell C2 matches suggestion by sheet name and displays <del>, <ins>, and warning comment corner triangle
+      const cellC2 = query(f, '[data-testid="sheet-cell-C2"]') as HTMLElement;
+      expect(cellC2.classList.contains('has-pending-suggestion')).toBe(true);
+      expect(cellC2.querySelector('del')?.textContent?.trim()).toBe('$441,000');
+      expect(cellC2.querySelector('ins')?.textContent?.trim()).toBe('=B2*1.12');
+      expect(cellC2.querySelector('[data-testid="sheet-comment-corner-C2"]')).not.toBeNull();
+      expect(cellC2.querySelector('.mj-sheets-comment-bubble-anchor')?.textContent?.trim()).toBe('Forecast!C2:C3');
+    });
   });
 });

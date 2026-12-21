@@ -85,4 +85,18 @@ export interface IActionConfiguration {
      * per-agent `AIAgentAction.MaxExecutionsPerRun` or dynamic `actionChanges` limit is set.
      */
     maxExecutionsPerRun?: number;
+
+    /**
+     * Declares the side-effect profile of this action for read-only tool-policy enforcement
+     * (`ToolPolicy: 'read-only'` in realtime and delegated agent runs).
+     *
+     *  - `'read'`: pure read/lookup action permitted under `ToolPolicy: 'read-only'`.
+     *  - `'write-recoverable'`: mutates state in a reversible way (blocked under `'read-only'`).
+     *  - `'irreversible'`: external or destructive side effect such as email, payments, or delete
+     *    (blocked under `'read-only'`).
+     *
+     * Absent falls back to `ResolveActionSideEffectLevel` heuristics (defaulting fail-closed for
+     * unknown actions).
+     */
+    sideEffectLevel?: 'read' | 'write-recoverable' | 'irreversible';
 }

@@ -270,9 +270,11 @@ export class ComponentHierarchyRegistrar {
       // Build components object from all registered components
       const components: Record<string, any> = {};
       for (const [depName, depCompiled] of compiledMap) {
-        // Call factory to get ComponentObject, then extract React component
+        // Call factory to get ComponentObject (or pure-TS utility exports verbatim)
         const depObject = depCompiled.factory(this.runtimeContext, styles);
-        components[depName] = depObject.component;
+        components[depName] = (depObject && typeof depObject === 'object' && 'component' in depObject)
+          ? depObject.component
+          : depObject;
       }
       
       // Now call factory with components available

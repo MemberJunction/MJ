@@ -6,8 +6,9 @@
  * tenant-scoped agent run it refuses rather than search across tenants.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { RunView } from '@memberjunction/core';
 import type { RunActionParams, ActionResultSimple, ActionParam } from '@memberjunction/actions-base';
-import type { SearchParams, SearchResult } from '@memberjunction/search-engine';
+import type { SearchParams, SearchResult, SearchResultItem } from '@memberjunction/search-engine';
 
 vi.mock('@memberjunction/global', async () => {
     const actual = await vi.importActual<Record<string, unknown>>('@memberjunction/global');
@@ -121,6 +122,102 @@ describe('SearchAction', () => {
             expect((await run(scoped({ PrimaryScopeEntityName: null, PrimaryScopeRecordID: null, SecondaryScopes: null }))).Success).toBe(true);
             expect((await run(paramsFor())).Success).toBe(true);
             expect(searchSpy).toHaveBeenCalledTimes(2);
+        });
+    });
+
+    describe('document outline hints (advisory)', () => {
+        const ITEM_ID = '11111111-1111-4111-8111-111111111111';
+        const CHUNK_1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+        const CHUNK_2 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2';
+
+        function contentHit(overrides: Partial<SearchResultItem> = {}): SearchResultItem {
+            return {
+                ID: ITEM_ID,
+                EntityName: 'MJ: Content Items',
+                RecordID: ITEM_ID,
+                SourceType: 'vector',
+                ResultType: 'content-item',
+                Title: 'Handbook',
+                Snippet: 'Excerpt...',
+                Score: 0.92,
+                ScoreBreakdown: { Vector: 0.92 },
+                Tags: [],
+                MatchedAt: new Date('2026-01-01T00:00:00Z'),
+                ...overrides,
+            };
+        }
+
+        it('attaches DocumentOutline and advisory Message tip for a long document hit', async () => {
+            const runViews = vi.fn(async () => [
+                {
+                    Success: true,
+                    Results: [],
+                    TotalRowCount: 2,
+                    AggregateResults: [
+                        { expression: 'COUNT(*)', alias: 'ChunkCount', value: 2 },
+                        { expression: 'COUNT(SegmentTitle)', alias: 'TitledChunkCount', value: 2 },
+                        { expression: 'COUNT(DISTINCT SegmentTitle)', alias: 'TitledSectionCount', value: 2 },
+                        { expression: 'MAX(PageNumber)', alias: 'MaxPage', value: 4 },
+                    ],
+                },
+            ]);
+            const spy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunViews: runViews } as never);
+            searchSpy.mockResolvedValue({
+                Success: true, Results: [contentHit()], TotalCount: 1, ElapsedMs: 5, SourceCounts: SOURCE_COUNTS, Providers: [],
+            });
+            try {
+                const params = { ...paramsFor(), Provider: {} } as unknown as RunActionParams;
+                const result = await run(params);
+                expect(result.Success).toBe(true);
+                const results = result.Params?.find(p => p.Name === 'Results')?.Value as Array<{ DocumentOutline?: { ContentItemID: string; SectionCount: number; PageCount: number | null; HasHeadings: boolean; Hint: string } }>;
+                expect(results[0].DocumentOutline).toMatchObject({
+                    ContentItemID: ITEM_ID,
+                    SectionCount: 2,
+                    PageCount: 4,
+                    HasHeadings: true,
+                });
+                expect(result.Message).toContain('Get Document Outline');
+            } finally {
+                spy.mockRestore();
+            }
+        });
+
+        it('skips outline enrichment under an Audience (zero RunView calls, no DocumentOutline)', async () => {
+            const spy = vi.spyOn(RunView, 'FromMetadataProvider');
+            searchSpy.mockResolvedValue({
+                Success: true, Results: [contentHit()], TotalCount: 1, ElapsedMs: 5, SourceCounts: SOURCE_COUNTS, Providers: [],
+            });
+            try {
+                const audience = { Readers: [{ ID: 'reader-a', Name: 'Reader A', UserRoles: [] }] };
+                const params = { ...paramsFor(audience), Provider: {} } as unknown as RunActionParams;
+                const result = await run(params);
+                expect(result.Success).toBe(true);
+                expect(spy).not.toHaveBeenCalled();
+                const results = result.Params?.find(p => p.Name === 'Results')?.Value as Array<Record<string, unknown>>;
+                expect(results[0]).not.toHaveProperty('DocumentOutline');
+                expect(result.Message).not.toContain('Get Document Outline');
+            } finally {
+                spy.mockRestore();
+            }
+        });
+
+        it('fails soft if outline RunView throws, returning search results intact', async () => {
+            const runViews = vi.fn(async () => { throw new Error('chunks unavailable'); });
+            const spy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunViews: runViews } as never);
+            searchSpy.mockResolvedValue({
+                Success: true, Results: [contentHit()], TotalCount: 1, ElapsedMs: 5, SourceCounts: SOURCE_COUNTS, Providers: [],
+            });
+            try {
+                const params = { ...paramsFor(), Provider: {} } as unknown as RunActionParams;
+                const result = await run(params);
+                expect(result.Success).toBe(true);
+                const results = result.Params?.find(p => p.Name === 'Results')?.Value as Array<{ RecordID: string; DocumentOutline?: unknown }>;
+                expect(results).toHaveLength(1);
+                expect(results[0].RecordID).toBe(ITEM_ID);
+                expect(results[0].DocumentOutline).toBeUndefined();
+            } finally {
+                spy.mockRestore();
+            }
         });
     });
 });

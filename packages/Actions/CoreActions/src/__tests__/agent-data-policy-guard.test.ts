@@ -1,18 +1,22 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+    ClearDeclaredQueryRelations,
     CompositeKey,
     DatabaseProviderBase,
     EntityFieldInfo,
     EntityInfo,
     IMetadataProvider,
+    RegisterDeclaredQueryRelation,
     RegisterPostRunViewProtectedEntity,
     RowLevelSecurityFilterInfo,
     UserInfo,
 } from '@memberjunction/core';
+import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
 import type { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import type {
     MJAIAgentUserPolicyEntity,
     MJQueryEntityEntity,
+    MJQueryEntityExtended,
     MJQueryParameterEntity,
 } from '@memberjunction/core-entities';
 import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
@@ -22,6 +26,9 @@ interface StoredQueryStub {
     ID: string;
     Name: string;
     SQL: string;
+    Status?: MJQueryEntityExtended['Status'];
+    /** Mirrors MJQueryEntityExtended.IsApproved for the stub. */
+    readonly IsApproved?: boolean;
     UsesTemplate?: boolean;
     QueryParameters?: Array<Partial<MJQueryParameterEntity>>;
     QueryEntities: Array<Partial<MJQueryEntityEntity>>;
@@ -1268,5 +1275,111 @@ describe('AgentDataPolicyGuard.EvaluateStoredQuery — stored query resolution t
             undefined
         );
         expect(storedAllowed).toEqual({ Allowed: { Active: true, DeniedFieldPatterns: [] } });
+    });
+});
+
+describe('AgentDataPolicyGuard.EvaluateStoredQuery — declared relations (#7624)', () => {
+    const NARROWED_POLICY = {
+        DefaultDataAccessMode: 'AllowListOnly' as const,
+        EntityAccessRulesObject: [{ entityPattern: 'Employees', access: 'ReadOnly' as const }],
+    };
+
+    /** A declared reporting view over Employees, whose base table is row-level-security protected. */
+    const employeeFacts: StoredQueryStub = {
+        ID: 'AAAA0000-0000-4000-8000-000000000077',
+        Name: 'Employee Facts',
+        SQL: 'SELECT ID, Name FROM __mj.vwEmployeeFacts',
+        Status: 'Approved',
+        IsApproved: true,
+        QueryEntities: [],
+    };
+
+    function paramsFor(provider: IMetadataProvider): RunActionParams {
+        return {
+            Action: {} as RunActionParams['Action'],
+            ContextUser: makeUser(),
+            Context: { AgentID: AGENT_ID },
+            Provider: provider,
+            Filters: [],
+            Params: [],
+        };
+    }
+
+    function protectedProvider(): IMetadataProvider {
+        const { provider } = makeProvider();
+        Object.defineProperty(provider, 'GetProtectedRLSBaseTables', {
+            value: () => new Set(['employee', '__mj.employee']),
+            configurable: true,
+        });
+        return provider;
+    }
+
+    beforeEach(() => {
+        AgentUserPolicyEngine.Instance.ClearCache();
+        AgentUserPolicyEngine.Instance.SetCachedPolicy(makePolicy(NARROWED_POLICY));
+        queryEngineStub.Config.mockReset().mockResolvedValue(undefined);
+        providerEngineLookup.mockReset().mockReturnValue(queryEngineStub);
+        RegisterDeclaredQueryRelation({ SchemaName: '__mj', ObjectName: 'vwEmployeeFacts', ReadsEntities: ['Employees'] });
+        // The catalog reading the provider takes at startup: the view reads the Employees base view.
+        vi.spyOn(GenericDatabaseProvider, 'GetDeclaredQueryRelationReferences').mockReturnValue([
+            { SchemaName: '__mj', ObjectName: 'vwEmployees' },
+        ]);
+    });
+
+    afterEach(() => {
+        ClearDeclaredQueryRelations();
+        vi.restoreAllMocks();
+    });
+
+    it('admits an Approved stored query over a declared view of a protected entity, as RunQuery does', async () => {
+        setEngineQueries(employeeFacts);
+
+        const outcome = await AgentDataPolicyGuard.EvaluateStoredQuery(paramsFor(protectedProvider()), employeeFacts.ID, undefined);
+
+        expect(outcome).toEqual({ Allowed: { Active: true, DeniedFieldPatterns: [] } });
+    });
+
+    it('checks the entities the declared view reads against the agent policy', async () => {
+        AgentUserPolicyEngine.Instance.SetCachedPolicy(
+            makePolicy({ DefaultDataAccessMode: 'AllowListOnly', EntityAccessRulesObject: [{ entityPattern: 'MJ: Audit Logs', access: 'ReadOnly' }] })
+        );
+        setEngineQueries(employeeFacts);
+
+        const outcome = await AgentDataPolicyGuard.EvaluateStoredQuery(paramsFor(protectedProvider()), employeeFacts.ID, undefined);
+
+        expect('Blocked' in outcome && outcome.Blocked.Message).toContain('Employees');
+    });
+
+    it('refuses the same query while it is not Approved: only an Approved query skips the relation allow-list', async () => {
+        setEngineQueries({ ...employeeFacts, Status: 'Pending', IsApproved: false });
+
+        const outcome = await AgentDataPolicyGuard.EvaluateStoredQuery(paramsFor(protectedProvider()), employeeFacts.ID, undefined);
+
+        expect('Blocked' in outcome && outcome.Blocked.ResultCode).toBe('PERMISSION_DENIED');
+    });
+
+    it('refuses the query when the agent policy denies a field: a declared view can return it under another name', async () => {
+        AgentUserPolicyEngine.Instance.SetCachedPolicy(
+            makePolicy({
+                DefaultDataAccessMode: 'AllowListOnly',
+                EntityAccessRulesObject: [{ entityPattern: 'Employees', access: 'ReadOnly', flsNarrowing: { deniedFields: ['Salary'] } }],
+            })
+        );
+        const renamed = { ...employeeFacts, SQL: 'SELECT ID, PayAmount FROM __mj.vwEmployeeFacts' };
+        setEngineQueries(renamed);
+
+        const outcome = await AgentDataPolicyGuard.EvaluateStoredQuery(paramsFor(protectedProvider()), renamed.ID, undefined);
+
+        expect('Blocked' in outcome && outcome.Blocked.ResultCode).toBe('PERMISSION_DENIED');
+        expect('Blocked' in outcome && outcome.Blocked.Message).toContain('__mj.vwEmployeeFacts');
+    });
+
+    it('refuses the query when the catalog was not read for the declared view', async () => {
+        vi.mocked(GenericDatabaseProvider.GetDeclaredQueryRelationReferences).mockReturnValue(undefined);
+        setEngineQueries(employeeFacts);
+
+        const outcome = await AgentDataPolicyGuard.EvaluateStoredQuery(paramsFor(protectedProvider()), employeeFacts.ID, undefined);
+
+        expect('Blocked' in outcome && outcome.Blocked.ResultCode).toBe('PERMISSION_DENIED');
     });
 });

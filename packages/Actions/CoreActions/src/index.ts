@@ -5,6 +5,8 @@ export * from './custom/communication/send-single-message.action';
 export * from './custom/communication/send-to-audience.action';
 export * from './custom/communication/slack-webhook.action';
 export * from './custom/communication/teams-webhook.action';
+export * from './custom/communication/connected-chat.service';
+export * from './custom/communication/connected-chat-read.action';
 
 // CRUD Actions
 export * from './custom/crud/create-record.action';
@@ -72,6 +74,7 @@ export * from './custom/data/get-entity-details.action';
 export * from './custom/data/get-entity-list.action';
 export * from './custom/data/get-graph-context.action';
 export * from './custom/data/find-graph-path.action';
+export * from './custom/data/document-outline.action';
 export * from './custom/data/propose-canon-domains.action';
 export * from './custom/data/review-canon-proposals.action';
 export * from './custom/data/canon-scorecard.service';
@@ -79,6 +82,8 @@ export * from './custom/data/canon-workflow-health.service';
 export * from './custom/data/run-canon-scorecard.action';
 export * from './custom/data/run-canon-workflow-health.action';
 export * from './custom/data/propose-canon-retrospectives.action';
+export * from './custom/data/run-canon-dreaming-cycle.action';
+export * from './custom/data/run-canon-harness-refiner.action';
 export * from './custom/data/run-stored-query.action';
 export * from './custom/data/search-query-catalog.action';
 export * from './custom/data/search-entity.action';
@@ -124,6 +129,7 @@ export * from './custom/workflow/delay.action';
 export * from './custom/workflow/workflow-run-scope';
 
 // AI Actions
+export * from './custom/ai/betty.action';
 export * from './custom/ai/execute-ai-prompt.action';
 export * from './custom/ai/run-decision.action';
 export * from './custom/ai/execute-agent.action';
@@ -154,6 +160,10 @@ export * from './custom/ai/trigger-agent-wake.action';
 export * from './custom/ai/prepare-outbound-call-brief.action';
 export * from './custom/ai/user-scoped-communication.action';
 export * from './custom/ai/user-delegated-oauth-resolver';
+export {
+    ResolveRequiredScopesForOperation,
+    type CommunicationScopeCategory,
+} from './custom/ai/communication-structured-error.helper';
 export * from './custom/ai/communication-oauth-service';
 export * from './custom/ai/chief-of-staff-core-reads.action';
 export * from './custom/ai/chief-of-staff-rhythms-suggestions.action';
@@ -196,6 +206,7 @@ export * from './custom/github';
 export * from './custom/search/search.action';
 export * from './custom/search/scoped-search.action';
 export * from './custom/search/search-query.util';
+export * from './custom/search/document-outline-hint.helper';
 
 // Governed Artifact Actions
 export * from './custom/artifacts';
@@ -208,6 +219,9 @@ export * from './custom/data/evaluate-canon-metric-triggers.action';
 
 // Meeting Transcript Sources & Actions
 export * from './custom/meetings';
+
+// User View Actions
+export * from './custom/views';
 
 
 

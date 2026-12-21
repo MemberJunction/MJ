@@ -36,6 +36,15 @@ export class OpenRouterLLM extends OpenAILLM {
     }
 
     /**
+     * OpenRouter routes across heterogeneous upstream providers (Gemini, Groq, Kimi, MiniMax, etc.),
+     * many of which reject combining `response_format` with native `tools` declarations (HTTP 400).
+     * Drop `response_format` when tools are present so tool-calling requests never 400 on upstream routes.
+     */
+    protected override get SupportsResponseFormatWithTools(): boolean {
+        return false;
+    }
+
+    /**
      * The configured preference order, or an empty array when none is set.
      *
      * Read at CALL time rather than construction: a long-running server is not

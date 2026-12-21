@@ -4,7 +4,7 @@ import type { RunActionParams } from '@memberjunction/actions-base';
 import { AIEngine } from '@memberjunction/aiengine';
 import { CanonGraphEngine, GraphEngine, type MJGraphEntity } from '@memberjunction/core-entities';
 import * as contentPipeline from '@memberjunction/content-pipeline';
-import { SweepCanonContradictionsAction } from '../generic/sweep-canon-contradictions.action.js';
+import { SweepCanonContradictionsAction, type SweepCanonContradictionsActionResult } from '../generic/sweep-canon-contradictions.action.js';
 
 const GRAPH_A_ID = 'AA000000-0000-4000-8000-000000000101';
 const GRAPH_B_ID = 'AA000000-0000-4000-8000-000000000102';
@@ -17,7 +17,9 @@ const mockUser = {
     UserRoles: [],
 } as UserInfo;
 
-const mockProvider = {} as IMetadataProvider;
+const mockProvider = {
+    EntityByName: () => undefined,
+} as unknown as IMetadataProvider;
 
 function makeGraph(id: string, name: string, graphType: string, status: string = 'Active'): MJGraphEntity {
     return { ID: id, Name: name, GraphType: graphType, Status: status } as unknown as MJGraphEntity;
@@ -36,13 +38,23 @@ function makeSweepResult(graphID: string, judged: number, found: number, costUSD
         ApprovedConceptCount: 4,
         CandidatePairsConsidered: judged,
         CandidatePairsEvaluated: judged,
+        EvaluatedPairKeys: [],
         AllPairsCount: 6,
         HitsDroppedBySimilarityFloor: 0,
         SkippedExistingPairs: 0,
         SkippedExistingPairKeys: [],
         SkippedRejectedUnchangedPairs: 0,
+        SkippedUnchangedVerdictPairs: 0,
+        SkippedUnchangedVerdictPairKeys: [],
         SkippedNonOverlappingEffectiveDatePairs: 0,
         SkippedConceptStatusChangedCount: 0,
+        NewVerdictsPersistedCount: judged,
+        UpdatedVerdictsCount: 0,
+        TotalOverlappingNeighborPairs: judged,
+        CoveredNeighborPairsCount: judged,
+        CoveredNeighborPairKeys: [],
+        UncoveredNeighborPairsCount: 0,
+        NeighborPairCoverageRatio: 1,
         ContradictionsFound: found,
         Matches: [],
         MalformedReplyCount: 0,
@@ -53,6 +65,7 @@ function makeSweepResult(graphID: string, judged: number, found: number, costUSD
         StopReason: 'Completed',
         StoppedByCostCap: false,
         StoppedByUnknownCost: false,
+        StoppingDiagnostic: null,
         RunAuditLogID: null,
     };
 }
@@ -93,10 +106,13 @@ describe('SweepCanonContradictionsAction (Finding 586)', () => {
             Params: [],
         };
         const action = new SweepCanonContradictionsAction();
-        const res = await action.Run(params);
+        const res = (await action.Run(params)) as SweepCanonContradictionsActionResult;
 
         expect(res.Success).toBe(true);
         expect(res.ResultCode).toBe('SUCCESS');
+        expect(res.CoveredNeighborPairsCount).toBe(3);
+        expect(res.TotalOverlappingNeighborPairs).toBe(3);
+        expect(res.NeighborPairCoverageRatio).toBe(1);
         expect(sweepSpy).toHaveBeenCalledTimes(1);
         expect(sweepSpy).toHaveBeenCalledWith(
             expect.objectContaining({

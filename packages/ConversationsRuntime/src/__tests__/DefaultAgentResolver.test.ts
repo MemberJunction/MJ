@@ -459,4 +459,72 @@ describe('DefaultAgentResolver', () => {
             expect(DefaultAgentResolver.FALLBACK_AGENT_NAME).toBe('Sage');
         });
     });
+
+    describe('3-level template hierarchy, template-owner isolation & L2 fallback (Slice 1 Scenarios 4 & 5)', () => {
+        const L1_ROOT_ID = 'l1-root-cos-uuid-1001';
+        const L2_ORG_REQ_ID = 'l2-org-req-uuid-1002';
+        const L2_ORG_OPT_ID = 'l2-org-opt-uuid-1003';
+        const L3_ALICE_ID = 'l3-alice-primary-uuid-1004';
+        const CAROL_ID = 'carol-user-uuid-7777';
+        const carol = { ID: CAROL_ID, Name: 'Carol' } as UserInfo;
+
+        it('resolves Alice L3 primary instance across L1 -> L2 -> L3 when orgDefault is L1', async () => {
+            allAgents.push(
+                { ID: L1_ROOT_ID, Name: 'Core CoS', Status: 'Active', BaseAgentID: null, InstantiationMode: 'Optional' },
+                {
+                    ID: L2_ORG_REQ_ID,
+                    Name: 'Org CoS Template',
+                    Status: 'Active',
+                    BaseAgentID: L1_ROOT_ID,
+                    OwnerUserID: BOB_ID,
+                    InstantiationMode: 'Required',
+                    IsPrimaryInstance: true, // Dirty legacy flag on template must be ignored!
+                },
+                {
+                    ID: L3_ALICE_ID,
+                    Name: 'Alice Pepper',
+                    Status: 'Active',
+                    BaseAgentID: L2_ORG_REQ_ID,
+                    OwnerUserID: ALICE_ID,
+                    InstantiationMode: 'None',
+                    IsPrimaryInstance: true,
+                }
+            );
+            getUserSettingMock.mockReturnValue(undefined);
+            getAppSettingMock.mockReturnValue(L1_ROOT_ID);
+
+            const aliceRes = await resolver.ResolveWithDetails({ applicationId: 'some-app', contextUser: alice });
+            expect(aliceRes.agent.ID).toBe(L3_ALICE_ID);
+            expect(aliceRes.source).toBe('user-primary-instance');
+
+            // Bob (L2 author) has no L3 yet: must NOT treat L2 template as user-primary-instance,
+            // and must surface L2 with requiresOnboarding: true instead of raw L1!
+            const bobRes = await resolver.ResolveWithDetails({ applicationId: 'some-app', contextUser: bob });
+            expect(bobRes.agent.ID).toBe(L2_ORG_REQ_ID);
+            expect(bobRes.source).toBe('app-or-global-setting');
+            expect(bobRes.requiresOnboarding).toBe(true);
+        });
+
+        it('falls back to runnable Optional L2 template (without requiresOnboarding) rather than raw L1 when Carol has no L3', async () => {
+            allAgents.push(
+                { ID: L1_ROOT_ID, Name: 'Core CoS', Status: 'Active', BaseAgentID: null, InstantiationMode: 'Optional' },
+                {
+                    ID: L2_ORG_OPT_ID,
+                    Name: 'Org Optional CoS',
+                    Status: 'Active',
+                    BaseAgentID: L1_ROOT_ID,
+                    OwnerUserID: BOB_ID,
+                    InstantiationMode: 'Optional',
+                    IsPrimaryInstance: false,
+                }
+            );
+            getUserSettingMock.mockReturnValue(undefined);
+            getAppSettingMock.mockReturnValue(L1_ROOT_ID);
+
+            const carolRes = await resolver.ResolveWithDetails({ applicationId: 'some-app', contextUser: carol });
+            expect(carolRes.agent.ID).toBe(L2_ORG_OPT_ID);
+            expect(carolRes.source).toBe('app-or-global-setting');
+            expect(carolRes.requiresOnboarding).toBeUndefined();
+        });
+    });
 });

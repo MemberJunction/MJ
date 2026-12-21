@@ -2,11 +2,12 @@ import { Component, OnDestroy, ChangeDetectorRef, NgZone } from '@angular/core';
 import { Subject, BehaviorSubject } from 'rxjs';
 import { takeUntil, debounceTime, distinctUntilChanged } from 'rxjs/operators';
 import { RunView, Metadata, CompositeKey } from '@memberjunction/core';
-import { ResourceData, MJRoleEntity, MJEntityPermissionEntity } from '@memberjunction/core-entities';
+import { ResourceData, MJRoleEntity, MJEntityPermissionEntity, MJUserRoleEntity, UserInfoEngine } from '@memberjunction/core-entities';
 import { BaseDashboard } from '@memberjunction/ng-shared';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 import { RoleDialogData, RoleDialogResult } from './role-dialog/role-dialog.component';
+import { AdminActorFor, CanManageRoles, USER_ADMIN_REASONS } from '../user-management/user-admin-permissions';
 import {
   BuildRoleManagementAgentContext,
   IsValidRoleTypeFilter,
@@ -14,6 +15,7 @@ import {
   RoleManagementAgentContextInput,
   RolePermissionSummary,
 } from './role-management-agent-context';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 
 interface RoleStats {
   totalRoles: number;
@@ -31,7 +33,7 @@ interface FilterOptions {
   standalone: false,
   selector: 'mj-role-management',
   templateUrl: './role-management.component.html',
-  styleUrls: ['../shared/styles/_admin-patterns.css', './role-management.component.css']
+  styleUrls: ['../shared/styles/_admin-patterns.css', '../shared/styles/_modern-directory.css', './role-management.component.css']
 })
 @RegisterClass(BaseDashboard, 'RoleManagement')
 export class RoleManagementComponent extends BaseDashboard implements OnDestroy {
@@ -183,9 +185,52 @@ export class RoleManagementComponent extends BaseDashboard implements OnDestroy 
     return "Role Management"
   }
 
+  private static readonly ROLE_PREFS_KEY = 'mj.admin.roles.prefs.v1';
+
   protected initDashboard(): void {
+    this.loadRolePreferences();
+    this.applyRoleQueryParams(this.GetQueryParams());
     this.setupFilterSubscription();
     this.registerAgentClientTools();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyRoleQueryParams(params);
+    this.applyFilters();
+    this.cdr.markForCheck();
+  }
+
+  private applyRoleQueryParams(params: Record<string, string>): void {
+    if (params['type'] === 'all' || params['type'] === 'system' || params['type'] === 'custom') {
+      this.Filters$.next({ ...this.Filters$.value, type: params['type'] });
+    }
+    if (params['roleId']) {
+      this.ExpandedRoleId = params['roleId'];
+    }
+  }
+
+  private loadRolePreferences(): void {
+    try {
+      const raw = UserInfoEngine?.Instance?.GetSetting(RoleManagementComponent.ROLE_PREFS_KEY);
+      if (!raw) return;
+      const p = JSON.parse(raw) as { type?: FilterOptions['type'] } | null;
+      if (p?.type === 'all' || p?.type === 'system' || p?.type === 'custom') {
+        this.Filters$.next({ ...this.Filters$.value, type: p.type });
+      }
+    } catch {
+      // Fall back cleanly to defaults
+    }
+  }
+
+  private persistRolePreferences(): void {
+    try {
+      UserInfoEngine?.Instance?.SetSettingDebounced(
+        RoleManagementComponent.ROLE_PREFS_KEY,
+        JSON.stringify({ type: this.Filters$.value.type })
+      );
+    } catch {
+      // Graceful no-op in tests
+    }
   }
 
   protected loadData(): void {
@@ -377,9 +422,10 @@ export class RoleManagementComponent extends BaseDashboard implements OnDestroy 
       this.isLoading = true;
       this.error = null;
       
-      // Load roles
-      const roles = await this.loadRoles();
+      // Load roles and who holds them
+      const [roles, memberCounts] = await Promise.all([this.loadRoles(), this.loadMemberCounts()]);
       this.Roles = roles;
+      this.memberCounts = memberCounts;
       this.calculateStats();
       this.applyFilters();
       
@@ -398,6 +444,58 @@ export class RoleManagementComponent extends BaseDashboard implements OnDestroy 
   /** @deprecated Use {@link LoadInitialData}. */
   public async loadInitialData(): Promise<void> {
     return this.LoadInitialData();
+  }
+
+  /** Members per role ID, from one User Roles query. */
+  private memberCounts = new Map<string, number>();
+
+  private async loadMemberCounts(): Promise<Map<string, number>> {
+    const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+    const result = await rv.RunView<Pick<MJUserRoleEntity, 'RoleID'>>({
+      EntityName: 'MJ: User Roles',
+      Fields: ['RoleID'],
+      ResultType: 'simple'
+    });
+    if (!result.Success) {
+      throw new Error(result.ErrorMessage || 'Failed to load role members');
+    }
+    const counts = new Map<string, number>();
+    for (const row of result.Results) {
+      const key = row.RoleID.toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }
+
+  /** How many users hold the role. */
+  public GetMemberCount(role: MJRoleEntity): number {
+    return this.memberCounts.get(role.ID.toLowerCase()) ?? 0;
+  }
+
+  /** Creating, changing and deleting roles is Owner-only on the server. */
+  public get CanManageRoles(): boolean {
+    return CanManageRoles(AdminActorFor(this.ProviderToUse.CurrentUser));
+  }
+
+  public readonly ManageRolesReason = USER_ADMIN_REASONS.ManageRoles;
+
+  /**
+   * A refused or failed action. Setting it shows an error toast that stays until dismissed, so it
+   * is visible wherever the list is scrolled; the list itself stays usable.
+   */
+  public get ActionError(): string | null {
+    return this.actionError;
+  }
+  public set ActionError(value: string | null) {
+    this.actionError = value;
+    if (value) {
+      MJNotificationService.Instance?.CreateSimpleNotification(value, 'error', 0);
+    }
+  }
+  private actionError: string | null = null;
+
+  public DismissActionError(): void {
+    this.ActionError = null;
   }
 
   private async loadRoles(): Promise<MJRoleEntity[]> {
@@ -489,6 +587,11 @@ export class RoleManagementComponent extends BaseDashboard implements OnDestroy 
     // through the 300ms debounce in setupFilterSubscription.
     if (!('search' in partial)) {
       this.applyFilters();
+      this.persistRolePreferences();
+      if (this.ParentTabId) {
+        const t = this.Filters$.value.type;
+        this.UpdateQueryParams({ type: t === 'all' ? null : t });
+      }
       this.cdr.markForCheck();
     }
   }
@@ -567,6 +670,10 @@ export class RoleManagementComponent extends BaseDashboard implements OnDestroy 
   public ResetAllFiltersAndSearch(): void {
     this.Filters$.next({ type: 'all', search: '' });
     this.applyFilters();
+    this.persistRolePreferences();
+    if (this.ParentTabId) {
+      this.UpdateQueryParams({ type: null });
+    }
     this.cdr.markForCheck();
   }
 
@@ -577,6 +684,9 @@ export class RoleManagementComponent extends BaseDashboard implements OnDestroy 
   
   public ToggleRoleExpansion(roleId: string): void {
     this.ExpandedRoleId = this.ExpandedRoleId === roleId ? null : roleId;
+    if (this.ParentTabId) {
+      this.UpdateQueryParams({ roleId: this.ExpandedRoleId });
+    }
     if (this.ExpandedRoleId) {
       // Lazy-load the read-only permission summary so the agent context reflects
       // the user's current selection; fire-and-forget (re-publishes on completion).
@@ -605,6 +715,7 @@ export class RoleManagementComponent extends BaseDashboard implements OnDestroy 
   }
   
   public CreateNewRole(): void {
+    if (!this.CanManageRoles) return;
     this.RoleDialogData = {
       mode: 'create'
     };
@@ -641,6 +752,7 @@ export class RoleManagementComponent extends BaseDashboard implements OnDestroy 
   
   public async DeleteRole(): Promise<void> {
     if (!this.SelectedRole) return;
+    if (this.GetMemberCount(this.SelectedRole) > 0) return; // the confirmation explains and offers no Delete
     
     try {
       // Load role entity to delete
@@ -662,7 +774,8 @@ export class RoleManagementComponent extends BaseDashboard implements OnDestroy 
     } catch (error: unknown) {
       console.error('Error deleting role:', error);
       this.ngZone.run(() => {
-        this.error = error instanceof Error ? error.message : 'Failed to delete role';
+        this.ShowDeleteConfirm = false;
+        this.ActionError = error instanceof Error ? error.message : 'Failed to delete role';
         this.cdr.markForCheck();
       });
     }

@@ -57,6 +57,13 @@
   min-width: 0;
 }
 
+.chat-navigation {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: var(--mj-space-1);
+}
+
 /* Sidebar toggle button in header */
 .sidebar-toggle-btn {
   display: flex;
@@ -94,9 +101,17 @@
 .chat-title-bar {
   display: flex;
   align-items: center;
+  /* Reserve the small action buttons' line before Share and Export are available. */
+  min-block-size: max(34px, var(--mj-button-sm-height, var(--mj-control-height-sm, 32px)));
   gap: var(--mj-space-1);
   flex: 0 1 auto;
   min-width: 0;
+}
+
+@media (pointer: coarse) {
+  .chat-title-bar {
+    min-block-size: max(var(--mj-control-height-sm, 44px), var(--mj-button-sm-height, 44px));
+  }
 }
 
 .chat-title {
@@ -1810,4 +1825,93 @@
   .chat-input-container {
     padding: 0 0.75rem 0.75rem 0.75rem;
   }
+}
+
+/* The outgoing row shares message-row.css with the durable transcript. Do not
+   replay a slide-in on confirmation, or the same text appears to blink twice. */
+.chat-messages-container {
+  --mj-chat-row-entry: none;
+}
+
+.send-feedback {
+  overflow-wrap: anywhere;
+}
+
+.send-feedback .message-header, .send-agent-preview .message-header {
+  min-height: 20px;
+}
+
+/* Match the rendered markdown line box and the last-message action area. */
+.send-preview, .send-agent-preview .message-text {
+  font-size: 1rem;
+  line-height: 1.6;
+}
+
+.send-preview {
+  white-space: pre-wrap;
+}
+
+.send-with-footer .message-content {
+  /* Reserve one 22px action line with the transcript's two small gaps. */
+  padding-block-end: calc(1.375rem + 2 * var(--mj-space-2));
+}
+
+.send-file, .delivery-status, .history-unavailable, .send-recovery {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--mj-space-2);
+  color: var(--mj-text-secondary);
+  font-size: var(--mj-text-sm);
+}
+
+.history-unavailable {
+  justify-content: center;
+  padding: var(--mj-space-4);
+}
+
+.delivery-status {
+  font-size: var(--mj-text-xs);
+}
+
+.delivery-dot {
+  width: .4rem;
+  height: .4rem;
+  border-radius: var(--mj-radius-full);
+  background: var(--mj-brand-primary);
+}
+
+.send-agent-preview .message-text {
+  color: var(--mj-text-secondary);
+  font-weight: 500;
+  font-style: italic;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .delivery-dot {
+    animation: chat-delivering .85s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes chat-delivering {
+  from { opacity: .4; }
+  to { opacity: 1; }
+}
+
+.send-routing {
+  padding: var(--mj-space-2) var(--mj-space-4);
+}
+
+.send-recovery {
+  margin-top: var(--mj-space-2);
+}
+
+.send-failed {
+  outline: 1px solid var(--mj-status-error);
+  outline-offset: -3px;
+  border-radius: var(--mj-radius-md);
+}
+
+.send-failed .delivery-status {
+  color: var(--mj-status-error);
 }

@@ -20,7 +20,7 @@ import { MJAIAgentEntityExtended, type ExecuteAgentParams } from '@memberjunctio
 import { AgentRunner } from '@memberjunction/ai-agents';
 import { ChatMessageRole } from '@memberjunction/ai';
 import type { PubSubEngine } from 'type-graphql';
-import { CloneUserWithTenantContext, type ProviderFactory, type TaskContinuationDeliverer, type TaskContinuationParams } from '@memberjunction/task-graph';
+import { ExecutionUserForEnvelope, type ProviderFactory, type TaskContinuationDeliverer, type TaskContinuationParams } from '@memberjunction/task-graph';
 import { PublishStatusUpdate } from '../generic/PushStatusResolver.js';
 import { TaskGraphEnvelopeRunParams } from './TaskGraphAgentRunner.js';
 
@@ -286,8 +286,14 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
 
             if (replyDetail && replySaved) {
                 const succeeded = result?.success !== false;
-                replyDetail.Status = succeeded ? 'Complete' : 'Error';
-                replyDetail.Message = result?.agentRun?.Message || renderedContinuationMessage;
+                if (result && (result.paused || result.agentRun?.Status === 'Paused')) {
+                    const finalState = AgentRunner.ResolveFinalDetailState(result);
+                    replyDetail.Status = finalState.Status;
+                    replyDetail.Message = finalState.Message;
+                } else {
+                    replyDetail.Status = succeeded ? 'Complete' : 'Error';
+                    replyDetail.Message = result?.agentRun?.Message || renderedContinuationMessage;
+                }
                 if (result?.responseForm) {
                     replyDetail.ResponseForm = JSON.stringify(result.responseForm);
                 }
@@ -384,7 +390,8 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
         if (!submitter) {
             return { Refusal: 'the graph carries security constraints and the user who submitted it could not be resolved.' };
         }
-        const user = env.CallerTenantContext ? CloneUserWithTenantContext(submitter, env.CallerTenantContext, provider) : submitter;
+        // The caller's tenant AND API-key scope go on a per-turn clone, never the shared cached user.
+        const user = ExecutionUserForEnvelope(submitter, env, provider);
         return { User: user, RunParams: await TaskGraphEnvelopeRunParams(env, user) };
     }
 
