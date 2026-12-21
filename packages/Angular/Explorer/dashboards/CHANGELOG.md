@@ -1,5 +1,81 @@
 # @memberjunction/ng-dashboards
 
+## 5.51.10
+
+### Patch Changes
+
+- Updated dependencies [1b04a9d]
+- Updated dependencies [ed48922]
+- Updated dependencies [0eb8b26]
+- Updated dependencies [2a5b6f5]
+- Updated dependencies [ef19353]
+- Updated dependencies [c6d31f1]
+- Updated dependencies [00d8e94]
+- Updated dependencies [fc73722]
+- Updated dependencies [b49986a]
+- Updated dependencies [651b96a]
+- Updated dependencies [9fdb8f0]
+- Updated dependencies [41993fa]
+  - @memberjunction/core@5.51.10
+  - @memberjunction/ng-conversations@5.51.10
+  - @memberjunction/core-entities@5.51.10
+  - @memberjunction/actions-base@5.51.10
+  - @memberjunction/ng-entity-viewer@5.51.10
+  - @memberjunction/ng-code-editor@5.51.10
+  - @memberjunction/ng-markdown@5.51.10
+  - @memberjunction/ng-core-entity-forms@5.51.10
+  - @memberjunction/ai-engine-base@5.51.10
+  - @memberjunction/ai-core-plus@5.51.10
+  - @memberjunction/tag-engine-base@5.51.10
+  - @memberjunction/api-keys-base@5.51.10
+  - @memberjunction/ng-base-application@5.51.10
+  - @memberjunction/ng-explorer-settings@5.51.10
+  - @memberjunction/ng-shared@5.51.10
+  - @memberjunction/ng-testing@5.51.10
+  - @memberjunction/ng-action-gallery@5.51.10
+  - @memberjunction/ng-actions@5.51.10
+  - @memberjunction/ng-agent-requests@5.51.10
+  - @memberjunction/ng-agents@5.51.10
+  - @memberjunction/ng-ai-test-harness@5.51.10
+  - @memberjunction/ng-archive-manager@5.51.10
+  - @memberjunction/ng-base-forms@5.51.10
+  - @memberjunction/ng-base-types@5.51.10
+  - @memberjunction/ng-clustering@5.51.10
+  - @memberjunction/ng-composer@5.51.10
+  - @memberjunction/ng-container-directives@5.51.10
+  - @memberjunction/ng-credentials@5.51.10
+  - @memberjunction/ng-dashboard-viewer@5.51.10
+  - @memberjunction/ng-entity-relationship-diagram@5.51.10
+  - @memberjunction/ng-filter-builder@5.51.10
+  - @memberjunction/ng-list-management@5.51.10
+  - @memberjunction/ng-media-player@5.51.10
+  - @memberjunction/ng-map-view@5.51.10
+  - @memberjunction/ng-notifications@5.51.10
+  - @memberjunction/ng-query-viewer@5.51.10
+  - @memberjunction/ng-react@5.51.10
+  - @memberjunction/ng-record-process-studio@5.51.10
+  - @memberjunction/ng-resource-permissions@5.51.10
+  - @memberjunction/ng-scheduling@5.51.10
+  - @memberjunction/ng-search@5.51.10
+  - @memberjunction/ng-shared-generic@5.51.10
+  - @memberjunction/ng-trees@5.51.10
+  - @memberjunction/ng-user-routines@5.51.10
+  - @memberjunction/ng-versions@5.51.10
+  - @memberjunction/credentials@5.51.10
+  - @memberjunction/graphql-dataprovider@5.51.10
+  - @memberjunction/integration-engine-base@5.51.10
+  - @memberjunction/interactive-component-types@5.51.10
+  - @memberjunction/templates-base-types@5.51.10
+  - @memberjunction/testing-engine-base@5.51.10
+  - @memberjunction/predictive-studio-core@5.51.10
+  - @memberjunction/ng-export-service@5.51.10
+  - @memberjunction/ng-ui-components@5.51.10
+  - @memberjunction/ng-word-cloud@5.51.10
+  - @memberjunction/lists-base@5.51.10
+  - @memberjunction/export-engine@5.51.10
+  - @memberjunction/global@5.51.10
+  - @memberjunction/theme-engine@5.51.10
+
 ## 5.51.9
 
 ### Patch Changes

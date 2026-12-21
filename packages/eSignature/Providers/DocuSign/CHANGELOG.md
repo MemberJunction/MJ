@@ -1,5 +1,12 @@
 # @memberjunction/esignature-docusign
 
+## 5.51.10
+
+### Patch Changes
+
+- @memberjunction/esignature@5.51.10
+- @memberjunction/global@5.51.10
+
 ## 5.51.9
 
 ### Patch Changes

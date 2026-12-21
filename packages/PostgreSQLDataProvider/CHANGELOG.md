@@ -1,5 +1,23 @@
 # @memberjunction/postgresql-dataprovider
 
+## 5.51.10
+
+### Patch Changes
+
+- e1f383d: Security fix in record key handling.
+- Updated dependencies [1b04a9d]
+- Updated dependencies [ef19353]
+- Updated dependencies [c6d31f1]
+- Updated dependencies [b49986a]
+- Updated dependencies [1567335]
+- Updated dependencies [e1f383d]
+  - @memberjunction/core@5.51.10
+  - @memberjunction/generic-database-provider@5.51.10
+  - @memberjunction/ai-vectordb@5.51.10
+  - @memberjunction/query-processor@5.51.10
+  - @memberjunction/global@5.51.10
+  - @memberjunction/sql-dialect@5.51.10
+
 ## 5.51.9
 
 ### Patch Changes

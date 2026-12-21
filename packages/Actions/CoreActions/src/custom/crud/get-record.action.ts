@@ -82,8 +82,8 @@ export class GetRecordAction extends BaseRecordMutationAction {
                 return loadResult.error!;
             }
 
-            // Get all field values
-            const recordData = entity!.GetAll();
+            // Get all field values, as the caller may receive them
+            const recordData = this.recordValuesForCaller(entity!, params);
 
             // Add output parameter with the record data
             params.Params.push({

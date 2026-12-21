@@ -1,5 +1,61 @@
 # @memberjunction/integration-test-suite
 
+## 5.51.10
+
+### Patch Changes
+
+- Updated dependencies [1b04a9d]
+- Updated dependencies [0eb8b26]
+- Updated dependencies [2a5b6f5]
+- Updated dependencies [ef19353]
+- Updated dependencies [c6d31f1]
+- Updated dependencies [00d8e94]
+- Updated dependencies [d062e45]
+- Updated dependencies [b49986a]
+- Updated dependencies [9fdb8f0]
+- Updated dependencies [1361a93]
+- Updated dependencies [e1f383d]
+  - @memberjunction/core@5.51.10
+  - @memberjunction/sqlserver-dataprovider@5.51.10
+  - @memberjunction/search-engine@5.51.10
+  - @memberjunction/ai-agents@5.51.10
+  - @memberjunction/aiengine@5.51.10
+  - @memberjunction/core-entities@5.51.10
+  - @memberjunction/actions-base@5.51.10
+  - @memberjunction/codegen-lib@5.51.10
+  - @memberjunction/ai-engine-base@5.51.10
+  - @memberjunction/ai-core-plus@5.51.10
+  - @memberjunction/predictive-studio@5.51.10
+  - @memberjunction/ai-prompts@5.51.10
+  - @memberjunction/ai-bridge-base@5.51.10
+  - @memberjunction/ai-bridge-server@5.51.10
+  - @memberjunction/api-keys@5.51.10
+  - @memberjunction/actions@5.51.10
+  - @memberjunction/communication-types@5.51.10
+  - @memberjunction/communication-engine@5.51.10
+  - @memberjunction/notifications@5.51.10
+  - @memberjunction/communication-ms-graph@5.51.10
+  - @memberjunction/communication-expo-push@5.51.10
+  - @memberjunction/communication-gmail@5.51.10
+  - @memberjunction/communication-sendgrid@5.51.10
+  - @memberjunction/communication-twilio@5.51.10
+  - @memberjunction/content-autotagging@5.51.10
+  - @memberjunction/conversations-runtime@5.51.10
+  - @memberjunction/graphql-dataprovider@5.51.10
+  - @memberjunction/metadata-sync@5.51.10
+  - @memberjunction/open-app-engine@5.51.10
+  - @memberjunction/query-processor@5.51.10
+  - @memberjunction/record-set-processor-base@5.51.10
+  - @memberjunction/record-set-processor@5.51.10
+  - @memberjunction/redis-provider@5.51.10
+  - @memberjunction/scheduling-engine@5.51.10
+  - @memberjunction/templates-base-types@5.51.10
+  - @memberjunction/templates@5.51.10
+  - @memberjunction/testing-integration@5.51.10
+  - @memberjunction/ai@5.51.10
+  - @memberjunction/predictive-studio-core@5.51.10
+  - @memberjunction/global@5.51.10
+
 ## 5.51.9
 
 ### Patch Changes

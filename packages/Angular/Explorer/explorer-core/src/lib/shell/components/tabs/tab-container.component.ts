@@ -35,6 +35,9 @@ import { BaseEntity, DatasetResultType, LogError, Metadata } from '@memberjuncti
 import { ComponentCacheManager, CachedComponentInfo } from './component-cache-manager';
 
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+
+/** A single-field key in URL-segment form ('Field|value'); group 1 is the value. */
+const SINGLE_FIELD_URL_SEGMENT = /^[^|]+\|([^|]+)$/;
 /**
  * Container for Golden Layout tabs with app-colored styling.
  *
@@ -1234,8 +1237,11 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       // Update the tab title in Golden Layout
       this.layoutManager.UpdateTabStyle(tabId, { title: displayName });
 
-      // Update the tab title in workspace configuration for persistence
-      this.workspaceManager.UpdateTabTitle(tabId, displayName);
+      // Update the tab title in workspace configuration for persistence only when it actually changed
+      const tab = this.workspaceManager.GetTab(tabId);
+      if (!tab || tab.title !== displayName) {
+        this.workspaceManager.UpdateTabTitle(tabId, displayName);
+      }
 
     } catch (error) {
       console.error('[TabContainer.updateTabTitleFromResource] Error updating tab title:', error);
@@ -1350,6 +1356,19 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     return rows.find(r => r.Name.trim().toLowerCase() === wanted)
       ?? rows.find(r => normalize(r.Name) === normalize(wanted))
       ?? null;
+  }
+
+  /**
+   * Whether two resource record ids name the same record. A component's ResourceRecordSaved
+   * stores a single-field key in the URL-segment form ('ID|<uuid>'), while its tab may keep the
+   * bare value ('<uuid>'). The field name is dropped only when the other id is a bare value, so
+   * two ids that both contain '|' are compared as they are.
+   */
+  public static IsSameRecordId(a: string | null | undefined, b: string | null | undefined): boolean {
+    const left = (a ?? '').trim().toLowerCase();
+    const right = (b ?? '').trim().toLowerCase();
+    const bareValue = (id: string): string => SINGLE_FIELD_URL_SEGMENT.exec(id)?.[1] ?? id;
+    return left === right || bareValue(left) === right || left === bareValue(right);
   }
 
   private async getResourceTypeId(resourceType: string): Promise<string> {
@@ -1485,9 +1504,13 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
           const existingRecordId = existingResourceData?.ResourceRecordID || '';
           const newRecordId = tab.resourceRecordId || tab.configuration['recordId'] as string || '';
 
+          // The record id comparison accepts the URL-segment form ResourceRecordSaved writes into
+          // the component's Data ('ID|<uuid>' for a tab that keeps '<uuid>'). An exact comparison
+          // reloads the same cached component on every configuration emission, and each reload
+          // emits a new configuration.
           const needsReload = existingResourceData?.ResourceType !== tab.configuration['resourceType'] ||
                              existingResourceData?.Configuration?.applicationId !== tab.applicationId ||
-                             existingRecordId !== newRecordId ||
+                             !TabContainerComponent.IsSameRecordId(existingRecordId, newRecordId) ||
                              (tab.configuration['resourceType'] === 'Custom' && existingDriverClass !== newDriverClass);
 
           if (needsReload) {

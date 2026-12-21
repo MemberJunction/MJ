@@ -171,6 +171,7 @@ vi.mock('@memberjunction/actions-base', () => {
 
     return {
         ActionEngineBase: MockActionEngineBase,
+        SecretMaskedParamsToJSON: (params: unknown) => `masked:${JSON.stringify(params)}`,
         MJActionEntityExtended: class {
             Params: Array<Record<string, unknown>> = [];
             Name = '';
@@ -767,6 +768,31 @@ describe('ActionEngineServer', () => {
 
             // Save is queued fire-and-forget — assert it runs on the microtask queue.
             await vi.waitFor(() => expect(logEntity.Save).toHaveBeenCalled());
+        });
+
+        it('writes the start and end params of a log in their secret-masked form', async () => {
+            const written: string[] = [];
+            const logEntity = {
+                NewRecord: vi.fn(),
+                Save: vi.fn().mockResolvedValue(true),
+                set ActionID(_v: string) {},
+                set StartedAt(_v: Date) {},
+                set UserID(_v: string) {},
+                set EndedAt(_v: Date) {},
+                set Params(v: string) { written.push(v); },
+                set ResultCode(_v: string | undefined) {},
+                set Message(_v: string | undefined) {},
+            };
+            (Metadata as unknown as ReturnType<typeof vi.fn>).mockImplementation(function() {
+                return { GetEntityObject: vi.fn().mockResolvedValue(logEntity) };
+            });
+            const params = { Action: { ID: 'action-1', Name: 'Test' }, Params: [{ Name: 'p1', Value: 'v1' }] };
+
+            await (engine as unknown as Record<string, Function>)['StartActionLog'](params as never, false);
+            await (engine as unknown as Record<string, Function>)['EndActionLog'](logEntity as never, params as never, { Message: 'Done' } as never);
+            await vi.waitFor(() => expect(written).toHaveLength(2));
+
+            expect(written.every((v) => v.startsWith('masked:'))).toBe(true);
         });
 
         it('should log error when save fails', async () => {

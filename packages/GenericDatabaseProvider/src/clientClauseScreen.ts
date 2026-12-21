@@ -1,4 +1,14 @@
-import { EntityPermissionType, IsPlatformSQL, IsPostRunViewProtectedEntity, type EntityInfo, type PlatformSQL, type UserInfo } from '@memberjunction/core';
+import {
+    EntityPermissionType,
+    GetSystemUserLookup,
+    IsPlatformSQL,
+    IsPostRunViewProtectedEntity,
+    IsRecordChangesEntity,
+    type EntityInfo,
+    type PlatformSQL,
+    type UserInfo
+} from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import { FindForbiddenFunctionCalls, IsKeyword, LexSQL, SignificantTokens, SQLParser } from '@memberjunction/sql-parser';
 import { PostgreSQLDialect, SQLServerDialect, type SQLParserDialect } from '@memberjunction/sql-dialect';
 
@@ -339,11 +349,22 @@ export class ClientClauseScreen {
     }
 
     /**
+     * Whether `user` is the MJ system user the server registered with `SetSystemUserLookup`. False
+     * when no lookup is registered, it has no user, or it does not answer synchronously.
+     */
+    public static IsSystemUser(user: UserInfo): boolean {
+        const systemUser = GetSystemUserLookup()?.();
+        if (!systemUser || systemUser instanceof Promise) return false;
+        return UUIDsEqual(systemUser.ID, user.ID);
+    }
+
+    /**
      * Refuses an entity whose read `user` holds under a row filter (role row-level security). SQL
      * that reads the entity's base view directly, such as a subquery in a client clause or an ad-hoc
      * query, does not apply it; RunView on that entity does. An entity whose row-level access a
-     * server RunView hook enforces ({@link IsPostRunViewProtectedEntity}) is refused for every user. For
-     * any other entity, a granted read covers every row and field of its base view.
+     * server RunView hook enforces ({@link IsPostRunViewProtectedEntity}) is refused for every user.
+     * `MJ: Record Changes` is read with RunView by every caller except the system user. For any other
+     * entity, a granted read covers every row and field of its base view.
      *
      * lts/5: row-level security is the only read narrowing on this line (no field-level security and
      * no API-key row filters), so GetUserRowLevelSecurityWhereClause is the full read filter.
@@ -353,6 +374,9 @@ export class ClientClauseScreen {
             throw new Error(
                 `Invalid ${label}: entity '${entity.Name}' enforces row-level access in server RunView hooks — SQL that reads its base view directly cannot apply them; read that entity with RunView`,
             );
+        }
+        if (IsRecordChangesEntity(entity) && !ClientClauseScreen.IsSystemUser(user)) {
+            throw new Error(`Invalid ${label}: entity '${entity.Name}' must be read with RunView`);
         }
         if (entity.GetUserRowLevelSecurityWhereClause(user, EntityPermissionType.Read, '').length > 0) {
             throw new Error(

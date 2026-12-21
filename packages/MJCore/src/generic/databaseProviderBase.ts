@@ -11,7 +11,8 @@ import { SaveErrorMessageForUser } from "./constraintErrorRedaction";
 import { AggregateResult, EntityRecordNameInput, EntityRecordNameResult, RunReportResult, RunQueryResult } from "./interfaces";
 import { QueryExecutionSpec } from "./queryExecutionSpec";
 import { RunReportParams } from "./runReport";
-import { ScanSQLForScreening, SQLExpressionValidator, uuidv4 } from "@memberjunction/global";
+import { MaskRecordChangePayload } from "./recordChangePayloadMask";
+import { ScanSQLForScreening, SQLExpressionValidator, uuidv4, ENCRYPTED_SENTINEL, ENCRYPTION_MARKER, IsEncryptedSentinel } from "@memberjunction/global";
 import { GetDialect, SQLDialect } from "@memberjunction/sql-dialect";
 
 // Re-export PlatformSQL types from their canonical location for backward compatibility
@@ -390,12 +391,42 @@ export abstract class DatabaseProviderBase extends ProviderBase {
 
             const bDiff = this.isFieldDifferent(f, oldData[key], newData[key]);
             if (bDiff) {
+                if (f.Encrypt) {
+                    // An encrypted field is recorded as changed, never with its clear text.
+                    changes[key] = { field: key, oldValue: this.maskEncryptedValue(oldData[key]), newValue: this.maskEncryptedValue(newData[key]) };
+                    continue;
+                }
                 const o = this.escapeValueForDiff(oldData[key], quoteToEscape);
                 const n = this.escapeValueForDiff(newData[key], quoteToEscape);
                 changes[key] = { field: key, oldValue: o, newValue: n };
             }
         }
         return changes;
+    }
+
+    /** The value an encrypted field carries in a Record Change: the sentinel (null and undefined pass through). */
+    private maskEncryptedValue(value: unknown): unknown {
+        return value === null || value === undefined ? value : ENCRYPTED_SENTINEL;
+    }
+
+    /**
+     * A copy of a record snapshot in which every encrypted field holds either its stored
+     * ciphertext or the sentinel, or `data` itself when the entity has no encrypted fields.
+     * Ciphertext stays so that a restore from the snapshot gives the value back.
+     */
+    protected MaskEncryptedFieldsInSnapshot(data: Record<string, unknown> | null, entityInfo: EntityInfo): Record<string, unknown> | null {
+        const encrypted = entityInfo.EncryptedFields;
+        if (!data || encrypted.length === 0) return data;
+        const masked = { ...data };
+        for (const f of encrypted) {
+            if (f.Name in masked && !this.isCiphertext(masked[f.Name])) masked[f.Name] = this.maskEncryptedValue(masked[f.Name]);
+        }
+        return masked;
+    }
+
+    /** True for a value in the stored encrypted format (the sentinel is not ciphertext). */
+    private isCiphertext(value: unknown): boolean {
+        return typeof value === 'string' && value.startsWith(ENCRYPTION_MARKER) && !IsEncryptedSentinel(value);
     }
 
     /**
@@ -627,7 +658,8 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             const safeRecordID = compositeKey.ToConcatenatedString().replace(/'/g, "''");
             const schema = this.MJCoreSchemaName;
             const sSQL = `SELECT * FROM ${this.QuoteSchemaAndView(schema, 'vwRecordChanges')} WHERE ${this.QuoteIdentifier('Entity')}='${safeEntityName}' AND ${this.QuoteIdentifier('RecordID')}='${safeRecordID}' ORDER BY ${this.QuoteIdentifier('ChangedAt')} DESC`;
-            return this.ExecuteSQL<RecordChange>(sSQL, undefined, undefined, contextUser);
+            const rows = await this.ExecuteSQL<RecordChange>(sSQL, undefined, undefined, contextUser);
+            return rows.map((row) => MaskRecordChangePayload(row as unknown as Record<string, unknown>, (id) => this.EntityByID(id)) as unknown as RecordChange);
         } catch (e) {
             LogError(e);
             throw e;
@@ -727,10 +759,11 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         try {
             const recordDependencies: RecordDependency[] = [];
 
-            const entityDependencies: EntityDependency[] = await this.GetEntityDependencies(entityName);
-            if (entityDependencies.length === 0) return recordDependencies;
+            const allEntityDependencies: EntityDependency[] = await this.GetEntityDependencies(entityName);
+            if (allEntityDependencies.length === 0) return recordDependencies;
 
-            const hardSQL = this.BuildHardLinkDependencySQL(entityDependencies, compositeKey);
+            const entityDependencies = allEntityDependencies.filter(dep => this.canReadDependencyEntity(dep.RelatedEntityName, contextUser));
+            const hardSQL = entityDependencies.length > 0 ? this.BuildHardLinkDependencySQL(entityDependencies, compositeKey) : '';
             const softSQL = this.BuildSoftLinkDependencySQL(entityName, compositeKey);
             const sSQL = [hardSQL, softSQL].filter(s => s.length > 0).join(' UNION ALL ');
 
@@ -739,11 +772,23 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             const result = await this.ExecuteSQL<Record<string, unknown>>(sSQL, undefined, undefined, contextUser);
             if (!result || result.length === 0) return recordDependencies;
 
-            return this.parseRecordDependencyResults(result);
+            return this.parseRecordDependencyResults(result).filter(dep => this.canReadDependencyEntity(dep.RelatedEntityName, contextUser));
         } catch (e) {
             LogError(e);
             throw e;
         }
+    }
+
+    /**
+     * Whether a related entity is included in a record dependency scan for `contextUser`:
+     * with a user, only entities that user can read; with no user, every entity.
+     */
+    protected canReadDependencyEntity(relatedEntityName: string, contextUser?: UserInfo): boolean {
+        const relatedEntity = this.EntityByName(relatedEntityName);
+        if (!contextUser || !relatedEntity || !relatedEntity.Permissions || relatedEntity.Permissions.length === 0) {
+            return true;
+        }
+        return relatedEntity.GetUserPermisions(contextUser)?.CanRead === true;
     }
 
     /**
@@ -1923,7 +1968,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         const changesKeys = changes ? Object.keys(changes) : [];
         if (changesKeys.length === 0 && !isCreateOrDelete) return null;
 
-        const dataForFullJSON = newData ?? oldData;
+        const dataForFullJSON = this.MaskEncryptedFieldsInSnapshot(newData ?? oldData, entityInfo);
         const fullRecordJSON = JSON.stringify(this.EscapeQuotesInProperties(dataForFullJSON, quoteToEscape));
         const changesJSON = changes !== null ? JSON.stringify(changes) : '';
         const changesDescription = (oldData && newData)
