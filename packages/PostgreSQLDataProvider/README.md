@@ -253,3 +253,10 @@ Tests use Vitest with mocked database connections (no live database required).
 ## Platform Key
 
 The provider identifies itself with `PlatformKey: 'postgresql'`, which is used throughout MemberJunction to select the correct SQL dialect, CodeGen templates, and runtime behavior for PostgreSQL deployments.
+
+## Related Guides
+
+- [PostgreSQL Schema Casing Guide](../../guides/POSTGRES_SCHEMA_CASING_GUIDE.md)
+- [PG Migration Glossary](../../guides/PG_MIGRATION_GLOSSARY.md)
+- [Transactions & Batching Guide](../../guides/TRANSACTIONS_AND_BATCHING_GUIDE.md)
+- [Native Row-Level Security Guide](../../guides/NATIVE_RLS_GUIDE.md)

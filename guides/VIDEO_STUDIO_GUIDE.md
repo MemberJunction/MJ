@@ -704,3 +704,13 @@ Video Studio includes or depends on the following third-party open-source compon
 - **Inter** (bundled as `MJ Sans` in `packages/AI/VideoStudio/RenderWorker/assets/fonts/`) — Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter), licensed under the **SIL Open Font License, Version 1.1**.
 - **JetBrains Mono** (bundled as `MJ Mono` in `packages/AI/VideoStudio/RenderWorker/assets/fonts/`) — Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono), licensed under the **SIL Open Font License, Version 1.1**.
 - All eight shipped archetype `Guidance` markdown documents in `metadata/video-archetypes/guidance/*.md` are original MemberJunction works; no HyperFrames skill text was copied or adapted.
+
+---
+
+## Related Guides & Package References
+
+- [Brand Kits and Brands Guide](BRAND_KITS_AND_BRANDS_GUIDE.md) — TTS `Voice`, reference assets, and `NeverInvent` rules for video productions
+- [App Color Architecture](APP_COLOR_ARCHITECTURE.md) — Semantic token palettes and typography guidelines
+- [AI Usage and Cost Analytics Guide](AI_USAGE_AND_COST_ANALYTICS_GUIDE.md) — Measuring AI spend across multi-step generation runs
+- [`packages/AI/Agents/README.md`](../packages/AI/Agents/README.md) — Agent orchestration framework driving studio workflows
+- [`packages/Angular/Generic/artifacts/README.md`](../packages/Angular/Generic/artifacts/README.md) — Artifact storage and viewer integration

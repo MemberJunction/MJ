@@ -41,6 +41,23 @@
   background: var(--mj-bg-page);
 }
 
+/* Floating chat FAB clearance for the Data Explorer pager.
+   The collapsed bubble is position:fixed at the viewport's bottom-right:
+   desktop right inset --mj-space-6 (1.5rem) + diameter --mj-space-14 (3.5rem);
+   <=768px right inset --mj-space-3 (0.75rem) + diameter --mj-space-11 (2.75rem).
+   --mj-space-2 is the gap so the next-page button is not flush with the bubble,
+   plus the same safe-area the bubble adds. The record drawer (min 280px) already
+   covers that corner, so the desktop inset applies only while the drawer is closed.
+   At <=768px the workspace split stacks and the pager is full-bleed either way,
+   and the bubble is the smaller size — that override lives in the 768px query below.
+   The expanded chat panel and the live-call pill are wider transient surfaces;
+   reserving their full width would swallow the pager on every visit. */
+.content-body:not(.dx-record-detail-open) {
+  --mj-pagination-padding-right: calc(
+    var(--mj-space-6) + var(--mj-space-14) + var(--mj-space-2) + env(safe-area-inset-right, 0px)
+  );
+}
+
 /* Consolidated Context Strip & Home Header */
 .content-header {
   display: flex;
@@ -1142,6 +1159,16 @@
 }
 
 @media (max-width: 768px) {
+  /* Equal specificity to the desktop FAB rule above, later in the file, so the
+     smaller bubble wins on phones — including when the record drawer is open
+     and the split pane has stacked the pager to full width. */
+  .content-body:not(.dx-record-detail-open),
+  .content-body.dx-record-detail-open {
+    --mj-pagination-padding-right: calc(
+      var(--mj-space-3) + var(--mj-space-11) + var(--mj-space-2) + env(safe-area-inset-right, 0px)
+    );
+  }
+
   .content-header,
   .content-header.home-header {
     padding: 10px 14px;

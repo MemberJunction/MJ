@@ -293,3 +293,12 @@ At 100K+ vector scale, fitting a full `n`-point UMAP k-NN graph or retaining `n`
   - The top-`m` closest-to-centroid members per cluster are passed (closest-first) to `ClusterNamer.NameClusters`, keeping LLM prompt payloads compact (`MAX_SAMPLE_LABEL_CHARS = 160`, batched at `MAX_CLUSTERS_PER_NAMING_PROMPT = 50`) without retaining `n` embeddings in memory.
 - **Streaming Auto-K Without Manual `K`**:
   - When `K` is omitted (or `AutoK: true`) on a large corpus routed to a streaming driver with `SupportsAutoK: false` (such as `RemoteEMeans`), `ClusteringEngine` draws a bounded `SeededReservoirSampler` (`SilhouetteSampleSize`, default `2,500`) from `StreamVectors`, resolves `K` via `SuggestK`, and streams the full corpus into `ClusterStream` with the discovered `K`.
+
+---
+
+## Related Guides & Package References
+
+- [Duplicate Management Guide](DUPLICATE_MANAGEMENT_GUIDE.md) — Using similarity groups in duplicate review
+- [Taxonomy & Tagging Guide](TAXONOMY_TAGGING_GUIDE.md) — Labeling and organizing discovered clusters
+- [`packages/AI/Clustering/README.md`](../packages/AI/Clustering/README.md) — Clustering algorithms and silhouette evaluation
+- [`packages/AI/Vectors/Core/README.md`](../packages/AI/Vectors/Core/README.md) — Vector representation and distance primitives

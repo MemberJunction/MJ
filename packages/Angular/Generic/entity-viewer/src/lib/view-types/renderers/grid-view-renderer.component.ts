@@ -855,6 +855,9 @@ export interface GridViewConfig {
         gap: 10px;
         flex-wrap: wrap;
         padding: 7px 12px;
+        /* Same host inset as <mj-pagination>, so a full-bleed sticky totals bar
+           clears the floating chat FAB when Data Explorer raises the variable. */
+        padding-inline-end: var(--mj-pagination-padding-right, var(--mj-space-3));
         background: var(--mj-bg-surface-card);
         border-top: 2px solid var(--mj-border-default);
         flex-shrink: 0;

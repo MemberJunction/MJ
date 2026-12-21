@@ -6961,6 +6961,9 @@ export class MJAIAgentRun_ {
     @Field({nullable: true, description: "The run's bound action parameters (ExecuteAgentParams.boundActionParams) as JSON, keyed by Action ID and then parameter name. Written when the run starts, so a run resumed from a stored request applies the same bindings. Null when the run had none."}) 
     BoundActionParams?: string;
         
+    @Field(() => Int, {nullable: true, description: "Total thinking/reasoning tokens used across this agent run, summed from child prompt runs' TokensThinkingRollup and sub-agent runs' TotalThinkingTokensUsed. Subset of TotalCompletionTokensUsed — NOT added on top of TotalCompletionTokensUsed or TotalTokensUsed, and cost is unchanged. NULL if no child run reported thinking tokens separately."}) 
+    TotalThinkingTokensUsed?: number;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     Agent?: string;
@@ -7191,6 +7194,9 @@ export class CreateMJAIAgentRunInput {
     @Field({ nullable: true })
     BoundActionParams: string | null;
 
+    @Field(() => Int, { nullable: true })
+    TotalThinkingTokensUsed: number | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -7356,6 +7362,9 @@ export class UpdateMJAIAgentRunInput {
 
     @Field({ nullable: true })
     BoundActionParams?: string | null;
+
+    @Field(() => Int, { nullable: true })
+    TotalThinkingTokensUsed?: number | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -15710,6 +15719,12 @@ export class MJAIPromptRun_ {
     @MaxLength(36)
     UserID?: string;
         
+    @Field(() => Int, {nullable: true, description: "Number of completion tokens spent on internal thinking/reasoning for this prompt run, as reported by the AI provider (e.g. Gemini/Vertex thoughtsTokenCount, OpenAI/compatible reasoning_tokens, Anthropic/Bedrock usage.output_tokens_details.thinking_tokens). Subset of TokensCompletion — NOT added on top of TokensCompletion or TokensUsed, and cost is unchanged. NULL if the provider did not report thinking tokens separately."}) 
+    TokensThinking?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Rollup of TokensThinking across this prompt run and all of its descendant prompt runs (e.g. individual attempts behind a parallel / multi-attempt / failover consolidation). For a leaf run this equals TokensThinking. Subset of TokensCompletionRollup. NULL if no run in the subtree reported thinking tokens separately."}) 
+    TokensThinkingRollup?: number;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     Prompt?: string;
@@ -16061,6 +16076,12 @@ export class CreateMJAIPromptRunInput {
     @Field({ nullable: true })
     UserID: string | null;
 
+    @Field(() => Int, { nullable: true })
+    TokensThinking: number | null;
+
+    @Field(() => Int, { nullable: true })
+    TokensThinkingRollup: number | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -16343,6 +16364,12 @@ export class UpdateMJAIPromptRunInput {
 
     @Field({ nullable: true })
     UserID?: string | null;
+
+    @Field(() => Int, { nullable: true })
+    TokensThinking?: number | null;
+
+    @Field(() => Int, { nullable: true })
+    TokensThinkingRollup?: number | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];

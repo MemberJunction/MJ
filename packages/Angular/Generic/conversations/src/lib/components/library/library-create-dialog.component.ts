@@ -460,6 +460,13 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
             </select>
           </div>
 
+          @if (IsSubmitting && ActiveTab === 'upload') {
+            <div class="import-progress-banner" role="status" aria-live="polite">
+              <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+              <span>Importing and preparing "{{ Title.trim() || SelectedFile?.name || 'document' }}"…</span>
+            </div>
+          }
+
           @if (ErrorMessage) {
             <mj-alert Variant="error">{{ ErrorMessage }}</mj-alert>
           }
@@ -476,7 +483,13 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
           >
             @if (IsSubmitting) {
               <i class="fa-solid fa-spinner fa-spin"></i>
-              {{ ActiveTab === 'synthesize' && SynthesisProgressMessage ? SynthesisProgressMessage : 'Creating…' }}
+              {{
+                ActiveTab === 'synthesize' && SynthesisProgressMessage
+                  ? SynthesisProgressMessage
+                  : ActiveTab === 'upload'
+                    ? 'Importing…'
+                    : 'Creating…'
+              }}
             } @else {
               <i class="fa-solid fa-plus"></i>
               {{ SubmitButtonLabel }}
@@ -496,6 +509,19 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
         flex-direction: column;
         gap: var(--mj-space-4);
         padding: var(--mj-space-2) 0;
+      }
+
+      .import-progress-banner {
+        display: flex;
+        align-items: center;
+        gap: var(--mj-space-2);
+        padding: var(--mj-space-3);
+        border-radius: var(--mj-radius-md);
+        border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 30%, var(--mj-border-default));
+        background: color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface-card));
+        color: var(--mj-text-primary);
+        font-size: 13px;
+        font-weight: 500;
       }
 
       .create-mode-tabs {

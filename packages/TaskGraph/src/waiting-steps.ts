@@ -194,9 +194,8 @@ export function ComposeWaitingStepOutput(
  *   outside the graph — a webhook body, another app's record — so it taints. A signal that only
  *   releases the step (no payload) adds nothing.
  *
- * A provider's completion never CLEARS taint, even when it names the person who decided: only the
- * server-verified review of the built-in inbox does (`HumanReviewClearsTaint`), and a provider's
- * account of who decided is code's word, not the server's.
+ * An unverified provider completion never clears taint. SignalOutputTaint uses this conservative
+ * default unless a server authority independently verifies the decision against its records.
  *
  * An input taint that was never recorded reads as tainted. Fail closed.
  */

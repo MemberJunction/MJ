@@ -29,15 +29,5 @@ RunLLMConformanceSuite({
     ScriptNonStreamingSuccess: seam.ScriptNonStreamingSuccess,
     ScriptStreamingSuccess: seam.ScriptStreamingSuccess,
     ScriptFailure: seam.ScriptFailure,
-    ScriptStreamingCancellation: seam.ScriptStreamingCancellation,
-    KnownDeviations: [
-        {
-            Kind: 'StreamingDropsUsage',
-            Reason:
-                'GroqLLM.processStreamingChunk always returns usage:null ("Groq doesn\'t provide usage in ' +
-                'streaming chunks"), so finalizeStreamingResponse reports ModelUsage(0,0) even though the ' +
-                'vendor stream carries token counts on the final chunk (chunk.usage / x_groq.usage). ' +
-                'Streamed Groq completions therefore under-report usage relative to non-streamed ones.'
-        }
-    ]
+    ScriptStreamingCancellation: seam.ScriptStreamingCancellation
 });

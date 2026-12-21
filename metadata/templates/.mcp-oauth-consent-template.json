@@ -1,0 +1,95 @@
+{
+  "primaryKey": {
+    "ID": "06AAD200-2221-4435-B096-A020FF778922"
+  },
+  "fields": {
+    "Name": "MCP OAuth - Consent Page",
+    "Description": "OAuth authorization consent HTML page rendered by MCPServer. Resolved by RenderConsentPageAsync in @memberjunction/ai-mcp-server with autoescape enabled for userEmail, displayClientName, and requestId.",
+    "UserID": "@lookup:MJ: Users.Name=System",
+    "IsActive": true
+  },
+  "relatedEntities": {
+    "MJ: Template Contents": [
+      {
+        "primaryKey": {
+          "ID": "C3015C11-4503-404D-A28C-BA2790841291"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "TypeID": "@lookup:MJ: Template Content Types.Name=HTML",
+          "TemplateText": "@file:templates/mcp-oauth-consent.html",
+          "Priority": 100,
+          "IsActive": true
+        }
+      }
+    ],
+    "MJ: Template Params": [
+      {
+        "primaryKey": {
+          "ID": "A68B06E5-0A6F-4D5B-AD52-9986C7F3AA05"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "styles",
+          "Type": "Scalar",
+          "Description": "Trusted static OAuth CSS styles from GetOAuthStyles()."
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "6BE47666-4299-4E12-8300-4F1E7BC9D475"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "logoSvg",
+          "Type": "Scalar",
+          "Description": "Trusted static inline SVG logo markup."
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "B68BC4B0-92E7-4D26-80DE-5138D16538DC"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "userEmail",
+          "Type": "Scalar",
+          "Description": "Signed-in user email address (auto-escaped)."
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "843875F4-C04E-4C94-BFB3-8452C056E45D"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "displayClientName",
+          "Type": "Scalar",
+          "Description": "Human-readable requesting OAuth client name (auto-escaped)."
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "86B17B9E-FBE1-4901-B4EA-0A3AEBABA9EA"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "requestId",
+          "Type": "Scalar",
+          "Description": "OAuth consent session request identifier (auto-escaped)."
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "E823C328-5A86-417D-90BD-509236FDD9EC"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "scopeCheckboxes",
+          "Type": "Scalar",
+          "Description": "Pre-escaped server-rendered HTML markup for the scope selection tree and script."
+        }
+      }
+    ]
+  }
+}

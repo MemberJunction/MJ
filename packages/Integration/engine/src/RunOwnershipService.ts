@@ -265,67 +265,151 @@ export class RunOwnershipService {
         this.heartbeatTimer.unref?.();
     }
 
-    /** Stop the renewal timer (idempotent). */
+    /** Stop the renewal timer and cancel any pending trailing progress flush (idempotent). */
     public StopHeartbeat(): void {
         if (this.heartbeatTimer) {
             clearInterval(this.heartbeatTimer);
             this.heartbeatTimer = null;
         }
+        this.cancelPendingProgressFlush();
     }
 
     /**
-     * Sync the entity's in-memory ownership columns to the service's last-known
-     * authoritative values before ANY full-row `run.Save()`. The generated
-     * spUpdate writes every column from the entity's in-memory state, so a
-     * terminal Save without this sync would clobber the DB's live
-     * FenceToken/OwnerToken/LeaseExpiresAt with the stale values the entity was
-     * loaded with (typically pre-claim). Call this immediately before each
-     * Save on the run row; Release() then clears ownership atomically.
+     * Sync the entity's in-memory ownership columns (and optional latest ProgressJSON)
+     * to the service's authoritative values before ANY full-row `run.Save()`.
      */
-    public SyncEntityOwnershipFields(run: MJCompanyIntegrationRunEntity): void {
+    public SyncEntityOwnershipFields(run: MJCompanyIntegrationRunEntity, progressJSON?: string): void {
         run.OwnerToken = this.ownerToken;
         run.LeaseExpiresAt = this.lastKnownLeaseExpiresAt;
         run.HeartbeatAt = new Date();
         if (this.fenceToken != null) {
             run.FenceToken = this.fenceToken;
         }
+        if (progressJSON !== undefined) {
+            run.ProgressJSON = progressJSON;
+        }
     }
 
     private lastProgressWriteMs = 0;
+    private progressWriteInFlight: Promise<void> | null = null;
+    private renewInFlightPromise: Promise<void> | null = null;
+    private pendingProgressJSON: string | null = null;
+    private pendingProgressIntervalMs = 5_000;
+    private progressFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+    private cancelPendingProgressFlush(): void {
+        if (this.progressFlushTimer) {
+            clearTimeout(this.progressFlushTimer);
+            this.progressFlushTimer = null;
+        }
+        this.pendingProgressJSON = null;
+    }
 
     /**
-     * Persist a progress snapshot to the run row's ProgressJSON (PR 1 item 4 —
-     * progress lives in the database; readers query the row). Ownership-guarded
-     * (WHERE OwnerToken AND FenceToken) so a reclaimed run can never overwrite the
-     * new owner's progress. Throttled internally (default once per 5s) so progress
-     * never becomes its own hot path; best-effort — a progress write failure must
-     * never fault the sync.
+     * Persist a progress snapshot to the run row's ProgressJSON.
+     *
+     * Ownership-guarded (WHERE OwnerToken AND FenceToken) and serialized so concurrent
+     * calls cannot land out of order. Uses a leading-edge write with a coalesced trailing-edge
+     * flush so burst updates within `minIntervalMs` are persisted once the window elapses
+     * rather than dropped. Pass `force = true` for lifecycle transitions.
      */
-    public async WriteProgress(progressJSON: string, minIntervalMs = 5_000): Promise<void> {
+    public async WriteProgress(progressJSON: string, minIntervalMs = 5_000, force = false): Promise<void> {
         if (this.fenceToken == null) return;
-        const now = Date.now();
-        if (now - this.lastProgressWriteMs < minIntervalMs) return;
-        this.lastProgressWriteMs = now;
+        this.pendingProgressJSON = progressJSON;
+        this.pendingProgressIntervalMs = minIntervalMs;
+
+        if (this.progressWriteInFlight) {
+            if (force) {
+                await this.FlushProgress();
+            }
+            return;
+        }
+
+        const elapsed = Date.now() - this.lastProgressWriteMs;
+        if (force || this.lastProgressWriteMs === 0 || elapsed >= minIntervalMs) {
+            await this.flushPendingProgressNow();
+            return;
+        }
+
+        if (!this.progressFlushTimer) {
+            const delay = Math.max(0, minIntervalMs - elapsed);
+            this.progressFlushTimer = setTimeout(() => {
+                this.progressFlushTimer = null;
+                void this.flushPendingProgressNow();
+            }, delay);
+            this.progressFlushTimer.unref?.();
+        }
+    }
+
+    /** Waits for any in-flight progress write or heartbeat renewal and flushes the latest pending snapshot immediately. */
+    public async FlushProgress(): Promise<void> {
+        if (this.fenceToken == null) return;
+        while (this.progressWriteInFlight || this.renewInFlightPromise || this.pendingProgressJSON != null) {
+            if (this.progressFlushTimer) {
+                clearTimeout(this.progressFlushTimer);
+                this.progressFlushTimer = null;
+            }
+            if (this.progressWriteInFlight) {
+                await this.progressWriteInFlight;
+            }
+            if (this.renewInFlightPromise) {
+                await this.renewInFlightPromise;
+            }
+            if (this.pendingProgressJSON != null && !this.progressWriteInFlight) {
+                await this.flushPendingProgressNow();
+            }
+        }
+    }
+
+    private async flushPendingProgressNow(): Promise<void> {
+        if (this.fenceToken == null || this.pendingProgressJSON == null || this.progressWriteInFlight) return;
+        if (this.progressFlushTimer) {
+            clearTimeout(this.progressFlushTimer);
+            this.progressFlushTimer = null;
+        }
+        const payload = this.pendingProgressJSON;
+        this.pendingProgressJSON = null;
+        this.lastProgressWriteMs = Date.now();
+
+        const runWrite = (async () => {
+            try {
+                const d = this.provider.Dialect;
+                const schema = d.QuoteIdentifier(this.provider.MJCoreSchemaName);
+                const table = d.QuoteIdentifier('CompanyIntegrationRun');
+                const ph = (i: number) => this.provider.BuildParameterPlaceholder(i);
+                await this.provider.ExecuteSQL(
+                    `UPDATE ${schema}.${table} SET ${d.QuoteIdentifier('ProgressJSON')} = ${ph(0)}, ` +
+                    `${d.QuoteIdentifier('HeartbeatAt')} = ${d.CurrentTimestampUTC()} ` +
+                    `WHERE ${d.QuoteIdentifier('ID')} = ${ph(1)} AND ${d.QuoteIdentifier('OwnerToken')} = ${ph(2)} ` +
+                    `AND ${d.QuoteIdentifier('FenceToken')} = ${ph(3)}`,
+                    [payload, this.runID, this.ownerToken, this.fenceToken],
+                    { isMutation: true, description: 'CompanyIntegrationRun progress write (ownership-guarded)' },
+                    this.contextUser
+                );
+            } catch (error) {
+                LogErrorEx({
+                    message: `[RunOwnership] Progress write failed for run ${this.runID.substring(0, 8)} (non-fatal)`,
+                    category: 'IntegrationEngine',
+                    error: error instanceof Error ? error : undefined,
+                });
+            }
+        })();
+
+        this.progressWriteInFlight = runWrite;
         try {
-            const d = this.provider.Dialect;
-            const schema = d.QuoteIdentifier(this.provider.MJCoreSchemaName);
-            const table = d.QuoteIdentifier('CompanyIntegrationRun');
-            const ph = (i: number) => this.provider.BuildParameterPlaceholder(i);
-            await this.provider.ExecuteSQL(
-                `UPDATE ${schema}.${table} SET ${d.QuoteIdentifier('ProgressJSON')} = ${ph(0)}, ` +
-                `${d.QuoteIdentifier('HeartbeatAt')} = ${d.CurrentTimestampUTC()} ` +
-                `WHERE ${d.QuoteIdentifier('ID')} = ${ph(1)} AND ${d.QuoteIdentifier('OwnerToken')} = ${ph(2)} ` +
-                `AND ${d.QuoteIdentifier('FenceToken')} = ${ph(3)}`,
-                [progressJSON, this.runID, this.ownerToken, this.fenceToken],
-                { isMutation: true, description: 'CompanyIntegrationRun progress write (ownership-guarded)' },
-                this.contextUser
-            );
-        } catch (error) {
-            LogErrorEx({
-                message: `[RunOwnership] Progress write failed for run ${this.runID.substring(0, 8)} (non-fatal)`,
-                category: 'IntegrationEngine',
-                error: error instanceof Error ? error : undefined,
-            });
+            await runWrite;
+        } finally {
+            this.progressWriteInFlight = null;
+        }
+
+        if (this.pendingProgressJSON != null && !this.progressFlushTimer && this.fenceToken != null) {
+            const elapsed = Date.now() - this.lastProgressWriteMs;
+            const delay = Math.max(0, this.pendingProgressIntervalMs - elapsed);
+            this.progressFlushTimer = setTimeout(() => {
+                this.progressFlushTimer = null;
+                void this.flushPendingProgressNow();
+            }, delay);
+            this.progressFlushTimer.unref?.();
         }
     }
 
@@ -335,37 +419,42 @@ export class RunOwnershipService {
             return; // never stack renewals behind a slow DB
         }
         this.renewInFlight = true;
-        try {
-            const progress = opts?.progressSupplier ? opts.progressSupplier() : null;
-            const result = await this.Renew(progress);
-            if (!result.Renewed) {
-                if (!this.lostNotified) {
-                    this.lostNotified = true;
-                    LogStatusEx({
-                        message: `[RunOwnership] Lease for run ${this.runID.substring(0, 8)} NOT renewed ` +
-                            `(token/fence mismatch — reclaimed by another holder). Aborting locally.`,
-                        category: 'IntegrationEngine',
-                    });
-                    opts?.onLost?.();
+        const runRenew = (async () => {
+            try {
+                const progress = opts?.progressSupplier ? opts.progressSupplier() : null;
+                const result = await this.Renew(progress);
+                if (!result.Renewed) {
+                    if (!this.lostNotified) {
+                        this.lostNotified = true;
+                        LogStatusEx({
+                            message: `[RunOwnership] Lease for run ${this.runID.substring(0, 8)} NOT renewed ` +
+                                `(token/fence mismatch — reclaimed by another holder). Aborting locally.`,
+                            category: 'IntegrationEngine',
+                        });
+                        opts?.onLost?.();
+                    }
+                    this.StopHeartbeat(); // no point renewing a lost lease
+                    return;
                 }
-                this.StopHeartbeat(); // no point renewing a lost lease
-                return;
+                if (result.CancelRequested && !this.cancelNotified) {
+                    this.cancelNotified = true;
+                    opts?.onCancelRequested?.();
+                }
+            } catch (error) {
+                // Best-effort: a transient renewal failure must never fault the sync.
+                // The lease covers ~3 intervals, so one failed tick is survivable.
+                LogErrorEx({
+                    message: `[RunOwnership] Lease renewal failed for run ${this.runID.substring(0, 8)} (non-fatal)`,
+                    category: 'IntegrationEngine',
+                    error: error instanceof Error ? error : undefined,
+                });
+            } finally {
+                this.renewInFlight = false;
+                this.renewInFlightPromise = null;
             }
-            if (result.CancelRequested && !this.cancelNotified) {
-                this.cancelNotified = true;
-                opts?.onCancelRequested?.();
-            }
-        } catch (error) {
-            // Best-effort: a transient renewal failure must never fault the sync.
-            // The lease covers ~3 intervals, so one failed tick is survivable.
-            LogErrorEx({
-                message: `[RunOwnership] Lease renewal failed for run ${this.runID.substring(0, 8)} (non-fatal)`,
-                category: 'IntegrationEngine',
-                error: error instanceof Error ? error : undefined,
-            });
-        } finally {
-            this.renewInFlight = false;
-        }
+        })();
+        this.renewInFlightPromise = runRenew;
+        await runRenew;
     }
 
     /**

@@ -351,11 +351,11 @@ export class AzureLLM extends BaseLLM {
             if (choice?.delta?.content) {
                 content = choice.delta.content;
             }
-            
-            // Save usage information if available (normalized to subtract cached tokens)
-            if (chunkData?.usage) {
-                usage = this.buildUsageFromAzure(chunkData.usage);
-            }
+        }
+
+        // Save usage information if available (including trailing usage-only chunks with choices: [])
+        if (chunkData?.usage) {
+            usage = this.buildUsageFromAzure(chunkData.usage);
         }
         
         return {
@@ -418,12 +418,16 @@ export class AzureLLM extends BaseLLM {
      *
      * Azure does not report cache writes, so `cacheWriteTokens` stays at its default of 0.
      */
-    private buildUsageFromAzure(usage: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } } | null | undefined): ModelUsage {
+    private buildUsageFromAzure(usage: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number }; completion_tokens_details?: { reasoning_tokens?: number } } | null | undefined): ModelUsage {
         const nativePrompt = usage?.prompt_tokens ?? 0;
         const completion = usage?.completion_tokens ?? 0;
         const cacheRead = usage?.prompt_tokens_details?.cached_tokens ?? 0;
         const result = new ModelUsage(Math.max(0, nativePrompt - cacheRead), completion);
         result.cacheReadTokens = cacheRead;
+        const reasoningTokens = usage?.completion_tokens_details?.reasoning_tokens;
+        if (typeof reasoningTokens === 'number') {
+            result.thinkingTokens = Math.max(0, reasoningTokens);
+        }
         return result;
     }
 
