@@ -1,5 +1,61 @@
 # @memberjunction/core-entities-server
 
+## 5.51.10
+
+### Patch Changes
+
+- 1b04a9d: Security fix in file storage access (backport of #5175).
+- 0eb8b26: Security fix in owner checks for user routines and resource permissions (#6782).
+- 86f0ebe: Security fix in magic link user record access.
+- 3610088: Only an Owner may now create, change or delete the records that define access: Entity Permissions, Row Level Security Filters, Authorizations, Authorization Roles, Action Authorizations and Application Roles. On MJ: Users, no save or delete may leave the platform without an active Owner other than the system user, and only an Owner may change the EmployeeID, LinkedRecordType, LinkedEntityID and LinkedEntityRecordID links on a user record. Metadata sync and CodeGen run as the system user and are unaffected. Deployments where people who are not Owners manage permissions, apps or authorizations need to make those people Owners.
+- 707a010: Security fix in Magic Link Baseline row filters (backport #7607).
+- 00d8e94: Security fix in conversation message checks.
+  - Conversation messages (`MJ: Conversation Details`) saved or deleted on the server now go through the conversation's permission check, the same as on 6.x: the user must own the conversation or hold an `Edit` or `Owner` resource permission on it, and only the owner may set `UserRating` or `UserFeedback`. Saves with no user context are unchanged.
+  - A refused save or delete now records the reason in `LatestResult`.
+  - When the user cannot read the conversation, the check looks it up as the system user and refuses the write if it exists.
+  - Web-widget guest chats write the conversation and the agent's reply as the guest, while the run's own records stay with the system user. `AgentRunner.RunAgentInConversation` takes an optional `ConversationWriter` for this, and `UserPayload.ElevatedFrom` names the guest.
+  - Realtime sessions write the hidden artifact anchor message as the caller.
+  - A saved message cannot be moved to another conversation, and its `ID`, `ConversationID`, `UserRating` and `UserFeedback` cannot take their values from a transaction variable.
+  - The server registers the system user lookup on every database platform, so the conversation lookup also works on PostgreSQL.
+
+  Upgrade note: code that saves a conversation message as a different user from the conversation's owner now needs that user to hold an `Edit` or `Owner` permission on the conversation. This includes answering an agent request that was reassigned to another user. Code that changes `ConversationID` on an existing message, or sets one of the fields above from a transaction variable, is now refused.
+
+- Updated dependencies [1b04a9d]
+- Updated dependencies [0eb8b26]
+- Updated dependencies [2a5b6f5]
+- Updated dependencies [686baa5]
+- Updated dependencies [ef19353]
+- Updated dependencies [c6d31f1]
+- Updated dependencies [00d8e94]
+- Updated dependencies [b49986a]
+- Updated dependencies [9fdb8f0]
+- Updated dependencies [1567335]
+- Updated dependencies [e1f383d]
+  - @memberjunction/core@5.51.10
+  - @memberjunction/sqlserver-dataprovider@5.51.10
+  - @memberjunction/aiengine@5.51.10
+  - @memberjunction/core-entities@5.51.10
+  - @memberjunction/actions-base@5.51.10
+  - @memberjunction/doc-utils@5.51.10
+  - @memberjunction/generic-database-provider@5.51.10
+  - @memberjunction/ai-engine-base@5.51.10
+  - @memberjunction/ai-core-plus@5.51.10
+  - @memberjunction/tag-engine@5.51.10
+  - @memberjunction/ai-prompts@5.51.10
+  - @memberjunction/ai-vectordb@5.51.10
+  - @memberjunction/ai-vector-dupe@5.51.10
+  - @memberjunction/ai-vectors-memory@5.51.10
+  - @memberjunction/integration-engine@5.51.10
+  - @memberjunction/integration-pk-classifier@5.51.10
+  - @memberjunction/scheduling-engine@5.51.10
+  - @memberjunction/ai-provider-bundle@5.51.10
+  - @memberjunction/ai@5.51.10
+  - @memberjunction/predictive-studio-core@5.51.10
+  - @memberjunction/global@5.51.10
+  - @memberjunction/sql-converter@5.51.10
+  - @memberjunction/sql-dialect@5.51.10
+  - @memberjunction/sql-parser@5.51.10
+
 ## 5.51.9
 
 ### Patch Changes

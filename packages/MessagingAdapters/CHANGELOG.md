@@ -1,5 +1,33 @@
 # @memberjunction/messaging-adapters
 
+## 5.51.10
+
+### Patch Changes
+
+- b3bd3fa: Security fix in messaging adapter access (#6919), for Slack and Teams.
+  - Agents run only for users allowed to run them: every `@mention`, thread follow-up, default agent, slash command, form submission and delegation checks the user's `CanView`/`CanRun` agent permissions, and sub-agents and child agents cannot be invoked directly. New optional `AllowedAgentIDs` setting limits a bot to a fixed set of agents.
+  - Messages from senders with no matching active MJ user are refused. Set `AllowFallbackUser: true` to run those senders as `ContextUserEmail` (dev/demo bots only).
+  - Teams needs a trusted Entra tenant ID: set `MicrosoftAppTenantId` (or `MICROSOFT_APP_TENANT_ID`) and/or `AllowedTenantIDs`. Teams messages are refused until one is configured. Teams sender emails are now resolved through `TeamsInfo.getMember` when the activity has none.
+
+- Updated dependencies [1b04a9d]
+- Updated dependencies [0eb8b26]
+- Updated dependencies [ef19353]
+- Updated dependencies [c6d31f1]
+- Updated dependencies [00d8e94]
+- Updated dependencies [b49986a]
+- Updated dependencies [9fdb8f0]
+- Updated dependencies [1361a93]
+- Updated dependencies [e1f383d]
+  - @memberjunction/core@5.51.10
+  - @memberjunction/sqlserver-dataprovider@5.51.10
+  - @memberjunction/ai-agents@5.51.10
+  - @memberjunction/core-entities@5.51.10
+  - @memberjunction/ai-engine-base@5.51.10
+  - @memberjunction/ai-core-plus@5.51.10
+  - @memberjunction/server-extensions-core@5.51.10
+  - @memberjunction/ai@5.51.10
+  - @memberjunction/global@5.51.10
+
 ## 5.51.9
 
 ### Patch Changes

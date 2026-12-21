@@ -1,5 +1,7 @@
 # @memberjunction/installer
 
+## 5.51.10
+
 ## 5.51.9
 
 ## 5.51.8

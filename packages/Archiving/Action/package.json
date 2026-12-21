@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/archiving-action",
   "type": "module",
-  "version": "5.51.9",
+  "version": "5.51.10",
   "description": "Archive and restore actions for MemberJunction Archiving Engine",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -15,11 +15,11 @@
   "author": "MemberJunction.com",
   "license": "ISC",
   "dependencies": {
-    "@memberjunction/core": "5.51.9",
-    "@memberjunction/global": "5.51.9",
-    "@memberjunction/actions-base": "5.51.9",
-    "@memberjunction/actions": "5.51.9",
-    "@memberjunction/archiving-engine": "5.51.9"
+    "@memberjunction/core": "5.51.10",
+    "@memberjunction/global": "5.51.10",
+    "@memberjunction/actions-base": "5.51.10",
+    "@memberjunction/actions": "5.51.10",
+    "@memberjunction/archiving-engine": "5.51.10"
   },
   "repository": {
     "type": "git",
