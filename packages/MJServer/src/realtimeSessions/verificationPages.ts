@@ -20,7 +20,12 @@
  * @module @memberjunction/server/realtimeSessions
  */
 
+import type { UserInfo } from '@memberjunction/core';
 import { EscapeHtml } from '../auth/magicLink/redeemLanding.js';
+import { RenderServerMetadataTemplate } from '../generic/metadataTemplateRender.js';
+
+/** Seeded `MJ: Templates` name for the realtime identity verification email. */
+export const REALTIME_VERIFICATION_EMAIL_TEMPLATE_NAME = 'Realtime Identity Verification - Email';
 
 /** Inputs to {@link BuildVerificationEmail}. */
 export interface VerificationEmailInput {
@@ -66,6 +71,48 @@ export function BuildVerificationEmail(input: VerificationEmailInput): Verificat
         `<p>The link and the code work once and expire in ${EscapeHtml(ttl)}.</p>` +
         `<p>If you did not ask for this, you can ignore this email — nothing happens unless the link is opened or the code is entered.</p>`;
     return { Subject: 'Confirm your email address', Text: text, Html: html };
+}
+
+/**
+ * Builds the verification email using the seeded `Realtime Identity Verification - Email`
+ * metadata template when loaded in `TemplateEngineServer`, falling back to
+ * {@link BuildVerificationEmail}.
+ *
+ * The HTML content row renders with `autoescape: true` (values passed raw so Nunjucks escapes
+ * them once); the Text content row renders with `autoescape: false`. The name is always
+ * collapsed to a single line first to prevent header/text injection.
+ */
+export async function BuildVerificationEmailAsync(
+    input: VerificationEmailInput,
+    contextUser?: UserInfo,
+): Promise<VerificationEmail> {
+    const fallback = BuildVerificationEmail(input);
+    const name = input.Name.replace(/\s+/g, ' ').trim();
+    const greeting = name ? `Hi ${name},` : 'Hi,';
+    const ttl = `${input.TtlMinutes} minute${input.TtlMinutes === 1 ? '' : 's'}`;
+    const data: Record<string, unknown> = {
+        greeting,
+        linkUrl: input.LinkUrl,
+        code: input.Code,
+        ttl,
+    };
+    const [html, text] = await Promise.all([
+        RenderServerMetadataTemplate(REALTIME_VERIFICATION_EMAIL_TEMPLATE_NAME, data, {
+            contentTypeName: 'HTML',
+            autoescape: true,
+            contextUser,
+        }),
+        RenderServerMetadataTemplate(REALTIME_VERIFICATION_EMAIL_TEMPLATE_NAME, data, {
+            contentTypeName: 'Text',
+            autoescape: false,
+            contextUser,
+        }),
+    ]);
+    return {
+        Subject: fallback.Subject,
+        Text: text ?? fallback.Text,
+        Html: html ?? fallback.Html,
+    };
 }
 
 /** Shared document shell for the verify pages. Hardcoded colours are intentional: standalone server-rendered HTML, not Angular CSS. */

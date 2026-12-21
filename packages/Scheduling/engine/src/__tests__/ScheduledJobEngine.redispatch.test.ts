@@ -141,6 +141,7 @@ const sim = vi.hoisted(() => {
         ContextUser: { ID: 'user-1' },
         RunViewProviderToUse: {},
         ProviderToUse: {
+            GetEntityObject: async (): Promise<RunEntity> => newRun(),
             MJCoreSchemaName: '__mj',
             PlatformKey: 'sqlserver',
             Dialect: {
@@ -321,11 +322,7 @@ vi.mock('os', () => ({
 vi.mock('@memberjunction/core', () => ({
     UserInfo: class UserInfo { ID = 'user-1'; },
     IMetadataProvider: class {},
-    Metadata: class {
-        async GetEntityObject(): Promise<RunEntity> {
-            return sim.newRun();
-        }
-    },
+    Metadata: class {},
     RunView: class {
         async RunView(params: { EntityName: string; ExtraFilter?: string; BypassCache?: boolean }): Promise<{ Success: boolean; Results: unknown[] }> {
             if (params.EntityName === 'MJ: Scheduled Jobs') {
@@ -376,7 +373,8 @@ vi.mock('@memberjunction/core-entities', () => ({
 }));
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
-    const { ToEpochMs, UUIDSet } = await importOriginal<typeof import('@memberjunction/global')>();
+    const { ToEpochMs, UUIDSet, UUIDMap, RequiresSubclass } = await importOriginal<typeof import('@memberjunction/global')>();
+    const { FakeClassFactory } = await import('./fakeClassFactory');
     const singletons: Record<string, unknown> = {};
     class BaseSingleton<T> {
         protected static getInstance<T>(this: new () => T): T {
@@ -390,7 +388,9 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
         BaseSingleton,
         ToEpochMs,
         UUIDSet,
-        MJGlobal: { Instance: { ClassFactory: { CreateInstance: () => sim.plugin } } },
+        UUIDMap,
+        RequiresSubclass,
+        MJGlobal: { Instance: { ClassFactory: FakeClassFactory(() => sim.plugin) } },
         RegisterClass: () => (target: unknown) => target,
         UUIDsEqual: (a: string, b: string) => a?.toLowerCase() === b?.toLowerCase(),
     };

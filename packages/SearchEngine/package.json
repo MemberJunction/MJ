@@ -17,6 +17,7 @@
   "license": "BUSL-1.1",
   "dependencies": {
     "@memberjunction/ai": "6.3.0-edge.6",
+    "@memberjunction/ai-core-plus": "6.3.0-edge.6",
     "@memberjunction/ai-prompts": "6.3.0-edge.6",
     "@memberjunction/ai-vectordb": "6.3.0-edge.6",
     "@memberjunction/aiengine": "6.3.0-edge.6",

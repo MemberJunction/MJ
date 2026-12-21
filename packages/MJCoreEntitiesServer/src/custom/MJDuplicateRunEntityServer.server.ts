@@ -13,7 +13,8 @@ const RECORD_DUPLICATE_DOCUMENT_TYPE = 'Record Duplicate';
  * the entity's active documents ordered newest-updated first. A 'Record Duplicate' document wins
  * over any other type: an entity can also have a Search document (MJ ships one for several core
  * entities), whose template and vectors are built for search, not for matching records. Without a
- * 'Record Duplicate' document, the newest active document is used.
+ * 'Record Duplicate' document, the newest active document that has a vector index is used: one
+ * without (a `Context` or `Canon` document) has no vectors to match against, so a run on it fails.
  *
  * Only callers that name no document get this default; the Duplicates tab always names the one
  * the user picked.
@@ -21,9 +22,9 @@ const RECORD_DUPLICATE_DOCUMENT_TYPE = 'Record Duplicate';
  * @param activeDocuments the entity's active documents, newest `__mj_UpdatedAt` first
  * @returns the document to use, or null when there is none
  */
-export function PickDuplicateDetectionDocument<T extends Pick<MJEntityDocumentEntity, 'Type'>>(activeDocuments: T[]): T | null {
+export function PickDuplicateDetectionDocument<T extends Pick<MJEntityDocumentEntity, 'Type' | 'VectorIndexID'>>(activeDocuments: T[]): T | null {
     const recordDuplicate = activeDocuments.find(d => d.Type === RECORD_DUPLICATE_DOCUMENT_TYPE);
-    return recordDuplicate ?? activeDocuments[0] ?? null;
+    return recordDuplicate ?? activeDocuments.find(d => d.VectorIndexID) ?? activeDocuments[0] ?? null;
 }
 
 /**

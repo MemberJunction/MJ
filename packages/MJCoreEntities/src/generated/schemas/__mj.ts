@@ -4088,6 +4088,11 @@ each time the agent processes a prompt step.`),
         * * Display Name: Bound Action Params
         * * SQL Data Type: nvarchar(MAX)
         * * Description: The run's bound action parameters (ExecuteAgentParams.boundActionParams) as JSON, keyed by Action ID and then parameter name. Written when the run starts, so a run resumed from a stored request applies the same bindings. Null when the run had none.`),
+    TotalThinkingTokensUsed: z.number().nullable().describe(`
+        * * Field Name: TotalThinkingTokensUsed
+        * * Display Name: Total Thinking Tokens Used
+        * * SQL Data Type: int
+        * * Description: Total thinking/reasoning tokens used across this agent run, summed from child prompt runs' TokensThinkingRollup and sub-agent runs' TotalThinkingTokensUsed. Subset of TotalCompletionTokensUsed — NOT added on top of TotalCompletionTokensUsed or TotalTokensUsed, and cost is unchanged. NULL if no child run reported thinking tokens separately.`),
     Agent: z.string().nullable().describe(`
         * * Field Name: Agent
         * * Display Name: Agent Name
@@ -8968,6 +8973,16 @@ export const MJAIPromptRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
         * * Description: The user on whose behalf this prompt was executed, written when the run is created. NULL for automated/unauthenticated runs and for runs that pre-date this column. For an agent-driven run the agent run's user is also reachable through AIAgentRunStep.TargetLogID, which vwAIUsageFacts falls back to.`),
+    TokensThinking: z.number().nullable().describe(`
+        * * Field Name: TokensThinking
+        * * Display Name: Tokens Thinking
+        * * SQL Data Type: int
+        * * Description: Number of completion tokens spent on internal thinking/reasoning for this prompt run, as reported by the AI provider (e.g. Gemini/Vertex thoughtsTokenCount, OpenAI/compatible reasoning_tokens, Anthropic/Bedrock usage.output_tokens_details.thinking_tokens). Subset of TokensCompletion — NOT added on top of TokensCompletion or TokensUsed, and cost is unchanged. NULL if the provider did not report thinking tokens separately.`),
+    TokensThinkingRollup: z.number().nullable().describe(`
+        * * Field Name: TokensThinkingRollup
+        * * Display Name: Tokens Thinking Rollup
+        * * SQL Data Type: int
+        * * Description: Rollup of TokensThinking across this prompt run and all of its descendant prompt runs (e.g. individual attempts behind a parallel / multi-attempt / failover consolidation). For a leaf run this equals TokensThinking. Subset of TokensCompletionRollup. NULL if no run in the subtree reported thinking tokens separately.`),
     Prompt: z.string().nullable().describe(`
         * * Field Name: Prompt
         * * Display Name: Prompt

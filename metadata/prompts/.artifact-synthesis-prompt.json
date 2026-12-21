@@ -1,0 +1,65 @@
+[
+  {
+    "fields": {
+      "Name": "Multi-Artifact Synthesis",
+      "Description": "Governed prompt used by Artifact.SynthesizeFromSources to combine multiple source artifacts into an executive-ready Presentation, Markdown Document, or Excel Spreadsheet.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "TemplateText": "@file:templates/artifacts/multi-artifact-synthesis.template.md",
+      "Status": "Active",
+      "ResponseFormat": "JSON",
+      "OutputType": "object",
+      "OutputExample": "@file:output/artifacts/multi-artifact-synthesis.example.json",
+      "ValidationBehavior": "None",
+      "SelectionStrategy": "Specific",
+      "PowerPreference": "Balanced",
+      "ParallelizationMode": "None",
+      "MaxRetries": 0,
+      "PromptRole": "System",
+      "PromptPosition": "First",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT 4o",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 10,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "33B21A09-A4FF-4AB2-81C6-EDA3A7FEF2E2"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Claude Sonnet 5.5",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
+            "Priority": 9,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "03EC9D5B-015B-4DBC-9699-F520888B3606"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 3.5 Flash-Lite",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 8,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "715994C3-C40B-47FF-BBC1-983894E60DCB"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "407994AA-E403-416C-8E0A-62AF2646F07C"
+    }
+  }
+]

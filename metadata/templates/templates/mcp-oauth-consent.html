@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Authorize Access - MemberJunction MCP Server</title>
+  <style>{{ styles | safe }}</style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <div class="header">
+        {{ logoSvg | safe }}
+        <h1>Authorize Access</h1>
+      </div>
+
+      <div class="user-info">
+        <p>Signed in as <strong>{{ userEmail }}</strong></p>
+      </div>
+
+      <div class="client-info">
+        <p>The application <strong>{{ displayClientName }}</strong> is requesting access to your MemberJunction account.</p>
+      </div>
+
+      <form method="POST" action="/oauth/consent" class="consent-form">
+        <input type="hidden" name="requestId" value="{{ requestId }}">
+
+        <div class="button-group">
+          <button type="submit" name="action" value="approve" class="btn btn-primary">
+            Authorize
+          </button>
+          <button type="submit" name="action" value="deny" class="btn btn-secondary">
+            Deny
+          </button>
+        </div>
+
+        <div class="scope-section">
+          <h2>Select Permissions</h2>
+          <p class="scope-description">Choose which permissions to grant this application:</p>
+
+          {{ scopeCheckboxes | safe }}
+        </div>
+      </form>
+
+      <div class="footer">
+        <p class="security-note">
+          You can revoke access at any time from your account settings.
+        </p>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

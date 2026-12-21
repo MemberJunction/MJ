@@ -1112,11 +1112,15 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
       Reason: 'Owner',
     });
     const mentionSpy = vi
-      .spyOn(collabService, 'ExecuteAnchoredCommentAgentMention')
+      .spyOn(collabService, 'InvokeAgentInCommentThread')
       .mockResolvedValue({
         HandledByServer: true,
         Success: true,
-        ReplyBody: 'Updated Slide 2 recommendation.',
+        SessionID: 'sess-deck-1',
+        ConversationID: convId,
+        AgentID: 'agent-deck-1',
+        AgentName: 'DeckAgent',
+        Status: 'Started',
       });
     const hasBackendSpy = vi.spyOn(collabService, 'HasCollaborationBackend').mockReturnValue(false);
     vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock').mockResolvedValue({
@@ -1198,20 +1202,30 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
     expect(component.ActiveSlideID).toBe('slide-2');
     expect(component.FocusedRegionID).toBe('right');
 
-    // Reply + @Agent dispatch
-    component.SetThreadReplyDraft(convId, '@DeckAgent refine bullet points');
-    await component.SubmitReplyToAnchoredSlideThread(component.AnchoredThreads[0]);
+    // Reply + @Agent dispatch (fire-and-forget InvokeAgentInCommentThread)
+    const wireReply = '@{"type":"agent","id":"agent-deck-1","name":"DeckAgent"} refine bullet points';
+    component.SetThreadReplyDraft(convId, wireReply);
+    await component.SubmitReplyToAnchoredSlideThread(component.AnchoredThreads[0], {
+      WireText: wireReply,
+      PlainText: '@DeckAgent refine bullet points',
+      UserMentions: [],
+      AgentMentions: [{ Type: 'agent', ID: 'agent-deck-1', Name: 'DeckAgent' }],
+      AgentMode: 'suggest',
+    });
     expect(savedDetails).toHaveLength(1);
     expect(mentionSpy).toHaveBeenCalledWith(
-      deckId,
-      'DeckAgent',
-      'edit',
-      '@DeckAgent refine bullet points',
-      '',
+      expect.objectContaining({
+        ConversationID: convId,
+        AgentID: 'agent-deck-1',
+        AgentHandle: 'DeckAgent',
+        AgentMode: 'suggest',
+        LinkedEntityName: 'MJ: Artifacts',
+        LinkedRecordID: deckId,
+        AnchorType: 'SlideRegion',
+      }),
       mockProvider,
-      convId,
     );
-    expect(component.AnchoredThreads[0].Messages.at(-1)?.Message).toBe('Updated Slide 2 recommendation.');
+    expect(component.GetActiveAgentForThread(convId)?.AgentName).toBe('DeckAgent');
 
     // latestWorkbookVersions populated on init for SheetChartID block
     component.SelectSlide(deck.Slides[0].SlideID);

@@ -23,6 +23,8 @@ import {
 import { FieldSuggestionCardComponent } from './field-suggestion-card.component';
 import { FormRecordCommentsCoordinatorService } from './form-record-comments-coordinator.service';
 import { MjRecordCommentsComponent } from './record-comments.component';
+import { CommentComposerComponent } from './unified-comment-composer/comment-composer.component';
+import { CommentMentionTextComponent } from './unified-comment-composer/comment-mention-text.component';
 
 const CUSTOM_COMMENT_DRIVER_KEY = 'ZZZ_TestCustomCommentCardDriver';
 
@@ -331,7 +333,7 @@ describe('FieldSuggestionCardComponent & Notes & suggestions panel (DOM)', () =>
             await coordinator.LoadForRecord(record, provider);
 
             const f = renderComponentFixture(MjRecordCommentsComponent, {
-                imports: [MJButtonDirective, SharedGenericModule],
+                imports: [MJButtonDirective, SharedGenericModule, CommentComposerComponent, CommentMentionTextComponent],
                 declarations: [
                     MjRecordCommentsComponent,
                     MjCommentCardDriverHostComponent,
@@ -396,5 +398,161 @@ describe('FieldSuggestionCardComponent & Notes & suggestions panel (DOM)', () =>
             loadDetailsSpy.mockRestore();
             loadSubtypesSpy.mockRestore();
         }
+    });
+
+    it('emits Navigate event when clicking a readable evidence chip on FieldSuggestionCardComponent', async () => {
+        const targetRecord = makeTargetRecord('2026-11-15');
+        const evidenceEntityId = 'E0000000-0000-0000-0000-000000000099';
+        const evidenceRecordId = 'R0000000-0000-0000-0000-000000000099';
+        const suggestion = {
+            ...makeSuggestion({
+                ID: 'F0000000-0000-0000-0000-000000000099',
+                Outcome: null
+            }),
+            EvidenceEntityID: evidenceEntityId,
+            EvidenceRecordID: evidenceRecordId,
+            EvidencePassageRef: '§2.1'
+        } as unknown as MJFieldSuggestionEntity;
+
+        const evidenceEntityInfo = {
+            ID: evidenceEntityId,
+            Name: 'Notes',
+            DisplayNameOrName: 'Notes',
+            PrimaryKeys: [{ Name: 'ID', IsPrimaryKey: true }],
+            FirstPrimaryKey: { Name: 'ID', IsPrimaryKey: true }
+        } as unknown as EntityInfo;
+
+        const mockProvider = {
+            CurrentUser: { ID: 'u1', Name: 'Alice' },
+            EntityByID: vi.fn().mockReturnValue(evidenceEntityInfo),
+            Entities: [evidenceEntityInfo]
+        } as unknown as IMetadataProvider;
+
+        const coordinatorStub = {
+            Provider: mockProvider,
+            ResolveEvidenceReference: vi.fn().mockResolvedValue({
+                Readable: true,
+                EntityDisplayName: 'Notes',
+                RecordLabel: 'Kickoff Notes',
+                PassageRef: '§2.1'
+            })
+        } as unknown as FormRecordCommentsCoordinatorService;
+
+        const driverContext: CommentCardDriverContext = {
+            Coordinator: coordinatorStub,
+            Conversation: { ID: 'C99' } as unknown as MJConversationEntity,
+            AnchorBadgeLabel: 'Due Date',
+            CurrentLiveValue: '2026-11-15',
+            CanUserUpdateTargetField: true,
+            CanUserDiscuss: true,
+            OnDiscuss: vi.fn(),
+            OnError: vi.fn()
+        };
+
+        const f = renderComponentFixture(FieldSuggestionCardComponent, {
+            imports: [MJButtonDirective, SharedGenericModule],
+            declarations: [FieldSuggestionCardComponent],
+            inputs: {
+                Provider: mockProvider,
+                ChildRecord: suggestion,
+                TargetRecord: targetRecord,
+                DriverContext: driverContext
+            }
+        });
+        await settleFixture(f);
+
+        const navSpy = vi.fn();
+        f.componentInstance.Navigate.subscribe(navSpy);
+
+        const chipBtn = query(f, 'button.mj-field-suggestion-card__evidence-chip--clickable') as HTMLButtonElement | null;
+        expect(chipBtn).toBeTruthy();
+        chipBtn!.click();
+        expect(navSpy).toHaveBeenCalledTimes(1);
+        expect(navSpy.mock.calls[0][0]).toMatchObject({
+            Kind: 'record',
+            EntityName: 'Notes'
+        });
+    });
+
+    it('disables Undo with explanatory tooltip when PreviousValue is null on a non-nullable field', async () => {
+        const targetRecord = makeTargetRecord('2026-11-15');
+        (targetRecord.EntityInfo.Fields[1] as { AllowsNull?: boolean }).AllowsNull = false;
+        const suggestion = {
+            ...makeSuggestion({
+                ID: 'F0000000-0000-0000-0000-000000000088',
+                AnchorKey: 'DueAt',
+                Outcome: 'Accepted'
+            }),
+            PreviousValue: null
+        } as unknown as MJFieldSuggestionEntity;
+
+        const driverContext: CommentCardDriverContext = {
+            Coordinator: {} as FormRecordCommentsCoordinatorService,
+            Conversation: { ID: 'C88' } as unknown as MJConversationEntity,
+            AnchorBadgeLabel: 'Due Date',
+            CurrentLiveValue: '2026-12-01',
+            CanUserUpdateTargetField: true,
+            CanUserDiscuss: true,
+            OnDiscuss: vi.fn(),
+            OnError: vi.fn()
+        };
+
+        const f = renderComponentFixture(FieldSuggestionCardComponent, {
+            imports: [MJButtonDirective, SharedGenericModule],
+            declarations: [FieldSuggestionCardComponent],
+            inputs: {
+                ChildRecord: suggestion,
+                TargetRecord: targetRecord,
+                DriverContext: driverContext
+            }
+        });
+        await settleFixture(f);
+
+        const undoBtn = query(f, '.mj-field-suggestion-card__btn--undo') as HTMLButtonElement | null;
+        expect(undoBtn).toBeTruthy();
+        expect(undoBtn!.disabled).toBe(true);
+        expect(undoBtn!.title).toContain('does not allow null values');
+    });
+
+    it('exposes inline pending field suggestion preview helpers on MjFormFieldComponent', () => {
+        const primary = makeSuggestion({
+            ID: 'F1',
+            AnchorKey: 'DueAt',
+            SuggestedValue: '2026-12-10',
+            Confidence: 0.91,
+            Outcome: null
+        });
+        const coordinatorStub = {
+            GetCoalescedPendingSuggestionsForField: vi.fn().mockReturnValue({
+                FieldKey: 'dueat',
+                AnchorKey: 'DueAt',
+                TotalPendingCount: 3,
+                HasCompetingValues: true,
+                Options: [
+                    {
+                        NormalizedValueKey: '2026-12-10',
+                        SuggestedValue: '2026-12-10',
+                        PrimarySuggestion: primary,
+                        SupportingSuggestions: [primary],
+                        EvidenceRefs: [],
+                        HighestConfidence: 0.91
+                    }
+                ]
+            }),
+            OpenPopoverForTarget: vi.fn()
+        } as unknown as FormRecordCommentsCoordinatorService;
+
+        const fieldInstance = Object.assign(Object.create(MjFormFieldComponent.prototype), {
+            commentsCoordinator: coordinatorStub,
+            FieldName: 'DueAt',
+            Record: makeTargetRecord('2026-11-15'),
+            FormatValue: () => '2026-11-15'
+        }) as unknown as MjFormFieldComponent;
+
+        expect(fieldInstance.PrimaryPendingSuggestion?.ID).toBe('F1');
+        expect(fieldInstance.InlineSuggestionCurrentDisplay).toBe('2026-11-15');
+        expect(fieldInstance.InlineSuggestionProposedDisplay).toBe('2026-12-10');
+        expect(fieldInstance.InlineSuggestionConfidenceLabel).toBe('91%');
+        expect(fieldInstance.InlineSuggestionAdditionalCount).toBe(2);
     });
 });

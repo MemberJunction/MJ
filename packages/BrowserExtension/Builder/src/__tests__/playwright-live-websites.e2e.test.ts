@@ -1138,7 +1138,10 @@ describe.runIf(hasPlaywrightChromium || process.env.MJ_EXTENSION_E2E_REQUIRED ==
                 timeout: 15000,
             });
 
-            // Verify zero-mock behavior before sign-in: honest "Not in MemberJunction" state and zero fake deals/tasks
+            // Side Panel now opens directly on the Agent (chat) tab; switch to This Page (context)
+            // to verify zero-mock behavior before sign-in: honest "Not in MemberJunction" state and zero fake deals/tasks
+            await sidePanelPage.click('[data-tab="context"]');
+            await sidePanelPage.waitForSelector('#mj-sidepanel-context-view:not(.mj-chat-active)', { timeout: 5000 });
             const preAuthText = await sidePanelPage.innerText('#mj-sidepanel-context-view');
             expect(preAuthText).toContain('Not in MemberJunction');
             expect(preAuthText).not.toContain('Enterprise License');

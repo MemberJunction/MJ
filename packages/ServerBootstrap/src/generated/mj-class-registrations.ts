@@ -2319,11 +2319,13 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (34 classes)
+// @memberjunction/server (38 classes)
 import {
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
     ArtifactEvaluateAiFormulaServerOperation,
+    ArtifactExportDocumentServerOperation,
+    ArtifactImportDocumentServerOperation,
     AzureWebPubSubBroadcastProvider,
     ClonePageAsSplitVariantAction,
     CommsActivityWorkHandler,
@@ -2342,6 +2344,8 @@ import {
     EngagementIngestWorkHandler,
     GCPPubSubBroadcastProvider,
     GetPageMetricsAction,
+    LibraryExportCollectionServerOperation,
+    LibraryImportFolderServerOperation,
     MJEntityPermissionEntityServer,
     MJTenantFilterMiddleware,
     MessagingAppsBuildManifestOperationServer,
@@ -4193,6 +4197,8 @@ const CLASS_REGISTRATIONS_8: any[] = [
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
     ArtifactEvaluateAiFormulaServerOperation,
+    ArtifactExportDocumentServerOperation,
+    ArtifactImportDocumentServerOperation,
     AzureWebPubSubBroadcastProvider,
     ClonePageAsSplitVariantAction,
     CommsActivityWorkHandler,
@@ -4211,6 +4217,8 @@ const CLASS_REGISTRATIONS_8: any[] = [
     EngagementIngestWorkHandler,
     GCPPubSubBroadcastProvider,
     GetPageMetricsAction,
+    LibraryExportCollectionServerOperation,
+    LibraryImportFolderServerOperation,
     MJEntityPermissionEntityServer,
     MJTenantFilterMiddleware,
     MessagingAppsBuildManifestOperationServer,
@@ -4222,14 +4230,14 @@ const CLASS_REGISTRATIONS_8: any[] = [
     RedisStreamBroadcastProvider,
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
-    SynthesizeArtifactFromSourcesServerOperation,
-    WorkflowEnrollmentWorkHandler,
-    DiagnosticRetentionScheduledJobDriver,
-    DiagnosticsBuildBundleServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    SynthesizeArtifactFromSourcesServerOperation,
+    WorkflowEnrollmentWorkHandler,
+    DiagnosticRetentionScheduledJobDriver,
+    DiagnosticsBuildBundleServerOperation,
     DiagnosticsEnrolSenderServerOperation,
     DiagnosticsGetBundlePreviewServerOperation,
     DiagnosticsGetMySessionStatusServerOperation,
@@ -4264,7 +4272,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1814;
+export const CLASS_REGISTRATIONS_COUNT = 1818;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

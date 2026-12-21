@@ -1196,7 +1196,7 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
 
             this.loadVectorDBProvidersFromEngine(AIEngineBase.Instance.VectorDatabases);
             this.loadVectorIndexesFromEngine(AIEngineBase.Instance.VectorIndexes);
-            this.loadEntityDocumentsAndThresholds(engine.GetActiveEntityDocuments());
+            this.loadEntityDocumentsAndThresholds(engine.GetVectorBackedEntityDocuments());
 
             // AI Models and Credentials come from different domains — fetch via RunView
             const rv = RunView.FromMetadataProvider(this.ProviderToUse);

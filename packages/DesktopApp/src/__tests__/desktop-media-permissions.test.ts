@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ElectronDisplayMediaGrant, RawDesktopCaptureSource } from '../contracts/electron-host.js';
 import {
     ALLOWED_SESSION_MEDIA_PERMISSIONS,
@@ -263,6 +263,38 @@ describe('DesktopMediaPermissionsManager & desktopCapturer sanitization', () => 
             DesktopCapturerHost: failingCapturer,
         });
         expect(await failingManager.ListDisplaySources()).toEqual([]);
+    });
+
+    it('warns with Screen Recording guidance when macOS enumeration fails or returns nothing under a blocked TCC status', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        try {
+            const sysPrefs = new FakeSystemPreferencesHost();
+            sysPrefs.StatusByKind.screen = 'denied';
+            const failingCapturer = new FakeDesktopCapturerHost();
+            failingCapturer.ShouldThrow = true;
+            const failingManager = new DesktopMediaPermissionsManager({
+                Platform: 'darwin',
+                DesktopCapturerHost: failingCapturer,
+                SystemPreferencesHost: sysPrefs,
+            });
+            expect(await failingManager.ListDisplaySources()).toEqual([]);
+            expect(warn).toHaveBeenCalled();
+            expect(warn.mock.calls.map((call) => String(call[0])).join('\n')).toMatch(/Screen Recording/);
+
+            warn.mockClear();
+            sysPrefs.StatusByKind.screen = 'not-determined';
+            failingCapturer.ShouldThrow = false;
+            failingCapturer.Sources = [];
+            expect(await failingManager.ListDisplaySources()).toEqual([]);
+            expect(warn.mock.calls.map((call) => String(call[0])).join('\n')).toMatch(/Screen Recording/);
+
+            warn.mockClear();
+            sysPrefs.StatusByKind.screen = 'granted';
+            expect(await failingManager.ListDisplaySources()).toEqual([]);
+            expect(warn).not.toHaveBeenCalled();
+        } finally {
+            warn.mockRestore();
+        }
     });
 
     it('fails closed for opaque/empty-origin subframes instead of falling back to parent webContents.getURL() (P1-1)', async () => {
