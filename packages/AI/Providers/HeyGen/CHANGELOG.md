@@ -1,5 +1,13 @@
 # @memberjunction/ai-heygen
 
+## 6.2.7
+
+### Patch Changes
+
+- @memberjunction/ai@6.2.7
+- @memberjunction/global@6.2.7
+- @memberjunction/network-utils@6.2.7
+
 ## 6.2.6
 
 ### Patch Changes

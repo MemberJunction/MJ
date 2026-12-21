@@ -1,5 +1,19 @@
 # @memberjunction/db-auto-doc
 
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [c654894]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [1ee63b4]
+- Updated dependencies [0da53d6]
+  - @memberjunction/core@6.2.7
+  - @memberjunction/server-bootstrap-lite@6.2.7
+  - @memberjunction/ai@6.2.7
+  - @memberjunction/global@6.2.7
+
 ## 6.2.6
 
 ### Patch Changes

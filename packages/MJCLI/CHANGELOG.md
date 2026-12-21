@@ -1,5 +1,49 @@
 # Change Log - @memberjunction/cli
 
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [b691091]
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [ac529cd]
+- Updated dependencies [1ee63b4]
+- Updated dependencies [d72e4c2]
+- Updated dependencies [c6f50a0]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+  - @memberjunction/generic-database-provider@6.2.7
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/core-entities-server@6.2.7
+  - @memberjunction/server-bootstrap-lite@6.2.7
+  - @memberjunction/record-cloning@6.2.7
+  - @memberjunction/ai-cli@6.2.7
+  - @memberjunction/codegen-lib@6.2.7
+  - @memberjunction/metadata-sync@6.2.7
+  - @memberjunction/query-gen@6.2.7
+  - @memberjunction/sqlserver-dataprovider@6.2.7
+  - @memberjunction/testing-cli@6.2.7
+  - @memberjunction/work-queue-engine@6.2.7
+  - @memberjunction/aiengine@6.2.7
+  - @memberjunction/open-app-engine@6.2.7
+  - @memberjunction/db-auto-doc@6.2.7
+  - @memberjunction/redis-provider@6.2.7
+  - @memberjunction/cli-core@6.2.7
+  - @memberjunction/config@6.2.7
+  - @memberjunction/diagnostics@6.2.7
+  - @memberjunction/dynamic-packages@6.2.7
+  - @memberjunction/global@6.2.7
+  - @memberjunction/installer@6.2.7
+  - @memberjunction/sql-converter@6.2.7
+  - @memberjunction/sqlglot-ts@6.2.7
+  - @memberjunction/standards@6.2.7
+  - @memberjunction/work-queue-core@6.2.7
+
 ## 6.2.6
 
 ### Patch Changes

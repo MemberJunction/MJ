@@ -1,5 +1,35 @@
 # @memberjunction/content-pipeline
 
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/storage@6.2.7
+  - @memberjunction/ai-core-plus@6.2.7
+  - @memberjunction/aiengine@6.2.7
+  - @memberjunction/tag-engine@6.2.7
+  - @memberjunction/ai-prompts@6.2.7
+  - @memberjunction/ai-segmentation@6.2.7
+  - @memberjunction/ai-vectors@6.2.7
+  - @memberjunction/content-autotagging@6.2.7
+  - @memberjunction/credentials@6.2.7
+  - @memberjunction/record-set-processor@6.2.7
+  - @memberjunction/ai-vectordb@6.2.7
+  - @memberjunction/content-pipeline-base@6.2.7
+  - @memberjunction/record-set-processor-base@6.2.7
+  - @memberjunction/document-parsing@6.2.7
+  - @memberjunction/global@6.2.7
+  - @memberjunction/network-utils@6.2.7
+
 ## 6.2.6
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @memberjunction/ng-gantt
 
+## 6.2.7
+
+### Patch Changes
+
+- @memberjunction/global@6.2.7
+
 ## 6.2.6
 
 ### Patch Changes
