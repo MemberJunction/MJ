@@ -35,7 +35,25 @@ function startFixtureServer(): Promise<{ Server: Server; Url: string }> {
     });
 }
 
-describe('Phase 1A · Core ComputerUseEngine regressions (G3, G17, G19, Core Reuse Gate)', () => {
+const RUN_BROWSER = process.env.RUN_BROWSER_INTEGRATION === '1';
+
+describe('Phase 1A · Perception secret redaction (unit)', () => {
+    it('redacts password values in SerializeInteractiveElements', () => {
+        const pwElement: InteractiveElement = {
+            Index: 0,
+            Role: 'textbox',
+            Name: 'Password',
+            Selector: 'input[type="password"]',
+            Value: 'CANARY_SECRET_PASSWORD_777',
+            Disabled: false,
+            Scrollable: false,
+        };
+        const serialized = SerializeInteractiveElements([pwElement]);
+        expect(serialized).not.toContain('CANARY_SECRET_PASSWORD_777');
+    });
+});
+
+describe.skipIf(!RUN_BROWSER)('Phase 1A · Core ComputerUseEngine regressions (G3, G17, G19, Core Reuse Gate)', () => {
     it('G3 & G17: judge and FinalScreenshot see the POST-CLICK frame, and borrowed watched page survives across two goals', async () => {
         const { Server, Url } = await startFixtureServer();
         const browserServer = await chromium.launchServer({ headless: true });

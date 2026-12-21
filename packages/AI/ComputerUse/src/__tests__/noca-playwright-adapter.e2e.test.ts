@@ -146,7 +146,9 @@ function createPortalFixture(): Promise<{ Server: Server; Url: string; State: Po
     });
 }
 
-describe('Suite A · Deterministic NOCA Playwright fault-injection E2E (A1–A4, A6–A7, A9–A10)', () => {
+const RUN_BROWSER = process.env.RUN_BROWSER_INTEGRATION === '1';
+
+describe.skipIf(!RUN_BROWSER)('Suite A · Deterministic NOCA Playwright fault-injection E2E (A1–A4, A6–A7, A9–A10)', () => {
     it('A1 + A2 + A3 + A4: shifting-button stale rejection, flaky-submit single-commit reconciliation, silent-validation-error false-done rejection, and exact-call approval invalidation', async () => {
         const { Server, Url, State } = await createPortalFixture();
         const browser = await chromium.launch({ headless: true });

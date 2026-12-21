@@ -44,6 +44,7 @@ import {
     BuildSafeComputerUseProjection,
     EvaluateCompletionEvidence,
     ProjectSafeTrajectoryEvent,
+    SanitizeSafeSummaryText,
 } from '../controls/index.js';
 import type { ReplayFrame } from './verdict.js';
 
@@ -3811,6 +3812,7 @@ export class ComputerUseEngine {
             ? context.Params.Requirements
             : [{ RequirementID: 'req-goal', Kind: 'ensure_state' as const }];
 
+        const safeReason = lastVerdict?.Reason ? SanitizeSafeSummaryText(lastVerdict.Reason) : undefined;
         let completion: CompletionEvidence;
         if (success && status === 'Completed') {
             const evidence = requirements.map((req, idx) => ({
@@ -3827,7 +3829,7 @@ export class ComputerUseEngine {
                 Evidence: evidence,
                 EffectState: this.mutatingActionsIssued > 0 ? 'confirmed' : 'none',
                 MutatingActionsIssued: this.mutatingActionsIssued,
-                SafeSummary: lastVerdict?.Reason,
+                SafeSummary: safeReason,
             });
         } else {
             const mappedStatus =
@@ -3845,7 +3847,7 @@ export class ComputerUseEngine {
                 EffectState: 'none',
                 EvidenceIDs: [],
                 NextStep: mappedStatus === 'stopped' ? 'stop' : 'ask_user',
-                Summary: lastVerdict?.Reason ?? `Run ended with status ${status}.`,
+                Summary: safeReason ?? `Run ended with status ${status}.`,
             };
         }
 
