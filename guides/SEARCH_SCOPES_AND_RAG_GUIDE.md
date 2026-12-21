@@ -1038,3 +1038,14 @@ deliberately rather than as part of the vector wiring.
   $and $or` fails the query instead of running unfiltered.
 
 - Re-ranker catalog entity + visual configuration UI.
+
+---
+
+## Related Guides & Package References
+
+- [Search Overview Guide](SEARCH_OVERVIEW_GUIDE.md) — Overview of all MJ search APIs
+- [Content Pipeline Guide](CONTENT_PIPELINE_GUIDE.md) — Ingesting and training content indexed by RAG+
+- [Content Segmentation Guide](CONTENT_SEGMENTATION_GUIDE.md) — How documents are chunked before embedding
+- [Canon & Semantic Graphs Guide](CANON_AND_SEMANTIC_GRAPHS_GUIDE.md) — Graph-augmented retrieval and canon entities
+- [`packages/SearchEngine/README.md`](../packages/SearchEngine/README.md) — Search scope orchestration
+- [`packages/AI/Vectors/Core/README.md`](../packages/AI/Vectors/Core/README.md) — Vector embedding and similarity interfaces

@@ -209,3 +209,19 @@ Then confirm injection by inspecting the run's persisted payload (`AIPromptRun.M
 | Memory Manager implementation | `packages/AI/Agents/src/memory-manager-agent.ts` |
 | E2E smoke harness | `packages/AI/Agents/scripts/memory-write-smoke.ts` |
 | Package overview | [`packages/AI/Agents/README.md`](../packages/AI/Agents/README.md) |
+
+---
+
+## Related Guides & Package References
+
+- [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) — Where agent memory fits in overall agent design
+- [Agent Administrator Guide](AGENT_ADMINISTRATOR_GUIDE.md) — Governance and operational configuration for agent runs
+- [Agent Builder & Extension Guide](AGENT_BUILDER_EXTENSION_GUIDE.md) — `BaseAgent` helper seams and context injection hooks
+- [Agent End-User Guide](AGENT_END_USER_GUIDE.md) — How end users view and manage what their personal agent remembers
+- [Agent Skills & Plan Mode Guide](AGENT_SKILLS_AND_PLAN_MODE_GUIDE.md) — Skills and Plan Mode interactions with agent context
+- [Agent Prompt Caching Guide](AGENT_PROMPT_CACHING_GUIDE.md) — Keeping dynamic memory blocks cache-friendly
+- [Chief of Staff Guide](CHIEF_OF_STAFF_GUIDE.md) — Personal memory and notes inside Chief of Staff
+- [Workflows and Task Graphs Guide](WORKFLOW_AND_TASK_GRAPH_GUIDE.md) — Adjacent durable state and Flow agent patterns
+- [`@memberjunction/ai-vector-memory` README](../packages/AI/Vectors/Memory/README.md) — Vector memory abstraction and retrieval
+- [`@memberjunction/ai-vector-memory-server` README](../packages/AI/Vectors/MemoryServer/README.md) — Server-side vector memory persistence
+- [`@memberjunction/ai-agents` README](../packages/AI/Agents/README.md) — Core agent runtime and Memory Manager

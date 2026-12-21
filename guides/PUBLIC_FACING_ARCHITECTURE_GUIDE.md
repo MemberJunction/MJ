@@ -1115,3 +1115,6 @@ that loses Redis keeps serving with per-pod rate limits; clock skew beyond 5 min
 - [Caching & Pub/Sub Guide](./CACHING_AND_PUBSUB_GUIDE.md) and [Server Scaling & Broadcast Architecture](./SERVER_SCALING_AND_BROADCAST_ARCHITECTURE.md) — multi-node MJAPI
 - [Server Extensions Guide](./SERVER_EXTENSIONS_GUIDE.md) — where new public routes belong
 - [Field-Level Security Guide](./FIELD_LEVEL_SECURITY_GUIDE.md) — what may leave the server, and to whom
+- [Browser Extension Guide](./BROWSER_EXTENSION_GUIDE.md) — edge privacy modes and supervised client-side browser interactions
+- [Native White-Label Release Guide](./NATIVE_WHITE_LABEL_RELEASE_GUIDE.md) — client version policy and mobile app distribution
+- [`packages/MJAPI/CLAUDE.md`](../packages/MJAPI/CLAUDE.md) — `ApiRoute()` conventions for public and webhook routes

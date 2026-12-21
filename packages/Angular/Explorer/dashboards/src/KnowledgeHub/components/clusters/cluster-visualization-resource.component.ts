@@ -12,8 +12,8 @@
 
 import { Component, ChangeDetectorRef, OnDestroy, AfterViewInit, inject, ViewChild, Input, Output, EventEmitter } from '@angular/core';
 import { Subject } from 'rxjs';
-import { CompositeKey, Metadata, EntityFieldInfo } from '@memberjunction/core';
-import { ResourceData, UserInfoEngine, MJUserSettingEntity, KnowledgeHubMetadataEngine } from '@memberjunction/core-entities';
+import { CompositeKey, Metadata, EntityFieldInfo, HasVectorStore, PickPreferredEntityDocument } from '@memberjunction/core';
+import { ResourceData, UserInfoEngine, MJEntityDocumentEntity, MJUserSettingEntity, KnowledgeHubMetadataEngine } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService, ActivityService } from '@memberjunction/ng-shared';
 import { GraphQLDataProvider, GraphQLAIClient } from '@memberjunction/graphql-dataprovider';
@@ -631,21 +631,18 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
             const engine = KnowledgeHubMetadataEngine.Instance;
             await engine.Config(false);
 
-            const entityNames = engine.GetEntitiesWithDocuments();
+            // Only documents whose vectors can be fetched: any other leads to a run that finds nothing.
+            const documents = engine.GetVectorBackedEntityDocuments()
+                .map(d => ({ ID: d.ID, Name: d.Name, EntityName: d.Entity ?? '' }))
+                .filter(d => d.EntityName);
+            const entityNames = [...new Set(documents.map(d => d.EntityName))].sort();
             if (entityNames.length > 0) {
                 this.EntityOptions = entityNames.map(name => ({ Name: name }));
             }
 
             // Build the cross-entity document list that powers the multi-entity
             // source selector (each option tagged with its owning entity).
-            const allDocs: ClusterConfigPanelEntityDocOption[] = [];
-            for (const name of entityNames) {
-                const docs = engine.GetEntityDocumentsForEntity(name).filter(d => d.Status === 'Active');
-                for (const d of docs) {
-                    allDocs.push({ ID: d.ID, Name: d.Name, EntityName: name });
-                }
-            }
-            this.AllEntityDocOptions = allDocs;
+            this.AllEntityDocOptions = documents.sort((a, b) => a.EntityName.localeCompare(b.EntityName));
 
             // Set default entity if config is blank
             if (this.EntityOptions.length > 0 && !this.ActiveConfig.EntityName) {
@@ -660,6 +657,12 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
         this.cdr.detectChanges();
     }
 
+    /** The entity's active documents whose vectors can be fetched. */
+    private clusterableDocuments(entityName: string): MJEntityDocumentEntity[] {
+        return KnowledgeHubMetadataEngine.Instance.GetEntityDocumentsForEntity(entityName)
+            .filter(d => d.Status === 'Active' && HasVectorStore(d));
+    }
+
     /** Update entity document options when the selected entity changes */
     private updateEntityDocOptions(entityName: string): void {
         if (!entityName) {
@@ -667,17 +670,16 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
             return;
         }
 
-        const engine = KnowledgeHubMetadataEngine.Instance;
-        const docs = engine.GetEntityDocumentsForEntity(entityName)
-            .filter(d => d.Status === 'Active');
+        const docs = this.clusterableDocuments(entityName);
 
         this.EntityDocOptions = docs.map(d => ({ ID: d.ID, Name: d.Name }));
 
-        // Auto-select the first doc (or clear if none)
-        if (docs.length > 0 && !this.ActiveConfig.EntityDocumentID) {
-            this.ActiveConfig.EntityDocumentID = docs[0].ID;
-        } else if (docs.length === 0) {
+        // Auto-select the entity's preferred document (or clear if none)
+        const preferred = PickPreferredEntityDocument(docs);
+        if (!preferred) {
             this.ActiveConfig.EntityDocumentID = '';
+        } else if (!this.ActiveConfig.EntityDocumentID) {
+            this.ActiveConfig.EntityDocumentID = preferred.ID;
         }
     }
 
@@ -758,9 +760,8 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
         if (config.EntityDocumentID) {
             return [config.EntityDocumentID];
         }
-        const engine = KnowledgeHubMetadataEngine.Instance;
-        const docs = engine.GetEntityDocumentsForEntity(config.EntityName).filter(d => d.Status === 'Active');
-        return docs.length > 0 ? [docs[0].ID] : [];
+        const preferred = PickPreferredEntityDocument(this.clusterableDocuments(config.EntityName));
+        return preferred ? [preferred.ID] : [];
     }
 
     /** Parse the JSON metadata string from the vector DB into a record */

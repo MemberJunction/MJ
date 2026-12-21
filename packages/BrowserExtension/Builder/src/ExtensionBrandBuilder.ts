@@ -1304,7 +1304,16 @@ export class ExtensionBrandBuilder {
     return;
   }
 
+  // Idempotency guard: prevent duplicate onMessage listeners / double-clicks when
+  // manifest content_scripts and chrome.scripting.executeScript both inject this file.
   const BRAND_SLUG = ${JSON.stringify(profile.BrandSlug)};
+  const GUARD_KEY = '__MJ_EXT_CONTENT_SCRIPT_LOADED__';
+  if (typeof window !== 'undefined' && window[GUARD_KEY] === BRAND_SLUG) {
+    return;
+  }
+  if (typeof window !== 'undefined') {
+    window[GUARD_KEY] = BRAND_SLUG;
+  }
   const EXTENSION_VERSION = ${JSON.stringify(profile.Version)};
   const ASSISTANT_NAME = ${JSON.stringify(profile.AssistantDisplayName)};
   const REDACTED_SENTINEL = ${JSON.stringify(REDACTED_SENTINEL)};
@@ -1421,14 +1430,41 @@ ${this.buildExternallyConnectableMatcherSource()}
     return false;
   }
 
+  function isElementRenderedVisible(el) {
+    if (!el || el.hidden) return false;
+    if (typeof el.getAttribute === 'function' && el.getAttribute('aria-hidden') === 'true') return false;
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+        return false;
+      }
+    }
+    if (typeof el.getBoundingClientRect === 'function') {
+      const rect = el.getBoundingClientRect();
+      // Treat non-zero boxes as visible; preserve visibility in layout-less DOMs (e.g. jsdom) when no ancestor hides it
+      if (rect && rect.width === 0 && rect.height === 0) {
+        let cur = el;
+        while (cur && cur !== document.documentElement) {
+          if (cur.hidden) return false;
+          if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+            const st = window.getComputedStyle(cur);
+            if (st.display === 'none' || st.visibility === 'hidden') return false;
+          }
+          cur = cur.parentElement;
+        }
+      }
+    }
+    return true;
+  }
+
   function isCurrentPageAuthOrMfa() {
     const currentUrl = window.location ? window.location.href : '';
-    const hasPasswordInput = document.querySelectorAll(
+    const hasPasswordInput = Array.from(document.querySelectorAll(
       'input[type="password"], input[autocomplete~="current-password"], input[autocomplete~="new-password"], textarea[autocomplete~="current-password"], textarea[autocomplete~="new-password"]'
-    ).length > 0;
-    const hasOtpInput = document.querySelectorAll(
+    )).some(isElementRenderedVisible);
+    const hasOtpInput = Array.from(document.querySelectorAll(
       'input[autocomplete~="one-time-code"], textarea[autocomplete~="one-time-code"]'
-    ).length > 0;
+    )).some(isElementRenderedVisible);
     return hasPasswordInput || hasOtpInput || matchesChallengeRoute(currentUrl, document.title || '');
   }
 

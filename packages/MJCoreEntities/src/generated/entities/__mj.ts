@@ -12631,6 +12631,19 @@ each time the agent processes a prompt step.
     }
 
     /**
+    * * Field Name: TotalThinkingTokensUsed
+    * * Display Name: Total Thinking Tokens Used
+    * * SQL Data Type: int
+    * * Description: Total thinking/reasoning tokens used across this agent run, summed from child prompt runs' TokensThinkingRollup and sub-agent runs' TotalThinkingTokensUsed. Subset of TotalCompletionTokensUsed — NOT added on top of TotalCompletionTokensUsed or TotalTokensUsed, and cost is unchanged. NULL if no child run reported thinking tokens separately.
+    */
+    get TotalThinkingTokensUsed(): number | null {
+        return this.Get('TotalThinkingTokensUsed');
+    }
+    set TotalThinkingTokensUsed(value: number | null) {
+        this.Set('TotalThinkingTokensUsed', value);
+    }
+
+    /**
     * * Field Name: Agent
     * * Display Name: Agent Name
     * * SQL Data Type: nvarchar(255)
@@ -24182,6 +24195,18 @@ export interface MJAIModelTypeEntity_RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: MJAIModelTypeEntity_RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: MJAIModelTypeEntity_RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: MJAIModelTypeEntity_RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
@@ -24979,6 +25004,18 @@ export interface MJAIModelVendorEntity_RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: MJAIModelVendorEntity_RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: MJAIModelVendorEntity_RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: MJAIModelVendorEntity_RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
@@ -25968,6 +26005,18 @@ export interface MJAIModelEntity_RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: MJAIModelEntity_RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: MJAIModelEntity_RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: MJAIModelEntity_RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
@@ -27683,6 +27732,18 @@ export interface MJAIPromptModelEntity_RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: MJAIPromptModelEntity_RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: MJAIPromptModelEntity_RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: MJAIPromptModelEntity_RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
@@ -30031,6 +30092,32 @@ export class MJAIPromptRunEntity extends BaseEntity<MJAIPromptRunEntityType> {
     }
 
     /**
+    * * Field Name: TokensThinking
+    * * Display Name: Tokens Thinking
+    * * SQL Data Type: int
+    * * Description: Number of completion tokens spent on internal thinking/reasoning for this prompt run, as reported by the AI provider (e.g. Gemini/Vertex thoughtsTokenCount, OpenAI/compatible reasoning_tokens, Anthropic/Bedrock usage.output_tokens_details.thinking_tokens). Subset of TokensCompletion — NOT added on top of TokensCompletion or TokensUsed, and cost is unchanged. NULL if the provider did not report thinking tokens separately.
+    */
+    get TokensThinking(): number | null {
+        return this.Get('TokensThinking');
+    }
+    set TokensThinking(value: number | null) {
+        this.Set('TokensThinking', value);
+    }
+
+    /**
+    * * Field Name: TokensThinkingRollup
+    * * Display Name: Tokens Thinking Rollup
+    * * SQL Data Type: int
+    * * Description: Rollup of TokensThinking across this prompt run and all of its descendant prompt runs (e.g. individual attempts behind a parallel / multi-attempt / failover consolidation). For a leaf run this equals TokensThinking. Subset of TokensCompletionRollup. NULL if no run in the subtree reported thinking tokens separately.
+    */
+    get TokensThinkingRollup(): number | null {
+        return this.Get('TokensThinkingRollup');
+    }
+    set TokensThinkingRollup(value: number | null) {
+        this.Set('TokensThinkingRollup', value);
+    }
+
+    /**
     * * Field Name: Prompt
     * * Display Name: Prompt
     * * SQL Data Type: nvarchar(255)
@@ -30619,6 +30706,18 @@ export interface MJAIPromptEntity_RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: MJAIPromptEntity_RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: MJAIPromptEntity_RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: MJAIPromptEntity_RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
@@ -34241,6 +34340,18 @@ export interface MJAIVendorEntity_RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: MJAIVendorEntity_RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: MJAIVendorEntity_RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: MJAIVendorEntity_RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
@@ -42907,11 +43018,38 @@ export type MJArtifactVersionEntity_ArtifactVersionConfigurationValue =
   | MJArtifactVersionEntity_ArtifactVersionConfigurationValue[]
   | { [key: string]: MJArtifactVersionEntity_ArtifactVersionConfigurationValue };
 
+/**
+ * Metadata persisted inside `MJ: Artifact Versions.Configuration.sourceArchive` so exports can
+ * retrieve the original Office/ODF archive bytes and run lossless `Patch*Bytes` round-trip patching.
+ */
+export type MJArtifactVersionEntity_ISourceArchiveParagraphNodeMapEntry = {
+  OriginalIndex: number;
+  XmlNodeID?: string;
+  Kind: 'p' | 'h' | 'tbl';
+  HeadingLevel?: number;
+  BaselineText: string;
+  MarkdownText: string;
+};
+
+export type MJArtifactVersionEntity_ISourceArchiveMetadata = {
+  Format: 'docx' | 'xlsx' | 'pptx' | 'odt' | 'ods' | 'odp' | 'md' | 'csv';
+  OriginalFileName: string;
+  MimeType: string;
+  SizeBytes: number;
+  Sha256: string;
+  FileID?: string;
+  InlineBase64?: string;
+  PreservedParts?: string[];
+  ParagraphNodeMap?: MJArtifactVersionEntity_ISourceArchiveParagraphNodeMapEntry[];
+  ImportedAt: string;
+};
+
 export interface MJArtifactVersionEntity_IArtifactVersionConfiguration {
   previewSnapshot?: MJArtifactVersionEntity_IArtifactPreviewSnapshot;
   thumbnailDataUrl?: string;
   connectedDriveLink?: MJArtifactVersionEntity_IConnectedDriveLinkMetadata;
   guestShareLinks?: MJArtifactVersionEntity_IGuestShareLinkRecord[];
+  sourceArchive?: MJArtifactVersionEntity_ISourceArchiveMetadata;
   [key: string]: MJArtifactVersionEntity_ArtifactVersionConfigurationValue;
 }
 

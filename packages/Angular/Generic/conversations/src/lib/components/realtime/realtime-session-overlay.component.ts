@@ -33,6 +33,7 @@ import {
 import { MJAlertComponent, MJButtonDirective, MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective } from '@memberjunction/ng-ui-components';
 import { FLOATING_CALL_HOST } from '../overlay/floating-call-host';
 import { RealtimeSessionService } from '../../services/realtime-session.service';
+import { RealtimeDesktopControlService } from '../../services/realtime-desktop-control.service';
 import { RealtimeTabControlService } from '../../services/realtime-tab-control.service';
 import { ParsedDelegationArtifact } from '@memberjunction/realtime-runtime';
 import { BuildReviewThreadItems, RealtimeSessionReview, RealtimeSessionReviewTurn } from '../../services/realtime-session-review.service';
@@ -44,7 +45,7 @@ import { RealtimeComposerComponent } from './realtime-composer.component';
 import { RealtimeSurfaceTabsComponent, RealtimeChannelSlot } from './realtime-surface-tabs.component';
 import { RealtimeSurfaceStageModel } from './realtime-surface-stage.model';
 import { AgentOrbStateFor, RealtimeAgentOrbComponent, type RealtimeAgentOrbState } from './realtime-agent-orb.component';
-import { IsNarrowRealtimeViewport, REALTIME_SCREEN_SHARE_CHANNEL_NAME, RealtimeScreenShareChannel } from './capture/realtime-capture-channel';
+import { IsNarrowRealtimeViewport, REALTIME_SCREEN_SHARE_CHANNEL_NAME, RealtimeCaptureChannel, RealtimeScreenShareChannel } from './capture/realtime-capture-channel';
 import { RealtimeCameraCheckCardComponent } from './capture/realtime-camera-check-card.component';
 import { SURFACE_PIP_PREF_KEY, SURFACE_PLACEMENT_PREF_KEY } from './realtime-surface-placement-prefs';
 import { RealtimeChannelPaneComponent } from './channels/realtime-channel-pane.component';
@@ -571,6 +572,8 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   public PreviewOpened = false;
 
   public readonly TabControl = inject(RealtimeTabControlService);
+  public readonly DesktopControl = inject(RealtimeDesktopControlService);
+  public EndingCall = false;
   private cdr = inject(ChangeDetectorRef);
 
   /**
@@ -989,6 +992,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
 
   private subs: Subscription[] = [];
   private readonly cardsChannelSubs = new Map<RealtimeCardsChannel, Subscription>();
+  private readonly captureChannelSubs = new Map<RealtimeCaptureChannel, Subscription>();
   private inFlightClientTools: readonly string[] = [];
   private thinkingStartedAtMs: number | null = null;
 
@@ -1162,6 +1166,22 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   }
 
   /**
+   * True when any active capture channel (`ScreenShare` or `Camera`) has a standing user consent
+   * prompt (`Status === 'asked'`), so a compact floating call card expands to show the PiP prompt.
+   */
+  public get HasPendingCapturePrompt(): boolean {
+    if (this.IsReviewing || this.Ui.surfaceOnly) {
+      return false;
+    }
+    for (const channel of this.captureChannelSubs.keys()) {
+      if (channel.Model.View.Status === 'asked') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * The composer's Camera button. The session starts or stops the camera; its channel's box shows it, or why it could not
    * start.
    */
@@ -1222,6 +1242,29 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
       const host: HTMLElement = this.hostRef.nativeElement;
       host.querySelector<HTMLButtonElement>(minimized ? '.share-preview-restore' : '.share-preview-minimize')?.focus({ preventScroll: true });
     }, { injector: this.injector });
+  }
+
+  /** Pending agent screen-share ask so compact/floating call bubbles always display it even if ScreenShare is in a tab. */
+  public get PendingScreenShareAsk(): { Channel: RealtimeScreenShareChannel; Reason: string | null } | null {
+    if (this.IsReviewing || this.Ui.surfaceOnly || this.CaptureStates.Screen.Status === 'on' || this.CaptureStates.Screen.Status === 'starting') {
+      return null;
+    }
+    const channel = this.SurfaceStage.PluginFor(REALTIME_SCREEN_SHARE_CHANNEL_NAME);
+    if (!(channel instanceof RealtimeScreenShareChannel) || channel.Model.View.Status !== 'asked') {
+      return null;
+    }
+    return { Channel: channel, Reason: channel.Model.View.Reason };
+  }
+
+  /** User accepted the floating screen-share prompt. */
+  public OnApproveScreenShareAsk(): void {
+    this.OnShareRequested({ Kind: 'display' });
+  }
+
+  /** User dismissed the floating screen-share prompt. */
+  public OnDeclineScreenShareAsk(): void {
+    this.PendingScreenShareAsk?.Channel.Model.Decline();
+    this.cdr.markForCheck();
   }
 
   /** Stop sharing from the source chip, minimized preview or composer. */
@@ -2089,9 +2132,19 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
 
   /** App-bar / strip End: tear the session down, then notify the host. */
   public async OnEndCall(): Promise<void> {
+    if (this.EndingCall) {
+      return;
+    }
+    this.EndingCall = true;
+    this.cdr.markForCheck();
     this.ControlInvoked.emit('end');
-    await this.realtime.EndRealtimeSession();
-    this.Ended.emit();
+    try {
+      await this.realtime.EndRealtimeSession();
+      this.Ended.emit();
+    } finally {
+      this.EndingCall = false;
+      this.cdr.markForCheck();
+    }
   }
 
   /** Maps the realtime state onto the hero orb's `data-state` (active turn-states only). */
@@ -2231,6 +2284,10 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
       sub.unsubscribe();
     }
     this.cardsChannelSubs.clear();
+    for (const sub of this.captureChannelSubs.values()) {
+      sub.unsubscribe();
+    }
+    this.captureChannelSubs.clear();
     this.disposeReviewModels();
     this.State.Detach();
   }
@@ -2307,8 +2364,38 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   private onActiveChannelsChanged(channels: BaseRealtimeChannelClient[]): void {
     this.SurfaceStage.KeepOnly(channels);
     this.syncCardsChannelSubscriptions(channels);
+    this.syncCaptureChannelSubscriptions(channels);
     this.recomputeUi();
     this.registerChannelTabs(channels);
+  }
+
+  /** Subscribes to capture-channel view status transitions so consent prompts expand/collapse compact calls promptly. */
+  private syncCaptureChannelSubscriptions(channels: BaseRealtimeChannelClient[]): void {
+    const liveCaptureChannels = new Set<RealtimeCaptureChannel>();
+    for (const ch of channels) {
+      if (ch instanceof RealtimeCaptureChannel) {
+        liveCaptureChannels.add(ch);
+        if (!this.captureChannelSubs.has(ch)) {
+          let previousStatus = ch.Model.View.Status;
+          this.captureChannelSubs.set(
+            ch,
+            ch.Model.View$.subscribe((view) => {
+              if (view.Status === previousStatus) {
+                return;
+              }
+              previousStatus = view.Status;
+              this.ngZone.run(() => this.cdr.markForCheck());
+            })
+          );
+        }
+      }
+    }
+    for (const [ch, sub] of this.captureChannelSubs) {
+      if (!liveCaptureChannels.has(ch)) {
+        sub.unsubscribe();
+        this.captureChannelSubs.delete(ch);
+      }
+    }
   }
 
   /** Subscribes to router-free card navigation/action events from any active `RealtimeCardsChannel`. */

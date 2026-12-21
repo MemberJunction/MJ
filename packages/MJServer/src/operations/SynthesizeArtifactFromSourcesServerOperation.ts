@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
-import { BaseLLM, ChatMessageRole, ChatParams, GetAIAPIKey } from '@memberjunction/ai';
 import { AgentRunner } from '@memberjunction/ai-agents';
-import type { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
+import { AIPromptParams, type MJAIAgentEntityExtended, type MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIAgentPermissionHelper, AIEngineBase } from '@memberjunction/ai-engine-base';
+import { AIPromptRunner } from '@memberjunction/ai-prompts';
+import { AIEngine } from '@memberjunction/aiengine';
+import { TemplateEngineServer } from '@memberjunction/templates';
 import {
     BaseRemotableOperation,
     IMetadataProvider,
@@ -13,11 +15,14 @@ import {
     UserInfo,
 } from '@memberjunction/core';
 import {
+    ARTIFACT_SYNTHESIS_PROMPT_CATEGORY,
+    ARTIFACT_SYNTHESIS_PROMPT_NAME,
     ARTIFACT_SYNTHESIZE_FROM_SOURCES_KEY,
     ArtifactMetadataEngine,
     ArtifactPermissionEngine,
     ArtifactSynthesisEngine,
     ArtifactSynthesisSourceInput,
+    ArtifactSynthesisTargetKind,
     BuildArtifactVersionConfigurationWithPreview,
     MJArtifactEntity,
     MJArtifactVersionEntity,
@@ -27,7 +32,7 @@ import {
     SynthesizeArtifactFromSourcesOperation,
     SynthesizeArtifactFromSourcesOutput,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 
 const GLOBAL_KEY_SYNTHESIS_SCOPE_CACHE = '__MJ_SYNTHESIS_RESOLVED_SCOPE_CACHE__';
 
@@ -190,21 +195,20 @@ export class SynthesizeArtifactFromSourcesServerOperation extends SynthesizeArti
         let resolvedAgentName: string | null = null;
 
         const trimmedAgentHandle = (input.AgentHandle ?? '').trim().replace(/^@+/, '').trim();
+        const hasLiveCharts = linkCharts && availableCharts.length > 0;
         if (trimmedAgentHandle) {
             const agent = await this.resolveAgentByHandle(trimmedAgentHandle, provider, user);
+            const systemPrompt = await this.renderSynthesisSystemPrompt(normalizedKind, hasLiveCharts, provider, user);
             const agentRunner = new AgentRunner(provider);
+            const conversationMessages: Array<{ role: 'system' | 'user'; content: string }> = systemPrompt
+                ? [
+                      { role: 'system', content: systemPrompt },
+                      { role: 'user', content: prompts.UserPrompt },
+                  ]
+                : [{ role: 'user', content: prompts.UserPrompt }];
             const runRes = await agentRunner.RunAgent<string>({
                 agent,
-                conversationMessages: [
-                    {
-                        role: 'system',
-                        content: prompts.SystemPrompt,
-                    },
-                    {
-                        role: 'user',
-                        content: prompts.UserPrompt,
-                    },
-                ],
+                conversationMessages,
                 contextUser: user,
             });
             if (!runRes.success) {
@@ -222,7 +226,13 @@ export class SynthesizeArtifactFromSourcesServerOperation extends SynthesizeArti
                       ? JSON.stringify(runRes.payload)
                       : '';
         } else {
-            rawModelOutput = await this.runDirectSynthesisLlm(prompts.SystemPrompt, prompts.UserPrompt, provider, user);
+            rawModelOutput = await this.runDirectSynthesisLlm(
+                normalizedKind,
+                hasLiveCharts,
+                prompts.UserPrompt,
+                provider,
+                user,
+            );
         }
 
         let normalized = rawModelOutput
@@ -542,53 +552,90 @@ export class SynthesizeArtifactFromSourcesServerOperation extends SynthesizeArti
         return { Sources: sources, EnvironmentID: firstEnvironmentId };
     }
 
+    private async loadSynthesisPromptEntity(
+        provider: IMetadataProvider,
+        user: UserInfo,
+    ): Promise<MJAIPromptEntityExtended | null> {
+        await AIEngine.Instance.Config(false, user, provider);
+        const promptEntity = (AIEngine.Instance.Prompts ?? []).find(
+            (p) => p.Name === ARTIFACT_SYNTHESIS_PROMPT_NAME && p.Category === ARTIFACT_SYNTHESIS_PROMPT_CATEGORY,
+        );
+        if (!promptEntity) {
+            LogError(
+                `SynthesizeArtifactFromSourcesServerOperation: governed AI prompt '${ARTIFACT_SYNTHESIS_PROMPT_NAME}' (${ARTIFACT_SYNTHESIS_PROMPT_CATEGORY}) was not found.`,
+            );
+            return null;
+        }
+        return promptEntity;
+    }
+
+    private async renderSynthesisSystemPrompt(
+        targetKind: ArtifactSynthesisTargetKind,
+        hasLiveCharts: boolean,
+        provider: IMetadataProvider,
+        user: UserInfo,
+    ): Promise<string> {
+        const promptEntity = await this.loadSynthesisPromptEntity(provider, user);
+        if (!promptEntity) {
+            return '';
+        }
+        const templateText = promptEntity.TemplateText ?? '';
+        if (!templateText.trim()) {
+            return '';
+        }
+        const renderResult = await TemplateEngineServer.Instance.RenderTemplateSimple(
+            templateText,
+            { targetKind, hasLiveCharts },
+            { autoescape: false, ContextUser: user },
+        );
+        if (!renderResult.Success) {
+            LogError(
+                `SynthesizeArtifactFromSourcesServerOperation: failed to render '${ARTIFACT_SYNTHESIS_PROMPT_NAME}' template: ${renderResult.Message ?? 'unknown error'}`,
+            );
+            return '';
+        }
+        return (renderResult.Output ?? '').trim();
+    }
+
     private async runDirectSynthesisLlm(
-        systemPrompt: string,
+        targetKind: ArtifactSynthesisTargetKind,
+        hasLiveCharts: boolean,
         userPrompt: string,
         provider: IMetadataProvider,
         user: UserInfo,
     ): Promise<string> {
         try {
-            const aiEngine = AIEngineBase.GetProviderInstance<AIEngineBase>(provider, AIEngineBase) as AIEngineBase;
-            await aiEngine.Config(false, user, provider);
-            const activeModels = (aiEngine.Models ?? []).filter(
-                (m) => m.AIModelType?.trim().toLowerCase() === 'llm' && m.IsActive && m.DriverClass,
-            );
-            const keyReadyModels = activeModels.filter((m) => {
-                try {
-                    const key = GetAIAPIKey(m.DriverClass);
-                    return Boolean(key && key.trim().length > 0);
-                } catch {
-                    return false;
-                }
-            });
-            if (keyReadyModels.length === 0) {
-                return '';
-            }
-            const model =
-                keyReadyModels.find((m) => m.DriverClass === 'OpenAILLM') ||
-                keyReadyModels.find((m) => m.DriverClass === 'AnthropicLLM') ||
-                keyReadyModels.find((m) => m.DriverClass === 'GeminiLLM') ||
-                keyReadyModels[0];
-
-            const apiKey = GetAIAPIKey(model.DriverClass);
-            const llm = MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(
-                BaseLLM,
-                model.DriverClass,
-                apiKey,
-            );
-            if (!llm) {
+            const promptEntity = await this.loadSynthesisPromptEntity(provider, user);
+            if (!promptEntity) {
                 return '';
             }
 
-            const chatParams = new ChatParams();
-            chatParams.model = model.APIName;
-            chatParams.messages = [
-                { role: ChatMessageRole.system, content: systemPrompt },
-                { role: ChatMessageRole.user, content: userPrompt },
-            ];
-            const result = await llm.ChatCompletion(chatParams);
-            return result?.data?.choices?.[0]?.message?.content?.trim() ?? '';
+            const params = new AIPromptParams();
+            params.prompt = promptEntity;
+            params.contextUser = user;
+            params.data = { targetKind, hasLiveCharts };
+            params.conversationMessages = [{ role: 'user', content: userPrompt }];
+            params.templateMessageRole = 'system';
+            params.templateAutoescape = false;
+
+            const result = await new AIPromptRunner().ExecutePrompt(params);
+            if (!result.success) {
+                LogError(
+                    `SynthesizeArtifactFromSourcesServerOperation.runDirectSynthesisLlm warning (falling back to deterministic synthesis): ${
+                        result.errorMessage || 'Governed AI prompt execution failed.'
+                    }`,
+                );
+                return '';
+            }
+            if (typeof result.rawResult === 'string' && result.rawResult.trim()) {
+                return result.rawResult.trim();
+            }
+            if (result.result != null) {
+                return typeof result.result === 'string'
+                    ? result.result.trim()
+                    : JSON.stringify(result.result);
+            }
+            return '';
         } catch (err) {
             LogError(
                 `SynthesizeArtifactFromSourcesServerOperation.runDirectSynthesisLlm warning (falling back to deterministic synthesis): ${

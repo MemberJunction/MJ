@@ -156,3 +156,9 @@ to remove pipeline-inferred evidence without leaving edgeless approved concepts 
 answers a question: search over chunks, against navigation by outline. It runs offline, with no model, and
 takes any retriever that implements `IDocumentRetriever`. See its
 [README](src/evaluation/document-retrieval/README.md) for the metrics, the baselines and the measured numbers.
+
+## Related Guides
+
+- [Content Pipeline Guide](../../../guides/CONTENT_PIPELINE_GUIDE.md)
+- [Content Autotagging Guide](../../../guides/CONTENT_AUTOTAGGING_GUIDE.md)
+- [Content Segmentation Guide](../../../guides/CONTENT_SEGMENTATION_GUIDE.md)
