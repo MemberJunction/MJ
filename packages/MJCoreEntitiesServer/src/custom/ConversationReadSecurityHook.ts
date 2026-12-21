@@ -1,0 +1,327 @@
+import {
+    BaseEntity,
+    GetDataHooks,
+    GetSystemUserLookup,
+    IMetadataProvider,
+    LogError,
+    Metadata,
+    PostRunViewHook,
+    PreRunViewHook,
+    RegisterDataHook,
+    RegisterEntityScopedPostRunViewHook,
+    RunView,
+    RunViewParams,
+    RunViewResult,
+    UserInfo
+} from '@memberjunction/core';
+import { EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { ResourcePermissionEngine, UserHoldsConversationDeleteRole, ViewInfo } from '@memberjunction/core-entities';
+
+/** `MJ: Resource Types.ID` for conversations. */
+const CONVERSATIONS_RESOURCE_TYPE_ID = '81D4BC3D-9FEB-EF11-B01A-286B35C04427';
+
+/** Params of this module's own reads, which the hooks leave alone. */
+const INTERNAL_SECURITY_QUERY_PARAMS = new WeakSet<object>();
+
+/** The entities the read check filters, by their metadata names. */
+export const CONVERSATION_READ_PROTECTED_ENTITIES: readonly string[] = ['MJ: Conversations', 'MJ: Conversation Details'];
+
+/** The column each entity's rows must carry for the read check to place them. */
+const READ_CHECK_KEY_FIELD: Readonly<Record<string, string>> = {
+    'MJ: Conversations': 'ID',
+    'MJ: Conversation Details': 'ConversationID'
+};
+
+interface ConversationRow {
+    ID?: string;
+    UserID?: string | null;
+}
+
+interface ConversationDetailRow {
+    ID?: string;
+    ConversationID?: string | null;
+}
+
+/**
+ * The entity name `params` names: `EntityName`, else the `ViewEntity`'s entity, else the entity of the stored view
+ * named by `ViewID` / `ViewName`. Empty when there is none.
+ */
+async function resolveRawTargetEntityName(params: RunViewParams, contextUser: UserInfo): Promise<string> {
+    if (typeof params.EntityName === 'string' && params.EntityName.trim().length > 0) {
+        return params.EntityName.trim();
+    }
+    let view = params.ViewEntity;
+    if (!view && params.ViewID) {
+        view = await ViewInfo.GetViewEntity(params.ViewID, contextUser);
+    } else if (!view && params.ViewName) {
+        view = await ViewInfo.GetViewEntityByName(params.ViewName, contextUser);
+    }
+    const viewEntityName = view?.Get('Entity');
+    return typeof viewEntityName === 'string' ? viewEntityName.trim() : '';
+}
+
+/**
+ * The metadata name of the entity `params` targets, so a differently cased name, or a run that names only a stored
+ * view, is matched like the canonical name. Throws when a named view cannot be resolved.
+ */
+async function resolveTargetEntityName(params: RunViewParams, provider: IMetadataProvider, contextUser: UserInfo): Promise<string> {
+    const raw = await resolveRawTargetEntityName(params, contextUser);
+    if (!raw) {
+        return '';
+    }
+    return provider.EntityByName?.(raw)?.Name ?? raw;
+}
+
+/** The server's metadata provider; data hooks are not handed one. */
+function serverProvider(): IMetadataProvider | null {
+    return Metadata.Provider ?? null; // global-provider-ok: data hooks receive no provider on this line
+}
+
+function readRowField(row: unknown, fieldName: string): unknown {
+    if (!row || typeof row !== 'object') {
+        return undefined;
+    }
+    if (row instanceof BaseEntity) {
+        return row.Get(fieldName);
+    }
+    return (row as Record<string, unknown>)[fieldName];
+}
+
+function hasOwnOrEntityField(row: unknown, fieldName: string): boolean {
+    if (!row || typeof row !== 'object') {
+        return false;
+    }
+    return row instanceof BaseEntity || Object.prototype.hasOwnProperty.call(row, fieldName);
+}
+
+function readRowId(row: unknown, fieldName: string): string {
+    return String(readRowField(row, fieldName) ?? '').trim();
+}
+
+/** The MJ system user from the lookup the server registers, or null when none is registered. */
+async function systemUser(provider: IMetadataProvider): Promise<UserInfo | null> {
+    return (await GetSystemUserLookup()?.(provider)) ?? null;
+}
+
+/** Whether the read check applies to `user`: named users other than the system user, outside the Developer and Integration roles. */
+async function readCheckAppliesTo(user: UserInfo, provider: IMetadataProvider): Promise<boolean> {
+    if (user.IsMagicLinkAnonymous || UserHoldsConversationDeleteRole(user)) {
+        return false;
+    }
+    const system = await systemUser(provider);
+    return !(system && UUIDsEqual(system.ID, user.ID));
+}
+
+/**
+ * Server-side `PostRunView` data hook: a run of `MJ: Conversations` returns only the conversations `contextUser` may
+ * read, and a run of `MJ: Conversation Details` only the messages of those conversations. A user may read the
+ * conversations they own and the ones shared with them, directly or through a role: the conversations the
+ * conversation list shows them. Applies to named users other than the system user, outside the Developer and
+ * Integration roles ({@link UserHoldsConversationDeleteRole}); not to anonymous visitors.
+ *
+ * A check that cannot finish returns no rows. Never mutates `results.Results` in place (safe with frozen cache
+ * entries); returns a replacement `RunViewResult` whenever rows are filtered out.
+ */
+export const ConversationReadPostRunViewHook: PostRunViewHook = async (
+    params: RunViewParams,
+    results: RunViewResult,
+    contextUser: UserInfo | undefined
+): Promise<RunViewResult> => {
+    if (!results?.Success || !Array.isArray(results.Results) || results.Results.length === 0 || !contextUser || INTERNAL_SECURITY_QUERY_PARAMS.has(params)) {
+        return results;
+    }
+    const provider = serverProvider();
+    if (!provider || provider.ProviderType !== 'Database' || !(await readCheckAppliesTo(contextUser, provider))) {
+        return results;
+    }
+    let entityName = '';
+    try {
+        entityName = await resolveTargetEntityName(params, provider, contextUser);
+        if (entityName === 'MJ: Conversations') {
+            return await filterConversations(provider, contextUser, results);
+        }
+        if (entityName === 'MJ: Conversation Details') {
+            return await filterConversationDetails(provider, contextUser, results);
+        }
+        return results;
+    } catch (error) {
+        // A check that cannot finish returns no rows rather than unchecked ones.
+        LogError(`ConversationReadPostRunViewHook failed on ${entityName || 'a view'}: ${error instanceof Error ? error.message : String(error)}`);
+        return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
+    }
+};
+
+/**
+ * Server-side `PreRunView` data hook: when a run of `MJ: Conversations` or `MJ: Conversation Details` that the read
+ * check applies to asks for a narrow `Fields` list, adds the column the check needs to place each row (`ID`, or
+ * `ConversationID` for messages).
+ */
+export const ConversationReadFieldsPreRunViewHook: PreRunViewHook = async (
+    params: RunViewParams,
+    contextUser: UserInfo | undefined
+): Promise<RunViewParams> => {
+    if (!contextUser || INTERNAL_SECURITY_QUERY_PARAMS.has(params) || !Array.isArray(params.Fields) || params.Fields.length === 0) {
+        return params;
+    }
+    const provider = serverProvider();
+    if (!provider || provider.ProviderType !== 'Database' || !(await readCheckAppliesTo(contextUser, provider))) {
+        return params;
+    }
+    let entityName: string;
+    try {
+        entityName = await resolveTargetEntityName(params, provider, contextUser);
+    } catch {
+        return params; // the PostRunView hook returns no rows for a view it cannot place
+    }
+    const keyField = READ_CHECK_KEY_FIELD[entityName];
+    if (!keyField || params.Fields.some((f) => f.trim().toLowerCase() === keyField.toLowerCase())) {
+        return params;
+    }
+    return { ...params, Fields: [...params.Fields, keyField] };
+};
+
+async function filterConversations(provider: IMetadataProvider, user: UserInfo, results: RunViewResult): Promise<RunViewResult> {
+    const rows = results.Results as unknown[];
+    // Rows a narrow `Fields` list returned without `UserID` are checked against the stored row; one that cannot be
+    // found is dropped.
+    const unplacedIds = rows.filter((row) => !hasOwnOrEntityField(row, 'UserID')).map((row) => readRowId(row, 'ID')).filter(Boolean);
+    const storedOwners = new Map<string, string | null>();
+    for (const stored of await readByIdsAsSystemUser<ConversationRow>(provider, user, 'MJ: Conversations', ['ID', 'UserID'], unplacedIds)) {
+        if (stored.ID) {
+            storedOwners.set(NormalizeUUID(stored.ID), stored.UserID ?? null);
+        }
+    }
+    const candidates: ConversationRow[] = rows.map((row) => {
+        const id = readRowId(row, 'ID');
+        if (!id) {
+            return {};
+        }
+        if (hasOwnOrEntityField(row, 'UserID')) {
+            return { ID: id, UserID: readRowField(row, 'UserID') as string | null };
+        }
+        const key = NormalizeUUID(id);
+        return storedOwners.has(key) ? { ID: id, UserID: storedOwners.get(key) } : {};
+    });
+    const readable = await readableConversationIds(provider, user, candidates);
+    const kept = rows.filter((_row, index) => {
+        const id = candidates[index].ID;
+        return Boolean(id && readable.has(NormalizeUUID(id)));
+    });
+    return withRows(results, rows.length, kept);
+}
+
+async function filterConversationDetails(provider: IMetadataProvider, user: UserInfo, results: RunViewResult): Promise<RunViewResult> {
+    const rows = results.Results as unknown[];
+    const unplacedDetailIds = rows.filter((row) => !hasOwnOrEntityField(row, 'ConversationID')).map((row) => readRowId(row, 'ID')).filter(Boolean);
+    const conversationByDetail = new Map<string, string>();
+    for (const d of await readByIdsAsSystemUser<ConversationDetailRow>(provider, user, 'MJ: Conversation Details', ['ID', 'ConversationID'], unplacedDetailIds)) {
+        if (d.ID && d.ConversationID) {
+            conversationByDetail.set(NormalizeUUID(d.ID), d.ConversationID);
+        }
+    }
+    const conversationIds = rows.map((row) => {
+        const direct = readRowId(row, 'ConversationID');
+        return direct || conversationByDetail.get(NormalizeUUID(readRowId(row, 'ID'))) || '';
+    });
+    // A message is readable when its conversation is; a message whose conversation cannot be found is not.
+    const parents = await readByIdsAsSystemUser<ConversationRow>(provider, user, 'MJ: Conversations', ['ID', 'UserID'], conversationIds);
+    const readable = await readableConversationIds(provider, user, parents);
+    const kept = rows.filter((_row, index) => Boolean(conversationIds[index] && readable.has(NormalizeUUID(conversationIds[index]))));
+    return withRows(results, rows.length, kept);
+}
+
+/** `results` with only `kept`, or `results` itself when nothing was removed. */
+function withRows(results: RunViewResult, originalCount: number, kept: unknown[]): RunViewResult {
+    const removed = originalCount - kept.length;
+    if (removed === 0) {
+        return results;
+    }
+    return {
+        ...results,
+        Results: kept,
+        RowCount: kept.length,
+        TotalRowCount: Math.max(kept.length, (results.TotalRowCount ?? results.RowCount ?? originalCount) - removed)
+    };
+}
+
+/** Normalized IDs of the conversations in `rows` that `user` owns or that are shared with them, directly or through a role. */
+async function readableConversationIds(provider: IMetadataProvider, user: UserInfo, rows: readonly ConversationRow[]): Promise<Set<string>> {
+    const readable = new Set<string>();
+    const pending: string[] = [];
+    for (const row of rows) {
+        if (!row.ID) {
+            continue;
+        }
+        if (row.UserID && UUIDsEqual(row.UserID, user.ID)) {
+            readable.add(NormalizeUUID(row.ID));
+        } else {
+            pending.push(NormalizeUUID(row.ID));
+        }
+    }
+    if (pending.length === 0) {
+        return readable;
+    }
+    const engine = ResourcePermissionEngine.GetProviderInstance<ResourcePermissionEngine>(provider, ResourcePermissionEngine) as ResourcePermissionEngine;
+    await engine.Config(false, user);
+    const shared = new Set(engine.GetUserAvailableResources(user, CONVERSATIONS_RESOURCE_TYPE_ID).map((p) => NormalizeUUID(p.ResourceRecordID)));
+    for (const id of pending) {
+        if (shared.has(id)) {
+            readable.add(id);
+        }
+    }
+    return readable;
+}
+
+/** Largest number of IDs put into one internal read. */
+const IDS_PER_READ = 200;
+
+/**
+ * Reads `fields` of the `entityName` rows with these IDs as the system user (falling back to `contextUser`), in
+ * chunks of {@link IDS_PER_READ}, with no row cap. Throws when a read fails.
+ */
+async function readByIdsAsSystemUser<T>(
+    provider: IMetadataProvider,
+    contextUser: UserInfo,
+    entityName: 'MJ: Conversations' | 'MJ: Conversation Details',
+    fields: string[],
+    ids: readonly string[]
+): Promise<T[]> {
+    const unique = [...new Set(ids.map((id) => id.trim()).filter((id) => id.length > 0))];
+    if (unique.length === 0) {
+        return [];
+    }
+    const readAs = (await systemUser(provider)) ?? contextUser;
+    const rv = RunView.FromMetadataProvider(provider);
+    const rows: T[] = [];
+    for (let i = 0; i < unique.length; i += IDS_PER_READ) {
+        const chunk = unique.slice(i, i + IDS_PER_READ);
+        const params: RunViewParams = {
+            EntityName: entityName,
+            ExtraFilter: `ID IN (${chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`, // pk-filter-ok: MJ core entities keyed on ID only
+            Fields: fields,
+            ResultType: 'simple',
+            IgnoreMaxRows: true
+        };
+        INTERNAL_SECURITY_QUERY_PARAMS.add(params);
+        const res = await rv.RunView<T>(params, readAs);
+        if (!res?.Success || !Array.isArray(res.Results)) {
+            throw new Error(`could not read ${entityName}: ${res?.ErrorMessage ?? 'no result'}`);
+        }
+        rows.push(...res.Results);
+    }
+    return rows;
+}
+
+/**
+ * Registers {@link ConversationReadPostRunViewHook}, scoped to {@link CONVERSATION_READ_PROTECTED_ENTITIES}, and
+ * {@link ConversationReadFieldsPreRunViewHook}. Safe to call more than once.
+ */
+export function EnsureConversationReadHookRegistered(): void {
+    RegisterEntityScopedPostRunViewHook(ConversationReadPostRunViewHook, CONVERSATION_READ_PROTECTED_ENTITIES);
+    if (!GetDataHooks<PreRunViewHook>('PreRunView').includes(ConversationReadFieldsPreRunViewHook)) {
+        RegisterDataHook('PreRunView', ConversationReadFieldsPreRunViewHook);
+    }
+}
+
+// Registers when @memberjunction/core-entities-server is loaded.
+EnsureConversationReadHookRegistered();

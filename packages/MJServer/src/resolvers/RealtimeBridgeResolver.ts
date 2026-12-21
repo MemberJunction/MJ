@@ -9,7 +9,7 @@ import { CreateBridgeRealtimeSession, FinalizeBridgeCoAgentRuns, GetRealtimeMode
 import { AIBridgeEngine } from '@memberjunction/ai-bridge-server';
 import { SessionManager } from '../agentSessions/SessionManager.js';
 import { NotificationEngine } from '@memberjunction/notifications';
-import { registerMeetingRecordingFile, correlateRecordingStart } from './meetingRecordingRegistration.js';
+import { registerMeetingRecordingFile, correlateRecordingStart, FindRoomRecordingFileID } from './meetingRecordingRegistration.js';
 import { AuthorizeRoomAccess, RoomForBridge, RoomInviteSecret, SignRoomInvite } from './roomAccess.js';
 
 /**
@@ -178,6 +178,19 @@ export class LiveKitRecordingResult {
   Status: string;
 
   /** The `MJ: Files` row id of the registered recording (set on stop, once the egress MP4 is registered). */
+  @Field(() => String, { nullable: true })
+  RecordingFileID?: string;
+}
+
+@ObjectType()
+export class LiveKitRoomRecordingResult {
+  @Field(() => Boolean)
+  Success: boolean;
+
+  @Field(() => String, { nullable: true })
+  ErrorMessage?: string;
+
+  /** The `MJ: Files` row of the room's recording; `null` when the room has none yet. */
   @Field(() => String, { nullable: true })
   RecordingFileID?: string;
 }
@@ -534,12 +547,16 @@ export class RealtimeBridgeResolver extends ResolverBase {
         return { Success: false, ErrorMessage: access.Reason ?? 'Room access denied.', EgressID: egressID, Status: '' };
       }
       const info = await egressService.StopRecording(egressID);
+      if (info.RoomName && info.RoomName !== room) {
+        LogError(`StopLiveKitRecording: egress '${egressID}' belongs to another room; recording stopped but not registered.`);
+        return { Success: true, EgressID: info.EgressID, Status: info.Status };
+      }
 
       // Register the completed egress MP4 as a Files row on the Meeting-Room Conversation. Best-effort:
       // any failure (e.g. storage provider not configured) leaves RecordingFileID unset but still
       // returns the successful stop result.
       const registration = await registerMeetingRecordingFile(
-        { EgressID: info.EgressID, RoomName: info.RoomName, OutputLocation: info.OutputLocation, OutputSizeBytes: info.OutputSizeBytes },
+        { EgressID: info.EgressID, RoomName: room, OutputLocation: info.OutputLocation, OutputSizeBytes: info.OutputSizeBytes },
         user,
         provider,
       );
@@ -552,6 +569,36 @@ export class RealtimeBridgeResolver extends ResolverBase {
       const msg = error instanceof Error ? error.message : String(error);
       LogError(`StopLiveKitRecording failed: ${msg}`);
       return { Success: false, ErrorMessage: msg, EgressID: egressID, Status: '' };
+    }
+  }
+
+  /**
+   * The room's registered meeting recording, for anyone with access to the room. Read-only.
+   *
+   * @param roomName The LiveKit room.
+   */
+  @Query(() => LiveKitRoomRecordingResult)
+  async GetLiveKitRoomRecording(
+    @Arg('roomName', () => String) roomName: string,
+    @Ctx() context: AppContext = {} as AppContext,
+  ): Promise<LiveKitRoomRecordingResult> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        return { Success: false, ErrorMessage: 'Unable to determine current user.' };
+      }
+      const provider = GetReadWriteProvider(context.providers) as unknown as IMetadataProvider;
+      const room = roomName?.trim() ?? '';
+      const access = await AuthorizeRoomAccess(room, user, provider);
+      if (!access.Authorized) {
+        return { Success: false, ErrorMessage: access.Reason ?? 'Room access denied.' };
+      }
+      const fileID = await FindRoomRecordingFileID(room, user, provider);
+      return { Success: true, RecordingFileID: fileID ?? undefined };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`GetLiveKitRoomRecording failed: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
     }
   }
 

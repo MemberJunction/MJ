@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // Mock the core module so the sink's `new RunView()` + loggers are controllable. RunView is the only
 // runtime value the sink pulls from core (UserInfo/IMetadataProvider are type-only).
-const { runViewMock } = vi.hoisted(() => ({ runViewMock: vi.fn() }));
+const { runViewMock, systemUser } = vi.hoisted(() => ({ runViewMock: vi.fn(), systemUser: { ID: 'system' } }));
 vi.mock('@memberjunction/core', () => ({
     LogError: vi.fn(),
     LogStatus: vi.fn(),
@@ -10,6 +10,7 @@ vi.mock('@memberjunction/core', () => ({
     RunView: class {
         RunView = runViewMock;
     },
+    GetSystemUserLookup: () => async () => systemUser,
 }));
 
 import { CreateBridgeRoomTranscriptSink, type BridgeTranscriptLineInput } from '../realtime/bridge-room-transcript-sink';
@@ -58,6 +59,9 @@ describe('CreateBridgeRoomTranscriptSink', () => {
 
         expect(conv.NewRecord).toHaveBeenCalledOnce();
         expect(conv.Type).toBe('Meeting Room');
+        // The room is looked up and created as the system user, so every session finds the same conversation; the caller owns it.
+        expect(runViewMock.mock.calls[0][1]).toBe(systemUser);
+        expect(provider.GetEntityObject).toHaveBeenCalledWith('MJ: Conversations', systemUser);
         expect(conv.ApplicationScope).toBe('Application'); // default scope hides it from the main list
         expect(conv.ExternalID).toBe('room-X');
         expect(conv.UserID).toBe('user-1');

@@ -1,7 +1,6 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Input, OnInit, Output, ViewChild, inject } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { UUIDsEqual } from '@memberjunction/global';
-import { RunView } from '@memberjunction/core';
 import { GraphQLDataProvider, GraphQLLiveKitClient, RealtimeModelVoices, RealtimeVoiceOption } from '@memberjunction/graphql-dataprovider';
 import { LiveKitRoomComponent, type LiveKitRoomLayout } from '@memberjunction/ng-livekit-room';
 import { MJStorageMediaPlayerComponent } from '@memberjunction/ng-media-player';
@@ -844,33 +843,17 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   }
 
   /**
-   * Resolves this room's already-registered meeting recording (if any) — the `MJ: Conversations` of
-   * `Type='Meeting Room'` keyed by the room name carries the `RecordingFileID`. Best-effort: any failure
-   * just leaves the playback panel hidden.
+   * Resolves this room's already-registered meeting recording (if any) through the server, which checks the
+   * user's access to the room. Best-effort: any failure just leaves the playback panel hidden.
    *
    * @param roomName The LiveKit room name (= the Meeting-Room Conversation's `ExternalID`).
    */
   private async loadExistingRecording(roomName: string): Promise<void> {
-    try {
-      const escaped = roomName.replace(/'/g, "''");
-      const result = await RunView.FromMetadataProvider(this.ProviderToUse).RunView<{ RecordingFileID: string | null }>(
-        {
-          EntityName: 'MJ: Conversations',
-          ExtraFilter: `ExternalID='${escaped}' AND Type='Meeting Room' AND RecordingFileID IS NOT NULL`,
-          Fields: ['RecordingFileID'],
-          OrderBy: '__mj_CreatedAt DESC',
-          MaxRows: 1,
-          ResultType: 'simple',
-        },
-        this.ProviderToUse.CurrentUser,
-      );
-      const fileId = result.Success ? result.Results[0]?.RecordingFileID ?? null : null;
-      if (fileId) {
-        this.recordingFileId = fileId;
-        this.cdr.markForCheck();
-      }
-    } catch {
-      // best-effort — no recording panel
+    const client = new GraphQLLiveKitClient(this.ProviderToUse as unknown as GraphQLDataProvider);
+    const fileId = await client.GetRoomRecordingFileID(roomName);
+    if (fileId) {
+      this.recordingFileId = fileId;
+      this.cdr.markForCheck();
     }
   }
 

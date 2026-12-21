@@ -14,7 +14,7 @@
  * @author MemberJunction.com
  */
 
-import { IMetadataProvider, UserInfo, RunView, LogError, LogStatus } from '@memberjunction/core';
+import { IMetadataProvider, UserInfo, RunView, LogError, LogStatus, GetSystemUserLookup } from '@memberjunction/core';
 import { MJConversationEntity, MJConversationDetailEntity } from '@memberjunction/core-entities';
 
 /** The conversation `ApplicationScope` values (mirrors the entity union). `'Application'` hides it from the main chat list. */
@@ -137,7 +137,13 @@ async function ensureRoomConversation(
     return task;
 }
 
-/** Finds an existing non-archived room conversation by `ExternalID` + `Type`, else creates one. */
+/**
+ * Finds an existing non-archived room conversation by `ExternalID` + `Type`, else creates one. The session was
+ * granted access to the room when it started, and the room's conversation belongs to whoever created it, so the
+ * lookup runs as the system user (the session's user when there is none) and every session finds the same one.
+ * The conversation is created as the system user too (only the server creates meeting rooms), owned by the
+ * session's user.
+ */
 async function resolveOrCreateConversation(
     roomKey: string,
     conversationType: string,
@@ -147,6 +153,7 @@ async function resolveOrCreateConversation(
     provider: IMetadataProvider,
 ): Promise<string | null> {
     const rv = new RunView();
+    const lookupUser = (await GetSystemUserLookup()?.(provider)) ?? contextUser;
     const found = await rv.RunView<{ ID: string }>({
         EntityName: CONVERSATION_ENTITY,
         ExtraFilter: `ExternalID='${escapeSql(roomKey)}' AND Type='${escapeSql(conversationType)}' AND (IsArchived IS NULL OR IsArchived=0)`,
@@ -154,12 +161,12 @@ async function resolveOrCreateConversation(
         OrderBy: '__mj_CreatedAt DESC',
         MaxRows: 1,
         ResultType: 'simple',
-    }, contextUser);
+    }, lookupUser);
     if (found.Success && found.Results.length > 0) {
         return found.Results[0].ID;
     }
 
-    const conversation = await provider.GetEntityObject<MJConversationEntity>(CONVERSATION_ENTITY, contextUser);
+    const conversation = await provider.GetEntityObject<MJConversationEntity>(CONVERSATION_ENTITY, lookupUser);
     conversation.NewRecord();
     conversation.UserID = contextUser.ID;
     conversation.Name = `Meeting Room ${roomKey}`;
