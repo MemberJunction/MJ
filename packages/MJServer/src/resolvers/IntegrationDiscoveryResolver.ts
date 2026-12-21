@@ -7283,10 +7283,13 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
             // row that can point at this connection's objects is this connection's own. Guarded on
             // registration, so a workspace without the catalog migration deletes exactly as before.
             if (md.Entities.some(e => e.Name === 'MJ: Company Integration Objects')) {
+                // Both reads ignore the entities' row cap: a field left behind still references its
+                // object, so the object delete fails and the whole transaction rolls back.
                 const cioResult = await rv.RunView<BaseEntity>({
                     EntityName: 'MJ: Company Integration Objects',
                     ExtraFilter: `CompanyIntegrationID='${companyIntegrationID}'`,
                     ResultType: 'entity_object',
+                    IgnoreMaxRows: true,
                 }, sysUser);
                 const perConnectionObjects = cioResult.Success ? cioResult.Results : [];
                 if (perConnectionObjects.length > 0) {
@@ -7295,6 +7298,7 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
                         EntityName: 'MJ: Company Integration Object Fields',
                         ExtraFilter: `CompanyIntegrationObjectID IN (${objectIDs})`,
                         ResultType: 'entity_object',
+                        IgnoreMaxRows: true,
                     }, sysUser);
                     for (const field of (ciofResult.Success ? ciofResult.Results : [])) {
                         field.TransactionGroup = tg;
