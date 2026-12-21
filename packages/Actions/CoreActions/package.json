@@ -109,7 +109,7 @@
     "mermaid": "^11.12.2",
     "nunjucks": "^3.2.4",
     "nwsapi": "^2.2.23",
-    "papaparse": "^5.5.3",
+    "papaparse": "^5.7.1",
     "parse5": "^8.0.0",
     "pdfjs-dist": "^4.10.38",
     "pdfkit": "^0.17.2",
