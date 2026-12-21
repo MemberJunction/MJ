@@ -117,6 +117,12 @@ export class MyComponent {
 }
 ```
 
+#### Embedded-App Shell Hooks (Related to #7805)
+
+- **`ObserveTabQueryParams(tabId, owner)`**: Tracks owner visibility inside `distinctUntilChanged` before filtering so returning to a shared tab re-emits its params (skipping transient empty `{}` placeholders when returning to an owner that previously had non-empty params).
+- **`ShiftClickOpensNewTab` / `protected shouldForceNewTab(options)`**: Defaults to `true`. When set to `false` (synced from `ShellChromeFlags.shiftClickOpensNewTab`), Shift-clicking navigates in place while explicit `options.forceNewTab` overrides still win.
+- **`BeforeNavigate$` / `CheckBeforeNavigate(target)` / `protected allowNavigation(event)`**: Synchronous cancelable navigation guard (`BeforeNavigateEvent` with typed `BeforeNavigateTarget` union `BeforeNavigateTargetKind`). Wired into all 10 `Open*` methods (`OpenNavItem`, `OpenEntityRecord`, `OpenView`, `OpenDashboard`, `OpenArtifact`, `OpenDynamicView`, `OpenQuery`, `OpenNewEntityRecord`, `OpenSearch`, `OpenNavItemByName`) and emitted once per navigation (`OpenNavItemByName` delegates through a private helper). Set `event.Cancel = true` (and optional `event.Reason`) to abort navigation without mutating workspace tabs.
+
 ### BaseResourceComponent
 
 ```typescript
