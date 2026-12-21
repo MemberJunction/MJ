@@ -32,6 +32,10 @@ function createRecordingControlClient(): {
 
     const client: ISubstrateControlClient = {
         GetActor: vi.fn(async (atespace: string, name: string) => actors.get(`${atespace}/${name}`) ?? null),
+        GetActorTemplate: vi.fn(async (atespace: string, name: string) => ({
+            metadata: { atespace, name },
+            snapshotConfig: { preferredFidelity: 'SNAPSHOT_FIDELITY_ROOTFS' },
+        })),
         CreateActor: vi.fn(async (input) => {
             const actor: SubstrateActor = {
                 metadata: { atespace: input.atespace, name: input.name },

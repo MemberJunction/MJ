@@ -43,7 +43,16 @@ export interface CodeExecutionParams {
 
     /**
      * Optional durable session identifier. When provided, routes execution to a stateful
-     * Agent Substrate Actor so in-memory variables and `/workspace` files persist across turns.
+     * Agent Substrate Actor.
+     *
+     * Persistence guarantee by effective snapshot fidelity:
+     * - Day-1 `DISK`/`ROOTFS` baseline: `/workspace` files persist across suspend/resume, while
+     *   in-memory kernel variables persist across turns while the actor remains warm and reset on
+     *   cold restart after disk-only suspend.
+     * - `MEMORY` fidelity is a best-effort preference: per upstream Agent Substrate snapshot
+     *   semantics (`ateapi.proto`), the cluster may downgrade a `MEMORY` request to disk-only
+     *   fidelity when live RAM snapshots are unavailable, so in-memory kernel state is only
+     *   guaranteed across suspend/resume when the cluster actually achieves `MEMORY` fidelity.
      */
     statefulSessionId?: string;
 
@@ -137,6 +146,13 @@ export interface CodeExecutionResult {
      * Execution time in milliseconds
      */
     executionTimeMs?: number;
+
+    /**
+     * True when a remote stateful kernel had to be terminated and restarted
+     * (for example after a server-side timeout, cancellation, or OOM) and prior
+     * in-memory variables were cleared.
+     */
+    kernelReset?: boolean;
 }
 
 /**

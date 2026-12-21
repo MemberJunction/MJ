@@ -91,9 +91,21 @@ export class CodeExecutionService {
             };
         }
 
+        // Validate explicitly supplied statefulSessionId consistently across all languages so
+        // blank values (e.g., "" or whitespace) never silently fall through to local stateless execution.
+        if (params.statefulSessionId !== undefined && params.statefulSessionId.trim().length === 0) {
+            return {
+                success: false,
+                error:
+                    'statefulSessionId must be a non-empty string when provided ' +
+                    '(omit statefulSessionId for stateless/ephemeral execution).',
+                errorType: 'RUNTIME_ERROR',
+            };
+        }
+
         // Route Python or stateful sessions to Agent Substrate Golden Snapshot backend
         // without needlessly initializing the local isolated-vm worker pool.
-        if (params.language === 'python' || params.statefulSessionId) {
+        if (params.language === 'python' || params.statefulSessionId !== undefined) {
             return this.substrateBackend.Execute(params);
         }
 
@@ -149,6 +161,13 @@ export class CodeExecutionService {
     /** @deprecated Use {@link GetStats}. */
     getStats() {
         return this.GetStats();
+    }
+
+    /**
+     * Returns the OS process IDs of active forked worker processes.
+     */
+    public GetWorkerPids(): number[] {
+        return this.workerPool.GetWorkerPids();
     }
 
     /**

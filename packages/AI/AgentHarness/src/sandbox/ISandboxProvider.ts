@@ -68,6 +68,8 @@ export interface SandboxConfig {
     Image?: string;
     /** How to handle two runs wanting the same durable workspace. */
     Concurrency?: 'queue' | 'fail' | 'fork';
+    /** Optional abort signal cancelling queued workspace lease acquisition. */
+    AbortSignal?: AbortSignal;
     /** CPU quota in cores (`--cpus <n>`) for container providers. Ignored by the local provider. */
     Cpus?: number;
     /** Hard memory limit in megabytes (`--memory <n>m`) for container providers. Ignored by the local provider. */
@@ -96,6 +98,12 @@ export interface SandboxConfig {
      * 15–30s cold wake); full RAM checkpoint/restore (`MEMORY`) is an optional turbo fast-path.
      */
     SourceSnapshotTag?: string;
+    /**
+     * Confirmed hibernation checkpoint inherited from a prior `AwaitingFeedback` run (`r1`)
+     * when waking a continuation run (`r2`). Hibernation-capable providers restore the exact
+     * recorded `(Atespace, ActorName, TagName)` instead of allocating a fresh empty workspace.
+     */
+    ResumeCheckpoint?: SandboxCheckpointResult;
     /** Workspace mode and attach boundary configuration (honoured by local provider). */
     workspace?: SandboxWorkspaceOptions;
     /** Pre-resolved host path when `workspace.pathFromPayload` was evaluated by the caller. */
@@ -153,22 +161,84 @@ export interface SandboxHandle {
  * enforces it for real, which is why `mcp-only` is the recommended production posture and only
  * meaningful there.
  */
+/** Teardown outcome passed to {@link ISandboxProvider.Finalize}. */
+export type SandboxFinalizeOutcome = 'success' | 'failure' | 'cancelled' | 'awaiting_feedback';
+
+/** Explicit persistence, checkpointing, and copy-on-write capability flags for a sandbox provider. */
+export interface SandboxProviderCapabilities {
+    /** Whether `Finalize(handle, 'awaiting_feedback')` preserves ephemeral workspaces for later resume. */
+    SupportsHibernation: boolean;
+    /** Whether the provider supports step-boundary snapshot checkpoints (`CheckpointStep`). */
+    SupportsCheckpoints: boolean;
+    /** Whether the provider supports copy-on-write workspace forking (`Concurrency: 'fork'`). */
+    SupportsForking: boolean;
+}
+
+/** Confirmed durable checkpoint metadata returned when hibernating or checkpointing a workspace. */
+export interface SandboxCheckpointResult {
+    Atespace: string;
+    ActorName: string;
+    TagName: string;
+    Revision: number;
+    CreatedAt: string;
+    /** Acquisition generation at which this checkpoint was created (used to detect intervening runs). */
+    Generation?: number;
+    /** Original workspace ephemerality when paused so continuation scope changes never delete durable actors. */
+    OriginalEphemeral?: boolean;
+    /** Original workspace scope when paused. */
+    OriginalScope?: WorkspaceKey['Scope'];
+    /** Authoritative control-plane UID of the paused actor incarnation. */
+    ActorUid?: string;
+    /** Authoritative control-plane int64 resource version (number or protoJSON decimal string) at checkpoint creation. */
+    ActorVersion?: number | string;
+    /** True when the paused workspace is an ephemeral copy-on-write fork actor. */
+    IsFork?: boolean;
+    /** Atespace of the parent snapshot tag referenced by a forked workspace. */
+    SourceTagAtespace?: string;
+    /** Name of the parent snapshot tag referenced by a forked workspace. */
+    SourceTagName?: string;
+    /** Acquisition-specific tag reference owner token for paused copy-on-write forks. */
+    ForkTagRefId?: string;
+}
+
 export interface ISandboxProvider {
-    /** Identifier of the sandbox provider (`'local' | 'docker' | 'cloud'`). */
+    /** Identifier of the sandbox provider (`'local' | 'docker' | 'cloud' | 'substrate'`). */
     readonly Name?: HarnessSandboxProviderType;
+    /** Declared persistence, checkpointing, and forking capabilities of this provider. */
+    readonly Capabilities?: SandboxProviderCapabilities;
     /** Provisions (or reattaches to) the workspace identified by `key`. */
     Provision(key: WorkspaceKey, config: SandboxConfig): Promise<SandboxHandle>;
     /**
-     * Releases the workspace.
+     * Releases or hibernates the workspace.
      *
-     * Must be safe to call on every exit path including crash and cancellation, and must not throw —
-     * a finalize that throws inside a failure path masks the original error with a cleanup error.
-     * Passing `'awaiting_feedback'` hibernates the workspace (on Substrate: synchronous suspend +
-     * snapshot Tag using the Day-1 portable disk/workspace + browser-profile persistence baseline;
-     * full RAM checkpoint/restore via `'MEMORY'` is an optional turbo fast-path).
+     * Must be safe to call on failure and cancellation paths without masking the original run error.
+     * Passing `'awaiting_feedback'` preserves/hibernates the workspace when `Capabilities.SupportsHibernation`
+     * is true; providers with remote durable checkpoints (such as Substrate) surface checkpoint creation
+     * failures explicitly so callers can record and retry them rather than falsely marking a run suspended.
      */
     Finalize(
         handle: SandboxHandle,
-        outcome: 'success' | 'failure' | 'cancelled' | 'awaiting_feedback',
+        outcome: SandboxFinalizeOutcome,
+        options?: { DeferSupersededTagReclamation?: boolean },
     ): Promise<void>;
+    /** Reclaims a deferred superseded hibernation tag once terminal AwaitingFeedback persistence commits. */
+    ReclaimPendingSupersededTag?(handle: SandboxHandle): Promise<boolean>;
+    /**
+     * Optional durable hibernation checkpoint API. Separates confirmed snapshot creation from
+     * best-effort teardown so callers can persist the confirmed checkpoint reference before
+     * completing an `AwaitingFeedback` pause transition.
+     */
+    CreateHibernationCheckpoint?(handle: SandboxHandle): Promise<SandboxCheckpointResult>;
+    /** Optional step-boundary checkpoint API invoked when `checkpointOnStep` is enabled. */
+    CheckpointStep?(
+        handle: SandboxHandle,
+        stepId: string,
+        options?: { ResumeAfterCheckpoint?: boolean },
+    ): Promise<string>;
+    /**
+     * Optional lease-recovery hook invoked when a hibernation checkpoint or its metadata save
+     * fails: releases in-process workspace ownership without destroying a suspended remote actor
+     * so operators or retry flows can recover cleanly without lease deadlock.
+     */
+    ReleaseLease?(handle: SandboxHandle): void;
 }

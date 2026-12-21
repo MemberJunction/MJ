@@ -135,6 +135,8 @@ export interface WorkerPoolOptions {
     crashTimeWindow?: number;
     /** Maximum queue size before rejecting requests (default: 100) */
     maxQueueSize?: number;
+    /** Optional explicit path to the compiled worker script (defaults to adjacent worker.js) */
+    WorkerScriptPath?: string;
 }
 
 /**
@@ -143,11 +145,13 @@ export interface WorkerPoolOptions {
 export class WorkerPool {
     private workers: Worker[] = [];
     private requestQueue: PendingRequest[] = [];
+    private isDrainingQueue = false;
     private nextRequestId = 0;
     private poolSize: number;
     private maxCrashesPerWorker: number;
     private crashTimeWindow: number;
     private maxQueueSize: number;
+    private workerScriptPath: string;
     private isShuttingDown = false;
 
     constructor(options: WorkerPoolOptions = {}) {
@@ -155,6 +159,7 @@ export class WorkerPool {
         this.maxCrashesPerWorker = options.maxCrashesPerWorker || 3;
         this.crashTimeWindow = options.crashTimeWindow || 60000; // 1 minute
         this.maxQueueSize = options.maxQueueSize || 100;
+        this.workerScriptPath = options.WorkerScriptPath ?? path.join(__dirname, 'worker.js');
     }
 
     /**
@@ -177,7 +182,7 @@ export class WorkerPool {
      * Create a new worker process
      */
     private async createWorker(id: number): Promise<void> {
-        const workerPath = path.join(__dirname, 'worker.js'); // Use .js because worker.ts is compiled
+        const workerPath = this.workerScriptPath; // Use .js because worker.ts is compiled
         // stdout 'inherit' so debug logs still reach MJAPI's console.
         // stderr 'pipe' so we can capture a rolling tail for crash diagnostics
         // AND still forward it to MJAPI's stderr — we listen below and echo.
@@ -456,6 +461,20 @@ export class WorkerPool {
             };
         }
 
+        // Short-circuit requests whose AbortSignal was already aborted before submission
+        // so they never enter the queue or dispatch an IPC execute message to a worker.
+        if (params.abortSignal?.aborted) {
+            const reason =
+                typeof params.abortSignal.reason === 'string'
+                    ? params.abortSignal.reason
+                    : 'Caller aborted';
+            return {
+                success: false,
+                error: reason,
+                errorType: 'TIMEOUT'
+            };
+        }
+
         // Check if queue is full
         if (this.requestQueue.length >= this.maxQueueSize) {
             return {
@@ -532,7 +551,19 @@ export class WorkerPool {
      * `worker.currentRequest` is already cleared.
      */
     private abortRequest(request: PendingRequest, reason: string): void {
-        if (request.aborted) return;
+        const settled = this.settleAbortedRequest(request, reason);
+        if (settled) {
+            this.processQueue();
+        }
+    }
+
+    /**
+     * Settles an aborted request without scheduling follow-up work. Separating settlement from
+     * scheduling guarantees `processQueue()` never re-enters recursively and double-dispatches
+     * onto the same worker when multiple queued requests share an AbortSignal.
+     */
+    private settleAbortedRequest(request: PendingRequest, reason: string): boolean {
+        if (request.aborted) return false;
         request.aborted = true;
 
         // Remove from queue if still waiting.
@@ -547,32 +578,25 @@ export class WorkerPool {
         const activeWorker = this.workers.find(
             w => w && w.currentRequest && w.currentRequest.requestId === request.requestId
         );
-        if (activeWorker && activeWorker.process.connected) {
-            try {
-                activeWorker.process.send({
-                    type: 'abort',
-                    requestId: request.requestId,
-                    reason
-                });
-            } catch (err) {
-                LogError(
-                    new Error(
-                        `Failed to send abort to worker ${activeWorker.id}: ${
-                            err instanceof Error ? err.message : String(err)
-                        }`
-                    )
-                );
+        if (activeWorker) {
+            if (activeWorker.process.connected) {
+                try {
+                    activeWorker.process.send({
+                        type: 'abort',
+                        requestId: request.requestId,
+                        reason
+                    });
+                } catch (err) {
+                    LogError(
+                        new Error(
+                            `Failed to send abort to worker ${activeWorker.id}: ${
+                                err instanceof Error ? err.message : String(err)
+                            }`
+                        )
+                    );
+                }
             }
-            // Decouple the request from the worker so the eventual
-            // result/error message is ignored by handleWorkerMessage. Leave
-            // worker.busy=true so we don't queue fresh work onto a worker
-            // that's still winding down; it'll flip back when the stale
-            // result arrives (and the `requestId !== worker.currentRequest`
-            // guard in handleWorkerMessage catches it).
             activeWorker.currentRequest = null;
-            // Allow the worker to accept fresh work as soon as it's ready;
-            // the pool will swing back around on the next settle from the
-            // stale message because we won't match the requestId.
             activeWorker.busy = false;
         }
 
@@ -585,7 +609,7 @@ export class WorkerPool {
             errorType: 'TIMEOUT'
         });
 
-        this.processQueue();
+        return true;
     }
 
     private detachAbortListener(request: PendingRequest): void {
@@ -596,44 +620,52 @@ export class WorkerPool {
     }
 
     /**
-     * Process queued requests by assigning them to available workers
+     * Non-reentrant queue scheduler: assigns at most one non-aborted request per available worker.
      */
     private processQueue(): void {
-        if (this.requestQueue.length === 0) {
+        if (this.isDrainingQueue) {
             return;
         }
+        this.isDrainingQueue = true;
+        try {
+            while (this.requestQueue.length > 0) {
+                const worker = this.workers.find(w => w && !w.busy);
+                if (!worker) {
+                    return; // All workers busy, wait for one to finish
+                }
 
-        // Find an available worker
-        const worker = this.workers.find(w => w && !w.busy);
-        if (!worker) {
-            return; // All workers busy, wait for one to finish
-        }
+                const candidate = this.requestQueue.shift();
+                if (!candidate) {
+                    continue;
+                }
 
-        // Get next request from queue
-        const request = this.requestQueue.shift();
-        if (!request) {
-            return;
-        }
+                if (candidate.aborted || candidate.params.abortSignal?.aborted) {
+                    const reason =
+                        typeof candidate.params.abortSignal?.reason === 'string'
+                            ? candidate.params.abortSignal.reason
+                            : 'Caller aborted';
+                    this.settleAbortedRequest(candidate, reason);
+                    continue;
+                }
 
-        // Assign request to worker
-        worker.busy = true;
-        worker.currentRequest = request;
+                // Assign request to worker (marking busy before IPC send)
+                worker.busy = true;
+                worker.currentRequest = candidate;
 
-        // Send execution request to worker — strip non-serializable fields
-        // (`bridgeHandlers` are functions, `abortSignal` is a live object).
-        const ipcParams = { ...request.params } as CodeExecutionParams;
-        delete (ipcParams as { bridgeHandlers?: unknown }).bridgeHandlers;
-        delete (ipcParams as { abortSignal?: unknown }).abortSignal;
+                // Send execution request to worker — strip non-serializable fields
+                // (`bridgeHandlers` are functions, `abortSignal` is a live object).
+                const ipcParams = { ...candidate.params } as CodeExecutionParams;
+                delete (ipcParams as { bridgeHandlers?: unknown }).bridgeHandlers;
+                delete (ipcParams as { abortSignal?: unknown }).abortSignal;
 
-        worker.process.send({
-            type: 'execute',
-            requestId: request.requestId,
-            params: ipcParams
-        });
-
-        // Try to process more if queue has items
-        if (this.requestQueue.length > 0) {
-            setImmediate(() => this.processQueue());
+                worker.process.send({
+                    type: 'execute',
+                    requestId: candidate.requestId,
+                    params: ipcParams
+                });
+            }
+        } finally {
+            this.isDrainingQueue = false;
         }
     }
 
@@ -665,6 +697,19 @@ export class WorkerPool {
         queueLength: number;
     } {
         return this.GetStats();
+    }
+
+    /**
+     * Returns the OS process IDs of all active worker child processes.
+     */
+    public GetWorkerPids(): number[] {
+        const pids: number[] = [];
+        for (const worker of this.workers) {
+            if (worker && typeof worker.process.pid === 'number') {
+                pids.push(worker.process.pid);
+            }
+        }
+        return pids;
     }
 
     /**

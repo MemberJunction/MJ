@@ -21,6 +21,18 @@
   flex-shrink: 0;
 }
 
+button.mj-logo {
+  border: 0;
+  background-color: var(--mj-logo-plate-bg, transparent);
+  padding: 0;
+  cursor: pointer;
+}
+
+button.mj-logo:focus-visible {
+  outline: var(--mj-ring-width) solid var(--mj-focus-ring-color);
+  outline-offset: var(--mj-ring-offset);
+}
+
 /* Skip link (WCAG 2.4.1) — off-screen until focused, then pinned over the header.
    It is the first focusable element in the shell; consuming apps should drop their
    own skip link on upgrade rather than stacking a second one in front of this. */

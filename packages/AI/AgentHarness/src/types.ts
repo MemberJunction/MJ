@@ -21,8 +21,12 @@ export type SubstrateSnapshotFidelity = 'DISK' | 'MEMORY' | 'ROOTFS' | 'VOLUMES'
 export interface SubstrateSandboxOptions {
     /** Substrate atespace (tenant/namespace isolation boundary). Defaults to `'mj-default'`. */
     atespace?: string;
+    /** Optional atespace containing the `ActorTemplate` (defaults to `atespace`). */
+    actorTemplateAtespace?: string;
     /** Name of the Golden Snapshot `ActorTemplate` to hydrate from. Defaults to `'mj-harness-sandbox'`. */
     actorTemplateName?: string;
+    /** Optional digest-pinned OCI image (`repo@sha256:...`) used to auto-create a missing `ActorTemplate`. */
+    actorTemplateImage?: string;
     /** Base URL of `ate-api-server` (or local proxy). Defaults to `process.env.SUBSTRATE_ATE_API_URL` or `'http://127.0.0.1:8080'`. */
     ateApiAddress?: string;
     /** Base URL of `atenet-router` for `ate-target-actor` HTTP routing. Defaults to `process.env.SUBSTRATE_ATE_ROUTER_URL` or `'http://127.0.0.1:8000'`. */

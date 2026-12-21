@@ -6,8 +6,13 @@
  * @module @memberjunction/ai-agents
  */
 
+import {
+    ResolveCumulativeWorkflowCostUsd,
+    ResolveEffectiveWorkflowCostCap,
+} from '@memberjunction/ai-core-plus';
 import type {
     AgentChatMessage,
+    AgentTreeBudget,
     AgentConfiguration,
     AgentDecisionRequest,
     AgentScratchpad,
@@ -36,6 +41,7 @@ import type { ArtifactToolCall } from '../../ArtifactToolManager';
 import { BindingsForAction, UnboundParams } from '../../bound-action-params';
 import { WrapUntrustedExternalData } from '../../client-tool-results';
 import { CURRENT_PAYLOAD_PLACEHOLDER, RUNTIME_STATE_TAG, VOLATILE_TEMPLATE_MARKERS } from '../../constants';
+import type { RuntimeStateMeter } from '../../runtime-state-fragment';
 import {
     ConversationToolNames,
     GetMaxConversationToolCallsPerTurn,
@@ -758,7 +764,7 @@ export class AgentNativeToolsAndPrefixCacheHelper {
             agentTypePromptParams?.includeRuntimeMeter === true ||
             process.env.MJ_AGENT_RUNTIME_METER === '1';
 
-        const meter = includeMeter ? this.buildRuntimeMeter(ctx) : null;
+        const meter = includeMeter ? this.buildRuntimeMeter(ctx, promptParams) : null;
 
         const specialization = await ctx.Hooks.ResolveRelocatedSpecialization(
             promptParams,
@@ -789,33 +795,33 @@ export class AgentNativeToolsAndPrefixCacheHelper {
         return { role: 'user', content: fragment, metadata: { volatileState: true, turnAdded: ctx.PromptTurnCount } };
     }
 
-    private buildRuntimeMeter(ctx: AgentRunContext): {
-        TurnNumber: number;
-        ContextTokens?: number;
-        RunCostUsd?: number;
-        BudgetRemainingUsd?: number;
-        ElapsedSeconds?: number;
-    } {
-        const budget = ctx.TreeBudget as
-            | {
-                  totalTokens?: number;
-                  totalCost?: number;
-                  maxCost?: number;
-                  startedAtMs?: number;
-              }
-            | undefined;
-        const runCost = typeof budget?.totalCost === 'number' ? budget.totalCost : undefined;
-        const maxCost = typeof budget?.maxCost === 'number' && budget.maxCost > 0 ? budget.maxCost : undefined;
+    private buildRuntimeMeter(ctx: AgentRunContext, promptParams: AIPromptParams): RuntimeStateMeter {
+        const budget: AgentTreeBudget | undefined = ctx.TreeBudget;
+        const runCost = budget ? ResolveCumulativeWorkflowCostUsd(budget) : undefined;
+        const effectiveCostCap = budget ? ResolveEffectiveWorkflowCostCap(budget) : undefined;
         const budgetRemaining =
-            runCost !== undefined && maxCost !== undefined ? Math.max(0, maxCost - runCost) : undefined;
+            runCost !== undefined && effectiveCostCap !== undefined
+                ? Math.max(0, effectiveCostCap - runCost)
+                : undefined;
+        const startedAtMs = budget?.workflowStartedAtMs ?? budget?.startedAtMs;
         const elapsedSeconds =
-            typeof budget?.startedAtMs === 'number' && budget.startedAtMs > 0
-                ? Math.max(0, (Date.now() - budget.startedAtMs) / 1000)
+            typeof startedAtMs === 'number' && startedAtMs > 0
+                ? Math.max(0, (Date.now() - startedAtMs) / 1000)
+                : undefined;
+        const conversationMessages = promptParams.conversationMessages;
+        const contextTokens =
+            Array.isArray(conversationMessages) && conversationMessages.length > 0
+                ? ctx.Hooks.EstimateConversationTokens(conversationMessages)
+                : undefined;
+        const treeTokens =
+            typeof budget?.totalTokens === 'number' && Number.isFinite(budget.totalTokens) && budget.totalTokens > 0
+                ? budget.totalTokens
                 : undefined;
 
         return {
             TurnNumber: ctx.PromptTurnCount + 1,
-            ...(typeof budget?.totalTokens === 'number' ? { ContextTokens: budget.totalTokens } : {}),
+            ...(contextTokens !== undefined ? { ContextTokens: contextTokens } : {}),
+            ...(treeTokens !== undefined ? { TreeTokens: treeTokens } : {}),
             ...(runCost !== undefined ? { RunCostUsd: runCost } : {}),
             ...(budgetRemaining !== undefined ? { BudgetRemainingUsd: budgetRemaining } : {}),
             ...(elapsedSeconds !== undefined ? { ElapsedSeconds: elapsedSeconds } : {}),

@@ -1,3 +1,8 @@
+import { AIPromptParams, CreateWorkflowBudget, ExecuteAgentParams, MJAIAgentEntityExtended, RecordWorkflowBudgetUsage } from '@memberjunction/ai-core-plus';
+import { UserInfo } from '@memberjunction/core';
+import { MJAIAgentTypeEntity } from '@memberjunction/core-entities';
+import { AgentNativeToolsAndPrefixCacheHelper } from '../helpers/prompt/AgentNativeToolsAndPrefixCacheHelper';
+import { CreateMockAgentRunContext } from './helpers/mock-agent-run-context';
 /**
  * Unit tests for RuntimeStateFragmentBuilder.
  *
@@ -265,5 +270,79 @@ describe('RuntimeStateFragmentBuilder Meter', () => {
         expect(out).toContain('## Runtime Meter\nturn=3 | context=14,500/200,000 tok (7%) | cost=$0.0425 | budget_remaining=$1.9575 | elapsed=12.4s');
         expect(out.startsWith(`<${RUNTIME_STATE_TAG}>`)).toBe(true);
         expect(out.endsWith(`</${RUNTIME_STATE_TAG}>`)).toBe(true);
+    });
+});
+
+
+describe('AgentNativeToolsAndPrefixCacheHelper runtime meter integration', () => {
+    it('defaults includeRuntimeMeter to false in DEFAULT_LOOP_AGENT_PROMPT_PARAMS', () => {
+        expect(DEFAULT_LOOP_AGENT_PROMPT_PARAMS.includeRuntimeMeter).toBe(false);
+    });
+
+    it('computes effective workflow budget remaining and separates current context tokens from cumulative tree tokens', async () => {
+        const startedAtMs = Date.now() - 4_500;
+        const budget = CreateWorkflowBudget(
+            {
+                WorkflowMaxCostUsd: 2.0,
+                MaxTreeCost: 5.0,
+                WorkflowStartedAtMs: startedAtMs,
+            },
+            startedAtMs,
+        );
+        // Simulate multiple turns + a child sub-agent consuming 23,000 cumulative tree tokens and $0.50
+        RecordWorkflowBudgetUsage(budget, { CostUsd: 0.30, Tokens: 15_000, Steps: 2 }, { AgentName: 'Root' }, startedAtMs + 2_000);
+        RecordWorkflowBudgetUsage(budget, { CostUsd: 0.20, Tokens: 8_000, Steps: 1 }, { AgentName: 'Child' }, startedAtMs + 4_000);
+
+        const ctx = CreateMockAgentRunContext({
+            PromptTurnCount: 2,
+            TreeBudget: budget,
+        });
+        ctx.Hooks.ResolveRuntimeStateDelivery = async () => 'trailing';
+        ctx.Hooks.ResolveFragmentDateTime = async () => FROZEN.DateTime;
+        ctx.Hooks.ReadScratchpadFromTemplateData = () => null;
+        ctx.Hooks.ResolveRelocatedSpecialization = async () => null;
+        // Conversation currently holds only 400 tokens (e.g. after compaction or child isolation),
+        // distinct from the 23,000 cumulative tree tokens.
+        ctx.Hooks.EstimateConversationTokens = () => 400;
+
+        const promptParams = new AIPromptParams();
+        promptParams.data = {
+            __agentTypePromptParams: {
+                includeDateTimeInPrompt: true,
+                includeScratchpadDocs: false,
+                includePayloadInPrompt: false,
+                includeRuntimeMeter: true,
+            },
+        };
+        promptParams.conversationMessages = [
+            { role: 'user', content: 'Analyze the AI subsystem.' },
+            { role: 'assistant', content: 'Checking counts now.' },
+        ];
+
+        const execParams: ExecuteAgentParams = {
+            agent: { ID: 'agent-meter-1', Name: 'Meter Test Agent' } as MJAIAgentEntityExtended,
+            conversationMessages: promptParams.conversationMessages,
+            contextUser: new UserInfo(undefined, { ID: 'user-meter', Email: 'meter@example.com' }),
+        };
+
+        const helper = new AgentNativeToolsAndPrefixCacheHelper();
+        const msg = await helper.BuildVolatileStateMessage(
+            ctx,
+            execParams,
+            promptParams,
+            {},
+            undefined,
+            { ID: 'at-1', Name: 'Loop' } as MJAIAgentTypeEntity,
+        );
+
+        expect(msg).not.toBeNull();
+        const content = String(msg?.content ?? '');
+        expect(content).toContain('## Runtime Meter');
+        expect(content).toContain('turn=3');
+        expect(content).toContain('context=400 tok');
+        expect(content).toContain('tree_tokens=23,000 tok');
+        expect(content).toContain('cost=$0.5000');
+        expect(content).toContain('budget_remaining=$1.5000');
+        expect(content).toMatch(/elapsed=\d+\.\ds/);
     });
 });

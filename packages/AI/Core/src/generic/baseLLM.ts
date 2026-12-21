@@ -32,6 +32,12 @@ export interface NormalizedModelUsageParams {
     cacheReadTokens?: number;
     /** Input tokens written to the provider's prompt cache (cache writes / creation). */
     cacheWriteTokens?: number;
+    /**
+     * Thinking/reasoning tokens reported separately by the provider.
+     * SUBSET of {@link completionTokens} (NOT added to `totalTokens` or `cost`).
+     * Leave `undefined` when the provider does not report thinking tokens separately.
+     */
+    thinkingTokens?: number;
     /** Optional authoritative execution cost reported directly by the provider/gateway. */
     cost?: number;
     /** Optional ISO 4217 currency code for {@link cost} (e.g., `'USD'`). */
@@ -602,6 +608,9 @@ export abstract class BaseLLM extends BaseModel {
         const usage = new ModelUsage(netPromptTokens, completionTokens, params.cost, params.costCurrency);
         usage.cacheReadTokens = cacheReadTokens;
         usage.cacheWriteTokens = cacheWriteTokens;
+        if (typeof params.thinkingTokens === 'number' && Number.isFinite(params.thinkingTokens)) {
+            usage.thinkingTokens = Math.max(0, params.thinkingTokens);
+        }
         return usage;
     }
 
