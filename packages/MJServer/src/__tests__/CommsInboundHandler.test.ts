@@ -405,7 +405,7 @@ describe('CommsInboundHandler (/comms/inbound/:providerKey/:credentialId)', () =
                 CommunicationProviderID: PROVIDER_ID,
                 ProviderInstance: realPostmark,
                 CredentialID: credentialId,
-                Credentials: { webhookSecret: credSecret, trustedAuthServIds: ['mx.postmarkapp.com'] } as Record<string, unknown>,
+                Credentials: { webhookSecret: credSecret },
                 Subscriptions: [
                     {
                         ID: SUB_ID,
@@ -451,9 +451,7 @@ describe('CommsInboundHandler (/comms/inbound/:providerKey/:credentialId)', () =
                 expect(enqueued).toHaveLength(1);
                 expect(enqueued[0].Channel).toBe('Email');
                 expect(enqueued[0].ProviderKey).toBe('postmark');
-                expect((enqueued[0].Notification.RawData as Record<string, unknown>)['Authentication-Results']).toBe(
-                    'mx.postmarkapp.com; dmarc=pass header.from=example.com'
-                );
+                expect((enqueued[0].Notification.RawData as Record<string, unknown>)['Authentication-Results']).toBeUndefined();
             }
         );
     });

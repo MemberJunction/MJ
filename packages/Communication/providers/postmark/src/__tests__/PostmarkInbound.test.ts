@@ -92,7 +92,7 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
         });
     });
 
-    it('CreateSubscription embeds Basic Auth userinfo into InboundHookUrl and fails fast if no auth is available', async () => {
+    it('CreateSubscription checks GET /server for conflicts, embeds Basic Auth userinfo, and strips secrets from Result', async () => {
         // No auth in URL, credentials, or ClientState -> fails fast before network call
         const noAuth = await provider.CreateSubscription({
             Identifier: 'inbound.example.com',
@@ -103,16 +103,45 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
         expect(noAuth.Success).toBe(false);
         expect(fetchMock).not.toHaveBeenCalled();
 
-        fetchMock.mockResolvedValue(
+        // Active subscription for a different domain -> refuses without calling PUT /server
+        fetchMock.mockResolvedValueOnce(
             new Response(
                 JSON.stringify({
                     ID: 123,
-                    InboundDomain: 'inbound.example.com',
-                    InboundHookUrl: 'https://postmark:test-client-state@api.example.com/comms/inbound/postmark/cred-1',
+                    InboundDomain: 'other.example.com',
+                    InboundHookUrl: 'https://postmark:old@api.example.com/comms/inbound/postmark/cred-0',
                 }),
                 { status: 200 }
             )
         );
+        const conflict = await provider.CreateSubscription({
+            Identifier: 'inbound.example.com',
+            NotificationUrl: 'https://api.example.com/comms/inbound/postmark/cred-1',
+            ChangeTypes: ['created'],
+            ClientState: 'test-client-state',
+        });
+        expect(conflict.Success).toBe(false);
+        expect(conflict.ErrorMessage).toContain('other.example.com');
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        // No conflict -> GET /server then PUT /server; Result excludes ApiTokens and InboundHookUrl
+        fetchMock
+            .mockResolvedValueOnce(
+                new Response(JSON.stringify({ ID: 123, InboundDomain: '', InboundHookUrl: '' }), { status: 200 })
+            )
+            .mockResolvedValueOnce(
+                new Response(
+                    JSON.stringify({
+                        ID: 123,
+                        Name: 'Prod Server',
+                        ApiTokens: ['secret-server-token'],
+                        InboundAddress: 'abc@inbound.postmarkapp.com',
+                        InboundDomain: 'inbound.example.com',
+                        InboundHookUrl: 'https://postmark:test-client-state@api.example.com/comms/inbound/postmark/cred-1',
+                    }),
+                    { status: 200 }
+                )
+            );
 
         const res = await provider.CreateSubscription({
             Identifier: 'inbound.example.com',
@@ -124,7 +153,16 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
         expect(res.Success).toBe(true);
         expect(res.SubscriptionID).toBe('inbound.example.com');
         expect(res.ExpiresAt).toBeUndefined();
-        const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+        expect(res.Result).toEqual({
+            ID: 123,
+            Name: 'Prod Server',
+            InboundDomain: 'inbound.example.com',
+            InboundAddress: 'abc@inbound.postmarkapp.com',
+        });
+        expect((res.Result as Record<string, unknown>)['ApiTokens']).toBeUndefined();
+        expect((res.Result as Record<string, unknown>)['InboundHookUrl']).toBeUndefined();
+
+        const [url, init] = fetchMock.mock.calls[2] as [string, RequestInit];
         expect(url).toBe('https://api.postmarkapp.com/server');
         expect(init.method).toBe('PUT');
         expect(JSON.parse(init.body as string)).toEqual({
@@ -225,6 +263,9 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
         expect(n.MessageIDs).toEqual(['pm-inbound-99']);
         expect(n.Identifier).toBe('support@example.com');
         expect(n.Message?.From).toBe('alice@sender.com');
+        // Message.To routes on OriginalRecipient even when To header lists multiple addresses;
+        // ToRecipients preserves the full To header list.
+        expect(n.Message?.To).toBe('support@example.com');
         expect(n.Message?.ToRecipients).toEqual(['support@example.com', 'help@example.com']);
         expect(n.Message?.CCRecipients).toEqual(['cc@example.com']);
         expect(n.Message?.Subject).toBe('Need help');
@@ -235,20 +276,32 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
         expect((n.RawData as Record<string, unknown>)['TextBody']).toBeUndefined();
         expect((n.RawData as Record<string, unknown>)['HtmlBody']).toBeUndefined();
         expect((n.RawData as Record<string, unknown>)['Headers']).toBeUndefined();
+        // Never hoist sender-supplied Authentication-Results headers (fail-closed)
         expect((n.RawData as Record<string, unknown>)['Authentication-Results']).toBeUndefined();
+    });
 
-        // With trustedAuthServIds configured, skips spoofed 'evil.example' entry and hoists only the trusted MTA's header
-        const trustedRes = await provider.ParseNotification(
-            {
-                RawBody: JSON.stringify(payload),
-                Headers: { 'content-type': 'application/json' },
-                QueryParams: {},
-            },
-            { trustedAuthServIds: ['mx.postmarkapp.com'] }
-        );
-        expect((trustedRes.Notifications[0].RawData as Record<string, unknown>)['Authentication-Results']).toBe(
-            'mx.postmarkapp.com; dmarc=pass header.from=sender.com; dkim=pass header.d=sender.com'
-        );
+    it('ParseNotification truncates oversized inbound bodies so notifications fit under WorkQueue 256 KB limit', async () => {
+        const oversizedBody = 'x'.repeat(250_000);
+        const res = await provider.ParseNotification({
+            RawBody: JSON.stringify({
+                From: 'alice@sender.com',
+                To: 'someone@example.com',
+                Cc: 'agent@example.com',
+                OriginalRecipient: 'agent@example.com',
+                Subject: 'Huge email',
+                MessageID: 'pm-huge-1',
+                HtmlBody: oversizedBody,
+            }),
+            Headers: { 'content-type': 'application/json' },
+            QueryParams: {},
+        });
+
+        expect(res.Success).toBe(true);
+        const n = res.Notifications[0];
+        expect(n.Message?.To).toBe('agent@example.com');
+        expect(n.Message?.Body.length).toBe(180_000);
+        expect((n.RawData as Record<string, unknown>)['bodyTruncated']).toBe(true);
+        expect((n.RawData as Record<string, unknown>)['originalBodyLength']).toBe(250_000);
     });
 
     it('ParseNotification reports SignatureValid without 401 short-circuit on inbound email so CommsInboundHandler can check ClientStateHash', async () => {

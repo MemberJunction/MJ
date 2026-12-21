@@ -97,7 +97,7 @@ https://postmark:<secret>@<your-mjapi-host>/comms/inbound/postmark/<credentialId
 
 Where `<secret>` matches either the subscription's `ClientStateHash` or the credential's `webhookSecret` / `webhookBasicAuthPassword`. Requests with a `:credentialId` never fall back to global environment variables (`disableEnvironmentFallback: true`).
 
-Inbound `Authentication-Results` headers delivered in Postmark's `Headers` array are hoisted to `RawData['Authentication-Results']` so `EvaluateInboundEmailSenderAuth` verifies SPF/DKIM/DMARC alignment automatically.
+**Sender authentication limitation:** Postmark's Inbound Webhook does not supply a tamper-proof `Authentication-Results` header (any `Authentication-Results` header in `Headers` can be injected by the sender). To prevent sender spoofing, `PostmarkProvider` never hoists `Authentication-Results` from inbound headers, so Postmark inbound messages are always treated as unverified (`SenderAuthVerified = false`). Bodies exceeding 180,000 characters are truncated to stay within WorkQueue's 256 KB envelope limit (`RawData.bodyTruncated = true`).
 
 ## Sending Domain Authentication
 

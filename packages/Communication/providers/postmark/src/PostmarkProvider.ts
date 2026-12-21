@@ -89,12 +89,6 @@ export interface PostmarkCredentials extends ProviderCredentialsBase {
      * Optional HTTP Basic Auth password configured on the Postmark webhook URL.
      */
     webhookBasicAuthPassword?: string;
-    /**
-     * Optional allowlist of trusted RFC 8601 `authserv-id` hostnames (e.g. `['mx.postmarkapp.com']`)
-     * for inbound `Authentication-Results` headers. When unset or empty, inbound `Authentication-Results`
-     * headers are never hoisted (fail-closed) so a sender cannot spoof `SenderAuthVerified`.
-     */
-    trustedAuthServIds?: string[];
 }
 
 /**
@@ -113,6 +107,8 @@ export type PostmarkSuppressionType =
 const POSTMARK_API_BASE = 'https://api.postmarkapp.com';
 const DEFAULT_MESSAGE_STREAM = 'outbound';
 const DEFAULT_RETURN_PATH_CNAME = 'pm.mtasv.net';
+// Leaves ~76 KB headroom below WorkQueue's 262,144-byte item envelope ceiling so large HTML emails enqueue cleanly.
+const INBOUND_BODY_TRUNCATION_CHARS = 180_000;
 
 /**
  * Implementation of the Postmark transactional email provider as a full peer of SendGrid.
@@ -255,9 +251,27 @@ export class PostmarkProvider extends BaseCommunicationProvider {
 
         try {
             const serverToken = this.resolveServerToken(credentials);
+            const headers = buildPostmarkHeaders('server', serverToken);
+
+            // Guard against silently overwriting a different active inbound subscription on the same Postmark server.
+            const getResp = await fetch(`${POSTMARK_API_BASE}/server`, { method: 'GET', headers });
+            if (getResp.ok) {
+                const currentServer = safeParseJsonObject(await getResp.text()) as PostmarkServerResponse | undefined;
+                const conflictError = detectServerInboundConflict(
+                    currentServer,
+                    params.Identifier,
+                    params.NotificationUrl
+                );
+                if (conflictError) {
+                    return { Success: false, ErrorMessage: conflictError };
+                }
+            } else {
+                await DrainResponseBody(getResp);
+            }
+
             const resp = await fetch(`${POSTMARK_API_BASE}/server`, {
                 method: 'PUT',
-                headers: buildPostmarkHeaders('server', serverToken),
+                headers,
                 body: JSON.stringify({
                     InboundDomain: params.Identifier,
                     InboundHookUrl: authUrlResult.Url,
@@ -279,7 +293,7 @@ export class PostmarkProvider extends BaseCommunicationProvider {
                 Success: true,
                 SubscriptionID: params.Identifier,
                 ExpiresAt: undefined,
-                Result: safeParseJsonObject(text),
+                Result: sanitizePostmarkServerResult(safeParseJsonObject(text)),
             };
         } catch (ex) {
             LogError('Error creating Postmark Inbound Webhook subscription', undefined, ex);
@@ -764,14 +778,21 @@ export class PostmarkProvider extends BaseCommunicationProvider {
         const auth = VerifyPostmarkWebhookAuth(input?.Headers, credentials);
 
         const from = payload.From || payload.FromFull?.Email || '';
-        const to = payload.To || payload.OriginalRecipient || '';
+        const toHeader = payload.To || payload.OriginalRecipient || '';
+        // Prefer OriginalRecipient for Message.To so InboundCommsProcessor routes on the
+        // actual receiving address even when the agent is in Cc or To lists multiple recipients.
+        const routingTo = payload.OriginalRecipient?.trim() || toHeader;
         const cc = payload.Cc || '';
         const subject = payload.Subject || '';
-        const body = payload.TextBody || payload.HtmlBody || '';
+        const fullBody = payload.TextBody || payload.HtmlBody || '';
+        const bodyTruncated = fullBody.length > INBOUND_BODY_TRUNCATION_CHARS;
+        const body = bodyTruncated ? fullBody.slice(0, INBOUND_BODY_TRUNCATION_CHARS) : fullBody;
 
         const attachmentCount = Array.isArray(payload.Attachments) ? payload.Attachments.length : 0;
         // Keep RawData minimal so large HTML emails do not exceed WorkQueue's 256 KB envelope limit
-        // (Message.Body already carries the email content).
+        // (Message.Body already carries the email content). Never hoist sender-supplied
+        // Authentication-Results headers because Postmark does not guarantee a tamper-proof
+        // authserv-id header on inbound webhooks.
         const rawData: Record<string, unknown> = {};
         if (payload.MessageID) rawData['MessageID'] = payload.MessageID;
         if (payload.OriginalRecipient) rawData['OriginalRecipient'] = payload.OriginalRecipient;
@@ -781,18 +802,15 @@ export class PostmarkProvider extends BaseCommunicationProvider {
         if (attachmentCount > 0) {
             rawData['attachmentCount'] = attachmentCount;
         }
-        const authResults = extractTrustedPostmarkAuthResults(
-            payload.Headers,
-            credentials?.trustedAuthServIds
-        );
-        if (authResults) {
-            rawData['Authentication-Results'] = authResults;
+        if (bodyTruncated) {
+            rawData['bodyTruncated'] = true;
+            rawData['originalBodyLength'] = fullBody.length;
         }
 
         const message: GetMessageMessage = {
             From: from,
-            To: to,
-            ToRecipients: ParseEmailAddressList(to),
+            To: routingTo,
+            ToRecipients: ParseEmailAddressList(toHeader),
             CCRecipients: ParseEmailAddressList(cc),
             Subject: subject,
             Body: body,
@@ -803,7 +821,7 @@ export class PostmarkProvider extends BaseCommunicationProvider {
             Kind: 'message',
             ChangeType: 'created',
             MessageIDs: payload.MessageID ? [payload.MessageID] : [],
-            Identifier: payload.OriginalRecipient || to || undefined,
+            Identifier: routingTo || undefined,
             Message: message,
             RawData: rawData,
         };
@@ -1307,44 +1325,71 @@ function buildAuthenticatedInboundUrl(
     };
 }
 
+interface PostmarkServerResponse {
+    ID?: number | string;
+    Name?: string;
+    InboundDomain?: string;
+    InboundAddress?: string;
+    InboundHookUrl?: string;
+}
+
 /**
- * Extracts an RFC 8601 `Authentication-Results` header from Postmark's inbound `Headers` array
- * ONLY when `trustedAuthServIds` is explicitly configured and the header's `authserv-id`
- * (the token preceding the first `;`) matches one of those trusted servers.
- * Fails closed (`undefined`) when `trustedAuthServIds` is unset or no entry matches, preventing
- * senders from spoofing `SenderAuthVerified` by injecting their own `Authentication-Results` header.
+ * Returns an error message if the Postmark server already has an active inbound configuration
+ * for a different domain or hook path, preventing a second subscription from silently clobbering it.
  */
-function extractTrustedPostmarkAuthResults(
-    headers: PostmarkInboundHeader[] | undefined,
-    trustedAuthServIds: readonly string[] | undefined
+function detectServerInboundConflict(
+    currentServer: PostmarkServerResponse | undefined,
+    targetDomain: string,
+    targetNotificationUrl: string
 ): string | undefined {
-    if (!Array.isArray(headers) || !Array.isArray(trustedAuthServIds) || trustedAuthServIds.length === 0) {
+    const existingDomain = currentServer?.InboundDomain?.trim() ?? '';
+    const existingHookUrl = currentServer?.InboundHookUrl?.trim() ?? '';
+    if (!existingDomain && !existingHookUrl) {
         return undefined;
     }
-    const trusted = new Set(
-        trustedAuthServIds.map((id) => id.trim().toLowerCase()).filter((id) => id.length > 0)
-    );
-    if (trusted.size === 0) {
-        return undefined;
+    const domainDiffers =
+        existingDomain.length > 0 && existingDomain.toLowerCase() !== targetDomain.trim().toLowerCase();
+    if (domainDiffers) {
+        return `Postmark server already has an active inbound subscription for '${existingDomain}'. Delete the existing subscription or use a separate Postmark server before registering '${targetDomain}'.`;
     }
-    for (const entry of headers) {
-        if (entry?.Name?.trim().toLowerCase() !== 'authentication-results') {
-            continue;
-        }
-        const value = typeof entry.Value === 'string' ? entry.Value.trim() : '';
-        if (!value) {
-            continue;
-        }
-        const semiIdx = value.indexOf(';');
-        if (semiIdx <= 0) {
-            continue;
-        }
-        const authServId = value.slice(0, semiIdx).trim().toLowerCase();
-        if (trusted.has(authServId)) {
-            return value;
+    if (existingHookUrl.length > 0) {
+        const existingEndpoint = stripUrlUserinfo(existingHookUrl);
+        const targetEndpoint = stripUrlUserinfo(targetNotificationUrl);
+        if (existingEndpoint && targetEndpoint && existingEndpoint !== targetEndpoint) {
+            return `Postmark server already has an active InboundHookUrl ('${existingEndpoint}'). Delete the existing subscription before registering a different endpoint.`;
         }
     }
     return undefined;
+}
+
+function stripUrlUserinfo(rawUrl: string): string | undefined {
+    try {
+        const parsed = new URL(rawUrl);
+        parsed.username = '';
+        parsed.password = '';
+        return parsed.toString();
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * Picks only non-secret fields from Postmark's `PUT /server` response so `ApiTokens` and
+ * the Basic-Auth-bearing `InboundHookUrl` are never returned to callers or persisted in logs.
+ */
+function sanitizePostmarkServerResult(
+    raw: Record<string, unknown> | undefined
+): Record<string, unknown> | undefined {
+    if (!raw) {
+        return undefined;
+    }
+    const sanitized: Record<string, unknown> = {};
+    for (const key of ['ID', 'Name', 'InboundDomain', 'InboundAddress'] as const) {
+        if (raw[key] !== undefined) {
+            sanitized[key] = raw[key];
+        }
+    }
+    return Object.keys(sanitized).length > 0 ? sanitized : undefined;
 }
 
 function mergePostmarkDomainResponses(
