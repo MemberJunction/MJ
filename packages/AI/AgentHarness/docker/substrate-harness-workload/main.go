@@ -18,6 +18,7 @@ type execRequest struct {
 	Args    []string          `json:"args"`
 	Env     map[string]string `json:"env"`
 	Cwd     string            `json:"cwd"`
+	Stdin   string            `json:"stdin,omitempty"`
 }
 
 type execFrame struct {
@@ -93,6 +94,9 @@ func handleExec(w http.ResponseWriter, r *http.Request) {
 		env = append(env, k+"="+v)
 	}
 	cmd.Env = env
+	if req.Stdin != "" {
+		cmd.Stdin = strings.NewReader(req.Stdin)
+	}
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
