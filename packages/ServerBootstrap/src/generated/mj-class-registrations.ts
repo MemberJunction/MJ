@@ -116,9 +116,10 @@ import {
     OllamaLLM,
 } from '@memberjunction/ai-ollama';
 
-// @memberjunction/ai-openai (7 classes)
+// @memberjunction/ai-openai (8 classes)
 import {
     OpenAIAudioGenerator,
+    OpenAICompatibleLLM,
     OpenAIDecision,
     OpenAIEmbedding,
     OpenAIImageGenerator,
@@ -2437,6 +2438,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     OllamaEmbedding,
     OllamaLLM,
     OpenAIAudioGenerator,
+    OpenAICompatibleLLM,
     OpenAIDecision,
     OpenAIEmbedding,
     OpenAIImageGenerator,
@@ -2602,11 +2604,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIPromptRunEntity,
     MJAIPromptRunMediaEntity,
     MJAIPromptTypeEntity,
-    MJAIRemoteBrowserProviderEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAIRemoteBrowserProviderEntity,
     MJAIResultCacheEntity,
     MJAISkillActionEntity,
     MJAISkillEntity,
@@ -2806,11 +2808,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJEntityFormContributionEntity,
     MJEntityFormOverrideEntity,
     MJEntityIndexEntity,
-    MJEntityIndexFieldEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJEntityIndexFieldEntity,
     MJEntityOrganicKeyEntity,
     MJEntityOrganicKeyRelatedEntityEntity,
     MJEntityPermissionEntity,
@@ -3010,11 +3012,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJRubricVersionEntity,
     MJSQLDialectEntity,
     MJScheduledJobEntity,
-    MJScheduledJobRunEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJScheduledJobRunEntity,
     MJScheduledJobTypeEntity,
     MJSchemaInfoEntity,
     MJScopedNotificationConfigEntity,

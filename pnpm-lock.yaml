@@ -970,6 +970,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.6
         version: link:../../MJCoreEntities
+      '@memberjunction/credentials':
+        specifier: 6.3.0-edge.6
+        version: link:../../Credentials/Engine
       '@memberjunction/dynamic-packages':
         specifier: 6.3.0-edge.6
         version: link:../../DynamicPackages
