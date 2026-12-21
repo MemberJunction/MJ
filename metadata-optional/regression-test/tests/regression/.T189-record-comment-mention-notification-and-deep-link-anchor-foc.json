@@ -42,7 +42,8 @@
         "goal-completion": 0.5,
         "step-count": 0.3,
         "url-match": 0.2
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t189-record-comment-mention-notification-and-deep-link-anchor-focus.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,data-explorer,comments,mentions,notifications,deep-link,base-forms",
