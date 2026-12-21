@@ -1253,16 +1253,10 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
       return snapshot;
     }
     const available = this.latestTourContext.AvailableTours.slice(0, 3);
-    const additional = {
-      ...(snapshot.AdditionalContext ?? {}),
-      Tours: {
-        ActiveTour: this.latestTourContext.ActiveTour,
-        AvailableTours: available,
-      },
-    };
+    // Preserve snapshot.AdditionalContext by reference so EntityRecordResource's
+    // identity check doesn't trigger an infinite AppContextSnapshot$ republish loop.
     return {
       ...snapshot,
-      AdditionalContext: additional,
       ActiveTour: this.latestTourContext.ActiveTour,
       AvailableTours: available,
     };

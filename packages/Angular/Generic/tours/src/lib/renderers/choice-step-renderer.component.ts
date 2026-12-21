@@ -133,26 +133,6 @@ import { TourProgressRailComponent, TourStepHeaderComponent } from './tour-step-
           />
         </div>
         <div class="mjt-footer-actions">
-          <button
-            type="button"
-            mjButton
-            variant="flat"
-            [disabled]="!!Session.IsTransitioning"
-            (click)="OnDismiss()"
-          >
-            Dismiss
-          </button>
-          @if (Session.CanGoBack) {
-            <button
-              type="button"
-              mjButton
-              variant="secondary"
-              [disabled]="!!Session.IsTransitioning"
-              (click)="OnBack()"
-            >
-              Back
-            </button>
-          }
           @if (ShowContinueButton) {
             <button
               type="button"
@@ -164,6 +144,26 @@ import { TourProgressRailComponent, TourStepHeaderComponent } from './tour-step-
               {{ Session.IsTransitioning ? 'Loading…' : 'Continue' }}
             </button>
           }
+          @if (Session.CanGoBack) {
+            <button
+              type="button"
+              mjButton
+              variant="secondary"
+              [disabled]="!!Session.IsTransitioning"
+              (click)="OnBack()"
+            >
+              Back
+            </button>
+          }
+          <button
+            type="button"
+            mjButton
+            variant="flat"
+            [disabled]="!!Session.IsTransitioning"
+            (click)="OnDismiss()"
+          >
+            Dismiss
+          </button>
         </div>
       </div>
     </div>

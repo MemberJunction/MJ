@@ -415,7 +415,7 @@
             "Configuration": {
               "Application": "Home"
             },
-            "Delivery": "Offer",
+            "Delivery": "Auto",
             "CooldownDays": 30,
             "Priority": 100,
             "Status": "Active"

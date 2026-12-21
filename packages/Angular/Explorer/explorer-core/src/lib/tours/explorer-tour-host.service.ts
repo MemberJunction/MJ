@@ -22,6 +22,7 @@ import { GroupByUUID, IndexByUUID, MJEventType, MJGlobal, UUIDSet, UUIDsEqual } 
 import { ApplicationManager, BaseApplication, NavItem, WorkspaceStateManager } from '@memberjunction/ng-base-application';
 import { LoadTourChannel, RealtimeSessionService } from '@memberjunction/ng-conversations';
 import { NavigationService, ResourceLoadedEvent } from '@memberjunction/ng-shared';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 import type { MJTourHostComponent, TourPendingOffer } from '@memberjunction/ng-tours';
 import {
   EvaluateTourCondition,
@@ -838,6 +839,15 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
       return null;
     }
 
+    if (!options.TourOverride && tour.StartLocation?.RequireOpenRecord && !location.RecordId) {
+      MJNotificationService.Instance.CreateSimpleNotification(
+        'Open any record to start this tour.',
+        'info',
+        4000,
+      );
+      return null;
+    }
+
     const prefs = this.GetPreferences();
     this.pendingOfferSubject.next(null);
     const rawPreferredMode: TourSessionGuideMode =
@@ -854,11 +864,13 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
 
     if (this.tourHostComponent) {
       this.simulatedRolesOverride = options.SimulatedRoles ?? null;
+      const eligibleTours = await this.GetEligibleTours(false);
       const started = await this.tourHostComponent.Start(tour, {
         GuideMode: preferredMode,
         LaunchSource: options.LaunchSource ?? 'Launcher',
         StartAtStepKey: options.StartAtStepKey,
         EntityEvents$: this.entityEventsSubject.asObservable(),
+        EligibleTourKeys: new Set(eligibleTours.map((e) => e.Tour.TourKey)),
       });
       const session = this.tourHostComponent.ActiveSession;
       if (!started || !session) {

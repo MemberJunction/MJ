@@ -8,6 +8,7 @@ import {
   OnDestroy,
   SimpleChanges,
   TemplateRef,
+  Type,
   ViewChild,
   ViewContainerRef,
   ViewEncapsulation,
@@ -120,14 +121,15 @@ export class EmbeddedTourPresenterComponent
     }
     this.teardownRenderer();
 
-    const created = MJGlobal.Instance.ClassFactory.TryCreateInstance<BaseTourStepRenderer>(
-      BaseTourStepRenderer,
-      rendererKey,
-    );
-    if (!created.Resolved || !created.Instance) {
+    const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseTourStepRenderer, rendererKey);
+    const fallbackReg =
+      !reg?.SubClass && rendererKey !== step.StepType
+        ? MJGlobal.Instance.ClassFactory.GetRegistration(BaseTourStepRenderer, step.StepType)
+        : null;
+    const cls: Type<BaseTourStepRenderer> | null = reg?.SubClass ?? fallbackReg?.SubClass ?? null;
+    if (!cls) {
       return;
     }
-    const cls = created.Instance.constructor as typeof BaseTourStepRenderer & (new () => BaseTourStepRenderer);
     const ref = this.stepHost.createComponent(cls);
     ref.setInput('Step', step);
     ref.setInput('Session', session);

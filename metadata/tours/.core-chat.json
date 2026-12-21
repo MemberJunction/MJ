@@ -30,18 +30,16 @@
             "TourID": "@parent:ID",
             "StepKey": "chat-entry",
             "Sequence": 1,
-            "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Spotlight",
+            "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Modal",
             "Title": "Open Sage Anytime",
-            "Body": "Use the header chat button from any app to open the Sage overlay or switch into full Conversations mode.",
+            "Body": "Use the Chat button or open Sage from any screen to ask questions, explore records, or launch a guided tour.",
             "Configuration": {
+              "Variant": "welcome",
+              "PrimaryButtonText": "Show me",
               "ShowProgress": true
             },
-            "Anchor": {
-              "Strategy": "Registered",
-              "Key": "core.shell.chat"
-            },
-            "Placement": "Bottom",
-            "Mode": "Guide",
+            "Placement": "Center",
+            "Mode": "Show",
             "Completion": {
               "Type": "NextButton"
             },
@@ -73,7 +71,7 @@
             "Mode": "Guide",
             "Completion": {
               "Type": "AnchorInteraction",
-              "Event": "focus"
+              "Interaction": "focus"
             },
             "OnMissing": "Center",
             "IsOptional": false

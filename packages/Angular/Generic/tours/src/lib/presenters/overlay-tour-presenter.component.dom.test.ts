@@ -136,9 +136,44 @@ describe('OverlayTourPresenterComponent', () => {
       expect(dialog.classList.contains('mjt-dialog--modal')).toBe(false);
       expect(arrow).not.toBeNull();
       expect(arrow.classList.contains(arrowClass)).toBe(true);
+      expect(fixture.nativeElement.querySelector('.mjt-pointer-ring')).not.toBeNull();
+      expect(fixture.nativeElement.querySelector('.mjt-pointer-caption')).toBeNull();
+      expect(fixture.nativeElement.querySelector('.mjt-spotlight-backdrop')).toBeNull();
 
       fixture.destroy();
     }
+  });
+
+  it('mounts Choice and AskAgent steps via Angular DI without NG0203', async () => {
+    const choiceStep = makeStep('Choice', 'center', {
+      Anchor: null,
+      Configuration: {
+        Question: 'Choose a track',
+        Options: [
+          { Key: 'data', Label: 'Data' },
+          { Key: 'sage', Label: 'Sage' },
+        ],
+      },
+    });
+    const choiceFixture = TestBed.createComponent(OverlayTourPresenterComponent);
+    choiceFixture.componentRef.setInput('Session', makeSession(choiceStep));
+    choiceFixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    choiceFixture.detectChanges();
+    expect(choiceFixture.nativeElement.querySelectorAll('.mjt-choice-option').length).toBe(2);
+    choiceFixture.destroy();
+
+    const askStep = makeStep('AskAgent', 'center', {
+      Anchor: null,
+      Configuration: { SeedPrompt: 'Show me recent orders' },
+    });
+    const askFixture = TestBed.createComponent(OverlayTourPresenterComponent);
+    askFixture.componentRef.setInput('Session', makeSession(askStep));
+    askFixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    askFixture.detectChanges();
+    expect(askFixture.nativeElement.querySelector('.mjt-agent-input')).not.toBeNull();
+    askFixture.destroy();
   });
 
   it('renders centered Modal, floating Banner, Beacon wrap, and secondary Sage PointerHighlight', async () => {

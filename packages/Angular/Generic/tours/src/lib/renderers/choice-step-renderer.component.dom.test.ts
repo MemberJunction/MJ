@@ -125,6 +125,11 @@ describe('ChoiceStepRenderer', () => {
     expect(rightBanner.classList.contains('mjt-choice-feedback--correct')).toBe(true);
     expect(rightBanner.textContent).toContain('Spot on!');
 
+    const footerButtons = Array.from(
+      fixture.nativeElement.querySelectorAll('.mjt-footer-actions button') as NodeListOf<HTMLButtonElement>,
+    ).map((btn) => btn.textContent?.trim());
+    expect(footerButtons).toEqual(['Continue', 'Back', 'Dismiss']);
+
     const continueBtn = fixture.nativeElement.querySelector('button[variant="primary"]') as HTMLButtonElement;
     continueBtn.click();
     expect(choiceSpy).toHaveBeenCalledWith({

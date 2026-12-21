@@ -9,6 +9,7 @@ import {
   OnDestroy,
   SimpleChanges,
   TemplateRef,
+  Type,
   ViewChild,
   ViewContainerRef,
   ViewEncapsulation,
@@ -320,23 +321,12 @@ export class OverlayTourPresenterComponent
 
     this.destroyRenderer();
 
-    const created = MJGlobal.Instance.ClassFactory.TryCreateInstance<BaseTourStepRenderer>(
-      BaseTourStepRenderer,
-      rendererKey,
-    );
-    const fallback =
-      !created.Resolved && rendererKey !== step.StepType
-        ? MJGlobal.Instance.ClassFactory.TryCreateInstance<BaseTourStepRenderer>(
-            BaseTourStepRenderer,
-            step.StepType,
-          )
+    const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseTourStepRenderer, rendererKey);
+    const fallbackReg =
+      !reg?.SubClass && rendererKey !== step.StepType
+        ? MJGlobal.Instance.ClassFactory.GetRegistration(BaseTourStepRenderer, step.StepType)
         : null;
-    const rendererClass =
-      created.Resolved && created.Instance
-        ? (created.Instance.constructor as typeof BaseTourStepRenderer & (new () => BaseTourStepRenderer))
-        : fallback?.Resolved && fallback.Instance
-          ? (fallback.Instance.constructor as typeof BaseTourStepRenderer & (new () => BaseTourStepRenderer))
-          : null;
+    const rendererClass: Type<BaseTourStepRenderer> | null = reg?.SubClass ?? fallbackReg?.SubClass ?? null;
 
     if (!rendererClass) {
       return;
@@ -468,16 +458,17 @@ export class OverlayTourPresenterComponent
     this.stopPointerAutoUpdate = null;
 
     const highlight = this.Session?.PointerHighlight;
-    if (!highlight?.AnchorKey) {
-      this.pointerHighlight.set(null);
-      return;
-    }
-
-    const target = AnchorRegistry.Instance.GetElement(highlight.AnchorKey);
+    const isActionTarget = !highlight?.AnchorKey && this.Session?.CurrentStep?.StepType === 'Action';
+    const target = highlight?.AnchorKey
+      ? AnchorRegistry.Instance.GetElement(highlight.AnchorKey)
+      : isActionTarget
+        ? this.AnchorElement
+        : null;
     if (!target || typeof target.getBoundingClientRect !== 'function') {
       this.pointerHighlight.set(null);
       return;
     }
+    const caption = highlight?.AnchorKey ? highlight.Caption : undefined;
 
     const compute = (): void => {
       const r = target.getBoundingClientRect();
@@ -499,7 +490,7 @@ export class OverlayTourPresenterComponent
         Height: height,
         CaptionTop: captionTop,
         CaptionLeft: captionLeft,
-        Caption: highlight.Caption,
+        Caption: caption,
       });
     };
 

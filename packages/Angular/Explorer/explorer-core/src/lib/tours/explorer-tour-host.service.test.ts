@@ -7,7 +7,7 @@ import type {
   TourRunRecord,
   TourStepDefinition,
 } from '@memberjunction/tours-runtime';
-import type { TourPendingOffer } from '@memberjunction/ng-tours';
+import type { MJTourHostComponent, TourPendingOffer } from '@memberjunction/ng-tours';
 
 interface MockAgentRecord {
   ID: string;
@@ -78,6 +78,8 @@ const mocks = vi.hoisted(() => {
     SetSettingDebounced: vi.fn(),
   };
 
+  const createSimpleNotification = vi.fn();
+
   const tokenServices = new Map<unknown, unknown>();
 
   return {
@@ -95,6 +97,7 @@ const mocks = vi.hoisted(() => {
     switchToApp,
     mockTourEngine,
     mockUserInfoEngine,
+    createSimpleNotification,
     tokenServices,
   };
 });
@@ -154,6 +157,14 @@ vi.mock('@memberjunction/ng-base-application', () => ({
 
 vi.mock('@memberjunction/ng-shared', () => ({
   NavigationService: class {},
+}));
+
+vi.mock('@memberjunction/ng-notifications', () => ({
+  MJNotificationService: {
+    Instance: {
+      CreateSimpleNotification: mocks.createSimpleNotification,
+    },
+  },
 }));
 
 vi.mock('@memberjunction/ng-conversations', () => ({
@@ -580,6 +591,69 @@ describe('ExplorerTourHost — Wave 2 Sage & DemonstrateStep', () => {
     });
     expect(okQuery).toBe(true);
     expect(mocks.switchToApp).toHaveBeenCalledTimes(1);
+
+    host.ngOnDestroy();
+  });
+
+  it('blocks RequireOpenRecord tours when no record is open, allows with an open record or TourOverride, and passes EligibleTourKeys to mj-tour-host', async () => {
+    mocks.createSimpleNotification.mockClear();
+    const recordTour: TourDefinition = {
+      ID: 'tour-records',
+      TourKey: 'core.records',
+      Name: 'Working with a Record',
+      Status: 'Active',
+      StartLocation: { RequireOpenRecord: true },
+      Steps: [{ StepKey: 's1', Sequence: 10, StepType: 'Modal', Title: 'Record step' }],
+      Paths: [],
+    };
+    const restrictedTour: TourDefinition = {
+      ID: 'tour-lists',
+      TourKey: 'lists.create-refresh',
+      Name: 'Lists Tour',
+      ApplicationName: 'Lists',
+      Status: 'Active',
+      Steps: [{ StepKey: 's1', Sequence: 10, StepType: 'Modal', Title: 'Lists' }],
+      Paths: [],
+    };
+    mocks.mockTourEngine.GetTourByKey.mockResolvedValue(recordTour);
+    mocks.mockTourEngine.GetTours.mockResolvedValue([recordTour, restrictedTour]);
+    mocks.mockTourEngine.GetRuns.mockResolvedValue([]);
+
+    config$.next({
+      tabs: [{ id: 'tab-home', applicationId: 'app-home', configuration: {} }],
+      activeTabId: 'tab-home',
+    });
+
+    const host = new ExplorerTourHost();
+    const blocked = await host.StartTour('core.records', { LaunchSource: 'Launcher' });
+    expect(blocked).toBeNull();
+    expect(mocks.createSimpleNotification).toHaveBeenCalledWith(
+      'Open any record to start this tour.',
+      'info',
+      4000,
+    );
+
+    const capturedOptions: Array<{ EligibleTourKeys?: ReadonlySet<string> }> = [];
+    const hostStart = vi.fn(
+      async (_tour: string | TourDefinition, opts?: { EligibleTourKeys?: ReadonlySet<string> }) => {
+        if (opts) {
+          capturedOptions.push(opts);
+        }
+        return true;
+      },
+    );
+    const stubHostComponent: Pick<MJTourHostComponent, 'Start' | 'ActiveSession' | 'ActiveDirectorToken'> = {
+      Start: hostStart,
+      ActiveSession: null,
+      ActiveDirectorToken: null,
+    };
+    host.AttachTourHostComponent(stubHostComponent as MJTourHostComponent);
+
+    // TourOverride bypasses RequireOpenRecord (for Tour Studio preview) and passes filtered EligibleTourKeys
+    await host.StartTour('core.records', { TourOverride: recordTour });
+    expect(hostStart).toHaveBeenCalledTimes(1);
+    expect(capturedOptions[0].EligibleTourKeys?.has('core.records')).toBe(true);
+    expect(capturedOptions[0].EligibleTourKeys?.has('lists.create-refresh')).toBe(false);
 
     host.ngOnDestroy();
   });

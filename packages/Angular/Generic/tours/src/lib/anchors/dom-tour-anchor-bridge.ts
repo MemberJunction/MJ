@@ -349,9 +349,11 @@ export class DomTourAnchorBridge implements ITourAnchorDomBridge {
 
     const findNow = (): HTMLElement | null => {
       for (const selector of selectors) {
-        const el = document.querySelector<HTMLElement>(selector);
-        if (el && IsElementVisible(el)) {
-          return el;
+        const matches = document.querySelectorAll<HTMLElement>(selector);
+        for (let i = 0; i < matches.length; i++) {
+          if (IsElementVisible(matches[i])) {
+            return matches[i];
+          }
         }
       }
       return null;
