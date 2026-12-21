@@ -34,6 +34,12 @@ const FAST_LIMITS: RealtimeRelayLimits = {
 const PONG_LIMITS: RealtimeRelayLimits = { ...FAST_LIMITS, PingIntervalMs: 100 };
 /** A 1 MiB cap on the browser leg's queue, and pings too rare to interfere. */
 const SLOW_READER_LIMITS: RealtimeRelayLimits = { ...FAST_LIMITS, PingIntervalMs: 10_000, MaxBrowserBufferedBytes: 1024 * 1024 };
+/**
+ * Pings too rare to interfere, for tests that move multi-MiB frames. With FAST_LIMITS a leg is dropped after about
+ * 120 ms without a pong, and a loaded CI runner can take that long to move 2 MiB, so the relay would close the browser
+ * with 1014 ("Upstream stopped answering") before the frame-size close the test is checking for.
+ */
+const LARGE_FRAME_LIMITS: RealtimeRelayLimits = { ...FAST_LIMITS, PingIntervalMs: 10_000 };
 
 /** The real proxy server with short deadlines: its own singleton instance (keyed by this class's name). */
 class FastRelayServer extends RealtimeProxyServer {
@@ -571,6 +577,7 @@ describe('RealtimeProxyServer: the realtime relay', () => {
         });
 
         it('passes a 2 MiB client message and closes both legs (1009) on a larger one', async () => {
+            FastRelayServer.Limits = LARGE_FRAME_LIMITS;
             const { Browser: browser, Upstream: connection } = await openFresh(issue(new FakePolicy()));
             const envelope = '{"say":""}';
             const exact = `{"say":"${'x'.repeat(REALTIME_RELAY_MAX_CLIENT_FRAME_BYTES - envelope.length)}"}`;
