@@ -970,6 +970,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.6
         version: link:../../MJCoreEntities
+      '@memberjunction/credentials':
+        specifier: 6.3.0-edge.6
+        version: link:../../Credentials/Engine
       '@memberjunction/dynamic-packages':
         specifier: 6.3.0-edge.6
         version: link:../../DynamicPackages
@@ -1980,9 +1983,6 @@ importers:
       '@memberjunction/ai-siliconflow':
         specifier: 6.3.0-edge.6
         version: link:../SiliconFlow
-      '@memberjunction/ai-subq':
-        specifier: 6.3.0-edge.6
-        version: link:../SubQ
       '@memberjunction/ai-systemone':
         specifier: 6.3.0-edge.6
         version: link:../SystemOne
@@ -2523,28 +2523,6 @@ importers:
         version: 5.9.3
 
   packages/AI/Providers/SiliconFlow:
-    dependencies:
-      '@memberjunction/ai':
-        specifier: 6.3.0-edge.6
-        version: link:../../Core
-      '@memberjunction/ai-openai':
-        specifier: 6.3.0-edge.6
-        version: link:../OpenAI
-      '@memberjunction/global':
-        specifier: 6.3.0-edge.6
-        version: link:../../../MJGlobal
-    devDependencies:
-      '@memberjunction/unit-testing':
-        specifier: 6.3.0-edge.6
-        version: link:../../../UnitTesting
-      ts-node-dev:
-        specifier: ^2.0.0
-        version: 2.0.0(@types/node@24.10.11)(typescript@5.9.3)
-      typescript:
-        specifier: ^5.9.3
-        version: 5.9.3
-
-  packages/AI/Providers/SubQ:
     dependencies:
       '@memberjunction/ai':
         specifier: 6.3.0-edge.6
@@ -17473,9 +17451,6 @@ importers:
       '@memberjunction/ai-siliconflow':
         specifier: 6.3.0-edge.6
         version: link:../AI/Providers/SiliconFlow
-      '@memberjunction/ai-subq':
-        specifier: 6.3.0-edge.6
-        version: link:../AI/Providers/SubQ
       '@memberjunction/ai-systemone':
         specifier: 6.3.0-edge.6
         version: link:../AI/Providers/SystemOne
@@ -17903,9 +17878,6 @@ importers:
       '@memberjunction/ai-siliconflow':
         specifier: 6.3.0-edge.6
         version: link:../AI/Providers/SiliconFlow
-      '@memberjunction/ai-subq':
-        specifier: 6.3.0-edge.6
-        version: link:../AI/Providers/SubQ
       '@memberjunction/ai-systemone':
         specifier: 6.3.0-edge.6
         version: link:../AI/Providers/SystemOne

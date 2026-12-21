@@ -48,7 +48,6 @@
     "@memberjunction/ai-openrouter": "6.3.0-edge.6",
     "@memberjunction/ai-recommendations-rex": "6.3.0-edge.6",
     "@memberjunction/ai-siliconflow": "6.3.0-edge.6",
-    "@memberjunction/ai-subq": "6.3.0-edge.6",
     "@memberjunction/ai-systemone": "6.3.0-edge.6",
     "@memberjunction/ai-vectors-pinecone": "6.3.0-edge.6",
     "@memberjunction/ai-vertex": "6.3.0-edge.6",

@@ -2578,7 +2578,10 @@ export class AIPromptRunner extends BaseModelRunner {
 
       // Create LLM instance with vendor-specific driver class
       const effectiveApiKey = !driverCapabilities.RequiresAPIKey ? (apiKey ?? '') : apiKey;
-      llm = MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, effectiveApiKey);
+      const openAICompatibleConfig = this.ResolveOpenAICompatibleConfig(model.ID, vendorId ?? undefined);
+      llm = openAICompatibleConfig
+        ? MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, effectiveApiKey, openAICompatibleConfig)
+        : MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, effectiveApiKey);
 
       // Prepare chat parameters
       chatParams = new ChatParams();

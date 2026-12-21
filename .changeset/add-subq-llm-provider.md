@@ -1,9 +1,11 @@
 ---
 "@memberjunction/core": minor
-"@memberjunction/ai-subq": minor
-"@memberjunction/ai-provider-bundle": minor
+"@memberjunction/ai": minor
+"@memberjunction/ai-openai": minor
+"@memberjunction/aiengine": minor
+"@memberjunction/ai-prompts": minor
 "@memberjunction/server-bootstrap": minor
 "@memberjunction/server-bootstrap-lite": minor
 ---
 
-Add the `@memberjunction/ai-subq` LLM provider driver (`SubQLLM`) for Subquadratic's OpenAI-compatible API (`https://api.subq.ai/v1`), wire it into the AI provider bundle and server class-registration manifests, and add `SubQ Savant 1.5` (`subq-savant-1.5`, 4M-token context window) model and pricing metadata.
+Add the metadata-driven `OpenAICompatibleLLM` driver inside `@memberjunction/ai-openai` (with `LLM.OpenAICompatible` configuration schema in `@memberjunction/ai`, `MJ: Credentials` + per-vendor `APIKeyEnvSuffix` resolution in `@memberjunction/ai-prompts` and `@memberjunction/aiengine`), and onboard **SubQ Savant 1.5** (`subq-savant-1.5`, 4M-token context window) under the `Subquadratic` vendor as its first metadata-driven user.

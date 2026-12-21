@@ -81,7 +81,6 @@
     "@memberjunction/ai-recommendations-rex": "6.3.0-edge.6",
     "@memberjunction/ai-reranker": "6.3.0-edge.6",
     "@memberjunction/ai-siliconflow": "6.3.0-edge.6",
-    "@memberjunction/ai-subq": "6.3.0-edge.6",
     "@memberjunction/ai-systemone": "6.3.0-edge.6",
     "@memberjunction/ai-vector-dupe": "6.3.0-edge.6",
     "@memberjunction/ai-vectors-memory": "6.3.0-edge.6",

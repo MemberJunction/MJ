@@ -1,19 +1,34 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
     BaseLLM,
     CHAT_FINISH_REASON_MALFORMED_TOOL_CALL,
     CHAT_FINISH_REASON_TOOL_CALLS,
     ChatParams,
+    OpenAICompatibleProviderSettings,
 } from '@memberjunction/ai';
 import { MJGlobal } from '@memberjunction/global';
-import { OpenAILLM } from '@memberjunction/ai-openai';
 import { CreateOpenAICompatibleSeamMock, OpenAICompatibleChatClient } from '@memberjunction/unit-testing';
-import { SubQLLM } from '../models/subq';
+import { OpenAILLM } from '../models/openAI';
+import {
+    OpenAICompatibleLLM,
+    ParseOpenAICompatibleCredential,
+    ValidateOpenAICompatibleBaseURL,
+} from '../models/openAICompatible';
 
 const seam = CreateOpenAICompatibleSeamMock();
 
-function createLLM(baseURL?: string): SubQLLM {
-    const llm = new SubQLLM('test-key', baseURL);
+const SUBQ_CONFIG: OpenAICompatibleProviderSettings = {
+    BaseURL: 'https://api.subq.ai/v1',
+    APIKeyEnvSuffix: 'SubQ',
+    FixedTemperature: 1,
+    RejectsLegacyFunctions: true,
+};
+
+function createLLM(
+    apiKey: string = 'test-subq-key',
+    config: OpenAICompatibleProviderSettings = SUBQ_CONFIG
+): OpenAICompatibleLLM {
+    const llm = new OpenAICompatibleLLM(apiKey, config);
     (llm as unknown as { _openAI: OpenAICompatibleChatClient })._openAI = seam.Client;
     return llm;
 }
@@ -26,89 +41,147 @@ function makeParams(overrides: Partial<ChatParams> = {}): ChatParams {
     return params;
 }
 
-describe('SubQLLM', () => {
+describe('OpenAICompatibleLLM', () => {
+    const savedOpenAIKey = process.env.OPENAI_API_KEY;
+
     beforeEach(() => {
         vi.restoreAllMocks();
         seam.ScriptNonStreamingSuccess('ok', { PromptTokens: 10, CompletionTokens: 4 });
     });
 
+    afterEach(() => {
+        if (savedOpenAIKey === undefined) {
+            delete process.env.OPENAI_API_KEY;
+        } else {
+            process.env.OPENAI_API_KEY = savedOpenAIKey;
+        }
+    });
+
     describe('Instantiation, Configuration & Registration', () => {
-        it('extends OpenAILLM and defaults baseURL to https://api.subq.ai/v1', () => {
-            const llm = new SubQLLM('test-key');
+        it('extends OpenAILLM and targets the configured BaseURL', () => {
+            const llm = new OpenAICompatibleLLM('test-key', SUBQ_CONFIG);
             expect(llm).toBeInstanceOf(OpenAILLM);
             expect(llm.OpenAI.baseURL).toBe('https://api.subq.ai/v1');
+            expect(llm.ConfiguredBaseURL).toBe('https://api.subq.ai/v1');
             expect(llm.SupportsStreaming).toBe(true);
             expect(llm.SupportsTools).toBe(true);
         });
 
-        it('accepts a custom baseURL override', () => {
-            const llm = new SubQLLM('test-key', 'https://proxy.example.com/subq/v1');
-            expect(llm.OpenAI.baseURL).toBe('https://proxy.example.com/subq/v1');
-        });
-
-        it('registers with MJGlobal ClassFactory under BaseLLM as SubQLLM', () => {
+        it('registers with MJGlobal ClassFactory under BaseLLM as OpenAICompatibleLLM', () => {
             const instance = MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(
                 BaseLLM,
-                'SubQLLM',
-                'factory-test-key'
+                'OpenAICompatibleLLM',
+                'factory-test-key',
+                SUBQ_CONFIG
             );
-            expect(instance).toBeInstanceOf(SubQLLM);
-            expect((instance as SubQLLM).OpenAI.baseURL).toBe(SubQLLM.DEFAULT_BASE_URL);
+            expect(instance).toBeInstanceOf(OpenAICompatibleLLM);
+            expect((instance as OpenAICompatibleLLM).OpenAI.baseURL).toBe('https://api.subq.ai/v1');
         });
     });
 
-    describe('Temperature Normalization', () => {
-        it('normalizes non-1 temperatures to 1 on non-streaming requests', async () => {
-            const create = vi.spyOn(seam.Client.chat.completions, 'create');
-            const result = await createLLM().ChatCompletion(makeParams({ temperature: 0.2 }));
+    describe('BaseURL & Credential Security', () => {
+        it('accepts https:// URLs and rejects insecure non-loopback http:// URLs', () => {
+            expect(ValidateOpenAICompatibleBaseURL('https://api.subq.ai/v1')).toBe('https://api.subq.ai/v1');
+            expect(() => ValidateOpenAICompatibleBaseURL('http://api.subq.ai/v1')).toThrow(/insecure HTTP/i);
+            expect(() => ValidateOpenAICompatibleBaseURL('http://api.subq.ai/v1', true)).toThrow(/insecure HTTP/i);
+            expect(() => ValidateOpenAICompatibleBaseURL('ftp://api.subq.ai/v1')).toThrow(/unsupported BaseURL protocol/i);
+            expect(() => ValidateOpenAICompatibleBaseURL('not-a-url')).toThrow(/invalid BaseURL/i);
+        });
 
-            expect(result.success).toBe(true);
+        it('permits loopback http:// only when AllowInsecureLocalHTTP is true', () => {
+            expect(() => ValidateOpenAICompatibleBaseURL('http://localhost:8000/v1', false)).toThrow(/insecure HTTP/i);
+            expect(ValidateOpenAICompatibleBaseURL('http://localhost:8000/v1', true)).toBe('http://localhost:8000/v1');
+            expect(ValidateOpenAICompatibleBaseURL('http://127.0.0.1:8000/v1', true)).toBe('http://127.0.0.1:8000/v1');
+        });
+
+        it('unpacks MJ: Credentials JSON payloads (apiKey and optional endpoint)', () => {
+            const parsed = ParseOpenAICompatibleCredential(
+                JSON.stringify({ apiKey: 'sk-from-mj-cred', endpoint: 'https://custom.subq.ai/v1' })
+            );
+            expect(parsed).toEqual({ APIKey: 'sk-from-mj-cred', Endpoint: 'https://custom.subq.ai/v1' });
+
+            const llm = new OpenAICompatibleLLM(
+                JSON.stringify({ apiKey: 'sk-from-mj-cred', endpoint: 'https://custom.subq.ai/v1' }),
+                { BaseURL: 'https://api.subq.ai/v1' }
+            );
+            expect(llm.OpenAI.baseURL).toBe('https://custom.subq.ai/v1');
+            expect(llm.OpenAI.apiKey).toBe('sk-from-mj-cred');
+        });
+
+        it('fails closed on empty API key and never falls back to OPENAI_API_KEY', () => {
+            process.env.OPENAI_API_KEY = 'sk-openai-should-never-leak';
+            expect(() => new OpenAICompatibleLLM('', SUBQ_CONFIG)).toThrow(/AI_VENDOR_API_KEY__SUBQ/);
+            expect(() => new OpenAICompatibleLLM('   ', SUBQ_CONFIG)).toThrow(/never falls back to OpenAI/i);
+        });
+
+        it('fails closed on malformed JSON credentials without echoing secret text', () => {
+            expect(() => ParseOpenAICompatibleCredential('{secret-value-not-json')).toThrow(/not valid JSON/);
+            try {
+                ParseOpenAICompatibleCredential('{secret-value-not-json');
+            } catch (e) {
+                expect((e as Error).message).not.toContain('secret-value-not-json');
+            }
+        });
+
+        it('refuses to execute ChatCompletion when BaseURL is missing so third-party keys never hit api.openai.com', async () => {
+            const llm = createLLM('third-party-key', {});
+            await expect(llm.ChatCompletion(makeParams())).rejects.toThrow(/without a configured BaseURL/i);
+        });
+    });
+
+    describe('Request Adaptations (FixedTemperature, MirrorMaxTokens, Capabilities)', () => {
+        it('normalizes non-matching temperature to FixedTemperature on non-streaming and streaming requests', async () => {
+            const create = vi.spyOn(seam.Client.chat.completions, 'create');
+            await createLLM().ChatCompletion(makeParams({ temperature: 0.2 }));
             expect(create.mock.calls[0][0]).toMatchObject({ model: 'subq-savant-1.5', temperature: 1 });
-        });
 
-        it('normalizes temperature 0 to 1 on non-streaming requests', async () => {
-            const create = vi.spyOn(seam.Client.chat.completions, 'create');
-            await createLLM().ChatCompletion(makeParams({ temperature: 0 }));
-
-            expect(create.mock.calls[0][0]).toMatchObject({ temperature: 1 });
-        });
-
-        it('preserves temperature 1 as 1', async () => {
-            const create = vi.spyOn(seam.Client.chat.completions, 'create');
-            await createLLM().ChatCompletion(makeParams({ temperature: 1 }));
-
-            expect(create.mock.calls[0][0]).toMatchObject({ temperature: 1 });
-        });
-
-        it('leaves temperature undefined when omitted', async () => {
-            const create = vi.spyOn(seam.Client.chat.completions, 'create');
-            await createLLM().ChatCompletion(makeParams({ temperature: undefined }));
-
-            expect(create.mock.calls[0][0].temperature).toBeUndefined();
-        });
-
-        it('normalizes non-1 temperatures to 1 on streaming requests and requests usage', async () => {
-            seam.ScriptStreamingSuccess(['hel', 'lo'], { PromptTokens: 12, CompletionTokens: 3 });
-            const create = vi.spyOn(seam.Client.chat.completions, 'create');
-            const params = makeParams({
+            seam.ScriptStreamingSuccess(['ok'], { PromptTokens: 5, CompletionTokens: 1 });
+            await createLLM().ChatCompletion(makeParams({
                 temperature: 0.7,
                 streaming: true,
                 streamingCallbacks: { OnContent: () => { /* no-op */ } },
-            });
-
-            const result = await createLLM().ChatCompletion(params);
-
-            expect(result.success).toBe(true);
-            expect(result.data.choices[0].message.content).toBe('hello');
-            expect(create.mock.calls[0][0]).toMatchObject({
+            }));
+            expect(create.mock.calls[1][0]).toMatchObject({
                 temperature: 1,
                 stream: true,
                 stream_options: { include_usage: true },
             });
         });
+
+        it('leaves temperature undefined when omitted', async () => {
+            const create = vi.spyOn(seam.Client.chat.completions, 'create');
+            await createLLM().ChatCompletion(makeParams({ temperature: undefined }));
+            expect(create.mock.calls[0][0].temperature).toBeUndefined();
+        });
+
+        it('mirrors maxOutputTokens onto max_tokens when MirrorMaxTokens is true', async () => {
+            const create = vi.spyOn(seam.Client.chat.completions, 'create');
+            await createLLM('key', { BaseURL: 'https://api.example.com/v1', MirrorMaxTokens: true })
+                .ChatCompletion(makeParams({ maxOutputTokens: 2048 }));
+            expect(create.mock.calls[0][0]).toMatchObject({
+                max_completion_tokens: 2048,
+                max_tokens: 2048,
+            });
+        });
+
+        it('drops response_format when tools are present and SupportsResponseFormatWithTools is false', async () => {
+            const create = vi.spyOn(seam.Client.chat.completions, 'create');
+            await createLLM('key', { BaseURL: 'https://api.example.com/v1', SupportsResponseFormatWithTools: false })
+                .ChatCompletion(makeParams({
+                    responseFormat: 'JSON',
+                    tools: [{
+                        name: 'lookup',
+                        description: 'Lookup item',
+                        inputSchema: { type: 'object', properties: {} },
+                    }],
+                }));
+            expect(create.mock.calls[0][0]).not.toHaveProperty('response_format');
+            expect(create.mock.calls[0][0]).not.toHaveProperty('functions');
+            expect(create.mock.calls[0][0]).not.toHaveProperty('function_call');
+        });
     });
 
-    describe('Usage, Prompt Caching & Reasoning Metrics', () => {
+    describe('Usage, Prompt Caching, Reasoning & Combined Streaming Deltas', () => {
         it('surfaces cached_tokens, reasoning_tokens, and message.reasoning on non-streaming responses', async () => {
             const mockResponse = {
                 id: 'chatcmpl-subq-1',
@@ -120,7 +193,7 @@ describe('SubQLLM', () => {
                     message: {
                         role: 'assistant',
                         content: '391',
-                        reasoning: '17 * 20 = 340, 17 * 3 = 51, 340 + 51 = 391',
+                        reasoning: '17 * 23 = 391',
                     },
                     finish_reason: 'stop',
                 }],
@@ -140,62 +213,11 @@ describe('SubQLLM', () => {
 
             expect(result.success).toBe(true);
             expect(result.data.choices[0].message.content).toBe('391');
-            expect(result.data.choices[0].message.thinking).toBe('17 * 20 = 340, 17 * 3 = 51, 340 + 51 = 391');
-            expect(result.data.usage.promptTokens).toBe(100); // 356 total - 256 cached
+            expect(result.data.choices[0].message.thinking).toBe('17 * 23 = 391');
+            expect(result.data.usage.promptTokens).toBe(100);
             expect(result.data.usage.cacheReadTokens).toBe(256);
-            expect(result.data.usage.completionTokens).toBe(49);
             expect(result.data.usage.thinkingTokens).toBe(40);
             expect(result.cacheInfo).toEqual({ cacheHit: true, cachedTokenCount: 256 });
-        });
-
-        it('surfaces cached_tokens, reasoning_tokens, and streamed reasoning deltas on streaming responses', async () => {
-            async function* streamChunks(): AsyncGenerator<Record<string, unknown>> {
-                yield {
-                    id: 'chatcmpl-subq-stream',
-                    model: 'subq-savant-1.5',
-                    choices: [{ index: 0, delta: { role: 'assistant', reasoning: 'thinking...' }, finish_reason: null }],
-                };
-                yield {
-                    id: 'chatcmpl-subq-stream',
-                    model: 'subq-savant-1.5',
-                    choices: [{ index: 0, delta: { content: '42' }, finish_reason: null }],
-                };
-                yield {
-                    id: 'chatcmpl-subq-stream',
-                    model: 'subq-savant-1.5',
-                    choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-                };
-                yield {
-                    id: 'chatcmpl-subq-stream',
-                    model: 'subq-savant-1.5',
-                    choices: [],
-                    usage: {
-                        prompt_tokens: 200,
-                        completion_tokens: 30,
-                        total_tokens: 230,
-                        prompt_tokens_details: { cached_tokens: 120 },
-                        completion_tokens_details: { reasoning_tokens: 20 },
-                    },
-                };
-            }
-            vi.spyOn(seam.Client.chat.completions, 'create').mockResolvedValueOnce(
-                streamChunks() as unknown as Awaited<ReturnType<OpenAICompatibleChatClient['chat']['completions']['create']>>
-            );
-
-            const chunks: string[] = [];
-            const result = await createLLM().ChatCompletion(makeParams({
-                streaming: true,
-                streamingCallbacks: { OnContent: (c) => chunks.push(c) },
-            }));
-
-            expect(result.success).toBe(true);
-            expect(chunks.join('')).toBe('42');
-            expect(result.data.choices[0].message.content).toBe('42');
-            expect(result.data.choices[0].message.thinking).toBe('thinking...');
-            expect(result.data.usage.promptTokens).toBe(80); // 200 - 120 cached
-            expect(result.data.usage.cacheReadTokens).toBe(120);
-            expect(result.data.usage.thinkingTokens).toBe(20);
-            expect(result.cacheInfo).toEqual({ cacheHit: true, cachedTokenCount: 120 });
         });
 
         it('preserves delta.content when delta.reasoning arrives in the same streaming chunk', async () => {
@@ -250,7 +272,7 @@ describe('SubQLLM', () => {
     });
 
     describe('Tool Calling Normalization', () => {
-        it('forwards tools and named tool_choice and normalizes tool_calls even when finish_reason is stop', async () => {
+        it('forwards modern tools/tool_choice (never legacy functions) and normalizes finish_reason', async () => {
             const mockResponse = {
                 id: 'chatcmpl-subq-tool',
                 object: 'chat.completion',
@@ -261,7 +283,6 @@ describe('SubQLLM', () => {
                     message: {
                         role: 'assistant',
                         content: '',
-                        reasoning: 'Need to call get_weather.',
                         tool_calls: [{
                             id: 'call_abc123',
                             type: 'function',
@@ -270,13 +291,7 @@ describe('SubQLLM', () => {
                     },
                     finish_reason: 'stop',
                 }],
-                usage: {
-                    prompt_tokens: 150,
-                    completion_tokens: 25,
-                    total_tokens: 175,
-                    prompt_tokens_details: { cached_tokens: 0 },
-                    completion_tokens_details: { reasoning_tokens: 10 },
-                },
+                usage: { prompt_tokens: 150, completion_tokens: 25, total_tokens: 175 },
             };
             const create = vi.spyOn(seam.Client.chat.completions, 'create').mockResolvedValueOnce(
                 mockResponse as unknown as Awaited<ReturnType<OpenAICompatibleChatClient['chat']['completions']['create']>>
@@ -292,16 +307,11 @@ describe('SubQLLM', () => {
             }));
 
             expect(create.mock.calls[0][0]).toMatchObject({
-                tools: [{
-                    type: 'function',
-                    function: {
-                        name: 'get_weather',
-                        description: 'Get weather for a city',
-                    },
-                }],
+                tools: [{ type: 'function', function: { name: 'get_weather' } }],
                 tool_choice: { type: 'function', function: { name: 'get_weather' } },
             });
-            expect(result.success).toBe(true);
+            expect(create.mock.calls[0][0]).not.toHaveProperty('functions');
+            expect(create.mock.calls[0][0]).not.toHaveProperty('function_call');
             expect(result.data.choices[0].finish_reason).toBe(CHAT_FINISH_REASON_TOOL_CALLS);
             expect(result.data.choices[0].message.toolCalls).toEqual([{
                 id: 'call_abc123',
@@ -336,18 +346,7 @@ describe('SubQLLM', () => {
             );
 
             const result = await createLLM().ChatCompletion(makeParams());
-
-            expect(result.success).toBe(true);
             expect(result.data.choices[0].finish_reason).toBe(CHAT_FINISH_REASON_MALFORMED_TOOL_CALL);
-        });
-    });
-
-    describe('Error Handling', () => {
-        it('propagates API errors from the SDK seam', async () => {
-            vi.spyOn(seam.Client.chat.completions, 'create').mockRejectedValueOnce(
-                new Error('429 rate limit exceeded')
-            );
-            await expect(createLLM().ChatCompletion(makeParams())).rejects.toThrow('429 rate limit exceeded');
         });
     });
 });

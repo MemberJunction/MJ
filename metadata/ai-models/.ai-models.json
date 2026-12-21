@@ -35689,14 +35689,21 @@
             "VendorID": "@lookup:MJ: AI Vendors.Name=Subquadratic",
             "Priority": 1,
             "Status": "Active",
-            "DriverClass": "SubQLLM",
+            "DriverClass": "OpenAICompatibleLLM",
             "APIName": "subq-savant-1.5",
             "MaxInputTokens": 4194304,
             "MaxOutputTokens": 65536,
             "SupportedResponseFormats": "Any, JSON",
             "SupportsEffortLevel": true,
             "SupportsStreaming": true,
-            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider",
+            "ModelConfiguration": {
+              "LLM": {
+                "OpenAICompatible": {
+                  "FixedTemperature": 1
+                }
+              }
+            }
           },
           "primaryKey": {
             "ID": "5CC41C39-72AE-4975-84E4-C9F908DE7F70"
