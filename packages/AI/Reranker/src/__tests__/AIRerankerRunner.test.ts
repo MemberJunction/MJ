@@ -668,7 +668,22 @@ describe('AIRerankerRunner', () => {
             expect(promptRuns[0].TokensPromptRollup).toBe(120);
             expect(promptRuns[0].TokensCompletionRollup).toBe(45);
             expect(promptRuns[0].TokensUsedRollup).toBe(165);
+            expect(promptRuns[0].TokensThinkingRollup).toBeUndefined();
             expect(promptRuns[0].TokensPrompt).toBeUndefined();
+        });
+
+        it('for LLMReranker rolls up thinkingTokens into TokensThinkingRollup without altering TokensCompletionRollup or TokensUsedRollup', async () => {
+            const usage = new ModelUsage(120, 45, 0.002, 'USD');
+            usage.thinkingTokens = 30;
+            MockReranker.Usage = usage;
+            const runner = newRunner();
+
+            await runner.RunRerank(rerankParams({ ModelID: LLM_MODEL_ID }));
+            await runner.WaitForPendingPromptRunSaves();
+
+            expect(promptRuns[0].TokensCompletionRollup).toBe(45);
+            expect(promptRuns[0].TokensUsedRollup).toBe(165);
+            expect(promptRuns[0].TokensThinkingRollup).toBe(30);
         });
 
         it("for a driver that calls its model directly the token rollups stay the run's own", async () => {

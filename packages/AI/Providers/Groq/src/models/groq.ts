@@ -577,8 +577,7 @@ export class GroqLLM extends BaseLLM {
             finishReason = lastChunk.choices[0].finish_reason;
         }
 
-        // For Groq, we don't have precise usage metrics from streaming
-        // We'll use the accumulated ones or defaults
+        // Normalize streaming usage from the final chunk (including cache reads and reasoning tokens when reported).
         const promptTokens = usage?.promptTokens || 0;
         const completionTokens = usage?.completionTokens || 0;
         const cacheReadTokens = usage?.cacheReadTokens || 0;

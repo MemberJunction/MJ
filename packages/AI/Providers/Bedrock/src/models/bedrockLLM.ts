@@ -80,10 +80,32 @@ export interface BedrockAnthropicRequestBody {
   stop_sequences?: string[];
 }
 
+/**
+ * Narrow shape for Anthropic-on-Bedrock `usage`, including `output_tokens_details.thinking_tokens`.
+ */
+interface AnthropicUsageWithDetails {
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_input_tokens?: number | null;
+  cache_creation_input_tokens?: number | null;
+  output_tokens_details?: {
+    thinking_tokens?: number | null;
+  } | null;
+}
+
+/** Reads `usage.output_tokens_details.thinking_tokens` when present and finite numeric. */
+function readAnthropicThinkingTokens(usage: AnthropicUsageWithDetails | null | undefined): number | undefined {
+  const raw = usage?.output_tokens_details?.thinking_tokens;
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
+}
+
 @RegisterClass(BaseLLM, "BedrockLLM")
 export class BedrockLLM extends BaseLLM {
   private _client: BedrockRuntimeClient;
   private _region: string;
+  // Retained across chunks because `BaseLLM.processStreamingChunk(chunk)` receives no previous usage
+  // and `handleStreamingChatCompletion` replaces `usage` whenever a chunk reports one. Cleared in
+  // `resetStreamingState()` before and after each stream (called from BaseLLM's finally block).
   private _streamingThinkingTokens: number | undefined = undefined;
 
   constructor(apiKey: string, region: string = 'us-east-1') {
@@ -444,9 +466,7 @@ export class BedrockLLM extends BaseLLM {
       if (this.isAnthropicModel(modelId)) {
         content = responseBody.content?.[0]?.text || '';
         rawStopReason = responseBody.stop_reason;
-        const rawThinkingTokens =
-          responseBody.thinking_usage?.output_tokens ??
-          responseBody.usage?.thinking_usage?.output_tokens;
+        const rawThinkingTokens = readAnthropicThinkingTokens(responseBody.usage as AnthropicUsageWithDetails | undefined);
         // Anthropic-style usage: input_tokens EXCLUDES cached tokens, so it is already the net-new
         // (uncached) prompt count — assign through. Cache reads/writes are reported separately and
         // are DISJOINT from input_tokens. Thinking tokens (when reported) are a subset of output_tokens.
@@ -456,7 +476,7 @@ export class BedrockLLM extends BaseLLM {
           totalTokens: (responseBody.usage?.input_tokens || 0) + (responseBody.usage?.output_tokens || 0),
           cacheReadTokens: responseBody.usage?.cache_read_input_tokens || 0,
           cacheWriteTokens: responseBody.usage?.cache_creation_input_tokens || 0,
-          ...(typeof rawThinkingTokens === 'number' ? { thinkingTokens: Math.max(0, rawThinkingTokens) } : {})
+          ...(rawThinkingTokens !== undefined ? { thinkingTokens: Math.max(0, rawThinkingTokens) } : {})
         };
       } else if (modelId.startsWith('ai21.')) {
         content = responseBody.completions?.[0]?.data?.text || '';
@@ -660,10 +680,8 @@ export class BedrockLLM extends BaseLLM {
         finishReason = chunkData.stop_reason;
       }
       
-      const chunkThinkingTokens =
-        chunkData.thinking_usage?.output_tokens ??
-        chunkData.usage?.thinking_usage?.output_tokens;
-      if (typeof chunkThinkingTokens === 'number') {
+      const chunkThinkingTokens = readAnthropicThinkingTokens(chunkData.usage as AnthropicUsageWithDetails | undefined);
+      if (chunkThinkingTokens !== undefined) {
         this._streamingThinkingTokens = Math.max(0, chunkThinkingTokens);
       }
 

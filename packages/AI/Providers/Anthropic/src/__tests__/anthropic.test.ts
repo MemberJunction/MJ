@@ -75,7 +75,7 @@ vi.mock('@memberjunction/ai', () => {
             const u = new ModelUsage(netPrompt, Math.max(0, p.completionTokens ?? 0));
             u.cacheReadTokens = cacheRead;
             u.cacheWriteTokens = cacheWrite;
-            if (p.thinkingTokens !== undefined) u.thinkingTokens = Math.max(0, p.thinkingTokens);
+            if (typeof p.thinkingTokens === 'number' && Number.isFinite(p.thinkingTokens)) u.thinkingTokens = Math.max(0, p.thinkingTokens);
             if (p.cost !== undefined) u.cost = p.cost;
             if (p.costCurrency !== undefined) u.costCurrency = p.costCurrency;
             return u;
@@ -1476,7 +1476,7 @@ describe('AnthropicLLM — native tool calling', () => {
     describe('thinkingTokens extraction (non-streaming and streaming)', () => {
         const base = { messages: [{ role: ChatMessageRole.user, content: 'think' }] };
 
-        it('captures thinking_usage.output_tokens on non-streaming and leaves undefined when absent', async () => {
+        it('captures usage.output_tokens_details.thinking_tokens on non-streaming and leaves undefined when absent', async () => {
             mockStream.mockReturnValueOnce({
                 on: vi.fn().mockReturnValue({
                     finalMessage: vi.fn().mockResolvedValue({
@@ -1487,14 +1487,18 @@ describe('AnthropicLLM — native tool calling', () => {
                         content: [{ type: 'text', text: 'answer' }],
                         stop_reason: 'end_turn',
                         stop_sequence: null,
-                        usage: { input_tokens: 100, output_tokens: 300 },
-                        thinking_usage: { output_tokens: 210, budget_tokens: 1024 },
+                        usage: {
+                            input_tokens: 100,
+                            output_tokens: 300,
+                            output_tokens_details: { thinking_tokens: 210 },
+                        },
                     }),
                 }),
             });
             const withThinking = await (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion']({ ...base, model: 'claude-sonnet-4-5' });
             expect(withThinking.data.usage.completionTokens).toBe(300);
             expect(withThinking.data.usage.thinkingTokens).toBe(210);
+            expect(withThinking.modelSpecificResponseDetails?.usage?.thinking_tokens).toBe(210);
 
             mockStream.mockReturnValueOnce({
                 on: vi.fn().mockReturnValue({
@@ -1513,9 +1517,10 @@ describe('AnthropicLLM — native tool calling', () => {
             const withoutThinking = await (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion']({ ...base, model: 'claude-sonnet-4-5' });
             expect(withoutThinking.data.usage.completionTokens).toBe(40);
             expect(withoutThinking.data.usage.thinkingTokens).toBeUndefined();
+            expect(withoutThinking.modelSpecificResponseDetails?.usage?.thinking_tokens).toBeUndefined();
         });
 
-        it('tracks thinking_usage.output_tokens in streaming state and resets between requests', () => {
+        it('tracks usage.output_tokens_details.thinking_tokens in streaming state and resets between requests', () => {
             const internals = instance as unknown as {
                 resetStreamingState(): void;
                 processStreamingChunk(chunk: unknown): unknown;
@@ -1528,11 +1533,20 @@ describe('AnthropicLLM — native tool calling', () => {
             internals.resetStreamingState();
             internals.processStreamingChunk({
                 type: 'message_start',
-                message: { usage: { input_tokens: 50, output_tokens: 0 }, thinking_usage: { output_tokens: 12 } },
+                message: {
+                    usage: {
+                        input_tokens: 50,
+                        output_tokens: 0,
+                        output_tokens_details: { thinking_tokens: 12 },
+                    },
+                },
             });
             internals.processStreamingChunk({
                 type: 'message_delta',
-                usage: { output_tokens: 140, thinking_usage: { output_tokens: 95 } },
+                usage: {
+                    output_tokens: 140,
+                    output_tokens_details: { thinking_tokens: 95 },
+                },
                 delta: { stop_reason: 'end_turn' },
             });
             const first = internals.finalizeStreamingResponse('answer', null, null);
@@ -1540,7 +1554,7 @@ describe('AnthropicLLM — native tool calling', () => {
             expect(first.data.usage.thinkingTokens).toBe(95);
             expect(first.modelSpecificResponseDetails?.usage?.thinking_tokens).toBe(95);
 
-            // Reset clears thinkingTokens so the next request without thinking_usage reports undefined
+            // Reset clears thinkingTokens so the next request without output_tokens_details reports undefined
             internals.resetStreamingState();
             internals.processStreamingChunk({
                 type: 'message_start',

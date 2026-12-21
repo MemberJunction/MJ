@@ -172,7 +172,7 @@ export interface FailoverAttempt {
  */
 export type PromptRunUsageFields = Pick<
   MJAIPromptRunEntityExtended,
-  'ID' | 'TokensPrompt' | 'TokensCompletion' | 'TokensUsed' | 'UsageTypeID' | 'InputUnitsUsed' | 'OutputUnitsUsed' | 'Cost' | 'CostCurrency'
+  'ID' | 'TokensPrompt' | 'TokensCompletion' | 'TokensUsed' | 'TokensThinking' | 'UsageTypeID' | 'InputUnitsUsed' | 'OutputUnitsUsed' | 'Cost' | 'CostCurrency'
 >;
 
 
@@ -3354,6 +3354,7 @@ export abstract class BaseModelRunner {
       run.TokensCompletion = completionTokens;
       run.TokensUsed = promptTokens + completionTokens;
     }
+    run.TokensThinking = usage.thinkingTokens ?? null;
     if (usage.unitKind && usage.unitKind !== 'Tokens') {
       this.applyUnitUsage(run, usage);
     }

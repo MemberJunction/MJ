@@ -785,14 +785,17 @@ describe('BedrockLLM parameter fidelity', () => {
 });
 
 describe('BedrockLLM thinkingTokens extraction', () => {
-  it('captures thinking_usage.output_tokens on Anthropic non-streaming responses and leaves undefined when absent', async () => {
+  it('captures usage.output_tokens_details.thinking_tokens on Anthropic non-streaming responses and leaves undefined when absent', async () => {
     const driver = new RequestCapturingBedrockLLM('a:b');
     mockSend.mockResolvedValueOnce({
       body: new TextEncoder().encode(JSON.stringify({
         content: [{ text: 'done' }],
         stop_reason: 'end_turn',
-        usage: { input_tokens: 100, output_tokens: 200 },
-        thinking_usage: { output_tokens: 140 },
+        usage: {
+          input_tokens: 100,
+          output_tokens: 200,
+          output_tokens_details: { thinking_tokens: 140 },
+        },
       })),
     });
     const withThinking = await driver.SendNonStreaming(chatParams({ model: 'anthropic.claude-sonnet-4-5-v1:0', messages: [{ role: 'user', content: 'x' }] }));
@@ -811,7 +814,7 @@ describe('BedrockLLM thinkingTokens extraction', () => {
     expect(withoutThinking.data.usage.thinkingTokens).toBeUndefined();
   });
 
-  it('captures and preserves thinking_usage.output_tokens across streaming chunks that omit it', () => {
+  it('captures and preserves usage.output_tokens_details.thinking_tokens across streaming chunks that omit it', () => {
     const driver = new BedrockLLM('a:b') as unknown as {
       resetStreamingState(): void;
       processStreamingChunk(chunk: unknown): { usage: { completionTokens: number; thinkingTokens?: number } | null };
@@ -820,7 +823,9 @@ describe('BedrockLLM thinkingTokens extraction', () => {
     const encode = (obj: unknown) => ({ chunk: { bytes: new TextEncoder().encode(JSON.stringify(obj)) } });
 
     driver.resetStreamingState();
-    driver.processStreamingChunk(encode({ thinking_usage: { output_tokens: 90 } }));
+    driver.processStreamingChunk(encode({
+      usage: { input_tokens: 50, output_tokens: 0, output_tokens_details: { thinking_tokens: 90 } },
+    }));
     const usageChunk = driver.processStreamingChunk(encode({ usage: { input_tokens: 50, output_tokens: 150 } }));
     expect(usageChunk.usage?.completionTokens).toBe(150);
     expect(usageChunk.usage?.thinkingTokens).toBe(90);

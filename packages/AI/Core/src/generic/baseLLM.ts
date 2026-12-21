@@ -608,7 +608,7 @@ export abstract class BaseLLM extends BaseModel {
         const usage = new ModelUsage(netPromptTokens, completionTokens, params.cost, params.costCurrency);
         usage.cacheReadTokens = cacheReadTokens;
         usage.cacheWriteTokens = cacheWriteTokens;
-        if (params.thinkingTokens !== undefined) {
+        if (typeof params.thinkingTokens === 'number' && Number.isFinite(params.thinkingTokens)) {
             usage.thinkingTokens = Math.max(0, params.thinkingTokens);
         }
         return usage;

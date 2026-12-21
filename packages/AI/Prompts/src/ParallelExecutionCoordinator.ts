@@ -1145,6 +1145,7 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
           promptRun.TokensCacheRead = modelResult.data.usage.cacheReadTokens ?? 0;
           promptRun.TokensCacheWrite = modelResult.data.usage.cacheWriteTokens ?? 0;
           promptRun.TokensThinking = modelResult.data.usage.thinkingTokens ?? null;
+          promptRun.TokensThinkingRollup = promptRun.TokensThinking;
           if (modelResult.data.usage.cost !== undefined) {
             promptRun.Cost = modelResult.data.usage.cost;
           }

@@ -4,7 +4,7 @@
 -- Semantics (subset, NOT additive):
 --   * Thinking tokens are ALREADY included inside AIPromptRun.TokensCompletion on every provider
 --     (Gemini/Vertex thoughtsTokenCount is added into completionTokens; OpenAI/Azure/gateways
---     reasoning_tokens and Anthropic/Bedrock thinking_usage.output_tokens are already inside
+--     reasoning_tokens and Anthropic/Bedrock usage.output_tokens_details.thinking_tokens are already inside
 --     completion_tokens/output_tokens).
 --   * Therefore CK_AIPromptRun_Tokens (TokensUsed = TokensPrompt + TokensCompletion) and all
 --     cost calculations remain unchanged.
@@ -30,7 +30,7 @@ ALTER TABLE ${flyway:defaultSchema}.AIAgentRun ADD
 
 EXEC sp_addextendedproperty
     @name = N'MS_Description',
-    @value = N'Number of completion tokens spent on internal thinking/reasoning for this prompt run, as reported by the AI provider (e.g. Gemini/Vertex thoughtsTokenCount, OpenAI/compatible reasoning_tokens, Anthropic/Bedrock thinking_usage.output_tokens). Subset of TokensCompletion — NOT added on top of TokensCompletion or TokensUsed, and cost is unchanged. NULL if the provider did not report thinking tokens separately.',
+    @value = N'Number of completion tokens spent on internal thinking/reasoning for this prompt run, as reported by the AI provider (e.g. Gemini/Vertex thoughtsTokenCount, OpenAI/compatible reasoning_tokens, Anthropic/Bedrock usage.output_tokens_details.thinking_tokens). Subset of TokensCompletion — NOT added on top of TokensCompletion or TokensUsed, and cost is unchanged. NULL if the provider did not report thinking tokens separately.',
     @level0type = N'SCHEMA', @level0name = N'${flyway:defaultSchema}',
     @level1type = N'TABLE',  @level1name = N'AIPromptRun',
     @level2type = N'COLUMN', @level2name = N'TokensThinking';
@@ -219,7 +219,7 @@ EXEC sp_addextendedproperty
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '7C1C98D0-3978-4CE8-8E3F-C90301E59767'),
             'TokensThinking',
             'Tokens Thinking',
-            'Number of completion tokens spent on internal thinking/reasoning for this prompt run, as reported by the AI provider (e.g. Gemini/Vertex thoughtsTokenCount, OpenAI/compatible reasoning_tokens, Anthropic/Bedrock thinking_usage.output_tokens). Subset of TokensCompletion — NOT added on top of TokensCompletion or TokensUsed, and cost is unchanged. NULL if the provider did not report thinking tokens separately.',
+            'Number of completion tokens spent on internal thinking/reasoning for this prompt run, as reported by the AI provider (e.g. Gemini/Vertex thoughtsTokenCount, OpenAI/compatible reasoning_tokens, Anthropic/Bedrock usage.output_tokens_details.thinking_tokens). Subset of TokensCompletion — NOT added on top of TokensCompletion or TokensUsed, and cost is unchanged. NULL if the provider did not report thinking tokens separately.',
             'int',
             4,
             10,

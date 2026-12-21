@@ -1257,6 +1257,12 @@ export class HarnessAgentBase extends BaseAgent {
             run.TokensPrompt = turn.InputTokens;
             run.TokensCompletion = turn.OutputTokens;
             run.TokensUsed = turn.InputTokens + turn.OutputTokens;
+            // Recorded separately without altering TokensCompletion, TokensUsed, or TotalCost.
+            // ClaudeCodeCloudAdapter and CodexCloudAdapter report thinking/reasoning tokens as a
+            // subset of output_tokens; AntigravityCliAdapter and AntigravityCloudAdapter report
+            // Gemini candidates_token_count and thoughts_token_count separately as emitted by the
+            // harness (left untouched here to preserve the existing OutputTokens/Cost contract).
+            run.TokensThinking = turn.ThinkingTokens ?? null;
             // The ROLLUP columns are what BaseAgent.calculateTokenStats actually sums — the non-rollup
             // ones are ignored by it entirely. Setting only TokensUsed left every harness run
             // reporting zero tokens while its cost was correct, which is a confusing half-truth: it
@@ -1265,6 +1271,7 @@ export class HarnessAgentBase extends BaseAgent {
             run.TokensPromptRollup = turn.InputTokens;
             run.TokensCompletionRollup = turn.OutputTokens;
             run.TokensUsedRollup = turn.InputTokens + turn.OutputTokens;
+            run.TokensThinkingRollup = turn.ThinkingTokens ?? null;
             if (turn.CostUsd !== undefined) {
                 run.TotalCost = turn.CostUsd;
             }
