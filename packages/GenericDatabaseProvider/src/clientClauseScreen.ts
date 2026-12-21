@@ -69,6 +69,9 @@ export interface ClientClauseScreenOptions {
 /** The `MJ: Record Changes` columns a client filter or sort may not name. */
 const RECORD_CHANGE_PAYLOAD_COLUMNS: readonly string[] = [...RecordChangeJSONPayloadFields, RecordChangeProsePayloadField];
 
+/** A character other than printable ASCII, a tab or a line break. */
+const NON_PLAIN_ASCII = /[^\t\n\r\x20-\x7E]/;
+
 /** True when `provider` can screen client SQL clauses. */
 export function IsClientClauseScreeningProvider(provider: object | null | undefined): provider is ClientClauseScreeningProvider {
     return !!provider && 'ScreenClientClause' in provider && typeof provider.ScreenClientClause === 'function';
@@ -413,7 +416,8 @@ export class ClientClauseScreen {
      * Refuses a filter or sort on `MJ: Record Changes` that names `ChangesJSON`, `FullRecordJSON` or
      * `ChangesDescription`, for every caller except the system user. A name is matched in any case,
      * bracketed or quoted, and with or without a qualifier (`rc.FullRecordJSON`); text inside a
-     * string literal is not a name. Filter on Entity, EntityID, RecordID, Type or ChangedAt instead.
+     * string literal is not a name. Outside string literals the clause may use only printable ASCII
+     * characters, tabs and line breaks. Filter on Entity, EntityID, RecordID, Type or ChangedAt instead.
      */
     public static AssertNoRestrictedColumns(
         target: EntityInfo | null | undefined,
@@ -428,6 +432,7 @@ export class ClientClauseScreen {
         const refused = tokens.find(
             (t, i) =>
                 ((t.Kind === 'word' || t.Kind === 'identifier') && names.some((n) => ReferenceMayNameField(ClientClauseScreen.StripIdentifierQuotes(t.Text), n))) ||
+                (t.Kind !== 'string' && NON_PLAIN_ASCII.test(t.Text)) ||
                 (t.Kind === 'operator' && t.Text === '*') ||
                 (t.Kind === 'number' && label === 'OrderBy') ||
                 ClientClauseScreen.isUnicodeEscapePrefix(t, tokens[i + 1]),
