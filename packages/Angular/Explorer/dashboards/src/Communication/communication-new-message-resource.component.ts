@@ -318,6 +318,11 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
   }
 
   protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    // Embedded in the Communications shell this tab has no tab id, so the base class delivers
+    // every Explorer tab's params here. They are not this tab's state: ignore them.
+    if (this.Embedded) {
+      return;
+    }
     this.applyQueryParams(params, {});
     this.cdr.detectChanges();
   }

@@ -290,6 +290,7 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
       CommunicationProviderID: domain.CommunicationProviderID,
       CredentialID: domain.CredentialID,
       ProviderDomainID: domain.ProviderDomainID,
+      Status: domain.Status,
     };
     try {
       domain.Domain = domainName;
@@ -299,7 +300,13 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
       if (!(await domain.Save())) {
         throw new Error(domain.LatestResult?.CompleteMessage || 'Failed to save sending domain settings.');
       }
-      this.StatusMessage = `Saved settings for ${domain.Domain}.`;
+      // The server puts a domain whose name, provider, credential or provider domain ID changed
+      // back to Pending. Re-select so the editor shows the status and records as saved.
+      const verificationReset = prior.Status === 'Verified' && domain.Status !== 'Verified';
+      this.SelectDomain(domain);
+      this.StatusMessage = verificationReset
+        ? `Saved settings for ${domain.Domain}. Its verification no longer applies: publish the DNS records and click Verify DNS.`
+        : `Saved settings for ${domain.Domain}.`;
       this.RefreshRequested.emit();
     } catch (err) {
       domain.Domain = prior.Domain;
@@ -377,11 +384,28 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
     this.cdr.markForCheck();
   }
 
+  /** A revoked domain is out of use: it can be neither verified nor given new provider DNS records. */
+  public IsRevoked(domain: MJCommunicationSendingDomainEntity): boolean {
+    return domain.Status === 'Revoked';
+  }
+
+  /** Shows why a revoked domain was refused. Returns true when the domain is revoked. */
+  private refuseRevoked(domain: MJCommunicationSendingDomainEntity): boolean {
+    if (!this.IsRevoked(domain)) {
+      return false;
+    }
+    this.StatusMessage = '';
+    this.ErrorMessage = `${domain.Domain} is revoked and cannot be verified or provisioned.`;
+    this.cdr.markForCheck();
+    return true;
+  }
+
   public IsBusy(id: string): boolean {
     return UUIDsEqual(this.BusyDomainId, id);
   }
 
   public async GenerateDnsRecords(domain: MJCommunicationSendingDomainEntity): Promise<void> {
+    if (this.refuseRevoked(domain)) return;
     this.BusyDomainId = domain.ID;
     this.ErrorMessage = '';
     this.StatusMessage = '';
@@ -417,6 +441,7 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
    * the check fails, the server's reason is shown and the status it reports is displayed as is.
    */
   public async VerifyDns(domain: MJCommunicationSendingDomainEntity): Promise<void> {
+    if (this.refuseRevoked(domain)) return;
     if (this.DnsRecordsDirty && this.SelectedDomain && UUIDsEqual(this.SelectedDomain.ID, domain.ID)) {
       const saved = await this.SaveDnsRecords();
       if (!saved) return;

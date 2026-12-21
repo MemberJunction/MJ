@@ -282,6 +282,9 @@ export class CommunicationEngineBase extends BaseEngine<CommunicationEngineBase>
       log.CommunicationProviderMessageTypeID = processedMessage.MessageType.ID;
       log.MessageDate = new Date();
       log.Direction = 'Sending';
+      // The address column is what a GDPR erasure finds this log by: a classic send has no
+      // endpoint link, and the recipient would otherwise sit only inside MessageContent.
+      log.RecipientAddress = processedMessage.To?.trim() || null;
       if (processedMessage.CorrelationData && Object.keys(processedMessage.CorrelationData).length > 0) {
          log.CorrelationData = JSON.stringify(processedMessage.CorrelationData);
       }

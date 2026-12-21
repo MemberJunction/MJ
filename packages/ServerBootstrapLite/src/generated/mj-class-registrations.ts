@@ -1449,7 +1449,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (163 classes)
+// @memberjunction/core-entities-server (164 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1509,6 +1509,7 @@ import {
     MJCommunicationEndpointEntityServer,
     MJCommunicationEndpointPrincipalEntityServer,
     MJCommunicationLogEntityServer,
+    MJCommunicationSendingDomainEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
     MJContentSourceEntityServer,
@@ -3157,6 +3158,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJCommunicationEndpointEntityServer,
     MJCommunicationEndpointPrincipalEntityServer,
     MJCommunicationLogEntityServer,
+    MJCommunicationSendingDomainEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
     MJContentSourceEntityServer,
@@ -3184,11 +3186,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJGraphConceptEntityServer,
     MJGraphContradictionSweepVerdictEntityServer,
     MJGraphDecisionClassEntityServer,
-    MJGraphEdgeEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJGraphEdgeEntityServer,
     MJGraphEdgeProviderEntityServer,
     MJGraphEdgeTypeEntityServer,
     MJGraphEntityServer,
@@ -3388,11 +3390,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     GitHubListRepositoryTreeAction,
     GitHubMergePullRequestAction,
     GitHubReadRepositoryFileAction,
-    GitHubSearchCodeAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    GitHubSearchCodeAction,
     GitHubSearchIssuesAndPRsAction,
     GitHubSubmitPullRequestReviewAction,
     GoogleCustomSearchAction,
@@ -3596,7 +3598,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1585;
+export const CLASS_REGISTRATIONS_COUNT = 1586;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

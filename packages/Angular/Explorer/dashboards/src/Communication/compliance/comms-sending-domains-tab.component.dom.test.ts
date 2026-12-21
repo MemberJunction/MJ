@@ -259,4 +259,58 @@ describe('CommsSendingDomainsTabComponent DOM', () => {
     const alertText = QueryAll(fixture, 'mj-alert').map((el) => el.textContent ?? '').join(' ');
     expect(alertText).toContain('SendGrid: DKIM record s1._domainkey did not validate');
   });
+
+  it('does not let a revoked domain be verified or have provider DNS generated', async () => {
+    const domain = makeDomain({ Status: 'Revoked' });
+    const { provider, routeSpy } = buildProvider();
+
+    const fixture = await RenderComponentFixture(CommsSendingDomainsTabComponent, {
+      inputs: { Provider: provider, Metadata: makeMetadata([domain]) },
+    });
+    await fixture.whenStable();
+    const comp = fixture.componentInstance;
+    comp.ShowRevoked = true;
+    comp.SelectDomain(domain);
+    fixture.detectChanges();
+
+    const actionButtons = QueryAll(fixture, 'button').filter((b) => /Verify DNS|Generate Provider DNS/.test(b.textContent ?? ''));
+    expect(actionButtons.length).toBeGreaterThanOrEqual(3);
+    expect(actionButtons.every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+
+    await comp.VerifyDns(domain);
+    await comp.GenerateDnsRecords(domain);
+
+    expect(routeSpy).not.toHaveBeenCalled();
+    expect(domain.Status).toBe('Revoked');
+    expect(comp.ErrorMessage).toContain('revoked');
+  });
+
+  it('tells the admin to verify again when saving settings reset a verified domain', async () => {
+    const domain = makeDomain({ Status: 'Verified', VerifiedAt: new Date('2026-12-01T00:00:00Z') });
+    // The server puts a domain whose identity changed back to Pending and clears record validation.
+    domain.Save = vi.fn(async () => {
+      domain.Status = 'Pending';
+      domain.VerifiedAt = null;
+      domain.DNSRecords = JSON.stringify([
+        { Purpose: 'DKIM', Type: 'CNAME', Host: 's1._domainkey.mail.example.com', Value: 'x', Validated: false },
+      ]);
+      return true;
+    });
+    const { provider } = buildProvider();
+
+    const fixture = await RenderComponentFixture(CommsSendingDomainsTabComponent, {
+      inputs: { Provider: provider, Metadata: makeMetadata([domain]) },
+    });
+    await fixture.whenStable();
+    const comp = fixture.componentInstance;
+    comp.SelectDomain(domain);
+    comp.EditDomain = 'other.example.com';
+
+    await comp.SaveDomainSettings();
+
+    expect(domain.Domain).toBe('other.example.com');
+    expect(comp.StatusMessage).toContain('Verify DNS');
+    expect(comp.SelectedRecords[0].Value).toBe('x');
+    expect(comp.EditDomain).toBe('other.example.com');
+  });
 });

@@ -491,6 +491,40 @@ async function resolveDomainCredentials(
   return resolveCredentialById(domain.CredentialID, user, 'CommsAdmin', provider);
 }
 
+/**
+ * The refusal for an operation that would bring a `Revoked` sending domain back into use, or
+ * `undefined` when the domain is not revoked. Revoking is how an admin stops sends from a domain;
+ * its DNS records usually stay published, so re-verifying must not quietly undo that decision.
+ */
+function describeRevokedDomainRefusal(domain: MJCommunicationSendingDomainEntity): CommsSendingDomainAuthOutput | undefined {
+  if (domain.Status !== 'Revoked') {
+    return undefined;
+  }
+  return {
+    Success: false,
+    Status: domain.Status,
+    ProviderDomainID: domain.ProviderDomainID ?? undefined,
+    DNSRecordsJSON: domain.DNSRecords ?? '[]',
+    ErrorMessage: `Sending domain '${domain.Domain}' is revoked. A revoked domain cannot be verified or given new DNS records.`,
+  };
+}
+
+/**
+ * The name of the domain's provider when that provider issues its own domain-authentication
+ * records (it supports `CreateDomainAuthentication`), otherwise `undefined`. For such a provider,
+ * records an admin typed in prove only that they are published, not that they authorize it.
+ */
+function findProviderIssuingDnsRecords(domain: MJCommunicationSendingDomainEntity): string | undefined {
+  const providerEntity = CommunicationEngine.Instance.Providers.find((p) =>
+    UUIDsEqual(p.ID, domain.CommunicationProviderID),
+  );
+  if (!providerEntity) {
+    return undefined;
+  }
+  const commProvider = CommunicationEngine.Instance.GetProvider(providerEntity.Name);
+  return commProvider.SupportsOperation('CreateDomainAuthentication') ? providerEntity.Name : undefined;
+}
+
 async function loadSendingDomain(
   mdProvider: IMetadataProvider,
   domainId: string,
@@ -849,6 +883,10 @@ export class CommsCreateSendingDomainServerOperation extends CommunicationsCreat
     if (!domain) {
       return { Success: false, ErrorMessage: `Sending domain '${input.DomainID}' not found` };
     }
+    const revoked = describeRevokedDomainRefusal(domain);
+    if (revoked) {
+      return revoked;
+    }
 
     const providerEntity = CommunicationEngine.Instance.Providers.find((p) =>
       UUIDsEqual(p.ID, domain.CommunicationProviderID),
@@ -931,13 +969,44 @@ export class CommsVerifySendingDomainServerOperation extends CommunicationsVerif
       return { Success: false, ErrorMessage: `Sending domain '${input.DomainID}' not found` };
     }
 
+    const revoked = describeRevokedDomainRefusal(domain);
+    if (revoked) {
+      return revoked;
+    }
+
     if (!domain.ProviderDomainID) {
-      return this.verifyAgainstLiveDns(domain);
+      return this.describeProviderIssuedRecordsRequired(domain) ?? this.verifyAgainstLiveDns(domain);
     }
     return this.verifyWithProvider(domain, provider, user);
   }
 
-  /** Verifies a domain the provider does not manage by looking its stored records up in live DNS. */
+  /**
+   * The refusal for verifying hand-entered records against live DNS when the domain's provider
+   * issues its own, or `undefined` when live DNS is the right check. Without this, copying a
+   * domain's existing public SPF and another service's DKIM record into the row would mark it
+   * `Verified` although the provider was never authorized to send for it.
+   */
+  private describeProviderIssuedRecordsRequired(
+    domain: MJCommunicationSendingDomainEntity,
+  ): CommsSendingDomainAuthOutput | undefined {
+    const providerName = findProviderIssuingDnsRecords(domain);
+    if (!providerName) {
+      return undefined;
+    }
+    return {
+      Success: false,
+      Status: domain.Status,
+      DNSRecordsJSON: domain.DNSRecords ?? '[]',
+      ErrorMessage:
+        `${providerName} issues the DNS records that authorize it to send for a domain, so records entered by hand cannot verify '${domain.Domain}'. ` +
+        `Run Generate Provider DNS, or enter the Provider Domain ID of a domain already authenticated with ${providerName}, then verify again.`,
+    };
+  }
+
+  /**
+   * Verifies a domain against live DNS by looking its stored records up. Only for a provider with
+   * no domain-authentication API: here `Verified` means the records are published.
+   */
   private async verifyAgainstLiveDns(domain: MJCommunicationSendingDomainEntity): Promise<CommsSendingDomainAuthOutput> {
     const storedRecords = parseStoredDnsRecords(domain.DNSRecords);
     if (storedRecords.length === 0) {

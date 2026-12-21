@@ -47,6 +47,7 @@ export * from './custom/MJAIAgentUserPolicyCommunicationChannelEntityServer.serv
 export * from './custom/MJCommunicationEndpointPrincipalEntityServer.server';
 export * from './custom/MJCommunicationEndpointEntityServer.server';
 export * from './custom/MJCommunicationLogEntityServer.server';
+export * from './custom/MJCommunicationSendingDomainEntityServer.server';
 export * from './custom/MJJurisdictionMemberEntityServer.server';
 export * from './custom/MJAIAgentExampleEntityServer.server';
 export * from './custom/MJVectorIndexEntityServer.server';

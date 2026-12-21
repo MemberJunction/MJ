@@ -278,6 +278,11 @@ export class CommunicationMonitorResourceComponent extends BaseResourceComponent
     }
 
     protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        // Embedded in the Communications shell this tab has no tab id, so the base class delivers
+        // every Explorer tab's params here. They are not this tab's state: ignore them.
+        if (this.Embedded) {
+            return;
+        }
         const nextHours = this.parseWindowHours(params['hours'], CommunicationMonitorResourceComponent.DEFAULT_WINDOW_HOURS);
         const nextDryRun = params['dryRun'] === 'true';
         const changed = nextHours !== this.WindowHours || nextDryRun !== this.IncludeDryRun;

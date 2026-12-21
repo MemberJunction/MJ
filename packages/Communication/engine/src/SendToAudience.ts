@@ -28,7 +28,7 @@ import {
   PrincipalRecordKey,
 } from './DefaultCommunicationPrincipal';
 import { CommunicationEngine } from './Engine';
-import { ResolveMessageTemplate } from './PayloadTemplateRenderer';
+import { FindTemplateReferencedNames, ResolveMessageTemplate } from './PayloadTemplateRenderer';
 
 const ENDPOINT_UPSERT_BATCH_SIZE = 200; // chunk size for batching IN-clause endpoint and endpoint-principal queries
 const LAST_SEEN_REFRESH_INTERVAL_MS = 86_400_000; // 24 hours between LastSeenAt refreshes on existing endpoint-principal links
@@ -100,6 +100,16 @@ export async function ResolveAudienceChannelID(args: ResolveAudienceChannelParam
 /** The template a send names, whether through `TemplateID` or inside its `Payload`. */
 function audienceTemplateID(args: SendAudienceParams): string | undefined {
   return args.TemplateID?.trim() || args.Payload?.TemplateID?.trim() || undefined;
+}
+
+/** The record fields, out of `fieldNames`, that the send's template references. */
+async function findTemplateRecordFields(
+  templateID: string,
+  fieldNames: ReadonlyArray<string>,
+  args: SendAudienceParams,
+): Promise<string[]> {
+  const template = await ResolveMessageTemplate(templateID, args.ContextUser, args.Provider);
+  return FindTemplateReferencedNames(template, fieldNames);
 }
 
 async function assertAudienceTemplate(args: SendAudienceParams): Promise<void> {
@@ -339,14 +349,20 @@ export async function SendToAudience(args: SendAudienceParams): Promise<SendToAu
   const pk = pkFields[0];
   const idList = candidateIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
   const rv = args.Provider ? RunView.FromMetadataProvider(args.Provider) : new RunView();
-  // A template can reference any field of the record, so a templated send loads the whole row.
+  // A templated send also loads the record fields its template references, and only those: each
+  // row becomes the recipient's TemplateData, which is stored on the log of a deferred message.
   // It is read as ContextUser, so field-level security already limits it to what that user may see.
-  const rendersTemplate = Boolean(audienceTemplateID(args)) && !args.PreviewOnly;
+  const templateID = audienceTemplateID(args);
+  const rendersTemplate = Boolean(templateID) && !args.PreviewOnly;
+  const loadFields =
+    rendersTemplate && templateID
+      ? unique([...fields, ...(await findTemplateRecordFields(templateID, entityInfo.Fields.map((f) => f.Name), args))])
+      : fields;
   const loadResult = await rv.RunView<CommunicationRecordData>(
     {
       EntityName: resolved.EntityName,
       ExtraFilter: `${pk} IN (${idList})`,
-      ...(rendersTemplate ? {} : { Fields: fields }),
+      Fields: loadFields,
       ResultType: 'simple',
     },
     args.ContextUser,

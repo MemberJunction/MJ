@@ -143,6 +143,8 @@ function makeCommsProvider() {
       async (): Promise<VerifyDomainAuthResult> => ({ Success: true, Verified: true, DNSRecords: [{ ...DKIM_RECORD, Validated: true }] }),
     ),
     DeleteDomainAuthentication: vi.fn(async (): Promise<BaseMessageResult> => ({ Success: true })),
+    // Like SendGrid: it issues its own domain-authentication records.
+    SupportsOperation: vi.fn((operation: string) => operation === 'CreateDomainAuthentication'),
     RemoveSuppression: vi.fn(async (): Promise<BaseMessageResult> => ({ Success: true })),
   };
 }
@@ -558,7 +560,8 @@ describe('Communications.VerifySendingDomain', () => {
     const res = await verify('dom-1');
 
     expect(res.Output?.Success).toBe(false);
-    expect(res.Output?.ErrorMessage).toContain('has not been created with the provider');
+    expect(res.Output?.ErrorMessage).toContain('SendGrid issues the DNS records');
+    expect(res.Output?.ErrorMessage).toContain('Generate Provider DNS');
     expect(sendGrid.VerifyDomainAuthentication).not.toHaveBeenCalled();
     expect(domain.SaveCalls).toBe(0);
   });
@@ -1253,13 +1256,15 @@ describe('Communications.EraseEndpointPII', () => {
       ScrubbedAuditLogs: 0,
     });
     expect(state.eraseWorkerCalls).toHaveLength(0);
-    // The preview selects the logs the worker would scrub: tied to the endpoint by ID or address,
+    // The preview selects the logs the worker would scrub: tied to the endpoint by ID or address
+    // (for an older classic send, the address as the To value inside MessageContent),
     // with an always-erased column populated, or a SenderAddress that is the endpoint's own.
     expect(views.CallsFor('MJ: Communication Logs')[0].Params).toMatchObject({
       ResultType: 'count_only',
       BypassCache: true,
       ExtraFilter:
-        "(CommunicationEndpointID='ep-1' OR LOWER(RecipientAddress)='alex.rivera@example.com' OR LOWER(SenderAddress)='alex.rivera@example.com')" +
+        "(CommunicationEndpointID='ep-1' OR LOWER(RecipientAddress)='alex.rivera@example.com' OR LOWER(SenderAddress)='alex.rivera@example.com'" +
+        ` OR LOWER(MessageContent) LIKE '%"to":"alex.rivera@example.com"%' ESCAPE '!')` +
         ' AND (RecipientAddress IS NOT NULL OR CorrelationData IS NOT NULL OR DeferredPayload IS NOT NULL OR MessageContent IS NOT NULL' +
         " OR (SenderAddress IS NOT NULL AND ((Direction='Receiving' AND CommunicationEndpointID='ep-1') OR LOWER(SenderAddress)='alex.rivera@example.com')))",
     });

@@ -22,7 +22,7 @@
           mjButton
           variant="primary"
           size="sm"
-          [disabled]="IsBusy(SelectedDomain.ID)"
+          [disabled]="IsBusy(SelectedDomain.ID) || IsRevoked(SelectedDomain)"
           (click)="VerifyDns(SelectedDomain)"
         >
           <i class="fa-solid fa-shield-check"></i> Verify DNS
@@ -185,7 +185,7 @@
           mjButton
           variant="secondary"
           size="sm"
-          [disabled]="IsBusy(SelectedDomain.ID)"
+          [disabled]="IsBusy(SelectedDomain.ID) || IsRevoked(SelectedDomain)"
           (click)="GenerateDnsRecords(SelectedDomain)"
         >
           <i class="fa-solid fa-wand-magic-sparkles"></i>
@@ -261,7 +261,7 @@
           mjButton
           variant="primary"
           size="sm"
-          [disabled]="IsBusy(SelectedDomain.ID) || IsSavingDns"
+          [disabled]="IsBusy(SelectedDomain.ID) || IsSavingDns || IsRevoked(SelectedDomain)"
           (click)="VerifyDns(SelectedDomain)"
         >
           <i class="fa-solid fa-check-double"></i> Verify DNS

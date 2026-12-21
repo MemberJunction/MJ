@@ -174,6 +174,9 @@ class FilterParser {
     if (this.acceptWord('IN')) {
       return this.parseInList(field.Text);
     }
+    if (this.acceptWord('LIKE')) {
+      return this.parseLike(field.Text);
+    }
     const operator = this.next();
     if (operator.Kind !== 'symbol') {
       throw this.fail(`expected an operator after '${field.Text}'`);
@@ -197,6 +200,21 @@ class FilterParser {
     }
     this.expectSymbol(')');
     return column;
+  }
+
+  /** `LIKE '%text%' ESCAPE '!'`: a case-insensitive "contains", the only LIKE shape the engine builds. */
+  private parseLike(field: string): RowPredicate {
+    const pattern = this.next();
+    if (pattern.Kind !== 'string' || !pattern.Text.startsWith('%') || !pattern.Text.endsWith('%')) {
+      throw this.fail(`expected a '%...%' pattern after LIKE, found '${pattern.Text}'`);
+    }
+    this.expectWord('ESCAPE');
+    const escape = this.next();
+    if (escape.Kind !== 'string' || escape.Text !== '!') {
+      throw this.fail(`expected ESCAPE '!', found '${escape.Text}'`);
+    }
+    const needle = pattern.Text.slice(1, -1).replace(/!(.)/g, '$1').toLowerCase();
+    return (row) => String(row[field] ?? '').toLowerCase().includes(needle);
   }
 
   private parseInList(field: string): RowPredicate {

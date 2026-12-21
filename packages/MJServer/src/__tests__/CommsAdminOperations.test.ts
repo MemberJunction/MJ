@@ -1143,14 +1143,30 @@ describe('CommsAdminOperations', () => {
       expect(DescribeLiveDnsVerificationGap([])).toContain('SPF or return-path and DKIM');
     });
 
-    async function verifyLive(records: DomainDNSRecord[]) {
+    /** Binds the domain's provider to one that does, or does not, issue its own domain-authentication records. */
+    function mockDomainProvider(issuesDnsRecords: boolean) {
+      vi.spyOn(CommunicationEngine.Instance, 'Providers', 'get').mockReturnValue([{ ID: 'prov-sg', Name: 'SendGrid' }] as never);
+      const providerApi = {
+        SupportsOperation: vi.fn((operation: string) => issuesDnsRecords && operation === 'CreateDomainAuthentication'),
+        CreateDomainAuthentication: vi.fn(),
+        VerifyDomainAuthentication: vi.fn(),
+      };
+      vi.spyOn(CommunicationEngine.Instance, 'GetProvider').mockReturnValue(providerApi as never);
+      return providerApi;
+    }
+
+    async function verifyLive(
+      records: DomainDNSRecord[],
+      options: { Status?: string; ProviderIssuesDnsRecords?: boolean; ProviderDomainID?: string } = {},
+    ) {
+      const providerApi = mockDomainProvider(options.ProviderIssuesDnsRecords === true);
       const domainEntity = {
         ID: 'dom-live',
         Domain: 'example.com',
         CommunicationProviderID: 'prov-sg',
-        ProviderDomainID: null as string | null,
+        ProviderDomainID: (options.ProviderDomainID ?? null) as string | null,
         CredentialID: null,
-        Status: 'Pending',
+        Status: options.Status ?? 'Pending',
         DNSRecords: JSON.stringify(records),
         LastVerifiedAt: null as Date | null,
         VerifiedAt: null as Date | null,
@@ -1166,8 +1182,61 @@ describe('CommsAdminOperations', () => {
         { DomainID: 'dom-live' },
         { provider: makeProvider(), user: makeUser({ Type: 'Owner' }), emitProgress: vi.fn() },
       );
-      return { res, domainEntity };
+      return { res, domainEntity, providerApi };
     }
+
+    const PUBLISHED_SPF_AND_DKIM: DomainDNSRecord[] = [
+      { Type: 'TXT', Purpose: 'SPF', Host: 'example.com', Value: 'v=spf1 include:other-mail.example ~all', Validated: false },
+      { Type: 'TXT', Purpose: 'DKIM', Host: 's1._domainkey.example.com', Value: 'k=rsa; p=MIGf', Validated: false },
+    ];
+
+    it('refuses to verify a revoked domain against live DNS, even when every record is published', async () => {
+      const { res, domainEntity } = await verifyLive(PUBLISHED_SPF_AND_DKIM, { Status: 'Revoked' });
+      expect(res.Output).toMatchObject({ Success: false, Status: 'Revoked' });
+      expect(res.Output?.ErrorMessage).toContain('revoked');
+      expect(domainEntity.Status).toBe('Revoked');
+      expect(domainEntity.Save).not.toHaveBeenCalled();
+    });
+
+    it('refuses to verify a revoked provider-managed domain and does not call the provider', async () => {
+      const { res, domainEntity, providerApi } = await verifyLive(PUBLISHED_SPF_AND_DKIM, {
+        Status: 'Revoked',
+        ProviderDomainID: 'sg-dom-1',
+      });
+      expect(res.Output).toMatchObject({ Success: false, Status: 'Revoked' });
+      expect(providerApi.VerifyDomainAuthentication).not.toHaveBeenCalled();
+      expect(domainEntity.Save).not.toHaveBeenCalled();
+    });
+
+    it('refuses to generate provider DNS records for a revoked domain', async () => {
+      const providerApi = mockDomainProvider(true);
+      const domainEntity = {
+        ID: 'dom-revoked', Domain: 'example.com', CommunicationProviderID: 'prov-sg', ProviderDomainID: null,
+        CredentialID: null, Status: 'Revoked', DNSRecords: '[]', Save: vi.fn().mockResolvedValue(true),
+      };
+      vi.spyOn(RunView.prototype, 'RunView').mockResolvedValueOnce({ Success: true, Results: [domainEntity] } as never);
+
+      const res = await new CommsCreateSendingDomainServerOperation().ExecuteServer(
+        { DomainID: 'dom-revoked' },
+        { provider: makeProvider(), user: makeUser({ Type: 'Owner' }), emitProgress: vi.fn() },
+      );
+
+      expect(res.Output).toMatchObject({ Success: false, Status: 'Revoked' });
+      expect(res.Output?.ErrorMessage).toContain('revoked');
+      expect(providerApi.CreateDomainAuthentication).not.toHaveBeenCalled();
+      expect(domainEntity.Status).toBe('Revoked');
+      expect(domainEntity.Save).not.toHaveBeenCalled();
+    });
+
+    it('does not accept hand-entered records for a provider that issues its own: published SPF and DKIM prove nothing about it', async () => {
+      const { res, domainEntity } = await verifyLive(PUBLISHED_SPF_AND_DKIM, { ProviderIssuesDnsRecords: true });
+      expect(res.Output).toMatchObject({ Success: false, Status: 'Pending' });
+      expect(res.Output?.Verified).not.toBe(true);
+      expect(res.Output?.ErrorMessage).toContain('SendGrid issues the DNS records');
+      expect(domainEntity.Status).toBe('Pending');
+      expect(domainEntity.VerifiedAt).toBeNull();
+      expect(domainEntity.Save).not.toHaveBeenCalled();
+    });
 
     it('does not verify a domain whose only validated record is DMARC', async () => {
       const { res, domainEntity } = await verifyLive([

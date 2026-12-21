@@ -1520,7 +1520,8 @@ export class CommsActivityWorker {
   /**
    * Clears personal data from every log tied to the endpoint: logs linked by
    * `CommunicationEndpointID` (messages sent to it, and inbound messages it sent), plus, when the
-   * address is known, logs that carry the address as recipient or sender without the link. Only
+   * address is known, logs that carry the address as recipient or sender without the link
+   * (including classic sends that name the recipient only inside `MessageContent`). Only
    * logs {@link BuildErasableLogFilter} still matches are read, so a repeat pass is cheap.
    */
   private async scrubLogsForEndpoint(
@@ -1635,8 +1636,9 @@ const ALWAYS_ERASED_LOG_COLUMNS = ['RecipientAddress', 'CorrelationData', 'Defer
 /**
  * Filter for the logs an erasure of this endpoint has still to scrub. Used both to read the logs
  * erasure works on and for the dry-run count, so the two cannot drift. A log belongs to the
- * endpoint by ID or, when its address is known, by recipient or sender
- * address; it matches when a column erasure always nulls is still populated, or when it still
+ * endpoint by ID or, when its address is known, by recipient or sender address. Classic sends
+ * written before `StartLog` recorded `RecipientAddress` carry the recipient only as the `To` value
+ * of their `MessageContent` JSON, so the address is also looked for there. A log matches when a column erasure always nulls is still populated, or when it still
  * holds a `SenderAddress` that is the endpoint's own (matched by address, or an inbound log linked
  * to the endpoint). The organization's sender address on a message sent to the endpoint is kept,
  * so it does not make a log match: an already-scrubbed outbound log is not read again on a
@@ -1648,7 +1650,11 @@ export function BuildErasableLogFilter(endpointID: string, address: string | und
   const endpointIsSender = [`(Direction='Receiving' AND ${linkedToEndpoint})`];
   if (address) {
     const quoted = `'${EscapeSQLString(address)}'`;
-    ownership.push(`LOWER(RecipientAddress)=${quoted}`, `LOWER(SenderAddress)=${quoted}`);
+    ownership.push(
+      `LOWER(RecipientAddress)=${quoted}`,
+      `LOWER(SenderAddress)=${quoted}`,
+      buildMessageContentRecipientClause(address),
+    );
     endpointIsSender.push(`LOWER(SenderAddress)=${quoted}`);
   }
   const stillPopulated = [
@@ -1656,6 +1662,18 @@ export function BuildErasableLogFilter(endpointID: string, address: string | und
     `(SenderAddress IS NOT NULL AND (${endpointIsSender.join(' OR ')}))`,
   ];
   return `(${ownership.join(' OR ')}) AND (${stillPopulated.join(' OR ')})`;
+}
+
+/**
+ * Matches a log whose `MessageContent` JSON names `address` as its `To` value. `MessageContent` is
+ * written with `JSON.stringify`, so the pair appears as `"To":"<address>"` with no spaces; the
+ * comparison is lower-cased because an address is stored as the caller typed it.
+ */
+function buildMessageContentRecipientClause(address: string): string {
+  const jsonAddress = JSON.stringify(address.toLowerCase()).slice(1, -1);
+  // `!` is the LIKE escape character: it and the wildcards are escaped so they match literally.
+  const likeLiteral = `"to":"${jsonAddress}"`.replace(/[!%_[]/g, (wildcard) => `!${wildcard}`);
+  return `LOWER(MessageContent) LIKE '%${EscapeSQLString(likeLiteral)}%' ESCAPE '!'`;
 }
 
 /** `MJ: Communication Activities` columns erasure nulls. All are nullable. */

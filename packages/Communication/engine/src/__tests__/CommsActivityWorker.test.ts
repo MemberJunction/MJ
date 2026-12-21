@@ -14,7 +14,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
 });
 import type { MJCommunicationSuppressionPolicyEntity } from '@memberjunction/core-entities';
 import { MJGlobal } from '@memberjunction/global';
-import { CommsActivityWorker } from '../CommsActivityWorker';
+import { BuildErasableLogFilter, CommsActivityWorker } from '../CommsActivityWorker';
 
 interface MockRecord {
   ID: string;
@@ -201,6 +201,13 @@ function matchesFilter(row: MockRecord, filter?: string): boolean {
     const rowVal = String(row[field] ?? '');
     const inMatched = values.includes(rowVal);
     return inMatched && (remainder ? matchesFilter(row, remainder) : true);
+  }
+
+  // `LOWER(col) LIKE '%text%' ESCAPE '!'`: a case-insensitive "contains", as erasure uses for legacy logs.
+  const likeMatch = filter.trim().match(/^LOWER\((\w+)\)\s+LIKE\s+'%(.*)%'\s+ESCAPE\s+'!'$/i);
+  if (likeMatch) {
+    const needle = likeMatch[2].replace(/''/g, "'").replace(/!(.)/g, '$1');
+    return String(row[likeMatch[1]] ?? '').toLowerCase().includes(needle);
   }
 
   const pairs = parseSimpleEqualityFilters(filter);
@@ -1243,6 +1250,27 @@ describe('CommsActivityWorker', () => {
       expect(unrelated.MessageContent).not.toBeNull();
     });
 
+    it('scrubs a classic-send log that names the recipient only inside MessageContent', async () => {
+      seedEndpoint();
+      // Written by BaseEngine.StartLog before it recorded RecipientAddress: no endpoint link, no address column.
+      const legacyClassic = seedLog({
+        ID: 'log-legacy-classic',
+        Direction: 'Sending',
+        MessageContent: JSON.stringify({ To: 'Person@Example.com', From: 'news@org.example', Subject: 'Hi', TextBody: 'test send' }),
+      });
+      const someoneElse = seedLog({
+        ID: 'log-legacy-other',
+        Direction: 'Sending',
+        MessageContent: JSON.stringify({ To: 'another.person@example.com', From: 'news@org.example', Subject: 'Hi' }),
+      });
+
+      const res = await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+
+      expect(res.ScrubbedLogs).toBe(1);
+      expect(legacyClassic.MessageContent).toBeNull();
+      expect(someoneElse.MessageContent).not.toBeNull();
+    });
+
     it('scrubs every log of an endpoint with more than one page of history', async () => {
       seedEndpoint();
       const logs = Array.from({ length: 501 }, (_, i) =>
@@ -1611,5 +1639,16 @@ describe('CommsActivityWorker', () => {
     const saved = String(store['MJ: Communication Activities'][0].TargetURL);
     expect(saved).toHaveLength(2000);
     expect(longUrl.startsWith(saved)).toBe(true);
+  });
+});
+
+describe('BuildErasableLogFilter', () => {
+  it('matches legacy classic logs by the To value in MessageContent, with LIKE wildcards and quotes escaped', () => {
+    const filter = BuildErasableLogFilter('ep-1', "o'neil_50%@example.com");
+    expect(filter).toContain(`LOWER(MessageContent) LIKE '%"to":"o''neil!_50!%@example.com"%' ESCAPE '!'`);
+  });
+
+  it('adds no address clause when the address is unknown', () => {
+    expect(BuildErasableLogFilter('ep-1', undefined)).not.toContain('LIKE');
   });
 });

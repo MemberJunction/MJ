@@ -232,6 +232,42 @@ describe('CommunicationEngineBase', () => {
             });
         });
 
+        it('records the recipient address on the log, so erasure can find a classic send by address', async () => {
+            const mockLog = {
+                RecipientAddress: null as string | null,
+                MessageContent: '',
+                Save: mockSave.mockResolvedValue(true),
+            };
+            mockGetEntityObject.mockResolvedValue(mockLog);
+
+            await (engine as unknown as Record<string, Function>)['StartLog']({
+                MessageType: { CommunicationProviderID: 'prov-1', ID: 'pmt-1' },
+                To: '  User@Test.com ',
+                From: 'sender@test.com',
+                ProcessedSubject: 'Subject',
+                ProcessedBody: 'Hello',
+            });
+
+            expect(mockLog.RecipientAddress).toBe('User@Test.com');
+        });
+
+        it('leaves the recipient address empty when the message has no To', async () => {
+            const mockLog = {
+                RecipientAddress: null as string | null,
+                MessageContent: '',
+                Save: mockSave.mockResolvedValue(true),
+            };
+            mockGetEntityObject.mockResolvedValue(mockLog);
+
+            await (engine as unknown as Record<string, Function>)['StartLog']({
+                MessageType: { CommunicationProviderID: 'prov-1', ID: 'pmt-1' },
+                To: '   ',
+                From: 'sender@test.com',
+            });
+
+            expect(mockLog.RecipientAddress).toBeNull();
+        });
+
         it('should handle log without a run', async () => {
             const mockLog = {
                 CommunicationRunID: undefined as string | undefined,

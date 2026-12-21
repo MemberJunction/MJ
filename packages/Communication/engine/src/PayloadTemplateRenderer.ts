@@ -67,6 +67,46 @@ export async function ResolveMessageTemplate(
   return template;
 }
 
+/** `{% template "Name" %}`: the embed tag of the template engine's `TemplateEmbed` extension. */
+const EMBEDDED_TEMPLATE_TAG = /\{%-?\s*template\s+["']([^"']+)["']/g;
+
+/**
+ * The source text of every active content row of the template and of the templates it embeds,
+ * however deep. An embed whose name does not resolve is skipped: rendering reports it.
+ */
+function collectTemplateSourceText(template: MJTemplateEntityExtended, visited: Set<MJTemplateEntityExtended>): string {
+  if (visited.has(template)) {
+    return '';
+  }
+  visited.add(template);
+  const ownText = template.Content
+    .filter((c) => c.IsActive && hasText(c.TemplateText))
+    .map((c) => c.TemplateText)
+    .join('\n');
+  const embeddedText = [...ownText.matchAll(EMBEDDED_TEMPLATE_TAG)].map((match) => {
+    const embedded = TemplateEngineServer.Instance.FindTemplate(match[1]);
+    return embedded ? collectTemplateSourceText(embedded, visited) : '';
+  });
+  return [ownText, ...embeddedText].join('\n');
+}
+
+/**
+ * The subset of `candidateNames` (a record's field names) that the template mentions, in its own
+ * active content or in a template it embeds. A templated send loads and carries only these fields
+ * of each recipient's record, so a column the message never shows is neither read nor stored with
+ * a deferred message. A name is matched as a whole identifier, which covers `{{ FirstName }}`,
+ * `{{ Recipient.FirstName }}` and `{% if FirstName %}`; a field reached only through a computed
+ * key is not found and renders empty.
+ */
+export function FindTemplateReferencedNames(
+  template: MJTemplateEntityExtended,
+  candidateNames: ReadonlyArray<string>,
+): string[] {
+  const source = collectTemplateSourceText(template, new Set());
+  const identifiers = new Set(source.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? []);
+  return candidateNames.filter((name) => identifiers.has(name));
+}
+
 /**
  * Turns a payload that names a template into one that carries rendered content for a single
  * recipient. A payload with no `TemplateID` is returned unchanged. `TemplateID` and

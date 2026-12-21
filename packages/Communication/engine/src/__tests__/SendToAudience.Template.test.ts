@@ -44,6 +44,7 @@ vi.mock('@memberjunction/templates', () => {
     Loaded: true,
     Config: async () => undefined,
     FindTemplateByID: (id: string) => templateState.templates.find((t) => t.ID.toLowerCase() === id.toLowerCase()),
+    FindTemplate: (name: string) => templateState.templates.find((t) => t.Name.toLowerCase() === name.trim().toLowerCase()),
     RenderTemplate: async (
       _template: FakeTemplate,
       content: FakeContent,
@@ -109,6 +110,8 @@ function installFixture(): Fixture {
       { ID: 'f-id', EntityID: IDS.ContactsEntity, Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' },
       { ID: 'f-email', EntityID: IDS.ContactsEntity, Name: 'WorkEmail', IsPrimaryKey: false, Type: 'nvarchar' },
       { ID: 'f-first', EntityID: IDS.ContactsEntity, Name: 'FirstName', IsPrimaryKey: false, Type: 'nvarchar' },
+      { ID: 'f-last', EntityID: IDS.ContactsEntity, Name: 'LastName', IsPrimaryKey: false, Type: 'nvarchar' },
+      { ID: 'f-salary', EntityID: IDS.ContactsEntity, Name: 'Salary', IsPrimaryKey: false, Type: 'nvarchar' },
     ],
   } as never);
   const dbProvider = CommunicationEngineBase.Instance.ProviderToUse;
@@ -130,8 +133,8 @@ function installFixture(): Fixture {
   vi.spyOn(CommunicationEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
   vi.spyOn(CommunicationEngine.Instance, 'GetProvider').mockReturnValue(sendProvider.AsProvider());
 
-  db.Seed('Contacts', { ID: ADA_ID, WorkEmail: 'ada@example.test', FirstName: 'Ada' });
-  db.Seed('Contacts', { ID: GRACE_ID, WorkEmail: 'grace@example.test', FirstName: 'Grace' });
+  db.Seed('Contacts', { ID: ADA_ID, WorkEmail: 'ada@example.test', FirstName: 'Ada', LastName: 'Lovelace', Salary: 'salary-ada-91000' });
+  db.Seed('Contacts', { ID: GRACE_ID, WorkEmail: 'grace@example.test', FirstName: 'Grace', LastName: 'Hopper', Salary: 'salary-grace-88000' });
   db.Seed('MJ: Lists', { ID: LIST_ID, Name: 'Test Audience', EntityID: IDS.ContactsEntity });
   db.Seed('MJ: List Details', { ListID: LIST_ID, RecordID: ADA_ID, Status: 'Active' });
   db.Seed('MJ: List Details', { ListID: LIST_ID, RecordID: GRACE_ID, Status: 'Active' });
@@ -271,6 +274,53 @@ describe('SendToAudience with a TemplateID -> CommunicationEngine.Send', () => {
     expect(failed[0].Detail).toContain('unknown filter: shout');
     const failedLog = fx.Db.Rows('MJ: Communication Logs').find((l) => l.Status === 'Failed');
     expect(failedLog?.ErrorMessage).toContain('unknown filter: shout');
+  });
+
+  it('hands the template only the record fields it references, not the whole row', async () => {
+    const fx = installFixture();
+    seedTemplate([content({ Type: 'Text', TemplateText: 'Hello {{ FirstName }}' })]);
+
+    await fx.Send();
+
+    const contactReads = fx.Db.RunViewCalls.filter((c) => c.EntityName === 'Contacts' && c.ResultType === 'simple' && c.Fields);
+    expect(contactReads.some((c) => c.Fields?.includes('FirstName') && !c.Fields.includes('Salary'))).toBe(true);
+    expect(templateState.renderCalls.length).toBeGreaterThan(0);
+    for (const call of templateState.renderCalls) {
+      expect(call.Data['FirstName']).toBeDefined();
+      expect(JSON.stringify(call.Data)).not.toContain('salary-');
+    }
+  });
+
+  it('does not copy unreferenced record fields into the log of a scheduled send', async () => {
+    const fx = installFixture();
+    seedTemplate([content({ Type: 'Text', TemplateText: 'Hello {{ FirstName }}' })]);
+
+    await fx.Send({
+      Envelope: {
+        SenderID: IDS.Sender, ProviderID: IDS.Provider, ChannelID: IDS.ChannelEmail, MessageClass: 'Operational',
+        ScheduledAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+      },
+    });
+
+    const pending = fx.Db.Rows('MJ: Communication Logs').filter((l) => l.Status === 'Pending');
+    expect(pending).toHaveLength(2);
+    const stored = pending.map((l) => String(l.DeferredPayload ?? '')).join('\n');
+    expect(stored).toContain('Ada');
+    expect(stored).not.toContain('salary-');
+    expect(stored).not.toContain('Lovelace');
+  });
+
+  it('keeps the fields an embedded template references', async () => {
+    const fx = installFixture();
+    templateState.templates = [
+      { ID: TEMPLATE_ID, Name: 'Welcome Series', IsActive: true, Content: [content({ Type: 'Text', TemplateText: 'Hi {% template "Signature Block" %}' })] },
+      { ID: 'tpl-sig', Name: 'Signature Block', IsActive: true, Content: [content({ Type: 'Text', TemplateText: 'for {{ LastName }}' })] },
+    ];
+
+    await fx.Send();
+
+    expect(templateState.renderCalls[0].Data['LastName']).toBeDefined();
+    expect(JSON.stringify(templateState.renderCalls[0].Data)).not.toContain('salary-');
   });
 
   it.each([
