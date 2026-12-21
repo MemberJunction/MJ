@@ -1,3 +1,4 @@
+import { SanitizeSafeSummaryText } from '@memberjunction/computer-use/controls';
 /**
  * MJ Action wrapper for the Computer Use engine.
  *
@@ -107,6 +108,14 @@ export class ComputerUseAction extends BaseAction {
         // travel with it, or a 'RuntimeOnly' run would fall back to the platform's keys here.
         runParams.APIKeyResolver = params.RuntimeAPIKeyResolver;
         runParams.CredentialScope = params.CredentialScope;
+        const privateMode = this.getBooleanParam(params, 'PrivateMode', false);
+        const omitMedia = this.getBooleanParam(params, 'OmitMediaInOutput', privateMode);
+        if (privateMode) {
+            runParams.PrivateMode = true;
+            runParams.OmitResultAndMessagesInRunLog = true;
+            runParams.PersistStepMedia = false;
+        }
+        runParams.OmitMediaInOutput = omitMedia;
 
         return runParams;
     }
@@ -124,12 +133,13 @@ export class ComputerUseAction extends BaseAction {
         this.addOutputParam(params, 'TotalSteps', String(result.TotalSteps));
         this.addOutputParam(params, 'FinalUrl', result.FinalUrl);
 
-        if (result.FinalScreenshot) {
+        const omitMedia = (this.getBooleanParam(params, 'OmitMediaInOutput', false) ?? false) || (this.getBooleanParam(params, 'PrivateMode', false));
+        if (result.FinalScreenshot && !omitMedia) {
             this.addOutputParam(params, 'FinalScreenshot', result.FinalScreenshot);
         }
 
         if (result.Error) {
-            this.addOutputParam(params, 'Error', result.Error.Message);
+            this.addOutputParam(params, 'Error', SanitizeSafeSummaryText(result.Error.Message));
         }
 
         if (result.FinalJudgeVerdict) {
