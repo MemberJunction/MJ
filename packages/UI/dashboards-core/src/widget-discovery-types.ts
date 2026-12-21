@@ -35,6 +35,8 @@ export const CARD_GRID_OVERRIDES_KEY_PREFIX = 'Dashboard_CardGrid_Overrides/';
  * or compiled widget class registered via `MJGlobal.Instance.ClassFactory`).
  */
 export interface WidgetDiscoveryMetadata {
+    /** Database `MJ: Components.ID` UUID when discovered from the component registry (null/undefined for ClassFactory-only fallbacks). */
+    ComponentID?: string | null;
     WidgetId: string;
     Name: string;
     Namespace?: string | null;
@@ -69,6 +71,7 @@ export type WidgetUserSettingsStore = Pick<
 
 /** Optional metadata hints when building {@link WidgetDiscoveryMetadata} from a `ComponentSpec`. */
 export interface BuildSpecDiscoveryOptions {
+    ComponentID?: string | null;
     Icon?: string;
     SupportedSurfaces?: readonly WidgetSurface[];
     DefaultSizeClass?: WidgetSizeClass;
@@ -129,6 +132,7 @@ export function BuildWidgetDiscoveryFromSpec(
     const widgetId = cleanNamespace ? `${cleanNamespace}/${spec.name}` : spec.name;
     const language: 'jsx' | 'tsx' = options.Language ?? (spec.language === 'tsx' ? 'tsx' : 'jsx');
     return {
+        ...(options.ComponentID !== undefined ? { ComponentID: options.ComponentID } : {}),
         WidgetId: widgetId,
         Name: spec.name,
         Namespace: cleanNamespace,

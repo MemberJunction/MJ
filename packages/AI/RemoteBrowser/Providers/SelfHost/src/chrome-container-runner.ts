@@ -66,6 +66,14 @@ export interface ChromeContainerHandle {
      * @returns A promise that resolves once the container has been torn down.
      */
     Release(): Promise<void>;
+
+    /**
+     * Optional telemetry hook reporting whether {@link Release} has confirmed teardown of the
+     * underlying container/actor. When provided and returning `false` after a non-throwing
+     * `Release()` attempt (for example after a transient HTTP 503), enclosing wrappers such as
+     * `SelfHostSessionBackend` allow callers to retry `Release()`.
+     */
+    readonly IsReleased?: () => boolean;
 }
 
 /**

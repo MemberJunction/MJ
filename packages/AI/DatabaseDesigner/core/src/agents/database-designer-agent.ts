@@ -36,7 +36,10 @@
  * @see database-designer-agent-plan.md § "Schema Builder Invocation Bug"
  */
 
-import { BaseAgent } from '@memberjunction/ai-agents';
+import { BaseAgent, RenderMetadataPromptTemplate } from '@memberjunction/ai-agents';
+
+/** Seeded `MJ: AI Prompts` name for Database Designer subagent schema task framing. */
+export const SUBAGENT_SCHEMA_DESIGNER_TASK_PROMPT_NAME = 'Database Designer - Subagent Schema Task Framing';
 import type {
     ExecuteAgentParams,
     BaseAgentNextStep,
@@ -304,12 +307,23 @@ export class DatabaseDesignerAgent extends BaseAgent {
             : 'Present the design to the user for confirmation before returning.';
 
         const specLabel = tableSpecs.length === 1 ? '1 table' : `${tableSpecs.length} tables`;
+        const tableSpecsJson = JSON.stringify(tableSpecs, null, 2);
+
+        const rendered = RenderMetadataPromptTemplate(SUBAGENT_SCHEMA_DESIGNER_TASK_PROMPT_NAME, {
+            agentName,
+            specLabel,
+            tableSpecsJson,
+            confirmNote,
+        });
+        if (rendered) {
+            return rendered;
+        }
 
         return (
             `Subagent mode — called by "${agentName}".\n` +
             `Design the entity schema(s) for ${specLabel} from the specification(s) below. ` +
             `Skip the Database Research Agent discovery step (the calling agent already did this research).\n\n` +
-            `Specification(s):\n${JSON.stringify(tableSpecs, null, 2)}\n\n` +
+            `Specification(s):\n${tableSpecsJson}\n\n` +
             `${confirmNote}\n` +
             `Write SchemaDesign.Tables[] (one SchemaDesignEntry per specification, with Prototype + TableDefinition + ModificationType for each) to payloadChangeRequest and return nextStep.type: "Success".`
         );

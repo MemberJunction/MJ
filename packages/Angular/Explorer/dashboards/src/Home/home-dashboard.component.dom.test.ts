@@ -38,6 +38,7 @@ import {
   DashboardPropertiesDialogComponent,
   PropertyDefaultEditorComponent,
   ResolveLayeredCardGridLayout,
+  WidgetNamespaceBrowserComponent,
 } from '@memberjunction/ng-dashboard-viewer';
 import type { CardGridLayoutConfig, CardGridUserOverrides, DashboardConfig, DashboardConfigChangedEvent, DashboardNavRequestEvent, DashboardPanel, PanelInteractionEvent, ResolvedCardGridLayout } from '@memberjunction/ng-dashboard-viewer';
 import type { WidgetSurface } from '@memberjunction/interactive-component-types';
@@ -924,6 +925,7 @@ describe('HomeDashboardComponent (DOM)', () => {
         DashboardLayerBarComponent,
         ...editorParts.imports,
         DashboardNameDialogComponent,
+        WidgetNamespaceBrowserComponent,
       ],
       declarations: [
         HomeDashboardComponent,

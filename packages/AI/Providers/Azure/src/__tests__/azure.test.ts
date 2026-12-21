@@ -520,4 +520,51 @@ describe('AzureLLM', () => {
             expect(result.statusText).toBe('success');
         });
     });
+
+    describe('thinkingTokens extraction', () => {
+        const internals = () => instance as unknown as {
+            processStreamingChunk(chunk: unknown): { content: string; usage: { promptTokens: number; completionTokens: number; thinkingTokens?: number } | null };
+            finalizeStreamingResponse(content: string, lastChunk: unknown, usage: unknown): ChatResult;
+            buildUsageFromAzure(usage: unknown): { promptTokens: number; completionTokens: number; cacheReadTokens?: number; thinkingTokens?: number; totalTokens: number };
+        };
+
+        it('extracts completion_tokens_details.reasoning_tokens in buildUsageFromAzure and preserves undefined/0', () => {
+            const withReasoning = internals().buildUsageFromAzure({
+                prompt_tokens: 100,
+                completion_tokens: 220,
+                prompt_tokens_details: { cached_tokens: 30 },
+                completion_tokens_details: { reasoning_tokens: 150 },
+            });
+            expect(withReasoning.promptTokens).toBe(70);
+            expect(withReasoning.completionTokens).toBe(220);
+            expect(withReasoning.cacheReadTokens).toBe(30);
+            expect(withReasoning.thinkingTokens).toBe(150);
+            expect(withReasoning.totalTokens).toBe(290);
+
+            const withZero = internals().buildUsageFromAzure({
+                prompt_tokens: 100,
+                completion_tokens: 20,
+                completion_tokens_details: { reasoning_tokens: 0 },
+            });
+            expect(withZero.thinkingTokens).toBe(0);
+
+            const absent = internals().buildUsageFromAzure({ prompt_tokens: 100, completion_tokens: 20 });
+            expect(absent.thinkingTokens).toBeUndefined();
+        });
+
+        it('captures reasoning_tokens from a trailing usage-only streaming chunk (choices: [])', () => {
+            const processed = internals().processStreamingChunk({
+                choices: [],
+                usage: {
+                    prompt_tokens: 60,
+                    completion_tokens: 90,
+                    completion_tokens_details: { reasoning_tokens: 45 },
+                },
+            });
+            expect(processed.usage?.completionTokens).toBe(90);
+            expect(processed.usage?.thinkingTokens).toBe(45);
+            const result = internals().finalizeStreamingResponse('done', { choices: [] }, processed.usage);
+            expect(result.data.usage.thinkingTokens).toBe(45);
+        });
+    });
 });

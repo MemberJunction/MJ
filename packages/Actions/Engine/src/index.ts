@@ -7,3 +7,10 @@ export * from './generic/OAuth2Manager';
 export * from './entity-actions/EntityActionDispatchGuard';
 export * from './entity-actions/EntityActionEngine';
 export * from './entity-actions/EntityActionInvocationTypes';
+export {
+   type ObjectiveProgressPolicy,
+   RegisterObjectiveProgressAction,
+   RunWithObjectiveProgressPolicy,
+   GetCurrentObjectiveProgressPolicy,
+   RunWithObjectiveProgressGuard
+} from './generic/ObjectiveProgressPolicy';
