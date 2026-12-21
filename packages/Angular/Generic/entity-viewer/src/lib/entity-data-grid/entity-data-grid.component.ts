@@ -1,3 +1,6 @@
+import { ReadableNameField, type DisplayNameReader } from '../agent/grid-row-names';
+import { RegisterAgentComponent } from '@memberjunction/ui-primitives-core/angular';
+import { GridAgent } from '../agent/grid-agent';
 import {
   Component,
   Input,
@@ -2400,7 +2403,79 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     private exportService: ExportService,
     private ngZone: NgZone
   ) {
-  super();}
+    super();
+    RegisterAgentComponent(GridAgent({
+      EntityName: () => this.EntityInfoName,
+      Identity: () => JSON.stringify([this.EntityInfo?.ID, this.effectiveSavedViewID, this.agentRowsRevision,
+        this.FilterText, this.PagerPageNumber, this._sortState]),
+      PersistsSort: () => this.AutoPersistState || this.GridStateChanged.observed || this.AfterSort.observed,
+      Ready: () => !!this.gridApi && !this.gridApi.isDestroyed() && !this.Loading &&
+        !this._errorMessage && !!this.EntityInfo && !this.gridApi.getEditingCells().length,
+      Columns: () => this.agentColumns(),
+      RowCount: () => this.gridApi?.getDisplayedRowCount() ?? 0,
+      NameReader: () => this.agentNameReader(),
+      SelectionCount: () => this.SelectedRowCount,
+      CanSelect: () => this.SelectionMode !== 'none',
+      CanOpen: () => this.EditMode === 'none' && (this.AfterRowDoubleClick.observed ||
+        (this.AutoNavigate && this.NavigateOnDoubleClick && this.NavigationRequested.observed)),
+      CanSearch: () => this.ShowToolbar && this.ShowSearch,
+      HasSearch: () => !!this.FilterText,
+      Search: text => { this.FilterText = text; this.cdr.markForCheck(); },
+      Sort: (field, direction) => !this.suppressSortEvents && !!this.gridApi?.applyColumnState({
+        state: [{ colId: field, sort: direction }], defaultState: { sort: null }
+      }),
+      Activate: (index, open) => this.activateDisplayedRow(index, open)
+    }));
+  }
+
+  private agentRowsRevision = 0;
+
+  /** Only trust our plain string renderer. A replacement may mask or transform the value. */
+  private readonly plainTextRenderers = new WeakSet<object>();
+
+  private agentNameReader(): DisplayNameReader | null {
+    const api = this.gridApi;
+    const name = ReadableNameField(this.EntityInfo, this.CurrentGridUser);
+    if (!api || !name) return null;
+    const column = api.getAllDisplayedColumns().find(c => c.getColId() === name);
+    const def = column?.getColDef();
+    if (!def || def.field !== name || def.valueGetter || def.cellRendererSelector ||
+        !this.plainTextRenderers.has(def.cellRenderer)) return null;
+    return index => {
+      const rowNode = api.getDisplayedRowAtIndex(index);
+      if (!rowNode?.data || rowNode.group || !this._rowDataMap.has(rowNode.data.__pk)) return null;
+      const text = api.getCellValue<string>({ rowNode, colKey: name, useFormatter: true });
+      return typeof text === 'string' && text !== rowNode.data.__pk ? text : null;
+    };
+  }
+
+  private agentColumns() {
+    const entity = this.EntityInfo;
+    const user = this.CurrentGridUser;
+    if (!entity || !user) return [];
+    const displayed = this.gridApi?.getAllDisplayedColumns() ?? [];
+    return this.filterToSortableFields(displayed, col => col.getColId())
+      .filter(col => col.getColDef().field === col.getColId())
+      .map(col => ({
+        field: col.getColId(),
+        sortable: this.AllowSorting && col.isSortable(),
+        sort: col.getSort() ?? null
+      }));
+  }
+
+  private activateDisplayedRow(index: number, open: boolean): boolean {
+    const node = this.gridApi?.getDisplayedRowAtIndex(index);
+    const key = node?.data?.__pk;
+    if (!node || typeof key !== 'string' || !this._rowDataMap.has(key)) return false;
+    if (open) return this.dispatchRowDoubleClick(key, new MouseEvent('dblclick'));
+    if (!node.selectable || this.SelectionMode === 'none') return false;
+    return this.dispatchRowClick(key, new MouseEvent('click'), () => {
+      if (this.gridApi?.getDisplayedRowAtIndex(index) !== node) return false;
+      this.gridApi.ensureIndexVisible(index);
+      node.setSelected(true, true);
+      return !!node.isSelected();
+    });
+  }
 
   // ========================================
   // Lifecycle Hooks
@@ -4052,6 +4127,10 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
 
       return `<span${classAttr}${styleAttr}>${HighlightUtil.escapeHtml(displayValue)}</span>`;
     };
+    if (!isForeignKey && !isEmail && !isPhone && !isUrl && !isImage && !isColor &&
+        !customFormat?.cellStyle && (!customFormat?.type || customFormat.type === 'auto')) {
+      this.plainTextRenderers.add(colDef.cellRenderer);
+    }
   }
 
   /**
@@ -4488,6 +4567,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     if (!this.gridApi || this._paginationMode !== 'infinite') return;
 
     // Clear the row data map since we're refreshing
+    this.agentRowsRevision++;
     this._rowDataMap.clear();
 
     // Purge cache and refresh
@@ -4503,6 +4583,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
   }
 
   private processData(): void {
+    this.agentRowsRevision++;
     this._rowDataMap.clear();
     const dataSource = this._useExternalData ? this._data : this._allData;
 
@@ -4717,12 +4798,14 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
   OnAgRowClicked(event: RowClickedEvent): void {
     if (!this._entityInfo || !event.data) return;
 
-    const pkString = event.data['__pk'] as string;
+    this.dispatchRowClick(event.data['__pk'] as string, event.event as MouseEvent);
+  }
+
+  private dispatchRowClick(pkString: string, mouseEvent: MouseEvent, select?: () => boolean): boolean {
     const rowData = this._rowDataMap.get(pkString);
-    if (!rowData) return;
+    if (!rowData) return false;
 
     // Fire before click event
-    const mouseEvent = event.event as MouseEvent;
     const beforeEvent = new BeforeRowClickEventArgs(
       this,
       rowData.entity,
@@ -4733,7 +4816,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       undefined
     );
     this.BeforeRowClick.emit(beforeEvent);
-    if (beforeEvent.cancel) return;
+    if (beforeEvent.cancel || (select && !select())) return false;
 
     // Fire after click event
     const afterEvent = new AfterRowClickEventArgs(
@@ -4751,6 +4834,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     if (this._autoNavigate && !this._navigateOnDoubleClick && this._editMode === 'none') {
       this.emitNavigationRequest(rowData.entity, pkString);
     }
+    return true;
   }
 
   /** @deprecated Use {@link OnAgRowClicked}. */
@@ -4761,12 +4845,14 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
   OnAgRowDoubleClicked(event: RowDoubleClickedEvent): void {
     if (!this._entityInfo || !event.data) return;
 
-    const pkString = event.data['__pk'] as string;
+    this.dispatchRowDoubleClick(event.data['__pk'] as string, event.event as MouseEvent);
+  }
+
+  private dispatchRowDoubleClick(pkString: string, mouseEvent: MouseEvent): boolean {
     const rowData = this._rowDataMap.get(pkString);
-    if (!rowData) return;
+    if (!rowData) return false;
 
     // Fire before double-click event
-    const mouseEvent = event.event as MouseEvent;
     const beforeEvent = new BeforeRowDoubleClickEventArgs(
       this,
       rowData.entity,
@@ -4777,7 +4863,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       undefined
     );
     this.BeforeRowDoubleClick.emit(beforeEvent);
-    if (beforeEvent.cancel) return;
+    if (beforeEvent.cancel) return false;
 
     // Fire after double-click event
     const afterEvent = new AfterRowDoubleClickEventArgs(
@@ -4795,6 +4881,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     if (this._autoNavigate && this._navigateOnDoubleClick && this._editMode === 'none') {
       this.emitNavigationRequest(rowData.entity, pkString);
     }
+    return true;
   }
 
   /** @deprecated Use {@link OnAgRowDoubleClicked}. */
@@ -5493,6 +5580,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
   Clear(): void {
     this._allData = [];
     this._data = [];
+    this.agentRowsRevision++;
     this._rowDataMap.clear();
     this._selectedKeys = [];
     this.RowData = [];

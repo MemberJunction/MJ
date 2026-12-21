@@ -38,6 +38,7 @@ import {
   DashboardPropertiesDialogComponent,
   PropertyDefaultEditorComponent,
   ResolveLayeredCardGridLayout,
+  WidgetNamespaceBrowserComponent,
 } from '@memberjunction/ng-dashboard-viewer';
 import type { CardGridLayoutConfig, CardGridUserOverrides, DashboardConfig, DashboardConfigChangedEvent, DashboardNavRequestEvent, DashboardPanel, PanelInteractionEvent, ResolvedCardGridLayout } from '@memberjunction/ng-dashboard-viewer';
 import type { WidgetSurface } from '@memberjunction/interactive-component-types';
@@ -185,6 +186,7 @@ class HomeDashboardViewerStub {
     this._dashboard = value;
     this.parseDashboardConfig();
     this.recomputeLayout();
+    this.LayoutReady.emit();
   }
   get Dashboard(): MJDashboardEntity | null {
     return this._dashboard;
@@ -220,6 +222,8 @@ class HomeDashboardViewerStub {
   @Output() CardGridAddWidgetRequested = new EventEmitter<void>();
   @Output() CardGridPropertiesRequested = new EventEmitter<void>();
   @Output() CardGridDoneCustomizing = new EventEmitter<void>();
+  @Output() LayoutReady = new EventEmitter<void>();
+  public readonly HasNewerSavedLayout = vi.fn(() => false);
 
   public ResolvedLayout: ResolvedCardGridLayout | null = null;
   public ResetCount = 0;
@@ -881,6 +885,7 @@ describe('HomeDashboardComponent (DOM)', () => {
       GetEntityObject: defaultGetEntityObject,
     });
     const engine = stubDashboardEngine(lib);
+    Object.assign(engine, { ProviderToUse: provider });
     if (cacheFails) {
       engine.Config.mockRejectedValue(new Error('network down'));
     }
@@ -920,6 +925,7 @@ describe('HomeDashboardComponent (DOM)', () => {
         DashboardLayerBarComponent,
         ...editorParts.imports,
         DashboardNameDialogComponent,
+        WidgetNamespaceBrowserComponent,
       ],
       declarations: [
         HomeDashboardComponent,
@@ -3894,6 +3900,47 @@ describe('HomeDashboardComponent (DOM)', () => {
         expect(fixture.componentInstance.IsEditingSelectedHomeDashboard).toBe(false);
         expect(viewerStub.ReloadFromSaved).toHaveBeenCalledTimes(2);
         expect(viewerStub.HasUnsavedChanges).toBe(false);
+      });
+
+      it('routes section tools to the selected editable dashboard draft and invalidates old handlers', async () => {
+        const board = Object.assign(dashboard(8, 'Executive Grid', USER_ID), {
+          UIConfigDetails: JSON.stringify({
+            layoutMode: 'card-grid',
+            cardGrid: {
+              columns: 12, surface: 'dashboard',
+              globalLayout: { placements: ['First', 'Second'].map((title, index) => ({
+                placementId: title, title, order: index + 1, colSpan: 6, rowSpan: 2,
+                widgetRef: { compiledWidgetClassName: 'HomeQuickAccessWidget' },
+              })) },
+            },
+          }),
+        });
+        const { fixture, engine, navigation } = await renderHome({
+          useCardGridLayout: true, lib: { dashboards: [board, REVENUE], recentIds: [] },
+        });
+        const tools = () => navigation.SetAgentClientTools.mock.calls.at(-1)?.[1].map(t => t.Name);
+        expect(tools()).not.toContain('GetDashboardSections');
+        const saved = board.UIConfigDetails;
+        await fixture.componentInstance.OpenDashboardInHome(board.ID);
+        await settleAndRender(fixture);
+        await settle();
+        expect(tools()).toContain('SwitchHomeDashboard');
+        expect(tools()).toContain('AddDashboardSection');
+        const move = agentTool(navigation, 'MoveDashboardSection');
+        const args = { dashboardId: board.ID, target: 'global', placementId: 'Second', position: 1 };
+        expect(await move.Handler(args)).toMatchObject({ Success: true, Data: { saved: false } });
+        expect(fixture.componentInstance.IsEditingSelectedHomeDashboard).toBe(true);
+        const viewer = fixture.debugElement.query(By.directive(HomeDashboardViewerStub)).componentInstance as HomeDashboardViewerStub;
+        expect(viewer.ResolvedLayout?.Placements.map(p => p.placementId)).toEqual(['Second', 'First']);
+        expect(viewer.save).not.toHaveBeenCalled();
+        expect(board.UIConfigDetails).toBe(saved);
+        engine.CanUserEditDashboard.mockReturnValue(false);
+        expect(await move.Handler(args)).toMatchObject({ Success: false });
+        engine.CanUserEditDashboard.mockReturnValue(true);
+        viewer.HasNewerSavedLayout.mockReturnValue(true);
+        expect(await move.Handler(args)).toMatchObject({ Success: false });
+        fixture.destroy();
+        expect(await move.Handler(args)).toMatchObject({ Success: false });
       });
 
       it('edits a selected Card Grid dashboard draft in-place (resize + save) and writes updated cardGrid config on save', async () => {

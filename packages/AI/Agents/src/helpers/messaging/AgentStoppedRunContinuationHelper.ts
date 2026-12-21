@@ -46,6 +46,16 @@ import type {
     StoppedRunContinuation,
     StoppedRunStackStepRecord,
 } from '../base-agent-types';
+import { ResolveActivePromptTemplate } from '../../prompt-template-lookup';
+
+/** Seeded `MJ: AI Prompts` name for the user-stopped turn continuation summary header. */
+export const STOPPED_RUN_CONTINUATION_HEADER_PROMPT_NAME = 'Agent Runtime - Stopped Run Continuation Header';
+
+const FALLBACK_STOPPED_RUN_CONTINUATION_HEADER =
+    'Your previous turn was stopped by the user before it finished. The actions and tools listed below ' +
+    'were ALREADY EXECUTED in that turn and their results are still valid. Treat each entry as a result you already ' +
+    'have: do not run the action or call a tool again for it, and do not invoke the action names below as tools. ' +
+    'Continue from where the stopped turn left off rather than starting over.';
 
 /**
  * Handles prior-turn tool-result carry-forward, user-stopped run full-stack / summary resume,
@@ -656,10 +666,9 @@ export class AgentStoppedRunContinuationHelper {
         if (sections.length === 0) {
             return null;
         }
-        const header = 'Your previous turn was stopped by the user before it finished. The actions and tools listed below ' +
-            'were ALREADY EXECUTED in that turn and their results are still valid. Treat each entry as a result you already ' +
-            'have: do not run the action or call a tool again for it, and do not invoke the action names below as tools. ' +
-            'Continue from where the stopped turn left off rather than starting over.';
+        const header =
+            ResolveActivePromptTemplate(STOPPED_RUN_CONTINUATION_HEADER_PROMPT_NAME) ??
+            FALLBACK_STOPPED_RUN_CONTINUATION_HEADER;
         const droppedNote = dropped > 0 ? `\n\n[${dropped} additional result(s) omitted for size; re-call those if needed]` : '';
         return `${header}\n${sections.join('\n\n')}${droppedNote}`;
     }

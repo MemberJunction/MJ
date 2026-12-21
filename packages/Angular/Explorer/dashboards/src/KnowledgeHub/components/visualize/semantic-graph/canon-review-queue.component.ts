@@ -36,6 +36,7 @@ import { NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/glo
 import {
     CanonReviewQueueBatchGroup,
     CanonReviewQueueViewItem,
+    DescribeEvidenceMatch,
     FormatAIReviewStatusLabel,
     IsDecisionOverrulingAI,
     ParseCanonReviewBrief,
@@ -305,6 +306,11 @@ export class CanonReviewQueueComponent extends BaseAngularComponent implements O
             return item.OverruleRequiredForDecisions.includes(decision);
         }
         return IsDecisionOverrulingAI(item.Brief, decision);
+    }
+
+    /** Plain-language label for how an evidence quote was found in the source (template helper). */
+    public DescribeEvidenceMatch(status: string): string {
+        return DescribeEvidenceMatch(status);
     }
 
     public OpenEvidenceRecord(entityName: string, recordId: string): void {

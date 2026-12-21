@@ -100,7 +100,35 @@ import { EventMonitorComponent } from './DevTools/event-monitor.component';
 import { GraphQLConsoleComponent } from './DevTools/graphql-console.component';
 import { GridWidthLabComponent } from './DevTools/grid-width-lab.component';
 import { TabStripLabComponent } from './DevTools/tab-strip-lab.component';
-// Admin Containers
+// Admin Containers, Overview, Analytics, Hubs & Compiled Widgets
+import { AdminOverviewResourceComponent, LoadAdminOverviewResource } from './Admin/admin-overview-resource.component';
+import { AdminAnalyticsAuditComponent, LoadAdminAnalyticsAudit } from './Admin/admin-analytics-audit.component';
+import { AdminSystemDevComponent, LoadAdminSystemDev } from './Admin/admin-system-dev.component';
+import { AdminAuthorizationsResourceComponent, LoadAdminAuthorizationsResource } from './Admin/admin-authorizations-resource.component';
+import { AdminUsageMembersComponent, LoadAdminUsageMembersResource } from './Admin/analytics/admin-usage-members.component';
+import { AdminUsageContentComponent, LoadAdminUsageContentResource } from './Admin/analytics/admin-usage-content.component';
+import { AdminUsageAIComponent, LoadAdminUsageAIResource } from './Admin/analytics/admin-usage-ai.component';
+import { AdminAuditErrorsComponent, LoadAdminAuditErrorsResource } from './Admin/analytics/admin-audit-errors.component';
+import {
+  AdminMemberAdoptionWidgetComponent,
+  ADMIN_MEMBER_ADOPTION_WIDGET_CLASS,
+  LoadAdminMemberAdoptionWidget
+} from './Admin/widgets/admin-member-adoption-widget.component';
+import {
+  AdminTopMembersWidgetComponent,
+  ADMIN_TOP_MEMBERS_WIDGET_CLASS,
+  LoadAdminTopMembersWidget
+} from './Admin/widgets/admin-top-members-widget.component';
+import {
+  AdminSecurityWatchlistWidgetComponent,
+  ADMIN_SECURITY_WATCHLIST_WIDGET_CLASS,
+  LoadAdminSecurityWatchlistWidget
+} from './Admin/widgets/admin-security-watchlist-widget.component';
+import {
+  AdminRuntimeTelemetryWidgetComponent,
+  ADMIN_RUNTIME_TELEMETRY_WIDGET_CLASS,
+  LoadAdminRuntimeTelemetryWidget
+} from './Admin/widgets/admin-runtime-telemetry-widget.component';
 import { AdminDevToolsResourceComponent } from './Admin/admin-dev-tools-resource.component';
 import { AdminIdentityAccessComponent } from './Admin/admin-identity-access.component';
 import { BulkOperationsContainerComponent } from './BulkOperations/bulk-operations-container.component';
@@ -174,6 +202,14 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     GraphQLConsoleComponent,
     GridWidthLabComponent,
     TabStripLabComponent,
+    AdminOverviewResourceComponent,
+    AdminAnalyticsAuditComponent,
+    AdminSystemDevComponent,
+    AdminAuthorizationsResourceComponent,
+    AdminUsageMembersComponent,
+    AdminUsageContentComponent,
+    AdminUsageAIComponent,
+    AdminAuditErrorsComponent,
     AdminDevToolsResourceComponent,
     AdminIdentityAccessComponent,
     AdminDataSchemaComponent,
@@ -252,6 +288,10 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     MJRowTrailingDirective,
     MJIconComponent,
     SystemHealthWidgetComponent,
+    AdminMemberAdoptionWidgetComponent,
+    AdminRuntimeTelemetryWidgetComponent,
+    AdminTopMembersWidgetComponent,
+    AdminSecurityWatchlistWidgetComponent,
     ContainerDirectivesModule,
     SharedGenericModule,
     RecordProcessStudioComponent,
@@ -289,6 +329,18 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     TourStudioDashboardComponent,
     SystemDiagnosticsComponent,
     SystemHealthWidgetComponent,
+    AdminMemberAdoptionWidgetComponent,
+    AdminRuntimeTelemetryWidgetComponent,
+    AdminTopMembersWidgetComponent,
+    AdminSecurityWatchlistWidgetComponent,
+    AdminOverviewResourceComponent,
+    AdminAnalyticsAuditComponent,
+    AdminSystemDevComponent,
+    AdminAuthorizationsResourceComponent,
+    AdminUsageMembersComponent,
+    AdminUsageContentComponent,
+    AdminUsageAIComponent,
+    AdminAuditErrorsComponent,
     HealthObservatoryComponent,
     TelemetrySharingComponent,
     AdminLimitsResourceComponent,
@@ -302,6 +354,14 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     GraphQLConsoleComponent,
     GridWidthLabComponent,
     TabStripLabComponent,
+    AdminOverviewResourceComponent,
+    AdminAnalyticsAuditComponent,
+    AdminSystemDevComponent,
+    AdminAuthorizationsResourceComponent,
+    AdminUsageMembersComponent,
+    AdminUsageContentComponent,
+    AdminUsageAIComponent,
+    AdminAuditErrorsComponent,
     AdminDevToolsResourceComponent,
     AdminIdentityAccessComponent,
     AdminDataSchemaComponent,
@@ -333,13 +393,37 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
 export class CoreDashboardsModule {
   constructor() {
     LoadSystemHealthWidget();
+    LoadAdminMemberAdoptionWidget();
+    LoadAdminRuntimeTelemetryWidget();
+    LoadAdminTopMembersWidget();
+    LoadAdminSecurityWatchlistWidget();
+    LoadAdminOverviewResource();
+    LoadAdminAnalyticsAudit();
+    LoadAdminSystemDev();
+    LoadAdminAuthorizationsResource();
+    LoadAdminUsageMembersResource();
+    LoadAdminUsageContentResource();
+    LoadAdminUsageAIResource();
+    LoadAdminAuditErrorsResource();
   }
 }
 
 export {
   SystemHealthWidgetComponent,
   SYSTEM_HEALTH_WIDGET_CLASS,
-  LoadSystemHealthWidget
+  LoadSystemHealthWidget,
+  AdminMemberAdoptionWidgetComponent,
+  ADMIN_MEMBER_ADOPTION_WIDGET_CLASS,
+  LoadAdminMemberAdoptionWidget,
+  AdminTopMembersWidgetComponent,
+  ADMIN_TOP_MEMBERS_WIDGET_CLASS,
+  LoadAdminTopMembersWidget,
+  AdminSecurityWatchlistWidgetComponent,
+  ADMIN_SECURITY_WATCHLIST_WIDGET_CLASS,
+  LoadAdminSecurityWatchlistWidget,
+  AdminRuntimeTelemetryWidgetComponent,
+  ADMIN_RUNTIME_TELEMETRY_WIDGET_CLASS,
+  LoadAdminRuntimeTelemetryWidget
 };
 
 // Re-export types needed by consumers via subpath import

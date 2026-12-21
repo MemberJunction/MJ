@@ -1,133 +1,163 @@
-<!--
-  Interior chrome — see Section 10 of explorer-chrome-conventions. Role="toolbar"
-  because this is an action band, not a search/filter region.
--->
-<mj-page-header-interior
-  Role="toolbar"
-  AriaLabel="Application roles actions"
-  Title="Application Roles"
-  Subtitle="Assign roles per application">
-  @if (HasUnsavedChanges) {
+<div class="ar-page">
+  <mj-page-header-interior AriaLabel="Filter application roles">
     <div meta>
       <mj-stat-badge
-        Icon="fa-solid fa-circle-exclamation"
-        Label="Unsaved changes"
-        Variant="warning">
+        Icon="fa-solid fa-layer-group"
+        [Label]="FilteredApplicationGroups.length + ' of ' + ApplicationGroups.length + ' apps'">
       </mj-stat-badge>
-    </div>
-  }
-  <div actions>
-    <!-- Order: secondary buttons (Refresh, Discard) → primary CTA (Save) rightmost,
-         per chrome conventions §2 [actions]. -->
-    <mj-refresh-button [Loading]="IsLoading" [Disabled]="IsSaving" (Clicked)="loadData()"></mj-refresh-button>
-    @if (HasUnsavedChanges) {
-      <button mjButton variant="secondary" size="sm" (click)="DiscardChanges()" [disabled]="IsSaving || !CanEdit">
-        <i class="fa-solid fa-rotate-left"></i> <span class="mj-action-label">Discard</span>
-      </button>
-      <button mjButton variant="primary" size="sm" (click)="SaveChanges()" [disabled]="IsSaving || !CanEdit">
-        @if (IsSaving) {
-          <i class="fa-solid fa-spinner fa-spin"></i> <span class="mj-action-label">Saving...</span>
-        } @else {
-          <i class="fa-solid fa-floppy-disk"></i> <span class="mj-action-label">Save Changes</span>
-        }
-      </button>
-    }
-  </div>
-</mj-page-header-interior>
-
-<!-- Scrollable Content — owned by <mj-page-body-interior>. -->
-  <mj-page-body-interior>
-    <!-- Status Messages -->
-    @if (ErrorMessage) {
-      <mj-alert Variant="error">{{ ErrorMessage }}</mj-alert>
-    }
-    @if (SuccessMessage) {
-      <mj-alert Variant="success">{{ SuccessMessage }}</mj-alert>
-    }
-
-    <!-- Loading State -->
-    @if (IsLoading) {
-      <mj-loading text="Loading application roles..."></mj-loading>
-    }
-
-    <!-- Main Content -->
-    @if (!IsLoading) {
-      <p class="description">
-        Configure which roles can access each application. Applications with no role assignments are open to all users (backwards compatible).
-      </p>
-      @if (!CanEdit) {
-        <mj-alert Variant="info" [Message]="OwnerOnlyReason"></mj-alert>
+      @if (HasUnsavedChanges) {
+        <mj-stat-badge
+          Icon="fa-solid fa-circle-exclamation"
+          Label="Unsaved changes"
+          Variant="warning">
+        </mj-stat-badge>
       }
+    </div>
+    <div toolbar class="ar-toolbar__left">
+      <div class="ar-search">
+        <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+        <input
+          type="text"
+          class="ar-input"
+          aria-label="Filter applications or roles"
+          [value]="SearchQuery"
+          (input)="OnSearchInput($any($event.target).value)"
+          placeholder="Filter applications or roles..." />
+      </div>
+      <div class="ar-seg" role="group" aria-label="Filter by access policy">
+        <button type="button" [class.active]="AccessFilter === 'all'" [attr.aria-pressed]="AccessFilter === 'all'" (click)="SetAccessFilter('all')">
+          All Apps ({{ ApplicationGroups.length }})
+        </button>
+        <button type="button" [class.active]="AccessFilter === 'restricted'" [attr.aria-pressed]="AccessFilter === 'restricted'" (click)="SetAccessFilter('restricted')">
+          Role Restricted ({{ RestrictedAppCount }})
+        </button>
+        <button type="button" [class.active]="AccessFilter === 'open'" [attr.aria-pressed]="AccessFilter === 'open'" (click)="SetAccessFilter('open')">
+          Open Access ({{ OpenAppCount }})
+        </button>
+      </div>
+    </div>
+    <div actions>
+      <mj-refresh-button [Loading]="IsLoading" [Disabled]="IsSaving" (Clicked)="loadData()"></mj-refresh-button>
+      @if (HasUnsavedChanges) {
+        <button mjButton variant="secondary" size="sm" (click)="DiscardChanges()" [disabled]="IsSaving || !CanEdit">
+          <i class="fa-solid fa-rotate-left" aria-hidden="true"></i> <span class="mj-action-label">Discard</span>
+        </button>
+        <button mjButton variant="primary" size="sm" (click)="SaveChanges()" [disabled]="IsSaving || !CanEdit">
+          @if (IsSaving) {
+            <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> <span class="mj-action-label">Saving...</span>
+          } @else {
+            <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> <span class="mj-action-label">Save Changes</span>
+          }
+        </button>
+      }
+    </div>
+  </mj-page-header-interior>
 
-      <div class="app-groups">
-        @for (group of ApplicationGroups; track TrackByAppId($index, group)) {
-          <mj-accordion-panel Size="sm" [FlushBody]="true"
-              [Expanded]="group.Expanded"
-              (ExpandedChange)="OnGroupExpandedChange(group, $event)">
-            <ng-template mjAccordionTitle>
-              <span class="app-name">{{ group.ApplicationName }}</span>
-              <span class="role-count-badge" [class.open-access]="group.Roles.length === 0">
-                {{ GetRoleCountLabel(group) }}
-              </span>
-            </ng-template>
+  @if (ErrorMessage) {
+    <mj-alert Variant="error">{{ ErrorMessage }}</mj-alert>
+  }
+  @if (SuccessMessage) {
+    <mj-alert Variant="success">{{ SuccessMessage }}</mj-alert>
+  }
+  @if (!IsLoading && !CanEdit) {
+    <mj-alert Variant="info" [Message]="OwnerOnlyReason"></mj-alert>
+  }
 
-            <ng-template mjAccordionBody>
-              <div class="app-group-content">
-                <!-- Existing Role Assignments -->
-                @if (group.Roles.length > 0) {
-                  <table class="roles-table">
-                    <thead>
-                      <tr>
-                        <th class="col-role">Role</th>
-                        <th class="col-access">Can Access</th>
-                        <th class="col-admin">Can Admin</th>
-                        <th class="col-actions">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      @for (row of group.Roles; track TrackByRoleRow($index, row)) {
-                        <tr [class.dirty]="row.IsDirty" [class.new-row]="row.IsNew">
-                          <td class="col-role">
-                            <i class="fa-solid fa-shield-halved role-icon"></i>
-                            {{ row.RoleName }}
-                            @if (row.IsNew) {
-                              <span class="new-badge">new</span>
-                            }
-                          </td>
-                          <td class="col-access">
-                            <input type="checkbox"
-                                   class="mj-checkbox"
-                                   [checked]="row.CanAccess"
-                                   [disabled]="!CanEdit"
-                                   (change)="ToggleCanAccess(row)">
-                          </td>
-                          <td class="col-admin">
-                            <input type="checkbox"
-                                   class="mj-checkbox"
-                                   [checked]="row.CanAdmin"
-                                   [disabled]="!CanEdit"
-                                   (change)="ToggleCanAdmin(row)">
-                          </td>
-                          <td class="col-actions">
-                            <button class="remove-btn" (click)="RemoveRole(group, row)" [disabled]="!CanEdit" [title]="CanEdit ? 'Remove role assignment' : OwnerOnlyReason">
-                              <i class="fa-solid fa-trash-can"></i>
-                            </button>
-                          </td>
-                        </tr>
-                      }
-                    </tbody>
-                  </table>
+  @if (IsLoading) {
+    <mj-loading text="Loading application roles..."></mj-loading>
+  } @else {
+    <div class="ar-accordion-list">
+      @for (group of FilteredApplicationGroups; track TrackByAppId($index, group)) {
+        <mj-accordion-panel
+          [Expanded]="group.Expanded"
+          (ExpandedChange)="OnGroupExpandedChange(group, $event)">
+          <ng-template mjAccordionTitle>
+            <div class="ar-accordion-title-row">
+              <div class="ar-app-cell">
+                <span class="ar-app-ico"><i class="fa-solid fa-cubes" aria-hidden="true"></i></span>
+                <span class="ar-app-name">{{ group.ApplicationName }}</span>
+              </div>
+              <mj-badge
+                [Tone]="group.Roles.length > 0 ? 'info' : 'success'"
+                Variant="subtle"
+                Size="sm"
+                Pill>
+                @if (group.Roles.length === 0) {
+                  Open to All
                 } @else {
-                  <div class="no-roles-message">
-                    <i class="fa-solid fa-unlock"></i>
-                    No role restrictions — all authenticated users can access this application.
-                  </div>
+                  {{ group.Roles.length }} Role{{ group.Roles.length === 1 ? '' : 's' }}
                 }
+              </mj-badge>
+              <div class="ar-chips">
+                @for (row of group.Roles; track TrackByRoleRow($index, row)) {
+                  <span class="ar-chip" [class.ar-chip--dirty]="row.IsDirty" [class.ar-chip--new]="row.IsNew">
+                    <span>{{ row.RoleName }}</span>
+                    @if (row.CanAdmin) {
+                      <span class="ar-chip__tag">Admin</span>
+                    }
+                  </span>
+                }
+              </div>
+            </div>
+          </ng-template>
+          <div class="ar-expand-body">
+            @if (group.Roles.length > 0) {
+              <table class="ar-subtable">
+                <thead>
+                  <tr>
+                    <th class="col-role">Role</th>
+                    <th class="col-access">Can Access</th>
+                    <th class="col-admin">Can Admin</th>
+                    <th class="col-actions">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (row of group.Roles; track TrackByRoleRow($index, row)) {
+                    <tr [class.dirty]="row.IsDirty" [class.new-row]="row.IsNew">
+                      <td class="col-role">
+                        <i class="fa-solid fa-shield-halved role-icon" aria-hidden="true"></i>
+                        {{ row.RoleName }}
+                        @if (row.IsNew) {
+                          <span class="new-badge">new</span>
+                        }
+                      </td>
+                      <td class="col-access">
+                        <input type="checkbox"
+                               class="mj-checkbox"
+                               [attr.aria-label]="'Can Access for ' + row.RoleName"
+                               [checked]="row.CanAccess"
+                               [disabled]="!CanEdit"
+                               (change)="ToggleCanAccess(row)">
+                      </td>
+                      <td class="col-admin">
+                        <input type="checkbox"
+                               class="mj-checkbox"
+                               [attr.aria-label]="'Can Admin for ' + row.RoleName"
+                               [checked]="row.CanAdmin"
+                               [disabled]="!CanEdit"
+                               (change)="ToggleCanAdmin(row)">
+                      </td>
+                      <td class="col-actions">
+                        <button type="button" class="remove-btn" (click)="RemoveRole(group, row)" [disabled]="!CanEdit" [attr.aria-label]="'Remove ' + row.RoleName" [title]="CanEdit ? 'Remove role assignment' : OwnerOnlyReason">
+                          <i class="fa-solid fa-trash-can" aria-hidden="true"></i>
+                        </button>
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            } @else {
+              <div class="no-roles-message">
+                <i class="fa-solid fa-unlock" aria-hidden="true"></i>
+                No role restrictions — all authenticated users can access this application.
+              </div>
+            }
 
-                <!-- Add Role -->
-                @if (CanEdit) {
-                <div class="add-role-row">
-                  <select class="mj-input add-role-select"
+            @if (CanEdit) {
+              <div class="add-role-row">
+                <span class="ar-select-wrap">
+                  <select class="ar-select add-role-select"
+                          aria-label="Select a role to add"
                           [value]="SelectedRoleIdToAdd.get(group.ApplicationID) || ''"
                           (change)="OnAddRoleSelect(group, $any($event.target).value)">
                     <option value="" disabled>Select a role to add...</option>
@@ -135,18 +165,22 @@
                       <option [value]="role.ID">{{ role.Name }}</option>
                     }
                   </select>
-                  <button mjButton
-                          variant="secondary"
-                          (click)="AddRole(group)"
-                          [disabled]="!SelectedRoleIdToAdd.get(group.ApplicationID)">
-                    <i class="fa-solid fa-plus"></i> Add Role
-                  </button>
-                </div>
-                }
+                  <i class="fa-solid fa-chevron-down ar-select-caret" aria-hidden="true"></i>
+                </span>
+                <button mjButton
+                        variant="secondary"
+                        size="sm"
+                        (click)="AddRole(group)"
+                        [disabled]="!SelectedRoleIdToAdd.get(group.ApplicationID)">
+                  <i class="fa-solid fa-plus" aria-hidden="true"></i> Add Role
+                </button>
               </div>
-            </ng-template>
-          </mj-accordion-panel>
-        }
-      </div>
-    }
-  </mj-page-body-interior>
+            }
+          </div>
+        </mj-accordion-panel>
+      } @empty {
+        <mj-empty-state Size="compact" Icon="fa-solid fa-cubes" Title="No applications match your filter." />
+      }
+    </div>
+  }
+</div>

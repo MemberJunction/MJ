@@ -1,10 +1,13 @@
-import { BehaviorSubject, combineLatest, type Subscription } from 'rxjs';
+import { IsVideoTransmitting } from './capture-capabilities';
+import { ParseSurfaceCommand, type SharedSurfaceCommand, type SharedSurfaceResult, type SharedSurfaceAudit } from './shared-surface-command';
+export type { SharedSurfaceResult } from './shared-surface-command';
+import { BehaviorSubject, Subject, combineLatest, type Subscription } from 'rxjs';
 import type { RealtimeSessionRuntime } from './RealtimeSessionRuntime';
 import { REALTIME_CAPTURE_SOURCE_IDS, type RealtimeCaptureState } from './realtime-captures';
 
 type ControlSession = Pick<RealtimeSessionRuntime,
     'Active$' | 'Captures$' | 'VideoSources$' | 'CurrentAgentSessionId' |
-    'RegisterAppClientTools' | 'UnregisterAppClientTools' | 'SendContextNote'>;
+    'RegisterAppClientTools' | 'UnregisterAppClientTools' | 'SendContextNote'> & Partial<Pick<RealtimeSessionRuntime, 'ActiveToolPolicy'>>;
 
 /** A host can bind only the exact surface it is currently capturing. Never fall back to the foreground window. */
 export interface SharedSurfaceTarget {
@@ -18,13 +21,7 @@ export interface SharedSurfaceTarget {
 }
 
 export interface SharedSurfaceController {
-    Execute(params: Record<string, unknown>): SharedSurfaceResult | Promise<SharedSurfaceResult>;
-}
-
-export interface SharedSurfaceResult {
-    Success: boolean;
-    Data?: object;
-    ErrorMessage?: string;
+    Execute(params: SharedSurfaceCommand): SharedSurfaceResult | Promise<SharedSurfaceResult>;
 }
 
 export interface SharedSurfaceControlHost {
@@ -54,6 +51,8 @@ const REFUSED: SharedSurfaceResult = { Success: false, ErrorMessage: 'Shared sur
 export class RealtimeSharedSurfaceControl {
     private readonly state = new BehaviorSubject<SharedSurfaceControlState>(OFF);
     public readonly State$ = this.state.asObservable();
+    private readonly audit = new Subject<SharedSurfaceAudit>();
+    public readonly Audit$ = this.audit.asObservable();
     private readonly subscription: Subscription;
     private capture: RealtimeCaptureState = { Status: 'off' };
     private target: SharedSurfaceTarget | null = null;
@@ -65,7 +64,7 @@ export class RealtimeSharedSurfaceControl {
     constructor(private readonly session: ControlSession, private readonly host: SharedSurfaceControlHost) {
         this.subscription = combineLatest([session.Active$, session.Captures$, session.VideoSources$])
             .subscribe(([active, captures, sources]) => {
-                this.sending = active && sources.some(s => s.SourceID === REALTIME_CAPTURE_SOURCE_IDS.screen && s.Active && s.Enabled);
+                this.sending = active && sources.some(s => s.SourceID === REALTIME_CAPTURE_SOURCE_IDS.screen && IsVideoTransmitting(s));
                 const screen: RealtimeCaptureState = active ? captures.Screen : { Status: 'off' };
                 if (this.capture.Stream !== screen.Stream || this.capture.Status !== screen.Status ||
                     this.capture.Surface !== screen.Surface || this.capture.PanelLabel !== screen.PanelLabel ||
@@ -85,14 +84,36 @@ export class RealtimeSharedSurfaceControl {
         }
         if (this.grant) return true;
         const grant = new AbortController();
-        const controller = target.CreateController(grant.signal);
+        let controller: SharedSurfaceController;
+        try {
+            controller = target.CreateController(grant.signal);
+        } catch {
+            grant.abort();
+            return false;
+        }
+        if (target !== this.target || !this.available()) {
+            grant.abort();
+            return false;
+        }
+        let tail: Promise<SharedSurfaceResult> | undefined;
         this.grant = grant;
         this.session.RegisterAppClientTools([{
             Name: TOOL, Description: target.Instructions, IncludeInSurfaceSnapshot: true,
-            Handler: params => this.dispatch(grant, controller, params),
+            Handler: params => {
+                const command = ParseSurfaceCommand(params);
+                if (!command || grant.signal.aborted) {
+                    this.audit.next({ Operation: command?.operation ?? 'invalid', Outcome: 'denied' });
+                    return Promise.resolve(REFUSED);
+                }
+                const run = () => this.dispatch(grant, controller, command);
+                const pending = tail ? tail.then(run, run) : run();
+                tail = pending;
+                return pending;
+            },
         }], CONTROL_OWNER);
         this.refresh();
-        this.note(`The user allowed control of ${target.Label}. Use ContextTool action ${TOOL}. ${target.Instructions}`);
+        this.audit.next({ Operation: 'grant', Outcome: 'success' });
+        this.note(`The user allowed control of the shared ${target.Scope}. Use ContextTool action ${TOOL}. ${target.Instructions}`);
         return true;
     }
 
@@ -108,6 +129,7 @@ export class RealtimeSharedSurfaceControl {
         this.withdraw();
         this.state.next(OFF);
         this.state.complete();
+        this.audit.complete();
     }
 
     private bind(screen: RealtimeCaptureState): void {
@@ -129,7 +151,12 @@ export class RealtimeSharedSurfaceControl {
     }
 
     private available(): boolean {
-        return this.sending && this.sessionID === this.session.CurrentAgentSessionId && this.target?.IsCurrent() === true;
+        try {
+            return this.session.ActiveToolPolicy !== 'read-only' && this.sending && !!this.sessionID &&
+                this.sessionID === this.session.CurrentAgentSessionId && this.target?.IsCurrent() === true;
+        } catch {
+            return false;
+        }
     }
 
     private refresh(): void {
@@ -149,17 +176,35 @@ export class RealtimeSharedSurfaceControl {
         this.grant = undefined;
         this.session.UnregisterAppClientTools(CONTROL_OWNER);
         current.abort();
+        this.audit.next({ Operation: 'revoke', Outcome: 'success' });
         this.note('Shared surface control ended. Do not use it again unless explicitly re-enabled.');
     }
 
-    private async dispatch(grant: AbortController, controller: SharedSurfaceController, params: Record<string, unknown>): Promise<SharedSurfaceResult> {
-        if (grant !== this.grant || grant.signal.aborted) return REFUSED;
-        if (!this.available()) {
-            this.Revoke();
-            return REFUSED;
+    private authorized(grant: AbortController): boolean {
+        if (grant !== this.grant || grant.signal.aborted) return false;
+        if (this.available()) return true;
+        this.Revoke();
+        return false;
+    }
+
+    private async dispatch(grant: AbortController, controller: SharedSurfaceController, command: SharedSurfaceCommand): Promise<SharedSurfaceResult> {
+        const Operation = command.operation;
+        let Outcome: SharedSurfaceAudit['Outcome'] = 'denied';
+        try {
+            if (!this.authorized(grant)) return REFUSED;
+            const result = await controller.Execute(command);
+            if (!this.authorized(grant)) return REFUSED;
+            Outcome = result.Success ? 'success' : 'failed';
+            if (!result.Success) return { Success: false, ErrorMessage: 'Cannot perform that action. Inspect again.' };
+            if (Operation !== 'inspect' || !result.Data) return { Success: true };
+            const { Controls, Total, NextOffset } = result.Data;
+            return { Success: true, Data: { Controls: Controls.map(({ target, role, label }) => ({ target, role, label })), Total, NextOffset } };
+        } catch {
+            Outcome = 'failed';
+            return { Success: false, ErrorMessage: 'Shared surface action failed.' };
+        } finally {
+            this.audit.next({ Operation, Outcome });
         }
-        const result = await controller.Execute(params);
-        return grant.signal.aborted ? REFUSED : result;
     }
 
     private note(text: string): void {

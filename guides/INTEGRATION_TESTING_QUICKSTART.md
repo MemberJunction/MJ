@@ -907,6 +907,7 @@ coverage loss):
 | `permission-engine` | 14 | client | — | IT28 | Unified PermissionEngine + scope enforcement, live |
 | `cache-gauntlet` | 8 | server | — | IT29 | The subset-slot × mutation cell that shipped two production cache bugs |
 | `conversation-compaction` | CC1–CC12 (12) | server | — | IT30 | Compaction assembly layer (graduated from PR #2732) |
+| `document-structure` | DS1–DS6 (6, all mutation-gated) | server | CWRS handbook PDF content source (`canon-eval-demo`), torn down after | IT240 | Deterministic, no model calls (the section summarizer is stubbed). PDF pages and bookmarks kept through Extract and Segment, `Get Document Outline` / `Read Document Section`, per-source Document Structure graph `Contains` edges & isolation, the Section Summary record process, the CWRS question set and retrieval benchmark. Needs `RUN_MUTATION_TESTS=1` |
 | `self-test` | cache-warm (1) | server | — | smoke script | Proves the instrumented cache observes RunView traffic (lives in the framework package) |
 
 **Predictive Studio gate suite.** `Predictive Studio Gates — Feature Pipelines` holds the four Feature Pipeline gate
@@ -963,3 +964,12 @@ sidecar-dependent scripts (`cross-server-invalidation-tests.ts`, `agent-memory-t
   [`packages/TestingFramework/README.md`](../packages/TestingFramework/README.md) — the
   `TestType` / `Test` / `TestSuite` / `TestRun` model shared by every test type (agent evals,
   computer use, integration).
+- **Related CI, Release & Operations Guides:**
+  [Release Engineering Runbook](RELEASE_ENGINEERING_RUNBOOK.md) ·
+  [Open App CI/CD & GitHub Rulesets Guide](OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md) ·
+  [Turbo Remote Cache Guide](TURBO_REMOTE_CACHE_GUIDE.md) ·
+  [Dependency Security Guide](DEPENDENCY_SECURITY_GUIDE.md).
+- **Related AI & Agent Guides:**
+  [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) ·
+  [Agent Authoring via MCP Guide](AGENT_AUTHORING_VIA_MCP_GUIDE.md) ·
+  [Predictive Studio Guide](PREDICTIVE_STUDIO_GUIDE.md).

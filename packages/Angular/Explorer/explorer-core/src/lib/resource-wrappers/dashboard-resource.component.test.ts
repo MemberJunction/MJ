@@ -60,6 +60,7 @@ const doubles = vi.hoisted(() => ({
   artifactTypes: { Config: vi.fn(async () => undefined) },
   userInfo: { GetSetting: vi.fn((_key: string): string | undefined => undefined), SetSettingDebounced: vi.fn() },
   resolveAgent: vi.fn(async () => ({ ID: 'agent-dashboards', Name: 'Dashboards Expert' })),
+  isDashboardAuthorized: vi.fn(() => true),
   componentMeta: new Map<Function, { template?: string }>(),
 }));
 
@@ -117,6 +118,10 @@ vi.mock('@memberjunction/ng-shared', async () => ({
 
 vi.mock('@memberjunction/ng-notifications', () => ({
   MJNotificationService: { Instance: { CreateSimpleNotification: doubles.notify } },
+}));
+
+vi.mock('../guards/dashboard-authorization', () => ({
+  IsDashboardAuthorized: doubles.isDashboardAuthorized,
 }));
 
 vi.mock('@memberjunction/ng-conversations', () => ({
@@ -838,6 +843,25 @@ describe('DashboardResource dashboard links', () => {
 
 describe('DashboardResource agent awareness', () => {
   const revenuePanel = { id: 'panel-1', title: 'Revenue', partTypeId: 'pt-view', config: { type: 'View' } };
+
+  it('uses the editor section tools in place of Golden Layout edits and drops them on permission loss', async () => {
+    const { resource, editor, navigation } = await configTab({ viewer: viewerDouble([revenuePanel]) });
+    const sections = ['GetDashboardSections', 'AddDashboardSection', 'MoveDashboardSection'].map(Name => ({
+      Name, Description: Name, ParameterSchema: {}, Handler: vi.fn(async () => ({ Success: true })),
+    }));
+    const grid = Object.assign(editor!, { IsCardGridMode: true, SectionTools: sections });
+    resource.OnEditorLoaded(configDashboard());
+    const names = () => registeredTools(navigation).map(t => t.Name);
+    expect(names()).toContain('GetDashboardState');
+    expect(names()).toContain('AddDashboardSection');
+    expect(names()).not.toContain('AddPanel');
+    expect(registeredTools(navigation).find(t => t.Name === 'MoveDashboardSection')?.Handler).toBe(sections[2].Handler);
+    grid.Permissions.CanEdit = false;
+    grid.SectionTools = [];
+    resource.OnEditorReloaded();
+    expect(names()).not.toContain('MoveDashboardSection');
+    expect(names()).not.toContain('MovePanel');
+  });
 
   it('reports a Config dashboard and registers its tools once the editor has loaded it', async () => {
     const { resource, editor, navigation } = await configTab({ viewer: viewerDouble([revenuePanel]) });
@@ -1671,5 +1695,18 @@ describe('DashboardResource AI pane', () => {
 
     await vi.waitFor(() => expect(LogError).toHaveBeenCalledWith('Dashboard tab: could not open Queries: no such nav item'));
     expect(openNavItem).toHaveBeenCalledExactlyOnceWith('Queries', undefined, undefined, { queryParams: undefined });
+  });
+
+  it('refuses to load a dashboard when the authorization guard denies access', async () => {
+    doubles.isDashboardAuthorized.mockReturnValueOnce(false);
+    const { resource, internals } = await configTab({ editor: null });
+    const notifyLoadComplete = vi.spyOn(resource as unknown as { NotifyLoadComplete(): void }, 'NotifyLoadComplete');
+    internals['Data'] = { ResourceRecordID: 'dash-config', Configuration: {} };
+
+    await (resource as unknown as { loadDashboard(): Promise<void> }).loadDashboard();
+
+    expect(resource.errorMessage).toBe('You do not have permission to view this dashboard.');
+    expect(resource.ConfigDashboardId).toBeNull();
+    expect(notifyLoadComplete).toHaveBeenCalledTimes(1);
   });
 });

@@ -70,6 +70,7 @@ export class AgentRunFinalizationHelper {
             TotalCompletionTokensUsed: run.TotalCompletionTokensUsed,
             TotalCacheReadTokensUsed: run.TotalCacheReadTokensUsed,
             TotalCacheWriteTokensUsed: run.TotalCacheWriteTokensUsed,
+            TotalThinkingTokensUsed: run.TotalThinkingTokensUsed,
             TotalCost: run.TotalCost,
         };
         const isServerCancellation = opts?.isServerCancellation === true;
@@ -90,6 +91,7 @@ export class AgentRunFinalizationHelper {
             target.TotalCompletionTokensUsed = snapshot.TotalCompletionTokensUsed;
             target.TotalCacheReadTokensUsed = snapshot.TotalCacheReadTokensUsed;
             target.TotalCacheWriteTokensUsed = snapshot.TotalCacheWriteTokensUsed;
+            target.TotalThinkingTokensUsed = snapshot.TotalThinkingTokensUsed;
             target.TotalCost = snapshot.TotalCost;
             if (isServerCancellation && typeof target.MarkServerCancellation === 'function') {
                 target.MarkServerCancellation();
@@ -121,6 +123,7 @@ export class AgentRunFinalizationHelper {
                 CompletionTokens: run.TotalCompletionTokensUsed ?? 0,
                 CacheReadTokens: run.TotalCacheReadTokensUsed ?? 0,
                 CacheWriteTokens: run.TotalCacheWriteTokensUsed ?? 0,
+                ThinkingTokens: run.TotalThinkingTokensUsed ?? null,
                 TotalCost: run.TotalCost ?? 0,
             });
         }

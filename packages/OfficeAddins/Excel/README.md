@@ -45,3 +45,8 @@ page.
 pnpm run build   # tsc for the library, then tsc -p tsconfig.web.json + esbuild for the pane
 pnpm test
 ```
+
+## Related Guides
+
+- [Excel Add-In Guide](../../../guides/EXCEL_ADDIN_GUIDE.md)
+- [Docs, Slides & Sheets Architecture](../../../guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md)

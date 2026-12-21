@@ -33,6 +33,7 @@ onlyBuiltDependencies:
   - browser-tabs-lock
   - core-js
   - core-js-pure
+  - electron
   - esbuild
   - isolated-vm
   - lmdb

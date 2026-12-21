@@ -1,3 +1,4 @@
+import { ApplyViewerAgentSort } from '@memberjunction/ng-entity-viewer';
 import { EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { MJUserViewEntityExtended, UserViewEngine } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
@@ -537,19 +538,13 @@ export function BuildDataExplorerAgentTools(
         if (!host.SelectedEntity) return { Success: false, ErrorMessage: 'No entity is selected.' };
         const col = validateStringParam(p['column'], 'column');
         if (!col.ok) return col.result;
-        const columnName = col.value.trim();
-        const field = host.SelectedEntity.Fields.find(
-          (f) => f.Name.toLowerCase() === columnName.toLowerCase() || f.DisplayNameOrName.toLowerCase() === columnName.toLowerCase()
-        );
-        if (!field) return { Success: false, ErrorMessage: `No column named "${columnName}" on "${host.SelectedEntity.Name}".` };
-        const rawDir = p['direction'] != null ? String(p['direction']).toLowerCase() : 'asc';
-        if (rawDir !== 'asc' && rawDir !== 'desc') {
-          return { Success: false, ErrorMessage: `Invalid direction "${String(p['direction'])}".` };
-        }
-        const applied = host.SetSort(field.Name, rawDir);
-        if (!applied) return { Success: false, ErrorMessage: 'The record grid is not ready to sort yet.' };
-        host.PublishAgentContext();
-        return { Success: true, Data: { SortColumn: field.Name, SortDirection: rawDir } };
+        const result = ApplyViewerAgentSort({
+          Entity: host.SelectedEntity, User: host.CurrentUser, Column: col.value,
+          Direction: String(p['direction'] ?? 'asc'),
+          Apply: (field, direction) => host.SetSort(field, direction)
+        });
+        if (result.Success) host.PublishAgentContext();
+        return result;
       }
     ),
     makeTool(

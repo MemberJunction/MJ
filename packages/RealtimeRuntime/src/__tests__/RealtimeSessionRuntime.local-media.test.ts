@@ -706,6 +706,25 @@ describe('RealtimeSessionRuntime: the microphone the user can switch to (#5371)'
             await runtime.EndRealtimeSession();
         });
 
+        it('replays mute to new controls, preserves it through device loss and clears it on hangup', async () => {
+            const { runtime, controller } = await call();
+            expect(runtime.CanMuteMicrophone).toBe(true);
+            expect(runtime.ToggleMute()).toBe(true);
+            const states: boolean[] = [];
+            const subscription = runtime.MicrophoneMuted$.subscribe(muted => states.push(muted));
+            expect(states).toEqual([true]);
+            controller.LoseMicrophone('not-found');
+            expect(runtime.CanMuteMicrophone).toBe(false);
+            runtime.ToggleMute();
+            await runtime.SwitchMicrophone('mic-headset');
+            expect(runtime.CanMuteMicrophone).toBe(true);
+            expect(states).toEqual([true]);
+            await runtime.EndRealtimeSession();
+            expect(runtime.CanMuteMicrophone).toBe(false);
+            expect(states).toEqual([true, false]);
+            subscription.unsubscribe();
+        });
+
         it('keeps the mute: the mute button changes nothing while no microphone is open, and a muted call opens its next microphone muted', async () => {
             const { runtime, controller } = await call();
             expect(runtime.ToggleMute()).toBe(true);

@@ -71,7 +71,8 @@
 .filter-container {
   flex: 1 1 160px;
   min-width: 0;
-  max-width: 400px;
+  max-width: min(400px, 100%);
+  box-sizing: border-box;
   position: relative;
   display: flex;
   align-items: center;
@@ -87,6 +88,9 @@
 
 .filter-input {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 8px 36px 8px 36px;
   border: 1px solid var(--mj-border-default);
   border-radius: 6px;
@@ -137,10 +141,11 @@
   .viewer-header {
     padding: 6px 10px;
     gap: 8px;
+    flex-wrap: wrap;
   }
 
   .filter-container {
-    max-width: none;
+    max-width: 100%;
   }
 
   .filter-input {

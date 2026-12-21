@@ -40,9 +40,17 @@ export {
     MessagingNotification,
     ChannelNotificationTarget,
     NotificationMessagingSender,
+    DesktopOSNotification,
+    NotificationDesktopOSDispatcher,
+    PushDispatchResult,
 } from './types';
 export {
     RegisterResourceSharedNotificationHandler,
     CreateResourceSharedHandler, createResourceSharedHandler
 } from './shareNotificationHandler';
+export {
+    RegisterCommentMentionNotificationHandler,
+    CreateCommentMentionHandler,
+    BuildMentionResourceUrl
+} from './mentionNotificationHandler';
 export * from './scoped-notification-config-resolver';

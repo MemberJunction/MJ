@@ -80,6 +80,10 @@ vi.mock('@memberjunction/ng-ui-components', () => ({
     MJLeftNavSection: class {},
 }));
 
+vi.mock('@memberjunction/ng-base-application', () => ({
+    UserHasNavItemAuthorization: () => true,
+}));
+
 const DASHBOARDS_SRC = path.resolve(__dirname, '..');
 const ERD_SRC = path.resolve(__dirname, '../../../../Generic/entity-relationship-diagram/src');
 const LEFT_NAV_SRC = path.resolve(__dirname, '../../../../Generic/ui-components/src/lib/left-nav/left-nav.component.ts');

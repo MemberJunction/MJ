@@ -4670,6 +4670,31 @@
         }
     </mj-collapsible-panel>
 
+    <!-- User Push Devices Section -->
+    <mj-collapsible-panel
+        SectionKey="mJUserPushDevices"
+        SectionName="User Push Devices"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJUserPushDevices')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: User Push Devices','UserID')"
+                [NewRecordValues]="NewRecordValues('MJ: User Push Devices','UserID')"
+                [AllowLoad]="IsSectionExpanded('mJUserPushDevices')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJUserPushDevices', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

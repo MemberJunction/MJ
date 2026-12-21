@@ -84,6 +84,16 @@ export function ContainingPaths(path: string): string[] {
 /** What a waiting-step completion did. */
 export type WaitingStepWriteOutcome = 'Completed' | 'Buffered' | 'Refused';
 
+/** A failed attempt to raise a Human step's request, for {@link TaskClaimStore.TryRecordRaiseFailure}. */
+export type HumanRaiseFailure = {
+    /** The step's `AttemptCount` when the attempt was made; the write is refused if it has changed. */
+    ExpectedAttemptCount: number;
+    /** How long to wait before the next attempt, or null when there will be none and the step is Failed. */
+    RetryDelayMs: number | null;
+    /** Why the request could not be raised, as shown on the step. */
+    ErrorMessage: string;
+};
+
 type GuardedProcParam = { Name: string; Value: unknown };
 
 /** Fields the claim protocol needs from a candidate task. */
@@ -406,19 +416,29 @@ export class TaskClaimStore {
     }
 
     /**
-     * Returns *agent* tasks sitting `In Progress` with no claim at all.
+     * Finds dispatcher-run workflow steps sitting `In Progress` with no claim at all.
      *
-     * This is the anomalous shape D20 anticipates from a human or an agent writing `Status`
-     * directly. It is reported rather than silently corrected: the row is evidence of tampering or
-     * of a bug, and Record Changes already carries the audit trail. Human-assigned tasks are
-     * excluded because for them this shape is legitimate, not anomalous.
+     * This is the anomalous shape D20 anticipates from a person or an agent writing `Status`
+     * directly. It is found rather than corrected: the row is evidence of tampering or of a bug, and
+     * Record Changes already carries the audit trail. Steps a person completes are excluded because
+     * for them this shape is legitimate, not anomalous. So are tasks of any other type, and the row that
+     * stands for a whole workflow: it can carry an `AgentID` for attribution, but its status rolls up
+     * from its children, so no dispatcher ever claims it, even after a restart.
+     *
+     * Only reads. The caller decides what to say and how often, because the same orphan is found on
+     * every pass until somebody resolves it.
+     *
+     * @param taskTypeID the type every workflow task carries
+     * @returns the orphans, or null when they could not be read (which is not "there are none")
      */
-    public async FindOrphanedInProgress(provider: IMetadataProvider, contextUser: UserInfo): Promise<ReconciliationEvent[]> {
+    public async FindOrphanedInProgress(provider: IMetadataProvider, taskTypeID: string, contextUser: UserInfo): Promise<ReconciliationEvent[] | null> {
         // From the view, for the same reason as the sweep above (#4575).
         const result = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; Name: string }>(
             {
                 EntityName: 'MJ: Tasks',
-                ExtraFilter: `Status='In Progress' AND ${MachineTaskSQL()} AND ClaimedBy IS NULL`,
+                ExtraFilter:
+                    `TypeID='${taskTypeID}' AND ParentID IS NOT NULL AND Status='In Progress' ` +
+                    `AND ${MachineTaskSQL()} AND ClaimedBy IS NULL`,
                 Fields: ['ID', 'Name'],
                 ResultType: 'simple',
                 // Unbounded for the same reason as the sweep above: this is a reconciliation
@@ -430,18 +450,17 @@ export class TaskClaimStore {
         );
         if (!result.Success) {
             LogError(`[TaskGraph reconciliation] could not read orphaned In Progress tasks: ${result.ErrorMessage}`);
-            return [];
+            return null;
         }
 
-        const events = (result.Results ?? []).map((r) => ({
+        return (result.Results ?? []).map((r) => ({
             TaskID: r.ID,
-            Action: 'OrphanedInProgressReleased' as const,
-            Detail: `Agent task '${r.Name}' is In Progress with no claim — no dispatcher owns it.`,
+            Action: 'OrphanedInProgressReported' as const,
+            Detail:
+                `Step '${r.Name}' (${r.ID}) is In Progress but no dispatcher holds a claim on it, so nothing will ` +
+                `finish it and its workflow waits on it. It was not changed. To resolve it, record its outcome with ` +
+                `TaskGraph.ForceCompleteTask, or end the workflow with TaskGraph.Cancel.`,
         }));
-        for (const e of events) {
-            LogError(`[TaskGraph reconciliation] ${e.Action}: ${e.Detail}`);
-        }
-        return events;
     }
 
     /**
@@ -610,7 +629,8 @@ export class TaskClaimStore {
     }
 
     /**
-     * Stamps the human-notified marker, once, without touching anything else.
+     * Stamps the human-notified marker, once, and clears what earlier failed raises left on the step
+     * (its attempt count, next attempt and error), since the step has now been asked.
      *
      * The marker lives in `ClaimedBy` because a human task has no executor claim, and it exists to
      * stop the notify path re-raising on every poll. It was written with a full-row `Save()` against
@@ -627,6 +647,32 @@ export class TaskClaimStore {
         return this.guardedWrite(provider, 'spTaskGraphMarkHumanNotified', [
             { Name: 'TaskID', Value: taskID },
             { Name: 'Marker', Value: marker },
+        ], contextUser);
+    }
+
+    /**
+     * Records that a Human step's request could not be raised: either the step waits and is tried
+     * again after `RetryDelayMs`, or (`null`) it is `Failed` with the reason.
+     *
+     * A Human step is never claimed, so {@link TryScheduleRetry}, whose guard is the claim, cannot
+     * record this. The guard here is the attempt count the caller read: two instances that both
+     * failed the same attempt record it once, and a step that was asked, answered or cancelled in
+     * the meantime is left alone. The delay is added on the database clock.
+     *
+     * @returns true when this call recorded the failure; false when the step had moved on, or the
+     *          write itself failed (see {@link LastWriteFailed})
+     */
+    public async TryRecordRaiseFailure(
+        provider: IMetadataProvider,
+        taskID: string,
+        failure: HumanRaiseFailure,
+        contextUser: UserInfo,
+    ): Promise<boolean> {
+        return this.guardedWrite(provider, 'spTaskGraphRecordRaiseFailure', [
+            { Name: 'TaskID', Value: taskID },
+            { Name: 'ExpectedAttemptCount', Value: failure.ExpectedAttemptCount },
+            { Name: 'DelayMilliseconds', Value: failure.RetryDelayMs === null ? null : Math.max(0, Math.round(failure.RetryDelayMs)) },
+            { Name: 'ErrorMessage', Value: failure.ErrorMessage },
         ], contextUser);
     }
 

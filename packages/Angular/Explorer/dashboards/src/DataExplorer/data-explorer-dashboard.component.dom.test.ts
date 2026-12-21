@@ -319,7 +319,7 @@ describe('DataExplorerDashboardComponent (DOM)', () => {
     const notifications = stubNotifications();
     const navigation = fakeNavigation();
     const explorerState = fakeExplorerState(state, holdLoad);
-    const appManager = { Name: 'app manager double' } as unknown as ApplicationManager;
+    const appManager = { ActiveApp: new Subject<{ Name: string }>() };
     const fixture = RenderComponentFixture(DataExplorerDashboardComponent, {
       imports: [
         CommonModule,
@@ -654,6 +654,23 @@ describe('DataExplorerDashboardComponent (DOM)', () => {
     expect(await list.Handler({})).toMatchObject({ Success: true, Data: { Total: 0 } });
     expect(await tools.find(tool => tool.Name === 'OpenEntityData')!.Handler({ entityName: 'Accounts' }))
       .toMatchObject({ Success: true, Data: { EntityName: 'Accounts' } });
+  });
+
+  it('reclaims Overview tools when a deep link activates after Home and stops on teardown', async () => {
+    const { fixture, navigation, appManager } = await renderExplorer({ entities: [ACCOUNTS] });
+    navigation.SetAgentClientTools.mockClear();
+    appManager.ActiveApp.next({ Name: 'Home' });
+    expect(navigation.SetAgentClientTools).not.toHaveBeenCalled();
+    appManager.ActiveApp.next({ Name: 'Data Explorer' });
+    const names = () => navigation.SetAgentClientTools.mock.lastCall?.[1].map(tool => tool.Name);
+    expect(names()).toEqual(expect.arrayContaining(['ListSavedViews', 'OpenEntityData']));
+    navigation.SetAgentClientTools.mockClear();
+    fixture.componentInstance.OnOverviewSelected();
+    expect(names()).toContain('OpenEntityData');
+    fixture.destroy();
+    navigation.SetAgentClientTools.mockClear();
+    appManager.ActiveApp.next({ Name: 'Data Explorer' });
+    expect(navigation.SetAgentClientTools).not.toHaveBeenCalled();
   });
 
   it('discovers only readable Home cards and opens via the card path with smart filters and entity-scoped tools', async () => {

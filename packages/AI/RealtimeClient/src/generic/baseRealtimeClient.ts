@@ -213,6 +213,16 @@ export interface RealtimeClientUsage {
      * 15 s WebRTC session pre-bill and cumulative voice duration snapshots).
      */
     DurationSeconds?: number;
+    /**
+     * Cumulative seconds spent actively sharing inbound video/screen during the session.
+     * Used for video surcharge pricing (e.g. GPT-Live 1.2: `+$0.02/min` while video is shared).
+     */
+    ActiveVideoSeconds?: number;
+    /**
+     * Cumulative seconds spent in WebRTC standby mode (`session.paused` → `session.resumed`).
+     * Used for standby pricing (e.g. GPT-Live 1.2: `$0.02/min` instead of `$0.05/min`).
+     */
+    StandbySeconds?: number;
     /** Per-modality breakdown of input tokens (text, audio, image/video). */
     InputTokenDetails?: RealtimeUsageModalityDetail;
     /**
@@ -431,6 +441,17 @@ export abstract class BaseRealtimeClient {
         );
         const rate = track?.Descriptor.Rate;
         return typeof rate === 'number' && rate > 0 ? rate : undefined;
+    }
+
+    /**
+     * Maximum safe base64 payload bytes per encoded video frame allowed by the active transport
+     * (excluding framing/envelope overhead), or `undefined` when unbounded.
+     *
+     * Frame samplers read this dynamically so transports with negotiated message ceilings
+     * (such as WebRTC SCTP data channels) receive frames that fit without silent drops.
+     */
+    public get MaxInboundVideoFrameBytes(): number | undefined {
+        return undefined;
     }
 
     /**
@@ -741,6 +762,11 @@ export abstract class BaseRealtimeClient {
         } catch (error) {
             console.warn(`[${this.constructor.name}] remote-stream handler threw:`, error);
         }
+    }
+
+    /** Typed turns are part of the standard driver contract. Voice-only drivers must opt out. */
+    public get SupportsTextInput(): boolean {
+        return true;
     }
 
     /**

@@ -1135,3 +1135,17 @@ Summary of the shipped realtime bridge architecture and remaining deployment ada
 | Entity invariants | `packages/MJCoreEntitiesServer/src/custom/MJAIBridge*EntityServer.server.ts`, `MJAIAgentSessionBridge*EntityServer.server.ts` |
 | Generated entities | `@memberjunction/core-entities` (`MJAIBridgeProviderEntity`, …) |
 | Full architecture + design rationale | `plans/realtime/realtime-bridges-architecture.md` |
+
+---
+
+## Related Guides & Package References
+
+- [Realtime Channels Guide](REALTIME_CHANNELS_GUIDE.md) — Channel adapters, scoping, and overlay rendering
+- [Real-Time Co-Agents Guide](REALTIME_CO_AGENTS_GUIDE.md) — Live session co-agents, minting, and lifecycle
+- [Realtime Session Capture & Recording Guide](REALTIME_SESSION_CAPTURE_GUIDE.md) — Recording and replaying bridged sessions
+- [Remote Browser Channel Guide](REMOTE_BROWSER_GUIDE.md) — Screen-sharing a remote browser through a bridge `ScreenOut` track
+- [MemberJunction Meet Guide](MJ_MEET_GUIDE.md) — Meeting recording, replay, and Home Hub integration
+- [`@memberjunction/ai-realtime-bridge-base` README](../packages/AI/RealtimeBridge/Base/README.md) — Base bridge contracts and types
+- [`@memberjunction/ai-realtime-bridge-server` README](../packages/AI/RealtimeBridge/Server/README.md) — Server-side bridge runtime
+- [`@memberjunction/ai-realtime-client` README](../packages/AI/RealtimeClient/README.md) — Browser realtime client library
+- [`@memberjunction/realtime-runtime` README](../packages/RealtimeRuntime/README.md) — Realtime dispatch and session runtime

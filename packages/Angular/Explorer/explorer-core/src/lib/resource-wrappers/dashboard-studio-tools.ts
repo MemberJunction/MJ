@@ -171,15 +171,17 @@ export function DescribePanelSource(config: PanelConfig): { kind: string; id: st
  * edits one at a time, and the other tools start after the edits queued before them. So a tab registers
  * one set of tools and keeps it.
  */
-export function BuildDashboardStudioTools(host: DashboardStudioHost): DashboardTabAgentTool[] {
+export function BuildDashboardStudioTools(host: DashboardStudioHost, includePanelEdits = true): DashboardTabAgentTool[] {
   const edits = createEditQueue();
   return [
     getDashboardStateTool(host, edits),
-    addPanelTool(host, edits),
-    removePanelTool(host, edits),
-    movePanelTool(host, edits),
-    resizePanelTool(host, edits),
-    updatePanelSettingsTool(host, edits),
+    ...(includePanelEdits ? [
+      addPanelTool(host, edits),
+      removePanelTool(host, edits),
+      movePanelTool(host, edits),
+      resizePanelTool(host, edits),
+      updatePanelSettingsTool(host, edits),
+    ] : []),
     getDashboardScreenshotTool(host, edits),
     requestSaveDashboardTool(host, edits),
     requestPinToHomeTool(host, edits),
@@ -550,13 +552,13 @@ function wrongDashboard(host: DashboardStudioHost, raw: unknown): DashboardTabTo
 
 /**
  * Why the tab cannot take an edit now: no dashboard is open or it is still loading, a save runs, or the
- * tab is not editing and the user cannot edit. Null when the edit can go ahead.
+ * user cannot edit. Recheck even after the user entered edit mode.
  */
 function editRefusal(host: DashboardStudioHost): DashboardTabToolResult | null {
   const open = openDashboard(host);
   if (!open.ok) return open.result;
   if (host.IsSaving()) return fail(SAVE_IN_PROGRESS);
-  return host.IsEditing() || host.CanEdit() ? null : fail('The user cannot edit this dashboard.');
+  return host.CanEdit() ? null : fail('The user cannot edit this dashboard.');
 }
 
 /** The open Config dashboard and its configuration, or a refusal when none is open or it has not loaded. */

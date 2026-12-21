@@ -1,5 +1,7 @@
+import { RegisterAgentComponent } from '@memberjunction/ui-primitives-core/angular';
+import { RecordFormAgent, VisibleFieldCaptions } from './record-form-agent';
 import {
-  Component, Input, Output, EventEmitter,
+  Component, Input, Output, EventEmitter, HostListener,
   ChangeDetectionStrategy, ChangeDetectorRef, inject, NgZone,
   ContentChildren, QueryList, AfterContentInit, DoCheck, OnDestroy,
   ViewChild, ViewEncapsulation, ElementRef, Injector
@@ -51,6 +53,7 @@ import { RecordCommentsToolbarAction } from '../toolbar/actions/record-comments-
 import {
   FormRecordCommentsCoordinatorService,
   type FormCommentAnchorNavigationRequest,
+  type RecordCommentDeepLink,
 } from '../comments/form-record-comments-coordinator.service';
 import {
   type FormAnchorHostAdapter,
@@ -240,6 +243,21 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   private fieldEdits = inject(FormFieldEditCoordinator);
   private formStateService = inject(FormStateService);
   private host = inject(ElementRef<HTMLElement>);
+  private readonly agentRegistration = RegisterAgentComponent(RecordFormAgent(this, () => this.agentFieldCaptions()));
+
+  private agentFieldCaptions(): string[] {
+    const entity = this.EffectiveEntityInfo;
+    const user = this.ProviderToUse?.CurrentUser;
+    if (!entity || !user) return [];
+    return VisibleFieldCaptions(this.host.nativeElement, name => {
+      const field = entity.Fields.find(f => f.Name === name);
+      if (!field || !entity.IsFieldReadableByUser(name, user) || !this.EffectiveRecord.IsFieldReadableByActiveUser(name)) {
+        return null;
+      }
+      return field.DisplayNameOrName;
+    });
+  }
+
   /** True once the user explicitly clicks a rail tab in this container session. */
   private userSelectedActiveGroup = false;
   /** Persisted active group restored from UserInfoEngine for saved records. */
@@ -392,6 +410,43 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     }
     this.formComponentInput = value;
     this.syncBeforeSaveInterceptor(value);
+    const hostedLink = (value as (BaseFormComponent & { CommentDeepLink?: RecordCommentDeepLink | null }) | null)?.CommentDeepLink ?? null;
+    if (hostedLink) {
+      this.CommentDeepLink = hostedLink;
+    }
+  }
+
+  private _commentDeepLink: RecordCommentDeepLink | null = null;
+  private _lastAppliedDeepLinkKey: string | null = null;
+  /** Optional deep-link targeting a specific comment thread, message, suggestion, or anchor. */
+  @Input()
+  public set CommentDeepLink(value: RecordCommentDeepLink | null) {
+    this._commentDeepLink = value ?? null;
+    this.applyCommentDeepLinkIfReady(this._commentDeepLink);
+  }
+  public get CommentDeepLink(): RecordCommentDeepLink | null {
+    return this._commentDeepLink;
+  }
+
+  @HostListener('mj-comment-deep-link', ['$event'])
+  public OnForwardedCommentDeepLink(event: Event): void {
+    const customEvent = event as CustomEvent<RecordCommentDeepLink | null>;
+    this.CommentDeepLink = customEvent.detail ?? null;
+  }
+
+  private applyCommentDeepLinkIfReady(link: RecordCommentDeepLink | null): void {
+    if (!link) {
+      this._lastAppliedDeepLinkKey = null;
+      return;
+    }
+    const key = `${link.ConversationID ?? ''}::${link.ConversationDetailID ?? ''}::${link.SuggestionID ?? ''}::${link.AnchorType ?? ''}::${link.AnchorKey ?? ''}`;
+    if (key === this._lastAppliedDeepLinkKey) {
+      return;
+    }
+    this._lastAppliedDeepLinkKey = key;
+    this.ShowRecordComments = true;
+    this.CommentsCoordinator.OpenAndFocusDeepLink(link);
+    this.cdr.markForCheck();
   }
 
   // ---- Fallback Inputs (used when FormComponent is NOT provided) ----
@@ -2594,6 +2649,9 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     void this.MetadataOverridesCoordinator.LoadForRecord(record, this.ProviderToUse);
     await this.CommentsCoordinator.LoadForRecord(record, this.ProviderToUse);
     if (this.destroyed) return;
+    if (this._commentDeepLink) {
+      this.CommentsCoordinator.OpenAndFocusDeepLink(this._commentDeepLink);
+    }
     const actions = this.ensureToolbarActions();
     const commentsAction = actions.find((a) => a.Metadata.Key === 'comments');
     if (commentsAction) {
@@ -3912,6 +3970,21 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
       SectionKey: req.SectionKey ?? undefined,
       GroupKey: req.GroupKey ?? undefined,
       Pulse: true,
+    }).then(() => {
+      if (this.destroyed || !req.ConversationID) return;
+      const hostEl: HTMLElement | null = this.host?.nativeElement ?? null;
+      if (!hostEl) return;
+      const escapedConv = req.ConversationID.replace(/["\\]/g, '\\$&');
+      const threadEl = hostEl.querySelector<HTMLElement>(
+        `mj-record-comments [data-conversation-id="${escapedConv}"]`,
+      );
+      if (threadEl) {
+        threadEl.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+        threadEl.classList.add('mj-forms-comment-anchor-pulse');
+        setTimeout(() => {
+          threadEl.classList.remove('mj-forms-comment-anchor-pulse');
+        }, 1800);
+      }
     });
   }
 

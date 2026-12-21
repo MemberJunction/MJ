@@ -85,6 +85,13 @@ export {
     type RealtimeCaptureStates,
 } from './session/realtime-captures';
 export {
+    IsVideoTransmitting, type CaptureDelivery, type CaptureCapability, type CaptureCapabilities, type SessionVideoSource,
+} from './session/capture-capabilities';
+export {
+    type SharedSurfaceCommand, type SharedSurfaceAudit, type SharedSurfaceElement,
+} from './session/shared-surface-command';
+export { BoundSurfaceHost, type BoundSurfaceBridge } from './session/bound-surface-host';
+export {
     RealtimeSharedSurfaceControl,
     type SharedSurfaceControlHost,
     type SharedSurfaceController,

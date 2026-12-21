@@ -562,6 +562,7 @@ import { MJUserFormComponent } from "./Entities/MJUser/mjuser.form.component";
 import { MJUserNotificationFormComponent } from "./Entities/MJUserNotification/mjusernotification.form.component";
 import { MJUserNotificationPreferenceFormComponent } from "./Entities/MJUserNotificationPreference/mjusernotificationpreference.form.component";
 import { MJUserNotificationTypeFormComponent } from "./Entities/MJUserNotificationType/mjusernotificationtype.form.component";
+import { MJUserPushDeviceFormComponent } from "./Entities/MJUserPushDevice/mjuserpushdevice.form.component";
 import { MJUserRecordLogFormComponent } from "./Entities/MJUserRecordLog/mjuserrecordlog.form.component";
 import { MJUserRoleFormComponent } from "./Entities/MJUserRole/mjuserrole.form.component";
 import { MJUserRoutineFormComponent } from "./Entities/MJUserRoutine/mjuserroutine.form.component";
@@ -890,7 +891,8 @@ declarations: [
     MJMeetingRecordingSegmentFormComponent,
     MJOAuthClientRegistrationFormComponent,
     MJOutputDeliveryTypeFormComponent,
-    MJProjectFormComponent
+    MJProjectFormComponent,
+    MJUserPushDeviceFormComponent
 ],
 imports: [
     CommonModule,

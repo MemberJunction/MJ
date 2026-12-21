@@ -70,7 +70,6 @@ import {
   VideoSourceArbiter,
   type DisplayCaptureOptions,
   type MediaVideoSource,
-  type VideoSourceState,
   REQUESTED_TRACKS_SESSION_KEY
 } from '@memberjunction/ai-realtime-client';
 import { DefaultRealtimeSessionLauncher, HasClientCredential, IsUnsupportedGraphQLExtension, type IRealtimeSessionLauncher } from './session-launcher';
@@ -80,7 +79,6 @@ import {
   RealtimeCaptures,
   REALTIME_CAPTURES_OFF,
   REALTIME_CAPTURE_OFFERS_NONE,
-  REALTIME_CAPTURE_SOURCE_IDS,
   type RealtimeCaptureAdmission,
   type RealtimeCaptureOffers,
   type RealtimeCaptureKind,
@@ -88,6 +86,7 @@ import {
   type RealtimeCaptureStates,
   type RealtimeFrameSamplerFactory,
 } from './realtime-captures';
+import { SessionCaptureCapabilities, type SessionVideoSource } from './capture-capabilities';
 import { REALTIME_MICROPHONE_NONE, ReadMicrophoneState, SameMicrophoneState, type RealtimeMicrophoneState } from './realtime-microphone';
 import { RealtimeSessionEventHub, type IRealtimeSessionEventSource, type RealtimeSessionStreamEvent } from './session-event-hub';
 import { BuildNarrationInstructions } from '../narration/narration-template';
@@ -564,6 +563,12 @@ export interface StartRealtimeClientSessionResult {
    */
   NarrationInstructionsTemplate: string | null;
   /**
+   * OPTIONAL — DB-driven desktop-control session note (`Realtime Co-Agent - Desktop Control Note`).
+   * Absent or null when talking to an older server or an unsynced deployment — Electron desktop
+   * clients fall back to their concise built-in note.
+   */
+  DesktopControlNoteTemplate?: string | null;
+  /**
    * JSON map of the PRIOR session's saved channel states keyed by channel name (present only
    * when the start carried `lastSessionId` and the prior session — owned by the same user —
    * had saved states). Applied to the matching channel plugins via
@@ -849,14 +854,24 @@ export class RealtimeSessionRuntime {
    */
   public readonly ActiveChannels$: Observable<BaseRealtimeChannelClient[]> = this._activeChannels$.asObservable();
 
-  private readonly _videoSources$ = new BehaviorSubject<readonly VideoSourceState[]>([]);
+  private readonly captureCapabilities = new SessionCaptureCapabilities(
+    this.mediaHost, () => !!this.localMedia, kind => this.admitCapture(kind), () => this.refreshCaptureOffers()
+  );
+  public get SupportsTextInput(): boolean {
+    // Older clients predate the capability flag and implement the original SendText contract.
+    return typeof this.client?.SendText === 'function' && this.client.SupportsTextInput !== false;
+  }
+
+  public readonly CaptureCapabilities$ = this.captureCapabilities.State.asObservable();
+
+  private readonly _videoSources$ = new BehaviorSubject<readonly SessionVideoSource[]>([]);
   /**
    * The video sources the agent is perceiving or could perceive right now (a whiteboard, a remote browser, a
    * shared screen), with whether each is on and whether its frames are reaching the model. Empty when no
    * session is live or nothing has offered a frame source. This is what the "agent can see" control renders;
    * toggle one with {@link SetVideoSourceEnabled}.
    */
-  public readonly VideoSources$: Observable<readonly VideoSourceState[]> = this._videoSources$.asObservable();
+  public readonly VideoSources$: Observable<readonly SessionVideoSource[]> = this._videoSources$.asObservable();
 
   private readonly _captures$ = new BehaviorSubject<RealtimeCaptureStates>(REALTIME_CAPTURES_OFF);
   /**
@@ -1055,7 +1070,19 @@ export class RealtimeSessionRuntime {
    * Whether the user muted the call's microphone, as {@link ToggleMute} last reported it. While the call has no microphone
    * track there is nothing to mute, and a microphone opened again after the call lost one starts this way.
    */
-  private microphoneMuted = false;
+  private readonly _microphoneMuted$ = new BehaviorSubject(false);
+  /** The user's microphone mute, replayed when a call control is mounted or restored. */
+  public readonly MicrophoneMuted$: Observable<boolean> = this._microphoneMuted$.asObservable();
+
+  /** A call can be active before capture starts, while changing devices, or without a local mic. */
+  public get CanMuteMicrophone(): boolean {
+    return !!this.localStream?.getAudioTracks().some(track => track.readyState !== 'ended');
+  }
+
+  private setMicrophoneMuted(muted: boolean): void {
+    if (this._microphoneMuted$.value !== muted) this._microphoneMuted$.next(muted);
+  }
+
   /** The host's camera-and-microphone controller for this session, when the host offers one. */
   private localMedia: ILocalMediaController | null = null;
   /** Follows the controller's microphone, so a swapped-in track or a reopened microphone reaches the driver and the recorder. */
@@ -1136,6 +1163,16 @@ export class RealtimeSessionRuntime {
    * prompt — {@link buildNarrationInstructions} then falls back to the built-in wording.
    */
   private narrationTemplate: string | null = null;
+  /**
+   * The DB-driven desktop-control session note (`Realtime Co-Agent - Desktop Control Note`),
+   * server-resolved at session start. `null` when absent or unsupported by the server.
+   */
+  private desktopControlNoteTemplate: string | null = null;
+
+  /** Server-resolved desktop-control session note for the active call, or `null` when absent. */
+  public get DesktopControlNoteTemplate(): string | null {
+    return this.desktopControlNoteTemplate;
+  }
 
   // ── Browser-side call recording ────────────────────────────────────────────
   /**
@@ -2054,6 +2091,7 @@ export class RealtimeSessionRuntime {
       this.sessionConversationId = session.ConversationId ?? inputConversationId ?? null;
       this.firstUserTranscript = null;
       this.narrationTemplate = session.NarrationInstructionsTemplate ?? null;
+      this.desktopControlNoteTemplate = session.DesktopControlNoteTemplate ?? null;
       this._modelName$.next(session.ModelName ?? null);
       // Resume continuity: rehydrate channel plugins from the PRIOR session's saved states
       // (e.g. the whiteboard) BEFORE any surface binds — tolerant, never blocks the start.
@@ -2226,7 +2264,7 @@ export class RealtimeSessionRuntime {
       this.localStream?.getTracks().forEach(t => t.stop());
     }
     this.localStream = null;
-    this.microphoneMuted = false;
+    this.setMicrophoneMuted(false);
     // Teardown left the release to this start when the microphone was still opening. A cleared or
     // replaced lease means teardown already released it, or a newer start has opened the microphone
     // since and its own end releases it.
@@ -2317,7 +2355,7 @@ export class RealtimeSessionRuntime {
       const track = current.getAudioTracks()[0] ?? null;
       if (track && track !== followedTrack) {
         if (current !== followedStream) {
-          track.enabled = !this.microphoneMuted;
+          track.enabled = !this._microphoneMuted$.value;
           this.localStream = current;
           followedStream = current;
         }
@@ -2375,12 +2413,15 @@ export class RealtimeSessionRuntime {
       LocalMedia: this.localMedia,
       Host: this.mediaHost,
       CreateSampler: this.hostFrameSampler(),
+      OnFrameAccepted: kind => this.refreshCaptureOffers(kind),
       Admit: (kind) => this.admitCapture(kind),
       CameraCheck: cameraCheck,
     });
     this.captures = captures;
-    this.capturesSubscription = captures.States$.subscribe((states) => this._captures$.next(states));
-    this.refreshCaptureOffers();
+    this.capturesSubscription = captures.States$.subscribe(states => {
+      this._captures$.next(states);
+      this.refreshCaptureOffers();
+    });
   }
 
   /**
@@ -2406,19 +2447,16 @@ export class RealtimeSessionRuntime {
   }
 
   /** Works out which captures the call offers ({@link CaptureOffers$}) and publishes a change. */
-  private refreshCaptureOffers(): void {
-    const offers: RealtimeCaptureOffers =
-      this.captures && this.client?.SupportsInboundVideo ? { Camera: this.canOffer('camera'), Screen: this.canOffer('screen') } : REALTIME_CAPTURE_OFFERS_NONE;
+  private refreshCaptureOffers(accepted?: RealtimeCaptureKind): void {
+    // A call may end before video observation was installed. Never create an arbiter during teardown.
+    const sources = this.client && this.stopWatchingVideoSources ? VideoSourceArbiter.ForSink(this.client).GetSources() : [];
+    const videos = this.captureCapabilities.Update(this.captures ? this.client : null, this._captures$.value, sources, accepted);
+    const { Camera, Screen } = this.captureCapabilities.State.value;
     const current = this._captureOffers$.value;
-    if (offers.Camera !== current.Camera || offers.Screen !== current.Screen) {
-      this._captureOffers$.next(offers);
+    if (Camera.Offered !== current.Camera || Screen.Offered !== current.Screen) {
+      this._captureOffers$.next({ Camera: Camera.Offered, Screen: Screen.Offered });
     }
-  }
-
-  /** Whether the host can open a capture and the call's policy admits it. */
-  private canOffer(kind: RealtimeCaptureKind): boolean {
-    const hostCanOpen = kind === 'camera' ? this.localMedia !== null : typeof this.mediaHost.RequestDisplayCapture === 'function';
-    return hostCanOpen && this.admitCapture(kind).Admitted;
+    if (videos.length || this._videoSources$.value.length) this._videoSources$.next(videos);
   }
 
   /** What a capture reports when there is no live session to show it to. */
@@ -2652,7 +2690,7 @@ export class RealtimeSessionRuntime {
       return;
     }
     // Voice-only sessions cannot accept typed turns. Never persist a message the agent did not receive.
-    if (client.SendText(trimmed) === false) {
+    if (!this.SupportsTextInput || client.SendText(trimmed) === false) {
       return;
     }
     if (this._connectionState$.value === 'listening') {
@@ -2668,13 +2706,13 @@ export class RealtimeSessionRuntime {
    * returns the call's mute, which the next microphone keeps. Outside a call it returns `false`.
    */
   public ToggleMute(): boolean {
-    const tracks = this.localStream?.getAudioTracks() ?? [];
-    if (tracks.length === 0) {
-      return this.microphoneMuted;
+    const track = this.localStream?.getAudioTracks().find(candidate => candidate.readyState !== 'ended');
+    if (!track) {
+      return this._microphoneMuted$.value;
     }
-    const muted = tracks[0].enabled; // currently enabled → becomes muted
+    const muted = track.enabled; // currently enabled → becomes muted
     this.client?.SetMuted(muted);
-    this.microphoneMuted = muted;
+    this.setMicrophoneMuted(muted);
     return muted;
   }
 
@@ -3615,6 +3653,7 @@ export class RealtimeSessionRuntime {
     const kind = plugin.CaptureKind;
     if (kind) {
       this.captures?.SetVisibleToAgent(kind, plugin.Exposure === 'pixels');
+      if (this.captures) this.refreshCaptureOffers();
     }
     this.syncChannelVideoSource(plugin);
   }
@@ -3665,8 +3704,8 @@ export class RealtimeSessionRuntime {
     this.unwatchVideoSources();
     const arbiter = VideoSourceArbiter.ForSink(client);
     arbiter.SetFocusedChannel(this.focusedChannelKey);
-    this.stopWatchingVideoSources = arbiter.OnChange(() => this._videoSources$.next(arbiter.GetSources()));
-    this._videoSources$.next(arbiter.GetSources());
+    this.stopWatchingVideoSources = arbiter.OnChange(() => this.refreshCaptureOffers());
+    this.refreshCaptureOffers();
   }
 
   /** The channel whose surface the user is looking at, kept so it applies to an arbiter created after it was set. */
@@ -3798,15 +3837,26 @@ export class RealtimeSessionRuntime {
     }
     if (sessionActions.length) snapshot.SessionActions = sessionActions;
     const screen = this.findCaptureChannel('screen');
-    if (screen && this._captureOffers$.value.Screen && screen.Plugin.Exposure === 'pixels') {
+    const { Camera, Screen } = this.captureCapabilities.State.value;
+    if (this.client && this.captures) {
+      snapshot.Media = {
+        TextInput: this.SupportsTextInput,
+        OutputMode: this.client.OutputMode,
+        AgentVideo: this.client.IsTrackEstablished('video', 'outbound'),
+        InboundVideo: this.client.SupportsInboundVideo,
+        ActiveVideoLimit: this.client.SupportsInboundVideo ? this.client.MaxInboundVideoStreams : 0,
+        Camera: Camera.VisibleToAgent ? Camera.Delivery : 'unavailable',
+        Screen: Screen.VisibleToAgent ? Screen.Delivery : 'unavailable',
+      };
+    }
+    if (screen && Screen.VisibleToAgent) {
       // An on-demand channel stays open after the user declines or stops. Don't invite a
       // second request or interrupt a camera the user is already sharing. Only the user
       // can start capture. An open channel alone doesn't mean its frames reach the model.
       snapshot.ScreenShare = {
         ChannelKey: screen.Plugin.ChannelName,
         CanRequest: !screen.IsOpen && this._captures$.value.Camera.Status === 'off' && this._captures$.value.Screen.Status === 'off',
-        IsSending: this._videoSources$.value.some(source =>
-          source.SourceID === REALTIME_CAPTURE_SOURCE_IDS.screen && source.Enabled && source.Active),
+        IsSending: Screen.Delivery === 'transmitting',
       };
     }
     if (this.hostUnavailableChannels.length > 0) {
@@ -6273,7 +6323,7 @@ export class RealtimeSessionRuntime {
       this.localStream?.getTracks().forEach(t => t.stop());
     }
     this.localStream = null;
-    this.microphoneMuted = false;
+    this.setMicrophoneMuted(false);
 
     // Hand the platform back whatever opening the microphone changed. Stopping the tracks is not
     // the same thing: iOS, for instance, is put into a record-and-play audio category for the call,
@@ -6334,6 +6384,7 @@ export class RealtimeSessionRuntime {
     this.sessionConversationId = null;
     this.sessionClockStartMs = null;
     this.narrationTemplate = null;
+    this.desktopControlNoteTemplate = null;
     this.clientResponseActive = false;
     this.inFlightClientTools.clear();
     this._inFlightClientTools$.next([]);
@@ -6415,7 +6466,7 @@ export class RealtimeSessionRuntime {
     this.userSpeechStartSuperseded = false;
     this.userSpeechStartByItemId.clear();
     this.usedChannelNames.clear();
-    this.microphoneMuted = false;
+    this.setMicrophoneMuted(false);
     this.activeOutputMode = 'audio-and-text';
     this.activeToolPolicy = 'full';
     this.activeListenOnlyOptions = null;

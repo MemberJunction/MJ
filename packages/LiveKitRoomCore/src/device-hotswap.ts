@@ -264,7 +264,7 @@ function selectFallbackDevice(devices: ReadonlyArray<LiveKitDevice>, excludedId:
 }
 
 function resolveGlobalMediaDevices(): MediaDevicesHotSwapSource | null {
-  if (typeof navigator !== 'undefined' && navigator.mediaDevices) {
+  if (typeof navigator !== 'undefined' && typeof navigator.mediaDevices === 'object' && navigator.mediaDevices !== null) {
     return navigator.mediaDevices;
   }
   return null;

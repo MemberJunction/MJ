@@ -3,7 +3,7 @@
 # is up. A test that fails runs one more time. Writes test-results/lanes/<run-id>/script-lane.json.
 #
 # Usage (from the repo root):
-#   bash docker/regression/lanes/script-lane.sh [--tests T001,T002]
+#   bash docker/regression/lanes/script-lane.sh [--tests T001,T002 | --tests '["T171 - ..., ..."]']
 #
 # Environment:
 #   COMPOSE_PROJECT_NAME, COMPOSE_OVERLAYS   as for rerun-from-snapshot.sh
@@ -50,13 +50,15 @@ if [ -z "$NAMES" ]; then
     exit $?
 fi
 
-echo "Replaying $(echo "$NAMES" | tr ',' '\n' | wc -l | tr -d ' ') tests..."
+count() { [ -n "$1" ] && node "$REGRESSION/scripts/lib/test-names.cjs" --count "$1" || echo 0; }
+
+echo "Replaying $(count "$NAMES") tests..."
 RESULTS="$(replay "$NAMES" "$LANE_DIR/run1.log")" || { echo "ERROR: the replay run wrote no result file — see $LANE_DIR/run1.log" >&2; exit 2; }
 
 RETRY=""
 FAILED="$(node "$LANES/script-lane.mjs" failed --repo "$REPO" --run "$RUN_ID" --results "$RESULTS")" || exit 2
 if [ -n "$FAILED" ]; then
-    echo "Replaying $(echo "$FAILED" | tr ',' '\n' | wc -l | tr -d ' ') failed tests one more time..."
+    echo "Replaying $(count "$FAILED") failed tests one more time..."
     RETRY="$(replay "$FAILED" "$LANE_DIR/run2.log")" || { echo "ERROR: the second run wrote no result file — see $LANE_DIR/run2.log" >&2; exit 2; }
 fi
 

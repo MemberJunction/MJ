@@ -471,3 +471,19 @@ Additive: `AISkill.ActivationScope` (`'Run'`/`'Conversation'`, default `'Run'`) 
 | Sharing / permission grid / import UI | `packages/Angular/Explorer/core-entity-forms/src/lib/panels/ai-skill-sharing/`, `packages/Angular/Generic/agents/src/lib/{services/skill-permissions.service,components/skill-permissions-*}` |
 | Governance metadata | `metadata/authorizations/` (`Can Share Skills`), `metadata/permission-domains/` (`AI Skill Permissions`) |
 | Tests | unit: `packages/AI/Agents/src/__tests__/{skill-step,plan-mode-gate,loop-agent-type,SkillMarkdownConverter,catalog-narrowing,github-skill-agent-run.integration}.test.ts`, `packages/Actions/CoreActions/src/__tests__/{find-candidate-skills.action,github-actions}.test.ts`, `packages/AI/BaseAIEngine/src/__tests__/AISkillPermissionHelper.test.ts`, `packages/MJCoreEntities/src/__tests__/PermissionProviders/AISkillPermissionProvider.test.ts`, `packages/MJCoreEntitiesServer/src/__tests__/MJAISkillPermissionEntityServer.test.ts`; integration: `packages/MJServer/integration-test-scripts/ai-skills-tests.ts` |
+
+---
+
+## Related Guides & Package References
+
+- [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) — Choosing between prompts, actions, AI Skills, and sub-agents
+- [Agent Administrator Guide](AGENT_ADMINISTRATOR_GUIDE.md) — Plan Mode safety flags, custom step types, and governance
+- [Agent Builder & Extension Guide](AGENT_BUILDER_EXTENSION_GUIDE.md) — `BaseAgent` helper seams and custom step handlers
+- [Agent Permissions & Inheritance Guide](AGENT_PERMISSIONS_AND_INHERITANCE_GUIDE.md) — Permission domains, sharing, and prototype inheritance
+- [Agent End-User Guide](AGENT_END_USER_GUIDE.md) — Using skills and plan approvals as an end user
+- [Agent Memory Guide](AGENT_MEMORY_GUIDE.md) — Combining persistent notes/examples with on-demand skills
+- [External Agent Harness Guide](AGENT_HARNESS_GUIDE.md) — Running skills and workflows with CLI harness agents
+- [Workflows and Task Graphs Guide](WORKFLOW_AND_TASK_GRAPH_GUIDE.md) — Durable Flow agents vs. interactive AI Skills
+- [`@memberjunction/ai-agents` README](../packages/AI/Agents/README.md) — Skill step execution and Plan Mode gate runtime
+- [`@memberjunction/ai-agent-manager` README](../packages/AI/AgentManager/README.md) — Agent and skill management services
+- [`@memberjunction/ai-prompts` README](../packages/AI/Prompts/README.md) — Prompt template rendering for skill instructions

@@ -542,6 +542,7 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession', () => {
             ModelID: 'model-77',
             ModelName: 'GPT Realtime 2',
             NarrationInstructionsTemplate: 'Progress: "{{ progressMessage }}" — narrate it.',
+            DesktopControlNoteTemplate: 'Use ControlDesktop with params.operation.',
             ClientConfig: {
                 Provider: 'openai',
                 Model: 'gpt-realtime-2',
@@ -560,6 +561,7 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession', () => {
         // The active model name + narration template surface on the result.
         expect(result.ModelName).toBe('GPT Realtime 2');
         expect(result.NarrationInstructionsTemplate).toContain('{{ progressMessage }}');
+        expect(result.DesktopControlNoteTemplate).toBe('Use ControlDesktop with params.operation.');
     });
 
     it('omits preferredModelId from the prepare input when not supplied (nullable result fields)', async () => {
@@ -584,6 +586,7 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession', () => {
         expect(prepArg.PreferredModelID).toBeUndefined();
         expect(result.ModelName).toBeUndefined();
         expect(result.NarrationInstructionsTemplate).toBeUndefined();
+        expect(result.DesktopControlNoteTemplate).toBeUndefined();
         // A direct session says nothing about the transport.
         expect(result.Transport).toBeUndefined();
         expect(result.RelayUrl).toBeUndefined();

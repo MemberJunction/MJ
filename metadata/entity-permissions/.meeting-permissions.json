@@ -185,8 +185,8 @@
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Meeting Waiting Room Entries&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
     },
     "sync": {
-      "lastModified": "2026-12-13T10:14:57.797Z",
-      "checksum": "e37f55fc7e661d12cd7e1bc70460eb51754edf474dd327ce0fa60420be355f54"
+      "lastModified": "2026-12-17T18:27:24.788Z",
+      "checksum": "b2369defd18aa2f2adec2703a7675e44858388cb3d4757f18866191d9f8319f3"
     }
   },
   {
@@ -207,8 +207,8 @@
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Meeting Waiting Room Entries&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
     },
     "sync": {
-      "lastModified": "2026-12-13T10:14:57.804Z",
-      "checksum": "646badde9b33f7a7baa01352ef0e2c4cc0cabed86a89dafedb8cce74e53db207"
+      "lastModified": "2026-12-17T18:27:24.789Z",
+      "checksum": "e7ed3f40b21f401414dfa7882f8cc7d7d431dafa115e28b1f25ef2d663500429"
     }
   },
   {
@@ -229,8 +229,8 @@
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Meeting Waiting Room Entries&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
     },
     "sync": {
-      "lastModified": "2026-12-13T10:14:57.812Z",
-      "checksum": "8e48e4a44ffb78a3d1a59774c47aab25672a3453a49bbcc249f172159b0a26c0"
+      "lastModified": "2026-12-17T18:27:24.789Z",
+      "checksum": "50ec13f155f48ba3719055def52411d5de2a94dcc0629671dcd3741061991636"
     }
   },
   {

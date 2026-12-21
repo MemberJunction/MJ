@@ -149,7 +149,7 @@ export class RnnoiseAudioWorkletProcessor {
   /** Initializes the WebAudio RNNoise AudioWorklet graph for the supplied microphone track. */
   public async Init(opts: AudioProcessorOptions): Promise<void> {
     const ctx = opts.audioContext;
-    if (!ctx || !ctx.audioWorklet || typeof AudioWorkletNode === 'undefined') {
+    if (!ctx || !ctx.audioWorklet || typeof AudioWorkletNode === 'undefined' || typeof MediaStream === 'undefined') {
       throw new Error('WebAudio AudioWorklet is unavailable in this environment.');
     }
     await ensureRnnoiseWorkletRegistered(ctx);

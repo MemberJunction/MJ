@@ -64,6 +64,10 @@ Search document above. With **no** Active Search documents the job is a clean no
 
 ### Notes
 
+- **Pick the type by who writes the vectors.** The daily job vectorizes every Active `Search`
+  document and `SearchEntity` reads the entity's `Search` document, so ship at most one Active
+  `Search` document per entity and give it an index, a database and a model. Canon's documents have
+  none of their own and use the `Canon` type. `npm run check:entity-documents` enforces this.
 - **`VectorIndexID` is required at runtime** — `VectorizeEntity` throws if it's missing. Use
   the seeded `Default - SVS + gte-small (Local)` index unless you've created your own.
 - **`TemplateText` (not `TemplateID`)** is the easy path: the `MJ: Entity Documents` server

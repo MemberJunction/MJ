@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ClientRealtimeSessionConfig } from '@memberjunction/ai';
+import { GeminiDuplexEventProcessor } from '@memberjunction/ai-gemini-live-protocol';
 import { MJGlobal } from '@memberjunction/global';
 import { GeminiDuplexClient } from '../drivers/geminiDuplexClient';
 import { BaseRealtimeClient } from '../generic/baseRealtimeClient';
@@ -13,6 +14,7 @@ const config: ClientRealtimeSessionConfig = {
 
 class DuplexTestPeer extends FakePeerConnection {
     public ondatachannel: ((event: RTCDataChannelEvent) => void) | null = null;
+    public sctp: { maxMessageSize: number } | null = null;
 }
 
 class Client extends GeminiDuplexClient {
@@ -141,6 +143,7 @@ describe('Gemini Live Duplex 1 browser transport', () => {
         const { client, events, channel } = await connect();
         client.SendContextNote('new surface');
         client.RequestSpokenUpdate('progress please');
+        expect(client.SupportsTextInput).toBe(false);
         expect(client.SendText('typed message')).toBe(false);
         expect(events.errors).toMatchObject([{ Fatal: false }]);
         expect(events.transcripts).toEqual([]);
@@ -149,6 +152,7 @@ describe('Gemini Live Duplex 1 browser transport', () => {
     });
 
     it('sends only negotiated JPEG video, capped at 1 fps and bounded by SCTP message size', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
         const { client, channel } = await connect();
         expect(client.SupportsInboundVideo).toBe(true);
         expect(client.SendVideoFrame('AAAA')).toBe(false);
@@ -156,10 +160,80 @@ describe('Gemini Live Duplex 1 browser transport', () => {
         expect(client.InboundVideoRate).toBe(1);
         expect(client.SendVideoFrame('AAAA', 'image/png')).toBe(false);
         expect(client.SendVideoFrame('A'.repeat(65536))).toBe(false);
+        expect(warn).toHaveBeenCalledTimes(1);
         expect(client.SendVideoFrame('AAAA')).toBe(true);
         expect(client.SendVideoFrame('BBBB')).toBe(false);
         expect(channel.SentEvents()).toEqual([{ event_type: 'input.video.append', mime_type: 'image/jpeg', data: 'AAAA' }]);
         await hangUp(client);
+    });
+
+    it('exposes MaxInboundVideoFrameBytes from fallback or negotiated SCTP limit minus envelope and margin', async () => {
+        const { client, peer } = await connect();
+        const envelopeBytes = GeminiDuplexEventProcessor.AppendVideo('').length;
+        expect(client.MaxInboundVideoFrameBytes).toBe(64 * 1024 - envelopeBytes - 256);
+
+        peer.sctp = { maxMessageSize: 256 * 1024 };
+        expect(client.MaxInboundVideoFrameBytes).toBe(256 * 1024 - envelopeBytes - 256);
+
+        peer.sctp = { maxMessageSize: 100 };
+        expect(client.MaxInboundVideoFrameBytes).toBe(0);
+        await hangUp(client);
+    });
+
+    it('uses MinVideoFrameSpacingMs jitter headroom so slightly early frames are sent', async () => {
+        vi.useFakeTimers();
+        try {
+            vi.setSystemTime(new Date('2026-10-05T12:00:00Z'));
+            const { client, channel } = await connect();
+            client.AddTrack({ Modality: 'video', Direction: 'inbound', Rate: 1 });
+
+            expect(client.SendVideoFrame('FRAME1')).toBe(true);
+            // 749 ms is still inside the 750 ms minimum spacing at 1 fps.
+            vi.advanceTimersByTime(749);
+            expect(client.SendVideoFrame('FRAME2')).toBe(false);
+            // 750 ms satisfies MinVideoFrameSpacingMs(1) even though it is earlier than the 1000 ms nominal interval.
+            vi.advanceTimersByTime(1);
+            expect(client.SendVideoFrame('FRAME3')).toBe(true);
+            expect(channel.SentEvents()).toEqual([
+                { event_type: 'input.video.append', mime_type: 'image/jpeg', data: 'FRAME1' },
+                { event_type: 'input.video.append', mime_type: 'image/jpeg', data: 'FRAME3' },
+            ]);
+            await hangUp(client);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('throttles oversize-frame console warnings and resets on disconnect', async () => {
+        vi.useFakeTimers();
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            vi.setSystemTime(new Date('2026-10-05T12:00:00Z'));
+            const { client } = await connect();
+            client.AddTrack({ Modality: 'video', Direction: 'inbound', Rate: 1 });
+            const oversized = 'A'.repeat(65536);
+
+            expect(client.SendVideoFrame(oversized)).toBe(false);
+            expect(warn).toHaveBeenCalledTimes(1);
+
+            vi.advanceTimersByTime(5000);
+            expect(client.SendVideoFrame(oversized)).toBe(false);
+            expect(warn).toHaveBeenCalledTimes(1);
+
+            vi.advanceTimersByTime(5000);
+            expect(client.SendVideoFrame(oversized)).toBe(false);
+            expect(warn).toHaveBeenCalledTimes(2);
+
+            await hangUp(client);
+
+            const second = await connect();
+            second.client.AddTrack({ Modality: 'video', Direction: 'inbound', Rate: 1 });
+            expect(second.client.SendVideoFrame(oversized)).toBe(false);
+            expect(warn).toHaveBeenCalledTimes(3);
+            await hangUp(second.client);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('tracks microphone changes and drains terminal usage while the microphone is already stopped', async () => {
