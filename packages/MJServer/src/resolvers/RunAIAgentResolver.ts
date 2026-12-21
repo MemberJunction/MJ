@@ -177,9 +177,14 @@ export class AgentExecutionStreamMessage {
     conversationDetailId?: string;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 }
 
-
-
-
+/**
+ * The answer to `RunAIAgent` or `RunAIAgentSystemUser` called with a `conversationDetailId`: refused before anything
+ * runs. `RunAIAgentFromConversationDetail` runs an agent in a conversation.
+ */
+function conversationDetailIdRefusal(): AIAgentRunResult {
+    const errorMessage = 'conversationDetailId is not accepted here. Use RunAIAgentFromConversationDetail to run an agent in a conversation.';
+    return { success: false, errorMessage, result: JSON.stringify({ success: false, errorMessage }) };
+}
 
 @Resolver()
 export class RunAIAgentResolver extends ResolverBase {
@@ -745,6 +750,9 @@ export class RunAIAgentResolver extends ResolverBase {
         /** JSON `{ paused?: boolean }` — start-paused for a Flow agent that submits a graph. */
         @Arg('taskGraphDebug', { nullable: true }) taskGraphDebug?: string
     ): Promise<AIAgentRunResult> {
+        if (conversationDetailId) {
+            return conversationDetailIdRefusal();
+        }
         // Check API key scope authorization for agent execution
         await this.CheckAPIKeyScopeAuthorization('agent:execute', agentId, userPayload);
 
@@ -833,6 +841,9 @@ export class RunAIAgentResolver extends ResolverBase {
         /** User-requested skill IDs — symmetric with the other run mutations. */
         @Arg('requestedSkillIDs', () => [String], { nullable: true }) requestedSkillIDs?: string[]
     ): Promise<AIAgentRunResult> {
+        if (conversationDetailId) {
+            return conversationDetailIdRefusal();
+        }
         const p = GetReadWriteProvider(providers);
         // @RequireSystemUser admits only the system user, whom the rule trusts; it is still asked, so every
         // resolver entry that takes a client's data decides the same way.

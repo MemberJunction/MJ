@@ -1,5 +1,109 @@
 # @memberjunction/integration-test-suite
 
+## 6.2.7
+
+### Patch Changes
+
+- 1ee63b4: Only an Owner may now create, change or delete the records that define access: Entity Permissions, Entity Field Permissions, Row Level Security Filters, Authorizations, Authorization Roles, Action Authorizations and Application Roles, and only an Owner may turn an entity's EnableFieldLevelSecurity on or off. Cloning an Application or an Action now requires an Owner. On MJ: Users, no save or delete may leave the platform without an active Owner other than the system user, and only an Owner may change the EmployeeID, LinkedRecordType, LinkedEntityID and LinkedEntityRecordID links on a user record. Metadata sync and CodeGen run as the system user and are unaffected. Deployments where people who are not Owners manage permissions, apps or authorizations need to make those people Owners.
+- f9943a1: `ExecuteTransactionGroup` accepts transaction variables only when they link a new record to the records that refer to it: each `Define` reads the primary key of an item the group creates, and each `Use` writes, on a different item the group creates, a foreign key that relates to the entity of that `Define` item and that the caller may set on create. Each variable is registered with the entity's own field name. Any other variable refuses the group before any item is saved, with an error that names the variable. Integration check CA8 now sends a group of that shape.
+- Updated dependencies [b691091]
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [5c663d6]
+- Updated dependencies [683dea2]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [ac529cd]
+- Updated dependencies [1ee63b4]
+- Updated dependencies [d72e4c2]
+- Updated dependencies [c6f50a0]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+- Updated dependencies [3a91547]
+- Updated dependencies [8588ddc]
+  - @memberjunction/generic-database-provider@6.2.7
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/core-entities-server@6.2.7
+  - @memberjunction/actions-base@6.2.7
+  - @memberjunction/actions@6.2.7
+  - @memberjunction/task-graph@6.2.7
+  - @memberjunction/telephony-adapters@6.2.7
+  - @memberjunction/storage@6.2.7
+  - @memberjunction/server-bootstrap-lite@6.2.7
+  - @memberjunction/postgresql-dataprovider@6.2.7
+  - @memberjunction/diagnostics-server@6.2.7
+  - @memberjunction/ai-agents@6.2.7
+  - @memberjunction/codegen-lib@6.2.7
+  - @memberjunction/notifications@6.2.7
+  - @memberjunction/metadata-sync@6.2.7
+  - @memberjunction/sqlserver-dataprovider@6.2.7
+  - @memberjunction/testing-integration@6.2.7
+  - @memberjunction/work-queue-engine@6.2.7
+  - @memberjunction/work-queue-server@6.2.7
+  - @memberjunction/ai-agent-harness@6.2.7
+  - @memberjunction/ai-engine-base@6.2.7
+  - @memberjunction/ai-core-plus@6.2.7
+  - @memberjunction/aiengine@6.2.7
+  - @memberjunction/feature-pipelines@6.2.7
+  - @memberjunction/feature-pipelines-engine@6.2.7
+  - @memberjunction/predictive-studio@6.2.7
+  - @memberjunction/predictive-studio-truth-suite@6.2.7
+  - @memberjunction/ai-prompts@6.2.7
+  - @memberjunction/ai-bridge-base@6.2.7
+  - @memberjunction/ai-bridge-server@6.2.7
+  - @memberjunction/ai-vector-dupe@6.2.7
+  - @memberjunction/video-studio@6.2.7
+  - @memberjunction/api-keys@6.2.7
+  - @memberjunction/archiving-engine@6.2.7
+  - @memberjunction/communication-types@6.2.7
+  - @memberjunction/communication-engine@6.2.7
+  - @memberjunction/communication-ms-graph@6.2.7
+  - @memberjunction/communication-sendgrid@6.2.7
+  - @memberjunction/content-autotagging@6.2.7
+  - @memberjunction/content-pipeline@6.2.7
+  - @memberjunction/conversations-runtime@6.2.7
+  - @memberjunction/credentials@6.2.7
+  - @memberjunction/encryption@6.2.7
+  - @memberjunction/external-data-sources@6.2.7
+  - @memberjunction/graphql-dataprovider@6.2.7
+  - @memberjunction/livekit-room-server@6.2.7
+  - @memberjunction/queue@6.2.7
+  - @memberjunction/open-app-engine@6.2.7
+  - @memberjunction/query-processor@6.2.7
+  - @memberjunction/record-set-processor@6.2.7
+  - @memberjunction/rubrics@6.2.7
+  - @memberjunction/scheduling-engine@6.2.7
+  - @memberjunction/search-engine@6.2.7
+  - @memberjunction/templates-base-types@6.2.7
+  - @memberjunction/templates@6.2.7
+  - @memberjunction/testing-engine@6.2.7
+  - @memberjunction/testing-engine-base@6.2.7
+  - @memberjunction/ai-vectordb@6.2.7
+  - @memberjunction/auth-providers@6.2.7
+  - @memberjunction/communication-expo-push@6.2.7
+  - @memberjunction/communication-gmail@6.2.7
+  - @memberjunction/communication-twilio@6.2.7
+  - @memberjunction/content-pipeline-base@6.2.7
+  - @memberjunction/record-set-processor-base@6.2.7
+  - @memberjunction/redis-provider@6.2.7
+  - @memberjunction/rubrics-base@6.2.7
+  - @memberjunction/unit-testing@6.2.7
+  - @memberjunction/ai-anthropic@6.2.7
+  - @memberjunction/ai-gemini@6.2.7
+  - @memberjunction/ai-openai@6.2.7
+  - @memberjunction/ai-openrouter@6.2.7
+  - @memberjunction/ai@6.2.7
+  - @memberjunction/predictive-studio-core@6.2.7
+  - @memberjunction/ai-cloudflare@6.2.7
+  - @memberjunction/ai-inception@6.2.7
+  - @memberjunction/ai-systemone@6.2.7
+  - @memberjunction/video-studio-core@6.2.7
+  - @memberjunction/diagnostics@6.2.7
+  - @memberjunction/global@6.2.7
+  - @memberjunction/work-queue-core@6.2.7
+
 ## 6.2.6
 
 ### Patch Changes

@@ -10,6 +10,7 @@ export * from './types';
 export * from './resolve-by-tool-name';
 export * from './debug-state';
 export * from './TaskGraphService';
+export * from './TaskGraphWriteScope';
 export * from './TaskClaimStore';
 export * from './settlement-rescue';
 export * from './condition-gate';

@@ -1,5 +1,82 @@
 # Change Log - @memberjunction/core-actions
 
+## 6.2.7
+
+### Patch Changes
+
+- 5c663d6: Security fix in action run checks (#6783).
+  - The action run authorization policy is shared code in `@memberjunction/actions-base` (`EvaluateActionRunAuthorization`, `CheckActionRunAuthorization`, `ActionClassAuthorizesCaller`). `@memberjunction/server` re-exports the first two from its old path.
+  - `TaskGraph.Submit` refuses a graph that names an action the user may not run, and the dispatcher checks again before it runs each action (action steps, loop body actions and multi-step loop steps). An action bound to the submitting agent run (or one of its parent runs, for the same user) or to the durable entity-action binding that submitted the graph needs no authorization of the user. Magic Link sessions cannot call `TaskGraph.Submit`.
+  - `TaskGraph.Cancel` and `TaskGraph.GetStatus` accept only a UUID as the workflow run ID, and only from the run's owner or an Owner-type user.
+  - Test Runtime Action tests only Runtime actions (`NOT_RUNTIME_ACTION` otherwise) that the caller may run (`NOT_AUTHORIZED` otherwise). Inline code needs an Owner-type caller; anyone else gets `OWNER_REQUIRED` and nothing runs.
+
+- 683dea2: Security fix in server package versions and message limits (#6784).
+  - Raises the minimum versions of `body-parser` (2.4.0, and 1.20.9 for the copy Express 4 uses), `ws` (8.23.0), `express-rate-limit` (8.2.2) and `@modelcontextprotocol/sdk` (1.32.2). Root `pnpm.overrides` keep older copies out of the lock file.
+  - Each WebSocket server MJAPI creates now has a message size limit and closes the socket with code 1009 when a client sends a larger message: 1 MiB on the GraphQL subscriptions socket, 2 MiB on the realtime proxy tunnel, and 64 KiB on the Twilio and Vonage media sockets.
+  - The MCP Server hands `POST /mcp/messages` requests straight to the SDK transport, which refuses a body larger than 4 MB.
+  - From `@modelcontextprotocol/sdk` 1.32.0, MCP HTTP/SSE client transports only follow redirects that stay on the same origin. Configure MCP server URLs with their final host and port.
+
+- 561bb66: Security fix in the Execute Agent action.
+- Updated dependencies [b8b6499]
+- Updated dependencies [b691091]
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [5c663d6]
+- Updated dependencies [683dea2]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [ac529cd]
+- Updated dependencies [1ee63b4]
+- Updated dependencies [d72e4c2]
+- Updated dependencies [c6f50a0]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+  - @memberjunction/react-linter@6.2.7
+  - @memberjunction/generic-database-provider@6.2.7
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/core-entities-server@6.2.7
+  - @memberjunction/actions-base@6.2.7
+  - @memberjunction/actions@6.2.7
+  - @memberjunction/ai-mcp-client@6.2.7
+  - @memberjunction/storage@6.2.7
+  - @memberjunction/record-cloning@6.2.7
+  - @memberjunction/ai-agents@6.2.7
+  - @memberjunction/sqlserver-dataprovider@6.2.7
+  - @memberjunction/ai-agent-manager@6.2.7
+  - @memberjunction/ai-engine-base@6.2.7
+  - @memberjunction/clustering-engine@6.2.7
+  - @memberjunction/ai-core-plus@6.2.7
+  - @memberjunction/aiengine@6.2.7
+  - @memberjunction/ai-prompts@6.2.7
+  - @memberjunction/ai-vector-sync@6.2.7
+  - @memberjunction/communication-types@6.2.7
+  - @memberjunction/communication-engine@6.2.7
+  - @memberjunction/content-autotagging@6.2.7
+  - @memberjunction/credentials@6.2.7
+  - @memberjunction/external-change-detection@6.2.7
+  - @memberjunction/integration-engine@6.2.7
+  - @memberjunction/lists@6.2.7
+  - @memberjunction/record-set-processor@6.2.7
+  - @memberjunction/search-engine@6.2.7
+  - @memberjunction/web-search-engine@6.2.7
+  - @memberjunction/esignature@6.2.7
+  - @memberjunction/geo-core@6.2.7
+  - @memberjunction/code-execution@6.2.7
+  - @memberjunction/interactive-component-types@6.2.7
+  - @memberjunction/record-cloning-base@6.2.7
+  - @memberjunction/record-set-processor-base@6.2.7
+  - @memberjunction/ai@6.2.7
+  - @memberjunction/ai-diagrams@6.2.7
+  - @memberjunction/ai-betty-bot@6.2.7
+  - @memberjunction/document-parsing@6.2.7
+  - @memberjunction/lists-base@6.2.7
+  - @memberjunction/export-engine@6.2.7
+  - @memberjunction/global@6.2.7
+  - @memberjunction/network-utils@6.2.7
+  - @memberjunction/sql-dialect@6.2.7
+
 ## 6.2.6
 
 ### Patch Changes

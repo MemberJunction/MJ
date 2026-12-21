@@ -1,5 +1,41 @@
 # @memberjunction/diagnostics-server
 
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [a4aaee6]
+- Updated dependencies [b691091]
+- Updated dependencies [842370b]
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [5c663d6]
+- Updated dependencies [683dea2]
+- Updated dependencies [721c9eb]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [1ee63b4]
+- Updated dependencies [d72e4c2]
+- Updated dependencies [3f5115d]
+- Updated dependencies [0da53d6]
+- Updated dependencies [c0974a2]
+- Updated dependencies [0a017d4]
+- Updated dependencies [561bb66]
+- Updated dependencies [f9943a1]
+  - @memberjunction/server@6.2.7
+  - @memberjunction/generic-database-provider@6.2.7
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/actions-base@6.2.7
+  - @memberjunction/actions@6.2.7
+  - @memberjunction/storage@6.2.7
+  - @memberjunction/credentials@6.2.7
+  - @memberjunction/scheduling-engine@6.2.7
+  - @memberjunction/diagnostics@6.2.7
+  - @memberjunction/global@6.2.7
+  - @memberjunction/scheduling-base-types@6.2.7
+
 ## 6.2.6
 
 ### Patch Changes

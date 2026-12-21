@@ -54,7 +54,7 @@ import { UserInfo } from '@memberjunction/core';
 import { RunAIAgentResolver } from '../resolvers/RunAIAgentResolver.js';
 import { StatusUpdateOwnerID } from '../generic/PushStatusResolver.js';
 import { DEFAULT_PULSE_INTERVAL_MS, HEARTBEAT_MESSAGE_TYPE } from '../generic/FireAndForgetHeartbeat.js';
-import type { AppContext, UserPayload } from '../types.js';
+import type { UserPayload } from '../types.js';
 
 const ANONYMOUS_USER_ID = 'AAAAAAAA-0000-4000-8000-0000000000A0';
 const SYSTEM_USER_ID = 'BBBBBBBB-0000-4000-8000-0000000000B0';
@@ -99,16 +99,27 @@ function completions(envelopes: PublishedEnvelope[]): PublishedEnvelope[] {
     return envelopes.filter((e) => e.message.type === 'StreamingContent' && e.message.data.type === 'complete');
 }
 
-/** Starts the public RunAIAgent mutation in fire-and-forget mode for `agentId`, answering into `reply-1`. */
+/** The background runner both fire-and-forget mutations hand a run to. */
+interface BackgroundSeam {
+    executeAgentInBackground(
+        p: unknown, dataSource: unknown, agentId: string, userPayload: UserPayload, messagesJson: string,
+        sessionId: string, pubSub: PubSubEngine, data?: string, payload?: string, lastRunId?: string,
+        autoPopulateLastRunPayload?: boolean, configurationId?: string, conversationDetailId?: string,
+    ): void;
+}
+
+/**
+ * Starts a fire-and-forget run for `agentId` answering into `reply-1`, as RunAIAgentFromConversationDetail does once
+ * it has created the reply row, and returns the ack it would.
+ */
 async function startFireAndForget(pubSub: PubSubEngine, userPayload: UserPayload, agentId = 'agent-1') {
-    const ctx = { userPayload, providers: [], dataSource: {} } as AppContext;
-    return new RunAIAgentResolver().RunAIAgent(
-        agentId, ctx, '[{"role":"user","content":"hi"}]', SESSION, pubSub,
-        undefined, undefined, undefined, undefined, undefined, undefined,
+    const resolver = new RunAIAgentResolver() as unknown as BackgroundSeam;
+    resolver.executeAgentInBackground(
+        undefined, {}, agentId, userPayload, '[{"role":"user","content":"hi"}]', SESSION, pubSub,
+        undefined, undefined, undefined, undefined, undefined,
         'reply-1', // conversationDetailId
-        undefined, undefined, undefined, undefined,
-        true, // fireAndForget
     );
+    return { success: true };
 }
 
 /** Lets the background run settle, then gives any late (double) publish a chance to land. */
@@ -130,7 +141,7 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
-describe('RunAIAgent fire-and-forget — the failure completion', () => {
+describe('Fire-and-forget agent run — the failure completion', () => {
     it("publishes one failed completion with the reason when the agent's reply cannot be saved, to the guest's socket", async () => {
         const reason = "The agent's reply could not be saved: Message exceeds the maximum length";
         hoisted.runAgentInConversation.mockRejectedValue(new Error(reason));
@@ -189,7 +200,7 @@ describe('RunAIAgent fire-and-forget — the failure completion', () => {
     });
 });
 
-describe("RunAIAgent fire-and-forget — the liveness pulse", () => {
+describe("Fire-and-forget agent run — the liveness pulse", () => {
     it("addresses heartbeats to the guest's owner key, not to the elevated system user", async () => {
         vi.useFakeTimers();
         hoisted.runAgentInConversation.mockReturnValue(new Promise(() => undefined)); // the run is still going

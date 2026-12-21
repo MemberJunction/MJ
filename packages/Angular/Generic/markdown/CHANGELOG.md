@@ -1,5 +1,13 @@
 # @memberjunction/ng-markdown
 
+## 6.2.7
+
+### Patch Changes
+
+- 6c7256b: Security fix in markdown rendering.
+  - @memberjunction/ai-diagrams@6.2.7
+  - @memberjunction/markdown-core@6.2.7
+
 ## 6.2.6
 
 ### Patch Changes

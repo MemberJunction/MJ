@@ -115,7 +115,7 @@ export async function authorizeGraphControl(
  * the table, and for an Owner-type caller that gate returns before loading anything. The guarded
  * statements carry the same discriminator as a second layer; this is the first.
  */
-async function graphOfTask(
+export async function graphOfTask(
     taskID: string,
     provider: IMetadataProvider,
     user: UserInfo,
