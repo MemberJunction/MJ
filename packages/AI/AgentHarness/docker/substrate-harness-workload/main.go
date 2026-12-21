@@ -132,6 +132,8 @@ func handleExec(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var streamErrMu sync.Mutex
+	var streamErr error
 	var wg sync.WaitGroup
 	streamLines := func(streamName string, reader io.Reader) {
 		defer wg.Done()
@@ -139,6 +141,16 @@ func handleExec(w http.ResponseWriter, r *http.Request) {
 		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 		for scanner.Scan() {
 			writeFrame(execFrame{Type: streamName, Data: scanner.Text()})
+		}
+		if err := scanner.Err(); err != nil {
+			// Drain remaining pipe data so the child process does not deadlock on a full pipe.
+			_, _ = io.Copy(io.Discard, reader)
+			streamErrMu.Lock()
+			if streamErr == nil {
+				streamErr = err
+			}
+			streamErrMu.Unlock()
+			writeFrame(execFrame{Type: "error", Data: streamName + " stream error: " + err.Error()})
 		}
 	}
 
@@ -155,6 +167,9 @@ func handleExec(w http.ResponseWriter, r *http.Request) {
 			exitCode = 1
 			writeFrame(execFrame{Type: "error", Data: err.Error()})
 		}
+	}
+	if streamErr != nil && exitCode == 0 {
+		exitCode = 1
 	}
 	writeFrame(execFrame{Type: "exit", Code: &exitCode})
 }

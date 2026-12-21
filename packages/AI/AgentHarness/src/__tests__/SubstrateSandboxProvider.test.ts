@@ -1,3 +1,4 @@
+import { CodexAdapter } from '../adapters/CodexAdapter.js';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import {
     BuildSubstrateActorName,
@@ -122,6 +123,21 @@ describe('BuildSubstrateActorName', () => {
         });
         expect(auName.length).toBeLessThanOrEqual(63);
         expect(auName.startsWith('au-')).toBe(true);
+
+        // P2-N06: distinct truncated IDs must never collapse to identical actor names
+        const longA = BuildSubstrateActorName({
+            Scope: 'run',
+            AgentId: 'a',
+            RunId: 'x'.repeat(55) + '-alpha',
+        });
+        const longB = BuildSubstrateActorName({
+            Scope: 'run',
+            AgentId: 'a',
+            RunId: 'x'.repeat(55) + '-beta',
+        });
+        expect(longA).not.toBe(longB);
+        expect(longA.length).toBeLessThanOrEqual(63);
+        expect(longB.length).toBeLessThanOrEqual(63);
     });
 });
 
@@ -140,12 +156,6 @@ describe('CompileSubstrateEgressRules', () => {
                     Header: 'Authorization',
                     Prefix: 'Bearer ',
                     CredentialUri: 'mj-secret://agent-1/github',
-                },
-                {
-                    Hostname: 'mcp.internal',
-                    Header: 'Authorization',
-                    Prefix: 'Bearer ',
-                    ActorJwt: { Audiences: ['mj-mcp-server'], ExpirationSeconds: 300 },
                 },
             ],
             mcpServerHost: 'mcp.internal',
@@ -263,11 +273,11 @@ describe('SubstrateSandboxProvider', () => {
         });
 
         const tagName = await autoProvider.CheckpointStep(handle, 'Step_01/Verify');
-        expect(tagName).toBe('step-step-01-verify');
+        expect(tagName).toMatch(/^step-step-01-verify-[0-9a-f]{8}$/);
         expect(autoClient.SuspendActor).toHaveBeenCalledWith('mj-test', 'au-agent-1-user-1', {
             durabilityMode: 'DURABILITY_MODE_SYNCHRONOUS',
         });
-        expect(autoClient.CreateTag).toHaveBeenCalledWith('mj-test', 'au-agent-1-user-1', 'step-step-01-verify');
+        expect(autoClient.CreateTag).toHaveBeenCalledWith('mj-test', 'au-agent-1-user-1', tagName);
         await autoProvider.Finalize(handle, 'success');
     });
 
@@ -344,7 +354,7 @@ describe('SubstrateSandboxProvider', () => {
             { NetworkPolicy: 'none' },
         );
         expect(handle1.Ephemeral).toBe(false);
-        expect(client.calls.map((c) => c.method)).toEqual(['GetActor', 'ResumeActor']);
+        expect(client.calls.map((c) => c.method)).toEqual(['GetActor', 'GetActorTemplate', 'ResumeActor']);
 
         await provider.Finalize(handle1, 'success');
         expect(client.SuspendActor).toHaveBeenCalledWith('mj-test', 'au-agent-1-user-1');
@@ -693,5 +703,239 @@ describe('SubstrateExecExecutor', () => {
         expect(await emptyProc.ExitCode).not.toBe(0);
         expect(await emptyProc.ExitCode).toBeNull();
         expect(emptyErr.some((l) => l.includes('empty response body'))).toBe(true);
+    });
+});
+
+
+describe('Round 2/3 regressions (#7312)', () => {
+    it('P1-02: rejects a malformed stream after an apparent exit', async () => {
+        const executor = new SubstrateExecExecutor({
+            routerBaseUrl: 'http://mock.invalid',
+            atespace: 'test',
+            actorName: 'actor',
+            fetchImpl: async () => new Response('{"type":"exit","code":0}\n{'),
+        });
+
+        const proc = executor.Run({
+            Command: 'echo',
+            Args: [],
+            Environment: {},
+        });
+
+        expect(await proc.ExitCode).not.toBe(0);
+        expect(await proc.ExitCode).toBeNull();
+    });
+
+    it('P1-02: BaseCliHarnessAdapter never reports turn-complete when transport exit is missing or non-zero', async () => {
+        const codexCompleteLine = JSON.stringify({
+            type: 'item.completed',
+            item: { type: 'agent_message', text: 'looks done' },
+        });
+        const turnCompletedLine = JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5 } });
+
+        for (const ndjson of [
+            // Missing transport exit frame after CLI turn.completed
+            `${JSON.stringify({ type: 'stdout', data: codexCompleteLine })}\n${JSON.stringify({ type: 'stdout', data: turnCompletedLine })}\n`,
+            // Non-zero exit code 5 after CLI turn.completed
+            `${JSON.stringify({ type: 'stdout', data: codexCompleteLine })}\n${JSON.stringify({ type: 'stdout', data: turnCompletedLine })}\n${JSON.stringify({ type: 'exit', code: 5 })}\n`,
+        ]) {
+            const executor = new SubstrateExecExecutor({
+                routerBaseUrl: 'http://mock.invalid',
+                atespace: 'test',
+                actorName: 'actor',
+                fetchImpl: async () => new Response(ndjson, { status: 200 }),
+            });
+            const adapter = new CodexAdapter();
+            await adapter.StartSession({
+                WorkspacePath: '/workspace',
+                Environment: {},
+                Executor: executor,
+            });
+            const events: Array<{ Type: string }> = [];
+            for await (const ev of adapter.RunTurn('hi')) {
+                events.push(ev);
+            }
+            expect(events.some((e) => e.Type === 'turn-complete')).toBe(false);
+            expect(events.some((e) => e.Type === 'session-error')).toBe(true);
+        }
+    });
+
+    it('P2-N01: rejects writes to Stdin attempted after HTTP request dispatch', async () => {
+        let resolveFetch!: () => void;
+        const fetchGate = new Promise<void>((r) => {
+            resolveFetch = r;
+        });
+        const executor = new SubstrateExecExecutor({
+            routerBaseUrl: 'http://mock.invalid',
+            atespace: 'test',
+            actorName: 'actor',
+            fetchImpl: async () => {
+                resolveFetch();
+                return new Response('{"type":"exit","code":0}\n', { status: 200 });
+            },
+        });
+        const proc = executor.Run({ Command: 'echo', Args: [], Environment: {} });
+        await fetchGate;
+
+        const writeErr = await new Promise<Error | null>((resolve) => {
+            proc.Stdin!.write('late bytes', (err) => resolve(err ?? null));
+        });
+        expect(writeErr).toBeInstanceOf(Error);
+        expect(writeErr?.message).toContain('already been dispatched');
+        await proc.ExitCode;
+    });
+
+    it('P1-03: coordinates idle timers across provider instances and prevents idle suspend from racing acquisition', async () => {
+        vi.useFakeTimers();
+        try {
+            const registry = SubstrateActorRegistry.CreateIsolatedInstance();
+            let releaseSuspend!: () => void;
+            let remoteState: 'RUNNING' | 'SUSPENDED' = 'SUSPENDED';
+
+            const client = createMockControlClient([
+                { metadata: { atespace: 'mj-test', name: 'agent-race' }, state: 'ACTOR_STATE_SUSPENDED' },
+            ]);
+            vi.mocked(client.ResumeActor).mockImplementation(async (atespace, name) => {
+                remoteState = 'RUNNING';
+                return { metadata: { atespace, name }, status: { state: 'ACTOR_STATE_RUNNING' }, state: 'ACTOR_STATE_RUNNING' };
+            });
+            vi.mocked(client.SuspendActor).mockImplementation(async (atespace, name) => {
+                await new Promise<void>((r) => {
+                    releaseSuspend = r;
+                });
+                remoteState = 'SUSPENDED';
+                return { metadata: { atespace, name }, status: { state: 'ACTOR_STATE_SUSPENDED' }, state: 'ACTOR_STATE_SUSPENDED' };
+            });
+
+            // Provider A schedules short 2s TTL; Provider B re-acquires and schedules 10s TTL.
+            const providerA = new SubstrateSandboxProvider({
+                defaults: { atespace: 'mj-test', warmIdleTtlSeconds: 2 },
+                controlClient: client,
+                actorRegistry: registry,
+            });
+            const providerB = new SubstrateSandboxProvider({
+                defaults: { atespace: 'mj-test', warmIdleTtlSeconds: 10 },
+                controlClient: client,
+                actorRegistry: registry,
+            });
+
+            const hA = await providerA.Provision({ Scope: 'agent', AgentId: 'race', RunId: 'r-a' }, {});
+            await providerA.Finalize(hA, 'success');
+
+            const hB = await providerB.Provision({ Scope: 'agent', AgentId: 'race', RunId: 'r-b' }, {});
+            await providerB.Finalize(hB, 'success');
+
+            // At t=3s, providerA's old 2s timer must NOT fire because providerB replaced it with 10s!
+            await vi.advanceTimersByTimeAsync(3_000);
+            expect(client.SuspendActor).not.toHaveBeenCalled();
+
+            // At t=10s, idle suspend begins and holds the maintenance lease while in flight.
+            await vi.advanceTimersByTimeAsync(7_000);
+            expect(client.SuspendActor).toHaveBeenCalledTimes(1);
+
+            // Run C tries to acquire while idle suspend is mid-flight -> must queue until SuspendActor finishes, then Resume!
+            let runCResolved = false;
+            const runCPromise = providerB
+                .Provision({ Scope: 'agent', AgentId: 'race', RunId: 'r-c' }, { Concurrency: 'queue' })
+                .then((h) => {
+                    runCResolved = true;
+                    return h;
+                });
+            await Promise.resolve();
+            expect(runCResolved).toBe(false);
+
+            releaseSuspend();
+            const hC = await runCPromise;
+            expect(runCResolved).toBe(true);
+            expect(remoteState).toBe('RUNNING');
+            expect(registry.Lookup('mj-test', 'agent-race')?.Status).toBe('Running');
+
+            await providerB.Finalize(hC, 'cancelled');
+            providerB.Dispose();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('P1-04: rolls back registry binding when executorFactory throws and retains recoverable cleanup state when ephemeral DeleteActor fails', async () => {
+        const registry = SubstrateActorRegistry.CreateIsolatedInstance();
+        const client = createMockControlClient();
+        const failingProvider = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test' },
+            controlClient: client,
+            actorRegistry: registry,
+            executorFactory: () => {
+                throw new Error('executor factory boom');
+            },
+        });
+
+        await expect(
+            failingProvider.Provision({ Scope: 'run', AgentId: 'a', RunId: 'r-exec-fail' }, {}),
+        ).rejects.toThrow('executor factory boom');
+        expect(client.DeleteActor).toHaveBeenCalledOnce();
+        expect(registry.Lookup('mj-test', 'run-r-exec-fail')).toBeUndefined();
+        expect(registry.GetActiveLease('mj-test', 'run-r-exec-fail')).toBeUndefined();
+
+        // Ephemeral DeleteActor failure retains pending cleanup until reconciliation succeeds
+        const client2 = createMockControlClient();
+        const provider2 = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test' },
+            controlClient: client2,
+            actorRegistry: registry,
+        });
+        const handle = await provider2.Provision({ Scope: 'run', AgentId: 'a', RunId: 'r-del-fail' }, {});
+        vi.mocked(client2.DeleteActor).mockRejectedValueOnce(new Error('503 unavailable'));
+        await provider2.Finalize(handle, 'success');
+
+        expect(registry.Lookup('mj-test', 'run-r-del-fail')?.Status).toBe('Failed');
+        expect(provider2.GetPendingCleanups()).toHaveLength(1);
+
+        const rec = await provider2.ReconcilePendingCleanups();
+        expect(rec).toEqual({ Reconciled: 1, Remaining: 0 });
+        expect(registry.Lookup('mj-test', 'run-r-del-fail')).toBeUndefined();
+    });
+
+    it('P1-05: validates template fidelity on pre-existing actors and rejects templates with missing fidelity field', async () => {
+        const registry = SubstrateActorRegistry.CreateIsolatedInstance();
+        const existingRootfsActor: SubstrateActor = {
+            metadata: { atespace: 'mj-test', name: 'au-a-u1' },
+            actorTemplate: { atespace: 'mj-test', name: 'tmpl-rootfs' },
+            status: { state: 'ACTOR_STATE_SUSPENDED' },
+        };
+        const client = createMockControlClient(
+            [existingRootfsActor],
+            [
+                {
+                    metadata: { atespace: 'mj-test', name: 'tmpl-rootfs' },
+                    snapshotConfig: { preferredFidelity: 'SNAPSHOT_FIDELITY_ROOTFS' },
+                },
+                {
+                    metadata: { atespace: 'mj-test', name: 'tmpl-omitted' },
+                    snapshotConfig: {},
+                },
+            ],
+        );
+
+        const provider = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test' },
+            controlClient: client,
+            actorRegistry: registry,
+        });
+
+        // Pre-existing ROOTFS actor rejects MEMORY request
+        await expect(
+            provider.Provision(
+                { Scope: 'agent-user', AgentId: 'a', UserId: 'u1', RunId: 'r-1' },
+                { substrate: { preferredFidelity: 'MEMORY' } },
+            ),
+        ).rejects.toThrow(/conflicts with requested preferredFidelity=MEMORY/);
+
+        // Template with omitted snapshotConfig.preferredFidelity rejects DISK request
+        await expect(
+            provider.Provision(
+                { Scope: 'run', AgentId: 'a', RunId: 'r-2' },
+                { substrate: { actorTemplateName: 'tmpl-omitted', preferredFidelity: 'DISK' } },
+            ),
+        ).rejects.toThrow(/omits snapshotConfig\.preferredFidelity/);
     });
 });

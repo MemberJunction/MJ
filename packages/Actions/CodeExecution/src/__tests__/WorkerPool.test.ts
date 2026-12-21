@@ -487,4 +487,24 @@ describe('WorkerPool', () => {
       }
     });
   });
+
+  it('does not dispatch a request cancelled before submission', async () => {
+    pool = new WorkerPool({ poolSize: 1 });
+    await pool.Initialize();
+
+    const controller = new AbortController();
+    controller.abort();
+
+    const result = await pool.Execute({
+      language: 'javascript',
+      code: 'output = 1',
+      abortSignal: controller.signal,
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.errorType).toBe('TIMEOUT');
+    expect(mockProcesses[0].send).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'execute' }),
+    );
+  });
 });

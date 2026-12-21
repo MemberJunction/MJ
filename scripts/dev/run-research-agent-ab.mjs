@@ -137,13 +137,10 @@ async function main() {
         }
 
         console.log(`==> Found agent '${agent.Name}' (${agent.ID}) and action '${execCodeAction.Name}' (${execCodeAction.ID})`);
-        console.log('==> Running Arm A (Baseline Loop)...');
-        const armA = await runArm('Arm A (Baseline Loop)', agent, contextUser, TASK_PROMPT, false);
-        console.log('Arm A complete:', armA.summary);
 
-        // Temporarily attach Execute Code to Database Research Agent for Arm B via MJ entity lifecycle
+        // Validate baseline arm purity before running Arm A
         const rv = new RunView();
-        const existingLink = await rv.RunView(
+        const existingLinks = await rv.RunView(
             {
                 EntityName: 'MJ: AI Agent Actions',
                 ExtraFilter: `AgentID='${agent.ID}' AND ActionID='${execCodeAction.ID}'`,
@@ -151,26 +148,35 @@ async function main() {
             },
             contextUser,
         );
-        if (!existingLink.Success) {
-            throw new Error(`Failed to query MJ: AI Agent Actions: ${existingLink.ErrorMessage || 'unknown error'}`);
+        if (!existingLinks.Success) {
+            throw new Error(`Failed to query MJ: AI Agent Actions: ${existingLinks.ErrorMessage || 'unknown error'}`);
+        }
+        const activeExisting = (existingLinks.Results ?? []).filter((r) => r.Status === 'Active');
+        if (activeExisting.length > 0) {
+            throw new Error(
+                'Benchmark setup invalid: Execute Code is already actively attached to Database Research Agent, which would contaminate Arm A (Baseline).',
+            );
         }
 
-        if (!existingLink.Results || existingLink.Results.length === 0) {
-            const md = new Metadata();
-            const link = await md.GetEntityObject('MJ: AI Agent Actions', contextUser);
-            link.NewRecord();
-            link.AgentID = agent.ID;
-            link.ActionID = execCodeAction.ID;
-            link.Status = 'Active';
-            const saved = await link.Save();
-            if (!saved) {
-                throw new Error(
-                    `Failed to attach Execute Code action to agent: ${link.LatestResult?.CompleteMessage || 'unknown error'}`,
-                );
-            }
-            tempAgentActionEntity = link;
-            await AIEngine.Instance.Config(true, contextUser);
+        console.log('==> Running Arm A (Baseline Loop)...');
+        const armA = await runArm('Arm A (Baseline Loop)', agent, contextUser, TASK_PROMPT, false);
+        console.log('Arm A complete:', armA.summary);
+
+        // Temporarily attach an Active Execute Code link for Arm B via MJ entity lifecycle
+        const md = new Metadata();
+        const link = await md.GetEntityObject('MJ: AI Agent Actions', contextUser);
+        link.NewRecord();
+        link.AgentID = agent.ID;
+        link.ActionID = execCodeAction.ID;
+        link.Status = 'Active';
+        const saved = await link.Save();
+        if (!saved) {
+            throw new Error(
+                `Failed to attach Execute Code action to agent: ${link.LatestResult?.CompleteMessage || 'unknown error'}`,
+            );
         }
+        tempAgentActionEntity = link;
+        await AIEngine.Instance.Config(true, contextUser);
 
         const refreshedAgent = AIEngine.Instance.Agents.find((a) => a.ID === agent.ID);
         if (!refreshedAgent) {
@@ -190,21 +196,26 @@ async function main() {
         console.table([armA.summary, armB.summary]);
         console.log(JSON.stringify({ armA: armA.summary, armB: armB.summary }, null, 2));
     } finally {
-        if (tempAgentActionEntity) {
-            const deleted = await tempAgentActionEntity.Delete();
-            if (!deleted) {
-                console.error(
-                    'Failed to clean up temp agent-action link:',
-                    tempAgentActionEntity.LatestResult?.CompleteMessage || 'unknown error',
-                );
-                process.exitCode = 1;
-            } else {
-                console.log('==> Cleaned up temporary Execute Code agent-action link.');
+        try {
+            if (tempAgentActionEntity) {
+                const deleted = await tempAgentActionEntity.Delete();
+                if (!deleted) {
+                    console.error(
+                        'Failed to clean up temp agent-action link:',
+                        tempAgentActionEntity.LatestResult?.CompleteMessage || 'unknown error',
+                    );
+                    process.exitCode = 1;
+                } else {
+                    console.log('==> Cleaned up temporary Execute Code agent-action link.');
+                }
             }
+        } catch (cleanupErr) {
+            console.error('Exception while cleaning up temp agent-action link:', cleanupErr);
+            process.exitCode = 1;
+        } finally {
+            await pool.close();
         }
-        await pool.close();
     }
-    process.exit(0);
 }
 
 main().catch((err) => {
