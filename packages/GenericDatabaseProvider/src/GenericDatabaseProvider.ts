@@ -1946,10 +1946,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
 
             this.CheckUserReadPermissions(entityInfo.Name, user);
-            const aggregateRefusal = this.recordChangesAggregateRefusal(params, entityInfo, user);
-            if (aggregateRefusal) throw new Error(aggregateRefusal);
-
-            const aggregateRefusal = this.protectedAggregateRefusal(params, entityInfo, user);
+            const aggregateRefusal = this.recordChangesAggregateRefusal(params, entityInfo, user) ?? this.protectedAggregateRefusal(params, entityInfo, user);
             if (aggregateRefusal) throw new Error(aggregateRefusal);
 
             // ── External data source dispatch ──
