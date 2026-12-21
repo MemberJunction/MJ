@@ -1,5 +1,6 @@
 ---
 "@memberjunction/core": minor
+"@memberjunction/core-entities": minor
 "@memberjunction/ai": minor
 "@memberjunction/ai-openai": minor
 "@memberjunction/aiengine": minor
