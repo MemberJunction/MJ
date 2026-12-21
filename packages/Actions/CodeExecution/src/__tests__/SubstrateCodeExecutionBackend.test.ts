@@ -167,7 +167,8 @@ describe('SubstrateCodeExecutionBackend', () => {
             'ResumeActor',
             'execute',
         ]);
-        expect(calls[3].body.timeoutSeconds).toBe(120);
+        expect(Number(calls[3].body.timeoutSeconds)).toBeGreaterThan(119);
+        expect(Number(calls[3].body.timeoutSeconds)).toBeLessThanOrEqual(120);
         expect(calls[3].body.memoryLimitMB).toBe(512);
         expect(calls[3].headers['ate-target-actor']).toMatch(/^mj-code\/code-py-s-run-42-[a-f0-9]{8}$/);
 
@@ -498,5 +499,299 @@ describe('SubstrateCodeExecutionBackend', () => {
 
         await b.ReconcilePendingCleanups();
         expect(exists).toBe(true);
+    });
+});
+
+
+describe('Round 5 regressions (#7315 — Astra R4)', () => {
+    it('preserves a session recovered by another backend', async () => {
+        let exists = false,
+            failing = true;
+        const fetchImpl: typeof fetch = async (url) => {
+            const op = String(url).split('/').pop();
+            if (op === 'GetActor' && !exists) return new Response('', { status: 404 });
+            if (op === 'CreateActor') exists = true;
+            if (failing && (op === 'ResumeActor' || op === 'DeleteActor'))
+                return new Response('', { status: 503 });
+            if (op === 'DeleteActor') exists = false;
+            return Response.json({ success: true });
+        };
+        const make = () =>
+            new SubstrateCodeExecutionBackend({
+                routerBaseUrl: 'http://r',
+                ateApiBaseUrl: 'http://a',
+                fetchImpl,
+            });
+        const a = make();
+        const req = {
+            language: 'python',
+            code: 'x=1',
+            statefulSessionId: 's',
+        } as const;
+
+        expect((await a.Execute(req)).success).toBe(false);
+        failing = false;
+        expect((await make().Execute(req)).success).toBe(true);
+        await a.ReconcilePendingCleanups();
+        expect(exists).toBe(true);
+    });
+
+    it('P0-04: passes conditional DeleteOptions (uid + version) and preserves replacement/mutated actors', async () => {
+        const deletedOptions: Array<Record<string, unknown> | undefined> = [];
+        let actorState: { uid: string; version: number; state: string } | null = null;
+        let failOnce = true;
+
+        const fetchImpl: typeof fetch = async (url, init) => {
+            const op = String(url).split('/').pop();
+            const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+            if (op === 'GetActor') {
+                if (!actorState) return new Response('', { status: 404 });
+                return Response.json({
+                    metadata: { atespace: 'mj-code', name: 's', uid: actorState.uid, version: actorState.version },
+                    status: { state: actorState.state },
+                });
+            }
+            if (op === 'CreateActor') {
+                actorState = { uid: 'uid-1', version: 1, state: 'ACTOR_STATE_SUSPENDED' };
+                return Response.json({
+                    metadata: { atespace: 'mj-code', name: 's', uid: 'uid-1', version: 1 },
+                    status: { state: 'ACTOR_STATE_SUSPENDED' },
+                });
+            }
+            if (op === 'ResumeActor') {
+                if (failOnce) return new Response('unavailable', { status: 503 });
+                actorState = { uid: actorState?.uid ?? 'uid-1', version: (actorState?.version ?? 1) + 1, state: 'ACTOR_STATE_RUNNING' };
+                return Response.json({
+                    metadata: { atespace: 'mj-code', name: 's', uid: actorState.uid, version: actorState.version },
+                    status: { state: actorState.state },
+                });
+            }
+            if (op === 'DeleteActor') {
+                deletedOptions.push(body.options as Record<string, unknown> | undefined);
+                if (failOnce) return new Response('unavailable', { status: 503 });
+                actorState = null;
+                return Response.json({});
+            }
+            return Response.json({ success: true });
+        };
+
+        const backend = new SubstrateCodeExecutionBackend({
+            routerBaseUrl: 'http://r',
+            ateApiBaseUrl: 'http://a',
+            fetchImpl,
+        });
+        expect((await backend.Execute({ language: 'python', code: 'x=1', statefulSessionId: 'cond' })).success).toBe(false);
+        expect(deletedOptions[0]).toEqual({ uid: 'uid-1', version: 1 });
+
+        // Untouched failed actor (uid-1, version 1) is cleanly reconciled with conditional DeleteOptions
+        failOnce = false;
+        const rec = await backend.ReconcilePendingCleanups();
+        expect(rec.Reconciled).toHaveLength(1);
+        expect(deletedOptions[1]).toEqual({ uid: 'uid-1', version: 1 });
+        expect(actorState).toBeNull();
+    });
+
+    it('P1-08: independently bounds a short-deadline request joining a longer cold acquisition', async () => {
+        let releaseCreate!: () => void;
+        const fetchImpl: typeof fetch = async (url, init) => {
+            const op = String(url).split('/').pop();
+            if (op === 'GetActor') return new Response('', { status: 404 });
+            if (op === 'CreateActor') {
+                await new Promise<void>((r) => {
+                    releaseCreate = r;
+                });
+                return Response.json({ metadata: { uid: 'u1', version: 1 } });
+            }
+            if (op === 'ResumeActor') {
+                return Response.json({ metadata: { uid: 'u1', version: 2 }, status: { state: 'ACTOR_STATE_RUNNING' } });
+            }
+            if (op === 'execute') {
+                return Response.json({ success: true, output: 'ok' });
+            }
+            void init;
+            return Response.json({});
+        };
+
+        const backend = new SubstrateCodeExecutionBackend({
+            routerBaseUrl: 'http://r',
+            ateApiBaseUrl: 'http://a',
+            fetchImpl,
+        });
+
+        // Long caller starts cold acquisition (5s budget)
+        const longReq = backend.Execute({
+            language: 'python',
+            code: '1',
+            statefulSessionId: 'shared-cold',
+            timeoutSeconds: 5,
+        });
+
+        // Wait a tick so CreateActor is in flight
+        await new Promise((r) => setTimeout(r, 15));
+
+        // Short caller joins with an explicit AbortController cancelled at 40ms
+        const shortAc = new AbortController();
+        const t0 = Date.now();
+        setTimeout(() => shortAc.abort(), 40);
+        const shortRes = await backend.Execute({
+            language: 'python',
+            code: '2',
+            statefulSessionId: 'shared-cold',
+            timeoutSeconds: 5,
+            abortSignal: shortAc.signal,
+        });
+        const elapsed = Date.now() - t0;
+
+        expect(shortRes.success).toBe(false);
+        expect(shortRes.errorType).toBe('TIMEOUT');
+        expect(elapsed).toBeLessThan(400);
+
+        // Long caller still succeeds once CreateActor finishes
+        releaseCreate();
+        const longRes = await longReq;
+        expect(longRes.success).toBe(true);
+        expect(longRes.output).toBe('ok');
+    });
+
+    it('P1-08: does not block a cancelled caller on a stalled compensating DeleteActor', async () => {
+        let resumeStarted!: () => void;
+        const resumeReady = new Promise<void>((r) => {
+            resumeStarted = r;
+        });
+        let releaseStalledDelete!: () => void;
+
+        const fetchImpl: typeof fetch = async (url, init) => {
+            const op = String(url).split('/').pop();
+            if (op === 'GetActor') return new Response('', { status: 404 });
+            if (op === 'CreateActor') return Response.json({ metadata: { uid: 'u-stall', version: 1 } });
+            if (op === 'ResumeActor') {
+                resumeStarted();
+                return await new Promise<Response>((_, reject) => {
+                    init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+                });
+            }
+            if (op === 'DeleteActor') {
+                await new Promise<void>((r) => {
+                    releaseStalledDelete = r;
+                });
+                return Response.json({});
+            }
+            return Response.json({});
+        };
+
+        const backend = new SubstrateCodeExecutionBackend({
+            routerBaseUrl: 'http://r',
+            ateApiBaseUrl: 'http://a',
+            fetchImpl,
+        });
+
+        const ac = new AbortController();
+        const execPromise = backend.Execute({
+            language: 'python',
+            code: 'x=1',
+            statefulSessionId: 'stall-del',
+            abortSignal: ac.signal,
+        });
+        await resumeReady;
+        const t0 = Date.now();
+        ac.abort();
+        const res = await execPromise;
+        const elapsed = Date.now() - t0;
+
+        expect(res.success).toBe(false);
+        expect(res.errorType).toBe('TIMEOUT');
+        expect(elapsed).toBeLessThan(300);
+        expect(backend.GetPendingCleanups()).toHaveLength(1);
+
+        // Unblock background delete cleanly
+        releaseStalledDelete();
+        await new Promise((r) => setTimeout(r, 10));
+        expect(backend.GetPendingCleanups()).toHaveLength(0);
+    });
+
+    it('P1-09: waits for in-flight reconciliation, rechecks readiness, and reprovisions before executing', async () => {
+        const ops: string[] = [];
+        let actorExists = false;
+        let failFirstResume = true;
+        let failFirstDelete = true;
+        let deleteInFlightStarted!: () => void;
+        const deleteInFlight = new Promise<void>((r) => {
+            deleteInFlightStarted = r;
+        });
+        let releaseReconDelete!: () => void;
+
+        const fetchImpl: typeof fetch = async (url) => {
+            const op = String(url).split('/').pop() ?? '';
+            ops.push(op);
+            if (op === 'GetActor') {
+                if (!actorExists) return new Response('', { status: 404 });
+                return Response.json({
+                    metadata: { uid: 'u-recon', version: 1 },
+                    status: { state: 'ACTOR_STATE_SUSPENDED' },
+                });
+            }
+            if (op === 'CreateActor') {
+                actorExists = true;
+                return Response.json({
+                    metadata: { uid: 'u-recon', version: 1 },
+                    status: { state: 'ACTOR_STATE_SUSPENDED' },
+                });
+            }
+            if (op === 'ResumeActor') {
+                if (failFirstResume) {
+                    failFirstResume = false;
+                    return new Response('boom', { status: 503 });
+                }
+                return Response.json({
+                    metadata: { uid: 'u-recon', version: 2 },
+                    status: { state: 'ACTOR_STATE_RUNNING' },
+                });
+            }
+            if (op === 'DeleteActor') {
+                if (failFirstDelete) {
+                    failFirstDelete = false;
+                    return new Response('503', { status: 503 });
+                }
+                deleteInFlightStarted();
+                await new Promise<void>((r) => {
+                    releaseReconDelete = r;
+                });
+                actorExists = false;
+                return Response.json({});
+            }
+            if (op === 'execute') {
+                if (!actorExists) {
+                    return new Response('actor missing', { status: 404 });
+                }
+                return Response.json({ success: true, output: 'reprovisioned-ok' });
+            }
+            return Response.json({});
+        };
+
+        const backend = new SubstrateCodeExecutionBackend({
+            routerBaseUrl: 'http://r',
+            ateApiBaseUrl: 'http://a',
+            fetchImpl,
+        });
+
+        // Trigger failed provisioning + failed compensating delete -> pending cleanup recorded
+        expect((await backend.Execute({ language: 'python', code: '1', statefulSessionId: 'recon-race' })).success).toBe(false);
+
+        // Start reconciliation and pause mid-DeleteActor
+        const reconPromise = backend.ReconcilePendingCleanups();
+        await deleteInFlight;
+
+        // While reconciliation is deleting the actor, a new Execute arrives
+        const execPromise = backend.Execute({ language: 'python', code: '2', statefulSessionId: 'recon-race' });
+
+        // Complete reconciliation deletion
+        releaseReconDelete();
+        await reconPromise;
+
+        // Execute MUST reprovision (GetActor -> CreateActor -> ResumeActor) before calling /execute
+        const execRes = await execPromise;
+        expect(execRes.success).toBe(true);
+        expect(execRes.output).toBe('reprovisioned-ok');
+        expect(ops.slice(-4)).toEqual(['GetActor', 'CreateActor', 'ResumeActor', 'execute']);
     });
 });

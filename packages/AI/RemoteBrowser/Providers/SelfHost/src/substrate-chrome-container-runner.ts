@@ -13,6 +13,11 @@ import {
 const DEFAULT_WARM_IDLE_TTL_SECONDS = 300;
 /** Default Chromium DevTools port inside the actor workload. */
 const DEFAULT_CDP_ACTOR_PORT = 9222;
+/**
+ * Default actor DNS suffix used in outer HTTP `CONNECT <actor>.<atespace>.<suffix>:<port>`
+ * authorities matching upstream `atenet-router` (`cmd/atenet/internal/router/ingress/ingress_test.go`).
+ */
+const DEFAULT_ACTOR_DNS_SUFFIX = 'actors.resources.substrate.ate.dev';
 /** Max DNS-1123 actor name length. */
 const MAX_DNS_LABEL_LENGTH = 63;
 /** Short SHA-256 hex digest length for collision-resistant actor names. */
@@ -47,12 +52,18 @@ export interface SubstrateChromeContainerRunnerOptions {
      */
     cdpRoutingMode?: SubstrateCdpRoutingMode;
     /**
-     * When `true` in `'router-proxy'` mode, opens an HTTP `CONNECT actor-upstream:<cdpActorPort>`
-     * tunnel to `ateRouterBaseUrl` carrying `ate-target-actor: <atespace>/<actor>` on the outer
-     * `CONNECT` request (matching upstream `atenet-router` non-default actor port routing for `:9222`).
+     * When `true` in `'router-proxy'` mode, opens an HTTP `CONNECT <actor>.<atespace>.<actorDnsSuffix>:<cdpActorPort>`
+     * tunnel to `connectRouterBaseUrl` (or `ateRouterBaseUrl`) carrying `ate-target-actor: <atespace>/<actor>`
+     * on the outer `CONNECT` request (matching upstream `atenet-router` non-default actor port routing for `:9222`),
+     * while sending Chromium-compatible `Host: 127.0.0.1:<cdpActorPort>` inside the tunnel so Chromium's
+     * DevTools HTTP handler accepts both `/json/version` discovery and WebSocket upgrade requests.
      * Defaults to `false` (direct HTTP/WS forwarding when the router/sidecar targets port `9222` directly).
      */
     useConnectTunnel?: boolean;
+    /** Optional dedicated `atenet-router` CONNECT listener URL (`--port-connect-tls`). Defaults to `ateRouterBaseUrl`. */
+    connectRouterBaseUrl?: string;
+    /** Actor DNS suffix for outer CONNECT authority (`<actor>.<atespace>.<suffix>:<port>`). Defaults to `'actors.resources.substrate.ate.dev'`. */
+    actorDnsSuffix?: string;
     /** Target Chromium DevTools port inside the actor when `useConnectTunnel` is enabled. Defaults to `9222`. */
     cdpActorPort?: number;
     /** Substrate atespace for headless Chromium actors. Defaults to `'mj-browser'`. */
@@ -95,6 +106,8 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
     private readonly ateRouterBaseUrl: string;
     private readonly cdpRoutingMode: SubstrateCdpRoutingMode;
     private readonly useConnectTunnel: boolean;
+    private readonly connectRouterBaseUrl: string;
+    private readonly actorDnsSuffix: string;
     private readonly cdpActorPort: number;
     private readonly atespace: string;
     private readonly actorTemplateAtespace: string;
@@ -129,6 +142,8 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
         ).replace(/\/+$/, '');
         this.cdpRoutingMode = options.cdpRoutingMode ?? 'router-proxy';
         this.useConnectTunnel = options.useConnectTunnel ?? false;
+        this.connectRouterBaseUrl = (options.connectRouterBaseUrl ?? this.ateRouterBaseUrl).replace(/\/+$/, '');
+        this.actorDnsSuffix = (options.actorDnsSuffix ?? DEFAULT_ACTOR_DNS_SUFFIX).replace(/^\.+|\.+$/g, '');
         this.cdpActorPort = options.cdpActorPort ?? DEFAULT_CDP_ACTOR_PORT;
         this.atespace = options.atespace ?? process.env.SUBSTRATE_BROWSER_ATESPACE ?? 'mj-browser';
         this.actorTemplateAtespace = options.actorTemplateAtespace ?? this.atespace;
@@ -233,7 +248,7 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
                 //    configuration or bind failures clean up newly created actors cleanly.
                 let cdpEndpoint: string;
                 if (this.cdpRoutingMode === 'router-proxy') {
-                    const started = await this.startRouterCdpProxy(actorRef);
+                    const started = await this.startRouterCdpProxy(actorName, actorRef);
                     proxyServer = started.server;
                     cdpEndpoint = started.endpoint;
                 } else {
@@ -338,6 +353,7 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
      */
     private openUpstreamSocket(
         routerUrl: URL,
+        actorName: string,
         actorRef: string,
         onConnected: (socket: net.Socket) => void,
         onError: (err: Error) => void,
@@ -360,8 +376,9 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
                 return;
             }
 
-            // Establish HTTP CONNECT tunnel to Chromium's non-default port inside the actor.
-            const authority = `actor-upstream:${this.cdpActorPort}`;
+            // Establish HTTP CONNECT tunnel to Chromium's non-default port inside the actor using
+            // the pinned upstream atenet-router actor DNS authority (`<actor>.<atespace>.<suffix>:<port>`).
+            const authority = `${actorName}.${this.atespace}.${this.actorDnsSuffix}:${this.cdpActorPort}`;
             const connectReq =
                 `CONNECT ${authority} HTTP/1.1\r\n` +
                 `Host: ${authority}\r\n` +
@@ -399,15 +416,22 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
      * `ateRouterBaseUrl` (TLS-aware for `https://`, optional HTTP `CONNECT` tunnel for `:9222`),
      * rewriting `webSocketDebuggerUrl` back to the local proxy port.
      */
-    private async startRouterCdpProxy(actorRef: string): Promise<{ server: http.Server; endpoint: string }> {
-        const routerUrl = new URL(this.ateRouterBaseUrl);
+    private async startRouterCdpProxy(
+        actorName: string,
+        actorRef: string,
+    ): Promise<{ server: http.Server; endpoint: string }> {
+        const effectiveRouterBase = this.useConnectTunnel ? this.connectRouterBaseUrl : this.ateRouterBaseUrl;
+        const routerUrl = new URL(effectiveRouterBase);
         if (routerUrl.protocol !== 'http:' && routerUrl.protocol !== 'https:') {
-            throw new Error(`Unsupported Substrate router protocol '${routerUrl.protocol}' in '${this.ateRouterBaseUrl}'.`);
+            throw new Error(`Unsupported Substrate router protocol '${routerUrl.protocol}' in '${effectiveRouterBase}'.`);
         }
         const isHttps = routerUrl.protocol === 'https:';
         const upstreamPort = routerUrl.port ? Number(routerUrl.port) : isHttps ? 443 : 80;
         const upstreamHost = routerUrl.hostname;
         const routerBasePath = routerUrl.pathname.replace(/\/+$/, '');
+        // Chromium's DevTools HTTP handler rejects non-IP, non-localhost Host headers on both
+        // `/json/version` discovery and WebSocket upgrades (devtools_http_handler.cc:503).
+        const innerCdpHost = `127.0.0.1:${this.cdpActorPort}`;
 
         const server = http.createServer((req, res) => {
             const reqPath = req.url ?? '/';
@@ -416,7 +440,7 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
                 : `${routerBasePath}${reqPath.startsWith('/') ? reqPath : `/${reqPath}`}`;
             const forwardHeaders: http.OutgoingHttpHeaders = {
                 ...req.headers,
-                host: this.useConnectTunnel ? `actor-upstream:${this.cdpActorPort}` : routerUrl.host,
+                host: this.useConnectTunnel ? innerCdpHost : routerUrl.host,
                 'ate-target-actor': actorRef,
             };
             delete forwardHeaders['accept-encoding'];
@@ -444,6 +468,7 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
             if (this.useConnectTunnel) {
                 this.openUpstreamSocket(
                     routerUrl,
+                    actorName,
                     actorRef,
                     (tunnelSocket) => {
                         const upstreamReq = http.request(
@@ -507,6 +532,7 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
 
             this.openUpstreamSocket(
                 routerUrl,
+                actorName,
                 actorRef,
                 (upstreamSocket) => {
                     const headerLines: string[] = [`${req.method ?? 'GET'} ${fullPath} HTTP/1.1`];
@@ -519,7 +545,7 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
                         }
                         headerLines.push(`${name}: ${value}`);
                     }
-                    headerLines.push(`Host: ${this.useConnectTunnel ? `actor-upstream:${this.cdpActorPort}` : routerUrl.host}`);
+                    headerLines.push(`Host: ${this.useConnectTunnel ? innerCdpHost : routerUrl.host}`);
                     headerLines.push(`ate-target-actor: ${actorRef}`);
                     headerLines.push('', '');
                     upstreamSocket.write(headerLines.join('\r\n'));
