@@ -1,0 +1,119 @@
+:host {
+  display: block;
+  height: 100%;
+  background: var(--mj-bg-page);
+}
+
+.bk-kit-picker {
+  min-width: 220px;
+}
+
+/* The palette / typography / assets / guardrails grid lives in <mj-brand-kit-overview>
+   (@memberjunction/ng-pages); only the picker and the Versions / Export dialogs are styled here. */
+
+.bk-muted {
+  margin: 0;
+  font-size: var(--mj-text-sm);
+  color: var(--mj-text-muted);
+}
+
+.bk-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--mj-space-0-5) var(--mj-space-2);
+  border-radius: var(--mj-radius-sm);
+  font-size: var(--mj-text-xs);
+  font-weight: 500;
+  color: var(--mj-text-secondary);
+  background: var(--mj-bg-surface-sunken);
+  border: 1px solid var(--mj-border-subtle);
+}
+
+.bk-tag--success {
+  color: var(--mj-status-success-text);
+  background: var(--mj-status-success-bg);
+  border-color: var(--mj-status-success-border);
+}
+
+.bk-tag--warning {
+  color: var(--mj-status-warning-text);
+  background: var(--mj-status-warning-bg);
+  border-color: var(--mj-status-warning-border);
+}
+
+/* ── Dialogs ────────────────────────────────────────────────────────────── */
+.bk-versions {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--mj-space-3);
+}
+
+.bk-version {
+  padding: var(--mj-space-3);
+  border: 1px solid var(--mj-border-default);
+  border-radius: var(--mj-radius-md);
+  background: var(--mj-bg-surface);
+}
+
+.bk-version-head {
+  display: flex;
+  align-items: center;
+  gap: var(--mj-space-2);
+}
+
+.bk-version-number {
+  font-weight: 700;
+  color: var(--mj-text-primary);
+}
+
+.bk-version-date {
+  margin-left: auto;
+  font-size: var(--mj-text-xs);
+  color: var(--mj-text-muted);
+}
+
+.bk-version-summary {
+  margin: var(--mj-space-1-5) 0 0;
+  font-size: var(--mj-text-sm);
+  color: var(--mj-text-secondary);
+}
+
+.bk-version-by {
+  font-size: var(--mj-text-xs);
+  color: var(--mj-text-muted);
+}
+
+.bk-tokens {
+  margin: var(--mj-space-3) 0 0;
+  padding: var(--mj-space-3) var(--mj-space-4);
+  max-height: 360px;
+  overflow: auto;
+  border-radius: var(--mj-radius-md);
+  background: var(--mj-bg-surface-sunken);
+  border: 1px solid var(--mj-border-subtle);
+  color: var(--mj-text-primary);
+  font-family: var(--mj-font-family-mono);
+  font-size: var(--mj-text-xs);
+  line-height: var(--mj-leading-relaxed);
+  white-space: pre;
+}
+
+@media (max-width: 768px) {
+  .bk-kit-picker {
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .bk-version-head {
+    flex-wrap: wrap;
+  }
+
+  .bk-version-date {
+    margin-left: 0;
+  }
+}

@@ -176,7 +176,7 @@ describe('UserViewsLibraryResourceComponent (DOM)', () => {
       ObserveTabQueryParams: () => of({}),
       UpdateTabQueryParams: vi.fn(),
       SetAgentContext: vi.fn(),
-      SetAgentClientTools: vi.fn(),
+      SetAgentClientTools: vi.fn<NavigationService['SetAgentClientTools']>(),
       SwitchToApp: vi.fn(async () => undefined),
       OpenView: vi.fn(),
       OpenEntityRecord: vi.fn(),
@@ -241,6 +241,22 @@ describe('UserViewsLibraryResourceComponent (DOM)', () => {
     expect(QueryAll(fixture, '[data-testid="view-library-card"]')).toHaveLength(2);
     expect(navigation.SetAgentContext).toHaveBeenCalled();
     expect(navigation.SetAgentClientTools).toHaveBeenCalled();
+  });
+
+  it('uses live filters for discovery and disambiguates duplicate names before switching to Data', async () => {
+    const first = makeView({ Name: 'Summary' });
+    const second = makeView({ Name: 'Summary', EntityID: ENTITY_AGENTS_ID, ID: '99999999-9999-4999-8999-999999999992' });
+    const { navigation, fixture } = await renderLibrary({ views: [first, second] });
+    const tools = navigation.SetAgentClientTools.mock.lastCall![1];
+    const invoke = (name: string, params: Record<string, string>) => tools.find(tool => tool.Name === name)!.Handler(params);
+    expect(await invoke('OpenSavedViewInExplorer', { view: 'summary' })).toMatchObject({ Success: false });
+    expect(navigation.SwitchToApp).not.toHaveBeenCalled();
+    fixture.componentInstance.OnSearchChanged('Agents');
+    expect(await invoke('ListSavedViews', { scope: 'visible' })).toMatchObject({ Data: { Views: [{ ViewId: second.ID }] } });
+    expect(await invoke('OpenSavedViewInExplorer', { viewId: second.ID })).toMatchObject({ Success: true });
+    expect(navigation.SwitchToApp).toHaveBeenCalledWith(DATA_EXPLORER_APP_ID, 'Data', {
+      entity: 'MJ: AI Agents', viewId: second.ID,
+    });
   });
 
   it('filters views by scope (My Views / Shared With Me / Favorites) and toggles pin via UserInfoEngine', async () => {

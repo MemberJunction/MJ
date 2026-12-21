@@ -201,8 +201,71 @@ describe('WorkOSDirectoryProvider', () => {
     expect(multiAdopt.Success).toBe(false);
     expect(multiAdopt.ErrorCode).toBe('CONFLICT');
 
-    // Refuse IDOR VerifyDomain / RemoveDomain / DeprovisionUser when org doesn't own the resource
+    // Refuse adopting an unlinked org whose sole domain is still pending (not verified)
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    fetchSpy.mockClear();
+    fetchSpy
+      .mockResolvedValueOnce(jsonResponse({ message: 'Not Found' }, 404))
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            data: [
+              {
+                id: 'org_PENDING_ONLY',
+                name: 'Pending Org',
+                external_id: null,
+                domains: [{ id: 'd1', domain: 'pending-only.org', state: 'pending' }],
+              },
+            ],
+          },
+          200
+        )
+      );
+    const pendingAdopt = await provider.EnsureExternalOrganization({
+      ExternalID: 'my-ext',
+      Name: 'Pending Org',
+      EmailDomain: 'pending-only.org',
+    });
+    expect(pendingAdopt.Success).toBe(false);
+    expect(pendingAdopt.ErrorCode).toBe('CONFLICT');
+    expect(fetchSpy.mock.calls.some((c) => c[1]?.method === 'PUT')).toBe(false);
+
+    // Refuse adopting when multiple candidate organizations reference the domain
+    fetchSpy.mockClear();
+    fetchSpy
+      .mockResolvedValueOnce(jsonResponse({ message: 'Not Found' }, 404))
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            data: [
+              {
+                id: 'org_CAND_1',
+                name: 'Cand 1',
+                external_id: null,
+                domains: [{ id: 'd1', domain: 'shared.org', state: 'verified' }],
+              },
+              {
+                id: 'org_CAND_2',
+                name: 'Cand 2',
+                external_id: null,
+                domains: [{ id: 'd2', domain: 'shared.org', state: 'verified' }],
+              },
+            ],
+          },
+          200
+        )
+      );
+    const multiCandAdopt = await provider.EnsureExternalOrganization({
+      ExternalID: 'my-ext',
+      Name: 'Shared Org',
+      EmailDomain: 'shared.org',
+    });
+    expect(multiCandAdopt.Success).toBe(false);
+    expect(multiCandAdopt.ErrorCode).toBe('CONFLICT');
+    expect(multiCandAdopt.Message).toMatch(/Multiple WorkOS organizations/i);
+    expect(fetchSpy.mock.calls.some((c) => c[1]?.method === 'PUT')).toBe(false);
+
+    // Refuse IDOR VerifyDomain / RemoveDomain / DeprovisionUser when org doesn't own the resource
     fetchSpy.mockResolvedValueOnce(
       jsonResponse({ id: 'org_1', name: 'Org 1', domains: [{ id: 'dom_mine', domain: 'mine.org', state: 'pending' }] }, 200)
     );
@@ -565,6 +628,68 @@ describe('Auth0DirectoryProvider', () => {
     expect(fetchSpy.mock.calls[2][1]?.method).toBe('DELETE');
     expect(String(fetchSpy.mock.calls[2][0])).toContain('/users/auth0%7Cu_new');
   });
+
+  it('derives a deterministic ExternalID-only org slug so EnsureExternalOrganization stays idempotent across tenant renames', async () => {
+    const provider = new Auth0DirectoryProvider({
+      Name: 'auth0',
+      Type: 'auth0',
+      domain: 'acme.us.auth0.com',
+      managementApiToken: 'static_tok',
+    });
+
+    const createdBySlug = new Map<string, { id: string; name: string; display_name: string; metadata: Record<string, string> }>();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      const byNameMatch = /\/api\/v2\/organizations\/name\/([^/?]+)$/.exec(url);
+      if (method === 'GET' && byNameMatch) {
+        const slug = decodeURIComponent(byNameMatch[1]);
+        const found = createdBySlug.get(slug);
+        return found ? jsonResponse(found, 200) : jsonResponse({ message: 'Not Found' }, 404);
+      }
+      if (method === 'POST' && url.endsWith('/api/v2/organizations')) {
+        const body = JSON.parse(String(init?.body)) as {
+          name: string;
+          display_name: string;
+          metadata: Record<string, string>;
+        };
+        const record = {
+          id: `org_created_${createdBySlug.size + 1}`,
+          name: body.name,
+          display_name: body.display_name,
+          metadata: body.metadata,
+        };
+        createdBySlug.set(body.name, record);
+        return jsonResponse(record, 201);
+      }
+      return jsonResponse({ message: 'Unexpected call' }, 500);
+    });
+
+    const first = await provider.EnsureExternalOrganization({
+      ExternalID: 'tenant-1',
+      Name: 'Acme',
+    });
+    expect(first.Success).toBe(true);
+    expect(first.Created).toBe(true);
+    expect(first.Data?.ExternalOrganizationID).toBe('org_created_1');
+    expect(first.Data?.Name).toBe('Acme');
+
+    // Verify slug obeys Auth0 constraints (org-<32 lowercase hex>, <= 50 chars) and carries no display name
+    const [createdSlug] = Array.from(createdBySlug.keys());
+    expect(createdSlug).toMatch(/^org-[0-9a-f]{32}$/);
+    expect(createdSlug.length).toBeLessThanOrEqual(50);
+
+    // Renaming the tenant display name must resolve to the SAME Auth0 organization without creating a second one
+    const second = await provider.EnsureExternalOrganization({
+      ExternalID: 'tenant-1',
+      Name: 'Acme Corporation',
+    });
+    expect(second.Success).toBe(true);
+    expect(second.Created).toBe(false);
+    expect(second.Data?.ExternalOrganizationID).toBe(first.Data?.ExternalOrganizationID);
+    expect(createdBySlug.size).toBe(1);
+    expect(fetchSpy.mock.calls.filter((c) => c[1]?.method === 'POST')).toHaveLength(1);
+  });
 });
 
 describe('EntraDirectoryProvider', () => {
@@ -716,6 +841,104 @@ describe('EntraDirectoryProvider', () => {
     expect(ssrfNext.Success).toBe(false);
     expect(ssrfNext.ErrorCode).toBe('UPSTREAM_ERROR');
   });
+
+  it('derives sovereign-cloud token scope from graphBaseUrl, checks default issuer hosts, validates redirect/domains, and retries 401 once', async () => {
+    // Sovereign cloud (Azure US Gov) derives scope from graphBaseUrl origin and honors sovereign loginBaseUrl issuer
+    const govProvider = new EntraDirectoryProvider({
+      Name: 'azure-gov',
+      Type: 'msal',
+      tenantId: '22222222-3333-4444-5555-666666666666',
+      graphClientId: 'gov-cid',
+      graphClientSecret: 'gov-secret',
+      graphBaseUrl: 'https://graph.microsoft.us/v1.0',
+      loginBaseUrl: 'https://login.microsoftonline.us',
+    });
+
+    expect(
+      govProvider.MatchesIssuer('https://login.microsoftonline.us/22222222-3333-4444-5555-666666666666/v2.0')
+    ).toBe(true);
+    expect(
+      govProvider.MatchesIssuer('https://login.microsoftonline.com/22222222-3333-4444-5555-666666666666/v2.0')
+    ).toBe(false);
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(jsonResponse({ access_token: 'gov_tok_1', expires_in: 3600 }, 200))
+      .mockResolvedValueOnce(jsonResponse({ value: [{ id: 'agency.gov', isVerified: true }] }, 200));
+
+    const govDomains = await govProvider.ListDomains();
+    expect(govDomains.Success).toBe(true);
+    expect(String(fetchSpy.mock.calls[0][0])).toBe(
+      'https://login.microsoftonline.us/22222222-3333-4444-5555-666666666666/oauth2/v2.0/token'
+    );
+    expect(String(fetchSpy.mock.calls[0][1]?.body)).toContain(
+      `scope=${encodeURIComponent('https://graph.microsoft.us/.default')}`
+    );
+    expect(String(fetchSpy.mock.calls[1][0])).toBe('https://graph.microsoft.us/v1.0/domains');
+
+    // Public-cloud default issuer accepts sts.windows.net and rejects foreign hosts
+    const pubProvider = new EntraDirectoryProvider({
+      Name: 'azure-pub',
+      Type: 'msal',
+      tenantId: '11111111-2222-3333-4444-555555555555',
+      graphClientId: 'pub-cid',
+      graphClientSecret: 'pub-secret',
+      inviteRedirectUrl: 'http://insecure.example.com', // rejected by ValidateHttpsRedirectUrl
+    });
+    expect(pubProvider.MatchesIssuer('https://sts.windows.net/11111111-2222-3333-4444-555555555555/')).toBe(true);
+    expect(
+      pubProvider.MatchesIssuer('https://evil.example.com/11111111-2222-3333-4444-555555555555/v2.0')
+    ).toBe(false);
+
+    // Rejects non-HTTPS / javascript / userinfo InviteUser redirect URLs before any HTTP call
+    fetchSpy.mockClear();
+    const badDefaultRedirect = await pubProvider.InviteUser({ Email: 'guest@partner.org' });
+    expect(badDefaultRedirect.Success).toBe(false);
+    expect(badDefaultRedirect.ErrorCode).toBe('INVALID_INPUT');
+
+    const httpRedirect = await pubProvider.InviteUser({
+      Email: 'guest@partner.org',
+      RedirectURL: 'http://app.contoso.com/callback',
+    });
+    expect(httpRedirect.Success).toBe(false);
+    expect(httpRedirect.ErrorCode).toBe('INVALID_INPUT');
+
+    const jsRedirect = await pubProvider.InviteUser({
+      Email: 'guest@partner.org',
+      RedirectURL: 'javascript:alert(1)',
+    });
+    expect(jsRedirect.Success).toBe(false);
+    expect(jsRedirect.ErrorCode).toBe('INVALID_INPUT');
+
+    // Rejects public email domains and trailing-dot domains in AddDomain and EnsureExternalOrganization before HTTP
+    for (const badDomain of ['gmail.com', 'outlook.com', 'contoso.com.']) {
+      const addRes = await pubProvider.AddDomain({ Domain: badDomain });
+      expect(addRes.Success, `AddDomain(${badDomain})`).toBe(false);
+      expect(addRes.ErrorCode).toBe('INVALID_INPUT');
+    }
+    const badEnsure = await pubProvider.EnsureExternalOrganization({
+      ExternalID: 'ext-1',
+      Name: 'Contoso',
+      EmailDomain: 'gmail.com',
+    });
+    expect(badEnsure.Success).toBe(false);
+    expect(badEnsure.ErrorCode).toBe('INVALID_INPUT');
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Retries once on 401 when using dynamic OAuth client_credentials tokens
+    fetchSpy
+      .mockResolvedValueOnce(jsonResponse({ access_token: 'tok_expired', expires_in: 3600 }, 200))
+      .mockResolvedValueOnce(jsonResponse({ error: { message: 'InvalidAuthenticationToken' } }, 401))
+      .mockResolvedValueOnce(jsonResponse({ access_token: 'tok_refreshed', expires_in: 3600 }, 200))
+      .mockResolvedValueOnce(jsonResponse({ value: [{ id: 'contoso.com', isVerified: true }] }, 200));
+
+    const retried = await pubProvider.ListDomains();
+    expect(retried.Success).toBe(true);
+    expect(retried.Data).toEqual([{ ID: 'contoso.com', Domain: 'contoso.com', State: 'verified' }]);
+    expect(fetchSpy.mock.calls.filter((c) => String(c[0]).includes('/oauth2/v2.0/token'))).toHaveLength(2);
+    const retryHeaders = fetchSpy.mock.calls[3][1]?.headers as Record<string, string>;
+    expect(retryHeaders.Authorization).toBe('Bearer tok_refreshed');
+  });
 });
 
 describe('GoogleWorkspaceDirectoryProvider', () => {
@@ -787,13 +1010,15 @@ describe('GoogleWorkspaceDirectoryProvider', () => {
     expect(provider.ExtractExternalTenantID({ iss: 'https://accounts.google.com', hd: 'acme.org' })).toBe('acme.org');
     expect(provider.ExtractExternalTenantID({ iss: 'https://evil.example.com', hd: 'acme.org' })).toBeNull();
 
-    // Tenant mismatch rejected
+    // Tenant mismatch rejected after resolving customer targets
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    fetchSpy.mockResolvedValueOnce(jsonResponse({ id: 'C012345', customerDomain: 'acme.org' }, 200));
     const wrongTenant = await provider.AddDomain({ ExternalOrganizationID: 'other.org', Domain: 'sub.acme.org' });
     expect(wrongTenant.Success).toBe(false);
     expect(wrongTenant.ErrorCode).toBe('NOT_FOUND');
 
     // ListDomains failure propagates through GetExternalOrganization
-    vi.spyOn(globalThis, 'fetch')
+    fetchSpy
       .mockResolvedValueOnce(jsonResponse({ id: 'C012345', customerDomain: 'acme.org' }, 200))
       .mockResolvedValueOnce(jsonResponse({ error: { message: 'Forbidden' } }, 403));
     const orgFail = await provider.GetExternalOrganization('acme.org');
@@ -801,7 +1026,7 @@ describe('GoogleWorkspaceDirectoryProvider', () => {
     expect(orgFail.ErrorCode).toBe('UNAUTHORIZED');
 
     // Pagination across 2 pages via nextPageToken
-    vi.spyOn(globalThis, 'fetch')
+    fetchSpy
       .mockResolvedValueOnce(
         jsonResponse(
           { users: [{ id: 'g1', primaryEmail: 'a@acme.org', suspended: false }], nextPageToken: 'tok_p2' },
@@ -822,7 +1047,7 @@ describe('GoogleWorkspaceDirectoryProvider', () => {
       accessToken: 'ya29.static',
       hostedDomain: 'acme.org',
     });
-    vi.spyOn(globalThis, 'fetch')
+    fetchSpy
       .mockResolvedValueOnce(jsonResponse({ id: 'C099999', customerDomain: 'acme.org' }, 200))
       .mockResolvedValueOnce(jsonResponse({ domains: [{ domainName: 'acme.org', verified: true }] }, 200));
     const orgOk = await defaultCustomerProvider.GetExternalOrganization('acme.org');
@@ -835,7 +1060,7 @@ describe('GoogleWorkspaceDirectoryProvider', () => {
       Type: 'google',
       accessToken: 'ya29.static',
     });
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+    fetchSpy.mockResolvedValueOnce(
       jsonResponse({ id: 'C099999', customerDomain: 'acme.org' }, 200)
     );
     const foreignBlocked = await unpinnedProvider.AddDomain({
@@ -844,5 +1069,106 @@ describe('GoogleWorkspaceDirectoryProvider', () => {
     });
     expect(foreignBlocked.Success).toBe(false);
     expect(foreignBlocked.ErrorCode).toBe('NOT_FOUND');
+  });
+
+  it('keeps tenant matching consistent across GetExternalOrganization and ListDomains when hostedDomain is a secondary domain', async () => {
+    const provider = new GoogleWorkspaceDirectoryProvider({
+      Name: 'google-secondary',
+      Type: 'google',
+      accessToken: 'ya29.static',
+      hostedDomain: 'sub.example.com',
+    });
+
+    const customerPayload = {
+      id: 'C077777',
+      customerDomain: 'example.com',
+      postalAddress: { organizationName: 'Example Corp' },
+    };
+    const domainsPayload = {
+      domains: [
+        { domainName: 'example.com', verified: true },
+        { domainName: 'sub.example.com', verified: true },
+      ],
+    };
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    // 1. ListDomains by primary domain resolves customer once and allows example.com
+    fetchSpy
+      .mockResolvedValueOnce(jsonResponse(customerPayload, 200))
+      .mockResolvedValueOnce(jsonResponse(domainsPayload, 200));
+    const listByPrimary = await provider.ListDomains('example.com');
+    expect(listByPrimary.Success).toBe(true);
+    expect(listByPrimary.Data?.map((d) => d.Domain)).toEqual(['example.com', 'sub.example.com']);
+
+    // 2. ListDomains by configured secondary hostedDomain and resolved customer ID both succeed without extra /customers call
+    fetchSpy
+      .mockResolvedValueOnce(jsonResponse(domainsPayload, 200))
+      .mockResolvedValueOnce(jsonResponse(domainsPayload, 200));
+    expect((await provider.ListDomains('sub.example.com')).Success).toBe(true);
+    expect((await provider.ListDomains('C077777')).Success).toBe(true);
+
+    // 3. GetExternalOrganization agrees for both secondary hostedDomain and primary customerDomain
+    fetchSpy
+      .mockResolvedValueOnce(jsonResponse(customerPayload, 200))
+      .mockResolvedValueOnce(jsonResponse(domainsPayload, 200))
+      .mockResolvedValueOnce(jsonResponse(customerPayload, 200))
+      .mockResolvedValueOnce(jsonResponse(domainsPayload, 200));
+    const orgBySecondary = await provider.GetExternalOrganization('sub.example.com');
+    expect(orgBySecondary.Success).toBe(true);
+    expect(orgBySecondary.Data?.ExternalOrganizationID).toBe('example.com');
+
+    const orgByPrimary = await provider.GetExternalOrganization('example.com');
+    expect(orgByPrimary.Success).toBe(true);
+    expect(orgByPrimary.Data?.ExternalOrganizationID).toBe('example.com');
+
+    // 4. Foreign tenants are still refused consistently by both methods
+    const listForeign = await provider.ListDomains('foreign.org');
+    expect(listForeign.Success).toBe(false);
+    expect(listForeign.ErrorCode).toBe('NOT_FOUND');
+
+    fetchSpy.mockResolvedValueOnce(jsonResponse(customerPayload, 200));
+    const orgForeign = await provider.GetExternalOrganization('foreign.org');
+    expect(orgForeign.Success).toBe(false);
+    expect(orgForeign.ErrorCode).toBe('NOT_FOUND');
+  });
+
+  it('rejects public and trailing-dot domains before HTTP and retries once on 401 with service-account tokens', async () => {
+    const { privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+    });
+
+    const provider = new GoogleWorkspaceDirectoryProvider({
+      Name: 'google-sa-retry',
+      Type: 'google',
+      serviceAccountEmail: 'dir-sa@my-project.iam.gserviceaccount.com',
+      serviceAccountPrivateKey: privateKey,
+      delegatedAdminEmail: 'admin@acme.org',
+      hostedDomain: 'acme.org',
+    });
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    for (const badDomain of ['gmail.com', 'yahoo.com', 'acme.org.']) {
+      const res = await provider.AddDomain({ ExternalOrganizationID: 'acme.org', Domain: badDomain });
+      expect(res.Success, `AddDomain(${badDomain})`).toBe(false);
+      expect(res.ErrorCode).toBe('INVALID_INPUT');
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // 401 triggers single token invalidation + re-exchange + retry
+    fetchSpy
+      .mockResolvedValueOnce(jsonResponse({ access_token: 'g_tok_1', expires_in: 3600 }, 200))
+      .mockResolvedValueOnce(jsonResponse({ error: { message: 'Invalid Credentials' } }, 401))
+      .mockResolvedValueOnce(jsonResponse({ access_token: 'g_tok_2', expires_in: 3600 }, 200))
+      .mockResolvedValueOnce(jsonResponse({ domains: [{ domainName: 'acme.org', verified: true }] }, 200));
+
+    const res = await provider.ListDomains('acme.org');
+    expect(res.Success).toBe(true);
+    expect(res.Data).toEqual([{ ID: 'acme.org', Domain: 'acme.org', State: 'verified' }]);
+    expect(fetchSpy.mock.calls.filter((c) => String(c[0]) === 'https://oauth2.googleapis.com/token')).toHaveLength(2);
+    const retryHeaders = fetchSpy.mock.calls[3][1]?.headers as Record<string, string>;
+    expect(retryHeaders.Authorization).toBe('Bearer g_tok_2');
   });
 });

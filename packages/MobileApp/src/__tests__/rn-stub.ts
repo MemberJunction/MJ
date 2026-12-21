@@ -23,3 +23,9 @@ export const Platform = {
     select: <T>(options: { ios?: T; android?: T; default?: T }): T | undefined =>
         options.ios ?? options.default ?? options.android,
 };
+export const useColorScheme = vi.fn(() => 'light' as 'light' | 'dark' | null);
+export const useWindowDimensions = vi.fn(() => ({ width: 390, height: 844, scale: 3, fontScale: 1 }));
+export const AppState = {
+    currentState: 'active' as const,
+    addEventListener: vi.fn(() => ({ remove: vi.fn() })),
+};

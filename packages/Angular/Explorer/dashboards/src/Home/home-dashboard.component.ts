@@ -25,6 +25,8 @@ import type {
   DashboardProperty,
   DashboardViewerComponent,
   DashboardWire,
+  OpenApplicationNavRequest,
+  OpenNavItemNavRequest,
   PanelConfig,
   PanelInteractionEvent,
   ResolvedCardGridLayout,
@@ -33,6 +35,9 @@ import type {
 import { UserAppConfigComponent } from '@memberjunction/ng-explorer-settings/user-settings.module';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
+import { CanEditDashboardSections, IsDashboardSectionVisible } from '../DashboardEditor/dashboard-section-access';
+import { BuildDashboardSectionTools } from '../DashboardEditor/dashboard-section-tools';
+import type { DashboardSectionHost, DashboardSectionTool } from '../DashboardEditor/dashboard-section-tools';
 import type { DashboardEditorComponent } from '../DashboardEditor/dashboard-editor.component';
 import type { ConfirmResetOverridesEvent, DashboardLayerBarComponent } from '../DashboardEditor/dashboard-layer-bar.component';
 import {
@@ -72,6 +77,7 @@ import {
 } from '../shared/part-gallery-helpers';
 import { ActionPinConfigResult } from './action-pin-config-dialog.component';
 import { ActionPinRunResult } from './action-pin-runner-dialog.component';
+import { FindHomeApp } from './home-app-lookup';
 import { BuildHomeAgentContext, BuildHomeNotFoundError, ResolveNamedRecord, NamedRecord, RecentItemSummary } from './home-agent-context';
 import {
   AddHomeCardGridPart,
@@ -501,6 +507,8 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   public FilteredWidgetCatalogItems: HomeWidgetCatalogItem[] = [];
   public HomeDataViewItems: PartGalleryBuiltInPartItem[] = [];
   public FilteredHomeDataViewItems: PartGalleryBuiltInPartItem[] = [];
+  /** WidgetIds currently placed on Home's active personal layer (bound to `<mj-widget-namespace-browser>`). */
+  public HomeAddedWidgetIds: string[] = [];
 
   // Core Home unified Part Configuration & Properties/Wires dialog state
   public HomePartDialogMode: DashboardPartDialogMode | null = null;
@@ -839,25 +847,88 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     // can invoke against the Home surface. Ongoing re-emits happen in the subscriptions
     // above (apps, notifications, recents, pins).
     this.publishAgentContext();
-    this.registerAgentClientTools();
+    this.toolsReady = true;
+    this.refreshSectionTools(true);
+    this.navigationService.ResourceReattached$?.pipe(takeUntil(this.destroy$)).subscribe(resource => {
+      if (resource === this) this.OnHomeDashboardLayoutReady();
+    });
   }
 
   // ========================================
   // AI AGENT CONTEXT & CLIENT TOOLS
   // ========================================
   //
-  // 🚨 SAFETY BOUNDARY: the Home dashboard exposes ONLY navigation / discovery /
-  // panel-toggle operations to the agent. No pin create, no pin delete, no pin
-  // rename, no group mutation, no reordering, and no dashboard create, rename,
-  // edit, save or delete — those are user-confirm-driven or destructive and stay
-  // in the UI. Home registers no dashboard edit tools for the dashboard it shows
-  // (those are on the dashboard tab). Every tool below maps to the exact same
-  // component method a user click would call (OpenApp→OnAppClick, OpenPin→openPin,
-  // which a pin click calls, SwitchHomeDashboard→OpenDashboardInHome / GoHome,
-  // which a switcher pick calls, search→AddPanel search field, panel/sidebar/
-  // edit-mode toggles). Leaving a dashboard with unsaved changes asks the user
-  // first, as it does for a click. Handlers are tolerant: they never throw,
-  // returning { Success, Data?, ErrorMessage? }.
+  // Only visible metadata dashboards can opt into draft section edits. The synthetic Home
+  // layout, pin changes, saving and deletion remain under the user's control.
+  private toolsReady = false;
+  private registeredSections?: readonly DashboardSectionTool[];
+  private homeSectionHost?: DashboardSectionHost;
+  private homeSectionTools?: readonly DashboardSectionTool[];
+
+  /** Bind after the viewer has loaded the selected dashboard, never to the outgoing layout. */
+  public OnHomeDashboardLayoutReady(): void {
+    queueMicrotask(() => {
+      if (!this.toolsReady) return;
+      this.refreshSectionTools();
+    });
+  }
+
+  private refreshSectionTools(initial = false): void {
+    if (!this.toolsReady) return;
+    const sections = this.ShowDashboardView ? this.dashboardEditor?.SectionTools : this.inPlaceSectionTools();
+    if (!initial && this.registeredSections === sections) return;
+    this.registeredSections = sections;
+    this.registerAgentClientTools();
+  }
+
+  private inPlaceSectionTools(): readonly DashboardSectionTool[] | undefined {
+    const dashboard = this.CurrentDashboard;
+    const viewer = this.homeCardGridViewer;
+    if (!dashboard || !viewer || viewer.Dashboard !== dashboard || !this.IsSelectedHomeDashboardCardGrid) return;
+    const host = this.homeSectionHost ??= this.createSectionHost(dashboard, viewer);
+    if (!host.Read()) return;
+    return this.homeSectionTools ??= BuildDashboardSectionTools(host);
+  }
+
+  /** Home edits Org Default only. Bind to this viewer, dashboard, provider and signed-in user. */
+  private createSectionHost(dashboard: MJDashboardEntity, viewer: DashboardViewerComponent): DashboardSectionHost {
+    const provider = this.ProviderToUse;
+    const userID = provider.CurrentUser?.ID;
+    const host: DashboardSectionHost = {
+      Read: () => {
+        if (!this.toolsReady || this.homeSectionHost !== host || this.navigationService.IsResourceDetached?.(this) ||
+            !this.ShowCardGridView || !this.IsSelectedHomeDashboardCardGrid || this.CurrentDashboard !== dashboard ||
+            this.homeCardGridViewer !== viewer || viewer.Dashboard !== dashboard || viewer.isLoading || viewer.AutoSave ||
+            this.IsSavingSelectedHomeDashboard || dashboard.IsLoading || dashboard.IsSaving || !this.CanEditCurrentHomeDashboard ||
+            this.ProviderToUse !== provider || !userID || !UUIDsEqual(provider.CurrentUser?.ID, userID) ||
+            !CanEditDashboardSections(provider, dashboard) || !IsDashboardSectionVisible(this.hostElement.nativeElement)) return null;
+
+        const saved = FindDashboard(DashboardEngine.Instance.Dashboards, dashboard.ID);
+        if (!saved || saved.Type !== 'Config' || viewer.HasNewerSavedLayout(saved) || !viewer.getConfig()?.cardGrid) return null;
+        const grid = this.activeSelectedDashboardCardGridConfig();
+        return grid ? {
+          DashboardID: dashboard.ID, Name: dashboard.Name, Target: 'global', RoleID: null,
+          CardGrid: grid, Editing: this.IsEditingSelectedHomeDashboard,
+        } : null;
+      },
+      BeginEdit: () => {
+        if (!host.Read()) return false;
+        this.StartEditingSelectedHomeDashboard();
+        return !!host.Read()?.Editing;
+      },
+      Catalog: async () => {
+        const draft = this.selectedDashboardDraftCardGrid;
+        if (!host.Read()) return [];
+        const widgets = await DiscoverPluggableWidgets(provider, 'dashboard');
+        return draft === this.selectedDashboardDraftCardGrid && host.Read() ? widgets : [];
+      },
+      Commit: grid => {
+        if (!host.Read()?.Editing) throw new Error('Dashboard draft unavailable.');
+        this.commitSelectedDashboardCardGridDraft(grid);
+      },
+    };
+    return host;
+  }
 
   /**
    * Publish the current Home dashboard state to the AI agent via NavigationService.
@@ -887,6 +958,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       PinnedDashboardNames: this.PinnedDashboards.map(d => d.Name),
     });
     this.navigationService.SetAgentContext(this, context);
+    this.refreshSectionTools();
   }
 
   /** Structured recent-item summaries (display name + resource type) for the agent context. */
@@ -899,9 +971,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
 
   /**
    * Register the client tools the AI agent can invoke against the Home dashboard.
-   * All are navigation / discovery / panel-toggle operations (see SAFETY BOUNDARY
-   * above). Each handler delegates to the same component method a user interaction
-   * would call and returns a tolerant result.
+   * Keep the navigation tools when the selected dashboard contributes section tools.
    *
    * Tools:
    * - OpenApp: switch to an application by name (exact or partial match).
@@ -986,6 +1056,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
         ParameterSchema: { type: 'object', properties: { dashboard: { type: 'string' } }, required: ['dashboard'] },
         Handler: async (params: Record<string, unknown>) => this.toolSwitchHomeDashboard(params),
       },
+      ...(this.registeredSections ?? []),
     ]);
   }
 
@@ -1161,6 +1232,8 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   }
 
   ngOnDestroy(): void {
+    this.toolsReady = false;
+    this.homeSectionHost = undefined;
     super.ngOnDestroy();
     this.destroy$.next();
     this.destroy$.complete();
@@ -1475,11 +1548,13 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   }
 
   /**
-   * Follows a link from a panel of the dashboard Home shows: a record, a dashboard or a query, as the
-   * dashboard tab does. Other link types are only logged.
+   * Follows a link from a panel of the dashboard Home shows: a record, a dashboard, a query, an app or a nav
+   * item of an app, as the dashboard tab does. Other link types are only logged.
    */
   public OnDashboardNavigationRequested(event: DashboardNavRequestEvent): void {
     const request = event.request;
+    // Read before the switch: every known type is handled, so `request` is `never` in the default branch.
+    const requestType: string = request.type;
     switch (request.type) {
       case 'OpenEntityRecord': {
         const key = CompositeKey.FromURLSegment(this.ProviderToUse.EntityByName(request.entityName), request.recordId);
@@ -1492,8 +1567,38 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       case 'OpenQuery':
         this.navigationService.OpenQuery(request.queryId, 'Query');
         break;
+      case 'OpenApplication':
+      case 'OpenNavItem':
+        this.openAppNavRequest(request);
+        break;
       default:
-        console.warn(`[Home] A dashboard panel asked for a link type that Home does not open: ${request.type}`);
+        console.warn(`[Home] A dashboard panel asked for a link type that Home does not open: ${requestType}`);
+    }
+  }
+
+  /**
+   * Opens an app, or a nav item of an app, that a Home widget asked for — from the Card Grid or from a
+   * panel of a custom Home dashboard alike. The app is matched by ID or by name, case-insensitively, so a
+   * seeded pin's `appName: 'chat'` still opens the `Chat` app; a moved nav item or retired app is
+   * redirected to its new home.
+   */
+  private openAppNavRequest(request: OpenApplicationNavRequest | OpenNavItemNavRequest): void {
+    const apps = this.appManager.GetAllApps();
+    if (request.type === 'OpenApplication') {
+      // applicationId may hold the app's ID or its name.
+      const app = FindHomeApp(apps, request.applicationId, request.applicationId);
+      void this.navigationService.SwitchToApp(app?.ID ?? request.applicationId, request.resourceName);
+      return;
+    }
+    if (!request.appName) {
+      console.warn(`[Home] A widget asked for nav item "${request.navItemName}" without naming its app`);
+      return;
+    }
+    const app = FindHomeApp(apps, request.appName);
+    if (app) {
+      void this.navigationService.SwitchToApp(app.ID, request.navItemName, request.queryParams);
+    } else if (!this.openMovedOrRetiredNavItem(request.appName, request.navItemName, request.queryParams)) {
+      console.warn(`[Home] A widget asked for app "${request.appName}", which was not found`);
     }
   }
 
@@ -1610,6 +1715,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     } finally {
       this.IsSavingSelectedHomeDashboard = false;
       SafeDetectChanges(this.cdr);
+      this.refreshSectionTools();
     }
   }
 
@@ -2160,6 +2266,16 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     await this.RemoveUserAddedWidget(targetId);
   }
 
+  /** Removes a widget by its `WidgetDiscoveryMetadata` when clicked in `<mj-widget-namespace-browser>`. */
+  public async RemoveWidgetByMetadataFromCatalog(widget: WidgetDiscoveryMetadata): Promise<void> {
+    const match = this.WidgetCatalogItems.find(
+      item => item.Metadata.WidgetId.toLowerCase() === widget.WidgetId.toLowerCase(),
+    );
+    if (match) {
+      await this.RemoveWidgetFromCatalog(match);
+    }
+  }
+
   /** Moves an unlocked Core Home Card Grid placement up or down and persists to `MJ: Dashboard User States`. */
   public MoveCardGridPlacement(placementId: string, direction: 'up' | 'down'): void {
     const activeConfig = this.HomeCardGridValidation?.Valid
@@ -2389,20 +2505,9 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
         this.navigationService.OpenQuery(request.queryId, 'Query');
         break;
       case 'OpenApplication':
-        void this.navigationService.SwitchToApp(request.applicationId, request.resourceName);
+      case 'OpenNavItem':
+        this.openAppNavRequest(request);
         break;
-      case 'OpenNavItem': {
-        const apps = this.appManager.GetAllApps();
-        const app = request.appName
-          ? apps.find(a => a.Name === request.appName)
-          : undefined;
-        if (app) {
-          void this.navigationService.SwitchToApp(app.ID, request.navItemName, request.queryParams);
-        } else if (request.appName) {
-          this.openMovedOrRetiredNavItem(request.appName, request.navItemName, request.queryParams);
-        }
-        break;
-      }
     }
   }
 
@@ -2664,6 +2769,9 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       this.DiscoveredHomeWidgets,
       this.HomeCardGridOverrides,
     );
+    this.HomeAddedWidgetIds = this.WidgetCatalogItems
+      .filter(item => item.IsAdded)
+      .map(item => item.Metadata.WidgetId);
     this.applyHomeGalleryFilters();
   }
 
@@ -2841,6 +2949,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
 
   /** The editor has shown a dashboard. Its title gets focus when Home asked for that (see focusTitleOnLoad). */
   public OnDashboardViewLoaded(dashboard: MJDashboardEntity): void {
+    this.OnHomeDashboardLayoutReady();
     if (this.focusTitleOnLoad && UUIDsEqual(dashboard.ID, this.focusTitleOnLoad)) {
       this.focusTitleOnLoad = null;
       this.focusInHome(DASHBOARD_TITLE_SELECTOR);
@@ -2973,6 +3082,8 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
    */
   private setCurrentDashboard(dashboard: MJDashboardEntity | null, startInEditMode: boolean): void {
     if (UUIDsEqual(dashboard?.ID, this.CurrentDashboardId)) return;
+    this.homeSectionHost = undefined;
+    this.homeSectionTools = undefined;
     this.CurrentDashboard = dashboard;
     this.CurrentDashboardId = dashboard?.ID ?? null;
     this.DashboardStartsInEditMode = dashboard !== null && startInEditMode;
@@ -3188,7 +3299,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       const navItemName = pin.Configuration['navItemName'] as string;
       if (!appName || !navItemName) continue;
 
-      const app = this.appManager.GetAllApps().find(a => a.Name === appName);
+      const app = FindHomeApp(this.appManager.GetAllApps(), appName, pin.ApplicationID);
       if (!app) continue;
 
       const navItems = await app.GetNavItems();
@@ -3297,7 +3408,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
         return true;
       }
       case 'Custom':
-        return this.openAppPagePin(config);
+        return this.openAppPagePin(pin);
       case 'Actions': {
         const actionId = config['actionId'] as string;
         if (!actionId) {
@@ -3315,25 +3426,28 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     }
   }
 
-  /** Opens an app page pin (a Custom pin): a nav item of an app, found by the app's name (with retired-app redirect fallback). Returns false when the pin is broken. */
-  private openAppPagePin(config: Record<string, unknown>): boolean {
-    // Custom resources are nav items within apps — always use app name, never ID
+  /**
+   * Opens an app page pin (a Custom pin): a nav item of an app, found by the pin's app ID or, case-insensitively,
+   * its app name (with moved/retired-app redirect fallback). Returns false when the pin is broken.
+   */
+  private openAppPagePin(pin: HomeAppPinnedItem): boolean {
+    const config = pin.Configuration;
     const navItemName = config['navItemName'] as string;
-    const appName = config['appName'] as string;
+    const appName = (config['appName'] as string | undefined) || pin.ApplicationName;
     const queryParams = config['queryParams'] as Record<string, string> | undefined;
-    if (!appName) {
+    if (!appName && !pin.ApplicationID) {
       console.warn('[Pin Click] Custom pin missing appName', config);
       return false;
     }
     const apps = this.appManager.GetAllApps();
-    const app = apps.find(a => a.Name === appName);
+    const app = FindHomeApp(apps, appName, pin.ApplicationID);
     if (app) {
       // SwitchToApp gets the query params, so the target tab has them when it activates, before a cached resource
       // component reattaches: the page opens on the state the pin names.
       void this.navigationService.SwitchToApp(app.ID, navItemName, queryParams);
       return true;
     }
-    if (this.openMovedOrRetiredNavItem(appName, navItemName, queryParams)) {
+    if (appName && this.openMovedOrRetiredNavItem(appName, navItemName, queryParams)) {
       return true;
     }
     console.warn(`[Pin Click] Custom pin: app "${appName}" not found`, config);
@@ -3614,7 +3728,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   private getAppIcon(pin: HomeAppPinnedItem): string | undefined {
     const appName = pin.ApplicationName || pin.Configuration['appName'] as string;
     if (!appName) return undefined;
-    const app = this.appManager.GetAllApps().find(a => a.Name === appName);
+    const app = FindHomeApp(this.appManager.GetAllApps(), appName, pin.ApplicationID);
     return app?.Icon || undefined;
   }
 
@@ -3628,14 +3742,16 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     if (!appName || !navItemName) return undefined;
 
     // Check the pre-computed display data first (fast)
-    const appData = this.AppsDisplayData.find(d => d.app.Name === appName);
+    const app = FindHomeApp(this.AppsDisplayData.map(d => d.app), appName, pin.ApplicationID);
+    const appData = app ? this.AppsDisplayData.find(d => d.app === app) : undefined;
     if (appData) {
       const navItem = appData.navItemsPreview.find(ni => ni.Label === navItemName);
       if (navItem) return navItem.Icon;
     }
 
     // Fall back to AvailableApps data (if Add Panel was loaded)
-    const panelApp = this.AvailableApps.find(a => a.appName === appName);
+    const wantedName = (app?.Name ?? appName).trim().toLowerCase();
+    const panelApp = this.AvailableApps.find(a => a.appName.trim().toLowerCase() === wantedName);
     if (panelApp) {
       const ni = panelApp.navItems.find(n => n.label === navItemName);
       if (ni) return ni.icon;

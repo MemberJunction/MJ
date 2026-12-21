@@ -287,17 +287,17 @@ export const CommunicationChecks: NamedCheck[] = [
         Fn: async (ctx: IntegrationCheckContext) => {
             interface ChannelResolverCapable {
                 resolveDeliveryChannels(
-                    params: { forceDeliveryChannels?: { inApp: boolean; email: boolean; sms: boolean } },
+                    params: { forceDeliveryChannels?: { inApp: boolean; email: boolean; sms: boolean; messaging?: boolean; push?: boolean; desktopOS?: boolean } },
                     prefs: MJUserNotificationPreferenceEntity | null,
                     type: MJUserNotificationTypeEntity,
-                ): { inApp: boolean; email: boolean; sms: boolean };
+                ): { inApp: boolean; email: boolean; sms: boolean; messaging: boolean; push: boolean; desktopOS: boolean };
             }
             const engine = NotificationEngine.Instance as unknown as ChannelResolverCapable;
             Assert(typeof engine.resolveDeliveryChannels === 'function', 'CM5: NotificationEngine.resolveDeliveryChannels seam missing');
 
             const type = await ctx.Provider.GetEntityObject<MJUserNotificationTypeEntity>('MJ: User Notification Types', ctx.User);
             type.NewRecord();
-            type.DefaultInApp = true; type.DefaultEmail = false; type.DefaultSMS = false;
+            type.DefaultInApp = true; type.DefaultEmail = false; type.DefaultSMS = false; type.DefaultPush = false;
             type.AllowUserPreference = true;
             const prefs = await ctx.Provider.GetEntityObject<MJUserNotificationPreferenceEntity>('MJ: User Notification Preferences', ctx.User);
             prefs.NewRecord();
@@ -305,27 +305,29 @@ export const CommunicationChecks: NamedCheck[] = [
             // 1. force wins over EVERYTHING (even a master opt-out).
             prefs.Enabled = false;
             const forced = engine.resolveDeliveryChannels({ forceDeliveryChannels: { inApp: false, email: true, sms: true } }, prefs, type);
-            AssertEqual(JSON.stringify(forced), JSON.stringify({ inApp: false, email: true, sms: true }), 'CM5: forceDeliveryChannels bypasses prefs AND defaults');
+            AssertEqual(JSON.stringify(forced), JSON.stringify({ inApp: false, email: true, sms: true, messaging: false, push: false, desktopOS: false }), 'CM5: forceDeliveryChannels bypasses prefs AND defaults');
 
             // 2. master opt-out (Enabled=false) kills all channels.
             const optedOut = engine.resolveDeliveryChannels({}, prefs, type);
-            AssertEqual(JSON.stringify(optedOut), JSON.stringify({ inApp: false, email: false, sms: false }), 'CM5: Enabled=false is a master kill switch');
+            AssertEqual(JSON.stringify(optedOut), JSON.stringify({ inApp: false, email: false, sms: false, messaging: false, push: false, desktopOS: false }), 'CM5: Enabled=false is a master kill switch');
 
-            // 3. per-channel pref overrides the type default (email on despite DefaultEmail=false).
-            prefs.Enabled = true; prefs.EmailEnabled = true; prefs.InAppEnabled = false;
+            // 3. per-channel pref overrides the type default (email & push on despite DefaultEmail=false / DefaultPush=false).
+            prefs.Enabled = true; prefs.EmailEnabled = true; prefs.InAppEnabled = false; prefs.PushEnabled = true;
             const prefWins = engine.resolveDeliveryChannels({}, prefs, type);
             AssertEqual(prefWins.email, true, 'CM5: an explicit per-channel pref overrides the type default (email)');
             AssertEqual(prefWins.inApp, false, 'CM5: an explicit per-channel pref overrides the type default (inApp)');
+            AssertEqual(prefWins.push, true, 'CM5: an explicit per-channel pref overrides the type default (push)');
 
             // 4. AllowUserPreference=false locks channels to the TYPE defaults, prefs ignored.
             type.AllowUserPreference = false;
             const locked = engine.resolveDeliveryChannels({}, prefs, type);
-            AssertEqual(JSON.stringify(locked), JSON.stringify({ inApp: true, email: false, sms: false }), 'CM5: AllowUserPreference=false pins the type defaults');
+            AssertEqual(JSON.stringify(locked), JSON.stringify({ inApp: true, email: false, sms: false, messaging: false, push: false, desktopOS: false }), 'CM5: AllowUserPreference=false pins the type defaults');
 
-            // 5. no prefs at all → pure type defaults.
+            // 5. no prefs at all → pure type defaults (including DefaultPush).
             type.AllowUserPreference = true;
+            type.DefaultPush = true;
             const defaults = engine.resolveDeliveryChannels({}, null, type);
-            AssertEqual(JSON.stringify(defaults), JSON.stringify({ inApp: true, email: false, sms: false }), 'CM5: null prefs → type defaults');
+            AssertEqual(JSON.stringify(defaults), JSON.stringify({ inApp: true, email: false, sms: false, messaging: false, push: true, desktopOS: false }), 'CM5: null prefs → type defaults');
         }
     },
 ];

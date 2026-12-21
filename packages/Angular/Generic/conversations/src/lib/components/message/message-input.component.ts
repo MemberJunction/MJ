@@ -250,6 +250,9 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   get enablePlanMode(): boolean {
     return this.EnablePlanMode;
   } // Whether the composer shows the Plan Mode toggle. Hosts that don't expose plan-mode workflows set false.
+  /** A transient host can remove its composer while the shared voice session continues. */
+  @Input() PreserveRealtimeSessionOnDestroy = false;
+
   @Input() EnableRealtime: boolean = true;
 
   /** @deprecated Use {@link EnableRealtime}. */
@@ -1358,7 +1361,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
           this.realtimeSession?.IsActive &&
           !this.realtimeSession.SessionCreatedConversationId
         );
-    if (ownsActiveCall) {
+    if (ownsActiveCall && !this.PreserveRealtimeSessionOnDestroy) {
       void this.realtimeSession.EndRealtimeSession();
     }
   }

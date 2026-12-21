@@ -33,10 +33,14 @@ import {
     type NativeAvatarStatus,
     type NativeConnectArgs,
     type NativeConnectResult,
+    type NativeDataReceivedEvent,
     type NativeRoomAudioFrame,
     type NativeRoomParticipant,
     type NativeRoomVideoFrame,
     type NativeRoomVideoSourceEnd,
+    type NativeRpcHandler,
+    type NativeRpcRequest,
+    type NativeTextStreamEvent,
 } from '@memberjunction/ai-bridge-livekit';
 import { ReadEventLoop, type RoomAudioTelemetrySnapshot, type TelemetryRoomClient } from './room-telemetry';
 import type {
@@ -80,8 +84,15 @@ class WorkerReportedError extends Error {}
 type PendingRequest = { reject: (err: Error) => void; timer?: NodeJS.Timeout } & (
     | { kind: 'connect'; resolve: (result: NativeConnectResult) => void }
     | { kind: 'ack'; resolve: () => void }
+    | { kind: 'rpc'; resolve: (result: string) => void }
     | { kind: 'telemetry'; resolve: (snapshot: RoomAudioTelemetrySnapshot) => void }
 );
+
+/**
+ * Default RPC timeout (15 seconds) when a caller omits `responseTimeoutMs`.
+ * Bounded above typical LiveKit WebRTC data-channel round trips while preventing leaked pending promises.
+ */
+const DEFAULT_RPC_TIMEOUT_MS = 15_000;
 
 /**
  * Production implementation of {@link NativeRoomClient} that runs media processing
@@ -132,6 +143,9 @@ export class LiveKitWorkerRoomClient implements TelemetryRoomClient {
     private participantDisconnectedCallback?: (participantIdentity: string) => void;
     private disconnectedCallback?: (reason?: string) => void;
     private avatarStatusCallback?: (status: NativeAvatarStatus) => void;
+    private dataReceivedCallback?: (message: NativeDataReceivedEvent) => void;
+    private textStreamCallback?: (stream: NativeTextStreamEvent) => void;
+    private readonly rpcHandlers = new Map<string, NativeRpcHandler>();
     /**
      * The avatar stream's last init segment, copied before its buffer was transferred: a restarted worker's room client
      * gets it before the next fragment, which it could not decode without it.
@@ -234,6 +248,7 @@ export class LiveKitWorkerRoomClient implements TelemetryRoomClient {
                 const req = this.take(msg.id);
                 if (req?.kind === 'connect') {
                     this.isConnected = true;
+                    this.replayRpcRegistrations();
                     req.resolve(msg.result);
                 }
                 break;
@@ -245,6 +260,22 @@ export class LiveKitWorkerRoomClient implements TelemetryRoomClient {
                 }
                 break;
             }
+            case 'rpcResult': {
+                const req = this.take(msg.id);
+                if (req?.kind === 'rpc') {
+                    req.resolve(msg.result);
+                }
+                break;
+            }
+            case 'rpcRequest':
+                void this.handleIncomingRpcRequest(msg.request);
+                break;
+            case 'dataReceived':
+                this.dataReceivedCallback?.(msg.message);
+                break;
+            case 'textStream':
+                this.textStreamCallback?.(msg.stream);
+                break;
             case 'commandError':
                 this.take(msg.id)?.reject(new WorkerReportedError(msg.error));
                 break;
@@ -542,6 +573,11 @@ export class LiveKitWorkerRoomClient implements TelemetryRoomClient {
             const cb = this.disconnectedCallback;
             fallback.onDisconnected((reason) => cb(reason ?? 'room disconnected'));
         }
+        if (this.dataReceivedCallback) fallback.onDataReceived?.(this.dataReceivedCallback);
+        if (this.textStreamCallback) fallback.onTextStream?.(this.textStreamCallback);
+        for (const [method, handler] of this.rpcHandlers) {
+            fallback.registerRpcMethod?.(method, handler);
+        }
         return fallback.connect(args);
     }
 
@@ -660,9 +696,9 @@ export class LiveKitWorkerRoomClient implements TelemetryRoomClient {
         return Array.from(this.participants.values());
     }
 
-    public async publishData(text: string): Promise<void> {
+    public async publishData(text: string, topic?: string): Promise<void> {
         if (this.fallback) {
-            return this.fallback.publishData(text);
+            return this.fallback.publishData(text, topic);
         }
         const worker = this.worker;
         if (!worker || !this.isConnected) {
@@ -670,8 +706,178 @@ export class LiveKitWorkerRoomClient implements TelemetryRoomClient {
         }
         return new Promise<void>((resolve, reject) => {
             const id = this.register({ kind: 'ack', resolve, reject }, this.disconnectTimeoutMs);
-            worker.postMessage({ type: 'publishData', id, text });
+            worker.postMessage({ type: 'publishData', id, text, topic });
         });
+    }
+
+    /** Sends a one-shot text stream (`sendText`) across the media worker boundary. */
+    public async sendText(text: string, topic?: string, attributes?: Record<string, string>): Promise<void> {
+        if (this.fallback) {
+            return this.fallback.sendText?.(text, topic, attributes);
+        }
+        const worker = this.worker;
+        if (!worker || !this.isConnected) {
+            return;
+        }
+        return new Promise<void>((resolve, reject) => {
+            const id = this.register({ kind: 'ack', resolve, reject }, this.disconnectTimeoutMs);
+            worker.postMessage({ type: 'sendText', id, text, topic, attributes });
+        });
+    }
+
+    /** Updates the bot participant's own attributes (`lk.agent.state`, etc.) through the worker. */
+    public async setAttributes(attributes: Record<string, string>): Promise<void> {
+        if (this.fallback) {
+            return this.fallback.setAttributes?.(attributes);
+        }
+        const worker = this.worker;
+        if (!worker || !this.isConnected) {
+            return;
+        }
+        return new Promise<void>((resolve, reject) => {
+            const id = this.register({ kind: 'ack', resolve, reject }, this.disconnectTimeoutMs);
+            worker.postMessage({ type: 'setAttributes', id, attributes });
+        });
+    }
+
+    /** Registers the handler for inbound data-channel packets. */
+    public onDataReceived(cb: (message: NativeDataReceivedEvent) => void): void {
+        this.dataReceivedCallback = cb;
+        this.fallback?.onDataReceived?.(cb);
+    }
+
+    /** Registers the handler for inbound completed text streams. */
+    public onTextStream(cb: (stream: NativeTextStreamEvent) => void): void {
+        this.textStreamCallback = cb;
+        this.fallback?.onTextStream?.(cb);
+    }
+
+    /** Registers an incoming RPC method handler executed on the main thread via worker->main forwarding. */
+    public registerRpcMethod(method: string, handler: NativeRpcHandler): void {
+        this.rpcHandlers.set(method, handler);
+        if (this.fallback) {
+            this.fallback.registerRpcMethod?.(method, handler);
+            return;
+        }
+        const worker = this.worker;
+        if (!worker || !this.isConnected) {
+            return;
+        }
+        const id = this.register(
+            {
+                kind: 'ack',
+                resolve: () => undefined,
+                reject: () => undefined,
+            },
+            this.disconnectTimeoutMs,
+        );
+        worker.postMessage({ type: 'registerRpcMethod', id, method });
+    }
+
+    /** Unregisters an incoming RPC method handler. */
+    public unregisterRpcMethod(method: string): void {
+        this.rpcHandlers.delete(method);
+        if (this.fallback) {
+            this.fallback.unregisterRpcMethod?.(method);
+            return;
+        }
+        const worker = this.worker;
+        if (!worker || !this.isConnected) {
+            return;
+        }
+        const id = this.register(
+            {
+                kind: 'ack',
+                resolve: () => undefined,
+                reject: () => undefined,
+            },
+            this.disconnectTimeoutMs,
+        );
+        worker.postMessage({ type: 'unregisterRpcMethod', id, method });
+    }
+
+    /** Invokes an RPC method on a remote participant, forwarding through the media worker with timeout tracking. */
+    public async performRpc(
+        destinationIdentity: string,
+        method: string,
+        payload: string,
+        responseTimeoutMs?: number,
+    ): Promise<string> {
+        if (this.fallback) {
+            if (!this.fallback.performRpc) {
+                throw new Error('LiveKitWorkerRoomClient fallback does not implement performRpc.');
+            }
+            return this.fallback.performRpc(destinationIdentity, method, payload, responseTimeoutMs);
+        }
+        const worker = this.worker;
+        if (!worker || !this.isConnected) {
+            throw new Error('LiveKitWorkerRoomClient.performRpc: not connected.');
+        }
+        const effectiveTimeoutMs = responseTimeoutMs && responseTimeoutMs > 0 ? responseTimeoutMs : DEFAULT_RPC_TIMEOUT_MS;
+        return new Promise<string>((resolve, reject) => {
+            const id = this.register({ kind: 'rpc', resolve, reject }, effectiveTimeoutMs);
+            worker.postMessage({
+                type: 'performRpc',
+                id,
+                destinationIdentity,
+                method,
+                payload,
+                responseTimeoutMs: effectiveTimeoutMs,
+            });
+        });
+    }
+
+    private replayRpcRegistrations(): void {
+        const worker = this.worker;
+        if (!worker) {
+            return;
+        }
+        for (const method of this.rpcHandlers.keys()) {
+            const id = this.register(
+                {
+                    kind: 'ack',
+                    resolve: () => undefined,
+                    reject: () => undefined,
+                },
+                this.disconnectTimeoutMs,
+            );
+            worker.postMessage({ type: 'registerRpcMethod', id, method });
+        }
+    }
+
+    private async handleIncomingRpcRequest(request: NativeRpcRequest): Promise<void> {
+        const worker = this.worker;
+        if (!worker) {
+            return;
+        }
+        const handler = this.rpcHandlers.get(request.method);
+        if (!handler) {
+            worker.postMessage({
+                type: 'rpcResponse',
+                requestId: request.requestId,
+                error: `RPC method "${request.method}" is not registered.`,
+            });
+            return;
+        }
+        try {
+            const result = await handler(request);
+            if (this.worker === worker) {
+                worker.postMessage({
+                    type: 'rpcResponse',
+                    requestId: request.requestId,
+                    result,
+                });
+            }
+        } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            if (this.worker === worker) {
+                worker.postMessage({
+                    type: 'rpcResponse',
+                    requestId: request.requestId,
+                    error: message,
+                });
+            }
+        }
     }
 
     /**
@@ -725,12 +931,18 @@ export class LiveKitWorkerRoomClient implements TelemetryRoomClient {
             return;
         }
         this.telemetryTimer = setInterval(() => {
-            this.RefreshTelemetry().catch((err: unknown) => {
-                // Telemetry is best-effort: a missed poll (worker restarting) just leaves the last snapshot in place.
-                LogStatus(`[LiveKitWorkerRoomClient] telemetry poll skipped: ${err instanceof Error ? err.message : String(err)}`);
-            });
+            void this.refreshTelemetrySafe();
         }, this.telemetryPollMs);
         this.telemetryTimer.unref?.();
+    }
+
+    private async refreshTelemetrySafe(): Promise<void> {
+        try {
+            await this.RefreshTelemetry();
+        } catch (err) {
+            // Telemetry is best-effort: a missed poll (worker restarting) just leaves the last snapshot in place.
+            LogStatus(`[LiveKitWorkerRoomClient] telemetry poll skipped: ${err instanceof Error ? err.message : String(err)}`);
+        }
     }
 
     private stopTelemetryPolling(): void {

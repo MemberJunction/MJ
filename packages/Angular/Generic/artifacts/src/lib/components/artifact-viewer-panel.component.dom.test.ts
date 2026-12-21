@@ -13,6 +13,7 @@ import type { ArtifactExportOption, ArtifactNavigationAnchor, ArtifactSelectionA
 import type { InteractiveFormApplyResult } from '../services/interactive-form-apply.service';
 import { DocumentCollaborationService, type LivingReportScheduleSummary } from '../services/document-collaboration.service';
 import { ArtifactVersionCompareComponent } from './version-diff/artifact-version-compare.component';
+import { ArtifactTransferDialogComponent } from './office-transfer/artifact-transfer-dialog.component';
 import { OpenHtmlInSandboxedWindow, SanitizeHtmlForSandboxedFrame } from '../utils/html-sandbox.util';
 
 /**
@@ -52,7 +53,7 @@ function stubEntity<T extends object>(fields: Partial<T>): T {
   return Object.assign(Object.create(null) as T, fields);
 }
 
-const CHILDREN = [FormsModule, PluginViewerStub, CodeEditorStub, MarkdownStub, StubEmptyStateComponent, ArtifactVersionCompareComponent, MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective];
+const CHILDREN = [FormsModule, PluginViewerStub, CodeEditorStub, MarkdownStub, StubEmptyStateComponent, ArtifactVersionCompareComponent, ArtifactTransferDialogComponent, MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective];
 const ARTIFACT = stubEntity<MJArtifactEntity>({ Name: 'Q3 Report', Description: 'Quarterly numbers' });
 const VERSION = stubEntity<MJArtifactVersionEntity>({ ID: 'v1', VersionNumber: 2 });
 

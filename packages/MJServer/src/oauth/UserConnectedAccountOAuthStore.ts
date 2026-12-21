@@ -48,6 +48,7 @@ import {
     OAUTH_REPLAY_STORE_KEY,
 } from './connectedAccountCatalog.js';
 import { ConnectedAccountOAuthError } from './UserConnectedAccountOAuthHelpers.js';
+import { IsUniqueConstraintError } from '../generic/uniqueConstraint.js';
 
 export * from './connectedAccountCatalog.js';
 
@@ -149,18 +150,6 @@ const RESERVED_TOKEN_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
     'id_token',
     'scope',
 ]);
-
-/**
- * True when an error THROWN out of a save reads as a unique-key violation. A save that returns
- * false reports a violation through `LatestResult.ConstraintViolation` instead (see
- * `IsUniqueViolation`), because the provider gives `LatestResult` a caller-facing sentence, not the
- * driver's text. A thrown error never went through that rewrite, so its text is matched here.
- */
-function isUniqueConstraintError(message: string): boolean {
-    return /unique key|unique constraint|duplicate key|cannot insert duplicate|duplicate entry|2627|2601|23505/i.test(
-        message
-    );
-}
 
 /**
  * Default database-backed store reading `MJ: User Connected Account Types` dynamically and
@@ -636,7 +625,7 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
                 throw err;
             }
             const msg = err instanceof Error ? err.message : String(err);
-            if (initialWasSaved || !isUniqueConstraintError(msg)) {
+            if (initialWasSaved || !IsUniqueConstraintError(msg)) {
                 throw err;
             }
         }
@@ -828,7 +817,7 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
             }
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            if (initial.isExisting || !isUniqueConstraintError(msg)) {
+            if (initial.isExisting || !IsUniqueConstraintError(msg)) {
                 throw err;
             }
         }

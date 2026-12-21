@@ -1,4 +1,4 @@
-import { UserInfo } from "@memberjunction/core";
+import { IMetadataProvider, UserInfo } from "@memberjunction/core";
 import { MJCredentialEntity } from "@memberjunction/core-entities";
 import { CredentialExpirationPolicy, CredentialExpirationStatus } from "./expiration";
 
@@ -137,6 +137,26 @@ export interface StoreCredentialOptions {
      * Optional: Expiration date.
      */
     expiresAt?: Date;
+
+    /**
+     * Optional: Provider whose entity transaction the save joins. Default: the engine's provider.
+     * With a provider, the engine does not refresh its cache inside the call.
+     */
+    provider?: IMetadataProvider;
+}
+
+/**
+ * Options for updating a credential.
+ */
+export interface UpdateCredentialOptions {
+    /**
+     * Provider whose entity transaction the update joins. Default: the engine's provider.
+     * With a provider, the engine does not refresh its cache inside the call.
+     */
+    provider?: IMetadataProvider;
+
+    /** New credential name. Default: the name does not change. */
+    name?: string;
 }
 
 /**

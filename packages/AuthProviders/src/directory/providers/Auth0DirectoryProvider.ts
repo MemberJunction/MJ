@@ -16,7 +16,6 @@ import {
   BaseIdentityDirectoryProvider,
   type DirectoryHttpResponse,
   MAX_DIRECTORY_PAGINATION_PAGES,
-  TrimChar,
   ValidateHostname,
   ValidateHttpsBaseUrl,
   ValidatePathSegment,
@@ -35,11 +34,11 @@ import {
   type ProvisionIdentityUserInput,
 } from '../IIdentityDirectoryProvider.js';
 
-/** Auth0 enforces a 50-character maximum on organization `name` slugs. */
-const MAX_AUTH0_ORG_SLUG_LENGTH = 50;
-
-/** Length of the deterministic external-ID hash suffix appended to Auth0 org slugs to prevent cross-tenant collisions. */
-const AUTH0_SLUG_HASH_LENGTH = 8;
+/**
+ * Length in hex characters (128 bits) of the SHA-256 digest of `ExternalID` used to build
+ * the deterministic `org-<hash>` Auth0 organization slug (36 chars total, within Auth0's 50-char limit).
+ */
+const AUTH0_SLUG_HASH_LENGTH = 32;
 
 /** Auth0 Management API checkpoint page size (`take` max is 100 per Auth0 docs). */
 const AUTH0_MEMBERS_PAGE_SIZE = 100;
@@ -144,8 +143,10 @@ export class Auth0DirectoryProvider extends BaseIdentityDirectoryProvider {
 
   /**
    * Builds an Auth0 directory config from environment variables.
-   * Requires `AUTH0_DOMAIN` plus either `AUTH0_MGMT_API_TOKEN` or M2M client credentials
-   * (`AUTH0_MGMT_CLIENT_ID` + `AUTH0_MGMT_CLIENT_SECRET`, falling back to `AUTH0_CLIENT_ID` + `AUTH0_CLIENT_SECRET`).
+   * Requires `AUTH0_DOMAIN` plus dedicated Management API credentials: either `AUTH0_MGMT_API_TOKEN`
+   * or M2M client credentials (`AUTH0_MGMT_CLIENT_ID` + `AUTH0_MGMT_CLIENT_SECRET`).
+   * Deliberately does NOT fall back to inbound OIDC login vars (`AUTH0_CLIENT_ID`/`AUTH0_CLIENT_SECRET`)
+   * so confidential OIDC web apps without Management API grants do not silently register a broken directory provider.
    */
   public static ConfigFromEnvironment(
     env: NodeJS.ProcessEnv
@@ -156,8 +157,8 @@ export class Auth0DirectoryProvider extends BaseIdentityDirectoryProvider {
       return null;
     }
     const staticToken = env.AUTH0_MGMT_API_TOKEN?.trim();
-    const clientId = env.AUTH0_MGMT_CLIENT_ID?.trim() || env.AUTH0_CLIENT_ID?.trim();
-    const clientSecret = env.AUTH0_MGMT_CLIENT_SECRET?.trim() || env.AUTH0_CLIENT_SECRET?.trim();
+    const clientId = env.AUTH0_MGMT_CLIENT_ID?.trim();
+    const clientSecret = env.AUTH0_MGMT_CLIENT_SECRET?.trim();
     if (!staticToken && (!clientId || !clientSecret)) {
       return null;
     }
@@ -217,7 +218,7 @@ export class Auth0DirectoryProvider extends BaseIdentityDirectoryProvider {
       };
     }
 
-    const slug = this.toAuth0OrgSlug(name, externalID);
+    const slug = this.toAuth0OrgSlug(externalID);
     const existingRes = await this.requestAuth0<Auth0OrganizationPayload>(
       'GET',
       `/organizations/name/${encodeURIComponent(slug)}`
@@ -627,15 +628,16 @@ export class Auth0DirectoryProvider extends BaseIdentityDirectoryProvider {
     };
   }
 
-  private toAuth0OrgSlug(name: string, externalID: string): string {
-    const hashSuffix = createHash('sha256')
+  /**
+   * Derives a deterministic Auth0 organization `name` (slug) solely from `ExternalID`
+   * so renaming a tenant's human-readable `display_name` remains idempotent and never
+   * creates a duplicate Auth0 organization.
+   */
+  private toAuth0OrgSlug(externalID: string): string {
+    const hash = createHash('sha256')
       .update(externalID.trim().toLowerCase())
       .digest('hex')
       .slice(0, AUTH0_SLUG_HASH_LENGTH);
-    const cleaned = TrimChar(name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-'), 45); // 45 = '-'
-    const prefixMax = MAX_AUTH0_ORG_SLUG_LENGTH - AUTH0_SLUG_HASH_LENGTH - 1;
-    const rawPrefix = cleaned.length > 0 && /^[a-z0-9]/.test(cleaned) ? cleaned : 'org';
-    const prefix = TrimChar(rawPrefix.slice(0, prefixMax), 45) || 'org';
-    return `${prefix}-${hashSuffix}`;
+    return `org-${hash}`;
   }
 }

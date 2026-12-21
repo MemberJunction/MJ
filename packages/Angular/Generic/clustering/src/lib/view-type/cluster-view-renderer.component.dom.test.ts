@@ -339,6 +339,27 @@ describe('ClusterViewRendererComponent (DOM)', () => {
       expect(ParseClusterLabelCache({ fingerprint: '', labels: [] })).toBeUndefined();
     });
 
+    it('fetches vectors from the document that has a vector index, not an older one without', async () => {
+      const { gqlProvider } = stubPipeline();
+      vi.mocked(EntityDocumentAvailabilityEngine.Instance.GetActiveEntityDocumentsForEntity).mockReturnValue([
+        { ID: 'DOC-CANON', VectorIndexID: null, __mj_CreatedAt: new Date('2026-01-01T00:00:00Z') },
+        { ID: SAMPLE_DOC_ID, VectorIndexID: 'INDEX-1', __mj_CreatedAt: new Date('2026-06-01T00:00:00Z') },
+      ] as unknown as ReturnType<EntityDocumentAvailabilityEngine['GetActiveEntityDocumentsForEntity']>);
+
+      renderComponentFixture(ClusterViewRendererComponent, {
+        imports: [ClusteringModule],
+        setup: (c) => {
+          c.Provider = gqlProvider;
+          c.entity = makeClusterEntity();
+          c.config = { algorithm: 'kmeans', k: 2, nameClusters: false };
+        },
+      });
+      await flushClustering();
+
+      const requested = vi.mocked(GraphQLAIClient.prototype.FetchEntityVectors).mock.calls.map(([params]) => params.entityDocumentID);
+      expect(requested).toEqual([SAMPLE_DOC_ID]);
+    });
+
     it('Tier 1 cache hit: applies ActiveConfig.cachedLabels immutably to legend + SVG hull badges and skips RunAIPrompt', async () => {
       const { gqlProvider, runAIPromptSpy } = stubPipeline();
       const fingerprint = ComputeClusterMembershipFingerprint('kmeans', 2, SAMPLE_DOC_ID, SAMPLE_POINTS);

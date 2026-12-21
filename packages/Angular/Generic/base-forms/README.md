@@ -278,13 +278,16 @@ Every saved record form automatically provides threaded conversations and struct
 - **Per-Type Field Triggers & Badges (`<mj-form-field>`)**: Shows separate inline badges for open plain notes and pending `MJ: Field Suggestions` (or a hover trigger to start a thread), opening the anchored popover pre-filtered to that comment type. Fields with open notes or suggestions are never collapsed away as empty in read mode.
 - **Dynamic `UIDriverClass` Cards (`<mj-comment-card-driver-host>` & `FieldSuggestionCardComponent`)**: Plain comments render with the standard threaded card, whereas comment types declaring a `UIDriverClass` (such as `FieldSuggestionCardComponent`, registered via `@RegisterClass(EntitySubtypeUIDriverBase, 'FieldSuggestionCardComponent')`) render specialized cards with ghost value diffs, **Accept** (reloading the clean record into the form), **Reject**, and on-demand **Discuss**.
 - **Section & Left-Nav Rail Rollup (`<mj-collapsible-panel>`, `<mj-record-form-container>`, `FormSectionIndicators`)**: Open counts roll up into section header chips and left-nav group badges. Clicking any anchor chip in the drawer or popover expands the target group/section, scrolls the field into view, and pulses it.
-- **RLS & FLS Security + `@Mention` Notifications**: Enforces Row-Level Security and Field-Level Security across all IS-A views (`MJ: Conversations`, `MJ: Comments`, `MJ: Field Suggestions`, `MJ: Conversation Details`) and dispatches `MJ: User Notifications` on `@mention` only to users permitted to read both the record and the anchored/referenced fields.
+- **RLS & FLS Security + `Comment Mention` Notifications**: Enforces Row-Level Security and Field-Level Security across all IS-A views (`MJ: Conversations`, `MJ: Comments`, `MJ: Field Suggestions`, `MJ: Conversation Details`) and dispatches `Comment Mention` notifications via `MJ: User Notifications` on `@mention` only to users permitted to read both the record and the anchored/referenced fields, complete with deep-link anchor payloads (`conversationId`, `conversationDetailId`, `anchorType`, `anchorKey`, `suggestionId`).
+- **Unified `@User` / `@Agent` Comment Composer (`unified-comment-composer/`)**: Exports `comment-composer.component.ts`, `comment-mention-text.component.ts`, and `comment-mention-tokens.ts` for shared `@User` and `@Agent` mention authoring and rendering across record forms, MJ Docs, MJ Sheets, and MJ Slides.
 
-## Related docs
+## Related Guides
 
 - **Architecture (read first):** [/guides/FORMS_ARCHITECTURE_GUIDE.md](../../../../guides/FORMS_ARCHITECTURE_GUIDE.md)
 - **Duplicate detection, the entry-time check and merging:** [/guides/DUPLICATE_MANAGEMENT_GUIDE.md](../../../../guides/DUPLICATE_MANAGEMENT_GUIDE.md)
 - **Anchored Conversations & Record Commenting:** [/guides/ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md](../../../../guides/ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md)
+- **MJ Docs, Comments & Notes Guide:** [/guides/MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md](../../../../guides/MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md)
+- **Docs, Slides & Sheets Architecture:** [/guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md](../../../../guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md)
 - **Inject custom sections into a form:** [PANELS.md](./PANELS.md)
 - **Form chrome (rail / More / inclusion):** [Forms Architecture §7d](../../../../guides/FORMS_ARCHITECTURE_GUIDE.md#7d-form-chrome--accordion-left-nav-and-more)
 - **Pluggable toolbar actions & Record Links:** [Forms Architecture §7e–§7g](../../../../guides/FORMS_ARCHITECTURE_GUIDE.md#7e-pluggable-form-toolbar-actions-baseformtoolbaraction--registerformtoolbaraction)

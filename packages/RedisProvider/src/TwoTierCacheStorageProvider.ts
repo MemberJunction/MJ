@@ -21,6 +21,7 @@ import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     RedisLocalStorageProvider,
     ExtendedWriteOptions,
+    type ChannelMessageHandler,
 } from './RedisLocalStorageProvider.js';
 
 /**
@@ -647,6 +648,34 @@ export class TwoTierCacheStorageProvider implements ILocalStorageProvider {
 
     public OnReconciliationRequired(callback: () => void): () => void {
         return this._redis.OnReconciliationRequired(callback);
+    }
+
+    // ========================================================================
+    // Delegated message channel (no L1 involvement)
+    // ========================================================================
+
+    /**
+     * Whether the wrapped Redis provider was created with `enablePubSub`, so the channel methods
+     * below carry messages between processes. Fixed at the Redis provider's construction.
+     */
+    public get IsPubSubEnabled(): boolean {
+        return this._redis.IsPubSubEnabled;
+    }
+
+    /**
+     * Forwards to {@link RedisLocalStorageProvider.PublishMessageAndWait} unchanged: the result is
+     * the Redis receiver count (`0` while Redis is unreachable), and a rejection is passed through.
+     */
+    public async PublishMessageAndWait(channel: string, payload: string): Promise<number> {
+        return this._redis.PublishMessageAndWait(channel, payload);
+    }
+
+    /**
+     * Forwards to {@link RedisLocalStorageProvider.SubscribeToChannel} unchanged, including its
+     * rejection while Redis is unreachable. The returned function removes the Redis handler.
+     */
+    public async SubscribeToChannel(channel: string, handler: ChannelMessageHandler): Promise<() => void> {
+        return this._redis.SubscribeToChannel(channel, handler);
     }
 
     // ========================================================================

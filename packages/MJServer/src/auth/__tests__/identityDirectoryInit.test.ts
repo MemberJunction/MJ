@@ -10,12 +10,14 @@ vi.mock('../../config.js', () => ({
   },
 }));
 
-import { IdentityDirectoryProviderFactory } from '@memberjunction/auth-providers';
+import { AuthProviderFactory, IdentityDirectoryProviderFactory } from '@memberjunction/auth-providers';
+import { GetSigningKeys } from '../index.js';
 import { InitializeAuthProviders, InitializeIdentityDirectoryProviders } from '../initializeProviders.js';
 
 describe('InitializeIdentityDirectoryProviders', () => {
   afterEach(() => {
     IdentityDirectoryProviderFactory.Instance.Clear();
+    AuthProviderFactory.Instance.clear();
   });
 
   it('registers zero providers when no directory env vars are set', () => {
@@ -55,5 +57,19 @@ describe('InitializeIdentityDirectoryProviders', () => {
 
     InitializeAuthProviders({ includeDirectoryProviders: false });
     expect(IdentityDirectoryProviderFactory.Instance.GetByProviderKey('workos')).toBeDefined();
+  });
+
+  it('preserves registered directory providers when GetSigningKeys triggers lazy auth initialization', () => {
+    InitializeIdentityDirectoryProviders({ WORKOS_API_KEY: 'sk_test_1' });
+    const existing = IdentityDirectoryProviderFactory.Instance.GetByProviderKey('workos');
+    expect(existing).toBeDefined();
+
+    // Force AuthProviderFactory empty so GetSigningKeys invokes initializeAuthProviders({ includeDirectoryProviders: false })
+    AuthProviderFactory.Instance.clear();
+    const keyResolver = GetSigningKeys('https://unknown.example.com');
+    expect(() => keyResolver({ alg: 'RS256' }, () => undefined)).toThrow(/No authentication providers configured/);
+
+    // Previously registered directory provider instance must remain intact (not cleared/disposed)
+    expect(IdentityDirectoryProviderFactory.Instance.GetByProviderKey('workos')).toBe(existing);
   });
 });

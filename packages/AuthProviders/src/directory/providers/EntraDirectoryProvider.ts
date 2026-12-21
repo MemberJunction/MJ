@@ -145,8 +145,11 @@ export class EntraDirectoryProvider extends BaseIdentityDirectoryProvider {
 
   /**
    * Builds an Entra directory config from environment variables.
-   * Requires `ENTRA_TENANT_ID` / `TENANT_ID` plus either `ENTRA_GRAPH_ACCESS_TOKEN` or
-   * (`ENTRA_CLIENT_ID` / `WEB_CLIENT_ID`) + (`ENTRA_CLIENT_SECRET` / `CLIENT_SECRET`).
+   * Requires `ENTRA_TENANT_ID` (or `TENANT_ID`) plus dedicated Microsoft Graph credentials:
+   * either `ENTRA_GRAPH_ACCESS_TOKEN` or (`ENTRA_CLIENT_ID` + `ENTRA_CLIENT_SECRET`).
+   * Deliberately does NOT fall back to inbound OIDC web-app vars (`WEB_CLIENT_ID`/`CLIENT_SECRET`)
+   * so interactive OIDC deployments without Graph application permissions do not silently register
+   * a broken directory provider.
    */
   public static ConfigFromEnvironment(
     env: NodeJS.ProcessEnv
@@ -156,23 +159,26 @@ export class EntraDirectoryProvider extends BaseIdentityDirectoryProvider {
       return null;
     }
     const staticToken = env.ENTRA_GRAPH_ACCESS_TOKEN?.trim();
-    const clientId = env.ENTRA_CLIENT_ID?.trim() || env.WEB_CLIENT_ID?.trim();
-    const clientSecret = env.ENTRA_CLIENT_SECRET?.trim() || env.CLIENT_SECRET?.trim();
+    const clientId = env.ENTRA_CLIENT_ID?.trim();
+    const clientSecret = env.ENTRA_CLIENT_SECRET?.trim();
     if (!staticToken && (!clientId || !clientSecret)) {
       return null;
     }
+
+    const rawLoginBase = env.ENTRA_LOGIN_BASE_URL?.trim() || undefined;
+    const issuerBase = ValidateHttpsBaseUrl(rawLoginBase ?? DEFAULT_LOGIN_BASE_URL) ?? DEFAULT_LOGIN_BASE_URL;
 
     return {
       Name: 'azure',
       Type: 'msal',
       DisplayName: 'Microsoft Entra ID',
-      ExpectedIssuer: `https://login.microsoftonline.com/${tenantId}/v2.0`,
+      ExpectedIssuer: `${issuerBase}/${tenantId}/v2.0`,
       tenantId,
       graphClientId: clientId,
       graphClientSecret: clientSecret,
       accessToken: staticToken,
       graphBaseUrl: env.ENTRA_GRAPH_BASE_URL?.trim() || undefined,
-      loginBaseUrl: env.ENTRA_LOGIN_BASE_URL?.trim() || undefined,
+      loginBaseUrl: rawLoginBase,
       inviteRedirectUrl: env.ENTRA_INVITE_REDIRECT_URL?.trim() || undefined,
     };
   }
@@ -185,13 +191,20 @@ export class EntraDirectoryProvider extends BaseIdentityDirectoryProvider {
   }
 
   protected override MatchesDefaultIssuer(normalizedIssuer: string): boolean {
+    if (!this.loginBaseUrl) {
+      return false;
+    }
     try {
       const parsed = new URL(normalizedIssuer);
       if (parsed.protocol !== 'https:') {
         return false;
       }
       const host = parsed.hostname.toLowerCase();
-      if (host !== 'login.microsoftonline.com' && host !== 'sts.windows.net') {
+      const configuredLoginHost = new URL(this.loginBaseUrl).hostname.toLowerCase();
+      const hostMatches =
+        host === configuredLoginHost ||
+        (configuredLoginHost === 'login.microsoftonline.com' && host === 'sts.windows.net');
+      if (!hostMatches) {
         return false;
       }
       const tid = this.tenantId?.trim().toLowerCase();
@@ -669,7 +682,7 @@ export class EntraDirectoryProvider extends BaseIdentityDirectoryProvider {
       return { Success: true, Data: this.staticToken };
     }
     return this.tokenCache.GetToken(async () => {
-      if (!this.tenantId || !this.clientId || !this.clientSecret || !this.loginBaseUrl) {
+      if (!this.tenantId || !this.clientId || !this.clientSecret || !this.loginBaseUrl || !this.graphOrigin) {
         return this.NotConfiguredResult();
       }
       const res = await this.RequestJson<EntraTokenResponse>({
@@ -679,7 +692,7 @@ export class EntraDirectoryProvider extends BaseIdentityDirectoryProvider {
           grant_type: 'client_credentials',
           client_id: this.clientId,
           client_secret: this.clientSecret,
-          scope: 'https://graph.microsoft.com/.default',
+          scope: `${this.graphOrigin}/.default`,
         },
       });
       if (!res.Ok || !res.Data?.access_token) {

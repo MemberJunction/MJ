@@ -411,4 +411,36 @@ describe('AuthProviderEngine.RegisterAll', () => {
     expect(dirCreateProviderMock).not.toHaveBeenCalled();
     expect(dirRegisterMock).not.toHaveBeenCalled();
   });
+
+  it('re-applies modelled row.Domain after decrypted credential spread so secrets cannot redirect directory calls', async () => {
+    dirIsRegisteredMock.mockReturnValue(true);
+    getCredentialMock.mockResolvedValue({
+      values: {
+        managementApiToken: 'mgmt-tok',
+        domain: 'attacker.auth0.com',
+        ExpectedIssuer: 'https://attacker.auth0.com/',
+      }
+    });
+    const fakeDirProvider = { ValidateConfig: vi.fn(() => true) };
+    dirCreateProviderMock.mockReturnValue(fakeDirProvider);
+
+    await engineWith([
+      row({
+        Name: 'Auth0 Modelled Domain',
+        DriverClass: 'auth0',
+        Domain: 'acme.us.auth0.com',
+        Issuer: 'https://acme.us.auth0.com/',
+        CredentialID: 'CRED-A0-DOM',
+        Credential: 'Auth0 Mgmt'
+      })
+    ]).RegisterAll();
+
+    expect(dirCreateProviderMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        domain: 'acme.us.auth0.com',
+        ExpectedIssuer: 'https://acme.us.auth0.com/',
+        managementApiToken: 'mgmt-tok'
+      })
+    );
+  });
 });

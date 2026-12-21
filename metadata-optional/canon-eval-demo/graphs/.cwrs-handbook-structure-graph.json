@@ -1,0 +1,76 @@
+[
+  {
+    "fields": {
+      "Name": "CWRS Demo - Volunteer and Facility Handbook — Document Structure [D7500002]",
+      "Description": "Per-content-source Document Structure graph for the CWRS Demo Volunteer and Facility Handbook. Each Content Item's outline is projected as a tree: the document Contains its top-level sections, and each section Contains its subsections. Every edge is derived on read from MJ: Content Item Chunks scoped to this Content Source and evaluated as the calling user.",
+      "GraphTypeID": "@lookup:MJ: Graph Types.Name=Knowledge",
+      "LoadMode": "OnDemand",
+      "Status": "Active",
+      "ScopeEntityID": "@lookup:MJ: Entities.Name=MJ: Content Sources",
+      "ScopeRecordID": "D7500002-C4B0-4F1A-8E2B-100000000005"
+    },
+    "primaryKey": {
+      "ID": "7D372D6C-C694-4902-9262-A830FBDEB68F"
+    },
+    "relatedEntities": {
+      "MJ: Graph Edge Providers": [
+        {
+          "fields": {
+            "GraphID": "@parent:ID",
+            "Name": "Document Sections",
+            "Description": "Contains edges from a Content Item in this source to each of its top-level sections (live chunks with no parent chunk).",
+            "DriverClass": "ForeignKeyEdgeProvider",
+            "Configuration": {
+              "SourceEntity": "MJ: Content Item Chunks",
+              "ForeignKeyField": "ContentItemID",
+              "TargetEntity": "MJ: Content Items",
+              "EdgeType": "Contains",
+              "Reverse": true,
+              "Weight": 1,
+              "ExtraFilter": "[ParentChunkID] IS NULL AND [DeleteStatus] IS NULL",
+              "MaxRowsPerStep": 1000,
+              "ScopeFilter": {
+                "ForeignKeyField": "ContentItemID",
+                "Field": "ContentSourceID",
+                "Value": "D7500002-C4B0-4F1A-8E2B-100000000005"
+              }
+            },
+            "Sequence": 10,
+            "IsActive": true
+          },
+          "primaryKey": {
+            "ID": "FB5D61FA-6777-49FC-AF5C-7030AD261778"
+          }
+        },
+        {
+          "fields": {
+            "GraphID": "@parent:ID",
+            "Name": "Subsections",
+            "Description": "Contains edges from a section in this source to each of its subsections (live chunks whose ParentChunkID names it).",
+            "DriverClass": "ForeignKeyEdgeProvider",
+            "Configuration": {
+              "SourceEntity": "MJ: Content Item Chunks",
+              "ForeignKeyField": "ParentChunkID",
+              "TargetEntity": "MJ: Content Item Chunks",
+              "EdgeType": "Contains",
+              "Reverse": true,
+              "Weight": 1,
+              "ExtraFilter": "[DeleteStatus] IS NULL",
+              "MaxRowsPerStep": 1000,
+              "ScopeFilter": {
+                "ForeignKeyField": "ContentItemID",
+                "Field": "ContentSourceID",
+                "Value": "D7500002-C4B0-4F1A-8E2B-100000000005"
+              }
+            },
+            "Sequence": 20,
+            "IsActive": true
+          },
+          "primaryKey": {
+            "ID": "A30E87AC-A53C-48B0-B13A-DEA842C98F70"
+          }
+        }
+      ]
+    }
+  }
+]

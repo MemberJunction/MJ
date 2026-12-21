@@ -332,17 +332,16 @@ export class OpenAILLM extends BaseLLM {
         // OpenAI's `prompt_tokens` INCLUDES cached tokens (`prompt_tokens_details.cached_tokens`).
         const extendedUsage = result.usage as any;
         const openAICachedTokens = extendedUsage.prompt_tokens_details?.cached_tokens ?? 0;
+        const openAIReasoningTokens = extendedUsage.completion_tokens_details?.reasoning_tokens;
         const hasProviderCost = typeof extendedUsage.cost === 'number';
         const usage = this.BuildNormalizedModelUsage({
             rawPromptTokens: result.usage.prompt_tokens ?? 0,
             completionTokens: result.usage.completion_tokens,
             cacheReadTokens: openAICachedTokens,
+            thinkingTokens: typeof openAIReasoningTokens === 'number' ? openAIReasoningTokens : undefined,
             cost: hasProviderCost ? extendedUsage.cost : undefined,
             costCurrency: hasProviderCost ? 'USD' : undefined,
         });
-        if (extendedUsage.completion_tokens_details) {
-            // Store completion token details in usage if needed in future
-        }
         
         const chatResult: ChatResult = {
             data: {
@@ -621,11 +620,13 @@ export class OpenAILLM extends BaseLLM {
         // Normalize the streaming usage once, to the uniform ModelUsage contract.
         const streamCacheReadTokens = usage?.prompt_tokens_details?.cached_tokens ?? 0;
         const streamNetPromptTokens = Math.max(0, (usage?.prompt_tokens || 0) - streamCacheReadTokens);
+        const streamReasoningTokens = usage?.completion_tokens_details?.reasoning_tokens;
         const streamUsage = usage ? {
             promptTokens: streamNetPromptTokens,
             completionTokens: usage.completion_tokens || 0,
             totalTokens: (usage.prompt_tokens || 0) + (usage.completion_tokens || 0),
             cacheReadTokens: streamCacheReadTokens,
+            ...(typeof streamReasoningTokens === 'number' ? { thinkingTokens: Math.max(0, streamReasoningTokens) } : {}),
             // Provider-reported cost (OpenRouter et al.) arrives on the final usage chunk; carry it
             // forward so finalizeStreamingResponse can surface it as the authoritative cost.
             cost: typeof usage.cost === 'number' ? usage.cost : undefined,
@@ -697,10 +698,12 @@ export class OpenAILLM extends BaseLLM {
         // promptTokens here is already normalized to UNCACHED/net-new (processStreamingChunk
         // subtracted the cache-read count); cacheReadTokens is the disjoint cache-read subset.
         const hasProviderCost = typeof usage?.cost === 'number';
+        const thinkingTokens = typeof usage?.thinkingTokens === 'number' ? usage.thinkingTokens : undefined;
         const modelUsage = this.BuildNormalizedModelUsage({
             rawPromptTokens: promptTokens,
             completionTokens,
             cacheReadTokens,
+            thinkingTokens,
             cost: hasProviderCost ? usage.cost : undefined,
             costCurrency: hasProviderCost ? (usage.costCurrency || 'USD') : undefined,
             promptTokensAlreadyExcludesCache: true,
@@ -727,6 +730,18 @@ export class OpenAILLM extends BaseLLM {
             cacheHit: cacheReadTokens > 0,
             cachedTokenCount: cacheReadTokens
         };
+        if (lastChunk?.usage?.completion_tokens_details || modelUsage.thinkingTokens !== undefined) {
+            result.modelSpecificResponseDetails = {
+                provider: 'openai',
+                model: lastChunk?.model,
+                streaming: true,
+                usage_details: {
+                    reasoning_tokens: modelUsage.thinkingTokens,
+                    cached_tokens: cacheReadTokens,
+                    completion_tokens_details: lastChunk?.usage?.completion_tokens_details,
+                },
+            };
+        }
 
         return result;
     }

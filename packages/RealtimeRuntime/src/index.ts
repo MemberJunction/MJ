@@ -84,6 +84,21 @@ export {
     type RealtimeCaptureState,
     type RealtimeCaptureStates,
 } from './session/realtime-captures';
+export {
+    IsVideoTransmitting, type CaptureDelivery, type CaptureCapability, type CaptureCapabilities, type SessionVideoSource,
+} from './session/capture-capabilities';
+export {
+    type SharedSurfaceCommand, type SharedSurfaceAudit, type SharedSurfaceElement,
+} from './session/shared-surface-command';
+export { BoundSurfaceHost, type BoundSurfaceBridge } from './session/bound-surface-host';
+export {
+    RealtimeSharedSurfaceControl,
+    type SharedSurfaceControlHost,
+    type SharedSurfaceController,
+    type SharedSurfaceControlState,
+    type SharedSurfaceResult,
+    type SharedSurfaceTarget,
+} from './session/shared-surface-control';
 // The call's microphone and the ones it can move to (`RealtimeSessionRuntime.Microphone$`, `SwitchMicrophone`).
 export { REALTIME_MICROPHONE_NONE, type RealtimeMicrophoneState } from './session/realtime-microphone';
 

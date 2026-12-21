@@ -231,10 +231,6 @@ export class GoogleWorkspaceDirectoryProvider extends BaseIdentityDirectoryProvi
     if (!this.ValidateConfig() || !this.customerId) {
       return this.NotConfiguredResult();
     }
-    const tenantError = await this.assertMatchingTenant(externalOrganizationID);
-    if (tenantError) {
-      return tenantError;
-    }
 
     const res = await this.requestAdmin<GoogleCustomerPayload>(
       'GET',
@@ -249,21 +245,14 @@ export class GoogleWorkspaceDirectoryProvider extends BaseIdentityDirectoryProvi
     }
 
     const customer = res.Data;
-    const requested = externalOrganizationID.trim().toLowerCase();
-    const primaryDomain = customer.customerDomain?.trim().toLowerCase();
-    if (
-      requested &&
-      requested !== 'my_customer' &&
-      requested !== customer.id.toLowerCase() &&
-      (!primaryDomain || requested !== primaryDomain)
-    ) {
-      return {
-        Success: false,
-        ErrorCode: 'NOT_FOUND',
-        Message: `Google Workspace customer (${primaryDomain ?? customer.id}) does not match requested domain/ID (${externalOrganizationID}).`,
-      };
+    this.recordResolvedCustomer(customer);
+
+    const tenantError = await this.assertMatchingTenant(externalOrganizationID);
+    if (tenantError) {
+      return tenantError;
     }
 
+    const primaryDomain = customer.customerDomain?.trim().toLowerCase();
     const domainsRes = await this.listDomainsForConfiguredCustomer();
     if (!domainsRes.Success || !domainsRes.Data) {
       return {
@@ -519,6 +508,17 @@ export class GoogleWorkspaceDirectoryProvider extends BaseIdentityDirectoryProvi
     };
   }
 
+  private recordResolvedCustomer(customer: GoogleCustomerPayload): void {
+    const discovered = new Set<string>();
+    if (customer.id) {
+      discovered.add(customer.id.trim().toLowerCase());
+    }
+    if (customer.customerDomain) {
+      discovered.add(customer.customerDomain.trim().toLowerCase());
+    }
+    this.resolvedCustomerTargets = discovered;
+  }
+
   private async assertMatchingTenant(
     externalOrganizationID?: string
   ): Promise<IdentityDirectoryResult<never> | null> {
@@ -538,9 +538,10 @@ export class GoogleWorkspaceDirectoryProvider extends BaseIdentityDirectoryProvi
         allowedTargets.add(t);
       }
     }
-    if (allowedTargets.size === 0 && this.customerId) {
-      // Neither hostedDomain nor an explicit customerId was configured (default `my_customer`):
-      // resolve the configured customer once so we never fail open for a foreign tenant ID.
+    if (!allowedTargets.has(requested) && !this.resolvedCustomerTargets && this.customerId) {
+      // Resolve the configured customer once so its canonical customer ID and primary domain are
+      // always part of the allowed tenant set (even when a secondary `hostedDomain` or explicit
+      // `customerId` is configured) while still failing closed for foreign tenant IDs.
       const res = await this.requestAdmin<GoogleCustomerPayload>(
         'GET',
         `/customers/${encodeURIComponent(this.customerId)}`
@@ -552,11 +553,8 @@ export class GoogleWorkspaceDirectoryProvider extends BaseIdentityDirectoryProvi
           Message: res.ErrorMessage ?? 'Failed to verify Google Workspace tenant identity.',
         };
       }
-      const discovered = new Set<string>();
-      if (res.Data.id) discovered.add(res.Data.id.trim().toLowerCase());
-      if (res.Data.customerDomain) discovered.add(res.Data.customerDomain.trim().toLowerCase());
-      this.resolvedCustomerTargets = discovered;
-      for (const t of discovered) {
+      this.recordResolvedCustomer(res.Data);
+      for (const t of this.resolvedCustomerTargets ?? []) {
         allowedTargets.add(t);
       }
     }

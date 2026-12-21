@@ -191,3 +191,14 @@ shows how to make a save resolve `false` / reject without a database.
 
 `BaseEntity.Save()`'s return contract; server-side code; `Delete()`; `TransactionGroup`-batched form saves;
 the README canonical example; React UI (one negligible site).
+
+---
+
+## Related Guides & Package References
+
+- [Forms Architecture Guide](FORMS_ARCHITECTURE_GUIDE.md) — Entity form save lifecycles and validation feedback
+- [Building UI on MJ](BUILDING_UI_ON_MJ.md) — General UI architecture and responsiveness principles
+- [Dashboard Best Practices](DASHBOARD_BEST_PRACTICES.md) — Applying optimistic updates to preference toggles and inline edits
+- [Transactions and Batching Guide](TRANSACTIONS_AND_BATCHING_GUIDE.md) — When to batch saves with `TransactionGroup` instead
+- [`packages/MJCore/README.md`](../packages/MJCore/readme.md) — `BaseEntity` save lifecycle and error handling
+- [`packages/Angular/Generic/base-forms/README.md`](../packages/Angular/Generic/base-forms/README.md) — Angular form base classes

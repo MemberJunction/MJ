@@ -1,8 +1,21 @@
+:host {
+    display: block;
+    flex-shrink: 0;
+}
+
 .pagination {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 6px 12px;
+    flex-wrap: wrap;
+    row-gap: var(--mj-space-2);
+    column-gap: var(--mj-space-3);
+    padding-block: var(--mj-space-1-5);
+    padding-inline-start: var(--mj-space-3);
+    /* Hosts raise this so the next/last controls clear a floating corner affordance.
+       Default matches the previous 12px inline padding. Embedded grids and modals
+       that do not set the variable keep the compact bar. */
+    padding-inline-end: var(--mj-pagination-padding-right, var(--mj-space-3));
     font-size: 13px;
     color: var(--mj-text-secondary);
     border-top: 1px solid var(--mj-border-default);
@@ -16,7 +29,11 @@
 .pager-controls {
     display: flex;
     align-items: center;
-    gap: 4px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--mj-space-1);
+    margin-inline-start: auto;
+    max-width: 100%;
 }
 
 .pager-btn {

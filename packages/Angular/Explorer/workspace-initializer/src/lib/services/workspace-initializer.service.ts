@@ -8,7 +8,9 @@
 
 import { Injectable, NgZone, Optional } from '@angular/core';
 import { LogError, LogStatus, LogStatusEx, Metadata, RunView, IsTransportError as CoreIsTransportError, DescribeTransportError } from '@memberjunction/core';
-import { MJThemeEntity } from '@memberjunction/core-entities';
+import { BrandKitEngine, MJThemeEntity } from '@memberjunction/core-entities';
+import { EscapeSQLString } from '@memberjunction/global';
+import { ThemeEngine, ThemeLogos } from '@memberjunction/theme-engine';
 import { GraphQLProviderConfigData, GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import { SetupAngularGraphQLClient } from '@memberjunction/ng-shared-generic';
 import { MJAuthBase, StandardUserInfo, AuthErrorType } from '@memberjunction/ng-auth-services';
@@ -239,36 +241,14 @@ export class WorkspaceInitializerService {
   /**
    * Org theming bootstrap: after metadata + ThemeService are ready, apply
    * the brand theme the user last chose (a starred theme they swapped to), falling back
-   * to the org default. Derives the overlay via the theme engine and applies it always-on
-   * (under the user's light/dark choice). Non-fatal — a missing Theme entity (older DBs)
-   * or no theme simply leaves the stock MJ theme in place.
+   * to the org default. When the active theme links a Brand Kit (`BrandKitID`), resolves
+   * it via `ThemeEngine.ResolveThemeWithBrandKit()` before applying the overlay under the
+   * user's light/dark choice. Non-fatal — a missing Theme entity (older DBs) or no theme
+   * simply leaves the stock MJ theme in place.
    */
   private async applyDefaultBrandTheme(): Promise<void> {
     try {
-      const rv = new RunView();
-      // Prefer the user's last-applied brand theme; fall back to the org default.
-      const selectedId = this.themeService.GetSelectedBrandThemeId();
-      let result = await rv.RunView<MJThemeEntity>({
-        EntityName: 'MJ: Themes',
-        ExtraFilter: selectedId ? `ID = '${selectedId}' AND Status = 'Active'` : "IsDefault = 1 AND Status = 'Active'",
-        MaxRows: 1,
-        SkipTotalRowCount: true,
-        ResultType: 'entity_object',
-      });
-      let theme = result.Success ? result.Results?.[0] : undefined;
-      let everyQuerySucceeded = result.Success;
-      // User's selection is gone/inactive — fall back to the org default.
-      if (!theme && selectedId) {
-        result = await rv.RunView<MJThemeEntity>({
-          EntityName: 'MJ: Themes',
-          ExtraFilter: "IsDefault = 1 AND Status = 'Active'",
-          MaxRows: 1,
-          SkipTotalRowCount: true,
-          ResultType: 'entity_object',
-        });
-        theme = result.Success ? result.Results?.[0] : undefined;
-        everyQuerySucceeded = everyQuerySucceeded && result.Success;
-      }
+      const { theme, everyQuerySucceeded } = await this.loadActiveBrandTheme();
       if (!theme) {
         // The org has no active brand (and the user's selection is gone). A brand restored from
         // localStorage before bootstrap (RestorePersistedBrandOverlay) would otherwise keep
@@ -281,23 +261,94 @@ export class WorkspaceInitializerService {
         }
         return;
       }
-      this.themeService.RegisterBrandTheme({
-        id: theme.ID,
-        name: theme.Name,
-        seeds: theme.Seeds,
-        description: theme.Description ?? undefined,
-        overrides: theme.Overrides ?? undefined,
-        customCss: theme.CustomCSS ?? undefined,
-        logos: {
-          lightMarkURL: theme.LightMarkURL ?? undefined,
-          darkMarkURL: theme.DarkMarkURL ?? undefined,
-          wordmarkURL: theme.WordmarkURL ?? undefined,
-          monochromeURL: theme.MonochromeURL ?? undefined,
-        },
-      });
+      await this.registerActiveBrandTheme(theme);
       await this.themeService.ApplyBrandOverlay(theme.ID);
     } catch (err) {
       LogStatusEx({ message: `Org brand theme bootstrap skipped: ${err instanceof Error ? err.message : String(err)}`, verboseOnly: true });
+    }
+  }
+
+  /** Queries `MJ: Themes` for the user's selected brand theme, falling back to the org default. */
+  private async loadActiveBrandTheme(): Promise<{ theme?: MJThemeEntity; everyQuerySucceeded: boolean }> {
+    const rv = new RunView();
+    const selectedId = this.themeService.GetSelectedBrandThemeId();
+    const primaryFilter = selectedId
+      ? `ID = '${EscapeSQLString(selectedId)}' AND Status = 'Active'`
+      : "IsDefault = 1 AND Status = 'Active'";
+    let result = await rv.RunView<MJThemeEntity>({
+      EntityName: 'MJ: Themes',
+      ExtraFilter: primaryFilter,
+      MaxRows: 1,
+      SkipTotalRowCount: true,
+      ResultType: 'entity_object',
+    });
+    let theme = result.Success ? result.Results?.[0] : undefined;
+    let everyQuerySucceeded = result.Success;
+    // User's selection is gone/inactive — fall back to the org default.
+    if (!theme && selectedId) {
+      result = await rv.RunView<MJThemeEntity>({
+        EntityName: 'MJ: Themes',
+        ExtraFilter: "IsDefault = 1 AND Status = 'Active'",
+        MaxRows: 1,
+        SkipTotalRowCount: true,
+        ResultType: 'entity_object',
+      });
+      theme = result.Success ? result.Results?.[0] : undefined;
+      everyQuerySucceeded = everyQuerySucceeded && result.Success;
+    }
+    return { theme, everyQuerySucceeded };
+  }
+
+  /**
+   * Registers the loaded `MJ: Themes` row with `ThemeService`. When `BrandKitID` is set, ensures
+   * `BrandKitEngine` is loaded and resolves Brand Kit overrides via `ThemeEngine.ResolveThemeWithBrandKit()`;
+   * otherwise preserves the synchronous pure-seed registration path.
+   */
+  private async registerActiveBrandTheme(theme: MJThemeEntity): Promise<void> {
+    const logos: ThemeLogos = {
+      lightMarkURL: theme.LightMarkURL ?? undefined,
+      darkMarkURL: theme.DarkMarkURL ?? undefined,
+      wordmarkURL: theme.WordmarkURL ?? undefined,
+      monochromeURL: theme.MonochromeURL ?? undefined,
+    };
+    const brandKitId = typeof theme.BrandKitID === 'string' ? theme.BrandKitID.trim() : '';
+    if (brandKitId.length > 0) {
+      await this.ensureBrandKitEngineReady();
+      const resolver = ThemeEngine.GetBrandKitResolver() ?? BrandKitEngine.Instance;
+      await this.themeService.RegisterBrandThemeWithBrandKit({
+        Id: theme.ID,
+        Name: theme.Name,
+        Seeds: theme.Seeds,
+        Description: theme.Description ?? undefined,
+        Overrides: theme.Overrides ?? undefined,
+        CustomCss: theme.CustomCSS ?? undefined,
+        BrandKitId: brandKitId,
+        BrandKitResolver: resolver,
+        Logos: logos,
+      });
+      return;
+    }
+
+    this.themeService.RegisterBrandTheme({
+      id: theme.ID,
+      name: theme.Name,
+      seeds: theme.Seeds,
+      description: theme.Description ?? undefined,
+      overrides: theme.Overrides ?? undefined,
+      customCss: theme.CustomCSS ?? undefined,
+      logos,
+    });
+  }
+
+  /** Lazily loads `BrandKitEngine` before Brand Kit resolution; failures are non-fatal. */
+  private async ensureBrandKitEngineReady(): Promise<void> {
+    try {
+      await BrandKitEngine.Instance.Config(false);
+    } catch (err) {
+      LogStatusEx({
+        message: `BrandKitEngine preload skipped during theme bootstrap: ${err instanceof Error ? err.message : String(err)}`,
+        verboseOnly: true,
+      });
     }
   }
 

@@ -58,7 +58,7 @@ export interface IdentityDirectoryProviderConfig {
   Type: string;
   /** Optional human-readable label surfaced in admin UIs. */
   DisplayName?: string;
-  /** Optional expected JWT `iss` URL (or prefix) used to prevent cross-provider tenant-claim confusion. */
+  /** Optional expected JWT `iss` URL (exact match after lowercasing and stripping trailing slashes) used to prevent cross-provider tenant-claim confusion. */
   ExpectedIssuer?: string;
   /** Optional override for the per-request HTTP timeout in milliseconds. */
   TimeoutMs?: number;

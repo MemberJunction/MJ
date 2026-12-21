@@ -395,3 +395,9 @@ params.override = {
 - `@memberjunction/templates` -- Template rendering engine
 - `@memberjunction/templates-base-types` -- Template base types
 - `json5` -- Lenient JSON parsing for repair
+
+## Related Guides
+
+- [Agent Prompt Caching Guide](../../../guides/AGENT_PROMPT_CACHING_GUIDE.md)
+- [AI Usage & Cost Analytics Guide](../../../guides/AI_USAGE_AND_COST_ANALYTICS_GUIDE.md)
+- [Building AI Agents Guide](../../../guides/BUILDING_AI_AGENTS_GUIDE.md)

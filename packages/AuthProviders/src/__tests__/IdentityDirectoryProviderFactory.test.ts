@@ -4,6 +4,8 @@ import {
   BaseIdentityDirectoryProvider,
   IdentityDirectoryProviderFactory,
   OAuthTokenCache,
+  ValidateHttpsRedirectUrl,
+  ValidatePathSegment,
   type IdentityDirectoryCapabilities,
   type IdentityDirectoryProviderConfig,
 } from '../index.js';
@@ -96,7 +98,7 @@ describe('IdentityDirectoryProviderFactory', () => {
     );
   });
 
-  it('discovers all four built-in directory providers from environment variables', () => {
+  it('discovers all four built-in directory providers from dedicated environment variables', () => {
     expect(IdentityDirectoryProviderFactory.DiscoverFromEnvironment({})).toEqual([]);
 
     const discovered = IdentityDirectoryProviderFactory.DiscoverFromEnvironment({
@@ -105,8 +107,8 @@ describe('IdentityDirectoryProviderFactory', () => {
       AUTH0_MGMT_CLIENT_ID: 'cid',
       AUTH0_MGMT_CLIENT_SECRET: 'csec',
       TENANT_ID: 'tenant-123',
-      WEB_CLIENT_ID: 'entra-cid',
-      CLIENT_SECRET: 'entra-sec',
+      ENTRA_CLIENT_ID: 'entra-cid',
+      ENTRA_CLIENT_SECRET: 'entra-sec',
       GOOGLE_WORKSPACE_ACCESS_TOKEN: 'ya29.test',
     });
 
@@ -115,6 +117,18 @@ describe('IdentityDirectoryProviderFactory', () => {
       const instance = IdentityDirectoryProviderFactory.CreateProvider(cfg);
       expect(instance.ValidateConfig()).toBe(true);
     }
+  });
+
+  it('does not auto-discover Auth0 or Entra directory providers from inbound OIDC-only env vars', () => {
+    const discovered = IdentityDirectoryProviderFactory.DiscoverFromEnvironment({
+      AUTH0_DOMAIN: 'acme.us.auth0.com',
+      AUTH0_CLIENT_ID: 'oidc-web-cid',
+      AUTH0_CLIENT_SECRET: 'oidc-web-sec',
+      TENANT_ID: 'tenant-123',
+      WEB_CLIENT_ID: 'oidc-entra-cid',
+      CLIENT_SECRET: 'generic-client-sec',
+    });
+    expect(discovered).toEqual([]);
   });
 
   it('skips incomplete environment configurations without throwing', () => {
@@ -265,12 +279,153 @@ describe('IdentityDirectoryProviderFactory', () => {
     resolveAcquire({ Success: true, Data: { AccessToken: 'tok_stale', ExpiresInSeconds: 3600 } });
     expect(await p3).toEqual({ Success: true, Data: 'tok_stale' });
 
-    // Subsequent acquisition after Dispose does not reuse tok_stale
+    // Subsequent acquisition after Dispose does not reuse tok_stale and does not cache new tokens either
     const fetcher2 = vi.fn(async () => ({
       Success: true as const,
       Data: { AccessToken: 'tok_fresh', ExpiresInSeconds: 3600 },
     }));
     expect(await cache.GetToken(fetcher2)).toEqual({ Success: true, Data: 'tok_fresh' });
-    expect(fetcher2).toHaveBeenCalledTimes(1);
+    expect(await cache.GetToken(fetcher2)).toEqual({ Success: true, Data: 'tok_fresh' });
+    expect(fetcher2).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserves single-flight refresh across concurrent 401 InvalidateIfEquals calls', async () => {
+    const cache = new OAuthTokenCache();
+    let resolveRefresh!: (val: { Success: true; Data: { AccessToken: string; ExpiresInSeconds: number } }) => void;
+    let calls = 0;
+
+    const fetcher = vi.fn(() => {
+      calls++;
+      if (calls === 1) {
+        return Promise.resolve({
+          Success: true as const,
+          Data: { AccessToken: 'tok_1', ExpiresInSeconds: 3600 },
+        });
+      }
+      return new Promise<{ Success: true; Data: { AccessToken: string; ExpiresInSeconds: number } }>((resolve) => {
+        resolveRefresh = resolve;
+      });
+    });
+
+    // Both concurrent callers hold tok_1
+    const initial = await cache.GetToken(fetcher);
+    expect(initial).toEqual({ Success: true, Data: 'tok_1' });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // Caller A receives 401 -> invalidates tok_1 and starts the recovery refresh
+    cache.InvalidateIfEquals('tok_1');
+    const retryA = cache.GetToken(fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+
+    // While Caller A's refresh is still in flight, Caller B also receives 401 on tok_1:
+    // InvalidateIfEquals must NOT wipe Caller A's in-flight refresh.
+    cache.InvalidateIfEquals('tok_1');
+    const retryB = cache.GetToken(fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+
+    resolveRefresh({ Success: true, Data: { AccessToken: 'tok_2', ExpiresInSeconds: 3600 } });
+    expect(await Promise.all([retryA, retryB])).toEqual([
+      { Success: true, Data: 'tok_2' },
+      { Success: true, Data: 'tok_2' },
+    ]);
+
+    // A late 401 on tok_1 after tok_2 is cached must NOT evict tok_2
+    cache.InvalidateIfEquals('tok_1');
+    expect(await cache.GetToken(fetcher)).toEqual({ Success: true, Data: 'tok_2' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('refreshes tokens 60 seconds prior to expiry and re-fetches immediately when lifetime <= 60s', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      const cache = new OAuthTokenCache();
+      let seq = 0;
+      const fetcher = vi.fn(async () => {
+        seq++;
+        return {
+          Success: true as const,
+          Data: { AccessToken: `tok_${seq}`, ExpiresInSeconds: seq === 1 ? 120 : 30 },
+        };
+      });
+
+      // t=0: tok_1 with 120s lifetime -> cached until t=60s (60s skew buffer)
+      expect(await cache.GetToken(fetcher)).toEqual({ Success: true, Data: 'tok_1' });
+      vi.advanceTimersByTime(59_000);
+      expect(await cache.GetToken(fetcher)).toEqual({ Success: true, Data: 'tok_1' });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+
+      // t=60s: hits 60s skew window -> re-fetches tok_2 (30s lifetime <= 60s skew -> expires immediately)
+      vi.advanceTimersByTime(1_000);
+      expect(await cache.GetToken(fetcher)).toEqual({ Success: true, Data: 'tok_2' });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+
+      // Immediate next call re-fetches tok_3 because tok_2 had lifetime <= 60s skew
+      expect(await cache.GetToken(fetcher)).toEqual({ Success: true, Data: 'tok_3' });
+      expect(fetcher).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails closed in base MatchesIssuer by default and enforces exact ExpectedIssuer matching', () => {
+    const noIssuer = new CustomTestDirectoryProvider({
+      Name: 'custom-no-iss',
+      Type: 'custom-test-idp',
+      token: 'secret',
+    });
+    expect(noIssuer.MatchesIssuer('https://idp.example.com')).toBe(false);
+    expect(noIssuer.ExtractExternalTenantID({ iss: 'https://idp.example.com', custom_tenant: 't1' })).toBeNull();
+
+    const pinned = new CustomTestDirectoryProvider({
+      Name: 'custom-pinned',
+      Type: 'custom-test-idp',
+      ExpectedIssuer: 'https://IdP.Example.com/tenant/',
+      token: 'secret',
+    });
+    expect(pinned.MatchesIssuer('https://idp.example.com/tenant')).toBe(true);
+    expect(pinned.MatchesIssuer('https://idp.example.com/tenant///')).toBe(true);
+    expect(pinned.MatchesIssuer('https://idp.example.com/tenant/subpath')).toBe(false);
+    expect(pinned.MatchesIssuer('https://evil.example.com/tenant')).toBe(false);
+    expect(pinned.ExtractExternalTenantID({ iss: 'https://evil.example.com/tenant', custom_tenant: 't1' })).toBeNull();
+    expect(pinned.ExtractExternalTenantID({ iss: 'https://idp.example.com/tenant/', custom_tenant: 't1' })).toBe('t1');
+  });
+
+  it('validates HTTPS redirect URLs and single URL path segments strictly', () => {
+    expect(ValidateHttpsRedirectUrl('https://app.example.com/welcome?next=/home')).toBe(
+      'https://app.example.com/welcome?next=/home'
+    );
+    for (const badRedirect of [
+      '',
+      '   ',
+      'http://app.example.com/welcome',
+      'javascript:alert(1)',
+      'https://user:pass@app.example.com/welcome',
+      'not-a-url',
+    ]) {
+      expect(ValidateHttpsRedirectUrl(badRedirect), `ValidateHttpsRedirectUrl(${badRedirect})`).toBeNull();
+    }
+
+    expect(ValidatePathSegment('org_01ABC')).toBe('org_01ABC');
+    expect(ValidatePathSegment('auth0|user_123')).toBe('auth0|user_123');
+    for (const badSegment of [
+      '',
+      '   ',
+      '.',
+      '..',
+      '%2e',
+      '%2E%2E',
+      'foo%2fbar',
+      'foo%2Fbar',
+      'foo%5cbar',
+      'foo/bar',
+      'foo\\bar',
+      'foo?bar=1',
+      'foo#frag',
+      'foo\r\nbar',
+      'foo\x00bar',
+    ]) {
+      expect(ValidatePathSegment(badSegment), `ValidatePathSegment(${JSON.stringify(badSegment)})`).toBeNull();
+    }
   });
 });

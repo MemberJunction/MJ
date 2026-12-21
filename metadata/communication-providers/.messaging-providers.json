@@ -1,0 +1,90 @@
+[
+  {
+    "fields": {
+      "Name": "Microsoft Teams",
+      "Description": "Microsoft Teams chat messaging provider for MJ Messaging Apps and notifications.",
+      "Status": "Active",
+      "SupportsSending": false,
+      "SupportsReceiving": true,
+      "SupportsScheduledSending": false,
+      "SupportsForwarding": false,
+      "SupportsReplying": true,
+      "SupportsDrafts": false,
+      "SupportsCalendar": false,
+      "SupportsFreeBusy": false,
+      "EnterpriseScopeMode": "TenantWide",
+      "AllowedEmailDomains": null,
+      "AllowUserDelegatedOAuth": false
+    },
+    "relatedEntities": {
+      "MJ: Communication Provider Message Types": [
+        {
+          "fields": {
+            "CommunicationProviderID": "@parent:ID",
+            "CommunicationBaseMessageTypeID": "@lookup:MJ: Communication Base Message Types.Type=Messaging",
+            "Name": "Microsoft Teams Messaging",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "0477873C-46C8-4206-848C-1879A98862A4"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:27:27.009Z",
+            "checksum": "43cd1446059684a9e7ec1350c4dc51af9775655f172edf60dab00e4ffe56a086"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "AB106CDC-7805-486C-A13C-35A32B5A67AA"
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:27:26.923Z",
+      "checksum": "12b3add64e60939452d953176f6d445452f044d0382578172897a14f60744d93"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Slack",
+      "Description": "Slack chat messaging provider for MJ Messaging Apps and notifications.",
+      "Status": "Active",
+      "SupportsSending": false,
+      "SupportsReceiving": true,
+      "SupportsScheduledSending": false,
+      "SupportsForwarding": false,
+      "SupportsReplying": true,
+      "SupportsDrafts": false,
+      "SupportsCalendar": false,
+      "SupportsFreeBusy": false,
+      "EnterpriseScopeMode": "TenantWide",
+      "AllowedEmailDomains": null,
+      "AllowUserDelegatedOAuth": false
+    },
+    "relatedEntities": {
+      "MJ: Communication Provider Message Types": [
+        {
+          "fields": {
+            "CommunicationProviderID": "@parent:ID",
+            "CommunicationBaseMessageTypeID": "@lookup:MJ: Communication Base Message Types.Type=Messaging",
+            "Name": "Slack Messaging",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "12BB316B-3F49-43A9-B5EE-D4D7E466EB32"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:27:27.024Z",
+            "checksum": "309854f6bd776066b1aca7b87f6db6f0cdf3aa98346aa61c0bf3d574d0a19309"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "552FF6BB-15BD-40D2-84D2-99D64FFB995B"
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:27:26.940Z",
+      "checksum": "4a22e6f4b25d9f176e3b87d6c0d79bfee708e38e401b4b6556d38ba7e8ee7703"
+    }
+  }
+]

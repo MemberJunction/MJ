@@ -211,6 +211,13 @@ export interface IContentSourceConfiguration {
      */
     GraphOverlay?: IContentSourceGraphOverlayConfig;
     /**
+     * Optional Section Summary configuration for the Content Pipeline `SectionSummary` stage
+     * (`@RegisterClass(BasePipelineStage, 'SectionSummary')`). Opt-in: when `Enabled` is true,
+     * `SegmentStage` sets `SummaryStatus = 'Pending'` on headed chunks so the Section Summary
+     * process writes a short summary onto each section's first chunk (`Description`).
+     */
+    SectionSummaries?: IContentSourceSectionSummaryConfig;
+    /**
      * Optional artifact indexing for a push-only (`Upload`) source. When set, the Content Pipeline's
      * `ArtifactGraphIndexer` pushes the latest version of every artifact of these types into this
      * source as it is saved, one Content Item per artifact, linked to the `MJ: Artifacts` record
@@ -218,6 +225,27 @@ export interface IContentSourceConfiguration {
      * the documents into a graph.
      */
     Artifacts?: IContentSourceArtifactsConfiguration;
+}
+
+/**
+ * Per-source Section Summary configuration for the Content Pipeline `SectionSummary` stage.
+ * Opt-in (`Enabled: true`), with pluggable `BaseSectionSummarizer` driver selection.
+ */
+export interface IContentSourceSectionSummaryConfig {
+    /** Enable section summarization for headed chunks produced from this source. Default false. */
+    Enabled?: boolean;
+    /** ClassFactory key of the `BaseSectionSummarizer` driver. Default 'ManagedPrompt'. */
+    SummarizerKey?: string;
+    /** `MJ: AI Prompts` name used by the default `ManagedPrompt` summarizer. Default 'Content Section Summary'. */
+    PromptName?: string;
+    /** Optional `MJ: AI Configurations` ID selecting the model tier for summarization. */
+    AIConfigurationID?: string | null;
+    /** Sections shorter than this many characters are skipped without a model call. Default 400. */
+    MinSectionCharacters?: number;
+    /** Maximum section text characters handed to the summarizer. Default 12000. */
+    MaxInputCharacters?: number;
+    /** Target word budget for each generated summary. Default 60. */
+    MaxWords?: number;
 }
 
 /**

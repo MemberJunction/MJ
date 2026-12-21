@@ -20,6 +20,8 @@ import {
     ArtifactEvaluateAiFormulaOperation
 } from '../generated/remote_operations.js';
 import { MAX_AI_FORMULA_BATCH_CELLS } from './operations/ArtifactEvaluateAiFormulaOperation';
+import { XlsxCommentSyncAdapter } from './office/XlsxCommentSyncAdapter.js';
+import type { OfficeAnchoredCommentItem, OfficeExportMode, OfficeTrackedChangeItem } from './office/OfficeRoundTripTypes.js';
 import {
     BuildBlockIdentityBinding,
     BuildFrozenSnapshotCacheKey,
@@ -2129,6 +2131,14 @@ export interface SpreadsheetXlsxExportOptions {
      * Prefer `VerifiedFrozenSnapshotKeys` + `HostArtifactID` so payload mutations always invalidate verification.
      */
     VerifiedFrozenTableIds?: ReadonlySet<string>;
+    /** Export fidelity mode: `'clean'` (default) or `'markup'` (emits native Excel comments/threaded comments). */
+    ExportMode?: OfficeExportMode;
+    /** When `true` (or when `ExportMode === 'markup'`), writes anchored comments to `xl/commentsN.xml` and `xl/threadedComments/`. */
+    IncludeComments?: boolean;
+    /** Structured anchored comment threads to emit into Excel comments when exporting with comments. */
+    AnchoredComments?: readonly OfficeAnchoredCommentItem[];
+    /** Optional pending suggestions exported as notes/comments when `ExportMode === 'markup'`. */
+    PendingSuggestions?: readonly OfficeTrackedChangeItem[];
 }
 
 /**
@@ -14515,13 +14525,17 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
      * Exports a worksheet of `workbook` to RFC 4180 CSV format (using computed values).
      * By default, strips viewer-scoped live table/spill/`=MJ.*` values (`IncludeViewerScopedValues: false`)
      * and neutralizes formula-injection prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`) on string cells (`NeutralizeFormulas: true`).
+     * `SkipEvaluate: true` uses the computed values already on the cells, for a workbook evaluated by
+     * {@link EvaluateWorkbookIsolated} or {@link ParseWorkbookIsolated}.
      */
     public ExportToCsv(
         workbook: WorkbookSpec,
         sheetIdOrName?: string,
-        options?: { IncludeViewerScopedValues?: boolean; NeutralizeFormulas?: boolean }
+        options?: { IncludeViewerScopedValues?: boolean; NeutralizeFormulas?: boolean; SkipEvaluate?: boolean }
     ): string {
-        this.EvaluateWorkbook(workbook);
+        if (!options?.SkipEvaluate) {
+            this.EvaluateWorkbook(workbook);
+        }
         const effectiveWorkbook =
             options?.IncludeViewerScopedValues === true
                 ? workbook
@@ -15061,7 +15075,12 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
             { Name: 'xl/styles.xml', Data: this.encodeUtf8(this.buildStylesXml(numFmts, cellXfs, fonts, fillFgs)) }
         );
 
-        return this.buildZipArchive(zipEntries);
+        const baseBytes = this.buildZipArchive(zipEntries);
+        const shouldEmitComments = options?.ExportMode === 'markup' || options?.IncludeComments === true;
+        if (shouldEmitComments && options?.AnchoredComments && options.AnchoredComments.length > 0) {
+            return XlsxCommentSyncAdapter.Instance.ApplyCommentsToXlsxBytes(baseBytes, options.AnchoredComments).Bytes;
+        }
+        return baseBytes;
     }
 
     /**
@@ -15248,7 +15267,20 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
         for (const [name, data] of files.entries()) {
             updatedEntries.push({ Name: name, Data: data });
         }
-        return this.buildZipArchive(updatedEntries);
+        const patchedBytes = this.buildZipArchive(updatedEntries);
+        const shouldEmitComments = options?.ExportMode === 'markup' || options?.IncludeComments === true;
+        if (shouldEmitComments && options?.AnchoredComments && options.AnchoredComments.length > 0) {
+            return XlsxCommentSyncAdapter.Instance.ApplyCommentsToXlsxBytes(patchedBytes, options.AnchoredComments).Bytes;
+        }
+        return patchedBytes;
+    }
+
+    /**
+     * Parses both legacy (`xl/commentsN.xml`) and modern threaded (`xl/threadedComments/threadedCommentN.xml`)
+     * comments from an `.xlsx` archive into structured `SheetRange` anchored comment threads.
+     */
+    public ParseXlsxComments(xlsxBytes: Uint8Array | ArrayBuffer): OfficeAnchoredCommentItem[] {
+        return XlsxCommentSyncAdapter.Instance.ParseXlsxComments(xlsxBytes);
     }
 
     private resolveOrEnsureXldaprMetadataXml(

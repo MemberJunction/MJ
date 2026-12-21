@@ -2,7 +2,9 @@ import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ComposerModule } from '@memberjunction/ng-composer';
+import { CommentComposerComponent, CommentMentionTextComponent } from '@memberjunction/ng-base-forms';
 import { ConversationUtility } from '@memberjunction/ai-core-plus';
+import { Subject } from 'rxjs';
 import { assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   EntityInfo,
@@ -339,6 +341,8 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
         CommonModule,
         FormsModule,
         ComposerModule,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
         StubMarkdownComponent,
         StubArtifactTypePluginViewerComponent,
       StubArtifactEmbedFrameComponent,
@@ -1613,6 +1617,18 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     expect(freezeFooterBtns[freezeFooterBtns.length - 1].textContent).toContain('Cancel');
   });
 
+  it('leaves block ID lines out of the Markdown export', async () => {
+    const f = await renderDocsViewer('# Title\n\n<!-- mj-block-id: blk-1 -->\nBody text.');
+    const importExport = f.debugElement.injector.get(DocumentImportExportService);
+    const mdDownload = vi.spyOn(importExport, 'DownloadMarkdownFile').mockImplementation(() => undefined);
+
+    f.componentInstance.OnExportMarkdown();
+
+    const exported = mdDownload.mock.calls[0][0];
+    expect(exported).toContain('Body text.');
+    expect(exported).not.toContain('<!--');
+  });
+
   it('P0-20: flushes unblurred contenteditable edits on HasUnsavedChanges, SetViewMode, Export, and Save', async () => {
     const f = await renderDocsViewer('# Title\n\nOriginal body.');
     const comp = f.componentInstance;
@@ -1643,6 +1659,8 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
         CommonModule,
         FormsModule,
         ComposerModule,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
         StubMarkdownComponent,
         StubArtifactTypePluginViewerComponent,
       StubArtifactEmbedFrameComponent,
@@ -1979,6 +1997,8 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
         CommonModule,
         FormsModule,
         ComposerModule,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
         StubMarkdownComponent,
         StubArtifactTypePluginViewerComponent,
       StubArtifactEmbedFrameComponent,
@@ -2026,6 +2046,8 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
         CommonModule,
         FormsModule,
         ComposerModule,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
         StubMarkdownComponent,
         StubArtifactTypePluginViewerComponent,
       StubArtifactEmbedFrameComponent,
@@ -2065,6 +2087,8 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
         CommonModule,
         FormsModule,
         ComposerModule,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
         StubMarkdownComponent,
         StubArtifactTypePluginViewerComponent,
       StubArtifactEmbedFrameComponent,
@@ -2501,5 +2525,439 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     expect(failedExec.AccessDenied).toBe(true);
     expect(failedExec.Columns).toEqual([]);
     expect(failedExec.Rows).toEqual([]);
+  });
+
+  it('Wave 2C-Docs: renders in-place WYSIWYG <ins>/<del> redlines, warm open-comment highlights, and Suggesting / Clean Preview toggle', async () => {
+    const f = await renderDocsViewer('At digitalNow 2026, I opened my keynote with a question.');
+    const comp = f.componentInstance;
+    const root = f.nativeElement as HTMLElement;
+    const seg = comp.DocumentSegments[0];
+
+    comp.AnchoredThreads = [
+      {
+        ConversationID: 'conv-wave2c-1',
+        AnchorKey: seg.SegmentID,
+        AnchorLabel: 'Opening Paragraph',
+        QuotedText: 'keynote with a question',
+        Status: 'Open',
+        AgentMode: 'suggest',
+        CreatedAt: new Date().toISOString(),
+        Messages: [
+          {
+            DetailID: 'd-wave2c-1',
+            UserName: 'Amith Nagarajan',
+            Role: 'User',
+            Message: '@{"type":"agent","id":"agent-sage","name":"Sage"} drop the year — cc @{"type":"user","id":"user-alice","name":"Alice"}',
+            CreatedAt: new Date().toISOString(),
+            Mentions: ['Sage', 'Alice'],
+          },
+        ],
+      },
+    ];
+    const sug = comp.CreateOrUpdatePendingSuggestion(
+      seg.SegmentID,
+      'At digitalNow 2026, I opened my keynote with a question.',
+      'I once opened a digitalNow keynote with a question.',
+      'Remove dated year',
+      'Sage',
+    );
+    f.detectChanges();
+
+    // 1. Default Suggesting View renders in-place WYSIWYG <ins>/<del> inside paragraph prose AND warm quote highlight
+    expect(comp.ShowInlineRedlines).toBe(true);
+    const inlineRedline = root.querySelector(`[data-testid="inline-wysiwyg-redline-${seg.SegmentID}"]`);
+    expect(inlineRedline).not.toBeNull();
+    expect(inlineRedline?.querySelectorAll('ins.mj-docs-wysiwyg-ins').length).toBeGreaterThan(0);
+    expect(inlineRedline?.querySelectorAll('del.mj-docs-wysiwyg-del').length).toBeGreaterThan(0);
+    expect(inlineRedline?.querySelector('mark.mj-docs-wysiwyg-anchor-hl')?.textContent).toContain('keynote with a question');
+
+    // 2. Paired margin rail auto-opens with both thread card and paired suggestion card + mention pills
+    const drawer = root.querySelector('[data-testid="docs-comments-drawer"]');
+    expect(drawer).not.toBeNull();
+    expect(drawer?.querySelector('[data-testid="anchored-thread-conv-wave2c-1"]')).not.toBeNull();
+    expect(drawer?.querySelector(`[data-testid="suggestion-card-${sug.SuggestionID}"]`)).not.toBeNull();
+    expect(drawer?.querySelectorAll('mj-comment-mention-text .mj-comment-mention-pill--agent').length).toBe(1);
+    expect(drawer?.querySelectorAll('mj-comment-mention-text .mj-comment-mention-pill--user').length).toBe(1);
+    expect(drawer?.querySelectorAll('mj-comment-composer').length).toBeGreaterThanOrEqual(2);
+
+    // 3. Flipping Suggesting View / Clean Preview toggle hides in-place redlines cleanly
+    const toggleBtn = root.querySelector<HTMLButtonElement>('[data-testid="docs-redlines-toggle"]')!;
+    expect(toggleBtn).not.toBeNull();
+    expect(toggleBtn.textContent).toContain('Suggesting View');
+    toggleBtn.click();
+    f.detectChanges();
+    expect(comp.ShowInlineRedlines).toBe(false);
+    expect(toggleBtn.textContent).toContain('Clean Preview');
+    expect(root.querySelector(`[data-testid="inline-wysiwyg-redline-${seg.SegmentID}"]`)).toBeNull();
+
+    // 4. Closing rail explicitly hides it even when pending suggestions remain
+    const closeBtn = root.querySelector<HTMLButtonElement>('[data-testid="close-comments-drawer-btn"]')!;
+    closeBtn.click();
+    f.detectChanges();
+    expect(root.querySelector('[data-testid="docs-comments-drawer"]')).toBeNull();
+    expect(root.querySelector(`[data-testid="review-suggestion-chip-${sug.SuggestionID}"]`)).not.toBeNull();
+  });
+
+  it('Wave 2C-Docs: strictly separates @User from @Agent mentions, shows calm working shimmer pill, and refreshes on completion', async () => {
+    const statusSubject = new Subject<string>();
+    const mock = createDocsMockProvider();
+    const providerWithPush = Object.assign(mock.provider, {
+      PushStatusUpdates: () => statusSubject.asObservable(),
+    });
+    const invokeSpy = vi.spyOn(DocumentCollaborationService.prototype, 'InvokeAgentInCommentThread').mockResolvedValue({
+      HandledByServer: true,
+      Success: true,
+      SessionID: 'sess-wave2c-1',
+      ConversationID: 'conv-server-1',
+      AgentID: 'agent-sage',
+      AgentName: 'Sage',
+      Status: 'Started',
+    });
+    const dispatchLegacySpy = vi.spyOn(DocumentCollaborationService.prototype, 'DispatchAnchoredCommentAgentMention');
+
+    const f = await renderDocsViewer('First paragraph for mention test.', false, providerWithPush);
+    const comp = f.componentInstance;
+    const root = f.nativeElement as HTMLElement;
+    const seg = comp.DocumentSegments[0];
+
+    comp.OpenAnchorCommentForSegment(seg);
+    f.detectChanges();
+
+    // 1. @User-only mention MUST NEVER invoke the agent resolver
+    comp.OnNewCommentComposerSubmitted({
+      WireText: 'Looping in @{"type":"user","id":"user-alice","name":"Alice"} for review',
+      PlainText: 'Looping in @Alice for review',
+      UserMentions: [{ Type: 'user', ID: 'user-alice', Name: 'Alice' }],
+      AgentMentions: [],
+      AgentMode: 'suggest',
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    f.detectChanges();
+
+    expect(invokeSpy).not.toHaveBeenCalled();
+    expect(dispatchLegacySpy).not.toHaveBeenCalled();
+    expect(comp.AnchoredThreads).toHaveLength(1);
+    const createdThread = comp.AnchoredThreads[0];
+
+    // 2. Reply mentioning BOTH @User and @Agent invokes ONLY the @Agent via InvokeAgentInCommentThread
+    comp.OnThreadComposerSubmitted(createdThread, {
+      WireText: '@{"type":"agent","id":"agent-sage","name":"Sage"} rewrite cc @{"type":"user","id":"user-alice","name":"Alice"}',
+      PlainText: '@Sage rewrite cc @Alice',
+      UserMentions: [{ Type: 'user', ID: 'user-alice', Name: 'Alice' }],
+      AgentMentions: [{ Type: 'agent', ID: 'agent-sage', Name: 'Sage' }],
+      AgentMode: 'suggest',
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    f.detectChanges();
+
+    expect(invokeSpy).toHaveBeenCalledTimes(1);
+    expect(invokeSpy.mock.calls[0][0].AgentHandle).toBe('Sage');
+    expect(invokeSpy.mock.calls[0][0].AgentID).toBe('agent-sage');
+    expect(dispatchLegacySpy).not.toHaveBeenCalled();
+
+    // 3. Calm working shimmer pill appears immediately while agent runs
+    const workingPill = root.querySelector(`[data-testid="thread-working-pill-${createdThread.ConversationID}"]`);
+    expect(workingPill).not.toBeNull();
+    expect(workingPill?.textContent).toContain('Sage is working…');
+
+    // 4. Completion event over PushStatusUpdates clears the working pill
+    statusSubject.next(JSON.stringify({ data: { sessionId: 'sess-wave2c-1', type: 'complete', success: true } }));
+    await new Promise((r) => setTimeout(r, 20));
+    f.detectChanges();
+
+    expect(root.querySelector(`[data-testid="thread-working-pill-${createdThread.ConversationID}"]`)).toBeNull();
+  });
+
+  it('Wave 2C-Docs: syncs IsResolved and AnchorMetadata.status preserving restrictedFields, and handles NavigationAnchor deep links', async () => {
+    const mock = createDocsMockProvider();
+    let savedMeta = '';
+    let savedIsResolved: boolean | undefined;
+    const origGetEntity = mock.provider.GetEntityObject.bind(mock.provider);
+    mock.provider.GetEntityObject = async (entityName: string) => {
+      const rec = (await origGetEntity(entityName)) as unknown as MockDocsEntityRecord & {
+        IsResolved?: boolean;
+        AnchorMetadata?: string;
+      };
+      if (entityName === 'MJ: Conversations') {
+        rec.Load = async (id: string) => {
+          rec.ID = id;
+          rec.IsResolved = false;
+          rec.AnchorMetadata = JSON.stringify({
+            label: 'Intro',
+            quote: 'hello',
+            status: 'Open',
+            restrictedFields: ['InternalNotes'],
+          });
+          return true;
+        };
+        const origSave = rec.Save;
+        rec.Save = async () => {
+          savedIsResolved = rec.IsResolved;
+          savedMeta = rec.AnchorMetadata ?? '';
+          return origSave();
+        };
+      }
+      return rec;
+    };
+
+    const f = await renderDocsViewer('Deep-link target paragraph.', false, mock.provider);
+    const comp = f.componentInstance;
+    const root = f.nativeElement as HTMLElement;
+    const seg = comp.DocumentSegments[0];
+
+    const thread = {
+      ConversationID: 'conv-deep-1',
+      AnchorKey: seg.SegmentID,
+      AnchorLabel: 'Intro',
+      QuotedText: 'Deep-link target',
+      Status: 'Open' as const,
+      AgentMode: 'suggest' as const,
+      CreatedAt: new Date().toISOString(),
+      Messages: [
+        {
+          DetailID: 'd-deep-1',
+          UserName: 'Alex Author',
+          Role: 'User' as const,
+          Message: 'Check this line',
+          CreatedAt: new Date().toISOString(),
+          Mentions: [],
+        },
+      ],
+    };
+    comp.AnchoredThreads = [thread];
+    comp.ToggleResolveThread(thread);
+    await new Promise((r) => setTimeout(r, 20));
+    f.detectChanges();
+
+    expect(thread.Status).toBe('Resolved');
+    expect(savedIsResolved).toBe(true);
+    const parsedMeta = JSON.parse(savedMeta) as Record<string, unknown>;
+    expect(parsedMeta['status']).toBe('Resolved');
+    expect(parsedMeta['restrictedFields']).toEqual(['InternalNotes']);
+
+    // Deep link to the resolved thread with restrictive 'open' filter clears filter and opens rail + highlights
+    comp.CloseCommentsDrawer();
+    comp.CommentFilter = 'open';
+    f.detectChanges();
+    expect(root.querySelector('[data-testid="docs-comments-drawer"]')).toBeNull();
+
+    f.componentRef.setInput('NavigationAnchor', {
+      BlockID: seg.SegmentID,
+      ConversationID: 'conv-deep-1',
+      OpenComments: true,
+    });
+    f.detectChanges();
+
+    expect(comp.IsCommentsRailVisible).toBe(true);
+    expect(comp.CommentFilter).toBe('all');
+    expect(comp.HighlightedBlockID).toBe(seg.SegmentID);
+    expect(comp.HighlightedConversationID).toBe('conv-deep-1');
+    expect(root.querySelector('[data-testid="anchored-thread-conv-deep-1"]')).not.toBeNull();
+  });
+
+  it('UX Polish Pass 1: matches stale BlockID substring suggestions inline while preserving full prose, avoids duplicate diff, shows Accept edit, collapses idle composer, and hydrates real agent names', async () => {
+    const fullParagraph =
+      "At digitalNow 2026, I opened my keynote with a question. Who would you trust to protect your association's most important data for the next twenty years?";
+    const mock = createDocsMockProvider();
+    const origRunView = mock.provider.RunView.bind(mock.provider);
+    mock.provider.RunView = (async <T>(params: RunViewParams, user?: UserInfo): Promise<RunViewResult<T>> => {
+      if (params.EntityName === 'MJ: Conversations') {
+        return {
+          Success: true,
+          Results: [
+            {
+              ID: 'conv-hydrate-agent-1',
+              Name: 'DocComment: Opening',
+              LinkedEntityID: 'ent-artifacts',
+              LinkedRecordID: 'artifact-1',
+              AnchorType: 'DocBlock',
+              AnchorKey: 'blk-intro',
+              AnchorMetadata: JSON.stringify({
+                label: 'Opening Paragraph',
+                quote: 'keynote with a question',
+                agentMode: 'suggest',
+                status: 'Open',
+              }),
+              IsResolved: false,
+              __mj_CreatedAt: new Date().toISOString(),
+            },
+          ],
+          TotalRowCount: 1,
+          RowCount: 1,
+          StartTime: 0,
+          EndTime: 0,
+          ErrorMessage: '',
+        } as unknown as RunViewResult<T>;
+      }
+      if (params.EntityName === 'MJ: Conversation Details') {
+        return {
+          Success: true,
+          Results: [
+            {
+              ID: 'det-user-1',
+              ConversationID: 'conv-hydrate-agent-1',
+              User: 'Amith Nagarajan',
+              Role: 'User',
+              Message: '@{"type":"agent","id":"11111111-1111-1111-1111-111111111111","name":"Sage"} drop the year',
+              __mj_CreatedAt: new Date().toISOString(),
+            },
+            {
+              ID: 'det-ai-1',
+              ConversationID: 'conv-hydrate-agent-1',
+              Role: 'AI',
+              Agent: 'Sage',
+              Message: 'I suggested dropping the year.',
+              __mj_CreatedAt: new Date().toISOString(),
+            },
+            {
+              ID: 'det-ai-2',
+              ConversationID: 'conv-hydrate-agent-1',
+              Role: 'AI',
+              Agent: null,
+              AgentID: '22222222-2222-2222-2222-222222222222',
+              Message: 'Checked tone consistency.',
+              __mj_CreatedAt: new Date().toISOString(),
+            },
+          ],
+          TotalRowCount: 3,
+          RowCount: 3,
+          StartTime: 0,
+          EndTime: 0,
+          ErrorMessage: '',
+        } as unknown as RunViewResult<T>;
+      }
+      if (params.EntityName === 'MJ: AI Agents') {
+        return {
+          Success: true,
+          Results: [{ ID: '22222222-2222-2222-2222-222222222222', Name: 'Clio' }],
+          TotalRowCount: 1,
+          RowCount: 1,
+          StartTime: 0,
+          EndTime: 0,
+          ErrorMessage: '',
+        } as unknown as RunViewResult<T>;
+      }
+      return origRunView(params, user);
+    }) as IRunViewProvider['RunView'];
+
+    const f = await renderDocsViewer(fullParagraph, false, mock.provider);
+    const comp = f.componentInstance;
+    const root = f.nativeElement as HTMLElement;
+    const seg = comp.DocumentSegments[0];
+
+    // Hydrate thread from server and ensure real agent name ('Sage') resolves instead of 'AI Assistant'
+    const hydrateFn = (comp as unknown as {
+      hydrateAnchoredThreadsFromServer: (
+        artifactId: string,
+        user: UserInfo,
+        provider: IMetadataProvider,
+      ) => Promise<void>;
+    }).hydrateAnchoredThreadsFromServer.bind(comp);
+    await hydrateFn('artifact-1', mock.provider.CurrentUser, mock.provider);
+
+    // Suggestion with stale BlockID ('blk-intro') targeting only the first sentence
+    const sug = comp.CreateOrUpdatePendingSuggestion(
+      'blk-intro',
+      'At digitalNow 2026, I opened my keynote with a question.',
+      'I once opened a digitalNow keynote with a question.',
+      'Drop dated year',
+      'Sage',
+    );
+    f.detectChanges();
+
+    // 1. Inline redline renders inside Paragraph 1 AND preserves the second sentence + amber quote highlight
+    const inlineRedline = root.querySelector(`[data-testid="inline-wysiwyg-redline-${seg.SegmentID}"]`);
+    expect(inlineRedline).not.toBeNull();
+    expect(inlineRedline?.querySelectorAll('ins.mj-docs-wysiwyg-ins').length).toBeGreaterThan(0);
+    expect(inlineRedline?.querySelectorAll('del.mj-docs-wysiwyg-del').length).toBeGreaterThan(0);
+    expect(inlineRedline?.textContent).toContain('Who would you trust to protect');
+    expect(inlineRedline?.querySelector('mark.mj-docs-wysiwyg-anchor-hl')?.textContent).toContain(
+      'keynote with a question',
+    );
+
+    // 2. Thread + Suggestion pair together in one margin group & display real agent name 'Sage'
+    expect(comp.MarginCardGroups).toHaveLength(1);
+    expect(comp.MarginCardGroups[0].Thread?.ConversationID).toBe('conv-hydrate-agent-1');
+    expect(comp.MarginCardGroups[0].Suggestions[0]?.SuggestionID).toBe(sug.SuggestionID);
+    const threadCard = root.querySelector('[data-testid="anchored-thread-conv-hydrate-agent-1"]');
+    expect(threadCard).not.toBeNull();
+    expect(threadCard?.textContent).toContain('Sage');
+    expect(threadCard?.textContent).toContain('Clio');
+    expect(threadCard?.textContent).not.toContain('AI Assistant');
+
+    // 3. Single compact diff block (no duplicate .mj-docs-inline-redline) & clean 'Accept edit' label
+    const sugCard = root.querySelector(`[data-testid="suggestion-card-${sug.SuggestionID}"]`)!;
+    expect(sugCard.querySelectorAll('.mj-docs-suggestion-summary').length).toBe(1);
+    expect(sugCard.querySelectorAll('.mj-docs-inline-redline').length).toBe(0);
+    const acceptBtn = sugCard.querySelector(`[data-testid="accept-suggestion-btn-${sug.SuggestionID}"]`)!;
+    expect(acceptBtn.textContent?.trim()).toBe('Accept edit');
+    const rejectBtn = sugCard.querySelector(`[data-testid="reject-suggestion-btn-${sug.SuggestionID}"]`)!;
+    expect(rejectBtn.textContent?.trim()).toBe('Reject');
+    expect(sugCard.querySelector(`[data-testid="suggestion-hunks-${sug.SuggestionID}"]`)).toBeNull();
+
+    // 4. Idle top composer starts collapsed and expands on focus
+    const topComposer = root.querySelector<HTMLElement>('[data-testid="anchored-comment-composer"]')!;
+    expect(topComposer.classList.contains('mj-docs-comment-composer--collapsed')).toBe(true);
+    topComposer.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    f.detectChanges();
+    expect(topComposer.classList.contains('mj-docs-comment-composer--collapsed')).toBe(false);
+  });
+
+  it('never flashes raw mention wire JSON while posting and auto-focuses composer on OpenAnchorCommentForSegment', async () => {
+    const mock = createDocsMockProvider();
+    const f = await renderDocsViewer('The room got quiet.', false, mock.provider);
+    const comp = f.componentInstance;
+    const root = f.nativeElement as HTMLElement;
+    const seg = comp.DocumentSegments[0];
+
+    // Opening comment on a selected segment expands the top composer and focuses its textarea
+    comp.OpenAnchorCommentForSegment(seg, 'got quiet');
+    f.detectChanges();
+    expect(comp.ShowCommentsDrawer).toBe(true);
+    expect(comp.IsTopComposerCollapsed).toBe(false);
+    await new Promise((r) => setTimeout(r, 10));
+    f.detectChanges();
+    const textarea = root.querySelector<HTMLTextAreaElement>('#docs-new-comment-input');
+    expect(textarea).not.toBeNull();
+    expect(document.activeElement).toBe(textarea);
+
+    // Submitting an @Agent mention keeps plain text in NewCommentText (never raw @{"type":...} wire JSON) while saving
+    const deferred: { resolve: ((ok: boolean) => void) | null } = { resolve: null };
+    vi.spyOn(
+      comp as unknown as { persistAnchoredThreadToServer: () => Promise<boolean> },
+      'persistAnchoredThreadToServer',
+    ).mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          deferred.resolve = resolve;
+        }),
+    );
+    const stubVersion = {
+      ID: 'ver-1',
+      ArtifactID: 'art-1',
+      VersionNumber: 1,
+      Content: '',
+    } satisfies Pick<MJArtifactVersionEntity, 'ID' | 'ArtifactID' | 'VersionNumber' | 'Content'>;
+    comp.artifactVersion = stubVersion as unknown as MJArtifactVersionEntity;
+
+    comp.OnNewCommentComposerSubmitted({
+      WireText: '@{"type":"agent","id":"agent-1","name":"Sage"} punch up this sentence',
+      PlainText: '@Sage punch up this sentence',
+      UserMentions: [],
+      AgentMentions: [{ Type: 'agent', ID: 'agent-1', Name: 'Sage' }],
+      AgentMode: 'suggest',
+    });
+    f.detectChanges();
+
+    expect(comp.IsPostingComment).toBe(true);
+    expect(comp.NewCommentText).toBe('@Sage punch up this sentence');
+    expect(comp.NewCommentText).not.toContain('@{"type":');
+    expect(textarea?.value).toBe('@Sage punch up this sentence');
+
+    deferred.resolve?.(true);
+    await new Promise((r) => setTimeout(r, 10));
+    f.detectChanges();
+    expect(comp.NewCommentText).toBe('');
+    expect(comp.IsPostingComment).toBe(false);
   });
 });

@@ -20,8 +20,6 @@ import {
     BaseEntity,
     BaseEntityResult,
     ConcurrencyCheckMode,
-    SerializeCloneChangeContext,
-    SerializeSyncChangeContext,
     DatabaseProviderBase,
     EntityInfo,
     EntityFieldInfo,
@@ -1361,6 +1359,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (!user || isMaterializedTarget) {
             return false;
         }
+        // Native DB RLS stamps the target user identity only, never the impersonating actor ceiling.
+        if (user.ImpersonationContext?.ScopeMode === 'targetWithinActor') {
+            return false;
+        }
         if (!this.EnableRLSSessionStamping) {
             return false;
         }
@@ -1423,6 +1425,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         isMaterializedTarget = false
     ): boolean {
         if (!user || isMaterializedTarget) {
+            return false;
+        }
+        // Native DB RLS stamps the target user identity only, never the impersonating actor ceiling.
+        if (user.ImpersonationContext?.ScopeMode === 'targetWithinActor') {
             return false;
         }
         const entries = GetServerSecurityPredicateEntries(params);
@@ -3140,10 +3146,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     protected override async OnSaveCompleted(entity: BaseEntity, saveSQLResult: SaveSQLResult, user: UserInfo, options: EntitySaveOptions, context: SaveContext): Promise<Record<string, unknown> | null> {
-        const superPatches = await super.OnSaveCompleted(entity, saveSQLResult, user, options, context);
-
-        // Build parallel post-save tasks — geocoding and ISA sibling propagation
-        // are independent (write to RecordGeoCode and RecordChange respectively).
+        // Run super.OnSaveCompleted (which handles ISA overlapping-subtype sibling
+        // record-change propagation) in parallel with non-ambient geocoding — they
+        // are independent (write to RecordChange and RecordGeoCode respectively).
         let geoResult: GeocodeResult | null = null;
 
         // Geocoding: outside an ambient/group transaction, await inline so the SP result
@@ -3181,43 +3186,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
         }
 
-        // ISA sibling record-change propagation — when saving an overlapping-subtype entity,
-        // propagate the record change to sibling branches so their change history stays in sync.
-        const overlappingChangeData = saveSQLResult.extraData?.overlappingChangeData as
-            | { changesJSON: string; changesDescription: string }
-            | undefined;
-        const siblingPromise = (
-            overlappingChangeData &&
-            entity.EntityInfo.AllowMultipleSubtypes &&
-            entity.EntityInfo.TrackRecordChanges
-        )
-            // No explicit connectionSource: sibling writes must land in the same transaction as the
-            // save that triggered them, which is what happens by default — ExecuteSQL runs on the
-            // provider's ambient transaction when no source is given.
-            ? this.PropagateRecordChangesToSiblings(
-                entity.EntityInfo,
-                overlappingChangeData,
-                entity.PrimaryKey.Values(),
-                user?.ID ?? '',
-                options.ISAActiveChildEntityName,
-                undefined,
-                entity.CloneContext ? 'Clone' : entity.SyncContext ? 'Sync' : 'Internal',
-                entity.CloneContext
-                    ? SerializeCloneChangeContext(entity.CloneContext)
-                    : entity.SyncContext
-                      ? SerializeSyncChangeContext(entity.SyncContext)
-                      : null,
-                entity.SyncContext?.IntegrationID ?? null,
-            )
-            : null;
+        const superPromise = super.OnSaveCompleted(entity, saveSQLResult, user, options, context);
+        let superPatches: Record<string, unknown> | null = null;
 
-        // Await both in parallel
-        if (geoPromise && siblingPromise) {
-            [geoResult] = await Promise.all([geoPromise, siblingPromise]);
-        } else if (geoPromise) {
-            geoResult = await geoPromise;
-        } else if (siblingPromise) {
-            await siblingPromise;
+        // Await both in parallel when non-ambient geocoding is active
+        if (geoPromise) {
+            [superPatches, geoResult] = await Promise.all([superPromise, geoPromise]);
+        } else {
+            superPatches = await superPromise;
         }
 
         // Build patches: merge super's patches with geocoding lat/lng if available.
@@ -9339,6 +9315,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         'mj: record access grants',
     ]);
 
+    /**
+     * Returns true when `entityName` is strictly system-user-only across SQL/dataset paths
+     * (matching {@link resolveDatasetItemScope}'s refusal for non-system callers).
+     */
+    public static IsSystemOnlyDatasetEntity(entityName: string): boolean {
+        return typeof entityName === 'string' && GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES.has(entityName.trim().toLowerCase());
+    }
+
     private static readonly RECORD_CHANGES_ENTITY_LOWER = 'mj: record changes';
 
     /**
@@ -9740,6 +9724,23 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     throw new Error(this.queryRunRefusalMessage(requestedLabel));
                 }
             }
+            if (user.ImpersonationContext?.ScopeMode === 'targetWithinActor') {
+                const actorUser = user.ImpersonationActorUser;
+                const rawSqlForImp = typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? '');
+                if (
+                    !actorUser ||
+                    actorUser.ImpersonationContext ||
+                    Boolean(query.ExternalDataSourceID) ||
+                    /\{\{\s*context\b/i.test(rawSqlForImp)
+                ) {
+                    this.logQueryRunRefusal(query, user, {
+                        deniedEntities: [],
+                        unrecognizedRelationRefusal:
+                            "saved query execution refused under impersonation scopeMode 'targetWithinActor' (missing/nested actor, external data source, or dynamic {{Context.*}} template)",
+                    });
+                    throw new Error(this.queryRunRefusalMessage(requestedLabel));
+                }
+            }
             const result = query.UserCanRun(user);
             if (!result.canRun) {
                 // This gate, not the rendered-SQL one, is where a role-list denial lands: it
@@ -10029,6 +10030,16 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     private draftScreenRefusal(query: MJQueryEntityExtended, renderedSQL: string, user: UserInfo): string | null {
+        // Under targetWithinActor, saved queries CANNOT bypass the operator's RLS/FLS ceiling
+        // via Approved status, explicit role lists, or Queries: Approve exemption. Screen every
+        // referenced relation against the impersonating actor (fail closed on any scoped/denied/
+        // unrecognized/external relation or dynamic {{Context.*}} template).
+        if (user.ImpersonationContext?.ScopeMode === 'targetWithinActor') {
+            const actorRefusal = this.impersonationActorQueryRefusal(query, renderedSQL, user);
+            if (actorRefusal) {
+                return actorRefusal;
+            }
+        }
         if (GenericDatabaseProvider.roleListGrants(query)) return null;
 
         // PostRunView-protected entities (such as Conversations, Conversation Details, Artifacts,
@@ -10106,8 +10117,39 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * Owner), and the session carries no API-key row filter. A key's row filter narrows what the
      * session may read whatever its user could approve, so such a session is screened.
      */
+    private impersonationActorQueryRefusal(
+        query: MJQueryEntityExtended,
+        renderedSQL: string,
+        user: UserInfo
+    ): string | null {
+        const actorUser = user.ImpersonationActorUser;
+        if (!actorUser || actorUser.ImpersonationContext) {
+            return `query '${query.Name}' refused under 'targetWithinActor': missing or nested impersonating actor context`;
+        }
+        if (query.ExternalDataSourceID) {
+            return `query '${query.Name}' refused under 'targetWithinActor': external data source queries cannot be verified against actor ceiling`;
+        }
+        const rawSql = typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? '');
+        if (/\{\{\s*context\b/i.test(rawSql) || /\{\{\s*context\b/i.test(renderedSQL)) {
+            return `query '${query.Name}' refused under 'targetWithinActor': {{Context.*}} templates cannot be verified against actor ceiling`;
+        }
+        try {
+            ClientClauseScreen.AssertStatementReadsUnscopedEntityViews(
+                renderedSQL,
+                this.Entities,
+                this.Dialect,
+                actorUser,
+                `impersonated query '${query.Name}'`,
+                this.GetProtectedRLSBaseTables(),
+            );
+            return null;
+        } catch (e) {
+            return e instanceof Error ? e.message : String(e);
+        }
+    }
+
     private static exemptFromDraftScreen(user: UserInfo, provider: GenericDatabaseProvider): boolean {
-        return !user.APIKeyRowFilters?.length && UserCanApproveQueries(user, provider);
+        return !user.APIKeyRowFilters?.length && !user.ImpersonationContext && UserCanApproveQueries(user, provider);
     }
 
     /** Projection-star offsets per rendered statement and dialect ({@link FindProjectionStars}). */
@@ -12899,19 +12941,55 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     private readEntityOrISAParentValue(entity: BaseEntity, fieldName: string): unknown {
-        const direct = entity.Get(fieldName);
+        const direct = this.readRawEntityFieldValue(entity, fieldName);
         if (direct !== undefined) {
             return direct;
         }
         const visited = new Set<BaseEntity>([entity]);
         for (let cur = entity.ISAParent; cur && !visited.has(cur); cur = cur.ISAParent) {
             visited.add(cur);
-            const val = cur.Get(fieldName);
+            const val = this.readRawEntityFieldValue(cur, fieldName);
             if (val !== undefined) {
                 return val;
             }
         }
         return undefined;
+    }
+
+    /**
+     * Reads a field's raw `EntityField.Value` for framework-internal write-side RLS evaluation.
+     *
+     * Deliberately bypasses `BaseEntity.Get()`: `Get()` runs the field-level-security read gate
+     * (`assertFieldReadable`) and throws `FieldSecurityError` for a column the current user may
+     * not read. The synthetic `newrow` projects EVERY physical column, so an entity combining
+     * write-side RLS with an FLS read-denied column (e.g. `MJ: Meetings.PasscodeHash`) would
+     * otherwise fail every save by a restricted user. `BaseEntity` documents that save/RLS
+     * machinery reads `EntityField.Value` directly; hydration leaves denied values empty for a
+     * restricted user, so no denied value can leak through this read. The value never leaves
+     * the server — it is bound as a parameter of the RLS check query.
+     *
+     * Mirrors `Get()` otherwise: IS-A parent-owned fields route to the authoritative parent
+     * instance, and string/number dates convert to `Date` (without mutating the field). Returns
+     * `undefined` when the field does not exist on this instance so the caller's IS-A parent
+     * walk still runs. Falls back to `Get()` only for lightweight stubs without `GetFieldByName`.
+     */
+    private readRawEntityFieldValue(entity: BaseEntity, fieldName: string): unknown {
+        if (typeof entity.GetFieldByName !== 'function') {
+            return entity.Get(fieldName);
+        }
+        const parent = entity.ISAParent;
+        if (parent && parent !== entity && entity.EntityInfo?.ParentEntityFieldNames?.has(fieldName)) {
+            return this.readRawEntityFieldValue(parent, fieldName);
+        }
+        const field = entity.GetFieldByName(fieldName);
+        if (!field) {
+            return undefined;
+        }
+        const value: unknown = field.Value;
+        if (field.EntityFieldInfo?.TSType === EntityFieldTSType.Date && (typeof value === 'string' || typeof value === 'number')) {
+            return new Date(value);
+        }
+        return value;
     }
 
     private static parsePersistedComputedRecordUuid(rawValue: unknown): string | null {
@@ -13196,7 +13274,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         // Decision A50 / Finding 801: unconditionally refuse server-only blind review store on Datasets
         // for every non-system caller (including Owner), regardless of CanRead grants.
         if (
-            GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES.has(entityName.trim().toLowerCase()) &&
+            GenericDatabaseProvider.IsSystemOnlyDatasetEntity(entityName) &&
             (!contextUser || !WellKnownUserSource.Instance.IsSystemUser(contextUser))
         ) {
             const isD41 = entityName.trim().toLowerCase() === 'mj: ai agent proposal blind reviews';

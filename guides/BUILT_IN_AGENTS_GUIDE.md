@@ -196,3 +196,18 @@ All three actions declare `AuthorizesCaller = true`, extend `BaseUserViewAction`
 
 See [Field-Level Security Guide](FIELD_LEVEL_SECURITY_GUIDE.md), [Filter Builder & Evaluation](FILTER_BUILDER_AND_EVALUATION.md), and [Alternate Base Views Guide](ALTERNATE_BASE_VIEWS_GUIDE.md) for the underlying filter compilation, FLS, and base-view contracts.
 
+---
+
+## Related Guides & Package References
+
+- [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) — Designing and structuring custom agents
+- [Agent Administrator Guide](AGENT_ADMINISTRATOR_GUIDE.md) — Security seams, configuration cascade, and governance
+- [Agent Builder & Extension Guide](AGENT_BUILDER_EXTENSION_GUIDE.md) — Extending `BaseAgent` and custom step handlers
+- [Agent Permissions & Inheritance Guide](AGENT_PERMISSIONS_AND_INHERITANCE_GUIDE.md) — Role permissions and prototype inheritance
+- [Chief of Staff Guide](CHIEF_OF_STAFF_GUIDE.md) — Full guide to the Chief of Staff agent
+- [Chief of Staff Primary Thread & Work Surfaces Guide](CHIEF_OF_STAFF_WORK_SURFACES_AND_HOME_THREAD_GUIDE.md) — Work surfaces, inbound channels, and primary thread architecture
+- [User Routines Guide](USER_ROUTINES_GUIDE.md) — Scheduled and recurring agent runs
+- [`@memberjunction/ai-agents` README](../packages/AI/Agents/README.md) — Core agent runtime
+- [`@memberjunction/ai-agent-manager` README](../packages/AI/AgentManager/README.md) — Agent management and lifecycle services
+- [`@memberjunction/ai-agents-client` README](../packages/AI/AgentsClient/README.md) — Client-side agent execution and streaming helpers
+

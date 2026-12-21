@@ -150,7 +150,7 @@ function runBash(script, { cwd, env = {}, pathPrefix } = {}) {
 // ── changes: the `migrations` and `vectors` path filters ─────────────────────────────────────
 
 /** Run the shipped "Check changed paths" step as a pull_request with `changed` as the PR diff. */
-function runChangesFilter(changed) {
+function runChangesFilter(changed, parents = 'merge base head', failDiff = false) {
     const step = stepBlock(jobBlock('changes'), 'Check changed paths');
     const script = runScript(step)
         .replaceAll('${{ github.event_name }}', 'pull_request')
@@ -161,12 +161,18 @@ function runChangesFilter(changed) {
     mkdirSync(bin);
     const changedFile = join(bin, 'changed.txt');
     writeFileSync(changedFile, changed.join('\n') + '\n');
-    // Stub git: `fetch` succeeds, `diff --name-only` prints the PR's changed files.
     writeExecutable(
         join(bin, 'git'),
-        `#!/usr/bin/env bash\ncase "$1" in\n  fetch) exit 0 ;;\n  diff) cat '${changedFile}' ;;\n  *) exit 2 ;;\nesac\n`,
+        `#!/usr/bin/env bash
+case "$*" in
+  'rev-list --parents -n 1 HEAD') echo '${parents}' ;;
+  'diff --name-only --no-renames HEAD^1 HEAD') ${failDiff ? 'exit 1' : `cat '${changedFile}'`} ;;
+  *) exit 2 ;;
+esac
+`,
     );
-    const res = runBash(script, { env: { PR_BASE_REF: 'next' }, pathPrefix: bin });
+    const env = { GITHUB_SHA: 'merge', PR_BASE_SHA: 'base', PR_HEAD_SHA: 'head' };
+    const res = runBash(script, { env, pathPrefix: bin });
     expect(res.status, res.stderr).toBe(0);
     return res.outputs;
 }
@@ -190,6 +196,36 @@ const VECTOR_WRITE_PATHS = [
 const fileUnder = (p) => (/\.[a-z]+$/.test(p) ? p : `${p}/x.ts`);
 
 describe('changes job — migrations and vectors path filters', () => {
+    it.each(['push', 'schedule', 'workflow_dispatch'])('decides %s without a checkout', (event) => {
+        const job = jobBlock('changes');
+        expect(stepIfLine(stepBlock(job, 'Checkout repo'))).toBe("github.event_name == 'pull_request'");
+        const run = (name) => runBash(runScript(stepBlock(job, name))
+            .replaceAll('${{ github.event_name }}', event)
+            .replaceAll('${{ inputs.release }}', '')
+            .replaceAll('${{ steps.filter.outputs.uncertain }}', ''));
+        expect(run('Check changed paths').outputs).toMatchObject({
+            codegen: 'true', cachestack: 'false', migrations: 'false', vectors: 'false',
+            pg: { push: 'skip', schedule: 'regressions', workflow_dispatch: 'gate' }[event],
+        });
+        expect(run('Select integration tier').outputs.integration).toBe('true');
+    });
+
+    it.each(['merge base', 'merge base other', 'merge other head', 'merge base head extra', 'diff failure'])(
+        'runs all gates without fingerprint reuse for %s', (shape) => {
+            const output = shape === 'diff failure' ? runChangesFilter([], undefined, true) : runChangesFilter([], shape);
+            expect(output).toEqual({
+                uncertain: 'true', exercise_shared: 'true', codegen: 'true', cachestack: 'true',
+                migrations: 'true', vectors: 'true', pg: 'gate',
+            });
+            const job = jobBlock('changes');
+            expect(stepIfLine(stepBlock(job, 'Fingerprint the PR changes'))).toContain("steps.filter.outputs.uncertain != 'true'");
+            const tier = runScript(stepBlock(job, 'Select integration tier'))
+                .replaceAll('${{ github.event_name }}', 'pull_request')
+                .replaceAll('${{ steps.filter.outputs.uncertain }}', output.uncertain);
+            expect(runBash(tier).outputs.integration).toBe('true');
+        },
+    );
+
     it('flips `migrations` for migrations/ and metadata/ changes only', () => {
         expect(runChangesFilter(['migrations/v6/V202611240000__v6.3.x__Add_Thing.sql']).migrations).toBe('true');
         expect(runChangesFilter(['metadata/scheduled-jobs/.entity-vector-sync-job.json']).migrations).toBe('true');
@@ -203,6 +239,7 @@ describe('changes job — migrations and vectors path filters', () => {
             ...VECTOR_WRITE_PATHS,
             'metadata/scheduled-jobs/.entity-vector-sync-job.json',
             'metadata/entity-documents/.entity-documents.json',
+            'metadata/entity-document-types/.search-type.json',
             'packages/TestingFramework/integration-test-suite/src/checks/binary-fields.checks.ts',
         ]) {
             expect(runChangesFilter([fileUnder(p)]).vectors, p).toBe('true');
@@ -580,6 +617,43 @@ describe('integration-sqlserver — pre-bake of first-run scheduled jobs', () =>
         const lines = failedLines(r.summary);
         expect(lines, r.summary).toHaveLength(1);
         expect(lines[0]).toContain(`error while ${phase}`);
+    });
+});
+
+// ── the vector-sync result ───────────────────────────────────────────────────────────────────
+
+describe('Verify Entity Vector Sync - Daily succeeded', () => {
+    const step = () => stepBlock(jobBlock('integration-sqlserver'), 'Verify Entity Vector Sync - Daily succeeded');
+
+    /** Run the shipped step against a `docker` that answers the run-history query with `rows`. */
+    function verify(rows, exitCode = 0) {
+        runCounter += 1;
+        const bin = join(work, `verify-bin-${runCounter}`);
+        mkdirSync(bin);
+        writeFileSync(join(bin, 'rows'), rows);
+        writeExecutable(join(bin, 'docker'), `#!/usr/bin/env bash\ncat "${join(bin, 'rows')}"\nexit ${exitCode}\n`);
+        return runBash(runScript(step()), { pathPrefix: bin });
+    }
+
+    it('passes when the latest run completed, whatever an earlier one did', () => {
+        expect(verify('Completed NULL\nFailed some old error\n').status).toBe(0);
+    });
+
+    it('fails on a failed run and prints why, which waiting for CompletedAt does not (MJ#7923)', () => {
+        const r = verify('Failed Canon Grounding: does not have a VectorIndexID configured\nCompleted NULL\n');
+        expect(r.status).not.toBe(0);
+        expect(r.stdout + (r.stderr ?? '')).toContain('does not have a VectorIndexID configured');
+    });
+
+    it('fails when the job never ran, and when the query itself fails', () => {
+        expect(verify('').status).not.toBe(0);
+        expect(verify('Completed NULL\n', 1).status).not.toBe(0);
+    });
+
+    it('checks only a run made by the PR itself', () => {
+        expect(stepIfLine(step())).toBe(
+            "matrix.worker == 'client' && github.event_name == 'pull_request' && needs.changes.outputs.vectors == 'true'",
+        );
     });
 });
 

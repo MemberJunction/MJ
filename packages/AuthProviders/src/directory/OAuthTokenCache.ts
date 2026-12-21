@@ -92,11 +92,12 @@ export class OAuthTokenCache {
   }
 
   /**
-   * Invalidates the cached token only if it matches `failedToken` (or if no token is cached),
-   * preventing concurrent 401 retries on an old token from wiping a freshly acquired recovery token.
+   * Invalidates the cached token only if it matches `failedToken`, preserving both an
+   * already-started in-flight recovery refresh (when `cachedToken` is `null`) and any
+   * freshly acquired recovery token from concurrent 401 retries on an older token.
    */
   public InvalidateIfEquals(failedToken: string): void {
-    if (this.cachedToken === null || this.cachedToken === failedToken) {
+    if (this.cachedToken === failedToken) {
       this.Invalidate();
     }
   }

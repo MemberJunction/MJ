@@ -21,9 +21,8 @@ describe.skipIf(!hasToken())('integration: agents', () => {
 
         const names = agents.map((a) => a.name);
         expect(names).toContain('Sage');
-        // Sage is the seeded conversation manager and the runtime's default-agent fallback. The
-        // previous assertion also required 'Skip', which is an EXTERNAL service agent that a stock
-        // MJ install does not seed — so this only passed on a deployment that had configured it.
+        // Sage is the seeded conversation manager and the runtime's default-agent fallback.
+        // External service agents are not seeded by a stock MJ install, so only assert on Sage.
         expect(names).toContain('Sage');
 
         // Shape check.

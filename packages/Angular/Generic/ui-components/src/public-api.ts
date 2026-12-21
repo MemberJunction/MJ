@@ -41,6 +41,7 @@ export * from './lib/filter-chip/filter-chip.component';
 export * from './lib/filter-field/filter-field.component';
 export * from './lib/filter-panel/filter-panel.component';
 export * from './lib/tab-nav/tab-nav.component';
+export { BuildTabNavigationTool } from './lib/tab-nav/tab-navigation';
 export * from './lib/tabs/tab-list.directive';
 export * from './lib/tabs/tab-chrome-guard';
 export * from './lib/workspace-tabs/workspace-tabs.types';

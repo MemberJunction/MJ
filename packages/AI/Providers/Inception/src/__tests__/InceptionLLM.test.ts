@@ -41,7 +41,12 @@ vi.mock('@memberjunction/ai', () => {
 const captured: {
   lastRequest: Record<string, unknown> | null;
   lastOptions: { signal?: AbortSignal } | undefined;
-} = { lastRequest: null, lastOptions: undefined };
+  nextUsage: {
+    prompt_tokens: number;
+    completion_tokens: number;
+    completion_tokens_details?: { reasoning_tokens?: number | null };
+  } | null;
+} = { lastRequest: null, lastOptions: undefined, nextUsage: null };
 
 vi.mock('@memberjunction/ai-openai', () => {
   class MockOpenAILLM {
@@ -83,7 +88,7 @@ vi.mock('@memberjunction/ai-openai', () => {
                     message: { role: 'assistant', content: 'ok' },
                   },
                 ],
-                usage: { prompt_tokens: 10, completion_tokens: 5 },
+                usage: captured.nextUsage ?? { prompt_tokens: 10, completion_tokens: 5 },
               };
             },
           },
@@ -140,6 +145,7 @@ describe('InceptionLLM', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     captured.lastRequest = null;
+    captured.nextUsage = null;
     llm = new InceptionLLM('test-inception-key');
   });
 
@@ -281,6 +287,46 @@ describe('InceptionLLM', () => {
       const params = baseChatParams() as never;
       await (llm as unknown as { nonStreamingChatCompletion: (p: unknown) => Promise<unknown> }).nonStreamingChatCompletion(params);
       expect(captured.lastOptions?.signal).toBeUndefined();
+    });
+  });
+
+  describe('thinkingTokens extraction', () => {
+    interface InceptionUsageResult {
+      data: {
+        usage: {
+          promptTokens: number;
+          completionTokens: number;
+          thinkingTokens?: number;
+        };
+      };
+    }
+
+    it('maps completion_tokens_details.reasoning_tokens to thinkingTokens, preserves 0, and leaves undefined when absent', async () => {
+      const runNonStreaming = (llm as unknown as {
+        nonStreamingChatCompletion: (p: unknown) => Promise<InceptionUsageResult>;
+      }).nonStreamingChatCompletion.bind(llm);
+
+      captured.nextUsage = {
+        prompt_tokens: 100,
+        completion_tokens: 240,
+        completion_tokens_details: { reasoning_tokens: 180 },
+      };
+      const withReasoning = await runNonStreaming(baseChatParams());
+      expect(withReasoning.data.usage.promptTokens).toBe(100);
+      expect(withReasoning.data.usage.completionTokens).toBe(240);
+      expect(withReasoning.data.usage.thinkingTokens).toBe(180);
+
+      captured.nextUsage = {
+        prompt_tokens: 50,
+        completion_tokens: 30,
+        completion_tokens_details: { reasoning_tokens: 0 },
+      };
+      const withZero = await runNonStreaming(baseChatParams());
+      expect(withZero.data.usage.thinkingTokens).toBe(0);
+
+      captured.nextUsage = { prompt_tokens: 50, completion_tokens: 30 };
+      const absent = await runNonStreaming(baseChatParams());
+      expect(absent.data.usage.thinkingTokens).toBeUndefined();
     });
   });
 });

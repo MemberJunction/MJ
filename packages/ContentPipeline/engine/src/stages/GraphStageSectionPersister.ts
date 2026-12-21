@@ -12,6 +12,7 @@ import { LogStatus } from '@memberjunction/core';
 import { NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type {
     ExistingGraphConceptSeed,
+    ExtractionEvidence,
     ExtractSectionConceptsResult,
     GraphAuthorityTierDescriptor,
     GraphConceptTypeDescriptor,
@@ -47,6 +48,7 @@ import type { GraphExtractionCostTracker } from './GraphExtractionCostTracker.js
 import type { IGraphOverlayStore } from './GraphStage.js';
 import { PersistSectionResults } from './GraphStageConceptWriter.js';
 import { type ExtractionRunState, FailSection } from './GraphStageRunState.js';
+import { ResolveLayeredGraphStageSetting } from './MultiPassGraphExtractor.js';
 import type { MJGraphConceptEntity } from '@memberjunction/core-entities';
 
 interface GraphCommitObserver {
@@ -184,6 +186,10 @@ export interface SectionPersistenceContext {
     readonly SpendKey: string;
     /** Optional per-target minimum similarity threshold override from `GraphOverlayTargetConfig.ConceptMatchThreshold`. */
     readonly ConceptMatchMinScoreOverride?: number;
+    /** Optional Content Source Type configuration layer used for source-scoped stage options. */
+    readonly TypeConfig?: StageContext['Configuration'];
+    /** Optional Content Source configuration layer used for source-scoped stage options. */
+    readonly SourceConfig?: StageContext['Configuration'];
     /** Populated ONLY for non-DB legacy in-memory test stores without `LookupConceptsByNames`. */
     readonly LegacyInMemoryConcepts?: ExistingGraphConceptSeed[];
 }
@@ -227,6 +233,29 @@ export async function FilterReadableConcepts(
 }
 
 /**
+ * Reads `GraphRejectUngroundedEvidence` across ordered configuration layers (`typeConfig → sourceConfig → stageConfig`),
+ * honoring both `ContentSource.Configuration` (`GraphRejectUngroundedEvidence` or `GraphOverlay.GraphRejectUngroundedEvidence`)
+ * and run/stage overrides. When true, a concept or edge whose evidence quote was supplied but cannot be found in the
+ * section text is rejected instead of being kept at reduced confidence. Defaults to false, because rejecting lowers
+ * recall and a paraphrased quote is not always invented.
+ */
+export function ResolveRejectUngroundedEvidence(
+    ...configurations: Array<StageContext['Configuration'] | undefined>
+): boolean {
+    return ResolveLayeredGraphStageSetting(
+        'GraphRejectUngroundedEvidence',
+        false,
+        (raw) => {
+            if (typeof raw !== 'boolean') {
+                throw new Error(`Invalid GraphRejectUngroundedEvidence '${String(raw)}': must be true or false.`);
+            }
+            return raw;
+        },
+        ...configurations,
+    );
+}
+
+/**
  * Validates one section's model output, runs targeted name-collision checks (zero whole-graph load),
  * runs post-extraction semantic concept matching when a vector adapter is active, persists what
  * passed, and syncs newly written concepts into Canon's vector space and `run.InRunConceptVectors`.
@@ -242,6 +271,15 @@ export async function ValidateAndPersistSection(
 ): Promise<boolean> {
     const { Section: section, Result: rawResult, Candidates: candidates } = answer;
     const graphID = overlayConfig.GraphID!;
+    // Reuse already-aligned Evidence from the synthesizer across initial validation and any
+    // name-collision rebind pass so O(n*m) fuzzy LCS runs at most once per unique quote per section.
+    const evidenceCache = new Map<string, ExtractionEvidence>();
+    for (const concept of rawResult.Concepts) {
+        const preAligned = concept.Citations?.[0]?.Evidence;
+        if (preAligned && typeof preAligned.Quote === 'string' && preAligned.Quote.length > 0) {
+            evidenceCache.set(preAligned.Quote, preAligned);
+        }
+    }
     const validate = (bindable: readonly ExistingGraphConceptSeed[]) =>
         ValidateModelExtractionOutput(
             { concepts: rawResult.Concepts, edges: rawResult.Edges },
@@ -266,6 +304,14 @@ export async function ValidateAndPersistSection(
                 ConceptTypes: shared.ConceptTypes,
                 GroundingTargets: answer.GroundingTargets,
                 EdgeTypeRules: shared.EdgeTypeRules,
+                SectionText: section.Text,
+                SectionTextIsChunkText: !(section.MediaChunkRanges && section.MediaChunkRanges.length > 0),
+                RejectUngroundedEvidence: ResolveRejectUngroundedEvidence(
+                    persistence.TypeConfig,
+                    persistence.SourceConfig,
+                    context.Configuration,
+                ),
+                EvidenceCache: evidenceCache,
             },
         );
     const nameKey = (name: string): string => name.trim().toLowerCase();

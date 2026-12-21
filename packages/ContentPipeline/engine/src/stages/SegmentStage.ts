@@ -19,8 +19,11 @@ import {
     ContentCleaningResult,
     ContentPage,
     ContentSegment,
+    CountLeadingPageBreaks,
+    DetectTextStructure,
     FIXED_WINDOW_SEGMENTER_KEY,
     FixedWindowSegmentationOptions,
+    HtmlContentCleaningOptions,
     LooksLikeCaptionText,
     MediaReference,
     PAGED_CONTENT_SEGMENTER_KEY,
@@ -28,7 +31,11 @@ import {
     ResolveSegmenter,
     SegmentationOptions,
     SegmentationParams,
+    SplitTextIntoPages,
+    STRUCTURAL_TEXT_SEGMENTER_KEY,
+    StructuralTextSegmentationOptions,
     SuggestCleanerKey,
+    TextStructure,
     TRANSCRIPT_SEGMENTER_KEY,
     TranscriptCue,
     TranscriptSegmentationOptions,
@@ -38,6 +45,7 @@ import {
     Outcome,
     ResolveConfidence,
     ResolvedConfidenceScale,
+    ResolveSectionSummaryConfig,
     StageContext,
     StageDeclaration,
     StageOutcome,
@@ -67,6 +75,9 @@ const HTML_EXTRACTOR_KEY = 'Html';
 /** Maximum length of `MJContentItemChunkEntity.SegmentTitle` (`nvarchar(500)`). */
 const MAX_SEGMENT_TITLE_LENGTH = 500; // Matches nvarchar(500) column limit on MJContentItemChunkEntity.SegmentTitle
 
+/** Structure of a record with no text. */
+const NO_TEXT_STRUCTURE: TextStructure = { HasMarkdownHeadings: false, HasHtmlHeadings: false, HasPageBreaks: false };
+
 /** What Segment resolved for one record. */
 interface ResolvedSegmentation {
     SegmenterKey: string | null;
@@ -75,6 +86,8 @@ interface ResolvedSegmentation {
     /** The configured cleaner, or `null` to choose one from what the record's text is. */
     CleanerKey: string | null;
     CleaningOptions: ContentCleaningOptions;
+    /** Whether the source/type/run opted into the Section Summary stage (`SummaryStatus = 'Pending'` on headed chunks). */
+    SectionSummariesEnabled: boolean;
 }
 
 /** Cleans a record's text and splits text or multimodal cues/pages into chunks. */
@@ -125,9 +138,13 @@ export class SegmentStage extends BasePipelineStage {
             return Outcome.Skipped('no text to segment');
         }
 
-        const resolved = await this.resolveSegmentation(record, context);
+        const configured = await this.resolveSegmentation(record, context);
         const mimeType = this.resolveMimeType(record, media);
-        const isHtmlExtractor = record.GetExtension<string>('Pipeline', 'extractorKey') === HTML_EXTRACTOR_KEY;
+        const fileHint = this.resolveFileHint(record);
+        const extractorKey = record.GetExtension<string>('Pipeline', 'extractorKey');
+        const isHtmlExtractor = extractorKey === HTML_EXTRACTOR_KEY;
+        const structure = storedText ? DetectTextStructure(storedText) : NO_TEXT_STRUCTURE;
+        const resolved = this.applyStructure(configured, structure, storedText, mimeType, extractorKey, fileHint, hasCues);
         const cleaned = storedText ? this.clean(record, storedText, resolved, context, mimeType, isHtmlExtractor) : null;
         const text = cleaned ? (cleaned.Content.trim().length > 0 ? cleaned.Content : undefined) : undefined;
         if (cleaned && !text && !hasCues && !hasPages) {
@@ -143,16 +160,24 @@ export class SegmentStage extends BasePipelineStage {
                 : undefined;
         // Clamp transcript chapters to the embedding model's safe clip duration for audio/video items.
         const effectiveOptions = await this.clampTranscriptOptions(record, resolved.Options, hasCues || isCaptionSource, context);
+        // Cleaning trims the text, so page breaks in front of the first text (blank leading pages) are lost;
+        // count them first so page numbers still match the source document.
+        const firstPageNumber = structure.HasPageBreaks && storedText ? 1 + CountLeadingPageBreaks(storedText) : undefined;
+        const derivedPages = !hasPages && text !== undefined && resolved.SegmenterKey === PAGED_CONTENT_SEGMENTER_KEY && structure.HasPageBreaks
+            ? SplitTextIntoPages(text, firstPageNumber)
+            : undefined;
         const segParams: SegmentationParams = {
             ...(text !== undefined ? { Text: text } : {}),
             ...(hasCues ? { Cues: cues } : {}),
-            ...(hasPages ? { Pages: pages } : {}),
+            ...(hasPages ? { Pages: pages } : derivedPages && derivedPages.length > 0 ? { Pages: derivedPages } : {}),
             ...(media ? { Media: media } : {}),
+            ...(firstPageNumber !== undefined ? { FirstPageNumber: firstPageNumber } : {}),
             MimeType: mimeType,
             ContextUser: context.ContextUser,
             Options: effectiveOptions,
         };
-        // An unresolvable or unconfigured key keeps FixedWindow for plain prose while auto-routing cues, pages, and captions.
+        // An unresolvable or unconfigured key keeps FixedWindow for unstructured prose while auto-routing cues, pages,
+        // captions, headed text and paged text (see applyStructure).
         const segmenter = ResolveSegmenter(resolved.SegmenterKey ?? undefined, multimodalFallbackKey);
 
         let result;
@@ -174,7 +199,7 @@ export class SegmentStage extends BasePipelineStage {
 
         const decorator = record.Get('Decorator');
         for (const segment of result.Segments) {
-            record.AddChild(this.toChunk(record, segment, decorator, resolved.Confidence));
+            record.AddChild(this.toChunk(record, segment, decorator, resolved.Confidence, resolved.SectionSummariesEnabled));
         }
         if (cleaned) {
             record.SetExtension(SEGMENT_STAGE, 'cleanerKey', cleaned.CleanerKey);
@@ -452,6 +477,46 @@ export class SegmentStage extends BasePipelineStage {
     }
 
     /**
+     * Fold the text's own structure into the resolved settings.
+     *
+     * - **No segmenter configured**: text with headings (Markdown lines, or `<h1>`-`<h6>` in HTML) is split by
+     *   structure (`StructuralText`); text with page breaks but no headings is split by page (`PagedContent`).
+     *   Anything else, and every caption transcript, keeps the previous default. A configured key always wins,
+     *   so `SegmenterKey: 'FixedWindow'` restores fixed windows for a source.
+     * - **HTML split by structure**: the HTML cleaner would turn `<h1>`-`<h6>` into plain text, losing the very
+     *   sections the segmenter needs, so it renders them as Markdown headings instead (`HeadingsAsMarkdown`,
+     *   unless the source set it) and the segmenter reads Markdown (`HeadingSyntax`, unless set).
+     */
+    private applyStructure(
+        configured: ResolvedSegmentation,
+        structure: TextStructure,
+        storedText: string | undefined,
+        mimeType: string | undefined,
+        extractorKey: string | undefined,
+        fileHint: string | undefined,
+        hasCues: boolean,
+    ): ResolvedSegmentation {
+        const isHtmlExtractor = extractorKey === HTML_EXTRACTOR_KEY;
+        const isHtml = isHtmlExtractor || mimeType === 'text/html';
+        const isCaption = !isHtmlExtractor
+            && (mimeType === 'text/vtt' || mimeType === 'application/x-subrip' || (storedText !== undefined && LooksLikeCaptionText(storedText)));
+        let segmenterKey = configured.SegmenterKey;
+        if (!segmenterKey && !hasCues && !isCaption) {
+            const allowMarkdownHeadings = allowsMarkdownHeadingAutoDetection(mimeType, extractorKey, fileHint);
+            const hasHeadings = (allowMarkdownHeadings && structure.HasMarkdownHeadings) || (isHtml && structure.HasHtmlHeadings);
+            segmenterKey = hasHeadings ? STRUCTURAL_TEXT_SEGMENTER_KEY : structure.HasPageBreaks ? PAGED_CONTENT_SEGMENTER_KEY : null;
+        }
+        if (segmenterKey !== STRUCTURAL_TEXT_SEGMENTER_KEY || !isHtml || !structure.HasHtmlHeadings) {
+            return { ...configured, SegmenterKey: segmenterKey };
+        }
+        const cleaning: HtmlContentCleaningOptions = { ...configured.CleaningOptions };
+        cleaning.HeadingsAsMarkdown = cleaning.HeadingsAsMarkdown ?? true;
+        const options: StructuralTextSegmentationOptions = { ...configured.Options };
+        options.HeadingSyntax = options.HeadingSyntax ?? 'markdown';
+        return { ...configured, SegmenterKey: segmenterKey, CleaningOptions: cleaning, Options: options };
+    }
+
+    /**
      * Clean the stored text with the configured cleaner, or, with none configured, the one that suits what
      * the text is: HTML for an item the Html extractor read (its text is the page's markup), plain text
      * otherwise (including timed caption transcripts, whose `<v Speaker>` tags must not be stripped as HTML).
@@ -471,7 +536,13 @@ export class SegmentStage extends BasePipelineStage {
         // The resolved key is registered (unregistered ones were skipped); the built-in choice for the text backs it
         // up, so markup is never cleaned as plain text. The result names the key that actually ran.
         const cleaner = ResolveContentCleaner(resolved.CleanerKey ?? undefined, SuggestCleanerKey(mimeType));
-        const result = cleaner.Clean({ Content: text, MimeType: mimeType, Options: resolved.CleaningOptions });
+        const itemUrl = parseHttpUrl(record.Identity.EphemeralID);
+        const result = cleaner.Clean({
+            Content: text,
+            MimeType: mimeType,
+            ...(itemUrl ? { URL: itemUrl } : {}),
+            Options: resolved.CleaningOptions,
+        });
         if (!result.Success) {
             context.Log.Warning(`cleaning with '${result.CleanerKey}' failed, segmenting the text uncleaned: ${result.ErrorMessage ?? 'unknown reason'}`);
         }
@@ -491,12 +562,14 @@ export class SegmentStage extends BasePipelineStage {
         segment: ContentSegment,
         decorator: unknown,
         confidence: ResolvedConfidenceScale,
+        sectionSummariesEnabled = false,
     ): WorkingRecord {
         const url = `${parent.Identity.EphemeralID}#segment-${segment.Sequence}`;
         const chunk = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', url));
-        const columns = this.buildChunkColumns(segment);
+        const queueSummary = sectionSummariesEnabled && segment.Title != null && segment.Title.trim().length > 0;
+        const columns = this.buildChunkColumns(segment, queueSummary);
         chunk.SetExtension('Pipeline', 'columns', columns);
-        this.applyChunkExtensions(chunk, segment);
+        this.applyChunkExtensions(chunk, segment, queueSummary);
         chunk.Propose('Text', segment.Text ?? '', confidence.SegmentText, SEGMENT_STAGE);
         chunk.Propose('Modality', segment.Modality, confidence.SegmentText, SEGMENT_STAGE);
         if (typeof decorator === 'string' && decorator.length > 0) {
@@ -506,7 +579,7 @@ export class SegmentStage extends BasePipelineStage {
     }
 
     /** Build the non-well-known `MJContentItemChunkEntity` columns emitted by segmentation. */
-    private buildChunkColumns(segment: ContentSegment): Record<string, unknown> {
+    private buildChunkColumns(segment: ContentSegment, queueSummary = false): Record<string, unknown> {
         const columns: Record<string, unknown> = {
             Sequence: segment.Sequence,
         };
@@ -534,11 +607,14 @@ export class SegmentStage extends BasePipelineStage {
         if ((segment.Modality === 'audio' || segment.Modality === 'video') && segment.Text) {
             columns.Transcript = segment.Text;
         }
+        if (queueSummary) {
+            columns.SummaryStatus = 'Pending';
+        }
         return columns;
     }
 
     /** Mirror chunk provenance into `Pipeline.*` extensions so chained in-memory stages match hydration. */
-    private applyChunkExtensions(chunk: WorkingRecord, segment: ContentSegment): void {
+    private applyChunkExtensions(chunk: WorkingRecord, segment: ContentSegment, queueSummary = false): void {
         chunk.SetExtension('Pipeline', 'sequence', segment.Sequence);
         if (segment.SegmenterKey) {
             chunk.SetExtension('Pipeline', 'segmenterKey', segment.SegmenterKey);
@@ -566,6 +642,9 @@ export class SegmentStage extends BasePipelineStage {
         }
         if (segment.ParentSequence != null) {
             chunk.SetExtension('Pipeline', 'parentSequence', segment.ParentSequence);
+        }
+        if (queueSummary) {
+            chunk.SetExtension('Pipeline', 'summaryStatus', 'Pending');
         }
     }
 
@@ -595,6 +674,19 @@ export class SegmentStage extends BasePipelineStage {
         return undefined;
     }
 
+    /** Extract a normalized file extension from the item's URL or `FileType` field for heading auto-detection gating. */
+    private resolveFileHint(record: WorkingRecord): string | undefined {
+        const urlExt = extractUrlExtension(record.Identity.EphemeralID);
+        if (urlExt) {
+            return urlExt;
+        }
+        const rawFileType = record.Get('FileType');
+        if (typeof rawFileType === 'string' && rawFileType.trim().length > 0) {
+            return normalizeFileType(rawFileType);
+        }
+        return undefined;
+    }
+
     /**
      * Resolves segmentation and cleaning settings in canonical precedence order:
      * Item override → Run Configuration → Content Source → Content Source Type / Content Type → Default.
@@ -616,6 +708,7 @@ export class SegmentStage extends BasePipelineStage {
                 Options: (context.Configuration.SegmentationOptions as SegmentationOptions) ?? {},
                 CleanerKey: this.firstRegisteredCleaner(cleanerCandidates(recordFileType(record), context.Configuration), context),
                 CleaningOptions: runCleaningOptions,
+                SectionSummariesEnabled: ResolveSectionSummaryConfig(context.Configuration).Enabled,
             };
         }
         const knowledge = KnowledgeHubMetadataEngine.Instance;
@@ -659,6 +752,13 @@ export class SegmentStage extends BasePipelineStage {
                 ...(resolvedConfig?.Settings.SegmentationOptions as Record<string, unknown> | undefined),
                 ...((context.Configuration.SegmentationOptions as Record<string, unknown>) ?? {}),
             },
+            SectionSummariesEnabled: ResolveSectionSummaryConfig(
+                resolvedConfig?.TypeConfiguration,
+                contentTypeConfig,
+                resolvedConfig?.Settings,
+                resolvedConfig?.Configuration,
+                context.Configuration,
+            ).Enabled,
         };
     }
 
@@ -687,6 +787,20 @@ export class SegmentStage extends BasePipelineStage {
 /** A trimmed non-empty string, or `null`. */
 function nonEmpty(value: unknown): string | null {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+}
+
+/** Returns `value` if it is a valid HTTP(S) URL, else `undefined` (non-URL ephemeral IDs are ignored). */
+function parseHttpUrl(value: string | undefined): string | undefined {
+    const trimmed = nonEmpty(value);
+    if (!trimmed) {
+        return undefined;
+    }
+    try {
+        const parsed = new URL(trimmed);
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : undefined;
+    } catch {
+        return undefined;
+    }
 }
 
 /**
@@ -811,4 +925,71 @@ function readTypeConfiguration(contentType: { ConfigurationObject?: unknown } | 
     } catch {
         return {};
     }
+}
+
+/** MIME types whose `# Heading` lines represent real document structure rather than code/config comments. */
+const MARKDOWN_HEADING_MIME_TYPES = new Set([
+    'text/markdown',
+    'text/x-markdown',
+    'application/pdf',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/msword',
+]);
+
+/** Extractors that emit synthetic Markdown headings from document bookmarks, styles, or JATS/BITS XML structure. */
+const STRUCTURED_MARKDOWN_EXTRACTOR_KEYS = new Set(['pdf', 'word', 'docx', 'markdown', 'xml']);
+
+/** File extensions/types whose `# Heading` lines represent real document structure. */
+const MARKDOWN_HEADING_FILE_EXTENSIONS = new Set(['md', 'markdown', 'mdx', 'pdf', 'docx', 'doc', 'xml']);
+
+/** File extensions/types where `#` lines are code/config comments or plain text, not Markdown headings. */
+const NON_MARKDOWN_HEADING_EXTENSIONS = new Set([
+    'py', 'sh', 'bash', 'zsh', 'fish', 'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf', 'env',
+    'txt', 'text', 'log', 'csv', 'tsv', 'json', 'jsonc', 'sql', 'rb', 'pl', 'r',
+    'ps1', 'tf', 'hcl', 'properties', 'makefile', 'dockerfile', 'js', 'mjs', 'cjs', 'ts',
+    'mts', 'cts', 'jsx', 'tsx', 'java', 'c', 'cc', 'cpp', 'h', 'hpp', 'cs', 'go', 'rs', 'php',
+    'plain text', 'text/plain', 'python', 'shell',
+]);
+
+/** Extract the lowercased file extension from the path component of a URL or file path, if any. */
+function extractUrlExtension(url: string | undefined): string | undefined {
+    if (!url) return undefined;
+    const withoutQuery = url.split(/[?#]/, 1)[0];
+    const lastSlash = withoutQuery.lastIndexOf('/');
+    const filename = lastSlash >= 0 ? withoutQuery.slice(lastSlash + 1) : withoutQuery;
+    const dot = filename.lastIndexOf('.');
+    if (dot <= 0 || dot === filename.length - 1) {
+        return undefined;
+    }
+    return filename.slice(dot + 1).trim().toLowerCase();
+}
+
+/**
+ * Only trust `# Heading` auto-detection for Markdown documents, structured PDF/Word extractions,
+ * or untyped text without a more specific MIME type or code/config/plain-text extension — never
+ * for `.py`, `.sh`, `.yaml`, `.txt`, or other explicit non-Markdown files where `#` lines are comments.
+ */
+function allowsMarkdownHeadingAutoDetection(
+    mimeType: string | undefined,
+    extractorKey: string | undefined,
+    fileHint?: string,
+): boolean {
+    const normalizedExtractor = extractorKey?.trim().toLowerCase() ?? '';
+    if (normalizedExtractor && STRUCTURED_MARKDOWN_EXTRACTOR_KEYS.has(normalizedExtractor)) {
+        return true;
+    }
+    const normalizedMime = mimeType?.split(';')[0]?.trim().toLowerCase() ?? '';
+    if (normalizedMime) {
+        return MARKDOWN_HEADING_MIME_TYPES.has(normalizedMime);
+    }
+    const normalizedHint = fileHint?.trim().toLowerCase() ?? '';
+    if (normalizedHint) {
+        if (MARKDOWN_HEADING_FILE_EXTENSIONS.has(normalizedHint)) {
+            return true;
+        }
+        if (NON_MARKDOWN_HEADING_EXTENSIONS.has(normalizedHint)) {
+            return false;
+        }
+    }
+    return true;
 }

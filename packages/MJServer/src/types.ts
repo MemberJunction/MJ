@@ -22,6 +22,13 @@ export type UserPayload = {
   userRecord: any;
   sessionId: string;
   isSystemUser?: boolean;
+  /**
+   * True only for unauthenticated guest requests verified by the AST allowlist for public
+   * meeting guest operations (`ResolveGuestMeetingPreview`, `StartGuestMeetingSession`,
+   * `RequestWaitingRoomAdmission`, `PollGuestAdmissionStatus`, `PostWaitingRoomLobbyMessage`).
+   * Carries no `userRecord`, no email, and is rejected by `@RefuseScopeLimitedPrincipals()`.
+   */
+  isAnonymousGuestMeeting?: boolean;
   apiKey?: string;
   /** ID of the MJ API key used for authentication (when using mj_sk_* format keys) */
   apiKeyId?: string;
@@ -47,10 +54,15 @@ export type UserPayload = {
   /** Raw Magic Link scopes (`mj_scopes` claim) carried on Magic Link session JWTs. */
   magicLinkScopes?: MagicLinkScopeEntry[];
   /**
-   * Verified JWT claims (`iss`, `sub`, `org_id`, `tid`, `hd`, etc.) copied from the signature-verified
-   * bearer token payload. Populated ONLY on the verified JWT authentication path (never on API-key or
-   * system-key paths) so downstream middleware and identity-directory policy checks can inspect
-   * verified tenant claims without re-parsing raw headers.
+   * Deeply frozen copy of the verified JWT claims (`iss`, `sub`, `org_id`, `tid`, `hd`, etc.)
+   * from the signature-verified bearer token presented on the request. Populated ONLY on the
+   * verified JWT authentication path (never on API-key or system-key paths) so downstream
+   * middleware and identity-directory policy checks can inspect verified tenant claims without
+   * re-parsing raw headers.
+   *
+   * Describes the presented bearer token rather than `userRecord` after elevation (for example,
+   * a payload elevated by `ElevateUserPayload` still carries the guest's presented token claims
+   * while `userRecord` is the elevated principal).
    */
   jwtClaims?: Readonly<Record<string, unknown>>;
   /**

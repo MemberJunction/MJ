@@ -124,6 +124,11 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
         Reason: 'Needs a database login with VIEW DEFINITION (db_owner/sa) to read catalog definitions; a least-privilege login cannot.'
     },
     {
+        CheckId: 'layered-base-views.LBV7',
+        Gate: 'not-applicable',
+        Reason: 'spRebindLayeredOuterView is PostgreSQL-only; SQL Server refreshes layered views via sp_refreshview.'
+    },
+    {
         CheckId: 'ai-vendor-effort.AVE1',
         Gate: 'credentials',
         Reason: 'Calls real models: needs a credential for an effort-capable model (MJ credential binding, vendor default credential, or AI_VENDOR_API_KEY__<DRIVER>).'
@@ -254,6 +259,36 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
             + 'MJAPI for the client bundle, the test process for the server bundle; a lane without one cannot create the encrypted fixture.'
     },
     {
+        CheckId: 'messaging-apps.MA2',
+        Gate: 'credentials',
+        Reason: 'Saves a messaging app whose MJ: Credentials row is field-encrypted: needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) '
+            + 'in the test process, which a lane without one does not have.'
+    },
+    {
+        CheckId: 'messaging-apps.MA4',
+        Gate: 'credentials',
+        Reason: 'Saves a messaging app whose MJ: Credentials row is field-encrypted: needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) '
+            + 'in the test process, which a lane without one does not have.'
+    },
+    {
+        CheckId: 'messaging-apps.MA5',
+        Gate: 'credentials',
+        Reason: 'Saves a messaging app whose MJ: Credentials row is field-encrypted: needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) '
+            + 'in the test process, which a lane without one does not have.'
+    },
+    {
+        CheckId: 'messaging-apps.MA6',
+        Gate: 'credentials',
+        Reason: 'Saves a messaging app whose MJ: Credentials row is field-encrypted: needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) '
+            + 'in the test process, which a lane without one does not have.'
+    },
+    {
+        CheckId: 'messaging-apps.MA-Slack',
+        Gate: 'credentials',
+        Reason: 'Saves a Slack app whose MJ: Credentials row is field-encrypted: needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) '
+            + 'in the test process, which a lane without one does not have.'
+    },
+    {
         CheckId: 'record-change-snapshot.RCS4',
         Gate: 'credentials',
         Reason: 'Needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) in the process that writes MJ: Credentials.Values — '
@@ -294,6 +329,36 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
     // The checks below are `RequiresMutation`, so a PR run skips them at the tier gate and the driver
     // allows that without an entry. The nightly arms the tier, the check runs, and it then skips for
     // a reason of its own — which is what these entries cover. See the asymmetry note in the header.
+    {
+        CheckId: 'credential-usage-stamps.CUS1',
+        Gate: 'credentials',
+        Reason: 'Needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) in the test process: the fixture writes MJ: Credentials.Values, '
+            + 'which is encrypted. A lane without one cannot create it.'
+    },
+    {
+        CheckId: 'credential-usage-stamps.CUS2',
+        Gate: 'credentials',
+        Reason: 'Needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) in the test process: the fixture writes MJ: Credentials.Values, '
+            + 'which is encrypted. A lane without one cannot create it.'
+    },
+    {
+        CheckId: 'credential-usage-stamps.CUS3',
+        Gate: 'credentials',
+        Reason: 'Needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) in the test process: the fixture writes MJ: Credentials.Values, '
+            + 'which is encrypted. A lane without one cannot create it.'
+    },
+    {
+        CheckId: 'credential-usage-stamps.CUS4',
+        Gate: 'credentials',
+        Reason: 'Needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) in the test process: the fixture writes MJ: Credentials.Values, '
+            + 'which is encrypted. A lane without one cannot create it.'
+    },
+    {
+        CheckId: 'credential-usage-stamps.CUS5',
+        Gate: 'credentials',
+        Reason: 'Needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) in the test process: the fixture writes MJ: Credentials.Values, '
+            + 'which is encrypted. A lane without one cannot create it.'
+    },
     {
         CheckId: 'server-cache.S30',
         Gate: 'pending-ruling',
@@ -388,6 +453,21 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
         CheckId: 'open-app-local-source.OLS11',
         Gate: 'credentials',
         Reason: 'Creates and drops an Open App schema, so it needs a login that can (db_owner, or CREATE on the database on PostgreSQL). CI runs the tier as sa; a least-privilege local login skips it.'
+    },
+    {
+        CheckId: 'task-graph-execution.TX28',
+        Gate: 'not-applicable',
+        Reason: 'SQL Server only: the fixture puts its rule in the SQL Server security policy on agent requests (#7921).'
+    },
+    {
+        CheckId: 'task-graph-execution.TX29',
+        Gate: 'not-applicable',
+        Reason: 'SQL Server only: the fixture puts its rule in the SQL Server security policy on agent requests (#7921).'
+    },
+    {
+        CheckId: 'task-graph-execution.TX30',
+        Gate: 'not-applicable',
+        Reason: 'SQL Server only: the fixture puts its rule in the SQL Server security policy on agent requests (#7921).'
     },
 ];
 

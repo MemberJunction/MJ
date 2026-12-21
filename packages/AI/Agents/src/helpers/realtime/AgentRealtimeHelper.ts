@@ -170,6 +170,7 @@ export class AgentRealtimeHelper extends BaseAgentRealtimeHelper {
     public override BuildBridgePrepInput(ctx: AgentRunContext, params: ExecuteAgentParams): PrepareClientSessionInput {
         const modelID = (params.data?.realtimeModelID as string | undefined)?.trim() || undefined;
         const voice = (params.data?.realtimeVoice as string | undefined)?.trim() || undefined;
+        const avatarId = (params.data?.preferredAvatarId as string | undefined)?.trim() || undefined;
         const targetID = (params.data?.targetAgentID as string | undefined)?.trim() || '';
         const meetingMode = params.data?.realtimeMeetingMode === true;
         const selfNames = Array.isArray(params.data?.realtimeSelfNames)
@@ -194,7 +195,7 @@ export class AgentRealtimeHelper extends BaseAgentRealtimeHelper {
             ActiveSkillIDs: ctx.Hooks.ActiveSkillIDsForRun(params),
             AgentSessionID: (params.data?.agentSessionId as string | undefined) ?? '',
             PreferredModelID: modelID,
-            ConfigOverridesJson: BuildRealtimeOverridesJson(modelID, voice) ?? undefined,
+            ConfigOverridesJson: BuildRealtimeOverridesJson(modelID, voice, avatarId) ?? undefined,
             ConversationMessages: params.conversationMessages,
             UserID: params.contextUser?.ID,
             DisableAutoResponse: meetingMode || undefined,
