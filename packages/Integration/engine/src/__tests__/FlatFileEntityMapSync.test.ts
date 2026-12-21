@@ -492,4 +492,94 @@ describe('SyncFlatFileLayoutToEntityMaps', () => {
         expect(unmanaged.Status).toBe('Active');
         expect(unmanaged.Save).not.toHaveBeenCalled();
     });
+
+    it('preserves EntityMaps belonging to other saved layouts on the same CompanyIntegration and disambiguates multi-slice same-sheet/entity collisions', async () => {
+        const harness = createFakeMetadataAndRunView();
+        const otherLayoutMap = {
+            ID: 'EM-LAYOUT-A',
+            CompanyIntegrationID: '11111111-1111-4111-8111-111111111111',
+            ExternalObjectName: 'orders.csv::orders',
+            EntityID: '22222222-2222-4222-8222-222222222222',
+            Status: 'Active',
+            SyncEnabled: true,
+            Configuration: JSON.stringify({
+                FlatFileLayoutID: 'layout-orders-v1',
+                FlatFileSliceID: 'slice-orders',
+                LayoutFingerprintHash: 'fp-orders-999',
+            }),
+            LatestResult: { CompleteMessage: '' },
+            Save: vi.fn(async () => true),
+        };
+        const sameLayoutRemovedSlice = {
+            ID: 'EM-SAME-LAYOUT-STALE',
+            CompanyIntegrationID: '11111111-1111-4111-8111-111111111111',
+            ExternalObjectName: 'old_customers.csv::old_customers',
+            EntityID: '11111111-1111-4111-8111-111111111111',
+            Status: 'Active',
+            SyncEnabled: true,
+            Configuration: JSON.stringify({
+                FlatFileLayoutID: 'layout-customers-v1',
+                FlatFileSliceID: 'slice-removed',
+                LayoutFingerprintHash: 'fp-cust-123',
+            }),
+            LatestResult: { CompleteMessage: '' },
+            Save: vi.fn(async () => true),
+        };
+
+        const rvProvider: IRunViewProvider = {
+            RunView: async <T = Record<string, unknown>>(params: RunViewParams): Promise<RunViewResult<T>> => {
+                const rows =
+                    params.EntityName === 'MJ: Company Integration Entity Maps'
+                        ? ([otherLayoutMap, sameLayoutRemovedSlice] as T[])
+                        : [];
+                return {
+                    Success: true,
+                    ErrorMessage: '',
+                    Results: rows,
+                    TotalRowCount: rows.length,
+                    ExecutionTime: 1,
+                    RowCount: rows.length,
+                    UserViewRunID: '',
+                };
+            },
+            RunViews: async () => [],
+        };
+
+        // Two slices on the SAME sheet targeting the SAME entity must get distinct ExternalObjectName values
+        const multiSliceLayout = createSampleLayout();
+        multiSliceLayout.MappingSpec.EntitySlices.push({
+            SliceID: 'slice-cust-secondary',
+            SourceFileName: 'customers.csv',
+            SourceSheetName: 'customers',
+            TargetEntityName: 'Customers',
+            TargetEntityID: '11111111-1111-4111-8111-111111111111',
+            ExternalKeyColumns: ['Email'],
+            FieldMappings: [{ SourceColumn: 'Email', DestinationField: 'Email', IsKeyField: true }],
+        });
+
+        await SyncFlatFileLayoutToEntityMaps(
+            '11111111-1111-4111-8111-111111111111',
+            multiSliceLayout,
+            makeTestUser(),
+            harness.mdProvider,
+            rvProvider
+        );
+
+        // Layout A's EntityMap must remain untouched and Active!
+        expect(otherLayoutMap.Status).toBe('Active');
+        expect(otherLayoutMap.SyncEnabled).toBe(true);
+        expect(otherLayoutMap.Save).not.toHaveBeenCalled();
+
+        // Stale slice from the SAME layout IS deactivated
+        expect(sameLayoutRemovedSlice.Status).toBe('Inactive');
+        expect(sameLayoutRemovedSlice.SyncEnabled).toBe(false);
+        expect(sameLayoutRemovedSlice.Save).toHaveBeenCalledTimes(1);
+
+        // Both colliding slices created distinct ExternalObjectName entries
+        const createdObjNames = harness.createdEntityMaps.map(em => em.ExternalObjectName);
+        expect(createdObjNames).toEqual([
+            'customers.csv::customers::slice-cust',
+            'customers.csv::customers::slice-cust-secondary',
+        ]);
+    });
 });

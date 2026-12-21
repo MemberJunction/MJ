@@ -15,11 +15,17 @@ import {
     FormatExpandedExternalId,
     IsDateOnlyString,
     IsDateTimeString,
+    IsEmailString,
+    NormalizeColumnName,
+    NormalizeFlatFileDateString,
     ParseAiColumnMappingSuggestions,
     ParseDelimitedText,
+    ParseFlatFileActionResult,
     ParseFlatFileInput,
+    ParseFlatFilePreviewActionResult,
     ParseNumericString,
     ParseXlsxBytes,
+    RebindMappingSpecToSheets,
     ResolveSavedLayoutSheetAssignments,
     RunPreflightValidation,
     SplitAndLinkRows,
@@ -1089,5 +1095,264 @@ describe('Layout Fingerprints, Heuristics & AI Suggestion Validation', () => {
         const sample = boundaryPayload.SourceSheets[0].Columns[0].SampleValues[0];
         expect(sample).toBe(`${'x'.repeat(39)}&lt;...`);
         expect(sample).not.toContain('<');
+    });
+
+    it('handles Excel serial dates, Unicode headers, mid-cell quotes, prototype safety, PG/64-bit SQL types, IS-A & natural PKs, transforms, self-ref cycles, and AI round-tripping', () => {
+        // 1. Excel serial date & datetime cells convert to canonical ISO strings
+        const dateWb = buildWorkbookFromRows([
+            {
+                Name: 'Events',
+                Rows: [
+                    ['EventCode', 'EventDate', 'StartsAt'],
+                    ['EV-1', 45397, 45397.5],
+                ],
+            },
+        ]);
+        dateWb.Worksheets[0].Cells['B2'].Style = { FormatType: 'date' }; // 2024-04-15
+        dateWb.Worksheets[0].Cells['C2'].Style = { FormatType: 'datetime' }; // 2024-04-15T12:00:00Z
+        const xlsxBytes = SpreadsheetEngine.Instance.ExportToXlsxBytes(dateWb, true, { SkipEvaluate: true });
+        const parsedXlsx = ParseXlsxBytes(xlsxBytes, 'events.xlsx');
+        expect(parsedXlsx[0].Rows[0]['EventDate']).toBe('2024-04-15');
+        expect(parsedXlsx[0].Rows[0]['StartsAt']).toBe('2024-04-15T12:00:00');
+
+        // 2. Unicode headers, mid-cell quotes in delimiter sniffing, strict email, time/PG tz validation
+        expect(NormalizeColumnName('Prénom_Client')).toBe('prenom_client');
+        expect(NormalizeColumnName('名前')).toBe('名前');
+        const semiSheet = ParseDelimitedText('Item;Qty;Price\n10" Pipe;5;20\n', { FileName: 'pipe.csv' });
+        expect(semiSheet.Headers).toEqual(['Item', 'Qty', 'Price']);
+        expect(semiSheet.Rows[0]['Item']).toBe('10" Pipe');
+        expect(IsEmailString('alice@example.com')).toBe(true);
+        expect(IsEmailString('alice@example.com.')).toBe(false);
+        expect(IsEmailString('a;b@example.com')).toBe(false);
+        expect(IsDateTimeString('2026-04-01 23:30 PM')).toBe(false);
+        expect(IsDateTimeString('2026-04-01 00:30 AM')).toBe(false);
+        expect(IsDateTimeString('2026-04-01 14:30:00+00')).toBe(true);
+        expect(NormalizeFlatFileDateString('04/15/2026', true)).toBe('2026-04-15');
+
+        // 3. Prototype safety, escaped single-column parent keys, and metadata-less entities
+        const protoEntities: FlatFileEntityDescriptor[] = [
+            {
+                ID: 'P1111111-1111-4111-8111-111111111111',
+                Name: 'Items',
+                Fields: [
+                    { Name: 'Code', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: true }, // natural PK
+                    { Name: 'Constructor', Type: 'nvarchar', AllowsNull: true, HasDefault: false, IsPrimaryKey: false },
+                    { Name: 'InheritedNote', Type: 'nvarchar', AllowsNull: true, HasDefault: false, IsPrimaryKey: false, IsVirtual: true, IsReadOnly: false },
+                    { Name: 'BigId', Type: 'int8', AllowsNull: true, HasDefault: false, IsPrimaryKey: false },
+                    { Name: 'ParentCode', Type: 'nvarchar', AllowsNull: true, HasDefault: false, IsPrimaryKey: false, RelatedEntityName: 'Items' },
+                ],
+            },
+        ];
+        const protoSheet = ParseDelimitedText(
+            'Code,Constructor,InheritedNote,BigId,ParentCode\nA|B,toString,  hello  ,9007199254740993,\n__proto__,ok,world,42,A|B\n',
+            { FileName: 'items.csv', SheetName: 'items' }
+        );
+        const protoPlan = SplitAndLinkRows([protoSheet], {
+            Version: '1.0',
+            LayoutFingerprintHash: protoSheet.Fingerprint.Hash,
+            Name: 'Proto + Natural PK + IS-A',
+            RejectOnValidationError: true,
+            EntitySlices: [
+                {
+                    SliceID: 's-items',
+                    SourceFileName: 'items.csv',
+                    SourceSheetName: 'items',
+                    TargetEntityName: 'Items',
+                    ExternalKeyColumns: ['Code'],
+                    FieldMappings: [
+                        { SourceColumn: 'Code', DestinationField: 'Code' },
+                        { SourceColumn: 'Constructor', DestinationField: 'Constructor' },
+                        {
+                            SourceColumn: 'InheritedNote',
+                            DestinationField: 'InheritedNote',
+                            TransformPipelineJson: JSON.stringify([{ Type: 'custom', Config: { Expression: 'String(value).trim()' }, OnError: 'Fail' }]),
+                        },
+                        { SourceColumn: 'BigId', DestinationField: 'BigId' },
+                    ],
+                    ReferenceMappings: [
+                        { DestinationField: 'ParentCode', ParentEntityName: 'Items', SourceParentKeyColumn: 'ParentCode', IsRequired: false },
+                    ],
+                },
+            ],
+        }, protoEntities);
+        expect(protoPlan.DryRun.IsValid).toBe(true);
+        expect(protoPlan.PlannedByEntity.get('Items')?.[0].Fields['InheritedNote']).toBe('hello');
+
+        // Metadata-less entity with ReferenceMappings must NOT emit false UNKNOWN_DESTINATION_FIELD
+        const metaLessPlan = SplitAndLinkRows([protoSheet], {
+            Version: '1.0',
+            LayoutFingerprintHash: protoSheet.Fingerprint.Hash,
+            Name: 'No Metadata',
+            RejectOnValidationError: true,
+            EntitySlices: [
+                {
+                    SliceID: 's-meta',
+                    SourceFileName: 'items.csv',
+                    SourceSheetName: 'items',
+                    TargetEntityName: 'Items',
+                    ExternalKeyColumns: ['Code'],
+                    FieldMappings: [{ SourceColumn: 'Code', DestinationField: 'Code' }],
+                    ReferenceMappings: [
+                        { DestinationField: 'ParentCode', ParentEntityName: 'Items', SourceParentKeyColumn: 'ParentCode', IsRequired: false },
+                    ],
+                },
+            ],
+        }, []);
+        expect(metaLessPlan.DryRun.Issues.some(i => i.Code === 'UNKNOWN_DESTINATION_FIELD')).toBe(false);
+
+        // 4. PG / 64-bit SQL type coercion & bounds + whitespace -> null + numeric boolean
+        expect(CoerceFlatFileValueForSqlType('9007199254740993', 'int8')).toBe('9007199254740993');
+        expect(CoerceFlatFileValueForSqlType(1, 'boolean')).toBe(true);
+        expect(CoerceFlatFileValueForSqlType(0, 'bit')).toBe(false);
+        expect(CoerceFlatFileValueForSqlType('   ', 'int4')).toBeNull();
+
+        const overflowSheet = ParseDelimitedText('Code,BigId\nK1,9223372036854775808\n', { FileName: 'over.csv', SheetName: 'over' });
+        const overflowPlan = SplitAndLinkRows([overflowSheet], {
+            Version: '1.0',
+            LayoutFingerprintHash: overflowSheet.Fingerprint.Hash,
+            Name: 'Overflow',
+            RejectOnValidationError: true,
+            EntitySlices: [
+                {
+                    SliceID: 's-over',
+                    SourceFileName: 'over.csv',
+                    SourceSheetName: 'over',
+                    TargetEntityName: 'Items',
+                    ExternalKeyColumns: ['Code'],
+                    FieldMappings: [
+                        { SourceColumn: 'Code', DestinationField: 'Code' },
+                        { SourceColumn: 'BigId', DestinationField: 'BigId' },
+                    ],
+                },
+            ],
+        }, protoEntities);
+        expect(overflowPlan.DryRun.Issues.some(i => i.Code === 'INVALID_FIELD_TYPE')).toBe(true);
+
+        // 5. Quantity=1 preserves full precision & existing CSV column matching SequenceFieldName is not clobbered
+        const qtyOne = ExpandGroupedRows(
+            [{ Qty: '1', Price: '1.2345', SeqCol: 'KEEP-ME' }],
+            { QuantityColumn: 'Qty', SplitAmountColumns: ['Price'], SequenceFieldName: 'SeqCol' }
+        );
+        expect(qtyOne.Rows[0].Values['Price']).toBe(1.2345);
+        expect(qtyOne.Rows[0].Values['SeqCol']).toBe('KEEP-ME');
+
+        // 6. Self-referencing row cycle (A -> B, B -> A), DUPLICATE_SLICE_ID, MISSING_SOURCE_COLUMN, and priorIssues in PerEntityCounts
+        const cycSheet = ParseDelimitedText('Code,ParentCode\nA,B\nB,A\n', { FileName: 'cyc.csv', SheetName: 'cyc' });
+        const cycPlan = SplitAndLinkRows([cycSheet], {
+            Version: '1.0',
+            LayoutFingerprintHash: cycSheet.Fingerprint.Hash,
+            Name: 'Cycle',
+            RejectOnValidationError: true,
+            EntitySlices: [
+                {
+                    SliceID: 'dup-id',
+                    SourceFileName: 'cyc.csv',
+                    SourceSheetName: 'cyc',
+                    TargetEntityName: 'Items',
+                    ExternalKeyColumns: ['Code'],
+                    FieldMappings: [
+                        { SourceColumn: 'Code', DestinationField: 'Code' },
+                        { SourceColumn: 'DoesNotExist', DestinationField: 'Constructor' },
+                    ],
+                    ReferenceMappings: [
+                        { DestinationField: 'ParentCode', ParentEntityName: 'Items', SourceParentKeyColumn: 'ParentCode', IsRequired: false },
+                    ],
+                },
+                {
+                    SliceID: 'dup-id',
+                    SourceFileName: 'cyc.csv',
+                    SourceSheetName: 'cyc',
+                    TargetEntityName: 'Items',
+                    ExternalKeyColumns: ['Code'],
+                    FieldMappings: [{ SourceColumn: 'Code', DestinationField: 'Code' }],
+                },
+            ],
+        }, protoEntities);
+        const cycCodes = new Set(cycPlan.DryRun.Issues.map(i => i.Code));
+        expect(cycCodes.has('SELF_REFERENCE_CYCLE')).toBe(true);
+        expect(cycCodes.has('DUPLICATE_SLICE_ID')).toBe(true);
+        expect(cycCodes.has('MISSING_SOURCE_COLUMN')).toBe(true);
+        expect(cycPlan.DryRun.PerEntityCounts[0].ErrorCount).toBeGreaterThan(0);
+
+        // 7. AI sanitized header round-trip, email length cap, ambiguous multi-sheet rejection, and RebindMappingSpecToSheets
+        const longEmail = `a@${'sub.'.repeat(15)}example.com`;
+        const aiSheet1 = ParseDelimitedText(`Code<1>,Note\nC1,${longEmail}\n`, { FileName: 'one.csv', SheetName: 'Sheet1' });
+        const aiSheet2 = ParseDelimitedText('Code<1>,Other\nC2,val\n', { FileName: 'two.csv', SheetName: 'Sheet1' });
+        const aiPromptPayload = BuildAiColumnMappingPromptPayload([aiSheet1], protoEntities);
+        expect(aiPromptPayload.SourceSheets[0].Columns[1].SampleValues[0].length).toBeLessThanOrEqual(43);
+        expect(aiPromptPayload.SourceSheets[0].Columns[1].SampleValues[0].endsWith('...')).toBe(true);
+        const sanitizedHeader = aiPromptPayload.SourceSheets[0].Headers[0];
+        const roundTrippedAi = ParseAiColumnMappingSuggestions(
+            `Here is the mapping:\n\`\`\`json\n${JSON.stringify({
+                Suggestions: [
+                    { SourceColumn: sanitizedHeader, SourceFileName: 'one.csv', SourceSheetName: 'Sheet1', SuggestedEntityName: 'Items', SuggestedFieldName: 'Code', Confidence: 0.9, Rationale: 'ok' },
+                ],
+            })}\n\`\`\``,
+            [aiSheet1],
+            protoEntities
+        );
+        expect(roundTrippedAi).toHaveLength(1);
+        expect(roundTrippedAi[0].SourceColumn).toBe('Code<1>');
+
+        // Ambiguous unscoped column across two sheets must be rejected
+        const ambiguousAi = ParseAiColumnMappingSuggestions(
+            JSON.stringify({
+                Suggestions: [
+                    { SourceColumn: 'Code<1>', SuggestedEntityName: 'Items', SuggestedFieldName: 'Code', Confidence: 0.9, Rationale: 'ambiguous' },
+                ],
+            }),
+            [aiSheet1, aiSheet2],
+            protoEntities
+        );
+        expect(ambiguousAi).toHaveLength(0);
+
+        // 8. RebindMappingSpecToSheets rebinds renamed sheet & casing
+        const rebound = RebindMappingSpecToSheets(
+            {
+                LayoutID: 'rebind-1',
+                Name: 'Rebind',
+                FingerprintHash: protoSheet.Fingerprint.Hash,
+                NormalizedHeaders: protoSheet.Fingerprint.NormalizedHeaders,
+                UpdatedAt: '2026-04-01T00:00:00Z',
+                UsageCount: 1,
+                MappingSpec: {
+                    Version: '1.0',
+                    LayoutFingerprintHash: protoSheet.Fingerprint.Hash,
+                    Name: 'Rebind',
+                    RejectOnValidationError: true,
+                    EntitySlices: [
+                        {
+                            SliceID: 's1',
+                            SourceFileName: 'old_items.csv',
+                            SourceSheetName: 'old_items',
+                            TargetEntityName: 'Items',
+                            ExternalKeyColumns: ['code'],
+                            FieldMappings: [{ SourceColumn: 'code', DestinationField: 'Code' }],
+                        },
+                    ],
+                },
+            },
+            [protoSheet]
+        );
+        expect(rebound.EntitySlices[0].SourceFileName).toBe('items.csv');
+        expect(rebound.EntitySlices[0].ExternalKeyColumns).toEqual(['Code']);
+
+        // 9. Action result parser handles CopyScalarsAndArrays numeric-keyed objects & JSON strings
+        const parsedPreview = ParseFlatFilePreviewActionResult(
+            true,
+            'ok',
+            JSON.stringify({
+                '0': {
+                    Name: 'SuggestionsJSON',
+                    Type: 'Output',
+                    Value: JSON.stringify({ MatchedSavedLayout: null, Suggestions: [] }),
+                },
+            })
+        );
+        expect(parsedPreview.Success).toBe(true);
+        const parsedAction = ParseFlatFileActionResult(true, 'done', {
+            '0': { Name: 'RecordsUpdated', Type: 'Output', Value: 4 },
+        });
+        expect(parsedAction.RecordsUpdated).toBe(4);
     });
 });

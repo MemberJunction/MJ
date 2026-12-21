@@ -1,5 +1,4 @@
 ---
-"@memberjunction/core": minor
 "@memberjunction/integration-engine-base": minor
 "@memberjunction/integration-engine": minor
 "@memberjunction/integration-actions": minor

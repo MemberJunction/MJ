@@ -48,10 +48,11 @@ const CURRENCY_SYMBOLS = new Set<string>(['$', '€', '£', '¥', '₹']);
 
 /**
  * Normalizes a column header or field name to lowercase snake_case using a single linear pass.
- * Collapses whitespace and punctuation runs into single underscores and strips outer underscores.
+ * Preserves Unicode letters/digits (diacritics stripped via NFKD for Latin scripts) while
+ * collapsing whitespace and punctuation runs into single underscores.
  */
 export function NormalizeColumnName(raw: string): string {
-    const trimmed = raw.trim();
+    const trimmed = raw.trim().normalize('NFKD');
     if (trimmed.length === 0) {
         return '';
     }
@@ -60,11 +61,16 @@ export function NormalizeColumnName(raw: string): string {
     for (let i = 0; i < trimmed.length; i++) {
         const ch = trimmed[i];
         const code = ch.charCodeAt(0);
+        // Skip combining diacritical marks introduced by NFKD decomposition (e.g. 'é' -> 'e' + '\u0301')
+        if (code >= 0x0300 && code <= 0x036f) {
+            continue;
+        }
         const isUpper = code >= 65 && code <= 90;
         const isLower = code >= 97 && code <= 122;
         const isDigit = code >= 48 && code <= 57;
+        const isUnicodeWord = !isUpper && !isLower && !isDigit && code > 127 && UNICODE_LETTER_OR_DIGIT.test(ch);
 
-        if (isUpper || isLower || isDigit) {
+        if (isUpper || isLower || isDigit || isUnicodeWord) {
             if (isUpper && i > 0 && !lastWasUnderscore) {
                 const prevCode = trimmed.charCodeAt(i - 1);
                 const prevIsLowerOrDigit = (prevCode >= 97 && prevCode <= 122) || (prevCode >= 48 && prevCode <= 57);
@@ -86,6 +92,8 @@ export function NormalizeColumnName(raw: string): string {
     }
     return chars.join('');
 }
+
+const UNICODE_LETTER_OR_DIGIT = /^[\p{L}\p{N}]$/u;
 
 /**
  * Computes a deterministic 64-bit FNV-1a hex fingerprint over normalized column headers.
@@ -114,17 +122,28 @@ export function ComputeLayoutFingerprint(
  */
 export function ParseDelimitedText(
     text: string,
-    options?: FlatFileParseDelimitedOptions
+    options?: FlatFileParseDelimitedOptions & { IgnoreExtensionForDelimiter?: boolean }
 ): FlatFileParsedSheet {
     const fileName = options?.FileName ?? 'upload.csv';
     const cleaned = stripUtf8Bom(text);
-    const delimiter = options?.Delimiter ?? detectDelimiter(cleaned, fileName);
+    const explicitDelimiter = resolveValidExplicitDelimiter(options?.Delimiter);
+    const delimiter = explicitDelimiter ?? detectDelimiter(cleaned, fileName, Boolean(options?.IgnoreExtensionForDelimiter));
     const format: FlatFileFormat = delimiter === '\t' ? 'tsv' : 'csv';
     const sheetName = options?.SheetName ?? deriveSheetNameFromFileName(fileName);
     const hasHeaderRow = options?.HasHeaderRow !== false;
 
     const rawMatrix = scanDelimitedMatrix(cleaned, delimiter);
     return buildParsedSheetFromMatrix(rawMatrix, fileName, sheetName, format, hasHeaderRow);
+}
+
+function resolveValidExplicitDelimiter(raw: string | undefined): string | undefined {
+    if (raw === undefined || raw.length === 0) {
+        return undefined;
+    }
+    if (raw.length !== 1 || raw === '"' || raw === '\r' || raw === '\n') {
+        throw new Error(`Invalid delimited text delimiter '${raw}'; delimiter must be a single non-quote, non-newline character.`);
+    }
+    return raw;
 }
 
 /**
@@ -167,12 +186,14 @@ export function ParseFlatFileInput(input: FlatFileParseInput): FlatFileParsedShe
     }
 
     const text = resolveDelimitedText(input);
-    const delimiter = input.Delimiter ?? (format === 'tsv' ? '\t' : undefined);
+    const explicitDelimiter = input.Delimiter && input.Delimiter.length > 0 ? input.Delimiter : undefined;
+    const delimiter = explicitDelimiter ?? (format === 'tsv' ? '\t' : undefined);
     const sheet = ParseDelimitedText(text, {
         FileName: input.FileName,
         SheetName: input.SheetName,
         Delimiter: delimiter,
         HasHeaderRow: input.HasHeaderRow,
+        IgnoreExtensionForDelimiter: input.Format === 'csv',
     });
     return [sheet];
 }
@@ -241,6 +262,8 @@ export function IsUuidString(value: string): boolean {
     return true;
 }
 
+const DISALLOWED_EMAIL_CHARS = new Set(['<', '>', ';', ',', '"', "'", '(', ')', '[', ']', '{', '}', '\\']);
+
 /**
  * Validates whether a trimmed string resembles an email address using linear character checks.
  */
@@ -250,13 +273,14 @@ export function IsEmailString(value: string): boolean {
         return false;
     }
     for (let i = 0; i < value.length; i++) {
-        if (value.charCodeAt(i) <= 32) {
+        const ch = value[i];
+        if (ch.charCodeAt(0) <= 32 || DISALLOWED_EMAIL_CHARS.has(ch)) {
             return false;
         }
     }
     const domain = value.slice(atIdx + 1);
     const dotIdx = domain.indexOf('.');
-    return dotIdx > 0 && dotIdx < domain.length - 1 && !domain.includes('..');
+    return dotIdx > 0 && !domain.endsWith('.') && !domain.includes('..');
 }
 
 /**
@@ -348,6 +372,56 @@ export function IsDateTimeString(value: string): boolean {
 }
 
 /**
+ * Normalizes a valid flat-file date or datetime string (`YYYY-MM-DD`, `M/D/YYYY`, ISO, or 12-hour AM/PM)
+ * into an unambiguous ISO-8601 string safe for both SQL Server and PostgreSQL regardless of session DateStyle.
+ * Returns `null` when the string is not a recognized date/datetime.
+ */
+export function NormalizeFlatFileDateString(value: string, dateOnly: boolean): string | null {
+    const trimmed = value.trim();
+    if (trimmed.length === 0) {
+        return null;
+    }
+    const pureDate = parseIsoDatePart(trimmed) ?? parseSlashDatePart(trimmed);
+    if (pureDate && (trimmed.length === 10 || trimmed.includes('/'))) {
+        if (parseIsoDatePart(trimmed) !== null && trimmed.length !== 10) {
+            // Fall through to datetime handling
+        } else {
+            return formatIsoDate(pureDate);
+        }
+    }
+    if (trimmed.length < 13) {
+        return null;
+    }
+    const sepIdx = trimmed.indexOf('T') > 0 ? trimmed.indexOf('T') : trimmed.indexOf(' ');
+    if (sepIdx < 8 || sepIdx >= trimmed.length - 4) {
+        return null;
+    }
+    const datePart = trimmed.slice(0, sepIdx);
+    const timePart = trimmed.slice(sepIdx + 1).trim();
+    const parsedDate = parseIsoDatePart(datePart) ?? parseSlashDatePart(datePart);
+    if (!parsedDate) {
+        return null;
+    }
+    const parsedTime = parseTimeComponent(timePart);
+    if (!parsedTime) {
+        return null;
+    }
+    const isoDate = formatIsoDate(parsedDate);
+    if (dateOnly) {
+        return isoDate;
+    }
+    const hh = String(parsedTime.hour24).padStart(2, '0');
+    const mi = String(parsedTime.minute).padStart(2, '0');
+    const ss = String(parsedTime.second).padStart(2, '0');
+    const frac = parsedTime.fraction ? `.${parsedTime.fraction}` : '';
+    return `${isoDate}T${hh}:${mi}:${ss}${frac}${parsedTime.tzSuffix}`;
+}
+
+function formatIsoDate(parts: { year: number; month: number; day: number }): string {
+    return `${String(parts.year).padStart(4, '0')}-${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}`;
+}
+
+/**
  * Checks whether a trimmed string is a recognized boolean literal.
  */
 export function ParseBooleanString(value: string): boolean | null {
@@ -401,10 +475,14 @@ function resolveDelimitedText(input: FlatFileParseInput): string {
     throw new Error(`Flat file '${input.FileName}' requires ContentText or ContentBytes.`);
 }
 
-function detectDelimiter(text: string, fileName: string): string {
-    const lowerName = fileName.trim().toLowerCase();
-    if (lowerName.endsWith('.tsv') || lowerName.endsWith('.tab')) {
-        return '\t';
+const CANDIDATE_DELIMITER_SET = new Set<string>(CANDIDATE_DELIMITERS);
+
+function detectDelimiter(text: string, fileName: string, ignoreExtension: boolean = false): string {
+    if (!ignoreExtension) {
+        const lowerName = fileName.trim().toLowerCase();
+        if (lowerName.endsWith('.tsv') || lowerName.endsWith('.tab')) {
+            return '\t';
+        }
     }
 
     const sampleLines = extractInitialLogicalLines(text, MAX_DELIMITER_DETECT_LINES);
@@ -428,6 +506,7 @@ function extractInitialLogicalLines(text: string, maxLines: number): string[] {
     const lines: string[] = [];
     let current = '';
     let inQuotes = false;
+    let atCellStart = true;
 
     for (let i = 0; i < text.length && lines.length < maxLines; i++) {
         const ch = text[i];
@@ -443,8 +522,9 @@ function extractInitialLogicalLines(text: string, maxLines: number): string[] {
             }
             continue;
         }
-        if (ch === '"') {
+        if (ch === '"' && atCellStart) {
             inQuotes = true;
+            atCellStart = false;
             current += ch;
         } else if (ch === '\r' || ch === '\n') {
             if (ch === '\r' && text[i + 1] === '\n') {
@@ -454,8 +534,10 @@ function extractInitialLogicalLines(text: string, maxLines: number): string[] {
                 lines.push(current);
             }
             current = '';
+            atCellStart = true;
         } else {
             current += ch;
+            atCellStart = CANDIDATE_DELIMITER_SET.has(ch);
         }
     }
     if (current.trim().length > 0 && lines.length < maxLines) {
@@ -483,6 +565,7 @@ function scoreDelimiterCandidate(lines: readonly string[], delimiter: string): n
 function countDelimiterOutsideQuotes(line: string, delimiter: string): number {
     let count = 0;
     let inQuotes = false;
+    let atCellStart = true;
     for (let i = 0; i < line.length; i++) {
         const ch = line[i];
         if (inQuotes) {
@@ -491,10 +574,14 @@ function countDelimiterOutsideQuotes(line: string, delimiter: string): number {
             } else if (ch === '"') {
                 inQuotes = false;
             }
-        } else if (ch === '"') {
+        } else if (ch === '"' && atCellStart) {
             inQuotes = true;
+            atCellStart = false;
         } else if (ch === delimiter) {
             count++;
+            atCellStart = true;
+        } else {
+            atCellStart = false;
         }
     }
     return count;
@@ -718,7 +805,7 @@ function convertWorksheetToParsedSheet(
 
     for (const [key, cell] of Object.entries(worksheet.Cells)) {
         const value = extractSpreadsheetCellValue(cell);
-        if (value === null) {
+        if (value === null || (typeof value === 'string' && value.trim().length === 0)) {
             continue;
         }
         const parsed = ParseCellAddress(cell.Address || key);
@@ -767,7 +854,37 @@ function extractSpreadsheetCellValue(cell: SpreadsheetCellSpec): FlatFileCellVal
         cell.Formula && cell.ComputedValue !== undefined && cell.ComputedValue !== null
             ? cell.ComputedValue
             : cell.RawValue;
+    if (
+        typeof chosen === 'number' &&
+        Number.isFinite(chosen) &&
+        (cell.Style?.FormatType === 'date' || cell.Style?.FormatType === 'datetime')
+    ) {
+        return convertExcelSerialToIso(chosen, cell.Style.FormatType);
+    }
     return normalizeCellValue(chosen);
+}
+
+/**
+ * Converts an Excel 1900-system serial date/datetime number into an ISO-8601 string
+ * preserving full second precision for datetime cells.
+ */
+function convertExcelSerialToIso(serial: number, formatType: 'date' | 'datetime'): string {
+    const wholeDays = Math.floor(serial);
+    const fracDay = serial - wholeDays;
+    // Excel's 1900 date system includes the fictitious 1900-02-29 (serial 60).
+    const epochMs = wholeDays < 60 ? Date.UTC(1899, 11, 31) : Date.UTC(1899, 11, 30);
+    const totalMs = epochMs + wholeDays * 86_400_000 + Math.round(fracDay * 86_400_000);
+    const dt = new Date(totalMs);
+    const yyyy = String(dt.getUTCFullYear()).padStart(4, '0');
+    const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(dt.getUTCDate()).padStart(2, '0');
+    if (formatType === 'date') {
+        return `${yyyy}-${mm}-${dd}`;
+    }
+    const hh = String(dt.getUTCHours()).padStart(2, '0');
+    const mi = String(dt.getUTCMinutes()).padStart(2, '0');
+    const ss = String(dt.getUTCSeconds()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}T${hh}:${mi}:${ss}`;
 }
 
 function profileSingleColumn(
@@ -783,7 +900,7 @@ function profileSingleColumn(
     let inferredType: FlatFileColumnDataType | null = null;
 
     for (const row of rows) {
-        const val = row[header];
+        const val = Object.prototype.hasOwnProperty.call(row, header) ? row[header] : null;
         if (val === null || val === undefined || (typeof val === 'string' && val.trim().length === 0)) {
             nullCount++;
             continue;
@@ -978,23 +1095,32 @@ function parseSlashDatePart(value: string): { year: number; month: number; day: 
 }
 
 function isValidTimeComponent(timePart: string): boolean {
-    if (timePart.length < 4) return false;
+    return parseTimeComponent(timePart) !== null;
+}
+
+function parseTimeComponent(
+    timePart: string
+): { hour24: number; minute: number; second: number; fraction: string; tzSuffix: string } | null {
+    if (timePart.length < 4) return null;
     const colonIdx = timePart.indexOf(':');
-    if (colonIdx < 1 || colonIdx > 2) return false;
+    if (colonIdx < 1 || colonIdx > 2) return null;
     const hour = parseStrictPositiveInt(timePart.slice(0, colonIdx));
-    if (hour === null || hour > 23) return false;
+    if (hour === null || hour > 23) return null;
     const minStr = timePart.slice(colonIdx + 1, colonIdx + 3);
-    if (minStr.length !== 2) return false;
+    if (minStr.length !== 2) return null;
     const minute = parseStrictPositiveInt(minStr);
-    if (minute === null || minute > 59) return false;
+    if (minute === null || minute > 59) return null;
 
     let pos = colonIdx + 3;
+    let second = 0;
+    let fraction = '';
     if (pos < timePart.length && timePart[pos] === ':') {
         pos++;
         const secStr = timePart.slice(pos, pos + 2);
-        if (secStr.length !== 2) return false;
-        const second = parseStrictPositiveInt(secStr);
-        if (second === null || second > 59) return false;
+        if (secStr.length !== 2) return null;
+        const parsedSec = parseStrictPositiveInt(secStr);
+        if (parsedSec === null || parsedSec > 59) return null;
+        second = parsedSec;
         pos += 2;
         if (pos < timePart.length && timePart[pos] === '.') {
             pos++;
@@ -1004,30 +1130,49 @@ function isValidTimeComponent(timePart: string): boolean {
                 if (code < 48 || code > 57) break;
                 pos++;
             }
-            if (pos === fracStart || pos - fracStart > 9) return false;
+            if (pos === fracStart || pos - fracStart > 9) return null;
+            fraction = timePart.slice(fracStart, pos);
         }
     }
 
     const suffix = timePart.slice(pos).trim();
-    if (suffix.length === 0) return true;
+    if (suffix.length === 0) {
+        return { hour24: hour, minute, second, fraction, tzSuffix: '' };
+    }
     const upper = suffix.toUpperCase();
-    if (upper === 'Z' || upper === 'AM' || upper === 'PM') {
-        return true;
+    if (upper === 'Z') {
+        return { hour24: hour, minute, second, fraction, tzSuffix: 'Z' };
+    }
+    if (upper === 'AM' || upper === 'PM') {
+        if (hour < 1 || hour > 12) {
+            return null;
+        }
+        const hour24 = upper === 'AM' ? (hour === 12 ? 0 : hour) : (hour === 12 ? 12 : hour + 12);
+        return { hour24, minute, second, fraction, tzSuffix: '' };
     }
     if (suffix[0] === '+' || suffix[0] === '-') {
+        const sign = suffix[0];
         const tz = suffix.slice(1);
         if (tz.length === 5 && tz[2] === ':') {
             const tzH = parseStrictPositiveInt(tz.slice(0, 2));
             const tzM = parseStrictPositiveInt(tz.slice(3, 5));
-            return tzH !== null && tzH <= 23 && tzM !== null && tzM <= 59;
-        }
-        if (tz.length === 4) {
+            if (tzH !== null && tzH <= 23 && tzM !== null && tzM <= 59) {
+                return { hour24: hour, minute, second, fraction, tzSuffix: `${sign}${tz}` };
+            }
+        } else if (tz.length === 4) {
             const tzH = parseStrictPositiveInt(tz.slice(0, 2));
             const tzM = parseStrictPositiveInt(tz.slice(2, 4));
-            return tzH !== null && tzH <= 23 && tzM !== null && tzM <= 59;
+            if (tzH !== null && tzH <= 23 && tzM !== null && tzM <= 59) {
+                return { hour24: hour, minute, second, fraction, tzSuffix: `${sign}${tz.slice(0, 2)}:${tz.slice(2, 4)}` };
+            }
+        } else if (tz.length === 2) {
+            const tzH = parseStrictPositiveInt(tz);
+            if (tzH !== null && tzH <= 23) {
+                return { hour24: hour, minute, second, fraction, tzSuffix: `${sign}${tz}:00` };
+            }
         }
     }
-    return false;
+    return null;
 }
 
 function parseStrictPositiveInt(raw: string): number | null {

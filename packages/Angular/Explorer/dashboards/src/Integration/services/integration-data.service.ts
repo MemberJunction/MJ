@@ -1,6 +1,6 @@
-import { Injectable, inject } from '@angular/core';
+import { Injectable } from '@angular/core';
 import { Metadata, RunView, IRunViewProvider, IMetadataProvider } from '@memberjunction/core';
-import { IsValidUUID, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import { DateCellDayKey } from '../../shared/date-cell';
 import {
   MJCompanyIntegrationEntityMapEntity,
@@ -20,14 +20,15 @@ import type { MJCompanyIntegrationRunEntity } from '@memberjunction/core-entitie
  * helpers below instead of silently falling through to a default colour.
  */
 type IntegrationRunStatus = MJCompanyIntegrationRunEntity['Status'];
-import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
 import {
-  FlatFileImportClientService,
+  IntegrationEngineBase,
+  ParseFlatFileActionResult,
+  ParseFlatFilePreviewActionResult,
   type FlatFileImportExecutionOutcome,
   type FlatFilePreviewActionOutcome,
   type FlatFilePreviewActionRequest,
   type FlatFileRunActionRequest,
-} from '@memberjunction/ng-flat-file-import';
+} from '@memberjunction/integration-engine-base';
 import {
   GraphQLDataProvider,
   GraphQLIntegrationClient,
@@ -309,7 +310,6 @@ export class IntegrationDataService {
   private _provider: IMetadataProvider | null = null;
   /** Most recent CRUD or query error message for callers inspecting boolean/null returns. */
   public LastErrorMessage: string | null = null;
-  private readonly flatFileClient = inject(FlatFileImportClientService);
 
   /** Set the metadata provider this service should use. Components should call this after injection. */
   public set Provider(value: IMetadataProvider | null) {
@@ -449,11 +449,23 @@ export class IntegrationDataService {
     return IntegrationEngineBase.Instance.SourceTypes.filter(st => st.Status === 'Active');
   }
 
-  async LoadRecentRuns(limit: number = 20, provider?: IRunViewProvider | null): Promise<ActivityFeedItem[]> {
+  async LoadCompanyIntegrations(forceRefresh = false): Promise<MJCompanyIntegrationEntity[]> {
+    await IntegrationEngineBase.Instance.Config(forceRefresh);
+    return IntegrationEngineBase.Instance.CompanyIntegrations;
+  }
+
+  async LoadRecentRuns(
+    limit: number = 20,
+    provider?: IRunViewProvider | null,
+    companyIntegrationID?: string | null
+  ): Promise<ActivityFeedItem[]> {
     const rv = this.createRunView(provider);
+    const extraFilter = companyIntegrationID
+      ? `CompanyIntegrationID='${EscapeSQLString(companyIntegrationID)}'`
+      : '';
     const result = await rv.RunView<IntegrationRunRow>({
       EntityName: 'MJ: Company Integration Runs',
-      ExtraFilter: '',
+      ExtraFilter: extraFilter,
       OrderBy: 'StartedAt DESC',
       MaxRows: limit,
       Fields: ['ID', 'CompanyIntegrationID', 'StartedAt', 'EndedAt', 'TotalRecords',
@@ -1247,7 +1259,40 @@ export class IntegrationDataService {
     request: FlatFilePreviewActionRequest,
     provider?: IMetadataProvider | null
   ): Promise<FlatFilePreviewActionOutcome> {
-    return this.flatFileClient.PreviewFlatFileImport(request, provider ?? this.Provider);
+    const effective = provider ?? this.Provider;
+    if (!(effective instanceof GraphQLDataProvider)) {
+      return {
+        Success: false,
+        Message: 'AI mapping preview requires an active GraphQLDataProvider session.',
+        MatchedSavedLayout: null,
+        Suggestions: [],
+      };
+    }
+
+    const actionID = await this.lookupActionID('Preview Flat File Import', effective);
+    if (!actionID) {
+      return {
+        Success: false,
+        Message: 'Action "Preview Flat File Import" not found. Ensure integration action metadata is synced.',
+        MatchedSavedLayout: null,
+        Suggestions: [],
+      };
+    }
+
+    const params = [
+      { Name: 'FilesJSON', Value: JSON.stringify(request.Files), Type: 'Input' as const },
+      { Name: 'UseAiSuggestions', Value: request.UseAiSuggestions !== false ? 'true' : 'false', Type: 'Input' as const },
+    ];
+    if (request.CompanyIntegrationID) {
+      params.push({ Name: 'CompanyIntegrationID', Value: request.CompanyIntegrationID, Type: 'Input' as const });
+    }
+    if (request.TargetEntityNames && request.TargetEntityNames.length > 0) {
+      params.push({ Name: 'TargetEntityNames', Value: JSON.stringify(request.TargetEntityNames), Type: 'Input' as const });
+    }
+
+    const actionClient = new GraphQLActionClient(effective);
+    const result = await actionClient.RunAction(actionID, params);
+    return ParseFlatFilePreviewActionResult(result.Success, result.Message, result.Result);
   }
 
   /** Execute or dry-run a multi-entity flat-file import via the "Run Flat File Import" action. */
@@ -1255,7 +1300,58 @@ export class IntegrationDataService {
     request: FlatFileRunActionRequest,
     provider?: IMetadataProvider | null
   ): Promise<FlatFileImportExecutionOutcome> {
-    return this.flatFileClient.RunFlatFileImport(request, provider ?? this.Provider);
+    const effective = provider ?? this.Provider;
+    if (!(effective instanceof GraphQLDataProvider)) {
+      return {
+        Success: false,
+        Message: 'Flat file import requires an active GraphQLDataProvider session.',
+        RejectedByPreflight: false,
+        DryRunOnly: false,
+        RecordsProcessed: 0,
+        RecordsCreated: 0,
+        RecordsUpdated: 0,
+        RecordsSkipped: 0,
+        RecordsErrored: 0,
+        LayoutSaved: false,
+        EntityResults: [],
+        Errors: [],
+        DurationMs: 0,
+      };
+    }
+
+    const actionID = await this.lookupActionID('Run Flat File Import', effective);
+    if (!actionID) {
+      return {
+        Success: false,
+        Message: 'Action "Run Flat File Import" not found. Ensure the action metadata is synced.',
+        RejectedByPreflight: false,
+        DryRunOnly: false,
+        RecordsProcessed: 0,
+        RecordsCreated: 0,
+        RecordsUpdated: 0,
+        RecordsSkipped: 0,
+        RecordsErrored: 0,
+        LayoutSaved: false,
+        EntityResults: [],
+        Errors: [],
+        DurationMs: 0,
+      };
+    }
+
+    const params = [
+      { Name: 'CompanyIntegrationID', Value: request.CompanyIntegrationID, Type: 'Input' as const },
+      { Name: 'FilesJSON', Value: JSON.stringify(request.Files), Type: 'Input' as const },
+      { Name: 'MappingSpecJSON', Value: JSON.stringify(request.MappingSpec), Type: 'Input' as const },
+      { Name: 'DryRunOnly', Value: request.DryRunOnly ? 'true' : 'false', Type: 'Input' as const },
+      { Name: 'SaveLayoutForReuse', Value: request.SaveLayoutForReuse ? 'true' : 'false', Type: 'Input' as const },
+    ];
+    if (request.RetryOfRunID) {
+      params.push({ Name: 'RetryOfRunID', Value: request.RetryOfRunID, Type: 'Input' as const });
+    }
+
+    const actionClient = new GraphQLActionClient(effective);
+    const result = await actionClient.RunAction(actionID, params);
+    return ParseFlatFileActionResult(result.Success, result.Message, result.Result);
   }
 
   /** Load schedule data for all company integrations (includes new scheduling fields) */
@@ -1383,11 +1479,12 @@ export class IntegrationDataService {
     return counts;
   }
 
-  private async lookupActionID(actionName: string): Promise<string | null> {
-    const rv = RunView.FromMetadataProvider(this.Provider);
+  private async lookupActionID(actionName: string, provider?: IMetadataProvider | null): Promise<string | null> {
+    const rv = RunView.FromMetadataProvider(provider ?? this.Provider);
+    const escaped = EscapeSQLString(actionName);
     const result = await rv.RunView<{ ID: string }>({
       EntityName: 'MJ: Actions',
-      ExtraFilter: `Name='${actionName}'`,
+      ExtraFilter: `Name='${escaped}' AND Status='Active'`,
       Fields: ['ID'],
       MaxRows: 1,
       SkipTotalRowCount: true,

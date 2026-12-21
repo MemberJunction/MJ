@@ -9,13 +9,14 @@ import {
 } from '@memberjunction/integration-engine';
 import {
     AddActionOutputParam,
-    GetActionBooleanParam,
     GetActionStringParam,
     IsActionUuidParam,
+    ParseActionBooleanParam,
     ParseFilesJsonParam,
     ParseMappingSpecJsonParam,
 } from './FlatFileActionHelpers.js';
 import {
+    AssertCompanyIntegrationIsFlatFile,
     ResolveStoredFlatFileInputs,
     type FlatFileStoredContentLoader,
 } from './FlatFileActionRuntimeAdapters.js';
@@ -25,11 +26,11 @@ import {
  * with mandatory pre-flight validation, content-hash change detection, and idempotent retry support.
  *
  * Parameters (Input):
- *   - CompanyIntegrationID (required): ID of the CompanyIntegration owning this import
- *   - FilesJSON (required): JSON array of `{ FileName, ContentText?, ContentBase64?, Format?, Delimiter?, SheetName?, HasHeaderRow? }`
+ *   - CompanyIntegrationID (required): ID of the Flat File CompanyIntegration owning this import
+ *   - FilesJSON (required): JSON array of `{ FileName, ContentText?, ContentBase64?, StoragePath?, StorageAccountID?, StorageAccountName?, Format?, Delimiter?, SheetName?, HasHeaderRow? }`
  *   - MappingSpecJSON (required): JSON-serialized `FlatFileMappingSpec`
  *   - DryRunOnly (optional): boolean / `'true'` to run pre-flight validation without writing
- *   - RetryOfRunID (optional): prior RunID when retrying an interrupted import idempotently
+ *   - RetryOfRunID (optional): prior RunID (UUID) when retrying an interrupted import idempotently
  *   - SaveLayoutForReuse (optional): boolean / `'true'` to persist the confirmed layout on success
  *
  * Parameters (Output):
@@ -51,8 +52,11 @@ export class RunFlatFileImportAction extends BaseAction {
 
     constructor(orchestrator?: FlatFileImportOrchestrator, contentLoader?: FlatFileStoredContentLoader) {
         super();
-        this.orchestrator = orchestrator;
-        this.contentLoader = contentLoader;
+        // ActionEngineServer instantiates actions via ClassFactory.CreateInstance(..., ContextUser),
+        // which passes UserInfo as constructor arg 0. Guard with instanceof so live invocations never
+        // mistake ContextUser for an injected orchestrator.
+        this.orchestrator = orchestrator instanceof FlatFileImportOrchestrator ? orchestrator : undefined;
+        this.contentLoader = typeof contentLoader === 'function' ? contentLoader : undefined;
     }
 
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
@@ -109,24 +113,56 @@ export class RunFlatFileImportAction extends BaseAction {
                 };
             }
 
-            const dryRunOnly = GetActionBooleanParam(params, 'DryRunOnly');
+            const dryRunParsed = ParseActionBooleanParam(params, 'DryRunOnly');
+            if (dryRunParsed.ErrorMessage) {
+                return {
+                    Success: false,
+                    ResultCode: 'INVALID_PARAMETER',
+                    Message: dryRunParsed.ErrorMessage,
+                };
+            }
+            const saveLayoutParsed = ParseActionBooleanParam(params, 'SaveLayoutForReuse');
+            if (saveLayoutParsed.ErrorMessage) {
+                return {
+                    Success: false,
+                    ResultCode: 'INVALID_PARAMETER',
+                    Message: saveLayoutParsed.ErrorMessage,
+                };
+            }
             const retryOfRunID = GetActionStringParam(params, 'RetryOfRunID');
-            const saveLayoutForReuse = GetActionBooleanParam(params, 'SaveLayoutForReuse');
+            if (retryOfRunID && !IsActionUuidParam(retryOfRunID)) {
+                return {
+                    Success: false,
+                    ResultCode: 'INVALID_PARAMETER',
+                    Message: "Parameter 'RetryOfRunID' must be a valid UUID.",
+                };
+            }
+
+            if (!this.orchestrator) {
+                await AssertCompanyIntegrationIsFlatFile(
+                    companyIntegrationID,
+                    params.ContextUser,
+                    params.Provider
+                );
+            }
+
             const resolvedFiles = await ResolveStoredFlatFileInputs(
                 filesParsed.Files,
                 params.ContextUser,
-                this.contentLoader
+                this.contentLoader,
+                { Provider: params.Provider, AbortSignal: params.AbortSignal }
             );
 
-            const orchestrator = this.CreateOrchestrator();
+            const orchestrator = this.CreateOrchestrator(params);
             const result = await orchestrator.ExecuteImport({
                 CompanyIntegrationID: companyIntegrationID,
                 Files: resolvedFiles,
                 MappingSpec: mappingParsed.MappingSpec,
                 ContextUser: params.ContextUser,
-                DryRunOnly: dryRunOnly,
+                DryRunOnly: dryRunParsed.Value,
                 RetryOfRunID: retryOfRunID,
-                SaveLayoutForReuse: saveLayoutForReuse,
+                SaveLayoutForReuse: saveLayoutParsed.Value,
+                AbortSignal: params.AbortSignal,
             });
 
             this.attachOutputParams(params, result);
@@ -156,11 +192,12 @@ export class RunFlatFileImportAction extends BaseAction {
         }
     }
 
-    protected CreateOrchestrator(): FlatFileImportOrchestrator {
+    protected CreateOrchestrator(params?: RunActionParams): FlatFileImportOrchestrator {
         return (
             this.orchestrator ??
             new FlatFileImportOrchestrator({
-                RunLogger: CreateMJFlatFileRunLogger(),
+                MetadataProvider: params?.Provider,
+                RunLogger: CreateMJFlatFileRunLogger(params?.Provider),
             })
         );
     }

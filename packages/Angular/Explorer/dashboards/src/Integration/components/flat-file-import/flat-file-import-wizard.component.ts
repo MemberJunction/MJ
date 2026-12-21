@@ -9,11 +9,13 @@ import {
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { ResourceData } from '@memberjunction/core-entities';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
-import type { FlatFileEntityDescriptor } from '@memberjunction/integration-engine-base';
+import type {
+  FlatFileEntityDescriptor,
+  FlatFileImportExecutionOutcome,
+} from '@memberjunction/integration-engine-base';
 import {
   FlatFileImportWizardWidgetComponent,
   IsRetryableFlatFileRunStatus,
-  type FlatFileImportExecutionOutcome,
   type FlatFileImportExecutor,
   type FlatFileIntegrationOption,
   type FlatFilePreviewExecutor,
@@ -90,14 +92,16 @@ export class FlatFileImportWizardComponent
   private readonly dataService = inject(IntegrationDataService);
   private lastStateSnapshot: FlatFileWizardStateSnapshot | null = null;
 
-  public readonly LoadIntegrationsCallback = async (): Promise<FlatFileIntegrationOption[]> => {
-    const summaries = await this.dataService.LoadIntegrationSummaries(this.RunViewToUse);
-    return summaries.map(summary => ({
-      ID: summary.Integration.ID,
-      Name: summary.Integration.Name,
-      IntegrationTypeName: summary.Integration.Integration ?? null,
-      IsActive: Boolean(summary.Integration.IsActive),
-      Configuration: summary.Integration.Configuration,
+  public readonly LoadIntegrationsCallback = async (
+    forceRefresh = false
+  ): Promise<FlatFileIntegrationOption[]> => {
+    const integrations = await this.dataService.LoadCompanyIntegrations(forceRefresh);
+    return integrations.map(integration => ({
+      ID: integration.ID,
+      Name: integration.Name,
+      IntegrationTypeName: integration.Integration ?? null,
+      IsActive: Boolean(integration.IsActive),
+      Configuration: integration.Configuration,
     }));
   };
 
@@ -105,7 +109,11 @@ export class FlatFileImportWizardComponent
     limit: number,
     companyIntegrationID: string | null
   ): Promise<FlatFileRecentRunSummary[]> => {
-    const runs = await this.dataService.LoadRecentRuns(limit, this.RunViewToUse);
+    const runs = await this.dataService.LoadRecentRuns(
+      limit,
+      this.RunViewToUse,
+      companyIntegrationID
+    );
     const filtered = companyIntegrationID
       ? runs.filter(
           run =>

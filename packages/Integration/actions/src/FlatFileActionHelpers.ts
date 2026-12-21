@@ -1,4 +1,5 @@
-import { ActionParam, type RunActionParams } from '@memberjunction/actions-base';
+import type { ActionParam, RunActionParams } from '@memberjunction/actions-base';
+import { IsValidUUID } from '@memberjunction/global';
 import type {
     FlatFileImportRequest,
     FlatFileInputFile,
@@ -7,36 +8,25 @@ import type {
 /** Type alias derived from FlatFileImportRequest to avoid cross-package re-exports. */
 type ActionMappingSpec = FlatFileImportRequest['MappingSpec'];
 
-/** Maximum inline text/base64 payload size accepted per file over action JSON parameters (50 MiB). */
+/** Maximum inline text/base64 payload size accepted per file and in aggregate over action JSON parameters (50 MiB). */
 const MAX_INLINE_FILE_PAYLOAD_CHARS = 50 * 1024 * 1024;
+
+/** Maximum number of files accepted in a single FilesJSON request. */
+const MAX_FILES_PER_REQUEST = 50;
 
 /** Maximum allowed per-row expansion limit accepted from action callers. */
 const MAX_ALLOWED_EXPANSION_PER_ROW = 10_000;
 
 /**
- * Validates whether a string is a canonical 36-character UUID without regex backtracking.
+ * Validates whether a string is a canonical 36-character UUID using `@memberjunction/global`.
  */
 export function IsActionUuidParam(value: string): boolean {
-    if (value.length !== 36) {
-        return false;
-    }
-    for (let i = 0; i < 36; i++) {
-        const code = value.charCodeAt(i);
-        if (i === 8 || i === 13 || i === 18 || i === 23) {
-            if (code !== 45) return false;
-        } else {
-            const isHex =
-                (code >= 48 && code <= 57) ||
-                (code >= 65 && code <= 70) ||
-                (code >= 97 && code <= 102);
-            if (!isHex) return false;
-        }
-    }
-    return true;
+    return IsValidUUID(value);
 }
 
 /**
  * Extracts a trimmed non-empty string input parameter by case-insensitive name.
+ * Serializes pre-parsed JSON object/array parameter values cleanly instead of coercing to `[object Object]`.
  */
 export function GetActionStringParam(params: RunActionParams, name: string): string | undefined {
     const nameLower = name.toLowerCase();
@@ -44,7 +34,11 @@ export function GetActionStringParam(params: RunActionParams, name: string): str
     if (!param || param.Value === null || param.Value === undefined) {
         return undefined;
     }
-    const text = String(param.Value).trim();
+    const raw =
+        typeof param.Value === 'object'
+            ? JSON.stringify(param.Value)
+            : String(param.Value);
+    const text = raw.trim();
     return text.length > 0 ? text : undefined;
 }
 
@@ -52,33 +46,62 @@ export function GetActionStringParam(params: RunActionParams, name: string): str
  * Extracts an optional boolean input parameter ('true'/'false', boolean, or '1'/'0').
  */
 export function GetActionBooleanParam(params: RunActionParams, name: string): boolean | undefined {
-    const nameLower = name.toLowerCase();
-    const param = params.Params?.find(p => p.Name.trim().toLowerCase() === nameLower);
-    if (!param || param.Value === null || param.Value === undefined) {
-        return undefined;
-    }
-    if (typeof param.Value === 'boolean') {
-        return param.Value;
-    }
-    const text = String(param.Value).trim().toLowerCase();
-    if (text === 'true' || text === '1') return true;
-    if (text === 'false' || text === '0') return false;
-    return undefined;
+    return ParseActionBooleanParam(params, name).Value;
 }
 
 /**
- * Appends a strongly-typed output ActionParam onto `params.Params`.
+ * Parses an optional boolean input parameter and returns an explicit ErrorMessage on invalid
+ * non-boolean strings (such as `'yes'` or `'tru'`) so callers never silently fall through to defaults.
+ */
+export function ParseActionBooleanParam(
+    params: RunActionParams,
+    name: string
+): { Value?: boolean; ErrorMessage?: string } {
+    const nameLower = name.toLowerCase();
+    const param = params.Params?.find(p => p.Name.trim().toLowerCase() === nameLower);
+    if (!param || param.Value === null || param.Value === undefined) {
+        return {};
+    }
+    if (typeof param.Value === 'boolean') {
+        return { Value: param.Value };
+    }
+    const text = String(param.Value).trim().toLowerCase();
+    if (text.length === 0) {
+        return {};
+    }
+    if (text === 'true' || text === '1') return { Value: true };
+    if (text === 'false' || text === '0') return { Value: false };
+    return {
+        ErrorMessage: `Parameter '${name}' must be a boolean ('true' or 'false'), got '${String(param.Value)}'.`,
+    };
+}
+
+/**
+ * Sets or appends an output ActionParam onto `params.Params` as a plain object literal so
+ * `ActionResolver` / `CopyScalarsAndArrays` preserves every output field over GraphQL.
  */
 export function AddActionOutputParam(
     params: RunActionParams,
     name: string,
     value: string | number | boolean
 ): void {
-    const outputParam = new ActionParam();
-    outputParam.Name = name;
-    outputParam.Type = 'Output';
-    outputParam.Value = value;
-    params.Params.push(outputParam);
+    if (!Array.isArray(params.Params)) {
+        params.Params = [];
+    }
+    const nameLower = name.toLowerCase();
+    const existingIdx = params.Params.findIndex(
+        p => p.Name.trim().toLowerCase() === nameLower && (p.Type === 'Output' || p.Type === 'Both')
+    );
+    const plainParam = {
+        Name: name,
+        Type: 'Output' as const,
+        Value: value,
+    } as ActionParam;
+    if (existingIdx >= 0) {
+        params.Params[existingIdx] = plainParam;
+    } else {
+        params.Params.push(plainParam);
+    }
 }
 
 /**
@@ -97,14 +120,26 @@ export function ParseFilesJsonParam(rawJson: string): { Files?: FlatFileInputFil
     if (!Array.isArray(parsed) || parsed.length === 0) {
         return { ErrorMessage: "Parameter 'FilesJSON' must be a non-empty JSON array of file objects." };
     }
+    if (parsed.length > MAX_FILES_PER_REQUEST) {
+        return {
+            ErrorMessage: `Parameter 'FilesJSON' contains ${parsed.length} files, exceeding the maximum of ${MAX_FILES_PER_REQUEST} files per request.`,
+        };
+    }
 
     const files: FlatFileInputFile[] = [];
+    let totalInlineChars = 0;
     for (let i = 0; i < parsed.length; i++) {
         const entry = parseSingleInputFile(parsed[i], i);
         if (entry.ErrorMessage) {
             return { ErrorMessage: entry.ErrorMessage };
         }
         if (entry.File) {
+            totalInlineChars += (entry.File.ContentText?.length ?? 0) + (entry.File.ContentBase64?.length ?? 0);
+            if (totalInlineChars > MAX_INLINE_FILE_PAYLOAD_CHARS) {
+                return {
+                    ErrorMessage: `Aggregate inline payload across FilesJSON exceeds the maximum allowed size (${MAX_INLINE_FILE_PAYLOAD_CHARS} characters). Upload large files to MJ File Storage and pass StoragePath.`,
+                };
+            }
             files.push(entry.File);
         }
     }
@@ -131,10 +166,10 @@ export function ParseMappingSpecJsonParam(
     }
 
     const obj = parsed as Record<string, unknown>;
-    if (obj['Version'] !== '1.0' || !Array.isArray(obj['EntitySlices'])) {
+    if (obj['Version'] !== '1.0' || !Array.isArray(obj['EntitySlices']) || obj['EntitySlices'].length === 0) {
         return {
             ErrorMessage:
-                "Parameter 'MappingSpecJSON' must include Version '1.0' and an EntitySlices array.",
+                "Parameter 'MappingSpecJSON' must include Version '1.0' and a non-empty EntitySlices array.",
         };
     }
 
@@ -252,9 +287,28 @@ function parseSingleInputFile(
         }
     }
 
+    if (storageAccountID && !IsValidUUID(storageAccountID)) {
+        return {
+            ErrorMessage: `FilesJSON[${index}] ('${fileName}') has invalid UUID in 'StorageAccountID'.`,
+        };
+    }
+
+    let format: FlatFileInputFile['Format'];
     const rawFmt = obj['Format'];
-    const format: FlatFileInputFile['Format'] =
-        rawFmt === 'csv' || rawFmt === 'tsv' || rawFmt === 'xlsx' ? rawFmt : undefined;
+    if (rawFmt !== undefined && rawFmt !== null && rawFmt !== '') {
+        if (typeof rawFmt !== 'string') {
+            return {
+                ErrorMessage: `FilesJSON[${index}] ('${fileName}') Format must be 'csv', 'tsv', or 'xlsx'.`,
+            };
+        }
+        const normalizedFmt = rawFmt.trim().toLowerCase();
+        if (normalizedFmt !== 'csv' && normalizedFmt !== 'tsv' && normalizedFmt !== 'xlsx') {
+            return {
+                ErrorMessage: `FilesJSON[${index}] ('${fileName}') has unsupported Format '${rawFmt}'. Expected 'csv', 'tsv', or 'xlsx'.`,
+            };
+        }
+        format = normalizedFmt;
+    }
 
     return {
         File: {
@@ -307,13 +361,23 @@ function parseSliceEntry(
         return { ErrorMessage: rowExpansion.ErrorMessage };
     }
 
+    const rawTargetEntityId =
+        typeof s['TargetEntityID'] === 'string' && s['TargetEntityID'].trim().length > 0
+            ? s['TargetEntityID'].trim()
+            : undefined;
+    if (rawTargetEntityId && !IsValidUUID(rawTargetEntityId)) {
+        return {
+            ErrorMessage: `MappingSpecJSON.EntitySlices[${index}] has invalid UUID in 'TargetEntityID'.`,
+        };
+    }
+
     return {
         Slice: {
             SliceID: sliceId,
             SourceFileName: typeof s['SourceFileName'] === 'string' ? s['SourceFileName'] : '',
             SourceSheetName: typeof s['SourceSheetName'] === 'string' ? s['SourceSheetName'] : '',
             TargetEntityName: targetEntityName,
-            TargetEntityID: typeof s['TargetEntityID'] === 'string' ? s['TargetEntityID'] : undefined,
+            TargetEntityID: rawTargetEntityId,
             ExternalKeyColumns: extKeyCols,
             FieldMappings: fieldMappings.Entries ?? [],
             ReferenceMappings:
@@ -392,11 +456,17 @@ function parseFieldMappingsArray(
             }
             const trimmedPipeline = f['TransformPipelineJson'].trim();
             if (trimmedPipeline.length > 0) {
+                let parsedPipeline: unknown;
                 try {
-                    JSON.parse(trimmedPipeline);
+                    parsedPipeline = JSON.parse(trimmedPipeline);
                 } catch (err) {
                     return {
                         ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].FieldMappings[${i}].TransformPipelineJson is not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+                    };
+                }
+                if (!Array.isArray(parsedPipeline)) {
+                    return {
+                        ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].FieldMappings[${i}].TransformPipelineJson must be a JSON array.`,
                     };
                 }
                 transformPipelineJson = trimmedPipeline;
@@ -474,7 +544,7 @@ function parseRowExpansionField(
         return { ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].RowExpansion must be an object.` };
     }
     const obj = raw as Record<string, unknown>;
-    const quantityColumn = typeof obj['QuantityColumn'] === 'string' ? obj['QuantityColumn'] : '';
+    const quantityColumn = typeof obj['QuantityColumn'] === 'string' ? obj['QuantityColumn'].trim() : '';
     if (quantityColumn.length === 0) {
         return { ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].RowExpansion requires non-empty string 'QuantityColumn'.` };
     }

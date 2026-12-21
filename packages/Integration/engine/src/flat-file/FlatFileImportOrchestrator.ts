@@ -25,6 +25,7 @@ import {
     IsUuidString,
     ParseAiColumnMappingSuggestions,
     ParseFlatFileInput,
+    RebindMappingSpecToSheets,
     SplitAndLinkRows,
     SuggestColumnMappings,
     type FlatFileAiMappingPromptPayload,
@@ -42,7 +43,6 @@ import {
     type FlatFilePlannedEntityRecord,
     type FlatFileSavedLayout,
 } from '@memberjunction/integration-engine-base';
-import { CollapseDuplicateIdentities } from '../BatchIdentity.js';
 import { ComputeContentHash, CONTENT_HASH_COLUMN } from '../ContentHash.js';
 import type { ICompanyIntegrationFieldMap } from '../entity-types.js';
 import { FieldMappingEngine } from '../FieldMappingEngine.js';
@@ -67,6 +67,9 @@ const MAX_RUN_ERROR_LOG_ENTRIES = 50;
 
 /** Maximum length of CompanyIntegrationRunDetail.RecordID (NVARCHAR(450)). */
 const MAX_RUN_DETAIL_RECORD_ID_LENGTH = 450;
+
+/** Lease duration assigned to active flat-file runs so IntegrationEngine.ResumeOrphanedSyncs does not hijack them. */
+const FLAT_FILE_RUN_LEASE_MS = 15 * 60 * 1000;
 
 /**
  * File payload accepted by {@link FlatFileImportOrchestrator.PreviewImport} and
@@ -177,7 +180,8 @@ export interface FlatFileRecordMapStore {
         companyIntegrationID: string,
         entityName: string,
         entityID: string | undefined,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        options?: { SkipContentHashHydration?: boolean }
     ): Promise<Map<string, FlatFileExistingRecordMapEntry>>;
     /** Persists or updates one external-ID -> MJ-ID mapping. */
     Upsert(entry: FlatFileRecordMapEntry, contextUser: UserInfo): Promise<void>;
@@ -281,6 +285,8 @@ export interface FlatFilePreviewRequest {
     ExistingParentKeysByEntity?: ReadonlyMap<string, ReadonlySet<string>>;
     /** When true and AiSuggestionProvider is configured, invokes AI mapping suggestions. */
     UseAiSuggestions?: boolean;
+    /** Optional cancellation signal propagated from the caller (e.g. ActionEngineServer timeout). */
+    AbortSignal?: AbortSignal;
 }
 
 /**
@@ -323,6 +329,8 @@ export interface FlatFileImportRequest {
     SaveLayoutForReuse?: boolean;
     /** Optional pre-loaded existing parent external keys supplementing RecordMapStore. */
     ExistingParentKeysByEntity?: ReadonlyMap<string, ReadonlySet<string>>;
+    /** Optional cancellation signal propagated from the caller (e.g. ActionEngineServer timeout). */
+    AbortSignal?: AbortSignal;
 }
 
 /**
@@ -499,11 +507,13 @@ export class FlatFileImportOrchestrator {
      * and runs split/link + pre-flight validation when a mapping spec is supplied or matched.
      */
     public async PreviewImport(request: FlatFilePreviewRequest): Promise<FlatFilePreviewResult> {
+        throwIfAborted(request.AbortSignal);
         const sheets = parseAllInputFiles(request.Files);
         const entities = this.resolveTargetEntities(
             request.Entities,
             request.TargetEntityNames,
-            request.MappingSpec
+            request.MappingSpec,
+            request.ContextUser
         );
         const savedLayouts = await this.resolveSavedLayouts(request);
 
@@ -516,7 +526,11 @@ export class FlatFileImportOrchestrator {
             suggestionResult.Suggestions
         );
 
-        const effectiveSpec = request.MappingSpec ?? suggestionResult.MatchedSavedLayout?.MappingSpec ?? null;
+        const effectiveSpec =
+            request.MappingSpec ??
+            (suggestionResult.MatchedSavedLayout
+                ? RebindMappingSpecToSheets(suggestionResult.MatchedSavedLayout, sheets)
+                : null);
         if (!effectiveSpec) {
             return {
                 Sheets: sheets,
@@ -528,12 +542,18 @@ export class FlatFileImportOrchestrator {
             };
         }
 
+        // Include any entities referenced by a matched saved layout even if TargetEntityNames was narrower.
+        const effectiveEntities =
+            request.Entities && request.Entities.length > 0
+                ? entities
+                : this.resolveTargetEntities(undefined, request.TargetEntityNames, effectiveSpec, request.ContextUser);
+
         const existingKeys = await this.loadExistingParentKeysForPreview(
             request,
             effectiveSpec,
-            entities
+            effectiveEntities
         );
-        const plan = SplitAndLinkRows(sheets, effectiveSpec, entities, existingKeys);
+        const plan = SplitAndLinkRows(sheets, effectiveSpec, effectiveEntities, existingKeys);
 
         return {
             Sheets: sheets,
@@ -552,11 +572,13 @@ export class FlatFileImportOrchestrator {
      */
     public async ExecuteImport(request: FlatFileImportRequest): Promise<FlatFileImportResult> {
         const startedMs = Date.now();
+        throwIfAborted(request.AbortSignal);
         const sheets = parseAllInputFiles(request.Files);
         const entities = this.resolveTargetEntities(
             request.Entities,
             undefined,
-            request.MappingSpec
+            request.MappingSpec,
+            request.ContextUser
         );
 
         const entityByNameLower = indexEntityDescriptorsByName(entities);
@@ -573,7 +595,7 @@ export class FlatFileImportOrchestrator {
 
         const plan = SplitAndLinkRows(sheets, request.MappingSpec, entities, preflightParentKeys);
 
-        if (!plan.DryRun.IsValid && request.MappingSpec.RejectOnValidationError) {
+        if (plan.LoadOrder.HasCycles || (!plan.DryRun.IsValid && request.MappingSpec.RejectOnValidationError)) {
             return buildEarlyReturnResult({
                 Success: false,
                 RejectedByPreflight: true,
@@ -644,6 +666,7 @@ export class FlatFileImportOrchestrator {
 
         try {
             for (const layerEntry of plan.LoadOrder.Layers) {
+                throwIfAborted(request.AbortSignal);
                 const entityName = layerEntry.EntityName;
                 const plannedRecords = plan.PlannedByEntity.get(entityName) ?? [];
                 const entityDesc = entityByNameLower.get(entityName.toLowerCase());
@@ -768,13 +791,36 @@ export class FlatFileImportOrchestrator {
             return result;
         }
 
-        // Collapse any identical ExternalIDs within the entity batch before mapping
-        const deduped = CollapseDuplicateIdentities(plannedRecords);
-        const workingRecords = deduped.Records;
-
-        // Group records by originating slice so each slice runs its own FieldMappingEngine transforms
-        const groupedBySlice = groupPlannedRecordsBySlice(workingRecords);
+        // Group records by originating slice so each slice runs its own FieldMappingEngine transforms,
+        // while preserving exact planned/mapped pairs (even for keyless rows when RejectOnValidationError is false).
+        const groupedBySlice = groupPlannedRecordsBySlice(plannedRecords);
         const entityMap = getOrCreateEntityRecordMap(recordMapsByEntity, entityName);
+        const entityLower = entityName.toLowerCase();
+
+        // Check whether ANY slice targeting this entity has a self-referencing FK.
+        // If so, map all slices first and topologically order across ALL slices together so multi-slice hierarchies succeed.
+        const hasAnySelfRef = Array.from(groupedBySlice.keys()).some(sliceId => {
+            const s = slicesById.get(sliceId);
+            return (s?.ReferenceMappings ?? []).some(r => r.ParentEntityName.toLowerCase() === entityLower);
+        });
+
+        if (hasAnySelfRef) {
+            await this.processSelfReferencingEntityAcrossSlices(
+                request,
+                entityName,
+                entityId,
+                entityDesc,
+                groupedBySlice,
+                slicesById,
+                recordMapsByEntity,
+                entityMap,
+                runId,
+                result,
+                errors
+            );
+            result.Success = result.RecordsErrored === 0;
+            return result;
+        }
 
         for (const [sliceId, sliceRecords] of groupedBySlice.entries()) {
             const slice = slicesById.get(sliceId);
@@ -797,6 +843,145 @@ export class FlatFileImportOrchestrator {
         return result;
     }
 
+    private mapSliceRecordsSafely(
+        entityName: string,
+        entityDesc: FlatFileEntityDescriptor | undefined,
+        slice: FlatFileEntitySliceSpec | undefined,
+        sliceRecords: readonly FlatFilePlannedEntityRecord[],
+        result: FlatFileEntityImportResult,
+        errors: FlatFileImportRecordError[]
+    ): Array<{ Planned: FlatFilePlannedEntityRecord; Mapped: MappedRecord }> {
+        const fieldMaps = buildFieldMapsForSlice(slice);
+        const refFieldNamesLower = new Set(collectReferenceFieldNames(slice).map(f => f.toLowerCase()));
+        const pairs: Array<{ Planned: FlatFilePlannedEntityRecord; Mapped: MappedRecord }> = [];
+
+        for (const planned of sliceRecords) {
+            const extRec = buildExternalRecordFromPlanned(planned);
+            try {
+                const mappedList = this.fieldMappingEngine.Apply([extRec], fieldMaps, entityName);
+                const mapped = mappedList[0];
+                applyDefaultsAndReferencesToMappedRecord(planned, mapped, slice);
+                coerceMappedFieldsForEntity(mapped.MappedFields, entityDesc, refFieldNamesLower);
+                pairs.push({ Planned: planned, Mapped: mapped });
+            } catch (err) {
+                result.RecordsProcessed++;
+                result.RecordsErrored++;
+                errors.push({
+                    EntityName: entityName,
+                    ExternalID: planned.ExternalID,
+                    SourceRowNumber: planned.SourceRowNumber,
+                    ErrorCode: 'WRITE_ERROR',
+                    ErrorMessage: err instanceof Error ? err.message : String(err),
+                });
+            }
+        }
+        return pairs;
+    }
+
+    private async processSelfReferencingEntityAcrossSlices(
+        request: FlatFileImportRequest,
+        entityName: string,
+        entityId: string,
+        entityDesc: FlatFileEntityDescriptor | undefined,
+        groupedBySlice: ReadonlyMap<string, FlatFilePlannedEntityRecord[]>,
+        slicesById: ReadonlyMap<string, FlatFileEntitySliceSpec>,
+        recordMapsByEntity: ReadonlyMap<string, ReadonlyMap<string, FlatFileExistingRecordMapEntry>>,
+        entityMap: Map<string, FlatFileExistingRecordMapEntry>,
+        runId: string | undefined,
+        result: FlatFileEntityImportResult,
+        errors: FlatFileImportRecordError[]
+    ): Promise<void> {
+        interface SelfRefWorkItem {
+            Planned: FlatFilePlannedEntityRecord;
+            Mapped: MappedRecord;
+            RefFieldNames: string[];
+            SelfRefFieldNames: string[];
+            ParentNameByField: Map<string, string>;
+            RefLookups: ReferenceLookups;
+        }
+        const entityLower = entityName.toLowerCase();
+        const allItems: SelfRefWorkItem[] = [];
+        const allSelfRefFields = new Set<string>();
+
+        for (const [sliceId, sliceRecords] of groupedBySlice.entries()) {
+            const slice = slicesById.get(sliceId);
+            const pairs = this.mapSliceRecordsSafely(entityName, entityDesc, slice, sliceRecords, result, errors);
+            const refFieldNames = collectReferenceFieldNames(slice);
+            const parentNameByField = buildParentNameByFieldMap(slice);
+            const refLookups = buildReferenceLookupsForSlice(slice, recordMapsByEntity);
+            const selfRefFields = (slice?.ReferenceMappings ?? [])
+                .filter(r => r.ParentEntityName.toLowerCase() === entityLower)
+                .map(r => r.DestinationField);
+            for (const f of selfRefFields) {
+                allSelfRefFields.add(f);
+            }
+            for (const pair of pairs) {
+                allItems.push({
+                    Planned: pair.Planned,
+                    Mapped: pair.Mapped,
+                    RefFieldNames: refFieldNames,
+                    SelfRefFieldNames: selfRefFields,
+                    ParentNameByField: parentNameByField,
+                    RefLookups: refLookups,
+                });
+            }
+        }
+
+        const orderedMapped = orderSelfReferencingRecords(
+            allItems.map(item => item.Mapped),
+            Array.from(allSelfRefFields)
+        );
+        const itemByMapped = new Map<MappedRecord, SelfRefWorkItem>();
+        for (const item of allItems) {
+            itemByMapped.set(item.Mapped, item);
+        }
+
+        for (const mapped of orderedMapped) {
+            throwIfAborted(request.AbortSignal);
+            const item = itemByMapped.get(mapped)!;
+            // Refresh self-ref lookups from entityMap so parents created by any slice are immediately visible.
+            for (const selfField of item.SelfRefFieldNames) {
+                const lookup = item.RefLookups.get(selfField);
+                if (lookup) {
+                    for (const [extLower, entry] of entityMap.entries()) {
+                        lookup.set(extLower, entry.EntityRecordID);
+                    }
+                }
+            }
+            const resolution =
+                item.RefFieldNames.length > 0
+                    ? ApplyResolvedReferences([mapped], item.RefFieldNames, item.RefLookups)
+                    : { Resolved: [mapped], Unresolved: [] };
+            if (resolution.Unresolved.length > 0) {
+                const miss = resolution.Unresolved[0];
+                await this.recordUnresolvedReference(
+                    request,
+                    entityName,
+                    entityId,
+                    miss,
+                    item.Planned.SourceRowNumber,
+                    item.ParentNameByField,
+                    entityMap,
+                    runId,
+                    result,
+                    errors
+                );
+                continue;
+            }
+            await this.persistSingleMappedRecord(
+                request,
+                entityName,
+                entityId,
+                mapped,
+                item.Planned.SourceRowNumber,
+                entityMap,
+                runId,
+                result,
+                errors
+            );
+        }
+    }
+
     private async processSliceBatch(
         request: FlatFileImportRequest,
         entityName: string,
@@ -810,82 +995,33 @@ export class FlatFileImportOrchestrator {
         result: FlatFileEntityImportResult,
         errors: FlatFileImportRecordError[]
     ): Promise<void> {
-        const fieldMaps = buildFieldMapsForSlice(slice);
-        const externalRecords = sliceRecords.map(rec => buildExternalRecordFromPlanned(rec));
-        const mappedRecords = this.fieldMappingEngine.Apply(externalRecords, fieldMaps, entityName);
-
-        const refFieldNames = collectReferenceFieldNames(slice);
-        const refFieldNamesLower = new Set(refFieldNames.map(f => f.toLowerCase()));
-        const plannedByExternalId = new Map<string, FlatFilePlannedEntityRecord>();
-        for (let i = 0; i < sliceRecords.length; i++) {
-            const planned = sliceRecords[i];
-            const mapped = mappedRecords[i];
-            plannedByExternalId.set(planned.ExternalID, planned);
-            applyDefaultsAndReferencesToMappedRecord(planned, mapped, slice);
-            coerceMappedFieldsForEntity(mapped.MappedFields, entityDesc, refFieldNamesLower);
-        }
-
-        const refLookups = buildReferenceLookupsForSlice(slice, recordMapsByEntity);
-        const parentNameByField = buildParentNameByFieldMap(slice);
-        const selfRefFieldNames = (slice?.ReferenceMappings ?? [])
-            .filter(r => r.ParentEntityName.toLowerCase() === entityName.toLowerCase())
-            .map(r => r.DestinationField);
-
-        if (selfRefFieldNames.length > 0) {
-            const ordered = orderSelfReferencingRecords(mappedRecords, selfRefFieldNames);
-            for (const mapped of ordered) {
-                const resolution = ApplyResolvedReferences([mapped], refFieldNames, refLookups);
-                if (resolution.Unresolved.length > 0) {
-                    const miss = resolution.Unresolved[0];
-                    await this.recordUnresolvedReference(
-                        request,
-                        entityName,
-                        entityId,
-                        miss,
-                        plannedByExternalId,
-                        parentNameByField,
-                        entityMap,
-                        runId,
-                        result,
-                        errors
-                    );
-                    continue;
-                }
-                const planned = plannedByExternalId.get(mapped.ExternalRecord.ExternalID);
-                await this.persistSingleMappedRecord(
-                    request,
-                    entityName,
-                    entityId,
-                    mapped,
-                    planned?.SourceRowNumber ?? 0,
-                    entityMap,
-                    runId,
-                    result,
-                    errors
-                );
-                const extKeyLower = mapped.ExternalRecord.ExternalID.toLowerCase();
-                const savedEntry = entityMap.get(extKeyLower);
-                if (savedEntry) {
-                    for (const selfField of selfRefFieldNames) {
-                        refLookups.get(selfField)?.set(extKeyLower, savedEntry.EntityRecordID);
-                    }
-                }
-            }
+        const pairs = this.mapSliceRecordsSafely(entityName, entityDesc, slice, sliceRecords, result, errors);
+        if (pairs.length === 0) {
             return;
         }
 
+        const refFieldNames = collectReferenceFieldNames(slice);
+        const refLookups = buildReferenceLookupsForSlice(slice, recordMapsByEntity);
+        const parentNameByField = buildParentNameByFieldMap(slice);
+        const plannedByMapped = new Map<MappedRecord, FlatFilePlannedEntityRecord>();
+        for (const pair of pairs) {
+            plannedByMapped.set(pair.Mapped, pair.Planned);
+        }
+
+        const mappedRecords = pairs.map(p => p.Mapped);
         const resolution =
             refFieldNames.length > 0
                 ? ApplyResolvedReferences(mappedRecords, refFieldNames, refLookups)
                 : { Resolved: mappedRecords, Unresolved: [] };
 
         for (const miss of resolution.Unresolved) {
+            const planned = plannedByMapped.get(miss.Record);
             await this.recordUnresolvedReference(
                 request,
                 entityName,
                 entityId,
                 miss,
-                plannedByExternalId,
+                planned?.SourceRowNumber ?? 0,
                 parentNameByField,
                 entityMap,
                 runId,
@@ -895,7 +1031,8 @@ export class FlatFileImportOrchestrator {
         }
 
         for (const mapped of resolution.Resolved) {
-            const planned = plannedByExternalId.get(mapped.ExternalRecord.ExternalID);
+            throwIfAborted(request.AbortSignal);
+            const planned = plannedByMapped.get(mapped);
             await this.persistSingleMappedRecord(
                 request,
                 entityName,
@@ -915,21 +1052,20 @@ export class FlatFileImportOrchestrator {
         entityName: string,
         entityId: string,
         miss: { Record: MappedRecord; Field: string; ExternalValue: string },
-        plannedByExternalId: ReadonlyMap<string, FlatFilePlannedEntityRecord>,
+        sourceRowNumber: number,
         parentNameByField: ReadonlyMap<string, string>,
         entityMap: ReadonlyMap<string, FlatFileExistingRecordMapEntry>,
         runId: string | undefined,
         result: FlatFileEntityImportResult,
         errors: FlatFileImportRecordError[]
     ): Promise<void> {
-        const planned = plannedByExternalId.get(miss.Record.ExternalRecord.ExternalID);
         const parentName = parentNameByField.get(miss.Field) ?? 'parent';
         result.RecordsProcessed++;
         result.RecordsErrored++;
         errors.push({
             EntityName: entityName,
             ExternalID: miss.Record.ExternalRecord.ExternalID,
-            SourceRowNumber: planned?.SourceRowNumber ?? 0,
+            SourceRowNumber: sourceRowNumber,
             ErrorCode: 'UNRESOLVED_REFERENCE',
             ErrorMessage: DescribeUnresolvedReference(miss, parentName),
         });
@@ -940,7 +1076,11 @@ export class FlatFileImportOrchestrator {
                     EntityID: entityId || undefined,
                     EntityName: entityName,
                     RecordID: miss.Record.ExternalRecord.ExternalID,
-                    Action: entityMap.has(miss.Record.ExternalRecord.ExternalID.toLowerCase()) ? 'UPDATE' : 'INSERT',
+                    Action:
+                        miss.Record.ExternalRecord.ExternalID.trim().length > 0 &&
+                        entityMap.has(miss.Record.ExternalRecord.ExternalID.toLowerCase())
+                            ? 'UPDATE'
+                            : 'INSERT',
                     IsSuccess: false,
                 },
                 request.ContextUser
@@ -960,16 +1100,19 @@ export class FlatFileImportOrchestrator {
         errors: FlatFileImportRecordError[]
     ): Promise<void> {
         const externalId = mapped.ExternalRecord.ExternalID;
-        const extKeyLower = externalId.toLowerCase();
+        const extKeyLower = externalId.trim().toLowerCase();
+        const hasExternalKey = extKeyLower.length > 0;
         const contentHash = ComputeContentHash(mapped.MappedFields);
-        const existing = entityMap.get(extKeyLower);
+        const existing = hasExternalKey ? entityMap.get(extKeyLower) : undefined;
 
         result.RecordsProcessed++;
 
+        // Only pre-skip when an authoritative last-synced ContentHash matches (standard MJ entities without
+        // __mj_integration_ContentHash fall through to defaultWriteRecord's entity.Dirty check so edits & deleted rows are never missed).
         const unchanged =
             existing !== undefined &&
-            ((existing.ContentHash !== undefined && existing.ContentHash === contentHash) ||
-                (Boolean(request.RetryOfRunID) && existing.ContentHash === undefined));
+            existing.ContentHash !== undefined &&
+            existing.ContentHash === contentHash;
 
         if (unchanged && existing) {
             result.RecordsSkipped++;
@@ -1025,33 +1168,43 @@ export class FlatFileImportOrchestrator {
                 return;
             }
 
-            let mapUpsertFailed = false;
-            try {
-                await this.recordMapStore.Upsert(
-                    {
-                        CompanyIntegrationID: request.CompanyIntegrationID,
-                        EntityID: entityId,
-                        EntityName: entityName,
-                        ExternalSystemRecordID: externalId,
-                        EntityRecordID: writeResult.MJRecordID,
-                        ContentHash: contentHash,
-                        Origin: existing ? 'Adopted' : 'Created',
-                    },
-                    request.ContextUser
+            const needsMapUpsert =
+                hasExternalKey &&
+                !(
+                    writeResult.Action === 'Skip' &&
+                    existing !== undefined &&
+                    existing.EntityRecordID === writeResult.MJRecordID
                 );
-            } catch (mapErr) {
-                mapUpsertFailed = true;
-                const mapMsg = mapErr instanceof Error ? mapErr.message : String(mapErr);
-                result.RecordsErrored++;
-                errors.push({
-                    EntityName: entityName,
-                    ExternalID: externalId,
-                    SourceRowNumber: sourceRowNumber,
-                    ErrorCode: 'WRITE_ERROR',
-                    ErrorMessage:
-                        `Record persisted (ID '${writeResult.MJRecordID}') but failed to save Company Integration Record Map: ${mapMsg}. ` +
-                        `Reconcile the map before retrying to avoid duplicate creation.`,
-                });
+
+            let mapUpsertFailed = false;
+            if (needsMapUpsert) {
+                try {
+                    await this.recordMapStore.Upsert(
+                        {
+                            CompanyIntegrationID: request.CompanyIntegrationID,
+                            EntityID: entityId,
+                            EntityName: entityName,
+                            ExternalSystemRecordID: externalId,
+                            EntityRecordID: writeResult.MJRecordID,
+                            ContentHash: contentHash,
+                            Origin: existing ? 'Adopted' : 'Created',
+                        },
+                        request.ContextUser
+                    );
+                } catch (mapErr) {
+                    mapUpsertFailed = true;
+                    const mapMsg = mapErr instanceof Error ? mapErr.message : String(mapErr);
+                    result.RecordsErrored++;
+                    errors.push({
+                        EntityName: entityName,
+                        ExternalID: externalId,
+                        SourceRowNumber: sourceRowNumber,
+                        ErrorCode: 'WRITE_ERROR',
+                        ErrorMessage:
+                            `Record persisted (ID '${writeResult.MJRecordID}') but failed to save Company Integration Record Map: ${mapMsg}. ` +
+                            `Reconcile the map before retrying to avoid duplicate creation.`,
+                    });
+                }
             }
 
             if (!mapUpsertFailed) {
@@ -1062,10 +1215,12 @@ export class FlatFileImportOrchestrator {
                 } else {
                     result.RecordsCreated++;
                 }
-                entityMap.set(extKeyLower, {
-                    EntityRecordID: writeResult.MJRecordID,
-                    ContentHash: contentHash,
-                });
+                if (hasExternalKey) {
+                    entityMap.set(extKeyLower, {
+                        EntityRecordID: writeResult.MJRecordID,
+                        ContentHash: contentHash,
+                    });
+                }
             }
 
             if (this.runLogger && runId) {
@@ -1117,7 +1272,8 @@ export class FlatFileImportOrchestrator {
     private resolveTargetEntities(
         explicitEntities?: readonly FlatFileEntityDescriptor[],
         targetEntityNames?: readonly string[],
-        mappingSpec?: FlatFileMappingSpec
+        mappingSpec?: FlatFileMappingSpec,
+        contextUser?: UserInfo
     ): FlatFileEntityDescriptor[] {
         if (explicitEntities && explicitEntities.length > 0) {
             return [...explicitEntities];
@@ -1141,10 +1297,21 @@ export class FlatFileImportOrchestrator {
             }
         }
 
-        const matched =
+        let matched =
             requestedNames.size > 0
                 ? provider.Entities.filter(e => requestedNames.has(e.Name.toLowerCase()))
                 : provider.Entities;
+
+        // When auto-discovering entities without an explicit allowlist, restrict to entities the caller can read/write.
+        if (requestedNames.size === 0 && contextUser) {
+            matched = matched.filter(e => {
+                if (typeof e.GetUserPermisions !== 'function') {
+                    return true;
+                }
+                const perms = e.GetUserPermisions(contextUser);
+                return Boolean(perms && perms.CanRead && (perms.CanCreate || perms.CanUpdate));
+            });
+        }
 
         return matched.map(e => BuildEntityDescriptorFromEntityInfo(e));
     }
@@ -1217,7 +1384,12 @@ export class FlatFileImportOrchestrator {
         const merged = new Map<string, Set<string>>();
         if (request.ExistingParentKeysByEntity) {
             for (const [entityName, keys] of request.ExistingParentKeysByEntity.entries()) {
-                merged.set(entityName, new Set(keys));
+                const lower = entityName.toLowerCase();
+                const set = merged.get(lower) ?? new Set<string>();
+                for (const key of keys) {
+                    set.add(key);
+                }
+                merged.set(lower, set);
             }
         }
         if (!request.CompanyIntegrationID) {
@@ -1227,18 +1399,20 @@ export class FlatFileImportOrchestrator {
         const entityByNameLower = indexEntityDescriptorsByName(entities);
         const parentNames = collectReferencedParentEntityNames(spec);
         for (const parentName of parentNames) {
-            const desc = entityByNameLower.get(parentName.toLowerCase());
+            const lower = parentName.toLowerCase();
+            const desc = entityByNameLower.get(lower);
             const existing = await this.recordMapStore.LoadByEntity(
                 request.CompanyIntegrationID,
                 desc?.Name ?? parentName,
                 desc?.ID,
-                request.ContextUser
+                request.ContextUser,
+                { SkipContentHashHydration: true }
             );
-            const set = merged.get(parentName) ?? new Set<string>();
+            const set = merged.get(lower) ?? new Set<string>();
             for (const extKey of existing.keys()) {
                 set.add(extKey);
             }
-            merged.set(parentName, set);
+            merged.set(lower, set);
         }
         return merged;
     }
@@ -1281,11 +1455,17 @@ export class FlatFileImportOrchestrator {
             return false;
         }
         const primarySheet = sheets[0];
+        const primaryHash = request.MappingSpec.LayoutFingerprintHash || primarySheet?.Fingerprint.Hash || '';
+        // For multi-sheet imports, derive a distinct LayoutID across all sheets so two layouts sharing sheets[0] don't overwrite each other.
+        const multiSheetId =
+            sheets.length > 1
+                ? `${primaryHash || 'layout'}-${sheets.map(s => s.Fingerprint.Hash).sort().join('-').slice(0, 48)}`
+                : primaryHash || `layout-${Date.now()}`;
         const layout: FlatFileSavedLayout = {
-            LayoutID: request.MappingSpec.LayoutFingerprintHash || `layout-${Date.now()}`,
+            LayoutID: multiSheetId,
             Name: request.MappingSpec.Name,
             CompanyIntegrationID: request.CompanyIntegrationID,
-            FingerprintHash: request.MappingSpec.LayoutFingerprintHash || primarySheet?.Fingerprint.Hash || '',
+            FingerprintHash: primaryHash,
             NormalizedHeaders: primarySheet?.Fingerprint.NormalizedHeaders ?? [],
             MappingSpec: request.MappingSpec,
             UpdatedAt: new Date().toISOString(),
@@ -1322,11 +1502,17 @@ export class FlatFileImportOrchestrator {
     ): Promise<FlatFileRecordWriteResult> {
         const md = this.metadataProvider ?? new Metadata();
         const entity = await md.GetEntityObject<BaseEntity>(input.EntityName, input.ContextUser);
+        if (!entity) {
+            return {
+                Success: false,
+                Action: 'Create',
+                ErrorMessage: `Could not instantiate entity '${input.EntityName}'.`,
+            };
+        }
 
         let isUpdate = false;
         if (input.ExistingMJRecordID) {
-            const compositeKey = new CompositeKey();
-            compositeKey.LoadFromURLSegment(entity.EntityInfo, input.ExistingMJRecordID);
+            const compositeKey = buildCompositeKeyFromRecordId(entity, input.ExistingMJRecordID);
             const loaded = await entity.InnerLoad(compositeKey);
             if (loaded) {
                 isUpdate = true;
@@ -1337,9 +1523,6 @@ export class FlatFileImportOrchestrator {
         }
 
         const payload: Record<string, unknown> = { ...input.MappedFields };
-        if (entity.GetFieldByName(CONTENT_HASH_COLUMN)) {
-            payload[CONTENT_HASH_COLUMN] = input.ContentHash;
-        }
         try {
             entity.SetMany(payload, false);
         } catch (setErr) {
@@ -1348,6 +1531,20 @@ export class FlatFileImportOrchestrator {
                 Action: isUpdate ? 'Update' : 'Create',
                 ErrorMessage: setErr instanceof Error ? setErr.message : String(setErr),
             };
+        }
+
+        // Footprint-clean skip on standard MJ entities without __mj_integration_ContentHash:
+        // if nothing actually changed after applying business fields, skip Save() and report 'Skip'.
+        if (isUpdate && entity.Dirty === false) {
+            return {
+                Success: true,
+                MJRecordID: serializeEntityRecordId(entity, input.ExistingMJRecordID),
+                Action: 'Skip',
+            };
+        }
+
+        if (entity.GetFieldByName(CONTENT_HASH_COLUMN)) {
+            entity.SetMany({ [CONTENT_HASH_COLUMN]: input.ContentHash }, false);
         }
 
         const saved = await entity.Save();
@@ -1360,7 +1557,7 @@ export class FlatFileImportOrchestrator {
             };
         }
 
-        const recordId = entity.PrimaryKey.ToCompactURLSegment();
+        const recordId = serializeEntityRecordId(entity);
         return {
             Success: true,
             MJRecordID: recordId,
@@ -1370,16 +1567,13 @@ export class FlatFileImportOrchestrator {
 
     private createDefaultRecordMapStore(): FlatFileRecordMapStore {
         return {
-            LoadByEntity: async (companyIntegrationID, _entityName, entityID, contextUser) => {
+            LoadByEntity: async (companyIntegrationID, _entityName, entityID, contextUser, options) => {
                 const map = new Map<string, FlatFileExistingRecordMapEntry>();
                 if (!companyIntegrationID || !entityID) {
                     return map;
                 }
-                const filter = buildRecordMapFilter(
-                    this.metadataProvider ?? Metadata.Provider,
-                    companyIntegrationID,
-                    entityID
-                );
+                const dbProvider = resolveDatabaseProvider(this.metadataProvider, this.runViewProvider);
+                const filter = buildRecordMapFilter(dbProvider, companyIntegrationID, entityID);
                 const rv = new RunView(resolveRunViewProvider(this.runViewProvider, this.metadataProvider));
                 const viewResult = await rv.RunView<{
                     ExternalSystemRecordID: string;
@@ -1405,7 +1599,7 @@ export class FlatFileImportOrchestrator {
                         EntityRecordID: row.EntityRecordID,
                     });
                 }
-                if (map.size > 0) {
+                if (map.size > 0 && !options?.SkipContentHashHydration) {
                     await hydrateContentHashesFromTargetEntity(
                         this.metadataProvider ?? Metadata.Provider,
                         resolveRunViewProvider(this.runViewProvider, this.metadataProvider),
@@ -1418,11 +1612,14 @@ export class FlatFileImportOrchestrator {
             },
             Upsert: async (entry, contextUser) => {
                 if (!entry.CompanyIntegrationID || !entry.EntityID) {
-                    return;
+                    throw new Error(
+                        `Cannot persist Company Integration Record Map for '${entry.EntityName}' ('${entry.ExternalSystemRecordID}'): missing CompanyIntegrationID or EntityID.`
+                    );
                 }
+                const dbProvider = resolveDatabaseProvider(this.metadataProvider, this.runViewProvider);
                 const rv = new RunView(resolveRunViewProvider(this.runViewProvider, this.metadataProvider));
                 const filter = buildSingleRecordMapFilter(
-                    this.metadataProvider ?? Metadata.Provider,
+                    dbProvider,
                     entry.CompanyIntegrationID,
                     entry.EntityID,
                     entry.ExternalSystemRecordID
@@ -1448,10 +1645,14 @@ export class FlatFileImportOrchestrator {
                     mapEntity = existing.Results[0];
                 } else {
                     const md = this.metadataProvider ?? new Metadata();
-                    mapEntity = await md.GetEntityObject<MJCompanyIntegrationRecordMapEntity>(
+                    const created = await md.GetEntityObject<MJCompanyIntegrationRecordMapEntity>(
                         'MJ: Company Integration Record Maps',
                         contextUser
                     );
+                    if (!created) {
+                        throw new Error(`Could not instantiate 'MJ: Company Integration Record Maps'.`);
+                    }
+                    mapEntity = created;
                     mapEntity.CompanyIntegrationID = entry.CompanyIntegrationID;
                     mapEntity.EntityID = entry.EntityID;
                     mapEntity.ExternalSystemRecordID = entry.ExternalSystemRecordID;
@@ -1476,6 +1677,9 @@ export class FlatFileImportOrchestrator {
                     'MJ: Company Integrations',
                     contextUser
                 );
+                if (!ci) {
+                    return [];
+                }
                 const loaded = await ci.Load(companyIntegrationID);
                 if (!loaded) {
                     return [];
@@ -1488,6 +1692,9 @@ export class FlatFileImportOrchestrator {
                     'MJ: Company Integrations',
                     contextUser
                 );
+                if (!ci) {
+                    throw new Error(`Could not instantiate 'MJ: Company Integrations' to save layout.`);
+                }
                 const loaded = await ci.Load(companyIntegrationID);
                 if (!loaded) {
                     throw new Error(`CompanyIntegration '${companyIntegrationID}' could not be loaded to save layout.`);
@@ -1506,7 +1713,7 @@ export class FlatFileImportOrchestrator {
                             layout,
                             contextUser,
                             this.metadataProvider,
-                            this.runViewProvider
+                            resolveRunViewProvider(this.runViewProvider, this.metadataProvider)
                         );
                     } catch (err) {
                         LogError(
@@ -1533,11 +1740,17 @@ export function CreateMJFlatFileRunLogger(provider?: IMetadataProvider): FlatFil
                 'MJ: Company Integration Runs',
                 contextUser
             );
+            if (!run) {
+                throw new Error(`Could not instantiate 'MJ: Company Integration Runs'.`);
+            }
             run.CompanyIntegrationID = info.CompanyIntegrationID;
             run.RunByUserID = contextUser.ID;
             run.StartedAt = new Date();
             run.TotalRecords = info.TotalPlannedRecords;
             run.Status = 'In Progress';
+            // Set an explicit owner lease so IntegrationEngine.ResumeOrphanedSyncs() does not adopt active flat-file runs.
+            run.OwnerToken = `flat-file-import:${Date.now()}:${Math.random().toString(36).slice(2, 10)}`;
+            run.LeaseExpiresAt = new Date(Date.now() + FLAT_FILE_RUN_LEASE_MS);
             run.ConfigData = JSON.stringify({
                 LayoutName: info.LayoutName,
                 RetryOfRunID: info.RetryOfRunID ?? null,
@@ -1559,6 +1772,9 @@ export function CreateMJFlatFileRunLogger(provider?: IMetadataProvider): FlatFil
                 'MJ: Company Integration Run Details',
                 contextUser
             );
+            if (!row) {
+                return;
+            }
             row.CompanyIntegrationRunID = detail.RunID;
             row.EntityID = detail.EntityID;
             row.RecordID =
@@ -1581,6 +1797,9 @@ export function CreateMJFlatFileRunLogger(provider?: IMetadataProvider): FlatFil
                 'MJ: Company Integration Runs',
                 contextUser
             );
+            if (!run) {
+                throw new Error(`Could not instantiate 'MJ: Company Integration Runs' to finalize run '${info.RunID}'.`);
+            }
             const loaded = await run.Load(info.RunID);
             if (!loaded) {
                 return;
@@ -1590,11 +1809,13 @@ export function CreateMJFlatFileRunLogger(provider?: IMetadataProvider): FlatFil
             run.TotalRecords = info.TotalRecords;
             run.Comments = info.Comments;
             run.ErrorLog = info.ErrorLog ?? null;
+            run.OwnerToken = null;
+            run.LeaseExpiresAt = null;
             const saved = await run.Save();
             if (!saved) {
-                LogError(
-                    `[FlatFileImportOrchestrator] Failed to finalize run '${info.RunID}': ${run.LatestResult?.CompleteMessage ?? 'unknown error'}`
-                );
+                const msg = `Failed to finalize run '${info.RunID}': ${run.LatestResult?.CompleteMessage ?? 'unknown error'}`;
+                LogError(`[FlatFileImportOrchestrator] ${msg}`);
+                throw new Error(msg);
             }
         },
     };
@@ -1955,8 +2176,16 @@ function applyDefaultsAndReferencesToMappedRecord(
         mapped.MappedFields[seqField] = planned.ExpansionIndex;
     }
 
-    for (const [destField, ref] of Object.entries(planned.ParentReferences)) {
-        mapped.MappedFields[destField] = ref.ParentExternalID;
+    for (const ref of slice?.ReferenceMappings ?? []) {
+        const present = Object.prototype.hasOwnProperty.call(planned.ParentReferences, ref.DestinationField)
+            ? planned.ParentReferences[ref.DestinationField]
+            : undefined;
+        if (present) {
+            mapped.MappedFields[ref.DestinationField] = present.ParentExternalID;
+        } else {
+            // Explicitly clear optional FK columns when the source cell is blank so updates can null out a prior parent link.
+            mapped.MappedFields[ref.DestinationField] = null;
+        }
     }
 }
 
@@ -2087,6 +2316,62 @@ function buildReferenceLookupsForSlice(
     return lookups;
 }
 
+function throwIfAborted(signal: AbortSignal | undefined): void {
+    if (signal?.aborted) {
+        throw new Error('Flat file import was cancelled.');
+    }
+}
+
+function buildCompositeKeyFromRecordId(entity: BaseEntity, existingRecordId: string): CompositeKey {
+    const compositeKey = new CompositeKey();
+    const pkFields = entity.EntityInfo?.PrimaryKeys ?? [];
+    if (pkFields.length === 1) {
+        // Bind single-PK values directly so natural PKs containing '|' are never mis-parsed as Field|Value segments.
+        compositeKey.KeyValuePairs = [{ FieldName: pkFields[0].Name, Value: existingRecordId }];
+        return compositeKey;
+    }
+    if (pkFields.length > 1 && !existingRecordId.includes('||')) {
+        const parts = existingRecordId.split('|');
+        if (parts.length === pkFields.length) {
+            compositeKey.KeyValuePairs = pkFields.map((pk, idx) => ({
+                FieldName: pk.Name,
+                Value: parts[idx],
+            }));
+            return compositeKey;
+        }
+    }
+    compositeKey.LoadFromURLSegment(entity.EntityInfo, existingRecordId);
+    return compositeKey;
+}
+
+function serializeEntityRecordId(entity: BaseEntity, fallback?: string): string {
+    const pairs = entity.PrimaryKey?.KeyValuePairs;
+    if (Array.isArray(pairs) && pairs.length > 0) {
+        return pairs.map(kv => String(kv.Value)).join('|');
+    }
+    if (typeof entity.PrimaryKey?.ToCompactURLSegment === 'function') {
+        return entity.PrimaryKey.ToCompactURLSegment();
+    }
+    return fallback ?? '';
+}
+
+function resolveDatabaseProvider(
+    metadataProvider: IMetadataProvider | undefined,
+    runViewProvider: IRunViewProvider | undefined
+): DatabaseProviderBase | undefined {
+    if (metadataProvider instanceof DatabaseProviderBase) {
+        return metadataProvider;
+    }
+    if (runViewProvider instanceof DatabaseProviderBase) {
+        return runViewProvider;
+    }
+    if (metadataProvider || runViewProvider) {
+        return undefined;
+    }
+    const fallback = metadataProvider ?? Metadata.Provider;
+    return fallback instanceof DatabaseProviderBase ? fallback : undefined;
+}
+
 function resolveRunViewProvider(
     explicit: IRunViewProvider | undefined,
     metadataProvider: IMetadataProvider | undefined
@@ -2101,11 +2386,11 @@ function resolveRunViewProvider(
 }
 
 function buildRecordMapFilter(
-    provider: IMetadataProvider | undefined,
+    provider: DatabaseProviderBase | undefined,
     companyIntegrationID: string,
     entityID: string
 ): string {
-    if (provider instanceof DatabaseProviderBase) {
+    if (provider) {
         const q = provider.Dialect;
         return (
             `${q.QuoteIdentifier('CompanyIntegrationID')}=${q.QuoteStringLiteral(companyIntegrationID)} ` +
@@ -2155,37 +2440,45 @@ async function hydrateContentHashesFromTargetEntity(
     const recordIds = Array.from(recordMap.values()).map(e => e.EntityRecordID);
     const hashByRecordId = new Map<string, string>();
     const chunkSize = 500;
-    const q = metadataProvider instanceof DatabaseProviderBase ? metadataProvider.Dialect : null;
+    const dbProvider = resolveDatabaseProvider(metadataProvider, runViewProvider);
+    const q = dbProvider?.Dialect ?? null;
 
     for (let i = 0; i < recordIds.length; i += chunkSize) {
         const chunk = recordIds.slice(i, i + chunkSize);
         const extraFilter = q
             ? BuildContentHashPrefetchFilter([pkName], chunk, q)
             : `${pkName} IN (${chunk.map(id => `'${EscapeSQLString(id)}'`).join(',')})`;
-        const res = await rv.RunView<Record<string, unknown>>(
-            {
-                EntityName: entityInfo.Name,
-                ExtraFilter: extraFilter,
-                Fields: [pkName, hashField.Name],
-                IgnoreMaxRows: true,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-            contextUser
-        );
-        if (!res.Success || !res.Results) {
-            LogError(
-                `[FlatFileImportOrchestrator] Failed to prefetch content hashes for '${entityInfo.Name}' chunk ${i}: ` +
-                    `${res.ErrorMessage ?? 'unknown error'}`
+        try {
+            const res = await rv.RunView<Record<string, unknown>>(
+                {
+                    EntityName: entityInfo.Name,
+                    ExtraFilter: extraFilter,
+                    Fields: [pkName, hashField.Name],
+                    IgnoreMaxRows: true,
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+                contextUser
             );
-            continue;
-        }
-        for (const row of res.Results) {
-            const rawPk = row[pkName];
-            const rawHash = row[hashField.Name];
-            if (rawPk !== null && rawPk !== undefined && typeof rawHash === 'string' && rawHash.length > 0) {
-                hashByRecordId.set(String(rawPk).toLowerCase(), rawHash);
+            if (!res.Success || !res.Results) {
+                LogError(
+                    `[FlatFileImportOrchestrator] Failed to prefetch content hashes for '${entityInfo.Name}' chunk ${i}: ` +
+                        `${res.ErrorMessage ?? 'unknown error'}`
+                );
+                continue;
             }
+            for (const row of res.Results) {
+                const rawPk = row[pkName];
+                const rawHash = row[hashField.Name];
+                if (rawPk !== null && rawPk !== undefined && typeof rawHash === 'string' && rawHash.length > 0) {
+                    hashByRecordId.set(String(rawPk).toLowerCase(), rawHash);
+                }
+            }
+        } catch (err) {
+            LogError(
+                `[FlatFileImportOrchestrator] Error prefetching content hashes for '${entityInfo.Name}' chunk ${i}: ` +
+                    `${err instanceof Error ? err.message : String(err)}`
+            );
         }
     }
     for (const entry of recordMap.values()) {
@@ -2197,15 +2490,16 @@ async function hydrateContentHashesFromTargetEntity(
 }
 
 function buildSingleRecordMapFilter(
-    provider: IMetadataProvider | undefined,
+    provider: DatabaseProviderBase | undefined,
     companyIntegrationID: string,
     entityID: string,
     externalID: string
 ): string {
     const base = buildRecordMapFilter(provider, companyIntegrationID, entityID);
-    if (provider instanceof DatabaseProviderBase) {
+    // Match ExternalSystemRecordID case-insensitively on both SQL Server and PostgreSQL to avoid duplicate map rows.
+    if (provider) {
         const q = provider.Dialect;
-        return `${base} AND ${q.QuoteIdentifier('ExternalSystemRecordID')}=${QuoteTextLiteral(externalID, q)}`;
+        return `${base} AND LOWER(${q.QuoteIdentifier('ExternalSystemRecordID')})=LOWER(${QuoteTextLiteral(externalID, q)})`;
     }
-    return `${base} AND ExternalSystemRecordID='${EscapeSQLString(externalID)}'`;
+    return `${base} AND LOWER(ExternalSystemRecordID)=LOWER('${EscapeSQLString(externalID)}')`;
 }

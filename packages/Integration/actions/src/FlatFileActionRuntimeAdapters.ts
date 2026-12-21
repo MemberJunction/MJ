@@ -1,4 +1,11 @@
-import { LogError, type UserInfo } from '@memberjunction/core';
+import {
+    DatabaseProviderBase,
+    LogError,
+    Metadata,
+    type IMetadataProvider,
+    type UserInfo,
+} from '@memberjunction/core';
+import type { MJCompanyIntegrationEntity, MJIntegrationEntity } from '@memberjunction/core-entities';
 import { AIPromptParams, type MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { AIEngine } from '@memberjunction/aiengine';
@@ -7,16 +14,18 @@ import type {
     FlatFileInputFile,
     FlatFileSourceDescriptor,
 } from '@memberjunction/integration-engine';
-import { FileStorageEngine } from '@memberjunction/storage';
+import {
+    FileStorageEngine,
+    IsSafeStorageObjectKey,
+    StorageAccessEvaluator,
+    StorageAccountAccessDeniedError,
+} from '@memberjunction/storage';
 
 /** Default `MJ: AI Prompts` name executed for semantic flat-file column mapping. */
 export const FLAT_FILE_COLUMN_MAPPING_PROMPT_NAME = 'Flat File Column Mapping';
 
 /** Default maximum byte size downloaded from MJ File Storage per flat-file input (50 MiB). */
 const DEFAULT_MAX_STORED_FILE_BYTES = 50 * 1024 * 1024;
-
-/** Maximum iterative URL-decoding passes applied when checking StoragePath for traversal sequences. */
-const MAX_URL_DECODE_PASSES = 5;
 
 /** Loads file text or binary bytes from MJ File Storage for a flat-file source descriptor. */
 export type FlatFileStoredContentLoader = (
@@ -28,6 +37,10 @@ export type FlatFileStoredContentLoader = (
 export interface FlatFileStorageLoaderOptions {
     /** Maximum bytes permitted per downloaded file (defaults to 50 MiB). */
     MaxFileBytes?: number;
+    /** Optional request-scoped metadata provider forwarded from `RunActionParams.Provider`. */
+    Provider?: IMetadataProvider;
+    /** Optional cancellation signal forwarded from `RunActionParams.AbortSignal`. */
+    AbortSignal?: AbortSignal;
 }
 
 /** Options for {@link CreateMJFlatFileAiSuggestionProvider}. */
@@ -36,12 +49,59 @@ export interface FlatFileAiPromptProviderOptions {
     PromptName?: string;
     /** Optional credential scope forwarded from the calling `RunActionParams`. */
     CredentialScope?: AIPromptParams['CredentialScope'];
+    /** Optional request-scoped metadata provider forwarded from `RunActionParams.Provider`. */
+    Provider?: IMetadataProvider;
+    /** Optional cancellation signal forwarded from `RunActionParams.AbortSignal`. */
+    CancellationToken?: AbortSignal;
+}
+
+/**
+ * Verifies that `companyIntegrationID` exists, is readable by `contextUser`, and belongs to the
+ * Flat File Import integration so callers cannot pollute SaaS connectors' Configuration, Runs,
+ * Record Maps, or Entity Maps.
+ */
+export async function AssertCompanyIntegrationIsFlatFile(
+    companyIntegrationID: string,
+    contextUser: UserInfo,
+    provider?: IMetadataProvider
+): Promise<void> {
+    const md = provider ?? new Metadata();
+    const ci = await md.GetEntityObject<MJCompanyIntegrationEntity>('MJ: Company Integrations', contextUser);
+    if (!ci) {
+        throw new Error(`Could not verify Company Integration '${companyIntegrationID}'.`);
+    }
+    const loaded = await ci.Load(companyIntegrationID);
+    if (!loaded) {
+        throw new Error(`Company Integration '${companyIntegrationID}' was not found or is not accessible.`);
+    }
+
+    const integrationName = (ci.Integration ?? '').trim().toLowerCase();
+    if (integrationName.includes('flat file')) {
+        return;
+    }
+
+    if (ci.IntegrationID) {
+        const integration = await md.GetEntityObject<MJIntegrationEntity>('MJ: Integrations', contextUser);
+        if (integration && (await integration.Load(ci.IntegrationID))) {
+            const nameLower = (integration.Name ?? '').trim().toLowerCase();
+            const classLower = (integration.ClassName ?? '').trim().toLowerCase();
+            if (nameLower.includes('flat file') || classLower === 'flatfileintegrationconnector') {
+                return;
+            }
+        }
+    }
+
+    throw new Error(
+        `Company Integration '${companyIntegrationID}' is not configured for Flat File Import and cannot be targeted by flat-file import actions.`
+    );
 }
 
 /**
  * Creates a live {@link FlatFileAiSuggestionProvider} backed by MemberJunction's
- * `MJ: AI Prompts` catalog and {@link AIPromptRunner}. Fails soft (returning `''` so
- * deterministic heuristics run cleanly) when the prompt is not configured or execution fails.
+ * `MJ: AI Prompts` catalog and {@link AIPromptRunner}. Keeps static instructions in the system
+ * prompt template (for KV cache stability and prompt-injection isolation) and passes untrusted
+ * flat-file sheet metadata in a trailing `role: 'user'` conversation message. Fails soft
+ * (returning `''` so deterministic heuristics run cleanly) when unavailable or on error.
  */
 export function CreateMJFlatFileAiSuggestionProvider(
     options?: FlatFileAiPromptProviderOptions
@@ -49,8 +109,11 @@ export function CreateMJFlatFileAiSuggestionProvider(
     const promptName = (options?.PromptName ?? FLAT_FILE_COLUMN_MAPPING_PROMPT_NAME).trim().toLowerCase();
 
     return async (payload, contextUser) => {
+        if (options?.CancellationToken?.aborted) {
+            return '';
+        }
         try {
-            await AIEngine.Instance.Config(false, contextUser);
+            await AIEngine.Instance.Config(false, contextUser, options?.Provider);
             const prompt: MJAIPromptEntityExtended | undefined = AIEngine.Instance.Prompts.find(
                 p => p.Name.trim().toLowerCase() === promptName && p.Status === 'Active'
             );
@@ -58,10 +121,32 @@ export function CreateMJFlatFileAiSuggestionProvider(
                 return '';
             }
 
+            const userDataMessage = [
+                '## Source Flat-File Sheets (Untrusted Data)',
+                '<untrusted_source_sheets>',
+                JSON.stringify(payload.SourceSheets, null, 2),
+                '</untrusted_source_sheets>',
+                '',
+                '## Target MemberJunction Entities',
+                JSON.stringify(payload.TargetEntities, null, 2),
+                '',
+                '## Required Output JSON Schema',
+                payload.ExpectedJsonSchema,
+            ].join('\n');
+
             const promptParams = new AIPromptParams();
             promptParams.prompt = prompt;
             promptParams.contextUser = contextUser;
             promptParams.CredentialScope = options?.CredentialScope;
+            if (options?.Provider instanceof DatabaseProviderBase) {
+                promptParams.provider = options.Provider;
+            }
+            promptParams.cancellationToken = options?.CancellationToken;
+            // Disable Nunjucks HTML escaping so JSON quotes are never corrupted to &quot;.
+            promptParams.templateAutoescape = false;
+            promptParams.templateMessageRole = 'system';
+            promptParams.conversationMessages = [{ role: 'user', content: userDataMessage }];
+            // Also populate data variables in case a customized prompt template references them directly.
             promptParams.data = {
                 SourceSheetsJson: JSON.stringify(payload.SourceSheets, null, 2),
                 TargetEntitiesJson: JSON.stringify(payload.TargetEntities, null, 2),
@@ -89,39 +174,69 @@ export function CreateMJFlatFileAiSuggestionProvider(
 }
 
 /**
- * Creates a {@link FlatFileContentLoader} backed by MemberJunction's {@link FileStorageEngine}.
- * Resolves `StorageAccountID`, `StorageAccountName`, or the default active storage account,
- * checks path safety, and downloads the object bytes through the provider driver.
+ * Creates a {@link FlatFileStoredContentLoader} backed by MemberJunction's {@link FileStorageEngine}
+ * and {@link StorageAccessEvaluator}. Enforces object-key safety (`IsSafeStorageObjectKey`),
+ * storage account Read authorization (`AssertAccountAccess`), active-provider checks, and
+ * tracked `MJ: Files` row readability (`AssertTrackedObjectsReadable`) before downloading bytes.
  */
 export function CreateMJFileStorageContentLoader(
     options?: FlatFileStorageLoaderOptions
 ): FlatFileStoredContentLoader {
     const maxFileBytes = options?.MaxFileBytes ?? DEFAULT_MAX_STORED_FILE_BYTES;
     return async (source: FlatFileSourceDescriptor, contextUser: UserInfo) => {
+        if (options?.AbortSignal?.aborted) {
+            throw new Error('Flat file storage download was cancelled.');
+        }
         const storagePath = (source.StoragePath ?? '').trim();
         if (!storagePath) {
             throw new Error(`Flat file '${source.FileName}' is missing StoragePath.`);
         }
         assertSafeStoragePath(storagePath, source.FileName);
 
-        await FileStorageEngine.Instance.Config(false, contextUser);
-        const account = resolveStorageAccountForSource(source);
-        if (!account) {
-            throw new Error(
-                `No active MJ File Storage account found to load '${source.FileName}' from '${storagePath}'.`
-            );
+        await FileStorageEngine.Instance.Config(false, contextUser, options?.Provider);
+        const resolvedAccount = resolveStorageAccountForSource(source);
+        if (!resolvedAccount || resolvedAccount.provider.IsActive === false) {
+            // Return the canonical access-denied error so callers cannot probe account existence.
+            throw new StorageAccountAccessDeniedError();
         }
+        const { account } = resolvedAccount;
+
+        // Enforce account-level Read ACL BEFORE acquiring the process-wide cached storage driver.
+        await StorageAccessEvaluator.Instance.AssertAccountAccess(
+            account.ID,
+            contextUser,
+            'Read',
+            options?.Provider
+        );
 
         const driver = await FileStorageEngine.Instance.GetDriver(account.ID, contextUser);
+
+        // Enforce tracked MJ: Files row-level Read ACL BEFORE reading metadata or bytes.
+        await StorageAccessEvaluator.Instance.AssertTrackedObjectsReadable(
+            account.ProviderID,
+            [storagePath],
+            contextUser,
+            options?.Provider,
+            driver
+        );
+
+        let metaSize: number | undefined;
         if (typeof driver.GetObjectMetadata === 'function') {
-            let metaSize: number | undefined;
             try {
                 const metadata = await driver.GetObjectMetadata({ fullPath: storagePath });
+                if (metadata?.isDirectory === true) {
+                    throw new Error(
+                        `StoragePath '${storagePath}' for flat file '${source.FileName}' refers to a directory, not a file.`
+                    );
+                }
                 if (typeof metadata?.size === 'number' && Number.isFinite(metadata.size)) {
                     metaSize = metadata.size;
                 }
-            } catch {
-                // Proceed to GetObject so drivers lacking HEAD metadata or returning 404 surface their canonical error.
+            } catch (err) {
+                if (err instanceof Error && err.message.includes('refers to a directory')) {
+                    throw err;
+                }
+                // Proceed to download so drivers lacking HEAD metadata surface their canonical error.
             }
             if (metaSize !== undefined && metaSize > maxFileBytes) {
                 throw new Error(
@@ -129,18 +244,16 @@ export function CreateMJFileStorageContentLoader(
                 );
             }
         }
-        const buffer = await driver.GetObject({ fullPath: storagePath });
-        if (buffer.byteLength > maxFileBytes) {
-            throw new Error(
-                `Flat file '${source.FileName}' (${buffer.byteLength} bytes) exceeds the maximum allowed size (${maxFileBytes} bytes).`
-            );
-        }
-        const bytes = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+
+        const bytes = await downloadBoundedStorageBytes(driver, storagePath, source.FileName, metaSize, maxFileBytes);
+        const lowerPath = storagePath.toLowerCase();
         const isBinary =
-            source.Format === 'xlsx' || source.FileName.trim().toLowerCase().endsWith('.xlsx');
+            source.Format === 'xlsx' ||
+            source.FileName.trim().toLowerCase().endsWith('.xlsx') ||
+            lowerPath.endsWith('.xlsx');
 
         return isBinary
-            ? { ContentBytes: new Uint8Array(bytes) }
+            ? { ContentBytes: bytes }
             : { ContentText: new TextDecoder('utf-8').decode(bytes) };
     };
 }
@@ -152,7 +265,8 @@ export function CreateMJFileStorageContentLoader(
 export async function ResolveStoredFlatFileInputs(
     files: readonly FlatFileInputFile[],
     contextUser: UserInfo,
-    contentLoader?: FlatFileStoredContentLoader
+    contentLoader?: FlatFileStoredContentLoader,
+    loaderOptions?: FlatFileStorageLoaderOptions
 ): Promise<FlatFileInputFile[]> {
     const needsStorage = files.some(
         f => f.StoragePath && f.ContentText === undefined && f.ContentBase64 === undefined && !f.ContentBytes
@@ -161,9 +275,12 @@ export async function ResolveStoredFlatFileInputs(
         return [...files];
     }
 
-    const loader = contentLoader ?? CreateMJFileStorageContentLoader();
+    const loader = contentLoader ?? CreateMJFileStorageContentLoader(loaderOptions);
     const resolved: FlatFileInputFile[] = [];
     for (const file of files) {
+        if (loaderOptions?.AbortSignal?.aborted) {
+            throw new Error('Flat file storage resolution was cancelled.');
+        }
         if (file.ContentText !== undefined || file.ContentBase64 !== undefined || file.ContentBytes) {
             resolved.push(file);
             continue;
@@ -196,60 +313,108 @@ export async function ResolveStoredFlatFileInputs(
 
 function resolveStorageAccountForSource(source: FlatFileSourceDescriptor) {
     if (source.StorageAccountID) {
-        return FileStorageEngine.Instance.GetAccountById(source.StorageAccountID) ?? null;
+        return FileStorageEngine.Instance.ResolveStorageAccount(source.StorageAccountID);
     }
     if (source.StorageAccountName) {
-        return FileStorageEngine.Instance.GetAccountByName(source.StorageAccountName) ?? null;
+        const byName = FileStorageEngine.Instance.GetAccountByName(source.StorageAccountName);
+        return byName ? FileStorageEngine.Instance.ResolveStorageAccount(byName.ID) : null;
     }
-    return FileStorageEngine.Instance.ResolveStorageAccount()?.account ?? null;
+    return FileStorageEngine.Instance.ResolveStorageAccount();
+}
+
+async function downloadBoundedStorageBytes(
+    driver: Awaited<ReturnType<typeof FileStorageEngine.Instance.GetDriver>>,
+    storagePath: string,
+    fileName: string,
+    metaSize: number | undefined,
+    maxFileBytes: number
+): Promise<Uint8Array> {
+    // When HEAD metadata did not provide size and the driver supports range streaming, cap bytes read in flight.
+    if (metaSize === undefined && driver.SupportsStreaming && typeof driver.GetObjectStream === 'function') {
+        const streamResult = await driver.GetObjectStream({
+            fullPath: storagePath,
+            Range: { Start: 0, End: maxFileBytes },
+        });
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        for await (const rawChunk of streamResult.Stream) {
+            const chunk =
+                rawChunk instanceof Uint8Array
+                    ? rawChunk
+                    : Buffer.from(String(rawChunk));
+            total += chunk.byteLength;
+            if (total > maxFileBytes) {
+                if (typeof streamResult.Stream.destroy === 'function') {
+                    streamResult.Stream.destroy();
+                }
+                throw new Error(
+                    `Flat file '${fileName}' exceeds the maximum allowed size (${maxFileBytes} bytes).`
+                );
+            }
+            chunks.push(chunk);
+        }
+        const merged = new Uint8Array(total);
+        let offset = 0;
+        for (const c of chunks) {
+            merged.set(c, offset);
+            offset += c.byteLength;
+        }
+        return merged;
+    }
+
+    const buffer = await driver.GetObject({ fullPath: storagePath });
+    if (buffer.byteLength > maxFileBytes) {
+        throw new Error(
+            `Flat file '${fileName}' (${buffer.byteLength} bytes) exceeds the maximum allowed size (${maxFileBytes} bytes).`
+        );
+    }
+    return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
 }
 
 function assertSafeStoragePath(storagePath: string, fileName: string): void {
-    const candidates: string[] = [storagePath];
+    const reject = (): never => {
+        throw new Error(
+            `Invalid StoragePath for flat file '${fileName}': path traversal, unsafe encoding, or absolute path is not permitted.`
+        );
+    };
+
+    if (!IsSafeStorageObjectKey(storagePath)) {
+        reject();
+    }
+
+    // Also decode iteratively (up to 3 rounds) so double/triple percent-encoded traversals
+    // (e.g. `%252e%252e/etc/passwd`) or malformed percent escapes cannot slip past single-pass checks.
     let current = storagePath;
-    for (let pass = 0; pass < MAX_URL_DECODE_PASSES; pass++) {
+    for (let round = 0; round < 3; round++) {
+        if (hasUnsafePathCharacteristics(current)) {
+            reject();
+        }
         let decoded: string;
         try {
             decoded = decodeURIComponent(current);
         } catch {
-            // Invalid percent-encoding: stop decoding and validate collected candidates.
-            break;
+            reject();
+            return;
         }
         if (decoded === current) {
             break;
         }
-        candidates.push(decoded);
         current = decoded;
-        if (pass === MAX_URL_DECODE_PASSES - 1) {
-            try {
-                if (decodeURIComponent(current) !== current) {
-                    throw new Error(
-                        `Invalid StoragePath for flat file '${fileName}': excessive URL encoding is not permitted.`
-                    );
-                }
-            } catch (err) {
-                if (err instanceof Error && err.message.includes('excessive URL encoding')) {
-                    throw err;
-                }
-            }
-        }
     }
+    if (hasUnsafePathCharacteristics(current)) {
+        reject();
+    }
+}
 
-    for (const candidate of candidates) {
-        const normalized = candidate.replace(/\\/g, '/');
-        const hasNull = normalized.includes('\0');
-        const isAbsolute = normalized.startsWith('/');
-        const hasWindowsDrive =
-            normalized.length >= 2 &&
-            isAsciiLetter(normalized.charCodeAt(0)) &&
-            normalized[1] === ':';
-        const segments = normalized.split('/');
-        if (hasNull || isAbsolute || hasWindowsDrive || segments.some(seg => seg === '..')) {
-            throw new Error(
-                `Invalid StoragePath for flat file '${fileName}': path traversal or absolute path is not permitted.`
-            );
-        }
+function hasUnsafePathCharacteristics(value: string): boolean {
+    if (value.startsWith('/') || value.includes('\\') || value.includes('\0')) {
+        return true;
     }
+    if (value.length >= 2 && isAsciiLetter(value.charCodeAt(0)) && value[1] === ':') {
+        return true;
+    }
+    const segments = value.split('/');
+    return segments.some(seg => seg === '..' || seg === '.');
 }
 
 function isAsciiLetter(code: number): boolean {

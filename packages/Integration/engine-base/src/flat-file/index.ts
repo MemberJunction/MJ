@@ -50,6 +50,7 @@ export {
     ParseNumericString,
     IsDateOnlyString,
     IsDateTimeString,
+    NormalizeFlatFileDateString,
     ParseBooleanString,
 } from './FlatFileParser.js';
 
@@ -60,6 +61,7 @@ export {
     BuildFlatFileSheetKey,
     CoerceFlatFileValueForSqlType,
     ResolveSavedLayoutSheetAssignments,
+    RebindMappingSpecToSheets,
     ExpandGroupedRows,
     SplitAndLinkRows,
     RunPreflightValidation,
@@ -67,3 +69,19 @@ export {
     BuildAiColumnMappingPromptPayload,
     ParseAiColumnMappingSuggestions,
 } from './FlatFileImportPlanner.js';
+
+export type {
+    FlatFileActionFilePayload,
+    FlatFilePreviewActionRequest,
+    FlatFilePreviewActionOutcome,
+    FlatFileRunActionRequest,
+    FlatFileEntityImportOutcome,
+    FlatFileImportErrorEntry,
+    FlatFileImportExecutionOutcome,
+} from './FlatFileActionResultParser.js';
+
+export {
+    ParseFlatFilePreviewActionResult,
+    ParseFlatFileActionResult,
+    ParseFlatFileSavedLayout,
+} from './FlatFileActionResultParser.js';

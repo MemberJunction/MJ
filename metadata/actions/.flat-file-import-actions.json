@@ -23,7 +23,8 @@
             "ValueType": "Scalar",
             "IsArray": false,
             "Description": "JSON array of flat-file payloads ({ FileName, ContentText?, ContentBase64?, StoragePath?, StorageAccountID?, StorageAccountName?, Format?, Delimiter?, SheetName?, HasHeaderRow? })",
-            "IsRequired": true
+            "IsRequired": true,
+            "LogValue": false
           },
           "primaryKey": {
             "ID": "CDDB613F-DFE3-4E64-87AE-23B28DCEDCB3"
@@ -93,7 +94,8 @@
             "ValueType": "Scalar",
             "IsArray": false,
             "Description": "JSON-serialized array of parsed FlatFileParsedSheet summaries with profiled columns and layout fingerprints (raw Rows omitted as [])",
-            "IsRequired": false
+            "IsRequired": false,
+            "LogValue": false
           },
           "primaryKey": {
             "ID": "FDCEAC7C-2942-4BC1-A165-A3FFC220B24B"
@@ -242,7 +244,8 @@
             "ValueType": "Scalar",
             "IsArray": false,
             "Description": "JSON array of flat-file payloads ({ FileName, ContentText?, ContentBase64?, StoragePath?, StorageAccountID?, StorageAccountName?, Format?, Delimiter?, SheetName?, HasHeaderRow? })",
-            "IsRequired": true
+            "IsRequired": true,
+            "LogValue": false
           },
           "primaryKey": {
             "ID": "9C949A02-A487-461F-BCEF-B74F4E6BCE59"
@@ -312,7 +315,8 @@
             "ValueType": "Scalar",
             "IsArray": false,
             "Description": "JSON-serialized FlatFileImportResult including per-entity counts, dry-run report, and error details",
-            "IsRequired": false
+            "IsRequired": false,
+            "LogValue": false
           },
           "primaryKey": {
             "ID": "65E39E5B-1C80-4693-89F1-DE0C8132B405"

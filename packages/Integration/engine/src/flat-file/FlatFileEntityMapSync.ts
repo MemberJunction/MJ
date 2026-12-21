@@ -1,4 +1,5 @@
 import {
+    DatabaseProviderBase,
     Metadata,
     RunView,
     type EntityInfo,
@@ -17,6 +18,9 @@ import {
     type FlatFileFieldMappingEntry,
     type FlatFileSavedLayout,
 } from '@memberjunction/integration-engine-base';
+
+/** Maximum column width of CompanyIntegrationEntityMap.ExternalObjectName (NVARCHAR(500)). */
+const MAX_EXTERNAL_OBJECT_NAME_LENGTH = 500;
 
 /** Outcome returned after synchronizing a saved flat-file layout into native MJ Integration maps. */
 export interface FlatFileEntityMapSyncResult {
@@ -55,7 +59,8 @@ export async function SyncFlatFileLayoutToEntityMaps(
 
     const md = metadataProvider ?? new Metadata();
     const rv = new RunView(runViewProvider ?? null);
-    const existingEntityMaps = await loadExistingEntityMaps(rv, companyIntegrationID, contextUser);
+    const dbProvider = resolveDbProvider(metadataProvider, runViewProvider);
+    const existingEntityMaps = await loadExistingEntityMaps(rv, dbProvider, companyIntegrationID, contextUser);
 
     const entitiesById = IndexByUUID(md.Entities);
     const entitiesByName = new Map<string, EntityInfo>();
@@ -66,6 +71,16 @@ export async function SyncFlatFileLayoutToEntityMaps(
     const existingMapsByKey = new Map<string, MJCompanyIntegrationEntityMapEntity>();
     for (const em of existingEntityMaps) {
         existingMapsByKey.set(buildEntityMapKey(em.ExternalObjectName, em.EntityID), em);
+    }
+
+    // Count (baseObjectName, entityId) pairs so multi-slice mappings targeting the same sheet + entity don't collide.
+    const basePairCounts = new Map<string, number>();
+    for (let i = 0; i < slices.length; i++) {
+        const entityInfo = resolveTargetEntityInfo(entitiesById, entitiesByName, slices[i]);
+        if (!entityInfo) continue;
+        const baseName = resolveBaseExternalObjectName(slices[i], i);
+        const key = buildEntityMapKey(baseName, entityInfo.ID);
+        basePairCounts.set(key, (basePairCounts.get(key) ?? 0) + 1);
     }
 
     let syncedEntityMapCount = 0;
@@ -79,7 +94,11 @@ export async function SyncFlatFileLayoutToEntityMaps(
             continue;
         }
 
-        const externalObjectName = resolveExternalObjectName(slice, i);
+        const baseObjectName = resolveBaseExternalObjectName(slice, i);
+        const collidesWithinLayout = (basePairCounts.get(buildEntityMapKey(baseObjectName, entityInfo.ID)) ?? 0) > 1;
+        const externalObjectName = clampExternalObjectName(
+            collidesWithinLayout ? `${baseObjectName}::${slice.SliceID || `slice-${i + 1}`}` : baseObjectName
+        );
         const entityMapKey = buildEntityMapKey(externalObjectName, entityInfo.ID);
         activeEntityMapKeys.add(entityMapKey);
         const existingMap = existingMapsByKey.get(entityMapKey);
@@ -91,6 +110,7 @@ export async function SyncFlatFileLayoutToEntityMaps(
             externalObjectName,
             entityInfo,
             slice,
+            layout.LayoutID,
             layout.FingerprintHash,
             i + 1,
             contextUser
@@ -101,6 +121,7 @@ export async function SyncFlatFileLayoutToEntityMaps(
         const fieldCount = await syncFieldMapsForEntityMap(
             md,
             rv,
+            dbProvider,
             entityMap.ID,
             slice.FieldMappings,
             entityInfo,
@@ -109,11 +130,12 @@ export async function SyncFlatFileLayoutToEntityMaps(
         syncedFieldMapCount += fieldCount;
     }
 
+    // Deactivate only stale flat-file-managed EntityMaps belonging to THIS layout (never clobbering other saved layouts).
     for (const stale of existingEntityMaps) {
         const staleKey = buildEntityMapKey(stale.ExternalObjectName, stale.EntityID);
         if (
             !activeEntityMapKeys.has(staleKey) &&
-            isFlatFileManagedEntityMap(stale) &&
+            belongsToSyncedFlatFileLayout(stale, layout) &&
             stale.Status !== 'Inactive'
         ) {
             stale.Status = 'Inactive';
@@ -134,19 +156,48 @@ export async function SyncFlatFileLayoutToEntityMaps(
     };
 }
 
-function isFlatFileManagedEntityMap(entityMap: MJCompanyIntegrationEntityMapEntity): boolean {
+function resolveDbProvider(
+    md: FlatFileEntityMapMetadataProvider | undefined,
+    rv: IRunViewProvider | undefined
+): DatabaseProviderBase | null {
+    if (md instanceof DatabaseProviderBase) return md;
+    if (rv instanceof DatabaseProviderBase) return rv;
+    if (md || rv) return null;
+    const fallback = md ?? Metadata.Provider;
+    return fallback instanceof DatabaseProviderBase ? fallback : null;
+}
+
+function belongsToSyncedFlatFileLayout(
+    entityMap: MJCompanyIntegrationEntityMapEntity,
+    layout: FlatFileSavedLayout
+): boolean {
     if (!entityMap.Configuration) {
         return false;
     }
     try {
         const parsed: unknown = JSON.parse(entityMap.Configuration);
-        return (
-            parsed !== null &&
-            typeof parsed === 'object' &&
-            !Array.isArray(parsed) &&
-            typeof (parsed as Record<string, unknown>)['FlatFileSliceID'] === 'string' &&
-            ((parsed as Record<string, unknown>)['FlatFileSliceID'] as string).trim().length > 0
-        );
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return false;
+        }
+        const cfg = parsed as Record<string, unknown>;
+        const sliceId = typeof cfg['FlatFileSliceID'] === 'string' ? cfg['FlatFileSliceID'].trim() : '';
+        if (sliceId.length === 0) {
+            return false;
+        }
+        const mapLayoutId = typeof cfg['LayoutID'] === 'string' ? cfg['LayoutID'].trim() : '';
+        const mapFingerprint =
+            typeof cfg['LayoutFingerprintHash'] === 'string' ? cfg['LayoutFingerprintHash'].trim() : '';
+        // If neither layout ID nor fingerprint was recorded on the existing flat-file map, treat it as belonging to this layout.
+        if (!mapLayoutId && !mapFingerprint) {
+            return true;
+        }
+        if (mapLayoutId && layout.LayoutID && mapLayoutId.toLowerCase() === layout.LayoutID.trim().toLowerCase()) {
+            return true;
+        }
+        if (mapFingerprint && layout.FingerprintHash && mapFingerprint === layout.FingerprintHash) {
+            return true;
+        }
+        return false;
     } catch {
         return false;
     }
@@ -163,18 +214,26 @@ function buildFieldMapKey(sourceField: string, destinationField: string): string
     ]);
 }
 
+function buildEqualityFilter(dbProvider: DatabaseProviderBase | null, column: string, value: string): string {
+    if (dbProvider) {
+        return `${dbProvider.Dialect.QuoteIdentifier(column)}=${dbProvider.Dialect.QuoteStringLiteral(value)}`;
+    }
+    return `${column}='${EscapeSQLString(value)}'`;
+}
+
 async function loadExistingEntityMaps(
     rv: RunView,
+    dbProvider: DatabaseProviderBase | null,
     companyIntegrationID: string,
     contextUser: UserInfo
 ): Promise<MJCompanyIntegrationEntityMapEntity[]> {
-    const escapedID = EscapeSQLString(companyIntegrationID);
     const res = await rv.RunView<MJCompanyIntegrationEntityMapEntity>(
         {
             EntityName: 'MJ: Company Integration Entity Maps',
-            ExtraFilter: `CompanyIntegrationID='${escapedID}'`,
+            ExtraFilter: buildEqualityFilter(dbProvider, 'CompanyIntegrationID', companyIntegrationID),
             IgnoreMaxRows: true,
             ResultType: 'entity_object',
+            BypassCache: true,
         },
         contextUser
     );
@@ -199,13 +258,19 @@ function resolveTargetEntityInfo(
     return entitiesByName.get(slice.TargetEntityName.trim().toLowerCase());
 }
 
-function resolveExternalObjectName(slice: FlatFileEntitySliceSpec, index: number): string {
+function resolveBaseExternalObjectName(slice: FlatFileEntitySliceSpec, index: number): string {
     const sheet = (slice.SourceSheetName ?? '').trim();
     const file = (slice.SourceFileName ?? '').trim();
     if (file && sheet && file.toLowerCase() !== sheet.toLowerCase()) {
         return `${file}::${sheet}`;
     }
     return sheet || file || slice.SliceID || `flat-file-slice-${index + 1}`;
+}
+
+function clampExternalObjectName(name: string): string {
+    return name.length > MAX_EXTERNAL_OBJECT_NAME_LENGTH
+        ? name.slice(0, MAX_EXTERNAL_OBJECT_NAME_LENGTH)
+        : name;
 }
 
 async function upsertEntityMap(
@@ -215,6 +280,7 @@ async function upsertEntityMap(
     externalObjectName: string,
     entityInfo: EntityInfo,
     slice: FlatFileEntitySliceSpec,
+    layoutID: string,
     fingerprintHash: string,
     priority: number,
     contextUser: UserInfo
@@ -225,6 +291,9 @@ async function upsertEntityMap(
             'MJ: Company Integration Entity Maps',
             contextUser
         ));
+    if (!entityMap) {
+        throw new Error(`Could not instantiate 'MJ: Company Integration Entity Maps' for '${externalObjectName}'.`);
+    }
 
     if (!existing) {
         entityMap.CompanyIntegrationID = companyIntegrationID;
@@ -241,6 +310,7 @@ async function upsertEntityMap(
     entityMap.Status = 'Active';
     entityMap.Configuration = JSON.stringify({
         FlatFileSliceID: slice.SliceID,
+        LayoutID: layoutID,
         LayoutFingerprintHash: fingerprintHash,
         SourceFileName: slice.SourceFileName,
         SourceSheetName: slice.SourceSheetName,
@@ -262,18 +332,19 @@ async function upsertEntityMap(
 async function syncFieldMapsForEntityMap(
     md: FlatFileEntityMapMetadataProvider,
     rv: RunView,
+    dbProvider: DatabaseProviderBase | null,
     entityMapID: string,
     mappings: readonly FlatFileFieldMappingEntry[],
     entityInfo: EntityInfo,
     contextUser: UserInfo
 ): Promise<number> {
-    const escapedMapID = EscapeSQLString(entityMapID);
     const existingRes = await rv.RunView<MJCompanyIntegrationFieldMapEntity>(
         {
             EntityName: 'MJ: Company Integration Field Maps',
-            ExtraFilter: `EntityMapID='${escapedMapID}'`,
+            ExtraFilter: buildEqualityFilter(dbProvider, 'EntityMapID', entityMapID),
             IgnoreMaxRows: true,
             ResultType: 'entity_object',
+            BypassCache: true,
         },
         contextUser
     );
@@ -312,6 +383,9 @@ async function syncFieldMapsForEntityMap(
                 'MJ: Company Integration Field Maps',
                 contextUser
             ));
+        if (!fieldMap) {
+            throw new Error(`Could not instantiate 'MJ: Company Integration Field Maps' for '${sourceCol}' -> '${destField}'.`);
+        }
 
         const entityField = entityFieldsByName.get(destField.toLowerCase());
 

@@ -38,6 +38,7 @@ export type {
 
 export { SyncFlatFileLayoutToEntityMaps } from './FlatFileEntityMapSync.js';
 export type {
+    FlatFileEntityMapMetadataProvider,
     FlatFileEntityMapSyncResult,
     FlatFileEntityMapSyncer,
 } from './FlatFileEntityMapSync.js';

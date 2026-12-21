@@ -2,14 +2,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { of, Subject } from 'rxjs';
 import { ResourceData } from '@memberjunction/core-entities';
 import { NavigationService } from '@memberjunction/ng-shared';
-import type { FlatFileEntityDescriptor } from '@memberjunction/integration-engine-base';
-import {
-  FlatFileImportWizardWidgetComponent,
-  type FlatFileImportExecutionOutcome,
-  type FlatFilePreviewActionOutcome,
-  type FlatFilePreviewActionRequest,
-  type FlatFileRunActionRequest,
-} from '@memberjunction/ng-flat-file-import';
+import type {
+  FlatFileEntityDescriptor,
+  FlatFileImportExecutionOutcome,
+  FlatFilePreviewActionOutcome,
+  FlatFilePreviewActionRequest,
+  FlatFileRunActionRequest,
+} from '@memberjunction/integration-engine-base';
+import { FlatFileImportWizardWidgetComponent } from '@memberjunction/ng-flat-file-import';
 import {
   CreateFakeProvider,
   Query,
@@ -58,25 +58,16 @@ function createFakeNavigation() {
 function createFakeDataService() {
   return {
     Provider: null,
-    LoadIntegrationSummaries: vi.fn(async () => [
+    LoadCompanyIntegrations: vi.fn(async () => [
       {
-        Integration: {
-          ID: 'CI-10000000-0000-4000-8000-000000000001',
-          Name: 'CSV Flat File Connection',
-          IsActive: true,
-          Configuration: null,
-        },
-        SourceType: null,
-        Icon: null,
-        LatestRun: null,
-        RecentRuns: [],
-        StatusColor: 'green' as const,
-        RelativeTime: '1h ago',
-        TotalRecordsSyncedToday: 0,
-        TotalErrors: 0,
-        DurationMs: null,
+        ID: 'CI-10000000-0000-4000-8000-000000000001',
+        Name: 'CSV Flat File Connection',
+        Integration: 'Flat File Import',
+        IsActive: true,
+        Configuration: null,
       },
     ]),
+    LoadIntegrationSummaries: vi.fn(async () => []),
     LoadRecentRuns: vi.fn(async () => DEFAULT_RUNS),
     PreviewFlatFileImport: vi.fn(async (_req: FlatFilePreviewActionRequest): Promise<FlatFilePreviewActionOutcome> => ({
       Success: true,
@@ -143,7 +134,8 @@ describe('FlatFileImportWizardComponent (Explorer L3 Host DOM)', () => {
     const host = fixture.componentInstance;
     expect(Query(fixture, 'mj-flat-file-import-wizard')).not.toBeNull();
     expect(host.Widget).toBeDefined();
-    expect(dataService.LoadIntegrationSummaries).toHaveBeenCalledTimes(1);
+    expect(dataService.LoadCompanyIntegrations).toHaveBeenCalledTimes(1);
+    expect(dataService.LoadIntegrationSummaries).not.toHaveBeenCalled();
     expect(dataService.LoadRecentRuns).toHaveBeenCalledTimes(1);
     expect(navigation.SetAgentContext).toHaveBeenCalled();
     expect(navigation.SetAgentClientTools).toHaveBeenCalledTimes(1);
@@ -233,8 +225,14 @@ describe('FlatFileImportWizardComponent (Explorer L3 Host DOM)', () => {
     expect(allRuns.find(r => r.RunID === 'RUN-SF-FAILED')?.CanRetry).toBe(false);
 
     dataService.LoadIntegrationSummaries.mockClear();
+    dataService.LoadRecentRuns.mockClear();
     const scoped = await host.LoadRecentRunsCallback(20, 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA');
     expect(scoped.map(r => r.RunID)).toEqual(['RUN-FF-FAILED']);
+    expect(dataService.LoadRecentRuns).toHaveBeenCalledWith(
+      20,
+      expect.anything(),
+      'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA'
+    );
     expect(dataService.LoadIntegrationSummaries).not.toHaveBeenCalled();
   });
 });

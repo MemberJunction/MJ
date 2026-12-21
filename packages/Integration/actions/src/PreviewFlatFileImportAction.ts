@@ -9,14 +9,15 @@ import {
 } from '@memberjunction/integration-engine';
 import {
     AddActionOutputParam,
-    GetActionBooleanParam,
     GetActionStringParam,
     IsActionUuidParam,
+    ParseActionBooleanParam,
     ParseFilesJsonParam,
     ParseMappingSpecJsonParam,
     ParseTargetEntityNamesParam,
 } from './FlatFileActionHelpers.js';
 import {
+    AssertCompanyIntegrationIsFlatFile,
     CreateMJFlatFileAiSuggestionProvider,
     ResolveStoredFlatFileInputs,
     type FlatFileStoredContentLoader,
@@ -24,14 +25,15 @@ import {
 
 /**
  * MJ Action that parses uploaded CSV/TSV/XLSX files, proposes column-to-entity mappings
- * (from saved layouts or deterministic heuristics), and runs pre-flight dry-run validation
- * when a MappingSpecJSON is provided.
+ * (from saved layouts, AI prompt, or deterministic heuristics), and runs pre-flight dry-run
+ * validation when a MappingSpecJSON is provided.
  *
  * Parameters (Input):
- *   - FilesJSON (required): JSON array of `{ FileName, ContentText?, ContentBase64?, Format?, Delimiter?, SheetName?, HasHeaderRow? }`
+ *   - FilesJSON (required): JSON array of `{ FileName, ContentText?, ContentBase64?, StoragePath?, StorageAccountID?, StorageAccountName?, Format?, Delimiter?, SheetName?, HasHeaderRow? }`
  *   - MappingSpecJSON (optional): JSON-serialized `FlatFileMappingSpec`
  *   - TargetEntityNames (optional): JSON string array or comma-separated list of target MJ entity names
  *   - CompanyIntegrationID (optional): CompanyIntegration ID to load saved layouts and existing parent record maps
+ *   - UseAiSuggestions (optional): boolean / `'true'` (default `'true'`) to invoke `Flat File Column Mapping` AI prompt
  *
  * Parameters (Output):
  *   - SheetsJSON: JSON array of parsed `FlatFileParsedSheet` summaries (raw `Rows` omitted as `[]`)
@@ -49,8 +51,11 @@ export class PreviewFlatFileImportAction extends BaseAction {
 
     constructor(orchestrator?: FlatFileImportOrchestrator, contentLoader?: FlatFileStoredContentLoader) {
         super();
-        this.orchestrator = orchestrator;
-        this.contentLoader = contentLoader;
+        // ActionEngineServer instantiates actions via ClassFactory.CreateInstance(..., ContextUser),
+        // which passes UserInfo as constructor arg 0. Guard with instanceof so live invocations never
+        // mistake ContextUser for an injected orchestrator.
+        this.orchestrator = orchestrator instanceof FlatFileImportOrchestrator ? orchestrator : undefined;
+        this.contentLoader = typeof contentLoader === 'function' ? contentLoader : undefined;
     }
 
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
@@ -105,12 +110,29 @@ export class PreviewFlatFileImportAction extends BaseAction {
                     Message: "Parameter 'CompanyIntegrationID' must be a valid UUID.",
                 };
             }
-            const useAiSuggestionsParam = GetActionBooleanParam(params, 'UseAiSuggestions');
-            const useAiSuggestions = useAiSuggestionsParam !== false;
+            const useAiParsed = ParseActionBooleanParam(params, 'UseAiSuggestions');
+            if (useAiParsed.ErrorMessage) {
+                return {
+                    Success: false,
+                    ResultCode: 'INVALID_PARAMETER',
+                    Message: useAiParsed.ErrorMessage,
+                };
+            }
+            const useAiSuggestions = useAiParsed.Value !== false;
+
+            if (companyIntegrationID && !this.orchestrator) {
+                await AssertCompanyIntegrationIsFlatFile(
+                    companyIntegrationID,
+                    params.ContextUser,
+                    params.Provider
+                );
+            }
+
             const resolvedFiles = await ResolveStoredFlatFileInputs(
                 filesParsed.Files,
                 params.ContextUser,
-                this.contentLoader
+                this.contentLoader,
+                { Provider: params.Provider, AbortSignal: params.AbortSignal }
             );
 
             const orchestrator = this.CreateOrchestrator(params);
@@ -121,6 +143,7 @@ export class PreviewFlatFileImportAction extends BaseAction {
                 MappingSpec: mappingSpec,
                 TargetEntityNames: targetEntitiesParsed.Names,
                 UseAiSuggestions: useAiSuggestions,
+                AbortSignal: params.AbortSignal,
             });
 
             const isValid = preview.DryRun ? preview.DryRun.IsValid : true;
@@ -147,8 +170,11 @@ export class PreviewFlatFileImportAction extends BaseAction {
         return (
             this.orchestrator ??
             new FlatFileImportOrchestrator({
+                MetadataProvider: params?.Provider,
                 AiSuggestionProvider: CreateMJFlatFileAiSuggestionProvider({
                     CredentialScope: params?.CredentialScope,
+                    Provider: params?.Provider,
+                    CancellationToken: params?.AbortSignal,
                 }),
             })
         );

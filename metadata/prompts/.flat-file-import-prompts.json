@@ -7,13 +7,15 @@
       "TemplateText": "@file:templates/integration/flat-file-column-mapping.template.md",
       "Status": "Active",
       "ResponseFormat": "JSON",
+      "OutputType": "object",
+      "ValidationBehavior": "None",
       "SelectionStrategy": "Specific",
       "PowerPreference": "Lowest",
       "ParallelizationMode": "None",
       "MaxRetries": 1,
       "RetryDelayMS": 500,
       "RetryStrategy": "Fixed",
-      "PromptRole": "User",
+      "PromptRole": "System",
       "PromptPosition": "First",
       "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
     },
@@ -24,7 +26,8 @@
             "PromptID": "@parent:ID",
             "ModelID": "@lookup:MJ: AI Models.Name=Gemini 3.5 Flash-Lite",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
-            "Priority": 1
+            "Priority": 10,
+            "Status": "Active"
           },
           "primaryKey": {
             "ID": "6BCDF854-F304-445B-BB57-E02204EE85E6"
@@ -35,7 +38,8 @@
             "PromptID": "@parent:ID",
             "ModelID": "@lookup:MJ: AI Models.Name=Gemini 3.5 Flash-Lite",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
-            "Priority": 2
+            "Priority": 9,
+            "Status": "Active"
           },
           "primaryKey": {
             "ID": "1393CBE0-6D1D-45BF-A763-A7F6DC8CFD0B"

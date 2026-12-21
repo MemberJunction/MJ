@@ -210,6 +210,8 @@ export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
                 col.NullCount === 0 &&
                 col.DistinctCount === col.NonNullCount;
 
+            const isStringLike =
+                col.InferredType === 'string' || col.InferredType === 'email' || col.InferredType === 'uuid';
             const field: ExternalFieldSchema = {
                 Name: col.Name,
                 Label: col.Name,
@@ -218,7 +220,10 @@ export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
                 AllowsNull: true,
                 IsUniqueKey: isProvablyUnique,
                 IsReadOnly: true,
-                MaxLength: col.MaxLength > 0 ? Math.max(col.MaxLength * 2, MIN_DISCOVERED_STRING_WIDTH) : null,
+                MaxLength:
+                    isStringLike && col.MaxLength > 0
+                        ? Math.max(col.MaxLength * 2, MIN_DISCOVERED_STRING_WIDTH)
+                        : null,
             };
             if (isConfiguredKey) {
                 field.IsPrimaryKey = true;
@@ -273,11 +278,20 @@ export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
         return ParseFlatFileSourcesFromConfig(companyIntegration.Configuration);
     }
 
+    private cachedSheetsKey: string | null = null;
+    private cachedSheets: ResolvedFlatFileSheet[] | null = null;
+
     private async loadAllSheets(
         descriptors: readonly FlatFileSourceDescriptor[],
         companyIntegration: MJCompanyIntegrationEntity,
         contextUser: UserInfo
     ): Promise<ResolvedFlatFileSheet[]> {
+        const cacheKey = `${companyIntegration.ID ?? ''}::${
+            this.inMemorySources.length > 0 ? `mem:${this.inMemorySources.length}` : companyIntegration.Configuration ?? ''
+        }`;
+        if (this.cachedSheets && this.cachedSheetsKey === cacheKey) {
+            return this.cachedSheets;
+        }
         const parsedPairs: Array<{ Descriptor: FlatFileSourceDescriptor; Sheets: FlatFileParsedSheet[] }> = [];
         for (const descriptor of descriptors) {
             const parseInput = await this.materializeParseInput(descriptor, companyIntegration, contextUser);
@@ -305,6 +319,8 @@ export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
                 });
             }
         }
+        this.cachedSheetsKey = cacheKey;
+        this.cachedSheets = resolved;
         return resolved;
     }
 
@@ -352,7 +368,22 @@ export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
         if (exact) {
             return exact;
         }
-        return sheets.find(s => s.Sheet.SheetName.toLowerCase() === lower);
+        // Match explicit 'FileName::SheetName' keys (as written by SyncFlatFileLayoutToEntityMaps) even when sheet names are unique.
+        const qualified = sheets.find(
+            s => `${s.Sheet.FileName}::${s.Sheet.SheetName}`.toLowerCase() === lower
+        );
+        if (qualified) {
+            return qualified;
+        }
+        // Bare sheet name fallback only when unambiguous across all configured sources.
+        const bySheet = sheets.filter(s => s.Sheet.SheetName.toLowerCase() === lower);
+        if (bySheet.length > 1) {
+            const candidates = bySheet.map(s => `${s.Sheet.FileName}::${s.Sheet.SheetName}`).join(', ');
+            throw new Error(
+                `Flat-file object '${objectName}' is ambiguous across multiple files (${candidates}). Qualify with 'FileName::SheetName'.`
+            );
+        }
+        return bySheet[0];
     }
 
     private buildExternalRecord(
@@ -426,7 +457,9 @@ function parseSingleSourceDescriptor(item: unknown): FlatFileSourceDescriptor | 
         rawFormat === 'csv' || rawFormat === 'tsv' || rawFormat === 'xlsx' ? rawFormat : undefined;
     const rawKeyCols = candidate['KeyColumns'];
     const keyColumns = Array.isArray(rawKeyCols)
-        ? rawKeyCols.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+        ? rawKeyCols
+              .filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+              .map(c => c.trim())
         : undefined;
 
     return {
@@ -456,7 +489,7 @@ function computeConnectorExternalId(
         const parts: string[] = [];
         let allPresent = true;
         for (const col of keyColumns) {
-            const val = row[col];
+            const val = lookupRowValueCaseInsensitive(row, col);
             if (val === null || val === undefined || String(val).trim().length === 0) {
                 allPresent = false;
                 break;
@@ -470,6 +503,19 @@ function computeConnectorExternalId(
 
     const hash = ComputeContentHash(row);
     return hash.length > 0 ? hash : `${objectName}:${rowIndex + 1}`;
+}
+
+function lookupRowValueCaseInsensitive(row: FlatFileRow, columnName: string): unknown {
+    if (Object.prototype.hasOwnProperty.call(row, columnName)) {
+        return row[columnName];
+    }
+    const target = columnName.trim().toLowerCase();
+    for (const [k, v] of Object.entries(row)) {
+        if (k.trim().toLowerCase() === target) {
+            return v;
+        }
+    }
+    return undefined;
 }
 
 function mapInferredTypeToExternalDataType(inferred: FlatFileColumnDataType): string {

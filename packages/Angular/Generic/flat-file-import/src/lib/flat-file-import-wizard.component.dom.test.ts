@@ -4,7 +4,13 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import {
   ComputeLayoutFingerprint,
+  ParseFlatFileActionResult,
+  ParseFlatFilePreviewActionResult,
   type FlatFileEntityDescriptor,
+  type FlatFileImportExecutionOutcome,
+  type FlatFilePreviewActionOutcome,
+  type FlatFilePreviewActionRequest,
+  type FlatFileRunActionRequest,
   type FlatFileSavedLayout,
 } from '@memberjunction/integration-engine-base';
 import {
@@ -21,13 +27,11 @@ import {
   BuildMappingSpecFromEditableSlices,
   BuildSheetKey,
   FLAT_FILE_SAVED_LAYOUTS_KEY,
+  IsRetryableFlatFileRunStatus,
+  MergeAiSuggestionsIntoSlices,
   ReadSavedLayoutsFromConfig,
-  type FlatFileImportExecutionOutcome,
   type FlatFileIntegrationOption,
-  type FlatFilePreviewActionOutcome,
-  type FlatFilePreviewActionRequest,
   type FlatFileRecentRunSummary,
-  type FlatFileRunActionRequest,
   type FlatFileStorageUploadResult,
   type FlatFileUploadedSource,
 } from './flat-file-import.helpers';
@@ -443,8 +447,19 @@ describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
     expect(instance.CurrentStep).toBe(4);
     expect(Query(fixture, '[data-outcome="created"]')?.textContent?.trim()).toBe('2');
 
+    // Clicking Retry queues the retry safely and routes to Step 3 for confirmation before executing
     Click(fixture, '[data-run-id="RUN-0001-FAILED"] [data-action="retry-import"]');
     await settle();
+    fixture.detectChanges();
+
+    expect(customExecutor).toHaveBeenCalledTimes(1);
+    expect(instance.ActiveRetryRunID).toBe('RUN-0001-FAILED');
+    expect(instance.RetryBanner).toContain('RUN-0001-FAILED');
+    expect(instance.CurrentStep).toBe(3);
+    expect(instance.DryRunReport?.IsValid).toBe(true);
+
+    // Confirming Run Import executes idempotently with RetryOfRunID forwarded
+    await instance.RunImport();
     fixture.detectChanges();
 
     expect(customExecutor).toHaveBeenCalledTimes(2);
@@ -672,9 +687,10 @@ describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
 
     await instance.RetryImport('RUN-0001-FAILED');
     expect(instance.ActiveRetryRunID).toBe('RUN-0001-FAILED');
-    instance.OnInfoBannerDismissed();
+    expect(instance.RetryBanner).toContain('RUN-0001-FAILED');
+    instance.OnRetryBannerDismissed();
     expect(instance.ActiveRetryRunID).toBeNull();
-    expect(instance.InfoBanner).toBeNull();
+    expect(instance.RetryBanner).toBeNull();
 
     await instance.RetryImport('RUN-0001-FAILED');
     instance.ClearAllFiles();
@@ -875,5 +891,241 @@ describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
     const full = BuildActionFilesPayload(uploadedBig);
     expect(sampled[0].ContentText!.split('\n')).toHaveLength(26); // 1 header + 25 sample rows
     expect(full[0].ContentText!.length).toBe(bigCsv.length);
+  });
+
+  it('handles GraphQL CopyScalarsAndArrays output wire format, preserves Step 2 edits across integration selection, keeps partial saved-layout sheets, caps DOM issues, and protects retry/AI isolation', async () => {
+    // 1. Live GraphQL wire contract: ActionResolver emits numeric-keyed plain objects via CopyScalarsAndArrays
+    const previewWirePayload = {
+      '0': {
+        Name: 'SuggestionsJSON',
+        Type: 'Output',
+        Value: JSON.stringify({
+          MatchedSavedLayout: null,
+          Suggestions: [
+            {
+              SourceFileName: 'a.csv',
+              SourceSheetName: 'a',
+              SourceColumn: 'EmailAddr',
+              SuggestedEntityName: 'Customers',
+              SuggestedFieldName: 'Email',
+              Confidence: 0.92,
+              MatchedBy: 'ai',
+              Rationale: 'Email field',
+            },
+          ],
+        }),
+      },
+    };
+    const parsedPreview = ParseFlatFilePreviewActionResult(true, 'ok', previewWirePayload);
+    expect(parsedPreview.Suggestions).toHaveLength(1);
+    expect(parsedPreview.Suggestions[0].SuggestedFieldName).toBe('Email');
+
+    const runWirePayload = {
+      '0': { Name: 'RecordsCreated', Type: 'Output', Value: 7 },
+      '1': {
+        Name: 'ImportResultJSON',
+        Type: 'Output',
+        Value: JSON.stringify({
+          Success: true,
+          RunID: 'RUN-WIRE-1',
+          RecordsProcessed: 7,
+          RecordsCreated: 7,
+          RecordsUpdated: 0,
+          RecordsSkipped: 0,
+          RecordsErrored: 0,
+          LayoutSaved: true,
+          EntityResults: [],
+          Errors: [],
+          DurationMs: 25,
+        }),
+      },
+    };
+    const parsedRun = ParseFlatFileActionResult(true, 'done', runWirePayload);
+    expect(parsedRun.RunID).toBe('RUN-WIRE-1');
+    expect(parsedRun.RecordsCreated).toBe(7);
+    expect(parsedRun.LayoutSaved).toBe(true);
+
+    // 2. "Completed with Errors" is retryable; "Success" is not
+    expect(IsRetryableFlatFileRunStatus('Completed with Errors')).toBe(true);
+    expect(IsRetryableFlatFileRunStatus('Failed')).toBe(true);
+    expect(IsRetryableFlatFileRunStatus('Success')).toBe(false);
+
+    // 3. Large XLSX SampleRowsOnly emits per-sheet 25-row CSV samples instead of multi-MB base64
+    const largeXlsxSource: FlatFileUploadedSource = {
+      FileName: 'big.xlsx',
+      Format: 'xlsx',
+      SizeBytes: 500_000,
+      ContentBase64: 'A'.repeat(20_000),
+      Sheets: [
+        {
+          FileName: 'big.xlsx',
+          SheetName: 'Customers',
+          Format: 'xlsx',
+          Headers: ['CustomerCode', 'FullName'],
+          Rows: Array.from({ length: 60 }, (_, idx) => ({ CustomerCode: `C${idx}`, FullName: `Name ${idx}` })),
+          Columns: [],
+          RowCount: 60,
+          Fingerprint: ComputeLayoutFingerprint(['CustomerCode', 'FullName'], 'Customers'),
+        },
+        {
+          FileName: 'big.xlsx',
+          SheetName: 'Orders',
+          Format: 'xlsx',
+          Headers: ['OrderNumber', 'TotalAmount'],
+          Rows: [{ OrderNumber: 'O1', TotalAmount: 10 }],
+          Columns: [],
+          RowCount: 1,
+          Fingerprint: ComputeLayoutFingerprint(['OrderNumber', 'TotalAmount'], 'Orders'),
+        },
+      ],
+    };
+    const sampledXlsx = BuildActionFilesPayload([largeXlsxSource], { SampleRowsOnly: true });
+    expect(sampledXlsx).toHaveLength(2);
+    expect(sampledXlsx[0].Format).toBe('csv');
+    expect(sampledXlsx[0].SheetName).toBe('Customers');
+    expect(sampledXlsx[0].ContentBase64).toBeUndefined();
+    expect(sampledXlsx[0].ContentText?.split('\n')).toHaveLength(26);
+    expect(sampledXlsx[1].SheetName).toBe('Orders');
+
+    // 4. Partial saved-layout match retains uncovered sheets + allocates unique SliceIDs
+    const custOnlyLayout = createSavedCustomerLayout();
+    custOnlyLayout.MappingSpec.EntitySlices[0].SliceID = 'slice-1';
+    const { fixture, instance, loadIntegrations } = await renderWidget({
+      savedLayouts: [custOnlyLayout],
+      previewImportFn: async () => ({
+        Success: true,
+        Message: 'ok',
+        MatchedSavedLayout: null,
+        Suggestions: [
+          {
+            SourceColumn: 'CustomerID',
+            SuggestedEntityName: 'Orders',
+            SuggestedFieldName: 'CustomerID', // FK field must be ignored by MergeAiSuggestionsIntoSlices
+            Confidence: 0.99,
+            MatchedBy: 'ai',
+            Rationale: 'FK',
+          },
+          {
+            SourceColumn: 'OrderNumber',
+            SuggestedEntityName: 'Orders',
+            SuggestedFieldName: 'OrderNumber',
+            Confidence: 0.95,
+            MatchedBy: 'ai',
+            Rationale: 'Order key',
+          },
+        ],
+      }),
+    });
+
+    instance.HandleParsedFiles([
+      { FileName: 'feb_customers.csv', ContentText: 'CustomerCode,FullName,Email\nC1,Alice,alice@example.com' },
+      { FileName: 'feb_orders.csv', ContentText: 'OrderNumber,CustomerID,TotalAmount\nO1,C1,55.00' },
+    ]);
+    expect(instance.EditableSlices.map(s => s.SourceFileName).sort()).toEqual([
+      'feb_customers.csv',
+      'feb_orders.csv',
+    ]);
+    instance.AddEntitySlice();
+    const sliceIds = instance.EditableSlices.map(s => s.SliceID);
+    expect(new Set(sliceIds).size).toBe(sliceIds.length);
+
+    // 5. MergeAiSuggestionsIntoSlices ignores FK field suggestions and handles unscoped suggestions
+    const orderSlice = instance.EditableSlices.find(s => s.SourceFileName === 'feb_orders.csv')!;
+    const merged = MergeAiSuggestionsIntoSlices(
+      [orderSlice],
+      instance.ParsedSheets,
+      [
+        {
+          SourceColumn: 'CustomerID',
+          SuggestedEntityName: 'Orders',
+          SuggestedFieldName: 'CustomerID',
+          Confidence: 0.99,
+          MatchedBy: 'ai',
+          Rationale: 'FK',
+        },
+        {
+          SourceColumn: 'TotalAmount',
+          SuggestedEntityName: 'Orders',
+          SuggestedFieldName: 'TotalAmount',
+          Confidence: 0.95,
+          MatchedBy: 'ai',
+          Rationale: 'Amount',
+        },
+      ],
+      DEFAULT_ENTITIES,
+      true
+    );
+    expect(merged[0].ColumnMappings.find(c => c.SourceColumn === 'CustomerID')?.DestinationField).toBe('');
+    expect(merged[0].ColumnMappings.find(c => c.SourceColumn === 'TotalAmount')?.DestinationField).toBe('TotalAmount');
+
+    // 6. SelectIntegration preserves customized Step 2 mappings when leaving Preview-Only Mode on Step 3
+    instance.ClearAllFiles();
+    instance.SelectIntegration(null);
+    instance.HandleParsedFiles([{ FileName: 'custom.csv', ContentText: 'Col1,Col2\nC1,Alice' }]);
+    const customSlice = instance.EditableSlices[0];
+    instance.OnSliceEntityChange(customSlice, 'Customers');
+    instance.OnColumnDestinationChange(customSlice, customSlice.ColumnMappings[0], 'CustomerCode');
+    instance.OnColumnDestinationChange(customSlice, customSlice.ColumnMappings[1], 'FullName');
+    instance.GoToStep(3);
+    instance.SelectIntegration(DEFAULT_INTEGRATION_ID);
+    expect(instance.EditableSlices[0].ColumnMappings[0].DestinationField).toBe('CustomerCode');
+    expect(instance.EditableSlices[0].ColumnMappings[0].BadgeKind).toBe('manual');
+
+    // 7. AI suggestion banner does not clobber RetryBanner or invisibly latch ActiveRetryRunID
+    await instance.RetryImport('RUN-0001-FAILED');
+    await instance.RequestAiSuggestions();
+    expect(instance.RetryBanner).toContain('RUN-0001-FAILED');
+    expect(instance.ActiveRetryRunID).toBe('RUN-0001-FAILED');
+    instance.OnInfoBannerDismissed();
+    expect(instance.ActiveRetryRunID).toBe('RUN-0001-FAILED');
+    instance.CancelQueuedRetry();
+    expect(instance.ActiveRetryRunID).toBeNull();
+    expect(instance.RetryBanner).toBeNull();
+
+    // 8. AvailableIntegrations filters out SaaS / inactive connections
+    instance.Summaries = [
+      { ID: 'saas-1', Name: 'HubSpot Prod', IntegrationTypeName: 'HubSpot', IsActive: true, Configuration: null },
+      { ID: 'ff-inactive', Name: 'Old CSV', IntegrationTypeName: 'Flat File Import', IsActive: false, Configuration: null },
+      { ID: DEFAULT_INTEGRATION_ID, Name: 'Active CSV', IntegrationTypeName: 'Flat File Import', IsActive: true, Configuration: null },
+    ];
+    expect(instance.AvailableIntegrations.map(i => i.ID)).toEqual([DEFAULT_INTEGRATION_ID]);
+
+    // 9. Step 3 caps DOM-rendered validation issues at MaxDisplayedIssues (200)
+    const badRows = ['CustomerCode,FullName'];
+    for (let i = 0; i < 230; i++) {
+      badRows.push(`C-${i},`);
+    }
+    instance.ClearAllFiles();
+    instance.HandleParsedFiles([{ FileName: 'many_errors.csv', ContentText: badRows.join('\n') }]);
+    instance.GoToStep(3);
+    fixture.detectChanges();
+    expect(instance.GetFilteredIssues().length).toBeGreaterThan(200);
+    expect(instance.GetVisibleIssues()).toHaveLength(200);
+    expect(QueryAll(fixture, '[data-list="validation-issues"] .issue-row')).toHaveLength(200);
+    expect(Query(fixture, '[data-notice="issues-truncated"]')).not.toBeNull();
+
+    // 10. LayoutSaved: true triggers forced integration/layout refresh
+    instance.ClearAllFiles();
+    instance.HandleParsedFiles([{ FileName: 'ok.csv', ContentText: 'CustomerCode,FullName\nC1,Alice' }]);
+    instance.GoToStep(3);
+    loadIntegrations.mockClear();
+    instance.ExecuteImportFn = async () => ({
+      Success: true,
+      Message: 'ok',
+      RunID: 'RUN-SAVED',
+      RejectedByPreflight: false,
+      DryRunOnly: false,
+      RecordsProcessed: 1,
+      RecordsCreated: 1,
+      RecordsUpdated: 0,
+      RecordsSkipped: 0,
+      RecordsErrored: 0,
+      LayoutSaved: true,
+      EntityResults: [],
+      Errors: [],
+      DurationMs: 10,
+    });
+    await instance.RunImport();
+    expect(loadIntegrations).toHaveBeenCalledWith(true);
   });
 });

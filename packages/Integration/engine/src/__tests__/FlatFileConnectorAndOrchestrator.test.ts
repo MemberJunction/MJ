@@ -7,6 +7,7 @@ import type {
     FlatFileSavedLayout,
 } from '@memberjunction/integration-engine-base';
 import {
+    CreateMJFlatFileRunLogger,
     FlatFileImportOrchestrator,
     FlatFileIntegrationConnector,
     ParseFlatFileSourcesFromConfig,
@@ -1097,5 +1098,267 @@ describe('FlatFileImportOrchestrator', () => {
         expect(recreateRes.RecordsCreated).toBe(1);
         expect(recreateRes.RecordsUpdated).toBe(0);
         expect(loggedActions).toEqual(['INSERT']);
+    });
+
+    it('skips unchanged updates via !entity.Dirty, does not blindly skip on RetryOfRunID, orders cross-slice self-refs, handles keyless rows & optional FK clearing, sets run leases, and disambiguates/caches connector sheets', async () => {
+        // 1. defaultWriteRecord skips unchanged records via entity.Dirty === false (zero Save() / Upsert() calls)
+        //    and applies edits on RetryOfRunID when ContentHash is undefined (standard live DB entities)
+        const saveUnchanged = vi.fn(async () => true);
+        const upsertSpy = vi.fn(async () => undefined);
+        const fakePkField: Pick<EntityFieldInfo, 'Name' | 'Type'> = { Name: 'ID', Type: 'uniqueidentifier' };
+        const fakeEntityInfo: Pick<EntityInfo, 'Name' | 'PrimaryKeys' | 'FirstPrimaryKey'> = {
+            Name: 'Customers',
+            PrimaryKeys: [fakePkField as EntityFieldInfo],
+            FirstPrimaryKey: fakePkField as EntityFieldInfo,
+        };
+        let simulateDirty = false;
+        const fakeEntity = {
+            EntityInfo: fakeEntityInfo as EntityInfo,
+            InnerLoad: vi.fn(async () => true),
+            NewRecord: vi.fn(),
+            GetFieldByName: vi.fn(() => undefined),
+            SetMany: vi.fn(),
+            Save: saveUnchanged,
+            get Dirty() {
+                return simulateDirty;
+            },
+            PrimaryKey: {
+                KeyValuePairs: [{ FieldName: 'ID', Value: 'EXISTING-CUST-1' }],
+                ToCompactURLSegment: () => 'EXISTING-CUST-1',
+            } as unknown as CompositeKey,
+        };
+        const fakeProvider: Pick<IMetadataProvider, 'Entities' | 'GetEntityObject'> = {
+            Entities: [],
+            GetEntityObject: vi.fn(async () => fakeEntity as unknown as BaseEntity) as IMetadataProvider['GetEntityObject'],
+        };
+        const liveStyleMap = new Map<string, FlatFileExistingRecordMapEntry>([
+            // Live DB RecordMapStore without __mj_UpdatedAt / ContentHash leaves ContentHash undefined
+            ['c1', { EntityRecordID: 'EXISTING-CUST-1', ContentHash: undefined }],
+        ]);
+        const liveOrch = new FlatFileImportOrchestrator({
+            MetadataProvider: fakeProvider as IMetadataProvider,
+            RecordMapStore: {
+                LoadByEntity: async () => new Map(liveStyleMap),
+                Upsert: upsertSpy,
+            },
+            LayoutStore: { LoadLayouts: async () => [], SaveLayout: async () => undefined },
+            RunLogger: {
+                StartRun: async () => 'run-live-1',
+                LogRecordDetail: async () => undefined,
+                FinishRun: async () => undefined,
+            },
+        });
+        const custSpec: FlatFileMappingSpec = {
+            Version: '1.0',
+            LayoutFingerprintHash: 'fp-live',
+            Name: 'Live Customers',
+            RejectOnValidationError: true,
+            EntitySlices: [
+                {
+                    SliceID: 's-c',
+                    SourceFileName: 'cust.csv',
+                    SourceSheetName: 'cust',
+                    TargetEntityName: 'Customers',
+                    ExternalKeyColumns: ['CustCode'],
+                    FieldMappings: [
+                        { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                        { SourceColumn: 'Email', DestinationField: 'Email' },
+                    ],
+                },
+            ],
+        };
+
+        // Unchanged (Dirty === false) -> Skip without Save() or RecordMapStore.Upsert()
+        simulateDirty = false;
+        const skipRes = await liveOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-FLAT-001',
+            Files: [{ FileName: 'cust.csv', ContentText: 'CustCode,FirstName,Email\nC1,Alice,alice@example.com\n' }],
+            MappingSpec: custSpec,
+            Entities: createCommerceEntities(),
+            RetryOfRunID: 'RUN-PREV-1',
+            ContextUser: makeTestUser(),
+        });
+        expect(skipRes.Success).toBe(true);
+        expect(skipRes.RecordsSkipped).toBe(1);
+        expect(saveUnchanged).not.toHaveBeenCalled();
+        expect(upsertSpy).not.toHaveBeenCalled();
+
+        // Edited (Dirty === true) on RetryOfRunID -> MUST update (not blindly skipped!)
+        simulateDirty = true;
+        const editRetryRes = await liveOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-FLAT-001',
+            Files: [{ FileName: 'cust.csv', ContentText: 'CustCode,FirstName,Email\nC1,Alice Updated,alice@example.com\n' }],
+            MappingSpec: custSpec,
+            Entities: createCommerceEntities(),
+            RetryOfRunID: 'RUN-PREV-1',
+            ContextUser: makeTestUser(),
+        });
+        expect(editRetryRes.Success).toBe(true);
+        expect(editRetryRes.RecordsUpdated).toBe(1);
+        expect(saveUnchanged).toHaveBeenCalledTimes(1);
+
+        // 2. Cross-slice self-referencing ordering + optional FK blank cell explicitly sets null
+        const catEntities: FlatFileEntityDescriptor[] = [
+            {
+                ID: '30000000-0000-4000-8000-000000000001',
+                Name: 'Categories',
+                Fields: [
+                    { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true },
+                    { Name: 'Code', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+                    { Name: 'ParentID', Type: 'uniqueidentifier', AllowsNull: true, HasDefault: false, IsPrimaryKey: false, RelatedEntityName: 'Categories' },
+                ],
+            },
+        ];
+        const hCross = createInMemoryHarness();
+        const crossOrch = new FlatFileImportOrchestrator({
+            RecordWriter: hCross.MakeWriter(),
+            RecordMapStore: hCross.RecordMapStore,
+            LayoutStore: hCross.LayoutStore,
+        });
+        const crossRes = await crossOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-FLAT-001',
+            Files: [
+                { FileName: 'children.csv', ContentText: 'Code,ParentCode\nCHILD-1,ROOT-1\n' },
+                { FileName: 'roots.csv', ContentText: 'Code,ParentCode\nROOT-1,\n' },
+            ],
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-cross',
+                Name: 'Cross-Slice Tree',
+                RejectOnValidationError: true,
+                EntitySlices: [
+                    {
+                        SliceID: 's-children',
+                        SourceFileName: 'children.csv',
+                        SourceSheetName: 'children',
+                        TargetEntityName: 'Categories',
+                        ExternalKeyColumns: ['Code'],
+                        FieldMappings: [{ SourceColumn: 'Code', DestinationField: 'Code' }],
+                        ReferenceMappings: [
+                            { DestinationField: 'ParentID', ParentEntityName: 'Categories', SourceParentKeyColumn: 'ParentCode', IsRequired: false },
+                        ],
+                    },
+                    {
+                        SliceID: 's-roots',
+                        SourceFileName: 'roots.csv',
+                        SourceSheetName: 'roots',
+                        TargetEntityName: 'Categories',
+                        ExternalKeyColumns: ['Code'],
+                        FieldMappings: [{ SourceColumn: 'Code', DestinationField: 'Code' }],
+                        ReferenceMappings: [
+                            { DestinationField: 'ParentID', ParentEntityName: 'Categories', SourceParentKeyColumn: 'ParentCode', IsRequired: false },
+                        ],
+                    },
+                ],
+            },
+            Entities: catEntities,
+            ContextUser: makeTestUser(),
+        });
+        expect(crossRes.Success).toBe(true);
+        expect(hCross.WriteOrder).toEqual(['Categories:ROOT-1', 'Categories:CHILD-1']);
+        // Blank optional FK explicitly cleared to null
+        expect(hCross.WriteCalls[0].MappedFields['ParentID']).toBeNull();
+        expect(hCross.WriteCalls[1].MappedFields['ParentID']).toBeTruthy();
+
+        // 3. Keyless rows do not clobber each other or upsert empty ExternalID
+        const hKeyless = createInMemoryHarness();
+        const keylessUpsert = vi.fn(hKeyless.RecordMapStore.Upsert);
+        const keylessOrch = new FlatFileImportOrchestrator({
+            RecordWriter: hKeyless.MakeWriter(),
+            RecordMapStore: { LoadByEntity: hKeyless.RecordMapStore.LoadByEntity, Upsert: keylessUpsert },
+            LayoutStore: hKeyless.LayoutStore,
+        });
+        const keylessRes = await keylessOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-FLAT-001',
+            Files: [{ FileName: 'keyless.csv', ContentText: 'FirstName,Email\nAlice,a@example.com\nBob,b@example.com\n' }],
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-keyless',
+                Name: 'Keyless',
+                RejectOnValidationError: false,
+                EntitySlices: [
+                    {
+                        SliceID: 's-k',
+                        SourceFileName: 'keyless.csv',
+                        SourceSheetName: 'keyless',
+                        TargetEntityName: 'Customers',
+                        ExternalKeyColumns: [],
+                        FieldMappings: [
+                            { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                            { SourceColumn: 'Email', DestinationField: 'Email' },
+                        ],
+                    },
+                ],
+            },
+            Entities: createCommerceEntities(),
+            ContextUser: makeTestUser(),
+        });
+        expect(keylessRes.RecordsCreated).toBe(2);
+        expect(keylessUpsert).not.toHaveBeenCalled();
+
+        // 4. CreateMJFlatFileRunLogger sets OwnerToken + LeaseExpiresAt on StartRun and clears on FinishRun
+        const runStub: Record<string, unknown> = {
+            ID: 'RUN-LEASE-1',
+            CompanyIntegrationID: '',
+            Status: '',
+            StartedAt: null,
+            EndedAt: null,
+            TotalRecords: 0,
+            ErrorLog: null,
+            RunByUserID: null,
+            OwnerToken: null,
+            LeaseExpiresAt: null,
+            NewRecord: vi.fn(),
+            Load: vi.fn(async () => true),
+            Save: vi.fn(async () => true),
+            LatestResult: null,
+        };
+        const leaseProvider: Pick<IMetadataProvider, 'Entities' | 'GetEntityObject'> = {
+            Entities: [],
+            GetEntityObject: vi.fn(async () => runStub as unknown as BaseEntity) as IMetadataProvider['GetEntityObject'],
+        };
+        const logger = CreateMJFlatFileRunLogger(leaseProvider as IMetadataProvider);
+        const startedRunId = await logger.StartRun(
+            { CompanyIntegrationID: 'CI-FLAT-001', LayoutName: 'Lease Test', TotalPlannedRecords: 3 },
+            makeTestUser()
+        );
+        expect(startedRunId).toBe('RUN-LEASE-1');
+        expect(typeof runStub['OwnerToken']).toBe('string');
+        expect((runStub['OwnerToken'] as string).length).toBeGreaterThan(0);
+        expect(runStub['LeaseExpiresAt']).toBeInstanceOf(Date);
+        await logger.FinishRun(
+            {
+                RunID: startedRunId,
+                Status: 'Success',
+                TotalRecords: 3,
+                Comments: null,
+                ErrorLog: null,
+            },
+            makeTestUser()
+        );
+        expect(runStub['OwnerToken']).toBeNull();
+        expect(runStub['LeaseExpiresAt']).toBeNull();
+
+        // 5. FlatFileIntegrationConnector caches loadAllSheets, supports FileName::SheetName, rejects ambiguous bare names, trims KeyColumns, and sets MaxLength=null on numeric columns
+        const multiLoader = vi.fn(async (src: { FileName: string }) => ({
+            ContentText: src.FileName === 'a.csv' ? 'Code,Amount\nA1,10.50\n' : 'Code,Amount\nB1,20.50\n',
+        }));
+        const multiConn = new FlatFileIntegrationConnector(multiLoader);
+        const multiCi = makeCompanyIntegration(
+            JSON.stringify({
+                flatFileSources: [
+                    { FileName: 'a.csv', SheetName: 'Sheet1', KeyColumns: [' code '], StoragePath: 'imports/a.csv' },
+                    { FileName: 'b.csv', SheetName: 'Sheet1', KeyColumns: [' code '], StoragePath: 'imports/b.csv' },
+                ],
+            })
+        );
+        const objs = await multiConn.DiscoverObjects(multiCi, makeTestUser());
+        expect(objs).toHaveLength(2);
+        const aFields = await multiConn.DiscoverFields(multiCi, 'a.csv::Sheet1', makeTestUser());
+        expect(aFields.find(f => f.Name === 'Code')?.IsPrimaryKey).toBe(true);
+        expect(aFields.find(f => f.Name === 'Amount')?.MaxLength).toBeNull();
+        // Loader called only once per source file across DiscoverObjects + DiscoverFields due to sheet cache
+        expect(multiLoader).toHaveBeenCalledTimes(2);
+        await expect(multiConn.DiscoverFields(multiCi, 'Sheet1', makeTestUser())).rejects.toThrow(/ambiguous/i);
     });
 });

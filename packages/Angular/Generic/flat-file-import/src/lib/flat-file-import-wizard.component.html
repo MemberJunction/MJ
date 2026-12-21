@@ -21,10 +21,11 @@
           id="ffi-integration-select"
           class="ffi-select ffi-select--compact"
           aria-label="Target Company Integration"
+          [disabled]="IsImporting"
           [ngModel]="SelectedIntegrationID ?? ''"
           (ngModelChange)="SelectIntegration($event)">
           <option value="">Preview only (no write)</option>
-          @for (summary of Summaries; track summary.ID) {
+          @for (summary of AvailableIntegrations; track summary.ID) {
             <option [value]="summary.ID">{{ summary.Name }}</option>
           }
         </select>
@@ -46,7 +47,7 @@
           [attr.aria-selected]="CurrentStep === stepDef.Step"
           [attr.aria-controls]="'ffi-step-panel-' + stepDef.Step"
           [attr.data-step]="stepDef.Step"
-          [disabled]="!IsStepReachable(stepDef.Step)"
+          [disabled]="IsImporting || !IsStepReachable(stepDef.Step)"
           (click)="GoToStep(stepDef.Step)">
           <i [class]="stepDef.Icon" aria-hidden="true"></i>
           <span>{{ stepDef.Label }}</span>
@@ -67,16 +68,24 @@
         </mj-alert>
       }
 
+      @if (RetryBanner) {
+        <mj-alert
+          Variant="info"
+          Title="Idempotent Retry Queued"
+          [Message]="RetryBanner"
+          Dismissible
+          (Dismissed)="OnRetryBannerDismissed()">
+          <button mjButton variant="flat" size="sm" type="button" (click)="CancelQueuedRetry()">Cancel Retry</button>
+        </mj-alert>
+      }
+
       @if (InfoBanner) {
         <mj-alert
           Variant="info"
-          [Title]="ActiveRetryRunID ? 'Idempotent Retry Queued' : 'Column Mapping'"
+          Title="Column Mapping"
           [Message]="InfoBanner"
           Dismissible
           (Dismissed)="OnInfoBannerDismissed()">
-          @if (ActiveRetryRunID) {
-            <button mjButton variant="flat" size="sm" type="button" (click)="CancelQueuedRetry()">Cancel Retry</button>
-          }
         </mj-alert>
       }
 
@@ -708,8 +717,13 @@
               @if (GetFilteredIssues().length === 0) {
                 <p class="empty-hint">No validation issues match the selected filter.</p>
               } @else {
+                @if (GetFilteredIssues().length > MaxDisplayedIssues) {
+                  <p class="empty-hint" data-notice="issues-truncated">
+                    Showing first {{ MaxDisplayedIssues | number }} of {{ GetFilteredIssues().length | number }} matching issues.
+                  </p>
+                }
                 <div class="issue-list" data-list="validation-issues">
-                  @for (issue of GetFilteredIssues(); track $index) {
+                  @for (issue of GetVisibleIssues(); track $index) {
                     <div class="issue-row" [class.issue-row--error]="issue.Severity === 'error'" [class.issue-row--warning]="issue.Severity === 'warning'">
                       <span class="pill" [class.pill--error]="issue.Severity === 'error'" [class.pill--warning]="issue.Severity === 'warning'">
                         {{ issue.Severity }}
@@ -751,11 +765,11 @@
                   Run Import
                 }
               </button>
-              <button mjButton variant="outline" type="button" (click)="RevalidatePreflight()">
+              <button mjButton variant="outline" type="button" [disabled]="IsImporting" (click)="RevalidatePreflight()">
                 <i class="fa-solid fa-rotate" aria-hidden="true"></i>
                 Re-validate
               </button>
-              <button mjButton variant="outline" type="button" (click)="PreviousStep()">
+              <button mjButton variant="outline" type="button" [disabled]="IsImporting" (click)="PreviousStep()">
                 <i class="fa-solid fa-arrow-left" aria-hidden="true"></i>
                 Back to Mapping
               </button>
