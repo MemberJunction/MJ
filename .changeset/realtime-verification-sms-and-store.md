@@ -1,8 +1,9 @@
 ---
-"@memberjunction/ai-core-plus": minor
-"@memberjunction/server": minor
+"@memberjunction/ai-core-plus": patch
+"@memberjunction/graphql-dataprovider": patch
 "@memberjunction/realtime-runtime": patch
 "@memberjunction/ng-conversations": patch
+"@memberjunction/server": patch
 ---
 
-Extend realtime identity verification (`RealtimeSessionVerificationWorkflow`, `@memberjunction/ai-core-plus`, `@memberjunction/realtime-runtime`, and `@memberjunction/ng-conversations`) with multi-channel SMS support (`ParsePhoneDestination`, `BuildVerificationSms`, `SendSms`, channel-aware verify pages), a tenant-neutral pluggable `VerificationChallengeStore` contract with time-window-bounded quotas (plus default SMS anti-pumping limit), scope authorization (`AuthorizeScope`), delivery-safe superseding, core-enforced request-time `AgentSessionID` binding with session `Config` & deadline updates on redemption, central provider-error redaction, opaque store-token routing through `RedeemLink`, and channel-aware handling of `Channel` + masked `VerifiedPhoneLast4` on `identity.verified` (never emitting or confirming an unproven email on SMS).
+Extend realtime identity verification (`RealtimeSessionVerificationWorkflow`, `RealtimeSessionVerificationService`, GraphQL verification result, `RealtimeSessionEventHub`, `RealtimeSessionRuntime`, and Angular verification surface/model) with multi-channel SMS support (`ParsePhoneDestination`, `BuildVerificationSms`, `SendSms`, channel-neutral verify pages for opaque tokens), a tenant-neutral pluggable `VerificationChallengeStore` contract (plus exported `InMemoryVerificationChallengeStore` and conformance suite) with time-window-bounded quotas, default SMS anti-pumping limit, `AuthorizeScope`, delivery-safe superseding, recoverable two-phase session updates under `withSessionLock`, central provider-error redaction, and channel-aware handling of `Channel` + masked `VerifiedPhoneLast4` (never emitting or displaying an unproven email on SMS).

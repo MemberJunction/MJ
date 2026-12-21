@@ -39,15 +39,24 @@ export interface VerificationSmsInput {
 export const MAX_SMS_BRAND_NAME_LENGTH = 40;
 
 const URL_LIKE_PATTERN = /(?:https?:\/\/|www\.)\S+/gi;
+const BARE_DOMAIN_PATTERN = /\b[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.[a-z]{2,63}(?:\/\S*)?/gi;
+
+/**
+ * Channel mode for verify HTML page copy: `'email'` preserves the email-specific wording, while
+ * `'neutral'` (used for opaque store-backed tokens, which may carry either email or SMS challenges)
+ * and `'sms'` render channel-neutral wording.
+ */
+export type VerifyPageChannel = VerificationChannel | 'neutral';
 
 /**
  * Builds a concise, scanner-safe verification SMS body.
- * Never embeds recipient PII or phone numbers. Strips URLs and control characters from `BrandName`
- * and caps its length at {@link MAX_SMS_BRAND_NAME_LENGTH} characters.
+ * Never embeds recipient PII or phone numbers. Strips URLs, bare domain tokens, and control
+ * characters from `BrandName` and caps its length at {@link MAX_SMS_BRAND_NAME_LENGTH} characters.
  */
 export function BuildVerificationSms(input: VerificationSmsInput): string {
     const brand = (input.BrandName ?? '')
         .replace(URL_LIKE_PATTERN, '')
+        .replace(BARE_DOMAIN_PATTERN, '')
         // eslint-disable-next-line no-control-regex -- strip control chars from sender label
         .replace(/[\u0000-\u001F\u007F-\u009F]/g, ' ')
         .replace(/\s+/g, ' ')
@@ -142,14 +151,14 @@ ${bodyInner}
  *
  * @param token - the raw token, embedded in a hidden form field (never in the POST URL)
  * @param actionPath - the same-origin path the form POSTs to
- * @param channel - delivery channel (`'email'` default keeps byte-identical copy; `'sms'` uses channel-neutral identity copy)
+ * @param channel - page copy mode (`'email'` default keeps byte-identical copy; `'neutral'` / `'sms'` use channel-neutral identity copy)
  */
 export function BuildVerifyConfirmHtml(
     token: string,
     actionPath: string,
-    channel: VerificationChannel = 'email',
+    channel: VerifyPageChannel = 'email',
 ): string {
-    if (channel === 'sms') {
+    if (channel !== 'email') {
         return page(
             'Confirm your identity',
             `    <h1>Confirm your identity</h1>
@@ -196,11 +205,11 @@ export function BuildVerifyFailureHtml(): string {
  * The page shown when the server hit a fault while recording a verification (the link was valid but
  * nothing was saved, so trying the link again is correct). Only a holder of a valid token can reach it.
  *
- * @param channel - delivery channel (`'email'` default keeps byte-identical copy; `'sms'` uses message-neutral copy)
+ * @param channel - page copy mode (`'email'` default keeps byte-identical copy; `'neutral'` / `'sms'` use message-neutral copy)
  */
-export function BuildVerifyErrorHtml(channel: VerificationChannel = 'email'): string {
+export function BuildVerifyErrorHtml(channel: VerifyPageChannel = 'email'): string {
     const prompt =
-        channel === 'sms'
+        channel !== 'email'
             ? 'Please open the link from your message again in a moment.'
             : 'Please open the link from your email again in a moment.';
     return page(

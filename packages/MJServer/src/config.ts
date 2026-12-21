@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { DEFAULT_BROADCAST_EXCLUDED_ENTITIES } from './broadcast/broadcastExclusionRegistry.js';
 export { DEFAULT_BROADCAST_EXCLUDED_ENTITIES } from './broadcast/broadcastExclusionRegistry.js';
 import { DEFAULT_WORK_QUEUE_CONFIG, WorkQueueSchema } from './services/workQueueConfig.js';
+import { ValidatePublicBaseUrl } from './realtimeSessions/verificationPolicy.js';
 import { cosmiconfigSync } from 'cosmiconfig';
 import { LimitsConfigResolver, LogError, LogStatus, LogStatusEx } from '@memberjunction/core';
 import { mergeConfigs, parseBooleanEnv } from '@memberjunction/config';
@@ -1063,11 +1064,20 @@ const telephonySchema = z.object({
 export const IdentityVerificationConfigSchema = z.object({
   /** Master switch. When false the verify routes are not mounted and the GraphQL operations refuse. */
   enabled: zodBooleanWithTransforms().default(false),
-  /** CommunicationEngine provider that delivers the verification email (e.g. 'SendGrid', 'Microsoft Graph'). Required to send. */
+  /**
+   * CommunicationEngine provider that delivers verification email (e.g. 'SendGrid', 'Microsoft Graph').
+   * At least one of `communicationProvider` or `smsCommunicationProvider` must be configured when `enabled` is true;
+   * email operations fail closed with `verification_unavailable` when this is unset.
+   */
   communicationProvider: z.string().optional(),
   /** From address of the verification email. */
   fromAddress: z.string().optional(),
-  /** Optional CommunicationEngine provider that delivers verification SMS messages (e.g. 'Twilio'). */
+  /**
+   * Optional CommunicationEngine provider that delivers verification SMS messages (e.g. 'Twilio').
+   * `SendSms` calls `CommunicationEngine.SendSingleMessage(smsCommunicationProvider, 'SMS', message)`,
+   * so the configured provider MUST have a message type named exactly `'SMS'`. Either this or
+   * `communicationProvider` enables verification; SMS operations fail closed when this is unset.
+   */
   smsCommunicationProvider: z.string().optional(),
   /** Optional sender phone number / messaging service ID for verification SMS messages. */
   smsFromNumber: z.string().optional(),
@@ -1086,10 +1096,25 @@ export const IdentityVerificationConfigSchema = z.object({
    */
   deliveryMode: z.enum(['send', 'dry-run']).optional().default('send'),
   /**
-   * Base URL the emailed link is built from (`<publicBaseUrl>/realtime/verify/<token>`). Defaults to the
+   * Base URL verification links are built from (`<publicBaseUrl>/realtime/verify/<token>`). Defaults to the
    * server's `publicUrl`, or `baseUrl:graphqlPort` when that is unset — the same derivation magic links use.
+   * When set, must be an `https:` URL (or `http:` for local loopback `localhost`/`127.0.0.1`/`[::1]` only).
    */
-  publicBaseUrl: z.string().optional(),
+  publicBaseUrl: z
+    .string()
+    .optional()
+    .superRefine((val, ctx) => {
+      if (val === undefined || val.trim() === '') {
+        return;
+      }
+      const checked = ValidatePublicBaseUrl(val);
+      if ('Reason' in checked) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Invalid realtime.identityVerification.publicBaseUrl: ${checked.Reason}`,
+        });
+      }
+    }),
   /**
    * The internal user the server acts as to read/write the session, send the email and write the audit
    * row, matched against `User.Name` then `User.Email` (falls back to the system user, then the lowest-ID

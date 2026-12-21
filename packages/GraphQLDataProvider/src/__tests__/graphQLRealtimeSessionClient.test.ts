@@ -105,6 +105,31 @@ describe('GraphQLRealtimeSessionClient — request/response operations', () => {
         const selections = h.execute.mock.calls.map(([doc]) => (doc as string).match(/\{([^{}]*)\}\s*\}\s*$/)?.[1].replace(/\s+/g, ' ').trim());
         expect(new Set(selections).size).toBe(1);
         expect(selections[0]).toContain('MaxSessionDeadlineIso');
+        expect(selections[0]).toContain('Channel');
+        expect(selections[0]).toContain('VerifiedPhoneLast4');
+    });
+
+    it('normalises Channel and VerifiedPhoneLast4 on SMS verification status responses', async () => {
+        const h = harness({
+            execute: async () => ({
+                RealtimeSessionVerificationStatus: {
+                    Success: true,
+                    VerificationState: 'verified',
+                    Channel: 'sms',
+                    VerifiedEmail: null,
+                    VerifiedPhoneLast4: '4567',
+                    VerifiedAt: '2026-10-02T12:05:00.000Z',
+                },
+            }),
+        });
+        const result = await h.client.GetVerificationStatus(SESSION_ID);
+        expect(result).toEqual({
+            Success: true,
+            VerificationState: 'verified',
+            Channel: 'sms',
+            VerifiedPhoneLast4: '4567',
+            VerifiedAt: '2026-10-02T12:05:00.000Z',
+        });
     });
 
     it('passes server refusals through with their machine-readable code intact', async () => {

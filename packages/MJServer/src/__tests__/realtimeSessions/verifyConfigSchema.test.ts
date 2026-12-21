@@ -116,4 +116,25 @@ describe('IdentityVerificationConfigSchema rateLimits.redeem* validation', () =>
             warnSpy.mockRestore();
         }
     });
+
+    it('validates publicBaseUrl once at config load with the config key in the error message', () => {
+        expect(IdentityVerificationConfigSchema.safeParse({ publicBaseUrl: 'https://verify.example.com' }).success).toBe(true);
+        expect(IdentityVerificationConfigSchema.safeParse({ publicBaseUrl: 'http://localhost:4000' }).success).toBe(true);
+        expect(IdentityVerificationConfigSchema.safeParse({ publicBaseUrl: 'http://127.0.0.1:4000' }).success).toBe(true);
+
+        for (const badUrl of [
+            'http://verify.example.com',
+            'javascript:alert(1)',
+            'https://user:pass@verify.example.com',
+            'https://verify.example.com?q=1',
+            'https://verify.example.com#frag',
+            'not-a-url',
+        ]) {
+            const parsed = IdentityVerificationConfigSchema.safeParse({ publicBaseUrl: badUrl });
+            expect(parsed.success, `expected publicBaseUrl=${badUrl} to fail`).toBe(false);
+            if (!parsed.success) {
+                expect(parsed.error.issues[0]?.message).toContain('realtime.identityVerification.publicBaseUrl');
+            }
+        }
+    });
 });

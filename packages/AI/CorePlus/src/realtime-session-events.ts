@@ -181,7 +181,9 @@ export function IsIdentityVerifiedEventPayload(value: unknown): value is Identit
     }
     const hasEmail = value['VerifiedEmail'].length > 0;
     const hasValidPhoneLast4 = typeof phoneLast4 === 'string' && MASKED_PHONE_LAST4_PATTERN.test(phoneLast4);
-    const hasVerifiedContact = channel === 'sms' ? hasEmail || hasValidPhoneLast4 : hasEmail;
+    // SECURITY: SMS verification proves phone possession only — never accept a non-empty VerifiedEmail
+    // or a missing VerifiedPhoneLast4 on Channel === 'sms'.
+    const hasVerifiedContact = channel === 'sms' ? !hasEmail && hasValidPhoneLast4 : hasEmail;
     return (
         hasVerifiedContact &&
         typeof value['VerifiedName'] === 'string' &&

@@ -60,10 +60,6 @@ export interface PendingVerification {
     ExpiresAt: string;
     /** Wrong code entries so far. */
     CodeAttempts: number;
-    /** Delivery channel used for this verification (absent on legacy email records). */
-    Channel?: VerificationChannel;
-    /** Masked last 4 digits of the verified phone destination when `Channel === 'sms'`. */
-    PhoneLast4?: string;
 }
 
 /** The proven identity of a verified session. */
@@ -297,20 +293,49 @@ const REDACT_EMAIL_PATTERN = /[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9.-
 const REDACT_PHONE_PATTERN = /\+?\d[\d\s()./-]{5,}\d(?:\s*(?:x|ext\.?)\s*\d+)?/gi;
 
 /**
- * Redacts phone numbers and email addresses from untrusted communication-provider error text
- * before writing to server logs. Never return raw provider errors to end-users or models.
+ * Redacts exact runtime secrets (e.g. issued code, link token, link URL), phone numbers, and email
+ * addresses from untrusted communication-provider or store error text before writing to server logs.
+ * Apply only to untrusted external/provider strings — never to internal MJ messages carrying UUIDs.
  */
-export function RedactProviderErrorText(raw: string | undefined | null): string {
+export function RedactProviderErrorText(
+    raw: string | undefined | null,
+    extraSecrets?: ReadonlyArray<string | undefined | null>,
+): string {
     if (!raw || typeof raw !== 'string') {
         return 'unknown provider error';
     }
-    const sanitized = raw
+    let text = raw;
+    if (extraSecrets && extraSecrets.length > 0) {
+        const secrets = extraSecrets
+            .filter((s): s is string => typeof s === 'string' && s.length > 0)
+            .sort((a, b) => b.length - a.length);
+        for (const secret of secrets) {
+            text = text.split(secret).join('[redacted]');
+        }
+    }
+    const sanitized = text
         .replace(REDACT_EMAIL_PATTERN, '[redacted-email]')
         .replace(REDACT_PHONE_PATTERN, '[redacted-phone]')
         // eslint-disable-next-line no-control-regex -- strip control chars from untrusted provider strings
         .replace(/[\u0000-\u001F\u007F]/g, ' ')
         .trim();
     return sanitized.length > 0 ? sanitized.slice(0, 300) : 'unknown provider error';
+}
+
+/**
+ * Keyed HMAC-SHA-256 digest of a normalised destination (E.164 phone or email) under the server's
+ * `CodeHashKey` with a dedicated `'rv-dest:'` domain separator. Used for `DestinationHash` and the
+ * built-in per-destination SMS quota bucket key so raw phone numbers are neither stored nor
+ * reversible via rainbow tables over the E.164 keyspace.
+ *
+ * Note: rotating `CodeHashKey` changes the resulting HMAC digests and therefore resets keyed
+ * destination quota buckets.
+ */
+export function HashVerificationDestination(normalizedDestination: string, key: string): string {
+    if (!key) {
+        throw new Error('HashVerificationDestination requires a non-empty server key.');
+    }
+    return createHmac('sha256', key).update(`rv-dest:${normalizedDestination}`).digest('base64url');
 }
 
 /** Generates a uniformly random numeric code of {@link VERIFICATION_CODE_LENGTH} digits. */

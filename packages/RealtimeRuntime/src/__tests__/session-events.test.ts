@@ -268,6 +268,53 @@ describe('RealtimeSessionEventHub', () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(delivered).toHaveLength(0);
     });
+
+    it('recovers a missed SMS verification on reconnect with empty VerifiedEmail and masked last 4', async () => {
+        const { source, delivered, hub } = build();
+        source.Status = {
+            VerificationState: 'verified',
+            Channel: 'sms',
+            VerifiedPhoneLast4: '4567',
+            VerifiedAt: '2030-01-01T00:05:00Z',
+            MaxSessionDeadlineIso: '2030-01-01T01:00:00Z',
+        };
+        hub.Start(SESSION);
+        source.Latest.complete();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(delivered).toHaveLength(1);
+        expect(delivered[0]).toMatchObject({
+            Type: 'identity.verified',
+            AgentSessionID: SESSION,
+            OccurredAt: '2030-01-01T00:05:00Z',
+            Payload: {
+                VerifiedEmail: '',
+                VerifiedName: '',
+                VerifiedAt: '2030-01-01T00:05:00Z',
+                Method: 'link',
+                Channel: 'sms',
+                VerifiedPhoneLast4: '4567',
+                MaxSessionDeadlineIso: '2030-01-01T01:00:00Z',
+                Recovered: true,
+            },
+        });
+    });
+
+    it('does not recover an SMS verification when VerifiedPhoneLast4 is missing or malformed', async () => {
+        for (const badLast4 of [undefined, '', '123', '+15551234567']) {
+            const { source, delivered, hub } = build();
+            source.Status = {
+                VerificationState: 'verified',
+                Channel: 'sms',
+                VerifiedPhoneLast4: badLast4,
+                VerifiedAt: '2030-01-01T00:05:00Z',
+            };
+            hub.Start(SESSION);
+            source.Latest.complete();
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(delivered).toHaveLength(0);
+            hub.Stop();
+        }
+    });
 });
 
 // ── RealtimeSessionRuntime: events, handlers, identity.verified ─────────────

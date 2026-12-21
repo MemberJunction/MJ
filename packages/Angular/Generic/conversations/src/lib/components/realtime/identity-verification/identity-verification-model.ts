@@ -47,6 +47,8 @@ export interface IdentityVerificationView {
   AttemptsRemaining: number | null;
   /** The address the code went to (`code_sent`/`verifying`), or the verified one. */
   Destination: string;
+  /** The channel that completed verification, once `Status === 'verified'`. */
+  VerifiedChannel?: 'email' | 'sms';
 }
 
 /** A change the model reports so the channel can record it (events + coalesced perception). */
@@ -287,6 +289,7 @@ export class IdentityVerificationModel {
       this.view = {
         ...this.view,
         Status: 'verified',
+        VerifiedChannel: 'sms',
         Name: name.length > 0 ? { Value: name, Source: this.view.Name.Source ?? 'user', Confirmed: true } : this.view.Name,
         Destination: destination,
         Problem: '',
@@ -301,8 +304,9 @@ export class IdentityVerificationModel {
     this.view = {
       ...this.view,
       Status: 'verified',
+      VerifiedChannel: 'email',
       Name: name.length > 0 ? { Value: name, Source: this.view.Name.Source ?? 'user', Confirmed: true } : this.view.Name,
-      Email: { Value: email, Source: this.view.Email.Source ?? 'user', Confirmed: true },
+      Email: email.length > 0 ? { Value: email, Source: this.view.Email.Source ?? 'user', Confirmed: true } : this.view.Email,
       Destination: email,
       Problem: '',
       ProblemCode: '',
@@ -377,7 +381,19 @@ export class IdentityVerificationModel {
   }
 
   private applyVerifiedFromResult(result: RealtimeSessionVerificationResult): RealtimeChannelVerbResult {
-    const email = result.VerifiedEmail ?? this.view.Email.Value;
+    if (result.Channel === 'sms') {
+      this.MarkVerified({
+        VerifiedEmail: '',
+        VerifiedName: this.view.Name.Value,
+        VerifiedAt: result.VerifiedAt ?? new Date(this.now()).toISOString(),
+        Method: 'code',
+        Channel: 'sms',
+        ...(result.VerifiedPhoneLast4 ? { VerifiedPhoneLast4: result.VerifiedPhoneLast4 } : {}),
+        ...(result.MaxSessionDeadlineIso ? { MaxSessionDeadlineIso: result.MaxSessionDeadlineIso } : {})
+      });
+      return this.ok('Verified.');
+    }
+    const email = clean(result.VerifiedEmail, MAX_FIELD_LENGTH);
     this.MarkVerified({
       VerifiedEmail: email,
       VerifiedName: this.view.Name.Value,

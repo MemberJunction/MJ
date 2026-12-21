@@ -182,6 +182,44 @@ describe('IdentityVerificationSurfaceComponent (DOM)', () => {
     expect(query(fixture, '#idv-name')).toBeNull();
   });
 
+  it('shows masked phone destination (and never an unproven agent-filled email) when verified via SMS', async () => {
+    const { fixture, model } = render((m) => {
+      m.Fill({ field: 'name', value: 'Pat Caller' }, 'agent');
+      m.Fill({ field: 'email', value: 'unproven@victim.example' }, 'agent');
+    });
+    model.MarkVerified({
+      VerifiedEmail: '',
+      VerifiedName: 'Pat Caller',
+      VerifiedAt: '2030-01-01T00:00:00Z',
+      Method: 'code',
+      Channel: 'sms',
+      VerifiedPhoneLast4: '4567',
+    });
+    await settle(fixture);
+    const detail = text(fixture, '.idv__done-detail');
+    expect(detail).toContain('Pat Caller');
+    expect(detail).toContain('***4567');
+    expect(detail).not.toContain('unproven@victim.example');
+  });
+
+  it('renders the name alone (and never falls back to a typed email) when SMS verification has an empty destination', async () => {
+    const { fixture, model } = render((m) => {
+      m.Fill({ field: 'name', value: 'Pat Caller' }, 'agent');
+      m.Fill({ field: 'email', value: 'unproven@victim.example' }, 'agent');
+    });
+    model.MarkVerified({
+      VerifiedEmail: '',
+      VerifiedName: 'Pat Caller',
+      VerifiedAt: '2030-01-01T00:00:00Z',
+      Method: 'code',
+      Channel: 'sms',
+    });
+    await settle(fixture);
+    const detail = text(fixture, '.idv__done-detail');
+    expect(detail.trim()).toBe('Pat Caller');
+    expect(fixture.nativeElement.textContent).not.toContain('unproven@victim.example');
+  });
+
   it('has no axe violations in any stage', async () => {
     const details = render((m) => m.Fill({ field: 'name', value: 'Ada' }, 'agent'));
     await ExpectNoAxeViolations(details.fixture);

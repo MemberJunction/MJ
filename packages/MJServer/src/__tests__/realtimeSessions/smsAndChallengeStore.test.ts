@@ -1,6 +1,7 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import express from 'express';
 import http from 'node:http';
+import * as mjCore from '@memberjunction/core';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { IsIdentityVerifiedEventPayload, type IdentityVerifiedEventPayload } from '@memberjunction/ai-core-plus';
 import {
@@ -8,7 +9,12 @@ import {
     BuildVerifyConfirmHtml,
     BuildVerifyErrorHtml,
     CreateVerifyLinkRouter,
+    DEFAULT_SMS_DESTINATION_QUOTA_WINDOW_MS,
     GenerateOpaqueVerificationToken,
+    GenerateVerificationToken,
+    HashVerificationDestination,
+    HashVerificationToken,
+    InMemoryVerificationChallengeStore,
     IsWellFormedOpaqueVerificationToken,
     MAX_SMS_BRAND_NAME_LENGTH,
     ParsePhoneDestination,
@@ -16,22 +22,16 @@ import {
     ReadIdentityVerificationState,
     RealtimeSessionVerificationWorkflow,
     RedactProviderErrorText,
-    type ChallengeStoreStatus,
+    ResolveIdentityVerificationPolicy,
+    RunVerificationChallengeStoreConformanceSuite,
     type ConfigMutation,
     type OutboundEmail,
     type OutboundSms,
     type PrincipalCaller,
-    type RedeemCodeAtomicallyInput,
-    type RedeemCodeAtomicallyResult,
-    type RedeemTokenAtomicallyInput,
-    type RedeemTokenAtomicallyResult,
     type RequestChallengeVerificationInput,
     type ReserveChallengeInput,
-    type ReserveChallengeResult,
     type SessionSnapshot,
-    type StoredChallengeRecord,
     type VerificationAuditEntry,
-    type VerificationChallengeStore,
     type VerificationPorts,
     type VerificationSettings,
 } from '../../realtimeSessions/core.js';
@@ -45,337 +45,249 @@ function makeUser(id: string): UserInfo {
     return { ID: id, Name: `User ${id}`, Email: `u-${id}@example.com`, Type: 'User', UserRoles: [] } as unknown as UserInfo;
 }
 
-function makeCaller(userId: string = OWNER_USER_ID): PrincipalCaller {
+function makeCaller(userId: string = OWNER_USER_ID, clientIp: string | null = '203.0.113.10'): PrincipalCaller {
     return {
         Kind: 'principal',
         ContextUser: makeUser(userId),
         Provider: {} as IMetadataProvider,
-        ClientIp: '203.0.113.10',
+        ...(clientIp !== null ? { ClientIp: clientIp } : {}),
     };
 }
 
-interface InMemoryChallenge {
-    ChallengeID: string;
-    Input: ReserveChallengeInput;
-    Delivered: boolean;
-    ConsumedAtMs: number | null;
-    VoidedAtMs: number | null;
-}
-
-class InMemoryChallengeStore implements VerificationChallengeStore {
-    public readonly Challenges: InMemoryChallenge[] = [];
-    public readonly FailedAttempts = new Map<string, number>();
-    public readonly LockedUntilMs = new Map<string, number>();
-    public readonly VerifiedScopes = new Map<string, StoredChallengeRecord>();
-    public readonly QuotaHistory = new Map<string, number[]>();
-    public RollbackCalls = 0;
-    private nextId = 1;
-
-    public async ReserveChallenge(input: ReserveChallengeInput): Promise<ReserveChallengeResult> {
-        const verified = this.VerifiedScopes.get(input.ScopeKey);
-        if (verified) {
-            return {
-                Kind: 'already_verified',
-                VerifiedEmail: verified.Email || undefined,
-                VerifiedPhoneLast4: verified.PhoneLast4,
-                VerifiedAt: verified.VerifiedAtIso,
-            };
-        }
-        const lockedUntil = this.LockedUntilMs.get(input.ScopeKey) ?? 0;
-        if (lockedUntil > input.NowMs) {
-            return {
-                Kind: 'locked_out',
-                RetryAfterSeconds: Math.ceil((lockedUntil - input.NowMs) / 1000),
-                LockedUntilIso: new Date(lockedUntil).toISOString(),
-            };
-        }
-        for (const bucket of input.QuotaBuckets) {
-            const history = (this.QuotaHistory.get(bucket.Key) ?? []).filter((ts) => ts > input.NowMs - bucket.WindowMs);
-            this.QuotaHistory.set(bucket.Key, history);
-            if (history.length >= bucket.Limit) {
-                return {
-                    Kind: 'rate_limited',
-                    RetryAfterSeconds: Math.max(1, Math.ceil((history[0] + bucket.WindowMs - input.NowMs) / 1000)),
-                    BucketName: bucket.Name,
-                };
-            }
-        }
-        const id = `ch-${this.nextId++}`;
-        // Deliberately do NOT void prior active challenges until ConfirmChallengeDelivered.
-        this.Challenges.push({
-            ChallengeID: id,
-            Input: input,
-            Delivered: false,
-            ConsumedAtMs: null,
-            VoidedAtMs: null,
-        });
-        for (const bucket of input.QuotaBuckets) {
-            const history = this.QuotaHistory.get(bucket.Key) ?? [];
-            history.push(input.NowMs);
-            this.QuotaHistory.set(bucket.Key, history);
-        }
-        return { Kind: 'reserved', ChallengeID: id, SendsRemaining: 2 };
-    }
-
-    public async ConfirmChallengeDelivered(challengeId: string, scopeKey: string, nowMs: number): Promise<void> {
-        for (const ch of this.Challenges) {
-            if (ch.ChallengeID === challengeId) {
-                ch.Delivered = true;
-            } else if (ch.Input.ScopeKey === scopeKey && ch.ConsumedAtMs === null && ch.VoidedAtMs === null) {
-                ch.VoidedAtMs = nowMs;
-            }
-        }
-    }
-
-    public async RollbackChallenge(challengeId: string, _scopeKey: string, nowMs: number): Promise<void> {
-        this.RollbackCalls += 1;
-        const ch = this.Challenges.find((c) => c.ChallengeID === challengeId);
-        if (ch) {
-            ch.VoidedAtMs = nowMs;
-        }
-    }
-
-    public async RedeemCodeAtomically(input: RedeemCodeAtomicallyInput): Promise<RedeemCodeAtomicallyResult> {
-        const verified = this.VerifiedScopes.get(input.ScopeKey);
-        if (verified) {
-            return {
-                Kind: 'already_verified',
-                VerifiedEmail: verified.Email || undefined,
-                VerifiedPhoneLast4: verified.PhoneLast4,
-                VerifiedAt: verified.VerifiedAtIso,
-            };
-        }
-        const lockedUntil = this.LockedUntilMs.get(input.ScopeKey) ?? 0;
-        if (lockedUntil > input.NowMs) {
-            return {
-                Kind: 'locked_out',
-                RetryAfterSeconds: Math.ceil((lockedUntil - input.NowMs) / 1000),
-                LockedUntilIso: new Date(lockedUntil).toISOString(),
-            };
-        }
-        const scopeChallenges = this.Challenges.filter(
-            (c) => c.Input.ScopeKey === input.ScopeKey && c.Delivered && c.ConsumedAtMs === null && c.VoidedAtMs === null,
-        );
-        if (scopeChallenges.length === 0) {
-            return { Kind: 'no_pending' };
-        }
-        const active = scopeChallenges.filter((c) => c.Input.ExpiresAtMs > input.NowMs);
-        if (active.length === 0) {
-            return { Kind: 'expired' };
-        }
-        for (const ch of active) {
-            if (
-                input.VerifyCodeHash({
-                    ChallengeID: ch.ChallengeID,
-                    CodeHash: ch.Input.CodeHash,
-                    CodeSalt: ch.Input.CodeSalt,
-                    ExpiresAtMs: ch.Input.ExpiresAtMs,
-                })
-            ) {
-                ch.ConsumedAtMs = input.NowMs;
-                this.FailedAttempts.delete(input.ScopeKey);
-                const record: StoredChallengeRecord = {
-                    ChallengeID: ch.ChallengeID,
-                    ScopeKey: ch.Input.ScopeKey,
-                    Channel: ch.Input.Channel,
-                    Name: ch.Input.Name,
-                    Email: ch.Input.Email,
-                    PhoneLast4: ch.Input.PhoneLast4,
-                    BoundAgentSessionID: ch.Input.BoundAgentSessionID,
-                    BoundSessionRouting: ch.Input.BoundSessionRouting,
-                    VerifiedAtIso: new Date(input.NowMs).toISOString(),
-                };
-                this.VerifiedScopes.set(input.ScopeKey, record);
-                return { Kind: 'verified', Challenge: record };
-            }
-        }
-        const attempts = (this.FailedAttempts.get(input.ScopeKey) ?? 0) + 1;
-        this.FailedAttempts.set(input.ScopeKey, attempts);
-        if (attempts >= input.MaxCodeAttempts) {
-            const until = input.NowMs + 15 * 60_000;
-            this.LockedUntilMs.set(input.ScopeKey, until);
-            return { Kind: 'locked_out', RetryAfterSeconds: 900, LockedUntilIso: new Date(until).toISOString() };
-        }
-        return { Kind: 'invalid_code', AttemptsRemaining: input.MaxCodeAttempts - attempts };
-    }
-
-    public async RedeemTokenAtomically(input: RedeemTokenAtomicallyInput): Promise<RedeemTokenAtomicallyResult> {
-        const ch = this.Challenges.find(
-            (c) =>
-                c.Input.TokenHash === input.TokenHash &&
-                c.Delivered &&
-                c.ConsumedAtMs === null &&
-                c.VoidedAtMs === null &&
-                c.Input.ExpiresAtMs > input.NowMs,
-        );
-        if (!ch) {
-            return { Kind: 'invalid' };
-        }
-        ch.ConsumedAtMs = input.NowMs;
-        const record: StoredChallengeRecord = {
-            ChallengeID: ch.ChallengeID,
-            ScopeKey: ch.Input.ScopeKey,
-            Channel: ch.Input.Channel,
-            Name: ch.Input.Name,
-            Email: ch.Input.Email,
-            PhoneLast4: ch.Input.PhoneLast4,
-            BoundAgentSessionID: ch.Input.BoundAgentSessionID,
-            BoundSessionRouting: ch.Input.BoundSessionRouting,
-            VerifiedAtIso: new Date(input.NowMs).toISOString(),
-        };
-        this.VerifiedScopes.set(ch.Input.ScopeKey, record);
-        return { Kind: 'verified', Challenge: record };
-    }
-
-    public async GetChallengeStatus(scopeKey: string, nowMs: number): Promise<ChallengeStoreStatus> {
-        const lockedUntil = this.LockedUntilMs.get(scopeKey) ?? 0;
-        if (lockedUntil > nowMs) {
-            return {
-                VerificationState: 'unverified',
-                LockedOut: true,
-                RetryAfterSeconds: Math.ceil((lockedUntil - nowMs) / 1000),
-            };
-        }
-        const verified = this.VerifiedScopes.get(scopeKey);
-        if (verified) {
-            return {
-                VerificationState: 'verified',
-                Channel: verified.Channel,
-                VerifiedEmail: verified.Email || undefined,
-                VerifiedPhoneLast4: verified.PhoneLast4,
-                VerifiedAt: verified.VerifiedAtIso,
-            };
-        }
-        const active = this.Challenges.find(
-            (c) => c.Input.ScopeKey === scopeKey && c.Delivered && c.ConsumedAtMs === null && c.VoidedAtMs === null && c.Input.ExpiresAtMs > nowMs,
-        );
-        return {
-            VerificationState: active ? 'pending' : 'unverified',
-            Channel: active?.Input.Channel,
-            ExpiresAt: active ? new Date(active.Input.ExpiresAtMs).toISOString() : undefined,
-        };
-    }
-}
-
-describe('ParsePhoneDestination & RedactProviderErrorText & SMS page helpers', () => {
-    it('normalises valid E.164 phone numbers and extracts Last4', () => {
+describe('ParsePhoneDestination', () => {
+    it('normalises valid international numbers to strict E.164 and extracts last 4 digits', () => {
         expect(ParsePhoneDestination('+1 (555) 123-4567')).toEqual({ Ok: true, Phone: '+15551234567', Last4: '4567' });
-        expect(ParsePhoneDestination('+44 20 7946 0958')).toEqual({ Ok: true, Phone: '+442079460958', Last4: '0958' });
+        expect(ParsePhoneDestination(' +44 20 7946 0958 ')).toEqual({ Ok: true, Phone: '+442079460958', Last4: '0958' });
+        expect(ParsePhoneDestination('+1.555.987.6543')).toEqual({ Ok: true, Phone: '+15559876543', Last4: '6543' });
     });
 
-    it('rejects malformed or unsafe phone strings', () => {
-        for (const bad of ['', '5551234567', '+0123456789', '+12345', '+1234567890123456', '+1555\n1234567', '+1555\t1234567', '+1555abc4567']) {
-            expect(ParsePhoneDestination(bad)).toEqual({ Ok: false });
+    it('rejects malformed, non-E.164, too short/long, and control-char phone inputs', () => {
+        for (const bad of [
+            '',
+            '5551234567',
+            '+0123456789',
+            '+123456',
+            '+1234567890123456',
+            '+1555abc4567',
+            '+1555\n1234567',
+            '+1555\t1234567',
+            '+15551234567 ext 99',
+        ]) {
+            expect(ParsePhoneDestination(bad), `expected ${JSON.stringify(bad)} to be rejected`).toEqual({ Ok: false });
         }
     });
+});
 
-    it('redacts phone numbers (including slash and extension separators) and email addresses from provider errors', () => {
-        const raw = 'Twilio 21211: The To number +1/555/867-5309 x42 and +1 (555) 111-2222 for pat@example.com failed\n';
-        const redacted = RedactProviderErrorText(raw);
+describe('BuildVerificationSms, VerifyPageChannel, RedactProviderErrorText, and OpaqueToken helpers', () => {
+    it('strips URLs, bare domains, and control characters from BrandName and caps length', () => {
+        const body = BuildVerificationSms({
+            Code: '123456',
+            TtlMinutes: 10,
+            BrandName: `Acme https://evil.test www.phish.co login.spoof.io/path\n\x07 ${'X'.repeat(60)}`,
+        });
+        expect(body).not.toContain('evil.test');
+        expect(body).not.toContain('phish.co');
+        expect(body).not.toContain('spoof.io');
+        expect(body).not.toContain('\n');
+        expect(body).not.toContain('\x07');
+        expect(body).toContain('Your verification code is 123456.');
+        const prefix = body.split(': Your verification code')[0];
+        expect(prefix.length).toBeLessThanOrEqual(MAX_SMS_BRAND_NAME_LENGTH);
+    });
+
+    it('renders neutral confirm and error pages for both neutral and sms modes while keeping email default byte-identical', () => {
+        const neutralConfirm = BuildVerifyConfirmHtml('tok_1', '/realtime/verify', 'neutral');
+        expect(neutralConfirm).toContain('Confirm your identity');
+        expect(neutralConfirm).toContain('Confirm my identity');
+        expect(neutralConfirm.toLowerCase()).not.toContain('email');
+
+        const smsConfirm = BuildVerifyConfirmHtml('tok_1', '/realtime/verify', 'sms');
+        expect(smsConfirm).toBe(neutralConfirm);
+
+        const emailConfirm = BuildVerifyConfirmHtml('tok_1', '/realtime/verify');
+        expect(emailConfirm).toContain('Confirm your email address');
+
+        const neutralErr = BuildVerifyErrorHtml('neutral');
+        expect(neutralErr).toContain('from your message');
+        expect(neutralErr.toLowerCase()).not.toContain('email');
+        expect(BuildVerifyErrorHtml()).toContain('from your email');
+    });
+
+    it('redacts exact runtime secrets, phone numbers, and emails from untrusted provider text', () => {
+        const redacted = RedactProviderErrorText(
+            'Twilio failed for +1 (555) 123-4567 and pat@acme.com code 654321 link https://api.example.com/realtime/verify/mj_rv_secret',
+            ['654321', 'mj_rv_secret', 'https://api.example.com/realtime/verify/mj_rv_secret'],
+        );
         expect(redacted).not.toContain('555');
-        expect(redacted).not.toContain('867');
-        expect(redacted).not.toContain('5309');
-        expect(redacted).not.toContain('x42');
-        expect(redacted).not.toContain('pat@example.com');
+        expect(redacted).not.toContain('pat@acme.com');
+        expect(redacted).not.toContain('654321');
+        expect(redacted).not.toContain('mj_rv_secret');
+        expect(redacted).toContain('[redacted]');
         expect(redacted).toContain('[redacted-phone]');
         expect(redacted).toContain('[redacted-email]');
     });
 
-    it('builds channel-aware SMS text, strips URLs and caps BrandName length, and uses email-free SMS HTML', () => {
-        const sms = BuildVerificationSms({
-            Code: '654321',
-            LinkUrl: 'https://api.example.com/contact-center/verify/mj_rv_abc',
-            TtlMinutes: 5,
-            BrandName: 'Support https://phish.test/x www.evil.test ' + 'A'.repeat(60),
-        });
-        expect(sms).not.toContain('phish.test');
-        expect(sms).not.toContain('evil.test');
-        const prefix = sms.split(': Your verification code')[0];
-        expect(prefix.length).toBeLessThanOrEqual(MAX_SMS_BRAND_NAME_LENGTH);
-        expect(sms).toContain('654321');
-        expect(sms).toContain('https://api.example.com/contact-center/verify/mj_rv_abc');
-
-        const smsConfirm = BuildVerifyConfirmHtml('tok', '/contact-center/verify', 'sms');
-        expect(smsConfirm).toContain('Confirm your identity');
-        expect(smsConfirm).not.toMatch(/email/i);
-
-        const smsError = BuildVerifyErrorHtml('sms');
-        expect(smsError).toContain('link from your message');
-        expect(smsError).not.toMatch(/email/i);
+    it('validates opaque token length (64 hex chars) and prefix strictly', () => {
+        const valid = GenerateOpaqueVerificationToken();
+        expect(IsWellFormedOpaqueVerificationToken(valid)).toBe(true);
+        expect(IsWellFormedOpaqueVerificationToken(`mj_rv_${'a'.repeat(63)}`)).toBe(false);
+        expect(IsWellFormedOpaqueVerificationToken(`mj_rv_${'a'.repeat(65)}`)).toBe(false);
+        expect(IsWellFormedOpaqueVerificationToken(`other_${'a'.repeat(64)}`)).toBe(false);
+        expect(IsWellFormedOpaqueVerificationToken(GenerateVerificationToken(SESSION_ID))).toBe(false);
     });
 
-    it('generates and validates 256-bit opaque verification tokens', () => {
-        const token = GenerateOpaqueVerificationToken();
-        expect(IsWellFormedOpaqueVerificationToken(token)).toBe(true);
-        expect(IsWellFormedOpaqueVerificationToken('mj_rv_short')).toBe(false);
-        expect(IsWellFormedOpaqueVerificationToken('other_prefix_' + 'a'.repeat(64))).toBe(false);
+    it('computes keyed DestinationHash distinct from raw phone and unkeyed SHA-256 and sensitive to key rotation', () => {
+        const h1 = HashVerificationDestination('+15551234567', HMAC_SECRET);
+        const h2 = HashVerificationDestination('+15551234567', 'rotated-server-hmac-secret-key-32bytes');
+        const unkeyed = HashVerificationToken('+15551234567');
+        expect(h1).not.toContain('5551234567');
+        expect(h1).not.toBe(unkeyed);
+        expect(h1).not.toBe(h2);
+    });
+
+    it('falls back to policy defaults in ResolveIdentityVerificationPolicy when numeric fields are non-finite', () => {
+        const resolved = ResolveIdentityVerificationPolicy([
+            { linkTtlMinutes: Number.NaN, maxSendsPerSession: Number.POSITIVE_INFINITY, maxCodeAttempts: Number.NEGATIVE_INFINITY },
+        ]);
+        expect(resolved.linkTtlMinutes).toBe(30);
+        expect(resolved.maxSendsPerSession).toBe(3);
+        expect(resolved.maxCodeAttempts).toBe(5);
+    });
+
+    it('blanks email and validates 4-digit PhoneLast4 in ReadIdentityVerificationState for SMS records', () => {
+        const badEmailSmsConfig = JSON.stringify({
+            identityVerification: {
+                SendCount: 1,
+                Verified: {
+                    Email: 'leaked@victim.example',
+                    Name: 'Pat',
+                    VerifiedAt: '2030-01-01T00:00:00.000Z',
+                    Method: 'code',
+                    Channel: 'sms',
+                    PhoneLast4: '4567',
+                },
+            },
+        });
+        const parsed = ReadIdentityVerificationState(badEmailSmsConfig, ReadIdentityVerificationPolicyLayer);
+        expect(parsed.Verified).toMatchObject({ Email: '', Channel: 'sms', PhoneLast4: '4567' });
+
+        for (const badLast4 of ['123', '12345', '+15551234567', undefined]) {
+            const invalidLast4Config = JSON.stringify({
+                identityVerification: {
+                    SendCount: 1,
+                    Verified: {
+                        Email: '',
+                        Name: 'Pat',
+                        VerifiedAt: '2030-01-01T00:00:00.000Z',
+                        Method: 'code',
+                        Channel: 'sms',
+                        ...(badLast4 !== undefined ? { PhoneLast4: badLast4 } : {}),
+                    },
+                },
+            });
+            expect(ReadIdentityVerificationState(invalidLast4Config, ReadIdentityVerificationPolicyLayer).Verified).toBeUndefined();
+        }
     });
 });
 
-describe('RealtimeSessionVerificationWorkflow — SMS channel, pluggable ChallengeStore & core session binding', () => {
+describe('InMemoryVerificationChallengeStore conformance suite', () => {
+    it('passes every VerificationChallengeStore contract invariant', async () => {
+        const report = await RunVerificationChallengeStoreConformanceSuite(() => new InMemoryVerificationChallengeStore());
+        expect(report.Passed).toBeGreaterThanOrEqual(7);
+        expect(report.Checks.every((c) => c.Passed)).toBe(true);
+    });
+});
+
+describe('RealtimeSessionVerificationWorkflow — SMS channel & VerificationChallengeStore', () => {
     let nowMs: number;
-    let store: InMemoryChallengeStore;
+    let store: InMemoryVerificationChallengeStore;
     let sentSms: OutboundSms[];
     let sentEmails: OutboundEmail[];
     let published: Array<{ Routing: { AgentSessionID: string; OwnerUserID: string; ScopeKey: string | null }; Payload: IdentityVerifiedEventPayload }>;
     let audits: VerificationAuditEntry[];
-    let loadSessionUsers: string[];
-    let smsResult: { Success: boolean; ErrorMessage?: string } | Error;
-    let sessionSnapshot: SessionSnapshot;
-    let authorizeScopeFn: ((scopeKey: string, caller: PrincipalCaller) => Promise<boolean>) | undefined;
+    let smsNextResult: { Success: boolean; ErrorMessage?: string } | Error;
+    let emailNextResult: { Success: boolean; ErrorMessage?: string } | Error;
+    let sessionSnapshot: SessionSnapshot | null;
+    let mutateFailCount: number;
+    let mutateDelayMs: number;
+    let authorizeScopeFn: VerificationPorts['AuthorizeScope'];
+    let settingsOverride: Partial<VerificationSettings>;
+    let omitSendSms: boolean;
+    let recordedReserves: ReserveChallengeInput[];
     let workflow: RealtimeSessionVerificationWorkflow;
-    let servers: Array<{ Close: () => Promise<void> }>;
-
-    const settings: VerificationSettings = {
-        Enabled: true,
-        CodeHashKey: HMAC_SECRET,
-        PolicyDefaults: { linkTtlMinutes: 10, maxCodeAttempts: 3, unverifiedMaxSeconds: 600, verifiedMaxSeconds: 3600 },
-        PublicBaseUrl: 'https://api.example.com',
-        RateLimits: {
-            SendWindowMs: 3_600_000,
-            PerIpSends: 10,
-            PerEmailDomainSends: 30,
-            PerEmailSends: 3,
-            CodeAttemptWindowMs: 600_000,
-            PerSessionCodeAttempts: 10,
-        },
-    };
+    const servers: Array<{ Close: () => Promise<void> }> = [];
 
     function buildWorkflow(): RealtimeSessionVerificationWorkflow {
+        const settings: VerificationSettings = {
+            Enabled: true,
+            EmailEnabled: true,
+            SmsEnabled: true,
+            CodeHashKey: HMAC_SECRET,
+            PolicyDefaults: { linkTtlMinutes: 15, maxCodeAttempts: 3, maxSendsPerSession: 5, verifiedMaxSeconds: 3600 },
+            PublicBaseUrl: 'https://api.example.com',
+            RateLimits: {
+                SendWindowMs: 3_600_000,
+                PerIpSends: 50,
+                PerEmailDomainSends: 50,
+                PerEmailSends: 20,
+                CodeAttemptWindowMs: 600_000,
+                PerSessionCodeAttempts: 50,
+            },
+            ...settingsOverride,
+        };
+        const wrappedStore: InMemoryVerificationChallengeStore = store;
+        const origReserve = wrappedStore.ReserveChallenge.bind(wrappedStore);
+        wrappedStore.ReserveChallenge = async (input: ReserveChallengeInput) => {
+            recordedReserves.push(input);
+            return origReserve(input);
+        };
         const ports: VerificationPorts = {
             GetSettings: () => settings,
             Now: () => nowMs,
-            LoadSession: async (id, caller) => {
-                if (caller.Kind === 'principal') {
-                    loadSessionUsers.push(caller.ContextUser.ID);
+            LoadSession: async (id) => (sessionSnapshot && id.toLowerCase() === sessionSnapshot.AgentSessionID.toLowerCase() ? { ...sessionSnapshot } : null),
+            MutateSessionConfig: async <T>(id: string, _caller: unknown, mutate: ConfigMutation<T>) => {
+                if (!sessionSnapshot || id.toLowerCase() !== sessionSnapshot.AgentSessionID.toLowerCase()) {
+                    return { Persisted: false, ErrorMessage: `Session ${id} could not be read.` };
                 }
-                return id === SESSION_ID ? { ...sessionSnapshot } : null;
-            },
-            MutateSessionConfig: async <T,>(id: string, _caller: unknown, mutate: ConfigMutation<T>) => {
-                if (id !== SESSION_ID) {
-                    return { Persisted: false, ErrorMessage: 'Session not found' };
+                const loaded = { ...sessionSnapshot };
+                if (mutateDelayMs > 0) {
+                    await new Promise((resolve) => setTimeout(resolve, mutateDelayMs));
                 }
-                const current = { ...sessionSnapshot };
-                const { NextConfigRaw, Outcome } = mutate(current);
-                if (NextConfigRaw !== null) {
-                    sessionSnapshot = { ...sessionSnapshot, ConfigRaw: NextConfigRaw };
-                    return { Session: sessionSnapshot, Outcome, Persisted: true };
+                const { NextConfigRaw, Outcome } = mutate(loaded);
+                if (NextConfigRaw === null) {
+                    return { Session: loaded, Outcome, Persisted: false };
                 }
-                return { Session: current, Outcome, Persisted: false };
+                if (mutateFailCount > 0) {
+                    mutateFailCount -= 1;
+                    return { Session: loaded, Outcome, Persisted: false, ErrorMessage: `Transient save failure on ${id}` };
+                }
+                sessionSnapshot = { ...sessionSnapshot, ConfigRaw: NextConfigRaw };
+                return { Session: { ...sessionSnapshot }, Outcome, Persisted: true };
             },
             SendEmail: async (email) => {
-                sentEmails.push(email);
-                return { Success: true };
-            },
-            SendSms: async (sms) => {
-                sentSms.push(sms);
-                if (smsResult instanceof Error) {
-                    throw smsResult;
+                if (emailNextResult instanceof Error) {
+                    throw emailNextResult;
                 }
-                return smsResult;
+                if (emailNextResult.Success) {
+                    sentEmails.push(email);
+                }
+                return emailNextResult;
             },
-            ChallengeStore: store,
-            ...(authorizeScopeFn ? { AuthorizeScope: authorizeScopeFn } : {}),
+            ...(omitSendSms
+                ? {}
+                : {
+                      SendSms: async (sms: OutboundSms) => {
+                          if (smsNextResult instanceof Error) {
+                              throw smsNextResult;
+                          }
+                          if (smsNextResult.Success) {
+                              sentSms.push(sms);
+                          }
+                          return smsNextResult;
+                      },
+                  }),
+            ChallengeStore: wrappedStore,
+            AuthorizeScope: authorizeScopeFn,
             PublishVerified: (routing, payload) => {
                 published.push({ Routing: routing, Payload: payload });
                 return { Success: true };
@@ -388,20 +300,24 @@ describe('RealtimeSessionVerificationWorkflow — SMS channel, pluggable Challen
     }
 
     beforeEach(() => {
-        nowMs = 1_700_000_000_000;
-        store = new InMemoryChallengeStore();
+        nowMs = Date.parse('2030-01-01T12:00:00.000Z');
+        store = new InMemoryVerificationChallengeStore();
         sentSms = [];
         sentEmails = [];
         published = [];
         audits = [];
-        loadSessionUsers = [];
-        smsResult = { Success: true };
-        authorizeScopeFn = undefined;
-        servers = [];
+        smsNextResult = { Success: true };
+        emailNextResult = { Success: true };
+        mutateFailCount = 0;
+        mutateDelayMs = 0;
+        omitSendSms = false;
+        recordedReserves = [];
+        settingsOverride = {};
+        authorizeScopeFn = async () => true;
         sessionSnapshot = {
             AgentSessionID: SESSION_ID,
             OwnerUserID: OWNER_USER_ID,
-            ConversationExternalID: null,
+            ConversationExternalID: 'conv-scope-1',
             ConversationReadable: true,
             Status: 'Active',
             ConfigRaw: JSON.stringify({ maxSessionDeadlineIso: new Date(nowMs + 600_000).toISOString() }),
@@ -419,70 +335,7 @@ describe('RealtimeSessionVerificationWorkflow — SMS channel, pluggable Challen
         }
     });
 
-    it('rejects unbounded quota buckets (WindowMs <= 0) and NaN ResendCooldownMs', async () => {
-        const res = await workflow.RequestChallengeVerification(
-            {
-                ScopeKey: 'tenantA:person1:ix1',
-                Channel: 'sms',
-                Destination: '+15551234567',
-                Name: 'Pat',
-                QuotaBuckets: [{ Key: 'tenantA:dest', Limit: 5, WindowMs: 0 }],
-            },
-            makeCaller(),
-        );
-        expect(res.Success).toBe(false);
-        expect(res.ErrorCode).toBe('invalid_input');
-
-        const nanCooldown = await workflow.RequestChallengeVerification(
-            {
-                ScopeKey: 'tenantA:person1:ix1',
-                Channel: 'sms',
-                Destination: '+15551234567',
-                Name: 'Pat',
-                ResendCooldownMs: Number.NaN,
-            },
-            makeCaller(),
-        );
-        expect(nanCooldown.Success).toBe(false);
-        expect(nanCooldown.ErrorCode).toBe('invalid_input');
-        expect(store.Challenges).toHaveLength(0);
-    });
-
-    it('B1: SMS verification NEVER emits an unproven email as VerifiedEmail even if an extra Email field is smuggled in', async () => {
-        const smuggled = {
-            ScopeKey: 'tenantA:person1:b1',
-            Channel: 'sms' as const,
-            Destination: '+15551234567',
-            Name: 'Pat',
-            Email: 'ceo@victim.com',
-            AgentSessionID: SESSION_ID,
-        } as RequestChallengeVerificationInput;
-
-        const req = await workflow.RequestChallengeVerification(smuggled, makeCaller(OWNER_USER_ID));
-        expect(req.Success).toBe(true);
-        const code = sentSms[0].Body.match(/\b(\d{6})\b/)![1];
-
-        const redeemed = await workflow.SubmitChallengeCode(
-            { ScopeKey: 'tenantA:person1:b1', Code: code },
-            makeCaller(OWNER_USER_ID),
-        );
-        expect(redeemed.Success).toBe(true);
-        expect(redeemed.VerifiedEmail).toBeUndefined();
-        expect(redeemed.VerifiedPhoneLast4).toBe('4567');
-
-        expect(published).toHaveLength(1);
-        expect(published[0].Payload.VerifiedEmail).toBe('');
-        expect(published[0].Payload.Channel).toBe('sms');
-        expect(published[0].Payload.VerifiedPhoneLast4).toBe('4567');
-        expect(JSON.stringify(published[0].Payload)).not.toContain('ceo@victim.com');
-        expect(IsIdentityVerifiedEventPayload(published[0].Payload)).toBe(true);
-
-        const sessionState = ReadIdentityVerificationState(sessionSnapshot.ConfigRaw, ReadIdentityVerificationPolicyLayer);
-        expect(sessionState.Verified?.Email).toBe('');
-        expect(sessionState.Verified?.PhoneLast4).toBe('4567');
-    });
-
-    it('Major #1: routes opaque store-backed SMS links end-to-end through shipped CreateVerifyLinkRouter -> RedeemLink', async () => {
+    async function mountVerifyRouter(): Promise<string> {
         const app = express();
         app.use(
             '/realtime/verify',
@@ -497,294 +350,739 @@ describe('RealtimeSessionVerificationWorkflow — SMS channel, pluggable Challen
         if (!addr || typeof addr === 'string') {
             throw new Error('Failed to bind ephemeral port');
         }
-        servers.push({
-            Close: () => new Promise<void>((resolve, reject) => srv.close((err) => (err ? reject(err) : resolve()))),
-        });
-        const baseUrl = `http://127.0.0.1:${addr.port}`;
+        servers.push({ Close: () => new Promise<void>((resolve, reject) => srv.close((err) => (err ? reject(err) : resolve()))) });
+        return `http://127.0.0.1:${addr.port}`;
+    }
 
+    it('recovers cleanly on code retry when first bound-session MutateSessionConfig fails transiently', async () => {
         const req = await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:recover-code', Channel: 'sms', Destination: '+15551234567', Name: 'Pat', AgentSessionID: SESSION_ID },
+            makeCaller(),
+        );
+        expect(req.Success).toBe(true);
+        const code = sentSms[0].Body.match(/\b(\d{6})\b/)![1];
+
+        mutateFailCount = 1;
+        const logSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => undefined);
+        try {
+            const first = await workflow.SubmitChallengeCode({ ScopeKey: 'scope:recover-code', Code: code }, makeCaller());
+            expect(first).toMatchObject({ Success: false, ErrorCode: 'persist_failed' });
+            // Internal session UUID error log must NOT be mangled by phone redaction.
+            const logged = logSpy.mock.calls.flat().map(String).join('\n');
+            expect(logged).toContain(SESSION_ID);
+            expect(logged).not.toContain('[redacted-phone]');
+        } finally {
+            logSpy.mockRestore();
+        }
+
+        // Before session write succeeds, GetChallengeStatus must NOT claim verified and session stays unverified.
+        const midStatus = await workflow.GetChallengeStatus({ ScopeKey: 'scope:recover-code' }, makeCaller());
+        expect(midStatus.VerificationState).not.toBe('verified');
+        expect((await workflow.GetStatus({ AgentSessionID: SESSION_ID }, makeCaller())).VerificationState).toBe('unverified');
+
+        // Retrying the exact same code completes session verification cleanly.
+        const second = await workflow.SubmitChallengeCode({ ScopeKey: 'scope:recover-code', Code: code }, makeCaller());
+        expect(second).toMatchObject({ Success: true, VerificationState: 'verified', Channel: 'sms', VerifiedPhoneLast4: '4567' });
+        expect(second.VerifiedEmail).toBeUndefined();
+        expect(published).toHaveLength(1);
+        expect(audits).toHaveLength(1);
+        expect((await workflow.GetStatus({ AgentSessionID: SESSION_ID }, makeCaller())).VerificationState).toBe('verified');
+        expect((await workflow.GetChallengeStatus({ ScopeKey: 'scope:recover-code' }, makeCaller())).VerificationState).toBe('verified');
+
+        // Third submission returns already_verified without a second event or audit row.
+        const third = await workflow.SubmitChallengeCode({ ScopeKey: 'scope:recover-code', Code: code }, makeCaller());
+        expect(third).toMatchObject({ Success: true, VerificationState: 'verified' });
+        expect(third.VerifiedEmail).toBeUndefined();
+        expect(published).toHaveLength(1);
+        expect(audits).toHaveLength(1);
+    });
+
+    it('recovers cleanly on link retry (500 -> 200 -> 410) with channel-neutral pages for opaque tokens on both SMS and email', async () => {
+        const baseUrl = await mountVerifyRouter();
+
+        // 1. SMS opaque link with transient session save failure
+        const smsReq = await workflow.RequestChallengeVerification(
             {
-                ScopeKey: 'tenantA:person1:http-link',
+                ScopeKey: 'scope:recover-link',
                 Channel: 'sms',
                 Destination: '+15551112222',
                 Name: 'Pat',
                 AgentSessionID: SESSION_ID,
                 PublicBaseUrl: baseUrl,
-                VerifyLinkPath: '/realtime/verify',
             },
-            makeCaller(OWNER_USER_ID),
+            makeCaller(),
+        );
+        expect(smsReq.Success).toBe(true);
+        const smsToken = sentSms[0].Body.match(/\/realtime\/verify\/(mj_rv_[0-9a-f]{64})/)![1];
+
+        const getSms = await fetch(`${baseUrl}/realtime/verify/${smsToken}`);
+        expect(getSms.status).toBe(200);
+        const getSmsHtml = await getSms.text();
+        expect(getSmsHtml).toContain('Confirm your identity');
+        expect(getSmsHtml.toLowerCase()).not.toContain('email');
+
+        mutateFailCount = 1;
+        const post1 = await fetch(`${baseUrl}/realtime/verify`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ token: smsToken }).toString(),
+        });
+        expect(post1.status).toBe(500);
+        const post1Html = await post1.text();
+        expect(post1Html).toContain('from your message');
+        expect(post1Html.toLowerCase()).not.toContain('email');
+
+        const post2 = await fetch(`${baseUrl}/realtime/verify`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ token: smsToken }).toString(),
+        });
+        expect(post2.status).toBe(200);
+        expect(published).toHaveLength(1);
+        expect(audits).toHaveLength(1);
+
+        const post3 = await fetch(`${baseUrl}/realtime/verify`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ token: smsToken }).toString(),
+        });
+        expect(post3.status).toBe(410);
+
+        // 2. Opaque token issued on the EMAIL channel also gets neutral wording (never mislabelled)
+        const emailReq = await workflow.RequestChallengeVerification(
+            {
+                ScopeKey: 'scope:opaque-email',
+                Channel: 'email',
+                Destination: 'pat@corp.example',
+                Name: 'Pat',
+                PublicBaseUrl: baseUrl,
+            },
+            makeCaller(),
+        );
+        expect(emailReq.Success).toBe(true);
+        const emailToken = sentEmails[0].Text.match(/\/realtime\/verify\/(mj_rv_[0-9a-f]{64})/)![1];
+        const getOpaqueEmail = await fetch(`${baseUrl}/realtime/verify/${emailToken}`);
+        expect(getOpaqueEmail.status).toBe(200);
+        expect(await getOpaqueEmail.text()).toContain('Confirm your identity');
+
+        // 3. Legacy session-bound email token stays byte-identical email copy
+        const legacyToken = GenerateVerificationToken(SESSION_ID);
+        const getLegacy = await fetch(`${baseUrl}/realtime/verify/${legacyToken}`);
+        expect(getLegacy.status).toBe(200);
+        expect(await getLegacy.text()).toBe(BuildVerifyConfirmHtml(legacyToken, '/realtime/verify', 'email'));
+    });
+
+    it('bounds recovery to ExpiresAt and counts wrong codes during recovery up to terminal void', async () => {
+        const req = await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:rec-lock', Channel: 'sms', Destination: '+15551234567', Name: 'Pat', AgentSessionID: SESSION_ID },
+            makeCaller(),
         );
         expect(req.Success).toBe(true);
+        const code = sentSms[0].Body.match(/\b(\d{6})\b/)![1];
         const token = sentSms[0].Body.match(/\/realtime\/verify\/(mj_rv_[0-9a-f]{64})/)![1];
 
-        // 1. GET confirmation page is side-effect-free
-        const getRes = await fetch(`${baseUrl}/realtime/verify/${token}`);
-        expect(getRes.status).toBe(200);
-        expect(published).toHaveLength(0);
+        mutateFailCount = 1;
+        expect((await workflow.SubmitChallengeCode({ ScopeKey: 'scope:rec-lock', Code: code }, makeCaller())).ErrorCode).toBe('persist_failed');
 
-        // 2. POST redeems through workflow.RedeemLink -> ChallengeStore + flips bound session
-        const postRes = await fetch(`${baseUrl}/realtime/verify`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: new URLSearchParams({ token }).toString(),
-        });
-        expect(postRes.status).toBe(200);
-        expect(published).toHaveLength(1);
-        expect(published[0].Payload.Method).toBe('link');
-        expect(published[0].Payload.Channel).toBe('sms');
-        expect(published[0].Payload.VerifiedPhoneLast4).toBe('2222');
+        // Wrong codes during recovery count against MaxCodeAttempts (3) and terminally void the challenge.
+        expect((await workflow.SubmitChallengeCode({ ScopeKey: 'scope:rec-lock', Code: '000000' }, makeCaller())).ErrorCode).toBe('invalid_code');
+        expect((await workflow.SubmitChallengeCode({ ScopeKey: 'scope:rec-lock', Code: '000000' }, makeCaller())).ErrorCode).toBe('invalid_code');
+        expect((await workflow.SubmitChallengeCode({ ScopeKey: 'scope:rec-lock', Code: '000000' }, makeCaller())).ErrorCode).toBe('attempts_exhausted');
 
-        // 3. Replay returns uniform 410
-        const replayRes = await fetch(`${baseUrl}/realtime/verify`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: new URLSearchParams({ token }).toString(),
-        });
-        expect(replayRes.status).toBe(410);
-    });
+        // Both the code and the link are now dead and the session remains unverified.
+        expect((await workflow.RedeemLink(token, { Kind: 'link' })).ErrorCode).toBe('invalid_link');
+        expect((await workflow.GetStatus({ AgentSessionID: SESSION_ID }, makeCaller())).VerificationState).toBe('unverified');
 
-    it('Major #2: enforces AuthorizeScope before touching ChallengeStore on request, submit, and status', async () => {
-        authorizeScopeFn = async (scope, caller) => scope.startsWith('allowed:') && caller.ContextUser.ID === OWNER_USER_ID;
-        workflow = buildWorkflow();
-
-        const rReq = await workflow.RequestChallengeVerification(
-            { ScopeKey: 'forbidden:scope', Channel: 'sms', Destination: '+15551234567', Name: 'Pat' },
-            makeCaller(OTHER_USER_ID),
-        );
-        expect(rReq.Success).toBe(false);
-        expect(rReq.ErrorCode).toBe('session_not_found');
-        expect(store.Challenges).toHaveLength(0);
-
-        const rSub = await workflow.SubmitChallengeCode(
-            { ScopeKey: 'forbidden:scope', Code: '123456' },
-            makeCaller(OTHER_USER_ID),
-        );
-        expect(rSub.Success).toBe(false);
-        expect(rSub.ErrorCode).toBe('session_not_found');
-
-        const rStat = await workflow.GetChallengeStatus({ ScopeKey: 'forbidden:scope' }, makeCaller(OTHER_USER_ID));
-        expect(rStat.Success).toBe(false);
-        expect(rStat.ErrorCode).toBe('session_not_found');
-    });
-
-    it('Major #3: enforces built-in default SMS per-destination anti-pumping limit when QuotaBuckets is empty', async () => {
-        for (let i = 1; i <= 5; i += 1) {
-            const res = await workflow.RequestChallengeVerification(
-                { ScopeKey: `tenantA:pumping:${i}`, Channel: 'sms', Destination: '+15559998888', Name: 'Pat', QuotaBuckets: [] },
-                makeCaller(),
-            );
-            expect(res.Success).toBe(true);
-        }
-        const sixth = await workflow.RequestChallengeVerification(
-            { ScopeKey: 'tenantA:pumping:6', Channel: 'sms', Destination: '+15559998888', Name: 'Pat', QuotaBuckets: [] },
+        // Separate scope: recovery expires at ExpiresAtMs.
+        const reqExp = await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:rec-exp', Channel: 'sms', Destination: '+15551234568', Name: 'Pat', AgentSessionID: SESSION_ID, TtlMinutes: 5 },
             makeCaller(),
         );
-        expect(sixth.Success).toBe(false);
-        expect(sixth.ErrorCode).toBe('rate_limited');
-        expect(sentSms).toHaveLength(5);
+        expect(reqExp.Success).toBe(true);
+        const expCode = sentSms[1].Body.match(/\b(\d{6})\b/)![1];
+        mutateFailCount = 1;
+        expect((await workflow.SubmitChallengeCode({ ScopeKey: 'scope:rec-exp', Code: expCode }, makeCaller())).ErrorCode).toBe('persist_failed');
+        nowMs += 5 * 60_000;
+        expect((await workflow.SubmitChallengeCode({ ScopeKey: 'scope:rec-exp', Code: expCode }, makeCaller())).ErrorCode).toBe('code_expired');
     });
 
-    it('Major #3b: ignores caller-supplied DestinationHash so rotating hashes cannot bypass the default SMS bucket', async () => {
-        for (let i = 1; i <= 5; i += 1) {
-            const smuggled = {
-                ScopeKey: `tenantA:rotating:${i}`,
-                Channel: 'sms' as const,
-                Destination: '+15557776666',
-                Name: 'Pat',
-                DestinationHash: `caller-spoofed-hash-${i}`,
-                QuotaBuckets: [],
-            } as RequestChallengeVerificationInput;
-            const res = await workflow.RequestChallengeVerification(smuggled, makeCaller());
-            expect(res.Success).toBe(true);
-        }
-        // All 5 sends must share ONE server-computed bucket key, so a 6th with yet another spoofed hash is rate-limited
-        const sixthSmuggled = {
-            ScopeKey: 'tenantA:rotating:6',
-            Channel: 'sms' as const,
-            Destination: '+15557776666',
-            Name: 'Pat',
-            DestinationHash: 'caller-spoofed-hash-6',
-            QuotaBuckets: [],
-        } as RequestChallengeVerificationInput;
-        const sixth = await workflow.RequestChallengeVerification(sixthSmuggled, makeCaller());
-        expect(sixth.Success).toBe(false);
-        expect(sixth.ErrorCode).toBe('rate_limited');
-        const destBuckets = [...store.QuotaHistory.keys()].filter((k) => k.startsWith('sms-dest:'));
-        expect(destBuckets).toHaveLength(1);
-        expect(destBuckets[0]).not.toContain('caller-spoofed-hash');
-    });
-
-    it('Major #4: catches store throws cleanly (returns persist_failed and never rolls back after send)', async () => {
-        // ReserveChallenge throws
-        const reserveSpy = store.ReserveChallenge.bind(store);
-        store.ReserveChallenge = async () => {
-            throw new Error('DB timeout for +15551234567');
-        };
-        const r1 = await workflow.RequestChallengeVerification(
-            { ScopeKey: 's1', Channel: 'sms', Destination: '+15551234567', Name: 'Pat' },
-            makeCaller(),
-        );
-        expect(r1.Success).toBe(false);
-        expect(r1.ErrorCode).toBe('persist_failed');
-        expect(r1.Message).not.toContain('5551234567');
-        store.ReserveChallenge = reserveSpy;
-
-        // ConfirmChallengeDelivered throws after SMS sent -> persist_failed, NO rollback
-        const confirmSpy = store.ConfirmChallengeDelivered.bind(store);
-        store.ConfirmChallengeDelivered = async () => {
-            throw new Error('Confirm write failed');
-        };
-        const r2 = await workflow.RequestChallengeVerification(
-            { ScopeKey: 's2', Channel: 'sms', Destination: '+15551234567', Name: 'Pat' },
-            makeCaller(),
-        );
-        expect(r2.Success).toBe(false);
-        expect(r2.ErrorCode).toBe('persist_failed');
-        expect(store.RollbackCalls).toBe(0);
-        store.ConfirmChallengeDelivered = confirmSpy;
-
-        // RedeemCodeAtomically throws
-        store.RedeemCodeAtomically = async () => {
-            throw new Error('Redeem deadlock');
-        };
-        const r3 = await workflow.SubmitChallengeCode({ ScopeKey: 's2', Code: '123456' }, makeCaller());
-        expect(r3.Success).toBe(false);
-        expect(r3.ErrorCode).toBe('persist_failed');
-
-        // RedeemTokenAtomically throws
-        store.RedeemTokenAtomically = async () => {
-            throw new Error('Token query timeout');
-        };
-        const r4 = await workflow.RedeemChallengeLink(GenerateOpaqueVerificationToken(), { Kind: 'link' });
-        expect(r4.Success).toBe(false);
-        expect(r4.ErrorCode).toBe('persist_failed');
-
-        // GetChallengeStatus throws
-        store.GetChallengeStatus = async () => {
-            throw new Error('Status query timeout');
-        };
-        const r5 = await workflow.GetChallengeStatus({ ScopeKey: 's2' }, makeCaller());
-        expect(r5.Success).toBe(false);
-        expect(r5.ErrorCode).toBe('persist_failed');
-    });
-
-    it('Major #5: updates bound session Config.identityVerification and extends maxSessionDeadlineIso so GetStatus sees verified', async () => {
-        const expectedExtendedIso = new Date(nowMs + 3600_000).toISOString();
-
+    it('provides at-least-once publish and exactly-once audit when MarkChallengeSessionApplied throws after Config write', async () => {
         const req = await workflow.RequestChallengeVerification(
-            {
-                ScopeKey: 'tenantA:person1:session-flip',
-                Channel: 'sms',
-                Destination: '+1 (555) 123-4567',
-                Name: 'Pat',
-                AgentSessionID: SESSION_ID,
-            },
-            makeCaller(OWNER_USER_ID),
+            { ScopeKey: 'scope:crash-mark', Channel: 'sms', Destination: '+15552221111', Name: 'Pat', AgentSessionID: SESSION_ID },
+            makeCaller(),
         );
         expect(req.Success).toBe(true);
         const code = sentSms[0].Body.match(/\b(\d{6})\b/)![1];
 
-        const redeemed = await workflow.SubmitChallengeCode(
-            { ScopeKey: 'tenantA:person1:session-flip', Code: code },
-            makeCaller(OWNER_USER_ID),
-        );
-        expect(redeemed.Success).toBe(true);
-        expect(redeemed.MaxSessionDeadlineIso).toBe(expectedExtendedIso);
-        expect(published[0].Payload.MaxSessionDeadlineIso).toBe(expectedExtendedIso);
-        expect(audits[0].MaxSessionDeadlineIso).toBe(expectedExtendedIso);
+        const origMark = store.MarkChallengeSessionApplied.bind(store);
+        let failOnce = true;
+        store.MarkChallengeSessionApplied = async (cid, sk, ts) => {
+            if (failOnce) {
+                failOnce = false;
+                throw new Error('store mark timeout');
+            }
+            return origMark(cid, sk, ts);
+        };
 
-        // Session Config must now hold Verified + extended deadline
-        const parsedConfig = JSON.parse(sessionSnapshot.ConfigRaw ?? '{}') as Record<string, unknown>;
-        expect(parsedConfig['maxSessionDeadlineIso']).toBe(expectedExtendedIso);
+        const r1 = await workflow.SubmitChallengeCode({ ScopeKey: 'scope:crash-mark', Code: code }, makeCaller());
+        expect(r1.Success).toBe(true);
+        expect(published).toHaveLength(1);
+        expect(audits).toHaveLength(1);
 
-        // Built-in GetStatus must immediately see the session as verified!
-        const status = await workflow.GetStatus({ AgentSessionID: SESSION_ID }, makeCaller(OWNER_USER_ID));
-        expect(status.Success).toBe(true);
-        expect(status.VerificationState).toBe('verified');
-        expect(status.Channel).toBe('sms');
-        expect(status.VerifiedPhoneLast4).toBe('4567');
+        // Because MarkChallengeSessionApplied threw on attempt 1, retry re-enters already_matched_this_challenge:
+        // publishes again (at-least-once), does NOT write a second audit row (exactly-once), and marks applied.
+        const r2 = await workflow.SubmitChallengeCode({ ScopeKey: 'scope:crash-mark', Code: code }, makeCaller());
+        expect(r2.Success).toBe(true);
+        expect(published).toHaveLength(2);
+        expect(audits).toHaveLength(1);
+        expect((await workflow.GetChallengeStatus({ ScopeKey: 'scope:crash-mark' }, makeCaller())).VerificationState).toBe('verified');
     });
 
-    it('authorizes AgentSessionID as the REQUESTING user at request time and refuses another user before sending SMS', async () => {
-        const refused = await workflow.RequestChallengeVerification(
-            {
-                ScopeKey: 'tenantA:person1:ix1',
-                Channel: 'sms',
-                Destination: '+15551234567',
-                Name: 'Pat',
-                AgentSessionID: SESSION_ID,
+    it('treats deleted and closed bound sessions as terminal (voids challenge, non-retryable refusal)', async () => {
+        // Deleted bound session
+        const rDel = await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:del', Channel: 'sms', Destination: '+15553334444', Name: 'Pat', AgentSessionID: SESSION_ID },
+            makeCaller(),
+        );
+        expect(rDel.Success).toBe(true);
+        const delCode = sentSms[0].Body.match(/\b(\d{6})\b/)![1];
+        const delToken = sentSms[0].Body.match(/\/realtime\/verify\/(mj_rv_[0-9a-f]{64})/)![1];
+        sessionSnapshot = null;
+
+        const delCodeRes = await workflow.SubmitChallengeCode({ ScopeKey: 'scope:del', Code: delCode }, makeCaller());
+        expect(delCodeRes).toMatchObject({ Success: false, ErrorCode: 'session_not_found' });
+        expect((await workflow.RedeemLink(delToken, { Kind: 'link' })).ErrorCode).toBe('invalid_link');
+        expect((await workflow.GetChallengeStatus({ ScopeKey: 'scope:del' }, makeCaller())).VerificationState).not.toBe('verified');
+
+        // Closed bound session
+        sessionSnapshot = {
+            AgentSessionID: SESSION_ID,
+            OwnerUserID: OWNER_USER_ID,
+            ConversationExternalID: 'conv-scope-1',
+            ConversationReadable: true,
+            Status: 'Active',
+            ConfigRaw: JSON.stringify({ maxSessionDeadlineIso: new Date(nowMs + 600_000).toISOString() }),
+            StartedAtMs: nowMs,
+        };
+        const rClosed = await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:closed', Channel: 'sms', Destination: '+15553334445', Name: 'Pat', AgentSessionID: SESSION_ID },
+            makeCaller(),
+        );
+        expect(rClosed.Success).toBe(true);
+        const closedToken = sentSms[1].Body.match(/\/realtime\/verify\/(mj_rv_[0-9a-f]{64})/)![1];
+        const closedCode = sentSms[1].Body.match(/\b(\d{6})\b/)![1];
+        sessionSnapshot.Status = 'Closed';
+
+        const closedLinkRes = await workflow.RedeemLink(closedToken, { Kind: 'link' });
+        expect(closedLinkRes).toMatchObject({ Success: false, ErrorCode: 'invalid_link' });
+        expect((await workflow.SubmitChallengeCode({ ScopeKey: 'scope:closed', Code: closedCode }, makeCaller())).ErrorCode).toBe('no_pending_verification');
+        expect((await workflow.GetChallengeStatus({ ScopeKey: 'scope:closed' }, makeCaller())).VerificationState).not.toBe('verified');
+    });
+
+    it('voids a bound SMS challenge (never overwriting or marking verified) when the session was already verified by built-in email flow', async () => {
+        // Issue two bound SMS challenges BEFORE the session is verified (one to redeem by code, one by link).
+        const smsReq1 = await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:other-code', Channel: 'sms', Destination: '+15554445551', Name: 'Other', AgentSessionID: SESSION_ID },
+            makeCaller(),
+        );
+        const smsReq2 = await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:other-link', Channel: 'sms', Destination: '+15554445552', Name: 'Other', AgentSessionID: SESSION_ID },
+            makeCaller(),
+        );
+        expect(smsReq1.Success && smsReq2.Success).toBe(true);
+        const smsCode = sentSms[0].Body.match(/\b(\d{6})\b/)![1];
+        const smsToken = sentSms[1].Body.match(/\/realtime\/verify\/(mj_rv_[0-9a-f]{64})/)![1];
+
+        // Now verify the session via the built-in email flow.
+        const emailReq = await workflow.RequestVerification(
+            { AgentSessionID: SESSION_ID, Name: 'Alice', Email: 'alice@corp.example' },
+            makeCaller(),
+        );
+        expect(emailReq.Success).toBe(true);
+        const emailCode = sentEmails[0].Text.match(/\b(\d{6})\b/)![1];
+        const emailVerified = await workflow.SubmitCode({ AgentSessionID: SESSION_ID, Code: emailCode }, makeCaller());
+        expect(emailVerified.Success).toBe(true);
+        expect(published).toHaveLength(1);
+
+        // Requesting another bound SMS challenge on an already-verified session refuses immediately without sending.
+        const smsAfterVerified = await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:after-verified', Channel: 'sms', Destination: '+15554445553', Name: 'Other', AgentSessionID: SESSION_ID },
+            makeCaller(),
+        );
+        expect(smsAfterVerified).toMatchObject({ Success: true, VerificationState: 'verified', VerifiedEmail: 'alice@corp.example' });
+        expect(sentSms).toHaveLength(2);
+
+        // Redeeming the earlier bound SMS challenge by code returns the session's email identity and voids the SMS challenge.
+        const byCode = await workflow.SubmitChallengeCode({ ScopeKey: 'scope:other-code', Code: smsCode }, makeCaller());
+        expect(byCode).toMatchObject({ Success: true, VerificationState: 'verified', VerifiedEmail: 'alice@corp.example' });
+        expect(byCode.VerifiedPhoneLast4).toBeUndefined();
+        expect((await workflow.GetChallengeStatus({ ScopeKey: 'scope:other-code' }, makeCaller())).VerificationState).not.toBe('verified');
+        expect((await workflow.SubmitChallengeCode({ ScopeKey: 'scope:other-code', Code: smsCode }, makeCaller())).ErrorCode).toBe('no_pending_verification');
+
+        // Redeeming the earlier bound SMS challenge by link returns invalid_link and voids it.
+        const byLink = await workflow.RedeemLink(smsToken, { Kind: 'link' });
+        expect(byLink).toMatchObject({ Success: false, ErrorCode: 'invalid_link' });
+        expect((await workflow.GetChallengeStatus({ ScopeKey: 'scope:other-link' }, makeCaller())).VerificationState).not.toBe('verified');
+        expect((await workflow.RedeemLink(smsToken, { Kind: 'link' })).ErrorCode).toBe('invalid_link');
+
+        // Session Verified identity is untouched (still Alice's email) and only 1 event was ever published.
+        const finalState = ReadIdentityVerificationState(sessionSnapshot?.ConfigRaw, ReadIdentityVerificationPolicyLayer);
+        expect(finalState.Verified?.Email).toBe('alice@corp.example');
+        expect(published).toHaveLength(1);
+    });
+
+    it('serializes bound-session redemption against concurrent built-in RequestVerification via withSessionLock', async () => {
+        const req = await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:lock-race', Channel: 'sms', Destination: '+15556667777', Name: 'Pat', AgentSessionID: SESSION_ID },
+            makeCaller(),
+        );
+        expect(req.Success).toBe(true);
+        const code = sentSms[0].Body.match(/\b(\d{6})\b/)![1];
+
+        mutateDelayMs = 25;
+        const redeemPromise = workflow.SubmitChallengeCode({ ScopeKey: 'scope:lock-race', Code: code }, makeCaller());
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        const concurrentEmailReq = workflow.RequestVerification(
+            { AgentSessionID: SESSION_ID, Name: 'Stale', Email: 'stale@corp.example' },
+            makeCaller(),
+        );
+
+        const [redeemResult, emailResult] = await Promise.all([redeemPromise, concurrentEmailReq]);
+        expect(redeemResult.Success).toBe(true);
+        expect(emailResult).toMatchObject({ Success: true, VerificationState: 'verified', Channel: 'sms', VerifiedPhoneLast4: '7777' });
+
+        const finalConfig = JSON.parse(sessionSnapshot?.ConfigRaw ?? '{}') as Record<string, unknown>;
+        const finalState = ReadIdentityVerificationState(sessionSnapshot?.ConfigRaw, ReadIdentityVerificationPolicyLayer);
+        expect(finalState.Verified).toMatchObject({ Email: '', Channel: 'sms', PhoneLast4: '7777' });
+        expect(finalState.Pending).toBeUndefined();
+        expect(finalConfig['maxSessionDeadlineIso']).toBe(new Date(nowMs + 3600_000).toISOString());
+    });
+
+    it('enforces in-process per-IP and per-destination floors without refunding failed sends, while skipping per-IP when ClientIp is absent and refunding store quota on rollback', async () => {
+        // 1. Store quota Limit=2 is refunded on RollbackChallenge so 2 failed sends + 3rd succeeding send works.
+        const rollbackBuckets = [{ Key: 'store-rb-bucket', Limit: 2, WindowMs: 3_600_000, Name: 'rb' }];
+        smsNextResult = { Success: false, ErrorMessage: 'carrier down +15559001111' };
+        expect((await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:rb-1', Channel: 'sms', Destination: '+15559001111', Name: 'Pat', QuotaBuckets: rollbackBuckets },
+            makeCaller(OWNER_USER_ID, null),
+        )).ErrorCode).toBe('sms_send_failed');
+        expect((await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:rb-2', Channel: 'sms', Destination: '+15559001111', Name: 'Pat', QuotaBuckets: rollbackBuckets },
+            makeCaller(OWNER_USER_ID, null),
+        )).ErrorCode).toBe('sms_send_failed');
+
+        smsNextResult = { Success: true };
+        const thirdSucceeds = await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:rb-3', Channel: 'sms', Destination: '+15559001111', Name: 'Pat', QuotaBuckets: rollbackBuckets },
+            makeCaller(OWNER_USER_ID, null),
+        );
+        expect(thirdSucceeds.Success).toBe(true);
+
+        // 2. In-process per-destination floor (5/hr) counts failed sends too and blocks the 6th attempt.
+        smsNextResult = { Success: false, ErrorMessage: 'carrier down' };
+        expect((await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:rb-4', Channel: 'sms', Destination: '+15559001111', Name: 'Pat' },
+            makeCaller(OWNER_USER_ID, null),
+        )).ErrorCode).toBe('sms_send_failed');
+        expect((await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:rb-5', Channel: 'sms', Destination: '+15559001111', Name: 'Pat' },
+            makeCaller(OWNER_USER_ID, null),
+        )).ErrorCode).toBe('sms_send_failed');
+        const sixthBlocked = await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:rb-6', Channel: 'sms', Destination: '+15559001111', Name: 'Pat' },
+            makeCaller(OWNER_USER_ID, null),
+        );
+        expect(sixthBlocked).toMatchObject({ Success: false, ErrorCode: 'rate_limited' });
+
+        // 3. Per-IP floor enforces when ClientIp is present and skips when ClientIp is absent.
+        settingsOverride = {
+            RateLimits: {
+                SendWindowMs: 3_600_000,
+                PerIpSends: 2,
+                PerEmailDomainSends: 50,
+                PerEmailSends: 20,
+                CodeAttemptWindowMs: 600_000,
+                PerSessionCodeAttempts: 50,
             },
+        };
+        workflow = buildWorkflow();
+        smsNextResult = { Success: true };
+
+        // Three server-side calls with NO ClientIp all succeed (not bucketed under 'undefined').
+        for (let i = 1; i <= 3; i++) {
+            const r = await workflow.RequestChallengeVerification(
+                { ScopeKey: `scope:noip-${i}`, Channel: 'sms', Destination: `+1555800000${i}`, Name: 'Pat' },
+                makeCaller(OWNER_USER_ID, null),
+            );
+            expect(r.Success).toBe(true);
+        }
+        // Two calls with an explicit ClientIp hit limit 2 on the 3rd.
+        expect((await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:ip-1', Channel: 'sms', Destination: '+15558100001', Name: 'Pat' },
+            makeCaller(OWNER_USER_ID, '198.51.100.5'),
+        )).Success).toBe(true);
+        expect((await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:ip-2', Channel: 'sms', Destination: '+15558100002', Name: 'Pat' },
+            makeCaller(OWNER_USER_ID, '198.51.100.5'),
+        )).Success).toBe(true);
+        expect((await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:ip-3', Channel: 'sms', Destination: '+15558100003', Name: 'Pat' },
+            makeCaller(OWNER_USER_ID, '198.51.100.5'),
+        )).ErrorCode).toBe('rate_limited');
+    });
+
+    it('always prepends built-in SMS per-destination bucket (1-hour window) additively alongside caller QuotaBuckets and forwards ResendCooldownMs', async () => {
+        const res = await workflow.RequestChallengeVerification(
+            {
+                ScopeKey: 'scope:additive',
+                Channel: 'sms',
+                Destination: '+15557001234',
+                Name: 'Pat',
+                ResendCooldownMs: 30_000,
+                QuotaBuckets: [{ Key: 'custom:tenantA', Limit: 100, WindowMs: 60_000, Name: 'tenant_custom' }],
+            },
+            makeCaller(),
+        );
+        expect(res.Success).toBe(true);
+        expect(recordedReserves).toHaveLength(1);
+        const reserve = recordedReserves[0];
+        expect(reserve.ResendCooldownMs).toBe(30_000);
+        expect(reserve.ExpiresAtMs).toBe(nowMs + 15 * 60_000);
+        expect(reserve.DestinationHash).toBe(HashVerificationDestination('+15557001234', HMAC_SECRET));
+        expect(reserve.QuotaBuckets).toHaveLength(2);
+        expect(DEFAULT_SMS_DESTINATION_QUOTA_WINDOW_MS).toBe(3_600_000);
+        expect(reserve.QuotaBuckets[0]).toMatchObject({
+            Key: `sms-dest:${HashVerificationDestination('+15557001234', HMAC_SECRET)}`,
+            Limit: 5,
+            WindowMs: 3_600_000,
+        });
+        expect(reserve.QuotaBuckets[1]).toMatchObject({ Key: 'custom:tenantA', Limit: 100, WindowMs: 60_000 });
+    });
+
+    it('retries ConfirmChallengeDelivered once and still returns pending (without rolling back) if both confirm attempts throw', async () => {
+        let confirmCalls = 0;
+        const origConfirm = store.ConfirmChallengeDelivered.bind(store);
+        store.ConfirmChallengeDelivered = async (cid, sk, ts) => {
+            confirmCalls += 1;
+            if (confirmCalls === 1) {
+                throw new Error('transient confirm fault');
+            }
+            return origConfirm(cid, sk, ts);
+        };
+        const rRetryOk = await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:confirm-retry', Channel: 'sms', Destination: '+15556110001', Name: 'Pat' },
+            makeCaller(),
+        );
+        expect(rRetryOk).toMatchObject({ Success: true, VerificationState: 'pending' });
+        expect(confirmCalls).toBe(2);
+
+        // Both attempts throw -> still returns pending and delivered code remains redeemable.
+        store.ConfirmChallengeDelivered = async () => {
+            throw new Error('persistent confirm fault +15556110002');
+        };
+        const rStillPending = await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:confirm-both-fail', Channel: 'sms', Destination: '+15556110002', Name: 'Pat' },
+            makeCaller(),
+        );
+        expect(rStillPending).toMatchObject({ Success: true, VerificationState: 'pending' });
+        const deliveredCode = sentSms[1].Body.match(/\b(\d{6})\b/)![1];
+        const redeemed = await workflow.SubmitChallengeCode({ ScopeKey: 'scope:confirm-both-fail', Code: deliveredCode }, makeCaller());
+        expect(redeemed).toMatchObject({ Success: true, VerificationState: 'verified' });
+    });
+
+    it('layers bound-session policy (blockedDomains, requireBusinessDomain, maxSendsPerSession) and increments SendCount only after delivery succeeds', async () => {
+        sessionSnapshot!.ConfigRaw = JSON.stringify({
+            identityVerification: {
+                SendCount: 0,
+                Policy: {
+                    requireBusinessDomain: true,
+                    blockedDomains: ['blocked.example'],
+                    maxSendsPerSession: 1,
+                },
+            },
+        });
+
+        expect((await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:pol-1', Channel: 'email', Destination: 'user@blocked.example', Name: 'Pat', AgentSessionID: SESSION_ID },
+            makeCaller(),
+        )).ErrorCode).toBe('domain_blocked');
+
+        expect((await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:pol-2', Channel: 'email', Destination: 'user@gmail.com', Name: 'Pat', AgentSessionID: SESSION_ID },
+            makeCaller(),
+        )).ErrorCode).toBe('consumer_domain');
+
+        // Failed send does NOT burn session SendCount.
+        emailNextResult = { Success: false, ErrorMessage: 'smtp rejected' };
+        expect((await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:pol-3', Channel: 'email', Destination: 'pat@corp.example', Name: 'Pat', AgentSessionID: SESSION_ID },
+            makeCaller(),
+        )).ErrorCode).toBe('email_send_failed');
+        expect(ReadIdentityVerificationState(sessionSnapshot!.ConfigRaw, ReadIdentityVerificationPolicyLayer).SendCount).toBe(0);
+
+        // Successful send increments SendCount to 1, and a second send hits maxSendsPerSession.
+        emailNextResult = { Success: true };
+        const sent = await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:pol-4', Channel: 'email', Destination: 'pat@corp.example', Name: 'Pat', AgentSessionID: SESSION_ID },
+            makeCaller(),
+        );
+        expect(sent).toMatchObject({ Success: true, VerificationState: 'pending', SendsRemaining: 0 });
+        expect(ReadIdentityVerificationState(sessionSnapshot!.ConfigRaw, ReadIdentityVerificationPolicyLayer).SendCount).toBe(1);
+
+        const second = await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:pol-5', Channel: 'email', Destination: 'pat@corp.example', Name: 'Pat', AgentSessionID: SESSION_ID },
+            makeCaller(),
+        );
+        expect(second).toMatchObject({ Success: false, ErrorCode: 'send_limit_reached', SendsRemaining: 0 });
+    });
+
+    it('fails closed on missing, non-strict-true, or throwing AuthorizeScope across request, submit, and status', async () => {
+        // Missing AuthorizeScope -> verification_unavailable
+        authorizeScopeFn = undefined;
+        workflow = buildWorkflow();
+        expect((await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:no-auth', Channel: 'sms', Destination: '+15551234567', Name: 'Pat' },
+            makeCaller(),
+        )).ErrorCode).toBe('verification_unavailable');
+        expect((await workflow.SubmitChallengeCode({ ScopeKey: 'scope:no-auth', Code: '123456' }, makeCaller())).ErrorCode).toBe('verification_unavailable');
+        expect((await workflow.GetChallengeStatus({ ScopeKey: 'scope:no-auth' }, makeCaller())).ErrorCode).toBe('verification_unavailable');
+
+        // Truthy non-boolean, undefined, sync throw, async throw -> session_not_found
+        const badAuthorizers: Array<VerificationPorts['AuthorizeScope']> = [
+            async () => 'yes' as unknown as boolean,
+            async () => 1 as unknown as boolean,
+            async () => undefined as unknown as boolean,
+            (() => {
+                throw new Error('sync auth boom');
+            }) as unknown as VerificationPorts['AuthorizeScope'],
+            async () => {
+                throw new Error('async auth boom');
+            },
+        ];
+        for (const badAuth of badAuthorizers) {
+            authorizeScopeFn = badAuth;
+            workflow = buildWorkflow();
+            expect((await workflow.RequestChallengeVerification(
+                { ScopeKey: 'scope:bad-auth', Channel: 'sms', Destination: '+15551234567', Name: 'Pat' },
+                makeCaller(),
+            )).ErrorCode).toBe('session_not_found');
+            expect((await workflow.SubmitChallengeCode({ ScopeKey: 'scope:bad-auth', Code: '123456' }, makeCaller())).ErrorCode).toBe('session_not_found');
+            expect((await workflow.GetChallengeStatus({ ScopeKey: 'scope:bad-auth' }, makeCaller())).ErrorCode).toBe('session_not_found');
+        }
+        expect(recordedReserves).toHaveLength(0);
+    });
+
+    it('enforces channel availability, input validation, code normalization, store errors, and SMS-never-email independently at every layer', async () => {
+        // Unknown channel rejected explicitly
+        expect((await workflow.RequestChallengeVerification(
+            { ScopeKey: 's:chan', Channel: 'voice' as unknown as 'sms', Destination: '+15551234567', Name: 'Pat' },
+            makeCaller(),
+        )).ErrorCode).toBe('invalid_input');
+
+        // invalid_phone through workflow
+        expect((await workflow.RequestChallengeVerification(
+            { ScopeKey: 's:phone', Channel: 'sms', Destination: '555-1234', Name: 'Pat' },
+            makeCaller(),
+        )).ErrorCode).toBe('invalid_phone');
+
+        // Missing SendSms port / SmsEnabled: false -> verification_unavailable before touching store
+        omitSendSms = true;
+        workflow = buildWorkflow();
+        expect((await workflow.RequestChallengeVerification(
+            { ScopeKey: 's:nosms', Channel: 'sms', Destination: '+15551234567', Name: 'Pat' },
+            makeCaller(),
+        )).ErrorCode).toBe('verification_unavailable');
+        omitSendSms = false;
+        settingsOverride = { SmsEnabled: false };
+        workflow = buildWorkflow();
+        expect((await workflow.RequestChallengeVerification(
+            { ScopeKey: 's:smsdisabled', Channel: 'sms', Destination: '+15551234567', Name: 'Pat' },
+            makeCaller(),
+        )).ErrorCode).toBe('verification_unavailable');
+
+        // Enabled: false and empty CodeHashKey refused
+        settingsOverride = { Enabled: false };
+        workflow = buildWorkflow();
+        expect((await workflow.RequestChallengeVerification(
+            { ScopeKey: 's:off', Channel: 'sms', Destination: '+15551234567', Name: 'Pat' },
+            makeCaller(),
+        )).ErrorCode).toBe('verification_unavailable');
+        settingsOverride = { Enabled: true, CodeHashKey: '' };
+        workflow = buildWorkflow();
+        expect((await workflow.RequestChallengeVerification(
+            { ScopeKey: 's:nokey', Channel: 'sms', Destination: '+15551234567', Name: 'Pat' },
+            makeCaller(),
+        )).ErrorCode).toBe('verification_unavailable');
+
+        // Reset clean settings for validation tests
+        settingsOverride = {};
+        workflow = buildWorkflow();
+
+        // Numeric override and link-part validation
+        for (const badTtl of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+            expect((await workflow.RequestChallengeVerification(
+                { ScopeKey: 's:ttl', Channel: 'sms', Destination: '+15551234567', Name: 'Pat', TtlMinutes: badTtl },
+                makeCaller(),
+            )).ErrorCode).toBe('invalid_input');
+        }
+        for (const badCooldown of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+            expect((await workflow.RequestChallengeVerification(
+                { ScopeKey: 's:cd', Channel: 'sms', Destination: '+15551234567', Name: 'Pat', ResendCooldownMs: badCooldown },
+                makeCaller(),
+            )).ErrorCode).toBe('invalid_input');
+        }
+        for (const badBuckets of [
+            [null as unknown as { Key: string; Limit: number; WindowMs: number }],
+            [{ Key: '   ', Limit: 1, WindowMs: 1000 }],
+            [{ Key: 'k', Limit: 0, WindowMs: 1000 }],
+            [{ Key: 'k', Limit: Number.POSITIVE_INFINITY, WindowMs: 1000 }],
+            [{ Key: 'k', Limit: 1, WindowMs: 0 }],
+            [{ Key: 'k', Limit: 1, WindowMs: Number.NaN }],
+            [{ Key: 'k', Limit: 1, WindowMs: 2_147_483_648 }],
+        ]) {
+            expect((await workflow.RequestChallengeVerification(
+                { ScopeKey: 's:qb', Channel: 'sms', Destination: '+15551234567', Name: 'Pat', QuotaBuckets: badBuckets },
+                makeCaller(),
+            )).ErrorCode).toBe('invalid_input');
+        }
+        expect((await workflow.SubmitChallengeCode(
+            { ScopeKey: 's:maxatt', Code: '123456', MaxCodeAttempts: 0 },
+            makeCaller(),
+        )).ErrorCode).toBe('invalid_input');
+        expect((await workflow.RequestChallengeVerification(
+            { ScopeKey: 's:elink', Channel: 'email', Destination: 'pat@corp.example', Name: 'Pat', VerifyLinkPath: null },
+            makeCaller(),
+        )).ErrorCode).toBe('invalid_input');
+        for (const badPath of ['//evil.example/verify', 'relative/verify', '/verify?a=1', '/verify#frag']) {
+            expect((await workflow.RequestChallengeVerification(
+                { ScopeKey: 's:path', Channel: 'sms', Destination: '+15551234567', Name: 'Pat', VerifyLinkPath: badPath },
+                makeCaller(),
+            )).ErrorCode).toBe('invalid_input');
+        }
+        for (const badBase of ['http://evil.example', 'javascript:alert(1)', 'https://u:p@example.com']) {
+            expect((await workflow.RequestChallengeVerification(
+                { ScopeKey: 's:url', Channel: 'sms', Destination: '+15551234567', Name: 'Pat', PublicBaseUrl: badBase },
+                makeCaller(),
+            )).ErrorCode).toBe('invalid_input');
+        }
+
+        // Code normalization ("123-456" / "123 456") + rollback on thrown SMS transport + secret redaction in logs
+        const logSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => undefined);
+        try {
+            smsNextResult = new Error('gateway rejected +15551234567');
+            const rollbackSpy = vi.spyOn(store, 'RollbackChallenge');
+            const thrownRes = await workflow.RequestChallengeVerification(
+                { ScopeKey: 's:throw', Channel: 'sms', Destination: '+15551234567', Name: 'Pat' },
+                makeCaller(),
+            );
+            expect(thrownRes.ErrorCode).toBe('sms_send_failed');
+            expect(rollbackSpy).toHaveBeenCalledTimes(1);
+            expect(logSpy.mock.calls.flat().map(String).join('\n')).not.toContain('5551234567');
+        } finally {
+            logSpy.mockRestore();
+        }
+
+        // ReserveChallenge returning 'error' or 'locked_out' never sends SMS
+        smsNextResult = { Success: true };
+        const origReserve = store.ReserveChallenge.bind(store);
+        store.ReserveChallenge = async () => ({ Kind: 'error', ErrorMessage: 'db error +15559990000' });
+        expect((await workflow.RequestChallengeVerification(
+            { ScopeKey: 's:reserr', Channel: 'sms', Destination: '+15559990000', Name: 'Pat' },
+            makeCaller(),
+        )).ErrorCode).toBe('persist_failed');
+        expect(sentSms).toHaveLength(0);
+
+        store.ReserveChallenge = async () => ({ Kind: 'locked_out', RetryAfterSeconds: 60 });
+        expect((await workflow.RequestChallengeVerification(
+            { ScopeKey: 's:reslock', Channel: 'sms', Destination: '+15559990000', Name: 'Pat' },
+            makeCaller(),
+        )).ErrorCode).toBe('locked_out');
+        expect(sentSms).toHaveLength(0);
+        store.ReserveChallenge = origReserve;
+
+        // Code normalization ("123-456") succeeds
+        const normReq = await workflow.RequestChallengeVerification(
+            { ScopeKey: 's:norm', Channel: 'sms', Destination: '+15559990001', Name: 'Pat' },
+            makeCaller(),
+        );
+        expect(normReq.Success).toBe(true);
+        const rawCode = sentSms[0].Body.match(/\b(\d{6})\b/)![1];
+        const formatted = `${rawCode.slice(0, 3)}-${rawCode.slice(3)}`;
+        const normRedeem = await workflow.SubmitChallengeCode({ ScopeKey: 's:norm', Code: formatted }, makeCaller());
+        expect(normRedeem).toMatchObject({ Success: true, VerificationState: 'verified', Channel: 'sms', VerifiedPhoneLast4: '0001' });
+
+        // Independent SMS-never-email checks:
+        // (a) RequestChallengeVerification stores Email: '' even if smuggled
+        expect(recordedReserves[recordedReserves.length - 1].Email).toBe('');
+        // (b) completeChallengeVerification blanks Email even if a buggy store returns one on an SMS record
+        store.RedeemCodeAtomically = async () => ({
+            Kind: 'verified',
+            Challenge: {
+                ChallengeID: 'buggy-1',
+                ScopeKey: 's:buggy',
+                Channel: 'sms',
+                Name: 'Pat',
+                Email: 'spoofed@victim.example',
+                PhoneLast4: '1234',
+                BoundAgentSessionID: null,
+                VerifiedAtIso: new Date(nowMs).toISOString(),
+            },
+        });
+        const buggyComplete = await workflow.SubmitChallengeCode({ ScopeKey: 's:buggy', Code: '123456' }, makeCaller());
+        expect(buggyComplete.VerifiedEmail).toBeUndefined();
+        // (c) SubmitChallengeCode already_verified blanks Email on SMS
+        store.RedeemCodeAtomically = async () => ({
+            Kind: 'already_verified',
+            Channel: 'sms',
+            VerifiedEmail: 'spoofed@victim.example',
+            VerifiedPhoneLast4: '1234',
+            VerifiedAt: new Date(nowMs).toISOString(),
+        });
+        const buggyAlready = await workflow.SubmitChallengeCode({ ScopeKey: 's:buggy', Code: '123456' }, makeCaller());
+        expect(buggyAlready.VerifiedEmail).toBeUndefined();
+        // (d) GetChallengeStatus blanks Email on SMS
+        store.GetChallengeStatus = async () => ({
+            VerificationState: 'verified',
+            Channel: 'sms',
+            VerifiedEmail: 'spoofed@victim.example',
+            VerifiedPhoneLast4: '1234',
+            VerifiedAt: new Date(nowMs).toISOString(),
+        });
+        const buggyStatus = await workflow.GetChallengeStatus({ ScopeKey: 's:buggy' }, makeCaller());
+        expect(buggyStatus.VerifiedEmail).toBeUndefined();
+    });
+
+    it('supports full email channel on store path and refuses binding to a closed or unowned session', async () => {
+        // Unowned session refused at bind before reserving
+        const unowned = await workflow.RequestChallengeVerification(
+            { ScopeKey: 's:unowned', Channel: 'sms', Destination: '+15551110000', Name: 'Pat', AgentSessionID: SESSION_ID },
             makeCaller(OTHER_USER_ID),
         );
-        expect(refused.Success).toBe(false);
-        expect(refused.ErrorCode).toBe('session_not_found');
-        expect(loadSessionUsers).toEqual([OTHER_USER_ID]);
-        expect(sentSms).toHaveLength(0);
-        expect(store.Challenges).toHaveLength(0);
-    });
+        expect(unowned).toMatchObject({ Success: false, ErrorCode: 'session_not_found' });
+        expect(recordedReserves).toHaveLength(0);
 
-    it('preserves an existing active code when a resend fails delivery and never echoes raw phone numbers in errors', async () => {
-        const first = await workflow.RequestChallengeVerification(
-            {
-                ScopeKey: 'tenantA:person1:ix2',
-                Channel: 'sms',
-                Destination: '+15558675309',
-                Name: 'Pat',
-            },
-            makeCaller(),
+        // Closed session refused at bind before reserving
+        sessionSnapshot!.Status = 'Closed';
+        const closed = await workflow.RequestChallengeVerification(
+            { ScopeKey: 's:closed-bind', Channel: 'sms', Destination: '+15551110000', Name: 'Pat', AgentSessionID: SESSION_ID },
+            makeCaller(OWNER_USER_ID),
         );
-        expect(first.Success).toBe(true);
-        const firstCode = sentSms[0].Body.match(/\b(\d{6})\b/)![1];
+        expect(closed).toMatchObject({ Success: false, ErrorCode: 'session_closed' });
+        expect(recordedReserves).toHaveLength(0);
 
-        smsResult = { Success: false, ErrorMessage: 'Provider rejected +15558675309 due to carrier error' };
-        const second = await workflow.RequestChallengeVerification(
-            {
-                ScopeKey: 'tenantA:person1:ix2',
-                Channel: 'sms',
-                Destination: '+15558675309',
-                Name: 'Pat',
-            },
-            makeCaller(),
+        // Full email channel on store path (session-less)
+        const emailReq = await workflow.RequestChallengeVerification(
+            { ScopeKey: 's:email-store', Channel: 'email', Destination: 'pat@corp.example', Name: 'Pat' },
+            makeCaller(OWNER_USER_ID),
         );
-        expect(second.Success).toBe(false);
-        expect(second.ErrorCode).toBe('sms_send_failed');
-        expect(second.Message).not.toContain('5558675309');
-        expect(second.Message).not.toContain('carrier');
-
-        const redeem = await workflow.SubmitChallengeCode(
-            { ScopeKey: 'tenantA:person1:ix2', Code: firstCode },
-            makeCaller(),
-        );
-        expect(redeem.Success).toBe(true);
-        expect(redeem.VerificationState).toBe('verified');
-        expect(published).toHaveLength(0);
-        expect(audits).toHaveLength(0);
-    });
-
-    it('enforces atomic lockout after MaxCodeAttempts and reports locked_out in GetChallengeStatus', async () => {
-        await workflow.RequestChallengeVerification(
-            {
-                ScopeKey: 'tenantA:person1:ix4',
-                Channel: 'sms',
-                Destination: '+15553334444',
-                Name: 'Pat',
-            },
-            makeCaller(),
-        );
-        const r1 = await workflow.SubmitChallengeCode({ ScopeKey: 'tenantA:person1:ix4', Code: '000001' }, makeCaller());
-        expect(r1.ErrorCode).toBe('invalid_code');
-        expect(r1.AttemptsRemaining).toBe(2);
-
-        const r2 = await workflow.SubmitChallengeCode({ ScopeKey: 'tenantA:person1:ix4', Code: '000002' }, makeCaller());
-        expect(r2.ErrorCode).toBe('invalid_code');
-        expect(r2.AttemptsRemaining).toBe(1);
-
-        const r3 = await workflow.SubmitChallengeCode({ ScopeKey: 'tenantA:person1:ix4', Code: '000003' }, makeCaller());
-        expect(r3.ErrorCode).toBe('locked_out');
-        expect(r3.RetryAfterSeconds).toBe(900);
-
-        const status = await workflow.GetChallengeStatus({ ScopeKey: 'tenantA:person1:ix4' }, makeCaller());
-        expect(status.Success).toBe(false);
-        expect(status.ErrorCode).toBe('locked_out');
+        expect(emailReq).toMatchObject({ Success: true, VerificationState: 'pending', Channel: 'email' });
+        const emailCode = sentEmails[0].Text.match(/\b(\d{6})\b/)![1];
+        const emailRedeem = await workflow.SubmitChallengeCode({ ScopeKey: 's:email-store', Code: emailCode }, makeCaller(OWNER_USER_ID));
+        expect(emailRedeem).toMatchObject({
+            Success: true,
+            VerificationState: 'verified',
+            Channel: 'email',
+            VerifiedEmail: 'pat@corp.example',
+        });
     });
 });

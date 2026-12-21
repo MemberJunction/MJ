@@ -62,7 +62,7 @@ describe('IsIdentityVerifiedEventPayload', () => {
         expect(IsIdentityVerifiedEventPayload({ ...VERIFIED_PAYLOAD, Recovered: 'yes' })).toBe(false);
     });
 
-    it('accepts SMS payloads with masked VerifiedPhoneLast4 and rejects raw phone numbers or unknown channels', () => {
+    it('accepts SMS payloads with masked VerifiedPhoneLast4 and empty email, and rejects unproven emails, raw phone numbers, or unknown channels', () => {
         expect(
             IsIdentityVerifiedEventPayload({
                 VerifiedEmail: '',
@@ -73,14 +73,21 @@ describe('IsIdentityVerifiedEventPayload', () => {
                 VerifiedPhoneLast4: '4567',
             }),
         ).toBe(true);
+        // Reject SMS payload carrying an unproven VerifiedEmail (with or without last4)
         expect(
             IsIdentityVerifiedEventPayload({
                 ...VERIFIED_PAYLOAD,
                 Channel: 'sms',
                 VerifiedPhoneLast4: '4567',
             }),
-        ).toBe(true);
-        // Reject raw phone numbers in VerifiedPhoneLast4 (must be strictly 4 digits)
+        ).toBe(false);
+        expect(
+            IsIdentityVerifiedEventPayload({
+                ...VERIFIED_PAYLOAD,
+                Channel: 'sms',
+            }),
+        ).toBe(false);
+        // Reject raw phone numbers in VerifiedPhoneLast4 (both on SMS and even when email is present)
         expect(
             IsIdentityVerifiedEventPayload({
                 VerifiedEmail: '',
@@ -88,6 +95,12 @@ describe('IsIdentityVerifiedEventPayload', () => {
                 VerifiedAt: '2026-10-02T12:00:00.000Z',
                 Method: 'code',
                 Channel: 'sms',
+                VerifiedPhoneLast4: '+15551234567',
+            }),
+        ).toBe(false);
+        expect(
+            IsIdentityVerifiedEventPayload({
+                ...VERIFIED_PAYLOAD,
                 VerifiedPhoneLast4: '+15551234567',
             }),
         ).toBe(false);
