@@ -648,6 +648,13 @@ export class EntityRecordNameInput  {
 }
 
 /**
+ * Status value on {@link EntityRecordNameResult} indicating that the lookup itself failed
+ * (a thrown query or transport error), as distinct from a missing, withheld, or invalid-key
+ * lookup.
+ */
+export const ENTITY_RECORD_NAME_ERROR_STATUS = 'Error' as const;
+
+/**
  * Result of an entity record name lookup operation.
  * Contains the display name and status information for the requested record.
  */
@@ -657,6 +664,20 @@ export class EntityRecordNameResult  {
     CompositeKey: CompositeKey
     EntityName: string;
     RecordName?: string;
+
+    /**
+     * Status value on {@link EntityRecordNameResult} when the lookup itself failed (a thrown query
+     * or transport error), as distinct from a missing, withheld, or invalid-key lookup.
+     */
+    public static readonly ErrorStatus = ENTITY_RECORD_NAME_ERROR_STATUS;
+
+    /**
+     * True when `result` represents a failed record-name lookup (`Success === false` and
+     * `Status === 'Error'`) rather than a found, missing, withheld, or invalid-key outcome.
+     */
+    public static IsLookupFailure(result: Pick<EntityRecordNameResult, 'Success' | 'Status'> | null | undefined): boolean {
+        return result != null && result.Success === false && result.Status === EntityRecordNameResult.ErrorStatus;
+    }
  }
 
 /**
