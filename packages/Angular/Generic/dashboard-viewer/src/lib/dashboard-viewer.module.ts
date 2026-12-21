@@ -71,6 +71,9 @@ import { DashboardLayoutPreviewNodeComponent } from './layout-preview/dashboard-
 // Dashboard Card (one dashboard: picture, name, owner, Shared marker, favorite star)
 import { DashboardCardComponent } from './dashboard-card/dashboard-card.component';
 
+// Namespace-aware Widget Picker & Studio Palette (standalone L2 component)
+import { WidgetNamespaceBrowserComponent } from './widget-namespace-browser/widget-namespace-browser.component';
+
 @NgModule({
     declarations: [
         // Main Component
@@ -128,7 +131,8 @@ import { DashboardCardComponent } from './dashboard-card/dashboard-card.componen
         MJDialogActionsComponent,
         MJButtonDirective,
         MJBadgeComponent,
-        MJCardComponent
+        MJCardComponent,
+        WidgetNamespaceBrowserComponent
     ],
     exports: [
         // Main Component
@@ -166,7 +170,10 @@ import { DashboardCardComponent } from './dashboard-card/dashboard-card.componen
         ViewPartComponent,
         QueryPartComponent,
         ArtifactPartComponent,
-        ComponentPartComponent
+        ComponentPartComponent,
+
+        // Namespace-aware Widget Picker & Studio Palette
+        WidgetNamespaceBrowserComponent
     ]
 })
 export class DashboardViewerModule { }

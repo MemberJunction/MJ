@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { MJLruCache } from '@memberjunction/global';
 
 // Mock MJGlobal
 const { mockClassFactory } = vi.hoisted(() => ({
@@ -405,15 +406,62 @@ describe('EntityActionInvocationBase', () => {
             expect(result).toBeNull();
         });
 
-        it('should cache compiled scripts by EntityActionID', async () => {
+        it('should reuse cached compilation when EntityActionID and scriptText are unchanged', async () => {
+            const invocation = new EntityActionInvocationSingleRecord();
+            const cache = (invocation as unknown as { _scriptCache: MJLruCache<string, unknown> })['_scriptCache'];
+            const setSpy = vi.spyOn(cache, 'Set');
+            const script = 'EntityActionContext.result = EntityActionContext.entityObject.Val;';
+
+            const first = await invocation.SafeEvalScript('cache-hit', script, { Val: 10 } as never);
+            const second = await invocation.SafeEvalScript('cache-hit', script, { Val: 20 } as never);
+
+            expect(first).toBe(10);
+            expect(second).toBe(20);
+            expect(setSpy).toHaveBeenCalledTimes(1);
+        });
+
+        it('should recompile when scriptText changes for the same EntityActionID', async () => {
             const invocation = new EntityActionInvocationSingleRecord();
 
-            await invocation.SafeEvalScript('cache-test', 'EntityActionContext.result = 1;', {} as unknown as Record<string, Function>);
-            await invocation.SafeEvalScript('cache-test', 'EntityActionContext.result = 2;', {} as unknown as Record<string, Function>);
+            const first = await invocation.SafeEvalScript('cache-edit', 'EntityActionContext.result = 1;', {} as never);
+            const second = await invocation.SafeEvalScript('cache-edit', 'EntityActionContext.result = 2;', {} as never);
+            const third = await invocation.SafeEvalScript('cache-edit', 'EntityActionContext.result = 3;', {} as never);
 
-            // Second call should use cached version (same ID), so result stays 1
-            const result = await invocation.SafeEvalScript('cache-test', 'EntityActionContext.result = 3;', {} as unknown as Record<string, Function>);
-            expect(result).toBe(1); // The cached first script
+            expect(first).toBe(1);
+            expect(second).toBe(2);
+            expect(third).toBe(3);
+        });
+
+        it('should preserve explicit false return value instead of falling back to null', async () => {
+            const invocation = new EntityActionInvocationSingleRecord();
+
+            const result = await invocation.SafeEvalScript('falsy-false', 'return false;', {} as never);
+
+            expect(result).toBe(false);
+        });
+
+        it('should preserve explicit 0 return value', async () => {
+            const invocation = new EntityActionInvocationSingleRecord();
+
+            const result = await invocation.SafeEvalScript('falsy-zero', 'return 0;', {} as never);
+
+            expect(result).toBe(0);
+        });
+
+        it('should preserve explicit empty string return value', async () => {
+            const invocation = new EntityActionInvocationSingleRecord();
+
+            const result = await invocation.SafeEvalScript('falsy-empty', 'return "";', {} as never);
+
+            expect(result).toBe('');
+        });
+
+        it('should preserve EntityActionContext.result when script assigns false without returning', async () => {
+            const invocation = new EntityActionInvocationSingleRecord();
+
+            const result = await invocation.SafeEvalScript('falsy-ctx', 'EntityActionContext.result = false;', {} as never);
+
+            expect(result).toBe(false);
         });
 
         it('should pass entity object via EntityActionContext', async () => {

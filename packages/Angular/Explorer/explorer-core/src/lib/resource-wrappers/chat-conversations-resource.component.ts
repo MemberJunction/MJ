@@ -1926,10 +1926,26 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     const resolvedNavName = appId && event.navItemName
       ? (this.resolveNavItemLabelInApp(appId, event.navItemName) ?? event.navItemName)
       : event.navItemName;
-    const tabId = await this.navigationService.OpenNavItemByName(resolvedNavName, undefined, appId, {
-      queryParams: event.queryParams
+    let canceled = false;
+    const cancelSub = this.navigationService.BeforeNavigate$?.subscribe((navEvent) => {
+      if (
+        navEvent.Cancel &&
+        navEvent.Target.Kind === 'nav-item-by-name' &&
+        (!appId || UUIDsEqual(navEvent.Target.AppId, appId)) &&
+        navEvent.Target.NavItemName === resolvedNavName
+      ) {
+        canceled = true;
+      }
     });
-    if (!tabId && appId) {
+    let tabId: string | null;
+    try {
+      tabId = await this.navigationService.OpenNavItemByName(resolvedNavName, undefined, appId, {
+        queryParams: event.queryParams
+      });
+    } finally {
+      cancelSub?.unsubscribe();
+    }
+    if (!tabId && !canceled && appId) {
       await this.navigationService.SwitchToApp(appId, resolvedNavName || undefined, event.queryParams);
     }
   }

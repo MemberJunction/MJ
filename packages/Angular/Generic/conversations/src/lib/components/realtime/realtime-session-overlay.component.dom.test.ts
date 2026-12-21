@@ -812,6 +812,48 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
       expect(calls).toEqual(['StartScreenShare:any']);
     });
 
+    it('expands a compact floating call while a ScreenShare prompt is asked and restores compact when declined', async () => {
+      const { f, channel, offers$ } = await renderWithCapture(new RealtimeScreenShareChannel(), REALTIME_CAPTURES_OFF);
+      f.componentRef.setInput('FloatingCall', true);
+      offers$.next({ Camera: true, Screen: true });
+      await settle();
+      await pick(f, '.floating-call-header', 'Compact view');
+      expect(query(f, '.compact-call')).not.toBeNull();
+      expect(f.componentInstance.HasPendingCapturePrompt).toBe(false);
+
+      channel.Model.Ask('Need to inspect the error message.');
+      await settle();
+      expect(f.componentInstance.HasPendingCapturePrompt).toBe(true);
+      expect(query(f, '.compact-call')).toBeNull();
+      expect(query(f, '[data-surface="ScreenShare"]')?.textContent).toContain('Share your screen');
+      expect(query(f, '[data-surface="ScreenShare"]')?.textContent).toContain('Need to inspect the error message.');
+
+      channel.Model.Decline();
+      await settle();
+      expect(f.componentInstance.HasPendingCapturePrompt).toBe(false);
+      expect(query(f, '.compact-call')).not.toBeNull();
+    });
+
+    it('expands a compact floating call while a Camera prompt is asked and restores compact when dismissed', async () => {
+      const { f, channel, offers$ } = await renderWithCapture(new RealtimeCameraChannel(), REALTIME_CAPTURES_OFF);
+      f.componentRef.setInput('FloatingCall', true);
+      offers$.next({ Camera: true, Screen: true });
+      await settle();
+      await pick(f, '.floating-call-header', 'Compact view');
+      expect(query(f, '.compact-call')).not.toBeNull();
+
+      channel.Model.Ask('Show me the device label.');
+      await settle();
+      expect(f.componentInstance.HasPendingCapturePrompt).toBe(true);
+      expect(query(f, '.compact-call')).toBeNull();
+      expect(query(f, '[data-surface="Camera"]')?.textContent).toContain('Turn on camera');
+
+      channel.Model.Decline();
+      await settle();
+      expect(f.componentInstance.HasPendingCapturePrompt).toBe(false);
+      expect(query(f, '.compact-call')).not.toBeNull();
+    });
+
     it('consolidates floating call identity, permission, preview and stop without minimizing the shared session', async () => {
       const { f, host, control, calls, sources$ } = await renderWithCapture(new RealtimeScreenShareChannel(), {
         ...REALTIME_CAPTURES_OFF, Screen: { Status: 'on', Stream: emptyStream('tab'), Surface: 'tab' },

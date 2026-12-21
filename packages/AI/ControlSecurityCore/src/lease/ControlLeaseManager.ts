@@ -61,6 +61,7 @@ export class ControlLeaseManager {
     private readonly clock: () => number;
     private readonly generateLeaseId: () => string;
     private sequence = 0;
+    private generation = 0;
 
     private pendingLease: ControlLease | null = null;
     private activeLease: ControlLease | null = null;
@@ -75,6 +76,11 @@ export class ControlLeaseManager {
                 this.sequence += 1;
                 return `lease-${this.clock()}-${this.sequence}`;
             });
+    }
+
+    /** Monotonic generation counter incremented synchronously on every lease state transition. */
+    public get Generation(): number {
+        return this.generation;
     }
 
     /** Current MDM managed policy enforced by this manager. */
@@ -117,7 +123,8 @@ export class ControlLeaseManager {
                 EndedAtEpochMs: nowMs,
                 LastTransitionReason: 'lease-expired',
             };
-            this.activeLease = null;
+            this.generation += 1;
+        this.activeLease = null;
             return null;
         }
         return { ...this.activeLease };
@@ -246,6 +253,7 @@ export class ControlLeaseManager {
             ExpiresAtEpochMs: now + approvedDuration,
             LastTransitionReason: 'user-approved',
         };
+        this.generation += 1;
         this.activeLease = active;
         return { ...active };
     }
@@ -273,6 +281,7 @@ export class ControlLeaseManager {
             EndedAtEpochMs: now,
             LastTransitionReason: reason,
         };
+        this.generation += 1;
         this.pendingLease = null;
         this.lastEndedLease = denied;
         return { ...denied };
@@ -293,6 +302,7 @@ export class ControlLeaseManager {
             PausedAtEpochMs: this.clock(),
             LastTransitionReason: reason,
         };
+        this.generation += 1;
         this.activeLease = paused;
         return { ...paused };
     }
@@ -315,6 +325,7 @@ export class ControlLeaseManager {
             PausedAtEpochMs: undefined,
             LastTransitionReason: 'user-resumed',
         };
+        this.generation += 1;
         this.activeLease = resumed;
         return { ...resumed };
     }
@@ -323,6 +334,7 @@ export class ControlLeaseManager {
     public RevokeLease(reason: ControlLeaseTransitionReason = 'user-stop'): ControlLease | null {
         const now = this.clock();
         const target = this.activeLease ?? this.pendingLease;
+        this.generation += 1;
         this.activeLease = null;
         this.pendingLease = null;
         if (!target) {

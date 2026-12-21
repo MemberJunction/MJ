@@ -41,6 +41,7 @@ vi.mock('@memberjunction/ai', () => {
     get SupportsStreaming() { return true; }
     // Cancellation itself is covered against the real BaseLLM in BedrockLLM.cancellation.test.ts.
     protected IsCancellationError(_error: unknown, signal?: AbortSignal | null): boolean { return signal?.aborted === true; }
+    protected resetStreamingState(): void {}
   }
   class MockChatResult {
     success: boolean;
@@ -780,5 +781,61 @@ describe('BedrockLLM parameter fidelity', () => {
     mockSend.mockResolvedValueOnce({ body: [] });
     await new RequestCapturingBedrockLLM('a:b').SendStreaming(chatParams({ model: 'anthropic.claude-3-haiku-20240307-v1:0', messages: [{ role: 'user', content: 'x' }], temperature: 0 }));
     expect(lastSentBody().temperature).toBe(0);
+  });
+});
+
+describe('BedrockLLM thinkingTokens extraction', () => {
+  it('captures usage.output_tokens_details.thinking_tokens on Anthropic non-streaming responses and leaves undefined when absent', async () => {
+    const driver = new RequestCapturingBedrockLLM('a:b');
+    mockSend.mockResolvedValueOnce({
+      body: new TextEncoder().encode(JSON.stringify({
+        content: [{ text: 'done' }],
+        stop_reason: 'end_turn',
+        usage: {
+          input_tokens: 100,
+          output_tokens: 200,
+          output_tokens_details: { thinking_tokens: 140 },
+        },
+      })),
+    });
+    const withThinking = await driver.SendNonStreaming(chatParams({ model: 'anthropic.claude-sonnet-4-5-v1:0', messages: [{ role: 'user', content: 'x' }] }));
+    expect(withThinking.data.usage.completionTokens).toBe(200);
+    expect(withThinking.data.usage.thinkingTokens).toBe(140);
+
+    mockSend.mockResolvedValueOnce({
+      body: new TextEncoder().encode(JSON.stringify({
+        content: [{ text: 'done' }],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 100, output_tokens: 50 },
+      })),
+    });
+    const withoutThinking = await driver.SendNonStreaming(chatParams({ model: 'anthropic.claude-sonnet-4-5-v1:0', messages: [{ role: 'user', content: 'x' }] }));
+    expect(withoutThinking.data.usage.completionTokens).toBe(50);
+    expect(withoutThinking.data.usage.thinkingTokens).toBeUndefined();
+  });
+
+  it('captures and preserves usage.output_tokens_details.thinking_tokens across streaming chunks that omit it', () => {
+    const driver = new BedrockLLM('a:b') as unknown as {
+      resetStreamingState(): void;
+      processStreamingChunk(chunk: unknown): { usage: { completionTokens: number; thinkingTokens?: number } | null };
+      finalizeStreamingResponse(content: string, lastChunk: unknown, usage: unknown): { data: { usage: { completionTokens: number; thinkingTokens?: number } } };
+    };
+    const encode = (obj: unknown) => ({ chunk: { bytes: new TextEncoder().encode(JSON.stringify(obj)) } });
+
+    driver.resetStreamingState();
+    driver.processStreamingChunk(encode({
+      usage: { input_tokens: 50, output_tokens: 0, output_tokens_details: { thinking_tokens: 90 } },
+    }));
+    const usageChunk = driver.processStreamingChunk(encode({ usage: { input_tokens: 50, output_tokens: 150 } }));
+    expect(usageChunk.usage?.completionTokens).toBe(150);
+    expect(usageChunk.usage?.thinkingTokens).toBe(90);
+
+    const finalized = driver.finalizeStreamingResponse('answer', null, usageChunk.usage);
+    expect(finalized.data.usage.completionTokens).toBe(150);
+    expect(finalized.data.usage.thinkingTokens).toBe(90);
+
+    driver.resetStreamingState();
+    const afterReset = driver.processStreamingChunk(encode({ usage: { input_tokens: 20, output_tokens: 40 } }));
+    expect(afterReset.usage?.thinkingTokens).toBeUndefined();
   });
 });
