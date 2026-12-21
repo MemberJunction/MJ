@@ -172,11 +172,13 @@ describe('SplitTests AI-canary write guards (P1-02)', () => {
     ).toThrow(/AI-managed goal/);
   });
 
-  it('rejects ManualGoalMetrics for AI-managed goals even inside snapshot scope', async () => {
+  it('rejects ManualGoalMetrics for AI-managed goals even inside snapshot scope (both composite key formats)', async () => {
     const contextUser = CreateTestContextUser();
     const goalId = '22222222-2222-4222-8222-222222222222';
+    const variantId = '33333333-3333-4333-8333-333333333333';
+    const variants = [{ ID: variantId, VariantKey: 'treatment' }];
     const managedGoals = [
-      { ID: goalId, Name: 'AI Rubric Score', Configuration: JSON.stringify({ managedBy: 'AIExperimentScoring' }) },
+      { ID: goalId, Name: 'AI Rubric: Score', Configuration: JSON.stringify({ managedBy: 'AIExperimentScoring' }) },
     ];
 
     await ServerOperationScopeManager.Instance.RunWithAuthority(
@@ -186,12 +188,36 @@ describe('SplitTests AI-canary write guards (P1-02)', () => {
         allowedEntities: ['MJ: Split Test Snapshots'],
       },
       async () => {
+        // Composite format 1: `${variant.ID}:${goal.ID}`
+        expect(() =>
+          AssertCanComputeSplitTestSnapshots(
+            null,
+            managedGoals,
+            { [`${variantId}:${goalId}`]: { ConversionsCount: 99 } },
+            contextUser,
+            variants,
+          ),
+        ).toThrow(/External ManualGoalMetrics/);
+
+        // Composite format 2: `${variant.VariantKey}:${goal.Name}` (including colon inside goal.Name)
+        expect(() =>
+          AssertCanComputeSplitTestSnapshots(
+            null,
+            managedGoals,
+            { ['treatment:AI Rubric: Score']: { ConversionsCount: 99 } },
+            contextUser,
+            variants,
+          ),
+        ).toThrow(/External ManualGoalMetrics/);
+
+        // Bare goal ID still rejected defensively
         expect(() =>
           AssertCanComputeSplitTestSnapshots(
             null,
             managedGoals,
             { [goalId]: { ConversionsCount: 99 } },
             contextUser,
+            variants,
           ),
         ).toThrow(/External ManualGoalMetrics/);
       },

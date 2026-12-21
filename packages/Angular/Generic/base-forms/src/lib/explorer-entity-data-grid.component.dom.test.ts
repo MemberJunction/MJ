@@ -1,11 +1,11 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { By } from '@angular/platform-browser';
-import { IMetadataProvider, Metadata, RunViewParams } from '@memberjunction/core';
+import { IMetadataProvider, RunViewParams } from '@memberjunction/core';
 import type { EntityInfo } from '@memberjunction/core';
 import type { BaseEntity } from '@memberjunction/core';
 import type { AfterRowClickEventArgs, AfterRowDoubleClickEventArgs, AfterDataLoadEventArgs } from '@memberjunction/ng-entity-viewer';
-import { renderComponentFixture, capture } from '@memberjunction/ng-test-utils';
+import { CreateFakeProvider, renderComponentFixture, capture } from '@memberjunction/ng-test-utils';
 import { ExplorerEntityDataGridComponent } from './explorer-entity-data-grid.component';
 import { RELATED_GRID_HSCROLLBAR_PX, RelatedGridHeightPx } from './related-grid-height';
 import { FormRecordRefreshCoordinator } from './form-record-refresh.coordinator';
@@ -59,7 +59,7 @@ const inner = (f: ReturnType<typeof render>) => f.debugElement.query(By.directiv
 
 describe('ExplorerEntityDataGridComponent (DOM)', () => {
   it('forwards inputs to the inner grid and pins AllowColumnToggle off', () => {
-    const provider = new Metadata().Provider;
+    const provider = CreateFakeProvider();
     const f = render({ Provider: provider, ShowToolbar: true, SelectionMode: 'multiple' });
     const g = inner(f);
     expect(g.Provider).toBe(provider);

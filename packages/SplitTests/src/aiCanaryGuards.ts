@@ -138,6 +138,7 @@ export function AssertCanComputeSplitTestSnapshots(
   goals: ReadonlyArray<{ ID: string; Name: string; Configuration: string | null }>,
   manualGoalMetrics: Record<string, { ConversionsCount: number; ValueSum?: number }> | undefined,
   contextUser?: UserInfo,
+  variants?: ReadonlyArray<{ ID: string; VariantKey: string }>,
 ): void {
   const testIsAICanary = IsAICanarySplitTestConfig(splitTestConfig);
   const authorizedForSnapshots = isAuthorized('MJ: Split Test Snapshots', AI_CANARY_SNAPSHOT_OPS, contextUser);
@@ -158,12 +159,36 @@ export function AssertCanComputeSplitTestSnapshots(
   if (manualGoalMetrics && managedGoals.length > 0) {
     const managedById = new UUIDMap<string>();
     const managedByName = new Map<string, string>();
+    const exactCompositeKeys = new Map<string, string>();
+    const suffixPatterns: Array<{ suffix: string; goalName: string }> = [];
+
     for (const goal of managedGoals) {
+      const lowerId = goal.ID.toLowerCase();
+      const lowerName = goal.Name.toLowerCase();
       managedById.Set(goal.ID, goal.Name);
-      managedByName.set(goal.Name.toLowerCase(), goal.Name);
+      managedByName.set(lowerName, goal.Name);
+      suffixPatterns.push({ suffix: `:${lowerId}`, goalName: goal.Name });
+      suffixPatterns.push({ suffix: `:${lowerName}`, goalName: goal.Name });
+      if (variants) {
+        for (const variant of variants) {
+          exactCompositeKeys.set(`${variant.ID}:${goal.ID}`.toLowerCase(), goal.Name);
+          exactCompositeKeys.set(`${variant.VariantKey}:${goal.Name}`.toLowerCase(), goal.Name);
+        }
+      }
     }
+
     for (const key of Object.keys(manualGoalMetrics)) {
-      const matchedName = managedById.Get(key) ?? managedByName.get(key.toLowerCase());
+      const lowerKey = key.toLowerCase();
+      let matchedName =
+        exactCompositeKeys.get(lowerKey) ??
+        managedById.Get(key) ??
+        managedByName.get(lowerKey);
+      if (!matchedName) {
+        const suffixMatch = suffixPatterns.find((p) => lowerKey.endsWith(p.suffix));
+        if (suffixMatch) {
+          matchedName = suffixMatch.goalName;
+        }
+      }
       if (matchedName) {
         throw new Error(
           `External ManualGoalMetrics are rejected for AI-managed goal '${matchedName}' (managedBy: AIExperimentScoring).`,

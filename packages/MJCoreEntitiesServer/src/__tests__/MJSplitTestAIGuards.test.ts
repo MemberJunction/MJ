@@ -145,4 +145,184 @@ describe('MJSplitTestAIGuards.server (P1-02)', () => {
         });
         expect(await variant.Save()).toBe(false);
     });
+
+    it('P1-02a: fails closed when parent Load() returns false or provider cannot load parent (incl. re-parenting)', async () => {
+        const user = makeUser();
+        const variantInfo = makeEntityInfo('MJ: Split Test Variants', ['SplitTestID']);
+        const goalInfo = makeEntityInfo('MJ: Split Test Goals', ['SplitTestID']);
+
+        // Load() returns false on both Save and Delete
+        const vMissing = new MJSplitTestVariantEntityServer(variantInfo);
+        vMissing.NewRecord();
+        vMissing.ContextCurrentUser = user;
+        vMissing.SplitTestID = 'st-missing';
+        vMissing.Configuration = JSON.stringify({});
+        Object.defineProperty(vMissing, 'ProviderToUse', {
+            configurable: true,
+            value: {
+                Entities: [],
+                GetEntityObject: async () => ({
+                    Load: async () => false,
+                }),
+            },
+        });
+        expect(await vMissing.Save()).toBe(false);
+
+        const gMissing = new MJSplitTestGoalEntityServer(goalInfo);
+        await gMissing.LoadFromData({
+            ID: 'g-missing',
+            SplitTestID: 'st-missing',
+            Configuration: JSON.stringify({}),
+        });
+        gMissing.ContextCurrentUser = user;
+        Object.defineProperty(gMissing, 'ProviderToUse', {
+            configurable: true,
+            value: {
+                Entities: [],
+                GetEntityObject: async () => ({
+                    Load: async () => false,
+                }),
+            },
+        });
+        expect(await gMissing.Save()).toBe(false);
+        expect(await gMissing.Delete()).toBe(false);
+
+        // Unsupported provider (no GetEntityObject / Entities) fails closed
+        const vNoProvider = new MJSplitTestVariantEntityServer(variantInfo);
+        vNoProvider.NewRecord();
+        vNoProvider.ContextCurrentUser = user;
+        vNoProvider.SplitTestID = 'st-opaque';
+        vNoProvider.Configuration = JSON.stringify({});
+        Object.defineProperty(vNoProvider, 'ProviderToUse', {
+            configurable: true,
+            value: {},
+        });
+        expect(await vNoProvider.Save()).toBe(false);
+
+        // Re-parenting from ordinary parent to unreadable parent fails closed
+        const vReparent = new MJSplitTestVariantEntityServer(variantInfo);
+        await vReparent.LoadFromData({
+            ID: 'v-reparent',
+            SplitTestID: 'st-plain',
+            Configuration: JSON.stringify({}),
+        });
+        vReparent.ContextCurrentUser = user;
+        vReparent.SplitTestID = 'st-unreadable';
+        Object.defineProperty(vReparent, 'ProviderToUse', {
+            configurable: true,
+            value: {
+                Entities: [],
+                GetEntityObject: async () => ({
+                    Load: async (id: string) => id === 'st-plain',
+                    Configuration: JSON.stringify({}),
+                }),
+            },
+        });
+        expect(await vReparent.Save()).toBe(false);
+    });
+
+    it('P1-02b: flushes retained ConfigurationObject mutations before validating all 4 guard classes', async () => {
+        const user = makeUser();
+        const plainParentProvider = {
+            Entities: [],
+            GetEntityObject: async () => ({
+                Load: async () => true,
+                Configuration: JSON.stringify({}),
+            }),
+            RunView: async () => ({
+                Success: true,
+                Results: [{ SplitTestID: 'st-plain', Configuration: JSON.stringify({}), EvaluatedDenominator: null }],
+            }),
+        };
+
+        // 1. SplitTest
+        const st = new MJSplitTestEntityServer(makeEntityInfo('MJ: Split Tests', ['TargetKind', 'Status']));
+        st.NewRecord();
+        st.ContextCurrentUser = user;
+        const stCfg: Record<string, unknown> = { BanditMinWeightFloor: 0.05 };
+        st.ConfigurationObject = stCfg;
+        stCfg['aiExperiment'] = { targetType: 'Prompt', targetId: 'p1' };
+        expect(await st.Save()).toBe(false);
+
+        // 2. Variant
+        const v = new MJSplitTestVariantEntityServer(makeEntityInfo('MJ: Split Test Variants', ['SplitTestID']));
+        v.NewRecord();
+        v.ContextCurrentUser = user;
+        v.SplitTestID = 'st-plain';
+        Object.defineProperty(v, 'ProviderToUse', { configurable: true, value: plainParentProvider });
+        const vCfg: Record<string, unknown> = {};
+        v.ConfigurationObject = vCfg;
+        vCfg['aiOverride'] = { modelId: 'm1' };
+        expect(await v.Save()).toBe(false);
+
+        // 3. Goal
+        const g = new MJSplitTestGoalEntityServer(makeEntityInfo('MJ: Split Test Goals', ['SplitTestID']));
+        g.NewRecord();
+        g.ContextCurrentUser = user;
+        g.SplitTestID = 'st-plain';
+        Object.defineProperty(g, 'ProviderToUse', { configurable: true, value: plainParentProvider });
+        const gCfg: Record<string, unknown> = {};
+        g.ConfigurationObject = gCfg;
+        gCfg['managedBy'] = 'AIExperimentScoring';
+        expect(await g.Save()).toBe(false);
+
+        // 4. Snapshot
+        const s = new MJSplitTestSnapshotEntityServer(
+            makeEntityInfo('MJ: Split Test Snapshots', ['SplitTestID', 'EvaluatedDenominator']),
+        );
+        s.NewRecord();
+        s.ContextCurrentUser = user;
+        s.SplitTestID = 'st-plain';
+        Object.defineProperty(s, 'ProviderToUse', { configurable: true, value: plainParentProvider });
+        const sCfg: Record<string, unknown> = {};
+        s.ConfigurationObject = sCfg;
+        sCfg['managedBy'] = 'AIExperimentScoring';
+        expect(await s.Save()).toBe(false);
+    });
+
+    it('P1-02c: rejects Snapshot updates/deletes when DB holds AI-managed row despite spoofed OldValues___', async () => {
+        const user = makeUser();
+        const snapId = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAA9';
+        const snap = new MJSplitTestSnapshotEntityServer(
+            makeEntityInfo('MJ: Split Test Snapshots', ['SplitTestID', 'EvaluatedDenominator']),
+        );
+        await snap.LoadFromData({
+            ID: snapId,
+            SplitTestID: 'st-plain',
+            Configuration: JSON.stringify({}),
+            EvaluatedDenominator: null,
+        });
+        snap.ContextCurrentUser = user;
+
+        const bypassCalls: Array<Record<string, unknown>> = [];
+        Object.defineProperty(snap, 'ProviderToUse', {
+            configurable: true,
+            value: {
+                Entities: [],
+                GetEntityObject: async () => ({
+                    Load: async () => true,
+                    Configuration: JSON.stringify({}),
+                }),
+                RunView: async (params: Record<string, unknown>) => {
+                    bypassCalls.push(params);
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                SplitTestID: 'st-plain',
+                                Configuration: JSON.stringify({ managedBy: 'AIExperimentScoring' }),
+                                EvaluatedDenominator: 42,
+                            },
+                        ],
+                    };
+                },
+            },
+        });
+
+        // Client claims OldValue is clean/null, but DB says AI-managed
+        expect(await snap.Save()).toBe(false);
+        expect(bypassCalls[0]?.['BypassCache']).toBe(true);
+        expect(await snap.Delete()).toBe(false);
+        expect(bypassCalls[1]?.['BypassCache']).toBe(true);
+    });
 });
