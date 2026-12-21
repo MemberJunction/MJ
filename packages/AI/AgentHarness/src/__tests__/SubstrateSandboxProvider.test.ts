@@ -1595,4 +1595,66 @@ describe('Round 5 regressions (#7312 — Astra R4)', () => {
 
         expect(c.DeleteActor).not.toHaveBeenCalled();
     });
+
+
+    it('P0-04 (R7): fences in-flight reconciliation DeleteActor when recovery runs during DeleteActor', async () => {
+        const c = createMockControlClient();
+        const k = { Scope: 'agent', AgentId: 'recover-in-delete', RunId: 'a' } as const;
+        const make = (bad: boolean) =>
+            new SubstrateSandboxProvider({
+                controlClient: c,
+                actorRegistry: SubstrateActorRegistry.CreateIsolatedInstance(),
+                defaults: { warmIdleTtlSeconds: 0 },
+                executorFactory: bad
+                    ? () => {
+                          throw Error('setup');
+                      }
+                    : undefined,
+            });
+
+        const a = make(true);
+        const b = make(false);
+        const originalDelete = c.DeleteActor;
+
+        vi.mocked(c.DeleteActor).mockRejectedValueOnce(Error('503'));
+        await expect(a.Provision(k, {})).rejects.toThrow('setup');
+
+        const recover = () => b.Provision({ ...k, RunId: 'b' }, {});
+        vi.mocked(c.ResumeActor).mockImplementationOnce(async (ns, n) => c.actors.get(ns + '/' + n)!);
+        vi.mocked(c.DeleteActor).mockImplementationOnce(async (...args) => {
+            const recoveredHandle = await recover();
+            void recoveredHandle;
+            return originalDelete(...args);
+        });
+
+        await a.ReconcilePendingCleanups();
+        expect(c.actors.size).toBe(1);
+    });
+
+    it('P0-04 (R7): refuses destructive Finalize DeleteActor when CreateActor omitted metadata.uid and replacement B took the name', async () => {
+        const c = createMockControlClient();
+        const k = { Scope: 'run', AgentId: 'a', RunId: 'unidentified-finalize' } as const;
+        const actorName = BuildSubstrateActorName(k);
+
+        vi.mocked(c.CreateActor).mockImplementationOnce(async (input) => {
+            // Replacement B is installed at version 1 while CreateActor returns no UID
+            c.actors.set(`${input.atespace}/${input.name}`, {
+                metadata: { atespace: input.atespace, name: input.name, uid: 'B', version: 1 },
+                status: { state: 'ACTOR_STATE_SUSPENDED' },
+                state: 'SUSPENDED',
+            });
+            return {
+                metadata: { atespace: input.atespace, name: input.name, version: 1 },
+                status: { state: 'ACTOR_STATE_SUSPENDED' },
+                state: 'SUSPENDED',
+            };
+        });
+
+        const p = new SubstrateSandboxProvider({ controlClient: c, actorRegistry: registry });
+        const h = await p.Provision(k, {});
+        await p.Finalize(h, 'success');
+
+        expect(c.DeleteActor).not.toHaveBeenCalled();
+        expect(c.actors.get(`mj-default/${actorName}`)?.metadata.uid).toBe('B');
+    });
 });

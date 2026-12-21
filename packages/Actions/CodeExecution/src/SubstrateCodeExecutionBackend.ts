@@ -191,11 +191,27 @@ export class SubstrateCodeExecutionBackend {
                     this.pendingCleanups.delete(actorName);
                     return;
                 }
-                const remote = await this.controlRpc(
-                    'GetActor',
-                    { actor: { atespace: this.atespace, name: actorName } },
-                    true,
-                );
+                if (entry.actorUid === undefined) {
+                    // Without an authoritative creation UID we cannot prove ownership; never blindly delete.
+                    this.pendingCleanups.delete(actorName);
+                    return;
+                }
+                const getController = new AbortController();
+                const getTimer = setTimeout(() => getController.abort(), this.cleanupTimeoutMs);
+                let remote: Record<string, unknown> | null;
+                try {
+                    remote = await raceWithAbort(
+                        this.controlRpc(
+                            'GetActor',
+                            { actor: { atespace: this.atespace, name: actorName } },
+                            true,
+                            getController.signal,
+                        ),
+                        getController.signal,
+                    );
+                } finally {
+                    clearTimeout(getTimer);
+                }
                 if (!remote) {
                     this.provisionedActors.delete(actorName);
                     this.pendingCleanups.delete(actorName);
@@ -203,13 +219,8 @@ export class SubstrateCodeExecutionBackend {
                     return;
                 }
                 const remoteMeta = extractActorMetadata(remote);
-                if (entry.actorUid !== undefined && remoteMeta.uid !== entry.actorUid) {
+                if (remoteMeta.uid !== entry.actorUid) {
                     // Remote actor replaced by a different incarnation under the same name.
-                    this.pendingCleanups.delete(actorName);
-                    return;
-                }
-                if (entry.actorUid === undefined && remoteMeta.uid !== undefined) {
-                    // Authoritative remote UID exists that this failed attempt did not own.
                     this.pendingCleanups.delete(actorName);
                     return;
                 }
@@ -484,7 +495,7 @@ export class SubstrateCodeExecutionBackend {
                 // Delete an ephemeral actor ONLY when this invocation confirmed creation ownership.
                 // Keep deadlineTimer and external abort listener ACTIVE during the bounded cleanup wait
                 // so a stalled DeleteActor can never hold a completed execution past its deadline/cancellation.
-                if (isEphemeral && createdByThisInvocation && this.ateApiBaseUrl) {
+                if (isEphemeral && createdByThisInvocation && readinessActorUid !== undefined && this.ateApiBaseUrl) {
                     const cleanupPromise = this.runTrackedCleanup(
                         actorName,
                         {
@@ -730,9 +741,7 @@ export class SubstrateCodeExecutionBackend {
             if (generation > prevConfirmed) {
                 this.confirmedRecoveryGenerations.set(actorName, generation);
             }
-            const hasVerifiedCreationOwnership =
-                createdInThisAttempt &&
-                (createdUid !== undefined || !resumedMeta.uid);
+            const hasVerifiedCreationOwnership = createdInThisAttempt && createdUid !== undefined;
             return {
                 createdByThisInvocation: hasVerifiedCreationOwnership,
                 generation,
@@ -741,7 +750,7 @@ export class SubstrateCodeExecutionBackend {
                 actorVersion,
             };
         } catch (error) {
-            if (createdInThisAttempt) {
+            if (createdInThisAttempt && createdUid !== undefined) {
                 // Target ONLY the immutable createdUid (never adopt a replacement or unidentified actor).
                 const cleanupPromise = this.runTrackedCleanup(
                     actorName,
@@ -762,6 +771,11 @@ export class SubstrateCodeExecutionBackend {
                         // Signal expired while cleanup was stalled; tracked in pendingCleanups for reconciliation.
                     });
                 }
+            } else if (createdInThisAttempt) {
+                this.provisionedActors.delete(actorName);
+                LogError(
+                    `SubstrateCodeExecutionBackend: skipping compensating DeleteActor for ${this.atespace}/${actorName} because CreateActor omitted authoritative metadata.uid`,
+                );
             }
             throw error;
         }

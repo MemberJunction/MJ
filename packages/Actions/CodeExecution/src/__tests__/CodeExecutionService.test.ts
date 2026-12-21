@@ -177,6 +177,12 @@ describe('CodeExecutionService', () => {
         if (op === 'GetActor') {
           return new Response('missing', { status: 404 });
         }
+        if (op === 'CreateActor') {
+          return new Response(JSON.stringify({ actor: { metadata: { uid: 'eph-svc-uid', version: 1 } } }), { status: 200 });
+        }
+        if (op === 'ResumeActor') {
+          return new Response(JSON.stringify({ actor: { metadata: { uid: 'eph-svc-uid', version: 2 } } }), { status: 200 });
+        }
         if (op === 'execute') {
           return new Response(JSON.stringify({ success: true, output: 456, logs: [] }), { status: 200 });
         }

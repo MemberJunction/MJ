@@ -673,6 +673,26 @@ describe('#7318 Agent Substrate Hibernation, Checkpointing & Forking', () => {
                     { status: 200 },
                 );
             }
+            if (method === 'CreateActor') {
+                return new Response(
+                    JSON.stringify({
+                        actor: {
+                            metadata: { atespace: 'mj-p5', name: 'fork-http', uid: 'fork-http-uid', version: 1 },
+                        },
+                    }),
+                    { status: 200 },
+                );
+            }
+            if (method === 'ResumeActor') {
+                return new Response(
+                    JSON.stringify({
+                        actor: {
+                            metadata: { atespace: 'mj-p5', name: 'fork-http', uid: 'fork-http-uid', version: 2 },
+                        },
+                    }),
+                    { status: 200 },
+                );
+            }
             return new Response(JSON.stringify({}), { status: 200 });
         });
 
@@ -1404,4 +1424,129 @@ describe('Round 5 regressions (#7318 — Astra R4)', () => {
 
         expect(String((await c.GetActor('ns', 'a'))?.metadata.version)).toBe('9007199254740993');
     });
+
+    it('P0-04 (R7): refuses to stamp replacement UID during CreateHibernationCheckpoint or delete replacement B when CreateActor omitted metadata.uid', async () => {
+        const { client, actors } = createMockControlClient();
+        let deleteCalls = 0;
+
+        vi.mocked(client.CreateActor).mockImplementationOnce(async (req) => {
+            const record = {
+                metadata: { atespace: req.atespace, name: req.name, version: 1 },
+                status: { state: 'ACTOR_STATE_SUSPENDED' as const },
+            };
+            actors.set(`${req.atespace}/${req.name}`, record);
+            return record;
+        });
+        vi.mocked(client.ResumeActor).mockImplementationOnce(async (atespace, name) => {
+            const record = actors.get(`${atespace}/${name}`)!;
+            record.metadata.version = 2;
+            record.status = { state: 'ACTOR_STATE_RUNNING' };
+            return { ...record, metadata: { ...record.metadata } };
+        });
+        vi.mocked(client.SuspendActor).mockImplementationOnce(async (atespace, name) => {
+            // Replacement actor B took the name before suspension!
+            const replacement = {
+                metadata: { atespace, name, uid: 'B', version: 3 },
+                status: { state: 'ACTOR_STATE_SUSPENDED' as const },
+            };
+            actors.set(`${atespace}/${name}`, replacement);
+            return { ...replacement, metadata: { ...replacement.metadata } };
+        });
+        const origDelete = vi.mocked(client.DeleteActor).getMockImplementation()!;
+        vi.mocked(client.DeleteActor).mockImplementation(async (...args) => {
+            deleteCalls += 1;
+            return origDelete(...args);
+        });
+
+        const provider = new SubstrateSandboxProvider({
+            controlClient: client,
+            actorRegistry: registry,
+        });
+        const key = { Scope: 'run', AgentId: 'a', RunId: 'unid-cp' } as const;
+        const handle = await provider.Provision(key, {});
+        const cp = await provider.CreateHibernationCheckpoint(handle);
+        expect(cp.ActorUid).toBeUndefined();
+        await provider.Finalize(handle, 'awaiting_feedback');
+
+        const reclaimed = await provider.ReclaimAbandonedCheckpoint(cp);
+        expect(reclaimed.ActorDeleted).toBe(false);
+        expect(deleteCalls).toBe(0);
+        expect(actors.get(`${cp.Atespace}/${cp.ActorName}`)?.metadata.uid).toBe('B');
+    });
+
+    for (const failMode of ['busy', 'get-503'] as const) {
+        it(`P0-02 (R7): queued checkpoint acquisition succeeds when first caller fails (${failMode})`, async () => {
+            const { client } = createMockControlClient();
+            const acquire = vi.fn(async () => ({ LeaseToken: 'lease' }));
+
+            const provider = new SubstrateSandboxProvider({
+                controlClient: client,
+                actorRegistry: registry,
+                coordinationMode: 'distributed',
+                workspaceCoordinator: {
+                    Acquire: acquire,
+                    Release: async () => {},
+                },
+            });
+
+            const key = { Scope: 'run', AgentId: 'a', RunId: `queued-${failMode}` } as const;
+            const handle = await provider.Provision(key, {});
+            const cp = await provider.CreateHibernationCheckpoint(handle);
+            await provider.Finalize(handle, 'awaiting_feedback');
+
+            if (failMode === 'busy') {
+                acquire.mockRejectedValueOnce(new Error('busy'));
+            } else {
+                vi.mocked(client.GetActor).mockRejectedValueOnce(new Error('503 unavailable'));
+            }
+
+            const resume = () => provider.Provision(key, { ResumeCheckpoint: cp });
+            const results = await Promise.allSettled([resume(), resume()]);
+            expect(results[0].status).toBe('rejected');
+            expect(results[1].status).toBe('fulfilled');
+        });
+    }
+
+    for (const conflictError of [
+        '409 ABORTED: concurrent update conflict',
+        '412 FAILED_PRECONDITION: version mismatch',
+    ] as const) {
+        it(`P0-05 (R7): preserves initiated-deletion marker and tag when post-conflict GetActor throws 503 after ${conflictError.slice(0, 3)}`, async () => {
+            const { client, actors, tags } = createMockControlClient();
+            const provider = new SubstrateSandboxProvider({
+                controlClient: client,
+                actorRegistry: registry,
+            });
+            const key = { Scope: 'run', AgentId: 'a', RunId: `conflict-503-${conflictError.slice(0, 3)}` } as const;
+            const handle = await provider.Provision(key, {});
+            const cp = await provider.CreateHibernationCheckpoint(handle);
+            await provider.Finalize(handle, 'awaiting_feedback');
+
+            vi.mocked(client.DeleteActor).mockImplementationOnce(async () => {
+                const a = actors.get(`${cp.Atespace}/${cp.ActorName}`)!;
+                a.status = { state: 'ACTOR_STATE_DELETING' };
+                a.metadata.version = 4;
+                throw new Error(conflictError);
+            });
+            // First GetActor succeeds (initial check -> SUSPENDED); second GetActor (post-conflict) fails with 503!
+            const origGet = vi.mocked(client.GetActor).getMockImplementation()!;
+            let getCount = 0;
+            vi.mocked(client.GetActor).mockImplementation(async (atespace, name) => {
+                getCount += 1;
+                if (getCount === 2) {
+                    throw new Error('503 control plane temporarily unavailable');
+                }
+                return origGet(atespace, name);
+            });
+
+            await expect(provider.ReclaimAbandonedCheckpoint(cp)).rejects.toThrow('503');
+            // Tag MUST be preserved so retry can finish deleting the ACTOR_STATE_DELETING actor!
+            expect(tags.size).toBe(1);
+
+            const retryResult = await provider.ReclaimAbandonedCheckpoint(cp);
+            expect(retryResult).toEqual({ ActorDeleted: true, TagDeleted: true });
+            expect(actors.size).toBe(0);
+            expect(tags.size).toBe(0);
+        });
+    }
 });
