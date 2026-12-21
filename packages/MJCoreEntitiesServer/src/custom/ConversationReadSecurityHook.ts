@@ -22,8 +22,23 @@ import { IsBalancedSQLFragment } from '@memberjunction/sql-parser';
 /** `MJ: Resource Types.ID` for conversations. */
 const CONVERSATIONS_RESOURCE_TYPE_ID = '81D4BC3D-9FEB-EF11-B01A-286B35C04427';
 
-/** Params of this module's own reads, which the hooks leave alone. */
-const INTERNAL_SECURITY_QUERY_PARAMS = new WeakSet<object>();
+/**
+ * Marks the params of this module's own reads, which the hooks leave alone. A `Symbol.for` property, so it
+ * survives the `{ ...params }` copies a provider makes before running the hooks.
+ */
+const INTERNAL_QUERY = Symbol.for('__MJ_CONVERSATION_READ_INTERNAL_QUERY__');
+/** Marks params {@link ConversationReadScopePreRunViewHook} scoped; survives `{ ...params }` copies the same way. */
+const SCOPED_QUERY = Symbol.for('__MJ_CONVERSATION_READ_SCOPED_QUERY__');
+
+type MarkedParams = RunViewParams & { [INTERNAL_QUERY]?: true; [SCOPED_QUERY]?: true };
+
+function isInternalQuery(params: RunViewParams): boolean {
+    return (params as MarkedParams)[INTERNAL_QUERY] === true;
+}
+
+function isScopedQuery(params: RunViewParams): boolean {
+    return (params as MarkedParams)[SCOPED_QUERY] === true;
+}
 
 /** The entities the read check filters, by their metadata names. */
 export const CONVERSATION_READ_PROTECTED_ENTITIES: readonly string[] = ['MJ: Conversations', 'MJ: Conversation Details'];
@@ -116,7 +131,8 @@ function readCheckAppliesTo(user: UserInfo): boolean {
  * conversation list shows them. Applies to named users other than the system user, outside the Developer and
  * Integration roles ({@link UserHoldsConversationDeleteRole}); not to anonymous visitors.
  *
- * A check that cannot finish returns no rows. Never mutates `results.Results` in place (safe with frozen cache
+ * A check that cannot finish returns no rows and a zero count; so does a `count_only` run
+ * {@link ConversationReadScopePreRunViewHook} did not scope. Never mutates `results.Results` in place (safe with frozen cache
  * entries); returns a replacement `RunViewResult` whenever rows are filtered out.
  */
 export const ConversationReadPostRunViewHook: PostRunViewHook = async (
@@ -124,7 +140,7 @@ export const ConversationReadPostRunViewHook: PostRunViewHook = async (
     results: RunViewResult,
     contextUser: UserInfo | undefined
 ): Promise<RunViewResult> => {
-    if (!results?.Success || !Array.isArray(results.Results) || results.Results.length === 0 || !contextUser || INTERNAL_SECURITY_QUERY_PARAMS.has(params)) {
+    if (!results?.Success || !contextUser || isInternalQuery(params)) {
         return results;
     }
     const provider = serverProvider();
@@ -134,13 +150,23 @@ export const ConversationReadPostRunViewHook: PostRunViewHook = async (
     let entityName = '';
     try {
         entityName = await resolveTargetEntityName(params, provider, contextUser);
-        if (entityName === 'MJ: Conversations') {
-            return await filterConversations(provider, contextUser, results);
+        if (!CONVERSATION_READ_PROTECTED_ENTITIES.includes(entityName)) {
+            return results;
         }
-        if (entityName === 'MJ: Conversation Details') {
-            return await filterConversationDetails(provider, contextUser, results);
+        // A run the scope hook did not limit to readable rows in SQL (such as a single-record read) keeps only the
+        // rows that pass the check below, and its count is never more than those rows.
+        const scoped = isScopedQuery(params);
+        if (!Array.isArray(results.Results) || results.Results.length === 0) {
+            return scoped ? results : { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
         }
-        return results;
+        const filtered = entityName === 'MJ: Conversations'
+            ? await filterConversations(provider, contextUser, results)
+            : await filterConversationDetails(provider, contextUser, results);
+        if (scoped) {
+            return filtered;
+        }
+        const kept = filtered.Results as unknown[];
+        return { ...filtered, Results: kept, RowCount: kept.length, TotalRowCount: kept.length };
     } catch (error) {
         // A check that cannot finish returns no rows rather than unchecked ones.
         LogError(`ConversationReadPostRunViewHook failed on ${entityName || 'a view'}: ${error instanceof Error ? error.message : String(error)}`);
@@ -157,7 +183,7 @@ export const ConversationReadFieldsPreRunViewHook: PreRunViewHook = async (
     params: RunViewParams,
     contextUser: UserInfo | undefined
 ): Promise<RunViewParams> => {
-    if (!contextUser || INTERNAL_SECURITY_QUERY_PARAMS.has(params) || !Array.isArray(params.Fields) || params.Fields.length === 0) {
+    if (!contextUser || isInternalQuery(params) || !Array.isArray(params.Fields) || params.Fields.length === 0) {
         return params;
     }
     const provider = serverProvider();
@@ -244,7 +270,7 @@ export const ConversationReadScopePreRunViewHook: PreRunViewHook = async (
     params: RunViewParams,
     contextUser: UserInfo | undefined
 ): Promise<RunViewParams> => {
-    if (!contextUser || INTERNAL_SECURITY_QUERY_PARAMS.has(params)) {
+    if (!contextUser || isInternalQuery(params)) {
         return params;
     }
     const provider = serverProvider();
@@ -257,9 +283,12 @@ export const ConversationReadScopePreRunViewHook: PreRunViewHook = async (
     } catch {
         return params; // the PostRunView hook returns no rows for a view it cannot place
     }
-    const callerFilter = params.ExtraFilter ?? '';
-    if (!CONVERSATION_READ_PROTECTED_ENTITIES.includes(entityName) || typeof callerFilter !== 'string') {
+    if (!CONVERSATION_READ_PROTECTED_ENTITIES.includes(entityName)) {
         return params;
+    }
+    const callerFilter = params.ExtraFilter ?? '';
+    if (typeof callerFilter !== 'string') {
+        throw new Error('Invalid ExtraFilter: expected a string');
     }
     if (callerFilter.trim().length > 0) {
         const check = IsBalancedSQLFragment(callerFilter, ClientClauseScreen.DialectFor(provider));
@@ -268,7 +297,8 @@ export const ConversationReadScopePreRunViewHook: PreRunViewHook = async (
         }
     }
     const predicate = await BuildReadableConversationPredicate(provider, contextUser, entityName);
-    const scoped: RunViewParams = { ...params, ExtraFilter: callerFilter.trim().length > 0 ? `(${callerFilter.trim()}) AND (${predicate})` : predicate };
+    const scoped: MarkedParams = { ...params, ExtraFilter: callerFilter.trim().length > 0 ? `(${callerFilter.trim()}) AND (${predicate})` : predicate };
+    scoped[SCOPED_QUERY] = true;
     if (wouldAuditStoredViewRun(params, provider, entityName)) {
         scoped.ForceAuditLog = true;
     }
@@ -390,14 +420,14 @@ async function readByIdsAsSystemUser<T>(
     const rows: T[] = [];
     for (let i = 0; i < unique.length; i += IDS_PER_READ) {
         const chunk = unique.slice(i, i + IDS_PER_READ);
-        const params: RunViewParams = {
+        const params: MarkedParams = {
             EntityName: entityName,
             ExtraFilter: `ID IN (${chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`, // pk-filter-ok: MJ core entities keyed on ID only
             Fields: fields,
             ResultType: 'simple',
             IgnoreMaxRows: true
         };
-        INTERNAL_SECURITY_QUERY_PARAMS.add(params);
+        params[INTERNAL_QUERY] = true;
         const res = await rv.RunView<T>(params, systemUser);
         if (!res?.Success || !Array.isArray(res.Results)) {
             throw new Error(`could not read ${entityName}: ${res?.ErrorMessage ?? 'no result'}`);
