@@ -196,7 +196,7 @@ describe('PostmarkProvider', () => {
         await expect(provider.GetMessages({ NumMessages: 10 })).rejects.toThrow(
             'PostmarkProvider does not support fetching messages'
         );
-        expect(() => provider.ForwardMessage({ MessageID: '1', ToRecipients: ['a@b.com'] })).toThrow(
+        expect(() => provider.ForwardMessage({ MessageID: '1', ToRecipients: ['a@example.com'] })).toThrow(
             'PostmarkProvider does not support forwarding messages'
         );
         expect(() => provider.ReplyToMessage({ MessageID: '1', Message: createMessage() })).toThrow(

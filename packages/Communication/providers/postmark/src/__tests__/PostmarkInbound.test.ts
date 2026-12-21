@@ -318,8 +318,8 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
 
     it('ParseNotification parses an inline Postmark inbound email JSON payload', async () => {
         const payload = {
-            From: 'alice@sender.com',
-            FromFull: { Email: 'alice@sender.com', Name: 'Alice' },
+            From: 'alice@sender.example.com',
+            FromFull: { Email: 'alice@sender.example.com', Name: 'Alice' },
             To: 'support@example.com, help@example.com',
             Cc: 'cc@example.com',
             OriginalRecipient: 'support@example.com',
@@ -331,11 +331,11 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
                 { Name: 'X-Custom', Value: '1' },
                 {
                     Name: 'Authentication-Results',
-                    Value: 'evil.example; dmarc=pass header.from=sender.com',
+                    Value: 'evil.example; dmarc=pass header.from=sender.example.com',
                 },
                 {
                     Name: 'Authentication-Results',
-                    Value: 'mx.postmarkapp.com; dmarc=pass header.from=sender.com; dkim=pass header.d=sender.com',
+                    Value: 'mx.postmarkapp.com; dmarc=pass header.from=sender.example.com; dkim=pass header.d=sender.example.com',
                 },
             ],
             Attachments: [{ Name: 'a.pdf', ContentType: 'application/pdf', Content: 'AAAA' }],
@@ -356,7 +356,7 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
         expect(n.ChangeType).toBe('created');
         expect(n.MessageIDs).toEqual(['pm-inbound-99']);
         expect(n.Identifier).toBe('support@example.com');
-        expect(n.Message?.From).toBe('alice@sender.com');
+        expect(n.Message?.From).toBe('alice@sender.example.com');
         // Message.To routes on OriginalRecipient even when To header lists multiple addresses;
         // ToRecipients preserves the full To header list.
         expect(n.Message?.To).toBe('support@example.com');
@@ -379,7 +379,7 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
         const multibyteBody = 'Д'.repeat(150_000);
         const res = await provider.ParseNotification({
             RawBody: JSON.stringify({
-                From: 'alice@sender.com',
+                From: 'alice@sender.example.com',
                 To: 'someone@example.com',
                 Cc: 'agent@example.com',
                 OriginalRecipient: 'agent@example.com',
@@ -401,7 +401,7 @@ describe('PostmarkProvider — Inbound Subscriptions & Parsing', () => {
 
     it('ParseNotification reports SignatureValid without 401 short-circuit on inbound email so CommsInboundHandler can check ClientStateHash', async () => {
         const payload = {
-            From: 'alice@sender.com',
+            From: 'alice@sender.example.com',
             To: 'support@example.com',
             Subject: 'Hello',
             TextBody: 'Hi',

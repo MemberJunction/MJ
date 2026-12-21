@@ -181,6 +181,23 @@ describe('PostmarkProvider — Event Webhook authentication & normalization', ()
         expect(whitespaceResult.Configured).toBe(false);
     });
 
+    it('rejects HTTP Basic Auth with the right username but a wrong password, or a wrong username', () => {
+        const creds = { webhookBasicAuthUsername: 'pmuser', webhookBasicAuthPassword: 'pmpass' };
+        const basic = (userPass: string): string => `Basic ${Buffer.from(userPass).toString('base64')}`;
+
+        const wrongPassword = VerifyPostmarkWebhookAuth({ authorization: basic('pmuser:not-the-password') }, creds);
+        expect(wrongPassword.Configured).toBe(true);
+        expect(wrongPassword.Valid).toBe(false);
+
+        const emptyPassword = VerifyPostmarkWebhookAuth({ authorization: basic('pmuser:') }, creds);
+        expect(emptyPassword.Valid).toBe(false);
+
+        const wrongUser = VerifyPostmarkWebhookAuth({ authorization: basic('someone-else:pmpass') }, creds);
+        expect(wrongUser.Valid).toBe(false);
+
+        expect(VerifyPostmarkWebhookAuth({ authorization: basic('pmuser:pmpass') }, creds).Valid).toBe(true);
+    });
+
     it('verifies HTTP Basic Auth and normalizes Delivery, Bounce, SpamComplaint, Open, Click, and SubscriptionChange', async () => {
         const basicHeader = `Basic ${Buffer.from('pmuser:pmpass').toString('base64')}`;
         const auth = VerifyPostmarkWebhookAuth(

@@ -376,6 +376,60 @@ describe('CommsInboundHandler (/comms/inbound/:providerKey/:credentialId)', () =
         );
     });
 
+    it('rejects Postmark inbound when the provider reports no signature verdict (SignatureValid undefined) and no presented secret matches', async () => {
+        const enqueued: CommsInboundWorkPayload[] = [];
+        let credentials: Record<string, string> | null = { webhookSecret: 'configured-secret-1' };
+
+        await withApp(
+            async (providerKey, credentialId) => ({
+                ProviderKey: providerKey,
+                CommunicationProviderID: PROVIDER_ID,
+                // Only an explicit `SignatureValid: true` may authenticate; `undefined` must not.
+                ProviderInstance: makeFakeProvider({
+                    Success: true,
+                    SignatureValid: undefined,
+                    SuggestedResponseStatus: 200,
+                    Notifications: [
+                        {
+                            Kind: 'message',
+                            ChangeType: 'created',
+                            MessageIDs: ['pm-undef-1'],
+                            Identifier: 'support@example.com',
+                            Message: { From: 'customer@example.com', To: 'support@example.com', Body: 'Hi' },
+                        },
+                    ],
+                }),
+                CredentialID: credentialId,
+                Credentials: credentials,
+                Subscriptions: [],
+            }),
+            async (items) => {
+                enqueued.push(...items);
+            },
+            async (baseUrl) => {
+                const post = (headers: Record<string, string>): Promise<Response> =>
+                    fetch(`${baseUrl}/comms/inbound/postmark/${CRED_ID}`, {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json', ...headers },
+                        body: '{}',
+                    });
+
+                // A secret is configured but none is presented.
+                expect((await post({})).status).toBe(401);
+                // A secret is configured and a different one is presented.
+                expect(
+                    (await post({ authorization: `Basic ${Buffer.from('postmark:wrong').toString('base64')}` })).status
+                ).toBe(401);
+
+                // No secret is configured anywhere: still fail closed.
+                credentials = null;
+                expect((await post({})).status).toBe(401);
+
+                expect(enqueued).toHaveLength(0);
+            }
+        );
+    });
+
     it('exercises real PostmarkProvider with CommsInboundHandler: accepts subscription ClientStateHash when credential holds a different secret and disables env fallback', async () => {
         const enqueued: CommsInboundWorkPayload[] = [];
         const subSecret = 'subscription-only-secret-99';

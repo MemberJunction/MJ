@@ -86,6 +86,7 @@ Enable the event triggers you want (`Delivery`, `Bounce`, `SpamComplaint`, `Open
 Event mapping notes:
 - `SubscriptionChange` emits `Unsubscribed` only when `SuppressSending === true`, `SuppressionReason === 'ManualSuppression'`, and `Origin === 'Recipient'` (`HardBounce` / `SpamComplaint` are handled by their dedicated webhooks to prevent duplicate suppressions, and admin/customer suppressions are not recorded as user opt-outs).
 - `Bounce` classifies strictly against Postmark's `TypeCode` table: permanent address failures (`HardBounce` / `BadEmailAddress`) map to `Hard Bounce`; `SpamComplaint` (`100001`) maps to `Spam Complaint`; policy/API blocks (`Blocked`, `DMARCPolicy`, `SMTPApiError`, etc.) map to `Dropped`; explicit transient/filter types (`SoftBounce`, `Transient`, `DnsError`, `SpamNotification` `512`, `MailboxFull`) map to `Soft Bounce`; informational NDRs (`AutoResponder`, `Subscribe`, `AddressChange`, `ChallengeVerification`, `Unknown`, etc.) are ignored.
+- `Dropped` events (policy/API blocks such as `Blocked`, `ManuallyDeactivated`, `DMARCPolicy`) are recorded on the communication log but carry no `DropReason`, so MJ does **not** create a suppression or change the endpoint's status for them. Postmark already blocks those addresses on its side.
 
 ### 2. Inbound Email Webhooks (`POST /comms/inbound/postmark/:credentialId`)
 
@@ -99,7 +100,7 @@ Where `<secret>` matches either the subscription's `ClientStateHash` or the cred
 
 This URL form is what you paste into the Postmark UI when configuring the hook by hand. When MJ provisions the hook for you (a `MJ: Communication Subscriptions` row), leave the secret **out** of `WebhookCallbackURL` and configure it on the credential; `CreateSubscription` embeds it for you. `CreateSubscription` refuses a URL whose userinfo matches no secret on the credential, because Postmark would then be sending a secret MJ cannot verify and every inbound email would be rejected with 401. Requests with a `:credentialId` never fall back to global environment variables (`disableEnvironmentFallback: true`).
 
-**Sender authentication limitation:** Postmark's Inbound Webhook does not supply a tamper-proof `Authentication-Results` header (any `Authentication-Results` header in `Headers` can be injected by the sender). To prevent sender spoofing, `PostmarkProvider` never hoists `Authentication-Results` from inbound headers, so Postmark inbound messages are always treated as unverified (`SenderAuthVerified = false`). Bodies exceeding 180,000 characters are truncated to stay within WorkQueue's 256 KB envelope limit (`RawData.bodyTruncated = true`).
+**Sender authentication limitation:** Postmark's Inbound Webhook does not supply a tamper-proof `Authentication-Results` header (any `Authentication-Results` header in `Headers` can be injected by the sender). To prevent sender spoofing, `PostmarkProvider` never hoists `Authentication-Results` from inbound headers, so Postmark inbound messages are always treated as unverified (`SenderAuthVerified = false`). Bodies whose JSON-serialized form exceeds 180,000 UTF-8 bytes are truncated to stay within WorkQueue's 256 KB envelope limit (`RawData.bodyTruncated = true`, with the original size in `RawData.originalBodyBytes`).
 
 ## Sending Domain Authentication
 
