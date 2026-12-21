@@ -1,5 +1,6 @@
 import { LogError, LogStatus } from '@memberjunction/core';
 import { SubstrateSandboxOptions } from '../types.js';
+import { CompileHierarchicalEgressRules } from '../egress/CompileHierarchicalEgressRules.js';
 import {
     CompileSubstrateEgressRules,
     HttpSubstrateControlClient,
@@ -185,13 +186,21 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                 preferredFidelity: merged.preferredFidelity,
                 sourceTagName: config.SourceSnapshotTag,
             });
-            const rules = CompileSubstrateEgressRules({
-                networkPolicy: config.NetworkPolicy ?? 'mcp-only',
-                llmVendorHosts: merged.llmVendorHosts,
-                mcpServerHost: merged.mcpServerHost,
-                allowedHosts: [...(merged.allowedHosts ?? []), ...(config.AllowedHosts ?? [])],
-                credentialInjectionRules: config.CredentialInjectionRules,
-            });
+            const rules = config.EgressGovernance
+                ? CompileHierarchicalEgressRules({
+                      Policy: config.EgressGovernance,
+                      LlmVendorHosts: merged.llmVendorHosts,
+                      McpServerHost: merged.mcpServerHost,
+                      AdditionalAllowedHosts: [...(merged.allowedHosts ?? []), ...(config.AllowedHosts ?? [])],
+                      CredentialInjectionRules: config.CredentialInjectionRules,
+                  }).SubstrateRules
+                : CompileSubstrateEgressRules({
+                      networkPolicy: config.NetworkPolicy ?? 'mcp-only',
+                      llmVendorHosts: merged.llmVendorHosts,
+                      mcpServerHost: merged.mcpServerHost,
+                      allowedHosts: [...(merged.allowedHosts ?? []), ...(config.AllowedHosts ?? [])],
+                      credentialInjectionRules: config.CredentialInjectionRules,
+                  });
             await client.CreateActorEgressPolicy(atespace, actorName, rules);
             coldStartMs = Date.now() - startMs;
         }

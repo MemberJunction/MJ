@@ -1,3 +1,4 @@
+import type { EffectiveEgressPolicy, EgressPolicyHierarchyInput } from '@memberjunction/ai-core-plus';
 import {
     CloudSandboxMetadata,
     CloudSandboxOptions,
@@ -61,6 +62,8 @@ export interface SandboxConfig {
     /** Optional placement provider (`'local' | 'docker' | 'cloud'`). */
     provider?: HarnessSandboxProviderType;
     NetworkPolicy?: HarnessNetworkPolicy;
+    /** Optional hierarchical egress governance policy (takes precedence over flat NetworkPolicy when provided). */
+    EgressGovernance?: EgressPolicyHierarchyInput | EffectiveEgressPolicy;
     /** Container image, for providers that have one. Ignored by the local provider. */
     Image?: string;
     /** How to handle two runs wanting the same durable workspace. */

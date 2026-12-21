@@ -1,0 +1,53 @@
+<mj-page-header-interior
+    Title="Agent Computer Egress & Safety"
+    Subtitle="5-tier hierarchical egress policy, Org Ceiling SSRF locks, asymmetric upload quotas, swarm dead-drop collusion guard, and out-of-band decision auditor">
+    <div meta class="egress-res-meta">
+        @if (HasUnsavedChanges) {
+            <span class="egress-res-pill egress-res-pill--warning" data-testid="egress-unsaved-pill">
+                <i class="fa-solid fa-circle-dot" aria-hidden="true"></i>
+                Unsaved changes
+            </span>
+        } @else {
+            <span class="egress-res-pill egress-res-pill--success">
+                <i class="fa-solid fa-shield-check" aria-hidden="true"></i>
+                Org Ceiling enforced
+            </span>
+        }
+    </div>
+
+    <div actions class="egress-res-actions">
+        @if (HasUnsavedChanges) {
+            <button type="button" mjButton variant="primary" size="sm" [disabled]="IsSaving" (click)="SavePolicy()" data-testid="save-egress-policy-btn">
+                <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i>
+                {{ IsSaving ? 'Saving...' : 'Save Policy' }}
+            </button>
+            <button type="button" mjButton variant="secondary" size="sm" [disabled]="IsSaving" (click)="DiscardChanges()">
+                Discard
+            </button>
+        } @else {
+            <button type="button" mjButton variant="outline" size="sm" (click)="SavePolicy()">
+                <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i>
+                Save Snapshot
+            </button>
+        }
+    </div>
+</mj-page-header-interior>
+
+<div class="egress-res-body">
+    @if (ErrorMessage) {
+        <mj-alert Variant="error">{{ ErrorMessage }}</mj-alert>
+    }
+    @if (FeedbackMessage) {
+        <mj-alert Variant="success">{{ FeedbackMessage }}</mj-alert>
+    }
+
+    <mj-admin-egress-governance-panel
+        [Bundle]="Bundle"
+        [ActiveTab]="ActiveTab"
+        [ShowSampleTelemetry]="true"
+        (BundleChange)="OnBundleChange($event)"
+        (ActiveTabChange)="OnTabChange($event)"
+        (SelectedTierChange)="OnSelectedTierChange($event)"
+        (SimulationCompleted)="OnSimulationCompleted($event)">
+    </mj-admin-egress-governance-panel>
+</div>

@@ -228,3 +228,9 @@ When adding a guide, also:
 
 <!-- Maintainer note: `npm run check:claude-md` asserts every guide on disk appears in this
      file. If you add a guide and forget the index entry, CI will tell you. -->
+
+
+## Agent Computer Governance
+
+- **[Agent Computer Egress Governance & Swarm-Collusion Guard](AGENT_COMPUTER_EGRESS_GOVERNANCE.md)** — Architecture and threat model for 5-tier hierarchical agent computer egress policies (`Org Ceiling → Org Default → Agent → User → User×Agent`), immutable SSRF/IMDS/private-network/direct-mesh invariants, category presets & DNS-boundary wildcards, asymmetric upload quotas & non-destructive `quarantine_egress` circuit breakers, fleet-wide cross-actor dead-drop collusion detection, and the out-of-band fail-closed small decision-model auditor.
+- **[Agent Computer Egress Governance Operator Guide](AGENT_COMPUTER_EGRESS_GOVERNANCE_GUIDE.md)** — Step-by-step configuration guide with cropped Admin UI screenshots (`Admin → System & Dev → Agent Egress & Safety`), turnkey recipes (Strict Lock-Down, Developer Workstation, Permissive Research CoS), runtime snippets, and troubleshooting.
