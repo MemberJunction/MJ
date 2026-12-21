@@ -193,7 +193,8 @@ Worked examples, with the default chain each one ships with:
 | `--mj-filter-chip-radius` | `--mj-radius-pill` | `--mj-radius-full` |
 | `--mj-menu-bg` | `--mj-surface-overlay-bg` | `--mj-bg-surface-elevated` |
 | `--mj-menu-item-min-height` | 36px | 44px floor on coarse pointers |
-| `--mj-menu-item-bg-focus` | `--mj-menu-item-bg-hover` | `--mj-bg-surface-hover` |
+| `--mj-menu-item-bg-hover` | `--mj-surface-overlay-bg-hover` | `--mj-bg-surface-hover` |
+| `--mj-menu-item-bg-focus` | `--mj-menu-item-bg-hover` | `--mj-surface-overlay-bg-hover` |
 | `--mj-empty-state-message-max-width` | 420px | |
 
 ```css

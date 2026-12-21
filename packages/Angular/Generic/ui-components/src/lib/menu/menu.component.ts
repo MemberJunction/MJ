@@ -151,10 +151,13 @@ export class MJMenuComponent implements AfterViewInit {
         }
       }
       :host(:hover) {
-        background: var(--mj-menu-item-bg-hover, var(--mj-bg-surface-hover));
+        background: var(--mj-menu-item-bg-hover, var(--mj-surface-overlay-bg-hover, var(--mj-bg-surface-hover)));
       }
       :host(:focus) {
-        background: var(--mj-menu-item-bg-focus, var(--mj-menu-item-bg-hover, var(--mj-bg-surface-hover)));
+        background: var(
+          --mj-menu-item-bg-focus,
+          var(--mj-menu-item-bg-hover, var(--mj-surface-overlay-bg-hover, var(--mj-bg-surface-hover)))
+        );
       }
       :host(:focus-visible) {
         box-shadow: var(--mj-menu-item-shadow-focus, inset 0 0 0 2px var(--mj-border-focus));

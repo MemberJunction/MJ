@@ -115,6 +115,14 @@ describe('ui-components stylesheets: menu.component.ts contract', () => {
     expect(uncommented).toContain('font-size: var(--mj-menu-item-font-size, var(--mj-text-sm));');
   });
 
+  it('hover and focus fall back through the overlay surface tier', () => {
+    const overlayHover = 'var(--mj-surface-overlay-bg-hover, var(--mj-bg-surface-hover))';
+    expect(extractRuleBody(uncommented, ':host(:hover)')).toContain(`var(--mj-menu-item-bg-hover, ${overlayHover})`);
+    const focusBody = extractRuleBody(uncommented, ':host(:focus)');
+    expect(focusBody).toContain('--mj-menu-item-bg-focus,');
+    expect(focusBody).toContain(`var(--mj-menu-item-bg-hover, ${overlayHover})`);
+  });
+
   it('coarse pointers keep a 44px floor', () => {
     expect(uncommented).toContain('@media (pointer: coarse)');
     expect(uncommented).toContain(
