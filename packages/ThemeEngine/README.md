@@ -76,3 +76,9 @@ const css = resolved.overlayCss; // CSS `:root` rules combining BrandKit tokens 
 | `ThemeEngine.ResolveThemeWithBrandKit(theme, options?)` | Resolves `BrandKitID` (honoring optional `brandKitVersionId` pin), derives sanitized `--mj-*` token overrides, and merges explicit theme `Overrides` on top |
 | `ThemeEngine.DeriveBrandKitTokenOverrides(brandKit)` | Maps a resolved `BrandKit` snapshot (`Style`, `WebTokens`, `AssetSnapshot`, logos) to CSS custom property overrides |
 | `ThemeEngine.RegisterBrandKitResolver(resolver)` | Registers the structural `BrandKitResolver` used by `ThemeEngine` without creating a circular package dependency |
+
+## Related Guides
+
+- [Theming Guide](../../guides/THEMING.md)
+- [App Color Architecture](../../guides/APP_COLOR_ARCHITECTURE.md)
+- [Brand Kits & Brands Guide](../../guides/BRAND_KITS_AND_BRANDS_GUIDE.md)

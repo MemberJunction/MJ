@@ -671,7 +671,7 @@ export class DuplicateDetectionResourceComponent extends BaseResourceComponent i
     private async loadEntityDocuments(): Promise<void> {
         const engine = KnowledgeHubMetadataEngine.Instance;
         await engine.Config(false);
-        this.buildEntityDocumentOptionsFromEngine(engine.GetActiveEntityDocuments());
+        this.buildEntityDocumentOptionsFromEngine(engine.GetVectorBackedEntityDocuments());
     }
 
     /**

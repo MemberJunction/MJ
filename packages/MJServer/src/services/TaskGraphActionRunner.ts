@@ -71,6 +71,7 @@ export class TaskGraphActionRunner implements TaskActionRunner {
 
             const result = await ActionEngineServer.Instance.RunAction({
                 Action: action,
+                Provider: params.Provider,
                 ContextUser: params.ContextUser,
                 Params: this.buildParams(params),
                 // No Filters. A durable node is work that a filter ALREADY let through — the entity

@@ -250,3 +250,16 @@ recording, `StopRecording` returns the freshly-registered `RecordingFileID`; (b)
 component resolves any prior recording for the room from its Meeting-Room Conversation
 (`ExternalID` + `Type='Meeting Room'`, `RecordingFileID IS NOT NULL`). Playback streams over HTTP Range via
 the same `mj-storage-media-player` pipeline used for per-session recordings.
+
+---
+
+## Related Guides & Package References
+
+- [MemberJunction Meet Guide](MJ_MEET_GUIDE.md) — Meeting recording, replay, and Home Hub integration
+- [Notetaker & Transcript Architecture Guide](NOTETAKER_AND_TRANSCRIPT_ARCHITECTURE_GUIDE.md) — Transcript capture, retention, and meeting providers
+- [Realtime Bridges Guide](REALTIME_BRIDGES_GUIDE.md) — Media track routing and bridge providers
+- [Realtime Channels Guide](REALTIME_CHANNELS_GUIDE.md) — Live session channels and overlays
+- [Real-Time Co-Agents Guide](REALTIME_CO_AGENTS_GUIDE.md) — Co-agent lifecycle and `pagehide` recording termination
+- [`@memberjunction/realtime-runtime` README](../packages/RealtimeRuntime/README.md) — Realtime session runtime and dispatch
+- [`@memberjunction/meeting-providers` README](../packages/MeetingProviders/README.md) — Meeting provider and transcript source abstractions
+- [`@memberjunction/ng-livekit-room` README](../packages/Angular/Generic/livekit-room/README.md) — LiveKit room Angular component

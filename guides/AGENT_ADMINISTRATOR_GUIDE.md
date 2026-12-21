@@ -445,3 +445,23 @@ When reviewing or activating a custom `MJ: AI Agent Step Types` row from an Open
 | Long-running agent aborted after 15 minutes | `AgentLivenessWatchdog` (`AgentInactivityAbortReason`) | Verify `Liveness.InactivityTimeoutMs` in `mj.config.cjs`, confirm external waits call `SuspendForExternalWait`, or verify streaming/progress heartbeats are emitted. |
 | Agent paused with `StuckToolCallLoop` or `ReadOnlySpiral` | `AgentStuckDetector` (`mj.config.cjs` `limits.StuckDetector`) | Inspect the checkpoint summary; tune `ReadOnlyStepThreshold` or `IdenticalToolCallThreshold` for deep read-only investigator agents if needed. |
 | Legacy column edit didn't appear in `Configuration` | Direct SQL write bypassed `MJAIAgentEntityServer.Save()` | Always mutate agents via `Metadata.GetEntityObject('MJ: AI Agents')` or `mj sync push` so bidirectional dirty-field sync runs. |
+
+---
+
+## Related Guides & Package References
+
+- [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) — Designing, flowcharting, and shipping custom agents before reaching for code extensions
+- [Agent Builder & Extension Guide](AGENT_BUILDER_EXTENSION_GUIDE.md) — `BaseAgent` helper seams, custom step handlers, and extension recipes
+- [Agent End-User Guide](AGENT_END_USER_GUIDE.md) — Plain-language guide to personal instances, personas, memory, and policy controls
+- [Agent Permissions & Inheritance Guide](AGENT_PERMISSIONS_AND_INHERITANCE_GUIDE.md) — Role permissions, prototype inheritance, and user-level policy enforcement
+- [Agent Skills & Plan Mode Guide](AGENT_SKILLS_AND_PLAN_MODE_GUIDE.md) — AI Skills, activation scopes, and Plan Mode safety gates
+- [Agent Memory Guide](AGENT_MEMORY_GUIDE.md) — Agent notes, examples, and Memory Manager administration
+- [Agent Prompt Caching Guide](AGENT_PROMPT_CACHING_GUIDE.md) — Prefix caching and latency/cost optimization for Loop agents
+- [Built-In AI Agents Guide](BUILT_IN_AGENTS_GUIDE.md) — Catalog and architecture of MJ's shipped agents
+- [AI Usage and Cost Analytics Guide](AI_USAGE_AND_COST_ANALYTICS_GUIDE.md) — Monitoring token spend, run costs, and per-agent usage metrics
+- [Agent Authoring via MCP Guide](AGENT_AUTHORING_VIA_MCP_GUIDE.md) — Configuring and testing agents from external MCP clients
+- [Always-On Agent Harness & Core Primitives Plan](ALWAYS_ON_AGENT_HARNESS_AND_CORE_PRIMITIVES_PLAN.md) — Long-running harness architecture and operational primitives
+- [User Routines Guide](USER_ROUTINES_GUIDE.md) — Scheduled and event-driven recurring agent runs
+- [`@memberjunction/ai-agents` README](../packages/AI/Agents/README.md) — Core agent runtime and execution architecture
+- [`@memberjunction/ai-agent-manager` README](../packages/AI/AgentManager/README.md) — Agent management and lifecycle services
+- [`@memberjunction/aiengine` README](../packages/AI/Engine/README.md) — Core AI engine metadata, prompt, and model registry

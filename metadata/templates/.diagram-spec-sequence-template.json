@@ -1,0 +1,40 @@
+{
+  "primaryKey": {
+    "ID": "40B6EEEE-93C5-4FE1-96B2-E88A74287A32"
+  },
+  "fields": {
+    "Name": "Diagram Spec Reference - Sequence",
+    "Description": "Authoring reference guide for MJ sequence diagram specs (kind: 'sequence'). Resolved by GetArchitectureDiagramReferenceAction in @memberjunction/core-actions with fallback to @memberjunction/ai-diagrams.",
+    "UserID": "@lookup:MJ: Users.Name=System",
+    "IsActive": true
+  },
+  "relatedEntities": {
+    "MJ: Template Contents": [
+      {
+        "primaryKey": {
+          "ID": "55982C75-A9C6-4082-944B-276D7F427AD5"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "TypeID": "@lookup:MJ: Template Content Types.Name=Text",
+          "TemplateText": "@file:templates/diagram-spec-sequence.template.md",
+          "Priority": 100,
+          "IsActive": true
+        }
+      }
+    ],
+    "MJ: Template Params": [
+      {
+        "primaryKey": {
+          "ID": "67D9FB4E-6029-44EC-89C2-DC65961A3E4A"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "limitsLine",
+          "Type": "Scalar",
+          "Description": "Markdown line describing diagram spec node, edge, card, ID, and label limits."
+        }
+      }
+    ]
+  }
+}

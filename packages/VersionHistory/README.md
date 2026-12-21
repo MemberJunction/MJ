@@ -271,3 +271,8 @@ const result = await engine.RestoreToLabel(Label.ID, { DryRun: true }, contextUs
 ## License
 
 Business Source License 1.1 — see [LICENSE](../../LICENSE) for details.
+
+## Related Guides
+
+- [Forms Architecture Guide](../../guides/FORMS_ARCHITECTURE_GUIDE.md)
+- [Soft Deletes Guide](../../guides/SOFT_DELETES_GUIDE.md)

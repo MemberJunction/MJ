@@ -224,3 +224,12 @@ Within `@memberjunction/ng-entity-viewer`, `<mj-view-workspace>` pairs `Composit
 - **`<mj-filter-pill-bar>` (`FilterPillBarComponent`)**: Uses `FilterPillAdapter` and `CollectListFilterIds` from `@memberjunction/viewing-core` to project structured filter trees into removable chips (resolving `MJ: Lists` names via metadata-scoped `RunView`), alongside non-removable indicator chips for Custom SQL or AI Smart Filter previews and `UserCanEdit`-gated `Save` / `Save as New` / `Discard` draft controls.
 - **`<mj-filter-builder-dialog>` (`FilterBuilderDialogComponent`)**: Wraps `<mj-filter-builder>` inside `<mj-dialog>` so viewers can open and edit structured filters modally without altering `@memberjunction/ng-filter-builder`, filtering out FLS-denied and binary/system fields automatically.
 - **`<mj-ai-filter-bar>` (`AiFilterBarComponent`)**: Submits natural-language queries to `GraphQLDataProvider.PreviewSmartFilter()` (`SmartFilterPreviewResolver`), applying the returned `WhereClause` as an ephemeral `OverrideWhereClause` preview without saving or mutating an `MJ: User Views` record.
+
+---
+
+## Related Guides & Package References
+
+- [Keyset Pagination Guide](KEYSET_PAGINATION_GUIDE.md) — Paginating filtered result sets deterministically
+- [MJ Query Language v1](MJ_QUERY_LANGUAGE.md) — Structured query grammar and filtering semantics
+- [Native Database Row-Level Security (RLS) Guide](NATIVE_RLS_GUIDE.md) — Enforcing filter predicates inside the database
+- [`packages/MJCore/readme.md`](../packages/MJCore/readme.md) — `RunView` `ExtraFilter` and metadata types
