@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { DiscoverFromStream, PickKeyFromStats } from '../StreamingDiscovery.js';
+import { describe, it, expect, vi } from 'vitest';
+import { DiscoverFromStream, PickKeyFromStats, PickPrimaryKeyFromStats } from '../StreamingDiscovery.js';
 
 describe('PickKeyFromStats deterministic primary-key tie-breaking', () => {
     it('prefers <objectName>id over versionnumber and name when all tie at 100% distinct', async () => {
@@ -72,5 +72,100 @@ describe('PickKeyFromStats deterministic primary-key tie-breaking', () => {
             NameRank: (name) => (name === 'custom_pk' ? 1000 : 0),
         });
         expect(verdict.Fields).toEqual(['custom_pk']);
+    });
+});
+
+/** Every ordering of a short column list. */
+function permutations<T>(items: T[]): T[][] {
+    if (items.length <= 1) return [items];
+    return items.flatMap((item, i) =>
+        permutations([...items.slice(0, i), ...items.slice(i + 1)]).map(rest => [item, ...rest]));
+}
+
+/** Rows where every listed column is unique, built in the given column order. */
+function uniqueRows(columns: string[], count = 50): Array<Record<string, unknown>> {
+    return Array.from({ length: count }, (_, i) =>
+        Object.fromEntries(columns.map((name, c) => [name, `v${c}-${i}`])));
+}
+
+async function pickKey(
+    columns: string[],
+    opts: Parameters<typeof PickKeyFromStats>[2] = {},
+    count = 50,
+): Promise<string[] | null> {
+    const scan = await DiscoverFromStream(uniqueRows(columns, count));
+    return PickKeyFromStats(scan.Columns, scan.RowSamples, opts).Fields;
+}
+
+describe('DefaultPkNameRank — a source ID column in any letter case', () => {
+    it.each([
+        { columns: ['ID', 'CustomerID', 'Status'], key: 'ID' },
+        { columns: ['Id', 'CustomerId', 'Status'], key: 'Id' },
+        { columns: ['Id', 'AccountId', 'Amount'], key: 'Id' },
+        { columns: ['Guid', 'AccountID', 'Total'], key: 'Guid' },
+        { columns: ['Pk', 'batch_id', 'Label'], key: 'Pk' },
+    ])('picks $key from $columns in every column order', async ({ columns, key }) => {
+        for (const order of permutations(columns)) {
+            expect(await pickKey(order)).toEqual([key]);
+        }
+    });
+});
+
+describe('DefaultPkNameRank — object name forms', () => {
+    it.each([
+        { objectName: 'systemusers', columns: ['azureactivedirectoryobjectid', 'systemuserid'], key: 'systemuserid' },
+        { objectName: 'opportunities', columns: ['accountid', 'opportunityid'], key: 'opportunityid' },
+        { objectName: 'addresses', columns: ['account_id', 'address_id'], key: 'address_id' },
+        { objectName: 'v2/orders', columns: ['customer_id', 'order_id'], key: 'order_id' },
+        { objectName: 'crm.Account', columns: ['aadobjectid', 'accountid'], key: 'accountid' },
+    ])('matches $key for object "$objectName"', async ({ objectName, columns, key }) => {
+        expect(await pickKey(columns, { ObjectName: objectName })).toEqual([key]);
+    });
+});
+
+describe('PickKeyFromStats — columns the engine added to the sample', () => {
+    it('ranks a synthetic column below every source column, and keeps it as the last resort', async () => {
+        expect(await pickKey(['ID', 'ref'], { SyntheticColumns: ['ID'] })).toEqual(['ref']);
+
+        const rows = Array.from({ length: 50 }, (_, i) => ({ ID: `hash-${i}`, status: i % 2 ? 'open' : 'closed' }));
+        const scan = await DiscoverFromStream(rows);
+        expect(PickKeyFromStats(scan.Columns, scan.RowSamples, { SyntheticColumns: ['ID'] }).Fields).toEqual(['ID']);
+    });
+});
+
+describe('PickKeyFromStats — the full-scan distinct count decides before the name rank', () => {
+    it('prefers a column unique over the whole scan to one that repeats after the row sample', async () => {
+        const sampleRows = 2000;
+        const rows = Array.from({ length: 3000 }, (_, i) => ({
+            contact_id: `c-${i % sampleRows}`,
+            record_number: `r-${i}`,
+        }));
+        const scan = await DiscoverFromStream(rows);
+        expect(scan.RowSamples).toHaveLength(sampleRows);
+        expect(PickKeyFromStats(scan.Columns, scan.RowSamples).Fields).toEqual(['record_number']);
+    });
+});
+
+describe('PickKeyFromStats — the final name tie-break', () => {
+    it('does not depend on the host locale', async () => {
+        const localeCompare = vi.spyOn(String.prototype, 'localeCompare');
+        try {
+            expect(await pickKey(['zoneid', 'aadobjectid'])).toEqual(['aadobjectid']);
+            expect(localeCompare).not.toHaveBeenCalled();
+        } finally {
+            localeCompare.mockRestore();
+        }
+    });
+});
+
+describe('PickPrimaryKeyFromStats — the soft pick on a sample below the significance floor', () => {
+    it('uses the default name rank, so id wins over customer_id', async () => {
+        const scan = await DiscoverFromStream(uniqueRows(['customer_id', 'id'], 30));
+        expect(PickPrimaryKeyFromStats(scan.Columns).Field).toBe('id');
+    });
+
+    it('does not pick a synthetic column over a source column', async () => {
+        const scan = await DiscoverFromStream(uniqueRows(['ID', 'order_code'], 30));
+        expect(PickPrimaryKeyFromStats(scan.Columns, { SyntheticColumns: ['ID'] }).Field).toBe('order_code');
     });
 });

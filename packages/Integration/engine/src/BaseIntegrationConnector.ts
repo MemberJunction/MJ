@@ -33,6 +33,7 @@ import {
     PickKeyFromStats,
     PickPrimaryKeyFromStats,
     PK_STAT_MIN_ROWS_FOR_SIGNIFICANCE,
+    SyntheticKeyColumnOf,
     type StreamDiscoveryOptions,
     type PkPickOptions,
 } from './StreamingDiscovery.js';
@@ -813,15 +814,23 @@ export abstract class BaseIntegrationConnector {
         // checkin_question.id → checkin_question_id) instead of an object-valued blob being chosen
         // as the key. Mirrors the sync-intake flatten (FieldMappingEngine) EXACTLY, so the field
         // names discovered here match what sync produces. A flat record passes through unchanged.
+        // A connector marks the records it wrote a made-up key value into. Those columns are not
+        // source data, so the pick must rank them below every source column.
+        const syntheticColumns = new Set<string>(opts.Pk?.SyntheticColumns ?? []);
         async function* flattenRecords(): AsyncIterable<Record<string, unknown>> {
-            for await (const r of records) yield HasNestedObject(r) ? FlattenRecord(r) : r;
+            for await (const r of records) {
+                const synthetic = SyntheticKeyColumnOf(r);
+                if (synthetic !== undefined) syntheticColumns.add(synthetic);
+                yield HasNestedObject(r) ? FlattenRecord(r) : r;
+            }
         }
         const scan = await DiscoverFromStream(flattenRecords(), opts.Discovery);
+        const pkOpts: PkPickOptions = { ...opts.Pk, SyntheticColumns: [...syntheticColumns] };
         // Provable-only identity in ONE pass: best contender per subset size (1,2,3…) → the SMALLEST
         // size whose best contender is a provable key (single OR composite), decided by the Chao1
         // domain-saturation test on the streamed sample. No fabricated keys; a genuinely-keyless object
         // simply gets no PK and is honestly not added downstream.
-        const key = PickKeyFromStats(scan.Columns, scan.RowSamples, opts.Pk);
+        const key = PickKeyFromStats(scan.Columns, scan.RowSamples, pkOpts);
         let pkFieldNames: string[] = key.Fields ?? [];
         let pkReason = key.Reason;
         if (pkFieldNames.length === 0) {
@@ -834,7 +843,7 @@ export abstract class BaseIntegrationConnector {
             // objects still get no PK (content-hash identity handles dedup).
             // #A4 — tell the PK picker whether the scan saw the WHOLE stream; a time-budget-truncated scan
             // must not yield a confident soft key from a partial prefix.
-            const soft = PickPrimaryKeyFromStats(scan.Columns, { ...opts.Pk, ScanComplete: scan.StoppedReason !== 'time-budget' });
+            const soft = PickPrimaryKeyFromStats(scan.Columns, { ...pkOpts, ScanComplete: scan.StoppedReason !== 'time-budget' });
             if (soft.Field) { pkFieldNames = [soft.Field]; pkReason = `[soft-fallback] ${soft.Reason}`; }
         }
         const pkFields = new Set<string>(pkFieldNames);
@@ -996,7 +1005,7 @@ export abstract class BaseIntegrationConnector {
                     deadlineMs,
                     watchKey,
                 ),
-                { Discovery: { TimeBudgetMs: timeBudgetMs }, Pk: { ObjectName: objectName }, ReadOnly: true },
+                { Discovery: { TimeBudgetMs: timeBudgetMs }, Pk: this.DiscoveryPkOptions(objectName), ReadOnly: true },
             );
             // NOTE — the fleet patch adds a describe-surface fallback here when the stream yields
             // zero fields, because an EMPTY table was persisted FIELDLESS ("No fields found for this
@@ -1031,6 +1040,16 @@ export abstract class BaseIntegrationConnector {
         } finally {
             watchdog.End(watchKey);
         }
+    }
+
+    /**
+     * Options for the key pick over an object's sampled records. The default passes the object
+     * name, so the object's own ID column wins a tie. Override it to pass a different name (when
+     * the source names its ID column after something other than `objectName`) or a
+     * {@link PkPickOptions.NameRank} that knows the source's naming conventions.
+     */
+    protected DiscoveryPkOptions(objectName: string): PkPickOptions {
+        return { ObjectName: objectName };
     }
 
     /**

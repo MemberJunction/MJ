@@ -1933,6 +1933,8 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 OrderBy: 'Priority ASC',
                 ResultType: 'entity_object',
                 BypassCache: true,
+                // Every selected object must sync: the entity's row cap would drop the maps past it.
+                IgnoreMaxRows: true,
             },
             {
                 EntityName: 'MJ: Integrations',
