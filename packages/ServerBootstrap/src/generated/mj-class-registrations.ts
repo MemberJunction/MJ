@@ -2324,7 +2324,7 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (40 classes)
+// @memberjunction/server (38 classes)
 import {
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
@@ -2363,8 +2363,6 @@ import {
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
     SynthesizeArtifactFromSourcesServerOperation,
-    TaskGraphEnqueueItemWorkHandler,
-    TaskGraphRunWorkHandler,
     WorkflowEnrollmentWorkHandler,
 } from '@memberjunction/server';
 
@@ -4243,8 +4241,6 @@ const CLASS_REGISTRATIONS_8: any[] = [
 const CLASS_REGISTRATIONS_9: any[] = [
     SequencedRoleBucketBroadcastProvider,
     SynthesizeArtifactFromSourcesServerOperation,
-    TaskGraphEnqueueItemWorkHandler,
-    TaskGraphRunWorkHandler,
     WorkflowEnrollmentWorkHandler,
     DiagnosticRetentionScheduledJobDriver,
     DiagnosticsBuildBundleServerOperation,
@@ -4282,7 +4278,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1821;
+export const CLASS_REGISTRATIONS_COUNT = 1819;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
