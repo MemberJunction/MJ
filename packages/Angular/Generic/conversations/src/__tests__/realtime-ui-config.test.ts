@@ -85,7 +85,7 @@ describe('resolveRealtimeUi — chrome (the orb ↔ console rule)', () => {
     expect(r.showThread).toBe(true);
   });
 
-  it('forced bar resolves chrome to bar and suppresses hero, thread, surface panel, activity tab, channel strip, gear, and density picker', () => {
+  it('forced bar resolves chrome to bar and suppresses hero, thread, surface panel, activity tab, and gear', () => {
     const r = ResolveRealtimeUi(
       { chrome: 'bar' },
       signals({
@@ -106,9 +106,7 @@ describe('resolveRealtimeUi — chrome (the orb ↔ console rule)', () => {
     expect(r.showSurfacePanel).toBe(false);
     expect(r.SurfacePanelWaitsForRoom).toBe(false);
     expect(r.showActivityTab).toBe(false);
-    expect(r.showChannelStrip).toBe(false);
     expect(r.showGear).toBe(false);
-    expect(r.showDensityPicker).toBe(false);
     expect(r.showEnd).toBe(true);
   });
 

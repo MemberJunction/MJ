@@ -320,7 +320,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['form-contributions', FormContributionsChecks, 17], // FC1-FC17 metadata form contributions: schema, actions, clamp, kill switch, scoping, section claims, component guard (IT104)
         ['scoped-anon-elevation', ScopedAnonElevationChecks, 7], // SA1-SA6 scoped-anonymous elevation permission contract + SA7 magic-link single-use consume (IT68)
         ['widget-guest-isolation', WidgetGuestIsolationChecks, 6], // WG1-WG6 widget guests read and update only their own session's rows (IT156)
-        ['guided-tours', GuidedToursChecks, 6], // GT1-GT6 Guided Tours seeded metadata, SHA-256 versioning, immutability, UI-role RecordEvents, auto-snapshot, ClaimGuestRuns (IT241)
+        ['guided-tours', GuidedToursChecks, 6], // GT1-GT6 Guided Tours seeded metadata, SHA-256 versioning, immutability, UI-role RecordEvents, auto-snapshot, ClaimGuestRuns (IT244)
         ['entity-graph', EntityGraphChecks, 11], // EG1-EG8 related-record collection graph saves (IT72)
         ['entity-embedded', EntityEmbeddedChecks, 6], // EE1-EE6 owner-held embedded records
         ['entity-graph-client', EntityGraphClientChecks, 9], // EGC1-EGC9 graph saves over the GraphQL wire (IT73)
