@@ -7,5 +7,5 @@ Handle four PostgreSQL constructs in `StrictFragmentValidator.ValidateReadOnlySt
 - Quote bare `dual`-prefixed identifiers in PostgreSQL table positions so `node-sql-parser` does not read them as Oracle `DUAL`.
 - Rewrite SQL-standard `SUBSTRING(x FROM ... [FOR ...])` forms to comma arguments so columns and subqueries are still walked.
 - Parenthesize unparenthesized nested `JOIN ... JOIN ... ON ... ON` clauses and walk `type: 'tables'` FROM groups in `CollectReads`.
-- Restrict PostgreSQL CTE quoting-ambiguity detection to unqualified FROM/JOIN table-position tokens so quoted column aliases (e.g. `AS "A"`) no longer shadow CTE names.
+- Exclude only `AS`-introduced aliases/types (when `AS` is not dot-qualified) and dot-qualified identifier parts from PostgreSQL CTE quoting-ambiguity checks so quoted column aliases (e.g. `AS "A"`) no longer shadow CTE names while ambiguous table references still fail closed.
 - Prefix strict validator refusal reasons with their refusal kind and include line/column (and unexpected token when reported) on `Unparseable` failures.

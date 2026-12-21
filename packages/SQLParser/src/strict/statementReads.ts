@@ -1,5 +1,5 @@
 import type { SQLParserDialect } from '@memberjunction/sql-dialect';
-import { IsKeyword, LexSQL, SignificantTokens, type SQLLexToken } from '../sqlLexer.js';
+import { IsKeyword, LexSQL, SignificantTokens } from '../sqlLexer.js';
 import type { StrictRelation, StrictStatementReads } from './strictTypes.js';
 
 /**
@@ -211,119 +211,31 @@ function cteNameRules(parser: ReadableParse, aliases: ReadonlyMap<string, string
     return { DeclaredName: () => null, ReferenceName: () => null, BodySeesItself: false };
 }
 
-/** Keywords that end a FROM clause at the current parenthesis depth. */
-const FROM_CLAUSE_ENDERS = new Set<string>([
-    'SELECT', 'WITH', 'WHERE', 'GROUP', 'HAVING', 'WINDOW', 'ORDER', 'LIMIT', 'OFFSET', 'FETCH',
-    'UNION', 'INTERSECT', 'EXCEPT', 'FOR', 'INTO', 'VALUES', 'SET', 'QUALIFY',
-]);
-
-/** Scalar functions whose own `FROM` keyword is not a table-source clause. */
-const SCALAR_FROM_FUNCTIONS = new Set<string>(['EXTRACT', 'TRIM', 'SUBSTRING', 'OVERLAY']);
-
-/** Per-parenthesis-depth scan state when collecting FROM-clause table tokens. */
-interface FromScanState {
-    InFrom: boolean;
-    ExpectTable: boolean;
-    IgnoreFrom: boolean;
-}
-
 /**
- * Collects bare and double-quoted identifier texts appearing specifically as unqualified table
- * references in FROM / JOIN / comma-separated FROM-list slots. Column aliases (`AS "A"`), SELECT
- * expressions, WHERE/ORDER/GROUP terms, table aliases, and schema-qualified names (`s."A"`) are
- * excluded so they cannot falsely make a CTE reference look ambiguously quoted.
+ * PostgreSQL's CTE name rules. A CTE name node says whether it was quoted. A FROM item's name
+ * does not, so its quoting comes from the SQL's tokens: a name with upper-case letters that the
+ * SQL writes only quoted is exact, one it writes only unquoted folds to lower case, and one it
+ * writes both ways, or not as a token at all, matches no CTE.
+ *
+ * Only tokens that can never be an unqualified relation reference are excluded: dot-qualified
+ * parts (`s."A"`, `"A".k`) and the token immediately after the `AS` keyword when `AS` is not
+ * itself dot-qualified (e.g. column alias `AS "A"` or table alias `FROM t AS "A"`). That keeps
+ * non-AS, non-qualified mentions failing closed so a missed table slot can never trust a real
+ * table as a CTE reference.
  */
-function collectFromTableTokens(parser: ReadableParse): { Quoted: Set<string>; Bare: Set<string> } {
+function postgresNameRules(parser: ReadableParse, aliases: ReadonlyMap<string, string> | null): CTENameRules {
     const quoted = new Set<string>();
     const bare = new Set<string>();
     const tokens = SignificantTokens(LexSQL(parser.SQL, parser.Dialect));
-    const states = new Map<number, FromScanState>();
     for (let i = 0; i < tokens.length; i++) {
-        advanceFromScan(tokens, i, states, quoted, bare);
-    }
-    return { Quoted: quoted, Bare: bare };
-}
-
-/** Processes one significant token in {@link collectFromTableTokens}. */
-function advanceFromScan(
-    tokens: SQLLexToken[],
-    i: number,
-    states: Map<number, FromScanState>,
-    quoted: Set<string>,
-    bare: Set<string>,
-): void {
-    const token = tokens[i];
-    let state = states.get(token.Depth);
-    if (!state) {
-        state = { InFrom: false, ExpectTable: false, IgnoreFrom: false };
-        states.set(token.Depth, state);
-    }
-    if (token.Kind === 'open') {
+        const token = tokens[i];
         const prev = tokens[i - 1];
-        const ignoreFrom = prev?.Kind === 'word' && SCALAR_FROM_FUNCTIONS.has(prev.Text.toUpperCase());
-        const inheritFrom = state.InFrom && state.ExpectTable && !ignoreFrom;
-        states.set(token.Depth + 1, { InFrom: inheritFrom, ExpectTable: inheritFrom, IgnoreFrom: ignoreFrom });
-        state.ExpectTable = false;
-        return;
+        const next = tokens[i + 1];
+        if (prev?.Kind === 'dot' || next?.Kind === 'dot') continue;
+        if (IsKeyword(prev, 'AS') && tokens[i - 2]?.Kind !== 'dot') continue;
+        if (token.Kind === 'word') bare.add(token.Text);
+        else if (token.Kind === 'identifier' && token.Text.startsWith('"')) quoted.add(token.Text.slice(1, -1).split('""').join('"'));
     }
-    if (token.Kind === 'close') {
-        states.delete(token.Depth + 1);
-        return;
-    }
-    if (token.Kind === 'comma') {
-        if (state.InFrom) state.ExpectTable = true;
-        return;
-    }
-    const isUnqualified = tokens[i - 1]?.Kind !== 'dot' && tokens[i + 1]?.Kind !== 'dot';
-    if (token.Kind === 'word') {
-        handleFromWord(token.Text, tokens[i - 1], state, isUnqualified, bare);
-    } else if (token.Kind === 'identifier' && token.Text.startsWith('"') && state.InFrom && state.ExpectTable) {
-        if (isUnqualified) quoted.add(token.Text.slice(1, -1).split('""').join('"'));
-        state.ExpectTable = false;
-    }
-}
-
-/** Updates FROM-scan state for a `word` token and records bare table-position identifiers. */
-function handleFromWord(
-    text: string,
-    prev: SQLLexToken | undefined,
-    state: FromScanState,
-    isUnqualified: boolean,
-    bare: Set<string>,
-): void {
-    const upper = text.toUpperCase();
-    if (upper === 'FROM') {
-        if (!state.IgnoreFrom && !IsKeyword(prev, 'DISTINCT')) {
-            state.InFrom = true;
-            state.ExpectTable = true;
-        }
-        return;
-    }
-    if (FROM_CLAUSE_ENDERS.has(upper)) {
-        state.InFrom = false;
-        state.ExpectTable = false;
-        return;
-    }
-    if (!state.InFrom) return;
-    if (upper === 'JOIN') {
-        state.ExpectTable = true;
-    } else if (upper === 'ON' || upper === 'USING') {
-        state.ExpectTable = false;
-    } else if (state.ExpectTable && upper !== 'ONLY' && upper !== 'LATERAL') {
-        if (isUnqualified) bare.add(text);
-        state.ExpectTable = false;
-    }
-}
-
-/**
- * PostgreSQL's CTE name rules. A CTE name node says whether it was quoted. A FROM item's name
- * does not, so its quoting comes from table-position tokens in the SQL ({@link collectFromTableTokens}):
- * a name with upper-case letters that FROM/JOIN writes only quoted is exact, one it writes only
- * unquoted folds to lower case, and one it writes both ways in FROM/JOIN, or not at all, matches
- * no CTE.
- */
-function postgresNameRules(parser: ReadableParse, aliases: ReadonlyMap<string, string> | null): CTENameRules {
-    const { Quoted: quoted, Bare: bare } = collectFromTableTokens(parser);
     const referenceName = (text: string): string | null => {
         const folded = asciiLower(text);
         if (folded === text) return text || null;

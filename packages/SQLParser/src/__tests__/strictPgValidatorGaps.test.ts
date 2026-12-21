@@ -183,11 +183,23 @@ describe('StrictFragmentValidator — Issue #7602 PostgreSQL gaps', () => {
             ]);
         });
 
-        it('handles mixed-case CTE names alongside matching quoted aliases and non-FROM references', () => {
+        it('handles mixed-case CTE names alongside matching quoted aliases and dot-qualified mentions', () => {
             for (const sql of [
                 'WITH A AS (SELECT t.k FROM s.v t), B AS (SELECT COUNT(*) AS A FROM A) SELECT * FROM B',
                 'WITH MyCte AS (SELECT t.k FROM s.v t), B AS (SELECT COUNT(*) AS "MyCte" FROM MyCte) SELECT * FROM B',
                 'WITH A AS (SELECT t.k FROM s."A" t), B AS (SELECT t.k FROM A) SELECT * FROM B',
+                'WITH A AS (SELECT t.k FROM s.v t), B AS (SELECT t."A" FROM A t) SELECT * FROM B',
+                'WITH A AS (SELECT t.k FROM s.v t), B AS (SELECT t.k FROM A AS "A") SELECT * FROM B',
+            ]) {
+                const result = StrictFragmentValidator.ValidateReadOnlyStatement(sql, pg, { CollectReads: true });
+                expect(result.IsValid, sql).toBe(true);
+                const cteRead = result.Reads?.Relations.find(r => !r.SchemaName && r.TableName.toLowerCase() !== 'b');
+                expect(cteRead?.IsCTEReference, sql).toBe(true);
+            }
+        });
+
+        it('fails closed on non-AS, non-qualified mixed-spelling mentions', () => {
+            for (const sql of [
                 'WITH A AS (SELECT t.k FROM s.v t), B AS (SELECT t.k FROM s.v "A", A) SELECT * FROM B',
                 'WITH A AS (SELECT t.k FROM s.v t), B AS (SELECT EXTRACT(DAY FROM "A") FROM A) SELECT * FROM B',
                 'WITH A AS (SELECT t.k FROM s.v t), B AS (SELECT t.k FROM A WHERE "A" = t.k) SELECT * FROM B',
@@ -195,9 +207,43 @@ describe('StrictFragmentValidator — Issue #7602 PostgreSQL gaps', () => {
             ]) {
                 const result = StrictFragmentValidator.ValidateReadOnlyStatement(sql, pg, { CollectReads: true });
                 expect(result.IsValid, sql).toBe(true);
-                const cteRead = result.Reads?.Relations.find(r => !r.SchemaName && r.TableName.toLowerCase() !== 'b');
-                expect(cteRead?.IsCTEReference, sql).toBe(true);
+                expect(result.Reads?.Relations.filter(r => r.TableName === 'A').every(r => !r.IsCTEReference), sql).toBe(true);
             }
+        });
+
+        it('fails closed on qualify, u.values, u.set, and t.distinct FROM forms in comma and JOIN positions (F-1)', () => {
+            for (const sql of [
+                // qualify (identifier that looks like a clause ender)
+                'WITH A AS (SELECT t.k FROM s.v t), B AS (SELECT qualify.k FROM A, s.u qualify, "A" y) SELECT * FROM B',
+                'WITH A AS (SELECT t.k FROM s.v t), B AS (SELECT qualify.k FROM A JOIN s.u qualify ON qualify.k = A.k JOIN "A" y ON y.k = A.k) SELECT * FROM B',
+                'WITH A AS (SELECT t.k FROM s.v t), B AS (SELECT x.k FROM (A x JOIN s.u u ON u.k = x.qualify), "A" y) SELECT * FROM B',
+                'WITH A AS (SELECT t.k FROM s.v t), B AS (SELECT x.k FROM A x JOIN s.u u ON u.k = x.qualify JOIN "A" y ON y.k = x.k) SELECT * FROM B',
+                // u.values (dot-qualified column matching VALUES) and bare values alias
+                'WITH A AS (SELECT t.k FROM s.v t), B AS (SELECT x.k FROM A x, s.u values, "A" y) SELECT * FROM B',
+                'WITH A AS (SELECT t.k FROM s.v t), B AS (SELECT x.k FROM (A x JOIN s.u u ON u.values = x.k), "A" y) SELECT * FROM B',
+                'WITH A AS (SELECT t.k FROM s.v t), B AS (SELECT x.k FROM A x JOIN s.u u ON u.values = x.k JOIN "A" y ON y.k = x.k) SELECT * FROM B',
+                // u.set (dot-qualified column matching SET)
+                'WITH A AS (SELECT t.k FROM s.v t), B AS (SELECT x.k FROM (A x JOIN s.u u ON u.set = x.k), "A" y) SELECT * FROM B',
+                'WITH A AS (SELECT t.k FROM s.v t), B AS (SELECT x.k FROM A x JOIN s.u u ON u.set = x.k JOIN "A" y ON y.k = x.k) SELECT * FROM B',
+                // t.distinct FROM (dot-qualified column named distinct immediately before FROM)
+                'WITH A AS (SELECT t.k FROM s.v t), B AS (SELECT t.distinct FROM A, "A" y) SELECT * FROM B',
+                'WITH A AS (SELECT t.k FROM s.v t), B AS (SELECT t.distinct FROM A JOIN "A" y ON y.k = A.k) SELECT * FROM B',
+            ]) {
+                const result = StrictFragmentValidator.ValidateReadOnlyStatement(sql, pg, { CollectReads: true });
+                expect(result.IsValid, sql).toBe(true);
+                const aReads = result.Reads?.Relations.filter(r => r.TableName === 'A') ?? [];
+                expect(aReads.length, sql).toBe(2);
+                expect(aReads.every(r => !r.IsCTEReference), sql).toBe(true);
+            }
+        });
+
+        it('still fails closed when a column named as precedes a real table reference', () => {
+            const sql = 'WITH A AS (SELECT t.k FROM s.v t), B AS (SELECT u.as FROM A u, "A" y) SELECT * FROM B';
+            const result = StrictFragmentValidator.ValidateReadOnlyStatement(sql, pg, { CollectReads: true });
+            expect(result.IsValid).toBe(true);
+            const aReads = result.Reads?.Relations.filter(r => r.TableName === 'A') ?? [];
+            expect(aReads.length).toBe(2);
+            expect(aReads.every(r => !r.IsCTEReference)).toBe(true);
         });
 
         it('still refuses to treat ambiguous FROM A / JOIN "A" or case-mismatched CTEs as CTE references', () => {
