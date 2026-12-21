@@ -319,9 +319,32 @@ describe('BaseEntity Delete downward cascade', () => {
         return provider;
     }
 
-    it('Delete on parent cascades downward to child and leaf entity', async () => {
+    it('Delete on parent refuses when CascadeDeletes is false and live child exists', async () => {
+        const { product, meeting, webinar } = createFullChain();
+        const provider = wireMockDeleteProvider([product, meeting, webinar]);
+        product.EntityInfo.CascadeDeletes = false;
+
+        const meetingDeleteSpy = vi.spyOn(meeting, 'Delete');
+        const webinarDeleteSpy = vi.spyOn(webinar, 'Delete');
+
+        const ok = await product.Delete();
+
+        expect(ok).toBe(false);
+        expect(product.LatestResult?.Message).toContain('Cannot delete Products record');
+        expect(product.LatestResult?.Message).toContain('it is referenced as a Meetings record');
+        expect(product.LatestResult?.Message).toContain('enable CascadeDeletes on the Products entity');
+        expect(meetingDeleteSpy).not.toHaveBeenCalled();
+        expect(webinarDeleteSpy).not.toHaveBeenCalled();
+        expect(provider.Delete).not.toHaveBeenCalled();
+        meetingDeleteSpy.mockRestore();
+        webinarDeleteSpy.mockRestore();
+    });
+
+    it('Delete on parent cascades downward to child and leaf entity when CascadeDeletes is true', async () => {
         const { product, meeting, webinar } = createFullChain();
         wireMockDeleteProvider([product, meeting, webinar]);
+        product.EntityInfo.CascadeDeletes = true;
+        meeting.EntityInfo.CascadeDeletes = true;
 
         const meetingDeleteSpy = vi.spyOn(meeting, 'Delete');
         const webinarDeleteSpy = vi.spyOn(webinar, 'Delete');
@@ -335,9 +358,10 @@ describe('BaseEntity Delete downward cascade', () => {
         webinarDeleteSpy.mockRestore();
     });
 
-    it('Delete on branch cascades downward to leaf entity without deleting role-model parent', async () => {
+    it('Delete on branch cascades downward to leaf entity when CascadeDeletes is true without deleting role-model parent', async () => {
         const { product, meeting, webinar } = createFullChain();
         const provider = wireMockDeleteProvider([product, meeting, webinar]);
+        meeting.EntityInfo.CascadeDeletes = true;
 
         const webinarDeleteSpy = vi.spyOn(webinar, 'Delete');
         const productDeleteSpy = vi.spyOn(product, 'Delete');
@@ -355,6 +379,7 @@ describe('BaseEntity Delete downward cascade', () => {
     it('Delete on a parent whose child calls back up the chain settles instead of waiting on itself (MJ#4850)', async () => {
         const { product, meeting, webinar } = createFullChain();
         wireMockDeleteProvider([product, meeting, webinar]);
+        product.EntityInfo.CascadeDeletes = true;
         const meetingDeleteSpy = vi.spyOn(meeting, 'Delete').mockImplementation(() => product.Delete({ IsParentEntityDelete: true }));
 
         const outcome = await Promise.race([

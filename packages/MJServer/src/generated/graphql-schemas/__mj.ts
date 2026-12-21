@@ -22036,74 +22036,6 @@ export class MJAgentChannel_ {
     @MaxLength(36)
     LinkedRecordUUID?: string;
         
-    @Field({nullable: true}) 
-    @MaxLength(100)
-    User?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    LinkedEntity?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    DataContext?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    Environment?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    Project?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    TestRun?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(100)
-    Application?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    DefaultAgent?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(500)
-    RecordingFile?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    LastConversation?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(100)
-    ResolvedByUser?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(100)
-    Type?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    Parent?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(36)
-    RootParentID?: string;
-        
-    @Field(() => Int, {nullable: true}) 
-    ParentIDDepth?: number;
-        
-    @Field({nullable: true}) 
-    ParentIDPath?: string;
-        
-    @Field(() => Boolean, {nullable: true}) 
-    ParentIDIsLeaf?: boolean;
-        
-    @Field(() => Int, {nullable: true}) 
-    ParentIDChildCount?: number;
-        
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
         
@@ -28234,74 +28166,6 @@ export class MJComment_ {
     @Field({nullable: true}) 
     @MaxLength(36)
     LinkedRecordUUID?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(100)
-    User?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    LinkedEntity?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    DataContext?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    Environment?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    Project?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    TestRun?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(100)
-    Application?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    DefaultAgent?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(500)
-    RecordingFile?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    LastConversation?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(100)
-    ResolvedByUser?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(100)
-    Type?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    Parent?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(36)
-    RootParentID?: string;
-        
-    @Field(() => Int, {nullable: true}) 
-    ParentIDDepth?: number;
-        
-    @Field({nullable: true}) 
-    ParentIDPath?: string;
-        
-    @Field(() => Boolean, {nullable: true}) 
-    ParentIDIsLeaf?: boolean;
-        
-    @Field(() => Int, {nullable: true}) 
-    ParentIDChildCount?: number;
         
     @Field({nullable: true}) 
     @MaxLength(100)
@@ -48107,85 +47971,6 @@ export class MJEngagementEvent_ {
 // INPUT TYPE for MJ: Engagement Events
 //****************************************************************************
 @InputType()
-export class CreateMJEngagementEventInput {
-    @Field({ nullable: true })
-    ID?: string;
-
-    @Field({ nullable: true })
-    VisitorID: string | null;
-
-    @Field({ nullable: true })
-    PrincipalEntityID: string | null;
-
-    @Field({ nullable: true })
-    PrincipalRecordID: string | null;
-
-    @Field({ nullable: true })
-    EventType?: string;
-
-    @Field({ nullable: true })
-    Channel?: string;
-
-    @Field({ nullable: true })
-    SourceEntityID: string | null;
-
-    @Field({ nullable: true })
-    SourceRecordID: string | null;
-
-    @Field({ nullable: true })
-    SplitTestID: string | null;
-
-    @Field({ nullable: true })
-    SplitTestVariantID: string | null;
-
-    @Field({ nullable: true })
-    CampaignCode: string | null;
-
-    @Field({ nullable: true })
-    UTMSource: string | null;
-
-    @Field({ nullable: true })
-    UTMMedium: string | null;
-
-    @Field({ nullable: true })
-    UTMCampaign: string | null;
-
-    @Field({ nullable: true })
-    UTMTerm: string | null;
-
-    @Field({ nullable: true })
-    UTMContent: string | null;
-
-    @Field({ nullable: true })
-    ClickID: string | null;
-
-    @Field({ nullable: true })
-    ReferrerHost: string | null;
-
-    @Field({ nullable: true })
-    PageURL: string | null;
-
-    @Field({ nullable: true })
-    SessionID: string | null;
-
-    @Field(() => Boolean, { nullable: true })
-    IsMachineEvent?: boolean;
-
-    @Field({ nullable: true })
-    Properties: string | null;
-
-    @Field({ nullable: true })
-    OccurredAt?: Date;
-
-    @Field(() => RestoreContextInput, { nullable: true })
-    RestoreContext___?: RestoreContextInput;
-}
-    
-
-//****************************************************************************
-// INPUT TYPE for MJ: Engagement Events
-//****************************************************************************
-@InputType()
 export class UpdateMJEngagementEventInput {
     @Field()
     ID: string;
@@ -48268,16 +48053,6 @@ export class UpdateMJEngagementEventInput {
 //****************************************************************************
 @Resolver(MJEngagementEvent_)
 export class MJEngagementEventResolver extends ResolverBase {
-    @Mutation(() => MJEngagementEvent_)
-    async CreateMJEngagementEvent(
-        @Arg('input', () => CreateMJEngagementEventInput) input: CreateMJEngagementEventInput,
-        @Ctx() { providers, userPayload }: AppContext,
-        @PubSub() pubSub: PubSubEngine
-    ) {
-        const provider = GetReadWriteProvider(providers);
-        return this.CreateRecord('MJ: Engagement Events', input, provider, userPayload, pubSub)
-    }
-        
     @Mutation(() => MJEngagementEvent_)
     async UpdateMJEngagementEvent(
         @Arg('input', () => UpdateMJEngagementEventInput) input: UpdateMJEngagementEventInput,
@@ -57353,10 +57128,6 @@ export class MJFieldSuggestion_ {
     CommentTypeID?: string;
         
     @Field({nullable: true}) 
-    @MaxLength(100)
-    CommentType?: string;
-        
-    @Field({nullable: true}) 
     @MaxLength(36)
     UserID?: string;
         
@@ -57468,74 +57239,6 @@ export class MJFieldSuggestion_ {
     @Field({nullable: true}) 
     @MaxLength(36)
     LinkedRecordUUID?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(100)
-    User?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    LinkedEntity?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    DataContext?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    Environment?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    Project?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    TestRun?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(100)
-    Application?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    DefaultAgent?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(500)
-    RecordingFile?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    LastConversation?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(100)
-    ResolvedByUser?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(100)
-    Type?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(255)
-    Parent?: string;
-        
-    @Field({nullable: true}) 
-    @MaxLength(36)
-    RootParentID?: string;
-        
-    @Field(() => Int, {nullable: true}) 
-    ParentIDDepth?: number;
-        
-    @Field({nullable: true}) 
-    ParentIDPath?: string;
-        
-    @Field(() => Boolean, {nullable: true}) 
-    ParentIDIsLeaf?: boolean;
-        
-    @Field(() => Int, {nullable: true}) 
-    ParentIDChildCount?: number;
         
     @Field({nullable: true}) 
     @MaxLength(255)

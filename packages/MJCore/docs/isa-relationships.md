@@ -567,17 +567,20 @@ delete returns, as before.
 
 ### Parent Delete Protection
 
-If you try to delete a Product that has a Meeting record:
+Deleting an IS-A parent honors `Entity.CascadeDeletes`:
+
+- **`CascadeDeletes = false` (default):** Deleting a parent that has any live IS-A child record is refused before opening a transaction:
 
 ```typescript
 const product = await md.GetEntityObject<ProductEntity>('Products');
 await product.InnerLoad(someId);
 await product.Delete();
-// Error: "Cannot delete Products record — child record exists in Meetings.
-//         Delete the child record first, or enable CascadeDeletes on Products."
+// Error: "Cannot delete Products record '<id>': it is referenced as a Meetings record.
+//         Delete the Meetings record first, or enable CascadeDeletes on the Products entity."
 ```
 
-With `CascadeDeletes = true` on the entity, child records are automatically deleted first.
+- **`CascadeDeletes = true`:** Deleting the parent automatically cascades downward to all live IS-A descendants bottom-up inside a single transaction, running each child's own `Delete()` (permissions, RLS, subclass overrides, hooks, and Record Changes). In a legacy mixed `Hard` parent → `Soft` child family, the Hard parent's cascade hard-purges Soft descendants only when `CascadeDeletes = true`.
+- **Upward delete (independent of `CascadeDeletes`):** Deleting a child directly leaves its parent intact by default (role model). When a disjoint parent sets `SubtypeSelector.RequireResolvedSubtype: true`, deleting a child directly always cascades upward to delete its parent in the same transaction regardless of `CascadeDeletes`. Subclasses can still override either direction.
 
 ### Disjoint Subtype Enforcement
 
@@ -613,7 +616,7 @@ Person (AllowMultipleSubtypes = true)
 | `ISAChildren` on parent | `null` | `[{entityName: 'Members'}, ...]` |
 | `LeafEntity` on parent | Walks to deepest child | Returns `this` (stops here) |
 | Save delegation | Delegates to leaf | No delegation (save just this entity) |
-| Delete cascade | Always cascades to parent | Cascades only if no siblings remain |
+| Delete cascade | Downward on parent delete when `CascadeDeletes = true` (refused when `false`); upward on direct child delete only when `SubtypeSelector.RequireResolvedSubtype = true` | Downward on parent delete when `CascadeDeletes = true` (refused when `false`); upward delete never removes parent |
 | `EnforceDisjointSubtype` | Called on CREATE | Skipped |
 
 #### Discovering Overlapping Children
@@ -1079,9 +1082,11 @@ class BaseEntity {
 
 ## Soft Deletes Across an IS-A Chain
 
-- **Parent-view joins in child base views**: CodeGen joins each IS-A child base view to its immediate parent's generated `BaseView` (`vwParent` as `__mj_isa_p1`) instead of raw ancestor tables. Soft-deleting any ancestor automatically hides all of its descendants from their base views, and child views inherit parent virtual/lookup columns without duplicating joins. When a parent uses a custom (`BaseViewGenerated = false`) base view, CodeGen falls back to joining the parent's `BaseTable` with an explicit `__mj_isa_p<N>.__mj_DeletedAt IS NULL` predicate and logs a warning.
+- **Base-table joins with ancestor soft-delete predicates in child views**: CodeGen joins every IS-A child base view directly to each ancestor's `BaseTable` (`__mj_isa_p1` = direct parent, `__mj_isa_p2` = grandparent, ...) and emits an explicit `<alias>.__mj_DeletedAt IS NULL` predicate for every ancestor with `DeleteType = 'Soft'`. Soft-deleting any ancestor therefore hides all of its descendants from their generated base views while keeping child view queries fast on both SQL Server and PostgreSQL.
 - **View-only child discovery**: `FindISAChildEntity` and `FindISAChildEntities` always probe child `BaseView`s (never `BaseTable` and no `_IncludeDeleted` companion views), so view-only database logins work out of the box and soft-deleted subtype rows are excluded automatically.
-- **Mixed Hard/Soft families & CodeGen validation**: All entities in an IS-A family should share the same `DeleteType` (`Soft` or `Hard`). `ValidateISAHierarchyRules` warns on mixed delete types (`mixed-delete-type`) and parent/child delete-permission mismatches (`delete-permission-superset`), and errors on invalid `RequireResolvedSubtype` declarations. When a legacy hierarchy pairs a `Hard` parent with a `Soft` child, the Hard parent's generated `spDelete` physically purges already soft-deleted Soft descendants bottom-up before deleting the parent row so the FK constraint succeeds.
+- **Downward `CascadeDeletes` & upward `RequireResolvedSubtype`**: Deleting a parent cascades downward to live IS-A descendants only when `CascadeDeletes = true` (when `false`, the delete is refused with the standard child-exists error). Deleting a child directly leaves its parent intact by default, unless the disjoint parent sets `SubtypeSelector.RequireResolvedSubtype: true` — in which case deleting the child removes its parent in the same transaction regardless of `CascadeDeletes`.
+- **Mixed Hard/Soft families & CodeGen validation**: All entities in an IS-A family should share the same `DeleteType` (`Soft` or `Hard`). `ValidateISAHierarchyRules` warns on mixed delete types (`mixed-delete-type`) and parent/child delete-permission mismatches (`delete-permission-superset`), and errors (failing CodeGen) on invalid `RequireResolvedSubtype` declarations. When a legacy hierarchy pairs a `Hard` parent with a `Soft` child, the Hard parent's generated `spDelete` physically purges already soft-deleted Soft descendants bottom-up before deleting the parent row so the FK constraint succeeds (for live Soft children, this happens automatically during parent delete only when `CascadeDeletes = true`).
+- **Deletes made outside MJ (raw SQL)**: A delete made via raw SQL (`UPDATE ... SET __mj_DeletedAt = ...` or `DELETE FROM ...`) does **not** cascade and is **not** recorded for restore. A parent soft-deleted by raw SQL still hides its children through their generated base views (because the child views filter on the parent's `__mj_DeletedAt IS NULL`), **but** the child rows themselves are not deleted and remain unstamped in their base tables.
 
 ## Troubleshooting
 
@@ -1092,12 +1097,11 @@ class BaseEntity {
 | Disjoint violation on save | Same ID exists in a sibling child entity | Each record can only be one child type |
 | Save fails with rollback | Parent entity validation failed | Check parent entity field requirements — most often a NOT NULL column on an ANCESTOR table that was never set. See [Creating a Child Record](#creating-a-child-record) |
 | Save returns `false` with NO message, empty `ResultHistory` | Parent save failed on core **< 5.50.0**, where the result was recorded only on the parent object | Upgrade to 5.50.0+, which reports `Failed to save parent entity '<Name>': <detail>`. On older versions read `entity.ISAParent?.LatestResult` |
-| Child save fails after creating the parent separately | `NewRecord()` starts a NEW chain — it does not adopt an existing parent row | Create the CHILD and set the parent's fields on it; one `Save()` writes both |
-| Delete blocked on parent | Child records exist | Delete children first or enable `CascadeDeletes` |
+| Delete blocked on parent | Live child record(s) exist and `CascadeDeletes = false` | Delete the child record(s) first, or enable `CascadeDeletes` on the parent entity |
 | `_parentEntity` is null | Entity not properly initialized | Ensure `GetEntityObject()` is used (not direct constructor) |
 | `ISAChild` is null after Load | Provider doesn't implement `FindISAChildEntity` | Update provider or use `ResolveLeafEntity()` static method |
 | `ISAChild` is null on overlapping parent | Expected — overlapping parents return null for `ISAChild` | Use `ISAChildren` to get the list of child entity names |
 | Save on branch entity not saving all fields | Child entity not discovered | Ensure record was loaded with `Load()` (not just `SetMany()`) |
 | Child discovery adds latency | Extra query per Load for parent-type entities, and a round trip per record in the browser | Opt the entity in to load hints (`ResolveLoadHint`, or a selector with `UseForLoadedRecords`) — see [Knowing the Subtype on Load](#knowing-the-subtype-on-load) |
 | `IS-A load hint: ... The rule and the data disagree.` in the log | The entity's subtype rule names a child that has no row for this record, and its subtype row is in another child, e.g. its type changed after its subtype row was written | Fix the rule or the data. The record still loads correctly, but each load costs an extra round trip until then |
-| Parent not deleted after child delete | Other child records still exist (overlapping) | Expected — parent preserved while any child references it |
+| Parent not deleted after child delete | Default role model (`RequireResolvedSubtype` is false/unset) or overlapping parent | Expected — set `SubtypeSelector.RequireResolvedSubtype: true` on a disjoint parent if deleting a child should also delete the parent |

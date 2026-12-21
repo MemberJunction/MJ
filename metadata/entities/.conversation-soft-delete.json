@@ -13,7 +13,8 @@
   {
     "fields": {
       "Name": "MJ: Comments",
-      "DeleteType": "Soft"
+      "DeleteType": "Soft",
+      "AllowRecordMerge": true
     },
     "primaryKey": {
       "ID": "B46E1990-487D-45D6-B91E-A77D58ED0229"
@@ -22,7 +23,8 @@
   {
     "fields": {
       "Name": "MJ: Field Suggestions",
-      "DeleteType": "Soft"
+      "DeleteType": "Soft",
+      "AllowRecordMerge": true
     },
     "primaryKey": {
       "ID": "02E26617-130C-4A5A-B4D2-76F06F01C6A1"
@@ -31,7 +33,8 @@
   {
     "fields": {
       "Name": "MJ: Agent Channels",
-      "DeleteType": "Soft"
+      "DeleteType": "Soft",
+      "AllowRecordMerge": true
     },
     "primaryKey": {
       "ID": "1615C276-3021-4A0B-B2E8-0121273577E8"

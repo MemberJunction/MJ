@@ -4,16 +4,19 @@
  * Proves #6805 PR 1 (#3607 Gap 3) IS-A soft-delete groundwork and role-model delete semantics
  * end-to-end against a live SQL Server or PostgreSQL database:
  *
- *   ISD1 CodeGen parent-view joins (`vwChild -> vwParent` as `__mj_isa_p1`), virtual lookup
- *        inheritance, custom-view parent fallback (`BaseViewGenerated=false`), Hard-parent ->
- *        Soft-child `spDelete` bottom-up purge, zero `_IncludeDeleted` views, and view-only
- *        runtime principal `SELECT` proof on the live DB.
+ *   ISD1 CodeGen ancestor base-table joins (`vwChild -> ParentTable` as `__mj_isa_p1` with
+ *        explicit `__mj_DeletedAt IS NULL` per Soft ancestor), Hard-parent -> Soft-child
+ *        `spDelete` bottom-up purge, zero `_IncludeDeleted` views, and view-only runtime
+ *        principal `SELECT` proof on the live DB.
  *   ISD2 Live MJ Core Conversations IS-A family (`MJ: Conversations`, `MJ: Comments`,
- *        `MJ: Field Suggestions`, `MJ: Agent Channels`) uniformly `DeleteType='Soft'` with
- *        `__mj_DeletedAt` columns and parent-view-joining base views.
- *   ISD3 Live `BaseEntity` role-model delete semantics backed by real live DB tables/views and
- *        real DB transactions: downward parent cascade, child-delete-keeps-parent default,
- *        `RequireResolvedSubtype` save refusal + upward parent delete, and mid-cascade rollback.
+ *        `MJ: Field Suggestions`, `MJ: Agent Channels`) uniformly `DeleteType='Soft'` +
+ *        `AllowRecordMerge=true`, base-table-joining views with ancestor `__mj_DeletedAt`
+ *        filters, `RequireResolvedSubtype=true` on Conversations & Comments, and real core
+ *        `MJ: Comments` direct-delete upward cascade + new-comment re-create + plain Chat save.
+ *   ISD3 Live `BaseEntity` delete semantics backed by real live DB tables/views: role-model
+ *        child delete keeps parent, `CascadeDeletes` flag-off refusal vs flag-on downward cascade,
+ *        mid-cascade permission rollback, and `RequireResolvedSubtype` upward parent delete
+ *        (unconditional regardless of `CascadeDeletes`).
  *   ISD4 Live view-only `FindISAChildEntity` / `FindISAChildEntities` discovery (no `_IncludeDeleted`
  *        views, soft-deleted children & parents excluded) and `ValidateISAHierarchyRules` checks.
  *
@@ -180,6 +183,7 @@ function buildSyntheticEntity(opts: {
     baseView: string;
     deleteType: 'Hard' | 'Soft';
     baseViewGenerated?: boolean;
+    cascadeDeletes?: boolean;
     allowMultipleSubtypes?: boolean;
     subtypeSelectorConfig?: IEntitySubtypeSelectorConfig | null;
     parentEntity?: EntityInfo | null;
@@ -208,7 +212,7 @@ function buildSyntheticEntity(opts: {
         AllowCreateAPI: true,
         AllowUpdateAPI: true,
         AllowRecordMerge: opts.deleteType === 'Soft',
-        CascadeDeletes: false,
+        CascadeDeletes: opts.cascadeDeletes ?? false,
         AllowMultipleSubtypes: opts.allowMultipleSubtypes ?? false,
         ParentID: opts.parentEntity?.ID ?? null,
         spDelete: `spDelete${opts.baseTable}`,
@@ -661,15 +665,20 @@ async function checkCodeGenParentViewJoinsAndPurgeLive(ctx: IntegrationCheckCont
         const qo = (name: string) => runner!.quoteObj(fx.schema, name);
         const q = runner!.quoteId;
 
-        // 1. 3-level generated chain: vwLeafItems inherits Category virtual column from vwRootItems via vwMidItems
-        //    and excludes Row B (deleted RootItem) + Row C (deleted LeafItem).
+        // 1. 3-level generated chain: vwLeafItems joins MidItem (__mj_isa_p1) and RootItem (__mj_isa_p2)
+        //    base tables with explicit ancestor __mj_DeletedAt IS NULL predicates, excludes Row B
+        //    (deleted RootItem) + Row C (deleted LeafItem), and omits view-only parent virtual Category.
         const leafRows = await runner!.query<Record<string, unknown>>(`SELECT * FROM ${qo('vwLeafItems')}`);
         AssertEqual(leafRows.length, 1, 'vwLeafItems must return only Row A');
         AssertEqual(String(leafRows[0]['ID'] ?? leafRows[0]['id']).toLowerCase(), fx.rowA, 'vwLeafItems active row must be Row A');
+        Assert(
+            leafRows[0]['Category'] === undefined && leafRows[0]['category'] === undefined,
+            'vwLeafItems must NOT inherit view-only parent virtual column Category (joins base tables directly)',
+        );
         AssertEqual(
-            String(leafRows[0]['Category'] ?? leafRows[0]['category']),
-            'Enterprise',
-            'vwLeafItems must inherit parent virtual lookup column Category through vwMidItems -> vwRootItems',
+            String(leafRows[0]['Title'] ?? leafRows[0]['title']),
+            'Active Root',
+            'vwLeafItems must still expose physical ancestor column Title via base-table join',
         );
 
         // 2. vwMidItems excludes Row B (RootItem soft-deleted) while showing A and C
@@ -715,11 +724,11 @@ async function checkCodeGenParentViewJoinsAndPurgeLive(ctx: IntegrationCheckCont
                 if (Number(canImpersonateRows[0]?.['can_imp'] ?? 0) === 1) {
                     const viewOnlyRows = await runner!.query<Record<string, unknown>>(`
                         EXECUTE AS USER = '${viewPrincipal}';
-                        SELECT ${q('ID')}, ${q('Category')} FROM ${qo('vwLeafItems')};
+                        SELECT ${q('ID')}, ${q('Title')} FROM ${qo('vwLeafItems')};
                         REVERT;
                     `);
                     AssertEqual(viewOnlyRows.length, 1, 'View-only SQL Server user must read vwLeafItems without base-table SELECT');
-                    AssertEqual(String(viewOnlyRows[0]['Category']), 'Enterprise', 'View-only user must see inherited parent virtual column');
+                    AssertEqual(String(viewOnlyRows[0]['Title']), 'Active Root', 'View-only user must see inherited physical ancestor column');
                 }
                 const grantRows = await runner!.query<Record<string, unknown>>(`
                     SELECT o.name AS obj_name, o.type AS obj_type, p.permission_name
@@ -772,8 +781,10 @@ async function checkCodeGenParentViewJoinsAndPurgeLive(ctx: IntegrationCheckCont
 
 /**
  * ISD2: Core MJ Conversations IS-A family (`MJ: Conversations`, `MJ: Comments`,
- * `MJ: Field Suggestions`, `MJ: Agent Channels`) is uniformly `DeleteType = 'Soft'`,
- * carries `__mj_DeletedAt`, and composes parent views cleanly.
+ * `MJ: Field Suggestions`, `MJ: Agent Channels`) is uniformly `DeleteType = 'Soft'` with
+ * `AllowRecordMerge = true`, joins ancestor base tables with `__mj_DeletedAt IS NULL` filters,
+ * sets `RequireResolvedSubtype = true` on Conversations & Comments, and executes real core
+ * `MJ: Comments` direct-delete upward cascade + new-comment re-create + plain Chat save.
  */
 async function checkCoreConversationsFamilySoftDelete(ctx: IntegrationCheckContext): Promise<void> {
     const runner = getScratchRunner(ctx);
@@ -782,10 +793,10 @@ async function checkCoreConversationsFamilySoftDelete(ctx: IntegrationCheckConte
     }
 
     const family = [
-        { name: 'MJ: Conversations', expectedParentView: null },
-        { name: 'MJ: Comments', expectedParentView: 'vwConversations' },
-        { name: 'MJ: Field Suggestions', expectedParentView: 'vwComments' },
-        { name: 'MJ: Agent Channels', expectedParentView: 'vwConversations' },
+        { name: 'MJ: Conversations', expectedAncestorTables: [] as string[], forbiddenParentViews: [] as string[], minDeletedAtRefs: 1 },
+        { name: 'MJ: Comments', expectedAncestorTables: ['Conversation'], forbiddenParentViews: ['vwConversations'], minDeletedAtRefs: 2 },
+        { name: 'MJ: Field Suggestions', expectedAncestorTables: ['Comment', 'Conversation'], forbiddenParentViews: ['vwComments', 'vwConversations'], minDeletedAtRefs: 3 },
+        { name: 'MJ: Agent Channels', expectedAncestorTables: ['Conversation'], forbiddenParentViews: ['vwConversations'], minDeletedAtRefs: 2 },
     ];
 
     for (const member of family) {
@@ -795,6 +806,11 @@ async function checkCoreConversationsFamilySoftDelete(ctx: IntegrationCheckConte
             entity!.DeleteType,
             'Soft',
             `Core IS-A entity '${member.name}' must use DeleteType='Soft' to match MJ: Conversations`,
+        );
+        AssertEqual(
+            entity!.AllowRecordMerge,
+            true,
+            `Core IS-A entity '${member.name}' must set AllowRecordMerge=true alongside DeleteType='Soft'`,
         );
 
         const colRows = await runner!.query<Record<string, unknown>>(`
@@ -806,24 +822,173 @@ async function checkCoreConversationsFamilySoftDelete(ctx: IntegrationCheckConte
         `);
         AssertEqual(colRows.length, 1, `Table ${entity!.SchemaName}.${entity!.BaseTable} must have __mj_DeletedAt column`);
 
-        if (member.expectedParentView) {
-            const viewDefRows =
-                runner!.dialect === 'sqlserver'
-                    ? await runner!.query<Record<string, unknown>>(
-                        `SELECT OBJECT_DEFINITION(OBJECT_ID('${entity!.SchemaName}.${entity!.BaseView}')) AS def`,
-                    )
-                    : await runner!.query<Record<string, unknown>>(
-                        `SELECT pg_get_viewdef('"${entity!.SchemaName}"."${entity!.BaseView}"'::regclass) AS def`,
-                    );
-            const defText = String(viewDefRows[0]?.['def'] ?? '');
+        const viewDefRows =
+            runner!.dialect === 'sqlserver'
+                ? await runner!.query<Record<string, unknown>>(
+                    `SELECT OBJECT_DEFINITION(OBJECT_ID('${entity!.SchemaName}.${entity!.BaseView}')) AS def`,
+                )
+                : await runner!.query<Record<string, unknown>>(
+                    `SELECT pg_get_viewdef('"${entity!.SchemaName}"."${entity!.BaseView}"'::regclass) AS def`,
+                );
+        const defText = String(viewDefRows[0]?.['def'] ?? '');
+        const defLower = defText.toLowerCase();
+        for (const ancestorTable of member.expectedAncestorTables) {
             Assert(
-                defText.toLowerCase().includes(member.expectedParentView.toLowerCase()),
-                `View ${entity!.BaseView} must join parent view ${member.expectedParentView}`,
+                defLower.includes(ancestorTable.toLowerCase()),
+                `View ${entity!.BaseView} must join ancestor base table ${ancestorTable}`,
             );
         }
+        for (const forbiddenView of member.forbiddenParentViews) {
+            Assert(
+                !defLower.includes(forbiddenView.toLowerCase()),
+                `View ${entity!.BaseView} must join ancestor base table(s), not parent view ${forbiddenView}`,
+            );
+        }
+        const deletedAtCount = (defLower.match(/__mj_deletedat/g) ?? []).length;
+        Assert(
+            deletedAtCount >= member.minDeletedAtRefs,
+            `View ${entity!.BaseView} must filter __mj_DeletedAt on self and every Soft ancestor (expected >= ${member.minDeletedAtRefs}, found ${deletedAtCount})`,
+        );
 
         // Smoke-execute SELECT on the live view
         await runner!.query(`SELECT * FROM ${runner!.quoteObj(entity!.SchemaName, entity!.BaseView)} WHERE 1 = 0`);
+    }
+
+    // Verify Conversations stays CascadeDeletes=false and both Conversations & Comments declare RequireResolvedSubtype=true
+    const convEntity = ctx.Provider.Entities.find(e => e.Name === 'MJ: Conversations')!;
+    const commentEntity = ctx.Provider.Entities.find(e => e.Name === 'MJ: Comments')!;
+    AssertEqual(convEntity.CascadeDeletes, false, 'MJ: Conversations must stay CascadeDeletes=false');
+    AssertEqual(
+        convEntity.SubtypeSelectorConfig?.RequireResolvedSubtype,
+        true,
+        'MJ: Conversations must set SubtypeSelector.RequireResolvedSubtype=true',
+    );
+    AssertEqual(
+        commentEntity.SubtypeSelectorConfig?.RequireResolvedSubtype,
+        true,
+        'MJ: Comments must set SubtypeSelector.RequireResolvedSubtype=true',
+    );
+
+    // Real core-entity end-to-end check:
+    // 1. Plain Chat conversation (null-resolving subtype) saves & deletes cleanly under RequireResolvedSubtype=true.
+    // 2. Anchored Comment creates Conversation + Comment; deleting Conversation directly is refused (CascadeDeletes=false);
+    //    deleting Comment directly cascades upward to soft-delete Conversation; creating a new Comment on the same record succeeds.
+    const entitiesMeta = ctx.Provider.Entities.find(e => e.Name === 'MJ: Entities')!;
+    const targetRecordId = entitiesMeta.ID;
+    const origCommentsDesc = Object.getOwnPropertyDescriptor(entitiesMeta, 'CommentsConfig');
+    Object.defineProperty(entitiesMeta, 'CommentsConfig', {
+        value: { Enabled: true, AllowedCommentTypes: ['COMMENT', 'FIELD_SUGGESTION'] },
+        configurable: true,
+    });
+
+    const createdIds: string[] = [];
+    const schema = convEntity.SchemaName;
+    const qo = (name: string) => runner!.quoteObj(schema, name);
+    const q = runner!.quoteId;
+
+    try {
+        const tag = crypto.randomBytes(4).toString('hex');
+
+        // 1. Plain Chat conversation (TypeID resolves to ExtensionEntity = NULL)
+        const plainChat = await ctx.Provider.GetEntityObject<BaseEntity>('MJ: Conversations', ctx.User);
+        plainChat.NewRecord();
+        plainChat.Set('UserID', ctx.User.ID);
+        plainChat.Set('Name', `ISD2 Plain Chat ${tag}`);
+        Assert(
+            await plainChat.Save(),
+            `Plain Chat conversation save must succeed with RequireResolvedSubtype=true: ${plainChat.LatestResult?.CompleteMessage ?? ''}`,
+        );
+        const chatId = String(plainChat.Get('ID'));
+        createdIds.push(chatId);
+        Assert(
+            await plainChat.Delete(),
+            `Bare Chat conversation delete must succeed: ${plainChat.LatestResult?.CompleteMessage ?? ''}`,
+        );
+
+        // 2. Create Comment #1 anchored to (MJ: Entities, targetRecordId)
+        const comment1 = await ctx.Provider.GetEntityObject<BaseEntity>('MJ: Comments', ctx.User);
+        comment1.NewRecord();
+        comment1.Set('UserID', ctx.User.ID);
+        comment1.Set('Name', `ISD2 Comment 1 ${tag}`);
+        comment1.Set('AnchorType', 'Record');
+        comment1.Set('LinkedEntityID', entitiesMeta.ID);
+        comment1.Set('LinkedRecordID', targetRecordId);
+        Assert(
+            await comment1.Save(),
+            `Core MJ: Comments save #1 must succeed: ${comment1.LatestResult?.CompleteMessage ?? ''}`,
+        );
+        const comment1Id = String(comment1.Get('ID'));
+        createdIds.push(comment1Id);
+
+        // Deleting parent Conversation directly while live Comment exists must be refused (CascadeDeletes = false)
+        const convForComment1 = await ctx.Provider.GetEntityObject<BaseEntity>('MJ: Conversations', ctx.User);
+        Assert(
+            await convForComment1.InnerLoad(new CompositeKey([{ FieldName: 'ID', Value: comment1Id }])),
+            'Parent MJ: Conversations row for Comment #1 must load',
+        );
+        const refusedParentDel = await convForComment1.Delete();
+        AssertEqual(
+            refusedParentDel,
+            false,
+            'Deleting MJ: Conversations directly while a live MJ: Comments child exists must be refused (CascadeDeletes=false)',
+        );
+        Assert(
+            (convForComment1.LatestResult?.CompleteMessage ?? '').includes('CascadeDeletes'),
+            'Refusal message must guide caller to delete child or enable CascadeDeletes',
+        );
+
+        // Delete Comment #1 directly -> must cascade upward and soft-delete Conversation too
+        const reloadedComment1 = await ctx.Provider.GetEntityObject<BaseEntity>('MJ: Comments', ctx.User);
+        Assert(
+            await reloadedComment1.InnerLoad(new CompositeKey([{ FieldName: 'ID', Value: comment1Id }])),
+            'Comment #1 must still be live after refused parent delete',
+        );
+        Assert(
+            await reloadedComment1.Delete(),
+            `Direct MJ: Comments delete must succeed: ${reloadedComment1.LatestResult?.CompleteMessage ?? ''}`,
+        );
+
+        const liveComment1 = await runner!.query(`SELECT ${q('ID')} FROM ${qo('vwComments')} WHERE ${q('ID')} = '${comment1Id}'`);
+        const liveConv1 = await runner!.query(`SELECT ${q('ID')} FROM ${qo('vwConversations')} WHERE ${q('ID')} = '${comment1Id}'`);
+        AssertEqual(liveComment1.length, 0, 'Deleted Comment #1 must disappear from vwComments');
+        AssertEqual(liveConv1.length, 0, 'Parent Conversation for Comment #1 must ALSO be soft-deleted and hidden from vwConversations');
+
+        const baseConv1 = await runner!.query<Record<string, unknown>>(
+            `SELECT ${q('__mj_DeletedAt')} AS deleted_at FROM ${qo('Conversation')} WHERE ${q('ID')} = '${comment1Id}'`,
+        );
+        Assert(
+            baseConv1.length === 1 && baseConv1[0]['deleted_at'] != null,
+            'Conversation base table row for Comment #1 must carry non-null __mj_DeletedAt',
+        );
+
+        // 3. Create Comment #2 on the SAME (LinkedEntityID, LinkedRecordID) -> must succeed cleanly
+        const comment2 = await ctx.Provider.GetEntityObject<BaseEntity>('MJ: Comments', ctx.User);
+        comment2.NewRecord();
+        comment2.Set('UserID', ctx.User.ID);
+        comment2.Set('Name', `ISD2 Comment 2 ${tag}`);
+        comment2.Set('AnchorType', 'Record');
+        comment2.Set('LinkedEntityID', entitiesMeta.ID);
+        comment2.Set('LinkedRecordID', targetRecordId);
+        Assert(
+            await comment2.Save(),
+            `Creating a new MJ: Comments on the same record after deleting Comment #1 must succeed: ${comment2.LatestResult?.CompleteMessage ?? ''}`,
+        );
+        const comment2Id = String(comment2.Get('ID'));
+        createdIds.push(comment2Id);
+
+        const liveComment2 = await runner!.query(`SELECT ${q('ID')} FROM ${qo('vwComments')} WHERE ${q('ID')} = '${comment2Id}'`);
+        AssertEqual(liveComment2.length, 1, 'New Comment #2 on the same record must be visible in vwComments');
+    } finally {
+        if (origCommentsDesc) {
+            Object.defineProperty(entitiesMeta, 'CommentsConfig', origCommentsDesc);
+        } else {
+            delete (entitiesMeta as unknown as Record<string, unknown>)['CommentsConfig'];
+        }
+        // Hard-clean scratch core rows in child-before-parent order so shared DB stays spotless
+        for (const id of createdIds) {
+            await runner!.exec(`DELETE FROM ${qo('Comment')} WHERE ${q('ID')} = '${id}'`).catch(() => undefined);
+            await runner!.exec(`DELETE FROM ${qo('Conversation')} WHERE ${q('ID')} = '${id}'`).catch(() => undefined);
+        }
     }
 }
 
@@ -982,7 +1147,33 @@ async function checkLiveRoleModelDeleteAndRequireSubtype(ctx: IntegrationCheckCo
             'RootItem Row A must stay live after child LeafItem Delete() under role-model default',
         );
 
-        // Case B (Rollback atomicity): Deny CanDelete on AltMidItem -> RootItem.Delete() rolls back MidItem + RootItem
+        // Case B1 (CascadeDeletes=false): Deleting RootItem while live children exist must be refused (no rows touched)
+        fx.rootEntity.CascadeDeletes = false;
+        const rootARefused = await loadScratchEntity(fx.rootEntity, fx.rowA, liveProv);
+        const refusedDel = await rootARefused.Delete();
+        AssertEqual(refusedDel, false, 'Parent Delete() must be refused when CascadeDeletes=false and live children exist');
+        Assert(
+            (rootARefused.LatestResult?.CompleteMessage ?? '').includes('CascadeDeletes'),
+            'Refusal message must mention CascadeDeletes',
+        );
+        AssertEqual(
+            (await runner!.query(`SELECT ${q('ID')} FROM ${qo('vwAltMidItems')} WHERE ${q('ID')} = '${fx.rowA}'`)).length,
+            1,
+            'AltMidItem Row A must stay live after CascadeDeletes=false refusal',
+        );
+        AssertEqual(
+            (await runner!.query(`SELECT ${q('ID')} FROM ${qo('vwMidItems')} WHERE ${q('ID')} = '${fx.rowA}'`)).length,
+            1,
+            'MidItem Row A must stay live after CascadeDeletes=false refusal',
+        );
+        AssertEqual(
+            (await runner!.query(`SELECT ${q('ID')} FROM ${qo('vwRootItems')} WHERE ${q('ID')} = '${fx.rowA}'`)).length,
+            1,
+            'RootItem Row A must stay live after CascadeDeletes=false refusal',
+        );
+
+        // Case B2 (CascadeDeletes=true, rollback atomicity): Deny CanDelete on AltMidItem -> RootItem.Delete() rolls back MidItem + RootItem
+        fx.rootEntity.CascadeDeletes = true;
         const origAltPerms = fx.altMidEntity.GetUserPermisions;
         (fx.altMidEntity as unknown as Record<string, unknown>)['GetUserPermisions'] = () => ({
             CanCreate: true,
@@ -1008,13 +1199,13 @@ async function checkLiveRoleModelDeleteAndRequireSubtype(ctx: IntegrationCheckCo
             (fx.altMidEntity as unknown as Record<string, unknown>)['GetUserPermisions'] = origAltPerms;
         }
 
-        // Case C (Role-model downward cascade): Deleting RootItem on Row A cascades through AltMidItem & MidItem bottom-up
+        // Case C (CascadeDeletes=true, permitted): Deleting RootItem on Row A cascades through AltMidItem & MidItem bottom-up
         const rootACascade = await loadScratchEntity(fx.rootEntity, fx.rowA, liveProv);
         const cascadeOk = await rootACascade.Delete();
         AssertEqual(
             cascadeOk,
             true,
-            `Parent Delete() must cascade downward through all live children when permitted: ${rootACascade.LatestResult?.CompleteMessage ?? ''}`,
+            `Parent Delete() must cascade downward through all live children when CascadeDeletes=true and permitted: ${rootACascade.LatestResult?.CompleteMessage ?? ''}`,
         );
         AssertEqual(
             (await runner!.query(`SELECT ${q('ID')} FROM ${qo('vwAltMidItems')} WHERE ${q('ID')} = '${fx.rowA}'`)).length,
@@ -1032,8 +1223,9 @@ async function checkLiveRoleModelDeleteAndRequireSubtype(ctx: IntegrationCheckCo
             'RootItem Row A must be soft-deleted after children',
         );
 
-        // Case D (RequireResolvedSubtype=true on disjoint parent):
-        //   Deleting MidItem on Row C also cascades upward to delete RootItem so no bare parent remains.
+        // Case D (RequireResolvedSubtype=true on disjoint parent with CascadeDeletes=false):
+        //   Deleting MidItem on Row C STILL cascades upward to delete RootItem regardless of CascadeDeletes.
+        fx.rootEntity.CascadeDeletes = false;
         const origAllowMulti = fx.rootEntity.AllowMultipleSubtypes;
         const origSelector = fx.rootEntity.SubtypeSelectorConfig;
         Object.defineProperty(fx.rootEntity, 'AllowMultipleSubtypes', { value: false, configurable: true });
@@ -1139,12 +1331,12 @@ async function checkViewOnlyDiscoveryAndValidationRules(ctx: IntegrationCheckCon
 export const ISASoftDeleteChecks: NamedCheck[] = [
     {
         Id: 'isa-soft-delete.ISD1',
-        Name: 'ISD1: CodeGen parent-view joins, virtual inheritance, custom-view fallback, Hard-parent Soft-descendant spDelete purge, and view-only SELECT',
+        Name: 'ISD1: CodeGen ancestor base-table joins with soft-delete predicates, Hard-parent Soft-descendant spDelete purge, and view-only SELECT',
         Fn: checkCodeGenParentViewJoinsAndPurgeLive,
     },
     {
         Id: 'isa-soft-delete.ISD2',
-        Name: 'ISD2: Live MJ Core Conversations IS-A family uniform Soft delete & parent-view join coherence',
+        Name: 'ISD2: Live MJ Core Conversations IS-A family uniform Soft delete, AllowRecordMerge, base-table views, and real Comment direct-delete upward cascade',
         Fn: checkCoreConversationsFamilySoftDelete,
     },
     {

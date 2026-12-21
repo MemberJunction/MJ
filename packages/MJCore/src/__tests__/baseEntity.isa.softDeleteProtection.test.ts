@@ -24,6 +24,7 @@ function makeEntityInfo(opts: {
     baseView: string;
     parentId?: string | null;
     deleteType?: 'Hard' | 'Soft';
+    cascadeDeletes?: boolean;
     allowMultipleSubtypes?: boolean;
     subtypeSelector?: string | null;
     canDelete?: boolean;
@@ -67,7 +68,7 @@ function makeEntityInfo(opts: {
         BaseViewGenerated: true,
         ParentID: opts.parentId ?? null,
         DeleteType: opts.deleteType ?? 'Soft',
-        CascadeDeletes: false,
+        CascadeDeletes: opts.cascadeDeletes ?? false,
         AllowMultipleSubtypes: opts.allowMultipleSubtypes ?? false,
         SubtypeSelector: opts.subtypeSelector ?? null,
         IncludeInAPI: true,
@@ -206,10 +207,43 @@ describe('IS-A role-model cascade, RequireResolvedSubtype & HasSoftDeleteInHiera
         errSpy.mockRestore();
     });
 
-    it('role-model parent Delete cascades down to all live overlapping children in one transaction (bottom-up order)', async () => {
+    it('role-model parent Delete refuses when CascadeDeletes is false and live children exist (no transaction opened)', async () => {
+        const id = '00000000-0000-0000-0000-000000000001';
+        personInfo.CascadeDeletes = false;
+
+        const provider = {
+            ProviderType: ProviderType.Database,
+            SupportsEntityTransactions: true,
+            CurrentUser: user,
+            Entities: [personInfo, memberInfo, volunteerInfo],
+            BeginEntityTransaction: vi.fn(),
+            FindISAChildEntities: vi.fn().mockResolvedValue([
+                { ChildEntityName: 'Members' },
+                { ChildEntityName: 'Volunteers' },
+            ]),
+            Delete: vi.fn().mockResolvedValue(true),
+        };
+
+        const person = new TestISAEntity(personInfo, provider as unknown as IEntityDataProvider);
+        person.ContextCurrentUser = user;
+        person.Set('ID', id);
+        (person as unknown as { _everSaved: boolean })._everSaved = true;
+        person.Fields.forEach(f => f.ResetOldValue());
+
+        const ok = await person.Delete();
+
+        expect(ok).toBe(false);
+        expect(provider.BeginEntityTransaction).not.toHaveBeenCalled();
+        expect(provider.Delete).not.toHaveBeenCalled();
+        expect(person.LatestResult?.Message).toContain('it is referenced as a Members, Volunteers record');
+        expect(person.LatestResult?.Message).toContain('enable CascadeDeletes on the People entity');
+    });
+
+    it('role-model parent Delete cascades down to all live overlapping children in one transaction when CascadeDeletes is true (bottom-up order)', async () => {
         const deletedEntities: string[] = [];
         const txnLog: string[] = [];
         const id = '11111111-1111-1111-1111-111111111111';
+        personInfo.CascadeDeletes = true;
 
         const makeChild = (info: EntityInfo) => {
             const c = new TestISAEntity(info, provider as unknown as IEntityDataProvider);
@@ -260,7 +294,123 @@ describe('IS-A role-model cascade, RequireResolvedSubtype & HasSoftDeleteInHiera
         expect(txnLog).toEqual(['begin', 'commit']);
     });
 
+    it('overlapping parent with one child already linked in memory still discovers and cascades to remaining live siblings', async () => {
+        const deletedEntities: string[] = [];
+        const txnLog: string[] = [];
+        const id = '11111111-1111-1111-1111-222222222222';
+        personInfo.CascadeDeletes = true;
+
+        const makeChild = (info: EntityInfo) => {
+            const c = new TestISAEntity(info, provider as unknown as IEntityDataProvider);
+            c.ContextCurrentUser = user;
+            c.Set('ID', id);
+            (c as unknown as { _everSaved: boolean })._everSaved = true;
+            c.Fields.forEach(f => f.ResetOldValue());
+            c.InnerLoad = vi.fn().mockResolvedValue(true);
+            return c;
+        };
+
+        const provider = {
+            ProviderType: ProviderType.Database,
+            SupportsEntityTransactions: true,
+            CurrentUser: user,
+            Entities: [personInfo, memberInfo, volunteerInfo],
+            BeginEntityTransaction: vi.fn().mockImplementation(async () => {
+                txnLog.push('begin');
+                return {
+                    IsNested: false,
+                    Commit: async () => { txnLog.push('commit'); },
+                    Rollback: async () => { txnLog.push('rollback'); },
+                };
+            }),
+            FindISAChildEntities: vi.fn().mockResolvedValue([
+                { ChildEntityName: 'Members' },
+                { ChildEntityName: 'Volunteers' },
+            ]),
+            GetEntityObject: vi.fn().mockImplementation(async (name: string) => makeChild(name === 'Members' ? memberInfo : volunteerInfo)),
+            Delete: vi.fn().mockImplementation(async (e: BaseEntity) => {
+                deletedEntities.push(e.EntityInfo.Name);
+                return true;
+            }),
+        };
+
+        const person = new TestISAEntity(personInfo, provider as unknown as IEntityDataProvider);
+        person.ContextCurrentUser = user;
+        person.Set('ID', id);
+        (person as unknown as { _everSaved: boolean })._everSaved = true;
+        person.Fields.forEach(f => f.ResetOldValue());
+
+        // Pre-link Members in memory; Volunteers must still be discovered and deleted (and Members not deleted twice)
+        const linkedMember = makeChild(memberInfo);
+        (person as unknown as { _childEntity: BaseEntity })._childEntity = linkedMember;
+
+        const ok = await person.Delete();
+
+        expect(ok).toBe(true);
+        expect(provider.FindISAChildEntities).toHaveBeenCalledTimes(1);
+        expect(deletedEntities).toEqual(['Members', 'Volunteers', 'People']);
+        expect(txnLog).toEqual(['begin', 'commit']);
+    });
+
+    it('role-model parent Delete rolls back atomically when a discovered child fails InnerLoad (no silent skip)', async () => {
+        const deletedEntities: string[] = [];
+        const txnLog: string[] = [];
+        const id = '22222222-2222-2222-2222-111111111111';
+        personInfo.CascadeDeletes = true;
+
+        const makeChild = (info: EntityInfo, loadResult: boolean) => {
+            const c = new TestISAEntity(info, provider as unknown as IEntityDataProvider);
+            c.ContextCurrentUser = user;
+            c.Set('ID', id);
+            (c as unknown as { _everSaved: boolean })._everSaved = true;
+            c.Fields.forEach(f => f.ResetOldValue());
+            c.InnerLoad = vi.fn().mockResolvedValue(loadResult);
+            return c;
+        };
+
+        const provider = {
+            ProviderType: ProviderType.Database,
+            SupportsEntityTransactions: true,
+            CurrentUser: user,
+            Entities: [personInfo, memberInfo, volunteerInfo],
+            BeginEntityTransaction: vi.fn().mockImplementation(async () => {
+                txnLog.push('begin');
+                return {
+                    IsNested: false,
+                    Commit: async () => { txnLog.push('commit'); },
+                    Rollback: async () => { txnLog.push('rollback'); },
+                };
+            }),
+            FindISAChildEntities: vi.fn().mockResolvedValue([
+                { ChildEntityName: 'Members' },
+                { ChildEntityName: 'Volunteers' },
+            ]),
+            GetEntityObject: vi.fn().mockImplementation(async (name: string) => {
+                return name === 'Members' ? makeChild(memberInfo, true) : makeChild(volunteerInfo, false);
+            }),
+            Delete: vi.fn().mockImplementation(async (e: BaseEntity) => {
+                deletedEntities.push(e.EntityInfo.Name);
+                return true;
+            }),
+        };
+
+        const person = new TestISAEntity(personInfo, provider as unknown as IEntityDataProvider);
+        person.ContextCurrentUser = user;
+        person.Set('ID', id);
+        (person as unknown as { _everSaved: boolean })._everSaved = true;
+        person.Fields.forEach(f => f.ResetOldValue());
+
+        const ok = await person.Delete();
+
+        expect(ok).toBe(false);
+        expect(txnLog).toEqual(['begin', 'rollback']);
+        expect(deletedEntities).not.toContain('People');
+        expect(person.LatestResult?.Message).toContain('failed to load child record');
+        expect(person.LatestResult?.Message).toContain('Volunteers');
+    });
+
     it('role-model parent Delete rolls back atomically when a child lacks Delete permission (no permission bypass)', async () => {
+        personInfo.CascadeDeletes = true;
         const restrictedVolunteerInfo = makeEntityInfo({
             id: 'ent-volunteer-denied',
             name: 'Volunteers',
@@ -329,30 +479,78 @@ describe('IS-A role-model cascade, RequireResolvedSubtype & HasSoftDeleteInHiera
         expect(person.LatestResult?.Message).toContain('Volunteers');
     });
 
-    it('RequireResolvedSubtype refuses saving a bare parent when no subtype resolves, and allows ValidateRequiredSubtype override', async () => {
+    it('RequireResolvedSubtype allows null-resolving bare parents by default, requires attachment when a subtype resolves, supports strict ValidateRequiredSubtype override, and cascades upward on direct child delete regardless of CascadeDeletes', async () => {
         const provider = {
             ProviderType: ProviderType.Database,
+            SupportsEntityTransactions: true,
             CurrentUser: user,
             Entities: [productInfo, meetingInfo, publicationInfo],
+            BeginEntityTransaction: vi.fn().mockResolvedValue({
+                IsNested: false,
+                Commit: vi.fn(),
+                Rollback: vi.fn(),
+            }),
             Save: vi.fn().mockResolvedValue({ ID: '33333333-3333-3333-3333-333333333333' }),
+            Delete: vi.fn().mockResolvedValue(true),
         };
 
-        const product = new TestISAEntity(productInfo, provider as unknown as IEntityDataProvider);
-        product.ContextCurrentUser = user;
-        product.NewRecord();
-        product.Set('ID', '33333333-3333-3333-3333-333333333333');
-        vi.spyOn(product, 'ResolveSubtypeEntityName').mockResolvedValue(null);
+        // 1. Plain parent whose selector resolves to null (e.g. Chat Conversation) saves cleanly by default
+        const bareProduct = new TestISAEntity(productInfo, provider as unknown as IEntityDataProvider);
+        bareProduct.ContextCurrentUser = user;
+        bareProduct.NewRecord();
+        bareProduct.Set('ID', '33333333-3333-3333-3333-333333333333');
+        vi.spyOn(bareProduct, 'ResolveSubtypeEntityName').mockResolvedValue(null);
 
-        const refused = await product.Save();
-        expect(refused).toBe(false);
-        expect(provider.Save).not.toHaveBeenCalled();
-        expect(product.LatestResult?.Message).toMatch(/RequireResolvedSubtype/i);
-
-        // Subclass override permits custom rule
-        product.OverrideValidateRequiredSubtype = () => true;
-        const allowed = await product.Save();
-        expect(allowed).toBe(true);
+        expect(await bareProduct.Save()).toBe(true);
         expect(provider.Save).toHaveBeenCalledTimes(1);
+
+        // 2. Strict subclass override can still forbid null-resolving parents
+        const strictProduct = new TestISAEntity(productInfo, provider as unknown as IEntityDataProvider);
+        strictProduct.ContextCurrentUser = user;
+        strictProduct.NewRecord();
+        strictProduct.Set('ID', '33333333-3333-3333-3333-333333333339');
+        vi.spyOn(strictProduct, 'ResolveSubtypeEntityName').mockResolvedValue(null);
+        strictProduct.OverrideValidateRequiredSubtype = (resolved) => Boolean(resolved && resolved.trim().length > 0);
+        expect(await strictProduct.Save()).toBe(false);
+        expect(strictProduct.LatestResult?.Message).toMatch(/RequireResolvedSubtype/i);
+
+        // 3. When selector resolves to a subtype entity without AutoEnsureOnSave and no child is attached, Save refuses
+        productInfo.SubtypeSelector = JSON.stringify({
+            Path: 'ProductTypeID.ExtensionEntity',
+            AutoEnsureOnSave: false,
+            RequireResolvedSubtype: true,
+        });
+        const unattached = new TestISAEntity(productInfo, provider as unknown as IEntityDataProvider);
+        unattached.ContextCurrentUser = user;
+        unattached.NewRecord();
+        unattached.Set('ID', '33333333-3333-3333-3333-333333333334');
+        vi.spyOn(unattached, 'ResolveSubtypeEntityName').mockResolvedValue('Meetings');
+
+        expect(await unattached.Save()).toBe(false);
+        expect(unattached.LatestResult?.Message).toContain("requires subtype 'Meetings' to be attached");
+
+        // 4. Direct child delete cascades upward to parent even when parent has CascadeDeletes = false
+        productInfo.CascadeDeletes = false;
+        const deletedNames: string[] = [];
+        provider.Delete = vi.fn().mockImplementation(async (e: BaseEntity) => {
+            deletedNames.push(e.EntityInfo.Name);
+            return true;
+        });
+
+        const parentRec = new TestISAEntity(productInfo, provider as unknown as IEntityDataProvider);
+        parentRec.ContextCurrentUser = user;
+        parentRec.Set('ID', '33333333-3333-3333-3333-333333333335');
+        (parentRec as unknown as { _everSaved: boolean })._everSaved = true;
+
+        const childRec = new TestISAEntity(meetingInfo, provider as unknown as IEntityDataProvider);
+        childRec.ContextCurrentUser = user;
+        childRec.Set('ID', '33333333-3333-3333-3333-333333333335');
+        (childRec as unknown as { _everSaved: boolean })._everSaved = true;
+        (childRec as unknown as { _parentEntity: BaseEntity })._parentEntity = parentRec;
+        (parentRec as unknown as { _childEntity: BaseEntity })._childEntity = childRec;
+
+        expect(await childRec.Delete()).toBe(true);
+        expect(deletedNames).toEqual(['Meetings', 'Products']);
     });
 
     it('EnforceDisjointSubtype checks live siblings via FindISAChildEntities (one live subtype)', async () => {

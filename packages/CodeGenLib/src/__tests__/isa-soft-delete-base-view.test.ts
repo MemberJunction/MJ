@@ -40,7 +40,6 @@ vi.mock('../Misc/sql_logging', () => ({
 import { SQLServerCodeGenProvider } from '../Database/providers/sqlserver/SQLServerCodeGenProvider';
 import { PostgreSQLCodeGenProvider } from '../Database/providers/postgresql/PostgreSQLCodeGenProvider';
 import { SQLCodeGenBase, InheritedParentColumns } from '../Database/sql_codegen';
-import { BuildISAParentJoinPlan } from '../Database/codeGenDatabaseProvider';
 import { ValidateISAHierarchyRules } from '../Database/isa-validation';
 
 class TestSQLCodeGen extends SQLCodeGenBase {
@@ -48,12 +47,12 @@ class TestSQLCodeGen extends SQLCodeGenBase {
         const alias = entity.BaseTableCodeName.charAt(0).toLowerCase();
         return this.generateParentEntityJoins(entity, alias);
     }
-    public BuildParentSelects(entity: EntityInfo, reserved?: ReadonlySet<string>): string {
-        return this.generateParentEntityFieldSelects(entity, reserved);
+    public BuildParentSelects(entity: EntityInfo): string {
+        return this.generateParentEntityFieldSelects(entity);
     }
-    public BuildFullBaseView(entity: EntityInfo, reserved?: ReadonlySet<string>): string {
+    public BuildFullBaseView(entity: EntityInfo): string {
         const parentJoins = this.BuildParentJoins(entity);
-        const parentFieldsSelect = this.BuildParentSelects(entity, reserved);
+        const parentFieldsSelect = this.BuildParentSelects(entity);
         return this._dbProvider.generateBaseView({
             entity,
             relatedFieldsSelect: '',
@@ -158,7 +157,7 @@ function makeEntity(spec: MockEntitySpec): EntityInfo {
     return info;
 }
 
-describe('IS-A parent-view join & custom-view fallback (#6805 PR 1)', () => {
+describe('IS-A ancestor base-table joins & soft-delete predicates (#6805 PR 1)', () => {
     const ss = new SQLServerCodeGenProvider();
     const pg = new PostgreSQLCodeGenProvider();
 
@@ -167,7 +166,7 @@ describe('IS-A parent-view join & custom-view fallback (#6805 PR 1)', () => {
         errors.length = 0;
     });
 
-    it('joins parent CodeGen-generated view (not base table), inherits parent virtual fields, omits redundant ancestor WHERE, and emits no _IncludeDeleted view', () => {
+    it('joins parent base table directly, omits view-only parent virtuals, filters both self and Soft ancestor __mj_DeletedAt, and emits no _IncludeDeleted view', () => {
         const gen = new TestSQLCodeGen();
         const child = makeEntity({
             name: 'Comments',
@@ -199,30 +198,30 @@ describe('IS-A parent-view join & custom-view fallback (#6805 PR 1)', () => {
         // SQL Server
         gen.DBProvider = ss;
         const ssSQL = gen.BuildFullBaseView(child);
-        expect(ssSQL).toContain('INNER JOIN\n    [crm].[vwConversations] AS __mj_isa_p1');
-        expect(ssSQL).not.toContain('[crm].[Conversation] AS __mj_isa_p1');
+        expect(ssSQL).toContain('INNER JOIN\n    [crm].[Conversation] AS __mj_isa_p1');
+        expect(ssSQL).not.toContain('[crm].[vwConversations] AS __mj_isa_p1');
         expect(ssSQL).toContain('__mj_isa_p1.[UserID]');
-        expect(ssSQL).toContain('__mj_isa_p1.[User]');
         expect(ssSQL).toContain('__mj_isa_p1.[DisplayName]');
-        expect(ssSQL).toContain('WHERE\n    c.[__mj_DeletedAt] IS NULL\n');
-        expect(ssSQL).not.toContain('__mj_isa_p1.[__mj_DeletedAt]');
+        expect(ssSQL).not.toContain('__mj_isa_p1.[User]');
+        expect(ssSQL).toContain('WHERE\n    c.[__mj_DeletedAt] IS NULL\n    AND __mj_isa_p1.[__mj_DeletedAt] IS NULL\n');
         expect(ssSQL).not.toContain('_IncludeDeleted');
         expect(warnings).toHaveLength(0);
 
         // PostgreSQL
         gen.DBProvider = pg;
         const pgSQL = gen.BuildFullBaseView(child);
-        expect(pgSQL).toContain('INNER JOIN\n    "crm"."vwConversations" AS __mj_isa_p1');
-        expect(pgSQL).not.toContain('"crm"."Conversation" AS __mj_isa_p1');
-        expect(pgSQL).toContain('__mj_isa_p1."User"');
-        expect(pgSQL).toContain('WHERE\n    c."__mj_DeletedAt" IS NULL\n');
-        expect(pgSQL).not.toContain('__mj_isa_p1."__mj_DeletedAt"');
+        expect(pgSQL).toContain('INNER JOIN\n    "crm"."Conversation" AS __mj_isa_p1');
+        expect(pgSQL).not.toContain('"crm"."vwConversations" AS __mj_isa_p1');
+        expect(pgSQL).toContain('__mj_isa_p1."UserID"');
+        expect(pgSQL).toContain('__mj_isa_p1."DisplayName"');
+        expect(pgSQL).not.toContain('__mj_isa_p1."User"');
+        expect(pgSQL).toContain('WHERE\n    c."__mj_DeletedAt" IS NULL\n    AND __mj_isa_p1."__mj_DeletedAt" IS NULL\n');
         expect(pgSQL).not.toContain('_IncludeDeleted');
         expect(ss.generateViewPermissions(child)).not.toContain('_IncludeDeleted');
         expect(pg.generateViewPermissions(child)).not.toContain('_IncludeDeleted');
     });
 
-    it('3-level generated chain stops at immediate parent view (no duplicate grandparent join) while projecting grandparent fields through __mj_isa_p1', () => {
+    it('3-level chain joins each ancestor base table (__mj_isa_p1, __mj_isa_p2), projects physical/computed columns per owning table, and filters every Soft ancestor', () => {
         const gen = new TestSQLCodeGen();
         gen.DBProvider = ss;
 
@@ -246,7 +245,7 @@ describe('IS-A parent-view join & custom-view fallback (#6805 PR 1)', () => {
                         { Name: 'ID', IsPrimaryKey: true },
                         { Name: 'CommentTypeID' },
                         { Name: 'CommentType', IsVirtual: true },
-                        { Name: 'User', IsVirtual: true }, // mirrored from Conversation
+                        { Name: 'Name', IsVirtual: true }, // mirrored from Conversation
                     ],
                 },
                 {
@@ -264,50 +263,31 @@ describe('IS-A parent-view join & custom-view fallback (#6805 PR 1)', () => {
             ],
         });
 
-        const plan = BuildISAParentJoinPlan(leaf);
-        expect(plan).toHaveLength(1);
-        expect(plan[0]).toMatchObject({ Alias: '__mj_isa_p1', TargetKind: 'view', TargetObject: 'vwComments' });
-
         const cols = InheritedParentColumns(leaf);
         expect(cols.map(c => `${c.Alias}.${c.Parent.Name}.${c.Field.Name}`)).toEqual([
             '__mj_isa_p1.Comments.CommentTypeID',
-            '__mj_isa_p1.Comments.CommentType',
-            '__mj_isa_p1.Conversations.Name',
-            '__mj_isa_p1.Conversations.User',
+            '__mj_isa_p2.Conversations.Name',
         ]);
 
-        const sql = gen.BuildFullBaseView(leaf);
-        expect(sql).toContain('INNER JOIN\n    [crm].[vwComments] AS __mj_isa_p1');
-        expect(sql).not.toContain('__mj_isa_p2');
-        expect(sql).not.toContain('vwConversations');
+        const ssSQL = gen.BuildFullBaseView(leaf);
+        expect(ssSQL).toContain('INNER JOIN\n    [crm].[Comment] AS __mj_isa_p1');
+        expect(ssSQL).toContain('INNER JOIN\n    [crm].[Conversation] AS __mj_isa_p2');
+        expect(ssSQL).not.toContain('vwComments');
+        expect(ssSQL).not.toContain('vwConversations');
+        expect(ssSQL).toContain(
+            'WHERE\n    f.[__mj_DeletedAt] IS NULL\n    AND __mj_isa_p1.[__mj_DeletedAt] IS NULL\n    AND __mj_isa_p2.[__mj_DeletedAt] IS NULL\n'
+        );
+
+        gen.DBProvider = pg;
+        const pgSQL = gen.BuildFullBaseView(leaf);
+        expect(pgSQL).toContain('INNER JOIN\n    "crm"."Comment" AS __mj_isa_p1');
+        expect(pgSQL).toContain('INNER JOIN\n    "crm"."Conversation" AS __mj_isa_p2');
+        expect(pgSQL).toContain(
+            'WHERE\n    f."__mj_DeletedAt" IS NULL\n    AND __mj_isa_p1."__mj_DeletedAt" IS NULL\n    AND __mj_isa_p2."__mj_DeletedAt" IS NULL\n'
+        );
     });
 
-    it('skips inherited parent virtual fields that collide with child own reserved column names', () => {
-        const child = makeEntity({
-            name: 'Orders',
-            baseTable: 'Order',
-            baseView: 'vwOrders',
-            fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'Status' }],
-            parentChain: [
-                {
-                    name: 'Documents',
-                    baseTable: 'Document',
-                    baseView: 'vwDocuments',
-                    baseViewGenerated: true,
-                    fields: [
-                        { Name: 'ID', IsPrimaryKey: true },
-                        { Name: 'Title' },
-                        { Name: 'Status', IsVirtual: true },
-                    ],
-                },
-            ],
-        });
-
-        const cols = InheritedParentColumns(child, new Set(['id', 'status']));
-        expect(cols.map(c => c.Field.Name)).toEqual(['Title']);
-    });
-
-    it('falls back to base table join + ancestor soft-delete filter + warning when parent has BaseViewGenerated = false', () => {
+    it('uses the same base-table join path without warning when parent has BaseViewGenerated = false (and omits child predicate for Hard child under Soft parent)', () => {
         const gen = new TestSQLCodeGen();
         gen.DBProvider = ss;
 
@@ -315,7 +295,7 @@ describe('IS-A parent-view join & custom-view fallback (#6805 PR 1)', () => {
             name: 'Sales Contacts',
             baseTable: 'SalesContact',
             baseView: 'vwSalesContacts',
-            deleteType: 'Soft',
+            deleteType: 'Hard',
             fields: [{ Name: 'ID', IsPrimaryKey: true }],
             parentChain: [
                 {
@@ -338,11 +318,12 @@ describe('IS-A parent-view join & custom-view fallback (#6805 PR 1)', () => {
         expect(sql).not.toContain('vwPeopleCustom');
         expect(sql).toContain('__mj_isa_p1.[FullName]');
         expect(sql).not.toContain('CustomViewOnlyCol');
-        expect(sql).toContain('WHERE\n    s.[__mj_DeletedAt] IS NULL\n    AND __mj_isa_p1.[__mj_DeletedAt] IS NULL\n');
-        expect(warnings.some(w => w.includes('People') && w.includes('BaseViewGenerated = 0'))).toBe(true);
+        expect(sql).toContain('WHERE\n    __mj_isa_p1.[__mj_DeletedAt] IS NULL\n');
+        expect(sql).not.toContain('s.[__mj_DeletedAt]');
+        expect(warnings).toHaveLength(0);
     });
 
-    it('drift check flags a Soft custom child view that filters only its own __mj_DeletedAt and ignores a view joining the parent generated view', async () => {
+    it('drift check flags a Soft custom child view that filters only its own __mj_DeletedAt and passes one that filters both self and Soft ancestor', async () => {
         const parent = makeEntity({
             name: 'Conversations',
             schema: 'core',
@@ -399,7 +380,7 @@ describe('IS-A parent-view join & custom-view fallback (#6805 PR 1)', () => {
                     {
                         TableSchema: 'core',
                         TableName: 'vwModernComments',
-                        ViewDefinition: 'CREATE VIEW core.vwModernComments AS SELECT c.* FROM core.ModernComment c INNER JOIN core.vwConversations p ON c.ID = p.ID WHERE c.__mj_DeletedAt IS NULL',
+                        ViewDefinition: 'CREATE VIEW core.vwModernComments AS SELECT c.* FROM core.ModernComment c INNER JOIN core.Conversation p ON c.ID = p.ID WHERE c.__mj_DeletedAt IS NULL AND p.__mj_DeletedAt IS NULL',
                     },
                 ],
             }) as CodeGenQueryResult,

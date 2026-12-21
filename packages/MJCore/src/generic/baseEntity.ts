@@ -6833,15 +6833,19 @@ export abstract class BaseEntity<T = unknown> {
 
     /**
      * Extension hook invoked during `Save()` when `EntityInfo.SubtypeSelectorConfig.RequireResolvedSubtype`
-     * is `true`. Subclasses may override this method to enforce custom subtype-requirement rules
-     * (for example, allowing a specific status or type to proceed without a child row, or requiring
-     * additional checks beyond path resolution).
+     * is `true`.
      *
-     * Default behavior requires `resolvedSubtype` to be a non-empty entity name (or an already
-     * attached child entity).
+     * Default behavior enforces the conditional requirement: when the selector resolves to a subtype
+     * entity, that subtype row must be attached on save (checked immediately after this hook), while
+     * records whose selector resolves to `null` (e.g. a plain Chat `MJ: Conversations` row whose type
+     * has no `ExtensionEntity`) are allowed to save as bare parent records.
+     *
+     * Subclasses for strict "every parent row must have a subtype" families may override this method
+     * to return `Boolean(resolvedSubtype && resolvedSubtype.trim().length > 0)` (or enforce custom
+     * business rules on which subtypes are permitted).
      */
-    protected ValidateRequiredSubtype(resolvedSubtype: string | null): Promise<boolean> | boolean {
-        return Boolean(resolvedSubtype && resolvedSubtype.trim().length > 0);
+    protected ValidateRequiredSubtype(_resolvedSubtype: string | null): Promise<boolean> | boolean {
+        return true;
     }
 
     /**
@@ -6963,9 +6967,11 @@ export abstract class BaseEntity<T = unknown> {
                 const effectiveSubtype = resolvedSubtypeForLevel ?? level._childEntity?.EntityInfo?.Name ?? null;
                 const subtypeValid = await level.ValidateRequiredSubtype(effectiveSubtype);
                 if (!subtypeValid) {
-                    const msg =
-                        `Entity '${level.EntityInfo.Name}' requires a resolved IS-A subtype ` +
-                        `(SubtypeSelector.RequireResolvedSubtype is true), but none resolved from '${selector.Path}'.`;
+                    const msg = effectiveSubtype
+                        ? `Entity '${level.EntityInfo.Name}' rejected resolved IS-A subtype '${effectiveSubtype}' ` +
+                          `(ValidateRequiredSubtype returned false).`
+                        : `Entity '${level.EntityInfo.Name}' requires a resolved IS-A subtype ` +
+                          `(SubtypeSelector.RequireResolvedSubtype is true), but none resolved from '${selector.Path}'.`;
                     level.recordSaveFailure(msg);
                     if (this !== level) {
                         this.recordSaveFailure(msg);
@@ -9738,6 +9744,15 @@ export abstract class BaseEntity<T = unknown> {
                 const childTargets = willCheckChildren
                     ? await this.resolveLiveISAChildTargets()
                     : [];
+                if (childTargets.length > 0 && !this.EntityInfo.CascadeDeletes) {
+                    const childList = childTargets.map(t => t.name).join(', ');
+                    throw new Error(
+                        `Cannot delete ${this.EntityInfo.Name} record '${this.PrimaryKey.Values()}': ` +
+                        `it is referenced as a ${childList} record. ` +
+                        `Delete the ${childList} record first, ` +
+                        `or enable CascadeDeletes on the ${this.EntityInfo.Name} entity.`
+                    );
+                }
                 const willCascadeToChildren = childTargets.length > 0;
                 const willCascadeToParent =
                     hasParentChain &&
@@ -10200,8 +10215,16 @@ export abstract class BaseEntity<T = unknown> {
                 }
                 const loaded = await child.InnerLoad(this.PrimaryKey);
                 if (!loaded) {
-                    // Already gone (or filtered out); skip
-                    continue;
+                    const loadDetail =
+                        child.LatestResult?.Message ||
+                        child.LatestResult?.Errors?.map(e => e?.Message ?? String(e)).filter(Boolean).join('; ') ||
+                        'missing read permission, row-level security restriction, or record could not be loaded';
+                    return {
+                        Success: false,
+                        Message: `Cannot cascade delete ${target.name} child of ${this.EntityInfo.Name}: failed to load child record '${this.PrimaryKey.Values()}' (${loadDetail}).`,
+                        Errors: child.LatestResult?.Errors ?? [],
+                        MessageIncludesErrors: false,
+                    };
                 }
             }
 

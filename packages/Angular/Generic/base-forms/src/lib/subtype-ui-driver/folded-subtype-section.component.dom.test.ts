@@ -540,8 +540,9 @@ describe('MjFoldedSubtypeSectionComponent (DOM)', () => {
         expect((parent.ReconcileISAChild as ReturnType<typeof vi.fn>).mock.calls.length).toBe(callsAfterMount);
     });
 
-    it('renders required notice, sets panel error indicator, and fails validation when RequireResolvedSubtype is true with no resolved subtype', async () => {
+    it('allows null-resolving types and flags missing attachment only when RequireResolvedSubtype resolves to a subtype entity', async () => {
         const issueInfo = makeChildEntityInfo('GitHub Issue Tasks', 'GitHubIssueTasks', ['Number']);
+        let attachChild = false;
         const parent = makeMockParentRecord({
             selectorConfig: {
                 Path: 'TypeID.ExtensionEntity',
@@ -550,7 +551,7 @@ describe('MjFoldedSubtypeSectionComponent (DOM)', () => {
             },
             initialTypeId: null,
             isSaved: false,
-            resolveEntityByType: (t) => (t === 'type-issue' ? makeMockChildRecord(issueInfo) : null),
+            resolveEntityByType: (t) => (t === 'type-issue' && attachChild ? makeMockChildRecord(issueInfo) : null),
             resolveEntityNameByType: (t) => (t === 'type-issue' ? 'GitHub Issue Tasks' : null),
         });
 
@@ -573,23 +574,38 @@ describe('MjFoldedSubtypeSectionComponent (DOM)', () => {
         });
         await settleFixture(f);
 
-        // Panel stays visible even with no subtype resolved so the required prompt is surfaced
+        // When the selector resolves to null (plain record with no extension entity), no subtype is required
+        expect(f.componentInstance.MissingRequiredSubtype).toBe(false);
+        expect(query(f, '.mj-folded-subtype-required')).toBeNull();
+        expect(f.componentInstance.SectionIndicators).toBeNull();
+        expect(registeredValidators[0].LastKnownValidation().Success).toBe(true);
+        expect((await registeredValidators[0].Validate()).Success).toBe(true);
+
+        // Selecting a type that resolves to a subtype entity WITHOUT an attached child flags MissingRequiredSubtype
+        parent.SetTypeID('type-issue');
+        await settleFixture(f);
+
+        expect(f.componentInstance.MissingRequiredSubtype).toBe(true);
         expect(query(f, '.stub-panel')).not.toBeNull();
-        expect(query(f, '.mj-folded-subtype-required')?.textContent).toContain('requires a subtype');
+        expect(query(f, '.mj-folded-subtype-required')?.textContent).toContain('requires the GitHub Issue Tasks subtype');
         expect(f.componentInstance.SectionIndicators).toEqual({ ErrorCount: 1 });
 
         const syncVal = registeredValidators[0].LastKnownValidation();
         expect(syncVal.Success).toBe(false);
         expect(syncVal.Errors[0].Source).toBe('TypeID');
-        expect(syncVal.Errors[0].Message).toContain('requires a subtype');
+        expect(syncVal.Errors[0].Message).toContain('requires the GitHub Issue Tasks subtype');
 
         const asyncVal = await registeredValidators[0].Validate();
         expect(asyncVal.Success).toBe(false);
 
-        // Selecting a subtype clears the required notice and passes validation
+        // Attaching the resolved subtype child clears the required notice and passes validation
+        attachChild = true;
+        parent.SetTypeID('type-plain');
+        await settleFixture(f);
         parent.SetTypeID('type-issue');
         await settleFixture(f);
 
+        expect(f.componentInstance.MissingRequiredSubtype).toBe(false);
         expect(query(f, '.mj-folded-subtype-required')).toBeNull();
         expect(f.componentInstance.SectionIndicators).toBeNull();
         expect(registeredValidators[0].LastKnownValidation().Success).toBe(true);

@@ -147,6 +147,9 @@ export class MjFoldedSubtypeSectionComponent extends BaseAngularComponent implem
     @Output()
     public readonly Navigate = new EventEmitter<FormNavigationEvent>();
 
+    /** Resolved subtype entity name from `SubtypeSelector.Path`, or `null` when the selector resolves to no subtype. */
+    public ResolvedSubtypeEntityName: string | null = null;
+
     /** Resolved child record currently displayed in the folded section, if any. */
     public ActiveChildRecord: BaseEntity | null = null;
 
@@ -179,13 +182,14 @@ export class MjFoldedSubtypeSectionComponent extends BaseAngularComponent implem
     }
 
     /**
-     * True when `RequireResolvedSubtype` is enabled and no subtype extension (neither a resolved
-     * child record nor a registered custom UI driver) is currently active.
+     * True when `RequireResolvedSubtype` is enabled, the selector resolved to a subtype entity,
+     * and neither a child record nor a registered custom UI driver is currently active.
      */
     public get MissingRequiredSubtype(): boolean {
         return (
             this.IsFoldEnabled &&
             this.IsSubtypeRequired &&
+            this.ResolvedSubtypeEntityName !== null &&
             this.ActiveChildRecord === null &&
             this.ActiveUIDriverKey === null
         );
@@ -199,12 +203,15 @@ export class MjFoldedSubtypeSectionComponent extends BaseAngularComponent implem
         return null;
     }
 
-    /** Inline message shown when `RequireResolvedSubtype` is enabled and no subtype is resolved. */
+    /** Inline message shown when `RequireResolvedSubtype` is enabled and a resolved subtype is not attached. */
     public get RequiredSubtypeMessage(): string {
         const entityName =
             this._record?.EntityInfo?.DisplayNameOrName ||
             this._record?.EntityInfo?.Name ||
             'This record';
+        if (this.ResolvedSubtypeEntityName) {
+            return `${entityName} requires the ${this.ResolvedSubtypeEntityName} subtype before saving.`;
+        }
         const selectorField = this._record ? this.firstHopSelectorFieldName(this._record) : null;
         if (selectorField) {
             return `${entityName} requires a subtype. Select a ${selectorField} value that resolves to a subtype before saving.`;
@@ -393,7 +400,7 @@ export class MjFoldedSubtypeSectionComponent extends BaseAngularComponent implem
         const record = this._record;
 
         if (!record || !this.IsFoldEnabled) {
-            this.applyResolvedState(null, null, [], null);
+            this.applyResolvedState(null, null, null, [], null);
             return;
         }
 
@@ -435,7 +442,7 @@ export class MjFoldedSubtypeSectionComponent extends BaseAngularComponent implem
                     : [];
 
             this.lastWatchSignature = this.computeWatchSignature(record);
-            this.applyResolvedState(activeChild, resolvedUIDriverKey, specs, refusalMessage);
+            this.applyResolvedState(targetEntityName, activeChild, resolvedUIDriverKey, specs, refusalMessage);
 
             const nextSectionKey = this.ShouldRenderSection ? this.SectionKey : null;
             if (prevSectionKey !== nextSectionKey) {
@@ -461,11 +468,13 @@ export class MjFoldedSubtypeSectionComponent extends BaseAngularComponent implem
     }
 
     private applyResolvedState(
+        resolvedSubtypeName: string | null,
         child: BaseEntity | null,
         uiDriverKey: string | null,
         specs: SubtypeGeneratedFieldSpec[],
         refusalWarning: string | null,
     ): void {
+        this.ResolvedSubtypeEntityName = resolvedSubtypeName;
         this.ActiveChildRecord = child;
         this.ActiveUIDriverKey = uiDriverKey;
         this.GeneratedFieldSpecs = specs;
