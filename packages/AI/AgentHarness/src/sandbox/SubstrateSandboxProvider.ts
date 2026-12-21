@@ -956,6 +956,21 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                 }
                 const client = this.getControlClient(item.AteApiAddress);
                 const remote = await client.GetActor(item.Atespace, item.ActorName);
+                // Re-check process-wide recovery ledger IMMEDIATELY after awaiting GetActor (before any
+                // early-retirement branch) so concurrent in-flight provisioning defers without clearing
+                // and confirmed cross-registry recovery retires cleanly.
+                if (
+                    ledger.HasActiveOwner(item.Atespace, item.ActorName) ||
+                    (item.RecoverySeqAtFailure !== undefined &&
+                        ledger.GetSeq(item.Atespace, item.ActorName) > item.RecoverySeqAtFailure)
+                ) {
+                    this.actorRegistry.ClearPendingCleanup(item.Atespace, item.ActorName);
+                    continue;
+                }
+                if (ledger.IsProvisioning(item.Atespace, item.ActorName)) {
+                    // Unconfirmed concurrent provisioning started during GetActor — defer without clearing.
+                    continue;
+                }
                 if (!remote) {
                     if (item.SourceTagAtespace && item.SourceTagName) {
                         this.removeTagReference(
@@ -1001,20 +1016,6 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                     if (IsSubstrateActorRunning(remote) || item.IsEphemeral === false) {
                         this.actorRegistry.ClearPendingCleanup(item.Atespace, item.ActorName);
                     }
-                    continue;
-                }
-                // Re-check process-wide recovery ledger AFTER awaiting GetActor so a concurrent
-                // idempotent same-version ResumeActor on another registry cannot race DeleteActor.
-                if (
-                    ledger.HasActiveOwner(item.Atespace, item.ActorName) ||
-                    (item.RecoverySeqAtFailure !== undefined &&
-                        ledger.GetSeq(item.Atespace, item.ActorName) > item.RecoverySeqAtFailure)
-                ) {
-                    this.actorRegistry.ClearPendingCleanup(item.Atespace, item.ActorName);
-                    continue;
-                }
-                if (ledger.IsProvisioning(item.Atespace, item.ActorName)) {
-                    // Unconfirmed concurrent provisioning started during GetActor — defer without clearing.
                     continue;
                 }
                 const reconToken = maintLease.LeaseId;
@@ -2299,6 +2300,7 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
             async () => {
                 if (
                     SubstrateRecoveryLedger.Instance.HasActiveOwner(atespace, actorName) ||
+                    SubstrateRecoveryLedger.Instance.IsProvisioning(atespace, actorName) ||
                     SubstrateRecoveryLedger.Instance.GetSeq(atespace, actorName) > ledgerSeqAtSchedule
                 ) {
                     return;
