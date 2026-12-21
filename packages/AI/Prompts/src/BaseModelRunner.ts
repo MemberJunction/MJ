@@ -43,6 +43,7 @@ import {
   BaseLLM,
   BaseResult,
   ChatResult,
+  OpenAICompatibleProviderSettings,
   ErrorAnalyzer,
   AIErrorInfo,
   GetAIAPIKey,
@@ -409,7 +410,26 @@ export abstract class BaseModelRunner {
     }
 
     // Priority 6 & 7: Legacy apiKeys array (then the run's key resolver) and environment variables (the latter only if the scope allows)
-    return this.resolveLegacyAPIKey(driverClass, params, verbose);
+    return this.resolveLegacyAPIKey(driverClass, params, verbose, modelId, vendorId);
+  }
+
+  /**
+   * Resolves the effective `LLM.OpenAICompatible` provider config for a (model, vendor) pair from
+   * the catalog cascade (`Type < Model < Vendor.Configuration.ModelDefaults < ModelVendor`).
+   * Returns `undefined` when absent or when the engine mock omits `GetEffectiveModelConfiguration`.
+   */
+  protected ResolveOpenAICompatibleConfig(
+    modelId: string | undefined,
+    vendorId: string | undefined
+  ): OpenAICompatibleProviderSettings | undefined {
+    if (!modelId) {
+      return undefined;
+    }
+    const inferenceRow = vendorId
+      ? this.activeModelVendorRows(modelId, vendorId).find(mv => this.IsInferenceProvider(mv))
+      : undefined;
+    const effective = AIEngine.Instance.GetEffectiveModelConfiguration?.(modelId, inferenceRow?.ID);
+    return effective?.LLM?.OpenAICompatible ?? undefined;
   }
 
   /**
@@ -417,8 +437,48 @@ export abstract class BaseModelRunner {
    * the driver class, then {@link AIPromptParams.APIKeyResolver}, then the environment key when the
    * run's {@link AIPromptParams.CredentialScope} allows it. Explicit keys win over the resolver; the
    * resolver's answer is a runtime credential, so it applies under `'RuntimeOnly'` as well.
+   *
+   * For `OpenAICompatibleLLM`, the environment lookup keys off the vendor's `APIKeyEnvSuffix`
+   * (e.g. `'SubQ'` -> `AI_VENDOR_API_KEY__SUBQ`) and fails closed when absent — never colliding on
+   * a shared `AI_VENDOR_API_KEY__OPENAICOMPATIBLELLM` or leaking `AI_VENDOR_API_KEY__OPENAILLM`.
    */
-  private resolveLegacyAPIKey(driverClass: string, params: AIPromptParams | undefined, verbose: boolean | undefined): string | undefined {
+  private resolveLegacyAPIKey(
+    driverClass: string,
+    params: AIPromptParams | undefined,
+    verbose: boolean | undefined,
+    modelId?: string,
+    vendorId?: string
+  ): string | undefined {
+    if (driverClass === 'OpenAICompatibleLLM') {
+      const config = this.ResolveOpenAICompatibleConfig(modelId, vendorId);
+      const envSuffix = config?.APIKeyEnvSuffix?.trim();
+      const explicitSuffixMatch = envSuffix
+        ? params?.apiKeys?.find(k => k.driverClass === envSuffix)
+        : undefined;
+      if (explicitSuffixMatch) {
+        return explicitSuffixMatch.apiKey;
+      }
+      const explicitDriverMatch = params?.apiKeys?.find(k => k.driverClass === driverClass);
+      if (explicitDriverMatch) {
+        return explicitDriverMatch.apiKey;
+      }
+      if (params?.APIKeyResolver) {
+        const resolved = (envSuffix ? params.APIKeyResolver(envSuffix) : undefined)
+          ?? params.APIKeyResolver(driverClass);
+        if (resolved) {
+          if (verbose) {
+            this.logStatus(`   Using the run's API key resolver for driver class: ${envSuffix ?? driverClass}`, true, params);
+          }
+          return resolved;
+        }
+      }
+      // Fail closed if no per-vendor APIKeyEnvSuffix is configured (never fall back to OpenAILLM).
+      if (!envSuffix) {
+        return undefined;
+      }
+      return GetAIAPIKey(envSuffix, params?.apiKeys, verbose, params?.CredentialScope);
+    }
+
     const hasExplicitKey = params?.apiKeys?.some(k => k.driverClass === driverClass) ?? false;
     if (!hasExplicitKey && params?.APIKeyResolver) {
       const resolved = params.APIKeyResolver(driverClass);
@@ -577,7 +637,7 @@ export abstract class BaseModelRunner {
     }
 
     // Priority 6 & 7: Legacy methods - check if API key is available (the environment only if the scope allows)
-    const apiKey = this.resolveLegacyAPIKey(driverClass, params, params?.verbose);
+    const apiKey = this.resolveLegacyAPIKey(driverClass, params, params?.verbose, modelId, vendorId);
     if (this.isValidAPIKey(apiKey)) {
       return true;
     }

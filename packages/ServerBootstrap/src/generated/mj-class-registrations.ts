@@ -116,9 +116,10 @@ import {
     OllamaLLM,
 } from '@memberjunction/ai-ollama';
 
-// @memberjunction/ai-openai (7 classes)
+// @memberjunction/ai-openai (8 classes)
 import {
     OpenAIAudioGenerator,
+    OpenAICompatibleLLM,
     OpenAIDecision,
     OpenAIEmbedding,
     OpenAIImageGenerator,
@@ -2432,6 +2433,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     OllamaEmbedding,
     OllamaLLM,
     OpenAIAudioGenerator,
+    OpenAICompatibleLLM,
     OpenAIDecision,
     OpenAIEmbedding,
     OpenAIImageGenerator,
@@ -2597,11 +2599,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIPromptRunEntity,
     MJAIPromptRunMediaEntity,
     MJAIPromptTypeEntity,
-    MJAIRemoteBrowserProviderEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAIRemoteBrowserProviderEntity,
     MJAIResultCacheEntity,
     MJAISkillActionEntity,
     MJAISkillEntity,
@@ -2801,11 +2803,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJEntityFormContributionEntity,
     MJEntityFormOverrideEntity,
     MJEntityIndexEntity,
-    MJEntityIndexFieldEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJEntityIndexFieldEntity,
     MJEntityOrganicKeyEntity,
     MJEntityOrganicKeyRelatedEntityEntity,
     MJEntityPermissionEntity,
@@ -3005,11 +3007,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJRubricVersionEntity,
     MJSQLDialectEntity,
     MJScheduledJobEntity,
-    MJScheduledJobRunEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJScheduledJobRunEntity,
     MJScheduledJobTypeEntity,
     MJSchemaInfoEntity,
     MJScopedNotificationConfigEntity,
@@ -3209,11 +3211,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     GetTypeformResponsesAction,
     GetTypeformStatisticsAction,
     UpdateJotFormAction,
-    UpdateSurveyMonkeyAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    UpdateSurveyMonkeyAction,
     UpdateTypeformAction,
     WatchNewJotFormSubmissionsAction,
     WatchNewSurveyMonkeyResponsesAction,
@@ -3413,11 +3415,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJMeetProvider,
     MJMeetTranscriptSource,
     TeamsTranscriptSource,
-    ZoomMeetingProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    ZoomMeetingProvider,
     ZoomTranscriptSource,
     TagEngineBase,
     AIPromptExtension,
@@ -3617,11 +3619,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     HtmlExtractor,
     ManagedPromptClassifier,
     ManagedPromptConceptSynthesizer,
-    ManagedPromptSectionSummarizer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    ManagedPromptSectionSummarizer,
     ManifestExtractor,
     NoOpStage,
     PdfExtractor,
@@ -3821,11 +3823,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJResourcePermissionEntityServer,
     MJRoleEntityServer,
     MJRowLevelSecurityFilterEntityServer,
-    MJRubricBandEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJRubricBandEntityServer,
     MJRubricCriterionEntityServer,
     MJRubricCriterionLevelEntityServer,
     MJRubricEvaluationEntityServer,
@@ -4025,11 +4027,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetEntityDetailsAction,
     GetEntityListAction,
     GetEntitySchemaForFormAction,
-    GetFileContentAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GetFileContentAction,
     GetFormCompositionForEntityAction,
     GetFormContributionsForEntityAction,
     GetGraphContextAction,
@@ -4229,11 +4231,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     RateLimitMiddleware,
     RedisStreamBroadcastProvider,
     RevokeGuestShareLinkServerOperation,
-    SequencedRoleBucketBroadcastProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    SequencedRoleBucketBroadcastProvider,
     SynthesizeArtifactFromSourcesServerOperation,
     WorkflowEnrollmentWorkHandler,
     DiagnosticRetentionScheduledJobDriver,
@@ -4272,7 +4274,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1818;
+export const CLASS_REGISTRATIONS_COUNT = 1819;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
