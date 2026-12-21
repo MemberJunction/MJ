@@ -258,7 +258,7 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (642 classes)
+// @memberjunction/core-entities (644 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -1782,7 +1782,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (162 classes)
+// @memberjunction/core-entities-server (166 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1918,6 +1918,10 @@ import {
     MJScopedNotificationConfigEntityServer,
     MJSearchScopeEntityServer,
     MJSearchScopeGraphEntityServer,
+    MJSplitTestEntityServer,
+    MJSplitTestGoalEntityServer,
+    MJSplitTestSnapshotEntityServer,
+    MJSplitTestVariantEntityServer,
     MJTagEntityServer,
     MJTagScopeEntityServer,
     MJTaskDependencyEntityServer,
@@ -3212,12 +3216,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     GetTypeformFormsAction,
     GetTypeformResponsesAction,
     GetTypeformStatisticsAction,
-    UpdateJotFormAction,
-    UpdateSurveyMonkeyAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    UpdateJotFormAction,
+    UpdateSurveyMonkeyAction,
     UpdateTypeformAction,
     WatchNewJotFormSubmissionsAction,
     WatchNewSurveyMonkeyResponsesAction,
@@ -3416,12 +3420,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GoogleMeetTranscriptSource,
     MJMeetProvider,
     MJMeetTranscriptSource,
-    TeamsTranscriptSource,
-    ZoomMeetingProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    TeamsTranscriptSource,
+    ZoomMeetingProvider,
     ZoomTranscriptSource,
     TagEngineBase,
     AIPromptExtension,
@@ -3620,12 +3624,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     HeadlessPageRenderer,
     HtmlExtractor,
     ManagedPromptClassifier,
-    ManagedPromptConceptSynthesizer,
-    ManagedPromptSectionSummarizer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    ManagedPromptConceptSynthesizer,
+    ManagedPromptSectionSummarizer,
     ManifestExtractor,
     NoOpStage,
     PdfExtractor,
@@ -3824,12 +3828,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJRemoteOperationEntityServer,
     MJResourcePermissionEntityServer,
     MJRoleEntityServer,
-    MJRowLevelSecurityFilterEntityServer,
-    MJRubricBandEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJRowLevelSecurityFilterEntityServer,
+    MJRubricBandEntityServer,
     MJRubricCriterionEntityServer,
     MJRubricCriterionLevelEntityServer,
     MJRubricEvaluationEntityServer,
@@ -3841,6 +3845,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJScopedNotificationConfigEntityServer,
     MJSearchScopeEntityServer,
     MJSearchScopeGraphEntityServer,
+    MJSplitTestEntityServer,
+    MJSplitTestGoalEntityServer,
+    MJSplitTestSnapshotEntityServer,
+    MJSplitTestVariantEntityServer,
     MJTagEntityServer,
     MJTagScopeEntityServer,
     MJTaskDependencyEntityServer,
@@ -4024,16 +4032,16 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetAgentChannelAction,
     GetArchitectureDiagramReferenceAction,
     GetDefaultFormScaffoldForEntityAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     GetDocumentOutlineAction,
     GetDownloadUrlAction,
     GetEntityDetailsAction,
     GetEntityListAction,
     GetEntitySchemaForFormAction,
     GetFileContentAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     GetFormCompositionForEntityAction,
     GetFormContributionsForEntityAction,
     GetGraphContextAction,
@@ -4228,16 +4236,16 @@ const CLASS_REGISTRATIONS_8: any[] = [
     MessagingAppsBuildManifestOperationServer,
     MessagingAppsGetStatusOperationServer,
     MessagingAppsSaveOperationServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     MessagingAppsVerifyCredentialsOperationServer,
     PublishPageAction,
     RateLimitMiddleware,
     RedisStreamBroadcastProvider,
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     SynthesizeArtifactFromSourcesServerOperation,
     WorkflowEnrollmentWorkHandler,
     DiagnosticRetentionScheduledJobDriver,
@@ -4276,7 +4284,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1818;
+export const CLASS_REGISTRATIONS_COUNT = 1824;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

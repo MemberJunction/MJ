@@ -122,18 +122,30 @@ export interface ITestRunConfiguration {
         parentTrialGroupId?: string;
         seed?: number;
     };
-    /** Replay fidelity and fork provenance. */
-    replay?: {
-        fidelity: 'InspectOnly' | 'RecordedReplay' | 'DecisionFork' | 'SubstrateSandbox';
-        tapeDigestSha256?: string;
-        forkedFromStep?: number;
-        swappedOverrides?: {
-            modelId?: string;
-            promptId?: string;
-            policyId?: string;
-            skillIds?: string[];
-        };
-    };
+    /** Replay fidelity and fork provenance. `tapeDigestSha256` is optional only for `InspectOnly`. */
+    replay?:
+        | {
+              fidelity: 'InspectOnly';
+              tapeDigestSha256?: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          }
+        | {
+              fidelity: 'RecordedReplay' | 'DecisionFork' | 'SubstrateSandbox';
+              tapeDigestSha256: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          };
     /** Isolated sandbox execution metadata. */
     sandbox?: {
         provider: 'Substrate' | 'None';

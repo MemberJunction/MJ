@@ -7,7 +7,7 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"UserID\\\" = '{{UserID}}' OR EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"User\\\" u LEFT JOIN \\\"__mj\\\".\\\"UserRole\\\" ur ON ur.\\\"UserID\\\" = u.\\\"ID\\\" LEFT JOIN \\\"__mj\\\".\\\"Role\\\" r ON r.\\\"ID\\\" = ur.\\\"RoleID\\\" WHERE u.\\\"ID\\\" = '{{UserID}}' AND (BTRIM(u.\\\"Type\\\") = 'Owner' OR r.\\\"Name\\\" IN ('System Administrator', 'Administrator', 'Admin', 'Administration', 'Agent Administrator'))))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "1ff89f51-be5e-4b77-87b1-45beb983e2a2"
+      "ID": "1FF89F51-BE5E-4B77-87B1-45BEB983E2A2"
     }
   },
   {
@@ -18,7 +18,7 @@
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"ObservationID\\\" IN (SELECT o.\\\"ID\\\" FROM \\\"__mj\\\".\\\"SplitTestRunObservation\\\" o WHERE o.\\\"UserID\\\" = '{{UserID}}') OR EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"User\\\" u LEFT JOIN \\\"__mj\\\".\\\"UserRole\\\" ur ON ur.\\\"UserID\\\" = u.\\\"ID\\\" LEFT JOIN \\\"__mj\\\".\\\"Role\\\" r ON r.\\\"ID\\\" = ur.\\\"RoleID\\\" WHERE u.\\\"ID\\\" = '{{UserID}}' AND (BTRIM(u.\\\"Type\\\") = 'Owner' OR r.\\\"Name\\\" IN ('System Administrator', 'Administrator', 'Admin', 'Administration', 'Agent Administrator'))))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
-      "ID": "f9eb471d-2b45-4b18-8ec8-dcd5a38017b7"
+      "ID": "F9EB471D-2B45-4B18-8EC8-DCD5A38017B7"
     }
   }
 ]

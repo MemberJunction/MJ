@@ -148632,8 +148632,8 @@ export class MJTestRubricEntity extends BaseEntity<MJTestRubricEntityType> {
 
 /** `TestSuite.Configuration` — execution defaults, release gates, canary templates, and Eval Architect policy. */
 export interface MJTestRunFeedbackEntity_ITestSuiteConfiguration {
-    /** Schema version for forward-compatible evolution. */
-    schemaVersion: number;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
     /** Default execution parameters for suite runs. */
     execution?: {
         defaultTrials?: number;
@@ -148674,8 +148674,8 @@ export interface MJTestRunFeedbackEntity_ITestSuiteConfiguration {
 
 /** `TestSuiteTest.Configuration` — weighting, gating, cohort membership, retry, and variable overrides. */
 export interface MJTestRunFeedbackEntity_ITestSuiteTestConfiguration {
-    /** Schema version for forward-compatible evolution. */
-    schemaVersion: number;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
     /** Relative weight when aggregating suite scores. */
     weight?: number;
     /** Whether failure blocks suite promotion/gating. */
@@ -148699,8 +148699,8 @@ export interface MJTestRunFeedbackEntity_ITestSuiteTestConfiguration {
 
 /** `TestSuiteRun.Configuration` — comparison baselines, candidate fingerprints, cost ledger, and promotion link. */
 export interface MJTestRunFeedbackEntity_ITestSuiteRunConfiguration {
-    /** Schema version for forward-compatible evolution. */
-    schemaVersion: number;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
     /** Identifier grouping suite runs intended for side-by-side comparison. */
     comparisonGroupId?: string;
     /** Reference baseline suite run ID. */
@@ -148745,18 +148745,30 @@ export interface MJTestRunFeedbackEntity_ITestRunConfiguration {
         parentTrialGroupId?: string;
         seed?: number;
     };
-    /** Replay fidelity and fork provenance. */
-    replay?: {
-        fidelity: 'InspectOnly' | 'RecordedReplay' | 'DecisionFork' | 'SubstrateSandbox';
-        tapeDigestSha256?: string;
-        forkedFromStep?: number;
-        swappedOverrides?: {
-            modelId?: string;
-            promptId?: string;
-            policyId?: string;
-            skillIds?: string[];
-        };
-    };
+    /** Replay fidelity and fork provenance. `tapeDigestSha256` is optional only for `InspectOnly`. */
+    replay?:
+        | {
+              fidelity: 'InspectOnly';
+              tapeDigestSha256?: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          }
+        | {
+              fidelity: 'RecordedReplay' | 'DecisionFork' | 'SubstrateSandbox';
+              tapeDigestSha256: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          };
     /** Isolated sandbox execution metadata. */
     sandbox?: {
         provider: 'Substrate' | 'None';
@@ -149174,8 +149186,8 @@ export class MJTestRunOutputTypeEntity extends BaseEntity<MJTestRunOutputTypeEnt
 
 /** `TestSuite.Configuration` — execution defaults, release gates, canary templates, and Eval Architect policy. */
 export interface MJTestRunOutputEntity_ITestSuiteConfiguration {
-    /** Schema version for forward-compatible evolution. */
-    schemaVersion: number;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
     /** Default execution parameters for suite runs. */
     execution?: {
         defaultTrials?: number;
@@ -149216,8 +149228,8 @@ export interface MJTestRunOutputEntity_ITestSuiteConfiguration {
 
 /** `TestSuiteTest.Configuration` — weighting, gating, cohort membership, retry, and variable overrides. */
 export interface MJTestRunOutputEntity_ITestSuiteTestConfiguration {
-    /** Schema version for forward-compatible evolution. */
-    schemaVersion: number;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
     /** Relative weight when aggregating suite scores. */
     weight?: number;
     /** Whether failure blocks suite promotion/gating. */
@@ -149241,8 +149253,8 @@ export interface MJTestRunOutputEntity_ITestSuiteTestConfiguration {
 
 /** `TestSuiteRun.Configuration` — comparison baselines, candidate fingerprints, cost ledger, and promotion link. */
 export interface MJTestRunOutputEntity_ITestSuiteRunConfiguration {
-    /** Schema version for forward-compatible evolution. */
-    schemaVersion: number;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
     /** Identifier grouping suite runs intended for side-by-side comparison. */
     comparisonGroupId?: string;
     /** Reference baseline suite run ID. */
@@ -149287,18 +149299,30 @@ export interface MJTestRunOutputEntity_ITestRunConfiguration {
         parentTrialGroupId?: string;
         seed?: number;
     };
-    /** Replay fidelity and fork provenance. */
-    replay?: {
-        fidelity: 'InspectOnly' | 'RecordedReplay' | 'DecisionFork' | 'SubstrateSandbox';
-        tapeDigestSha256?: string;
-        forkedFromStep?: number;
-        swappedOverrides?: {
-            modelId?: string;
-            promptId?: string;
-            policyId?: string;
-            skillIds?: string[];
-        };
-    };
+    /** Replay fidelity and fork provenance. `tapeDigestSha256` is optional only for `InspectOnly`. */
+    replay?:
+        | {
+              fidelity: 'InspectOnly';
+              tapeDigestSha256?: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          }
+        | {
+              fidelity: 'RecordedReplay' | 'DecisionFork' | 'SubstrateSandbox';
+              tapeDigestSha256: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          };
     /** Isolated sandbox execution metadata. */
     sandbox?: {
         provider: 'Substrate' | 'None';
@@ -149671,8 +149695,8 @@ export class MJTestRunOutputEntity extends BaseEntity<MJTestRunOutputEntityType>
 
 /** `TestSuite.Configuration` — execution defaults, release gates, canary templates, and Eval Architect policy. */
 export interface MJTestRunEntity_ITestSuiteConfiguration {
-    /** Schema version for forward-compatible evolution. */
-    schemaVersion: number;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
     /** Default execution parameters for suite runs. */
     execution?: {
         defaultTrials?: number;
@@ -149713,8 +149737,8 @@ export interface MJTestRunEntity_ITestSuiteConfiguration {
 
 /** `TestSuiteTest.Configuration` — weighting, gating, cohort membership, retry, and variable overrides. */
 export interface MJTestRunEntity_ITestSuiteTestConfiguration {
-    /** Schema version for forward-compatible evolution. */
-    schemaVersion: number;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
     /** Relative weight when aggregating suite scores. */
     weight?: number;
     /** Whether failure blocks suite promotion/gating. */
@@ -149738,8 +149762,8 @@ export interface MJTestRunEntity_ITestSuiteTestConfiguration {
 
 /** `TestSuiteRun.Configuration` — comparison baselines, candidate fingerprints, cost ledger, and promotion link. */
 export interface MJTestRunEntity_ITestSuiteRunConfiguration {
-    /** Schema version for forward-compatible evolution. */
-    schemaVersion: number;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
     /** Identifier grouping suite runs intended for side-by-side comparison. */
     comparisonGroupId?: string;
     /** Reference baseline suite run ID. */
@@ -149784,18 +149808,30 @@ export interface MJTestRunEntity_ITestRunConfiguration {
         parentTrialGroupId?: string;
         seed?: number;
     };
-    /** Replay fidelity and fork provenance. */
-    replay?: {
-        fidelity: 'InspectOnly' | 'RecordedReplay' | 'DecisionFork' | 'SubstrateSandbox';
-        tapeDigestSha256?: string;
-        forkedFromStep?: number;
-        swappedOverrides?: {
-            modelId?: string;
-            promptId?: string;
-            policyId?: string;
-            skillIds?: string[];
-        };
-    };
+    /** Replay fidelity and fork provenance. `tapeDigestSha256` is optional only for `InspectOnly`. */
+    replay?:
+        | {
+              fidelity: 'InspectOnly';
+              tapeDigestSha256?: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          }
+        | {
+              fidelity: 'RecordedReplay' | 'DecisionFork' | 'SubstrateSandbox';
+              tapeDigestSha256: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          };
     /** Isolated sandbox execution metadata. */
     sandbox?: {
         provider: 'Substrate' | 'None';
@@ -150406,8 +150442,8 @@ export class MJTestRunEntity extends BaseEntity<MJTestRunEntityType> {
 
 /** `TestSuite.Configuration` — execution defaults, release gates, canary templates, and Eval Architect policy. */
 export interface MJTestSuiteRunEntity_ITestSuiteConfiguration {
-    /** Schema version for forward-compatible evolution. */
-    schemaVersion: number;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
     /** Default execution parameters for suite runs. */
     execution?: {
         defaultTrials?: number;
@@ -150448,8 +150484,8 @@ export interface MJTestSuiteRunEntity_ITestSuiteConfiguration {
 
 /** `TestSuiteTest.Configuration` — weighting, gating, cohort membership, retry, and variable overrides. */
 export interface MJTestSuiteRunEntity_ITestSuiteTestConfiguration {
-    /** Schema version for forward-compatible evolution. */
-    schemaVersion: number;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
     /** Relative weight when aggregating suite scores. */
     weight?: number;
     /** Whether failure blocks suite promotion/gating. */
@@ -150519,18 +150555,30 @@ export interface MJTestSuiteRunEntity_ITestRunConfiguration {
         parentTrialGroupId?: string;
         seed?: number;
     };
-    /** Replay fidelity and fork provenance. */
-    replay?: {
-        fidelity: 'InspectOnly' | 'RecordedReplay' | 'DecisionFork' | 'SubstrateSandbox';
-        tapeDigestSha256?: string;
-        forkedFromStep?: number;
-        swappedOverrides?: {
-            modelId?: string;
-            promptId?: string;
-            policyId?: string;
-            skillIds?: string[];
-        };
-    };
+    /** Replay fidelity and fork provenance. `tapeDigestSha256` is optional only for `InspectOnly`. */
+    replay?:
+        | {
+              fidelity: 'InspectOnly';
+              tapeDigestSha256?: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          }
+        | {
+              fidelity: 'RecordedReplay' | 'DecisionFork' | 'SubstrateSandbox';
+              tapeDigestSha256: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          };
     /** Isolated sandbox execution metadata. */
     sandbox?: {
         provider: 'Substrate' | 'None';
@@ -151112,8 +151160,8 @@ export class MJTestSuiteRunEntity extends BaseEntity<MJTestSuiteRunEntityType> {
 
 /** `TestSuite.Configuration` — execution defaults, release gates, canary templates, and Eval Architect policy. */
 export interface MJTestSuiteTestEntity_ITestSuiteConfiguration {
-    /** Schema version for forward-compatible evolution. */
-    schemaVersion: number;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
     /** Default execution parameters for suite runs. */
     execution?: {
         defaultTrials?: number;
@@ -151179,8 +151227,8 @@ export interface MJTestSuiteTestEntity_ITestSuiteTestConfiguration {
 
 /** `TestSuiteRun.Configuration` — comparison baselines, candidate fingerprints, cost ledger, and promotion link. */
 export interface MJTestSuiteTestEntity_ITestSuiteRunConfiguration {
-    /** Schema version for forward-compatible evolution. */
-    schemaVersion: number;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
     /** Identifier grouping suite runs intended for side-by-side comparison. */
     comparisonGroupId?: string;
     /** Reference baseline suite run ID. */
@@ -151225,18 +151273,30 @@ export interface MJTestSuiteTestEntity_ITestRunConfiguration {
         parentTrialGroupId?: string;
         seed?: number;
     };
-    /** Replay fidelity and fork provenance. */
-    replay?: {
-        fidelity: 'InspectOnly' | 'RecordedReplay' | 'DecisionFork' | 'SubstrateSandbox';
-        tapeDigestSha256?: string;
-        forkedFromStep?: number;
-        swappedOverrides?: {
-            modelId?: string;
-            promptId?: string;
-            policyId?: string;
-            skillIds?: string[];
-        };
-    };
+    /** Replay fidelity and fork provenance. `tapeDigestSha256` is optional only for `InspectOnly`. */
+    replay?:
+        | {
+              fidelity: 'InspectOnly';
+              tapeDigestSha256?: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          }
+        | {
+              fidelity: 'RecordedReplay' | 'DecisionFork' | 'SubstrateSandbox';
+              tapeDigestSha256: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          };
     /** Isolated sandbox execution metadata. */
     sandbox?: {
         provider: 'Substrate' | 'None';
@@ -151541,8 +151601,8 @@ export interface MJTestSuiteEntity_ITestSuiteConfiguration {
 
 /** `TestSuiteTest.Configuration` — weighting, gating, cohort membership, retry, and variable overrides. */
 export interface MJTestSuiteEntity_ITestSuiteTestConfiguration {
-    /** Schema version for forward-compatible evolution. */
-    schemaVersion: number;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
     /** Relative weight when aggregating suite scores. */
     weight?: number;
     /** Whether failure blocks suite promotion/gating. */
@@ -151566,8 +151626,8 @@ export interface MJTestSuiteEntity_ITestSuiteTestConfiguration {
 
 /** `TestSuiteRun.Configuration` — comparison baselines, candidate fingerprints, cost ledger, and promotion link. */
 export interface MJTestSuiteEntity_ITestSuiteRunConfiguration {
-    /** Schema version for forward-compatible evolution. */
-    schemaVersion: number;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
     /** Identifier grouping suite runs intended for side-by-side comparison. */
     comparisonGroupId?: string;
     /** Reference baseline suite run ID. */
@@ -151612,18 +151672,30 @@ export interface MJTestSuiteEntity_ITestRunConfiguration {
         parentTrialGroupId?: string;
         seed?: number;
     };
-    /** Replay fidelity and fork provenance. */
-    replay?: {
-        fidelity: 'InspectOnly' | 'RecordedReplay' | 'DecisionFork' | 'SubstrateSandbox';
-        tapeDigestSha256?: string;
-        forkedFromStep?: number;
-        swappedOverrides?: {
-            modelId?: string;
-            promptId?: string;
-            policyId?: string;
-            skillIds?: string[];
-        };
-    };
+    /** Replay fidelity and fork provenance. `tapeDigestSha256` is optional only for `InspectOnly`. */
+    replay?:
+        | {
+              fidelity: 'InspectOnly';
+              tapeDigestSha256?: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          }
+        | {
+              fidelity: 'RecordedReplay' | 'DecisionFork' | 'SubstrateSandbox';
+              tapeDigestSha256: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          };
     /** Isolated sandbox execution metadata. */
     sandbox?: {
         provider: 'Substrate' | 'None';

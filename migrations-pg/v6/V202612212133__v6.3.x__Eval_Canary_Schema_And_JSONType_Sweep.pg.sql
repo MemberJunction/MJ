@@ -59,10 +59,10 @@ CREATE TABLE __mj."SplitTestRunObservation" (
   ),
   CONSTRAINT "FK_SplitTestRunObservation_AgentRun" FOREIGN KEY ("AgentRunID") REFERENCES __mj."AIAgentRun" (
     "ID"
-  ),
+  ) ON DELETE CASCADE,
   CONSTRAINT "FK_SplitTestRunObservation_PromptRun" FOREIGN KEY ("PromptRunID") REFERENCES __mj."AIPromptRun" (
     "ID"
-  ),
+  ) ON DELETE CASCADE,
   CONSTRAINT "CK_SplitTestRunObservation_SamplingDisposition" CHECK ("SamplingDisposition" IN ('Full Cohort', 'Sampled', 'Not Sampled', 'Excluded')),
   CONSTRAINT "CK_SplitTestRunObservation_Status" CHECK ("Status" IN ('Reserved', 'Exposed', 'Completed', 'Failed', 'Cancelled', 'Unresolved')),
   CONSTRAINT "CK_SplitTestRunObservation_SingleRunTarget" CHECK ("AgentRunID" IS NULL OR "PromptRunID" IS NULL),
@@ -119,7 +119,7 @@ CREATE TABLE __mj."SplitTestRunScore" (
   ),
   CONSTRAINT "FK_SplitTestRunScore_Observation" FOREIGN KEY ("ObservationID") REFERENCES __mj."SplitTestRunObservation" (
     "ID"
-  ),
+  ) ON DELETE CASCADE,
   CONSTRAINT "FK_SplitTestRunScore_Goal" FOREIGN KEY ("SplitTestGoalID") REFERENCES __mj."SplitTestGoal" (
     "ID"
   ),
@@ -2832,69 +2832,6 @@ DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = '797f5a82-cf64-48a7-953d-16389da6938d' OR ("EntityID" = '7C1C98D0-3978-4CE8-8E3F-C90301E59767' AND "RelatedEntityID" = '71EBF72E-0E38-45AA-ACA7-D78E96037DC5' AND "RelatedEntityJoinField" = 'JudgePromptRunID')) THEN
     INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('797f5a82-cf64-48a7-953d-16389da6938d', '7C1C98D0-3978-4CE8-8E3F-C90301E59767', '71EBF72E-0E38-45AA-ACA7-D78E96037DC5', 'JudgePromptRunID', 'One To Many', TRUE, TRUE, 18, NOW(), NOW());
-  END IF;
-END $$;
-
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '951cd530-4726-4454-b593-499ec40d24f5' OR ("EntityID" = 'A3198DA9-30F0-4CF1-BC9F-9F4B5AFD6C24' AND "Name" = 'SplitTest')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('951cd530-4726-4454-b593-499ec40d24f5', 'A3198DA9-30F0-4CF1-BC9F-9F4B5AFD6C24' /* Entity: MJ: Split Test Run Observations */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'A3198DA9-30F0-4CF1-BC9F-9F4B5AFD6C24'), 'SplitTest', 'Split Test', NULL, 'nvarchar', 400, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
-  END IF;
-END $$;
-
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '75482d0f-ee4b-4f12-8d88-c38992c9cc8a' OR ("EntityID" = 'A3198DA9-30F0-4CF1-BC9F-9F4B5AFD6C24' AND "Name" = 'SplitTestVariant')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('75482d0f-ee4b-4f12-8d88-c38992c9cc8a', 'A3198DA9-30F0-4CF1-BC9F-9F4B5AFD6C24' /* Entity: MJ: Split Test Run Observations */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'A3198DA9-30F0-4CF1-BC9F-9F4B5AFD6C24'), 'SplitTestVariant', 'Split Test Variant', NULL, 'nvarchar', 400, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
-  END IF;
-END $$;
-
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'f33e05f1-8eb4-4158-9829-333b854938cc' OR ("EntityID" = 'A3198DA9-30F0-4CF1-BC9F-9F4B5AFD6C24' AND "Name" = 'User')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('f33e05f1-8eb4-4158-9829-333b854938cc', 'A3198DA9-30F0-4CF1-BC9F-9F4B5AFD6C24' /* Entity: MJ: Split Test Run Observations */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'A3198DA9-30F0-4CF1-BC9F-9F4B5AFD6C24'), 'User', 'User', NULL, 'nvarchar', 200, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
-  END IF;
-END $$;
-
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '0557cfaa-55ba-4734-aa7a-4cc1dfe04ce7' OR ("EntityID" = 'A3198DA9-30F0-4CF1-BC9F-9F4B5AFD6C24' AND "Name" = 'Company')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('0557cfaa-55ba-4734-aa7a-4cc1dfe04ce7', 'A3198DA9-30F0-4CF1-BC9F-9F4B5AFD6C24' /* Entity: MJ: Split Test Run Observations */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'A3198DA9-30F0-4CF1-BC9F-9F4B5AFD6C24'), 'Company', 'Company', NULL, 'nvarchar', 100, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
-  END IF;
-END $$;
-
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'eeb6f139-a964-4d56-b2e1-29dcf54e463a' OR ("EntityID" = 'A3198DA9-30F0-4CF1-BC9F-9F4B5AFD6C24' AND "Name" = 'Conversation')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('eeb6f139-a964-4d56-b2e1-29dcf54e463a', 'A3198DA9-30F0-4CF1-BC9F-9F4B5AFD6C24' /* Entity: MJ: Split Test Run Observations */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'A3198DA9-30F0-4CF1-BC9F-9F4B5AFD6C24'), 'Conversation', 'Conversation', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
-  END IF;
-END $$;
-
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '198102e7-3488-464d-a39a-3f9766b06c40' OR ("EntityID" = 'A3198DA9-30F0-4CF1-BC9F-9F4B5AFD6C24' AND "Name" = 'AgentRun')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('198102e7-3488-464d-a39a-3f9766b06c40', 'A3198DA9-30F0-4CF1-BC9F-9F4B5AFD6C24' /* Entity: MJ: Split Test Run Observations */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'A3198DA9-30F0-4CF1-BC9F-9F4B5AFD6C24'), 'AgentRun', 'Agent Run', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
-  END IF;
-END $$;
-
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '35fbfebb-08cc-4a3f-913f-57b74529ea4d' OR ("EntityID" = 'A3198DA9-30F0-4CF1-BC9F-9F4B5AFD6C24' AND "Name" = 'PromptRun')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('35fbfebb-08cc-4a3f-913f-57b74529ea4d', 'A3198DA9-30F0-4CF1-BC9F-9F4B5AFD6C24' /* Entity: MJ: Split Test Run Observations */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = 'A3198DA9-30F0-4CF1-BC9F-9F4B5AFD6C24'), 'PromptRun', 'Prompt Run', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
-  END IF;
-END $$;
-
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '88c9ceae-f40c-46a0-a39c-c3ab2fbd4bea' OR ("EntityID" = '71EBF72E-0E38-45AA-ACA7-D78E96037DC5' AND "Name" = 'SplitTestGoal')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('88c9ceae-f40c-46a0-a39c-c3ab2fbd4bea', '71EBF72E-0E38-45AA-ACA7-D78E96037DC5' /* Entity: MJ: Split Test Run Scores */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '71EBF72E-0E38-45AA-ACA7-D78E96037DC5'), 'SplitTestGoal', 'Split Test Goal', NULL, 'nvarchar', 400, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
-  END IF;
-END $$;
-
-DO $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'd728f467-5816-401b-b02c-70b484c35484' OR ("EntityID" = '71EBF72E-0E38-45AA-ACA7-D78E96037DC5' AND "Name" = 'JudgePromptRun')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('d728f467-5816-401b-b02c-70b484c35484', '71EBF72E-0E38-45AA-ACA7-D78E96037DC5' /* Entity: MJ: Split Test Run Scores */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '71EBF72E-0E38-45AA-ACA7-D78E96037DC5'), 'JudgePromptRun', 'Judge Prompt Run', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
@@ -12834,26 +12771,26 @@ END $vw_regen$;
 REVOKE SELECT, INSERT, UPDATE, DELETE ON "__mj"."vwAIAgentRuns" FROM PUBLIC;
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwAIAgentRuns" FROM "cdp_UI"';
-    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
         EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwAIAgentRuns" FROM "cdp_Developer"';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
         EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwAIAgentRuns" FROM "cdp_Integration"';
     END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON "__mj"."vwAIAgentRuns" FROM "cdp_UI"';
+    END IF;
 END $$;
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'GRANT SELECT ON "__mj"."vwAIAgentRuns" TO "cdp_UI"';
-    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
         EXECUTE 'GRANT SELECT ON "__mj"."vwAIAgentRuns" TO "cdp_Developer"';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
         EXECUTE 'GRANT SELECT ON "__mj"."vwAIAgentRuns" TO "cdp_Integration"';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT SELECT ON "__mj"."vwAIAgentRuns" TO "cdp_UI"';
     END IF;
 END $$;
 REVOKE SELECT ON TABLE "__mj"."AIAgentRun" FROM PUBLIC;
@@ -12872,14 +12809,14 @@ BEGIN
               WHERE lower(opt) IN ('security_invoker=true', 'security_invoker=on', 'security_invoker=1')
           )
     ) THEN
-        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-            EXECUTE 'GRANT SELECT ON TABLE "__mj"."AIAgentRun" TO "cdp_UI"';
-        END IF;
         IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
             EXECUTE 'GRANT SELECT ON TABLE "__mj"."AIAgentRun" TO "cdp_Developer"';
         END IF;
         IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
             EXECUTE 'GRANT SELECT ON TABLE "__mj"."AIAgentRun" TO "cdp_Integration"';
+        END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+            EXECUTE 'GRANT SELECT ON TABLE "__mj"."AIAgentRun" TO "cdp_UI"';
         END IF;
     END IF;
 END $$;
@@ -13023,11 +12960,6 @@ END $$;
 REVOKE INSERT ON TABLE "__mj"."AIAgentRun" FROM PUBLIC;
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIAgentRun" TO "cdp_UI"';
-        EXECUTE 'GRANT INSERT ON TABLE "__mj"."AIAgentRun" TO "cdp_UI"';
-        EXECUTE 'GRANT SELECT ("ID", "__mj_CreatedAt", "__mj_UpdatedAt") ON TABLE "__mj"."AIAgentRun" TO "cdp_UI"';
-    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIAgentRun" TO "cdp_Developer"';
         EXECUTE 'GRANT INSERT ON TABLE "__mj"."AIAgentRun" TO "cdp_Developer"';
@@ -13037,6 +12969,11 @@ BEGIN
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIAgentRun" TO "cdp_Integration"';
         EXECUTE 'GRANT INSERT ON TABLE "__mj"."AIAgentRun" TO "cdp_Integration"';
         EXECUTE 'GRANT SELECT ("ID", "__mj_CreatedAt", "__mj_UpdatedAt") ON TABLE "__mj"."AIAgentRun" TO "cdp_Integration"';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateAIAgentRun" TO "cdp_UI"';
+        EXECUTE 'GRANT INSERT ON TABLE "__mj"."AIAgentRun" TO "cdp_UI"';
+        EXECUTE 'GRANT SELECT ("ID", "__mj_CreatedAt", "__mj_UpdatedAt") ON TABLE "__mj"."AIAgentRun" TO "cdp_UI"';
     END IF;
 END $$;
 
@@ -13163,11 +13100,6 @@ END $$;
 REVOKE UPDATE ON TABLE "__mj"."AIAgentRun" FROM PUBLIC;
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIAgentRun" TO "cdp_UI"';
-        EXECUTE 'GRANT UPDATE ON TABLE "__mj"."AIAgentRun" TO "cdp_UI"';
-        EXECUTE 'GRANT SELECT ("ID", "__mj_CreatedAt", "__mj_UpdatedAt", "AgentID", "ParentRunID", "Status", "StartedAt", "CompletedAt", "Success", "ErrorMessage", "ConversationID", "UserID", "Result", "AgentState", "TotalTokensUsed", "TotalCost", "TotalPromptTokensUsed", "TotalCompletionTokensUsed", "TotalTokensUsedRollup", "TotalPromptTokensUsedRollup", "TotalCompletionTokensUsedRollup", "TotalCostRollup", "ConversationDetailID", "ConversationDetailSequence", "CancellationReason", "FinalStep", "FinalPayload", "Message", "LastRunID", "StartingPayload", "TotalPromptIterations", "ConfigurationID", "OverrideModelID", "OverrideVendorID", "Data", "Verbose", "EffortLevel", "RunName", "Comments", "ScheduledJobRunID", "TestRunID", "PrimaryScopeEntityID", "PrimaryScopeRecordID", "SecondaryScopes", "ExternalReferenceID", "CompanyID", "TotalCacheReadTokensUsed", "TotalCacheWriteTokensUsed", "LastHeartbeatAt", "AgentSessionID", "PlanMode", "ExternalSessionID", "ContinuationDepth", "BoundActionParams", "TotalThinkingTokensUsed") ON TABLE "__mj"."AIAgentRun" TO "cdp_UI"';
-    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIAgentRun" TO "cdp_Developer"';
         EXECUTE 'GRANT UPDATE ON TABLE "__mj"."AIAgentRun" TO "cdp_Developer"';
@@ -13177,6 +13109,11 @@ BEGIN
         EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIAgentRun" TO "cdp_Integration"';
         EXECUTE 'GRANT UPDATE ON TABLE "__mj"."AIAgentRun" TO "cdp_Integration"';
         EXECUTE 'GRANT SELECT ("ID", "__mj_CreatedAt", "__mj_UpdatedAt", "AgentID", "ParentRunID", "Status", "StartedAt", "CompletedAt", "Success", "ErrorMessage", "ConversationID", "UserID", "Result", "AgentState", "TotalTokensUsed", "TotalCost", "TotalPromptTokensUsed", "TotalCompletionTokensUsed", "TotalTokensUsedRollup", "TotalPromptTokensUsedRollup", "TotalCompletionTokensUsedRollup", "TotalCostRollup", "ConversationDetailID", "ConversationDetailSequence", "CancellationReason", "FinalStep", "FinalPayload", "Message", "LastRunID", "StartingPayload", "TotalPromptIterations", "ConfigurationID", "OverrideModelID", "OverrideVendorID", "Data", "Verbose", "EffortLevel", "RunName", "Comments", "ScheduledJobRunID", "TestRunID", "PrimaryScopeEntityID", "PrimaryScopeRecordID", "SecondaryScopes", "ExternalReferenceID", "CompanyID", "TotalCacheReadTokensUsed", "TotalCacheWriteTokensUsed", "LastHeartbeatAt", "AgentSessionID", "PlanMode", "ExternalSessionID", "ContinuationDepth", "BoundActionParams", "TotalThinkingTokensUsed") ON TABLE "__mj"."AIAgentRun" TO "cdp_Integration"';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spUpdateAIAgentRun" TO "cdp_UI"';
+        EXECUTE 'GRANT UPDATE ON TABLE "__mj"."AIAgentRun" TO "cdp_UI"';
+        EXECUTE 'GRANT SELECT ("ID", "__mj_CreatedAt", "__mj_UpdatedAt", "AgentID", "ParentRunID", "Status", "StartedAt", "CompletedAt", "Success", "ErrorMessage", "ConversationID", "UserID", "Result", "AgentState", "TotalTokensUsed", "TotalCost", "TotalPromptTokensUsed", "TotalCompletionTokensUsed", "TotalTokensUsedRollup", "TotalPromptTokensUsedRollup", "TotalCompletionTokensUsedRollup", "TotalCostRollup", "ConversationDetailID", "ConversationDetailSequence", "CancellationReason", "FinalStep", "FinalPayload", "Message", "LastRunID", "StartingPayload", "TotalPromptIterations", "ConfigurationID", "OverrideModelID", "OverrideVendorID", "Data", "Verbose", "EffortLevel", "RunName", "Comments", "ScheduledJobRunID", "TestRunID", "PrimaryScopeEntityID", "PrimaryScopeRecordID", "SecondaryScopes", "ExternalReferenceID", "CompanyID", "TotalCacheReadTokensUsed", "TotalCacheWriteTokensUsed", "LastHeartbeatAt", "AgentSessionID", "PlanMode", "ExternalSessionID", "ContinuationDepth", "BoundActionParams", "TotalThinkingTokensUsed") ON TABLE "__mj"."AIAgentRun" TO "cdp_UI"';
     END IF;
 END $$;
 

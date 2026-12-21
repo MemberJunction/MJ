@@ -422,6 +422,7 @@
         @if (record.IsSaved) {
         <div data-testid="st-form-run-observations">
             <mj-explorer-entity-data-grid
+                [Provider]="ProviderToUse"
                 [Params]="BuildRelationshipViewParamsByEntityName('MJ: Split Test Run Observations','SplitTestID')"
                 [AllowLoad]="IsSectionExpanded('mJSplitTestRunObservations')"
                 [ShowToolbar]="true"
