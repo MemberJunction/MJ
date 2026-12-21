@@ -70,9 +70,12 @@ import {
     ExternalDataSourceReadRouter,
     resolveQueryResultEnricher,
     QueryInfo,
+    IsRecordChangesEntity,
+    MaskRecordChangePayload,
+    ReadStoredRecordChangePayloads,
 } from '@memberjunction/core';
 
-import { EscapeSQLString, IsValidUUID, MJGlobal, NormalizeUUID, SQLExpressionValidator, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsEncryptedSentinel, IsValidUUID, MJGlobal, NormalizeUUID, SQLExpressionValidator, UUIDsEqual } from '@memberjunction/global';
 import { QueryPagingEngine } from './queryPagingEngine.js';
 // QueryParameterProcessor is now called internally by RenderPipeline
 import { v4 as uuidv4 } from 'uuid';
@@ -701,6 +704,72 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return superPatches;
     }
 
+    /** Delete snapshots captured by {@link Delete}, keyed by the entity being deleted. */
+    private readonly _deleteSnapshots = new WeakMap<BaseEntity, Record<string, unknown>>();
+
+    /**
+     * Deletes a record. When the entity has encrypted fields, the snapshot its delete Record Change
+     * carries is captured here first, with those fields in their encrypted form, so a restore from
+     * it gives the value back. `GenerateDeleteSQL` is synchronous, so the snapshot is handed to it
+     * through {@link RecordChangeDeleteSnapshot}.
+     */
+    public override async Delete(entity: BaseEntity, options: EntityDeleteOptions, user: UserInfo): Promise<boolean> {
+        const captured = await this.captureDeleteSnapshot(entity, options, user);
+        try {
+            return await super.Delete(entity, options, user);
+        } finally {
+            if (captured) this._deleteSnapshots.delete(entity);
+        }
+    }
+
+    /** Stores the delete snapshot with encrypted fields in their encrypted form; true when it stored one. */
+    private async captureDeleteSnapshot(entity: BaseEntity, options: EntityDeleteOptions | undefined, user: UserInfo): Promise<boolean> {
+        if (!this.ShouldTrackRecordChanges(entity.EntityInfo) || options?.ReplayOnly === true) {
+            return false;
+        }
+        if (!entity.IsSaved || entity.EntityInfo.EncryptedFields.length === 0) {
+            return false;
+        }
+        this._deleteSnapshots.set(entity, await this.encryptSnapshotFields(entity.GetAll(true), entity, user));
+        return true;
+    }
+
+    /**
+     * A copy of `snapshot` with each encrypted field's clear value encrypted as a save stores it,
+     * so a restore from the snapshot gives the value back. When encryption fails the clear values
+     * stay in the copy, and the Record Change masks them.
+     */
+    private async encryptSnapshotFields(snapshot: Record<string, unknown>, entity: BaseEntity, user: UserInfo): Promise<Record<string, unknown>> {
+        const fieldValues = new Map<EntityFieldInfo, unknown>();
+        for (const f of entity.EntityInfo.EncryptedFields) {
+            if (f.Name in snapshot) fieldValues.set(f, snapshot[f.Name]);
+        }
+        if (fieldValues.size === 0) {
+            return snapshot;
+        }
+        try {
+            await this.EncryptFieldValuesForSave(entity, fieldValues, user, false);
+        } catch (e) {
+            LogError(`Record Change snapshot of ${entity.EntityInfo.Name}: encrypted fields are masked because encryption failed: ${e instanceof Error ? e.message : String(e)}`);
+            return snapshot;
+        }
+        const encrypted = { ...snapshot };
+        for (const [f, v] of fieldValues) {
+            encrypted[f.Name] = v;
+        }
+        return encrypted;
+    }
+
+    /**
+     * The record snapshot a delete's Record Change carries: the snapshot {@link Delete} captured,
+     * else `values` (the object's own values).
+     */
+    protected RecordChangeDeleteSnapshot(entity: BaseEntity, values: Record<string, unknown>): Record<string, unknown> {
+        // Optional chaining: a provider built without running its constructor (a test host made
+        // with Object.create) has no snapshot map, and then there is nothing captured.
+        return this._deleteSnapshots?.get(entity) ?? values;
+    }
+
     protected override async OnBeforeDeleteExecute(entity: BaseEntity, user: UserInfo, options: EntityDeleteOptions): Promise<void> {
         if (false === options?.SkipEntityActions)
             await this.HandleEntityActions(entity, 'delete', true, user);
@@ -766,8 +835,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         rows: Record<string, unknown>[],
         entityInfo: EntityInfo,
         user: UserInfo,
+        options?: { ReadStoredRecordChangePayloads?: boolean },
     ): Promise<Record<string, unknown>[]> {
         if (!rows || rows.length === 0) return rows;
+        if (IsRecordChangesEntity(entityInfo) && !options?.ReadStoredRecordChangePayloads) {
+            rows = rows.map((row) => MaskRecordChangePayload(row, (id) => this.EntityByID(id)));
+        }
 
         // Step 1: Platform-specific datetime adjustment (virtual hook).
         // SKIP for external entities: AdjustDatetimeFields applies THIS provider's platform correction
@@ -827,19 +900,23 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * For each field marked with `Encrypt=true`:
      * - If `EncryptionKeyID` is null → throws an error (misconfiguration)
      * - If value is null/undefined → skips (nothing to encrypt)
+     * - If value is the masked placeholder (`ENCRYPTED_SENTINEL`) → an update leaves the
+     *   stored value in place (the field is removed from the map) and a create stores null
      * - If value is already encrypted → skips (prevents double-encryption)
      * - Otherwise → encrypts the value using the configured key
      *
      * @param entity The entity being saved
      * @param fieldValues Map of field info to current values — values are mutated in-place
      * @param contextUser User context for encryption operations
+     * @param isNew True for a create; defaults to whether the entity is not yet saved
      * @throws Error if a field is marked for encryption but has no EncryptionKeyID configured
      * @throws Error if encryption fails (to prevent storing unencrypted sensitive data)
      */
     protected async EncryptFieldValuesForSave(
         entity: BaseEntity,
         fieldValues: Map<EntityFieldInfo, unknown>,
-        contextUser?: UserInfo
+        contextUser?: UserInfo,
+        isNew: boolean = !entity.IsSaved
     ): Promise<void> {
         // Lazy-load encryption engine only when needed
         let encryptionEngine: EncryptionEngine | null = null;
@@ -859,6 +936,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
 
             if (value === null || value === undefined) continue;
+
+            if (typeof value === 'string' && IsEncryptedSentinel(value)) {
+                this.dropMaskedPlaceholder(fieldValues, field, isNew);
+                continue;
+            }
 
             // Lazy-load encryption engine on first encrypted field
             if (!encryptionEngine) {
@@ -890,6 +972,18 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     );
                 }
             }
+        }
+    }
+
+    /**
+     * Keeps the masked placeholder out of the database: an update omits the field so the stored
+     * value stays, and a create stores null.
+     */
+    private dropMaskedPlaceholder(fieldValues: Map<EntityFieldInfo, unknown>, field: EntityFieldInfo, isNew: boolean): void {
+        if (isNew) {
+            fieldValues.set(field, null);
+        } else {
+            fieldValues.delete(field);
         }
     }
 
@@ -1150,7 +1244,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
 
         // 2. Encrypt — between coercion and rendering, mutates the map in place.
-        await this.EncryptFieldValuesForSave(entity, fieldValueMap, user);
+        await this.EncryptFieldValuesForSave(entity, fieldValueMap, user, isNew);
 
         // 3. Render the provider-specific binding.
         const binding = this.RenderSaveCallBinding(entity, fieldValueMap, isUpdate, spName);
@@ -1560,6 +1654,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
 
             this.CheckUserReadPermissions(entityInfo.Name, user);
+            this.assertRecordChangesAggregatesAllowed(params, entityInfo, user);
 
             // ── External data source dispatch ──
             // Entities backed by an external data source are proxied live through a
@@ -1836,7 +1931,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // ── Process data rows ──
             let retData = (resultMap['data'] as Record<string, unknown>[]) || [];
             if (retData.length > 0 && params.ResultType !== 'count_only') {
-                retData = await this.PostProcessRows(retData, entityInfo, user);
+                const readStored = (params as RunViewParams & { [ReadStoredRecordChangePayloads]?: boolean })[ReadStoredRecordChangePayloads] === true;
+                retData = await this.PostProcessRows(retData, entityInfo, user, { ReadStoredRecordChangePayloads: readStored });
             }
 
             // ── Process count ──
@@ -1919,6 +2015,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 ErrorMessage: e instanceof Error ? e.message : String(e),
             } as RunViewResult<T>;
         }
+    }
+
+    /** Aggregates on `MJ: Record Changes` run for the system user only; other callers read its rows. */
+    private assertRecordChangesAggregatesAllowed(params: RunViewParams, entityInfo: EntityInfo, user: UserInfo): void {
+        if (!params.Aggregates?.length || !IsRecordChangesEntity(entityInfo)) return;
+        if (ClientClauseScreen.IsSystemUser(user)) return;
+        throw new Error(`Aggregates are not available on entity '${entityInfo.Name}'; read its rows with RunView`);
     }
 
     protected override async InternalRunViews<T = unknown>(params: RunViewParams[], contextUser?: UserInfo): Promise<RunViewResult<T>[]> {
@@ -2022,10 +2125,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     if (!fieldList.find((f) => f.Name?.trim().toLowerCase() === ef.Name?.toLowerCase())) fieldList.push(ef);
                 }
             }
+            this.addRecordChangeEntityIDField(fieldList, entityInfo);
         } catch (e) {
             LogError(e);
         }
         return fieldList;
+    }
+
+    /** A Record Changes read that lists its columns also selects EntityID, which reading the history needs. */
+    private addRecordChangeEntityIDField(fieldList: EntityFieldInfo[], entityInfo: EntityInfo): void {
+        if (fieldList.length === 0 || !IsRecordChangesEntity(entityInfo)) return;
+        if (fieldList.some((f) => f.Name.trim().toLowerCase() === 'entityid')) return;
+        const entityIDField = entityInfo.FieldByName('EntityID');
+        if (entityIDField) fieldList.push(entityIDField);
     }
 
     /**

@@ -1,5 +1,26 @@
 # @memberjunction/ai-agent-manager-actions
 
+## 5.51.10
+
+### Patch Changes
+
+- Updated dependencies [1b04a9d]
+- Updated dependencies [0eb8b26]
+- Updated dependencies [2a5b6f5]
+- Updated dependencies [ef19353]
+- Updated dependencies [c6d31f1]
+- Updated dependencies [00d8e94]
+- Updated dependencies [b49986a]
+- Updated dependencies [9fdb8f0]
+  - @memberjunction/core@5.51.10
+  - @memberjunction/core-entities@5.51.10
+  - @memberjunction/actions-base@5.51.10
+  - @memberjunction/ai-agent-manager@5.51.10
+  - @memberjunction/ai-engine-base@5.51.10
+  - @memberjunction/ai-core-plus@5.51.10
+  - @memberjunction/actions@5.51.10
+  - @memberjunction/global@5.51.10
+
 ## 5.51.9
 
 ### Patch Changes

@@ -1,5 +1,16 @@
 # @memberjunction/ng-whiteboard
 
+## 5.51.10
+
+### Patch Changes
+
+- Updated dependencies [fc73722]
+- Updated dependencies [651b96a]
+  - @memberjunction/ng-code-editor@5.51.10
+  - @memberjunction/ng-markdown@5.51.10
+  - @memberjunction/ng-ui-components@5.51.10
+  - @memberjunction/global@5.51.10
+
 ## 5.51.9
 
 ### Patch Changes

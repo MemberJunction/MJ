@@ -1,5 +1,37 @@
 # Change Log - @memberjunction/sqlserver-dataprovider
 
+## 5.51.10
+
+### Patch Changes
+
+- 1b04a9d: Security fix in file storage access (backport of #5175).
+- e1f383d: Security fix in record key handling.
+- Updated dependencies [1b04a9d]
+- Updated dependencies [0eb8b26]
+- Updated dependencies [2a5b6f5]
+- Updated dependencies [ef19353]
+- Updated dependencies [c6d31f1]
+- Updated dependencies [00d8e94]
+- Updated dependencies [b49986a]
+- Updated dependencies [9fdb8f0]
+- Updated dependencies [1567335]
+- Updated dependencies [e1f383d]
+  - @memberjunction/core@5.51.10
+  - @memberjunction/aiengine@5.51.10
+  - @memberjunction/core-entities@5.51.10
+  - @memberjunction/actions-base@5.51.10
+  - @memberjunction/generic-database-provider@5.51.10
+  - @memberjunction/ai-vectordb@5.51.10
+  - @memberjunction/ai-vector-dupe@5.51.10
+  - @memberjunction/actions@5.51.10
+  - @memberjunction/encryption@5.51.10
+  - @memberjunction/queue@5.51.10
+  - @memberjunction/query-processor@5.51.10
+  - @memberjunction/ai-provider-bundle@5.51.10
+  - @memberjunction/ai@5.51.10
+  - @memberjunction/global@5.51.10
+  - @memberjunction/sql-dialect@5.51.10
+
 ## 5.51.9
 
 ### Patch Changes
