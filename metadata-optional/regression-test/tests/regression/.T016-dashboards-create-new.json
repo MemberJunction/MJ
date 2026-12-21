@@ -3,7 +3,7 @@
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T016 - Create New Dashboard",
     "Description": "Verifies the dashboard creation flow: clicking New Dashboard, naming it, saving, and confirming the new dashboard is created and appears in the Data Explorer Dashboards browser.",
-    "InputDefinition": "{\n  \"goal\": \"Open the application switcher dropdown next to the logo (NOT the Ctrl+K search box) and choose the 'Dashboards' application; its 'Library' page opens (top nav: 'Library', 'Categories'). Click the '+ New' button and choose 'Dashboard'. In the 'New dashboard' dialog type 'Regression Test Dashboard' as the name and click 'Create'. Clicking 'Create' saves the dashboard and opens it in edit mode; click 'Cancel' in its header to return to view mode. The success state is the new dashboard created: it opens directly after 'Create', or it appears as 'Regression Test Dashboard' in the Library list/card view. Pages and save operations can take 10-30s in this resource-constrained environment - wait for the save to complete, do not navigate away early.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "InputDefinition": "{\n  \"goal\": \"Open the application switcher dropdown next to the logo (NOT the Ctrl+K search box) and choose the 'Dashboards' application; its 'Library' page opens (top nav: 'Library', 'Categories'). Click the '+ New' button and choose 'Dashboard'. In the 'New dashboard' dialog type 'Regression Test Dashboard' as the name and click 'Create'. Clicking 'Create' saves the dashboard and opens it in edit mode; click 'Cancel' in its header to return to view mode. The success state is the new dashboard created: it opens directly after 'Create', or it appears as 'Regression Test Dashboard' in the Library list/card view. Pages and save operations can take 10-30s in this resource-constrained environment - wait for the save to complete, do not navigate away early.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t016@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 45,\n  \"judgeValidationCriteria\": [\n    \"A new dashboard creation flow was completed with the name 'Regression Test Dashboard' entered\",\n    \"After 'Create', the dashboard named 'Regression Test Dashboard' is shown - either opened in its own view/tab or listed in the Dashboards Library\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t016-create-new-dashboard.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,dashboard",

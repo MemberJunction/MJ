@@ -86,7 +86,11 @@ describe('GraphQLDataProvider primary-key field resolution', () => {
             // Exactly what CompositeKey.FromID(id) produces: the invented field name 'ID'.
             const key = new CompositeKey([{ FieldName: 'ID', Value: 'CST-0099' }]);
             GraphQLWire.EnqueueResponse({
-                netforumcustomer: { cst_key: 'CST-0099', cst_name: 'Acme Society', cst_active: true },
+                GetEntityRecord: {
+                    EntityID: entity.EntityInfo.ID,
+                    EntityName: entity.EntityInfo.Name,
+                    Data: JSON.stringify({ cst_key: 'CST-0099', cst_name: 'Acme Society', cst_active: true }),
+                },
             });
 
             const loaded = await provider.Load(entity, key, null, user);
@@ -94,33 +98,51 @@ describe('GraphQLDataProvider primary-key field resolution', () => {
             expect(loggedText(), 'nothing was logged — the load did not fail').not.toContain(BARE_TYPE_ERROR);
             expect(GraphQLWire.Requests).toHaveLength(1);
             const doc = GraphQLWire.LastRequest.document;
-            // The parameter is typed and named for the REAL key column, not the one it was handed
-            expect(doc).toContain('$cst_key: String!');
-            expect(doc).toContain('cst_key: $cst_key');
-            expect(doc).not.toContain('$ID:');
-            // ...and the value travels under the real column's CodeName
-            expect(GraphQLWire.LastRequest.variables).toEqual({ cst_key: 'CST-0099' });
+            expect(doc).toContain('query GetEntityRecord');
+            // The PrimaryKey entry carries the REAL key column name, not the invented 'ID'
+            expect(GraphQLWire.LastRequest.variables).toEqual({
+                EntityName: 'NetForum Customers',
+                PrimaryKey: [{ FieldName: 'cst_key', Value: 'CST-0099' }],
+            });
             expect(loaded).toMatchObject({ cst_key: 'CST-0099', cst_name: 'Acme Society' });
         });
 
         it('an exact key name still resolves directly — the fallback changes nothing on the normal path', async () => {
             const entity = softKeyed();
             const key = new CompositeKey([{ FieldName: 'cst_key', Value: 'CST-0100' }]);
-            GraphQLWire.EnqueueResponse({ netforumcustomer: { cst_key: 'CST-0100' } });
+            GraphQLWire.EnqueueResponse({
+                GetEntityRecord: {
+                    EntityID: entity.EntityInfo.ID,
+                    EntityName: entity.EntityInfo.Name,
+                    Data: JSON.stringify({ cst_key: 'CST-0100' }),
+                },
+            });
 
             await provider.Load(entity, key, null, user);
 
-            expect(GraphQLWire.LastRequest.variables).toEqual({ cst_key: 'CST-0100' });
+            expect(GraphQLWire.LastRequest.variables).toEqual({
+                EntityName: 'NetForum Customers',
+                PrimaryKey: [{ FieldName: 'cst_key', Value: 'CST-0100' }],
+            });
         });
 
         it('the fallback is name-agnostic, not ID-specific — any single invented name resolves to the single key', async () => {
             const entity = softKeyed();
             const key = new CompositeKey([{ FieldName: 'RecordID', Value: 'CST-0101' }]);
-            GraphQLWire.EnqueueResponse({ netforumcustomer: { cst_key: 'CST-0101' } });
+            GraphQLWire.EnqueueResponse({
+                GetEntityRecord: {
+                    EntityID: entity.EntityInfo.ID,
+                    EntityName: entity.EntityInfo.Name,
+                    Data: JSON.stringify({ cst_key: 'CST-0101' }),
+                },
+            });
 
             await provider.Load(entity, key, null, user);
 
-            expect(GraphQLWire.LastRequest.variables).toEqual({ cst_key: 'CST-0101' });
+            expect(GraphQLWire.LastRequest.variables).toEqual({
+                EntityName: 'NetForum Customers',
+                PrimaryKey: [{ FieldName: 'cst_key', Value: 'CST-0101' }],
+            });
         });
     });
 

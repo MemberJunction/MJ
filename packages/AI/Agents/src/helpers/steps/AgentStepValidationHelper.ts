@@ -37,12 +37,12 @@ export class AgentStepValidationHelper {
 
         if (ctx.PlanModeActive && !ctx.PlanApproved && policy && !policy.AllowedInUnapprovedPlanMode) {
             ctx.GeneralValidationRetryCount++;
-            return {
+            return this.preserveTurnMetadata(nextStep, {
                 step: 'Retry',
                 terminate: false,
                 errorMessage:
                     'Plan mode is active for this request. Present your plan first via a "Plan" next step and wait for approval before executing actions or sub-agents.',
-            };
+            });
         }
 
         if (!policy) {
@@ -50,11 +50,11 @@ export class AgentStepValidationHelper {
                 agent: params.agent,
                 category: 'NextStepValidation',
             });
-            return {
+            return this.preserveTurnMetadata(nextStep, {
                 step: 'Failed',
                 terminate: true,
                 errorMessage: `Invalid next step '${nextStep.step}'`,
-            };
+            });
         }
 
         const agentTypeName = ctx.AgentConfig?.agentType?.Name ?? null;
@@ -63,11 +63,11 @@ export class AgentStepValidationHelper {
                 `Step type '${policy.StepKey}' (AppliesTo='${policy.AppliesTo}') is not permitted for agent type '${agentTypeName}'`,
                 { agent: params.agent, category: 'NextStepValidation' }
             );
-            return {
+            return this.preserveTurnMetadata(nextStep, {
                 step: 'Failed',
                 terminate: true,
                 errorMessage: `Step type '${policy.StepKey}' does not apply to agent type '${agentTypeName}' (AppliesTo='${policy.AppliesTo}')`,
-            };
+            });
         }
 
         if (policy.ConfigSchema && policy.ConfigSchema.trim().length > 0) {
@@ -83,18 +83,40 @@ export class AgentStepValidationHelper {
                         validationErrors: schemaResult.Errors,
                     },
                 });
-                return {
+                return this.preserveTurnMetadata(nextStep, {
                     step: 'Retry',
                     terminate: false,
                     errorMessage: summary,
                     retryInstructions:
                         `Custom step '${policy.StepKey}' customStepData failed ConfigSchema validation:\n` +
                         schemaResult.Errors.map((e, i) => `${i + 1}. ${e}`).join('\n'),
-                };
+                });
             }
         }
 
-        return policy.Handler.Validate<P>(ctx, params, nextStep, currentPayload, agentRun, currentStep);
+        const validated = await policy.Handler.Validate<P>(ctx, params, nextStep, currentPayload, agentRun, currentStep);
+        return this.preserveTurnMetadata(nextStep, validated);
+    }
+
+    private preserveTurnMetadata<P>(
+        original: BaseAgentNextStep<P>,
+        candidate: BaseAgentNextStep<P>
+    ): BaseAgentNextStep<P> {
+        if (candidate === original) {
+            return candidate;
+        }
+        const needNativeTurn = Boolean(original.nativeTurn && !candidate.nativeTurn);
+        const needPayloadCall = Boolean(original.payloadToolCallId && !candidate.payloadToolCallId);
+        const needStepCall = Boolean(original.stepToolCall && !candidate.stepToolCall);
+        if (!needNativeTurn && !needPayloadCall && !needStepCall) {
+            return candidate;
+        }
+        return {
+            ...candidate,
+            ...(needNativeTurn ? { nativeTurn: original.nativeTurn } : {}),
+            ...(needPayloadCall ? { payloadToolCallId: original.payloadToolCallId } : {}),
+            ...(needStepCall ? { stepToolCall: original.stepToolCall } : {}),
+        };
     }
 
     public async ValidatePlanNextStep<P>(

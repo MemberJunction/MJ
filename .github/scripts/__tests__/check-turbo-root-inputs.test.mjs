@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import ts from 'typescript';
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -87,6 +88,64 @@ describe('checkRepo (fixture repository)', () => {
     }
     const turbo = (inputs, ext = ['//']) => ({ extends: ext, tasks: { test: { inputs } } });
 
+    function exactFixture(source, inputs) {
+        const root = fixture(turbo(['$TURBO_EXTENDS$', ...inputs.map(input => '$TURBO_ROOT$/' + input)]));
+        mkdirSync(join(root, 'docs'));
+        mkdirSync(join(root, '.github', 'scripts'), { recursive: true });
+        writeFileSync(join(root, 'packages/Pkg/src/__tests__/guard.test.ts'),
+            "const ROOT = resolve(__dirname, '../../../..');\n" + source);
+        return checkRepo(root);
+    }
+
+    it('matches exact inputs for split joins and checks existence reads even for absent files', () => {
+        const source = [
+            "existsSync(join(ROOT, 'docs', 'file.csv'));",
+            "readFileSync('../../../../docs/file.csv', 'utf8');",
+            "join(process.cwd(), '../../docs', 'file.csv');",
+            "new URL('../../../../docs/file.csv', import.meta.url);",
+            "join(ROOT, '.github', 'scripts', 'check.mjs');",
+            'readFileSync(`${ROOT}/docs/file.csv`);',
+        ].join('\n');
+        expect(exactFixture(source, ['docs/file.csv', '.github/scripts/check.mjs'])).toEqual([]);
+    });
+
+    it.each([
+        "join(ROOT, 'docs/file.csv' + suffix)",
+        "join(ROOT, 'docs', 'file.csv') + suffix",
+        "readFileSync('../../../../docs/file.csv' + suffix)",
+        'join(process.cwd(), "..", "..", `docs/${fileName}`)',
+        "existsSync(join(ROOT, 'docs/missing.csv'))",
+        "readdirSync(join(ROOT, '.github/scripts'))",
+        "join(ROOT, '.github', 'scripts', fileName)",
+        'join(ROOT, `docs/${fileName}`)',
+        'readFileSync(`${ROOT}/docs/${fileName}`)',
+        'readFileSync(`../../../../docs/${fileName}`)',
+    ])('rejects a sibling file or unrelated glob for %s', source => {
+        expect(exactFixture(source, ['docs/file.csv', '.github/scripts/check.mjs', '.github/workflows/**'])).toHaveLength(1);
+    });
+
+    it('accepts recursive coverage for concatenated and interpolated names', () => {
+        const source = [
+            "join(ROOT, 'docs/file.csv' + suffix);",
+            'join(process.cwd(), "..", "..", `docs/${fileName}`);',
+        ].join('\n');
+        expect(exactFixture(source, ['docs/**'])).toEqual([]);
+    });
+
+    it('rejects the bare directory as an input for a scan', () => {
+        expect(exactFixture("readdirSync(join(ROOT, '.github/scripts'))", ['.github/scripts'])).toHaveLength(1);
+    });
+
+    it('accepts recursive coverage for a directory and its subtree', () => {
+        const source = "readdirSync(join(ROOT, '.github/scripts')); join(ROOT, '.github/scripts', name)";
+        expect(exactFixture(source, ['.github/scripts/**'])).toEqual([]);
+    });
+
+    it('checks both root paths in the same template', () => {
+        const [problem] = exactFixture('const cmd = `${ROOT}/.github/scripts/a.mjs ${ROOT}/docs/b.csv`;', []);
+        expect(problem.missing.map(m => m.dir)).toEqual(['.github/scripts/a.mjs', 'docs/b.csv']);
+    });
+
     it('flags a package with no turbo.json', () => {
         expect(checkRepo(fixture())).toEqual([
             { packageDir: join('packages', 'Pkg'), missing: [{ dir: 'migrations', files: [join('packages', 'Pkg', 'src', '__tests__', 'guard.test.ts')] }], dropsRootInputs: false },
@@ -151,6 +210,19 @@ describe('readPackageTurbo', () => {
 });
 
 describe('this repository', () => {
+    it('keeps the AI Agents limits sweep self-contained until helper inputs are declared', () => {
+        const inputs = readPackageTurbo(join(REPO_ROOT, 'packages/AI/Agents')).declared;
+        const sweep = '.github/scripts/sweep-limits-literals.mjs';
+        expect(inputs.has('docs/limits-sweep-inventory.csv')).toBe(true);
+        expect(inputs.has(sweep)).toBe(true);
+        expect([...inputs].filter(input => /^(docs|\.github)\//.test(input))).not.toContainEqual(expect.stringContaining('*'));
+
+        const source = readFileSync(join(REPO_ROOT, sweep), 'utf8');
+        const imports = ts.preProcessFile(source, true, true).importedFiles.map(file => file.fileName);
+        expect(imports.sort()).toEqual(['node:fs', 'node:path', 'node:url', 'typescript']);
+        expect(source).not.toMatch(/\b(?:require|import)\s*\(/);
+    });
+
     it('declares every repo-root read its tests make', () => {
         expect(checkRepo(REPO_ROOT)).toEqual([]);
     });

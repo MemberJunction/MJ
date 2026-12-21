@@ -1,5 +1,72 @@
 # Change Log - @memberjunction/ai-openai
 
+## 6.3.0-edge.6
+
+### Minor Changes
+
+- 23a7a6c: Prefer Gemini Live 1 for automatic realtime voice calls when a Google credential is available. Keep existing agent preferences and avatar routing, and offer Gemini Live Duplex 1 in the voice model picker. Live 1 supports typed and spoken turns. Duplex 1 lets both speakers talk at once and supports camera or screen input, overlapping captions and asynchronous tool calls.
+
+  Share realtime transcript and usage handling in AI Core. Keep Gemini Duplex and GPT Live event processing in separate browser-safe provider packages used by the browser and server drivers.
+
+  Keep an active voice call accessible outside Chat with a movable timer. Expand opens the floating controls. Minimize preserves the call, and ending it restores the usual chat button. Users can also minimize the screen share preview while continuing to share.
+
+  During guided tours, check the current MJ view at each stop and offer screen sharing once when the call supports it. The user chooses what to share.
+
+  Let agents find and open saved views directly from Data Explorer Home, including pinned views. Ask for a choice when multiple accessible views share a name.
+
+  While sharing the current Explorer tab in a supported browser, users can separately allow agent navigation, typing in search and filter fields, and scrolling. Control ends when revoked, when the tab is hidden, or when the share changes or ends.
+
+### Patch Changes
+
+- 57a3e8c: Add optional `WaitForReady?(timeoutMs?: number, signal?: AbortSignal): Promise<void>` to `IRealtimeSession` along with `RealtimeReadinessGate` in `@memberjunction/ai`, `BridgeReadinessGate` and `BaseRealtimeBridge.WaitForReady` in `@memberjunction/ai-bridge-base`, readiness lifecycle wiring across all shipping realtime bridge drivers (`LiveKitBridge`, `ZoomBridge`, `TeamsBridge`, `SlackBridge`, `DiscordBridge`, `GoogleMeetBridge`, `WebexBridge`, `LoopbackBridge`, `OpenAISipBridge`, and `BaseTelephonyBridge`), `WaitForReady(timeoutMs?, signal?)` gate conformance on `AssemblyAIRealtimeSession` and `InworldRealtimeSession` with deterministic timeout, `AbortSignal`, and timer/listener cleanup, and closed JSON value types for `RealtimeConfigValue`/`RealtimeConfigRecord` and `BridgeConfigurationValue`/`BridgeConfigurationRecord`.
+
+  **Driver Obligation (`BaseRealtimeBridge`):** `BaseRealtimeBridge` defaults to `'pending'` readiness until `Connect` completes. Custom or third-party `BaseRealtimeBridge` subclasses MUST call `beginConnectAttempt()`, `completeConnectAttempt(generation)` (throwing if superseded), and `endConnectAttempt(reason?, generation?)` in `Connect`, `Disconnect`, and endpoint-ended handlers so `WaitForReady()` settles deterministically rather than remaining pending.
+
+- Updated dependencies [e8f3172]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [83a7e6a]
+  - @memberjunction/ai@6.3.0-edge.6
+  - @memberjunction/ai-openai-live-protocol@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+
+## 6.3.0-edge.5
+
+### Patch Changes
+
+- Updated dependencies [0d6674c]
+- Updated dependencies [7bb2acf]
+- Updated dependencies [30e7f45]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [7ba0ca6]
+  - @memberjunction/global@6.3.0-edge.5
+  - @memberjunction/ai@6.3.0-edge.5
+
+## 6.3.0-edge.4
+
+### Minor Changes
+
+- 0a2afc0: Add Workstream D normalized transcript and pluggable Notetaker runtime (Wave 7): diarized `BaseSpeechToText` / `AISpeechToTextRunner` with OpenAI diarization and `LocalWhisperSpeechToText` driver + benchmark, `BaseNotetaker` / `StandardNotetaker` with mandatory disclosure enforcement, dual-track `MJOPUS1` shard assembly and immediate default retention purge, `NotetakerArtifactPermissionDelegate`, `NotetakerAudioRetentionJanitorDriver` (shipped Disabled), `DesktopNotetakerController` (menu-bar/tray pulse, floating scratchpad HUD, global shortcut, meeting-start notifications, `mj://notetaker/:sessionId` deep links, `ElectronAudioCaptureHost`), `MobileNotetakerController` + `EncryptedOfflineShardQueue`, and `NotetakerBrowserCaptureSession`.
+
+### Patch Changes
+
+- a116cdc: Fix Gemini `MALFORMED_FUNCTION_CALL` / non-JSON failures on Loop agent prompts by inheriting `modelSelectionPrompt.ResponseFormat` (e.g. `'JSON'`) in `AIPromptRunner` when the executing system prompt uses `'Any'`, guarding against combining JSON/structured response formats with native tools (`NativeImplicit` in `AIPromptRunner`, `responseMimeType`/`responseSchema`/`responseJsonSchema` + `tools` in `GeminiLLM`, and `response_format` + `tools` in `GroqLLM` and `OpenRouterLLM` via `OpenAILLM.SupportsResponseFormatWithTools`), and adding a single cache-preserving non-streaming recovery retry in `GeminiLLM` when a no-tools request terminates with `MALFORMED_FUNCTION_CALL` or `UNEXPECTED_TOOL_CALL`.
+- 590017c: Add Live Call Agent Phase 1 core realtime foundations:
+  - Listen-only output modality (`OutputMode: 'audio-and-text' | 'listen-only'`) across Core, OpenAI/xAI/Gemini providers (with native-audio WS 1007 guard), RealtimeClient drivers (GA & beta text frames, zero audio sink), model auto-ranking, and `ListenOnlyTurnCoordinator`.
+  - 60+ minute rolling call compaction (`SpeakerRole`/`SpeakerLabel` attribution, eviction watermark + `ConsumeOldestBatchForCompaction`, `RealtimeRollingCompactor` with pre-rollover hook and OpenAI `conversation.item.delete` pruning).
+  - Server and tool-broker enforced read-only `ToolPolicy` (`ActionSideEffectLevel` fail-closed classifier, monotonic sub-agent propagation, virtual `'ReadOnly'` `AgentUserPolicy` ceiling, and protected `toolPolicy`/`outputMode`/`hostNarrowing` session config keys).
+  - Authoritative monotonic `RealtimeHostNarrowing` across server mint/refresh and browser runtime.
+  - Shared `INotetakerAudioTap` external audio input seam in `RealtimeSessionRuntime`.
+- Updated dependencies [23f0b1d]
+- Updated dependencies [0a2afc0]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [590017c]
+  - @memberjunction/ai@6.3.0-edge.4
+  - @memberjunction/global@6.3.0-edge.4
+
 ## 6.3.0-edge.3
 
 ### Patch Changes

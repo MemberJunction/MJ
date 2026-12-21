@@ -1,5 +1,256 @@
 # @memberjunction/livekit-room-server
 
+## 6.3.0-edge.6
+
+### Minor Changes
+
+- 5f53d0e: Add generic signed LiveKit webhook route (`ApiRoute('/livekit/webhook')`), idempotent `egress_ended` recording registration, Redis and LiveKit Egress Docker Compose stack parity, dual-DB `LiveKitRoomRegistry` optimistic CAS coordination across MJAPI instances, compact `mj.turn` participant attribute pushes, and cross-instance `StopLiveKitAgentRoomSession` authorization enforcement.
+- f0507b7: Add persistent public/DM/reply/file meeting chat (`MeetingChatMessage` with strict DB DM row-level security and `Meeting.ChatPolicy`), chronological FIFO raise-hand queues (`mj.handRaised`), floating emoji burst reactions (`mj.reaction`), opt-in server `BaseSpeechToText` live captions (`lk.transcription`) persisted to `MJ: Transcripts` and a WebVTT sidecar (`Meeting.TranscriptID`, `Meeting.CaptionsFileID`), and chunk-free `mj.whiteboard` Text Streams with late-joiner sync (`mj.whiteboard.syncReq`) and Save to MJ Artifact persistence.
+- 303c70b: Add instant Meet Now rooms, unauthenticated standalone `/meet/:code` and Magic Link external guest routes backed by `GuestMeetingResolver` with fail-closed pre-JWT Waiting Room admission, dual-key passcode rate limiting, Host/Co-Host moderation controls, blocking Recording Consent modal and chime, and native SQL Server + PostgreSQL Row-Level Security filters across Meeting, MeetingParticipant, and MeetingWaitingRoomEntry.
+- 7335284: Add MJ Meet Slice 9 (P4-A, P4-B, P4-C): multi-segment cloud recording (`__mj.MeetingRecordingSegment` across SQL Server and PostgreSQL with Native RLS), Pause/Resume and `AudioOnly` LiveKit egress with E2EE refusal (`E2EE_RECORDING_UNSUPPORTED`), storage account config check, idempotent `egress_ended` segment registration, synchronized `<mj-meeting-replay>` post-meeting replay workspace (multi-segment playlist, clickable transcript seek, WebVTT captions, Chat Archive, Saved Whiteboards), and unified **Meet Home** hub with nav disambiguation, zero-compile-dep runtime BizApps Meetings merge/deduplication, and mobile `< 768px` 44px touch targets.
+
+### Patch Changes
+
+- 57a3e8c: Add domain-neutral `SuppressInboundAudioDuringGreeting` handling in `AIBridgeEngine` (explicit drop-vs-buffer inbound audio policy, hard-max failsafe timer, `WaitForReady` sequencing, and bounded mid-window model recovery greeting re-trigger) and propagate it through `LiveKitAgentRoomCoordinator` alongside clean room-close self-termination via `BridgeDisconnectReason`.
+- 57a3e8c: Add optional non-duplicative `HandoffContext` (`EscalationTrigger`, `Verified`, `PersonID`, `OrganizationID`, `ConversationID`) with a deterministic runtime guard rejecting raw transcript arrays, and propagate it additively through `RoomHandoffEngine`, `HandoffOfferRegistry`, `HumanHandoffResolver`, and `GraphQLHandoffClient`.
+- 57a3e8c: Extend `LiveKitEgressService` with additive `FileType` (`'MP4' | 'OGG'`) support on canonical `MeetingRecordingMode` (`'Composite' | 'AudioOnly' | 'PerTrack'`) plus `StartTrackRecording` (`startTrackEgress` + `DirectFileOutput`) while preserving zero `MJStorage` coupling, and harmonize shared `RegisterEgressRecordingFile` in `@memberjunction/server` for composite, audio-only, and per-track `MJ: Files` recording registration alongside multi-segment `RegisterMeetingRecordingFile`.
+- c2ba730: Follow-up cleanup for LiveKit room helper defaults/options, per-participant serialized permission updates, optional room scoping and JSDoc cleanup on recording helpers, and related guide/test updates.
+- 57a3e8c: Add domain-neutral room observation and intervention primitives across `@memberjunction/livekit-room-server` and `@memberjunction/telephony-adapters`: hidden observer tokens (`Hidden` mapped to `VideoGrant.hidden` and `'observer'` role in `LiveKitTokenService`), live permission elevation and feature-gated fail-closed selective track subscriptions (`UpdateParticipantPermissions` and `UpdateTrackSubscriptions` in `LiveKitParticipantService`), fail-closed injectable observer authorization (`RegisterObserverAuthorizer` / `AuthorizeRoomObservation` in `RoomAuthorizationService`), structured interaction lifecycle observation/intervention audit helpers (`RecordObservationTransition` / `RecordRoomObservationTransition` via `InteractionLifecycleService.RecordEvent`), exclusion of `RoomObservation` audit events in `CalculateOperationsMetrics` (`@memberjunction/ng-dashboards`), and the LiveKit SIP whisper technical spike specification.
+- d8116b5: Upgrade LiveKit client/server SDK dependency floors (`livekit-client@^2.19.2`, `livekit-server-sdk@^2.15.4`), add canonical `mj.*/lk.*` topic/attribute registries with legacy `lk-*` read compatibility, extend L0 room controller and media-worker RPC/stream/telemetry seams, enforce selective bot metadata permissions and E2EE room refusal, wire server-backed participant audio mute, chat/hand-raise routing, and bridge transcript sink fidelity (`ReplacesPrevious`, `IsThought` exclusion, `narration` hiding, utterance timing, and `UserID` resolution).
+- eaa1a53: MJ Meet polish: restore model, voice, and persona/avatar selection on Meet Home and the in-room AI Agents panel (honoring `REALTIME_ADVANCED_SESSION_CONTROLS` and per-agent `realtime.allowUserModelOverride` / default model); hydrate active room agent rosters (`GetLiveKitRoomAgents`), surface removal errors cleanly, and replace "Remove & Ban" with "Remove Agent" on AI participants; switch default multi-agent turn-taking to model-native live roster awareness (preserving `MJ_REALTIME_MODERATOR_MODE=on`); fix chat message duplication via server-ID reconciliation, project the stage action strip cleanly above the footer control bar without overlapping chat or video nameplates, polish Green Room pre-join layout and device defaults, enable Whiteboard and Pinning in Meet, and refresh `ServerBootstrap` class registrations.
+- Updated dependencies [b4d5e33]
+- Updated dependencies [e8f3172]
+- Updated dependencies [d7f90b5]
+- Updated dependencies [4924d0b]
+- Updated dependencies [60404be]
+- Updated dependencies [b7c2a8a]
+- Updated dependencies [9455f9c]
+- Updated dependencies [8c2b191]
+- Updated dependencies [2e1e780]
+- Updated dependencies [5cdce8f]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [d8116b5]
+- Updated dependencies [5f53d0e]
+- Updated dependencies [434a681]
+- Updated dependencies [976e255]
+- Updated dependencies [4763f00]
+- Updated dependencies [f0507b7]
+- Updated dependencies [303c70b]
+- Updated dependencies [94409e7]
+- Updated dependencies [7335284]
+- Updated dependencies [eaa1a53]
+- Updated dependencies [950a469]
+- Updated dependencies [3f9dda5]
+- Updated dependencies [bcdf4ca]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [efc5416]
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [83a7e6a]
+- Updated dependencies [0c72686]
+- Updated dependencies [5305047]
+- Updated dependencies [daf4f82]
+- Updated dependencies [1d34911]
+- Updated dependencies [b1f263f]
+  - @memberjunction/core@6.3.0-edge.6
+  - @memberjunction/core-entities@6.3.0-edge.6
+  - @memberjunction/ai@6.3.0-edge.6
+  - @memberjunction/ai-prompts@6.3.0-edge.6
+  - @memberjunction/aiengine@6.3.0-edge.6
+  - @memberjunction/ai-bridge-server@6.3.0-edge.6
+  - @memberjunction/ai-bridge-base@6.3.0-edge.6
+  - @memberjunction/ai-bridge-livekit@6.3.0-edge.6
+  - @memberjunction/ai-bridge-livekit-native@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+  - @memberjunction/storage@6.3.0-edge.6
+  - @memberjunction/network-utils@6.3.0-edge.6
+
+## 6.3.0-edge.5
+
+### Patch Changes
+
+- Updated dependencies [d1ee189]
+- Updated dependencies [0d6674c]
+- Updated dependencies [cdbe74b]
+- Updated dependencies [7bb2acf]
+- Updated dependencies [c3d8b49]
+- Updated dependencies [8d98e72]
+- Updated dependencies [8bd7a1d]
+- Updated dependencies [0dff249]
+- Updated dependencies [1084584]
+- Updated dependencies [8032d59]
+- Updated dependencies [26f4e93]
+- Updated dependencies [b2d3c8e]
+- Updated dependencies [f1a1e37]
+- Updated dependencies [a49cb28]
+- Updated dependencies [57852d7]
+- Updated dependencies [1ec9030]
+- Updated dependencies [ff4f26e]
+- Updated dependencies [30e7f45]
+- Updated dependencies [c61bb75]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [f683a69]
+- Updated dependencies [e8ca954]
+- Updated dependencies [d445f8c]
+- Updated dependencies [7ba0ca6]
+- Updated dependencies [c72a3e3]
+- Updated dependencies [8ac2001]
+- Updated dependencies [3d22d7c]
+- Updated dependencies [5623123]
+- Updated dependencies [ed2e38b]
+- Updated dependencies [529da2b]
+- Updated dependencies [57852d7]
+- Updated dependencies [20fe755]
+- Updated dependencies [57852d7]
+- Updated dependencies [8894a30]
+  - @memberjunction/core@6.3.0-edge.5
+  - @memberjunction/global@6.3.0-edge.5
+  - @memberjunction/core-entities@6.3.0-edge.5
+  - @memberjunction/ai@6.3.0-edge.5
+  - @memberjunction/storage@6.3.0-edge.5
+  - @memberjunction/ai-prompts@6.3.0-edge.5
+  - @memberjunction/aiengine@6.3.0-edge.5
+  - @memberjunction/ai-bridge-base@6.3.0-edge.5
+  - @memberjunction/ai-bridge-livekit@6.3.0-edge.5
+  - @memberjunction/ai-bridge-livekit-native@6.3.0-edge.5
+  - @memberjunction/ai-bridge-server@6.3.0-edge.5
+  - @memberjunction/network-utils@6.3.0-edge.5
+
+## 6.3.0-edge.4
+
+### Minor Changes
+
+- 63a0a01: Clear all 47 PostgreSQL deterministic integration KnownFailures to zero:
+  - Add PG-only metadata and view parity migration (`V202612081030__v6.3.x__PG_Metadata_And_View_Parity.pg-only.sql`) restoring the 12 recursive hierarchy views/fields, 7 missing virtual fields (including `vwIdentityClaims` with `LEFT OUTER JOIN` and `security_invoker`/`security_barrier`), `MJ: AI Personas.Name` length parity, removing the stale v5 `MJ: System Events` metadata row, and matching SQL Server's `trgUpdateCommunicationLog` `__mj_UpdatedAt` guard (and updating `PostgreSQLCodeGenProvider.generateTimestampTrigger` so CodeGen preserves explicit `__mj_UpdatedAt` updates going forward).
+  - Add the 10 missing PostgreSQL `.pg.sql` query variants for Predictive Studio (`metadata/queries/SQL/predictive-studio-*.pg.sql`, using `MATERIALIZED` CTE + `CROSS JOIN LATERAL` in `LockPipeline`/`LockModel` so the advisory lock runs unconditionally) and add `SHARE` to `PostgreSQLQuotingKeywords` in `@memberjunction/sql-dialect` so `FOR SHARE` row locks are not auto-quoted.
+  - Isolate lock retries inside nested `BeginEntityTransaction()` savepoints in `PublishLocks.Acquire` and `FeatureValueLocks.Acquire` when inside an ambient transaction (`IsInTransaction === true`) so PostgreSQL lock-contention errors never poison retries with `25P02`.
+  - Default `-c jit=off` in `PGConnectionManager` and `MJServer.ToPGPoolConfig` (`BuildPGStartupOptions`) to avoid PostgreSQL 16 LLVM JIT compilation timeouts on complex multi-view RLS queries such as `GetAgentRunTree`.
+  - Add PostgreSQL branches to `V2SendService.tryAtomicClaimLog` and `claimDueDeferredLogs`, and serialize per-provider concurrent `HandoffOfferRegistry.ResolveForUser` calls so savepoints never interleave non-LIFO or leave PostgreSQL transactions aborted.
+  - Port dual-dialect integration checks (`predictive-shadow-drift`, `ps-prediction-serving`, `scope-enforcement`, `comms-v2-send`, `fls-*`, `materialized-entity-read`, `materialized-read`, `rubrics`, `realtime-deterministic`), allowlist genuinely SQL-Server-only T-SQL/RxJS skips (`NT9`, `EF16`–`EF19`), and clear `.github/integration-known-failures/postgresql.json` to `{}`.
+
+### Patch Changes
+
+- 0107be8: Meet / LiveKit fixes (#7091): every room recording names its storage sink, built from the meeting-recording MJStorage account (object key from that account's driver, new `FileStorageBase.GetStorageKey`), so recording works on LiveKit Cloud; with `MJ_MEETING_RECORDING_STORAGE_PROVIDER` unset, recordings still go to the egress server's own storage as before. `StartMeeting` checks the LiveKit config before it writes, and on a meeting that is already Live it only rejoins. Explorer's Meetings screen starts the meeting when the host joins and ends it on "End meeting for everyone" (a failed end still stops the agents and is shown). The meeting agent picker offers every active agent, searchable.
+- Updated dependencies [7df23fc]
+- Updated dependencies [5ef6e11]
+- Updated dependencies [7bbef32]
+- Updated dependencies [5a7e203]
+- Updated dependencies [b1d94ee]
+- Updated dependencies [2206a9d]
+- Updated dependencies [e0a9b18]
+- Updated dependencies [89d161b]
+- Updated dependencies [63a0a01]
+- Updated dependencies [44c3aa4]
+- Updated dependencies [2ae81c7]
+- Updated dependencies [d9e5bb0]
+- Updated dependencies [432accc]
+- Updated dependencies [029bb81]
+- Updated dependencies [8600c9c]
+- Updated dependencies [24fdcd5]
+- Updated dependencies [1b0908b]
+- Updated dependencies [0d74614]
+- Updated dependencies [27ecc39]
+- Updated dependencies [e75d0be]
+- Updated dependencies [825c48c]
+- Updated dependencies [9ccfb50]
+- Updated dependencies [f7bacaf]
+- Updated dependencies [9c7c6f9]
+- Updated dependencies [8d49a6c]
+- Updated dependencies [8953400]
+- Updated dependencies [879b310]
+- Updated dependencies [05b3c73]
+- Updated dependencies [23f0b1d]
+- Updated dependencies [dbba158]
+- Updated dependencies [8092e61]
+- Updated dependencies [67d5c39]
+- Updated dependencies [6e30e7a]
+- Updated dependencies [0a2afc0]
+- Updated dependencies [2226ab6]
+- Updated dependencies [eb9ec88]
+- Updated dependencies [c42ab64]
+- Updated dependencies [32469cb]
+- Updated dependencies [1cab9bb]
+- Updated dependencies [145b3d3]
+- Updated dependencies [5dbb9bf]
+- Updated dependencies [e384333]
+- Updated dependencies [b122654]
+- Updated dependencies [d764d60]
+- Updated dependencies [5553c61]
+- Updated dependencies [87241a9]
+- Updated dependencies [191bae5]
+- Updated dependencies [b770f6c]
+- Updated dependencies [a116cdc]
+- Updated dependencies [7394157]
+- Updated dependencies [8a333a1]
+- Updated dependencies [6f3880c]
+- Updated dependencies [01848f5]
+- Updated dependencies [f5cef60]
+- Updated dependencies [41f9a49]
+- Updated dependencies [1aa7a89]
+- Updated dependencies [31b3b9c]
+- Updated dependencies [2e2c80e]
+- Updated dependencies [14efaa9]
+- Updated dependencies [a6ae336]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [de0e568]
+- Updated dependencies [f0e2e42]
+- Updated dependencies [312ea76]
+- Updated dependencies [1b9337e]
+- Updated dependencies [f208eb1]
+- Updated dependencies [311bca9]
+- Updated dependencies [8e8b713]
+- Updated dependencies [8b89d4c]
+- Updated dependencies [590017c]
+- Updated dependencies [cb62cb6]
+- Updated dependencies [68b4778]
+- Updated dependencies [0107be8]
+- Updated dependencies [f0cea80]
+- Updated dependencies [8755efd]
+- Updated dependencies [b063e05]
+- Updated dependencies [10e23d3]
+- Updated dependencies [e7dcc1d]
+- Updated dependencies [611f4a4]
+- Updated dependencies [8d1a878]
+- Updated dependencies [9745fa2]
+- Updated dependencies [8713092]
+- Updated dependencies [272c84c]
+- Updated dependencies [29f39b5]
+- Updated dependencies [569a39a]
+- Updated dependencies [eed908a]
+- Updated dependencies [4ba07bc]
+- Updated dependencies [7f8082b]
+- Updated dependencies [286b142]
+- Updated dependencies [35eb436]
+- Updated dependencies [aec9c43]
+- Updated dependencies [0cea10e]
+- Updated dependencies [d2c20d6]
+- Updated dependencies [33cdef4]
+- Updated dependencies [f58e880]
+- Updated dependencies [87c7784]
+- Updated dependencies [7ae044e]
+- Updated dependencies [b9cb4a1]
+- Updated dependencies [b3f7d63]
+- Updated dependencies [f4d0a03]
+- Updated dependencies [3ffb4e4]
+- Updated dependencies [93c92f6]
+- Updated dependencies [4abeff5]
+  - @memberjunction/core@6.3.0-edge.4
+  - @memberjunction/aiengine@6.3.0-edge.4
+  - @memberjunction/core-entities@6.3.0-edge.4
+  - @memberjunction/ai-prompts@6.3.0-edge.4
+  - @memberjunction/ai@6.3.0-edge.4
+  - @memberjunction/storage@6.3.0-edge.4
+  - @memberjunction/ai-bridge-base@6.3.0-edge.4
+  - @memberjunction/ai-bridge-livekit@6.3.0-edge.4
+  - @memberjunction/ai-bridge-livekit-native@6.3.0-edge.4
+  - @memberjunction/ai-bridge-server@6.3.0-edge.4
+  - @memberjunction/global@6.3.0-edge.4
+  - @memberjunction/network-utils@6.3.0-edge.4
+
 ## 6.3.0-edge.3
 
 ### Patch Changes

@@ -32,25 +32,25 @@
 }
 
 .badge-success {
-    color: var(--mj-brand-on-primary);
+    color: var(--mj-status-on-success);
     background-color: var(--mj-status-success);
     border: 1px solid var(--mj-status-success);
 }
 
 .badge-danger {
-    color: var(--mj-brand-on-primary);
+    color: var(--mj-status-on-error);
     background-color: var(--mj-status-error);
     border: 1px solid var(--mj-status-error);
 }
 
 .badge-warning {
-    color: var(--mj-text-primary);
+    color: var(--mj-status-on-warning);
     background-color: var(--mj-status-warning);
     border: 1px solid var(--mj-status-warning);
 }
 
 .badge-info {
-    color: var(--mj-brand-on-primary);
+    color: var(--mj-status-on-info);
     background-color: var(--mj-status-info);
     border: 1px solid var(--mj-status-info);
 }
@@ -197,7 +197,7 @@
     padding: 0;
     border-radius: 50%;
     background-color: var(--mj-status-error);
-    color: var(--mj-text-inverse);
+    color: var(--mj-status-on-error);
     font-size: 0.7rem;
     font-weight: 700;
     display: flex;
@@ -258,13 +258,13 @@
 
 @keyframes badge-pulse {
     0% {
-        box-shadow: 0 0 0 0 rgba(220, 53, 69, 0.7);
+        box-shadow: 0 0 0 0 color-mix(in srgb, var(--mj-status-error) 70%, transparent);
     }
     70% {
-        box-shadow: 0 0 0 10px rgba(220, 53, 69, 0);
+        box-shadow: 0 0 0 10px transparent;
     }
     100% {
-        box-shadow: 0 0 0 0 rgba(220, 53, 69, 0);
+        box-shadow: 0 0 0 0 transparent;
     }
 }
 

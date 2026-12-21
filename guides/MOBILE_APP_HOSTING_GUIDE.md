@@ -6,13 +6,13 @@ the mobile app and without maintaining a second navigation model.
 **Audience:** any team shipping an application on MJ/MJE that wants a mobile presence.
 **Prerequisite:** your application already exists as an `MJ: Applications` row with nav items —
 i.e. it runs in MJ Explorer.
-**Worked example in the repo:** `packages/MobileApp/src/sample-app/FieldNotesResource.tsx`.
+**Worked example in the repo:** `packages/MobileApp/src/sample-app/FieldNotesResource.tsx` with optional application metadata in `metadata-optional/mobile-app-sample/` (install via `npx mj sync push --dir=metadata-optional/mobile-app-sample`).
 
 ---
 
 ## 1. The one idea
 
-**MJ Explorer is not a product. It is a host.** A stock install has 27 `MJ: Applications` rows;
+**MJ Explorer is not a product. It is a host.** A stock install ships core `MJ: Applications` rows;
 each declares nav items that name a `DriverClass`, resolved at runtime through
 `MJGlobal.ClassFactory` against `BaseResourceComponent`. Chat, Data Explorer, Actions, AI — all
 hosted applications, not hard-coded screens.
@@ -268,3 +268,5 @@ this architecture is working.
 - [`packages/MobileApp/README.md`](../packages/MobileApp/README.md) — the mobile package itself
 - [`guides/CONVERSATIONS_UX_STACK_GUIDE.md`](CONVERSATIONS_UX_STACK_GUIDE.md) — the chat runtime you should be reusing
 - [`guides/REALTIME_CO_AGENTS_GUIDE.md`](REALTIME_CO_AGENTS_GUIDE.md) — the realtime stack
+- [Chat Extensibility Guide](CHAT_EXTENSIBILITY_GUIDE.md) — native chat slot contracts and session timelines
+- [Native White-Label Release Guide](NATIVE_WHITE_LABEL_RELEASE_GUIDE.md) — branding, app store builds, and `/client-version-policy`

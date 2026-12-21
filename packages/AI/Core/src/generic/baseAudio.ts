@@ -286,6 +286,13 @@ export class SpeechResult {
      * such as `LocalWhisperSpeechToText`, or `'Cloud'` for remote cloud APIs).
      */
     ExecutionLocation?: SpeechExecutionLocation;
+
+    /**
+     * Optional audio duration in seconds reported by the speech-to-text driver.
+     * Populated by token-billed multimodal STT drivers (such as `GeminiSpeechToText`) whose
+     * {@link usage} carries token counts rather than `ModelUsage.ForMedia('Seconds', ...)`.
+     */
+    DurationSeconds?: number;
 }
 
 export class SpeechToTextParams extends BaseParams {

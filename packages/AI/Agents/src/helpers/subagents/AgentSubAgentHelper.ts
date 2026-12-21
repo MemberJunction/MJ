@@ -253,7 +253,7 @@ export class AgentSubAgentHelper extends BaseAgentSubAgentHelper {
         return this._relatedAndTasks.ExecuteTasksStep(ctx, this, params, previousDecision);
     }
 
-    public override SubAgentTaint(ctx: AgentRunContext, params: ExecuteAgentParams): Pick<ExecuteAgentParams, 'SecurityEnvelope' | 'ParentRunTainted'> {
+    public override SubAgentTaint(ctx: AgentRunContext, params: ExecuteAgentParams): Pick<ExecuteAgentParams, 'SecurityEnvelope' | 'ParentRunTainted' | 'UntrustedExternalSender'> {
         return this._relatedAndTasks.SubAgentTaint(ctx, params);
     }
 

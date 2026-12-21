@@ -57,6 +57,22 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 // Maximum inbound webhook body size (5 MiB — accommodates SendGrid Inbound Parse multipart emails).
 const INBOUND_BODY_LIMIT = '5mb';
 
+// Maximum length of an echoed Microsoft Graph validationToken during subscription creation handshake.
+const MAX_HANDSHAKE_TOKEN_LENGTH = 2048;
+
+/**
+ * Providers whose documented webhook specification requires an unauthenticated endpoint-validation
+ * handshake before notifications begin:
+ * - Microsoft Graph Change Notifications (`POST notificationUrl?validationToken=...` -> 200 text/plain)
+ * Twilio, SendGrid Inbound Parse, and Gmail Pub/Sub have no pre-auth validation handshake and MUST
+ * always pass cryptographic signature or shared-secret authentication.
+ */
+const PRE_AUTH_HANDSHAKE_PROVIDER_KEYS: ReadonlySet<string> = new Set<string>([
+    'msgraph',
+    'microsoftgraph',
+    'microsoft-graph',
+]);
+
 /** Provider-specific secret fields that may be present on decrypted `MJ: Credentials` values. */
 export interface InboundCredentialSecrets extends ProviderCredentialsBase {
     authToken?: string;
@@ -539,11 +555,23 @@ export function CreateCommsInboundHandler(options: CommsInboundHandlerOptions = 
             return;
         }
 
-        // Provider endpoint-validation handshake (e.g. Microsoft Graph validationToken).
-        if (parseResult.Handshake) {
+        // Provider endpoint-validation handshake: permitted pre-auth ONLY for providers whose
+        // documented specification requires an unauthenticated validation token echo (Microsoft Graph),
+        // with empty notification payloads, bounded token length, and forced text/plain + no-store headers.
+        if (
+            parseResult.Handshake &&
+            PRE_AUTH_HANDSHAKE_PROVIDER_KEYS.has(providerKey) &&
+            (!parseResult.Notifications || parseResult.Notifications.length === 0)
+        ) {
+            const responseBody = parseResult.Handshake.ResponseBody;
+            if (typeof responseBody !== 'string' || responseBody.length > MAX_HANDSHAKE_TOKEN_LENGTH) {
+                res.status(400).json({ error: 'Invalid or oversized handshake validation token.' });
+                return;
+            }
             res.status(parseResult.Handshake.ResponseStatus)
-                .type(parseResult.Handshake.ResponseContentType || 'text/plain')
-                .send(parseResult.Handshake.ResponseBody);
+                .set('Cache-Control', 'no-store')
+                .type('text/plain; charset=utf-8')
+                .send(responseBody);
             return;
         }
 

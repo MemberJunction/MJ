@@ -4,6 +4,14 @@
       "Name": "Model Development Agent",
       "CategoryID": "@lookup:MJ: AI Agent Categories.Name=Research and Analysis",
       "Description": "Conversational Loop orchestrator for Predictive Studio. Collaborates with a business user to draft a strongly-typed ModelingPlanSpec through three specialist sub-agents (Goal Analyst, Data Scout, Experiment Designer). Code decides every step with an effect: it presents the plan for approval, and it builds only from a person's structured approval of that exact plan (an approved Plan request, claimed once) by dispatching the deterministic Pipeline Builder. The LLM only drafts the plan and the report text; no message is read as an approval.",
+      "Configuration": {
+        "helperPlugins": [
+          {
+            "seam": "prompt",
+            "driverClass": "PredictiveStudioPromptHelper"
+          }
+        ]
+      },
       "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
       "Status": "Active",
       "ExecutionOrder": 0,
@@ -23,7 +31,7 @@
       "MaxCostPerRun": 0.4442,
       "MaxTokensPerRun": 893480,
       "MaxIterationsPerRun": 80,
-      "MaxTimePerRun": 510,
+      "MaxTimePerRun": 900,
       "AllowMemoryWrite": false
     },
     "relatedEntities": {
@@ -73,7 +81,8 @@
             "checksum": "1cda67ebc82db05a041930b6f0f6dbf01dfb1533ead88f59ab2c7d5c31f08e78"
           },
           "deleteRecord": {
-            "delete": true
+            "delete": true,
+            "deletedAt": "2026-12-10T03:05:23.860Z"
           }
         },
         {
@@ -90,7 +99,8 @@
             "checksum": "235608c4a8b6ca93e80e2dc924015b5e92a150e482c87e59d62f6d3872501d3d"
           },
           "deleteRecord": {
-            "delete": true
+            "delete": true,
+            "deletedAt": "2026-12-10T03:05:23.867Z"
           }
         },
         {
@@ -107,7 +117,8 @@
             "checksum": "28b3f92ea6b17a0be0285abd706a4dcc7fb94749ed5a39d473ac156b1df1f37b"
           },
           "deleteRecord": {
-            "delete": true
+            "delete": true,
+            "deletedAt": "2026-12-10T03:05:23.874Z"
           }
         },
         {
@@ -124,7 +135,8 @@
             "checksum": "5f0a699166de31bd10ae41641115c67192457c539a3f8473d58803fbbc6a5161"
           },
           "deleteRecord": {
-            "delete": true
+            "delete": true,
+            "deletedAt": "2026-12-10T03:05:23.879Z"
           }
         },
         {
@@ -141,7 +153,8 @@
             "checksum": "9c73345bcf5686928dd3bd765f997e0d38b7feb983d0824b22d253bc425dd1e1"
           },
           "deleteRecord": {
-            "delete": true
+            "delete": true,
+            "deletedAt": "2026-12-10T03:05:23.888Z"
           }
         },
         {
@@ -152,6 +165,10 @@
           },
           "primaryKey": {
             "ID": "0F77ADBE-9B00-47D9-A4AD-A0A76884DD40"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:41.380Z",
+            "checksum": "35e276cda39307008b40fa02ba4d1bfdcbf4e5ce479ebefc605cdeb780a94213"
           }
         },
         {
@@ -162,6 +179,10 @@
           },
           "primaryKey": {
             "ID": "0EEC36F0-6AAD-48EA-8D77-A1FC063B4F2B"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:41.397Z",
+            "checksum": "6d84c81cced7dc17542415d94437bf24566771e16478312a9d13b0d0db5c24a9"
           }
         },
         {
@@ -172,6 +193,10 @@
           },
           "primaryKey": {
             "ID": "88AD6289-E702-47A8-89B2-0F957FF570A4"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:41.414Z",
+            "checksum": "ff345df16047e16a29d187d42367784db6ec0954deba3fe9c99c4c0b73e5fed4"
           }
         }
       ],
@@ -182,6 +207,14 @@
             "Name": "Goal Analyst",
             "CategoryID": "@lookup:MJ: AI Agent Categories.Name=Research and Analysis",
             "Description": "Predictive Studio sub-agent that turns a fuzzy business goal into a precise, measurable prediction target: the training-unit entity, the target variable, the problem type (classification/regression), the single success metric, and an optional point-in-time as-of strategy. Proposes the Prediction Unit (grain, decision date, label window, censoring rule) in TargetDefinition.Unit from the compact entity catalog. Writes only the Goal and TargetDefinition slices of the ModelingPlanSpec.",
+            "Configuration": {
+              "helperPlugins": [
+                {
+                  "seam": "prompt",
+                  "driverClass": "PredictiveStudioPromptHelper"
+                }
+              ]
+            },
             "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
             "Status": "Active",
             "ExecutionOrder": 1,
@@ -231,6 +264,10 @@
                 },
                 "primaryKey": {
                   "ID": "25C99FAC-4D65-4CDF-A599-2D8F779E0B12"
+                },
+                "sync": {
+                  "lastModified": "2026-12-10T03:04:41.665Z",
+                  "checksum": "274feba669e732ac0c0acda3220453032e9d73e176bd1691c38451cba18a7368"
                 }
               }
             ],
@@ -256,8 +293,8 @@
             "ID": "A0D87D05-4F80-44CB-A4DC-7E73E0C70EDA"
           },
           "sync": {
-            "lastModified": "2026-07-01T17:33:47.515Z",
-            "checksum": "8716ddf503f164c6c6f737e3f6f9e46b63dc6588426978c2185cd401ea52c111"
+            "lastModified": "2026-12-10T03:04:41.465Z",
+            "checksum": "93751480187095b37eaf881670d3713567e5915d833d475dde354dcdb681fd00"
           }
         },
         {
@@ -266,6 +303,14 @@
             "Name": "Data Scout",
             "CategoryID": "@lookup:MJ: AI Agent Categories.Name=Research and Analysis",
             "Description": "Predictive Studio sub-agent that decides what data feeds the model. Reads ground truth only from approved MJ: Queries (Status='Approved'), DBAutoDoc, prior-learning Agent Notes, and existing approved ML Models; proposes candidate sources and features with rationale; and aggressively flags leakage risks. Reads the compact entity catalog the orchestrator renders (fields within two hops of the target). Writes only the CandidateSources, CandidateFeatures, and LeakageNotes slices of the ModelingPlanSpec.",
+            "Configuration": {
+              "helperPlugins": [
+                {
+                  "seam": "prompt",
+                  "driverClass": "PredictiveStudioPromptHelper"
+                }
+              ]
+            },
             "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
             "Status": "Active",
             "ExecutionOrder": 2,
@@ -353,8 +398,8 @@
                   "ID": "E4626B9C-17FA-485D-A752-764C52B75EB4"
                 },
                 "sync": {
-                  "lastModified": "2026-07-01T17:33:47.660Z",
-                  "checksum": "213cb6ccb60ecb5130a3051d2a45af5efbb9635d897b081298d0347f6cd1ee1f"
+                  "lastModified": "2026-12-04T20:19:25.999Z",
+                  "checksum": "9fbdaf3ff87d4b3c6efe6969029f3fb33131e72c546ed5a1b8d5a001542e7f47"
                 }
               },
               {
@@ -446,8 +491,8 @@
             "ID": "A053D1CB-B7DE-4094-ADE1-ABC3A13CCD7B"
           },
           "sync": {
-            "lastModified": "2026-07-01T17:33:47.540Z",
-            "checksum": "37851701a2817810557a8560cd437e9060ef914bad87c6200e4c4efe26acd911"
+            "lastModified": "2026-12-10T03:04:41.502Z",
+            "checksum": "dad1a05fb86f74455c0faab685cdbcb64cca0fa2da569b64f33108f7b9e45b46"
           }
         },
         {
@@ -456,6 +501,14 @@
             "Name": "Experiment Designer",
             "CategoryID": "@lookup:MJ: AI Agent Categories.Name=Research and Analysis",
             "Description": "Predictive Studio sub-agent that turns the target and candidate data into a ranked, justified set of experiments (features × algorithms × hyperparameters, each with rationale and priority), a sound validation strategy with a locked holdout, and a responsible compute budget. Never includes a feature the Data Scout marked exclude. Writes only the ProposedExperiments, ValidationStrategy, and ProposedBudget slices of the ModelingPlanSpec.",
+            "Configuration": {
+              "helperPlugins": [
+                {
+                  "seam": "prompt",
+                  "driverClass": "PredictiveStudioPromptHelper"
+                }
+              ]
+            },
             "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
             "Status": "Active",
             "ExecutionOrder": 3,
@@ -503,8 +556,8 @@
             "ID": "58A39329-BA57-4F1B-A93A-65596E552C1C"
           },
           "sync": {
-            "lastModified": "2026-07-01T17:33:47.560Z",
-            "checksum": "5ff947d921704866d0a4cdc44cfd962916a64a24655d8236dde54b8808a28f3d"
+            "lastModified": "2026-12-10T03:04:41.554Z",
+            "checksum": "8ae2ec5184132422ca75031bb99b2946144a01ecdf49188d8bc004bdcec53023"
           }
         },
         {
@@ -551,8 +604,8 @@
             "ID": "3EF80176-DEEF-492B-97BF-B889DD404B64"
           },
           "sync": {
-            "lastModified": "2026-11-10T23:41:45.217Z",
-            "checksum": "81a47618733b412be15f5f36a348e4676954aa8c9c18bc2326517aa25775a8f9"
+            "lastModified": "2026-12-04T20:19:25.528Z",
+            "checksum": "cd9c4b8edc6b269b4c0745789330558786ce0ba21ce55b94fde6b2811dc5811c"
           }
         }
       ]
@@ -561,8 +614,8 @@
       "ID": "12F06453-2DAE-402A-91EE-ED851C4739D6"
     },
     "sync": {
-      "lastModified": "2026-10-28T00:36:02.605Z",
-      "checksum": "0217d3c2dd1ca46adc86c721344b5f92dc4a1ca45e161eef666db8186a992d19"
+      "lastModified": "2026-12-10T03:04:41.342Z",
+      "checksum": "451bb9989b477e4ea6066f4ea94f65e03571c7c1f9afa9c4ca5134977352bc21"
     }
   }
 ]

@@ -45,19 +45,26 @@ import {
     type SupportComplianceReadScope,
 } from './ConversationSupportAuditHelper';
 import {
+    CanBypassConversationReadHooks,
     ClassifyConversationEntity,
+    ClearConversationOriginalFields,
     CONVERSATION_DIRECT_CHILD_ENTITIES,
     CONVERSATION_DETAIL_CHILD_ENTITIES,
     CONVERSATION_FAMILY_ENTITIES,
     CONVERSATION_READ_PROTECTED_ENTITIES,
+    CONVERSATION_SUBSUMED_READ_RLS_FILTER_IDS,
     FilterReadableConversationChildren,
+    GetConversationOriginalFields,
     GetPendingSplitAnchoredCount,
+    IsConversationNativeRlsBypassed,
     IsConversationProtectedEntity,
     IsConversationSqlScopedExact,
     IsInternalConversationSecurityQuery,
+    MarkConversationNativeRlsBypassed,
     MarkConversationSqlScopedExact,
     MarkInternalConversationSecurityQuery,
     ReadGenericRowField,
+    SetConversationOriginalFields,
     SetPendingSplitAnchoredCount,
     StripSyntheticGenericFields,
     type ConversationEntityKind,
@@ -81,7 +88,6 @@ export {
 
 /** `MJ: Resource Types.ID` for `MJ: Projects` (conversation folders). */
 const PROJECTS_RESOURCE_TYPE_ID = '88D0DF27-AF8F-43AC-9EC4-2AC314F49355';
-const ORIGINAL_FIELDS_SYMBOL = Symbol.for('__MJ_ORIGINAL_CONVERSATION_FIELDS_BY_PARAMS__');
 const COUNT_ONLY_CONVERTED_SYMBOL = Symbol.for('__MJ_COUNT_ONLY_CONVERTED_CONVERSATION_PARAMS__');
 const IN_CLAUSE_CHUNK = 100;
 
@@ -132,12 +138,133 @@ function markCountOnlyConverted(params: RunViewParams): void {
     (params as unknown as Record<symbol, boolean>)[COUNT_ONLY_CONVERTED_SYMBOL] = true;
 }
 
-function getOriginalFields(params: RunViewParams): string[] | undefined {
-    return (params as unknown as Record<symbol, string[] | undefined>)[ORIGINAL_FIELDS_SYMBOL];
+const NATIVE_BYPASS_FAMILY_FLS_FIELDS: readonly string[] = [
+    'AnchorType',
+    'LinkedEntityID',
+    'AnchorKey',
+    'AnchorMetadata',
+];
+
+function requiredNativeBypassFields(entityName: string, requestedFields: readonly string[]): readonly string[] {
+    const entityLower = entityName.trim().toLowerCase();
+    if (
+        entityLower === 'mj: conversations' ||
+        entityLower === 'mj: comments' ||
+        entityLower === 'mj: field suggestions'
+    ) {
+        const requestedLower = new Set(requestedFields.map((f) => f.trim().toLowerCase()));
+        const needsParentRedaction = requestedLower.has('parent') || requestedLower.has('rootparentid');
+        return needsParentRedaction
+            ? [...NATIVE_BYPASS_FAMILY_FLS_FIELDS, 'ID', 'ParentID', 'RootParentID']
+            : NATIVE_BYPASS_FAMILY_FLS_FIELDS;
+    }
+    if (entityLower === 'mj: conversation details') {
+        return ['ID', 'ConversationID'];
+    }
+    return [];
 }
 
-function setOriginalFields(params: RunViewParams, fields: string[]): void {
-    (params as unknown as Record<symbol, string[]>)[ORIGINAL_FIELDS_SYMBOL] = fields;
+function prepareNativeRlsBypassedParams(
+    params: RunViewParams,
+    entityName: string
+): RunViewParams {
+    let nextParams: RunViewParams = params;
+    let originalFieldsToKeep: string[] | undefined;
+
+    if (params.ResultType !== 'count_only' && Array.isArray(params.Fields) && params.Fields.length > 0) {
+        const needed = requiredNativeBypassFields(entityName, params.Fields);
+        if (needed.length > 0) {
+            const existingLower = new Set(params.Fields.map((f) => f.trim().toLowerCase()));
+            const missing = needed.filter((f) => !existingLower.has(f.toLowerCase()));
+            if (missing.length > 0) {
+                originalFieldsToKeep = [...params.Fields];
+                nextParams = {
+                    ...params,
+                    Fields: [...params.Fields, ...missing],
+                };
+            }
+        }
+    }
+
+    const scoped = AttachServerSecurityPredicate(nextParams, '1 = 1', {
+        SubsumesRoleFilter: true,
+        SubsumedRoleFilterIDs: CONVERSATION_SUBSUMED_READ_RLS_FILTER_IDS,
+    });
+    if (originalFieldsToKeep) {
+        SetConversationOriginalFields(scoped, originalFieldsToKeep);
+    }
+    MarkConversationSqlScopedExact(scoped);
+    MarkConversationNativeRlsBypassed(scoped);
+    return scoped;
+}
+
+async function applyNativeBypassParentRedaction(
+    results: RunViewResult,
+    provider: IMetadataProvider,
+    contextUser: UserInfo
+): Promise<RunViewResult> {
+    if (!Array.isArray(results.Results) || results.Results.length === 0) {
+        return results;
+    }
+    const rawRows = results.Results as ConversationReadRow[];
+    const pairs: Array<{ row: ConversationReadRow; candidate: ConversationSecurityRow }> = [];
+    const candidateById = new Map<string, ConversationSecurityRow>();
+    const readableIds = new Set<string>();
+    let hasExternalParentRef = false;
+
+    for (const row of rawRows) {
+        const parsed = toConversationSecurityRow(row);
+        if (!parsed) {
+            continue;
+        }
+        if (parsed.ID && IsValidUUID(parsed.ID)) {
+            const norm = NormalizeUUID(parsed.ID);
+            readableIds.add(norm);
+            candidateById.set(norm, parsed);
+        }
+        if (
+            parsed.ParentID ||
+            (parsed.RootParentID && (!parsed.ID || !UUIDsEqual(parsed.RootParentID, parsed.ID)))
+        ) {
+            hasExternalParentRef = true;
+        }
+        pairs.push({ row, candidate: parsed });
+    }
+
+    if (!hasExternalParentRef) {
+        return results;
+    }
+
+    const ancestorIdsToVerify = collectReferencedAncestorIds(pairs, readableIds);
+    if (ancestorIdsToVerify.length === 0) {
+        return results;
+    }
+
+    const readableAncestors = await resolveReadableAncestorIds(
+        provider,
+        contextUser,
+        ancestorIdsToVerify,
+        candidateById,
+        readableIds
+    );
+
+    let anyRedacted = false;
+    const redactedRows: ConversationReadRow[] = [];
+    for (const { row, candidate } of pairs) {
+        const { Row: nextRow, Redacted } = redactUnreadableParentFields(row, candidate, readableAncestors);
+        if (Redacted) {
+            anyRedacted = true;
+        }
+        redactedRows.push(nextRow);
+    }
+    if (!anyRedacted) {
+        return results;
+    }
+    return {
+        ...results,
+        Results: redactedRows,
+        RowCount: redactedRows.length,
+    };
 }
 
 function resolveProvider(contextUser: UserInfo | undefined, explicitProvider?: IMetadataProvider): IMetadataProvider | null {
@@ -782,26 +909,6 @@ function requiredFieldsForKind(kind: ConversationEntityKind): readonly string[] 
     return [];
 }
 
-/**
- * Exact set of built-in `MJ: Row Level Security Filters.ID` UUIDs semantically subsumed by
- * `ConversationPreRunViewHook`'s exact readable-set predicate. Only these built-in conversation
- * Read filters may be skipped at the app layer when native database RLS enforcement is positively
- * verified healthy; any custom role with its own (possibly narrower) `ReadRLSFilterID` is NOT in
- * this list and always retains app-layer role-filter enforcement.
- */
-export const CONVERSATION_SUBSUMED_READ_RLS_FILTER_IDS: readonly string[] = [
-    '3B30EC22-0E54-45F1-9F3A-A6B7100662A4', // UI: Accessible Conversations
-    '1C886D5B-8C31-4B31-B428-5DCC1DE9463A', // UI: Accessible Conversation Children
-    '4F736A20-451F-4A2C-B8CE-56EDC63DDBA3', // UI: Accessible Conversation Detail Children
-    '40F10EAB-11C2-4BEB-9D38-C5C8E1F7C816', // UI: Accessible Conversation Detail Ratings
-    '660E87E4-3ABE-4EE9-98D1-59BF630D3149', // Feedback Reviewer: Rated Conversations
-    '2CA99705-B7DE-411F-BEE7-B8DD7D68C085', // Feedback Reviewer: Rated Conversation Details
-    'BD7674B5-B7F7-4AB6-B171-E1C824C66C48', // Support Compliance: Scoped Conversations
-    '69C8C429-4714-4028-8819-124F903D2393', // Support Compliance: Scoped Conversation Children
-    'E24A5EA9-74B7-41C0-8222-6617EAA6658D', // Support Compliance: Scoped Conversation Detail Children
-    '6D3FE98D-CF5C-4800-9192-877E3C4C5EEE', // Support Compliance: Scoped Conversation Detail Ratings
-];
-
 const CONVERSATION_EXACT_PREDICATE_OPTIONS = {
     SubsumesRoleFilter: true,
     SubsumedRoleFilterIDs: CONVERSATION_SUBSUMED_READ_RLS_FILTER_IDS,
@@ -838,6 +945,13 @@ export const ConversationPreRunViewHook: PreRunViewHook = async (
     const kind = entityName ? ClassifyConversationEntity(resolvedProvider, entityName) : 'none';
     if (kind === 'none') {
         return params;
+    }
+
+    if (
+        !UserHasSupportComplianceRole(contextUser) &&
+        CanBypassConversationReadHooks(resolvedProvider, entityName, contextUser, kind)
+    ) {
+        return prepareNativeRlsBypassedParams(params, entityName);
     }
 
     const predicate = await BuildConversationReadableSqlPredicate(
@@ -944,7 +1058,7 @@ export const ConversationPreRunViewHook: PreRunViewHook = async (
         }
     }
     if (originalFieldsToKeep) {
-        setOriginalFields(scoped, originalFieldsToKeep);
+        SetConversationOriginalFields(scoped, originalFieldsToKeep);
     }
     if (predicate.IsExact) {
         MarkConversationSqlScopedExact(scoped);
@@ -987,6 +1101,30 @@ export const ConversationPostRunViewHook: PostRunViewHook = async (
         resolveTargetEntityNameSync(params);
     const kind = entityName ? ClassifyConversationEntity(resolvedProvider, entityName) : 'none';
     if (kind === 'none') {
+        return results;
+    }
+
+    if (
+        IsConversationNativeRlsBypassed(params) &&
+        !UserHasSupportComplianceRole(contextUser) &&
+        CanBypassConversationReadHooks(resolvedProvider, entityName, contextUser, kind)
+    ) {
+        if (kind === 'family') {
+            return await applyNativeBypassParentRedaction(results, resolvedProvider, contextUser);
+        }
+        const entityLower = entityName.trim().toLowerCase();
+        if (entityLower !== 'mj: conversation details') {
+            const origFields = GetConversationOriginalFields(params);
+            if (origFields) {
+                ClearConversationOriginalFields(params);
+                if (Array.isArray(results.Results)) {
+                    const stripped = (results.Results as ConversationReadRow[]).map((r) =>
+                        StripSyntheticGenericFields(r, origFields)
+                    );
+                    return { ...results, Results: stripped, RowCount: stripped.length };
+                }
+            }
+        }
         return results;
     }
 
@@ -1061,10 +1199,11 @@ export const ConversationPostRunViewHook: PostRunViewHook = async (
 
         // Feedback Reviewer (D4): granted read access to all ConversationDetailRating rows
         if (isFeedbackReviewer && entityLower === 'mj: conversation detail ratings') {
-            const origFields = getOriginalFields(params);
+            const origFields = GetConversationOriginalFields(params);
             if (!origFields) {
                 return results;
             }
+            ClearConversationOriginalFields(params);
             const stripped = (results.Results as ConversationReadRow[]).map((r) =>
                 StripSyntheticGenericFields(r, origFields)
             );
@@ -1083,6 +1222,10 @@ export const ConversationPostRunViewHook: PostRunViewHook = async (
                 : undefined;
 
         let childSupportAuditRecorded = false;
+        const originalChildFields = kind !== 'family' ? GetConversationOriginalFields(params) : undefined;
+        if (originalChildFields) {
+            ClearConversationOriginalFields(params);
+        }
         const filtered =
             kind === 'family'
                 ? await filterReadableConversations(
@@ -1100,7 +1243,7 @@ export const ConversationPostRunViewHook: PostRunViewHook = async (
                       contextUser,
                       entityName,
                       kind,
-                      getOriginalFields(params),
+                      originalChildFields,
                       async (conversationIds) => {
                           const parentRows = await HydrateConversationRows(resolvedProvider, contextUser, conversationIds);
                           const parentList = [...parentRows.values()];
@@ -1246,7 +1389,10 @@ async function filterReadableConversations(
         supportScope,
         isDirectConversationsEntity
     );
-    const originalFields = getOriginalFields(params);
+    const originalFields = GetConversationOriginalFields(params);
+    if (originalFields) {
+        ClearConversationOriginalFields(params);
+    }
     const candidateById = new Map<string, ConversationSecurityRow>();
     for (const c of candidates) {
         if (c.ID) {

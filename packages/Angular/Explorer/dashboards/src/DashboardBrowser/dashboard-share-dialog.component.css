@@ -221,7 +221,7 @@
 .share-badge-new {
     padding: 2px 6px;
     background: var(--mj-status-success);
-    color: var(--mj-text-inverse);
+    color: var(--mj-status-on-success);
     font-size: 10px;
     font-weight: 600;
     border-radius: 4px;
@@ -420,4 +420,37 @@
     margin: 0 -20px;
     padding: 10px 20px;
     border-radius: 0;
+}
+
+@media (max-width: 768px) {
+    .share-section {
+        padding: var(--mj-space-3) var(--mj-space-4);
+    }
+
+    .share-search-box {
+        min-width: 0;
+        max-width: 100%;
+        box-sizing: border-box;
+    }
+
+    .share-search-box input {
+        min-width: 0;
+        width: 100%;
+    }
+
+    .share-person {
+        flex-wrap: wrap;
+        gap: var(--mj-space-2);
+    }
+
+    .share-footer {
+        flex-wrap: wrap;
+        gap: var(--mj-space-2);
+        padding: var(--mj-space-3) var(--mj-space-4);
+    }
+
+    .share-footer-actions {
+        width: 100%;
+        justify-content: flex-end;
+    }
 }

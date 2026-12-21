@@ -90,4 +90,26 @@ describe('ViewTypeSwitcherComponent (DOM)', () => {
     expect(out).toEqual<ViewTypeSelectedEvent[]>([{ viewTypeId: 'id-cards', driverClass: 'CardsViewType' }]);
     expect(query(f, '.view-type-dropdown-menu')).toBeNull();
   });
+
+  it('closes the fixed overlay menu on Escape and outside document click', async () => {
+    const f = await render(ROWS);
+    (query(f, '.view-type-dropdown-trigger') as HTMLElement).click();
+    f.detectChanges(false);
+    expect(query(f, '.view-type-dropdown-menu')).not.toBeNull();
+
+    f.componentInstance.OnEscapeKey();
+    f.detectChanges(false);
+    expect(query(f, '.view-type-dropdown-menu')).toBeNull();
+
+    (query(f, '.view-type-dropdown-trigger') as HTMLElement).click();
+    f.detectChanges(false);
+    expect(query(f, '.view-type-dropdown-menu')).not.toBeNull();
+
+    const outside = document.createElement('div');
+    document.body.appendChild(outside);
+    f.componentInstance.OnDocumentClick({ target: outside } as unknown as MouseEvent);
+    f.detectChanges(false);
+    expect(query(f, '.view-type-dropdown-menu')).toBeNull();
+    outside.remove();
+  });
 });

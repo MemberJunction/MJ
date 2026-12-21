@@ -53,6 +53,8 @@ export interface HealthcheckRLSEnforcementStatus {
   status: 'degraded' | 'misconfigured';
   // case-violation-ok-legacy-back-compat: /healthcheck wire format
   mode: 'off' | 'sensitive' | 'all';
+  // case-violation-ok-legacy-back-compat: /healthcheck wire format
+  grantDriftDetected?: boolean;
 }
 
 export interface HealthcheckPayload {
@@ -174,4 +176,16 @@ export function BuildHealthcheckPayload(
     payload.rlsEnforcement = rlsStatus;
   }
   return payload;
+}
+
+let recordAccessGrantDriftReader: (() => boolean) | null = null;
+
+/** Registers a synchronous reader called by `/healthcheck` to report startup/runtime grant drift without pulling heavy entity-server imports into core routing. */
+export function RegisterRecordAccessGrantDriftReader(reader: (() => boolean) | null): void {
+  recordAccessGrantDriftReader = reader;
+}
+
+/** Returns `true` when the active RecordAccess grant drift probe reports missing, orphaned, or stale rows. */
+export function HasRecordAccessGrantDrift(): boolean {
+  return recordAccessGrantDriftReader ? recordAccessGrantDriftReader() : false;
 }

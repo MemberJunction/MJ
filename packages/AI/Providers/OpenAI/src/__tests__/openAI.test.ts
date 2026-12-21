@@ -943,4 +943,66 @@ describe('OpenAILLM — native tool calling', () => {
             expect(result.data.choices[0].finish_reason).toBe('stop');
         });
     });
+
+    describe('SupportsResponseFormatWithTools', () => {
+        class GatewayWithoutFormatWithTools extends OpenAILLM {
+            protected override get SupportsResponseFormatWithTools(): boolean {
+                return false;
+            }
+        }
+
+        it('keeps response_format alongside tools on standard OpenAILLM', async () => {
+            await run({ messages: [{ role: ChatMessageRole.user, content: 'x' }], responseFormat: 'JSON', tools: [WEATHER_TOOL] });
+
+            expect(sentRequest().response_format).toEqual({ type: 'json_object' });
+            expect(sentRequest().tools).toBeDefined();
+        });
+
+        it('drops JSON and ModelSpecific response_format when a subclass sets SupportsResponseFormatWithTools=false', async () => {
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+            const gateway = new GatewayWithoutFormatWithTools('test-key');
+            const gatewayCreate = mockCreate;
+            gatewayCreate.mockClear();
+
+            const callNonStreaming = (gateway as unknown as Record<string, (p: unknown) => Promise<unknown>>)['nonStreamingChatCompletion'].bind(gateway);
+            await callNonStreaming({
+                model: 'google/gemini-4-hydrogen',
+                messages: [{ role: ChatMessageRole.user, content: 'x' }],
+                responseFormat: 'JSON',
+                tools: [WEATHER_TOOL]
+            });
+            expect((gatewayCreate.mock.calls[0][0] as Record<string, unknown>).response_format).toBeUndefined();
+            expect((gatewayCreate.mock.calls[0][0] as Record<string, unknown>).tools).toBeDefined();
+
+            await callNonStreaming({
+                model: 'google/gemini-4-hydrogen',
+                messages: [{ role: ChatMessageRole.user, content: 'x' }],
+                responseFormat: 'ModelSpecific',
+                modelSpecificResponseFormat: { type: 'json_schema' },
+                tools: [WEATHER_TOOL]
+            });
+            expect((gatewayCreate.mock.calls[1][0] as Record<string, unknown>).response_format).toBeUndefined();
+
+            // Without tools, response_format still goes through.
+            await callNonStreaming({
+                model: 'google/gemini-4-hydrogen',
+                messages: [{ role: ChatMessageRole.user, content: 'x' }],
+                responseFormat: 'JSON'
+            });
+            expect((gatewayCreate.mock.calls[2][0] as Record<string, unknown>).response_format).toEqual({ type: 'json_object' });
+
+            // Streaming path respects the same guard.
+            const callStream = (gateway as unknown as Record<string, (p: unknown) => Promise<unknown>>)['createStreamingRequest'].bind(gateway);
+            await callStream({
+                model: 'google/gemini-4-hydrogen',
+                messages: [{ role: ChatMessageRole.user, content: 'x' }],
+                responseFormat: 'JSON',
+                tools: [WEATHER_TOOL]
+            });
+            expect((gatewayCreate.mock.calls[3][0] as Record<string, unknown>).response_format).toBeUndefined();
+
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining('response_format'));
+            warn.mockRestore();
+        });
+    });
 });

@@ -18,13 +18,14 @@ import {
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import {
-    EscapeSQLString,
     IsValidUUID,
     NormalizeUUID,
     RegisterClass,
     UUIDsEqual
 } from '@memberjunction/global';
 import {
+    ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS,
+    BuildArtifactChildNativeRlsBypassGate,
     BuildSqlArtifactVersionIdReadablePredicateAsync,
     ChunkUuidList,
     EmptyPostRunViewResult,
@@ -49,6 +50,9 @@ const GLOBAL_KEY_INTERNAL_PARAMS = '__MJ_INTERNAL_ARTIFACT_VERSION_ATTRIBUTE_PAR
 const GLOBAL_KEY_SQL_SCOPED_PARAMS = '__MJ_SQL_SCOPED_ARTIFACT_VERSION_ATTRIBUTE_PARAMS__';
 const GLOBAL_KEY_ORIGINAL_FIELDS = '__MJ_ORIGINAL_ARTIFACT_VERSION_ATTRIBUTE_FIELDS_BY_PARAMS__';
 const IN_CLAUSE_CHUNK = 100;
+const VERSION_ATTRIBUTE_NATIVE_RLS_BYPASS_GATE = BuildArtifactChildNativeRlsBypassGate(
+    ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS.ARTIFACT_VERSION_ATTRIBUTES
+);
 
 interface VersionAttributeRowProjection {
     ID?: string;
@@ -91,10 +95,10 @@ async function batchHydrateVersionIdsByAttributeIds(
     const internalParams = GetGlobalWeakSet(GLOBAL_KEY_INTERNAL_PARAMS);
 
     for (const chunk of ChunkUuidList(validIds, IN_CLAUSE_CHUNK)) {
-        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
         const lookupParams: RunViewParams = {
             EntityName: ENTITY_NAME,
-            ExtraFilter: `ID IN (${inList})`,
+            ExtraFilter: 'ID IN (@ids)',
+            Parameters: { ids: chunk },
             Fields: ['ID', 'ArtifactVersionID'],
             SkipTotalRowCount: true,
             ResultType: 'simple'
@@ -129,10 +133,10 @@ async function batchResolveArtifactIdsByVersionIds(
     const rv = RunView.FromMetadataProvider(provider);
 
     for (const chunk of ChunkUuidList(validIds, IN_CLAUSE_CHUNK)) {
-        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
         const lookupParams: RunViewParams = {
             EntityName: 'MJ: Artifact Versions',
-            ExtraFilter: `ID IN (${inList})`,
+            ExtraFilter: 'ID IN (@ids)',
+            Parameters: { ids: chunk },
             Fields: ['ID', 'ArtifactID'],
             SkipTotalRowCount: true,
             ResultType: 'simple'
@@ -177,7 +181,8 @@ export const ArtifactVersionAttributePreRunViewHook: PreRunViewHook = async (
                     prov,
                     user,
                     { precomputedCollectionCache: collectionCache }
-                )
+                ),
+            NativeRlsBypassGate: VERSION_ATTRIBUTE_NATIVE_RLS_BYPASS_GATE
         },
         contextUser,
         provider
@@ -198,7 +203,8 @@ export const ArtifactVersionAttributePostRunViewHook: PostRunViewHook = async (
         GetGlobalWeakSet(GLOBAL_KEY_INTERNAL_PARAMS),
         GetGlobalOriginalFieldsMap(GLOBAL_KEY_ORIGINAL_FIELDS),
         contextUser,
-        provider
+        provider,
+        VERSION_ATTRIBUTE_NATIVE_RLS_BYPASS_GATE
     );
     if (bypass) {
         sqlScopedSet.delete(params);

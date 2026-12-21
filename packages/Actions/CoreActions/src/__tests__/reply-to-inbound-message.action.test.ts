@@ -7,10 +7,13 @@ import {
     COMMUNICATION_BASE_MESSAGE_TYPE_IDS,
     type NormalizedCommunicationChannelMode,
 } from '@memberjunction/ai-core-plus';
+import { BuildInboundLogIngressAttestation } from '@memberjunction/communication-engine';
 
 const {
     PROVIDER_ID,
     PROVIDER_MSG_TYPE_ID,
+    EMAIL_PROVIDER_ID,
+    EMAIL_PROVIDER_MSG_TYPE_ID,
     runViewMock,
     getEntityObjectMock,
     resolvePolicyMock,
@@ -21,6 +24,8 @@ const {
 } = vi.hoisted(() => ({
     PROVIDER_ID: '33333333-3333-4333-8333-333333333333',
     PROVIDER_MSG_TYPE_ID: '44444444-4444-4444-8444-444444444444',
+    EMAIL_PROVIDER_ID: '33333333-3333-4333-8333-333333333334',
+    EMAIL_PROVIDER_MSG_TYPE_ID: '44444444-4444-4444-8444-444444444445',
     runViewMock: vi.fn(),
     getEntityObjectMock: vi.fn(),
     resolvePolicyMock: vi.fn(),
@@ -92,6 +97,17 @@ vi.mock('@memberjunction/communication-engine', async () => {
                             },
                         ],
                     },
+                    {
+                        ID: EMAIL_PROVIDER_ID,
+                        Name: 'SendGrid',
+                        MessageTypes: [
+                            {
+                                ID: EMAIL_PROVIDER_MSG_TYPE_ID,
+                                Name: 'Email',
+                                CommunicationBaseMessageTypeID: COMMUNICATION_BASE_MESSAGE_TYPE_IDS.EMAIL,
+                            },
+                        ],
+                    },
                 ],
                 SendSingleMessage: sendSingleMessageMock,
             },
@@ -124,21 +140,57 @@ function makeActionParams(extra: ActionParam[]): RunActionParams {
     };
 }
 
-function setupInboundLog(overrides?: Partial<{ Direction: string; From: string; To: string }>) {
+function setupInboundLog(
+    overrides?: Partial<{
+        Direction: string;
+        Channel: 'SMS' | 'Email';
+        From: string;
+        To: string;
+        Subject: string | null;
+        ProviderMessageID: string | null;
+        SenderAuthVerified: boolean;
+        IncludeIngressAttestation: boolean;
+    }>
+) {
+    const channel = overrides?.Channel ?? 'SMS';
+    const providerId = channel === 'Email' ? EMAIL_PROVIDER_ID : PROVIDER_ID;
+    const providerMsgTypeId = channel === 'Email' ? EMAIL_PROVIDER_MSG_TYPE_ID : PROVIDER_MSG_TYPE_ID;
+    const fromAddr = overrides?.From ?? (channel === 'Email' ? 'alice@company.com' : '+15559876543');
+    const toAddr = overrides?.To ?? (channel === 'Email' ? 'alice-cos@company.com' : '+15551230000');
+    const providerMessageId = overrides?.ProviderMessageID !== undefined ? overrides.ProviderMessageID : 'SM-INGRESS-001';
+    const includeAttestation = overrides?.IncludeIngressAttestation ?? true;
+    const senderAuthVerified = overrides?.SenderAuthVerified ?? false;
+
     const createdRequests: Array<Record<string, unknown>> = [];
     getEntityObjectMock.mockImplementation(async (entityName: string) => {
         if (entityName === 'MJ: Communication Logs') {
             return {
                 ID: LOG_ID,
                 Direction: overrides?.Direction ?? 'Receiving',
-                CommunicationProviderID: PROVIDER_ID,
-                CommunicationProviderMessageTypeID: PROVIDER_MSG_TYPE_ID,
+                CommunicationProviderID: providerId,
+                CommunicationProviderMessageTypeID: providerMsgTypeId,
+                ProviderMessageID: providerMessageId,
+                ComplianceDecision:
+                    includeAttestation && providerMessageId
+                        ? JSON.stringify(
+                              BuildInboundLogIngressAttestation({
+                                  Channel: channel,
+                                  ProviderKey: channel === 'Email' ? 'sendgrid' : 'twilio',
+                                  CommunicationProviderID: providerId,
+                                  ProviderMessageID: providerMessageId,
+                                  FromNormalized: fromAddr,
+                                  ToNormalized: toAddr,
+                                  SenderAuthVerified: senderAuthVerified,
+                                  RecordedAtISO: '2026-12-06T12:00:00.000Z',
+                              })
+                          )
+                        : null,
                 MessageContent: JSON.stringify({
-                    Channel: 'SMS',
-                    ProviderKey: 'twilio',
-                    From: overrides?.From ?? '+15559876543',
-                    To: overrides?.To ?? '+15551230000',
-                    Subject: null,
+                    Channel: channel,
+                    ProviderKey: channel === 'Email' ? 'sendgrid' : 'twilio',
+                    From: fromAddr,
+                    To: toAddr,
+                    Subject: overrides?.Subject ?? null,
                     Body: 'Can we move the 3pm?',
                 }),
                 Load: vi.fn(async () => true),
@@ -160,7 +212,14 @@ function setupInboundLog(overrides?: Partial<{ Direction: string; From: string; 
     return createdRequests;
 }
 
-function setupAuthorizedIdentity(ownerUserId: string | null = USER_ID) {
+function setupAuthorizedIdentity(
+    ownerUserId: string | null = USER_ID,
+    opts?: {
+        channel?: 'SMS' | 'Email';
+        verifiedSenderUserId?: string | null;
+    }
+) {
+    const channel = opts?.channel ?? 'SMS';
     runViewMock.mockImplementation(async (params: { EntityName: string }) => {
         if (params.EntityName === 'MJ: AI Bridge Agent Identities') {
             return {
@@ -170,10 +229,28 @@ function setupAuthorizedIdentity(ownerUserId: string | null = USER_ID) {
                         ID: 'id-1',
                         AgentID: AGENT_ID,
                         UserID: ownerUserId,
-                        IdentityType: 'PhoneNumber',
-                        IdentityValue: '+15551230000',
+                        IdentityType: channel === 'Email' ? 'Email' : 'PhoneNumber',
+                        IdentityValue: channel === 'Email' ? 'alice-cos@company.com' : '+15551230000',
                         IsActive: true,
                         Configuration: null,
+                    },
+                ],
+            };
+        }
+        if (params.EntityName === 'MJ: Communication Endpoints' && opts?.verifiedSenderUserId) {
+            return {
+                Success: true,
+                Results: [{ ID: 'ep-verified-1' }],
+            };
+        }
+        if (params.EntityName === 'MJ: Communication Endpoint Principals' && opts?.verifiedSenderUserId) {
+            return {
+                Success: true,
+                Results: [
+                    {
+                        ID: 'princ-verified-1',
+                        RecordID: `ID|${opts.verifiedSenderUserId}`,
+                        IsVerified: true,
                     },
                 ],
             };
@@ -405,9 +482,9 @@ describe('ReplyToInboundMessageAction (Wave 5 §6.3)', () => {
         expect(sendSingleMessageMock).toHaveBeenCalledTimes(1);
     });
 
-    it('sends directly when Mode is Reply Autonomous and recipient is not suppressed', async () => {
-        setupInboundLog();
-        setupAuthorizedIdentity();
+    it('sends directly when Mode is Reply Autonomous for a verified owner sender and recipient is not suppressed', async () => {
+        setupInboundLog({ Direction: 'Receiving', Channel: 'SMS', From: '+15559876543', To: '+15551230000' });
+        setupAuthorizedIdentity(USER_ID, { channel: 'SMS', verifiedSenderUserId: USER_ID });
         setChannelMode('Reply Autonomous');
 
         const res = await action.Run(
@@ -420,5 +497,303 @@ describe('ReplyToInboundMessageAction (Wave 5 §6.3)', () => {
         expect(res.Success).toBe(true);
         expect(res.ResultCode).toBe('SUCCESS');
         expect(sendSingleMessageMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses Reply Autonomous for unverified external SMS sender and unverified Email sender with zero outbound sends, while allowing verified Email owner', async () => {
+        // 1. Unknown SMS sender with Reply Autonomous enabled -> ZERO outbound messages
+        setupInboundLog({ Direction: 'Receiving', Channel: 'SMS', From: '+15550009999', To: '+15551230000' });
+        setupAuthorizedIdentity(USER_ID, { channel: 'SMS', verifiedSenderUserId: null });
+        setChannelMode('Reply Autonomous');
+
+        const smsRes = await action.Run(
+            makeActionParams([
+                { Name: 'CommunicationLogID', Type: 'Input', Value: LOG_ID },
+                { Name: 'Body', Type: 'Input', Value: 'Automated reply attempt' },
+            ])
+        );
+
+        expect(smsRes.Success).toBe(false);
+        expect(smsRes.ResultCode).toBe('UNTRUSTED_SENDER_REPLY_BLOCKED');
+        expect(sendSingleMessageMock).not.toHaveBeenCalled();
+
+        // 2. Unverified external Email sender (or lacking SPF/DKIM/DMARC auth) with Reply Autonomous -> ZERO outbound messages
+        setupInboundLog({
+            Direction: 'Receiving',
+            Channel: 'Email',
+            From: 'stranger@external.example',
+            To: 'alice-cos@company.com',
+            Subject: 'Hello',
+            SenderAuthVerified: false,
+        });
+        setupAuthorizedIdentity(USER_ID, { channel: 'Email', verifiedSenderUserId: null });
+        setChannelMode('Reply Autonomous');
+
+        const emailBlockedRes = await action.Run(
+            makeActionParams([
+                { Name: 'CommunicationLogID', Type: 'Input', Value: LOG_ID },
+                { Name: 'Body', Type: 'Input', Value: 'Automated email reply attempt' },
+            ])
+        );
+
+        expect(emailBlockedRes.Success).toBe(false);
+        expect(emailBlockedRes.ResultCode).toBe('UNTRUSTED_SENDER_REPLY_BLOCKED');
+        expect(sendSingleMessageMock).not.toHaveBeenCalled();
+
+        // 3. Positive control: Authenticated verified owner Email with Reply Autonomous -> SUCCEEDS
+        setupInboundLog({
+            Direction: 'Receiving',
+            Channel: 'Email',
+            From: 'alice@company.com',
+            To: 'alice-cos@company.com',
+            Subject: 'Status check',
+            SenderAuthVerified: true,
+        });
+        setupAuthorizedIdentity(USER_ID, { channel: 'Email', verifiedSenderUserId: USER_ID });
+        setChannelMode('Reply Autonomous');
+
+        const emailOkRes = await action.Run(
+            makeActionParams([
+                { Name: 'CommunicationLogID', Type: 'Input', Value: LOG_ID },
+                { Name: 'Body', Type: 'Input', Value: 'All set!' },
+            ])
+        );
+
+        expect(emailOkRes.Success).toBe(true);
+        expect(emailOkRes.ResultCode).toBe('SUCCESS');
+        expect(sendSingleMessageMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses Reply To Inbound Message when run context is marked UntrustedExternalSender even in Reply Autonomous', async () => {
+        setupInboundLog({ Direction: 'Receiving', Channel: 'SMS', From: '+15559876543', To: '+15551230000' });
+        setupAuthorizedIdentity(USER_ID, { channel: 'SMS', verifiedSenderUserId: USER_ID });
+        setChannelMode('Reply Autonomous');
+
+        const params = makeActionParams([
+            { Name: 'CommunicationLogID', Type: 'Input', Value: LOG_ID },
+            { Name: 'Body', Type: 'Input', Value: 'Attempt during untrusted turn' },
+        ]);
+        params.Context = { UntrustedExternalSender: true, SenderTrustLevel: 'untrusted_external' };
+
+        const res = await action.Run(params);
+
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('UNTRUSTED_SENDER_REPLY_BLOCKED');
+        expect(sendSingleMessageMock).not.toHaveBeenCalled();
+    });
+
+    it('refuses Reply To Inbound Message when target Receiving log lacks verified server ingress attestation', async () => {
+        setupInboundLog({
+            Direction: 'Receiving',
+            Channel: 'SMS',
+            From: '+15559876543',
+            To: '+15551230000',
+            IncludeIngressAttestation: false,
+        });
+        setupAuthorizedIdentity(USER_ID, { channel: 'SMS', verifiedSenderUserId: USER_ID });
+        setChannelMode('Reply Autonomous');
+
+        const res = await action.Run(
+            makeActionParams([
+                { Name: 'CommunicationLogID', Type: 'Input', Value: LOG_ID },
+                { Name: 'Body', Type: 'Input', Value: 'Reply to unverified log' },
+            ])
+        );
+
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('UNVERIFIED_INBOUND_LOG');
+        expect(sendSingleMessageMock).not.toHaveBeenCalled();
+    });
+
+    it('allows Reply With Approval to succeed on a resumed UntrustedExternalSender run ONLY with a valid, owner-approved bound ApprovedRequestID and blocks unapproved or replayed calls', async () => {
+        const createdRequests = setupInboundLog({
+            Direction: 'Receiving',
+            Channel: 'SMS',
+            From: '+15550009999',
+            To: '+15551230000',
+        });
+        setChannelMode('Reply With Approval');
+        const replyBody = 'Owner approved this exact reply.';
+        const expectedBinding = {
+            action: 'Reply To Inbound Message' as const,
+            communicationLogID: LOG_ID,
+            channel: 'SMS' as const,
+            recipientNormalized: '+15550009999',
+            subjectSha256: crypto.createHash('sha256').update('').digest('hex'),
+            bodySha256: crypto.createHash('sha256').update(replyBody).digest('hex'),
+        };
+        const expectedDigest = crypto
+            .createHash('sha256')
+            .update(
+                JSON.stringify({
+                    ...expectedBinding,
+                    communicationLogID: expectedBinding.communicationLogID.toLowerCase(),
+                })
+            )
+            .digest('hex');
+
+        const approvedRow: Record<string, unknown> = {
+            ID: APPROVAL_ID,
+            Status: 'Approved',
+            RequestForUserID: USER_ID,
+            AgentID: AGENT_ID,
+            Request: `Approve SMS reply:\n\n${replyBody}\n\n[reply-binding:${expectedDigest}]`,
+            Comments: JSON.stringify(expectedBinding),
+            ResponseData: null,
+            Save: vi.fn(async () => true),
+        };
+
+        runViewMock.mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
+            if (params.EntityName === 'MJ: AI Bridge Agent Identities') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'id-1',
+                            AgentID: AGENT_ID,
+                            UserID: USER_ID,
+                            IdentityType: 'PhoneNumber',
+                            IdentityValue: '+15551230000',
+                            IsActive: true,
+                            Configuration: null,
+                        },
+                    ],
+                };
+            }
+            if (params.EntityName === 'MJ: AI Agent Requests') {
+                if (params.ExtraFilter?.includes(APPROVAL_ID)) {
+                    return { Success: true, Results: [approvedRow] };
+                }
+                return { Success: true, Results: [] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const untrustedContext = {
+            UntrustedExternalSender: true,
+            SenderTrustLevel: 'untrusted_external',
+        };
+
+        // 1. Resumed untrusted turn WITHOUT ApprovedRequestID -> blocked with zero sends and zero pending approval spam
+        const missingApprovalParams = makeActionParams([
+            { Name: 'CommunicationLogID', Type: 'Input', Value: LOG_ID },
+            { Name: 'Body', Type: 'Input', Value: replyBody },
+        ]);
+        missingApprovalParams.Context = untrustedContext;
+        const missingRes = await action.Run(missingApprovalParams);
+        expect(missingRes.Success).toBe(false);
+        expect(missingRes.ResultCode).toBe('UNTRUSTED_SENDER_REPLY_BLOCKED');
+        expect(createdRequests).toHaveLength(0);
+        expect(sendSingleMessageMock).not.toHaveBeenCalled();
+
+        // 2. Resumed untrusted turn with a bogus/unapproved ApprovedRequestID -> blocked with zero sends
+        const bogusApprovalParams = makeActionParams([
+            { Name: 'CommunicationLogID', Type: 'Input', Value: LOG_ID },
+            { Name: 'Body', Type: 'Input', Value: replyBody },
+            { Name: 'ApprovedRequestID', Type: 'Input', Value: '99999999-9999-4999-8999-999999999999' },
+        ]);
+        bogusApprovalParams.Context = untrustedContext;
+        const bogusRes = await action.Run(bogusApprovalParams);
+        expect(bogusRes.Success).toBe(false);
+        expect(bogusRes.ResultCode).toBe('UNTRUSTED_SENDER_REPLY_BLOCKED');
+        expect(createdRequests).toHaveLength(0);
+        expect(sendSingleMessageMock).not.toHaveBeenCalled();
+
+        // 3. Resumed untrusted turn with owner-approved bound ApprovedRequestID -> SUCCEEDS and consumes once
+        const validApprovalParams = makeActionParams([
+            { Name: 'CommunicationLogID', Type: 'Input', Value: LOG_ID },
+            { Name: 'Body', Type: 'Input', Value: replyBody },
+            { Name: 'ApprovedRequestID', Type: 'Input', Value: APPROVAL_ID },
+        ]);
+        validApprovalParams.Context = untrustedContext;
+        const okRes = await action.Run(validApprovalParams);
+        expect(okRes.Success).toBe(true);
+        expect(okRes.ResultCode).toBe('SUCCESS');
+        expect(sendSingleMessageMock).toHaveBeenCalledTimes(1);
+        expect(String(approvedRow.ResponseData)).toContain('"consumedByReplyAction":true');
+        const saveMock = approvedRow.Save as ReturnType<typeof vi.fn>;
+        expect(saveMock).toHaveBeenCalledTimes(1);
+
+        // 4. Replaying the same consumed ApprovedRequestID on a resumed untrusted turn -> refused
+        const replayRes = await action.Run(validApprovalParams);
+        expect(replayRes.Success).toBe(false);
+        expect(replayRes.ResultCode).toBe('APPROVAL_ALREADY_CONSUMED');
+        expect(sendSingleMessageMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('creates a cryptographically bound pending approval request (never sending) during an untrusted DraftForApproval turn even under Reply Autonomous', async () => {
+        const createdRequests = setupInboundLog({
+            Direction: 'Receiving',
+            Channel: 'SMS',
+            From: '+15550009999',
+            To: '+15551230000',
+        });
+        setupAuthorizedIdentity(USER_ID, { channel: 'SMS', verifiedSenderUserId: null });
+        setChannelMode('Reply Autonomous');
+        loadChannelPolicyMock.mockResolvedValue({
+            Mode: 'Reply Autonomous',
+            Settings: { untrustedSenders: 'DraftForApproval' },
+        });
+
+        const draftBody = 'Thanks for reaching out — I will check with Alice and follow up.';
+        const expectedBinding = {
+            action: 'Reply To Inbound Message' as const,
+            communicationLogID: LOG_ID,
+            channel: 'SMS' as const,
+            recipientNormalized: '+15550009999',
+            subjectSha256: crypto.createHash('sha256').update('').digest('hex'),
+            bodySha256: crypto.createHash('sha256').update(draftBody).digest('hex'),
+        };
+        const expectedDigest = crypto
+            .createHash('sha256')
+            .update(
+                JSON.stringify({
+                    ...expectedBinding,
+                    communicationLogID: expectedBinding.communicationLogID.toLowerCase(),
+                })
+            )
+            .digest('hex');
+
+        const draftParams = makeActionParams([
+            { Name: 'CommunicationLogID', Type: 'Input', Value: LOG_ID },
+            { Name: 'Body', Type: 'Input', Value: draftBody },
+        ]);
+        draftParams.Context = {
+            UntrustedExternalSender: true,
+            SenderTrustLevel: 'untrusted_external',
+            TriggeringCommunicationLogID: LOG_ID,
+        };
+
+        const res = await action.Run(draftParams);
+
+        expect(res.Success).toBe(true);
+        expect(res.ResultCode).toBe('APPROVAL_REQUIRED');
+        expect(sendSingleMessageMock).not.toHaveBeenCalled();
+        expect(createdRequests).toHaveLength(1);
+        expect(String(createdRequests[0].Request)).toContain(`[reply-binding:${expectedDigest}]`);
+
+        // Also works under Reply With Approval + DraftForApproval (creates bound pending request, never sends)
+        loadChannelPolicyMock.mockResolvedValue({
+            Mode: 'Reply With Approval',
+            Settings: { untrustedSenders: 'DraftForApproval' },
+        });
+        const rwaDraftRes = await action.Run(draftParams);
+        expect(rwaDraftRes.Success).toBe(true);
+        expect(rwaDraftRes.ResultCode).toBe('APPROVAL_REQUIRED');
+        expect(sendSingleMessageMock).not.toHaveBeenCalled();
+
+        // Refuses drafting against a different CommunicationLogID than the triggering inbound log
+        const mismatchedLogParams = makeActionParams([
+            { Name: 'CommunicationLogID', Type: 'Input', Value: LOG_ID },
+            { Name: 'Body', Type: 'Input', Value: draftBody },
+        ]);
+        mismatchedLogParams.Context = {
+            UntrustedExternalSender: true,
+            SenderTrustLevel: 'untrusted_external',
+            TriggeringCommunicationLogID: '77777777-7777-4777-8777-777777777777',
+        };
+        const mismatchedRes = await action.Run(mismatchedLogParams);
+        expect(mismatchedRes.Success).toBe(false);
+        expect(mismatchedRes.ResultCode).toBe('UNTRUSTED_SENDER_REPLY_BLOCKED');
+        expect(sendSingleMessageMock).not.toHaveBeenCalled();
     });
 });

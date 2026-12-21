@@ -38,6 +38,7 @@ import {
 import type { MemoryWriteManager, MemoryWriteRequest, MemoryWriteResult } from '../../MemoryWriteManager';
 import { CarryForwardToolFamily, type CarryForwardToolStepOutput } from '../../tool-result-format';
 import type { AgentRunContext } from '../AgentRunContext';
+import { IsUntrustedExternalSenderRun } from '../actions/AgentActionPolicyHelper';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import type {
     ActionResultSummary,
@@ -173,6 +174,9 @@ export class AgentTurnToolsAndFinishIfHelper {
         ctx: AgentRunContext,
         params: ExecuteAgentParams
     ): Parameters<MemoryWriteManager['ExecuteWrite']>[1] {
+        const untrustedExternalSender =
+            IsUntrustedExternalSenderRun(params) ||
+            ctx.TaintedSources.some((s) => s.sourceName === 'untrusted-external-sender');
         return {
             agentId: params.agent.ID,
             contextUser: params.contextUser,
@@ -185,6 +189,7 @@ export class AgentTurnToolsAndFinishIfHelper {
             provider: ctx.ProviderToUse,
             isRunTainted: ctx.IsRunTainted,
             taintedSources: ctx.TaintedSources,
+            untrustedExternalSender,
         };
     }
 
@@ -206,9 +211,15 @@ export class AgentTurnToolsAndFinishIfHelper {
                 },
             });
 
+            if (ctx.RunInsertQueued && ctx.TreePersistence && ctx.AgentRun?.ID) {
+                await ctx.TreePersistence.WaitForRunInsert(ctx.AgentRun.ID);
+            }
             const result = await ctx.MemoryWriteManager.ExecuteWrite(write, this.MemoryWriteOptions(ctx, params));
 
-            const failed = result.disposition === 'error' || result.disposition === 'rejected-type';
+            const failed =
+                result.disposition === 'error' ||
+                result.disposition === 'rejected-type' ||
+                result.disposition === 'rejected-untrusted';
             await ctx.Hooks.FinalizeStepEntity(writeStep, !failed, failed ? result.reason : undefined, {
                 disposition: result.disposition,
                 noteId: result.noteId,
@@ -272,6 +283,15 @@ export class AgentTurnToolsAndFinishIfHelper {
         }
         if (ctx.Hooks.RunAudienceAddsReader(params)) {
             return { Reason: 'shared conversation', Told: 'memory writes are not available in a shared conversation' };
+        }
+        if (
+            IsUntrustedExternalSenderRun(params) ||
+            ctx.TaintedSources.some((s) => s.sourceName === 'untrusted-external-sender')
+        ) {
+            return {
+                Reason: 'untrusted external sender',
+                Told: 'durable memory writes are disabled during turns involving an unverified external sender',
+            };
         }
         return null;
     }

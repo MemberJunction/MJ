@@ -65,6 +65,8 @@ import {
     AssertCallerSQLRefusal,
     AssertRLSBlockOrTriggerRejection,
 } from './rls-ownership-triggers-hardening.helpers.js';
+import { RunIntentionalUnstampedProbe } from './rls-test-assertions.helpers.js';
+import { AssertFixtureLoginCapability } from './rls-fixture-login.js';
 import {
     ANALYST_ROLE_ID,
     BuildProofPersonas,
@@ -142,6 +144,9 @@ function summarizeLatencies(samples: number[]): { P50Ms: number; P95Ms: number; 
 const NativeRLSProofLifecycle: BundleLifecycle = {
     Setup: async (ctx: IntegrationCheckContext): Promise<void> => {
         const provider = ctx.Provider as GenericDatabaseProvider;
+        if (provider instanceof SQLServerDataProvider) {
+            await AssertFixtureLoginCapability(provider.ConfigData.ConnectionPool, 'IT217');
+        }
         personas = BuildProofPersonas();
         harness = await CreateNativeRLSProofHarness(provider);
     },
@@ -283,15 +288,20 @@ async function nrp2UnstampedFailClosedAndAmbientFallback(): Promise<void> {
     );
 
     // 5. Nested RunWithoutUser masks an outer RunWithUser(UserA) -> 0 rows!
-    const maskedRows = await RLSSessionContext.Instance.RunWithUser(p.UserA, async () =>
-        RLSSessionContext.Instance.RunWithoutUser(() =>
-            h.ServiceProvider.ExecuteSQL<ProofRow>(
-                h.SelectViewSQL(),
-                undefined,
-                { description: 'NRP2 masked outer user', ignoreLogging: true },
-                undefined
-            )
-        )
+    const maskedRows = await RunIntentionalUnstampedProbe(
+        h.ServiceProvider,
+        () =>
+            RLSSessionContext.Instance.RunWithUser(p.UserA, async () =>
+                RLSSessionContext.Instance.RunWithoutUser(() =>
+                    h.ServiceProvider.ExecuteSQL<ProofRow>(
+                        h.SelectViewSQL(),
+                        undefined,
+                        { description: 'NRP2 masked outer user', ignoreLogging: true },
+                        undefined
+                    )
+                )
+            ),
+        { Label: `NRP2 [${h.EngineLabel}] masked outer user` }
     );
     Assert(maskedRows.length === 0, `NRP2 [${h.EngineLabel}] RunWithoutUser must mask outer ambient user (got ${maskedRows.length})`);
 
@@ -401,22 +411,32 @@ async function nrp4MultiPersonaAppVsDbParity(): Promise<void> {
 
     for (const entry of matrix) {
         const expectedIds = EvaluateProofPolicyInApp(SEED_ROWS, entry.User);
-        const viewRows = await RLSSessionContext.Instance.RunWithoutUser(() =>
-            h.ServiceProvider.ExecuteSQL<ProofRow>(
-                h.SelectViewSQL(),
-                undefined,
-                { description: `NRP4 parity view ${entry.Name}`, ignoreLogging: true },
-                entry.User ?? undefined
-            )
-        );
-        const tableRows = await RLSSessionContext.Instance.RunWithoutUser(() =>
-            h.ServiceProvider.ExecuteSQL<ProofRow>(
-                h.SelectBaseTableSQL(),
-                undefined,
-                { description: `NRP4 parity table ${entry.Name}`, ignoreLogging: true },
-                entry.User ?? undefined
-            )
-        );
+        const runView = () =>
+            RLSSessionContext.Instance.RunWithoutUser(() =>
+                h.ServiceProvider.ExecuteSQL<ProofRow>(
+                    h.SelectViewSQL(),
+                    undefined,
+                    { description: `NRP4 parity view ${entry.Name}`, ignoreLogging: true },
+                    entry.User ?? undefined
+                )
+            );
+        const runTable = () =>
+            RLSSessionContext.Instance.RunWithoutUser(() =>
+                h.ServiceProvider.ExecuteSQL<ProofRow>(
+                    h.SelectBaseTableSQL(),
+                    undefined,
+                    { description: `NRP4 parity table ${entry.Name}`, ignoreLogging: true },
+                    entry.User ?? undefined
+                )
+            );
+        const viewRows =
+            entry.User === null
+                ? await RunIntentionalUnstampedProbe(h.ServiceProvider, runView, { Label: `NRP4 [${h.EngineLabel}] view ${entry.Name}` })
+                : await runView();
+        const tableRows =
+            entry.User === null
+                ? await RunIntentionalUnstampedProbe(h.ServiceProvider, runTable, { Label: `NRP4 [${h.EngineLabel}] table ${entry.Name}` })
+                : await runTable();
         assertStringArraysEqual(
             sortedNormalizedIds(viewRows),
             expectedIds,
@@ -477,16 +497,13 @@ async function nrp6BypassRoleOwnerForceAndDefaultOff(ctx: IntegrationCheckContex
 
     const mainProvider = ctx.Provider as GenericDatabaseProvider;
     Assert(
-        mainProvider.RLSEnforcementRolloutConfig.Mode === 'off',
-        `NRP6 [${h.EngineLabel}] main provider RLSEnforcementRolloutConfig.Mode must default to 'off' on upgrades (W1) ` +
+        mainProvider.RLSEnforcementRolloutConfig.Mode === 'sensitive',
+        `NRP6 [${h.EngineLabel}] main provider RLSEnforcementRolloutConfig.Mode must default to 'sensitive' ` +
         `(got '${mainProvider.RLSEnforcementRolloutConfig.Mode}')`
     );
-    Assert(
-        mainProvider.EnableRLSSessionStamping === false,
-        `NRP6 [${h.EngineLabel}] main provider must default EnableRLSSessionStamping to false under mode 'off'`
-    );
-    // Raw unconfigured provider instances default EnableRLSSessionStamping to false, and opting into
-    // mode 'sensitive' via ConfigureRLSEnforcementRollout arms stamping automatically.
+    // Raw unconfigured provider instances keep EnableRLSSessionStamping=false until
+    // ConfigureRLSEnforcementRollout is invoked; calling ConfigureRLSEnforcementRollout() with no
+    // arguments defaults to 'sensitive' (arming stamping), while explicit Mode='off' opts out cleanly.
     const freshUnconfiguredProvider = mainProvider.PlatformKey === 'postgresql'
         ? new PostgreSQLDataProvider()
         : new SQLServerDataProvider();
@@ -494,11 +511,17 @@ async function nrp6BypassRoleOwnerForceAndDefaultOff(ctx: IntegrationCheckContex
         freshUnconfiguredProvider.EnableRLSSessionStamping === false,
         `NRP6 [${h.EngineLabel}] unconfigured provider instance must default EnableRLSSessionStamping to false`
     );
-    freshUnconfiguredProvider.ConfigureRLSEnforcementRollout({ Mode: 'sensitive' });
+    freshUnconfiguredProvider.ConfigureRLSEnforcementRollout();
     Assert(
         freshUnconfiguredProvider.EnableRLSSessionStamping === true &&
         freshUnconfiguredProvider.RLSEnforcementRolloutConfig.Mode === 'sensitive',
-        `NRP6 [${h.EngineLabel}] ConfigureRLSEnforcementRollout({ Mode: 'sensitive' }) must enable session stamping`
+        `NRP6 [${h.EngineLabel}] ConfigureRLSEnforcementRollout() default must enable session stamping under mode 'sensitive'`
+    );
+    freshUnconfiguredProvider.ConfigureRLSEnforcementRollout({ Mode: 'off' });
+    Assert(
+        freshUnconfiguredProvider.EnableRLSSessionStamping === false &&
+        freshUnconfiguredProvider.RLSEnforcementRolloutConfig.Mode === 'off',
+        `NRP6 [${h.EngineLabel}] ConfigureRLSEnforcementRollout({ Mode: 'off' }) must allow explicit opt-out`
     );
 
     const forceOk = await h.VerifyOwnerForceRlsActive();
@@ -1274,14 +1297,19 @@ async function nrp11GeneratedDriverDDLLiveParity(): Promise<void> {
     for (const persona of nativePersonas) {
         const expected = EvaluateProofPolicyInApp(SEED_ROWS, persona.User);
         const execPersona = async (sqlText: string): Promise<string[]> => {
-            const rows = await RLSSessionContext.Instance.RunWithoutUser(() =>
-                h.ServiceProvider.ExecuteSQL<{ ID: string }>(
-                    sqlText,
-                    undefined,
-                    { description: `NRP11 native parity ${persona.Name}`, ignoreLogging: true },
-                    persona.User ?? undefined
-                )
-            );
+            const runQuery = () =>
+                RLSSessionContext.Instance.RunWithoutUser(() =>
+                    h.ServiceProvider.ExecuteSQL<{ ID: string }>(
+                        sqlText,
+                        undefined,
+                        { description: `NRP11 native parity ${persona.Name}`, ignoreLogging: true },
+                        persona.User ?? undefined
+                    )
+                );
+            const rows =
+                persona.User === null
+                    ? await RunIntentionalUnstampedProbe(h.ServiceProvider, runQuery, { Label: `NRP11 [${h.EngineLabel}] native parity ${persona.Name}` })
+                    : await runQuery();
             return rows.map(r => NormalizeUUID(r.ID)).sort();
         };
         const actualTable = await execPersona(nativeTableSQL);
@@ -1482,14 +1510,19 @@ async function nrp11GeneratedDriverDDLLiveParity(): Promise<void> {
         { Name: 'Unstamped', User: null, Expected: [] },
     ];
     for (const vc of viewChecks) {
-        const rows = await RLSSessionContext.Instance.RunWithoutUser(() =>
-            h.ServiceProvider.ExecuteSQL<{ ID: string }>(
-                viewQuerySQL,
-                undefined,
-                { description: `NRP11 view-wrapper parity ${vc.Name}`, ignoreLogging: true },
-                vc.User ?? undefined
-            )
-        );
+        const runViewCheck = () =>
+            RLSSessionContext.Instance.RunWithoutUser(() =>
+                h.ServiceProvider.ExecuteSQL<{ ID: string }>(
+                    viewQuerySQL,
+                    undefined,
+                    { description: `NRP11 view-wrapper parity ${vc.Name}`, ignoreLogging: true },
+                    vc.User ?? undefined
+                )
+            );
+        const rows =
+            vc.User === null
+                ? await RunIntentionalUnstampedProbe(h.ServiceProvider, runViewCheck, { Label: `NRP11 [${h.EngineLabel}] view-wrapper parity ${vc.Name}` })
+                : await runViewCheck();
         const ids = rows.map(r => NormalizeUUID(r.ID)).sort();
         Assert(
             JSON.stringify(ids) === JSON.stringify(vc.Expected),

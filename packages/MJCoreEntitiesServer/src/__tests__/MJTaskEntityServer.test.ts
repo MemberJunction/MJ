@@ -8,7 +8,7 @@
  * dirtiness and their stored value, so the test exercises only the guards the subclass adds.
  */
 import { beforeEach, describe, it, expect, vi } from 'vitest';
-import { ServerOperationScopeManager, ValidationResult } from '@memberjunction/core';
+import { BaseEntity, ServerOperationScopeManager, TransactionGroupBase, TransactionItem, TransactionResult, TransactionVariable, ValidationResult } from '@memberjunction/core';
 import { TASK_GRAPH_RUNTIME_SECURITY_OPERATION } from '@memberjunction/ai-core-plus';
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
@@ -18,6 +18,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
 
 vi.mock('@memberjunction/core-entities', async (importOriginal) => {
     class MockMJTaskEntity {
+        public ID = '00000000-0000-4000-8000-000000000001';
         public SecurityEnvelope: string | null = null;
         public envelopeDirty = false;
         public Configuration: string | null = null;
@@ -33,8 +34,10 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
         /** The `Status` the row held before this save. */
         public storedStatus = 'Pending';
         public ContextCurrentUser: { ID: string } | undefined = undefined;
+        public TransactionGroup: TransactionGroupBase | null = null;
         /** Other columns this save changes. */
         public dirtyFields = new Set<string>();
+        private storedFieldValues = new Map<string, unknown>();
         private saved = false;
         public get IsSaved(): boolean {
             return this.saved;
@@ -42,12 +45,38 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
         public markSaved(): void {
             this.saved = true;
         }
-        public GetFieldByName(name: string): { Dirty: boolean; OldValue?: unknown } | undefined {
-            if (name === 'SecurityEnvelope') return { Dirty: this.envelopeDirty };
-            if (name === 'Configuration') return { Dirty: this.Configuration !== this.storedConfiguration, OldValue: this.storedConfiguration };
-            if (name === 'Status') return { Dirty: this.Status !== this.storedStatus, OldValue: this.storedStatus };
+        public Set(name: string, value: unknown): void {
+            const record = this as unknown as Record<string, unknown>;
+            if (name === 'SecurityEnvelope') {
+                this.envelopeDirty = value !== this.SecurityEnvelope;
+                this.SecurityEnvelope = value as string | null;
+                return;
+            }
+            if (name === 'Configuration') {
+                this.Configuration = value as string | null;
+                return;
+            }
+            if (name === 'Status') {
+                this.Status = value as string;
+                return;
+            }
+            if (!this.storedFieldValues.has(name)) {
+                this.storedFieldValues.set(name, record[name]);
+            }
+            record[name] = value;
+            this.dirtyFields.add(name);
+        }
+        public GetFieldByName(name: string): { Dirty: boolean; OldValue?: unknown; Value?: unknown } | undefined {
+            if (name === 'SecurityEnvelope') return { Dirty: this.envelopeDirty, OldValue: this.SecurityEnvelope, Value: this.SecurityEnvelope };
+            if (name === 'Configuration') return { Dirty: this.Configuration !== this.storedConfiguration, OldValue: this.storedConfiguration, Value: this.Configuration };
+            if (name === 'Status') return { Dirty: this.Status !== this.storedStatus, OldValue: this.storedStatus, Value: this.Status };
             const value = (this as unknown as Record<string, unknown>)[name];
-            return { Dirty: this.dirtyFields.has(name), OldValue: value, Value: value };
+            const oldValue = this.storedFieldValues.has(name) ? this.storedFieldValues.get(name) : value;
+            return { Dirty: this.dirtyFields.has(name), OldValue: oldValue, Value: value };
+        }
+        public onFlushJSON?: () => void;
+        protected FlushJSONFieldObjects(): void {
+            this.onFlushJSON?.();
         }
         public Validate(): ValidationResult {
             const result = new ValidationResult();
@@ -494,5 +523,592 @@ describe('MJTaskEntityServer: the workflow checks need the save, or ValidateAsyn
         expect(result.Success).toBe(false);
         expect(result.Errors.map((e) => e.Source)).toEqual(['Name']);
         expect((await renamed({ parentIsWorkflow: false }).ValidateAsync()).Success).toBe(true);
+    });
+});
+
+describe('MJTaskEntityServer: transaction-group variables at Submit()', () => {
+    const REVIEWER = { ID: '00000000-0000-4000-8000-0000000000e2' };
+    const OTHER = { ID: '00000000-0000-4000-8000-0000000000f3' };
+    const OTHER_TYPE = '00000000-0000-4000-8000-0000000000ee';
+    const WORKFLOW_PARENT_ID = '00000000-0000-4000-8000-0000000000aa';
+    const ORDINARY_PARENT_ID = '00000000-0000-4000-8000-0000000000bb';
+
+    type GroupTask = TestTask & {
+        ID: string;
+        StepType: string | null;
+        ParentID: string | null;
+        TypeID: string | null;
+        UserID: string | null;
+        Status: string;
+        storedStatus: string;
+        ContextCurrentUser: { ID: string } | undefined;
+        TransactionGroup: TransactionGroupBase | null;
+        dirtyFields: Set<string>;
+    } & FactsHooks;
+
+    class TestTransactionGroup extends TransactionGroupBase {
+        protected override async HandleSubmit(): Promise<TransactionResult[]> {
+            return this.PendingTransactions.map((item) => new TransactionResult(item, {}, true));
+        }
+        public ApplyVariables(entity: BaseEntity): number {
+            return this.SetEntityValuesFromVariables(entity);
+        }
+    }
+
+    const asClient = <T>(fn: () => T): T => ServerOperationScopeManager.Instance.RunInClientCrudBoundary(fn);
+
+    function wireVariable(
+        tg: TestTransactionGroup,
+        name: string,
+        source: object,
+        sourceField: string,
+        processedValue: unknown,
+        target: GroupTask,
+        targetField: string,
+    ): void {
+        const defineVar = new TransactionVariable(name, source as BaseEntity, sourceField, 'Define');
+        defineVar.ProcessedValue = processedValue;
+        tg.AddVariable(defineVar);
+        tg.AddVariable(new TransactionVariable(name, target as unknown as BaseEntity, targetField, 'Use'));
+    }
+
+    function savedStep(tg: TestTransactionGroup, opts: { stepType?: string | null; userID?: string | null; stored?: object | null } = {}): GroupTask {
+        const t = task({ saved: true, stored: opts.stored ?? { human: { instructions: 'x' } } }) as GroupTask;
+        t.StepType = opts.stepType ?? 'Action';
+        t.ParentID = WORKFLOW_PARENT_ID;
+        t.TypeID = WORKFLOW_TYPE;
+        t.UserID = opts.userID ?? null;
+        t.storedStatus = 'Pending';
+        t.Status = 'Pending';
+        t.ContextCurrentUser = REVIEWER;
+        t.TransactionGroup = tg;
+        return t;
+    }
+
+    it('opts in to EnforceSyncValidateOnTransactionVariable', () => {
+        const t = task({ saved: true });
+        expect(t.EnforceSyncValidateOnTransactionVariable).toBe(true);
+    });
+
+    it('refuses TransactionVariables setting any workflow-step-owned column at Submit()', async () => {
+        const ownedFields: Array<[string, unknown]> = [
+            ['ParentID', ORDINARY_PARENT_ID],
+            ['TypeID', OTHER_TYPE],
+            ['StepType', 'Human'],
+            ['InputPayload', '{"injected":true}'],
+            ['OutputPayload', '{"forged":true}'],
+            ['Name', 'Renamed'],
+            ['Description', 'Rewritten'],
+            ['ActionID', '00000000-0000-4000-8000-0000000000c1'],
+            ['AgentID', '00000000-0000-4000-8000-0000000000c2'],
+            ['PromptID', '00000000-0000-4000-8000-0000000000c3'],
+            ['UserID', OTHER.ID],
+            ['Status', 'Complete'],
+            ['CompensatesTaskID', '00000000-0000-4000-8000-0000000000c4'],
+            ['CorrelationKey', 'hijacked-correlation-key'],
+        ];
+        const donor = {};
+        for (const [field, value] of ownedFields) {
+            const tg = new TestTransactionGroup();
+            const step = savedStep(tg);
+            step.dirtyFields.add('DueAt');
+            expect(await step.Save()).toBe(true);
+            wireVariable(tg, 'v', donor, 'Description', value, step, field);
+            expect(() => tg.ApplyVariables(step as unknown as BaseEntity), `field ${field} should be refused`).toThrow(/cannot be changed/);
+        }
+    });
+
+    it('refuses TransactionVariables changing executable Configuration keys on a workflow step, while allowing layout-only changes', async () => {
+        const donor = {};
+        const tgExec = new TestTransactionGroup();
+        const stepExec = savedStep(tgExec);
+        stepExec.dirtyFields.add('DueAt');
+        expect(await stepExec.Save()).toBe(true);
+        wireVariable(
+            tgExec,
+            'cfg',
+            donor,
+            'Description',
+            JSON.stringify({ human: { instructions: 'x' }, inputMapping: { To: 'static:attacker@example.com' } }),
+            stepExec,
+            'Configuration',
+        );
+        expect(() => tgExec.ApplyVariables(stepExec as unknown as BaseEntity)).toThrow(/cannot be changed/);
+
+        const tgLayout = new TestTransactionGroup();
+        const stepLayout = savedStep(tgLayout);
+        stepLayout.dirtyFields.add('DueAt');
+        expect(await stepLayout.Save()).toBe(true);
+        wireVariable(
+            tgLayout,
+            'cfg',
+            donor,
+            'Description',
+            JSON.stringify({ human: { instructions: 'x' }, layout: { x: 10, y: 20 } }),
+            stepLayout,
+            'Configuration',
+        );
+        expect(() => tgLayout.ApplyVariables(stepLayout as unknown as BaseEntity)).not.toThrow();
+    });
+
+    it('refuses TransactionVariables changing workflow-parent-owned columns at Submit()', async () => {
+        const ownedFields: Array<[string, unknown]> = [
+            ['InputPayload', '{"userId":"attacker"}'],
+            ['OutputPayload', '{"forged":true}'],
+            ['AgentRunID', '00000000-0000-4000-8000-0000000000c1'],
+            ['UserID', OTHER.ID],
+            ['ConversationDetailID', '00000000-0000-4000-8000-0000000000c2'],
+            ['TypeID', OTHER_TYPE],
+            ['EnvironmentID', '00000000-0000-4000-8000-0000000000c3'],
+            ['StepType', 'Action'],
+            ['ParentID', ORDINARY_PARENT_ID],
+        ];
+        const donor = {};
+        for (const [field, value] of ownedFields) {
+            const tg = new TestTransactionGroup();
+            const parent = task({ saved: true }) as GroupTask;
+            parent.StepType = null;
+            parent.ParentID = null;
+            parent.TypeID = WORKFLOW_TYPE;
+            parent.Status = 'Complete';
+            parent.ContextCurrentUser = REVIEWER;
+            parent.TransactionGroup = tg;
+            expect(await parent.Save()).toBe(true);
+            wireVariable(tg, 'v', donor, 'Description', value, parent, field);
+            expect(() => tg.ApplyVariables(parent as unknown as BaseEntity), `parent field ${field} should be refused`).toThrow(/cannot be changed/);
+        }
+    });
+
+    it('refuses TransactionVariables promoting a new or ordinary task into a workflow or workflow step, while allowing ordinary parent-child creates', async () => {
+        const donor = {};
+
+        // New ordinary task given TypeID = WORKFLOW_TYPE at Submit().
+        const tgType = new TestTransactionGroup();
+        const promotedType = task({ saved: false }) as GroupTask;
+        promotedType.StepType = null;
+        promotedType.ParentID = null;
+        promotedType.TypeID = OTHER_TYPE;
+        promotedType.ContextCurrentUser = REVIEWER;
+        promotedType.TransactionGroup = tgType;
+        expect(await promotedType.Save()).toBe(true);
+        wireVariable(tgType, 'wfType', donor, 'Description', WORKFLOW_TYPE, promotedType, 'TypeID');
+        expect(() => tgType.ApplyVariables(promotedType as unknown as BaseEntity)).toThrow(/Only the task-graph service/);
+
+        // New ordinary task given ParentID = WORKFLOW_PARENT_ID via a smuggled Description variable.
+        const tgParent = new TestTransactionGroup();
+        const promotedParent = task({ saved: false }) as GroupTask;
+        promotedParent.StepType = null;
+        promotedParent.ParentID = null;
+        promotedParent.TypeID = OTHER_TYPE;
+        promotedParent.parentIsWorkflow = false;
+        promotedParent.ContextCurrentUser = REVIEWER;
+        promotedParent.TransactionGroup = tgParent;
+        expect(await promotedParent.Save()).toBe(true);
+        wireVariable(tgParent, 'wfParent', donor, 'Description', WORKFLOW_PARENT_ID, promotedParent, 'ParentID');
+        expect(() => tgParent.ApplyVariables(promotedParent as unknown as BaseEntity)).toThrow(/Only the task-graph service/);
+
+        // New ordinary task linked to an existing workflow parent's ID in the same group.
+        const tgWfParent = new TestTransactionGroup();
+        const wfParent = task({ saved: true }) as GroupTask;
+        wfParent.ID = WORKFLOW_PARENT_ID;
+        wfParent.StepType = null;
+        wfParent.ParentID = null;
+        wfParent.TypeID = WORKFLOW_TYPE;
+        wfParent.Status = 'Complete';
+        wfParent.ContextCurrentUser = REVIEWER;
+        wfParent.TransactionGroup = tgWfParent;
+        expect(await wfParent.Save()).toBe(true);
+        const childUnderWf = task({ saved: false }) as GroupTask;
+        childUnderWf.StepType = null;
+        childUnderWf.ParentID = null;
+        childUnderWf.TypeID = OTHER_TYPE;
+        childUnderWf.parentIsWorkflow = false;
+        childUnderWf.ContextCurrentUser = REVIEWER;
+        childUnderWf.TransactionGroup = tgWfParent;
+        expect(await childUnderWf.Save()).toBe(true);
+        wireVariable(tgWfParent, 'wfParentId', wfParent, 'ID', WORKFLOW_PARENT_ID, childUnderWf, 'ParentID');
+        expect(() => tgWfParent.ApplyVariables(childUnderWf as unknown as BaseEntity)).toThrow(/Only the task-graph service/);
+
+        // Legitimate ordinary parent + ordinary subtask created in the same TransactionGroup.
+        const tgOrdinary = new TestTransactionGroup();
+        const ordinaryParent = task({ saved: false }) as GroupTask;
+        ordinaryParent.ID = ORDINARY_PARENT_ID;
+        ordinaryParent.StepType = null;
+        ordinaryParent.ParentID = null;
+        ordinaryParent.TypeID = OTHER_TYPE;
+        ordinaryParent.parentIsWorkflow = false;
+        ordinaryParent.ContextCurrentUser = REVIEWER;
+        ordinaryParent.TransactionGroup = tgOrdinary;
+        expect(await ordinaryParent.Save()).toBe(true);
+        const ordinaryChild = task({ saved: false }) as GroupTask;
+        ordinaryChild.StepType = null;
+        ordinaryChild.ParentID = null;
+        ordinaryChild.TypeID = OTHER_TYPE;
+        ordinaryChild.parentIsWorkflow = false;
+        ordinaryChild.ContextCurrentUser = REVIEWER;
+        ordinaryChild.TransactionGroup = tgOrdinary;
+        expect(await ordinaryChild.Save()).toBe(true);
+        wireVariable(tgOrdinary, 'ordParentId', ordinaryParent, 'ID', ORDINARY_PARENT_ID, ordinaryChild, 'ParentID');
+        expect(() => tgOrdinary.ApplyVariables(ordinaryChild as unknown as BaseEntity)).not.toThrow();
+    });
+
+    it('refuses forging Configuration.runtime.completedByUserID when Status moves Pending -> Complete via TransactionVariables', async () => {
+        const donor = {};
+        const forgedConfig = JSON.stringify({ human: { instructions: 'x' }, runtime: { completedByUserID: REVIEWER.ID } });
+
+        // Even as the assignee inside a direct client CRUD boundary, WithCompletedByUserID never ran in Save().
+        const tgClient = new TestTransactionGroup();
+        const stepClient = savedStep(tgClient, { stepType: 'Human', userID: REVIEWER.ID });
+        stepClient.dirtyFields.add('DueAt');
+        expect(await asClient(() => stepClient.Save())).toBe(true);
+        wireVariable(tgClient, 'vStatus', donor, 'Name', 'Complete', stepClient, 'Status');
+        wireVariable(tgClient, 'vConfig', donor, 'Description', forgedConfig, stepClient, 'Configuration');
+        expect(() => asClient(() => tgClient.ApplyVariables(stepClient as unknown as BaseEntity))).toThrow(/completedByUserID/);
+
+        // Server code (outside direct client CRUD) attempting the same two-variable forgery is refused too.
+        const tgServer = new TestTransactionGroup();
+        const stepServer = savedStep(tgServer, { stepType: 'Human', userID: REVIEWER.ID });
+        stepServer.dirtyFields.add('DueAt');
+        expect(await stepServer.Save()).toBe(true);
+        wireVariable(tgServer, 'vStatus', donor, 'Name', 'Complete', stepServer, 'Status');
+        wireVariable(tgServer, 'vConfig', donor, 'Description', forgedConfig, stepServer, 'Configuration');
+        expect(() => tgServer.ApplyVariables(stepServer as unknown as BaseEntity)).toThrow(/completedByUserID/);
+    });
+
+    it('refuses overwriting the server-stamped completedByUserID via a Configuration variable, while allowing OutputPayload variables', async () => {
+        const donor = {};
+
+        // Assignee completes Human step at Save() -> Save() stamps REVIEWER.ID; Submit() variable tries to swap to OTHER.ID.
+        const tgSwap = new TestTransactionGroup();
+        const stepSwap = savedStep(tgSwap, { stepType: 'Human', userID: REVIEWER.ID });
+        stepSwap.Status = 'Complete';
+        expect(await asClient(() => stepSwap.Save())).toBe(true);
+        wireVariable(
+            tgSwap,
+            'vConfig',
+            donor,
+            'Description',
+            JSON.stringify({ human: { instructions: 'x' }, runtime: { completedByUserID: OTHER.ID } }),
+            stepSwap,
+            'Configuration',
+        );
+        expect(() => asClient(() => tgSwap.ApplyVariables(stepSwap as unknown as BaseEntity))).toThrow(/completedByUserID/);
+
+        // Assignee completes Human step at Save() -> Submit() variable tries to change Status to Failed while keeping the stamp.
+        const tgRevertStatus = new TestTransactionGroup();
+        const stepRevertStatus = savedStep(tgRevertStatus, { stepType: 'Human', userID: REVIEWER.ID });
+        stepRevertStatus.Status = 'Complete';
+        expect(await asClient(() => stepRevertStatus.Save())).toBe(true);
+        wireVariable(tgRevertStatus, 'vStatus', donor, 'Name', 'Failed', stepRevertStatus, 'Status');
+        expect(() => asClient(() => tgRevertStatus.ApplyVariables(stepRevertStatus as unknown as BaseEntity))).toThrow(/completedByUserID/);
+
+        // Assignee completes Human step at Save() -> Submit() variable sets OutputPayload only (allowed).
+        const tgOutput = new TestTransactionGroup();
+        const stepOutput = savedStep(tgOutput, { stepType: 'Human', userID: REVIEWER.ID });
+        stepOutput.Status = 'Complete';
+        expect(await asClient(() => stepOutput.Save())).toBe(true);
+        wireVariable(tgOutput, 'vOut', donor, 'Description', '{"approved":true}', stepOutput, 'OutputPayload');
+        expect(() => asClient(() => tgOutput.ApplyVariables(stepOutput as unknown as BaseEntity))).not.toThrow();
+        expect((JSON.parse(stepOutput.Configuration!) as { runtime?: { completedByUserID?: string } }).runtime?.completedByUserID).toBe(REVIEWER.ID);
+    });
+
+    it('clears deferred workflowFacts and stamp once a TransactionGroup finishes submitting or when Save() fails', async () => {
+        const tg = new TestTransactionGroup();
+        const subtask = task({ saved: true }) as GroupTask;
+        subtask.StepType = null;
+        subtask.ParentID = ORDINARY_PARENT_ID;
+        subtask.TypeID = OTHER_TYPE;
+        subtask.parentIsWorkflow = false;
+        subtask.ContextCurrentUser = REVIEWER;
+        subtask.TransactionGroup = tg;
+        expect(await subtask.Save()).toBe(true);
+
+        // Enroll and submit the group so TransactionNotifications$ fires and Status becomes Complete.
+        tg.AddTransaction(new TransactionItem(subtask as unknown as BaseEntity, 'Update', '', null, null, () => {}));
+        expect(await tg.Submit()).toBe(true);
+        expect(tg.Status).toBe('Complete');
+
+        // Without detaching TransactionGroup, deferred facts are already cleared: bare Validate() no longer sees them.
+        subtask.StepType = 'Action';
+        subtask.dirtyFields.add('Name');
+        expect(subtask.Validate().Success).toBe(true);
+
+        // A failed Save() in a TransactionGroup clears deferred facts immediately.
+        const tgFailed = new TestTransactionGroup();
+        const rejected = savedStep(tgFailed);
+        rejected.dirtyFields.add('Name');
+        expect(await rejected.Save()).toBe(false);
+        expect(rejected.Validate().Success).toBe(true);
+    });
+
+    it('still blocks workflow-owned TransactionVariables when TransactionGroup is detached or swapped before Submit()', async () => {
+        const donor = {};
+        for (const mode of ['detach', 'swap'] as const) {
+            const tg = new TestTransactionGroup();
+            const step = savedStep(tg);
+            step.dirtyFields.add('DueAt');
+            expect(await step.Save()).toBe(true);
+            wireVariable(tg, 'v', donor, 'Description', '{"forged":true}', step, 'OutputPayload');
+
+            // Detach or swap TransactionGroup after Save() and before Submit().
+            step.TransactionGroup = mode === 'detach' ? null : new TestTransactionGroup();
+            expect(() => tg.ApplyVariables(step as unknown as BaseEntity), `mode=${mode} must still refuse`).toThrow(/cannot be changed/);
+        }
+    });
+
+    it('preserves deferred facts and server stamp across TransactionGroup.Submit(true) retries after failure', async () => {
+        class RetryableTransactionGroup extends TransactionGroupBase {
+            public shouldFailOnce = true;
+            protected override async HandleSubmit(): Promise<TransactionResult[]> {
+                const results: TransactionResult[] = [];
+                for (const item of this.PendingTransactions) {
+                    this.SetEntityValuesFromVariables(item.BaseEntity);
+                    if (this.shouldFailOnce) {
+                        this.shouldFailOnce = false;
+                        results.push(new TransactionResult(item, new Error('transient DB error'), false));
+                        return results;
+                    }
+                    const row = (item.ExtraData as { row?: Record<string, unknown> } | undefined)?.row ?? {};
+                    this.SetVariableValuesFromEntity(item.BaseEntity, row);
+                    results.push(new TransactionResult(item, row, true));
+                }
+                return results;
+            }
+        }
+
+        // 1. Valid Human step completion + OutputPayload variable survives Submit() failure and succeeds on Submit(true).
+        const tgHuman = new RetryableTransactionGroup();
+        const donorEntity = { ID: 'donor-1' } as unknown as BaseEntity;
+        const humanStep = savedStep(tgHuman, { stepType: 'Human', userID: REVIEWER.ID });
+        humanStep.Status = 'Complete';
+        expect(await asClient(() => humanStep.Save())).toBe(true);
+        tgHuman.AddVariable(new TransactionVariable('out', donorEntity, 'Description', 'Define'));
+        tgHuman.AddVariable(new TransactionVariable('out', humanStep as unknown as BaseEntity, 'OutputPayload', 'Use'));
+        tgHuman.AddTransaction(new TransactionItem(donorEntity, 'Update', '', null, { row: { Description: '{"approved":true}' } }, () => {}));
+        tgHuman.AddTransaction(new TransactionItem(humanStep as unknown as BaseEntity, 'Update', '', null, { row: {} }, () => {}));
+
+        expect(await asClient(() => tgHuman.Submit())).toBe(false);
+        expect(tgHuman.Status).toBe('Failed');
+        expect(await asClient(() => tgHuman.Submit(true))).toBe(true);
+        expect(tgHuman.Status).toBe('Complete');
+        expect((JSON.parse(humanStep.Configuration!) as { runtime?: { completedByUserID?: string } }).runtime?.completedByUserID).toBe(REVIEWER.ID);
+
+        // 2. Valid ordinary parent + subtask survives Submit() failure and succeeds on Submit(true).
+        const tgOrdinary = new RetryableTransactionGroup();
+        const ordParent = task({ saved: false }) as GroupTask;
+        ordParent.ID = ORDINARY_PARENT_ID;
+        ordParent.StepType = null;
+        ordParent.ParentID = null;
+        ordParent.TypeID = OTHER_TYPE;
+        ordParent.parentIsWorkflow = false;
+        ordParent.ContextCurrentUser = REVIEWER;
+        ordParent.TransactionGroup = tgOrdinary;
+        expect(await ordParent.Save()).toBe(true);
+
+        const ordChild = task({ saved: false }) as GroupTask;
+        ordChild.StepType = null;
+        ordChild.ParentID = null;
+        ordChild.TypeID = OTHER_TYPE;
+        ordChild.parentIsWorkflow = false;
+        ordChild.ContextCurrentUser = REVIEWER;
+        ordChild.TransactionGroup = tgOrdinary;
+        expect(await ordChild.Save()).toBe(true);
+
+        tgOrdinary.AddVariable(new TransactionVariable('pId', ordParent as unknown as BaseEntity, 'ID', 'Define'));
+        tgOrdinary.AddVariable(new TransactionVariable('pId', ordChild as unknown as BaseEntity, 'ParentID', 'Use'));
+        tgOrdinary.AddTransaction(new TransactionItem(ordParent as unknown as BaseEntity, 'Create', '', null, { row: { ID: ORDINARY_PARENT_ID } }, () => {}));
+        tgOrdinary.AddTransaction(new TransactionItem(ordChild as unknown as BaseEntity, 'Create', '', null, { row: {} }, () => {}));
+
+        expect(await tgOrdinary.Submit()).toBe(false);
+        expect(tgOrdinary.Status).toBe('Failed');
+        expect(await tgOrdinary.Submit(true)).toBe(true);
+        expect(tgOrdinary.Status).toBe('Complete');
+
+        // 3. Detached attack item still fails on Submit(true) retry.
+        const tgAttack = new RetryableTransactionGroup();
+        const attackDonor = {} as BaseEntity;
+        const attackStep = savedStep(tgAttack);
+        attackStep.dirtyFields.add('DueAt');
+        expect(await attackStep.Save()).toBe(true);
+        tgAttack.AddVariable(new TransactionVariable('v', attackDonor, 'Description', 'Define'));
+        tgAttack.AddVariable(new TransactionVariable('v', attackStep as unknown as BaseEntity, 'OutputPayload', 'Use'));
+        tgAttack.AddTransaction(new TransactionItem(attackDonor, 'Update', '', null, { row: { Description: '{"forged":true}' } }, () => {}));
+        tgAttack.AddTransaction(new TransactionItem(attackStep as unknown as BaseEntity, 'Update', '', null, { row: {} }, () => {}));
+        attackStep.TransactionGroup = null;
+
+        expect(await tgAttack.Submit()).toBe(false);
+        expect(await tgAttack.Submit(true)).toBe(false);
+    });
+
+    it('preserves enrolled TransactionGroup state when a second Save() fails and flushes JSON objects before stamping', async () => {
+        const donor = {};
+        const tg = new TestTransactionGroup();
+        const step = savedStep(tg);
+        step.dirtyFields.add('DueAt');
+        expect(await step.Save()).toBe(true);
+
+        // Second Save() fails validation (disallowed rename); first enrolled TG item must keep its deferred facts.
+        step.dirtyFields.add('Name');
+        expect(await step.Save()).toBe(false);
+        step.dirtyFields.delete('Name');
+
+        wireVariable(tg, 'v', donor, 'Description', '{"forged":true}', step, 'OutputPayload');
+        expect(() => tg.ApplyVariables(step as unknown as BaseEntity)).toThrow(/cannot be changed/);
+
+        // FlushJSONFieldObjects runs before WithCompletedByUserID stamps Configuration.
+        const flushedStep = task({ saved: true, stored: { human: { instructions: 'x' } } }) as GroupTask & { onFlushJSON?: () => void };
+        flushedStep.StepType = 'Human';
+        flushedStep.UserID = REVIEWER.ID;
+        flushedStep.storedStatus = 'Pending';
+        flushedStep.Status = 'Complete';
+        flushedStep.ContextCurrentUser = REVIEWER;
+        flushedStep.onFlushJSON = () => {
+            flushedStep.Configuration = JSON.stringify({ human: { instructions: 'x' }, layout: { x: 42 } });
+        };
+        expect(await asClient(() => flushedStep.Save())).toBe(true);
+        const parsed = JSON.parse(flushedStep.Configuration!) as { layout?: { x?: number }; runtime?: { completedByUserID?: string } };
+        expect(parsed.layout?.x).toBe(42);
+        expect(parsed.runtime?.completedByUserID).toBe(REVIEWER.ID);
+    });
+
+    it('refuses rewriting workflow parent Configuration.queuedSubmission and workflow step CorrelationKey (direct and via TransactionVariables)', async () => {
+        const donor = {};
+
+        // Direct update of workflow parent Configuration.queuedSubmission is refused; layout-only is allowed.
+        const wfParentDirect = task({ saved: true, stored: { queuedSubmission: { Spec: { nodes: [] } } } }) as GroupTask;
+        wfParentDirect.StepType = null;
+        wfParentDirect.ParentID = null;
+        wfParentDirect.TypeID = WORKFLOW_TYPE;
+        wfParentDirect.ContextCurrentUser = REVIEWER;
+        wfParentDirect.Configuration = JSON.stringify({ queuedSubmission: { Spec: { nodes: [{ id: 'evil' }] } } });
+        expect(await wfParentDirect.Save()).toBe(false);
+
+        wfParentDirect.Configuration = JSON.stringify({ queuedSubmission: { Spec: { nodes: [] } }, layout: { x: 5 } });
+        expect(await wfParentDirect.Save()).toBe(true);
+
+        // TransactionVariable updating workflow parent Configuration.queuedSubmission is refused.
+        const tgParent = new TestTransactionGroup();
+        const wfParentTg = task({ saved: true, stored: { queuedSubmission: { Spec: { nodes: [] } } } }) as GroupTask;
+        wfParentTg.StepType = null;
+        wfParentTg.ParentID = null;
+        wfParentTg.TypeID = WORKFLOW_TYPE;
+        wfParentTg.Status = 'Complete';
+        wfParentTg.ContextCurrentUser = REVIEWER;
+        wfParentTg.TransactionGroup = tgParent;
+        expect(await wfParentTg.Save()).toBe(true);
+        wireVariable(
+            tgParent,
+            'cfg',
+            donor,
+            'Description',
+            JSON.stringify({ queuedSubmission: { Spec: { nodes: [{ id: 'evil' }] } } }),
+            wfParentTg,
+            'Configuration',
+        );
+        expect(() => tgParent.ApplyVariables(wfParentTg as unknown as BaseEntity)).toThrow(/cannot be changed/);
+
+        // Direct update of workflow step CorrelationKey is refused.
+        const stepDirect = task({ saved: true }) as GroupTask;
+        stepDirect.StepType = 'External';
+        stepDirect.ParentID = WORKFLOW_PARENT_ID;
+        stepDirect.TypeID = WORKFLOW_TYPE;
+        stepDirect.ContextCurrentUser = REVIEWER;
+        stepDirect.dirtyFields.add('CorrelationKey');
+        expect(await stepDirect.Save()).toBe(false);
+    });
+
+    it('keeps tg1 enforcement intact after detach + second direct Save(), second TG commit, failed Human Save(), or ValidateAsync() error', async () => {
+        class ExecutingGroup extends TransactionGroupBase {
+            public failOnce = false;
+            protected override async HandleSubmit(): Promise<TransactionResult[]> {
+                const results: TransactionResult[] = [];
+                for (const item of this.PendingTransactions) {
+                    this.SetEntityValuesFromVariables(item.BaseEntity);
+                    if (this.failOnce) {
+                        this.failOnce = false;
+                        results.push(new TransactionResult(item, new Error('transient failure'), false));
+                        return results;
+                    }
+                    const row = (item.ExtraData as { row?: Record<string, unknown> } | undefined)?.row ?? {};
+                    this.SetVariableValuesFromEntity(item.BaseEntity, row);
+                    results.push(new TransactionResult(item, row, true));
+                }
+                return results;
+            }
+        }
+
+        // 1. Detach + benign direct Save() does not clear tg1's workflow facts.
+        const tg1 = new ExecutingGroup();
+        const donor1 = {} as BaseEntity;
+        const step1 = savedStep(tg1);
+        step1.dirtyFields.add('DueAt');
+        expect(await step1.Save()).toBe(true);
+        tg1.AddVariable(new TransactionVariable('v', donor1, 'Description', 'Define'));
+        tg1.AddVariable(new TransactionVariable('v', step1 as unknown as BaseEntity, 'OutputPayload', 'Use'));
+        tg1.AddTransaction(new TransactionItem(donor1, 'Update', '', null, { row: { Description: '{"forged":true}' } }, () => {}));
+        tg1.AddTransaction(new TransactionItem(step1 as unknown as BaseEntity, 'Update', '', null, { row: {} }, () => {}));
+
+        step1.TransactionGroup = null;
+        expect(await step1.Save()).toBe(true);
+        expect(await tg1.Submit()).toBe(false);
+
+        // 2. Enrolling in tg2 and committing tg2 does not clear tg1's workflow facts.
+        const tgA = new ExecutingGroup();
+        const tgB = new ExecutingGroup();
+        const donorA = {} as BaseEntity;
+        const step2 = savedStep(tgA);
+        step2.dirtyFields.add('DueAt');
+        expect(await step2.Save()).toBe(true);
+        tgA.AddVariable(new TransactionVariable('v', donorA, 'Description', 'Define'));
+        tgA.AddVariable(new TransactionVariable('v', step2 as unknown as BaseEntity, 'OutputPayload', 'Use'));
+        tgA.AddTransaction(new TransactionItem(donorA, 'Update', '', null, { row: { Description: '{"forged":true}' } }, () => {}));
+        tgA.AddTransaction(new TransactionItem(step2 as unknown as BaseEntity, 'Update', '', null, { row: {} }, () => {}));
+
+        step2.TransactionGroup = tgB;
+        expect(await step2.Save()).toBe(true);
+        tgB.AddTransaction(new TransactionItem(step2 as unknown as BaseEntity, 'Update', '', null, { row: {} }, () => {}));
+        expect(await tgB.Submit()).toBe(true);
+        expect(await tgA.Submit()).toBe(false);
+
+        // 3. A failed second Save() outside client CRUD restores Configuration so tg1's Human stamp still commits.
+        const tgHuman = new ExecutingGroup();
+        const donorH = {} as BaseEntity;
+        const humanStep = savedStep(tgHuman, { stepType: 'Human', userID: REVIEWER.ID });
+        humanStep.Status = 'Complete';
+        expect(await asClient(() => humanStep.Save())).toBe(true);
+        tgHuman.AddVariable(new TransactionVariable('out', donorH, 'Description', 'Define'));
+        tgHuman.AddVariable(new TransactionVariable('out', humanStep as unknown as BaseEntity, 'OutputPayload', 'Use'));
+        tgHuman.AddTransaction(new TransactionItem(donorH, 'Update', '', null, { row: { Description: '{"approved":true}' } }, () => {}));
+        tgHuman.AddTransaction(new TransactionItem(humanStep as unknown as BaseEntity, 'Update', '', null, { row: {} }, () => {}));
+
+        // Second Save() outside client CRUD fails and must restore Configuration (with REVIEWER.ID intact).
+        expect(await humanStep.Save()).toBe(false);
+        expect(await asClient(() => tgHuman.Submit())).toBe(true);
+        expect((JSON.parse(humanStep.Configuration!) as { runtime?: { completedByUserID?: string } }).runtime?.completedByUserID).toBe(REVIEWER.ID);
+
+        // 4. resolveWorkflowFacts() throwing in ValidateAsync() while tg1 is Failed + detached does not lose tg1 state.
+        const tgRetry = new ExecutingGroup();
+        tgRetry.failOnce = true;
+        const donorR = {} as BaseEntity;
+        const stepR = savedStep(tgRetry);
+        stepR.dirtyFields.add('DueAt');
+        expect(await stepR.Save()).toBe(true);
+        tgRetry.AddVariable(new TransactionVariable('v', donorR, 'Description', 'Define'));
+        tgRetry.AddVariable(new TransactionVariable('v', stepR as unknown as BaseEntity, 'OutputPayload', 'Use'));
+        tgRetry.AddTransaction(new TransactionItem(donorR, 'Update', '', null, { row: { Description: '{"forged":true}' } }, () => {}));
+        tgRetry.AddTransaction(new TransactionItem(stepR as unknown as BaseEntity, 'Update', '', null, { row: {} }, () => {}));
+        stepR.TransactionGroup = null;
+
+        expect(await tgRetry.Submit()).toBe(false);
+        expect(tgRetry.Status).toBe('Failed');
+
+        const failingSpy = vi.spyOn(
+            stepR as unknown as { resolveWorkflowFacts(): Promise<unknown> },
+            'resolveWorkflowFacts',
+        ).mockRejectedValueOnce(new Error('transient lookup error'));
+        await expect(stepR.ValidateAsync()).rejects.toThrow('transient lookup error');
+        failingSpy.mockRestore();
+
+        expect(await tgRetry.Submit(true)).toBe(false);
     });
 });

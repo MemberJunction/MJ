@@ -1,0 +1,53 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T181 - MJ Pages Draft Page And Domain Records",
+    "Description": "Creates a draft MJ Pages page ('Northstar Labs Summit 2027') and a custom Page Domain whose Default Page is that page, through the Data Explorer grids and generated forms of 'MJ: Pages' and 'MJ: Page Domains'. The Pages composer resource has no application nav item yet, so this covers the page and domain records the composer and the public host read.",
+    "InputDefinition": "{\n  \"goal\": \"You start on the Data Explorer grid of the 'Pages' entity (if it does not show, navigate to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Pages). The grid may be empty. STEP A - create the page: click the New Record button as the only action of that step. A new Pages form opens. Fill Name = 'Northstar Labs Summit 2027' and Slug = 'summit-2027'. Set Page Kind to 'Event' (it is a dropdown: open it in one step and pick 'Event' on the next step). Leave Status as 'Draft' and leave every other field as it is. Click 'Save Changes' as the only action of that step and wait until the form shows the saved record. STEP B - create the domain: navigate to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Page%20Domains. Click the New Record button as the only action of that step. Fill Hostname = 'summit2027.northstar-demo.example'. Leave Status as 'Pending' and SSL Mode as 'Reverse Proxy'. In the Default Page lookup field, type 'Northstar' and pick 'Northstar Labs Summit 2027' from the matches on the next step. Click 'Save Changes' as the only action of that step. SUCCESS is this state: the saved Page Domains form shows Hostname 'summit2027.northstar-demo.example', Status 'Pending', SSL Mode 'Reverse Proxy' and Default Page 'Northstar Labs Summit 2027', with no error. Pages can take 10-30s to load — wait, do not navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Pages\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t181@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 45,\n  \"judgeValidationCriteria\": [\n    \"A Pages record named 'Northstar Labs Summit 2027' with Slug 'summit-2027', Page Kind 'Event' and Status 'Draft' was saved with no error\",\n    \"The Page Domains form shows Hostname 'summit2027.northstar-demo.example', Status 'Pending' and SSL Mode 'Reverse Proxy' as a saved record\",\n    \"The Page Domains form's Default Page field shows 'Northstar Labs Summit 2027'\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 45,
+      "maxExecutionTime": 540000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.6,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.4,
+          "config": {
+            "maxSteps": 45
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.6,
+        "step-count": 0.4
+      }
+    },
+    "Status": "Active",
+    "Tags": "P2,regression,crud,marketing,pages",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "250A815C-DF01-4C82-9154-B87715E49BF9"
+  }
+}

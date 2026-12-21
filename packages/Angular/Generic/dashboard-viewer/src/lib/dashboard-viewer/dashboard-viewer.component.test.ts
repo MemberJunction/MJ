@@ -28,18 +28,28 @@ class MockEventEmitter<T = unknown> {
   }
 }
 
-/** Angular's createComponent: the viewer creates each part component with it. */
-const createComponentMock = vi.fn();
-/** ClassFactory.GetRegistrationAsync: the viewer resolves each part's class with it (never instantiating outside Angular DI). */
-const getPartRegistrationMock = vi.fn();
-/** ClassFactory.CreateInstanceAsync: must NOT be called for Angular components (would trigger NG0203 on inject()). */
-const createPartInstanceMock = vi.fn(() => {
-  throw new Error('NG0203: inject() must be called from an injection context');
-});
+const {
+  createComponentMock,
+  getPartRegistrationMock,
+  createPartInstanceMock,
+  partTypesDouble,
+  loadPartInterfaceMock,
+} = vi.hoisted(() => ({
+  /** Angular's createComponent: the viewer creates each part component with it. */
+  createComponentMock: vi.fn(),
+  /** ClassFactory.GetRegistrationAsync: the viewer resolves each part's class with it (never instantiating outside Angular DI). */
+  getPartRegistrationMock: vi.fn(),
+  /** ClassFactory.CreateInstanceAsync: must NOT be called for Angular components (would trigger NG0203 on inject()). */
+  createPartInstanceMock: vi.fn(() => {
+    throw new Error('NG0203: inject() must be called from an injection context');
+  }),
+  /** The part types DashboardEngine holds. */
+  partTypesDouble: [] as Array<{ ID: string; Name: string; DriverClass: string; Icon: string }>,
+  /** LoadPartInterface: what each part declares, for the save check. */
+  loadPartInterfaceMock: vi.fn(),
+}));
 /** Placeholder registered part class returned by getPartRegistrationMock by default. */
 class DefaultMockPartComponent {}
-/** The part types DashboardEngine holds. */
-const partTypesDouble: Array<{ ID: string; Name: string; DriverClass: string; Icon: string }> = [];
 
 // This is a pure-logic unit test: it constructs DashboardViewerComponent directly and drives its
 // lifecycle by hand, with no TestBed and no rendering. But the component's import graph transitively
@@ -64,6 +74,9 @@ const angularCoreMock: Record<string | symbol, unknown> = {
   ChangeDetectorRef: class {},
   ApplicationRef: class {},
   Injector: class {},
+  // Tab navigation imports the agent policy at module scope. Tokens need distinct, constructible
+  // identities even in these class-only tests, where the decorator fallback cannot be used with new.
+  InjectionToken: class {},
   EnvironmentInjector: class {},
   createComponent: createComponentMock,
 };
@@ -119,8 +132,6 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
   };
 });
 
-/** LoadPartInterface: what each part declares, for the save check. */
-const loadPartInterfaceMock = vi.fn();
 vi.mock('../models/dashboard-part-interfaces', () => ({
   LoadPartInterface: (...args: unknown[]) => loadPartInterfaceMock(...args),
 }));
@@ -144,31 +155,34 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
   };
 });
 
-const coreEntitiesMock: Record<string | symbol, unknown> = {
-  DashboardEngine: {
-    Instance: {
-      Config: vi.fn().mockResolvedValue(undefined),
-      DashboardPartTypes: partTypesDouble,
+vi.mock('@memberjunction/core-entities', () => {
+  const interop = new Set(['then', 'catch', 'finally', '__esModule']);
+  const coreEntitiesMock: Record<string | symbol, unknown> = {
+    DashboardEngine: {
+      Instance: {
+        Config: vi.fn().mockResolvedValue(undefined),
+        DashboardPartTypes: partTypesDouble,
+      },
     },
-  },
-};
-vi.mock('@memberjunction/core-entities', () => new Proxy(coreEntitiesMock, {
-  has(target, prop) {
-    if (typeof prop !== 'string' || interopKeys.has(prop)) {
-      return prop in target;
-    }
-    return true;
-  },
-  get(target, prop) {
-    if (prop in target) {
-      return target[prop];
-    }
-    if (typeof prop !== 'string' || interopKeys.has(prop)) {
-      return undefined;
-    }
-    return class {};
-  },
-}));
+  };
+  return new Proxy(coreEntitiesMock, {
+    has(target, prop) {
+      if (typeof prop !== 'string' || interop.has(prop)) {
+        return prop in target;
+      }
+      return true;
+    },
+    get(target, prop) {
+      if (prop in target) {
+        return target[prop];
+      }
+      if (typeof prop !== 'string' || interop.has(prop)) {
+        return undefined;
+      }
+      return class {};
+    },
+  });
+});
 
 const initializeMock = vi.fn();
 const updateSizeMock = vi.fn();

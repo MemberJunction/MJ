@@ -18,6 +18,7 @@ export class AdminMonitoringComponent extends BaseAdminContainerComponent {
     public readonly ContainerTitle = 'Monitoring';
     public readonly ContainerIcon = 'fa-solid fa-stethoscope';
     public readonly ContainerSubtitle = 'System health and query execution logs';
+    public override readonly RequiredAuthorizationName = 'Admin: System & Dev';
 
     // Communication Monitor intentionally NOT included here — outbound delivery
     // monitoring belongs in the Communications app, not in the Admin app.
@@ -28,6 +29,13 @@ export class AdminMonitoringComponent extends BaseAdminContainerComponent {
             icon: 'fa-solid fa-heart-pulse',
             description: 'Live health probes, local ring buffer, OpenTelemetry spine & share layer',
             source: { kind: 'resource', driverClass: 'HealthObservatoryResource' }
+        },
+        {
+            id: 'telemetry-sharing',
+            label: 'Telemetry sharing',
+            icon: 'fa-solid fa-share-nodes',
+            description: 'What this install shares with MemberJunction',
+            source: { kind: 'resource', driverClass: 'TelemetrySharingResource' }
         },
         {
             id: 'diagnostics',

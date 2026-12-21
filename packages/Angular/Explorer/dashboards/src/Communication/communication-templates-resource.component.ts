@@ -1,7 +1,7 @@
 import { Component, OnInit, OnDestroy, ChangeDetectorRef } from '@angular/core';
 import { ResourceData, MJTemplateEntity, MJTemplateContentEntity } from '@memberjunction/core-entities';
 import { RegisterClass , UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, NavigationService, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { Metadata, RunView, CompositeKey } from '@memberjunction/core';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 
@@ -192,6 +192,8 @@ interface TemplateCardData {
   `]
 })
 export class CommunicationTemplatesResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
+    private static readonly PREFS_SETTING = 'mj.communication.templates.prefs.v1';
+
     public AllTemplates: TemplateCardData[] = [];
 
     /** @deprecated Use {@link AllTemplates}. */
@@ -246,12 +248,33 @@ export class CommunicationTemplatesResourceComponent extends BaseResourceCompone
 
     async ngOnInit(): Promise<void> {
         super.ngOnInit();
+        const prefs = ReadUserJsonSetting<{ CategoryFilter?: string }>(
+            CommunicationTemplatesResourceComponent.PREFS_SETTING,
+            {},
+            (raw) => {
+                const cat = raw['CategoryFilter'];
+                return typeof cat === 'string' ? { CategoryFilter: cat } : {};
+            },
+        );
+        if (prefs.CategoryFilter !== undefined) {
+            this.CategoryFilter = prefs.CategoryFilter;
+        }
+        const params = this.GetQueryParams();
+        if ('category' in params) this.CategoryFilter = params['category'] ?? '';
+        if ('q' in params) this.searchTerm = (params['q'] ?? '').toLowerCase();
         await this.loadData();
         this.NotifyLoadComplete();
     }
 
     ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(CommunicationTemplatesResourceComponent.PREFS_SETTING);
         super.ngOnDestroy();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        if ('category' in params) this.CategoryFilter = params['category'] ?? '';
+        if ('q' in params) this.searchTerm = (params['q'] ?? '').toLowerCase();
+        this.applyFilter();
     }
 
     public async loadData(): Promise<void> {
@@ -385,6 +408,13 @@ export class CommunicationTemplatesResourceComponent extends BaseResourceCompone
     }
 
     private applyFilter(): void {
+        WriteUserJsonSettingDebounced(CommunicationTemplatesResourceComponent.PREFS_SETTING, {
+            CategoryFilter: this.CategoryFilter,
+        });
+        this.UpdateQueryParams({
+            category: this.CategoryFilter || null,
+            q: this.searchTerm || null,
+        });
         let filtered = this.AllTemplates;
 
         if (this.CategoryFilter) {

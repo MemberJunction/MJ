@@ -2,6 +2,7 @@ import { Component, OnDestroy, inject } from '@angular/core';
 import { Subject } from 'rxjs';
 import { BaseEntity, RunView } from '@memberjunction/core';
 import { MJAIAgentTypeEntity } from '@memberjunction/core-entities';
+import { ClassifyAgentDefaultAccess } from '@memberjunction/ng-agents';
 import { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEngineBase, type EffectiveAgentProperties } from '@memberjunction/ai-engine-base';
 import { RegisterClass, RegisterClassEx, UUIDsEqual } from '@memberjunction/global';
@@ -15,6 +16,7 @@ import {
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { AITestHarnessDialogService } from '@memberjunction/ng-ai-test-harness';
 import { MJAIAgentFormComponent } from '../../generated/Entities/MJAIAgent/mjaiagent.form.component';
+import { AccessBadgeStateFor, type AgentAccessBadgeState } from '../../panels/ai-agents/agent-form-helpers';
 
 /**
  * Modern AI Agent entity form host.
@@ -58,11 +60,25 @@ export class MJAIAgentFormComponentExtended extends MJAIAgentFormComponent imple
     /** Emits whenever `AgentType` finishes loading or changes (panels subscribe to re-evaluate gating). */
     public readonly AgentTypeChanged$ = new Subject<MJAIAgentTypeEntity | null>();
 
+    /**
+     * Emits when `ShowPermissionsDialog` or `AccessBadgeState` changes. The OnPush Overview panel
+     * renders both from this host, so it re-renders on this signal rather than on its own inputs.
+     */
+    public readonly PermissionStateChanged$ = new Subject<void>();
+
     /** Controls visibility of `<mj-agent-permissions-dialog>` rendered by `AgentOverviewPanel`. */
     public ShowPermissionsDialog = false;
 
-    /** True when no explicit `MJ: AI Agent Permissions` rows restrict this agent. */
-    public IsOpenToEveryone = true;
+    /**
+     * Agent-level access for the Overview badge. Starts `loading`; becomes `unknown` when the
+     * permission rows can't be read, so a failed check never presents the agent as open.
+     */
+    public AccessBadgeState: AgentAccessBadgeState = 'loading';
+
+    /** True only when the agent is confirmed open: a root agent with no permission rows. */
+    public get IsOpenToEveryone(): boolean {
+        return this.AccessBadgeState === 'open';
+    }
 
     private agentTypeSection: BaseFormSectionComponent | null = null;
     private readonly testHarnessService = inject(AITestHarnessDialogService, { optional: true });
@@ -125,6 +141,7 @@ export class MJAIAgentFormComponentExtended extends MJAIAgentFormComponent imple
     public override ngOnDestroy(): void {
         this.agentTypeSection = null;
         this.AgentTypeChanged$.complete();
+        this.PermissionStateChanged$.complete();
         super.ngOnDestroy();
     }
 
@@ -198,22 +215,34 @@ export class MJAIAgentFormComponentExtended extends MJAIAgentFormComponent imple
         }
     }
 
-    /** Checks whether explicit `MJ: AI Agent Permissions` rows exist for this agent. */
+    /**
+     * Classifies the agent's access from its own `MJ: AI Agent Permissions` row count and whether it
+     * is derived (`BaseAgentID`). A failed count sets `unknown` rather than guessing.
+     */
     public async RefreshPermissionState(): Promise<void> {
-        if (!this.record?.ID) {
-            this.IsOpenToEveryone = true;
+        await this.classifyPermissionState();
+        this.PermissionStateChanged$.next();
+    }
+
+    private async classifyPermissionState(): Promise<void> {
+        const record = this.record;
+        if (!record?.ID) {
+            this.AccessBadgeState = AccessBadgeStateFor(ClassifyAgentDefaultAccess(record ?? { BaseAgentID: null }, 0));
             return;
         }
         try {
             const rv = RunView.FromMetadataProvider(this.ProviderToUse);
             const result = await rv.RunView({
                 EntityName: 'MJ: AI Agent Permissions',
-                ExtraFilter: `AgentID='${this.record.ID}'`,
+                ExtraFilter: `AgentID='${record.ID}'`,
                 ResultType: 'count_only',
             });
-            this.IsOpenToEveryone = !result.Success || result.TotalRowCount === 0;
+            const count = result.Success ? result.TotalRowCount : undefined;
+            this.AccessBadgeState = typeof count === 'number'
+                ? AccessBadgeStateFor(ClassifyAgentDefaultAccess(record, count))
+                : 'unknown';
         } catch {
-            this.IsOpenToEveryone = true;
+            this.AccessBadgeState = 'unknown';
         }
     }
 
@@ -249,12 +278,14 @@ export class MJAIAgentFormComponentExtended extends MJAIAgentFormComponent imple
             return;
         }
         this.ShowPermissionsDialog = true;
+        this.PermissionStateChanged$.next();
         this.cdr.markForCheck();
     }
 
-    /** Closes the permissions dialog and refreshes the Open / Restricted status badge. */
+    /** Closes the permissions dialog and refreshes the access status badge. */
     public async OnPermissionsDialogClosed(): Promise<void> {
         this.ShowPermissionsDialog = false;
+        this.PermissionStateChanged$.next();
         await this.RefreshPermissionState();
         this.cdr.markForCheck();
     }

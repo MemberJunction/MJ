@@ -47,7 +47,10 @@ vi.mock('@memberjunction/ng-base-application', () => ({
   BaseApplication: class {},
 }));
 
+vi.mock('@memberjunction/ng-auth-services', () => ({ MJAuthBase: class {} }));
+
 vi.mock('@memberjunction/ng-conversations', () => ({
+  LibraryPrefetchService: class {},
   ConversationChatAreaComponent: class {},
   ConversationListComponent: class {},
   ConversationStreamingService: class {},
@@ -90,6 +93,7 @@ import { ArtifactResource } from '../lib/resource-wrappers/artifact-resource.com
 import { ChatCollectionsResource } from '../lib/resource-wrappers/chat-collections-resource.component';
 import { ChatConversationsResource } from '../lib/resource-wrappers/chat-conversations-resource.component';
 import { ChatTasksResource } from '../lib/resource-wrappers/chat-tasks-resource.component';
+import { FileBrowserResource } from '../lib/resource-wrappers/file-browser-resource.component';
 import { LibraryDriveResource, LibraryResource } from '../lib/resource-wrappers/library-resource.component';
 
 function createMockResourceProvider(
@@ -103,14 +107,15 @@ afterEach(() => {
 });
 
 describe('LibraryResource, ChatCollectionsResource & FileBrowserResource isolation', () => {
-  it('registers LibraryResource and ChatCollectionsResource without overriding FileBrowserResource', () => {
+  it('registers LibraryResource, ChatCollectionsResource, and FileBrowserResource as distinct L3 registrations', () => {
     expect(LibraryDriveResource).toBeDefined();
+    expect(FileBrowserResource).toBeDefined();
     const keys = registeredClasses
       .filter((r) => r.baseClass === BaseResourceComponent)
       .map((r) => r.key);
     expect(keys).toContain('LibraryResource');
     expect(keys).toContain('ChatCollectionsResource');
-    expect(keys).not.toContain('FileBrowserResource');
+    expect(keys).toContain('FileBrowserResource');
   });
 
   it('defaults ChatCollectionsResource to navigator mode on the collections section', () => {

@@ -1,4 +1,4 @@
-import { Subject, Subscription, debounceTime, type Observable } from 'rxjs';
+import { Subscription, type Observable } from 'rxjs';
 
 /**
  * The minimal board surface {@link WhiteboardSyncCoordinator} needs — satisfied by `WhiteboardState` from
@@ -21,9 +21,12 @@ export interface SyncableBoard {
  * the actual `SendData`/`dataReceived` wiring.
  */
 export class WhiteboardSyncCoordinator {
-  private readonly outgoing = new Subject<void>();
   private sub: Subscription | null = null;
   private applyingRemote = false;
+  /** The debounce timer for the next outbound snapshot, while local changes are pending. */
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  /** Whether local changes happened that no snapshot has carried yet. */
+  private pending = false;
 
   /**
    * @param board The board to sync (e.g. a `WhiteboardState`).
@@ -36,6 +39,11 @@ export class WhiteboardSyncCoordinator {
     private readonly onSnapshot: (json: string) => void,
   ) {}
 
+  /** Whether local edits are waiting for the debounce (not yet carried by a snapshot). */
+  public get HasPendingChanges(): boolean {
+    return this.pending;
+  }
+
   /** Starts listening for local board changes and emitting debounced snapshots. */
   public Start(): void {
     if (this.sub) {
@@ -43,10 +51,20 @@ export class WhiteboardSyncCoordinator {
     }
     this.sub = this.board.Changed$.subscribe(() => {
       if (!this.applyingRemote) {
-        this.outgoing.next();
+        this.schedule();
       }
     });
-    this.sub.add(this.outgoing.pipe(debounceTime(this.debounceMs)).subscribe(() => this.onSnapshot(this.board.ToJSON())));
+  }
+
+  /**
+   * Emits the pending snapshot NOW (skipping the rest of the debounce) and returns it, or `null` when nothing is
+   * pending. Call before leaving or tearing down so edits made inside the debounce window are never dropped.
+   */
+  public FlushPendingChanges(): string | null {
+    if (!this.pending) {
+      return null;
+    }
+    return this.emitNow();
   }
 
   /**
@@ -69,10 +87,35 @@ export class WhiteboardSyncCoordinator {
     }
   }
 
-  /** Tears down subscriptions. */
+  /** Flushes any pending snapshot FIRST (so the last edits survive), then tears down subscriptions. */
   public Dispose(): void {
+    this.FlushPendingChanges();
+    this.clearTimer();
     this.sub?.unsubscribe();
     this.sub = null;
-    this.outgoing.complete();
+  }
+
+  private schedule(): void {
+    this.pending = true;
+    this.clearTimer();
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.emitNow();
+    }, this.debounceMs);
+  }
+
+  private emitNow(): string {
+    this.clearTimer();
+    this.pending = false;
+    const json = this.board.ToJSON();
+    this.onSnapshot(json);
+    return json;
+  }
+
+  private clearTimer(): void {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
   }
 }

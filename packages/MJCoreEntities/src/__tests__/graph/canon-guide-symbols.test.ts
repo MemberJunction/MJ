@@ -30,10 +30,13 @@ const SOURCE_ROOTS = [
     'packages/ContentPipeline/base/src',
     'packages/ContentPipeline/engine/src',
     'packages/Actions/CoreActions/src',
+    'packages/Actions/ContentAutotag/src',
     'packages/Actions/Engine/src',
+    'packages/AI/Agents/src',
     'packages/AI/CorePlus/src',
     'packages/SearchEngine/src',
     'packages/MJCore/src',
+    'packages/MJServer/src',
     'packages/Global/src',
     'packages/GenericDatabaseProvider/src',
 ];
@@ -308,6 +311,11 @@ const NON_TS_SCREAMING_SNAKE = new Set([
     'IT162',
     'SG1',
     'SG7',
+    // Integration test and check IDs
+    'IT201',
+    'IT240',
+    'DS4',
+    'W1B_24',
 ]);
 
 /**
@@ -367,6 +375,7 @@ const NON_TS_CAMEL_OR_PASCAL_TOKENS = new Set([
     'FieldRules',
     'GovernedBy',
     'GraphID',
+    'GraphMaxSectionConcurrency',
     'GraphName',
     'GraphOverlay',
     'GraphRAG',
@@ -445,6 +454,13 @@ const NON_TS_CAMEL_OR_PASCAL_TOKENS = new Set([
     'GraphEdgeType',
     'GraphEdgeTypeEndpoint',
     'GraphPermission',
+    // Evidence alignment status literals (ExtractionEvidence.Status)
+    'NotFound',
+    'NotProvided',
+    'NotApplicable',
+    // Graph stage configuration keys
+    'GraphExtractionPasses',
+    'GraphRejectUngroundedEvidence',
 ]);
 
 describe('CANON_AND_SEMANTIC_GRAPHS_GUIDE.md symbol and feature coverage', () => {

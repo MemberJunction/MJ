@@ -142,6 +142,22 @@ export interface ResolveVisibilityOptions {
 /** Upper bound on recursive derived-content / provenance hops before failing closed. */
 export const MAX_VISIBILITY_DEPTH = 6; // Accommodates concept -> chunk -> item -> root item -> ERD -> delegated artifact -> host record
 
+const RESOLVE_VISIBILITY_BASE_ROW_CHECK_SYMBOL: symbol = Symbol('__MJ_RESOLVE_VISIBILITY_BASE_ROW_CHECK__');
+
+type RunViewParamsWithBaseRowFlag = RunViewParams & Record<symbol, boolean | undefined>;
+
+/**
+ * Returns `true` when `params` was constructed internally by {@link ResolveVisibility}'s
+ * Step 1 base-row RLS check (selecting only primary keys so SQL `CanRead` + RLS are enforced
+ * before downstream visibility rules classify `'Allowed' | 'Redacted' | 'Hidden'`).
+ */
+export function IsResolveVisibilityBaseRowCheckParams(params: RunViewParams | null | undefined): boolean {
+    if (!params || typeof params !== 'object') {
+        return false;
+    }
+    return (params as RunViewParamsWithBaseRowFlag)[RESOLVE_VISIBILITY_BASE_ROW_CHECK_SYMBOL] === true;
+}
+
 type GenericRow = Record<string, string | number | boolean | Date | null | undefined>;
 
 interface NormalizedNodeItem {
@@ -481,11 +497,13 @@ async function readReadableKeysForPrincipal(
     const checks: Array<{ Entity: EntityInfo; Params: RunViewParams }> = [];
 
     for (const bucket of buckets) {
-        const rlsClause =
-            typeof bucket.Entity.GetEffectiveRowFilterWhereClause === 'function'
-                ? bucket.Entity.GetEffectiveRowFilterWhereClause(principal, EntityPermissionType.Read, '') || undefined
-                : undefined;
-        const params = buildReadableKeysParams(bucket.Entity, bucket.Items, rlsClause);
+        // Do NOT splice raw `GetEffectiveRowFilterWhereClause(...)` into `ExtraFilter` here:
+        // `rv.RunViews(..., principal)` runs as `principal` and already enforces the caller's
+        // full Read RLS clause with view-qualifier rewriting (`[BaseTable].` -> `[BaseView].`),
+        // parameter binding, MSTVF rewriting, and native RLS bypass. Duplicating the raw clause
+        // in `ExtraFilter` leaves base-table qualifiers like `[Artifact].[DelegateRecordUUID]`
+        // unbound against `vwArtifacts` on both SQL Server and PostgreSQL.
+        const params = buildReadableKeysParams(bucket.Entity, bucket.Items);
         if (params) {
             checks.push({ Entity: bucket.Entity, Params: params });
         }
@@ -529,7 +547,6 @@ async function readReadableKeysForPrincipal(
 function buildReadableKeysParams(
     entity: EntityInfo,
     items: readonly NormalizedNodeItem[],
-    rlsClause: string | undefined,
 ): RunViewParams | null {
     const pkFields = entity.PrimaryKeys;
     if (!pkFields || pkFields.length === 0) {
@@ -566,15 +583,16 @@ function buildReadableKeysParams(
         pkFilter = tuples.length === 1 ? tuples[0] : `(${tuples.join(' OR ')})`;
     }
 
-    const extraFilter = rlsClause ? `(${pkFilter}) AND (${rlsClause})` : pkFilter;
-    return {
+    const params: RunViewParamsWithBaseRowFlag = {
         EntityName: entity.Name,
         Fields: pkFields.map((pk) => pk.Name),
-        ExtraFilter: extraFilter,
+        ExtraFilter: pkFilter,
         ResultType: 'simple',
         MaxRows: validKeys.length,
         SkipTotalRowCount: true,
     };
+    params[RESOLVE_VISIBILITY_BASE_ROW_CHECK_SYMBOL] = true;
+    return params;
 }
 
 // ────────────────────────────────────────────────────────────────────────────────────────────

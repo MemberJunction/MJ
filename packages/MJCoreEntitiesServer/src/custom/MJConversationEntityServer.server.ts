@@ -16,6 +16,7 @@ import {
 } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
+    ArtifactPermissionEngine,
     BUILT_IN_CONVERSATION_TYPE_IDS,
     CONVERSATIONS_RESOURCE_TYPE_ID,
     CONVERSATION_TYPE_CODES,
@@ -86,6 +87,10 @@ export class MJConversationEntityServer extends MJConversationEntity {
     ): Promise<boolean> {
         const key = CompositeKey.FromID(ID);
         return this.InnerLoad(key, EntityRelationshipsToLoad);
+    }
+
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
     }
 
     public override async InnerLoad(
@@ -271,10 +276,28 @@ export class MJConversationEntityServer extends MJConversationEntity {
             this.recordSaveDenied(parentOwnerRefusal);
             return false;
         }
-        const writeRefusal = await checkConversationWriteAuthorization(this);
-        if (writeRefusal) {
-            this.recordSaveDenied(writeRefusal);
+        const writeAuth = await checkConversationWriteAuthorization(this);
+        if (writeAuth.refusal) {
+            this.recordSaveDenied(writeAuth.refusal);
             return false;
+        }
+        if (writeAuth.collaboratorAnchoredResolve) {
+            const originalUser = this.ContextCurrentUser;
+            const provider = toMetadataProvider(this.ProviderToUse);
+            const systemUser =
+                (provider ? await WellKnownUserSource.Instance.GetSystemUser(provider) : null) ??
+                UserCache.Instance.GetSystemUser();
+            if (originalUser && systemUser) {
+                // Stamp the authoritative resolving user so collaborators cannot spoof ResolvedByUserID.
+                this.ResolvedByUserID = this.IsResolved ? originalUser.ID : null;
+                this.ResolvedAt = this.IsResolved ? (this.ResolvedAt ?? new Date()) : null;
+                this.ContextCurrentUser = systemUser;
+                try {
+                    return await super.Save(options);
+                } finally {
+                    this.ContextCurrentUser = originalUser;
+                }
+            }
         }
         return super.Save(options);
     }
@@ -513,6 +536,164 @@ const ANCHOR_RESOLUTION_FIELDS = [
     'ResolvedAt',
 ] as const;
 
+const ANCHOR_RESOLUTION_ALLOWED_DIRTY_FIELDS = new Set<string>([
+    'isresolved',
+    'resolvedbyuserid',
+    'resolvedat',
+    'anchormetadata',
+]);
+
+type JsonPrimitive = string | number | boolean | null;
+type JsonValue = JsonPrimitive | JsonObject | JsonValue[];
+interface JsonObject {
+    [key: string]: JsonValue | undefined;
+}
+
+function parsePlainJsonObject(raw: object | string | null | undefined): JsonObject | null {
+    if (raw == null) {
+        return null;
+    }
+    if (typeof raw === 'object') {
+        return Array.isArray(raw) ? null : (raw as JsonObject);
+    }
+    if (typeof raw !== 'string') {
+        return null;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) {
+        return null;
+    }
+    try {
+        const parsed = JSON.parse(trimmed) as JsonValue;
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+function stableJsonStringify(value: JsonValue | undefined): string {
+    if (value === undefined) {
+        return 'undefined';
+    }
+    if (value === null || typeof value !== 'object') {
+        return JSON.stringify(value);
+    }
+    if (Array.isArray(value)) {
+        return `[${value.map((item) => stableJsonStringify(item)).join(',')}]`;
+    }
+    const keys = Object.keys(value).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJsonStringify(value[k])}`).join(',')}}`;
+}
+
+function isAnchorMetadataStatusOnlyChange(
+    oldRaw: object | string | null | undefined,
+    newRaw: object | string | null | undefined
+): boolean {
+    const oldMeta = parsePlainJsonObject(oldRaw);
+    const newMeta = parsePlainJsonObject(newRaw);
+    const oldIsEmpty = oldRaw == null || (typeof oldRaw === 'string' && oldRaw.trim() === '');
+    const newIsEmpty = newRaw == null || (typeof newRaw === 'string' && newRaw.trim() === '');
+    if ((!oldMeta && !oldIsEmpty) || (!newMeta && !newIsEmpty)) {
+        return false;
+    }
+    const stripStatus = (obj: JsonObject | null): JsonObject => {
+        if (!obj) {
+            return {};
+        }
+        const copy: JsonObject = { ...obj };
+        delete copy.status;
+        return copy;
+    };
+    return stableJsonStringify(stripStatus(oldMeta)) === stableJsonStringify(stripStatus(newMeta));
+}
+
+function readOldOrCurrentStringField(
+    entity: MJConversationEntityServer,
+    fieldName: 'AnchorType' | 'LinkedEntityID' | 'LinkedRecordID'
+): string | null {
+    const field = typeof entity.GetFieldByName === 'function' ? entity.GetFieldByName(fieldName) : undefined;
+    const raw = (field?.OldValue ?? entity[fieldName]) as string | null | undefined;
+    if (typeof raw !== 'string') {
+        return null;
+    }
+    const trimmed = raw.trim();
+    return trimmed.length > 0 ? trimmed : null;
+}
+
+function isOnlyAnchorResolutionUpdate(entity: MJConversationEntityServer): boolean {
+    const anchorType = readOldOrCurrentStringField(entity, 'AnchorType');
+    const linkedEntityId = readOldOrCurrentStringField(entity, 'LinkedEntityID');
+    const linkedRecordId = readOldOrCurrentStringField(entity, 'LinkedRecordID');
+    if (!anchorType || !linkedEntityId || !linkedRecordId) {
+        return false;
+    }
+    if (IsSetByTransactionVariableInISAChain(entity, [...ANCHOR_BINDING_FIELDS, 'ID'])) {
+        return false;
+    }
+    if (!Array.isArray(entity.Fields)) {
+        return false;
+    }
+    const dirtyFields = entity.Fields.filter((f) => Boolean(f?.Dirty));
+    if (dirtyFields.length === 0) {
+        return false;
+    }
+    for (const field of dirtyFields) {
+        const lower = (field.Name ?? '').trim().toLowerCase();
+        if (!ANCHOR_RESOLUTION_ALLOWED_DIRTY_FIELDS.has(lower)) {
+            return false;
+        }
+        if (lower === 'anchormetadata') {
+            const oldVal = field.OldValue as object | string | null | undefined;
+            const newVal = (entity.AnchorMetadataObject ?? entity.AnchorMetadata) as
+                | object
+                | string
+                | null
+                | undefined;
+            if (!isAnchorMetadataStatusOnlyChange(oldVal, newVal)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+async function userCanResolveAnchoredComment(
+    entity: MJConversationEntityServer,
+    provider: IMetadataProvider,
+    user: NonNullable<MJConversationEntityServer['ContextCurrentUser']>
+): Promise<boolean> {
+    if (!isOnlyAnchorResolutionUpdate(entity)) {
+        return false;
+    }
+    const linkedEntityId = readOldOrCurrentStringField(entity, 'LinkedEntityID');
+    const linkedRecordId = readOldOrCurrentStringField(entity, 'LinkedRecordID');
+    if (!linkedEntityId || !linkedRecordId) {
+        return false;
+    }
+    const entityInfo =
+        (typeof provider.EntityByID === 'function' ? provider.EntityByID(linkedEntityId) : undefined) ??
+        provider.Entities?.find((e) => UUIDsEqual(e.ID, linkedEntityId)) ??
+        null;
+    if (!entityInfo) {
+        return false;
+    }
+    const entityNameLower = entityInfo.Name.trim().toLowerCase();
+    if (entityNameLower === 'mj: artifacts' || entityNameLower === 'mj: conversation artifacts') {
+        const artifactPerm = await ArtifactPermissionEngine.Instance.ResolvePermissions(
+            provider,
+            linkedRecordId,
+            user
+        );
+        return Boolean(artifactPerm?.CanEdit);
+    }
+    const recordAccess = await UserCanReadLinkedRecord(provider, user, linkedEntityId, linkedRecordId);
+    if (!recordAccess.Allowed || !recordAccess.EntityInfo) {
+        return false;
+    }
+    const perms = recordAccess.EntityInfo.GetUserPermisions(user);
+    return Boolean(perms?.CanUpdate);
+}
+
 /**
  * Blocks deferred `TransactionGroup` `'Use'` variables from setting anchor binding or
  * resolution fields on anchored conversations / comments / field suggestions after
@@ -618,22 +799,29 @@ async function checkParentTargetOwnership(entity: MJConversationEntityServer): P
     return null;
 }
 
+interface ConversationWriteAuthResult {
+    refusal: string | null;
+    collaboratorAnchoredResolve?: boolean;
+}
+
 /**
  * Enforces View vs Edit/Owner write authorization on updates to saved conversations:
  * View-only share recipients and Shared/Public folder viewers cannot mutate conversation
  * metadata (`Name`, `Description`, `Status`, `IsArchived`, `DefaultAgentID`, `DataContextID`).
  */
-async function checkConversationWriteAuthorization(entity: MJConversationEntityServer): Promise<string | null> {
+async function checkConversationWriteAuthorization(
+    entity: MJConversationEntityServer
+): Promise<ConversationWriteAuthResult> {
     if (!entity.IsSaved) {
-        return null;
+        return { refusal: null };
     }
     const provider = toMetadataProvider(entity.ProviderToUse);
     if (provider?.ProviderType !== 'Database') {
-        return null;
+        return { refusal: null };
     }
     const user = entity.ContextCurrentUser;
     if (!user || WellKnownUserSource.Instance.IsSystemUser(user)) {
-        return null;
+        return { refusal: null };
     }
 
     // Security invariant: previously stamped restrictedFields in AnchorMetadata are strictly
@@ -658,7 +846,9 @@ async function checkConversationWriteAuthorization(entity: MJConversationEntityS
                 (f) => !newRestrictedLower.has(f.trim().toLowerCase())
             );
             if (removed.length > 0) {
-                return `Previously stamped restrictedFields in AnchorMetadata cannot be removed (${removed.join(', ')}).`;
+                return {
+                    refusal: `Previously stamped restrictedFields in AnchorMetadata cannot be removed (${removed.join(', ')}).`,
+                };
             }
         }
     }
@@ -666,10 +856,11 @@ async function checkConversationWriteAuthorization(entity: MJConversationEntityS
     // Legitimate Field Suggestion Accept / Reject / Supersede dispositions update IsResolved /
     // ResolvedByUserID / ResolvedAt on the parent anchored conversation after target-record write
     // authorization has succeeded, without altering anchor bindings or AnchorMetadata.
+    // Verified against request-scoped AsyncLocalStorage bound to this exact entity chain.
     if (
-        IsSuggestionAcceptInFlight(entity.ID) ||
-        IsSuggestionDispositionInFlight(entity.ID) ||
-        IsSuggestionUndoInFlight(entity.ID)
+        IsSuggestionAcceptInFlight(entity.ID, entity) ||
+        IsSuggestionDispositionInFlight(entity.ID, entity) ||
+        IsSuggestionUndoInFlight(entity.ID, entity)
     ) {
         const anchorMutated =
             IsSetByTransactionVariableInISAChain(entity, [...ANCHOR_BINDING_FIELDS, 'ID']) ||
@@ -679,7 +870,7 @@ async function checkConversationWriteAuthorization(entity: MJConversationEntityS
                     entity.GetFieldByName(fieldName)?.Dirty === true
             );
         if (!anchorMutated) {
-            return null;
+            return { refusal: null };
         }
     }
 
@@ -688,7 +879,12 @@ async function checkConversationWriteAuthorization(entity: MJConversationEntityS
             ? (entity.GetFieldByName('UserID')?.OldValue as string | null | undefined)
             : undefined) ?? entity.UserID;
     if (ownerUserId && UUIDsEqual(ownerUserId, user.ID)) {
-        return null;
+        return { refusal: null };
+    }
+    // Anchored comment threads may be resolved or reopened by editors of the linked artifact or record,
+    // strictly limited to resolution fields (and AnchorMetadata.status) with all bindings & restrictedFields unchanged.
+    if (await userCanResolveAnchoredComment(entity, provider, user)) {
+        return { refusal: null, collaboratorAnchoredResolve: true };
     }
     const engine = ResourcePermissionEngine.GetProviderInstance<ResourcePermissionEngine>(
         provider,
@@ -709,7 +905,10 @@ async function checkConversationWriteAuthorization(entity: MJConversationEntityS
                 (p.Type === 'Role' && Boolean(p.RoleID && userRoleIds.Has(p.RoleID))))
     );
     if (!hasEditOrOwnerGrant) {
-        return 'You do not have permission to edit this conversation. Only the owner or recipients with Edit or Owner access may save changes.';
+        return {
+            refusal:
+                'You do not have permission to edit this conversation. Only the owner or recipients with Edit or Owner access may save changes.',
+        };
     }
-    return null;
+    return { refusal: null };
 }

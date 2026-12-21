@@ -10,14 +10,18 @@ import {
     ExecuteAgentResult,
     ForEachOperation,
     GetValueFromPath,
-    SetMappedValue,
+    IsScratchpadTargetPath,
+    ResolveScratchpadPathValue,
+    type ScratchpadOutputMappingEntry,
     WhileOperation,
 } from '@memberjunction/ai-core-plus';
+import { FoldForEachResultsSequentially } from './loop-output-fold';
 import { IsPlainObject } from '@memberjunction/global';
 import { CrushJSON, DescribeCrush, type JsonValue } from '@memberjunction/context-crush';
 import { CrushCode, type CodeLang } from '@memberjunction/context-crush/code';
 import { FormatResponseFormSummary } from './sub-agent-consult';
 import { WrapUntrustedExternalData } from './client-tool-results';
+import { BuildSubAgentInputPayload, BuildSubAgentOutputChangeRequest } from './sub-agent-payload-mapping';
 import { ConversationMessageResolver } from './utils/ConversationMessageResolver';
 import {
     ExtractWholeTemplateExpression,
@@ -403,125 +407,28 @@ export class AgentStepDispatcher {
     }
 
     /**
-     * Applies sub-agent output mapping to update the parent payload.
+     * Turns a related sub-agent's result into a change request for the parent payload, following the
+     * relationship row's `SubAgentOutputMapping`. See {@link BuildSubAgentOutputChangeRequest}.
      */
     public ApplySubAgentOutputMapping<P>(
         subAgentResult: Record<string, unknown>,
-        _parentPayload: Record<string, unknown>,
+        parentPayload: Record<string, unknown>,
         mappingConfig: string,
         getPathFn?: (obj: unknown, path: string) => unknown,
     ): AgentPayloadChangeRequest<P> | null {
-        const pathGetter = getPathFn ?? GetValueFromPath;
-        try {
-            const mapping = JSON.parse(mappingConfig) as Record<string, string>;
-            const updateObj: Record<string, unknown> = {};
-
-            for (const [subAgentPath, parentPath] of Object.entries(mapping)) {
-                let value: unknown;
-
-                if (subAgentPath === '*') {
-                    value = subAgentResult;
-                } else {
-                    value = pathGetter(subAgentResult, subAgentPath);
-                }
-
-                if (value !== undefined) {
-                    const pathParts = parentPath.split('.');
-                    const hasBlockedSegment = pathParts.some((p) => {
-                        const clean = p.endsWith('[]') ? p.slice(0, -2) : p;
-                        return clean === '__proto__' || clean === 'constructor' || clean === 'prototype';
-                    });
-                    if (hasBlockedSegment) {
-                        continue;
-                    }
-                    let current = updateObj;
-
-                    for (let i = 0; i < pathParts.length - 1; i++) {
-                        const part = pathParts[i];
-                        const cleanPart = part.endsWith('[]') ? part.slice(0, -2) : part;
-                        if (!Object.prototype.hasOwnProperty.call(current, cleanPart)) {
-                            current[cleanPart] = {};
-                        }
-                        current = current[cleanPart] as Record<string, unknown>;
-                    }
-
-                    const lastPart = pathParts[pathParts.length - 1];
-                    SetMappedValue(current, lastPart, value);
-                }
-            }
-
-            if (Object.keys(updateObj).length === 0) {
-                return null;
-            }
-
-            return {
-                updateElements: updateObj as Partial<P>,
-            };
-        } catch (error: unknown) {
-            LogError(
-                `Failed to parse SubAgentOutputMapping: ${error instanceof Error ? error.message : String(error)}`,
-            );
-            return null;
-        }
+        return BuildSubAgentOutputChangeRequest<P>(subAgentResult, parentPayload, mappingConfig, getPathFn ?? GetValueFromPath);
     }
 
     /**
-     * Applies sub-agent input mapping to prepare initial payload for a related sub-agent.
+     * Builds a related sub-agent's starting payload from the parent payload, following the
+     * relationship row's `SubAgentInputMapping`. See {@link BuildSubAgentInputPayload}.
      */
     public ApplySubAgentInputMapping(
         parentPayload: Record<string, unknown>,
         mappingConfig: string,
         getPathFn?: (obj: unknown, path: string) => unknown,
     ): Record<string, unknown> | null {
-        const pathGetter = getPathFn ?? GetValueFromPath;
-        try {
-            const mapping = JSON.parse(mappingConfig) as Record<string, string>;
-            const subAgentPayload: Record<string, unknown> = {};
-
-            for (const [parentPath, subAgentPath] of Object.entries(mapping)) {
-                let value: unknown;
-
-                if (parentPath === '*') {
-                    value = parentPayload;
-                } else {
-                    value = pathGetter(parentPayload, parentPath);
-                }
-
-                if (value !== undefined) {
-                    const pathParts = subAgentPath.split('.');
-                    const hasBlockedSegment = pathParts.some((p) => {
-                        const clean = p.endsWith('[]') ? p.slice(0, -2) : p;
-                        return clean === '__proto__' || clean === 'constructor' || clean === 'prototype';
-                    });
-                    if (hasBlockedSegment) {
-                        continue;
-                    }
-                    let current = subAgentPayload;
-
-                    for (let i = 0; i < pathParts.length - 1; i++) {
-                        const part = pathParts[i];
-                        if (!Object.prototype.hasOwnProperty.call(current, part)) {
-                            current[part] = {};
-                        }
-                        current = current[part] as Record<string, unknown>;
-                    }
-
-                    const lastPart = pathParts[pathParts.length - 1];
-                    current[lastPart] = value;
-                }
-            }
-
-            if (Object.keys(subAgentPayload).length === 0) {
-                return null;
-            }
-
-            return subAgentPayload;
-        } catch (error: unknown) {
-            LogError(
-                `Failed to parse SubAgentInputMapping: ${error instanceof Error ? error.message : String(error)}`,
-            );
-            return null;
-        }
+        return BuildSubAgentInputPayload(parentPayload, mappingConfig, getPathFn ?? GetValueFromPath);
     }
 
     /**
@@ -586,7 +493,10 @@ export class AgentStepDispatcher {
         if (!whileOp.condition || whileOp.condition.trim() === '') {
             return 'Condition is required';
         }
-        if (!whileOp.itemVariable || whileOp.itemVariable.trim() === '') {
+        if (
+            whileOp.itemVariable !== undefined &&
+            (typeof whileOp.itemVariable !== 'string' || whileOp.itemVariable.trim() === '')
+        ) {
             return 'Item variable is required';
         }
 
@@ -594,30 +504,45 @@ export class AgentStepDispatcher {
     }
 
     /**
-     * Validates a `ForEachOperation` header (`itemVariable` and `collectionPath`).
+     * Validates a `ForEachOperation` header (`itemVariable` and either `collectionPath` or inline `items`).
      */
     public ValidateForEachHeader(forEach: ForEachOperation): string | null {
-        if (!forEach.itemVariable || forEach.itemVariable.trim() === '') {
+        if (
+            forEach.itemVariable !== undefined &&
+            (typeof forEach.itemVariable !== 'string' || forEach.itemVariable.trim() === '')
+        ) {
             return 'Item variable is required';
         }
-        if (!forEach.collectionPath || forEach.collectionPath.trim() === '') {
-            return 'Collection path is required';
+        if (
+            forEach.indexVariable !== undefined &&
+            (typeof forEach.indexVariable !== 'string' || forEach.indexVariable.trim() === '')
+        ) {
+            return 'Index variable must be a non-empty string';
+        }
+        const hasPath = typeof forEach.collectionPath === 'string' && forEach.collectionPath.trim() !== '';
+        const hasInlineItems = Array.isArray(forEach.items);
+        if (!hasPath && !hasInlineItems) {
+            return 'Collection path or inline items array is required';
         }
         return null;
     }
 
     /**
-     * Extracts an array collection from a payload path or a `static:[...]` literal.
-     * Strips `"payload."` prefix if present (for LLM convenience).
+     * Extracts an array collection from a payload path, a `scratchpad.*` / `scratchpad.data.*`
+     * path, or a `static:[...]` literal. Strips `"payload."` or `"scratchpad."` prefix cleanly.
      */
     public GetCollectionFromPayload(
         payload: unknown,
         path: string,
         getPathFn?: (obj: unknown, path: string) => unknown,
+        scratchpadData?: Record<string, unknown>,
     ): unknown[] | null {
         // Support a literal static collection: "static:[1,2,3,4,5]". This lets a ForEach iterate a
         // fixed list/range without a prior step having to build the array in the payload first.
         const trimmed = path.trim();
+        if (!trimmed) {
+            return null;
+        }
         if (trimmed.toLowerCase().startsWith('static:')) {
             try {
                 const parsed: unknown = JSON.parse(trimmed.substring(trimmed.indexOf(':') + 1).trim());
@@ -628,7 +553,12 @@ export class AgentStepDispatcher {
         }
 
         const pathGetter = getPathFn ?? GetValueFromPath;
-        const cleanPath = path.toLowerCase().startsWith('payload.') ? path.substring(8) : path;
+        if (IsScratchpadTargetPath(trimmed)) {
+            const value = ResolveScratchpadPathValue(scratchpadData, trimmed, pathGetter);
+            return Array.isArray(value) ? value : null;
+        }
+
+        const cleanPath = trimmed.toLowerCase().startsWith('payload.') ? trimmed.substring(8) : trimmed;
         const value = pathGetter(payload, cleanPath);
         return Array.isArray(value) ? value : null;
     }
@@ -654,7 +584,8 @@ export class AgentStepDispatcher {
     }
 
     /**
-     * Applies `ForEach` results sequentially to build the final payload in index order.
+     * Applies `ForEach` results sequentially in index order to build the final payload and fold
+     * `scratchpad.*` writes atomically per iteration while honoring `continueOnError`.
      */
     public ApplyForEachResultsSequentially(
         sortedResults: Array<{
@@ -667,35 +598,25 @@ export class AgentStepDispatcher {
         initialPayload: unknown,
         continueOnError: boolean,
         clonePayloadFn?: <T>(payload: T) => T,
+        scratchpadHooks?: {
+            applyEntries: (output: Record<string, unknown>, entries: ScratchpadOutputMappingEntry[]) => void;
+            snapshotData?: () => Record<string, unknown>;
+            restoreData?: (data: Record<string, unknown>) => void;
+        },
     ): { results: BaseAgentNextStep[]; errors: LoopIterationError[]; finalPayload: unknown } {
-        let currentPayload = initialPayload;
-        const results: BaseAgentNextStep[] = [];
-        const errors: LoopIterationError[] = [];
-
-        for (const { result, error, payload, appliedFolds } of sortedResults) {
-            if (error) {
-                errors.push(error);
-                if (!continueOnError) {
-                    break;
-                }
-            } else if (result) {
-                results.push(result);
-                if (appliedFolds && appliedFolds.length > 0) {
-                    for (const fold of appliedFolds) {
-                        currentPayload = this.ApplyLoopOutputFold(
-                            currentPayload,
-                            fold.output,
-                            fold.mapping,
-                            clonePayloadFn,
-                        );
-                    }
-                } else {
-                    currentPayload = payload || currentPayload;
-                }
-            }
-        }
-
-        return { results, errors, finalPayload: currentPayload };
+        return FoldForEachResultsSequentially(
+            sortedResults,
+            initialPayload,
+            continueOnError,
+            (base, out, mapping) => this.ApplyLoopOutputFold(base, out, mapping, clonePayloadFn),
+            scratchpadHooks
+                ? {
+                      ApplyEntries: scratchpadHooks.applyEntries,
+                      SnapshotData: scratchpadHooks.snapshotData,
+                      RestoreData: scratchpadHooks.restoreData,
+                  }
+                : undefined,
+        );
     }
 
     /**
@@ -898,13 +819,16 @@ export class AgentStepDispatcher {
             return pathGetter(context.item, path);
         }
 
-        // Check for direct context variable references (index, payload, data, etc.)
+        // Check for direct context variable references (index, payload, scratchpad, data, etc.)
         for (const [varName, varValue] of Object.entries(context)) {
             if (value === varName) {
                 return varValue;
             }
 
             if (value?.trim().toLowerCase().startsWith(`${varName.toLowerCase()}.`)) {
+                if (varName.toLowerCase() === 'scratchpad' && IsPlainObject(varValue)) {
+                    return ResolveScratchpadPathValue(varValue as Record<string, unknown>, value, pathGetter);
+                }
                 const path = value.substring(varName.length + 1);
                 return pathGetter(varValue, path);
             }

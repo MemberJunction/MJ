@@ -57,6 +57,9 @@ export const PROTECTED_SESSION_CONFIG_KEYS: readonly string[] = [
     'identityVerification',
     'channels',
     'realtimeMintSnapshot',
+    'toolPolicy',
+    'outputMode',
+    'hostNarrowing',
 ];
 
 /** Global-object-store key holding the one process-wide trusted-write scope. */

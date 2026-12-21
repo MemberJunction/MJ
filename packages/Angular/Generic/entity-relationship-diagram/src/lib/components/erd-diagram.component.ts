@@ -29,6 +29,7 @@ import {
     OnDestroy,
     OnChanges,
     SimpleChanges,
+    NgZone,
     inject,
 } from '@angular/core';
 import {
@@ -87,6 +88,7 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
 
     private readonly cdr = inject(ChangeDetectorRef);
     private readonly host = inject(ElementRef);
+    private readonly zone = inject(NgZone);
 
     // ─── INPUTS ───────────────────────────────────────────────────────────
 
@@ -712,7 +714,9 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
     }
 
     private watchResize(): ResizeObserver {
-        const observer = new ResizeObserver(() => this.FitToView());
+        const observer = new ResizeObserver(() => {
+            this.zone.run(() => this.FitToView());
+        });
         observer.observe(this.host.nativeElement);
         return observer;
     }

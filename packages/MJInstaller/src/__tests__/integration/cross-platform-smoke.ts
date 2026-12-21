@@ -1,7 +1,7 @@
 /**
  * Cross-platform integration smoke test for MJInstaller.
  *
- * Runs via `npx tsx` in GitHub Actions on ubuntu, macos-14, and windows.
+ * Runs via `node --import tsx` in GitHub Actions on ubuntu, macos-15, and windows.
  * Exercises real platform APIs (OS detection, path handling, filesystem,
  * Node/npm version checks) without downloading releases or needing a database.
  *

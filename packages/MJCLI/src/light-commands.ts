@@ -84,6 +84,8 @@ export const LIGHT_COMMANDS: ReadonlySet<string> = new Set([
   'sql-convert:usage',
   'standards usage',
   'standards:usage',
+  'teams usage',
+  'teams:usage',
   'test usage',
   'test:usage',
   'translate-sql usage',

@@ -269,8 +269,9 @@ Non-DI application drivers can also look up the active service instance via `Get
 
 ---
 
-## Related Guides
-
+## Related Guides & Package References
 - [Unified Permissions Guide](UNIFIED_PERMISSIONS_GUIDE.md) — Authorizations (`AuthorizationEvaluator`), Entity Permissions / RLS, and per-record `PermissionEngine`.
 - [Field-Level Security Guide](FIELD_LEVEL_SECURITY_GUIDE.md) — Role-based Read/Update/Create field masking enforced under impersonation.
 - [Magic Link Access Guide](MAGIC_LINK_GUIDE.md) — App-scoped passwordless external sessions (refused from impersonating users).
+- [User and Role Administration Guide](USER_AND_ROLE_ADMINISTRATION_GUIDE.md) — Managing the users and roles you impersonate
+- [`packages/MJServer/README.md`](../packages/MJServer/README.md) — Server-side impersonation header and context handling

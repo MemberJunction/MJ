@@ -20,6 +20,7 @@ import {
 } from '@memberjunction/core-entities';
 import { AIEngine } from '@memberjunction/aiengine';
 import { RetireAgentNoteAsync } from './canonical-note-protection';
+import { ExcludeUntrustedMessagesForMemoryExtraction } from './turn-source-provenance';
 
 /** Number of recent completed runs scanned when falling back from `maintenanceRan` JSON filtering. Bounds lookback query cost while covering >1 day of hourly extraction runs. */
 export const RECENT_MAINTENANCE_LOOKBACK_RUNS = 25;
@@ -39,6 +40,8 @@ interface ReconcilableMessage {
     message: string;
     rating: number | null;
     ratingComment: string | null;
+    externalId?: string | null;
+    sourceTypeId?: string | null;
 }
 
 interface ReconcilableConversation {
@@ -512,6 +515,8 @@ export async function ReconcileConversationDetailRatings(
     conversations: ReconcilableConversation[],
     contextUser: UserInfo
 ): Promise<void> {
+    if (conversations.length === 0) return;
+    await ExcludeUntrustedMessagesForMemoryExtraction(conversations, contextUser);
     if (conversations.length === 0) return;
     const validConvIds = Array.from(
         new Set(conversations.map(c => c.conversationId).filter(id => IsValidUUID(id)))

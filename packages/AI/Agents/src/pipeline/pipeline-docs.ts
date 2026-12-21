@@ -5,6 +5,11 @@
  *
  * @module @memberjunction/ai-agents
  */
+import type { UserInfo } from '@memberjunction/core';
+import {
+    PIPELINE_TOOL_DOCS_TEMPLATE_NAME,
+    RenderAgentDocTemplate,
+} from '../helpers/agent-doc-templates';
 import { GetAllOperators } from './operators';
 
 const MAX_SOURCES_LISTED = 50;
@@ -13,19 +18,24 @@ const MAX_SOURCES_LISTED = 50;
  * Build the pipeline docs. Returns '' when there are no sources — a pipeline's first stage must be
  * a capability (Action/artifact tool), so with none available pipelines are impossible.
  */
-export function BuildPipelineToolDocs(sourceToolNames: string[]): string {
+export function BuildPipelineToolDocs(
+    sourceToolNames: string[],
+    options?: { nativeTools?: boolean }
+): string {
     if (sourceToolNames.length === 0) {
         return '';
     }
-    const operators = GetAllOperators()
-        .map((o) => `- **${o.name}** — ${o.description} _(args: ${o.argsHint})_`)
-        .join('\n');
+    const nativeTools = options?.nativeTools === true;
+    const { operators, sourcesList, example1Json, example2Json, example3Json, example4Json } =
+        buildPipelineTemplateData(sourceToolNames, nativeTools);
 
     return [
         '## Agent Pipelines',
         '',
         'Run a multi-step dataflow **server-side** so large intermediate results never enter your context. ' +
-            'Set `nextStep.type` to `"Pipeline"` and provide `nextStep.pipeline.steps` (a flat array); ' +
+            (nativeTools
+                ? 'Call the `run_pipeline` tool with `steps` (a flat array); '
+                : 'Set `nextStep.type` to `"Pipeline"` and provide `nextStep.pipeline.steps` (a flat array); ') +
             '**values flow between stages as structured JSON** ' +
             '(arrays/objects), PowerShell-style — stages bind to fields, you do NOT re-parse text. Only the ' +
             'FINAL stage\'s value is returned to you. Reach for this whenever a step produces a large payload ' +
@@ -66,90 +76,93 @@ export function BuildPipelineToolDocs(sourceToolNames: string[]): string {
             '"expects an array but received an object", read the listed keys and add exactly that `jsonpath` stage.',
         '',
         '### Sources available now',
-        sourceToolNames.slice(0, MAX_SOURCES_LISTED).map((n) => `\`${n}\``).join(', ') +
-            (sourceToolNames.length > MAX_SOURCES_LISTED ? ', …' : '') +
-            ' (artifact tools take an `artifactId` param).',
+        `${sourcesList} (artifact tools take an \`artifactId\` param).`,
         '',
         '### Examples',
         '```json',
-        JSON.stringify(
-            {
-                nextStep: {
-                    type: 'Pipeline',
-                    pipeline: {
-                        steps: [
-                            { tool: sourceToolNames[0], with: {} },
-                            { where: "Status == 'Rejected'" },
-                            { select: ['ID', 'Email'] },
-                            { first: 10 },
-                        ],
-                    },
-                },
-            },
-            null,
-            2,
-        ),
+        example1Json,
         '```',
         'Batch action chain (intermediates never in context):',
         '```json',
-        JSON.stringify(
-            {
-                nextStep: {
-                    type: 'Pipeline',
-                    pipeline: {
-                        steps: [
-                            { tool: sourceToolNames[0], with: {} },
-                            { where: 'Balance > 0' },
-                            { map: { as: 'row', do: [{ tool: sourceToolNames[0], with: { Note: '{{row.ID}}' } }] } },
-                            { count: true },
-                        ],
-                    },
-                },
-            },
-            null,
-            2,
-        ),
+        example2Json,
         '```',
         'Tabular artifact tool — `get_rows` yields the row objects directly; filter and shape them with no unwrapping:',
         '```json',
-        JSON.stringify(
-            {
-                nextStep: {
-                    type: 'Pipeline',
-                    pipeline: {
-                        steps: [
-                            { tool: 'get_rows', with: { artifactId: 'A', start: 0, count: 500 } },
-                            { where: "Department == 'Engineering' and Status == 'Active'" },
-                            { select: ['EmployeeID', 'Name', 'Region'] },
-                            { distinct: 'Region' },
-                        ],
-                    },
-                },
-            },
-            null,
-            2,
-        ),
+        example3Json,
         '```',
         'Analytical question over a LARGE file — aggregate server-side, return a tiny summary (the raw ' +
             'rows never enter your context, so this works even when the file is too big to read whole):',
         '```json',
-        JSON.stringify(
-            {
-                nextStep: {
-                    type: 'Pipeline',
-                    pipeline: {
-                        steps: [
-                            { tool: 'get_full', with: { artifactId: 'A' } },
-                            { groupBy: { by: 'Category', sum: 'Amount', avg: 'Amount' } },
-                            { sort: '-sum_Amount' },
-                            { first: 10 },
-                        ],
-                    },
-                },
-            },
-            null,
-            2,
-        ),
+        example4Json,
         '```',
     ].join('\n');
+}
+
+/**
+ * Builds the pipeline documentation from the seeded `Agent Tool Docs - Pipelines` metadata
+ * template when loaded in `TemplateEngineServer`, falling back to {@link BuildPipelineToolDocs}.
+ */
+export async function BuildPipelineToolDocsAsync(
+    sourceToolNames: string[],
+    options?: { nativeTools?: boolean },
+    contextUser?: UserInfo
+): Promise<string> {
+    if (sourceToolNames.length === 0) {
+        return '';
+    }
+    const nativeTools = options?.nativeTools === true;
+    const data = buildPipelineTemplateData(sourceToolNames, nativeTools);
+    const rendered = await RenderAgentDocTemplate(
+        PIPELINE_TOOL_DOCS_TEMPLATE_NAME,
+        data,
+        { contextUser, autoescape: false }
+    );
+    return rendered ?? BuildPipelineToolDocs(sourceToolNames, options);
+}
+
+function buildPipelineTemplateData(
+    sourceToolNames: string[],
+    nativeTools: boolean
+): Record<string, unknown> {
+    const operators = GetAllOperators()
+        .map((o) => `- **${o.name}** — ${o.description} _(args: ${o.argsHint})_`)
+        .join('\n');
+    const sourcesList =
+        sourceToolNames.slice(0, MAX_SOURCES_LISTED).map((n) => `\`${n}\``).join(', ') +
+        (sourceToolNames.length > MAX_SOURCES_LISTED ? ', …' : '');
+    const wrapExample = (steps: Array<Record<string, unknown>>): string =>
+        JSON.stringify(
+            nativeTools ? { steps } : { nextStep: { type: 'Pipeline', pipeline: { steps } } },
+            null,
+            2
+        );
+    return {
+        nativeTools,
+        operators,
+        sourcesList,
+        example1Json: wrapExample([
+            { tool: sourceToolNames[0], with: {} },
+            { where: "Status == 'Rejected'" },
+            { select: ['ID', 'Email'] },
+            { first: 10 },
+        ]),
+        example2Json: wrapExample([
+            { tool: sourceToolNames[0], with: {} },
+            { where: 'Balance > 0' },
+            { map: { as: 'row', do: [{ tool: sourceToolNames[0], with: { Note: '{{row.ID}}' } }] } },
+            { count: true },
+        ]),
+        example3Json: wrapExample([
+            { tool: 'get_rows', with: { artifactId: 'A', start: 0, count: 500 } },
+            { where: "Department == 'Engineering' and Status == 'Active'" },
+            { select: ['EmployeeID', 'Name', 'Region'] },
+            { distinct: 'Region' },
+        ]),
+        example4Json: wrapExample([
+            { tool: 'get_full', with: { artifactId: 'A' } },
+            { groupBy: { by: 'Category', sum: 'Amount', avg: 'Amount' } },
+            { sort: '-sum_Amount' },
+            { first: 10 },
+        ]),
+    };
 }

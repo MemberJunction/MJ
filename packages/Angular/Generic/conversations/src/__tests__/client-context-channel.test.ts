@@ -221,6 +221,27 @@ describe('ClientContextChannel — context streaming', () => {
     expect(wireNote.length).toBeLessThan((options.MemoryText ?? '').length);
   });
 
+  it('shows a tour the latest destination immediately without consuming its pending context note', async () => {
+    const first: AppContextSnapshot = {
+      App: { Name: 'Chat', Description: '' },
+      ActiveNavItem: { Name: 'Conversations' },
+      OtherNavItems: [],
+      User: { Name: 'Tester', Roles: [] },
+    };
+    const appContext$ = new BehaviorSubject<AppContextSnapshot | null>(first);
+    const sendNote = vi.fn();
+    const ch = new ClientContextChannel();
+    ch.Initialize(makeContext({ AppContext$: appContext$, SendContextNote: sendNote }));
+    const destination = { ...first, App: { Name: 'Data Explorer', Description: '' }, ActiveNavItem: { Name: 'Accounts' } };
+    appContext$.next(destination);
+    const result = await ch.ApplyAgentTool(CONTEXT_TOOL_NAME, JSON.stringify({ action: 'get_workspace_state' }));
+    expect(JSON.parse(result)).toMatchObject({ success: true, output: { appContext: destination } });
+    expect(sendNote).not.toHaveBeenCalled();
+    ch.FlushPending();
+    expect(sendNote).toHaveBeenCalledTimes(1);
+    ch.Dispose();
+  });
+
   it('emits nothing when a rapid burst nets out to zero change against baseline', () => {
     const base: AppContextSnapshot = {
       App: { Name: 'CRM', Description: '' },

@@ -1,5 +1,5 @@
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
-import { RegisterClass } from "@memberjunction/global";
+import { EscapeSQLString, IsValidUUID, RegisterClass } from "@memberjunction/global";
 import { CreateRecordAction } from "../crud/create-record.action";
 import { BaseAction } from '@memberjunction/actions';
 import { RunView } from "@memberjunction/core";
@@ -32,12 +32,28 @@ export class CreateEmployeeAction extends CreateRecordAction {
                 };
             }
 
+            if (!IsValidUUID(companyID)) {
+                return {
+                    Success: false,
+                    ResultCode: 'INVALID_PARAMETER',
+                    Message: 'CompanyID must be a UUID'
+                };
+            }
+
+            if (supervisorID && !IsValidUUID(supervisorID)) {
+                return {
+                    Success: false,
+                    ResultCode: 'INVALID_PARAMETER',
+                    Message: 'SupervisorID must be a UUID'
+                };
+            }
+
             const rv = new RunView();
 
             // Check if email already exists for another employee
             const existingEmployee = await rv.RunView({
                 EntityName: 'MJ: Employees',
-                ExtraFilter: `Email='${email.replace(/'/g, "''")}'`,
+                ExtraFilter: `Email='${EscapeSQLString(email)}'`,
                 ResultType: 'simple'
             }, params.ContextUser);
 

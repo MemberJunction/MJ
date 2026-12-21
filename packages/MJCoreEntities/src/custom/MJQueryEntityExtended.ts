@@ -356,14 +356,18 @@ export class MJQueryEntityExtended extends MJQueryEntity {
      *    not apply to it.
      * 2. Otherwise every entity whose base view or base table the SQL reads as a relation must be
      *    readable by the user ({@link FieldSecuritySQLGate.RelationEntities}). These come from the
-     *    SQL, so a query whose `QueryEntities` rows are missing or stale is still checked. SQL that
-     *    cannot be read is refused for a user who cannot read every entity in the catalog.
+     *    SQL, so a query whose `QueryEntities` rows are missing or stale is still checked. A view
+     *    or table function declared with `RegisterDeclaredQueryRelation` counts as a read of the
+     *    entities its declaration names. SQL that cannot be read is refused for a user who cannot
+     *    read every entity in the catalog.
      * 3. The SQL must not name a field the user is denied anywhere: the select list, WHERE, JOIN,
      *    GROUP BY, ORDER BY or HAVING, inside expressions and aggregates, through a CTE. A
      *    whole-row construct (`DISTINCT *`, set operations, `FOR JSON`, `row_to_json`, `NATURAL
      *    JOIN`, …) over an entity the user is denied a field on, and SQL that cannot be read, are
      *    refused too ({@link FieldSecuritySQLGate.FindViolation}). So is a relation that is not a
-     *    CTE or a catalog entity's base view or base table, whose reads cannot be checked. A user
+     *    CTE or a catalog entity's base view or base table, whose reads cannot be checked; a
+     *    declared view or table function is allowed only when the user is denied no field on the
+     *    entities it reads, because it can return a denied column under another name. A user
      *    denied no field on any entity is not scanned.
      * 4. A plain `*` or `alias.*` that a structural reading of the statement has shown reaches the
      *    caller only as output columns (`options.ProjectionStarOffsets`) is not refused. The result
@@ -390,7 +394,8 @@ export class MJQueryEntityExtended extends MJQueryEntity {
         if (permissions && permissions.length > 0) {
             return { canRun: this.UserHasRunPermissions(user), deniedEntities: [] };
         }
-        const read = FieldSecuritySQLGate.RelationEntities(renderedSQL, catalog, dialect);
+        // A declared view or table function reads entities its name does not show (#7624).
+        const read = FieldSecuritySQLGate.RelationEntities(renderedSQL, catalog, dialect, { IncludeDeclaredRelations: true });
         if (read === null && catalog.some(e => !e.GetUserPermisions(user)?.CanRead)) {
             const unreadable: FieldSecurityViolation = { Kind: 'Unresolvable', Reference: 'the SQL could not be read', Entity: null };
             return { canRun: false, deniedEntities: [], fieldSecurityViolation: unreadable };
@@ -407,6 +412,7 @@ export class MJQueryEntityExtended extends MJQueryEntity {
             Catalog: catalog,
             ReadEntities: readEntities,
             RefuseUnknownRelations: true,
+            AllowDeclaredRelations: true,
             ProjectionStarOffsets: stars,
         });
         if (violation) {

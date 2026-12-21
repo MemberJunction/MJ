@@ -22,6 +22,7 @@ import {
   MentionSuggestion,
   MentionSuggestionPreset
 } from '../../composer-trigger-provider';
+import { ResolveSkillChipColors } from './skill-chip-colors';
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 
@@ -59,6 +60,13 @@ export interface PendingAttachment {
  * ContentEditable-based mention editor with visual chips/pills
  * Provides Slack/Teams-style mention UX with immutable mention tokens
  */
+interface TriggerProviderWithMyAgentsScope {
+  HasMyAgentsInScope?: (
+    contextUser: UserInfo | null,
+    provider: IMetadataProvider | null
+  ) => boolean | Promise<boolean>;
+}
+
 @Component({
   standalone: false,
   selector: 'mj-mention-editor',
@@ -104,7 +112,18 @@ export class MentionEditorComponent implements OnInit, AfterViewInit, ControlVal
   get disabled(): boolean {
     return this.Disabled;
   }
-  @Input() CurrentUser?: UserInfo;
+  private _currentUser?: UserInfo;
+
+  @Input()
+  set CurrentUser(value: UserInfo | undefined) {
+    if (this._currentUser !== value) {
+      this._currentUser = value;
+      this.onTriggerScopeInputChanged();
+    }
+  }
+  get CurrentUser(): UserInfo | undefined {
+    return this._currentUser;
+  }
 
   /** @deprecated Use {@link CurrentUser}. */
   @Input() set currentUser(value: UserInfo | undefined) {
@@ -125,19 +144,41 @@ export class MentionEditorComponent implements OnInit, AfterViewInit, ControlVal
   get enableMentions(): boolean {
     return this.EnableMentions;
   }
+  private _triggerProviders: ComposerTriggerProvider[] | null = null;
+
   /**
    * Explicit trigger-provider list — when bound, EXACTLY these providers are active
    * (explicit list wins over discovery). Leave null to discover providers registered
    * with the ClassFactory via `@RegisterClass(ComposerTriggerProvider, '<Key>')`.
    */
-  @Input() TriggerProviders: ComposerTriggerProvider[] | null = null;
+  @Input()
+  set TriggerProviders(value: ComposerTriggerProvider[] | null) {
+    if (this._triggerProviders !== value) {
+      this._triggerProviders = value;
+      this.onTriggerScopeInputChanged();
+    }
+  }
+  get TriggerProviders(): ComposerTriggerProvider[] | null {
+    return this._triggerProviders;
+  }
   /**
    * Discovery-mode filter: providers whose stable `Key` appears here are skipped when
    * resolving registered providers. Ignored when `TriggerProviders` is bound.
    */
   @Input() ExcludedTriggerKeys: string[] = [];
+  private _provider: IMetadataProvider | null = null;
+
   /** Optional metadata provider scoping this editor (multi-provider hosts); passed through to trigger providers. */
-  @Input() Provider: IMetadataProvider | null = null;
+  @Input()
+  set Provider(value: IMetadataProvider | null) {
+    if (this._provider !== value) {
+      this._provider = value;
+      this.onTriggerScopeInputChanged();
+    }
+  }
+  get Provider(): IMetadataProvider | null {
+    return this._provider;
+  }
   /** Auto-focus the editor after view init (the composer default). Disable when embedded in forms. */
   @Input() AutoFocus: boolean = true;
 
@@ -304,6 +345,49 @@ export class MentionEditorComponent implements OnInit, AfterViewInit, ControlVal
 
   /** Active search-field scope for `'@'` autocomplete sessions; reset on close. */
   public MentionSearchField: ComposerSearchField = 'all';
+
+  /** True when the current '@' scope contains at least one personal derived agent (`isMyAgent`). */
+  public HasMyAgentsInScope: boolean = true;
+  private hasEvaluatedMyAgentsInSession: boolean = false;
+  private activeSuggestionRequestTrigger: string | null = null;
+  private scopeRefreshPending: boolean = false;
+
+  /**
+   * Invalidates any in-flight suggestion requests and refreshes an open (or pending) trigger menu
+   * after a host mutates a provider's scope in place (e.g. `AllowedAgentIDs` or `TargetAgentId`).
+   */
+  public RefreshTriggerScope(triggerChar?: string): void {
+    const affectsAt = !triggerChar || triggerChar === '@';
+    if (affectsAt) {
+      this.hasEvaluatedMyAgentsInSession = false;
+    }
+    const matchesActiveTrigger = !triggerChar || this.activeTrigger === triggerChar;
+    const hasOpenOrPendingMenu =
+      this.ShowMentionDropdown ||
+      (this.activeSuggestionRequestTrigger !== null &&
+        (!triggerChar || this.activeSuggestionRequestTrigger === triggerChar));
+    if (hasOpenOrPendingMenu && matchesActiveTrigger) {
+      // Immediately clear stale rows and block selection (e.g. Tab/Enter/click) until fresh results land.
+      this.MentionSuggestions = [];
+      this.scopeRefreshPending = true;
+      this.cdr.markForCheck();
+      void this.fetchSuggestions(this.activeTrigger, this.mentionQuery, this.ShowMentionDropdown);
+      return;
+    }
+    // Invalidate any stale in-flight response for this trigger when the menu is not open.
+    if (matchesActiveTrigger) {
+      this.suggestionRequestSeq++;
+      this.activeSuggestionRequestTrigger = null;
+      this.scopeRefreshPending = false;
+    }
+    if (affectsAt) {
+      this.HasMyAgentsInScope = true;
+    }
+  }
+
+  private onTriggerScopeInputChanged(): void {
+    this.RefreshTriggerScope();
+  }
 
   public get ActiveTriggerChar(): string {
     return this.activeTrigger;
@@ -633,6 +717,14 @@ export class MentionEditorComponent implements OnInit, AfterViewInit, ControlVal
    * Handle keydown events
    */
   OnKeyDown(event: KeyboardEvent): void {
+    // While an open menu is awaiting a scope refresh, MentionSuggestions has been cleared to block
+    // stale selection; consume plain Enter here so it cannot fall through to the empty-menu send
+    // branch and submit an unfinished draft before replacement suggestions arrive.
+    if (event.key === 'Enter' && !event.shiftKey && this.ShowMentionDropdown && this.scopeRefreshPending) {
+      event.preventDefault();
+      return;
+    }
+
     // Enter alone: Send message. The dropdown only earns Enter when it has something to pick. A
     // button-opened menu stays open on an empty result set (so the press is not a silent no-op),
     // which made "showing but empty" reachable for the first time — and there Enter was neither
@@ -732,6 +824,13 @@ export class MentionEditorComponent implements OnInit, AfterViewInit, ControlVal
       this.MentionDropdownAlignRight = false;
     }
 
+    if (triggerChar !== this.activeTrigger || (!this.ShowMentionDropdown && !this.virtualTriggerOpen)) {
+      this.MentionPopulationFilter = 'all';
+      this.MentionSearchField = 'all';
+      this.HasMyAgentsInScope = true;
+      this.hasEvaluatedMyAgentsInSession = false;
+    }
+
     // Extract query
     this.mentionQuery = textAfterTrigger;
     this.mentionStartIndex = triggerIndex;
@@ -752,6 +851,7 @@ export class MentionEditorComponent implements OnInit, AfterViewInit, ControlVal
     keepOpenOnEmpty: boolean = false
   ): Promise<void> {
     const seq = ++this.suggestionRequestSeq;
+    this.activeSuggestionRequestTrigger = triggerChar;
     const providers = this.activeProviders.filter((p) => p.TriggerChar === triggerChar);
 
     const request: ComposerSuggestionRequest = {
@@ -772,9 +872,23 @@ export class MentionEditorComponent implements OnInit, AfterViewInit, ControlVal
     );
 
     if (seq !== this.suggestionRequestSeq) {
-      return; // superseded by a newer keystroke or an explicit close
+      return; // superseded by a newer keystroke, scope refresh, or explicit close
     }
 
+    if (triggerChar === '@') {
+      await this.evaluateHasMyAgentsInScope(providers, query, resultSets, seq);
+      if (seq !== this.suggestionRequestSeq) {
+        return;
+      }
+      if (!this.HasMyAgentsInScope && this.MentionPopulationFilter === 'my-agents') {
+        this.MentionPopulationFilter = 'all';
+        await this.fetchSuggestions(triggerChar, query, true);
+        return;
+      }
+    }
+
+    this.activeSuggestionRequestTrigger = null;
+    this.scopeRefreshPending = false;
     const merged = resultSets.flat().slice(0, MentionEditorComponent.maxSuggestions);
     this.MentionSuggestions = merged;
 
@@ -794,6 +908,123 @@ export class MentionEditorComponent implements OnInit, AfterViewInit, ControlVal
       this.CloseMentionDropdown();
     }
     this.cdr.detectChanges();
+  }
+
+  /**
+   * Computes `HasMyAgentsInScope` against the full un-truncated provider scope (never from the
+   * `maxSuggestions`-truncated UI list): prefers a provider's `HasMyAgentsInScope` capability when
+   * present, otherwise checks un-truncated empty-query results and probes truncated providers with
+   * `PopulationFilter: 'my-agents'`.
+   */
+  private async evaluateHasMyAgentsInScope(
+    providers: ComposerTriggerProvider[],
+    query: string,
+    resultSets: MentionSuggestion[][],
+    seq: number
+  ): Promise<void> {
+    const capabilityProviders: Array<ComposerTriggerProvider & TriggerProviderWithMyAgentsScope> = [];
+    const fallbackEntries: Array<{ provider: ComposerTriggerProvider; results: MentionSuggestion[] }> = [];
+    for (let i = 0; i < providers.length; i++) {
+      const provider = providers[i];
+      if (typeof (provider as TriggerProviderWithMyAgentsScope).HasMyAgentsInScope === 'function') {
+        capabilityProviders.push(provider as ComposerTriggerProvider & TriggerProviderWithMyAgentsScope);
+      } else {
+        fallbackEntries.push({ provider, results: resultSets[i] ?? [] });
+      }
+    }
+
+    if (capabilityProviders.length > 0) {
+      const checks = await Promise.all(
+        capabilityProviders.map(async (p) => {
+          try {
+            return Boolean(await p.HasMyAgentsInScope!(this.CurrentUser ?? null, this.Provider));
+          } catch {
+            return false;
+          }
+        })
+      );
+      if (seq !== this.suggestionRequestSeq) {
+        return;
+      }
+      if (checks.some(Boolean)) {
+        this.HasMyAgentsInScope = true;
+        this.hasEvaluatedMyAgentsInSession = true;
+        return;
+      }
+      // Only return false immediately when every '@' provider supports HasMyAgentsInScope;
+      // otherwise continue checking fallback providers so one provider's false never hides
+      // another provider's personal agents.
+      if (fallbackEntries.length === 0) {
+        this.HasMyAgentsInScope = false;
+        this.hasEvaluatedMyAgentsInSession = true;
+        return;
+      }
+    }
+
+    if (fallbackEntries.length === 0) {
+      this.HasMyAgentsInScope = false;
+      this.hasEvaluatedMyAgentsInSession = true;
+      return;
+    }
+
+    if (fallbackEntries.some((entry) => entry.results.some((s) => s.type === 'agent' && Boolean(s.isMyAgent)))) {
+      this.HasMyAgentsInScope = true;
+      this.hasEvaluatedMyAgentsInSession = true;
+      return;
+    }
+
+    if (!query.trim() && this.MentionPopulationFilter === 'all') {
+      const truncatedProviders = fallbackEntries
+        .filter((entry) => entry.results.length >= MentionEditorComponent.maxSuggestions)
+        .map((entry) => entry.provider);
+      if (truncatedProviders.length === 0) {
+        this.HasMyAgentsInScope = false;
+        this.hasEvaluatedMyAgentsInSession = true;
+        return;
+      }
+      await this.probeFallbackProvidersForMyAgents(truncatedProviders, seq);
+      return;
+    }
+
+    if (this.MentionPopulationFilter === 'my-agents' && !query.trim()) {
+      this.HasMyAgentsInScope = false;
+      this.hasEvaluatedMyAgentsInSession = true;
+      return;
+    }
+
+    // When filtered results are inconclusive (e.g. non-empty query under 'my-agents', or mixed '@'
+    // providers where capability providers returned false and fallback providers weren't checked
+    // across the full scope), reuse the empty-query 'my-agents' probe on the fallback providers.
+    if (capabilityProviders.length > 0 || this.MentionPopulationFilter === 'my-agents') {
+      await this.probeFallbackProvidersForMyAgents(
+        fallbackEntries.map((entry) => entry.provider),
+        seq
+      );
+    }
+  }
+
+  private async probeFallbackProvidersForMyAgents(
+    providersToProbe: ComposerTriggerProvider[],
+    seq: number
+  ): Promise<void> {
+    const probeRequest: ComposerSuggestionRequest = {
+      Query: '',
+      MaxResults: 1,
+      ContextUser: this.CurrentUser ?? null,
+      Provider: this.Provider,
+      PopulationFilter: 'my-agents',
+      SearchField: 'all',
+    };
+    const probeSets = await Promise.all(
+      providersToProbe.map((p) => p.GetSuggestions(probeRequest).catch(() => [] as MentionSuggestion[]))
+    );
+    if (seq !== this.suggestionRequestSeq) {
+      return;
+    }
+    this.HasMyAgentsInScope = probeSets.some((set) =>
+      set.some((s) => s.type === 'agent' && Boolean(s.isMyAgent))
+    );
+    this.hasEvaluatedMyAgentsInSession = true;
   }
 
   /**
@@ -936,6 +1167,9 @@ export class MentionEditorComponent implements OnInit, AfterViewInit, ControlVal
    * Handle mention selection from dropdown
    */
   OnMentionSelected(suggestion: MentionSuggestion): void {
+    if (this.scopeRefreshPending) {
+      return;
+    }
     const matchingProviders = this.activeProviders.filter((p) => p.TriggerChar === this.activeTrigger);
     for (const provider of matchingProviders) {
       provider.OnSuggestionSelected(suggestion, this.CurrentUser ?? null);
@@ -1015,6 +1249,13 @@ export class MentionEditorComponent implements OnInit, AfterViewInit, ControlVal
     const selection = window.getSelection();
     if (!selection || selection.rangeCount === 0) {
       return false;
+    }
+
+    if (triggerChar !== this.activeTrigger || !this.ShowMentionDropdown) {
+      this.MentionPopulationFilter = 'all';
+      this.MentionSearchField = 'all';
+      this.HasMyAgentsInScope = true;
+      this.hasEvaluatedMyAgentsInSession = false;
     }
 
     // NOTHING is written into the editor. An earlier version inserted the trigger character to
@@ -1146,12 +1387,14 @@ export class MentionEditorComponent implements OnInit, AfterViewInit, ControlVal
     }
 
     // Apply inline styles directly — color by mention type. Skills carry their own accent Color
-    // (AISkill.Color UX metadata); when present it drives the chip, otherwise the standard skill
-    // green (--mj-status-success). Same color logic as the saved-message badge — keep in sync with
-    // message-item's renderMentionHTML.
-    const skillPalette = suggestion.type === 'skill'
-      ? { bg: suggestion.color || 'var(--mj-status-success)', border: 'rgba(255, 255, 255, 0.35)' }
+    // (AISkill.Color UX metadata); ResolveSkillChipColors picks the fill and a label that reads on
+    // it. message-item's renderMentionHTML uses the same helper for the saved-message badge.
+    const skillColors = suggestion.type === 'skill' ? ResolveSkillChipColors(suggestion.color) : null;
+    const skillPalette = skillColors
+      ? { bg: skillColors.Background, border: 'rgba(255, 255, 255, 0.35)' }
       : null;
+    // The other mention types keep their fixed vivid gradients under a white label.
+    const label = skillColors ? skillColors.Label : 'white';
     const palette =
       skillPalette
         ? skillPalette
@@ -1180,7 +1423,7 @@ export class MentionEditorComponent implements OnInit, AfterViewInit, ControlVal
       white-space: nowrap;
       pointer-events: all;
       background: ${palette.bg};
-      color: white;
+      color: ${label};
       border: 2px solid ${palette.border};
       box-shadow: 0 2px 5px rgba(0, 0, 0, 0.2), 0 1px 2px rgba(0, 0, 0, 0.1);
     `;
@@ -1507,6 +1750,8 @@ export class MentionEditorComponent implements OnInit, AfterViewInit, ControlVal
     this.MentionDropdownAlignRight = false;
     // Invalidate any in-flight suggestion fetch so a late response can't reopen the dropdown
     this.suggestionRequestSeq++;
+    this.activeSuggestionRequestTrigger = null;
+    this.scopeRefreshPending = false;
     this.ShowMentionDropdown = false;
     this.MentionSuggestions = [];
     this.mentionStartIndex = -1;
@@ -1514,6 +1759,8 @@ export class MentionEditorComponent implements OnInit, AfterViewInit, ControlVal
     this.activeTrigger = '@';
     this.MentionPopulationFilter = 'all';
     this.MentionSearchField = 'all';
+    this.HasMyAgentsInScope = true;
+    this.hasEvaluatedMyAgentsInSession = false;
   }
 
   /** @deprecated Use {@link CloseMentionDropdown}. */

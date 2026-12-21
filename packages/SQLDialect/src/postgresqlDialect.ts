@@ -46,7 +46,7 @@ const POSTGRESQL_CALLER_SQL_FORBIDDEN_FUNCTIONS: readonly string[] = [
     'pg_switch_wal', 'pg_create_restore_point', 'pg_log_backend_memory_contexts',
     'pg_sleep*',
     'set_config', 'set_session_authorization',
-    'fn_rls_*'
+    'fn_rls_*', 'fn_mj_rls_*'
 ];
 
 /**

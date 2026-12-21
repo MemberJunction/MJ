@@ -23,7 +23,8 @@ export class MJCommunicationSenderFormComponent extends BaseFormComponent {
             { sectionKey: 'mJCommunicationActivities', sectionName: 'Communication Activities', isExpanded: false },
             { sectionKey: 'mJCommunicationPreferences', sectionName: 'Communication Preferences', isExpanded: false },
             { sectionKey: 'mJCommunicationSuppressions', sectionName: 'Communication Suppressions', isExpanded: false },
-            { sectionKey: 'mJCommunicationSenders', sectionName: 'Communication Senders', isExpanded: false }
+            { sectionKey: 'mJCommunicationSenders', sectionName: 'Communication Senders', isExpanded: false },
+            { sectionKey: 'mJCommunicationSuppressionLists', sectionName: 'Communication Suppression Lists', isExpanded: false }
         ]);
     }
 }

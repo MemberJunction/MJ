@@ -1,0 +1,47 @@
+[
+  {
+    "fields": {
+      "Name": "UI: Accessible AI Agent Notes",
+      "Description": "Restricts MJ: AI Agent Notes reads to the current user's own personal notes (UserID = '{{UserID}}'), shared/global notes (UserID IS NULL) with no AgentID or an AI Agent readable by the current user, or Owner/administrative roles (matching UserAccessibleAIAgents).",
+      "FilterText": "([UserID] = '{{UserID}}' OR ([UserID] IS NULL AND ([AgentID] IS NULL OR EXISTS (SELECT 1 FROM [__mj].[AIAgent] [a] WHERE [a].[ID] = [AgentID] AND ([a].[OwnerUserID] = '{{UserID}}' OR ([a].[BaseAgentID] IS NULL AND NOT EXISTS (SELECT 1 FROM [__mj].[AIAgentPermission] [ap] WHERE [ap].[AgentID] = [a].[ID])) OR EXISTS (SELECT 1 FROM [__mj].[AIAgentPermission] [ap] WHERE [ap].[AgentID] = [a].[ID] AND ([ap].[CanView] = 1 OR [ap].[CanRun] = 1 OR [ap].[CanEdit] = 1 OR [ap].[CanDelete] = 1 OR [ap].[CanInstantiate] = 1) AND ([ap].[UserID] = '{{UserID}}' OR [ap].[RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = '{{UserID}}'))))))) OR EXISTS (SELECT 1 FROM [__mj].[User] [u] LEFT JOIN [__mj].[UserRole] [ur] ON [ur].[UserID] = [u].[ID] LEFT JOIN [__mj].[Role] [r] ON [r].[ID] = [ur].[RoleID] WHERE [u].[ID] = '{{UserID}}' AND (LTRIM(RTRIM([u].[Type])) = 'Owner' OR [r].[Name] IN ('System Administrator', 'Administrator', 'Admin', 'Administration', 'Agent Administrator'))))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"UserID\\\" = '{{UserID}}' OR (\\\"UserID\\\" IS NULL AND (\\\"AgentID\\\" IS NULL OR EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"AIAgent\\\" a WHERE a.\\\"ID\\\" = \\\"AgentID\\\" AND (a.\\\"OwnerUserID\\\" = '{{UserID}}' OR (a.\\\"BaseAgentID\\\" IS NULL AND NOT EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"AIAgentPermission\\\" ap WHERE ap.\\\"AgentID\\\" = a.\\\"ID\\\")) OR EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"AIAgentPermission\\\" ap WHERE ap.\\\"AgentID\\\" = a.\\\"ID\\\" AND (ap.\\\"CanView\\\" = TRUE OR ap.\\\"CanRun\\\" = TRUE OR ap.\\\"CanEdit\\\" = TRUE OR ap.\\\"CanDelete\\\" = TRUE OR ap.\\\"CanInstantiate\\\" = TRUE) AND (ap.\\\"UserID\\\" = '{{UserID}}' OR ap.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}'))))))) OR EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"User\\\" u LEFT JOIN \\\"__mj\\\".\\\"UserRole\\\" ur ON ur.\\\"UserID\\\" = u.\\\"ID\\\" LEFT JOIN \\\"__mj\\\".\\\"Role\\\" r ON r.\\\"ID\\\" = ur.\\\"RoleID\\\" WHERE u.\\\"ID\\\" = '{{UserID}}' AND (BTRIM(u.\\\"Type\\\") = 'Owner' OR r.\\\"Name\\\" IN ('System Administrator', 'Administrator', 'Admin', 'Administration', 'Agent Administrator'))))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "49E3DE3F-6C49-41E5-8A42-E9F12B8C8655"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:13.458Z",
+      "checksum": "8e50c5d27bf48f54421871e0027a3a343058767edbebd3c2546d90d50e82ebb5"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own Personal Rows by UserID",
+      "Description": "Restricts access on user-scoped metadata tables strictly to rows owned by the current user via UserID = '{{UserID}}'.",
+      "FilterText": "[UserID] = '{{UserID}}'",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"UserID\\\" = '{{UserID}}'\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "8243F9B9-72B0-45D2-88C6-5C8C4F0A781C"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:13.479Z",
+      "checksum": "454336366353f03f8fe195de6a03a93249d2926e66bd890ec8581dec77a82f68"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own or Default Dashboard User Preferences",
+      "Description": "Allows UI users to read their own dashboard preferences (UserID = '{{UserID}}') and system default preferences (UserID IS NULL), while isolating other users' personal preferences.",
+      "FilterText": "([UserID] = '{{UserID}}' OR [UserID] IS NULL)",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"UserID\\\" = '{{UserID}}' OR \\\"UserID\\\" IS NULL)\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "78014606-B91B-40F7-82DD-0D7673B696C4"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:13.498Z",
+      "checksum": "98589cf3da69f5657969336c1b271b56863ff47eb100f07700c0d70ae3bce7fd"
+    }
+  }
+]

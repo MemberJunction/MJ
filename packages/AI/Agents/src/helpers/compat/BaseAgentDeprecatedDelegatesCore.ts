@@ -97,9 +97,10 @@ export abstract class BaseAgentDeprecatedDelegatesCore extends BaseAgentStateBas
     /** @deprecated Use `BaseAgentMessagingHelper.QueueStepSave` instead (slated for v7.0 removal). */
     protected queueStepSave(
         stepEntity: MJAIAgentRunStepEntityExtended,
-        applyMutation?: (stepEntity: MJAIAgentRunStepEntityExtended) => void
+        applyMutation?: (stepEntity: MJAIAgentRunStepEntityExtended) => void,
+        prerequisite?: MJAIAgentRunStepEntityExtended
     ): void {
-        this.getMessagingHelper().QueueStepSave(this.getRunContext(), stepEntity, applyMutation);
+        this.getMessagingHelper().QueueStepSave(this.getRunContext(), stepEntity, applyMutation, prerequisite);
     }
 
     /** @deprecated Use `BaseAgentMessagingHelper.BuildInitializationProgressMessage` instead (slated for v7.0 removal). */

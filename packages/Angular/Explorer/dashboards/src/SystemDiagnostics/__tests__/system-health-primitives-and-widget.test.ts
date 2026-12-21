@@ -67,7 +67,8 @@ describe('Admin, SystemDiagnostics & HealthObservatory Primitives & SystemHealth
         expect(widgetHtml).toContain('<mj-icon');
 
         const adminHtml = readRelative('Admin/admin-container.component.html');
-        expect(adminHtml).toContain('<mj-badge');
+        expect(adminHtml).toContain('<mj-page-header');
+        expect(adminHtml).toContain('<mj-left-nav');
         expect(adminHtml).toContain('<mj-surface');
 
         const diagTs = readRelative('SystemDiagnostics/system-diagnostics.component.ts');

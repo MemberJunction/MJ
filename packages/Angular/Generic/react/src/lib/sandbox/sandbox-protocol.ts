@@ -56,6 +56,10 @@ export const SANDBOX_RPC_METHODS = [
   'OpenEntityRecord',
   'CreateSimpleNotification',
   'InvokeAction',
+  'GetView',
+  'ListViewsForEntity',
+  'ExecuteView',
+  'OpenUserView',
 ] as const;
 
 /**
@@ -71,7 +75,7 @@ export interface SandboxInitPayload {
   ComponentNamespace?: string;
   ComponentVersion?: string;
   Code: string;
-  Language: 'jsx' | 'tsx';
+  Language: 'jsx' | 'tsx' | 'ts';
   ComponentProps?: JsonObject;
   SavedUserSettings?: JsonObject;
   Styles?: JsonObject;
@@ -305,8 +309,8 @@ function validateInitPayload(payload: object): string | null {
     return 'init payload requires a string Code field.';
   }
   const language = Reflect.get(payload, 'Language');
-  if (language !== 'jsx' && language !== 'tsx') {
-    return 'init payload Language must be "jsx" or "tsx".';
+  if (language !== 'jsx' && language !== 'tsx' && language !== 'ts') {
+    return 'init payload Language must be "jsx", "tsx", or "ts".';
   }
   if (
     !isOptionalJsonObject(Reflect.get(payload, 'ComponentProps')) ||

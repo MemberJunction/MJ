@@ -1,0 +1,269 @@
+WEBVTT
+
+1
+00:00:00.250 --> 00:00:05.404
+Welcome to MemberJunction Web Studio: core digital experience primitives — Pages,
+
+2
+00:00:05.404 --> 00:00:10.826
+Brand Kits, Split Tests, and Visitors. Everything ahead runs one hundred percent live on
+
+3
+00:00:10.826 --> 00:00:17.586
+MJ Explorer and PagesEdgeRouter server-side rendering, using the International Cheese Federation showcase.
+
+4
+00:00:18.383 --> 00:00:22.136
+We start in Brand Kits with the ICF Artisan Heritage kit.
+
+5
+00:00:22.136 --> 00:00:25.960
+Every color in the palette is audited against WCAG 2.1 AA,
+
+6
+00:00:25.960 --> 00:00:29.643
+with contrast ratios shown right beside each pairing.
+
+7
+00:00:29.643 --> 00:00:35.025
+Below that sits the typography scale, plus bespoke primary and reversed SVG logos.
+
+8
+00:00:35.025 --> 00:00:39.415
+NeverInvent guardrails tell AI exactly what it must never make up,
+
+9
+00:00:39.415 --> 00:00:43.522
+and the Generation Policy governs how new content is created.
+
+10
+00:00:43.522 --> 00:00:48.338
+Now I'll click Open kit. The custom Brand Kits entity form reuses the exact
+
+11
+00:00:48.338 --> 00:00:52.657
+same visual widget, alongside editable fields and related tabs.
+
+12
+00:00:53.450 --> 00:00:57.253
+Next, the Pages editor, open on World Cheese Congress 2027.
+
+13
+00:00:57.253 --> 00:01:01.395
+The Add a block palette now includes MJ Form, from bizapps-forms,
+
+14
+00:01:01.395 --> 00:01:05.674
+and Orders Checkout, from bizapps-orders. Neither is hard-coded.
+
+15
+00:01:05.674 --> 00:01:09.680
+Both load dynamically from the new Page Widget Types registry —
+
+16
+00:01:09.680 --> 00:01:14.434
+the same decoupled, metadata-driven pattern behind Dashboard Part Types.
+
+17
+00:01:14.434 --> 00:01:17.151
+Any Open App can register its own blocks.
+
+18
+00:01:17.151 --> 00:01:22.787
+Click MJ Form, and a native, searchable picker appears; we choose Membership Application.
+
+19
+00:01:22.787 --> 00:01:28.492
+Click Orders Checkout, and its native picker offers the World Cheese Congress 2027 Delegate
+
+20
+00:01:28.492 --> 00:01:31.955
+Pass. Now toggle between mobile and desktop preview.
+
+21
+00:01:31.955 --> 00:01:38.203
+Even the splitter positions persist per user through UserInfoEngine, so the workspace stays exactly
+
+22
+00:01:38.203 --> 00:01:39.493
+how you left it.
+
+23
+00:01:40.283 --> 00:01:43.882
+Now the live public page for World Cheese Congress 2027,
+
+24
+00:01:43.882 --> 00:01:48.499
+rendered server-side. We glide past the hero, KPI stats, tasting matrix,
+
+25
+00:01:48.499 --> 00:01:53.795
+and blind-judging rubric to the live, hydrated MJ Form — the Membership Application,
+
+26
+00:01:53.795 --> 00:01:58.412
+with entity bindings, automations, and an automatic Form Submit beacon.
+
+27
+00:01:58.412 --> 00:02:04.795
+Right below it, live Orders Checkout: a four-hundred-fifty-dollar Delegate Pass priced on the server,
+
+28
+00:02:04.795 --> 00:02:11.381
+protected by Turnstile and rate limiting, with Checkout Start and Checkout Complete attribution captured
+
+29
+00:02:11.381 --> 00:02:15.183
+automatically. And a quick glimpse of the Awards 2027 page —
+
+30
+00:02:15.183 --> 00:02:17.016
+same engine, same brand.
+
+31
+00:02:17.816 --> 00:02:21.667
+Split Tests, on the World Cheese Awards 2027 Entry Funnel —
+
+32
+00:02:21.667 --> 00:02:26.709
+a six-path experiment. Each path, A through F, carries its own distinct color.
+
+33
+00:02:26.709 --> 00:02:31.890
+Path B is winning: a 14.88 percent conversion rate, a 96.4 percent probability of
+
+34
+00:02:31.890 --> 00:02:35.461
+being best, and it now receives 36 percent of traffic.
+
+35
+00:02:35.461 --> 00:02:39.452
+Path F, at 5.62 percent, has been throttled to just 6 percent.
+
+36
+00:02:39.452 --> 00:02:45.684
+Thompson sampling shifts traffic automatically. Charts scale crisply one-to-one on any screen,
+
+37
+00:02:45.684 --> 00:02:49.535
+even ultrawide, with endpoint labels that never collide.
+
+38
+00:02:49.535 --> 00:02:55.136
+You also get 95 percent credible intervals, healthy guardrails, a Stack charts toggle,
+
+39
+00:02:55.136 --> 00:03:00.808
+and collapsible sections. Click Open test, and the custom Split Tests entity form reuses
+
+40
+00:03:00.808 --> 00:03:02.558
+the exact same widget.
+
+41
+00:03:03.350 --> 00:03:05.863
+Visitors gives a live view of engagement.
+
+42
+00:03:05.863 --> 00:03:10.460
+Up top, the KPI strip, then Identity Confidence and Tracking Consent breakdowns,
+
+43
+00:03:10.460 --> 00:03:14.506
+plus classification that separates real people from machine traffic.
+
+44
+00:03:14.506 --> 00:03:18.245
+Click any visitor row to inspect their full engagement timeline.
+
+45
+00:03:18.245 --> 00:03:22.964
+The splitter drags freely to resize the inspector, and Hide profile collapses it for
+
+46
+00:03:22.964 --> 00:03:26.765
+more room. Every signal respects each visitor's consent choices.
+
+47
+00:03:27.550 --> 00:03:32.255
+Web Studio also travels. On the Home Dashboard, choose Edit Dashboard,
+
+48
+00:03:32.255 --> 00:03:35.890
+then Add Part, then Component, and search Web Studio.
+
+49
+00:03:35.890 --> 00:03:41.094
+Four compiled, drop-in dashboard widgets appear instantly: Web Studio Pages,
+
+50
+00:03:41.094 --> 00:03:46.440
+Brand Kits, Split Tests, and Visitors — ready for any executive or team dashboard,
+
+51
+00:03:46.440 --> 00:03:48.009
+with no extra code.
+
+52
+00:03:48.809 --> 00:03:52.226
+So how does marketing fit? MJ Core ships Web Studio today:
+
+53
+00:03:52.226 --> 00:03:56.846
+Brand Kits, Pages with server-side rendering, the Page Widget Types registry,
+
+54
+00:03:56.846 --> 00:04:02.098
+Split Tests, Visitors, and Comms V2. Bizapps-marketing is a downstream Open App layered on
+
+55
+00:04:02.098 --> 00:04:07.351
+top. It adds campaigns with multi-touch attribution, automated journeys on MJ Workflows,
+
+56
+00:04:07.351 --> 00:04:12.794
+social publishing and content calendars, email broadcasts, and lead scoring with audiences.
+
+57
+00:04:12.794 --> 00:04:17.034
+Because the foundation lives in Core, marketing never reinvents pages,
+
+58
+00:04:17.034 --> 00:04:21.527
+brands, testing, or visitor tracking. It focuses purely on marketing value,
+
+59
+00:04:21.527 --> 00:04:24.375
+and every Core improvement flows straight up.
+
+60
+00:04:25.175 --> 00:04:29.727
+And marketing is just one example. Events and Conferences get microsites,
+
+61
+00:04:29.727 --> 00:04:33.817
+ticket-tier tests, checkout passes, and call-for-papers forms.
+
+62
+00:04:33.817 --> 00:04:37.841
+Membership and LMS get brand-governed join and renewal funnels.
+
+63
+00:04:37.841 --> 00:04:43.844
+Commerce and Fundraising get product launches, bundle pricing tests, and server-priced checkout.
+
+64
+00:04:43.844 --> 00:04:47.935
+Community and Advocacy get campaign hubs and chapter microsites.
+
+65
+00:04:47.935 --> 00:04:53.806
+Client Portals and Managed Services get white-labeled onboarding under each client's Brand Kit.
+
+66
+00:04:53.806 --> 00:04:58.952
+Recruiting and Partner Ecosystems get branded careers portals and partner funnels.
+
+67
+00:04:58.952 --> 00:05:03.834
+Build the digital-experience engine once in MJ Core — every Open App inherits it.

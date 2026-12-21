@@ -664,6 +664,20 @@ function buildMusicEvent(cue: AudioCue): RenderMusicGainEvent | undefined {
 }
 
 /**
+ * True when the spec asks for any audio: narration lines, music (licensed or synthesized), or sound effects.
+ * This is the one definition of "the film has sound": Render uses it to require an audio track and the
+ * Critic uses it to decide whether sound sync can be judged. A `Silence` cue, a `MusicDuck` / `MusicSwell`
+ * cue with no music, and an `Sfx` cue with neither `AssetKey` nor `Synth` all produce no sound.
+ */
+export function SpecExpectsAudio(spec: Partial<VideoGenerationSpec>): boolean {
+    const narrationEnabled = spec.Audio?.Narration?.Enabled !== false;
+    const hasNarration = narrationEnabled && (spec.Audio?.Narration?.Script?.length ?? 0) > 0;
+    const hasMusic = Boolean(spec.Audio?.Music?.AssetKey?.trim() || spec.Audio?.Music?.Synthesized);
+    const hasSfx = (spec.Audio?.Cues ?? []).some((cue) => cue?.Kind === 'Sfx' && Boolean(cue.AssetKey?.trim() || cue.Synth));
+    return hasNarration || hasMusic || hasSfx;
+}
+
+/**
  * Builds the soundtrack plan sent with every render (`RenderRequest.AudioMix`, §8): staged narration
  * clips on the master timeline, music (licensed track or opt-in synthesized bed) that the worker ducks
  * under every line, sound effects (staged files or synthesized), explicit `MusicDuck` / `MusicSwell`

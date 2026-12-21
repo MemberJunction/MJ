@@ -41,7 +41,7 @@ const source = (kind: RealtimeCaptureKind, state: Partial<VideoSourceState> = {}
   Kind: kind,
   Enabled: true,
   Active: true,
-  FramesSent: 0,
+  FramesSent: 1,
   ...state,
 });
 

@@ -136,12 +136,16 @@ import { DEFAULT_SERVER_CONFIG, LoadConfig, configInfo } from '../config.js';
 import {
   EMAIL_VERIFICATION_AUTH_ERROR_PREFIX,
   EvaluateExternalEmailVerification,
+  EvaluateRequiredExternalEmailVerification,
   INVITE_ONLY_AUTH_ERROR_PREFIX,
   IsInviteOnlyMode,
   IsVerifiedEmailRequired,
+  NormalizeEmailVerifiedClaim,
   NormalizeInviteOnlyUserHandling,
+  ReadTokenEmailVerifiedStatus,
   ResolveEffectiveNewUserRoles,
 } from '../auth/inviteOnlyPolicy.js';
+import { EvaluateServerExternalEmailVerification } from '../auth/serverEmailVerification.js';
 import {
   InviteOnlyAuthenticationError,
   IsInviteOnlyAuthenticationError,
@@ -291,6 +295,33 @@ describe('MJ-5 Invite-Only External User Config (userHandling)', () => {
   });
 
   describe('email verification policy', () => {
+    it('normalizes email_verified and xms_edov claims through the shared normalizer', () => {
+      expect(NormalizeEmailVerifiedClaim(undefined)).toBeUndefined();
+      expect(NormalizeEmailVerifiedClaim(null)).toBeUndefined();
+      expect(NormalizeEmailVerifiedClaim('')).toBeUndefined();
+      expect(NormalizeEmailVerifiedClaim('   ')).toBeUndefined();
+      expect(NormalizeEmailVerifiedClaim(true)).toBe(true);
+      expect(NormalizeEmailVerifiedClaim(false)).toBe(false);
+      expect(NormalizeEmailVerifiedClaim(1)).toBe(true);
+      expect(NormalizeEmailVerifiedClaim(0)).toBe(false);
+      expect(NormalizeEmailVerifiedClaim(2)).toBe(false);
+      expect(NormalizeEmailVerifiedClaim('true')).toBe(true);
+      expect(NormalizeEmailVerifiedClaim(' TRUE ')).toBe(true);
+      expect(NormalizeEmailVerifiedClaim('1')).toBe(true);
+      expect(NormalizeEmailVerifiedClaim('false')).toBe(false);
+      expect(NormalizeEmailVerifiedClaim('0')).toBe(false);
+      expect(NormalizeEmailVerifiedClaim('unexpected')).toBe(false);
+      expect(NormalizeEmailVerifiedClaim({})).toBe(false);
+      expect(NormalizeEmailVerifiedClaim([])).toBe(false);
+
+      expect(ReadTokenEmailVerifiedStatus({ sub: '1' })).toBeUndefined();
+      expect(ReadTokenEmailVerifiedStatus({ sub: '1', xms_edov: true })).toBe(true);
+      expect(ReadTokenEmailVerifiedStatus({ sub: '1', email_verified: 'true' })).toBe(true);
+      expect(ReadTokenEmailVerifiedStatus({ sub: '1', xms_edov: false })).toBe(false);
+      expect(ReadTokenEmailVerifiedStatus({ sub: '1', email_verified: true, xms_edov: false })).toBe(false);
+      expect(ReadTokenEmailVerifiedStatus({ sub: '1', email_verified: 0, xms_edov: true })).toBe(false);
+    });
+
     it('allows tokens without email_verified when neither inviteOnly nor requireVerifiedEmail is enabled', () => {
       expect(
         EvaluateExternalEmailVerification({
@@ -300,6 +331,27 @@ describe('MJ-5 Invite-Only External User Config (userHandling)', () => {
           Issuer: 'https://issuer.test/',
         }),
       ).toEqual({ Allowed: true });
+    });
+
+    it('always refuses explicit false, xms_edov=false, 0, "0", or invalid text even when requireVerifiedEmail is off', () => {
+      const defaultPolicy = { inviteOnly: false, requireVerifiedEmail: false };
+      const refusedPayloads = [
+        { iss: 'https://issuer.test/', sub: '1', email_verified: false },
+        { iss: 'https://issuer.test/', sub: '1', xms_edov: false },
+        { iss: 'https://issuer.test/', sub: '1', email_verified: 0 },
+        { iss: 'https://issuer.test/', sub: '1', email_verified: '0' },
+        { iss: 'https://issuer.test/', sub: '1', email_verified: 'unexpected' },
+        { iss: 'https://issuer.test/', sub: '1', email_verified: true, xms_edov: false },
+      ];
+      for (const payload of refusedPayloads) {
+        const res = EvaluateExternalEmailVerification({
+          Payload: payload,
+          UserHandling: defaultPolicy,
+          ProviderName: 'azure',
+          Issuer: 'https://issuer.test/',
+        });
+        expect(res.Allowed, JSON.stringify(payload)).toBe(false);
+      }
     });
 
     it('refuses email_verified=false and missing email_verified in invite-only mode', () => {
@@ -428,6 +480,24 @@ describe('MJ-5 Invite-Only External User Config (userHandling)', () => {
         expect(missing.Reason.startsWith(EMAIL_VERIFICATION_AUTH_ERROR_PREFIX)).toBe(true);
         expect(missing.Reason).not.toContain('Invite-only');
       }
+    });
+
+    it('EvaluateRequiredExternalEmailVerification is a no-op when neither inviteOnly nor requireVerifiedEmail is enabled', () => {
+      const relaxed = { inviteOnly: false, requireVerifiedEmail: false };
+      expect(
+        EvaluateRequiredExternalEmailVerification({
+          Payload: { iss: 'https://auth0.test/', sub: '1', email_verified: false },
+          UserHandling: relaxed,
+        }),
+      ).toEqual({ Allowed: true });
+
+      const enforced = EvaluateRequiredExternalEmailVerification({
+        Payload: { iss: 'https://auth0.test/', sub: '1' },
+        UserHandling: { inviteOnly: false, requireVerifiedEmail: true },
+        ProviderName: 'auth0',
+        Issuer: 'https://auth0.test/',
+      });
+      expect(enforced.Allowed).toBe(false);
     });
   });
 
@@ -560,6 +630,40 @@ describe('MJ-5 Invite-Only External User Config (userHandling)', () => {
       } finally {
         Metadata.Provider = prevProvider;
       }
+    });
+
+    it('EvaluateServerExternalEmailVerification defaults UserHandling to configInfo.userHandling', () => {
+      Object.assign(configInfo.userHandling, {
+        inviteOnly: false,
+        requireVerifiedEmail: false,
+        verifiedEmailOptionalProviders: [],
+      });
+      expect(
+        EvaluateServerExternalEmailVerification({
+          Payload: { sub: 'u-1', email: 'user@external.org' },
+          Issuer: 'https://idp.example',
+        }),
+      ).toEqual({ Allowed: true });
+
+      Object.assign(configInfo.userHandling, {
+        inviteOnly: false,
+        requireVerifiedEmail: true,
+        verifiedEmailOptionalProviders: [],
+      });
+      const refused = EvaluateServerExternalEmailVerification({
+        Payload: { sub: 'u-1', email: 'user@external.org' },
+        Issuer: 'https://idp.example',
+      });
+      expect(refused.Allowed).toBe(false);
+      if (!refused.Allowed) {
+        expect(refused.Reason).toMatch(/^Sign-in refused:/);
+      }
+
+      const verified = EvaluateServerExternalEmailVerification({
+        Payload: { sub: 'u-1', email: 'user@external.org', email_verified: true },
+        Issuer: 'https://idp.example',
+      });
+      expect(verified).toEqual({ Allowed: true });
     });
   });
 });

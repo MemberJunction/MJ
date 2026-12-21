@@ -767,7 +767,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
         });
         expect(res.Success).toBe(false);
-        expect(res.ResultCode).toBe('MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY');
+        expect(res.ResultCode).toBe('TOKEN_EXPIRED_REAUTH_REQUIRED');
         expect(mockProviderInstance.GetMessages).not.toHaveBeenCalled();
     });
 
@@ -1709,7 +1709,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
                 Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
             });
             expect(res.Success).toBe(false);
-            expect(res.ResultCode).toBe('MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY');
+            expect(res.ResultCode).toBe('TOKEN_EXPIRED_REAUTH_REQUIRED');
             expect(res.Message).toMatch(/reconnect/i);
             expect(mockProviderInstance.GetMessages).not.toHaveBeenCalled();
 
@@ -1973,7 +1973,7 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
             Params: [{ Name: 'Operation', Value: 'ListMessages', Type: 'Input' }],
         });
         expect(missingTokRes.Success).toBe(false);
-        expect(missingTokRes.ResultCode).toBe('MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY');
+        expect(missingTokRes.ResultCode).toBe('TOKEN_EXPIRED_REAUTH_REQUIRED');
         expect(missingTokRes.Message).toMatch(/token is missing/i);
         expect(mockProviderInstance.GetMessages).not.toHaveBeenCalled();
 
@@ -2100,5 +2100,96 @@ describe('Chief of Staff User-Token-First Delegated OAuth Execution', () => {
         expect(redacted).not.toContain('rt999');
         expect(redacted).not.toContain('ak888');
         expect(redacted).not.toContain('sigpart123');
+    });
+
+    it('allows SkipMailboxScopeCheck (Teams chat) to resolve delegated microsoft365 token even under UtilityMailboxesOnly while keeping mailbox resolution denied', async () => {
+        const resolver = new DefaultUserDelegatedOAuthTokenResolver();
+        const commProviderUtilityOnly = buildDelegatedProviderEntity('Microsoft Graph', {
+            EnterpriseScopeMode: 'UtilityMailboxesOnly',
+            AllowUserDelegatedOAuth: true,
+            AllowedEmailDomains: 'contoso.com',
+            AllowedOAuthTenantIDs: 'tenant-teams-1',
+        });
+        const msType = {
+            ID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+            Name: 'Microsoft 365',
+            Code: 'microsoft365',
+            Status: 'Active',
+            IsEnabledForOrg: true,
+            OrgAppCredentialID: null,
+        };
+        const account = {
+            ID: 'acct-alice-teams',
+            UserID: aliceUser.ID,
+            TypeID: msType.ID,
+            Status: 'Connected',
+            ExternalEmail: 'alice@contoso.com',
+            TenantID: 'tenant-teams-1',
+            GrantedScopes: 'ChannelMessage.Read.All Chat.Read Team.ReadBasic.All',
+            ExpiresAt: new Date(Date.now() + 3600_000),
+        };
+        const binding = {
+            ID: 'bind-alice-teams',
+            UserConnectedAccountID: account.ID,
+            UserID: aliceUser.ID,
+            TargetEntityID: 'entity-ai-agents',
+            TargetEntity: 'MJ: AI Agents',
+            TargetRecordID: 'agent-cos-id',
+            IsEnabled: true,
+            AllowedScopesJSON: null,
+        };
+        const tokenRow = {
+            ID: 'tok-alice-teams',
+            UserConnectedAccountID: account.ID,
+            EncryptedTokenJSON: JSON.stringify({
+                access_token: 'teams-delegated-secret-token',
+                scope: 'ChannelMessage.Read.All Chat.Read Team.ReadBasic.All',
+            }),
+        };
+
+        mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+            switch (params.EntityName) {
+                case 'MJ: User Connected Account Types':
+                    return { Success: true, Results: [msType] };
+                case 'MJ: User Connected Accounts':
+                    return { Success: true, Results: [account] };
+                case 'MJ: User Connected Account Bindings':
+                    return { Success: true, Results: [binding] };
+                case 'MJ: Communication Providers':
+                    return { Success: true, Results: [commProviderUtilityOnly] };
+                case 'MJ: User Connected Account Tokens':
+                    return { Success: true, Results: [tokenRow] };
+                default:
+                    return { Success: true, Results: [] };
+            }
+        });
+
+        const origTenant = process.env['OAUTH_MICROSOFT365_TENANT_ID'];
+        process.env['OAUTH_MICROSOFT365_TENANT_ID'] = 'tenant-teams-1';
+        try {
+            // Default (mail/mailbox): UtilityMailboxesOnly MUST still deny delegated OAuth
+            const mailDecision = await resolver.ResolveTokenDecisionForAccountType('microsoft365', aliceUser, undefined, {
+                AgentId: 'agent-cos-id',
+                RequiredScopes: ['ChannelMessage.Read.All'],
+                RequireExplicitBinding: true,
+            });
+            expect(mailDecision.Status).toBe('denied');
+
+            // Teams chat (SkipMailboxScopeCheck: true): MUST resolve user's delegated microsoft365 token
+            const teamsDecision = await resolver.ResolveTokenDecisionForAccountType('microsoft365', aliceUser, undefined, {
+                AgentId: 'agent-cos-id',
+                RequiredScopes: ['ChannelMessage.Read.All'],
+                RequireExplicitBinding: true,
+                SkipMailboxScopeCheck: true,
+            });
+            expect(teamsDecision.Status).toBe('resolved');
+            if (teamsDecision.Status === 'resolved') {
+                expect(teamsDecision.Token.AccessToken).toBe('teams-delegated-secret-token');
+                expect(teamsDecision.Token.AccountTypeCode).toBe('microsoft365');
+            }
+        } finally {
+            if (origTenant === undefined) delete process.env['OAUTH_MICROSOFT365_TENANT_ID'];
+            else process.env['OAUTH_MICROSOFT365_TENANT_ID'] = origTenant;
+        }
     });
 });

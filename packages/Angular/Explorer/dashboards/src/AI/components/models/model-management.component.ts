@@ -352,6 +352,7 @@ export class ModelManagementComponent extends BaseResourceComponent implements O
     if (this.Data?.Configuration) {
       this.applyInitialState(this.Data.Configuration);
     }
+    this.applyQueryParams(this.GetQueryParams());
 
     // Subscribe to remote cache invalidation events for real-time updates
     this.subscribeToCacheInvalidation();
@@ -488,11 +489,47 @@ export class ModelManagementComponent extends BaseResourceComponent implements O
     };
   }
 
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyQueryParams(params);
+    this.ApplyFilters();
+    this.cdr.detectChanges();
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    if (typeof params['q'] === 'string') {
+      this.SearchTerm = params['q'];
+    }
+    if (typeof params['vendor'] === 'string' && params['vendor']) {
+      this.SelectedVendor = params['vendor'];
+    }
+    if (typeof params['type'] === 'string' && params['type']) {
+      this.SelectedType = params['type'];
+    }
+    if (typeof params['status'] === 'string' && params['status']) {
+      this.SelectedStatus = params['status'];
+    }
+    const view = params['view'];
+    if (view === 'grid' || view === 'list') {
+      this.ViewMode = view;
+    }
+  }
+
+  private syncQueryParams(): void {
+    this.UpdateQueryParams({
+      q: this.SearchTerm.trim() ? this.SearchTerm : null,
+      vendor: this.SelectedVendor !== 'all' ? this.SelectedVendor : null,
+      type: this.SelectedType !== 'all' ? this.SelectedType : null,
+      status: this.SelectedStatus !== 'all' ? this.SelectedStatus : null,
+      view: this.ViewMode !== 'grid' ? this.ViewMode : null,
+    });
+  }
+
   /**
    * Persist user preferences to storage (debounced)
    */
   private saveUserPreferencesDebounced(): void {
     if (!this.settingsLoaded) return; // Don't save during initial load
+    this.syncQueryParams();
     this.settingsPersistSubject.next();
   }
 

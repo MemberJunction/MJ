@@ -16,7 +16,7 @@ const source = (kind: 'camera' | 'screen', state: Partial<VideoSourceState> = {}
   ChannelKey: kind === 'camera' ? 'Camera' : 'ScreenShare',
   Enabled: true,
   Active: true,
-  FramesSent: 0,
+  FramesSent: 1,
   ...state,
 });
 
@@ -156,10 +156,10 @@ describe('RealtimeCaptureModel', () => {
     m.Ask('please');
     m.FollowCapture({ Status: 'failed', Failure: 'denied', Message: 'Camera permission was denied.' });
     expect(m.View).toMatchObject({ Status: 'failed', Problem: 'Camera permission was denied.', Reason: 'please' });
-    expect(changes.at(-1)?.Event).toEqual({ Name: 'failed', Payload: { failure: 'denied', message: 'Camera permission was denied.' } });
+    expect(changes.at(-1)?.Event).toEqual({ Name: 'failed', Payload: { failure: 'denied' } });
     m.FollowCapture({ Status: 'failed', Failure: 'denied', Message: 'Camera permission was denied.' });
     expect(events).toEqual(['started', 'stopped', 'asked', 'failed']);
-    expect(m.ToState()).toEqual({ status: 'failed', reason: 'please', problem: 'Camera permission was denied.' });
+    expect(m.ToState()).toEqual({ status: 'failed', reason: 'please', problem: 'denied' });
   });
 
   it('says the agent can see the capture only while it is on and the channel allows pixels, on a host that reports no sources', () => {

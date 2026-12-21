@@ -1,4 +1,4 @@
-import { BaseEntity, EntityDeleteOptions, EntityPermissionType, EntitySaveOptions, IMetadataProvider, RunView, RunViewParams, UserInfo, WellKnownUserSource } from '@memberjunction/core';
+import { BaseEntity, EntityDeleteOptions, EntityPermissionType, EntitySaveOptions, IMetadataProvider, RunView, RunViewParams, UserInfo, WellKnownUserSource, ValidationResult } from '@memberjunction/core';
 import { EscapeSQLString, IsValidUUID, NormalizeUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 
 import { MJCollectionPermissionEntity } from '../../generated/entity_subclasses';
@@ -8,12 +8,14 @@ import {
     AssertCallerMayDeleteShare,
     AssertCallerMaySaveShare,
     BuildActionsSummary,
+    CheckAuthorizedShareValues,
     CheckShareManagePermission,
     DeriveSharePermissionLevel,
     DispatchShareNotificationAfterSave,
     FailShareSave,
     GetStoredShareFieldString,
     HasImmutableShareFieldChanged,
+    RecordAuthorizedShareValues,
 } from './BaseShareEntityExtended';
 
 const MAX_COLLECTION_DESCENDANT_DEPTH = 16;
@@ -41,6 +43,17 @@ function chunkIds(ids: string[], size: number): string[][] {
  */
 @RegisterClass(BaseEntity, 'MJ: Collection Permissions')
 export class MJCollectionPermissionEntityExtended extends MJCollectionPermissionEntity {
+    /** Re-check share fields after transaction-variable substitution (see CheckAuthorizedShareValues). */
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        CheckAuthorizedShareValues(this, result);
+        return result;
+    }
+
     override CheckPermissions(type: EntityPermissionType, throwError: boolean): boolean {
         if (type === EntityPermissionType.Update || type === EntityPermissionType.Delete) {
             const user = this.ActiveUser;
@@ -68,6 +81,7 @@ export class MJCollectionPermissionEntityExtended extends MJCollectionPermission
                 : 'Only the collection owner or someone with Share permission on this collection can update this share without escalating privileges.'
         );
         if (!allowed) return false;
+        RecordAuthorizedShareValues(this, ['CollectionID', 'UserID', 'SharedByUserID', 'CanRead', 'CanEdit', 'CanDelete', 'CanShare']);
 
         const saved = await super.Save(options);
         if (saved) {

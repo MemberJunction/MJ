@@ -267,6 +267,19 @@ describe('Slice s2 — BaseAgentPayloadHelper & AgentPayloadHelper', () => {
         expect(failResult?.success).toBe(false);
         expect(ctx.AgentRun?.Status).toBe('Failed');
         expect(ctx.AgentRun?.FinalStep).toBe('Failed');
+        expect(failResult?.errorMessage).toContain("Starting payload validation failed:\n1. Required field 'customerId' is missing");
+
+        // Validation runs before the run row exists; the reason still reaches the caller.
+        const noRunCtx = CreateMockAgentRunContext({ AgentRun: undefined });
+        const noRunResult = await helper.HandleStartingPayloadValidation(
+            noRunCtx,
+            makeParams({
+                agent: makeAgent({ Name: 'StrictAgent', StartingPayloadValidation: schema, StartingPayloadValidationMode: 'Fail' }),
+                payload: { wrongField: 123 },
+            })
+        );
+        expect(noRunResult?.success).toBe(false);
+        expect(noRunResult?.errorMessage).toContain('Starting payload validation failed');
 
         const warnResult = await helper.HandleStartingPayloadValidation(
             ctx,

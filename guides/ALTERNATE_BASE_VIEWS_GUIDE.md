@@ -255,7 +255,9 @@ When a record on `MJ: Users` is saved or updated, `BaseEngine` automatically cla
 
 ### 3. Saved User Views (`DisplayState.alternateBaseView`)
 
-Saved User Views (`MJ: User Views`) can pin an alternate base view inside `DisplayState` JSON (`ViewDisplayState.alternateBaseView`). When a user opens or executes that User View (in `MJExplorer`, `RunView`, `Lists`, or `DataContext`), MJ automatically executes the view against the pinned alternate base view unless overridden by an explicit `RunViewParams.AlternateBaseView`.
+Saved User Views (`MJ: User Views`) can pin an alternate base view inside `DisplayState` JSON (`ViewDisplayState.alternateBaseView`). When a user opens or executes that User View (in `MJExplorer`, `RunView`, `Lists`, or `DataContext`), MJ automatically executes the view against the pinned alternate base view unless overridden by an explicit `RunViewParams.AlternateBaseView`. The `Create User View` and `Update User View` actions (`@memberjunction/core-actions`) also validate any pinned `DisplayState.alternateBaseView` via `EntityInfo.GetAlternateBaseView(...)` (`IsUsable`) and probe it during their mandatory dry-run `RunView` before saving.
+
+In the UI (`@memberjunction/ng-entity-viewer`), `ViewWorkspaceComponent` (`<mj-view-workspace>`) automatically surfaces an inline base-view selector pill whenever `Entity.AlternateBaseViews.filter(v => v.IsUsable)` contains registered alternate views. Selecting a view routes `PlanEntityViewerQuery` (`ViewerQueryPlanner`) to include `AlternateBaseView` on both data and total-count `RunViewParams`, resets keyset pagination cursors cleanly, and persists the chosen name into `DisplayState.alternateBaseView` when the User View is saved.
 
 ---
 
@@ -274,3 +276,13 @@ Alternate base views inherit the parent entity's security boundaries with zero d
 - **Isolated fingerprints**: `LocalCacheManager.GenerateRunViewFingerprint` and `GenericDatabaseProvider.buildSingleFlightRunViewKey` append `|abv:<lowercased-name>` when `AlternateBaseView` is active, ensuring cached results for `Active` never collide with `BaseView` or another alternate view.
 - **Narrowing segment classification**: `LocalCacheManager.hasNarrowingSegment` classifies `abv:<name>` as a narrowing segment so in-memory smart-cache filtering never serves unfiltered `BaseView` rows to an `AlternateBaseView` request.
 - **Invalidation**: Saving or deleting a record on the parent entity invalidates both the canonical `BaseView` cache and all `Default`-policy alternate base view caches for that entity.
+
+---
+
+## Related Guides & Package References
+
+- [Binary Fields Guide](BINARY_FIELDS_GUIDE.md) — Keeping large binary columns out of default views
+- [Soft Deletes Guide](SOFT_DELETES_GUIDE.md) — How soft-delete filtering applies to alternate views
+- [External Data Sources Guide](EXTERNAL_DATA_SOURCES_GUIDE.md) — Exposing external projections through entity views
+- [`metadata/CLAUDE.md`](../metadata/CLAUDE.md) — Declaring `MJ: Entity Alternate Base Views` metadata
+- [`packages/MJCore/readme.md`](../packages/MJCore/readme.md) — `RunViewParams.AlternateBaseView` API

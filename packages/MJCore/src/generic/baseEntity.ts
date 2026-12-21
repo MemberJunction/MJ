@@ -4,6 +4,7 @@ import { EntityLifecyclePolicyEngine } from './entityLifecyclePolicy';
 import { DocumentNumberingEngine } from './documentNumberingEngine';
 import { CrossEntityPolicyEngine } from './crossEntityPolicyEngine';
 import { EntityFieldInfo, EntityInfo, EntityFieldTSType, EntityPermissionType, FieldSecurityError, RecordChange, ValidationErrorInfo, ValidationErrorType, ValidationResult, EntityRelationshipInfo } from './entityInfo';
+import { IsDatestampsOnlyReturnMode } from './entityConfiguration';
 import { EntitySubtypeResolver } from './entitySubtypeResolver';
 import { EntitySubtypeDriverBase } from './entitySubtypeDriver';
 import type { IEntitySubtypeDriverConfig } from './JSONType-interfaces/IEntitySubtypeSelectorConfig';
@@ -13,11 +14,13 @@ import { IsPermittedImageFieldValue, IsValidCssColor, TryParseJsonText } from '.
 import { ComputeContentHashOptions, EntityDeleteOptions, EntitySaveOptions, IEntityDataProvider, IMetadataProvider, IRunQueryProvider, IRunViewProvider, ProviderType, SimpleEmbeddingResult } from './interfaces';
 import { Metadata } from './metadata';
 import { RunView, type RunViewParams } from '../views/runView';
+import { ReadRelatedRecords } from './relatedRecordReader';
 import { UserInfo } from './securityInfo';
 import { TransactionGroupBase } from './transactionGroup';
 import { LogDebug, LogError, LogStatus, LogStatusEx, LogWarning } from './logging';
 import { TelemetryManager } from './telemetryManager';
 import { CompositeKey, FieldValueCollection, KeyValuePair } from './compositeKey';
+import { ReadConstraintViolation, type WriteConstraintViolation } from './constraintViolationMessages';
 import { RelatedRecordCollection, RelatedRecordCollectionOptions } from './relatedRecordCollection';
 import { COMPANION_PAYLOAD_KEY, EntityCompanion, EntityCompanionDeserializeMode, EntityCompanionPayload } from './entityCompanion';
 import { EmbeddedRecord, type EmbeddedRecordOptions } from './embeddedRecord';
@@ -499,6 +502,10 @@ export class EntityField {
                         result.Errors.push(new ValidationErrorInfo(ef.Name, `${ef.DisplayNameOrName} cannot be null`, null));
                     }
                 }
+            }
+            if (ef.IsUniqueIdentifier && typeof this.Value === 'string' && this.Value.trim().length === 0) {
+                result.Success = false;
+                result.Errors.push(new ValidationErrorInfo(ef.Name, `${ef.DisplayNameOrName} cannot be an empty string; provide a valid UUID or null`, this.Value));
             }
             if (ef.TSType == EntityFieldTSType.String && ef.MaxLength > 0 && this.Value && this.Value.length > ef.MaxLength) {
                 result.Success = false;
@@ -1002,6 +1009,39 @@ export class BaseEntityResult {
     ConcurrencyConflict?: {
         ConflictingFields: string[];
     };
+
+    /**
+     * Set when a save or delete failed because it broke a unique-key or foreign-key constraint; null
+     * or absent otherwise. `Message` says the same thing in words for a person; code that reacts to
+     * the violation (a concurrent insert of the same key, a delete blocked by references) checks this
+     * instead, through `IsUniqueViolation()` / `IsConstraintViolation()`. It carries no constraint
+     * name, value or SQL, and it travels with the result to a client: in a transaction group's
+     * serialized result and, for a single save or delete, in the GraphQL error's extensions.
+     */
+    ConstraintViolation?: WriteConstraintViolation | null;
+
+    /**
+     * True when the database refused a save or delete on security grounds (a row-level security
+     * policy, or a permission its login does not hold); false or absent otherwise. Repeating the
+     * write gets the same refusal, so code that retries checks this through `IsAccessDenied()`
+     * rather than reading `Message`. Set on the server that ran the statement; not sent to clients.
+     *
+     * Only the DATABASE's refusal sets it: a save or delete that MJ's own entity permissions refuse
+     * leaves it false. So does every item of a failed transaction group, the refused one included,
+     * because the group's error does not say which item it belongs to.
+     */
+    AccessDenied?: boolean;
+
+    /**
+     * True when a create ran without a database error but the new row did not come back, for example
+     * because a row-level security policy hides it from this login. The row may be stored, so a caller
+     * that repeats the create can store it twice. Set on the server that ran the statement; not sent to
+     * clients, and not set for an item of a transaction group.
+     *
+     * A create inside a transaction that is then rolled back is not stored, whatever this says. An IS-A
+     * chain is saved in one, so a parent's or child's value is not copied to the entity that was saved.
+     */
+    CreatedRowNotReturned?: boolean;
 
     constructor(success?: boolean, message?: string, type? : 'create' | 'update' | 'delete') {
         this.Success = success === undefined ? false : success;
@@ -1786,12 +1826,17 @@ export abstract class BaseEntity<T = unknown> {
         }));
         // The parent's subtype rule isn't asked for a load hint here: it would name the child this
         // promotion is adding, whose row doesn't exist yet, and the miss would cost a round trip.
+        // Mark the load as a probe so a missing parent row returns false quietly instead of logging
+        // a spurious "Error in BaseEntity.Load(...)" (thrown DB/key errors still propagate).
         this._parentEntity._skipSubtypeLoadHint = true;
+        const probe: SubtypeHintProbe = { RowReadFailed: false };
+        this._parentEntity._subtypeHintProbe = probe;
         let loaded: boolean;
         try {
             loaded = await this._parentEntity.InnerLoad(parentKey);
         }
         finally {
+            this._parentEntity._subtypeHintProbe = null;
             this._parentEntity._skipSubtypeLoadHint = false;
         }
         if (!loaded) {
@@ -3401,9 +3446,10 @@ export abstract class BaseEntity<T = unknown> {
         }
 
         // Populate this entity's fields in place without destroying hydrated EntityField instances
-        // or invalidating _fieldCache / _codeNameCache.
+        // or invalidating _fieldCache / _codeNameCache. Parent chain was already hydrated above.
         this.resetAndApplyOwnedFieldsInPlace(
-            data as Record<string, string | number | boolean | Date | object | null | undefined>
+            data as Record<string, string | number | boolean | Date | object | null | undefined>,
+            false
         );
     }
 
@@ -3416,7 +3462,8 @@ export abstract class BaseEntity<T = unknown> {
      * with zero `EntityField` reallocations and zero intermediate `ownedFieldsFrom` object allocation.
      */
     private resetAndApplyOwnedFieldsInPlace(
-        fieldData: Record<string, string | number | boolean | Date | object | null | undefined>
+        fieldData: Record<string, string | number | boolean | Date | object | null | undefined>,
+        syncParentChain: boolean = true
     ): void {
         this._finalizeGeneration++;
         this._compositeKey = null;
@@ -3439,7 +3486,7 @@ export abstract class BaseEntity<T = unknown> {
         type FieldDataVal = string | number | boolean | Date | object | null | undefined;
         let normalizedMap: Map<string, { key: string; val: FieldDataVal }> | null = null;
         let sharedParentMirrors: Record<string, FieldDataVal> | null = null;
-        const parentFieldNames = this._parentEntity ? this._parentEntityFieldNames : null;
+        const parentFieldNames = syncParentChain && this._parentEntity ? this._parentEntityFieldNames : null;
 
         for (let i = 0; i < this._fields.length; i++) {
             const field = this._fields[i];
@@ -3466,11 +3513,96 @@ export abstract class BaseEntity<T = unknown> {
             }
         }
 
+        if (parentFieldNames) {
+            for (const parentFieldName of parentFieldNames) {
+                if (sharedParentMirrors && BaseEntity.ownValuePresent(sharedParentMirrors, parentFieldName)) {
+                    continue;
+                }
+                if (BaseEntity.ownValuePresent(fieldData, parentFieldName)) {
+                    (sharedParentMirrors ??= {})[parentFieldName] = fieldData[parentFieldName];
+                }
+            }
+        }
+
         if (sharedParentMirrors && this._parentEntity) {
-            this._parentEntity.SetMany(sharedParentMirrors, true, true, true);
+            this._parentEntity.syncHydratedFieldsFromChild(sharedParentMirrors);
         }
 
         this.updateSavedStateFromPrimaryKeys();
+    }
+
+    /**
+     * Authoritatively applies post-save/hydrated field values forwarded from a child entity onto
+     * this IS-A ancestor and recursively up its own `_parentEntity` chain.
+     *
+     * Unlike `SetMany`, resets each matched field's hydration flags (`_neverSet`, `_notLoaded`)
+     * before applying the value and invalidates `_compositeKey` when any primary key is updated.
+     * This ensures server-minted primary keys and server-populated read-only fields returned by a
+     * leaf IS-A mutation (after `IsParentEntitySave` finalized the parent in memory with a
+     * client-minted key) propagate cleanly through every ancestor in an N-level chain while
+     * leaving ancestor-only columns absent from `fields` untouched.
+     */
+    private syncHydratedFieldsFromChild(
+        fields: Record<string, string | number | boolean | Date | object | null | undefined>
+    ): void {
+        const narrowed = this.narrowHydrationSource(fields);
+        if (!narrowed || typeof narrowed !== 'object' || Array.isArray(narrowed)) {
+            return;
+        }
+
+        this.hydrateFieldsIfNeeded();
+
+        let appliedAny = false;
+        let pkUpdated = false;
+        let ancestorMirrors: Record<string, string | number | boolean | Date | object | null | undefined> | null = null;
+        const parentFieldNames = this._parentEntity ? this._parentEntityFieldNames : null;
+
+        for (const key of Object.keys(narrowed)) {
+            const val = narrowed[key];
+            if (val === undefined) {
+                continue;
+            }
+            const field = this.GetFieldByName(key) ?? this.GetFieldByCodeName(key);
+            if (field) {
+                field.ResetForInPlaceHydration();
+                this.setFieldValue(field, val);
+                field.ResetOldValue();
+                appliedAny = true;
+                if (field.IsPrimaryKey) {
+                    pkUpdated = true;
+                }
+            }
+            if (parentFieldNames) {
+                if (parentFieldNames.has(key)) {
+                    (ancestorMirrors ??= {})[key] = val;
+                } else if (field && parentFieldNames.has(field.Name)) {
+                    (ancestorMirrors ??= {})[field.Name] = val;
+                }
+            }
+        }
+
+        if (appliedAny) {
+            this._finalizeGeneration++;
+        }
+        if (pkUpdated) {
+            this._compositeKey = null;
+        }
+
+        if (ancestorMirrors && this._parentEntity) {
+            this._parentEntity.syncHydratedFieldsFromChild(ancestorMirrors);
+        }
+
+        this.updateSavedStateFromPrimaryKeys();
+
+        if (pkUpdated) {
+            this.cacheRecordName();
+        }
+        if (appliedAny) {
+            const latest = this.LatestResult;
+            if (latest) {
+                latest.NewValues = this.Fields.map(f => ({ FieldName: f.CodeName, Value: f.Value }));
+            }
+        }
     }
 
     private static findOwnedFieldValueInSource(
@@ -3813,7 +3945,7 @@ export abstract class BaseEntity<T = unknown> {
                 // The structured refusal rides alongside the prose so a form can paint the fields a
                 // server-side ValidateAsync named — the same thing a plain save gets from the
                 // GraphQL error's `extensions.validationErrors`.
-                this.registerGraphFailure(detail, 'save', result.Output?.ValidationErrors);
+                this.registerGraphFailure(detail, 'save', result.Output?.ValidationErrors, result.Output?.ConstraintViolation);
                 this.RaiseEvent('graph_save', { Success: false, NodeCount: plan.NodeCount, Error: detail });
                 return false;
             }
@@ -3937,7 +4069,12 @@ export abstract class BaseEntity<T = unknown> {
      *
      * Collections declared `'never'` are skipped: that mode means write-only staging buffer.
      *
+     * Every collection gets ALL of its children; the child entity's `UserViewMaxRows` never truncates
+     * one.
+     *
      * @param names - Collection names to load. Omit to load every declared collection.
+     * @throws When a database read fails. No collection is changed then, so none is left partly
+     *         loaded or looking empty.
      *
      * @example
      * ```typescript
@@ -3980,30 +4117,11 @@ export abstract class BaseEntity<T = unknown> {
             return;
         }
 
-        // One `RunViews` for all remaining collections — N declared collections cost one round trip,
-        // not N. Params are built per collection so each keeps its own filter and ordering. The key
-        // is escaped exactly as RelatedRecordCollection.Load() and the batch loader escape it.
-        const parentKeyLiteral = String(this.FirstPrimaryKey?.Value).replace(/'/g, "''"); // first-pk-ok: RelatedEntityJoinField is one FK column, so the parent key it holds is single-column by design
-        const rv = new RunView(this.ProviderToUse as unknown as IRunViewProvider);
-        const results = await rv.RunViews(
-            needsDatabase.map(c => ({
-                EntityName: c.RelatedEntityName,
-                ExtraFilter: `${c.RelatedEntityJoinField} = '${parentKeyLiteral}'`,
-                OrderBy: c.OrderByClause,
-                ResultType: 'entity_object' as const,
-            })),
-            this.ContextCurrentUser,
-        );
-        needsDatabase.forEach((collection, i) => {
-            const result = results?.[i];
-            if (result?.Success) {
-                collection.SetLoadedItems(result.Results ?? []);
-            } else {
-                LogError(
-                    `BaseEntity.LoadRelatedRecords: '${collection.Name}' failed — ${result?.ErrorMessage ?? 'no result'}`,
-                );
-            }
-        });
+        // One reader for every database load of related records: N collections cost one round trip,
+        // not N, and each keeps its own filter and ordering.
+        // A failed read throws, as Load() does: a collection left silently unloaded makes a populated
+        // record look childless to anything that reads it next.
+        await ReadRelatedRecords(needsDatabase, this.ProviderToUse as unknown as IRunViewProvider, this.ContextCurrentUser);
     }
 
     private _embedLoadVisited: Set<string> | undefined;
@@ -4395,8 +4513,16 @@ export abstract class BaseEntity<T = unknown> {
      * failure handling in `_InnerSave`.
      *
      * @param message - The failure detail.
+     * @param operation - The graph operation that failed.
+     * @param validationErrors - The serialized field errors the server sent, if any.
+     * @param constraintViolation - The server's typed constraint violation, if any (wire data).
      */
-    private registerGraphFailure(message: string | undefined, operation: 'save' | 'delete' = 'save', validationErrors?: unknown): void {
+    private registerGraphFailure(
+        message: string | undefined,
+        operation: 'save' | 'delete' = 'save',
+        validationErrors?: unknown,
+        constraintViolation?: unknown,
+    ): void {
         const result = new BaseEntityResult();
         result.Success = false;
         result.Type = operation === 'delete' ? 'delete' : this.IsSaved ? 'update' : 'create';
@@ -4406,6 +4532,7 @@ export abstract class BaseEntity<T = unknown> {
         result.Errors = DeserializeValidationErrors(validationErrors);
         // `message` is the server's CompleteMessage — the same errors, already joined — so say so.
         result.MessageIncludesErrors = result.Errors.length > 0 && !!message;
+        result.ConstraintViolation = ReadConstraintViolation(constraintViolation);
         result.StartedAt = new Date();
         result.EndedAt = new Date();
         result.OriginalValues = this.Fields.map(f => ({ FieldName: f.CodeName, Value: f.OldValue }));
@@ -6405,6 +6532,10 @@ export abstract class BaseEntity<T = unknown> {
                         if (parentLatest?.ConcurrencyConflict) {
                             newResult.ConcurrencyConflict = parentLatest.ConcurrencyConflict;
                         }
+                        newResult.AccessDenied = parentLatest?.AccessDenied === true;
+                        if (parentLatest?.ConstraintViolation) {
+                            newResult.ConstraintViolation = parentLatest.ConstraintViolation;
+                        }
                         // When `detail` was built from `parentErrors` (no parent Message), `Message` already renders
                         // them — say so, or CompleteMessage repeats every one.
                         newResult.MessageIncludesErrors = !parentLatest?.Message && parentErrors.length > 0;
@@ -6953,6 +7084,8 @@ export abstract class BaseEntity<T = unknown> {
         entry.Message = detail;
         entry.Errors = source.Errors ? [...source.Errors] : [];
         entry.MessageIncludesErrors = !source.Message && entry.Errors.length > 0;
+        entry.ConstraintViolation = source.ConstraintViolation ?? null;
+        entry.AccessDenied = source.AccessDenied === true;
         entry.OriginalValues = this.Fields.map(f => ({ FieldName: f.CodeName, Value: f.OldValue }));
         this.RegisterResultHistoryEntry(entry);
     }
@@ -7125,21 +7258,23 @@ export abstract class BaseEntity<T = unknown> {
             const changedFieldNames = this.dirtyFieldNames();
             const postSaveChangedFields = this.computePostSaveChangedFieldNames(saveSubType, changedFieldNames);
             const effectiveReturnMode = options?.SaveReturnMode ?? this.EntityInfo.SaveReturnMode;
+            const isCreateSave = saveSubType === 'create' || !this.IsSaved;
             const hasGetAll = (val: BaseEntity | Record<string, unknown>): val is BaseEntity =>
                 val instanceof BaseEntity || typeof (val as { GetAll?: () => Record<string, unknown> }).GetAll === 'function';
             const rawFieldData: Record<string, unknown> = hasGetAll(data) ? data.GetAll() : data;
-            // In 'datestamps_only' mode, the database only returned PK + __mj_CreatedAt / __mj_UpdatedAt.
+            // In datestamps-only mode (either `'datestamps_only'` or `'datestamps_only_on_update'` on update),
+            // the database only returned PK + __mj_CreatedAt / __mj_UpdatedAt.
             // Merge those returned values onto the current in-memory values BEFORE init() wipes Fields,
             // so caller-set fields remain loaded and intact without a post-save BaseView SELECT.
             // When DatabaseProviderBase.Save already merged its pre-save snapshot (`__mj_preMerged`),
             // reuse `rawFieldData` directly to avoid a redundant second `GetAll()` call.
             let fieldData: Record<string, unknown>;
-            if (effectiveReturnMode === 'datestamps_only' && typeof rawFieldData === 'object' && !Array.isArray(rawFieldData)) {
+            if (IsDatestampsOnlyReturnMode(effectiveReturnMode, isCreateSave) && typeof rawFieldData === 'object' && !Array.isArray(rawFieldData)) {
                 if ((rawFieldData as { __mj_preMerged?: boolean }).__mj_preMerged) {
                     fieldData = rawFieldData;
                 } else {
                     const currentValues = this.GetAll() as Record<string, unknown>;
-                    if (saveSubType === 'create' || !this.IsSaved) {
+                    if (isCreateSave) {
                         for (const f of this.EntityInfo.Fields) {
                             if (f.IsVirtual && !f.IsPrimaryKey && !(f.Name in rawFieldData) && (currentValues[f.Name] === null || currentValues[f.Name] === undefined)) {
                                 delete currentValues[f.Name];
@@ -10424,36 +10559,68 @@ export abstract class BaseEntity<T = unknown> {
     }
 
     /**
-     * Retrieves all descendant records in the hierarchy under this record using a single RunView query.
-     * @param optionsOrMaxDepth Optional maximum relative depth to retrieve, or an options object.
-     * @returns Array of descendant entity instances ordered by hierarchy depth.
+     * Retrieves descendants through visible parent links, in breadth-first order.
+     * @param options Maximum relative depth (children are depth one), or traversal options.
+     * @throws If a lookup fails or returns an incomplete level.
      */
     public async GetDescendants<T extends BaseEntity = this>(options?: { parentFieldName?: string; maxDepth?: number } | number): Promise<T[]> {
         const maxDepth = typeof options === 'number' ? options : options?.maxDepth;
         const parentFieldName = typeof options === 'object' ? options?.parentFieldName : undefined;
         const fkField = this.getRecursiveForeignKeyField(parentFieldName);
-        if (!fkField) {
+        // Explicit selectors resolve by field name or code name, even for unrelated fields.
+        if (!fkField || !(UUIDsEqual(fkField.RelatedEntityID, this.EntityInfo.ID) || fkField.RelatedEntity === this.EntityInfo.Name)) {
             LogError(`BaseEntity.GetDescendants(): No recursive foreign key field found on entity ${this.EntityInfo?.Name}`);
             return [];
         }
-        const pkName = this.FirstPrimaryKey.Name; // first-pk-ok: getRecursiveForeignKeyField already gates hierarchy traversal to single-column keys
-        const rootId = this.Get(pkName);
-        if (!rootId) return [];
-
-        const rootFieldName = `Root${fkField.Name}`;
-        const depthFieldName = `${fkField.Name}Depth`;
-        const filter = maxDepth != null
-            ? `${rootFieldName} = '${rootId}' AND ${depthFieldName} <= ${maxDepth}`
-            : `${rootFieldName} = '${rootId}'`;
+        const pk = this.FirstPrimaryKey; // first-pk-ok: getRecursiveForeignKeyField requires a single-column key
+        if (pk.Value == null || pk.Value === '' || (maxDepth != null && maxDepth < 1)) return [];
 
         const rv = new RunView(this.RunViewProviderToUse);
-        const result = await rv.RunView<T>({
-            EntityName: this.EntityInfo.Name,
-            ExtraFilter: filter,
-            OrderBy: `${depthFieldName} ASC`,
-        }, this._contextCurrentUser);
+        const user = this._contextCurrentUser;
+        const entityName = this.EntityInfo.Name;
+        const loadChildren = async (parents: string[]) => {
+            // Use the same IN-list budget as batched child hydration, without limiting the level width.
+            const chunkSize = BaseEntity.ISABatchChunkSize;
+            const queries: RunViewParams[] = [];
+            for (let i = 0; i < parents.length; i += chunkSize) {
+                queries.push({
+                    EntityName: entityName,
+                    ExtraFilter: BaseEntity.buildChildPkInFilter(fkField, parents.slice(i, i + chunkSize)),
+                    ResultType: 'entity_object',
+                    IgnoreMaxRows: true,
+                });
+            }
+            const batches = queries.length === 1
+                ? [await rv.RunView<T>(queries[0], user)]
+                : await rv.RunViews<T>(queries, user);
+            if (batches.length !== queries.length) throw new Error(`Missing descendant results for ${entityName}`);
+            return batches.flatMap(batch => {
+                if (!batch?.Success) throw new Error(batch?.ErrorMessage || `Descendant lookup failed for ${entityName}`);
+                if (!batch.Results || batch.TotalRowCountIsLowerBound || (batch.TotalRowCount ?? batch.RowCount) > batch.Results.length) {
+                    throw new Error(`Incomplete descendant results for ${entityName}`);
+                }
+                return batch.Results;
+            });
+        };
 
-        return result.Success ? (result.Results ?? []) : [];
+        // Only expand records the caller could read. Seed the visited set to exclude this record even on a cycle.
+        let parents = [String(pk.Value)];
+        const visited = new Set([CanonicalPrimaryKeyValue(parents[0], pk.IsUniqueIdentifier)]);
+        const descendants: T[] = [];
+        for (let depth = 1; parents.length && (maxDepth == null || depth <= maxDepth); depth++) {
+            const children = await loadChildren(parents);
+            parents = [];
+            for (const child of children) {
+                const value = child.FirstPrimaryKey.Value; // first-pk-ok: same single-key entity as the starting record
+                if (value == null || value === '') throw new Error(`Missing descendant key for ${entityName}`);
+                const key = CanonicalPrimaryKeyValue(String(value), pk.IsUniqueIdentifier);
+                if (visited.has(key)) continue;
+                visited.add(key);
+                descendants.push(child);
+                parents.push(String(value));
+            }
+        }
+        return descendants;
     }
 
     /**

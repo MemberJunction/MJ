@@ -16,9 +16,12 @@ export type {
     NetworkDiagnosticObserver,
     GraphQLResponseHeaders,
     ResponseHeaderObserver,
+    SmartFilterPreviewParams,
+    SmartFilterPreviewResult,
 } from './graphQLDataProvider';
 export * from './graphQLTransactionGroup';
 export { FieldMapper } from './FieldMapper';
+export { DeserializeColumnarRows, COLUMNAR_OMITTED_SENTINEL } from './columnarWireFormat';
 export { SanitizeGraphQLError, ToSafeGraphQLError, SafeGraphQLError } from './sanitizeGraphQLError';
 export { IsGraphQLMutation, FirstGraphQLOperationKind, ExtractGraphQLOperationName } from './graphQLOperationKind';
 export type { GraphQLOperationKind } from './graphQLOperationKind';
@@ -84,6 +87,10 @@ export type {
     LiveKitClientTokenResult,
     StartLiveKitAgentRoomSessionInput,
     LiveKitAgentRoomSessionResult,
+    LiveKitRoomAgentInfo,
+    LiveKitRecordingMode,
+    LiveKitRecordingOptions,
+    LiveKitRecordingStorageStatus,
     LiveKitRecordingResult,
     LiveKitAgentVisionResult,
     LiveKitRoomTurnState,
@@ -96,6 +103,7 @@ export type {
 } from './graphQLLiveKitClient';
 export { GraphQLHandoffClient } from './graphQLHandoffClient';
 export type {
+    HandoffContext,
     HandoffOfferInfo,
     HandoffOfferStatus,
     HandoffOfferChange,
@@ -167,7 +175,11 @@ export type {
     ApplyAllEntityMapCreated,
     ApplyAllResult,
     SourceObjectListItem,
-    SourceObjectSelectionInput
+    SourceObjectSelectionInput,
+    MapProgressInfo,
+    OperationProgressResult,
+    ActiveOperationInfo,
+    ActiveOperationsResult
 } from './graphQLIntegrationClient';
 export { GraphQLConversationClient } from './graphQLConversationClient';
 export type { ConversationRunEvent, ConversationTailResult, HomeConversationResult } from './graphQLConversationClient';
@@ -183,6 +195,7 @@ export type {
 
 export { GraphQLMeetingClient } from './graphQLMeetingClient';
 export type {
+  GraphQLMeetingExecutor,
   MeetingInfo,
   MeetingParticipantInfo,
   DialInPhoneNumberInfo,
@@ -191,7 +204,37 @@ export type {
   UpdateMeetingInput,
   RSVPMeetingInput,
   MeetingResult,
+  MeetingRecordingSegmentInfo,
   StartMeetingResult,
+  MeetingChatAttachmentInfo,
+  MeetingChatMessageInfo,
+  SendMeetingChatMessageInput,
+  SendMeetingChatMessageResult,
+  ToggleMeetingChatReactionInput,
+  UpdateMeetingChatPolicyInput,
+  MeetingCaptionsResult,
+  CreateInstantMeetingInput,
+  ModerationActionResult,
+  MuteAllFailedIdentityInfo,
+  MuteAllResult,
+  PromoteToCoHostInput,
+  HostMuteParticipantInput,
+  RemoveAndBanParticipantInput,
+  LockMeetingInput,
+  SetParticipantScreenShareInput,
+  UpdateMeetingScreenSharePolicyInput,
+  WaitingRoomLobbyMessageInfo,
+  WaitingRoomEntryInfo,
+  GuestMeetingPreviewInfo,
+  GuestMeetingSessionResult,
+  WaitingRoomAdmissionResult,
+  CreateMeetingGuestInviteInput,
+  CreateMeetingGuestInviteResult,
+  StartGuestMeetingSessionInput,
+  RequestWaitingRoomAdmissionInput,
+  PollGuestAdmissionInput,
+  PostWaitingRoomLobbyMessageInput,
+  DecideWaitingRoomEntryInput,
 } from './graphQLMeetingClient';
 
 export { ClientTabInvalidationMultiplexer } from './ClientTabInvalidationMultiplexer';

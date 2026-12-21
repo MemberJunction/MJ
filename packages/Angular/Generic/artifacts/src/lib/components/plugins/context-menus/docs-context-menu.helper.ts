@@ -663,7 +663,7 @@ function buildProseMenu(
     items.push({
       Kind: 'action',
       ID: 'add-comment',
-      Label: 'Add Anchored Comment',
+      Label: 'Add Comment',
       Icon: 'fa-regular fa-comment-dots',
       Shortcut: FormatMenuShortcut('⌥⌘M', 'Ctrl+Alt+M', ctx.IsMac),
       Command: {
@@ -972,7 +972,7 @@ function buildTableMenu(
     items.push({
       Kind: 'action',
       ID: 'add-comment',
-      Label: 'Add Anchored Comment',
+      Label: 'Add Comment',
       Icon: 'fa-regular fa-comment-dots',
       Command: {
         Type: 'add-comment',
@@ -1113,7 +1113,7 @@ function buildLiveBlockMenu(
     items.push({
       Kind: 'action',
       ID: 'add-comment',
-      Label: 'Add Anchored Comment',
+      Label: 'Add Comment',
       Icon: 'fa-regular fa-comment-dots',
       Command: { Type: 'add-comment', SegmentID: seg.SegmentID },
     });
@@ -1245,7 +1245,7 @@ function buildEmbeddedArtifactMenu(
     items.push({
       Kind: 'action',
       ID: 'add-comment',
-      Label: 'Add Anchored Comment',
+      Label: 'Add Comment',
       Icon: 'fa-regular fa-comment-dots',
       Command: { Type: 'add-comment', SegmentID: seg.SegmentID },
     });
@@ -1386,7 +1386,7 @@ function buildPreviewProseMenu(
     items.push({
       Kind: 'action',
       ID: 'add-comment',
-      Label: 'Add Anchored Comment',
+      Label: 'Add Comment',
       Icon: 'fa-regular fa-comment-dots',
       Shortcut: FormatMenuShortcut('⌥⌘M', 'Ctrl+Alt+M', ctx.IsMac),
       Command: {

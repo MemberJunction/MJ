@@ -147,9 +147,9 @@ describe('OpeningRequestText', () => {
             convertUIMarkupInMessages: (msgs: ChatMessage[]) => void;
         };
         agent.convertUIMarkupInMessages(messages);
-        expect(messages[0].content).toBe('[Alice]: Ask @Research Agent to summarize this');
-        expect(messages[0].metadata?.rawContent).toBe('Ask @Research Agent to summarize this');
-        expect(OpeningRequestText(messages)).toBe('Ask @Research Agent to summarize this');
+        expect(messages[0].content).toBe('[Alice]: Ask Research Agent to summarize this');
+        expect(messages[0].metadata?.rawContent).toBe('Ask Research Agent to summarize this');
+        expect(OpeningRequestText(messages)).toBe('Ask Research Agent to summarize this');
     });
 });
 

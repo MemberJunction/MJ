@@ -653,3 +653,12 @@ async function main() {
 - **[FORMS_ARCHITECTURE_GUIDE](FORMS_ARCHITECTURE_GUIDE.md)** — when the agent
   needs to surface an interactive form (the `(beforeResponseFormSubmitted)`
   event ties into the form-presentation layer).
+- **[CHAT_EXTENSIBILITY_GUIDE](CHAT_EXTENSIBILITY_GUIDE.md)** — Slot contracts and custom card/timeline extensions across web and mobile chat.
+- **[AGENT_AWARE_UI_GUIDE](AGENT_AWARE_UI_GUIDE.md)** — Client tool dispatch linking chat agents to live Explorer surfaces.
+- **[USER_ROUTINES_GUIDE](USER_ROUTINES_GUIDE.md)** — The sidebar Routines section and dedicated conversation-mode execution.
+- **[MJ_MEET_GUIDE](MJ_MEET_GUIDE.md)** — Live audio/video rooms, green room, and AI co-host drawers sharing the same UX patterns.
+- **[MOBILE_APP_HOSTING_GUIDE](MOBILE_APP_HOSTING_GUIDE.md)** — Reusing the conversations runtime in React Native apps.
+- **[UI_LAYERING_GUIDE](UI_LAYERING_GUIDE.md)** — L0–L3 architectural contract governing `@memberjunction/ng-conversations`.
+- **[`packages/Angular/Generic/conversations/README.md`](../packages/Angular/Generic/conversations/README.md)** — Angular conversations widget package.
+- **[`packages/Angular/Generic/composer/README.md`](../packages/Angular/Generic/composer/README.md)** — Rich message composer and mention plugins.
+- **[`packages/Angular/Generic/chat/README.md`](../packages/Angular/Generic/chat/README.md)** — Lower-level chat UI primitives.

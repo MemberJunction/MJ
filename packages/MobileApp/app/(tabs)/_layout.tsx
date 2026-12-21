@@ -1,7 +1,8 @@
 import { Tabs } from 'expo-router';
 import { Platform, StyleSheet } from 'react-native';
 import { Icons } from '@/components/Icon';
-import { Colors, Type } from '@/theme/tokens';
+import { UseTheme } from '@/theme/ThemeContext';
+import { Type } from '@/theme/tokens';
 
 /**
  * The tab bar — the app's navigation backbone.
@@ -9,31 +10,22 @@ import { Colors, Type } from '@/theme/tokens';
  * Route: `app/(tabs)/_layout.tsx`. The `(tabs)` group is invisible in the URL, so every route
  * inside keeps the path it already had (`/conversations`, `/apps`, `/profile`) and existing deep
  * links are unaffected.
- *
- * ## Why a tab bar rather than the sheet this replaces
- *
- * Navigation used to live in ONE place: a hamburger inside a chat thread that opened a modal
- * sheet. That meant the screen the app actually launches into — the conversation list — had no way
- * to reach Apps, Data or Profile at all. You had to open a conversation to find the way out of
- * conversations. A sheet also hides the app's shape behind a tap: nothing on screen tells a new
- * user that Apps or Data exist.
- *
- * MJ Explorer uses a sidebar, and this deliberately does not mirror it. A phone has no room for a
- * persistent sidebar, and both platforms' users read a bottom tab bar as "these are the places this
- * app has". The SCREENS still match Explorer element for element — only the chrome differs, which
- * is the one place native convention should win over cross-surface sameness.
- *
- * Data Explorer is not a tab by choice: four tabs stay comfortable at small widths, and Data is a
- * destination you go to deliberately rather than switch between. It is a first-class card on Home.
  */
 export default function TabsLayout() {
+    const { Colors } = UseTheme();
     return (
         <Tabs
             screenOptions={{
                 headerShown: false,
                 tabBarActiveTintColor: Colors.brand,
                 tabBarInactiveTintColor: Colors.ink3,
-                tabBarStyle: styles.bar,
+                tabBarStyle: [
+                    styles.bar,
+                    {
+                        backgroundColor: Colors.surface,
+                        borderTopColor: Colors.line2,
+                    },
+                ],
                 tabBarLabelStyle: styles.label,
                 tabBarItemStyle: styles.item,
                 // The thread's composer sits directly above this bar; without it the keyboard
@@ -93,9 +85,7 @@ export default function TabsLayout() {
 
 const styles = StyleSheet.create({
     bar: {
-        backgroundColor: Colors.surface,
         borderTopWidth: StyleSheet.hairlineWidth,
-        borderTopColor: Colors.line2,
         // Let the navigator add the home-indicator inset itself rather than hard-coding a height,
         // which is what makes a tab bar sit wrong on one device family.
         paddingTop: 6,

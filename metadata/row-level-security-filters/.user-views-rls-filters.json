@@ -1,0 +1,26 @@
+[
+  {
+    "fields": {
+      "Name": "UI: Own or Shared User Views",
+      "Description": "Allows UI users to read their own views (UserID = '{{UserID}}'), shared views (IsShared = 1), and the 5 baseline seeded system relationship views, while isolating other users' private views.",
+      "FilterText": "([UserID] = '{{UserID}}' OR [IsShared] = 1 OR [ID] IN ('20B0CCEC-6A37-EF11-86D4-000D3A4E707E', '3CB0CCEC-6A37-EF11-86D4-000D3A4E707E', '56B0CCEC-6A37-EF11-86D4-000D3A4E707E', '78B0CCEC-6A37-EF11-86D4-000D3A4E707E', '9CB0CCEC-6A37-EF11-86D4-000D3A4E707E'))",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "(\"UserID\" = '{{UserID}}' OR \"IsShared\" = TRUE OR \"ID\" IN ('20b0ccec-6a37-ef11-86d4-000d3a4e707e', '3cb0ccec-6a37-ef11-86d4-000d3a4e707e', '56b0ccec-6a37-ef11-86d4-000d3a4e707e', '78b0ccec-6a37-ef11-86d4-000d3a4e707e', '9cb0ccec-6a37-ef11-86d4-000d3a4e707e'))"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "2C4105C9-5811-44D3-8D33-88F9232F9B1D"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:16.495Z",
+      "checksum": "9732d291b76a0cfb93de8c6404f6273a5197eb6dd2d9a0818361694f78445688"
+    }
+  }
+]

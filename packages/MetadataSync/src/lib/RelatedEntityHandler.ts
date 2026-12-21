@@ -2,6 +2,7 @@ import { BaseEntity, RunView, UserInfo } from '@memberjunction/core';
 import { SyncEngine, RecordData } from '../lib/sync-engine';
 import { RelatedEntityConfig, EntityConfig } from '../config';
 import { ExistingRecordIndex, UnsetPrimaryKeyVariableError } from './existing-record-index';
+import { MetadataOverridePullError } from './metadata-override-pull-error';
 import { ExtractPrimaryKeyValues } from './record-primary-key';
 
 /**
@@ -67,7 +68,7 @@ export class RelatedEntityHandler {
         verbose
       );
     } catch (error) {
-      if (error instanceof UnsetPrimaryKeyVariableError) {
+      if (error instanceof UnsetPrimaryKeyVariableError || error instanceof MetadataOverridePullError) {
         throw error;
       }
       this.logError(`Error loading related entities for ${relationConfig.entity}`, error, verbose);
@@ -217,7 +218,7 @@ export class RelatedEntityHandler {
         verbose
       );
     } catch (error) {
-      if (error instanceof UnsetPrimaryKeyVariableError) {
+      if (error instanceof UnsetPrimaryKeyVariableError || error instanceof MetadataOverridePullError) {
         throw error;
       }
       this.logError(`Error loading related entities from batch for ${relationConfig.entity}`, error, verbose);

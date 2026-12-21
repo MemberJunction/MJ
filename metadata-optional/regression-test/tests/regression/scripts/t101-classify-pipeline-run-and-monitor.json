@@ -1,0 +1,49 @@
+{
+  "TestId": "1B5A6380-8407-477C-82C9-EEE5C275D93F",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "8c74d774",
+  "RecordedAt": "2026-12-09T17:03:42.697Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "We are on the Classify screen with the 'Pipeline' section active in the left nav, and the Pipeline Monitor KPI strip is visible. I will click the primary 'Run Pipeline' button in the top-right header ",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Run Pipeline",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-autotagging-pipeline-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1125,
+            "YMin": 84,
+            "XMax": 1256,
+            "YMax": 117
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/knowledge-hub",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}
