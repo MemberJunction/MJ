@@ -344,6 +344,15 @@ export type ValidatedPublicBaseUrl = { Ok: true; Url: string } | { Ok: false; Re
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
+/** Strips trailing `'/'` characters in linear time. */
+function stripTrailingSlashes(value: string): string {
+    let end = value.length;
+    while (end > 0 && value[end - 1] === '/') {
+        end -= 1;
+    }
+    return end === value.length ? value : value.slice(0, end);
+}
+
 /**
  * Validates and normalises a public verification base URL.
  *
@@ -355,7 +364,7 @@ export function ValidatePublicBaseUrl(raw: string): ValidatedPublicBaseUrl {
     if (typeof raw !== 'string') {
         return { Ok: false, Reason: 'PublicBaseUrl must be a string.' };
     }
-    const trimmed = raw.trim().replace(/\/+$/, '');
+    const trimmed = stripTrailingSlashes(raw.trim());
     // eslint-disable-next-line no-control-regex -- reject control characters in URLs
     if (!trimmed || /[\u0000-\u001F\u007F\s]/.test(trimmed)) {
         return { Ok: false, Reason: 'PublicBaseUrl must be a valid non-empty URL without whitespace or control characters.' };
@@ -399,7 +408,7 @@ export function ValidateVerifyLinkPath(raw: string): ValidatedVerifyLinkPath {
     if (!trimmed.startsWith('/') || trimmed.startsWith('//') || /[\s\u0000-\u001F\u007F?#\\]/.test(trimmed)) {
         return { Ok: false, Reason: 'VerifyLinkPath must start with a single "/" and contain no whitespace, control characters, query, or fragment.' };
     }
-    const normalized = trimmed.replace(/\/+$/, '');
+    const normalized = stripTrailingSlashes(trimmed);
     return { Ok: true, Path: normalized.length > 0 ? normalized : '/' };
 }
 

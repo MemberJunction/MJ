@@ -25,6 +25,8 @@ import {
     RedactProviderErrorText,
     ResolveIdentityVerificationPolicy,
     RunVerificationChallengeStoreConformanceSuite,
+    ValidatePublicBaseUrl,
+    ValidateVerifyLinkPath,
     type ConfigMutation,
     type OutboundEmail,
     type OutboundSms,
@@ -133,6 +135,13 @@ describe('BuildVerificationSms, VerifyPageChannel, RedactProviderErrorText, and 
         expect(withUuid).toContain(SESSION_ID);
         expect(withUuid).toContain('[redacted-phone]');
         expect(withUuid).not.toContain('555');
+    });
+
+    it('normalises multiple trailing slashes on PublicBaseUrl and VerifyLinkPath cleanly', () => {
+        expect(ValidatePublicBaseUrl('https://api.example.com///')).toEqual({ Ok: true, Url: 'https://api.example.com' });
+        expect(ValidatePublicBaseUrl('http://localhost:4000///')).toEqual({ Ok: true, Url: 'http://localhost:4000' });
+        expect(ValidateVerifyLinkPath('/realtime/verify///')).toEqual({ Ok: true, Path: '/realtime/verify' });
+        expect(ValidateVerifyLinkPath('/')).toEqual({ Ok: true, Path: '/' });
     });
 
     it('validates opaque token length (64 hex chars) and prefix strictly', () => {
