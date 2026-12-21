@@ -8,7 +8,11 @@ import {
     ISubstrateControlClient,
     IsSubstrateActorRunning,
     MapSnapshotFidelityToWire,
+    NormalizeSubstrateVersion,
+    ResumeSubstrateActorOptions,
     SubstrateDeleteActorOptions,
+    SubstrateResourceVersion,
+    SubstrateVersionsEqual,
 } from '../substrate/SubstrateControlClient.js';
 import { ISandboxProvider, SandboxConfig, SandboxHandle, WorkspaceKey } from './ISandboxProvider.js';
 import { SandboxExecutor } from './SandboxExecutor.js';
@@ -39,7 +43,7 @@ export interface SubstrateActorBinding {
     Status: SubstrateActorRunStatus;
     ProvisionedAt: string;
     ActorUid?: string;
-    ActorVersion?: number;
+    ActorVersion?: SubstrateResourceVersion;
     LastColdStartMs?: number;
     LastResumeMs?: number;
     PendingCleanupError?: string;
@@ -67,9 +71,11 @@ export interface SubstratePendingCleanup {
     /** Authoritative control-plane UID of the actor incarnation to conditionally delete (`DeleteOptions.uid`). */
     ActorUid?: string;
     /** Authoritative control-plane resource version of the actor incarnation (`DeleteOptions.version`). */
-    ActorVersion?: number;
+    ActorVersion?: SubstrateResourceVersion;
     /** Whether the workspace was ephemeral (`Scope === 'run'`); durable actors require authoritative preconditions before background deletion. */
     IsEphemeral?: boolean;
+    /** Process-wide recovery ledger sequence observed when this cleanup was recorded; prevents deleting an actor recovered via idempotent same-version ResumeActor. */
+    RecoverySeqAtFailure?: number;
     LastError: string;
     FailedAt: string;
 }
@@ -113,7 +119,7 @@ interface ParsedCleanupToken {
     coordinatorLeaseToken?: string;
     runId?: string;
     actorUid?: string;
-    actorVersion?: number;
+    actorVersion?: SubstrateResourceVersion;
     warmIdleTtlSeconds?: number;
 }
 
@@ -129,6 +135,53 @@ interface ParsedCleanupToken {
  * instance. Multi-host deployments addressing the same durable actor must configure external
  * distributed locking or scope actors per host/run.
  */
+/**
+ * Process-wide recovery ownership ledger backed by {@link BaseSingleton} so even independent
+ * {@link SubstrateActorRegistry} instances sharing a process coordinate active ownership and
+ * idempotent same-version `ResumeActor` recoveries (where upstream `workflow_resume.go` preserves
+ * the actor's resource version).
+ */
+class SubstrateRecoveryLedger extends BaseSingleton<SubstrateRecoveryLedger> {
+    private readonly entries = new Map<string, { seq: number; activeOwners: Set<string> }>();
+
+    public constructor() {
+        super();
+    }
+
+    public static get Instance(): SubstrateRecoveryLedger {
+        return SubstrateRecoveryLedger.getInstance<SubstrateRecoveryLedger>();
+    }
+
+    public GetSeq(atespace: string, actorName: string): number {
+        return this.entries.get(`${atespace}/${actorName}`)?.seq ?? 0;
+    }
+
+    public HasActiveOwner(atespace: string, actorName: string): boolean {
+        const entry = this.entries.get(`${atespace}/${actorName}`);
+        return entry !== undefined && entry.activeOwners.size > 0;
+    }
+
+    public RecordRecovery(atespace: string, actorName: string, ownerToken: string): number {
+        const key = `${atespace}/${actorName}`;
+        let entry = this.entries.get(key);
+        if (!entry) {
+            entry = { seq: 0, activeOwners: new Set<string>() };
+            this.entries.set(key, entry);
+        }
+        entry.seq += 1;
+        entry.activeOwners.add(ownerToken);
+        return entry.seq;
+    }
+
+    public ReleaseOwner(atespace: string, actorName: string, ownerToken: string): void {
+        const key = `${atespace}/${actorName}`;
+        const entry = this.entries.get(key);
+        if (entry) {
+            entry.activeOwners.delete(ownerToken);
+        }
+    }
+}
+
 class SubstrateActorRegistrySingleton extends BaseSingleton<SubstrateActorRegistrySingleton> {
     public readonly Registry = new SubstrateActorRegistry();
 
@@ -203,6 +256,11 @@ export class SubstrateActorRegistry {
         this.UpdateStatus(entry.Atespace, entry.ActorName, 'Failed', {
             PendingCleanupError: entry.LastError,
         });
+    }
+
+    public GetPendingCleanup(atespace: string, actorName: string): SubstratePendingCleanup | undefined {
+        const entry = this.pendingCleanups.get(this.keyOf(atespace, actorName));
+        return entry ? { ...entry } : undefined;
     }
 
     public GetPendingCleanups(): SubstratePendingCleanup[] {
@@ -592,8 +650,13 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                 item.Atespace,
                 item.ActorName,
             );
-            if (confirmedRecoveryGen > item.Generation) {
-                // Actor was confirmed recovered under a newer generation — retire obsolete cleanup.
+            const ledger = SubstrateRecoveryLedger.Instance;
+            const recoveredCrossRegistry =
+                ledger.HasActiveOwner(item.Atespace, item.ActorName) ||
+                (item.RecoverySeqAtFailure !== undefined &&
+                    ledger.GetSeq(item.Atespace, item.ActorName) > item.RecoverySeqAtFailure);
+            if (confirmedRecoveryGen > item.Generation || recoveredCrossRegistry) {
+                // Actor was confirmed recovered (locally or by another provider/registry via idempotent ResumeActor) — retire obsolete cleanup.
                 this.actorRegistry.ClearPendingCleanup(item.Atespace, item.ActorName);
                 continue;
             }
@@ -648,7 +711,7 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                 if (
                     item.ActorVersion !== undefined &&
                     remote.metadata?.version !== undefined &&
-                    remote.metadata.version !== item.ActorVersion
+                    !SubstrateVersionsEqual(remote.metadata.version, item.ActorVersion)
                 ) {
                     // Remote actor was mutated/recovered by another owner after our failed attempt.
                     this.actorRegistry.ClearPendingCleanup(item.Atespace, item.ActorName);
@@ -656,9 +719,9 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                 }
                 const hasAuthoritativeMatch =
                     item.ActorUid !== undefined &&
-                    item.ActorVersion !== undefined &&
+                    NormalizeSubstrateVersion(item.ActorVersion) !== undefined &&
                     remote.metadata?.uid === item.ActorUid &&
-                    remote.metadata?.version === item.ActorVersion;
+                    SubstrateVersionsEqual(remote.metadata?.version, item.ActorVersion);
                 if (!hasAuthoritativeMatch) {
                     // Without authoritative UID+version confirmation that this is still our untouched
                     // failed incarnation, never blindly delete a running or durable actor.
@@ -733,8 +796,11 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
         const startMs = Date.now();
         let coldStartMs: number | undefined;
         let createdInThisAttempt = false;
+        let createdUid: string | undefined;
+        let createdVersion: SubstrateResourceVersion | undefined;
         let actorUid: string | undefined;
-        let actorVersion: number | undefined;
+        let actorVersion: SubstrateResourceVersion | undefined;
+        let mutatedVersionDuringAttempt = false;
 
         try {
             const existing = await client.GetActor(atespace, actorName);
@@ -753,8 +819,10 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                     actorTemplateName: merged.actorTemplateName,
                 });
                 createdInThisAttempt = true;
-                actorUid = created?.metadata?.uid;
-                actorVersion = created?.metadata?.version;
+                createdUid = created?.metadata?.uid;
+                createdVersion = created?.metadata?.version;
+                actorUid = createdUid;
+                actorVersion = createdVersion;
 
                 const rules = CompileSubstrateEgressRules({
                     networkPolicy: config.NetworkPolicy ?? 'mcp-only',
@@ -782,10 +850,24 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
             }
 
             const resumeStartMs = Date.now();
-            const resumed = await client.ResumeActor(atespace, actorName);
+            const resumeOpts = buildResumeActorOptions(actorUid, actorVersion);
+            const resumed = await (resumeOpts
+                ? client.ResumeActor(atespace, actorName, resumeOpts)
+                : client.ResumeActor(atespace, actorName));
             const resumeMs = Date.now() - resumeStartMs;
-            actorUid = resumed?.metadata?.uid ?? actorUid;
-            actorVersion = resumed?.metadata?.version ?? actorVersion;
+            const resumedUid = resumed?.metadata?.uid;
+            if (actorUid !== undefined && resumedUid !== undefined && resumedUid !== actorUid) {
+                throw new Error(
+                    `Substrate actor ${atespace}/${actorName} UID changed from '${actorUid}' to '${resumedUid}' during ResumeActor; refusing to adopt replacement actor.`,
+                );
+            }
+            actorUid = actorUid ?? resumedUid;
+            if (resumed?.metadata?.version !== undefined) {
+                if (!SubstrateVersionsEqual(resumed.metadata.version, actorVersion)) {
+                    mutatedVersionDuringAttempt = true;
+                }
+                actorVersion = resumed.metadata.version;
+            }
 
             const executor = this.executorFactory
                 ? this.executorFactory(atespace, actorName, merged.ateRouterAddress)
@@ -796,6 +878,10 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                       defaultWorkingDirectory: SUBSTRATE_WORKSPACE_PATH,
                   });
 
+            // Record confirmed recovery in the process-wide ledger BEFORE clearing local cleanup so
+            // sibling registries holding stale cleanup records for an idempotent same-version resume
+            // cannot delete this active workspace.
+            SubstrateRecoveryLedger.Instance.RecordRecovery(atespace, actorName, lease.LeaseId);
             // Retire any obsolete cleanup record from an earlier failed incarnation now that this actor is healthy.
             this.actorRegistry.ClearPendingCleanup(atespace, actorName);
             // Publish binding ONLY after all provisioning steps (including executor creation) succeed.
@@ -843,7 +929,13 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
             };
         } catch (error) {
             if (createdInThisAttempt) {
-                const deleteOpts = buildDeleteActorOptions(actorUid, actorVersion);
+                // Always target our immutable createdUid (never a replacement actor's UID).
+                const targetUid = createdUid ?? actorUid;
+                const targetVersion =
+                    createdUid !== undefined && actorUid !== undefined && actorUid !== createdUid
+                        ? createdVersion
+                        : (actorVersion ?? createdVersion);
+                const deleteOpts = buildDeleteActorOptions(targetUid, targetVersion);
                 try {
                     await (deleteOpts
                         ? client.DeleteActor(atespace, actorName, deleteOpts)
@@ -857,15 +949,37 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                         AteApiAddress: merged.ateApiAddress,
                         Generation: lease.Generation,
                         IncarnationId: lease.LeaseId,
-                        ActorUid: actorUid,
-                        ActorVersion: actorVersion,
+                        ActorUid: targetUid,
+                        ActorVersion: targetVersion,
                         IsEphemeral: key.Scope === 'run',
+                        RecoverySeqAtFailure: SubstrateRecoveryLedger.Instance.GetSeq(atespace, actorName),
                         LastError: detail,
                         FailedAt: new Date().toISOString(),
                     });
                     LogError(
                         `Compensating DeleteActor failed for ${atespace}/${actorName} after provisioning error: ${detail}`,
                     );
+                }
+            } else {
+                // P1-04: If an earlier failed creation left an unresolved pending cleanup for this same
+                // actor incarnation AND this failed reacquisition attempt mutated its version (e.g. ResumeActor
+                // succeeded before executorFactory threw), keep compensation aligned with the new version.
+                const existingPending = this.actorRegistry.GetPendingCleanup(atespace, actorName);
+                if (
+                    existingPending &&
+                    mutatedVersionDuringAttempt &&
+                    (existingPending.ActorUid === undefined ||
+                        actorUid === undefined ||
+                        existingPending.ActorUid === actorUid)
+                ) {
+                    this.actorRegistry.RecordPendingCleanup({
+                        ...existingPending,
+                        ActorUid: existingPending.ActorUid ?? actorUid,
+                        ActorVersion: actorVersion ?? existingPending.ActorVersion,
+                        RecoverySeqAtFailure: SubstrateRecoveryLedger.Instance.GetSeq(atespace, actorName),
+                        LastError: error instanceof Error ? error.message : String(error),
+                        FailedAt: new Date().toISOString(),
+                    });
                 }
             }
             if (coordinatorLeaseToken && this.workspaceCoordinator) {
@@ -943,12 +1057,16 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                     ActorUid: meta.actorUid,
                     ActorVersion: meta.actorVersion,
                     IsEphemeral: true,
+                    RecoverySeqAtFailure: SubstrateRecoveryLedger.Instance.GetSeq(meta.atespace, meta.actorName),
                     LastError: detail,
                     FailedAt: new Date().toISOString(),
                 });
             }
             LogError(`Failed to finalize Substrate actor ${meta.atespace}/${meta.actorName}: ${detail}`);
         } finally {
+            if (meta.leaseId) {
+                SubstrateRecoveryLedger.Instance.ReleaseOwner(meta.atespace, meta.actorName, meta.leaseId);
+            }
             if (handle.Ephemeral && ephemeralDeleted) {
                 this.actorRegistry.Delete(meta.atespace, meta.actorName);
             }
@@ -1056,12 +1174,32 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
             return;
         }
         if (actorTemplateImage && client.CreateActorTemplate) {
-            await client.CreateActorTemplate({
+            const createdTemplate = await client.CreateActorTemplate({
                 atespace: templateAtespace,
                 name: templateName,
                 image: actorTemplateImage,
                 preferredFidelity,
             });
+            let actualWire = createdTemplate?.snapshotConfig?.preferredFidelity;
+            if (!actualWire && client.GetActorTemplate) {
+                const reloaded = await client.GetActorTemplate(templateAtespace, templateName);
+                actualWire = reloaded?.snapshotConfig?.preferredFidelity;
+            }
+            if (!actualWire) {
+                if (mustConfirm) {
+                    throw new Error(
+                        `Auto-created ActorTemplate ${templateAtespace}/${templateName} omits snapshotConfig.preferredFidelity; ` +
+                            `cannot confirm effective preferredFidelity=${preferredFidelity} (${desiredWire}).`,
+                    );
+                }
+                return;
+            }
+            if (actualWire !== desiredWire) {
+                throw new Error(
+                    `Auto-created ActorTemplate ${templateAtespace}/${templateName} returned preferredFidelity=${actualWire}, ` +
+                        `which conflicts with requested preferredFidelity=${preferredFidelity} (${desiredWire}).`,
+                );
+            }
             return;
         }
         if (mustConfirm) {
@@ -1079,12 +1217,34 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
         warmIdleTtlSeconds: number,
         expectedGeneration: number,
     ): void {
+        const ledgerSeqAtSchedule = SubstrateRecoveryLedger.Instance.GetSeq(atespace, actorName);
         this.actorRegistry.ScheduleIdleTimer(
             atespace,
             actorName,
             warmIdleTtlSeconds * 1000,
             expectedGeneration,
             async () => {
+                if (
+                    SubstrateRecoveryLedger.Instance.HasActiveOwner(atespace, actorName) ||
+                    SubstrateRecoveryLedger.Instance.GetSeq(atespace, actorName) > ledgerSeqAtSchedule
+                ) {
+                    return;
+                }
+                let coordLeaseToken: string | undefined;
+                if (this.workspaceCoordinator) {
+                    try {
+                        const coordLease = await this.workspaceCoordinator.Acquire(
+                            atespace,
+                            actorName,
+                            '__idle_suspend__',
+                            'fail',
+                        );
+                        coordLeaseToken = coordLease.LeaseToken;
+                    } catch {
+                        // Another provider/host currently holds the distributed workspace lease; abort idle suspend.
+                        return;
+                    }
+                }
                 const client = this.getControlClient(ateApiAddress);
                 try {
                     await client.SuspendActor(atespace, actorName, {
@@ -1094,6 +1254,16 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                 } catch (error) {
                     const detail = error instanceof Error ? error.message : String(error);
                     LogError(`Warm-idle suspend failed for ${atespace}/${actorName}: ${detail}`);
+                } finally {
+                    if (coordLeaseToken && this.workspaceCoordinator) {
+                        await this.workspaceCoordinator
+                            .Release(atespace, actorName, coordLeaseToken)
+                            .catch((err) => {
+                                LogError(
+                                    `Failed to release distributed idle-suspend lock for ${atespace}/${actorName}: ${err instanceof Error ? err.message : String(err)}`,
+                                );
+                            });
+                    }
                 }
             },
             this.providerInstanceId,
@@ -1184,9 +1354,23 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
     }
 }
 
+function buildResumeActorOptions(
+    uid?: string,
+    version?: SubstrateResourceVersion,
+): ResumeSubstrateActorOptions | undefined {
+    const normVer = NormalizeSubstrateVersion(version);
+    if (uid === undefined && normVer === undefined) {
+        return undefined;
+    }
+    return {
+        ...(uid !== undefined ? { uid } : {}),
+        ...(normVer !== undefined ? { version: typeof version === 'number' ? version : normVer } : {}),
+    };
+}
+
 function buildDeleteActorOptions(
     uid?: string,
-    version?: number,
+    version?: SubstrateResourceVersion,
 ): SubstrateDeleteActorOptions | undefined {
     if (uid === undefined && version === undefined) {
         return undefined;

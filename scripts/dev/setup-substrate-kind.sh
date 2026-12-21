@@ -14,6 +14,11 @@ KIND_CLUSTER_NAME="${KIND_CLUSTER_NAME:-mj-substrate-test}"
 KUBE_CONTEXT="kind-${KIND_CLUSTER_NAME}"
 ATESPACE="${SUBSTRATE_ATESPACE:-mj-default}"
 ACTOR_TEMPLATE="${SUBSTRATE_ACTOR_TEMPLATE:-mj-harness-sandbox}"
+# Pinned upstream ate-api-server exposes native gRPC on svc/api:443 and atenet-router exposes
+# HTTPS ingress (:443) + mTLS CONNECT (:8444). MJ's HttpSubstrateControlClient speaks Connect/gRPC-JSON
+# over HTTP; point SUBSTRATE_ATE_API_URL at your local Connect/gRPC-JSON bridge fronting svc/api:443.
+ATE_API_SERVICE="${SUBSTRATE_ATE_API_SERVICE:-api}"
+ATE_API_SERVICE_PORT="${SUBSTRATE_ATE_API_SERVICE_PORT:-443}"
 ATE_API_URL="${SUBSTRATE_ATE_API_URL:-http://127.0.0.1:8080}"
 HARNESS_CLI_PACKAGES="${HARNESS_CLI_PACKAGES:-}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -85,21 +90,14 @@ cleanup_pf() {
 }
 trap cleanup_pf EXIT
 
+# Verify pinned upstream Kubernetes services (`svc/api` gRPC :443 and `svc/atenet-router` :443/:8444) exist.
+kubectl --context "${KUBE_CONTEXT}" -n ate-system get svc "${ATE_API_SERVICE}" atenet-router >/dev/null
+
 if ! curl -sf "${ATE_API_URL}/healthz" >/dev/null 2>&1; then
-  kubectl --context "${KUBE_CONTEXT}" -n ate-system port-forward svc/ate-api-server 8080:8080 >/dev/null 2>&1 &
-  PF_PID=$!
-  READY=0
-  for _ in $(seq 1 30); do
-    if curl -sf "${ATE_API_URL}/healthz" >/dev/null 2>&1; then
-      READY=1
-      break
-    fi
-    sleep 1
-  done
-  if [ "${READY}" -ne 1 ]; then
-    echo "ERROR: ate-api-server did not become reachable at ${ATE_API_URL}." >&2
-    exit 1
-  fi
+  echo "ERROR: Connect/gRPC-JSON HTTP bridge is not reachable at ${ATE_API_URL}/healthz." >&2
+  echo "Pinned upstream ate-api-server serves native gRPC on svc/${ATE_API_SERVICE}:${ATE_API_SERVICE_PORT} (ate-system)." >&2
+  echo "Start a gRPC-to-Connect/JSON bridge (or port-forward an Envoy/gRPC-gateway bridge) to ${ATE_API_URL} and re-run." >&2
+  exit 1
 fi
 
 post_expect_ok_or_exists() {
@@ -164,12 +162,17 @@ fi
 echo "Agent Substrate kind cluster (${KUBE_CONTEXT}) is ready with verified template ${ATESPACE}/${ACTOR_TEMPLATE}!"
 kubectl --context "${KUBE_CONTEXT}" get pods -n ate-system
 echo ""
-echo "Note: temporary setup port-forward exits when this script ends. Start local port-forwards before running MJ:"
-echo "  kubectl --context ${KUBE_CONTEXT} -n ate-system port-forward svc/ate-api-server 8080:8080 &"
-echo "  kubectl --context ${KUBE_CONTEXT} -n ate-system port-forward svc/atenet-router 8000:8000 &"
+echo "Pinned upstream Substrate services in namespace 'ate-system':"
+echo "  - Control plane gRPC:   svc/${ATE_API_SERVICE}:${ATE_API_SERVICE_PORT}"
+echo "  - Router HTTPS ingress: svc/atenet-router:443"
+echo "  - Router CONNECT mTLS:  svc/atenet-router:8444"
+echo ""
+echo "Start local port-forwards (plus your Connect/gRPC-JSON bridge on ${ATE_API_URL}) before running MJ:"
+echo "  kubectl --context ${KUBE_CONTEXT} -n ate-system port-forward svc/${ATE_API_SERVICE} 8443:${ATE_API_SERVICE_PORT} &"
+echo "  kubectl --context ${KUBE_CONTEXT} -n ate-system port-forward svc/atenet-router 8440:443 8444:8444 &"
 echo ""
 echo "Then export these variables to connect MJ's SubstrateSandboxProvider:"
 echo "  export SUBSTRATE_ATESPACE=${ATESPACE}"
 echo "  export SUBSTRATE_ACTOR_TEMPLATE=${ACTOR_TEMPLATE}"
 echo "  export SUBSTRATE_ATE_API_URL=${ATE_API_URL}"
-echo "  export SUBSTRATE_ATE_ROUTER_URL=http://127.0.0.1:8000"
+echo "  export SUBSTRATE_ATE_ROUTER_URL=https://127.0.0.1:8440"
