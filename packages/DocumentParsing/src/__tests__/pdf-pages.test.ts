@@ -1,3 +1,4 @@
+import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { PDFDocument, rgb } from 'pdf-lib';
 import { BuildStructuredPdfText } from '../pdf-structure.js';
@@ -5,6 +6,7 @@ import {
     CountPdfPages,
     FormatPdfPageRangeLabel,
     IsPdfMagicBytes,
+    MAX_PDF_OBJSTM_INFLATED_BYTES,
     OpenPdfDocument,
     ParsePdfPageRange,
     PdfPageWindowError,
@@ -138,6 +140,24 @@ describe('pdf-pages helpers', () => {
             const sixPages = await createBlankPdf(6);
             const capped = await PlanVerifiedPdfPageWindows(sixPages, { MaxPagesPerWindow: 6, MaxTotalPages: 3 });
             expect(capped.map((w) => [w.StartPage, w.EndPage])).toEqual([[1, 3]]);
+
+            // Fast-path must NOT fire when PageCount <= 6 but raw ByteLength exceeds MaxBytesPerWindow
+            const heavyFour = await createSkewedPdf(4, [0, 1, 2, 3], 350);
+            const heavyFourDoc = await OpenPdfDocument(heavyFour);
+            const singleHeavyPage = await heavyFourDoc.SlicePages(1, 1);
+            const tightFourCap = Math.floor(singleHeavyPage.byteLength * 1.4);
+            expect(heavyFourDoc.ByteLength).toBeGreaterThan(tightFourCap);
+            const splitFour = await PlanVerifiedPdfPageWindows(null, {
+                Document: heavyFourDoc,
+                MaxPagesPerWindow: 6,
+                MaxBytesPerWindow: tightFourCap,
+            });
+            expect(splitFour.length).toBeGreaterThan(1);
+            expect(splitFour[0].StartPage).toBe(1);
+            expect(splitFour[splitFour.length - 1].EndPage).toBe(4);
+            for (const win of splitFour) {
+                expect(win.ByteLength).toBeLessThanOrEqual(tightFourCap);
+            }
         });
 
         it('should leave zero-text PDFs with bookmark outlines empty in BuildStructuredPdfText', () => {
@@ -190,7 +210,7 @@ describe('pdf-pages helpers', () => {
             expect(ParsePdfPageRange('Page 9\u20133')).toBeNull();
             expect(ParsePdfPageRange('Page 9-3')).toBeNull();
 
-            // Aborted signal cancels window planning before slicing
+            // Aborted signal cancels window planning before slicing (including before the single-window fast path)
             const controller = new AbortController();
             controller.abort();
             await expect(
@@ -201,6 +221,106 @@ describe('pdf-pages helpers', () => {
                     Signal: controller.signal,
                 }),
             ).rejects.toMatchObject({ name: 'AbortError' });
+
+            const small = await createBlankPdf(2);
+            await expect(
+                PlanVerifiedPdfPageWindows(small, {
+                    MaxPagesPerWindow: 6,
+                    MaxBytesPerWindow: 10 * 1024 * 1024,
+                    Signal: controller.signal,
+                }),
+            ).rejects.toMatchObject({ name: 'AbortError' });
+        });
+
+        it('should measure sliced size when MaxPagesPerWindow exceeds 6 so planned ByteLength matches SlicePages', async () => {
+            const pdf8 = await createBlankPdf(8);
+            const doc = await OpenPdfDocument(pdf8);
+            const windows = await PlanVerifiedPdfPageWindows(null, {
+                Document: doc,
+                MaxPagesPerWindow: 20,
+                MaxBytesPerWindow: 10 * 1024 * 1024,
+            });
+            expect(windows).toHaveLength(1);
+            const sliced = await doc.SlicePages(1, 8);
+            expect(windows[0].ByteLength).toBe(sliced.byteLength);
+        });
+
+        it('should reject empty (0-page), non-PDF, encrypted, and /ObjStm decompression-bomb PDFs cleanly', async () => {
+            // Non-PDF magic header
+            await expect(OpenPdfDocument(Buffer.from('not a pdf at all'))).rejects.toMatchObject({
+                Code: 'INVALID_PDF',
+            });
+
+            // 0-page PDF (PDFDocument.create().save() auto-adds 1 page, so build a genuine /Count 0 PDF)
+            const emptyBytes = Buffer.from(
+                '%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n' +
+                    '2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj\n' +
+                    'trailer << /Root 1 0 R >>\n%%EOF\n',
+                'latin1',
+            );
+            await expect(PlanVerifiedPdfPageWindows(emptyBytes)).rejects.toMatchObject({
+                Code: 'EMPTY_PDF',
+            });
+
+            // Encrypted PDF (/Encrypt dictionary)
+            const encryptedPdf = Buffer.from(
+                '%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n' +
+                    '2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj\n' +
+                    '3 0 obj << /Filter /Standard /V 1 /R 2 /O (01234567890123456789012345678901) /U (01234567890123456789012345678901) /P -44 >> endobj\n' +
+                    'trailer << /Root 1 0 R /Encrypt 3 0 R >>\n%%EOF\n',
+                'latin1',
+            );
+            await expect(OpenPdfDocument(encryptedPdf)).rejects.toMatchObject({
+                Code: 'ENCRYPTED_PDF',
+            });
+
+            // /ObjStm FlateDecode decompression bomb (compresses >MAX_PDF_OBJSTM_INFLATED_BYTES into ~100 KB)
+            const bombPayload = Buffer.alloc(MAX_PDF_OBJSTM_INFLATED_BYTES + 2 * 1024 * 1024, 0x20);
+            const compressed = deflateSync(bombPayload);
+            const header = Buffer.from(
+                `%PDF-1.5\n1 0 obj << /Type /ObjStm /N 1 /First 5 /Filter /FlateDecode /Length ${compressed.byteLength} >>\nstream\n`,
+                'latin1',
+            );
+            const footer = Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1');
+            const bombPdf = Buffer.concat([header, compressed, footer]);
+            expect(bombPdf.byteLength).toBeLessThan(1024 * 1024);
+
+            const startMs = Date.now();
+            await expect(OpenPdfDocument(bombPdf)).rejects.toMatchObject({
+                Code: 'INVALID_PDF',
+            });
+            expect(Date.now() - startMs).toBeLessThan(5000);
+
+            // Hex-escaped /Obj#53tm and /XRef FlateDecode bombs are also rejected
+            const hexEscapedBomb = Buffer.concat([
+                Buffer.from(
+                    `%PDF-1.5\n1 0 obj << /Type /Obj#53tm /N 1 /First 5 /Filter /Flate#44ecode /Length ${compressed.byteLength} >>\nstream\n`,
+                    'latin1',
+                ),
+                compressed,
+                footer,
+            ]);
+            await expect(OpenPdfDocument(hexEscapedBomb)).rejects.toMatchObject({ Code: 'INVALID_PDF' });
+
+            const xrefBomb = Buffer.concat([
+                Buffer.from(
+                    `%PDF-1.5\n1 0 obj << /Type /XRef /Size 2 /W [1 1 1] /Filter /FlateDecode /Length ${compressed.byteLength} >>\nstream\n`,
+                    'latin1',
+                ),
+                compressed,
+                footer,
+            ]);
+            await expect(OpenPdfDocument(xrefBomb)).rejects.toMatchObject({ Code: 'INVALID_PDF' });
+
+            // Linear O(N) scan check: 2 MiB buffer with 10,000 '/ObjStm>>' tokens completes in milliseconds
+            const repeatedTokens = Buffer.concat([
+                Buffer.from('%PDF-1.5\n', 'latin1'),
+                Buffer.alloc(2 * 1024 * 1024, 0x20),
+                Buffer.from('/ObjStm>>'.repeat(10_000), 'latin1'),
+            ]);
+            const linearStart = Date.now();
+            await expect(OpenPdfDocument(repeatedTokens)).rejects.toMatchObject({ Code: 'INVALID_PDF' });
+            expect(Date.now() - linearStart).toBeLessThan(1000);
         });
     });
 });

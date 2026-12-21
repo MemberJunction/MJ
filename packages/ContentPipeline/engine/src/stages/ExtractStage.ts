@@ -372,9 +372,7 @@ export class ExtractStage extends BasePipelineStage {
         }
         if (read.Kind === 'NoExtractor') {
             if (this.fallbackText(child, bytes, source, context)) {
-                child.Propose('Modality', 'text', source.Confidence.Modality, `${EXTRACT_STAGE}.Text`);
-                this.clearOnCompletion(child, 'FileID');
-                child.SetExtension('Pipeline', 'deleteSupersededFile', true);
+                this.scheduleResetMultimodalChild(child);
             } else {
                 child.MarkComplete();
             }
@@ -385,11 +383,9 @@ export class ExtractStage extends BasePipelineStage {
         if (blocks.length === 1 && !blocks[0].Content && !read.Result.IsContainer) {
             if (blocks[0].Text.trim().length > 0) {
                 this.applyBlock(child, blocks[0], read.Result.IsFallback === true, source.Confidence, read.FileType);
-                // Explicitly assert 'text' modality and schedule FileID cleanup so any previously
-                // scanned PDF archive member replaced by text (PDF, HTML, DOCX, MD, etc.) resets cleanly.
-                child.Propose('Modality', 'text', source.Confidence.Modality, `${EXTRACT_STAGE}.Text`);
-                this.clearOnCompletion(child, 'FileID');
-                child.SetExtension('Pipeline', 'deleteSupersededFile', true);
+                // Only reset Modality/FileID if the existing child row was previously multimodal (or kept a FileID),
+                // so ordinary existing text archive members (Modality = NULL) remain untouched no-ops.
+                this.scheduleResetMultimodalChild(child);
             } else {
                 child.MarkComplete();
             }
@@ -404,9 +400,7 @@ export class ExtractStage extends BasePipelineStage {
                 }
                 child.AddChild(grandChild);
             }
-            child.Propose('Modality', 'text', source.Confidence.Modality, `${EXTRACT_STAGE}.Text`);
-            this.clearOnCompletion(child, 'FileID');
-            child.SetExtension('Pipeline', 'deleteSupersededFile', true);
+            this.scheduleResetMultimodalChild(child);
             child.MarkComplete();
         } else if (read.FileType.toLowerCase() === 'pdf' && source.MultiModalEnabled) {
             await this.keepOrCompleteMultimodalPdfMember(child, bytes, source, context);
@@ -575,7 +569,9 @@ export class ExtractStage extends BasePipelineStage {
             'application/pdf',
             context,
             needsReplaceUpload,
-            needsReplaceUpload ? this.buildVersionTag(checksum) : undefined,
+            // Always version scanned-PDF copies with a nonce so sources whose ObjectKeyTemplate
+            // omits {RecordID} (e.g. untitled items falling back to 'content.pdf') never collide.
+            this.buildVersionTag(checksum),
         );
         if (needsReplaceUpload && copied) {
             record.SetExtension('Pipeline', 'deleteSupersededFile', true);
@@ -981,6 +977,17 @@ export class ExtractStage extends BasePipelineStage {
         if (!existing.includes(column)) {
             record.SetExtension('Pipeline', 'completionClears', [...existing, column]);
         }
+    }
+
+    /**
+     * Marks a text/container archive member so `WorkingRecordCommitter.CommitChild` resets `Modality`
+     * to `'text'`, clears `FileID`, and deletes the old durable copy ONLY when the stored row was
+     * previously `'multimodal'` or had a `FileID` — leaving ordinary `Modality = NULL` text rows untouched.
+     */
+    private scheduleResetMultimodalChild(child: WorkingRecord): void {
+        child.SetExtension('Pipeline', 'resetMultimodalToText', true);
+        this.clearOnCompletion(child, 'FileID');
+        child.SetExtension('Pipeline', 'deleteSupersededFile', true);
     }
 
     /** Generates a unique version suffix (`<sha8>-<nonce8>`) so replacement uploads never alias `ProviderKey`. */

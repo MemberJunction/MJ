@@ -9,7 +9,7 @@
  * @module @memberjunction/content-pipeline
  */
 
-import { readFile, stat } from 'node:fs/promises';
+import { open as openFile } from 'node:fs/promises';
 import { LogError } from '@memberjunction/core';
 import { NormalizeUUID, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import type { FileCapabilities } from '@memberjunction/ai';
@@ -79,6 +79,9 @@ export const EMBED_ITEM_STAGE = 'EmbedContentItem';
 
 /** Cumulative inline base64 payload ceiling before flushing a multimodal `RunEmbedding` batch to bound heap use. */
 const MAX_MULTIMODAL_BATCH_INLINE_BYTES = 32 * 1024 * 1024; // Caps buffered inline base64 payloads per batch call (two typical ~14 MiB windows or one max inline payload plus metadata)
+
+/** Minimum chunk size used by `readFileBounded` when reading an on-disk temp media file. */
+const BOUNDED_FILE_READ_CHUNK_BYTES = 64 * 1024; // 64 KiB chunk size limits per-read allocation when reading bounded temp files
 
 /** Which operation a record needs. */
 type EmbedOperation = 'Full' | 'MetadataOnly';
@@ -316,15 +319,16 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
             return cached;
         }
         const pending = (async (): Promise<ParsedPdfDocument> => {
-            const info = await stat(filePath);
-            if (info.size > DEFAULT_MAX_PDF_SOURCE_BYTES) {
-                throw new ContentMediaLoadError(
-                    `PDF file '${fileID}' (${info.size} bytes) exceeds maximum source PDF size of ${DEFAULT_MAX_PDF_SOURCE_BYTES} bytes`,
-                    'OVERSIZED_MEDIA',
-                    { MediaSizeBytes: info.size, MaxAllowedBytes: DEFAULT_MAX_PDF_SOURCE_BYTES },
-                );
-            }
-            const bytes = await readFile(filePath);
+            const bytes = await readFileBounded(
+                filePath,
+                DEFAULT_MAX_PDF_SOURCE_BYTES,
+                (size) =>
+                    new ContentMediaLoadError(
+                        `PDF file '${fileID}' (${size} bytes) exceeds maximum source PDF size of ${DEFAULT_MAX_PDF_SOURCE_BYTES} bytes`,
+                        'OVERSIZED_MEDIA',
+                        { MediaSizeBytes: size, MaxAllowedBytes: DEFAULT_MAX_PDF_SOURCE_BYTES },
+                    ),
+            );
             try {
                 return await OpenPdfDocument(bytes);
             } catch (error: unknown) {
@@ -548,15 +552,16 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
         }
         // EmbedStage always base64-inlines via BuildMediaBlockFromBytes, so clamp to MAX_INLINE_MEDIA_BYTES even if HasFileAPI is true.
         const maxBytes = Math.min(EffectiveInlineMediaCapBytes(caps), MAX_INLINE_MEDIA_BYTES);
-        const info = await stat(temp.FilePath);
-        if (info.size > maxBytes) {
-            throw new ContentMediaLoadError(
-                `Media file '${temp.FileName ?? fileID}' (${info.size} bytes) exceeds maximum inline size of ${maxBytes} bytes`,
-                'OVERSIZED_MEDIA',
-                { MediaSizeBytes: info.size, MaxAllowedBytes: maxBytes },
-            );
-        }
-        const rawBytes = await readFile(temp.FilePath);
+        const rawBytes = await readFileBounded(
+            temp.FilePath,
+            maxBytes,
+            (size) =>
+                new ContentMediaLoadError(
+                    `Media file '${temp.FileName ?? fileID}' (${size} bytes) exceeds maximum inline size of ${maxBytes} bytes`,
+                    'OVERSIZED_MEDIA',
+                    { MediaSizeBytes: size, MaxAllowedBytes: maxBytes },
+                ),
+        );
         const block = BuildMediaBlockFromBytes(rawBytes, normalizedMime, {
             FileName: temp.FileName,
             MaxBytes: maxBytes,
@@ -1104,6 +1109,47 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
         return modality === 'image' || modality === 'audio' || modality === 'video' || modality === 'multimodal'
             ? modality
             : null;
+    }
+}
+
+/**
+ * Reads a regular file through a single open file descriptor (`open` -> `handle.stat` -> bounded `handle.read`)
+ * to avoid `stat`-then-`readFile` filesystem race conditions and never buffer more than `maxBytes + 1` bytes.
+ */
+async function readFileBounded(
+    filePath: string,
+    maxBytes: number,
+    onOversized: (size: number) => Error,
+): Promise<Buffer> {
+    const handle = await openFile(filePath, 'r');
+    try {
+        const info = await handle.stat();
+        if (!info.isFile()) {
+            throw new ContentMediaLoadError(`Media temp path '${filePath}' is not a regular file`, 'UNSUPPORTED_MIME');
+        }
+        if (info.size > maxBytes) {
+            throw onOversized(info.size);
+        }
+        const limit = maxBytes + 1;
+        const chunks: Buffer[] = [];
+        let total = 0;
+        const chunkSize = Math.min(limit, Math.max(info.size, BOUNDED_FILE_READ_CHUNK_BYTES));
+        while (true) {
+            const remaining = limit - total;
+            const buf = Buffer.allocUnsafe(Math.min(chunkSize, remaining));
+            const { bytesRead } = await handle.read(buf, 0, buf.byteLength, null);
+            if (bytesRead === 0) {
+                break;
+            }
+            total += bytesRead;
+            if (total > maxBytes) {
+                throw onOversized(total);
+            }
+            chunks.push(bytesRead === buf.byteLength ? buf : buf.subarray(0, bytesRead));
+        }
+        return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
+    } finally {
+        await handle.close().catch(() => undefined);
     }
 }
 

@@ -6,6 +6,7 @@
  * @module @memberjunction/document-parsing
  */
 
+import { inflateSync } from 'node:zlib';
 import { PDFDocument } from 'pdf-lib';
 
 /** Default maximum pages per PDF window, matching Gemini Embedding 2's 6-page limit. */
@@ -17,8 +18,14 @@ export const DEFAULT_MAX_PDF_WINDOW_BYTES = 14 * 1024 * 1024; // 14 MiB raw PDF 
 /** Default ceiling on total pages windowed per scanned PDF to bound fan-out and memory. */
 export const DEFAULT_MAX_PDF_TOTAL_PAGES = 120; // Caps multi-window fan-out (20 windows at 6 pages) on very long scanned PDFs
 
-/** Default maximum source PDF size (50 MiB) loaded into `pdf-lib` to bound peak memory. */
-export const DEFAULT_MAX_PDF_SOURCE_BYTES = 50 * 1024 * 1024; // 50 MiB ceiling prevents OOM when parsing scanned PDFs in pdf-lib
+/** Default maximum compressed source PDF size (50 MiB) accepted for multimodal visual processing. */
+export const DEFAULT_MAX_PDF_SOURCE_BYTES = 50 * 1024 * 1024; // Bounds compressed source PDF bytes; paired with MAX_PDF_OBJSTM_INFLATED_BYTES for /ObjStm decompression
+
+/** Cumulative decompressed byte ceiling across `/ObjStm` object streams to block FlateDecode bombs before `pdf-lib` inflates them. */
+export const MAX_PDF_OBJSTM_INFLATED_BYTES = 64 * 1024 * 1024; // Caps total inflated /ObjStm bytes (64 MiB) so a small crafted PDF cannot exhaust RAM in pdf-lib
+
+/** Maximum byte distance searched around an `/ObjStm` token when locating its enclosing dictionary and `stream` keyword. */
+const OBJSTM_DICT_WINDOW_BYTES = 4096; // Generous 4 KiB window around /ObjStm dictionary tokens without scanning the entire file
 
 /** PDF specification allows the `%PDF-` header anywhere within the first 1024 bytes. */
 const PDF_MAGIC_HEADER_SEARCH_BYTES = 1024; // PDF 1.7 / ISO 32000-1 header search window (first 1024 bytes)
@@ -174,6 +181,7 @@ export async function OpenPdfDocument(bytes: Uint8Array | Buffer): Promise<Parse
     if (!IsPdfMagicBytes(raw)) {
         throw new PdfPageWindowError('Input bytes do not contain a valid %PDF- header', 'INVALID_PDF');
     }
+    assertSafeObjectStreams(raw);
     let pdfDoc: PDFDocument;
     let pageCount: number;
     try {
@@ -263,6 +271,9 @@ export async function PlanVerifiedPdfPageWindows(
     bytes: Uint8Array | Buffer | null,
     options: PlanVerifiedPdfPageWindowsOptions = {},
 ): Promise<VerifiedPdfPageWindow[]> {
+    if (options.Signal?.aborted) {
+        throw new DOMException('PDF page-window planning aborted', 'AbortError');
+    }
     const doc =
         options.Document ??
         (bytes != null
@@ -278,7 +289,16 @@ export async function PlanVerifiedPdfPageWindows(
     const maxTotalPages = positiveInt(options.MaxTotalPages, DEFAULT_MAX_PDF_TOTAL_PAGES);
     const effectiveTotalPages = Math.min(doc.PageCount, maxTotalPages);
 
-    if (doc.PageCount <= maxPagesPerWindow && doc.PageCount <= maxTotalPages && doc.ByteLength <= maxBytesPerWindow) {
+    // Take the single-window raw-byte fast path only when OpenPdfDocument retained rawBytes
+    // (PageCount <= DEFAULT_MAX_PDF_PAGES_PER_WINDOW && ByteLength <= DEFAULT_MAX_PDF_WINDOW_BYTES)
+    // so the planned ByteLength always equals what SlicePages will actually return.
+    if (
+        doc.PageCount <= DEFAULT_MAX_PDF_PAGES_PER_WINDOW &&
+        doc.ByteLength <= DEFAULT_MAX_PDF_WINDOW_BYTES &&
+        doc.PageCount <= maxPagesPerWindow &&
+        doc.PageCount <= maxTotalPages &&
+        doc.ByteLength <= maxBytesPerWindow
+    ) {
         return [
             {
                 StartPage: 1,
@@ -423,6 +443,144 @@ class PdfLibDocumentHandle implements ParsedPdfDocument {
             );
         }
         return sliced;
+    }
+}
+
+/** Maximum nested `/FlateDecode` filter layers expanded during pre-flight stream inspection. */
+const MAX_OBJSTM_FLATE_LAYERS = 4; // Bounds chained [/FlateDecode /FlateDecode ...] inspection in linear time
+
+/**
+ * Decodes PDF name `#XX` hex escapes (e.g. `/Obj#53tm` -> `/ObjStm`) inside a small dictionary slice.
+ */
+function decodePdfNameEscapes(text: string): string {
+    return text.replace(/#([0-9a-fA-F]{2})/g, (_m, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+}
+
+/**
+ * Single-pass O(N) pre-scan over PDF streams that checks `/ObjStm` and `/XRef` object/xref streams
+ * (which `pdf-lib` decodes synchronously during `PDFDocument.load`). Bounds cumulative inflated
+ * bytes via `zlib.inflateSync(..., { maxOutputLength })` and handles hex-escaped names, nested
+ * `<< ... >>` dictionaries, and chained `/FlateDecode` layers so small crafted PDFs cannot
+ * exhaust heap memory or cause O(N^2) scanning.
+ */
+function assertSafeObjectStreams(raw: Uint8Array): void {
+    const buf = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+    let remainingBudget = MAX_PDF_OBJSTM_INFLATED_BYTES;
+    let searchFrom = 0;
+
+    while (searchFrom < buf.byteLength) {
+        const streamKwIdx = buf.indexOf('stream', searchFrom);
+        if (streamKwIdx === -1) {
+            break;
+        }
+        // Reject 'endstream' matches (preceded by 'end') or embedded identifiers.
+        if (streamKwIdx >= 3 && buf[streamKwIdx - 3] === 0x65 && buf[streamKwIdx - 2] === 0x6e && buf[streamKwIdx - 1] === 0x64) {
+            searchFrom = streamKwIdx + 6;
+            continue;
+        }
+        let dataStart = streamKwIdx + 6;
+        if (buf[dataStart] === 0x0d && buf[dataStart + 1] === 0x0a) {
+            dataStart += 2;
+        } else if (buf[dataStart] === 0x0a || buf[dataStart] === 0x0d) {
+            dataStart += 1;
+        } else {
+            searchFrom = streamKwIdx + 6;
+            continue;
+        }
+        const endStreamIdx = buf.indexOf('endstream', dataStart);
+        if (endStreamIdx === -1) {
+            break;
+        }
+        searchFrom = endStreamIdx + 9;
+
+        // Inspect only a bounded window immediately before `stream` (O(1) per stream -> O(N) total).
+        const dictWindowStart = Math.max(0, streamKwIdx - OBJSTM_DICT_WINDOW_BYTES);
+        const dictSlice = buf.subarray(dictWindowStart, streamKwIdx);
+        const rawDictText = decodePdfNameEscapes(dictSlice.toString('latin1'));
+        // Find the last balanced `<< ... >>` dictionary immediately preceding `stream`.
+        const lastClose = rawDictText.lastIndexOf('>>');
+        if (lastClose === -1) {
+            continue;
+        }
+        let depth = 0;
+        let dictOpen = -1;
+        for (let i = lastClose; i >= 1; i--) {
+            if (rawDictText.charCodeAt(i - 1) === 0x3e && rawDictText.charCodeAt(i) === 0x3e) {
+                depth++;
+                i--;
+            } else if (rawDictText.charCodeAt(i - 1) === 0x3c && rawDictText.charCodeAt(i) === 0x3c) {
+                depth--;
+                if (depth === 0) {
+                    dictOpen = i - 1;
+                    break;
+                }
+                i--;
+            }
+        }
+        const dictText = dictOpen >= 0 ? rawDictText.slice(dictOpen, lastClose + 2) : rawDictText.slice(0, lastClose + 2);
+        const isObjectOrXrefStream = /\/(?:ObjStm|XRef)\b/.test(dictText);
+        if (!isObjectOrXrefStream) {
+            continue;
+        }
+
+        let dataEnd = endStreamIdx;
+        if (dataEnd > dataStart && buf[dataEnd - 1] === 0x0a) {
+            dataEnd -= 1;
+        }
+        if (dataEnd > dataStart && buf[dataEnd - 1] === 0x0d) {
+            dataEnd -= 1;
+        }
+        const streamSlice = buf.subarray(dataStart, dataEnd);
+        if (streamSlice.byteLength === 0) {
+            continue;
+        }
+
+        const hasNonFlateExpandableFilter = /\/(?:LZWDecode|RunLengthDecode|ASCII85Decode|ASCIIHexDecode)\b/.test(dictText);
+        const flateMatches = dictText.match(/\/FlateDecode\b/g)?.length ?? 0;
+        if (flateMatches > MAX_OBJSTM_FLATE_LAYERS || (hasNonFlateExpandableFilter && flateMatches > 0)) {
+            throw new PdfPageWindowError(
+                'PDF object/xref stream uses unsupported chained compression filters',
+                'INVALID_PDF',
+            );
+        }
+
+        const isFlate = flateMatches > 0 || streamSlice[0] === 0x78;
+        if (isFlate) {
+            let current: Uint8Array = streamSlice;
+            const layers = Math.max(1, flateMatches);
+            for (let layer = 0; layer < layers; layer++) {
+                try {
+                    const inflated = inflateSync(current, { maxOutputLength: Math.max(1, remainingBudget) });
+                    remainingBudget -= inflated.byteLength;
+                    current = inflated;
+                } catch (error: unknown) {
+                    const code = (error as { code?: string } | null)?.code;
+                    const msg = error instanceof Error ? error.message : String(error);
+                    if (code === 'ERR_BUFFER_TOO_LARGE' || /maxOutputLength|Cannot create a Buffer larger than/i.test(msg)) {
+                        throw new PdfPageWindowError(
+                            `PDF object/xref streams exceed maximum decompressed size of ${MAX_PDF_OBJSTM_INFLATED_BYTES} bytes`,
+                            'INVALID_PDF',
+                            { cause: error },
+                        );
+                    }
+                    break;
+                }
+                if (remainingBudget < 0) {
+                    throw new PdfPageWindowError(
+                        `PDF object/xref streams exceed maximum decompressed size of ${MAX_PDF_OBJSTM_INFLATED_BYTES} bytes`,
+                        'INVALID_PDF',
+                    );
+                }
+            }
+        } else {
+            remainingBudget -= streamSlice.byteLength;
+        }
+        if (remainingBudget < 0) {
+            throw new PdfPageWindowError(
+                `PDF object/xref streams exceed maximum decompressed size of ${MAX_PDF_OBJSTM_INFLATED_BYTES} bytes`,
+                'INVALID_PDF',
+            );
+        }
     }
 }
 
