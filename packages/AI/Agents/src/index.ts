@@ -241,3 +241,5 @@ export { CompileAndValidateFlowAgent } from './agent-types/flow-graph-executor';
 export * from './agent-types/flow-definition-digest';
 
 export { RegisterObjectiveProgressAgent, ResolveProgressAwareLimits, GetObjectiveLoopScope } from './helpers/limits/ObjectiveProgress';
+
+export type { AgentRunLifecycleOutcome } from './helpers/base-agent-types';

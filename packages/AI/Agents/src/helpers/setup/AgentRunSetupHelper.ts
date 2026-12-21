@@ -1,3 +1,4 @@
+import type { AgentRunLifecycleOutcome } from '../base-agent-types';
 /**
  * @fileoverview Default pluggable implementation of {@link BaseAgentRunSetupHelper}.
  *
@@ -53,6 +54,7 @@ import { BaseAgentRunSetupHelper } from './BaseAgentRunSetupHelper';
 export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
     private readonly _init = new AgentRunInitializationHelper();
     private readonly _finalization = new AgentRunFinalizationHelper();
+    private readonly _earlyFinalizedRuns = new WeakSet<AgentRunContext>();
 
     /**
      * Resets all mutable per-run state fields at the start of `ExecuteRun` so sequential
@@ -647,7 +649,23 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             ctx.Hooks.LogStatus(`✅ Finalizing execution for agent '${params.agent.Name}'`, true, params);
             const finalPayload = executionResult.finalStep.newPayload || executionResult.finalStep.previousPayload;
 
-            return await ctx.Hooks.FinalizeAgentRun<R>(executionResult.finalStep, finalPayload, params.contextUser);
+            let stepToFinalize = executionResult.finalStep;
+            if (executionResult.finalStep.step === 'Chat' && !ctx.AwaitingWorkflowTaskID) {
+                this._earlyFinalizedRuns.add(ctx);
+                try {
+                    await ctx.Hooks.FinalizeRun('awaiting_feedback');
+                } catch (finalizeErr) {
+                    stepToFinalize = { ...executionResult.finalStep, step: 'Failed', errorMessage: finalizeErr instanceof Error ? finalizeErr.message : String(finalizeErr) };
+                }
+                if (ctx.AgentRun?.Status === 'Failed') {
+                    stepToFinalize = { ...executionResult.finalStep, step: 'Failed', errorMessage: ctx.AgentRun.ErrorMessage || executionResult.finalStep.errorMessage || 'Sandbox hibernation checkpoint failed' };
+                }
+            }
+            const finalResult = await ctx.Hooks.FinalizeAgentRun<R>(stepToFinalize, finalPayload, params.contextUser);
+            if (finalResult.success && ctx.AgentRun?.Status === 'AwaitingFeedback') {
+                await ctx.Hooks.OnPausePersistenceConfirmed?.();
+            }
+            return finalResult;
         } catch (error) {
             const errMsg = error instanceof Error ? error.message : String(error);
             if (params.cancellationToken?.aborted || errMsg === 'Cancelled during execution') {
@@ -720,7 +738,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
                 category: 'ArtifactPresenceExit',
             });
         }
-        await ctx.Hooks.FinalizeRun(this.DeriveRunOutcome(ctx));
+        if (!this._earlyFinalizedRuns.delete(ctx)) { await ctx.Hooks.FinalizeRun(this.DeriveRunOutcome(ctx)); }
         await this._finalization.ReleaseTreePersistence(ctx);
         this.ClearRunBoundState(ctx);
     }
@@ -755,17 +773,19 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
 
     public override async FinalizeRun(
         _ctx: AgentRunContext,
-        _outcome: 'success' | 'failure' | 'cancelled'
+        _outcome: AgentRunLifecycleOutcome
     ): Promise<void> {
         // Intentionally empty — subclasses override as needed.
     }
 
-    public override DeriveRunOutcome(ctx: AgentRunContext): 'success' | 'failure' | 'cancelled' {
+    public override DeriveRunOutcome(ctx: AgentRunContext): AgentRunLifecycleOutcome {
         switch (ctx.AgentRun?.Status) {
             case 'Cancelled':
                 return 'cancelled';
             case 'Failed':
                 return 'failure';
+            case 'AwaitingFeedback':
+                return 'awaiting_feedback';
             default:
                 return 'success';
         }

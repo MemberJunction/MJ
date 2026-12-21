@@ -21,13 +21,14 @@ export type OpenAIReasoningEffort = (typeof OPENAI_REASONING_EFFORTS)[number];
 export class OpenAILLM extends BaseLLM {
     private _openAI: OpenAI;
 
-    constructor(apiKey: string, baseURL?: string) {
+    constructor(apiKey: string, baseURL?: string, additionalClientOptions?: Record<string, unknown>) {
         super(apiKey);
 
         // now create the OpenAI instance
         const params: Record<string, unknown> = {
             apiKey,
             ...this.BuildTransportClientOptions(),
+            ...(additionalClientOptions ?? {}),
         };
         if (baseURL && baseURL.length > 0) {
             params.baseURL = baseURL; // OpenAI base URL is optional, lots of sub-classes and users might use other providers that are Open AI compatible

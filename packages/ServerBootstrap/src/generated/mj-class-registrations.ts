@@ -116,9 +116,10 @@ import {
     OllamaLLM,
 } from '@memberjunction/ai-ollama';
 
-// @memberjunction/ai-openai (7 classes)
+// @memberjunction/ai-openai (8 classes)
 import {
     OpenAIAudioGenerator,
+    OpenAICompatibleLLM,
     OpenAIDecision,
     OpenAIEmbedding,
     OpenAIImageGenerator,
@@ -2436,6 +2437,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     OllamaEmbedding,
     OllamaLLM,
     OpenAIAudioGenerator,
+    OpenAICompatibleLLM,
     OpenAIDecision,
     OpenAIEmbedding,
     OpenAIImageGenerator,
@@ -2601,11 +2603,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIPersonaVendorEntity,
     MJAIPromptCategoryEntity,
     MJAIPromptEntity,
-    MJAIPromptModelEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAIPromptModelEntity,
     MJAIPromptRunEntity,
     MJAIPromptRunMediaEntity,
     MJAIPromptTypeEntity,
@@ -2805,11 +2807,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJEntityFieldEntity,
     MJEntityFieldEntityExtended,
     MJEntityFieldPermissionEntity,
-    MJEntityFieldValueEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJEntityFieldValueEntity,
     MJEntityFormContributionEntity,
     MJEntityFormOverrideEntity,
     MJEntityIndexEntity,
@@ -3009,11 +3011,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJRubricEvaluationEntity,
     MJRubricEvaluationScoreEntity,
     MJRubricScaleEntity,
-    MJRubricScaleLevelEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJRubricScaleLevelEntity,
     MJRubricVersionEntity,
     MJSQLDialectEntity,
     MJScheduledJobEntity,
@@ -3213,11 +3215,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     GetSurveyMonkeyStatisticsAction,
     GetTypeformAction,
     GetTypeformFileContentAction,
-    GetTypeformFormsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    GetTypeformFormsAction,
     GetTypeformResponsesAction,
     GetTypeformStatisticsAction,
     UpdateJotFormAction,
@@ -3417,11 +3419,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     RestoreRecordAction,
     RunAllActiveArchivesAction,
     AttachedFileTranscriptSource,
-    GoogleMeetTranscriptSource,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    GoogleMeetTranscriptSource,
     MJMeetProvider,
     MJMeetTranscriptSource,
     TeamsTranscriptSource,
@@ -3621,11 +3623,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     FfmpegMediaClipProcessor,
     FormLoginAccessDriver,
     GraphStage,
-    HeadlessPageRenderer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    HeadlessPageRenderer,
     HtmlExtractor,
     ManagedPromptClassifier,
     ManagedPromptConceptSynthesizer,
@@ -3825,11 +3827,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJQuerySQLEntityServer,
     MJRecordChangeEntityServer,
     MJRecordProcessEntityServer,
-    MJRemoteOperationEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJRemoteOperationEntityServer,
     MJResourcePermissionEntityServer,
     MJRoleEntityServer,
     MJRowLevelSecurityFilterEntityServer,
@@ -4029,11 +4031,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetArchitectureDiagramReferenceAction,
     GetDefaultFormScaffoldForEntityAction,
     GetDocumentOutlineAction,
-    GetDownloadUrlAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GetDownloadUrlAction,
     GetEntityDetailsAction,
     GetEntityListAction,
     GetEntitySchemaForFormAction,
@@ -4233,11 +4235,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     MessagingAppsGetStatusOperationServer,
     MessagingAppsSaveOperationServer,
     MessagingAppsVerifyCredentialsOperationServer,
-    PublishPageAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    PublishPageAction,
     RateLimitMiddleware,
     RedisStreamBroadcastProvider,
     RevokeGuestShareLinkServerOperation,
@@ -4280,7 +4282,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1822;
+export const CLASS_REGISTRATIONS_COUNT = 1823;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
