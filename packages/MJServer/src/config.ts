@@ -1069,10 +1069,23 @@ const telephonySchema = z.object({
 export const IdentityVerificationConfigSchema = z.object({
   /** Master switch. When false the verify routes are not mounted and the GraphQL operations refuse. */
   enabled: zodBooleanWithTransforms().default(false),
-  /** CommunicationEngine provider that delivers the verification email (e.g. 'SendGrid', 'Microsoft Graph'). Required to send. */
+  /**
+   * CommunicationEngine provider that delivers verification email (e.g. 'SendGrid', 'Microsoft Graph').
+   * At least one of `communicationProvider` or `smsCommunicationProvider` must be configured when `enabled` is true;
+   * email operations fail closed with `verification_unavailable` when this is unset.
+   */
   communicationProvider: z.string().optional(),
   /** From address of the verification email. */
   fromAddress: z.string().optional(),
+  /**
+   * Optional CommunicationEngine provider that delivers verification SMS messages (e.g. 'Twilio').
+   * `SendSms` calls `CommunicationEngine.SendSingleMessage(smsCommunicationProvider, 'SMS', message)`,
+   * so the configured provider MUST have a message type named exactly `'SMS'`. Either this or
+   * `communicationProvider` enables verification; SMS operations fail closed when this is unset.
+   */
+  smsCommunicationProvider: z.string().optional(),
+  /** Optional sender phone number / messaging service ID for verification SMS messages. */
+  smsFromNumber: z.string().optional(),
   /**
    * Server-only secret the typed verification code is HMAC'd under before it is stored on the session
    * (at least 16 characters; 32+ random characters recommended). REQUIRED: without it verification is
@@ -1088,8 +1101,10 @@ export const IdentityVerificationConfigSchema = z.object({
    */
   deliveryMode: z.enum(['send', 'dry-run']).optional().default('send'),
   /**
-   * Base URL the emailed link is built from (`<publicBaseUrl>/realtime/verify/<token>`). Defaults to the
+   * Base URL verification links are built from (`<publicBaseUrl>/realtime/verify/<token>`). Defaults to the
    * server's `publicUrl`, or `baseUrl:graphqlPort` when that is unset — the same derivation magic links use.
+   * Validated when `enabled: true` (must be `https:`, or `http:` for local loopback `localhost`/`127.0.0.1`/`[::1]`
+   * only); an invalid URL logs an error and treats verification as unavailable rather than aborting startup.
    */
   publicBaseUrl: z.string().optional(),
   /**

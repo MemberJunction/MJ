@@ -132,8 +132,12 @@ export interface RealtimeSessionVerificationResult {
     AttemptsRemaining?: number;
     /** Seconds to wait before retrying, when rate limited. */
     RetryAfterSeconds?: number;
+    /** Delivery channel (`'email'` or `'sms'`), when known. */
+    Channel?: 'email' | 'sms';
     /** The verified address, once verified. */
     VerifiedEmail?: string;
+    /** Masked last 4 digits of the verified phone number, once verified via SMS. */
+    VerifiedPhoneLast4?: string;
     /** ISO instant verification completed. */
     VerifiedAt?: string;
     /** The session's new absolute deadline (ISO) when verification extended it. The server enforces it; this is informational. */
@@ -150,7 +154,9 @@ const RESULT_FIELDS = `
     SendsRemaining
     AttemptsRemaining
     RetryAfterSeconds
+    Channel
     VerifiedEmail
+    VerifiedPhoneLast4
     VerifiedAt
     MaxSessionDeadlineIso
 `;
@@ -200,7 +206,9 @@ interface RawVerificationResult {
     SendsRemaining?: number | null;
     AttemptsRemaining?: number | null;
     RetryAfterSeconds?: number | null;
+    Channel?: string | null;
     VerifiedEmail?: string | null;
+    VerifiedPhoneLast4?: string | null;
     VerifiedAt?: string | null;
     MaxSessionDeadlineIso?: string | null;
 }
@@ -239,7 +247,9 @@ function normalise(raw: RawVerificationResult): RealtimeSessionVerificationResul
     if (raw.SendsRemaining != null) result.SendsRemaining = raw.SendsRemaining;
     if (raw.AttemptsRemaining != null) result.AttemptsRemaining = raw.AttemptsRemaining;
     if (raw.RetryAfterSeconds != null) result.RetryAfterSeconds = raw.RetryAfterSeconds;
+    if (raw.Channel === 'email' || raw.Channel === 'sms') result.Channel = raw.Channel;
     if (raw.VerifiedEmail != null) result.VerifiedEmail = raw.VerifiedEmail;
+    if (raw.VerifiedPhoneLast4 != null) result.VerifiedPhoneLast4 = raw.VerifiedPhoneLast4;
     if (raw.VerifiedAt != null) result.VerifiedAt = raw.VerifiedAt;
     if (raw.MaxSessionDeadlineIso != null) result.MaxSessionDeadlineIso = raw.MaxSessionDeadlineIso;
     return result;
