@@ -145,6 +145,7 @@ function makeApprovedQuery(id: string, name: string, sql: string): MJQueryEntity
         Name: { value: name, enumerable: true, configurable: true },
         SQL: { value: sql, enumerable: true, configurable: true },
         Status: { value: 'Approved', enumerable: true, configurable: true },
+        SecurityMode: { value: 'Invoker', enumerable: true, configurable: true },
         ExternalDataSourceID: { value: null, enumerable: true, configurable: true },
         Permissions: { value: [] as MJQueryPermissionEntity[], enumerable: true, configurable: true },
         QueryPermissions: { value: [] as MJQueryPermissionEntity[], enumerable: true, configurable: true },

@@ -4,6 +4,7 @@ import {
     AuthorizationRoleInfo,
     BaseEntity,
     BaseEntityResult,
+    DatabaseProviderBase,
     ProviderType,
     UserInfo,
     type IMetadataProvider,
@@ -427,6 +428,108 @@ describe('MJQueryEntityServer SecurityMode governance', () => {
             await expect(authQuery.FinalizeApprovedPermissionsFingerprintAsync()).rejects.toThrow('ApprovedFingerprint');
         } finally {
             superSave.mockRestore();
+        }
+    });
+
+    it('MJQueryPermissionEntityServer restamps Definer parent fingerprint on save, move, and delete, and enforces old-parent Definer guard on move', async () => {
+        const approver = makeUser('u-approver', APPROVE_ROLE_ID);
+        const regularUser = makeUser('u-regular', REGULAR_ROLE_ID);
+        const definerParentA = 'Q-DEF-PARENT-A';
+        const definerParentB = 'Q-DEF-PARENT-B';
+        const invokerParentC = 'Q-INV-PARENT-C';
+        const restampedQueryIDs: string[] = [];
+
+        const parentSecurityModes: Record<string, 'Definer' | 'Invoker'> = {
+            [definerParentA]: 'Definer',
+            [definerParentB]: 'Definer',
+            [invokerParentC]: 'Invoker',
+        };
+        let storedPermissionRow: { QueryID: string; RoleID: string } = { QueryID: definerParentA, RoleID: REGULAR_ROLE_ID };
+
+        const makeDbProvider = (): DatabaseProviderBase => {
+            const p = Object.create(DatabaseProviderBase.prototype) as DatabaseProviderBase & Record<string, unknown>;
+            Object.defineProperty(p, 'ProviderType', { value: ProviderType.Database, configurable: true });
+            Object.defineProperty(p, 'Authorizations', { value: makeAuthMetadata(), configurable: true });
+            p.RunView = vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: Query Permissions') {
+                    return { Success: true, Results: [storedPermissionRow] };
+                }
+                const match = /ID='([^']+)'/.exec(params.ExtraFilter ?? '');
+                const qid = match?.[1] ?? definerParentA;
+                return {
+                    Success: true,
+                    Results: [{ Status: 'Approved', ApprovedFingerprint: 'fp-existing', SecurityMode: parentSecurityModes[qid] ?? 'Invoker' }],
+                };
+            });
+            p.GetEntityObject = vi.fn().mockImplementation(async () => {
+                const parentStub = {
+                    ID: '',
+                    SecurityMode: 'Invoker' as 'Definer' | 'Invoker',
+                    Load: async (id: string) => {
+                        parentStub.ID = id;
+                        parentStub.SecurityMode = parentSecurityModes[id] ?? 'Invoker';
+                        return true;
+                    },
+                    RestampDefinitionFingerprintAsync: async () => {
+                        restampedQueryIDs.push(parentStub.ID);
+                    },
+                };
+                return parentStub;
+            });
+            return p;
+        };
+
+        const makePermEntity = (opts: { id: string; queryId: string; roleId: string; isSaved: boolean; user: UserInfo; provider: DatabaseProviderBase }) => {
+            const perm = Object.create(MJQueryPermissionEntityServer.prototype) as MJQueryPermissionEntityServer;
+            const history: BaseEntityResult[] = [];
+            for (const [k, v] of Object.entries({
+                ID: opts.id,
+                QueryID: opts.queryId,
+                RoleID: opts.roleId,
+                IsSaved: opts.isSaved,
+                ContextCurrentUser: opts.user,
+                ProviderToUse: opts.provider,
+                RunViewProviderToUse: opts.provider,
+            })) {
+                Object.defineProperty(perm, k, { value: v, configurable: true, writable: true });
+            }
+            Object.defineProperty(perm, 'RegisterResultHistoryEntry', { value: (r: BaseEntityResult) => history.push(r), configurable: true });
+            return { perm, history };
+        };
+
+        const dbProvider = makeDbProvider();
+        const superSave = vi.spyOn(BaseEntity.prototype, 'Save').mockResolvedValue(true);
+        const superDelete = vi.spyOn(BaseEntity.prototype, 'Delete').mockResolvedValue(true);
+        try {
+            // 1. Insert on Definer parent -> restamps Definer parent
+            const insert = makePermEntity({ id: 'QP-INS', queryId: definerParentA, roleId: REGULAR_ROLE_ID, isSaved: false, user: approver, provider: dbProvider });
+            expect(await insert.perm.Save()).toBe(true);
+            expect(restampedQueryIDs).toEqual([definerParentA]);
+
+            // 2. Old-parent guard on move: non-approver moving a permission OUT of Definer parent A to Invoker parent C is refused
+            restampedQueryIDs.length = 0;
+            storedPermissionRow = { QueryID: definerParentA, RoleID: REGULAR_ROLE_ID };
+            const badMove = makePermEntity({ id: 'QP-MOVE-BAD', queryId: invokerParentC, roleId: REGULAR_ROLE_ID, isSaved: true, user: regularUser, provider: dbProvider });
+            expect(await badMove.perm.Save()).toBe(false);
+            expect(badMove.history[0]?.Message).toContain(QUERY_DEFINER_CHILD_WRITE_REFUSAL);
+            expect(restampedQueryIDs).toEqual([]);
+
+            // 3. Approver moving a permission from Definer parent A to Definer parent B restamps BOTH parents
+            restampedQueryIDs.length = 0;
+            storedPermissionRow = { QueryID: definerParentA, RoleID: REGULAR_ROLE_ID };
+            const okMove = makePermEntity({ id: 'QP-MOVE-OK', queryId: definerParentB, roleId: REGULAR_ROLE_ID, isSaved: true, user: approver, provider: dbProvider });
+            expect(await okMove.perm.Save()).toBe(true);
+            expect(restampedQueryIDs).toEqual([definerParentA, definerParentB]);
+
+            // 4. Delete on Definer parent -> restamps Definer parent
+            restampedQueryIDs.length = 0;
+            storedPermissionRow = { QueryID: definerParentB, RoleID: REGULAR_ROLE_ID };
+            const del = makePermEntity({ id: 'QP-DEL', queryId: definerParentB, roleId: REGULAR_ROLE_ID, isSaved: true, user: approver, provider: dbProvider });
+            expect(await del.perm.Delete()).toBe(true);
+            expect(restampedQueryIDs).toEqual([definerParentB]);
+        } finally {
+            superSave.mockRestore();
+            superDelete.mockRestore();
         }
     });
 });

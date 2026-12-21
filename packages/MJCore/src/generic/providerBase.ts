@@ -4045,31 +4045,69 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             : contextUser;
 
         // Shallow-clone each item and run registered PreRunQuery hooks BEFORE batch cache/execution.
-        const hookedParams: RunQueryParams[] = new Array(params.length);
+        // Mirror RunQueriesWithCacheCheck: a throwing PreRunQuery hook refuses only that item
+        // (returning a per-item failure result) rather than aborting unrelated queries in the batch.
+        const refusedByHook = new Map<number, RunQueryResult>();
+        const admittedParams: RunQueryParams[] = [];
+        const admittedIndices: number[] = [];
         for (let i = 0; i < params.length; i++) {
-            hookedParams[i] = await this.RunPreRunQueryHooks({ ...params[i] }, effectiveRunUser);
+            try {
+                const hooked = await this.RunPreRunQueryHooks({ ...params[i] }, effectiveRunUser);
+                admittedParams.push(hooked);
+                admittedIndices.push(i);
+            } catch (hookErr: unknown) {
+                const errorMessage = hookErr instanceof Error ? hookErr.message : String(hookErr);
+                refusedByHook.set(i, {
+                    QueryID: params[i].QueryID ?? '',
+                    QueryName: params[i].QueryName ?? '',
+                    Success: false,
+                    Results: [],
+                    RowCount: 0,
+                    TotalRowCount: 0,
+                    ExecutionTime: 0,
+                    ErrorMessage: errorMessage,
+                });
+            }
         }
 
-        // Pre-processing for batch
-        const preResult = await this.PreRunQueries(hookedParams, effectiveRunUser);
+        if (admittedParams.length === 0) {
+            return params.map((_, i) => refusedByHook.get(i)!);
+        }
+
+        const reassembleBatchResults = (admittedResults: RunQueryResult[]): RunQueryResult[] => {
+            if (refusedByHook.size === 0) {
+                return admittedResults;
+            }
+            const combined = new Array<RunQueryResult>(params.length);
+            for (const [idx, refused] of refusedByHook) {
+                combined[idx] = refused;
+            }
+            for (let k = 0; k < admittedIndices.length; k++) {
+                combined[admittedIndices[k]] = admittedResults[k];
+            }
+            return combined;
+        };
+
+        // Pre-processing for batch (admitted items only)
+        const preResult = await this.PreRunQueries(admittedParams, effectiveRunUser);
 
         // Check for cached results - if all are cached, end telemetry and return early
         if (preResult.allCached && preResult.cachedResults) {
             for (let i = 0; i < preResult.cachedResults.length; i++) {
-                await this.ApplyPostRunQueryHooksToCacheHit(hookedParams[i], preResult.cachedResults[i], effectiveRunUser);
+                await this.ApplyPostRunQueryHooksToCacheHit(admittedParams[i], preResult.cachedResults[i], effectiveRunUser);
             }
             const totalResults = preResult.cachedResults.reduce((sum, r) => sum + (r.Results?.length ?? 0), 0);
             TelemetryManager.Instance.EndEvent(preResult.telemetryEventId, {
                 cacheHit: true,
                 allCached: true,
-                batchSize: hookedParams.length,
+                batchSize: admittedParams.length,
                 totalResultCount: totalResults
             });
-            return preResult.cachedResults;
+            return reassembleBatchResults(preResult.cachedResults);
         }
 
         // Execute the internal implementation for non-cached items
-        const results = await this.InternalRunQueries(preResult.uncachedParams || hookedParams, effectiveRunUser);
+        const results = await this.InternalRunQueries(preResult.uncachedParams || admittedParams, effectiveRunUser);
 
         // Merge cached and fresh results if needed
         const finalResults = preResult.cachedResults
@@ -4077,9 +4115,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             : results;
 
         // Post-processing for batch
-        await this.PostRunQueries(finalResults, hookedParams, preResult, effectiveRunUser);
+        await this.PostRunQueries(finalResults, admittedParams, preResult, effectiveRunUser);
 
-        return finalResults;
+        return reassembleBatchResults(finalResults);
     }
 
     /**
@@ -6084,21 +6122,32 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * True when `params` has already been produced by {@link RunPreRunQueryHooks} in this process
      * (e.g. `ProviderBase.RunQuery` invoking `RunQueriesWithCacheCheck` on a `GenericDatabaseProvider`
      * subclass with `TrustLocalCacheCompletely = false`), preventing double hook execution.
+     *
+     * Consumes the mark on read so reusing even a hook-produced `RunQueryParams` object across
+     * subsequent independent calls can never bypass `PreRunQuery` / `PostRunQuery` hooks.
      */
     protected IsPreRunQueryHookApplied(params: RunQueryParams): boolean {
-        return ProviderBase._preRunQueryHookedParams.has(params);
+        if (!ProviderBase._preRunQueryHookedParams.has(params)) {
+            return false;
+        }
+        ProviderBase._preRunQueryHookedParams.delete(params);
+        return true;
     }
 
     protected async RunPreRunQueryHooks(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryParams> {
+        let current: RunQueryParams = { ...params };
         const hooks = GetDataHooks<PreRunQueryHook>('PreRunQuery');
         for (const hook of hooks) {
-            params = await hook(params, contextUser, this);
+            current = await hook(current, contextUser, this);
         }
-        // Always mark params (even when 0 PreRunQuery hooks are registered) so an in-process
-        // RunQueriesWithCacheCheck invocation from ProviderBase.RunQuery knows the caller
-        // will run PostRunQuery hooks on the returned result and avoids double-firing them.
-        ProviderBase._preRunQueryHookedParams.add(params);
-        return params;
+        // Always clone before marking so neither a caller's reused RunQueryParams object nor a
+        // hook returning a shared object can ever be marked in `_preRunQueryHookedParams`.
+        // Always mark the returned clone (even when 0 PreRunQuery hooks are registered) so an
+        // in-process RunQueriesWithCacheCheck invocation from ProviderBase.RunQuery knows the
+        // caller will run PostRunQuery hooks on the returned result and avoids double-firing them.
+        const hooked: RunQueryParams = { ...current };
+        ProviderBase._preRunQueryHookedParams.add(hooked);
+        return hooked;
     }
 
     /**

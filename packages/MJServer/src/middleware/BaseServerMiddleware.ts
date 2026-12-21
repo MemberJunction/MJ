@@ -16,7 +16,7 @@
 import type { RequestHandler, ErrorRequestHandler, Application } from 'express';
 import type { ApolloServerPlugin } from '@apollo/server';
 import type { GraphQLSchema } from 'graphql';
-import type { RunViewParams, RunQueryParams, UserInfo, BaseEntity, RunViewResult, RunQueryResult } from '@memberjunction/core';
+import { RegisterDataHook, type RunViewParams, type RunQueryParams, type UserInfo, type BaseEntity, type RunViewResult, type RunQueryResult } from '@memberjunction/core';
 
 /**
  * What the server hands each middleware at startup.
@@ -180,4 +180,23 @@ export abstract class BaseServerMiddleware {
     PreSave(entity: BaseEntity, contextUser: UserInfo | undefined): boolean | string | Promise<boolean | string> {
         return true;
     }
+}
+
+/**
+ * Registers a {@link BaseServerMiddleware} instance's data hooks into the global MJCore hook store.
+ *
+ * `PreRunQuery` and `PostRunQuery` are registered ONLY when overridden on the subclass so
+ * middlewares relying on the default pass-through never defeat zero-hook fast paths or
+ * `RunQueriesWithCacheCheck` `'current'` smart-cache responses.
+ */
+export function RegisterMiddlewareDataHooks(mw: BaseServerMiddleware): void {
+    RegisterDataHook('PreRunView', mw.PreRunView.bind(mw));
+    RegisterDataHook('PostRunView', mw.PostRunView.bind(mw));
+    if (mw.PreRunQuery !== BaseServerMiddleware.prototype.PreRunQuery) {
+        RegisterDataHook('PreRunQuery', mw.PreRunQuery.bind(mw));
+    }
+    if (mw.PostRunQuery !== BaseServerMiddleware.prototype.PostRunQuery) {
+        RegisterDataHook('PostRunQuery', mw.PostRunQuery.bind(mw));
+    }
+    RegisterDataHook('PreSave', mw.PreSave.bind(mw));
 }

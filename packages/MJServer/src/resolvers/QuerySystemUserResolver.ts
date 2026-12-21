@@ -37,6 +37,19 @@ registerEnumType(QueryStatus, {
     description: "Status of a query: Pending, Approved, Rejected, or Expired"
 });
 
+/**
+ * Query execution privilege mode enumeration for GraphQL
+ */
+export enum QuerySecurityMode {
+    Invoker = "Invoker",
+    Definer = "Definer"
+}
+
+registerEnumType(QuerySecurityMode, {
+    name: "QuerySecurityMode",
+    description: "Execution privilege mode of a query: Invoker (caller privileges) or Definer (system read privileges with role-list gate)"
+});
+
 @InputType()
 export class QueryPermissionInputType {
     @Field(() => String)
@@ -84,8 +97,8 @@ export class CreateQuerySystemUserInput {
     @Field(() => QueryStatus, { nullable: true, defaultValue: QueryStatus.Pending })
     Status?: QueryStatus;
 
-    @Field(() => String, { nullable: true })
-    SecurityMode?: string;
+    @Field(() => QuerySecurityMode, { nullable: true })
+    SecurityMode?: QuerySecurityMode;
 
     @Field(() => Number, { nullable: true })
     QualityRank?: number;
@@ -153,8 +166,8 @@ export class UpdateQuerySystemUserInput {
     @Field(() => QueryStatus, { nullable: true })
     Status?: QueryStatus;
 
-    @Field(() => String, { nullable: true })
-    SecurityMode?: string;
+    @Field(() => QuerySecurityMode, { nullable: true })
+    SecurityMode?: QuerySecurityMode;
 
     @Field(() => Number, { nullable: true })
     QualityRank?: number;
@@ -689,29 +702,42 @@ export class MJQueryResolverExtended extends MJQueryResolver {
                 queryEntity.ParameterHints = new Map(input.ParameterHints.map(h => [h.Name, h.Value]));
             }
 
-            // Save the updated query
-            const saveResult = await queryEntity.Save();
-            if (!saveResult) {
-                return {
-                    Success: false,
-                    ErrorMessage: `Failed to update query: ${queryEntity.LatestResult?.CompleteMessage || queryEntity.LatestResult?.Message || 'the save reported no reason'}`
-                };
+            // When permissions are replaced as part of the update, wrap the query save, permission
+            // deletion/re-creation, and Definer ApprovedFingerprint finalization in a single
+            // transaction so query and permission writes are atomic (all-or-nothing on failure).
+            const replacePermissions = input.Permissions !== undefined;
+            if (replacePermissions) {
+                await provider.BeginTransaction();
             }
 
-            const queryID = queryEntity.ID;
-            const approvalCurrentBeforePermissions =
-                previousStatus !== 'Approved' ||
-                (Boolean(queryEntity.ApprovedFingerprint) && queryEntity.DefinitionFingerprint === queryEntity.ApprovedFingerprint);
-
-            // Handle permissions update if provided — wrap deletion, re-creation, and Definer
-            // ApprovedFingerprint finalization in a short transaction so a partial permission write
-            // or fingerprint failure rolls back atomically instead of leaving wiped permissions.
             let createdPermissions: MJQueryPermissionEntity[] | undefined;
-            if (input.Permissions !== undefined) {
-                await provider.BeginTransaction();
-                try {
+            let querySaved = false;
+            try {
+                // Save the updated query
+                const saveResult = await queryEntity.Save();
+                if (!saveResult) {
+                    if (replacePermissions) {
+                        try {
+                            await provider.RollbackTransaction();
+                        } catch (rollbackErr) {
+                            LogError(rollbackErr);
+                        }
+                    }
+                    return {
+                        Success: false,
+                        ErrorMessage: `Failed to update query: ${queryEntity.LatestResult?.CompleteMessage || queryEntity.LatestResult?.Message || 'the save reported no reason'}`
+                    };
+                }
+                querySaved = true;
+
+                const queryID = queryEntity.ID;
+                const approvalCurrentBeforePermissions =
+                    previousStatus !== 'Approved' ||
+                    (Boolean(queryEntity.ApprovedFingerprint) && queryEntity.DefinitionFingerprint === queryEntity.ApprovedFingerprint);
+
+                if (replacePermissions) {
                     await this.deletePermissions(provider, queryID, context.userPayload.userRecord);
-                    createdPermissions = await this.createPermissions(provider, input.Permissions, queryID, context.userPayload.userRecord);
+                    createdPermissions = await this.createPermissions(provider, input.Permissions!, queryID, context.userPayload.userRecord);
                     if (
                         queryEntity.Status === 'Approved' &&
                         queryEntity.SecurityMode === 'Definer' &&
@@ -722,14 +748,19 @@ export class MJQueryResolverExtended extends MJQueryResolver {
                         await queryEntity.FinalizeApprovedPermissionsFingerprintAsync();
                     }
                     await provider.CommitTransaction();
-                } catch (e) {
+                }
+            } catch (e) {
+                if (replacePermissions) {
                     try {
                         await provider.RollbackTransaction();
                     } catch (rollbackErr) {
                         LogError(rollbackErr);
                     }
-                    return { Success: false, ErrorMessage: `Failed to update query permissions: ${e instanceof Error ? e.message : String(e)}` };
+                    if (querySaved) {
+                        return { Success: false, ErrorMessage: `Failed to update query permissions: ${e instanceof Error ? e.message : String(e)}` };
+                    }
                 }
+                throw e;
             }
 
             return await this.buildSuccessResult(queryEntity, context.userPayload.userRecord, provider, undefined, createdPermissions);

@@ -61,7 +61,7 @@ class ExternalQueryProvider extends GenericDatabaseProviderTestBase {
 function externalQuery(sql: string): MJQueryEntityExtended {
     const q = Object.create(MJQueryEntityExtended.prototype) as MJQueryEntityExtended;
     const own: Record<string, unknown> = {
-        ID: 'q-ext', Name: 'Remote Lookup', SQL: sql, Status: 'Approved', Reusable: false, UsesTemplate: true, CacheEnabled: false,
+        ID: 'q-ext', Name: 'Remote Lookup', SQL: sql, Status: 'Approved', SecurityMode: 'Invoker', Reusable: false, UsesTemplate: true, CacheEnabled: false,
         AuditQueryRuns: false, ExternalDataSourceID: 'eds-1', CategoryID: null, CategoryPath: '', IsApproved: true, CacheValidationSQL: null,
         QueryPermissions: [], QueryEntities: [], QueryDependencies: [], QueryParameters: [], QueryFields: [],
     };

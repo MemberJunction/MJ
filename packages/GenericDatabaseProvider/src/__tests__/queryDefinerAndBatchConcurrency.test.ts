@@ -247,6 +247,7 @@ describe('GenericDatabaseProvider SecurityMode = Definer and batch concurrency',
             get Dependencies() { return engineDeps; },
             get QueryPermissions() { return engineQueries.flatMap(q => q.QueryPermissions ?? []); },
             GetQueryParameters: (id: string) => engineQueries.find(q => q.ID === id)?.QueryParameters ?? [],
+            ResolveQuery: QueryEngine.prototype.ResolveQuery,
             GetDefinitionSignature: (id: string) => {
                 const hash = sigOverrides.get(id);
                 return hash ? { Hash: hash, UpdatedAt: 0 } : undefined;
@@ -532,12 +533,21 @@ describe('GenericDatabaseProvider SecurityMode = Definer and batch concurrency',
             permissionRoles: [PERMITTED_ROLE_ID],
             approvedFingerprint: 'stale-fingerprint',
         });
-        seedAll([regularDefiner, pendingRegularDefiner, staleRegularDefiner]);
+        const zeroPermRegularDefiner = await makeQuery({
+            id: 'q-definer-vwusers-noperm',
+            sql: 'SELECT ID FROM __mj.vwUsers',
+            status: 'Approved',
+            securityMode: 'Definer',
+            permissionRoles: [],
+        });
+        seedAll([regularDefiner, pendingRegularDefiner, staleRegularDefiner, zeroPermRegularDefiner]);
 
         // Pending Definer with role list must fail closed on non-restricted vwUsers
         expect((await provider.RunSingle({ QueryID: pendingRegularDefiner.ID }, permittedUser)).Success).toBe(false);
         // Stale Approved Definer must fail closed on non-restricted vwUsers
         expect((await provider.RunSingle({ QueryID: staleRegularDefiner.ID }, permittedUser)).Success).toBe(false);
+        // Approved Definer with zero MJ: Query Permissions must fail closed even on plain entity vwUsers
+        expect((await provider.RunSingle({ QueryID: zeroPermRegularDefiner.ID }, permittedUser)).Success).toBe(false);
 
         // Confined sessions (APIKeyRowFilters, ImpersonationContext) must fail closed on non-restricted vwUsers
         const apiKeyUser = makeUser('u-apikey-vwusers', PERMITTED_ROLE_ID, 'User');
@@ -742,5 +752,71 @@ describe('GenericDatabaseProvider SecurityMode = Definer and batch concurrency',
             queryIds: [definerQ.ID],
             userId: SYSTEM_USER_ID,
         });
+    });
+
+    it('fails closed for Definer queries on TenantContext sessions when ServerParameters is missing or unstamped, and succeeds when stamped', async () => {
+        const scopedDefiner = await makeQuery({
+            id: 'q-definer-tenant-scoped',
+            sql: "SELECT ID FROM __mj.vwGraphConcepts WHERE OrganizationID = {{ OrganizationID | sqlString }}",
+            status: 'Approved',
+            securityMode: 'Definer',
+            permissionRoles: [PERMITTED_ROLE_ID],
+            usesTemplate: true,
+            parameters: [{ Name: 'OrganizationID', Type: 'string', IsRequired: true, IsServerSet: true }],
+        });
+        const unscopedDefiner = await makeQuery({
+            id: 'q-definer-tenant-unscoped',
+            sql: 'SELECT ID FROM __mj.vwUsers',
+            status: 'Approved',
+            securityMode: 'Definer',
+            permissionRoles: [PERMITTED_ROLE_ID],
+            usesTemplate: false,
+            parameters: [],
+        });
+        seedAll([scopedDefiner, unscopedDefiner]);
+        sigOverrides.set(scopedDefiner.ID, 'sig-tenant-1');
+
+        const tenantUser = makeUser('u-tenant-definer', PERMITTED_ROLE_ID, 'User');
+        tenantUser.TenantContext = { TenantID: 'ORG-REAL', Source: 'header' };
+
+        // No PreRunQuery hook registered (e.g. a host replaced mj:tenantFilter without PreRunQuery):
+        // missing, blank, non-primitive, or inherited prototype-key ServerParameters MUST fail closed
+        const protoParamDefiner = await makeQuery({
+            id: 'q-definer-tenant-proto',
+            sql: "SELECT ID FROM __mj.vwGraphConcepts WHERE OrganizationID = {{ toString | sqlString }}",
+            status: 'Approved',
+            securityMode: 'Definer',
+            permissionRoles: [PERMITTED_ROLE_ID],
+            usesTemplate: true,
+            parameters: [{ Name: 'toString', Type: 'string', IsRequired: true, IsServerSet: true }],
+        });
+        seedAll([scopedDefiner, unscopedDefiner, protoParamDefiner]);
+        sigOverrides.set(scopedDefiner.ID, 'sig-tenant-1');
+
+        expect((await provider.RunSingle({ QueryID: scopedDefiner.ID }, tenantUser)).Success).toBe(false);
+        expect((await provider.RunSingle({ QueryID: scopedDefiner.ID, ServerParameters: { OrganizationID: '   ' } }, tenantUser)).Success).toBe(false);
+        expect((await provider.RunSingle({ QueryID: scopedDefiner.ID, ServerParameters: { OrganizationID: {} as unknown as string } }, tenantUser)).Success).toBe(false);
+        expect((await provider.RunSingle({ QueryID: scopedDefiner.ID, ServerParameters: { OrganizationID: Number.NaN } }, tenantUser)).Success).toBe(false);
+        expect((await provider.RunSingle({ QueryID: protoParamDefiner.ID, ServerParameters: {} }, tenantUser)).Success).toBe(false);
+        expect((await provider.RunSingle({ QueryID: unscopedDefiner.ID, ServerParameters: { OrganizationID: 'ORG-REAL' } }, tenantUser)).Success).toBe(false);
+        expect(provider.ProbeCacheAuth({ QueryID: scopedDefiner.ID }, tenantUser).authorized).toBe(false);
+
+        const ccRefused = await provider.RunQueriesWithCacheCheck([{ params: { QueryID: scopedDefiner.ID } }], tenantUser);
+        expect(ccRefused.results[0].status).toBe('error');
+        expect(provider.ExecutedCalls).toHaveLength(0);
+
+        // With non-empty ServerParameters stamped for the required IsServerSet parameter, execution succeeds
+        const okRes = await provider.RunSingle(
+            { QueryID: scopedDefiner.ID, ServerParameters: { OrganizationID: 'ORG-REAL' } },
+            tenantUser,
+        );
+        expect(okRes.Success).toBe(true);
+        expect(provider.ExecutedCalls).toHaveLength(1);
+        expect(provider.ExecutedCalls[0].userId).toBe(SYSTEM_USER_ID);
+        expect(provider.ExecutedCalls[0].sql).toContain("'ORG-REAL'");
+
+        // Once verified, cache probe authorizes ONLY when ServerParameters is present
+        expect(provider.ProbeCacheAuth({ QueryID: scopedDefiner.ID, ServerParameters: { OrganizationID: 'ORG-REAL' } }, tenantUser).authorized).toBe(true);
+        expect(provider.ProbeCacheAuth({ QueryID: scopedDefiner.ID }, tenantUser).authorized).toBe(false);
     });
 });

@@ -46,6 +46,10 @@ class StubRecord {
     public CategoryID: string | null = null;
     public QueryID = '';
     public RoleID = '';
+    public Status: string = 'Pending';
+    public SecurityMode: string = 'Invoker';
+    public DefinitionFingerprint: string | null = null;
+    public ApprovedFingerprint: string | null = null;
     public EntityInfo = {};
     public LatestResult: { Message: string; CompleteMessage: string } | null = null;
     public QueryFields = [];
@@ -53,21 +57,57 @@ class StubRecord {
     public QueryEntities = [];
     public QueryPermissions = [];
     constructor(private readonly entityName: string) {}
-    SetMany(): void { /* fields are not inspected */ }
-    async Load(id: string): Promise<boolean> { this.ID = id; return true; }
+    SetMany(values: Record<string, unknown>): void {
+        if (typeof values.Status === 'string') this.Status = values.Status;
+        if (typeof values.SecurityMode === 'string') this.SecurityMode = values.SecurityMode;
+    }
+    async Load(id: string): Promise<boolean> {
+        this.ID = id;
+        if (this.entityName === 'MJ: Queries' && loadedQueryState) {
+            this.Status = loadedQueryState.Status;
+            this.SecurityMode = loadedQueryState.SecurityMode;
+            this.DefinitionFingerprint = loadedQueryState.DefinitionFingerprint;
+            this.ApprovedFingerprint = loadedQueryState.ApprovedFingerprint;
+        }
+        return true;
+    }
     async Save(): Promise<boolean> {
+        if (this.entityName === 'MJ: Queries' && failQuerySave) {
+            this.LatestResult = { Message: 'Query save failed', CompleteMessage: 'Query save failed' };
+            return false;
+        }
         if (this.entityName === 'MJ: Query Permissions' && failPermissionSave) {
             this.LatestResult = { Message: REFUSED, CompleteMessage: REFUSED };
             return false;
         }
         if (!this.ID) this.ID = QUERY_ID;
+        if (this.entityName === 'MJ: Queries' && postSaveQueryState) {
+            this.Status = postSaveQueryState.Status;
+            this.SecurityMode = postSaveQueryState.SecurityMode;
+            this.DefinitionFingerprint = postSaveQueryState.DefinitionFingerprint;
+            this.ApprovedFingerprint = postSaveQueryState.ApprovedFingerprint;
+        }
         permissionWrites.push(`${this.entityName}:save`);
+        txLog.push(`${this.entityName}:save`);
         return true;
+    }
+    async FinalizeApprovedPermissionsFingerprintAsync(): Promise<void> {
+        finalizeFingerprintCalls++;
+        txLog.push('finalizeFingerprint');
+        if (failFinalizeFingerprint) {
+            throw new Error('fingerprint finalize failed');
+        }
     }
     GetAll(): Record<string, unknown> { return { ID: this.ID, Name: this.Name }; }
 }
 
+let failQuerySave: boolean;
 let failPermissionSave: boolean;
+let failFinalizeFingerprint: boolean;
+let finalizeFingerprintCalls: number;
+let txLog: string[];
+let loadedQueryState: { Status: string; SecurityMode: string; DefinitionFingerprint: string | null; ApprovedFingerprint: string | null } | null;
+let postSaveQueryState: { Status: string; SecurityMode: string; DefinitionFingerprint: string | null; ApprovedFingerprint: string | null } | null;
 let permissionWrites: string[];
 /** The caller's Create and Delete on `MJ: Query Permissions`. */
 let permissionGrants: { CanCreate: boolean; CanDelete: boolean };
@@ -94,9 +134,9 @@ const provider = {
     async RunViews(params: RunViewParams[]) {
         return params.map(() => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' }));
     },
-    async BeginTransaction() { return; },
-    async CommitTransaction() { return; },
-    async RollbackTransaction() { return; },
+    async BeginTransaction() { txLog.push('beginTx'); return; },
+    async CommitTransaction() { txLog.push('commitTx'); return; },
+    async RollbackTransaction() { txLog.push('rollbackTx'); return; },
 };
 
 const context = {
@@ -115,7 +155,13 @@ function storedPermission(deletes: boolean) {
 }
 
 beforeEach(() => {
+    failQuerySave = false;
     failPermissionSave = false;
+    failFinalizeFingerprint = false;
+    finalizeFingerprintCalls = 0;
+    txLog = [];
+    loadedQueryState = null;
+    postSaveQueryState = null;
     permissionWrites = [];
     permissionGrants = { CanCreate: true, CanDelete: true };
     storedPermissions = [];
@@ -216,5 +262,113 @@ describe('replacing a query\'s permissions', () => {
 
         expect(result.ErrorMessage).not.toBe(QUERY_PERMISSIONS_REFUSAL);
         expect(permissionWrites).toEqual(['MJ: Queries:save']);
+        expect(txLog).toEqual(['MJ: Queries:save']);
+    });
+});
+
+describe('Definer ApprovedFingerprint finalization and atomic update transaction', () => {
+    it('CreateQueryExtended calls FinalizeApprovedPermissionsFingerprintAsync for Approved Definer queries with permissions, and skips for Invoker or Pending', async () => {
+        const approvedDefiner = Object.assign(new CreateQuerySystemUserInput(), {
+            Name: 'OrgMetric',
+            SQL: 'SELECT 1',
+            Status: 'Approved',
+            SecurityMode: 'Definer',
+            Permissions: [{ RoleID: ROLE }],
+        });
+        const okDefiner = await new MJQueryResolverExtended().CreateQueryExtended(approvedDefiner, context, pubSub);
+        expect(okDefiner.Success).toBe(true);
+        expect(finalizeFingerprintCalls).toBe(1);
+
+        finalizeFingerprintCalls = 0;
+        const approvedInvoker = Object.assign(new CreateQuerySystemUserInput(), {
+            Name: 'InvokerMetric',
+            SQL: 'SELECT 1',
+            Status: 'Approved',
+            SecurityMode: 'Invoker',
+            Permissions: [{ RoleID: ROLE }],
+        });
+        const okInvoker = await new MJQueryResolverExtended().CreateQueryExtended(approvedInvoker, context, pubSub);
+        expect(okInvoker.Success).toBe(true);
+        expect(finalizeFingerprintCalls).toBe(0);
+
+        finalizeFingerprintCalls = 0;
+        const pendingDefiner = Object.assign(new CreateQuerySystemUserInput(), {
+            Name: 'PendingDefiner',
+            SQL: 'SELECT 1',
+            Status: 'Pending',
+            SecurityMode: 'Definer',
+            Permissions: [{ RoleID: ROLE }],
+        });
+        const okPending = await new MJQueryResolverExtended().CreateQueryExtended(pendingDefiner, context, pubSub);
+        expect(okPending.Success).toBe(true);
+        expect(finalizeFingerprintCalls).toBe(0);
+    });
+
+    it('UpdateQueryExtended begins transaction before query save, finalizes Approved Definer fingerprint when approvalCurrentBeforePermissions holds, and commits atomically', async () => {
+        // Case 1: previously Approved with matching fingerprints -> approvalCurrentBeforePermissions === true
+        loadedQueryState = { Status: 'Approved', SecurityMode: 'Definer', DefinitionFingerprint: 'fp-1', ApprovedFingerprint: 'fp-1' };
+        postSaveQueryState = { Status: 'Approved', SecurityMode: 'Definer', DefinitionFingerprint: 'fp-1', ApprovedFingerprint: 'fp-1' };
+        const input = Object.assign(new UpdateQuerySystemUserInput(), {
+            ID: QUERY_ID,
+            Status: 'Approved',
+            SecurityMode: 'Definer',
+            Permissions: [{ RoleID: ROLE }],
+        });
+        const res = await new MJQueryResolverExtended().UpdateQueryExtended(input, context, pubSub);
+        expect(res.Success).toBe(true);
+        expect(finalizeFingerprintCalls).toBe(1);
+        // Transaction MUST wrap both MJ: Queries:save and MJ: Query Permissions:save + finalization
+        expect(txLog).toEqual(['beginTx', 'MJ: Queries:save', 'MJ: Query Permissions:save', 'finalizeFingerprint', 'commitTx']);
+
+        // Case 2: transitioning Pending -> Approved Definer -> approvalCurrentBeforePermissions === true
+        finalizeFingerprintCalls = 0;
+        txLog = [];
+        loadedQueryState = { Status: 'Pending', SecurityMode: 'Invoker', DefinitionFingerprint: 'fp-old', ApprovedFingerprint: null };
+        postSaveQueryState = { Status: 'Approved', SecurityMode: 'Definer', DefinitionFingerprint: 'fp-2', ApprovedFingerprint: 'fp-2' };
+        const promoteRes = await new MJQueryResolverExtended().UpdateQueryExtended(input, context, pubSub);
+        expect(promoteRes.Success).toBe(true);
+        expect(finalizeFingerprintCalls).toBe(1);
+
+        // Case 3: previously Approved but already stale (DefinitionFingerprint !== ApprovedFingerprint) -> must NOT finalize
+        finalizeFingerprintCalls = 0;
+        txLog = [];
+        loadedQueryState = { Status: 'Approved', SecurityMode: 'Definer', DefinitionFingerprint: 'fp-drifted', ApprovedFingerprint: 'fp-old' };
+        postSaveQueryState = { Status: 'Approved', SecurityMode: 'Definer', DefinitionFingerprint: 'fp-drifted', ApprovedFingerprint: 'fp-old' };
+        const staleRes = await new MJQueryResolverExtended().UpdateQueryExtended(input, context, pubSub);
+        expect(staleRes.Success).toBe(true);
+        expect(finalizeFingerprintCalls).toBe(0);
+        expect(txLog).toEqual(['beginTx', 'MJ: Queries:save', 'MJ: Query Permissions:save', 'commitTx']);
+    });
+
+    it('UpdateQueryExtended rolls back transaction when query save, permission write, or fingerprint finalization fails', async () => {
+        // 1. Query save returns false -> rolls back immediately, no permission writes
+        failQuerySave = true;
+        const input = Object.assign(new UpdateQuerySystemUserInput(), {
+            ID: QUERY_ID,
+            Permissions: [{ RoleID: ROLE }],
+        });
+        const saveFailRes = await new MJQueryResolverExtended().UpdateQueryExtended(input, context, pubSub);
+        expect(saveFailRes.Success).toBe(false);
+        expect(saveFailRes.ErrorMessage).toContain('Failed to update query:');
+        expect(txLog).toEqual(['beginTx', 'rollbackTx']);
+
+        // 2. Permission save fails after query save -> rolls back whole transaction
+        failQuerySave = false;
+        failPermissionSave = true;
+        txLog = [];
+        const permFailRes = await new MJQueryResolverExtended().UpdateQueryExtended(input, context, pubSub);
+        expect(permFailRes.Success).toBe(false);
+        expect(txLog).toEqual(['beginTx', 'MJ: Queries:save', 'rollbackTx']);
+
+        // 3. FinalizeApprovedPermissionsFingerprintAsync throws -> rolls back whole transaction
+        failPermissionSave = false;
+        failFinalizeFingerprint = true;
+        txLog = [];
+        loadedQueryState = { Status: 'Approved', SecurityMode: 'Definer', DefinitionFingerprint: 'fp-1', ApprovedFingerprint: 'fp-1' };
+        postSaveQueryState = { Status: 'Approved', SecurityMode: 'Definer', DefinitionFingerprint: 'fp-1', ApprovedFingerprint: 'fp-1' };
+        const fpFailRes = await new MJQueryResolverExtended().UpdateQueryExtended(input, context, pubSub);
+        expect(fpFailRes.Success).toBe(false);
+        expect(fpFailRes.ErrorMessage).toContain('fingerprint finalize failed');
+        expect(txLog).toEqual(['beginTx', 'MJ: Queries:save', 'MJ: Query Permissions:save', 'finalizeFingerprint', 'rollbackTx']);
     });
 });

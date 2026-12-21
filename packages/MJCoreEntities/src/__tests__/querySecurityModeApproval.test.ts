@@ -4,6 +4,7 @@ import {
     ComputeQueryFingerprintAsync,
     QUERY_DEFINITION_FIELD_NAMES,
     QUERY_DEFINER_SECURITY_MODE_REFUSAL,
+    QueryDefinitionRowsFromEngine,
     QueryEngine,
     type MJQueryEntityExtended,
 } from '../index';
@@ -150,5 +151,34 @@ describe('Query SecurityMode approval fingerprint and definition signature', () 
         );
 
         expect(evaluation.State).toBe('Stale');
+    });
+
+    it('QueryDefinitionRowsFromEngine returns permission rows filtered case-insensitively by QueryID', async () => {
+        delete GetGlobalObjectStore()['___SINGLETON__QueryEngine'];
+        const engine = QueryEngine.Instance;
+        const targetId = 'AAAAAAAA-1111-2222-3333-444444444444';
+        const otherId = 'BBBBBBBB-1111-2222-3333-444444444444';
+        const roleA = 'R1111111-1111-1111-1111-111111111111';
+        const roleB = 'R2222222-2222-2222-2222-222222222222';
+        const mutable = engine as unknown as Record<string, unknown>;
+        mutable['_querySQLs'] = [{ QueryID: targetId.toLowerCase(), SQLDialectID: 'D1', SQL: 'SELECT 1' }];
+        mutable['_parameters'] = [{ QueryID: targetId, Name: 'OrgID', Type: 'string', IsRequired: true, IsServerSet: true, ValidationFilters: null }];
+        mutable['_permissions'] = [
+            { QueryID: targetId.toLowerCase(), RoleID: roleA },
+            { QueryID: otherId, RoleID: roleB },
+        ];
+
+        const rows = QueryDefinitionRowsFromEngine(targetId);
+        expect(rows.SQLs).toHaveLength(1);
+        expect(rows.Parameters).toHaveLength(1);
+        expect(rows.Permissions).toEqual([{ QueryID: targetId.toLowerCase(), RoleID: roleA }]);
+
+        // Confirm returned Permissions actively feed ComputeQueryFingerprintAsync for Definer mode
+        const fpWithPerms = await ComputeQueryFingerprintAsync({ ...baseQuery, SecurityMode: 'Definer' }, rows);
+        const fpWithoutPerms = await ComputeQueryFingerprintAsync(
+            { ...baseQuery, SecurityMode: 'Definer' },
+            { SQLs: rows.SQLs, Parameters: rows.Parameters, Permissions: [] },
+        );
+        expect(fpWithPerms).not.toBe(fpWithoutPerms);
     });
 });

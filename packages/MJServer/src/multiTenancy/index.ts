@@ -11,7 +11,7 @@ import type { RequestHandler } from 'express';
 import type { PreRunQueryHook, PreRunViewHook, PreSaveHook, RunQueryParams } from '@memberjunction/core';
 import { DatabaseProviderBase, Metadata, type UserInfo, type TenantContext } from '@memberjunction/core';
 import { MJQueryEntityExtended, QueryEngine } from '@memberjunction/core-entities';
-import { GroupByUUID, IndexByUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { GroupByUUID, IndexByUUID, UUIDMap, UUIDSet } from '@memberjunction/global';
 import { PostgreSQLDialect, SQLServerDialect, type ParserDialect, type SQLParserDialect } from '@memberjunction/sql-dialect';
 import { IsBalancedSQLFragment, MatchCompositionPath, QueryTemplate } from '@memberjunction/sql-parser';
 import type { MultiTenancyConfig } from '../config.js';
@@ -339,41 +339,106 @@ export function createTenantPreSaveHook(config: MultiTenancyConfig): PreSaveHook
 }
 
 function resolveSavedQueryForMultiTenancy(params: RunQueryParams): MJQueryEntityExtended | undefined {
-  const engine = QueryEngine.Instance;
-  if (engine && typeof engine.ResolveQuery === 'function') {
-    return engine.ResolveQuery(params);
-  }
-  const queries = engine?.Queries;
-  if (!queries || queries.length === 0) {
-    return undefined;
-  }
-  if (params.QueryID) {
-    return queries.find(q => UUIDsEqual(q.ID, params.QueryID));
-  }
-  if (params.QueryName) {
-    const targetName = params.QueryName.trim().toLowerCase();
-    const matches = queries.filter(q => q.Name.trim().toLowerCase() === targetName);
-    if (matches.length === 0) return undefined;
-    if (matches.length === 1) return matches[0];
-    if (params.CategoryPath) {
-      const targetPath = params.CategoryPath.trim().toLowerCase();
-      const byPath = matches.find(q => (q.CategoryPath ?? q.Category ?? '').trim().toLowerCase() === targetPath);
-      if (byPath) return byPath;
-    }
-    if (params.CategoryID) {
-      const byId = matches.find(q => UUIDsEqual(q.CategoryID, params.CategoryID));
-      if (byId) return byId;
-    }
-    return matches[0];
-  }
-  return undefined;
+  return QueryEngine.Instance?.ResolveQuery(params);
 }
 
 function querySecurityModeOf(query: MJQueryEntityExtended): 'Invoker' | 'Definer' {
-  if (Object.prototype.hasOwnProperty.call(query, 'SecurityMode') || Array.isArray(query.Fields)) {
-    return query.SecurityMode === 'Definer' ? 'Definer' : 'Invoker';
+  return query.SecurityMode === 'Definer' ? 'Definer' : 'Invoker';
+}
+
+const MT_DEFAULT_SQL_DIALECT = new SQLServerDialect();
+const MT_POSTGRES_DIALECT = new PostgreSQLDialect();
+
+interface TenantCompositionIndexes {
+  readonly allQueries: ReadonlyArray<MJQueryEntityExtended>;
+  readonly depsByQueryID: UUIDMap<Array<{ QueryID: string; DependsOnQueryID: string }>>;
+  readonly querySQLsByQueryID: UUIDMap<Array<{ QueryID: string; SQL: string | null; SQLDialectID?: string | null }>>;
+  readonly dialectsByID: UUIDMap<{ ID: string; PlatformKey?: string | null }>;
+  readonly queriesByID: UUIDMap<MJQueryEntityExtended>;
+}
+
+function buildTenantCompositionIndexes(): TenantCompositionIndexes {
+  const engine = QueryEngine.Instance;
+  const allQueries = engine.Queries ?? [];
+  return {
+    allQueries,
+    depsByQueryID: GroupByUUID(engine.Dependencies ?? [], d => d.QueryID),
+    querySQLsByQueryID: GroupByUUID(engine.QuerySQLs ?? [], s => s.QueryID),
+    dialectsByID: IndexByUUID(engine.SQLDialects ?? []),
+    queriesByID: IndexByUUID(allQueries),
+  };
+}
+
+function collectDirectComposedDependencies(
+  current: MJQueryEntityExtended,
+  indexes: TenantCompositionIndexes,
+  visited: UUIDSet,
+  strictDefiner: boolean
+): MJQueryEntityExtended[] {
+  const nextDeps: MJQueryEntityExtended[] = [];
+
+  for (const dep of indexes.depsByQueryID.Get(current.ID) ?? []) {
+    if (!dep.DependsOnQueryID || visited.Has(dep.DependsOnQueryID)) continue;
+    const depQuery = indexes.queriesByID.Get(dep.DependsOnQueryID);
+    if (!depQuery) {
+      if (strictDefiner) {
+        throw new Error(
+          `[MultiTenancy] SecurityMode = 'Definer' query '${current.Name}' references unresolved dependency '${dep.DependsOnQueryID}' and cannot execute in a tenant-scoped session.`
+        );
+      }
+      continue;
+    }
+    nextDeps.push(depQuery);
   }
-  return 'Invoker';
+
+  const sqlEntries: Array<{ sql: string; dialect: ParserDialect }> = [];
+  if (current.SQL) {
+    const baseDialectPlatform = current.SQLDialectID
+      ? indexes.dialectsByID.Get(current.SQLDialectID)?.PlatformKey?.toLowerCase()
+      : undefined;
+    sqlEntries.push({
+      sql: current.SQL,
+      dialect: baseDialectPlatform === 'postgresql' ? MT_POSTGRES_DIALECT : MT_DEFAULT_SQL_DIALECT,
+    });
+  }
+  for (const qSql of indexes.querySQLsByQueryID.Get(current.ID) ?? []) {
+    if (qSql.SQL) {
+      const variantPlatform = qSql.SQLDialectID
+        ? indexes.dialectsByID.Get(qSql.SQLDialectID)?.PlatformKey?.toLowerCase()
+        : undefined;
+      sqlEntries.push({
+        sql: qSql.SQL,
+        dialect: variantPlatform === 'postgresql' ? MT_POSTGRES_DIALECT : MT_DEFAULT_SQL_DIALECT,
+      });
+    }
+  }
+
+  for (const { sql, dialect } of sqlEntries) {
+    if (!sql.includes('{{')) continue;
+    const compAnalysis = QueryTemplate.Parse(sql, dialect).CompositionReferences();
+    if (!compAnalysis.Complete) {
+      if (strictDefiner) {
+        throw new Error(
+          `[MultiTenancy] SecurityMode = 'Definer' query '${current.Name}' contains an unparsed template or composition tag and cannot execute in a tenant-scoped session.`
+        );
+      }
+      continue;
+    }
+    for (const ref of compAnalysis.Value) {
+      const match = MatchCompositionPath(ref.CategoryPath, ref.Name, indexes.allQueries);
+      if (match.Kind !== 'Exact' && match.Kind !== 'PartialPath') {
+        if (strictDefiner) {
+          throw new Error(
+            `[MultiTenancy] SecurityMode = 'Definer' query '${current.Name}' composes unresolved or ambiguous query '${ref.FullPath}' and cannot execute in a tenant-scoped session.`
+          );
+        }
+        continue;
+      }
+      nextDeps.push(match.Target);
+    }
+  }
+
+  return nextDeps;
 }
 
 /**
@@ -386,94 +451,36 @@ function querySecurityModeOf(query: MJQueryEntityExtended): 'Invoker' | 'Definer
  * `ServerParameters` is populated under every exact casing expected by case-sensitive lookups
  * in `QueryParameterProcessor` and `CompositionRender`.
  */
-const MT_DEFAULT_SQL_DIALECT = new SQLServerDialect();
-const MT_POSTGRES_DIALECT = new PostgreSQLDialect();
-
 function validateDefinerTenantScopingGraph(
   rootQuery: MJQueryEntityExtended,
   tenantKey: string,
   tenantKeyLower: string
 ): Set<string> {
   const engine = QueryEngine.Instance;
-  const allQueries = engine.Queries ?? [];
-  const depsByQueryID = GroupByUUID(engine.Dependencies ?? [], d => d.QueryID);
-  const querySQLsByQueryID = GroupByUUID(engine.QuerySQLs ?? [], s => s.QueryID);
-  const dialectsByID = IndexByUUID(engine.SQLDialects ?? []);
-  const queriesByID = IndexByUUID(allQueries);
+  const indexes = buildTenantCompositionIndexes();
   const visited = new UUIDSet([rootQuery.ID]);
   const queue: MJQueryEntityExtended[] = [rootQuery];
   const matchedParamNames = new Set<string>([tenantKey]);
 
   while (queue.length > 0) {
     const current = queue.shift()!;
-    const engineParams = typeof engine.GetQueryParameters === 'function' ? engine.GetQueryParameters(current.ID) : [];
+    const engineParams = engine?.GetQueryParameters(current.ID) ?? [];
     const queryParams = engineParams.length > 0 ? engineParams : (current.QueryParameters ?? []);
-    const matchingTenantParams = queryParams.filter(
+    const matchingRequiredServerParams = queryParams.filter(
       p => p.Name.trim().toLowerCase() === tenantKeyLower && p.IsServerSet === true && p.IsRequired === true
     );
-    if (!current.UsesTemplate || matchingTenantParams.length === 0) {
+    if (!current.UsesTemplate || matchingRequiredServerParams.length === 0) {
       throw new Error(
         `[MultiTenancy] SecurityMode = 'Definer' query '${current.Name}' cannot execute in a tenant-scoped session without UsesTemplate = 1 and a required server-set '${tenantKey}' parameter (IsServerSet = 1, IsRequired = 1).`
       );
     }
-    for (const p of matchingTenantParams) {
-      matchedParamNames.add(p.Name);
-    }
-
-    // Walk metadata dependency rows
-    const nextDeps: MJQueryEntityExtended[] = [];
-    for (const dep of depsByQueryID.Get(current.ID) ?? []) {
-      if (!dep.DependsOnQueryID || visited.Has(dep.DependsOnQueryID)) continue;
-      const depQuery = queriesByID.Get(dep.DependsOnQueryID);
-      if (!depQuery) {
-        throw new Error(
-          `[MultiTenancy] SecurityMode = 'Definer' query '${current.Name}' references unresolved dependency '${dep.DependsOnQueryID}' and cannot execute in a tenant-scoped session.`
-        );
-      }
-      nextDeps.push(depQuery);
-    }
-
-    // Walk canonical SQLParser composition tokens across base SQL and dialect variants
-    const sqlEntries: Array<{ sql: string; dialect: ParserDialect }> = [];
-    if (current.SQL) {
-      const baseDialectPlatform = current.SQLDialectID
-        ? dialectsByID.Get(current.SQLDialectID)?.PlatformKey?.toLowerCase()
-        : undefined;
-      sqlEntries.push({
-        sql: current.SQL,
-        dialect: baseDialectPlatform === 'postgresql' ? MT_POSTGRES_DIALECT : MT_DEFAULT_SQL_DIALECT,
-      });
-    }
-    for (const qSql of querySQLsByQueryID.Get(current.ID) ?? []) {
-      if (qSql.SQL) {
-        const variantPlatform = qSql.SQLDialectID
-          ? dialectsByID.Get(qSql.SQLDialectID)?.PlatformKey?.toLowerCase()
-          : undefined;
-        sqlEntries.push({
-          sql: qSql.SQL,
-          dialect: variantPlatform === 'postgresql' ? MT_POSTGRES_DIALECT : MT_DEFAULT_SQL_DIALECT,
-        });
-      }
-    }
-    for (const { sql, dialect } of sqlEntries) {
-      if (!sql.includes('{{')) continue;
-      const compAnalysis = QueryTemplate.Parse(sql, dialect).CompositionReferences();
-      if (!compAnalysis.Complete) {
-        throw new Error(
-          `[MultiTenancy] SecurityMode = 'Definer' query '${current.Name}' contains an unparsed template or composition tag and cannot execute in a tenant-scoped session.`
-        );
-      }
-      for (const ref of compAnalysis.Value) {
-        const match = MatchCompositionPath(ref.CategoryPath, ref.Name, allQueries);
-        if (match.Kind !== 'Exact' && match.Kind !== 'PartialPath') {
-          throw new Error(
-            `[MultiTenancy] SecurityMode = 'Definer' query '${current.Name}' composes unresolved or ambiguous query '${ref.FullPath}' and cannot execute in a tenant-scoped session.`
-          );
-        }
-        nextDeps.push(match.Target);
+    for (const p of queryParams) {
+      if (p.Name.trim().toLowerCase() === tenantKeyLower) {
+        matchedParamNames.add(p.Name);
       }
     }
 
+    const nextDeps = collectDirectComposedDependencies(current, indexes, visited, true);
     for (const depQuery of nextDeps) {
       if (visited.Has(depQuery.ID)) continue;
       visited.Add(depQuery.ID);
@@ -482,6 +489,46 @@ function validateDefinerTenantScopingGraph(
           `[MultiTenancy] SecurityMode = 'Definer' query '${current.Name}' cannot compose non-Definer query '${depQuery.Name}' in a tenant-scoped session.`
         );
       }
+      queue.push(depQuery);
+    }
+  }
+
+  return matchedParamNames;
+}
+
+/**
+ * Walks an Invoker query and all transitively composed dependencies (metadata + SQL composition
+ * tokens) to collect the exact declared casing of every parameter matching `tenantKeyLower`
+ * (whether `IsServerSet` or ordinary, required or optional). Stripping the caller's parameter
+ * case-insensitively and stamping every declared casing into `ServerParameters` ensures
+ * case-sensitive `QueryParameterProcessor` lookups always receive the authoritative tenant ID
+ * rather than throwing a missing-parameter error or dropping an optional tenant filter.
+ */
+function collectInvokerTenantParamNames(
+  rootQuery: MJQueryEntityExtended,
+  tenantKey: string,
+  tenantKeyLower: string
+): Set<string> {
+  const engine = QueryEngine.Instance;
+  const indexes = buildTenantCompositionIndexes();
+  const visited = new UUIDSet([rootQuery.ID]);
+  const queue: MJQueryEntityExtended[] = [rootQuery];
+  const matchedParamNames = new Set<string>([tenantKey]);
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const engineParams = engine?.GetQueryParameters(current.ID) ?? [];
+    const queryParams = engineParams.length > 0 ? engineParams : (current.QueryParameters ?? []);
+    for (const p of queryParams) {
+      if (p.Name.trim().toLowerCase() === tenantKeyLower) {
+        matchedParamNames.add(p.Name);
+      }
+    }
+
+    const nextDeps = collectDirectComposedDependencies(current, indexes, visited, false);
+    for (const depQuery of nextDeps) {
+      if (visited.Has(depQuery.ID)) continue;
+      visited.Add(depQuery.ID);
       queue.push(depQuery);
     }
   }
@@ -500,36 +547,37 @@ function validateDefinerTenantScopingGraph(
  *   or composed helpers from returning cross-tenant data.
  * - Strips any caller-supplied parameter matching `config.defaultTenantColumn` (case-insensitively)
  *   and stamps the verified `contextUser.TenantContext.TenantID` into `params.ServerParameters`
- *   under both `config.defaultTenantColumn` and each query's exact declared parameter casing so
+ *   under both `config.defaultTenantColumn` and every query's (and composed dependency's) exact
+ *   declared parameter casing — whether `IsServerSet` or ordinary, required or optional — so
  *   case-sensitive template/composition lookups always receive the authoritative tenant ID.
  */
 export function CreateTenantPreRunQueryHook(config: MultiTenancyConfig): PreRunQueryHook {
   return (params, contextUser) => {
     if (!contextUser?.TenantContext) return params;
-    if (isAdminUser(contextUser, config.adminRoles)) return params;
 
-    if (params.SQL) {
+    const isAdmin = isAdminUser(contextUser, config.adminRoles);
+    const targetQuery = resolveSavedQueryForMultiTenancy(params);
+    const isDefiner = targetQuery != null && querySecurityModeOf(targetQuery) === 'Definer';
+
+    // Admin users remain unrestricted on ad-hoc SQL and Invoker queries, but when carrying an
+    // active TenantContext on a Definer query they still receive stamped ServerParameters so
+    // non-Owner admins stay scoped to their active tenant and satisfy GenericDatabaseProvider's
+    // fail-closed Definer tenant-scoping precondition.
+    if (isAdmin && !isDefiner) return params;
+
+    if (!isAdmin && params.SQL) {
       throw new Error('[MultiTenancy] Ad-hoc SQL queries are not permitted for tenant-scoped sessions.');
     }
 
     const tenantKey = config.defaultTenantColumn;
     const tenantKeyLower = tenantKey.trim().toLowerCase();
 
-    const targetQuery = resolveSavedQueryForMultiTenancy(params);
     let serverParamKeys = new Set<string>([tenantKey]);
     if (targetQuery) {
-      if (querySecurityModeOf(targetQuery) === 'Definer') {
+      if (isDefiner) {
         serverParamKeys = validateDefinerTenantScopingGraph(targetQuery, tenantKey, tenantKeyLower);
       } else {
-        const engineParams = typeof QueryEngine.Instance?.GetQueryParameters === 'function'
-          ? QueryEngine.Instance.GetQueryParameters(targetQuery.ID)
-          : [];
-        const queryParams = engineParams.length > 0 ? engineParams : (targetQuery.QueryParameters ?? []);
-        for (const p of queryParams) {
-          if (p.Name.trim().toLowerCase() === tenantKeyLower && p.IsServerSet === true) {
-            serverParamKeys.add(p.Name);
-          }
-        }
+        serverParamKeys = collectInvokerTenantParamNames(targetQuery, tenantKey, tenantKeyLower);
       }
     }
 
@@ -544,9 +592,14 @@ export function CreateTenantPreRunQueryHook(config: MultiTenancyConfig): PreRunQ
       cleanedParams = filtered;
     }
 
-    const stampedServerParameters: Record<string, unknown> = {
-      ...(params.ServerParameters ?? {}),
-    };
+    const stampedServerParameters: Record<string, unknown> = {};
+    if (params.ServerParameters) {
+      for (const [key, value] of Object.entries(params.ServerParameters)) {
+        if (key.trim().toLowerCase() !== tenantKeyLower) {
+          stampedServerParameters[key] = value;
+        }
+      }
+    }
     for (const key of serverParamKeys) {
       stampedServerParameters[key] = contextUser.TenantContext.TenantID;
     }

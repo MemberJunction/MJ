@@ -9150,7 +9150,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 if (GenericDatabaseProvider.securityModeOf(entry.query) === 'Definer') {
                     // Definer queries NEVER silently fall back to Invoker validation: fail closed
                     // on any precondition, approval-fingerprint, or composition-parity failure.
-                    const definerRefusal = GenericDatabaseProvider.definerPreconditionRefusal(entry.query, user);
+                    const definerRefusal = GenericDatabaseProvider.definerPreconditionRefusal(entry.query, user, entry.item.params);
                     if (definerRefusal) {
                         this.logQueryRunRefusal(entry.query, user, { deniedEntities: [], unrecognizedRelationRefusal: definerRefusal });
                         definerRejectedIndices.add(entry.index);
@@ -9280,7 +9280,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         definition: QueryDefinitionSignature | undefined,
         user: UserInfo,
     ): { canRun: boolean; deniedEntities: string[]; renderError?: string } {
-        const definerRefusal = GenericDatabaseProvider.definerPreconditionRefusal(query, user);
+        const definerRefusal = GenericDatabaseProvider.definerPreconditionRefusal(query, user, item.params);
         if (definerRefusal) {
             this.logQueryRunRefusal(query, user, { deniedEntities: [], unrecognizedRelationRefusal: definerRefusal });
             return { canRun: false, deniedEntities: [] };
@@ -9333,7 +9333,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // synchronously — otherwise fall through to full execution where async validation runs.
             const definerCacheBlocked =
                 GenericDatabaseProvider.securityModeOf(query) === 'Definer' &&
-                !this.isDefinerQueryCacheAuthorizedSync(query, user);
+                !this.isDefinerQueryCacheAuthorizedSync(query, user, params);
             const run = user ? this.authorizeQueryRun(query, params.Parameters, user, false, params) : null;
             return {
                 resolvable: true,
@@ -9384,45 +9384,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * Uses QueryEngine as the single source of truth for query metadata.
      */
     protected resolveQuery(params: RunQueryParams): MJQueryEntityExtended | undefined {
-        const engine = QueryEngine.Instance;
-        if (engine && typeof engine.ResolveQuery === 'function') {
-            return engine.ResolveQuery(params);
-        }
-        const engineQueries = engine?.Queries;
-        if (!engineQueries || engineQueries.length === 0) return undefined;
-
-        if (params.QueryID) {
-            return engineQueries.find(q => UUIDsEqual(q.ID, params.QueryID));
-        }
-
-        if (params.QueryName) {
-            const lowerName = params.QueryName.trim().toLowerCase();
-            const matches = engineQueries.filter(q => q.Name.trim().toLowerCase() === lowerName);
-            if (matches.length === 0) return undefined;
-            if (matches.length === 1) return matches[0];
-
-            if (params.CategoryPath) {
-                const byPath = matches.find(
-                    q => q.CategoryPath.toLowerCase() === params.CategoryPath?.toLowerCase(),
-                );
-                if (byPath) return byPath;
-            }
-
-            if (params.CategoryID) {
-                const byId = matches.find(q => UUIDsEqual(q.CategoryID, params.CategoryID));
-                if (byId) return byId;
-
-                const resolvedCategoryId = this.resolveCategoryPath(params.CategoryPath ?? '');
-                if (resolvedCategoryId) {
-                    const byResolvedPath = matches.find(q => UUIDsEqual(q.CategoryID, resolvedCategoryId));
-                    if (byResolvedPath) return byResolvedPath;
-                }
-            }
-
-            return matches[0];
-        }
-
-        return undefined;
+        return QueryEngine.Instance?.ResolveQuery(params);
     }
 
     /**
@@ -9887,7 +9849,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return evaluation.Rows;
     }
 
-    protected ValidateQueryForExecution(query: MJQueryEntityExtended, contextUser?: UserInfo, requestedLabel: string = query.ID): void {
+    protected ValidateQueryForExecution(
+        query: MJQueryEntityExtended,
+        contextUser?: UserInfo,
+        requestedLabel: string = query.ID,
+        params?: Pick<RunQueryParams, 'ServerParameters'>,
+    ): void {
         const user = this.resolveQueryExecutionUser(contextUser);
         if (user) {
             if (GenericDatabaseProvider.isMagicLinkRestrictedArtifactQuery(query, user)) {
@@ -9909,12 +9876,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     throw new Error(this.queryRunRefusalMessage(requestedLabel));
                 }
             }
-            const definerRefusal = GenericDatabaseProvider.definerPreconditionRefusal(query, user);
+            const definerRefusal = GenericDatabaseProvider.definerPreconditionRefusal(query, user, params);
             if (definerRefusal) {
                 this.logQueryRunRefusal(query, user, { deniedEntities: [], unrecognizedRelationRefusal: definerRefusal });
                 throw new Error(this.queryRunRefusalMessage(requestedLabel));
             }
-            if (!GenericDatabaseProvider.isSystemOrOwnerUser(user) && !GenericDatabaseProvider.isAuthorizedDefinerQuery(query, user)) {
+            if (!GenericDatabaseProvider.isSystemOrOwnerUser(user) && !GenericDatabaseProvider.isAuthorizedDefinerQuery(query, user, params)) {
                 const protectedEntities = this.findPostRunViewProtectedEntitiesInQuery(query);
                 if (protectedEntities.length > 0) {
                     this.logQueryRunRefusal(query, user, { deniedEntities: protectedEntities });
@@ -10026,12 +9993,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         renderedSQL: string,
         contextUser?: UserInfo,
         requestedLabel: string = query.ID,
+        params?: Pick<RunQueryParams, 'ServerParameters'>,
     ): { NeedsColumnFiltering: boolean } {
         const user = this.resolveQueryExecutionUser(contextUser);
         if (!user) {
             return { NeedsColumnFiltering: false };
         }
-        const result = this.checkRenderedQuery(query, renderedSQL, user);
+        const result = this.checkRenderedQuery(query, renderedSQL, user, true, params);
         if (!result.canRun) {
             throw new Error(this.queryRunRefusalMessage(requestedLabel));
         }
@@ -10124,7 +10092,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * projection stars are read first ({@link projectionStarOffsets}), so a plain `*` can run with
      * its denied columns dropped instead of being refused.
      */
-    private checkRenderedQuery(query: MJQueryEntityExtended, renderedSQL: string, user: UserInfo, logRefusal = true): QueryRunCheckResult {
+    private checkRenderedQuery(
+        query: MJQueryEntityExtended,
+        renderedSQL: string,
+        user: UserInfo,
+        logRefusal = true,
+        params?: Pick<RunQueryParams, 'ServerParameters'>,
+    ): QueryRunCheckResult {
         // Decision A50 / Findings 771 & 809: unconditionally refuse dynamic SQL and any reference
         // to server-only blind-review tables for ALL non-system callers (including Owner & role-list queries).
         if (!WellKnownUserSource.Instance.IsSystemUser(user)) {
@@ -10148,7 +10122,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 return refusal;
             }
         }
-        const definerRefusal = GenericDatabaseProvider.definerPreconditionRefusal(query, user);
+        const definerRefusal = GenericDatabaseProvider.definerPreconditionRefusal(query, user, params);
         if (definerRefusal) {
             const refusal: QueryRunCheckResult = { canRun: false, deniedEntities: [], unrecognizedRelationRefusal: definerRefusal };
             if (logRefusal) {
@@ -10160,7 +10134,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         // entity OR references any relation unrecognized in entity metadata (including Approved queries,
         // role-list queries, and composed/templated queries) for non-Owner, non-system callers —
         // UNLESS the query is an Approved, role-gated Definer query (`SecurityMode = 'Definer'`).
-        if (!GenericDatabaseProvider.isSystemOrOwnerUser(user) && !GenericDatabaseProvider.isAuthorizedDefinerQuery(query, user)) {
+        if (!GenericDatabaseProvider.isSystemOrOwnerUser(user) && !GenericDatabaseProvider.isAuthorizedDefinerQuery(query, user, params)) {
             const protectedEntities = this.findPostRunViewProtectedEntitiesInQuery(query, renderedSQL);
             if (protectedEntities.length > 0) {
                 const refusal: QueryRunCheckResult = { canRun: false, deniedEntities: protectedEntities };
@@ -10334,7 +10308,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
             return refusal;
         }
-        const definerRefusal = GenericDatabaseProvider.definerPreconditionRefusal(query, user);
+        const definerRefusal = GenericDatabaseProvider.definerPreconditionRefusal(query, user, params);
         if (definerRefusal) {
             const refusal = { canRun: false, deniedEntities: [], unrecognizedRelationRefusal: definerRefusal };
             if (logRefusal) {
@@ -10342,7 +10316,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
             return refusal;
         }
-        const isDefiner = GenericDatabaseProvider.isAuthorizedDefinerQuery(query, user);
+        const isDefiner = GenericDatabaseProvider.isAuthorizedDefinerQuery(query, user, params);
         if (!GenericDatabaseProvider.isSystemOrOwnerUser(user) && !isDefiner) {
             const protectedEntities = this.findPostRunViewProtectedEntitiesInQuery(query);
             if (protectedEntities.length > 0) {
@@ -10422,7 +10396,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         } catch (e) {
             return { canRun: false, deniedEntities: [], renderError: e instanceof Error ? e.message : String(e) };
         }
-        return this.checkRenderedQuery(query, renderedSQL, user, logRefusal);
+        return this.checkRenderedQuery(query, renderedSQL, user, logRefusal, params);
     }
 
     /**
@@ -10459,14 +10433,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
-     * Safely reads `query.SecurityMode` (defaulting to `'Invoker'`) even on partial prototype-only
-     * query doubles whose `BaseEntity` field map was never initialized.
+     * Reads `query.SecurityMode`, normalizing anything other than `'Definer'` to `'Invoker'`.
      */
     private static securityModeOf(query: MJQueryEntityExtended): 'Invoker' | 'Definer' {
-        if (Object.prototype.hasOwnProperty.call(query, 'SecurityMode') || Array.isArray(query.Fields)) {
-            return query.SecurityMode === 'Definer' ? 'Definer' : 'Invoker';
-        }
-        return 'Invoker';
+        return query.SecurityMode === 'Definer' ? 'Definer' : 'Invoker';
     }
 
     /**
@@ -10476,9 +10446,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * - API-key row filters or acting context (`APIKeyRowFilters`, `APIKeyActingContext`)
      * - Support access scope, widget guest sessions, or magic-link scoped/anonymous sessions.
      *
-     * Note: `TenantContext` is intentionally NOT in this list because multi-tenant apps use
-     * `PreRunQuery` middleware (`MJTenantFilterMiddleware` / host middleware) to stamp
-     * `params.ServerParameters` onto approved, role-gated Definer analytics queries.
+     * Note: `TenantContext` is intentionally handled separately in {@link definerPreconditionRefusal},
+     * where non-Owner/non-system tenant sessions fail closed unless the query has `UsesTemplate = 1`
+     * and `params.ServerParameters` supplies non-empty values for its required `IsServerSet`
+     * parameter(s). That allows multi-tenant apps with a `PreRunQuery` hook (`MJTenantFilterMiddleware`
+     * or a host replacement) to run tenant-scoped Definer analytics while ensuring any host that
+     * replaced `mj:tenantFilter` without overriding `PreRunQuery` fails closed instead of returning
+     * unscoped rows.
      */
     private static isSessionConfinedForDefiner(user: UserInfo): boolean {
         if (
@@ -10523,7 +10497,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * returns a refusal reason string when a `'Definer'` query MUST fail closed (never silently
      * degrading to Invoker `roleListGrants`).
      */
-    private static definerPreconditionRefusal(query: MJQueryEntityExtended, user: UserInfo | undefined): string | null {
+    private static definerPreconditionRefusal(
+        query: MJQueryEntityExtended,
+        user: UserInfo | undefined,
+        params?: Pick<RunQueryParams, 'ServerParameters'>,
+    ): string | null {
         if (GenericDatabaseProvider.securityModeOf(query) !== 'Definer') {
             return null;
         }
@@ -10542,16 +10520,42 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (!query.UserHasRunPermissions(user)) {
             return `User '${user.Email}' does not hold a role permitted to execute SecurityMode = Definer query '${query.Name}'`;
         }
+        if (user.TenantContext && !GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
+            const serverParams = params?.ServerParameters;
+            const engineParams = QueryEngine.Instance?.GetQueryParameters(query.ID) ?? [];
+            const queryParams = engineParams.length > 0 ? engineParams : (query.QueryParameters ?? []);
+            const requiredServerParams = queryParams.filter(p => p.IsServerSet === true && p.IsRequired === true);
+            const hasNonEmptyServerValue = (name: string): boolean => {
+                if (!serverParams || !Object.prototype.hasOwnProperty.call(serverParams, name)) {
+                    return false;
+                }
+                const val = serverParams[name];
+                if (typeof val === 'string') {
+                    return val.trim().length > 0;
+                }
+                if (typeof val === 'number') {
+                    return Number.isFinite(val);
+                }
+                return typeof val === 'boolean';
+            };
+            if (!query.UsesTemplate || requiredServerParams.length === 0 || !requiredServerParams.every(p => hasNonEmptyServerValue(p.Name))) {
+                return `SecurityMode = Definer query '${query.Name}' cannot execute in a tenant-scoped session without UsesTemplate = 1 and non-empty params.ServerParameters for its required IsServerSet parameter(s)`;
+            }
+        }
         if (!UserCache.Instance.GetSystemUser()) {
             return 'SecurityMode = Definer queries require SystemUser to be available in UserCache';
         }
         return null;
     }
 
-    private static isAuthorizedDefinerQuery(query: MJQueryEntityExtended, user: UserInfo): boolean {
+    private static isAuthorizedDefinerQuery(
+        query: MJQueryEntityExtended,
+        user: UserInfo,
+        params?: Pick<RunQueryParams, 'ServerParameters'>,
+    ): boolean {
         return (
             GenericDatabaseProvider.securityModeOf(query) === 'Definer' &&
-            GenericDatabaseProvider.definerPreconditionRefusal(query, user) === null
+            GenericDatabaseProvider.definerPreconditionRefusal(query, user, params) === null
         );
     }
 
@@ -10569,8 +10573,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      *
      * Returns `false` on any uncertainty so the request falls through to full async validation.
      */
-    private isDefinerQueryCacheAuthorizedSync(query: MJQueryEntityExtended, user: UserInfo | undefined): boolean {
-        if (GenericDatabaseProvider.definerPreconditionRefusal(query, user) !== null) {
+    private isDefinerQueryCacheAuthorizedSync(
+        query: MJQueryEntityExtended,
+        user: UserInfo | undefined,
+        params?: Pick<RunQueryParams, 'ServerParameters'>,
+    ): boolean {
+        if (GenericDatabaseProvider.definerPreconditionRefusal(query, user, params) !== null) {
             return false;
         }
         const hasCurrentStoredFingerprint = (q: MJQueryEntityExtended): boolean =>
@@ -11282,7 +11290,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // precondition, stale approval fingerprint, Invoker composed dependency, or missing SystemUser.
             const isDefinerQuery = GenericDatabaseProvider.securityModeOf(query) === 'Definer';
             if (isDefinerQuery) {
-                const definerRefusal = GenericDatabaseProvider.definerPreconditionRefusal(query, effectiveContextUser);
+                const definerRefusal = GenericDatabaseProvider.definerPreconditionRefusal(query, effectiveContextUser, params);
                 if (definerRefusal) {
                     if (effectiveContextUser) {
                         this.logQueryRunRefusal(query, effectiveContextUser, { deniedEntities: [], unrecognizedRelationRefusal: definerRefusal });
@@ -11294,7 +11302,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 await this.ValidateQueryApprovalAsync(query, resolved.renderResult, effectiveContextUser);
             }
             // Authorize what will actually run, before any cache, materialized or external read.
-            const authorization = this.ValidateRenderedQueryForExecution(query, finalSQL, effectiveContextUser, requestedLabel);
+            const authorization = this.ValidateRenderedQueryForExecution(query, finalSQL, effectiveContextUser, requestedLabel, params);
             // A projection star over an entity the user is denied a field on: the run drops the denied
             // columns, chosen by the database's description of the statement. An external source's
             // statement cannot be described here, so such a run is refused.
@@ -11866,7 +11874,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             throw new Error(GenericDatabaseProvider.QueryUnavailableMessage(GenericDatabaseProvider.RequestedQueryLabel(params)));
         }
 
-        this.ValidateQueryForExecution(query, contextUser, GenericDatabaseProvider.RequestedQueryLabel(params));
+        this.ValidateQueryForExecution(query, contextUser, GenericDatabaseProvider.RequestedQueryLabel(params), params);
         return query;
     }
 

@@ -3389,11 +3389,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     GitHubMergePullRequestAction,
     GitHubReadRepositoryFileAction,
     GitHubSearchCodeAction,
-    GitHubSearchIssuesAndPRsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    GitHubSearchIssuesAndPRsAction,
     GitHubSubmitPullRequestReviewAction,
     GoogleCustomSearchAction,
     GraphQLQueryAction,
@@ -3596,7 +3596,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1584;
+export const CLASS_REGISTRATIONS_COUNT = 1585;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

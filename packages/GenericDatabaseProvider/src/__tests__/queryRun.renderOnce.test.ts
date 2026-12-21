@@ -106,7 +106,7 @@ function makeQuery(id: string, sql: string, options: { PermissionRoles?: string[
     const q = Object.create(MJQueryEntityExtended.prototype) as MJQueryEntityExtended;
     const permissions = (options.PermissionRoles ?? []).map(r => ({ QueryID: id, Role: `Role-${r}` }) as unknown as MJQueryPermissionEntity);
     const own: Record<string, unknown> = {
-        ID: id, Name: id, SQL: sql, Status: 'Approved', Reusable: false, UsesTemplate: false, CacheEnabled: false, AuditQueryRuns: false,
+        ID: id, Name: id, SQL: sql, Status: 'Approved', SecurityMode: 'Invoker', Reusable: false, UsesTemplate: false, CacheEnabled: false, AuditQueryRuns: false,
         ExternalDataSourceID: null, CategoryID: null, CategoryPath: '', IsApproved: true, CacheValidationSQL: options.CacheValidationSQL ?? null,
         QueryPermissions: permissions, QueryEntities: [], QueryDependencies: [], QueryParameters: [], QueryFields: [],
     };

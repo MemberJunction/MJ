@@ -1,8 +1,9 @@
 /**
- * D55 / Findings 62 and 70: before a direct edit of a query's dialect (`MJ: Query SQLs`) or
- * parameter (`MJ: Query Parameters`) rows is written, the parent query's approved definition must be
- * on record. A parent that is `Approved` with no fingerprint has its stored, pre-edit definition
- * recorded first (marked as recorded after the approval), so the edit leaves it `Stale`.
+ * D55 / Findings 62 and 70: before a direct edit of a query's dialect (`MJ: Query SQLs`),
+ * parameter (`MJ: Query Parameters`), or permission (`MJ: Query Permissions`) rows is written, the
+ * parent query's approved definition must be on record. A parent that is `Approved` with no
+ * fingerprint has its stored, pre-edit definition recorded first (marked as recorded after the
+ * approval), so the edit leaves it `Stale`.
  *
  * Every branch that cannot tell, or cannot record, says so: {@link ParentFingerprintRecording}
  * reports `Needed` with `Done` false, and the child save or delete refuses. Nothing here returns
@@ -51,7 +52,7 @@ export function QueryChildEditRefusal(recording: ParentFingerprintRecording): Er
         return new Error(recording.DirectRefusal);
     }
     return new Error(
-        `This change to a query's dialect or parameter rows was refused and nothing was written: the parent query is ` +
+        `This change to a query's dialect, parameter, or permission rows was refused and nothing was written: the parent query is ` +
         `Approved with no fingerprint on record, and its approved definition could not be recorded before the change ` +
         `(${recording.Reason ?? 'unknown reason'}). Writing it anyway would make the edited query look approved.`,
     );

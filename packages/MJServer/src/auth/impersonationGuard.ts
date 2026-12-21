@@ -2123,27 +2123,7 @@ export const ImpersonationPreRunQueryHook: PreRunQueryHook = (
         );
     }
     const engine = QueryEngine.Instance;
-    let matched = engine && typeof engine.ResolveQuery === 'function'
-        ? engine.ResolveQuery(params)
-        : undefined;
-    if (!matched && engine && typeof engine.ResolveQuery !== 'function') {
-        const queries = engine.Queries ?? [];
-        if (params.QueryID) {
-            matched = queries.find(q => UUIDsEqual(q.ID, params.QueryID));
-        } else if (params.QueryName) {
-            const lowerName = params.QueryName.trim().toLowerCase();
-            const matches = queries.filter(q => q.Name.trim().toLowerCase() === lowerName);
-            if (matches.length === 1) {
-                matched = matches[0];
-            } else if (matches.length > 1) {
-                const lowerPath = params.CategoryPath?.trim().toLowerCase();
-                matched =
-                    (lowerPath ? matches.find(q => (q.CategoryPath ?? q.Category ?? '').trim().toLowerCase() === lowerPath) : undefined) ??
-                    (params.CategoryID ? matches.find(q => UUIDsEqual(q.CategoryID, params.CategoryID)) : undefined) ??
-                    matches[0];
-            }
-        }
-    }
+    const matched = engine?.ResolveQuery(params);
 
     if (matched) {
         const effectiveProvider = provider ?? contextUser?.OwningProvider;

@@ -302,4 +302,97 @@ describe('ProviderBase PreRunQuery and PostRunQuery data hooks', () => {
         expect(provider.InternalSpecCalls).toHaveLength(1);
         expect(res.Results).toEqual([{ Injected: 'yes', SpecHooked: true }]);
     });
+
+    it('still runs PreRunQuery and PostRunQuery when the same RunQueryParams object is reused across calls', async () => {
+        let preCalls = 0;
+        let postCalls = 0;
+        RegisterDataHook('PreRunQuery', (params, user) => {
+            preCalls++;
+            return {
+                ...params,
+                ServerParameters: { TenantID: `tenant-for-${user?.ID ?? 'none'}` },
+            };
+        });
+        RegisterDataHook('PostRunQuery', (_params, result, user) => {
+            postCalls++;
+            return {
+                ...result,
+                Results: result.Results.map(r => ({ ...(r as Record<string, unknown>), SeenBy: user?.ID })),
+            };
+        });
+
+        // Caller reuses the exact same RunQueryParams object across two calls for different users
+        const sharedParams: RunQueryParams = { QueryID: 'q-reused' };
+        const userA = makeUser('user-A');
+        const userB = makeUser('user-B');
+
+        const first = await provider.RunQuery(sharedParams, userA);
+        const second = await provider.RunQuery(sharedParams, userB);
+
+        expect(preCalls).toBe(2);
+        expect(postCalls).toBe(2);
+        expect(first.Results).toEqual([{ Tenant: 'tenant-for-user-A', Value: 42, SeenBy: 'user-A' }]);
+        expect(second.Results).toEqual([{ Tenant: 'tenant-for-user-B', Value: 42, SeenBy: 'user-B' }]);
+        // Caller's object must not be mutated or marked as already-hooked
+        expect(sharedParams.ServerParameters).toBeUndefined();
+        const isHooked = (provider as unknown as {
+            IsPreRunQueryHookApplied: (p: RunQueryParams) => boolean;
+            RunPreRunQueryHooks: (p: RunQueryParams, u?: UserInfo) => Promise<RunQueryParams>;
+        });
+        expect(isHooked.IsPreRunQueryHookApplied(sharedParams)).toBe(false);
+
+        // Even if a returned hooked object is passed to IsPreRunQueryHookApplied twice, the mark is one-shot
+        const hookedOnce = await isHooked.RunPreRunQueryHooks(sharedParams, userA);
+        expect(hookedOnce).not.toBe(sharedParams);
+        expect(isHooked.IsPreRunQueryHookApplied(sharedParams)).toBe(false);
+        expect(isHooked.IsPreRunQueryHookApplied(hookedOnce)).toBe(true);
+        expect(isHooked.IsPreRunQueryHookApplied(hookedOnce)).toBe(false);
+    });
+
+    it('turns a throwing PreRunQuery hook into a per-item failure in RunQueries without aborting sibling items', async () => {
+        const postSeenIds: string[] = [];
+        RegisterDataHook('PreRunQuery', (params) => {
+            if (params.SQL) {
+                throw new Error('Ad-hoc SQL refused by hook');
+            }
+            return { ...params, ServerParameters: { TenantID: 'org-99' } };
+        });
+        RegisterDataHook('PostRunQuery', (params, result) => {
+            postSeenIds.push(params.QueryID ?? '');
+            return {
+                ...result,
+                Results: result.Results.map(r => ({ ...(r as Record<string, unknown>), Hooked: true })),
+            };
+        });
+
+        const user = makeUser('u-batch-err');
+        const mixed = await provider.RunQueries(
+            [
+                { QueryID: 'q-ok-0' },
+                { QueryID: 'q-bad-1', QueryName: 'AdHoc', SQL: 'SELECT 1' },
+                { QueryID: 'q-ok-2' },
+            ],
+            user,
+        );
+
+        expect(mixed).toHaveLength(3);
+        expect(mixed[0].Success).toBe(true);
+        expect(mixed[0].Results).toEqual([{ Tenant: 'org-99', Value: 42, Hooked: true }]);
+        expect(mixed[1].Success).toBe(false);
+        expect(mixed[1].QueryID).toBe('q-bad-1');
+        expect(mixed[1].QueryName).toBe('AdHoc');
+        expect(mixed[1].ErrorMessage).toBe('Ad-hoc SQL refused by hook');
+        expect(mixed[1].Results).toEqual([]);
+        expect(mixed[2].Success).toBe(true);
+        expect(mixed[2].Results).toEqual([{ Tenant: 'org-99', Value: 42, Hooked: true }]);
+        expect(provider.InternalCalls.map(p => p.QueryID)).toEqual(['q-ok-0', 'q-ok-2']);
+        expect(postSeenIds).toEqual(['q-ok-0', 'q-ok-2']);
+
+        // When every item is refused, InternalRunQueries is never called
+        provider.InternalCalls.length = 0;
+        const allRefused = await provider.RunQueries([{ SQL: 'SELECT 1' }, { SQL: 'SELECT 2' }], user);
+        expect(allRefused).toHaveLength(2);
+        expect(allRefused.every(r => !r.Success && r.ErrorMessage === 'Ad-hoc SQL refused by hook')).toBe(true);
+        expect(provider.InternalCalls).toHaveLength(0);
+    });
 });

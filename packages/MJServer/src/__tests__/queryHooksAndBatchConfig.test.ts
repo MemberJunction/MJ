@@ -7,12 +7,15 @@ vi.hoisted(() => {
     process.env.DB_PASSWORD = process.env.DB_PASSWORD || 'test_pass';
 });
 
-import type { RunQueryParams, RunQueryResult, UserInfo } from '@memberjunction/core';
+import { ClearAllDataHooks, GetDataHooks, type RunQueryParams, type RunQueryResult, type UserInfo } from '@memberjunction/core';
 import { QueryEngine } from '@memberjunction/core-entities';
-import { BaseServerMiddleware } from '../middleware/BaseServerMiddleware';
-import { DatabaseSettingsInfoSchema, DEFAULT_SERVER_CONFIG, type MultiTenancyConfig } from '../config';
+import { GenericDatabaseProvider, RenderPipeline } from '@memberjunction/generic-database-provider';
+import { GetGlobalObjectStore } from '@memberjunction/global';
+import { BaseServerMiddleware, RegisterMiddlewareDataHooks } from '../middleware/BaseServerMiddleware';
+import { MJTenantFilterMiddleware } from '../middleware/MJTenantFilterMiddleware';
+import { configInfo, DatabaseSettingsInfoSchema, DEFAULT_SERVER_CONFIG, type MultiTenancyConfig } from '../config';
 import { CreateTenantPreRunQueryHook } from '../multiTenancy/index';
-import { ImpersonationPreRunQueryHook, RunWithImpersonationSession } from '../auth/impersonationGuard';
+import { EnsureImpersonationDataHooksRegistered, ImpersonationPreRunQueryHook, RunWithImpersonationSession } from '../auth/impersonationGuard';
 
 class MinimalMiddleware extends BaseServerMiddleware {
     public get Name(): string {
@@ -103,6 +106,7 @@ describe('MJServer PreRunQuery/PostRunQuery middleware defaults and batch query 
     });
 
     afterEach(() => {
+        ClearAllDataHooks();
         vi.restoreAllMocks();
         delete process.env.MJ_ENABLE_USER_IMPERSONATION;
     });
@@ -314,5 +318,318 @@ describe('MJServer PreRunQuery/PostRunQuery middleware defaults and batch query 
             expect(() => ImpersonationPreRunQueryHook({ QueryID: outerComposingForbidden.ID }, freshCacheUser, providerStub)).toThrow('restricted entity');
             expect(() => ImpersonationPreRunQueryHook({ SQL: 'SELECT 1' }, freshCacheUser, providerStub)).toThrow('Ad-hoc SQL');
         });
+    });
+
+    it('CreateTenantPreRunQueryHook stamps differently-cased non-server-set required, optional, and composed Invoker parameters so real QueryParameterProcessor never fails or drops tenant filter', () => {
+        const mtConfig: MultiTenancyConfig = {
+            enabled: true,
+            defaultTenantColumn: 'OrganizationID',
+            contextSource: 'header',
+            tenantHeader: 'x-tenant-id',
+            scopingStrategy: 'denylist',
+            scopedEntities: [],
+            autoExcludeCoreEntities: true,
+            entityColumnMappings: {},
+            adminRoles: ['Administrator'],
+            writeProtection: 'strict',
+        };
+        const hook = CreateTenantPreRunQueryHook(mtConfig);
+        const tenantUser = {
+            ID: 'u-tenant-invoker',
+            Email: 'member@tenant.example',
+            UserRoles: [{ Role: 'UI' }],
+            TenantContext: { TenantID: 'ORG-REAL', Source: 'header' },
+        } as unknown as UserInfo;
+
+        const requiredCamelInvoker = {
+            ID: 'Q-INV-REQ-CAMEL',
+            Name: 'OrdersByRequiredCamel',
+            CategoryPath: 'Reports',
+            SQL: 'SELECT * FROM Orders WHERE OrganizationID = {{ organizationId | sqlString }}',
+            SecurityMode: 'Invoker',
+            UsesTemplate: true,
+            Status: 'Approved',
+            QueryParameters: [{ Name: 'organizationId', Type: 'string', IsRequired: true, IsServerSet: false, ValidationFilters: null }],
+            GetPlatformSQL: () => 'SELECT * FROM Orders WHERE OrganizationID = {{ organizationId | sqlString }}',
+        };
+        const optionalCamelInvoker = {
+            ID: 'Q-INV-OPT-CAMEL',
+            Name: 'OrdersByOptionalCamel',
+            CategoryPath: 'Reports',
+            SQL: 'SELECT * FROM Orders{% if organizationId %} WHERE OrganizationID = {{ organizationId | sqlString }}{% endif %}',
+            SecurityMode: 'Invoker',
+            UsesTemplate: true,
+            Reusable: true,
+            IsApproved: true,
+            Status: 'Approved',
+            QueryParameters: [{ Name: 'organizationId', Type: 'string', IsRequired: false, IsServerSet: false, ValidationFilters: null }],
+            GetPlatformSQL: () => 'SELECT * FROM Orders{% if organizationId %} WHERE OrganizationID = {{ organizationId | sqlString }}{% endif %}',
+            UserCanRun: () => ({ canRun: true, deniedEntities: [] }),
+        };
+        const serverSetCamelInvoker = {
+            ID: 'Q-INV-SERVERSET-CAMEL',
+            Name: 'OrdersByServerSetCamel',
+            CategoryPath: 'Reports',
+            SQL: 'SELECT * FROM Orders WHERE OrganizationID = {{ organizationId | sqlString }}',
+            SecurityMode: 'Invoker',
+            UsesTemplate: true,
+            Reusable: true,
+            IsApproved: true,
+            Status: 'Approved',
+            QueryParameters: [{ Name: 'organizationId', Type: 'string', IsRequired: true, IsServerSet: true, ValidationFilters: null }],
+            GetPlatformSQL: () => 'SELECT * FROM Orders WHERE OrganizationID = {{ organizationId | sqlString }}',
+            UserCanRun: () => ({ canRun: true, deniedEntities: [] }),
+        };
+        const composedOuterPassThrough = {
+            ID: 'Q-INV-COMPOSED-PASSTHROUGH',
+            Name: 'OuterOrdersPassThrough',
+            CategoryPath: 'Reports',
+            SQL: 'SELECT * FROM {{query:"Reports/OrdersByOptionalCamel(organizationId=organizationId)"}}',
+            SecurityMode: 'Invoker',
+            UsesTemplate: true,
+            Status: 'Approved',
+            QueryParameters: [],
+            GetPlatformSQL: () => 'SELECT * FROM {{query:"Reports/OrdersByOptionalCamel(organizationId=organizationId)"}}',
+        };
+        const composedOuterServerSet = {
+            ID: 'Q-INV-COMPOSED-SERVERSET',
+            Name: 'OuterOrdersServerSet',
+            CategoryPath: 'Reports',
+            SQL: 'SELECT * FROM {{query:"Reports/OrdersByServerSetCamel"}}',
+            SecurityMode: 'Invoker',
+            UsesTemplate: false,
+            Status: 'Approved',
+            QueryParameters: [],
+            GetPlatformSQL: () => 'SELECT * FROM {{query:"Reports/OrdersByServerSetCamel"}}',
+        };
+        const definerAdminTenant = {
+            ID: 'Q-DEF-ADMIN-TENANT',
+            Name: 'DefinerAdminTenant',
+            CategoryPath: 'Reports',
+            SQL: 'SELECT * FROM Orders WHERE OrganizationID = {{ organizationId | sqlString }}',
+            SecurityMode: 'Definer',
+            UsesTemplate: true,
+            Status: 'Approved',
+            QueryParameters: [{ Name: 'organizationId', Type: 'string', IsRequired: true, IsServerSet: true, ValidationFilters: null }],
+            GetPlatformSQL: () => 'SELECT * FROM Orders WHERE OrganizationID = {{ organizationId | sqlString }}',
+        };
+        const allQueries = [
+            requiredCamelInvoker,
+            optionalCamelInvoker,
+            serverSetCamelInvoker,
+            composedOuterPassThrough,
+            composedOuterServerSet,
+            definerAdminTenant,
+        ];
+        vi.spyOn(QueryEngine, 'Instance', 'get').mockReturnValue({
+            Queries: allQueries,
+            QuerySQLs: [],
+            SQLDialects: [],
+            Dependencies: [],
+            GetQueryParameters: (id: string) => allQueries.find(q => q.ID === id)?.QueryParameters ?? [],
+            ResolveQuery: QueryEngine.prototype.ResolveQuery,
+        } as unknown as QueryEngine);
+
+        // 1. Required non-server-set differently-cased parameter (`organizationId`): caller's spoofed value
+        // is stripped, session tenant ID is stamped under exact declared casing, and real RenderPipeline/QueryParameterProcessor succeeds
+        const scopedReq = hook(
+            { QueryID: requiredCamelInvoker.ID, Parameters: { organizationId: 'ORG-SPOOFED' } },
+            tenantUser,
+        ) as RunQueryParams;
+        expect(scopedReq.Parameters).toEqual({});
+        expect(scopedReq.ServerParameters).toEqual({ OrganizationID: 'ORG-REAL', organizationId: 'ORG-REAL' });
+        const renderedReq = RenderPipeline.Run(requiredCamelInvoker.SQL, {
+            Platform: 'sqlserver',
+            QueryID: requiredCamelInvoker.ID,
+            QueryName: requiredCamelInvoker.Name,
+            ContextUser: tenantUser,
+            Parameters: scopedReq.Parameters,
+            ServerParameters: scopedReq.ServerParameters,
+            UsesTemplate: true,
+            QueryInfo: {
+                SQL: requiredCamelInvoker.SQL,
+                UsesTemplate: true,
+                Parameters: requiredCamelInvoker.QueryParameters,
+            },
+            SkipRelationAllowList: true,
+        });
+        expect(renderedReq.FinalSQL).toBe("SELECT * FROM Orders WHERE OrganizationID = 'ORG-REAL'");
+
+        // 2. Optional non-server-set differently-cased parameter (`organizationId`): tenant filter MUST NOT be stripped
+        const scopedOpt = hook(
+            { QueryID: optionalCamelInvoker.ID, Parameters: { organizationId: 'ORG-SPOOFED' } },
+            tenantUser,
+        ) as RunQueryParams;
+        expect(scopedOpt.Parameters).toEqual({});
+        expect(scopedOpt.ServerParameters).toEqual({ OrganizationID: 'ORG-REAL', organizationId: 'ORG-REAL' });
+        const renderedOpt = RenderPipeline.Run(optionalCamelInvoker.SQL, {
+            Platform: 'sqlserver',
+            QueryID: optionalCamelInvoker.ID,
+            QueryName: optionalCamelInvoker.Name,
+            ContextUser: tenantUser,
+            Parameters: scopedOpt.Parameters,
+            ServerParameters: scopedOpt.ServerParameters,
+            UsesTemplate: true,
+            QueryInfo: {
+                SQL: optionalCamelInvoker.SQL,
+                UsesTemplate: true,
+                Parameters: optionalCamelInvoker.QueryParameters,
+            },
+            SkipRelationAllowList: true,
+        });
+        expect(renderedOpt.FinalSQL).toBe("SELECT * FROM Orders WHERE OrganizationID = 'ORG-REAL'");
+
+        // 3a. Composed Invoker query passing differently-cased non-server-set `organizationId` through:
+        // hook walks composed dependency and stamps `organizationId` so pass-through renders the tenant filter
+        const scopedPassThrough = hook(
+            { QueryID: composedOuterPassThrough.ID, Parameters: { organizationId: 'ORG-SPOOFED' } },
+            tenantUser,
+        ) as RunQueryParams;
+        expect(scopedPassThrough.Parameters).toEqual({});
+        expect(scopedPassThrough.ServerParameters).toEqual({ OrganizationID: 'ORG-REAL', organizationId: 'ORG-REAL' });
+        const renderedPassThrough = RenderPipeline.Run(composedOuterPassThrough.SQL, {
+            Platform: 'sqlserver',
+            QueryID: composedOuterPassThrough.ID,
+            QueryName: composedOuterPassThrough.Name,
+            ContextUser: tenantUser,
+            Parameters: scopedPassThrough.Parameters,
+            ServerParameters: scopedPassThrough.ServerParameters,
+            UsesTemplate: true,
+            QueryInfo: {
+                SQL: composedOuterPassThrough.SQL,
+                UsesTemplate: true,
+                Parameters: composedOuterPassThrough.QueryParameters,
+            },
+            SkipRelationAllowList: true,
+        });
+        expect(renderedPassThrough.FinalSQL).toContain("WHERE OrganizationID = 'ORG-REAL'");
+
+        // 3b. Composed Invoker query referencing a child with a differently-cased `IsServerSet` parameter
+        // (no explicit argument on the outer composition tag): hook walks dependency and stamps `organizationId`
+        const scopedCompServerSet = hook(
+            { QueryID: composedOuterServerSet.ID },
+            tenantUser,
+        ) as RunQueryParams;
+        expect(scopedCompServerSet.ServerParameters).toEqual({ OrganizationID: 'ORG-REAL', organizationId: 'ORG-REAL' });
+        const renderedCompServerSet = RenderPipeline.Run(composedOuterServerSet.SQL, {
+            Platform: 'sqlserver',
+            QueryID: composedOuterServerSet.ID,
+            QueryName: composedOuterServerSet.Name,
+            ContextUser: tenantUser,
+            Parameters: scopedCompServerSet.Parameters,
+            ServerParameters: scopedCompServerSet.ServerParameters,
+            UsesTemplate: false,
+            QueryInfo: {
+                SQL: composedOuterServerSet.SQL,
+                UsesTemplate: false,
+                Parameters: composedOuterServerSet.QueryParameters,
+            },
+            SkipRelationAllowList: true,
+        });
+        expect(renderedCompServerSet.FinalSQL).toContain("WHERE OrganizationID = 'ORG-REAL'");
+
+        // 4. Non-Owner adminRoles user carrying TenantContext on a Definer query still receives stamped
+        // ServerParameters (preventing lockout by GenericDatabaseProvider's TenantContext Definer guard)
+        // while staying unrestricted on Invoker queries and ad-hoc SQL
+        const adminTenantUser = {
+            ID: 'u-admin-tenant',
+            Email: 'admin@tenant.example',
+            Type: 'User',
+            UserRoles: [{ Role: 'Administrator' }],
+            TenantContext: { TenantID: 'ORG-ADMIN', Source: 'header' },
+        } as unknown as UserInfo;
+
+        const adminDefinerParams = hook(
+            {
+                QueryID: definerAdminTenant.ID,
+                Parameters: { organizationId: 'ORG-SPOOFED' },
+                ServerParameters: { ORGANIZATIONID: 'ORG-STALE' },
+            },
+            adminTenantUser,
+        ) as RunQueryParams;
+        expect(adminDefinerParams.Parameters).toEqual({});
+        expect(adminDefinerParams.ServerParameters).toEqual({ OrganizationID: 'ORG-ADMIN', organizationId: 'ORG-ADMIN' });
+        // Ad-hoc SQL remains allowed for adminRoles
+        const adminAdHoc = hook({ SQL: 'SELECT 1' }, adminTenantUser) as RunQueryParams;
+        expect(adminAdHoc.SQL).toBe('SELECT 1');
+    });
+
+    it('RegisterMiddlewareDataHooks registers PreRunQuery/PostRunQuery only when overridden, and EnsureImpersonationDataHooksRegistered wires impersonation PreRunQuery + Definer confinement', () => {
+        ClearAllDataHooks();
+
+        // 1. MinimalMiddleware inherits pass-through defaults: must register 0 query hooks
+        RegisterMiddlewareDataHooks(new MinimalMiddleware());
+        expect(GetDataHooks('PreRunView')).toHaveLength(1);
+        expect(GetDataHooks('PostRunView')).toHaveLength(1);
+        expect(GetDataHooks('PreSave')).toHaveLength(1);
+        expect(GetDataHooks('PreRunQuery')).toHaveLength(0);
+        expect(GetDataHooks('PostRunQuery')).toHaveLength(0);
+
+        // 2. MJTenantFilterMiddleware overrides PreRunQuery (not PostRunQuery): must register PreRunQuery only
+        ClearAllDataHooks();
+        const prevMT = configInfo.multiTenancy;
+        configInfo.multiTenancy = {
+            enabled: true,
+            defaultTenantColumn: 'OrganizationID',
+            contextSource: 'header',
+            tenantHeader: 'x-tenant-id',
+            scopingStrategy: 'denylist',
+            scopedEntities: [],
+            autoExcludeCoreEntities: true,
+            entityColumnMappings: {},
+            adminRoles: ['Administrator'],
+            writeProtection: 'strict',
+        };
+        try {
+            RegisterMiddlewareDataHooks(new MJTenantFilterMiddleware());
+            const preHooks = GetDataHooks('PreRunQuery');
+            expect(preHooks).toHaveLength(1);
+            expect(GetDataHooks('PostRunQuery')).toHaveLength(0);
+
+            const tenantUser = {
+                ID: 'u-mt-wire',
+                Email: 'member@tenant.example',
+                UserRoles: [{ Role: 'UI' }],
+                TenantContext: { TenantID: 'ORG-WIRE', Source: 'header' },
+            } as unknown as UserInfo;
+            expect(() => preHooks[0]({ SQL: 'SELECT 1' }, tenantUser)).toThrow('Ad-hoc SQL');
+        } finally {
+            configInfo.multiTenancy = prevMT;
+        }
+
+        // 3. A middleware overriding PostRunQuery registers PostRunQuery (and not PreRunQuery)
+        ClearAllDataHooks();
+        class PostOnlyMiddleware extends BaseServerMiddleware {
+            public get Name(): string { return 'PostOnlyMiddleware'; }
+            public override PostRunQuery(_params: RunQueryParams, results: RunQueryResult): RunQueryResult {
+                return results;
+            }
+        }
+        RegisterMiddlewareDataHooks(new PostOnlyMiddleware());
+        expect(GetDataHooks('PreRunQuery')).toHaveLength(0);
+        expect(GetDataHooks('PostRunQuery')).toHaveLength(1);
+
+        // 4. EnsureImpersonationDataHooksRegistered wires ImpersonationPreRunQueryHook and registers Definer confinement check
+        ClearAllDataHooks();
+        const store = GetGlobalObjectStore();
+        const regKey = '___MJServer___ImpersonationDataHooksRegistered';
+        const prevRegistered = store?.[regKey];
+        if (store) {
+            delete store[regKey];
+        }
+        const confinementSpy = vi.spyOn(GenericDatabaseProvider, 'RegisterDefinerConfinementCheck');
+        try {
+            EnsureImpersonationDataHooksRegistered();
+            expect(GetDataHooks('PreRunQuery')).toContain(ImpersonationPreRunQueryHook);
+            expect(confinementSpy).toHaveBeenCalledOnce();
+            // Idempotent on second call
+            EnsureImpersonationDataHooksRegistered();
+            expect(GetDataHooks('PreRunQuery').filter(h => h === ImpersonationPreRunQueryHook)).toHaveLength(1);
+        } finally {
+            if (store) {
+                if (prevRegistered === undefined) delete store[regKey];
+                else store[regKey] = prevRegistered;
+            }
+        }
     });
 });

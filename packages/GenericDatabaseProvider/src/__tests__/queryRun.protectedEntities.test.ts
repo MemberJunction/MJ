@@ -117,6 +117,7 @@ function makeQuery(
         Name: name,
         SQL: sql,
         Status: status,
+        SecurityMode: 'Invoker',
         Reusable: false,
         UsesTemplate: false,
         CacheEnabled: false,

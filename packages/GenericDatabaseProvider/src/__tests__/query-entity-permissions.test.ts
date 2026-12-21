@@ -216,6 +216,7 @@ describe('Query Entity Permission Validation', () => {
         provider = new TestPermissionProvider();
         vi.spyOn(QueryEngine, 'Instance', 'get').mockReturnValue({
             Queries: [],
+            ResolveQuery: QueryEngine.prototype.ResolveQuery,
         } as unknown as QueryEngine);
     });
 
