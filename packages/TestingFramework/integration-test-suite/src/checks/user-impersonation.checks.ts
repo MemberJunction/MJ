@@ -55,6 +55,7 @@ import {
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { GetAPIKeyEngine } from '@memberjunction/api-keys';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import {
     CreateImpersonationHttpGuardMiddleware,
     EnsureImpersonationDataHooksRegistered,
@@ -358,8 +359,11 @@ async function withImpersonationFixture(
         });
         fixtureUserIds = [actor.ID, target.ID, ungrantedCaller.ID, protectedAdmin.ID, ownerTarget.ID, peerImpersonator.ID];
 
-        // Refresh provider metadata so the newly inserted Role & AuthorizationRole are visible to EvaluateUserImpersonationAuthorization
+        // Refresh provider metadata AND UserCache so newly inserted Role, AuthorizationRole, and fixture
+        // users (with their freshly assigned roles) are immediately visible to EvaluateUserImpersonationAuthorization
+        // and ValidateImpersonationWebSocketSubscribe live actor verification on both SQL Server and PostgreSQL.
         await dbProvider.Refresh();
+        await UserCache.Instance.Refresh(dbProvider);
 
         const fx: ImpersonationFixture = {
             runTag,
@@ -506,9 +510,9 @@ export const UserImpersonationChecks: NamedCheck[] = [
 
                     // Write attempt refused at DataHook + Apollo GraphQL layer (even on MJ: Dashboards where UI holds full CRUD)
                     const fakeWrite = await dbProvider.GetEntityObject('MJ: Dashboards', sessionTarget);
-                    const saveVerdict = ImpersonationPreSaveHook(fakeWrite, sessionTarget);
+                    const saveVerdict = await ImpersonationPreSaveHook(fakeWrite, sessionTarget);
                     Assert(typeof saveVerdict === 'string', 'BaseEntity Save must be refused in ViewAs mode');
-                    const deleteVerdict = ImpersonationPreDeleteHook(fakeWrite, sessionTarget);
+                    const deleteVerdict = await ImpersonationPreDeleteHook(fakeWrite, sessionTarget);
                     Assert(typeof deleteVerdict === 'string', 'BaseEntity Delete must be refused in ViewAs mode');
 
                     const gqlErrors = await ValidateImpersonationWebSocketSubscribe(
@@ -882,8 +886,8 @@ export const UserImpersonationChecks: NamedCheck[] = [
                     );
                     Assert(readRes.Success, `Normal RunView must succeed with feature=${flagState}: ${readRes.ErrorMessage}`);
                     const probeEntity = await dbProvider.GetEntityObject('MJ: Dashboards', fx.target);
-                    AssertEqual(ImpersonationPreSaveHook(probeEntity, fx.target), true, `Normal PreSaveHook must pass with feature=${flagState}`);
-                    AssertEqual(ImpersonationPreDeleteHook(probeEntity, fx.target), true, `Normal PreDeleteHook must pass with feature=${flagState}`);
+                    AssertEqual(await ImpersonationPreSaveHook(probeEntity, fx.target), true, `Normal PreSaveHook must pass with feature=${flagState}`);
+                    AssertEqual(await ImpersonationPreDeleteHook(probeEntity, fx.target), true, `Normal PreDeleteHook must pass with feature=${flagState}`);
                 }
             });
         },
