@@ -40,7 +40,7 @@
     "dotenv": "^17.2.4",
     "exceljs": "^4.4.0",
     "lodash": "^4.18.1",
-    "mammoth": "^1.8.0",
+    "mammoth": "^1.12.3",
     "pdfjs-dist": "^4.10.38",
     "rxjs": "^7.8.2",
     "safe-regex": "^2.1.1",
