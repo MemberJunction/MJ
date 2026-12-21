@@ -35,10 +35,10 @@ describe('SubstrateActorJwtVerifier', () => {
         });
 
         const verifier = new SubstrateActorJwtVerifier({
-            issuer: 'https://ate-idp.ate-system.svc',
-            audience: 'https://mj-mcp.internal',
-            jwksUri: 'https://ate-idp.ate-system.svc/.well-known/jwks.json',
-            fetchImpl: async () => new Response(JSON.stringify(jwks), { status: 200 }),
+            Issuer: 'https://ate-idp.ate-system.svc',
+            Audience: 'https://mj-mcp.internal',
+            JwksUri: 'https://ate-idp.ate-system.svc/.well-known/jwks.json',
+            FetchImpl: async () => new Response(JSON.stringify(jwks), { status: 200 }),
         });
 
         const result = await verifier.Verify(
@@ -47,11 +47,11 @@ describe('SubstrateActorJwtVerifier', () => {
             now,
         );
 
-        expect(result.valid).toBe(true);
-        if (result.valid) {
-            expect(result.atespace).toBe('mj-default');
-            expect(result.actorName).toBe('run-123');
-            expect(result.run.RunId).toBe('123');
+        expect(result.Valid).toBe(true);
+        if (result.Valid) {
+            expect(result.Atespace).toBe('mj-default');
+            expect(result.ActorName).toBe('run-123');
+            expect(result.Run.RunId).toBe('123');
         }
     });
 
@@ -66,10 +66,10 @@ describe('SubstrateActorJwtVerifier', () => {
         });
 
         const verifier = new SubstrateActorJwtVerifier({
-            issuer: 'https://ate-idp.ate-system.svc',
-            audience: 'https://mj-mcp.internal',
-            jwksUri: 'https://ate-idp.ate-system.svc/.well-known/jwks.json',
-            fetchImpl: async () => new Response(JSON.stringify(jwks), { status: 200 }),
+            Issuer: 'https://ate-idp.ate-system.svc',
+            Audience: 'https://mj-mcp.internal',
+            JwksUri: 'https://ate-idp.ate-system.svc/.well-known/jwks.json',
+            FetchImpl: async () => new Response(JSON.stringify(jwks), { status: 200 }),
         });
 
         const cancelled = await verifier.Verify(
@@ -77,14 +77,14 @@ describe('SubstrateActorJwtVerifier', () => {
             async () => ({ RunId: '999', AgentId: 'agent-1', Status: 'Cancelled' }),
             now,
         );
-        expect(cancelled).toMatchObject({ valid: false, statusCode: 403 });
+        expect(cancelled).toMatchObject({ Valid: false, StatusCode: 403 });
 
         const completed = await verifier.Verify(
             token,
             async () => ({ RunId: '999', AgentId: 'agent-1', Status: 'Completed' }),
             now,
         );
-        expect(completed).toMatchObject({ valid: false, statusCode: 403 });
+        expect(completed).toMatchObject({ Valid: false, StatusCode: 403 });
     });
 
     it('rejects tampered signatures and expired tokens with 401', async () => {
@@ -98,10 +98,10 @@ describe('SubstrateActorJwtVerifier', () => {
         });
 
         const verifier = new SubstrateActorJwtVerifier({
-            issuer: 'https://ate-idp.ate-system.svc',
-            audience: 'https://mj-mcp.internal',
-            jwksUri: 'https://ate-idp.ate-system.svc/.well-known/jwks.json',
-            fetchImpl: async () => new Response(JSON.stringify(jwks), { status: 200 }),
+            Issuer: 'https://ate-idp.ate-system.svc',
+            Audience: 'https://mj-mcp.internal',
+            JwksUri: 'https://ate-idp.ate-system.svc/.well-known/jwks.json',
+            FetchImpl: async () => new Response(JSON.stringify(jwks), { status: 200 }),
         });
 
         const expiredResult = await verifier.Verify(
@@ -109,6 +109,6 @@ describe('SubstrateActorJwtVerifier', () => {
             async () => ({ RunId: '123', AgentId: 'agent-1', Status: 'Running' }),
             now,
         );
-        expect(expiredResult).toMatchObject({ valid: false, statusCode: 401 });
+        expect(expiredResult).toMatchObject({ Valid: false, StatusCode: 401 });
     });
 });
