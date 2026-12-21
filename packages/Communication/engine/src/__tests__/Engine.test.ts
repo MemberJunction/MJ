@@ -209,6 +209,7 @@ vi.mock('@memberjunction/communication-types', () => {
 // ============================================================================
 import { CommunicationEngine } from '../Engine';
 import { ProcessedMessageServer } from '../BaseProvider';
+import type { UserInfo } from '@memberjunction/core';
 
 describe('CommunicationEngine', () => {
     let engine: CommunicationEngine;
@@ -325,6 +326,20 @@ describe('CommunicationEngine', () => {
             await expect(
                 engine.SendMessages('P', 'T', {} as never, [{ To: 'a@test.com', ContextData: null }] as never)
             ).rejects.toThrow('Failed to end communication run');
+        });
+
+        it('forwards the acting user to every per-recipient send', async () => {
+            type RunBase = { StartRun: () => Promise<unknown>; EndRun: () => Promise<boolean> };
+            const base = (engine as unknown as { Base: RunBase }).Base;
+            vi.spyOn(base, 'StartRun').mockResolvedValue({ ID: 'run-1' });
+            vi.spyOn(base, 'EndRun').mockResolvedValue(true);
+            const sendSpy = vi.spyOn(engine, 'SendSingleMessage').mockResolvedValue({ Success: true, Error: '', Message: undefined as unknown as ProcessedMessageServer });
+            const actingUser = { ID: 'acting-user' } as unknown as UserInfo;
+            type SendArgs = Parameters<CommunicationEngine['SendMessages']>;
+
+            await engine.SendMessages('P', 'T', {} as SendArgs[2], [{ To: 'a@test.com', ContextData: {} }] as SendArgs[3], true, undefined, actingUser);
+
+            expect(sendSpy.mock.calls[0][6]).toBe(actingUser);
         });
     });
 

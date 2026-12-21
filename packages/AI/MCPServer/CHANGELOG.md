@@ -1,5 +1,64 @@
 # @memberjunction/ai-mcp-server
 
+## 5.51.10
+
+### Patch Changes
+
+- 686baa5: Security fix in server package versions and message limits (#6784).
+  - Raises the minimum versions of `body-parser` (2.4.0, and 1.20.9 for the copy Express 4 uses), `ws` (8.23.0), `express-rate-limit` (8.2.2) and `@modelcontextprotocol/sdk` (1.32.2). Root `overrides` keep older copies out of the lock file.
+  - Each WebSocket server MJAPI creates now has a message size limit and closes the socket with code 1009 when a client sends a larger message: 1 MiB on the GraphQL subscriptions socket, 2 MiB on the realtime proxy tunnel, and 64 KiB on the Twilio and Vonage media sockets.
+  - The MCP Server hands `POST /mcp/messages` requests straight to the SDK transport, which refuses a body larger than 4 MB.
+  - From `@modelcontextprotocol/sdk` 1.32.0, MCP HTTP/SSE client transports only follow redirects that stay on the same origin. Configure MCP server URLs with their final host and port.
+
+- 2ef77d0: Security fix in sign-in email verification (#6785).
+  - Sign-in refuses an identity provider token whose `email_verified` (or Entra ID `xms_edov`) claim is false, before the user lookup and before automatic user creation. This applies to MJServer sign-in, MCP server bearer tokens and the MCP OAuth proxy.
+  - Each auth provider accepts a new `requireVerifiedEmail` option (default off). When it is on, sign-in needs a verified claim and uses only the token's `email` claim to find the user.
+
+- ef19353: Security fix in record access checks.
+- 1804af4: Security fix in MCP server sessions (#7432).
+  - Clients must send credentials on every request to `/mcp` and `/mcp/messages`, as the MCP authorization spec requires.
+  - A request for a session ID the server does not have gets HTTP 404 (the Streamable HTTP signal to start a new session) instead of 400.
+  - New setting `mcpServerSettings.userCacheMaxAgeSeconds` (default 60, `0` turns it off): before authenticating, the server reloads its cached users and roles from the database when that cache is older than this.
+  - Messages on the legacy SSE transport (`/mcp/messages`) no longer fail with `400 Invalid message` when the OAuth proxy is enabled.
+
+- Updated dependencies [1b04a9d]
+- Updated dependencies [2339058]
+- Updated dependencies [0eb8b26]
+- Updated dependencies [2a5b6f5]
+- Updated dependencies [686baa5]
+- Updated dependencies [2ef77d0]
+- Updated dependencies [ef19353]
+- Updated dependencies [c6d31f1]
+- Updated dependencies [3610088]
+- Updated dependencies [8e5cb28]
+- Updated dependencies [00d8e94]
+- Updated dependencies [b49986a]
+- Updated dependencies [6df9bb9]
+- Updated dependencies [9fdb8f0]
+- Updated dependencies [8b8643e]
+- Updated dependencies [1361a93]
+- Updated dependencies [e1f383d]
+- Updated dependencies [1672886]
+  - @memberjunction/core@5.51.10
+  - @memberjunction/sqlserver-dataprovider@5.51.10
+  - @memberjunction/server@5.51.10
+  - @memberjunction/ai-agents@5.51.10
+  - @memberjunction/aiengine@5.51.10
+  - @memberjunction/server-bootstrap-lite@5.51.10
+  - @memberjunction/core-entities@5.51.10
+  - @memberjunction/actions-base@5.51.10
+  - @memberjunction/ai-core-plus@5.51.10
+  - @memberjunction/ai-prompts@5.51.10
+  - @memberjunction/api-keys@5.51.10
+  - @memberjunction/actions@5.51.10
+  - @memberjunction/auth-providers@5.51.10
+  - @memberjunction/credentials@5.51.10
+  - @memberjunction/encryption@5.51.10
+  - @memberjunction/ai-provider-bundle@5.51.10
+  - @memberjunction/ai@5.51.10
+  - @memberjunction/config@5.51.10
+  - @memberjunction/global@5.51.10
+
 ## 5.51.9
 
 ### Patch Changes

@@ -72,6 +72,8 @@ import { Subscription } from 'rxjs';
 // the baseline must be the stored row.
 // `mj: user routines` is refused a save by anyone but an Owner-type user unless both the stored and the new
 // `UserID` are the caller, a rule that reads the stored owner, so the baseline must be the stored row.
+// `mj: conversation details`: its write check decides from the stored row (who wrote a person's message, its role,
+// the owner's rating), so the baseline must be the stored row, not a client-supplied one.
 const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: data context items',
   'mj: conversations',
@@ -82,6 +84,7 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: files',
   'mj: resource permissions',
   'mj: user routines',
+  'mj: conversation details',
 ]);
 
 export class ResolverBase {

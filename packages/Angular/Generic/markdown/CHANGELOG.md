@@ -1,5 +1,12 @@
 # @memberjunction/ng-markdown
 
+## 5.51.10
+
+### Patch Changes
+
+- 651b96a: Security fix in markdown rendering (backport of #6671).
+  - @memberjunction/markdown-core@5.51.10
+
 ## 5.51.9
 
 ### Patch Changes

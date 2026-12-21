@@ -1,5 +1,50 @@
 # Change Log - @memberjunction/codegen-lib
 
+## 5.51.10
+
+### Patch Changes
+
+- d062e45: Class-registration manifests are written in chunks of 200 entries (backport d7354073d8). A single array of more than about 1,000 classes stops compiling with `TS2590: Expression produces a union type that is too complex to represent`. `CLASS_REGISTRATIONS` keeps the same contents in the same order.
+- Updated dependencies [1b04a9d]
+- Updated dependencies [0eb8b26]
+- Updated dependencies [2a5b6f5]
+- Updated dependencies [ef19353]
+- Updated dependencies [c6d31f1]
+- Updated dependencies [86f0ebe]
+- Updated dependencies [3610088]
+- Updated dependencies [707a010]
+- Updated dependencies [00d8e94]
+- Updated dependencies [b49986a]
+- Updated dependencies [9fdb8f0]
+- Updated dependencies [1567335]
+- Updated dependencies [e1f383d]
+  - @memberjunction/core@5.51.10
+  - @memberjunction/sqlserver-dataprovider@5.51.10
+  - @memberjunction/core-entities-server@5.51.10
+  - @memberjunction/aiengine@5.51.10
+  - @memberjunction/server-bootstrap-lite@5.51.10
+  - @memberjunction/core-entities@5.51.10
+  - @memberjunction/actions-base@5.51.10
+  - @memberjunction/generic-database-provider@5.51.10
+  - @memberjunction/postgresql-dataprovider@5.51.10
+  - @memberjunction/ai-core-plus@5.51.10
+  - @memberjunction/ai-prompts@5.51.10
+  - @memberjunction/actions@5.51.10
+  - @memberjunction/external-data-sources@5.51.10
+  - @memberjunction/external-data-source-mongodb@5.51.10
+  - @memberjunction/external-data-source-mysql@5.51.10
+  - @memberjunction/external-data-source-oracle@5.51.10
+  - @memberjunction/external-data-source-postgres@5.51.10
+  - @memberjunction/external-data-source-sqlserver@5.51.10
+  - @memberjunction/external-data-source-snowflake@5.51.10
+  - @memberjunction/ai-provider-bundle@5.51.10
+  - @memberjunction/ai@5.51.10
+  - @memberjunction/cli-core@5.51.10
+  - @memberjunction/config@5.51.10
+  - @memberjunction/global@5.51.10
+  - @memberjunction/sql-dialect@5.51.10
+  - @memberjunction/sql-parser@5.51.10
+
 ## 5.51.9
 
 ### Patch Changes
