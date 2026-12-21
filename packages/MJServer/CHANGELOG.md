@@ -1,5 +1,152 @@
 # Change Log - @memberjunction/server
 
+## 5.51.10
+
+### Patch Changes
+
+- 1b04a9d: Security fix in file storage access (backport of #5175).
+- 2339058: Security fix in artifact file downloads (backport of #6215).
+- 0eb8b26: Security fix in owner checks for user routines and resource permissions (#6782).
+- 2a5b6f5: Security fix in action run checks (#6783).
+  - The action run authorization policy is shared code in `@memberjunction/actions-base` (`EvaluateActionRunAuthorization`, `CheckActionRunAuthorization`, `ActionClassAuthorizesCaller`). `@memberjunction/server` re-exports the first two from its old path.
+  - Test Runtime Action tests only Runtime actions (`NOT_RUNTIME_ACTION` otherwise) that the caller may run (`NOT_AUTHORIZED` otherwise). Inline code needs an Owner-type caller; anyone else gets `OWNER_REQUIRED` and nothing runs.
+
+- 686baa5: Security fix in server package versions and message limits (#6784).
+  - Raises the minimum versions of `body-parser` (2.4.0, and 1.20.9 for the copy Express 4 uses), `ws` (8.23.0), `express-rate-limit` (8.2.2) and `@modelcontextprotocol/sdk` (1.32.2). Root `overrides` keep older copies out of the lock file.
+  - Each WebSocket server MJAPI creates now has a message size limit and closes the socket with code 1009 when a client sends a larger message: 1 MiB on the GraphQL subscriptions socket, 2 MiB on the realtime proxy tunnel, and 64 KiB on the Twilio and Vonage media sockets.
+  - The MCP Server hands `POST /mcp/messages` requests straight to the SDK transport, which refuses a body larger than 4 MB.
+  - From `@modelcontextprotocol/sdk` 1.32.0, MCP HTTP/SSE client transports only follow redirects that stay on the same origin. Configure MCP server URLs with their final host and port.
+
+- 2ef77d0: Security fix in sign-in email verification (#6785).
+  - Sign-in refuses an identity provider token whose `email_verified` (or Entra ID `xms_edov`) claim is false, before the user lookup and before automatic user creation. This applies to MJServer sign-in, MCP server bearer tokens and the MCP OAuth proxy.
+  - Each auth provider accepts a new `requireVerifiedEmail` option (default off). When it is on, sign-in needs a verified claim and uses only the token's `email` claim to find the user.
+
+- ef19353: Security fix in record access checks.
+- c6d31f1: Failed entity saves and deletes no longer return the executed SQL to the caller. The caller gets the database's own message without the statement, its parameters or the provider's "Error executing SQL" wrapper; the server log keeps the full text. MJServer's GraphQL server also removes provider SQL from any error message before it is sent.
+- 3610088: Only an Owner may now create, change or delete the records that define access: Entity Permissions, Row Level Security Filters, Authorizations, Authorization Roles, Action Authorizations and Application Roles. On MJ: Users, no save or delete may leave the platform without an active Owner other than the system user, and only an Owner may change the EmployeeID, LinkedRecordType, LinkedEntityID and LinkedEntityRecordID links on a user record. Metadata sync and CodeGen run as the system user and are unaffected. Deployments where people who are not Owners manage permissions, apps or authorizations need to make those people Owners.
+- 8e5cb28: Security fix in permission lookups (#7591).
+- 00d8e94: Security fix in conversation message checks.
+  - Conversation messages (`MJ: Conversation Details`) saved or deleted on the server now go through the conversation's permission check, the same as on 6.x: the user must own the conversation or hold an `Edit` or `Owner` resource permission on it, and only the owner may set `UserRating` or `UserFeedback`. Saves with no user context are unchanged.
+  - A refused save or delete now records the reason in `LatestResult`.
+  - When the user cannot read the conversation, the check looks it up as the system user and refuses the write if it exists.
+  - Web-widget guest chats write the conversation and the agent's reply as the guest, while the run's own records stay with the system user. `AgentRunner.RunAgentInConversation` takes an optional `ConversationWriter` for this, and `UserPayload.ElevatedFrom` names the guest.
+  - Realtime sessions write the hidden artifact anchor message as the caller.
+  - A saved message cannot be moved to another conversation, and its `ID`, `ConversationID`, `UserRating` and `UserFeedback` cannot take their values from a transaction variable.
+  - The server registers the system user lookup on every database platform, so the conversation lookup also works on PostgreSQL.
+
+  Upgrade note: code that saves a conversation message as a different user from the conversation's owner now needs that user to hold an `Edit` or `Owner` permission on the conversation. This includes answering an agent request that was reassigned to another user. Code that changes `ConversationID` on an existing message, or sets one of the fields above from a transaction variable, is now refused.
+
+- 6df9bb9: Security fix in remote operations and realtime sessions (backport of #6671).
+- 9fdb8f0: Security fix in artifact, collection and dashboard sharing (backport of #6671 and #7537).
+- 8b8643e: Security fix in view and query reads (backport of #6671).
+- e1f383d: Security fix in record key handling.
+- 1672886: `ExecuteTransactionGroup` accepts transaction variables only when they link a new record to the records that refer to it: each `Define` reads the primary key of an item the group creates, and each `Use` writes, on a different item the group creates, a foreign key that relates to the entity of that `Define` item. Each variable is registered with the entity's own field name. Any other variable refuses the group before any item is saved, with an error that names the variable.
+- Updated dependencies [1b04a9d]
+- Updated dependencies [0eb8b26]
+- Updated dependencies [2a5b6f5]
+- Updated dependencies [686baa5]
+- Updated dependencies [ef19353]
+- Updated dependencies [c6d31f1]
+- Updated dependencies [86f0ebe]
+- Updated dependencies [3610088]
+- Updated dependencies [707a010]
+- Updated dependencies [00d8e94]
+- Updated dependencies [d062e45]
+- Updated dependencies [b49986a]
+- Updated dependencies [9fdb8f0]
+- Updated dependencies [1567335]
+- Updated dependencies [1361a93]
+- Updated dependencies [e1f383d]
+  - @memberjunction/core@5.51.10
+  - @memberjunction/sqlserver-dataprovider@5.51.10
+  - @memberjunction/storage@5.51.10
+  - @memberjunction/search-engine@5.51.10
+  - @memberjunction/core-actions@5.51.10
+  - @memberjunction/core-entities-server@5.51.10
+  - @memberjunction/ai-agents@5.51.10
+  - @memberjunction/aiengine@5.51.10
+  - @memberjunction/core-entities@5.51.10
+  - @memberjunction/actions-base@5.51.10
+  - @memberjunction/ai-mcp-client@5.51.10
+  - @memberjunction/doc-utils@5.51.10
+  - @memberjunction/codegen-lib@5.51.10
+  - @memberjunction/generic-database-provider@5.51.10
+  - @memberjunction/postgresql-dataprovider@5.51.10
+  - @memberjunction/ai-agent-manager-actions@5.51.10
+  - @memberjunction/ai-agent-manager@5.51.10
+  - @memberjunction/ai-engine-base@5.51.10
+  - @memberjunction/clustering-engine@5.51.10
+  - @memberjunction/computer-use@5.51.10
+  - @memberjunction/ai-core-plus@5.51.10
+  - @memberjunction/tag-engine@5.51.10
+  - @memberjunction/tag-engine-base@5.51.10
+  - @memberjunction/computer-use-engine@5.51.10
+  - @memberjunction/ai-prompts@5.51.10
+  - @memberjunction/ai-bridge-base@5.51.10
+  - @memberjunction/ai-bridge-ringcentral@5.51.10
+  - @memberjunction/ai-bridge-teams@5.51.10
+  - @memberjunction/ai-bridge-twilio@5.51.10
+  - @memberjunction/ai-bridge-vonage@5.51.10
+  - @memberjunction/ai-bridge-server@5.51.10
+  - @memberjunction/remote-browser-base@5.51.10
+  - @memberjunction/remote-browser-cdp@5.51.10
+  - @memberjunction/remote-browser-selfhost@5.51.10
+  - @memberjunction/remote-browser-server@5.51.10
+  - @memberjunction/ai-vectordb@5.51.10
+  - @memberjunction/ai-vectors-pinecone@5.51.10
+  - @memberjunction/ai-vector-sync@5.51.10
+  - @memberjunction/api-keys@5.51.10
+  - @memberjunction/actions-apollo@5.51.10
+  - @memberjunction/actions-bizapps-accounting@5.51.10
+  - @memberjunction/actions-bizapps-crm@5.51.10
+  - @memberjunction/actions-bizapps-formbuilders@5.51.10
+  - @memberjunction/actions-bizapps-lms@5.51.10
+  - @memberjunction/actions-bizapps-social@5.51.10
+  - @memberjunction/actions@5.51.10
+  - @memberjunction/auth-providers@5.51.10
+  - @memberjunction/communication-types@5.51.10
+  - @memberjunction/communication-engine@5.51.10
+  - @memberjunction/entity-communications-base@5.51.10
+  - @memberjunction/entity-communications-server@5.51.10
+  - @memberjunction/notifications@5.51.10
+  - @memberjunction/communication-ms-graph@5.51.10
+  - @memberjunction/communication-sendgrid@5.51.10
+  - @memberjunction/component-registry-client-sdk@5.51.10
+  - @memberjunction/credentials@5.51.10
+  - @memberjunction/encryption@5.51.10
+  - @memberjunction/external-change-detection@5.51.10
+  - @memberjunction/graphql-dataprovider@5.51.10
+  - @memberjunction/integration-engine@5.51.10
+  - @memberjunction/integration-engine-base@5.51.10
+  - @memberjunction/integration-schema-builder@5.51.10
+  - @memberjunction/interactive-component-types@5.51.10
+  - @memberjunction/lists@5.51.10
+  - @memberjunction/livekit-room-server@5.51.10
+  - @memberjunction/data-context@5.51.10
+  - @memberjunction/data-context-server@5.51.10
+  - @memberjunction/queue@5.51.10
+  - @memberjunction/record-comparison@5.51.10
+  - @memberjunction/redis-provider@5.51.10
+  - @memberjunction/scheduling-actions@5.51.10
+  - @memberjunction/scheduling-engine-base@5.51.10
+  - @memberjunction/scheduling-engine@5.51.10
+  - @memberjunction/schema-engine@5.51.10
+  - @memberjunction/server-extensions-core@5.51.10
+  - @memberjunction/templates@5.51.10
+  - @memberjunction/testing-engine@5.51.10
+  - @memberjunction/testing-engine-base@5.51.10
+  - @memberjunction/version-history@5.51.10
+  - @memberjunction/esignature@5.51.10
+  - @memberjunction/ai-provider-bundle@5.51.10
+  - @memberjunction/ai@5.51.10
+  - @memberjunction/config@5.51.10
+  - @memberjunction/integration-progress-artifacts@5.51.10
+  - @memberjunction/lists-base@5.51.10
+  - @memberjunction/global@5.51.10
+  - @memberjunction/sql-dialect@5.51.10
+  - @memberjunction/sql-parser@5.51.10
+  - @memberjunction/scheduling-base-types@5.51.10
+
 ## 5.51.9
 
 ### Patch Changes

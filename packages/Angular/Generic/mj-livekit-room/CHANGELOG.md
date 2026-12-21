@@ -1,5 +1,21 @@
 # @memberjunction/ng-mj-livekit-room
 
+## 5.51.10
+
+### Patch Changes
+
+- Updated dependencies [1b04a9d]
+- Updated dependencies [ef19353]
+- Updated dependencies [c6d31f1]
+- Updated dependencies [b49986a]
+  - @memberjunction/core@5.51.10
+  - @memberjunction/ng-base-types@5.51.10
+  - @memberjunction/ng-media-player@5.51.10
+  - @memberjunction/graphql-dataprovider@5.51.10
+  - @memberjunction/ng-livekit-room@5.51.10
+  - @memberjunction/livekit-room-core@5.51.10
+  - @memberjunction/global@5.51.10
+
 ## 5.51.9
 
 ### Patch Changes

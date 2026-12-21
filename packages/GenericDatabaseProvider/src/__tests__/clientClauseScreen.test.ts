@@ -3,8 +3,8 @@
  * provider's saved-view checks, and the per-caller statement-separator check. Payloads are
  * harmless (stacked `SELECT`s).
  */
-import { describe, it, expect } from 'vitest';
-import type { EntityInfo, UserInfo } from '@memberjunction/core';
+import { afterEach, describe, it, expect } from 'vitest';
+import { SetSystemUserLookup, type EntityInfo, type UserInfo } from '@memberjunction/core';
 import { PostgreSQLDialect, SQLServerDialect, type SQLParserDialect } from '@memberjunction/sql-dialect';
 import { SQLParser } from '@memberjunction/sql-parser';
 import { ClientClauseScreen, IsClientClauseScreeningProvider, type ClientViewClauseSet, type StatementRelation } from '../clientClauseScreen';
@@ -411,5 +411,34 @@ describe('ClientClauseScreen.AssertTableRefReadable — a schema written is the 
         const withDbo = [...ENTITIES, entity('Things', 'dbo', 'vwThings')];
         expect(() => ClientClauseScreen.AssertClauseUsesEntityBaseViews(`ID IN (SELECT ID FROM dbo.vwThings)`, 'ExtraFilter', withDbo, MSSQL, USER)).not.toThrow();
         expect(screen(`ID IN (SELECT ID FROM vwAccounts)`)).not.toThrow();
+    });
+});
+
+describe('ClientClauseScreen — MJ: Record Changes', () => {
+    const SYSTEM = { ID: 'SYS-1' } as UserInfo;
+    const history = entity('MJ: Record Changes', '__mj', 'vwRecordChanges');
+    const HISTORY = [...ENTITIES, history];
+
+    afterEach(() => SetSystemUserLookup(null));
+
+    it('requires RunView for MJ: Record Changes, other than for the system user', () => {
+        SetSystemUserLookup(() => SYSTEM);
+
+        expect(() => ClientClauseScreen.AssertUnscopedRead(history, USER, 'ad-hoc SQL')).toThrow(
+            "Invalid ad-hoc SQL: entity 'MJ: Record Changes' must be read with RunView",
+        );
+        expect(() => ClientClauseScreen.AssertUnscopedRead(history, SYSTEM, 'ad-hoc SQL')).not.toThrow();
+    });
+
+    it('requires RunView for MJ: Record Changes when no system user is registered', () => {
+        expect(() => ClientClauseScreen.AssertUnscopedRead(history, SYSTEM, 'ad-hoc SQL')).toThrow('must be read with RunView');
+    });
+
+    it('requires RunView for a client clause subquery over MJ: Record Changes', () => {
+        const clause = 'ID IN (SELECT RecordID FROM [__mj].[vwRecordChanges])';
+
+        expect(() => ClientClauseScreen.AssertClauseUsesEntityBaseViews(clause, 'ExtraFilter', HISTORY, MSSQL, USER)).toThrow(
+            "entity 'MJ: Record Changes' must be read with RunView",
+        );
     });
 });

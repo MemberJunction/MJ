@@ -1,6 +1,7 @@
 import {
     BaseEngine,
     EntityInfo,
+    GetSystemUserLookup,
     IMetadataProvider,
     LogError,
     LogStatus,
@@ -133,7 +134,22 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
             throw new Error("Entity not found for MJ: Credentials!")
         }
 
-        return await this.Load(params, provider, forceRefresh, contextUser);
+        const loadUser = await this.resolveLoadUser(provider ?? this.ProviderToUse, contextUser);
+        return await this.Load(params, provider, forceRefresh, loadUser);
+    }
+
+    /**
+     * The user the shared credential cache loads as. On the server that is the MJ system user, so
+     * the cache holds every credential whichever user's request loads it first. Falls back to
+     * `contextUser` on the client or when no system user is registered (`SetSystemUserLookup`).
+     */
+    private async resolveLoadUser(provider: IMetadataProvider, contextUser?: UserInfo): Promise<UserInfo | undefined> {
+        if (provider?.ProviderType !== 'Database') {
+            return contextUser;
+        }
+        const lookup = GetSystemUserLookup();
+        const systemUser = lookup ? await lookup(provider) : null;
+        return systemUser ?? contextUser;
     }
 
     /**

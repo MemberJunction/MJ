@@ -1,5 +1,16 @@
 # Change Log - @memberjunction/core
 
+## 5.51.10
+
+### Patch Changes
+
+- 1b04a9d: Security fix in file storage access (backport of #5175).
+- ef19353: Security fix in record access checks.
+- c6d31f1: Failed entity saves and deletes no longer return the executed SQL to the caller. The caller gets the database's own message without the statement, its parameters or the provider's "Error executing SQL" wrapper; the server log keeps the full text. MJServer's GraphQL server also removes provider SQL from any error message before it is sent.
+- b49986a: Security fix in server-side view read handling and view request handling.
+  - @memberjunction/global@5.51.10
+  - @memberjunction/sql-dialect@5.51.10
+
 ## 5.51.9
 
 ### Patch Changes

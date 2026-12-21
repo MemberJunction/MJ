@@ -591,9 +591,12 @@ import {
 /**
  * Runtime references to every @RegisterClass decorated class.
  * This array creates a static code path the bundler cannot tree-shake.
+ *
+ * Split into fixed-size chunks so no single array literal grows a union large
+ * enough to trip TS2590; the exported array is their concatenation.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export const CLASS_REGISTRATIONS: any[] = [
+const CLASS_REGISTRATIONS_0: any[] = [
     AssemblyAIRealtimeClient,
     ElevenLabsRealtimeClient,
     GeminiRealtimeClient,
@@ -794,6 +797,10 @@ export const CLASS_REGISTRATIONS: any[] = [
     MJEmployeeSkillEntity,
     MJEncryptionAlgorithmEntity,
     MJEncryptionKeyEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_1: any[] = [
     MJEncryptionKeySourceEntity,
     MJEntityAIActionEntity,
     MJEntityActionEntity,
@@ -994,6 +1001,10 @@ export const CLASS_REGISTRATIONS: any[] = [
     MJUserRoutineRunEntity,
     MJUserSettingEntity,
     MJUserViewCategoryEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_2: any[] = [
     MJUserViewEntity,
     MJUserViewEntityExtended,
     MJUserViewRunDetailEntity,
@@ -1103,6 +1114,13 @@ export const CLASS_REGISTRATIONS: any[] = [
     QueryResource,
     SearchResultsResource,
     UserViewResource,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export const CLASS_REGISTRATIONS: any[] = [
+    ...CLASS_REGISTRATIONS_0,
+    ...CLASS_REGISTRATIONS_1,
+    ...CLASS_REGISTRATIONS_2,
 ];
 
 /** Marker constant indicating the manifest has been loaded. */
