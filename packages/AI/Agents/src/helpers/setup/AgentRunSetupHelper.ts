@@ -54,6 +54,7 @@ import { BaseAgentRunSetupHelper } from './BaseAgentRunSetupHelper';
 export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
     private readonly _init = new AgentRunInitializationHelper();
     private readonly _finalization = new AgentRunFinalizationHelper();
+    private readonly _earlyFinalizedRuns = new WeakSet<AgentRunContext>();
 
     /**
      * Resets all mutable per-run state fields at the start of `ExecuteRun` so sequential
@@ -650,7 +651,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
 
             let stepToFinalize = executionResult.finalStep;
             if (executionResult.finalStep.step === 'Chat' && !ctx.AwaitingWorkflowTaskID) {
-                // Run hibernation checkpoint before FinalizeAgentRun persists AwaitingFeedback / publishes success=true.
+                this._earlyFinalizedRuns.add(ctx);
                 try {
                     await ctx.Hooks.FinalizeRun('awaiting_feedback');
                 } catch (finalizeErr) {
@@ -733,7 +734,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
                 category: 'ArtifactPresenceExit',
             });
         }
-        await ctx.Hooks.FinalizeRun(this.DeriveRunOutcome(ctx));
+        if (!this._earlyFinalizedRuns.delete(ctx)) { await ctx.Hooks.FinalizeRun(this.DeriveRunOutcome(ctx)); }
         await this._finalization.ReleaseTreePersistence(ctx);
         this.ClearRunBoundState(ctx);
     }

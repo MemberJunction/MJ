@@ -1,4 +1,5 @@
 import http from 'node:http';
+import net from 'node:net';
 import crypto from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SubstrateChromeContainerRunner } from '../substrate-chrome-container-runner';
@@ -344,5 +345,130 @@ describe('SubstrateChromeContainerRunner', () => {
         // Because Acquire serialized behind the in-flight DeleteActor, it cleanly recreated the actor after deletion
         expect(actorExists).toBe(true);
         await h2.Release();
+    });
+
+
+    it('P1-10: CONNECT tunnel uses upstream actor DNS authority on outer CONNECT and Chromium-compatible Host 127.0.0.1:9222 inside tunnel for HTTP and WS', async () => {
+        const observedConnectLines: string[] = [];
+        const observedConnectHeaders: string[] = [];
+        const observedInnerHttpHosts: string[] = [];
+        const observedInnerWsHosts: string[] = [];
+        const tunnelSockets = new Set<net.Socket>();
+
+        const mockConnectRouter = net.createServer((sock) => {
+            tunnelSockets.add(sock);
+            sock.on('close', () => tunnelSockets.delete(sock));
+            let phase: 'connect' | 'inner' = 'connect';
+            let buf = Buffer.alloc(0);
+
+            sock.on('data', (chunk: Buffer) => {
+                buf = Buffer.concat([buf, chunk]);
+                if (phase === 'connect') {
+                    const idx = buf.indexOf('\r\n\r\n');
+                    if (idx < 0) return;
+                    const head = buf.subarray(0, idx).toString('utf8');
+                    const lines = head.split('\r\n');
+                    observedConnectLines.push(lines[0] ?? '');
+                    observedConnectHeaders.push(head);
+                    buf = buf.subarray(idx + 4);
+                    phase = 'inner';
+                    sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+                    if (buf.length === 0) return;
+                }
+                if (phase === 'inner') {
+                    const idx = buf.indexOf('\r\n\r\n');
+                    if (idx < 0) return;
+                    const head = buf.subarray(0, idx).toString('utf8');
+                    buf = buf.subarray(idx + 4);
+                    const lines = head.split('\r\n');
+                    const reqLine = lines[0] ?? '';
+                    const hostHeader = lines.find((l) => l.toLowerCase().startsWith('host:'))?.slice(5).trim() ?? '';
+                    const isUpgrade = lines.some((l) => l.toLowerCase().startsWith('upgrade:') && l.toLowerCase().includes('websocket'));
+
+                    if (isUpgrade) {
+                        observedInnerWsHosts.push(hostHeader);
+                        const wsKey = lines.find((l) => l.toLowerCase().startsWith('sec-websocket-key:'))?.slice(18).trim() ?? '';
+                        const accept = crypto
+                            .createHash('sha1')
+                            .update(wsKey + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
+                            .digest('base64');
+                        sock.write(
+                            'HTTP/1.1 101 Switching Protocols\r\n' +
+                                'Upgrade: websocket\r\n' +
+                                'Connection: Upgrade\r\n' +
+                                `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+                        );
+                        const payload = Buffer.from(JSON.stringify({ id: 1, result: { ok: true } }), 'utf8');
+                        sock.write(Buffer.concat([Buffer.from([0x81, payload.length]), payload]));
+                    } else if (reqLine.includes('/json/version')) {
+                        observedInnerHttpHosts.push(hostHeader);
+                        const body = JSON.stringify({
+                            Browser: 'HeadlessChrome/130.0',
+                            webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/browser/tunneled-guid',
+                        });
+                        sock.write(
+                            'HTTP/1.1 200 OK\r\n' +
+                                'Content-Type: application/json\r\n' +
+                                `Content-Length: ${Buffer.byteLength(body)}\r\n` +
+                                'Connection: close\r\n\r\n' +
+                                body,
+                        );
+                        sock.end();
+                    }
+                }
+            });
+        });
+
+        await new Promise<void>((resolve) => mockConnectRouter.listen(0, '127.0.0.1', () => resolve()));
+        const routerAddr = mockConnectRouter.address();
+        const routerPort = typeof routerAddr === 'object' && routerAddr ? routerAddr.port : 0;
+
+        try {
+            const fetchMock: typeof fetch = vi.fn(async (url: string | URL | Request) => {
+                const method = String(url).split('/').pop() ?? '';
+                if (method === 'GetActor') return new Response('not found', { status: 404 });
+                return new Response(JSON.stringify({}), { status: 200 });
+            });
+            const runner = new SubstrateChromeContainerRunner({
+                ateRouterBaseUrl: `http://127.0.0.1:${routerPort}`,
+                cdpRoutingMode: 'router-proxy',
+                useConnectTunnel: true,
+                cdpActorPort: 9222,
+                fetchImpl: fetchMock,
+            });
+            runnersToDispose.push(runner);
+
+            const handle = await runner.Acquire({ Configuration: { sessionKey: 'tunnel-cdp' } });
+            const versionResp = await fetch(`${handle.CdpEndpoint}/json/version`);
+            expect(versionResp.status).toBe(200);
+            const versionJson = (await versionResp.json()) as { webSocketDebuggerUrl: string };
+            expect(versionJson.webSocketDebuggerUrl).toMatch(/^ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/tunneled-guid$/);
+
+            const msg = await new Promise<string>((resolve, reject) => {
+                const ws = new WebSocket(versionJson.webSocketDebuggerUrl);
+                ws.addEventListener('message', (ev) => {
+                    resolve(String(ev.data));
+                    ws.close();
+                });
+                ws.addEventListener('error', () => reject(new Error('WS tunnel error')));
+            });
+            expect(JSON.parse(msg)).toEqual({ id: 1, result: { ok: true } });
+
+            // Outer CONNECT uses pinned atenet-router actor DNS authority + ate-target-actor header
+            expect(observedConnectLines).toEqual([
+                'CONNECT br-tunnel-cdp.mj-browser.actors.resources.substrate.ate.dev:9222 HTTP/1.1',
+                'CONNECT br-tunnel-cdp.mj-browser.actors.resources.substrate.ate.dev:9222 HTTP/1.1',
+            ]);
+            expect(observedConnectHeaders[0]).toContain('ate-target-actor: mj-browser/br-tunnel-cdp');
+
+            // Inner HTTP discovery AND WS upgrade emit Chromium-compatible IP Host header (NOT actor-upstream:9222)
+            expect(observedInnerHttpHosts).toEqual(['127.0.0.1:9222']);
+            expect(observedInnerWsHosts).toEqual(['127.0.0.1:9222']);
+
+            await handle.Release();
+        } finally {
+            for (const s of tunnelSockets) s.destroy();
+            await new Promise<void>((resolve) => mockConnectRouter.close(() => resolve()));
+        }
     });
 });

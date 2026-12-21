@@ -55,6 +55,17 @@ interface ActorReadinessResult {
     generation: number;
     /** Unique incarnation token for generation-fenced cleanup reconciliation. */
     incarnationId: string;
+    /** Authoritative control-plane actor UID when returned by `ate-api-server`. */
+    actorUid?: string;
+    /** Authoritative control-plane actor version when returned by `ate-api-server`. */
+    actorVersion?: number;
+}
+
+/** Active shared acquisition flight with independent per-waiter abort/deadline ref-counting. */
+interface InFlightAcquisition {
+    promise: Promise<ActorReadinessResult>;
+    controller: AbortController;
+    activeWaiters: number;
 }
 
 /** Generation-fenced record of an actor whose remote `DeleteActor` failed and awaits reconciliation. */
@@ -62,6 +73,9 @@ interface PendingActorCleanup {
     actorName: string;
     generation: number;
     incarnationId: string;
+    isDurable: boolean;
+    actorUid?: string;
+    actorVersion?: number;
 }
 
 /**
@@ -103,8 +117,10 @@ export class SubstrateCodeExecutionBackend {
     private readonly fetchImpl: typeof fetch;
     private readonly provisionedActors = new Set<string>();
     private readonly actorGenerations = new Map<string, number>();
+    private readonly confirmedRecoveryGenerations = new Map<string, number>();
     private readonly activeExecutions = new Map<string, number>();
-    private readonly inFlightAcquisitions = new Map<string, Promise<ActorReadinessResult>>();
+    private readonly inFlightAcquisitions = new Map<string, InFlightAcquisition>();
+    private readonly inFlightCleanups = new Map<string, Promise<void>>();
     private readonly pendingCleanups = new Map<string, PendingActorCleanup>();
 
     public constructor(options: SubstrateCodeExecutionOptions = {}) {
@@ -148,39 +164,94 @@ export class SubstrateCodeExecutionBackend {
             if (!this.ateApiBaseUrl) {
                 break;
             }
-            const currentGen = this.actorGenerations.get(actorName) ?? 0;
-            if (currentGen > entry.generation) {
-                // Actor recovered under a newer generation — retire obsolete cleanup record.
+            const confirmedGen = this.confirmedRecoveryGenerations.get(actorName) ?? 0;
+            if (confirmedGen > entry.generation) {
+                // Actor was confirmed recovered under a newer generation — retire obsolete cleanup record.
                 this.pendingCleanups.delete(actorName);
                 continue;
             }
-            if (this.inFlightAcquisitions.has(actorName) || (this.activeExecutions.get(actorName) ?? 0) > 0) {
-                // Actor is currently being acquired or executed — never delete live work.
+            if (
+                this.inFlightAcquisitions.has(actorName) ||
+                this.inFlightCleanups.has(actorName) ||
+                (this.activeExecutions.get(actorName) ?? 0) > 0
+            ) {
+                // Actor is currently being acquired, cleaned up, or executed — never race live work.
                 continue;
             }
 
-            // Serialize reconciliation against concurrent acquisitions via a generation-checked flight.
-            const reconFlight = (async (): Promise<ActorReadinessResult> => {
-                // Re-verify generation inside the serialized slot before deleting.
-                const latestGen = this.actorGenerations.get(actorName) ?? 0;
-                if (latestGen > entry.generation) {
+            // Track cleanup in `inFlightCleanups` (strictly distinct from `inFlightAcquisitions` so
+            // callers waiting on cleanup always recheck readiness and reprovision after deletion).
+            const cleanupFlight = (async (): Promise<void> => {
+                const latestConfirmed = this.confirmedRecoveryGenerations.get(actorName) ?? 0;
+                if (latestConfirmed > entry.generation) {
                     this.pendingCleanups.delete(actorName);
-                    return { createdByThisInvocation: false, generation: latestGen, incarnationId: entry.incarnationId };
+                    return;
                 }
-                await this.deleteActorInternal(actorName);
+                const remote = await this.controlRpc(
+                    'GetActor',
+                    { actor: { atespace: this.atespace, name: actorName } },
+                    true,
+                );
+                if (!remote) {
+                    this.provisionedActors.delete(actorName);
+                    this.pendingCleanups.delete(actorName);
+                    reconciled.push(actorName);
+                    return;
+                }
+                const remoteMeta = extractActorMetadata(remote);
+                if (entry.actorUid !== undefined && remoteMeta.uid !== entry.actorUid) {
+                    // Remote actor replaced by a different incarnation under the same name.
+                    this.pendingCleanups.delete(actorName);
+                    return;
+                }
+                if (entry.actorUid === undefined && remoteMeta.uid !== undefined) {
+                    // Authoritative remote UID exists that this failed attempt did not own.
+                    this.pendingCleanups.delete(actorName);
+                    return;
+                }
+                if (
+                    entry.actorVersion !== undefined &&
+                    remoteMeta.version !== undefined &&
+                    remoteMeta.version !== entry.actorVersion
+                ) {
+                    // Remote actor was mutated/recovered by another backend instance.
+                    this.pendingCleanups.delete(actorName);
+                    return;
+                }
+                const hasAuthoritativeMatch =
+                    entry.actorUid !== undefined &&
+                    entry.actorVersion !== undefined &&
+                    remoteMeta.uid === entry.actorUid &&
+                    remoteMeta.version === entry.actorVersion;
+                if (!hasAuthoritativeMatch) {
+                    // Without authoritative UID+version confirmation that this is still our untouched
+                    // failed incarnation, never blindly delete a running or durable session actor
+                    // (another backend instance may have already recovered it).
+                    if (remoteMeta.isRunning || entry.isDurable) {
+                        this.pendingCleanups.delete(actorName);
+                        return;
+                    }
+                }
+                await this.deleteActorInternal(actorName, {
+                    uid: entry.actorUid,
+                    version: entry.actorVersion,
+                });
                 this.pendingCleanups.delete(actorName);
                 reconciled.push(actorName);
-                return { createdByThisInvocation: false, generation: latestGen, incarnationId: entry.incarnationId };
             })();
 
-            this.inFlightAcquisitions.set(actorName, reconFlight);
+            this.inFlightCleanups.set(actorName, cleanupFlight);
             try {
-                await reconFlight;
-            } catch {
-                // Keep recorded for next reconciliation attempt.
+                await cleanupFlight;
+            } catch (error) {
+                const detail = error instanceof Error ? error.message : String(error);
+                if (isPreconditionMismatchError(detail)) {
+                    this.pendingCleanups.delete(actorName);
+                }
+                // Otherwise keep recorded for next reconciliation attempt.
             } finally {
-                if (this.inFlightAcquisitions.get(actorName) === reconFlight) {
-                    this.inFlightAcquisitions.delete(actorName);
+                if (this.inFlightCleanups.get(actorName) === cleanupFlight) {
+                    this.inFlightCleanups.delete(actorName);
                 }
             }
         }
@@ -305,14 +376,23 @@ export class SubstrateCodeExecutionBackend {
         let createdByThisInvocation = false;
         let readinessGeneration = this.actorGenerations.get(actorName) ?? 0;
         let readinessIncarnationId: string = crypto.randomUUID();
+        let readinessActorUid: string | undefined;
+        let readinessActorVersion: number | undefined;
         this.activeExecutions.set(actorName, (this.activeExecutions.get(actorName) ?? 0) + 1);
 
         try {
             if (this.ateApiBaseUrl) {
-                const readiness = await this.ensureActorReady(actorName, templateName, invocationController.signal);
+                const readiness = await this.ensureActorReady(
+                    actorName,
+                    templateName,
+                    !isEphemeral,
+                    invocationController.signal,
+                );
                 createdByThisInvocation = readiness.createdByThisInvocation;
                 readinessGeneration = readiness.generation;
                 readinessIncarnationId = readiness.incarnationId;
+                readinessActorUid = readiness.actorUid;
+                readinessActorVersion = readiness.actorVersion;
             }
 
             if (invocationController.signal.aborted || Date.now() >= deadlineMs) {
@@ -344,10 +424,17 @@ export class SubstrateCodeExecutionBackend {
                 Date.now() < deadlineMs
             ) {
                 this.provisionedActors.delete(actorName);
-                const reprovisioned = await this.ensureActorReady(actorName, templateName, invocationController.signal);
+                const reprovisioned = await this.ensureActorReady(
+                    actorName,
+                    templateName,
+                    !isEphemeral,
+                    invocationController.signal,
+                );
                 createdByThisInvocation = createdByThisInvocation || reprovisioned.createdByThisInvocation;
                 readinessGeneration = reprovisioned.generation;
                 readinessIncarnationId = reprovisioned.incarnationId;
+                readinessActorUid = reprovisioned.actorUid ?? readinessActorUid;
+                readinessActorVersion = reprovisioned.actorVersion ?? readinessActorVersion;
                 const retryAttempt = await this.invokeKernel(
                     actorName,
                     templateName,
@@ -388,20 +475,22 @@ export class SubstrateCodeExecutionBackend {
 
             // Delete an ephemeral actor ONLY when this invocation confirmed creation ownership.
             if (isEphemeral && createdByThisInvocation && this.ateApiBaseUrl) {
-                try {
-                    await this.deleteActorInternal(actorName);
-                    this.pendingCleanups.delete(actorName);
-                } catch (cleanupError) {
-                    this.provisionedActors.delete(actorName);
-                    this.pendingCleanups.set(actorName, {
+                const cleanupPromise = this.runTrackedCleanup(
+                    actorName,
+                    {
                         actorName,
                         generation: readinessGeneration,
                         incarnationId: readinessIncarnationId,
+                        isDurable: false,
+                        actorUid: readinessActorUid,
+                        actorVersion: readinessActorVersion,
+                    },
+                    'failed to clean up ephemeral actor',
+                );
+                if (!invocationController.signal.aborted) {
+                    await raceWithAbort(cleanupPromise, invocationController.signal).catch(() => {
+                        // Bounded by caller deadline/abort; background cleanup remains tracked in pendingCleanups.
                     });
-                    const detail = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
-                    LogError(
-                        `SubstrateCodeExecutionBackend: failed to clean up ephemeral actor ${this.atespace}/${actorName}: ${detail}`,
-                    );
                 }
             }
         }
@@ -437,46 +526,121 @@ export class SubstrateCodeExecutionBackend {
     private async ensureActorReady(
         actorName: string,
         templateName: string,
+        isDurable: boolean,
         signal?: AbortSignal,
     ): Promise<ActorReadinessResult> {
-        if (this.provisionedActors.has(actorName)) {
-            return {
-                createdByThisInvocation: false,
-                generation: this.actorGenerations.get(actorName) ?? 0,
-                incarnationId: crypto.randomUUID(),
-            };
-        }
-
-        const existingFlight = this.inFlightAcquisitions.get(actorName);
-        if (existingFlight) {
-            const joined = await existingFlight;
-            return {
-                createdByThisInvocation: false,
-                generation: joined.generation,
-                incarnationId: joined.incarnationId,
-            };
-        }
-
-        const flight = this.provisionActorInternal(actorName, templateName, signal);
-        this.inFlightAcquisitions.set(actorName, flight);
-        try {
-            return await flight;
-        } finally {
-            if (this.inFlightAcquisitions.get(actorName) === flight) {
-                this.inFlightAcquisitions.delete(actorName);
+        while (true) {
+            if (signal?.aborted) {
+                throw new Error(`Substrate actor acquisition aborted for ${this.atespace}/${actorName}`);
             }
+
+            // Wait for any in-flight cleanup/reconciliation first, then loop to recheck readiness
+            // so a completed deletion NEVER masquerades as a ready actor.
+            const activeCleanup = this.inFlightCleanups.get(actorName);
+            if (activeCleanup) {
+                await raceWithAbort(
+                    activeCleanup.catch(() => undefined),
+                    signal,
+                );
+                continue;
+            }
+
+            if (this.provisionedActors.has(actorName)) {
+                return {
+                    createdByThisInvocation: false,
+                    generation: this.actorGenerations.get(actorName) ?? 0,
+                    incarnationId: crypto.randomUUID(),
+                };
+            }
+
+            const existingFlight = this.inFlightAcquisitions.get(actorName);
+            if (existingFlight) {
+                const joined = await this.awaitFlightWithCallerSignal(existingFlight, signal);
+                if (!this.provisionedActors.has(actorName)) {
+                    continue;
+                }
+                return {
+                    createdByThisInvocation: false,
+                    generation: joined.generation,
+                    incarnationId: joined.incarnationId,
+                    actorUid: joined.actorUid,
+                    actorVersion: joined.actorVersion,
+                };
+            }
+
+            const flightController = new AbortController();
+            const flight: InFlightAcquisition = {
+                promise: Promise.resolve({
+                    createdByThisInvocation: false,
+                    generation: 0,
+                    incarnationId: '',
+                }),
+                controller: flightController,
+                activeWaiters: 0,
+            };
+            flight.promise = this.provisionActorInternal(
+                actorName,
+                templateName,
+                isDurable,
+                flightController.signal,
+            ).finally(() => {
+                if (this.inFlightAcquisitions.get(actorName) === flight) {
+                    this.inFlightAcquisitions.delete(actorName);
+                }
+            });
+            // Prevent unhandled rejection when all waiters abort before the underlying flight settles.
+            flight.promise.catch(() => undefined);
+            this.inFlightAcquisitions.set(actorName, flight);
+            return await this.awaitFlightWithCallerSignal(flight, signal);
+        }
+    }
+
+    /**
+     * Awaits a shared acquisition flight bounded independently by this caller's `signal`.
+     * Aborting a single caller immediately rejects that caller without tearing down the shared
+     * flight unless it was the last active waiter.
+     */
+    private async awaitFlightWithCallerSignal(
+        flight: InFlightAcquisition,
+        signal?: AbortSignal,
+    ): Promise<ActorReadinessResult> {
+        if (signal?.aborted) {
+            throw new Error('Substrate actor acquisition cancelled before wait');
+        }
+        flight.activeWaiters += 1;
+        let decremented = false;
+        const releaseWaiter = (shouldAbortIfLast: boolean): void => {
+            if (decremented) {
+                return;
+            }
+            decremented = true;
+            flight.activeWaiters = Math.max(0, flight.activeWaiters - 1);
+            if (shouldAbortIfLast && flight.activeWaiters === 0) {
+                flight.controller.abort();
+            }
+        };
+        const onAbort = (): void => releaseWaiter(true);
+        signal?.addEventListener('abort', onAbort, { once: true });
+        try {
+            return await raceWithAbort(flight.promise, signal);
+        } finally {
+            signal?.removeEventListener('abort', onAbort);
+            releaseWaiter(false);
         }
     }
 
     private async provisionActorInternal(
         actorName: string,
         templateName: string,
+        isDurable: boolean,
         signal?: AbortSignal,
     ): Promise<ActorReadinessResult> {
         const generation = (this.actorGenerations.get(actorName) ?? 0) + 1;
         this.actorGenerations.set(actorName, generation);
         const incarnationId = crypto.randomUUID();
         let createdInThisAttempt = false;
+        let actorUid: string | undefined;
+        let actorVersion: number | undefined;
         try {
             const existing = await this.controlRpc(
                 'GetActor',
@@ -485,7 +649,7 @@ export class SubstrateCodeExecutionBackend {
                 signal,
             );
             if (!existing) {
-                await this.controlRpc(
+                const created = await this.controlRpc(
                     'CreateActor',
                     {
                         actor: {
@@ -500,8 +664,15 @@ export class SubstrateCodeExecutionBackend {
                     signal,
                 );
                 createdInThisAttempt = true;
+                const createdMeta = extractActorMetadata(created);
+                actorUid = createdMeta.uid;
+                actorVersion = createdMeta.version;
+            } else {
+                const existingMeta = extractActorMetadata(existing);
+                actorUid = existingMeta.uid;
+                actorVersion = existingMeta.version;
             }
-            await this.controlRpc(
+            const resumed = await this.controlRpc(
                 'ResumeActor',
                 {
                     actor: { atespace: this.atespace, name: actorName },
@@ -509,28 +680,93 @@ export class SubstrateCodeExecutionBackend {
                 false,
                 signal,
             );
+            const resumedMeta = extractActorMetadata(resumed);
+            actorUid = resumedMeta.uid ?? actorUid;
+            actorVersion = resumedMeta.version ?? actorVersion;
+
             // Retire any stale failed-compensation record from an earlier incarnation now that the actor is healthy.
             this.pendingCleanups.delete(actorName);
             this.provisionedActors.add(actorName);
-            return { createdByThisInvocation: createdInThisAttempt, generation, incarnationId };
+            const prevConfirmed = this.confirmedRecoveryGenerations.get(actorName) ?? 0;
+            if (generation > prevConfirmed) {
+                this.confirmedRecoveryGenerations.set(actorName, generation);
+            }
+            return {
+                createdByThisInvocation: createdInThisAttempt,
+                generation,
+                incarnationId,
+                actorUid,
+                actorVersion,
+            };
         } catch (error) {
             if (createdInThisAttempt) {
-                try {
-                    await this.deleteActorInternal(actorName);
-                } catch (cleanupErr) {
-                    this.pendingCleanups.set(actorName, {
+                const cleanupPromise = this.runTrackedCleanup(
+                    actorName,
+                    {
                         actorName,
                         generation,
                         incarnationId,
+                        isDurable,
+                        actorUid,
+                        actorVersion,
+                    },
+                    'compensating DeleteActor failed for',
+                );
+                // If the caller is not yet aborted, await compensating delete bounded by signal;
+                // if already cancelled/timed out, return immediately while tracked cleanup settles asynchronously.
+                if (!signal?.aborted) {
+                    await raceWithAbort(cleanupPromise, signal).catch(() => {
+                        // Signal expired while cleanup was stalled; tracked in pendingCleanups for reconciliation.
                     });
-                    const detail = cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr);
-                    LogError(
-                        `SubstrateCodeExecutionBackend: compensating DeleteActor failed for ${this.atespace}/${actorName}: ${detail}`,
-                    );
                 }
             }
             throw error;
         }
+    }
+
+    /**
+     * Records a pending cleanup BEFORE issuing `DeleteActor` and tracks the in-flight cleanup in
+     * `inFlightCleanups` (separate from `inFlightAcquisitions`) so stalled deletions never block
+     * cancelled callers and never masquerade as actor readiness.
+     */
+    private runTrackedCleanup(
+        actorName: string,
+        entry: PendingActorCleanup,
+        errorLabel: string,
+    ): Promise<void> {
+        this.provisionedActors.delete(actorName);
+        this.pendingCleanups.set(actorName, entry);
+        const cleanupPromise = (async (): Promise<void> => {
+            try {
+                await this.deleteActorInternal(actorName, {
+                    uid: entry.actorUid,
+                    version: entry.actorVersion,
+                });
+                const currentPending = this.pendingCleanups.get(actorName);
+                if (currentPending?.incarnationId === entry.incarnationId) {
+                    this.pendingCleanups.delete(actorName);
+                }
+            } catch (cleanupErr) {
+                const detail = cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr);
+                if (isPreconditionMismatchError(detail)) {
+                    const currentPending = this.pendingCleanups.get(actorName);
+                    if (currentPending?.incarnationId === entry.incarnationId) {
+                        this.pendingCleanups.delete(actorName);
+                    }
+                } else {
+                    LogError(
+                        `SubstrateCodeExecutionBackend: ${errorLabel} ${this.atespace}/${actorName}: ${detail}`,
+                    );
+                }
+            }
+        })();
+        const tracked = cleanupPromise.finally(() => {
+            if (this.inFlightCleanups.get(actorName) === tracked) {
+                this.inFlightCleanups.delete(actorName);
+            }
+        });
+        this.inFlightCleanups.set(actorName, tracked);
+        return tracked;
     }
 
     private async invokeKernel(
@@ -664,10 +900,23 @@ export class SubstrateCodeExecutionBackend {
         }
     }
 
-    private async deleteActorInternal(actorName: string): Promise<void> {
+    private async deleteActorInternal(
+        actorName: string,
+        options?: { uid?: string; version?: number },
+    ): Promise<void> {
+        const deleteOptions: Record<string, unknown> = {};
+        if (options?.uid !== undefined) {
+            deleteOptions.uid = options.uid;
+        }
+        if (options?.version !== undefined) {
+            deleteOptions.version = options.version;
+        }
         await this.controlRpc(
             'DeleteActor',
-            { actor: { atespace: this.atespace, name: actorName } },
+            {
+                actor: { atespace: this.atespace, name: actorName },
+                ...(Object.keys(deleteOptions).length > 0 ? { options: deleteOptions } : {}),
+            },
             true,
         );
         this.provisionedActors.delete(actorName);
@@ -705,4 +954,70 @@ export class SubstrateCodeExecutionBackend {
         }
         return headers;
     }
+}
+
+
+function extractActorMetadata(raw: Record<string, unknown> | null): {
+    uid?: string;
+    version?: number;
+    isRunning: boolean;
+} {
+    if (!raw || typeof raw !== 'object') {
+        return { isRunning: false };
+    }
+    const actor =
+        raw.actor && typeof raw.actor === 'object' ? (raw.actor as Record<string, unknown>) : raw;
+    const meta =
+        actor.metadata && typeof actor.metadata === 'object'
+            ? (actor.metadata as Record<string, unknown>)
+            : undefined;
+    const status =
+        actor.status && typeof actor.status === 'object'
+            ? (actor.status as Record<string, unknown>)
+            : undefined;
+    const state = typeof status?.state === 'string'
+        ? status.state
+        : typeof actor.state === 'string'
+          ? actor.state
+          : undefined;
+    const uid = typeof meta?.uid === 'string' ? meta.uid : undefined;
+    const version = typeof meta?.version === 'number' && Number.isFinite(meta.version)
+        ? meta.version
+        : typeof meta?.version === 'string' && /^\d+$/.test(meta.version)
+          ? Number(meta.version)
+          : undefined;
+    const isRunning =
+        state === 'ACTOR_STATE_RUNNING' ||
+        state === 'RUNNING' ||
+        state === 'ACTOR_STATE_RESUMING';
+    return { uid, version, isRunning };
+}
+
+function isPreconditionMismatchError(detail: string): boolean {
+    return /(?:\b409\b|\b412\b|FAILED_PRECONDITION|precondition|uid mismatch|version mismatch)/i.test(detail);
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (!signal) {
+        return promise;
+    }
+    if (signal.aborted) {
+        return Promise.reject(new Error('Operation aborted'));
+    }
+    return new Promise<T>((resolve, reject) => {
+        const onAbort = (): void => {
+            reject(new Error('Operation aborted'));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        promise.then(
+            (val) => {
+                signal.removeEventListener('abort', onAbort);
+                resolve(val);
+            },
+            (err) => {
+                signal.removeEventListener('abort', onAbort);
+                reject(err);
+            },
+        );
+    });
 }

@@ -370,15 +370,16 @@ export class AgentRunInitializationHelper {
             const loadPayload = Boolean(params.autoPopulateLastRunPayload && !params.payload);
             const lastRunResult = await rv.RunView<{
                 LastRunID?: string | null;
+                Status?: string | null;
                 FinalPayload?: string | null;
                 Data?: string | null;
             }>(
                 {
                     EntityName: 'MJ: AI Agent Runs',
                     ExtraFilter: `ID='${params.lastRunId}'`,
-                    // Always load LastRunID (chain validation) and Data (carry forward durable sandbox
-                    // checkpoints across AwaitingFeedback continuation runs); include FinalPayload when needed.
-                    Fields: loadPayload ? ['LastRunID', 'FinalPayload', 'Data'] : ['LastRunID', 'Data'],
+                    // Load LastRunID (chain validation), Status (restrict checkpoint inheritance to
+                    // AwaitingFeedback runs), and Data; include FinalPayload when needed.
+                    Fields: loadPayload ? ['LastRunID', 'Status', 'FinalPayload', 'Data'] : ['LastRunID', 'Status', 'Data'],
                     ResultType: 'simple',
                     BypassCache: true,
                 },
@@ -403,7 +404,8 @@ export class AgentRunInitializationHelper {
                         });
                     }
                 }
-                if (lastRun.Data) {
+                // Inherit durable sandbox checkpoint ONLY from predecessor runs actually paused in AwaitingFeedback.
+                if (lastRun.Status === 'AwaitingFeedback' && lastRun.Data) {
                     try {
                         const parsedLastData = JSON.parse(lastRun.Data) as Record<string, unknown>;
                         const candidate = parsedLastData['__substrateCheckpoint'];
@@ -522,12 +524,13 @@ export class AgentRunInitializationHelper {
             agentRun.OverrideVendorID = params.override.vendorId;
         }
         if (params.data || inheritedSubstrateCheckpoint) {
-            // Inherited sandbox checkpoint from prior AwaitingFeedback run takes precedence over
-            // caller-supplied data so callers cannot spoof or overwrite durable checkpoint lineage.
-            const mergedData: Record<string, unknown> = {
-                ...(params.data ?? {}),
-                ...(inheritedSubstrateCheckpoint ? { __substrateCheckpoint: inheritedSubstrateCheckpoint } : {}),
-            };
+            // Strip any caller-supplied __substrateCheckpoint so unverified callers cannot inject
+            // or spoof sandbox resume metadata; only a verified AwaitingFeedback predecessor may populate it.
+            const mergedData: Record<string, unknown> = { ...(params.data ?? {}) };
+            delete mergedData['__substrateCheckpoint'];
+            if (inheritedSubstrateCheckpoint) {
+                mergedData['__substrateCheckpoint'] = inheritedSubstrateCheckpoint;
+            }
             const sanitized = StringifyForPersistence(mergedData, 'data');
             agentRun.Data = sanitized.JSON;
             ctx.Hooks.WarnAboutDroppedValues('Data', sanitized.DroppedPaths, params);

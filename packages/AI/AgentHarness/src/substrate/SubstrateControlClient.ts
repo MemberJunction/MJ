@@ -95,6 +95,27 @@ export interface SuspendSubstrateActorOptions {
     durabilityMode?: SubstrateDurabilityMode;
 }
 
+/**
+ * Conditional deletion preconditions for `Control.DeleteActor` (`ateapi.proto` `DeleteOptions`).
+ * When provided, the control plane refuses deletion if the remote actor's UID or version no
+ * longer matches the caller's observed incarnation.
+ */
+export interface SubstrateDeleteActorOptions {
+    uid?: string;
+    version?: number;
+}
+
+/** Extracts the effective lifecycle state from a Substrate Actor resource (nested status or legacy flat mirror). */
+export function ExtractSubstrateActorState(actor: SubstrateActor | null | undefined): SubstrateActorState | undefined {
+    return actor?.status?.state ?? actor?.state;
+}
+
+/** Returns true when a Substrate Actor's reported state is running or actively resuming. */
+export function IsSubstrateActorRunning(actor: SubstrateActor | null | undefined): boolean {
+    const state = ExtractSubstrateActorState(actor);
+    return state === 'ACTOR_STATE_RUNNING' || state === 'RUNNING' || state === 'ACTOR_STATE_RESUMING';
+}
+
 /** Reference to a namespaced Substrate object (`ateapi.proto` `ObjectRef`). */
 export interface SubstrateObjectRef {
     atespace: string;
@@ -201,13 +222,14 @@ export interface ISubstrateControlClient {
         options?: SuspendSubstrateActorOptions,
     ): Promise<SubstrateActor>;
     RevertActor(atespace: string, name: string): Promise<SubstrateActor>;
-    DeleteActor(atespace: string, name: string): Promise<void>;
+    DeleteActor(atespace: string, name: string, options?: SubstrateDeleteActorOptions): Promise<void>;
     CreateActorEgressPolicy(
         atespace: string,
         actorName: string,
         rules: SubstrateEgressRule[],
     ): Promise<SubstrateEgressPolicy>;
     CreateTag(atespace: string, actorName: string, tagName: string): Promise<SubstrateTag>;
+    GetTag?(atespace: string, tagName: string): Promise<SubstrateTag | null>;
     DeleteTag?(atespace: string, tagName: string): Promise<void>;
 }
 
@@ -352,10 +374,13 @@ export class HttpSubstrateControlClient implements ISubstrateControlClient {
     }
 
     public async GetActor(atespace: string, name: string): Promise<SubstrateActor | null> {
-        const res = await this.rpc<SubstrateActor | null>('GetActor', {
+        const res = await this.rpc<(SubstrateActor & { actor?: SubstrateActor }) | null>('GetActor', {
             actor: { atespace, name },
         }, true);
-        return res;
+        if (!res) {
+            return null;
+        }
+        return res.actor ?? res;
     }
 
     public async GetActorTemplate(
@@ -402,7 +427,7 @@ export class HttpSubstrateControlClient implements ISubstrateControlClient {
                     'configure snapshotConfig.preferredFidelity on the ActorTemplate via CreateActorTemplate.',
             );
         }
-        return this.rpc<SubstrateActor>('CreateActor', {
+        const res = await this.rpc<SubstrateActor & { actor?: SubstrateActor }>('CreateActor', {
             actor: {
                 metadata: { atespace: input.atespace, name: input.name },
                 actorTemplate: {
@@ -419,6 +444,7 @@ export class HttpSubstrateControlClient implements ISubstrateControlClient {
                     : {}),
             },
         });
+        return res.actor ?? res;
     }
 
     public async ResumeActor(atespace: string, name: string): Promise<SubstrateActor> {
@@ -447,10 +473,26 @@ export class HttpSubstrateControlClient implements ISubstrateControlClient {
         return res.actor ?? { metadata: { atespace, name }, status: { state: 'ACTOR_STATE_SUSPENDED' }, state: 'ACTOR_STATE_SUSPENDED' };
     }
 
-    public async DeleteActor(atespace: string, name: string): Promise<void> {
-        await this.rpc<Record<string, unknown>>('DeleteActor', {
-            actor: { atespace, name },
-        }, true);
+    public async DeleteActor(
+        atespace: string,
+        name: string,
+        options?: SubstrateDeleteActorOptions,
+    ): Promise<void> {
+        const deleteOptions: Record<string, unknown> = {};
+        if (options?.uid !== undefined) {
+            deleteOptions.uid = options.uid;
+        }
+        if (options?.version !== undefined) {
+            deleteOptions.version = options.version;
+        }
+        await this.rpc<Record<string, unknown>>(
+            'DeleteActor',
+            {
+                actor: { atespace, name },
+                ...(Object.keys(deleteOptions).length > 0 ? { options: deleteOptions } : {}),
+            },
+            true,
+        );
     }
 
     public async CreateActorEgressPolicy(
@@ -475,6 +517,20 @@ export class HttpSubstrateControlClient implements ISubstrateControlClient {
                 sourceActor: { atespace, name: actorName },
             },
         });
+    }
+
+    public async GetTag(atespace: string, tagName: string): Promise<SubstrateTag | null> {
+        const res = await this.rpc<(SubstrateTag & { tag?: SubstrateTag }) | null>(
+            'GetTag',
+            {
+                tag: { atespace, name: tagName },
+            },
+            true,
+        );
+        if (!res) {
+            return null;
+        }
+        return res.tag ?? res;
     }
 
     public async DeleteTag(atespace: string, tagName: string): Promise<void> {

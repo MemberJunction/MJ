@@ -7,11 +7,13 @@ import {
 import { ExecuteAgentParams, MJAIAgentEntityExtended, MJAIAgentRunEntityExtended } from '@memberjunction/ai-core-plus';
 import {
     AttachSubstrateCheckpointToRunData,
+    AttachSubstrateStepCheckpointToRunData,
     ExtractSubstrateCheckpointFromRunData,
     RemoveSubstrateCheckpointFromRunData,
     HarnessAgentBase,
     HarnessAgentConfig,
     SUBSTRATE_CHECKPOINT_ERROR_RUN_DATA_KEY,
+    SUBSTRATE_STEP_CHECKPOINT_RUN_DATA_KEY,
 } from '../HarnessAgentBase.js';
 import { DockerSandboxProvider } from '../sandbox/DockerSandboxProvider.js';
 import { LocalDirectorySandboxProvider } from '../sandbox/LocalDirectorySandboxProvider.js';
@@ -28,13 +30,32 @@ import {
     HttpSubstrateControlClient,
     ISubstrateControlClient,
     SubstrateActor,
+    SubstrateActorTemplate,
+    SubstrateDeleteActorOptions,
+    SubstrateTag,
 } from '../substrate/SubstrateControlClient.js';
 
-function createMockControlClient(initialActors: SubstrateActor[] = []) {
+function createMockControlClient(
+    initialActors: SubstrateActor[] = [],
+    initialTemplates?: SubstrateActorTemplate[],
+) {
+    let uidCounter = 0;
     const actors = new Map<string, SubstrateActor>();
     for (const a of initialActors) {
-        actors.set(`${a.metadata.atespace}/${a.metadata.name}`, a);
+        const uid = a.metadata.uid ?? `uid-init-${++uidCounter}`;
+        const version = a.metadata.version ?? 1;
+        actors.set(`${a.metadata.atespace}/${a.metadata.name}`, {
+            ...a,
+            metadata: { ...a.metadata, uid, version },
+        });
     }
+    const templates = new Map<string, SubstrateActorTemplate>();
+    if (initialTemplates) {
+        for (const t of initialTemplates) {
+            templates.set(`${t.metadata.atespace}/${t.metadata.name}`, t);
+        }
+    }
+    const tags = new Map<string, SubstrateTag>();
     const createdActors: CreateSubstrateActorInput[] = [];
     const createdTags: Array<{ atespace: string; actorName: string; tagName: string }> = [];
     const deletedTags: Array<{ atespace: string; tagName: string }> = [];
@@ -45,11 +66,26 @@ function createMockControlClient(initialActors: SubstrateActor[] = []) {
             ops.push(`GetActor:${name}`);
             return actors.get(`${atespace}/${name}`) ?? null;
         }),
+        GetActorTemplate: vi.fn(async (atespace, name) => {
+            const explicit = templates.get(`${atespace}/${name}`);
+            if (explicit || initialTemplates !== undefined) {
+                return explicit ?? null;
+            }
+            return {
+                metadata: { atespace, name },
+                snapshotConfig: { preferredFidelity: 'SNAPSHOT_FIDELITY_ROOTFS' },
+            };
+        }),
         CreateActor: vi.fn(async (input) => {
             ops.push(`CreateActor:${input.name}`);
             createdActors.push(input);
             const actor: SubstrateActor = {
-                metadata: { atespace: input.atespace, name: input.name },
+                metadata: {
+                    atespace: input.atespace,
+                    name: input.name,
+                    uid: `uid-${++uidCounter}`,
+                    version: 1,
+                },
                 actorTemplateName: input.actorTemplateName,
                 status: { state: 'ACTOR_STATE_SUSPENDED' },
                 state: 'ACTOR_STATE_SUSPENDED',
@@ -59,8 +95,15 @@ function createMockControlClient(initialActors: SubstrateActor[] = []) {
         }),
         ResumeActor: vi.fn(async (atespace, name) => {
             ops.push(`ResumeActor:${name}`);
+            const existing = actors.get(`${atespace}/${name}`);
             const actor: SubstrateActor = {
-                metadata: { atespace, name },
+                ...existing,
+                metadata: {
+                    atespace,
+                    name,
+                    uid: existing?.metadata.uid ?? `uid-${++uidCounter}`,
+                    version: (existing?.metadata.version ?? 0) + 1,
+                },
                 status: { state: 'ACTOR_STATE_RUNNING' },
                 state: 'ACTOR_STATE_RUNNING',
             };
@@ -69,8 +112,15 @@ function createMockControlClient(initialActors: SubstrateActor[] = []) {
         }),
         SuspendActor: vi.fn(async (atespace, name) => {
             ops.push(`SuspendActor:${name}`);
+            const existing = actors.get(`${atespace}/${name}`);
             const actor: SubstrateActor = {
-                metadata: { atespace, name },
+                ...existing,
+                metadata: {
+                    atespace,
+                    name,
+                    uid: existing?.metadata.uid ?? `uid-${++uidCounter}`,
+                    version: (existing?.metadata.version ?? 0) + 1,
+                },
                 status: { state: 'ACTOR_STATE_SUSPENDED' },
                 state: 'ACTOR_STATE_SUSPENDED',
             };
@@ -79,14 +129,32 @@ function createMockControlClient(initialActors: SubstrateActor[] = []) {
         }),
         RevertActor: vi.fn(async (atespace, name) => {
             ops.push(`RevertActor:${name}`);
-            return {
-                metadata: { atespace, name },
-                status: { state: 'ACTOR_STATE_SUSPENDED' as const },
-                state: 'ACTOR_STATE_SUSPENDED' as const,
+            const existing = actors.get(`${atespace}/${name}`);
+            const actor: SubstrateActor = {
+                ...existing,
+                metadata: {
+                    atespace,
+                    name,
+                    uid: existing?.metadata.uid ?? `uid-${++uidCounter}`,
+                    version: (existing?.metadata.version ?? 0) + 1,
+                },
+                status: { state: 'ACTOR_STATE_SUSPENDED' },
+                state: 'ACTOR_STATE_SUSPENDED',
             };
+            actors.set(`${atespace}/${name}`, actor);
+            return actor;
         }),
-        DeleteActor: vi.fn(async (atespace, name) => {
+        DeleteActor: vi.fn(async (atespace, name, options?: SubstrateDeleteActorOptions) => {
             ops.push(`DeleteActor:${name}`);
+            const existing = actors.get(`${atespace}/${name}`);
+            if (existing && options) {
+                if (options.uid !== undefined && existing.metadata.uid !== options.uid) {
+                    throw new Error('412 FAILED_PRECONDITION: uid mismatch');
+                }
+                if (options.version !== undefined && existing.metadata.version !== options.version) {
+                    throw new Error('412 FAILED_PRECONDITION: version mismatch');
+                }
+            }
             actors.delete(`${atespace}/${name}`);
         }),
         CreateActorEgressPolicy: vi.fn(async (atespace, actorName, rules) => {
@@ -96,14 +164,25 @@ function createMockControlClient(initialActors: SubstrateActor[] = []) {
         CreateTag: vi.fn(async (atespace, actorName, tagName) => {
             ops.push(`CreateTag:${tagName}`);
             createdTags.push({ atespace, actorName, tagName });
-            return { metadata: { atespace, name: tagName }, scope: 'TAG_SCOPE_ATESPACE' as const, sourceActorName: actorName };
+            const tag: SubstrateTag = {
+                metadata: { atespace, name: tagName },
+                scope: 'TAG_SCOPE_ATESPACE',
+                sourceActor: { atespace, name: actorName },
+                sourceActorName: actorName,
+            };
+            tags.set(`${atespace}/${tagName}`, tag);
+            return tag;
+        }),
+        GetTag: vi.fn(async (atespace, tagName) => {
+            return tags.get(`${atespace}/${tagName}`) ?? null;
         }),
         DeleteTag: vi.fn(async (atespace, tagName) => {
             ops.push(`DeleteTag:${tagName}`);
             deletedTags.push({ atespace, tagName });
+            tags.delete(`${atespace}/${tagName}`);
         }),
     };
-    return { client, createdActors, createdTags, deletedTags, ops, actors };
+    return { client, createdActors, createdTags, deletedTags, ops, actors, tags };
 }
 
 function makeMockAgentRun(
@@ -231,6 +310,7 @@ describe('#7318 Agent Substrate Hibernation, Checkpointing & Forking', () => {
                     Results: [
                         {
                             LastRunID: null,
+                            Status: 'AwaitingFeedback',
                             Data: r1Entity.Data,
                         },
                     ],
@@ -307,7 +387,7 @@ describe('#7318 Agent Substrate Hibernation, Checkpointing & Forking', () => {
 
         // 4. Completing r2 deletes the consumed paused r1 actor AND reclaims its consumed hibernation tag
         await provider2.Finalize(r2Handle, 'success');
-        expect(client.DeleteActor).toHaveBeenCalledWith('mj-p5', r1ActorName);
+        expect(client.DeleteActor).toHaveBeenCalledWith('mj-p5', r1ActorName, expect.objectContaining({ uid: expect.any(String), version: expect.any(Number) }));
         expect(deletedTags).toEqual([{ atespace: 'mj-p5', tagName: savedCheckpoint!.TagName }]);
         expect(registry.Lookup('mj-p5', r1ActorName)).toBeUndefined();
     });
@@ -344,7 +424,7 @@ describe('#7318 Agent Substrate Hibernation, Checkpointing & Forking', () => {
         await provider.Finalize(abandonedHandle, 'awaiting_feedback');
 
         await provider.ReclaimAbandonedCheckpoint(abandonedCk);
-        expect(client.DeleteActor).toHaveBeenCalledWith('mj-p5', BuildSubstrateActorName({ Scope: 'run', AgentId: 'a1', RunId: 'r-abandoned' }));
+        expect(client.DeleteActor).toHaveBeenCalledWith('mj-p5', BuildSubstrateActorName({ Scope: 'run', AgentId: 'a1', RunId: 'r-abandoned' }), expect.objectContaining({ uid: expect.any(String), version: expect.any(Number) }));
         expect(deletedTags).toContainEqual({ atespace: 'mj-p5', tagName: abandonedCk.TagName });
     });
 
@@ -487,7 +567,8 @@ describe('#7318 Agent Substrate Hibernation, Checkpointing & Forking', () => {
         expect(ops).toContain('CreateTag:step-run-step-1-turn-1');
         expect(ops[ops.length - 1]).toBe(`ResumeActor:${BuildSubstrateActorName({ Scope: 'agent-user', AgentId: 'agent-1', UserId: 'user-1', RunId: 'run-step-1' })}`);
         expect(registry.Lookup('mj-p5', BuildSubstrateActorName({ Scope: 'agent-user', AgentId: 'agent-1', UserId: 'user-1', RunId: 'run-step-1' }))?.Status).toBe('Running');
-        expect(ExtractSubstrateCheckpointFromRunData(runEntity.Data)?.TagName).toBe('step-run-step-1-turn-1');
+        expect(JSON.parse(runEntity.Data ?? '{}')[SUBSTRATE_STEP_CHECKPOINT_RUN_DATA_KEY]?.TagName).toBe('step-run-step-1-turn-1');
+        expect(ExtractSubstrateCheckpointFromRunData(runEntity.Data)).toBeNull();
 
         await harness.EndHarnessSession('success');
     });
@@ -796,5 +877,284 @@ describe('#7318 Agent Substrate Hibernation, Checkpointing & Forking', () => {
         await provider.Finalize(parentResumed, 'awaiting_feedback');
         expect(cpSecond.TagName).not.toBe(cpFirst.TagName);
         expect(deletedTags).toContainEqual({ atespace: 'mj-p5', tagName: cpFirst.TagName });
+    });
+});
+
+
+describe('Round 5 regressions (#7318 — Astra R4)', () => {
+    let registry: SubstrateActorRegistry;
+
+    beforeEach(() => {
+        registry = SubstrateActorRegistry.CreateIsolatedInstance();
+        SubstrateActorRegistry.Instance.Clear();
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+        SubstrateActorRegistry.Instance.Clear();
+    });
+
+    it('keeps original lifetime and generation through Data', async () => {
+        const { client } = createMockControlClient();
+        const p = new SubstrateSandboxProvider({
+            controlClient: client,
+            actorRegistry: registry,
+        });
+        const h = await p.Provision(
+            {
+                Scope: 'agent',
+                AgentId: 'a',
+                RunId: 'r',
+            },
+            {},
+        );
+        const cp = await p.CreateHibernationCheckpoint(h);
+        await p.Finalize(h, 'awaiting_feedback');
+
+        const json = AttachSubstrateCheckpointToRunData(null, cp);
+        expect(ExtractSubstrateCheckpointFromRunData(json)).toEqual(cp);
+    });
+
+    it('keeps an actor that replaced an abandoned one', async () => {
+        const { client, actors } = createMockControlClient();
+        const p = new SubstrateSandboxProvider({
+            controlClient: client,
+            actorRegistry: registry,
+        });
+        const h = await p.Provision(
+            {
+                Scope: 'run',
+                AgentId: 'a',
+                RunId: 'r',
+            },
+            {},
+        );
+        const cp = await p.CreateHibernationCheckpoint(h);
+        await p.Finalize(h, 'awaiting_feedback');
+
+        const id = cp.Atespace + '/' + cp.ActorName;
+        actors.set(id, {
+            metadata: {
+                atespace: cp.Atespace,
+                name: cp.ActorName,
+                uid: 'new',
+            },
+            status: { state: 'ACTOR_STATE_RUNNING' },
+        });
+
+        await p.ReclaimAbandonedCheckpoint(cp);
+        expect(actors.has(id)).toBe(true);
+    });
+
+    it('P0-02: rejects cross-registry intervening suspension AND preserves durable lifetime across serialized scope change', async () => {
+        const { client, actors } = createMockControlClient();
+        const reg1 = SubstrateActorRegistry.CreateIsolatedInstance();
+        const reg2 = SubstrateActorRegistry.CreateIsolatedInstance();
+        const p1 = new SubstrateSandboxProvider({ controlClient: client, actorRegistry: reg1 });
+        const p2 = new SubstrateSandboxProvider({ controlClient: client, actorRegistry: reg2 });
+
+        // Pause durable agent-user workspace via p1 -> serialize through AgentRun.Data
+        const h1 = await p1.Provision({ Scope: 'agent-user', AgentId: 'a1', UserId: 'u1', RunId: 'r1' }, {});
+        const cp = await p1.CreateHibernationCheckpoint(h1);
+        await p1.Finalize(h1, 'awaiting_feedback');
+        const roundTripped = ExtractSubstrateCheckpointFromRunData(AttachSubstrateCheckpointToRunData(null, cp));
+        expect(roundTripped).toEqual(cp);
+
+        // Resume via p1 under Scope='run' -> MUST preserve durable OriginalEphemeral=false (NOT delete actor!)
+        const resumedHandle = await p1.Provision(
+            { Scope: 'run', AgentId: 'a1', UserId: 'u1', RunId: 'r2' },
+            { ResumeCheckpoint: roundTripped! },
+        );
+        expect(resumedHandle.Ephemeral).toBe(false);
+        const cp2 = await p1.CreateHibernationCheckpoint(resumedHandle);
+        await p1.Finalize(resumedHandle, 'awaiting_feedback');
+        expect(actors.has(`${cp.Atespace}/${cp.ActorName}`)).toBe(true);
+
+        // Now independent registry p2 modifies & suspends the same actor (bumps authoritative remote version)
+        const intruder = await p2.Provision({ Scope: 'agent-user', AgentId: 'a1', UserId: 'u1', RunId: 'r-intruder' }, {});
+        await p2.Finalize(intruder, 'success');
+
+        // Attempting to resume cp2 on p1 MUST fail closed with divergence (remote version changed!)
+        await expect(
+            p1.Provision(
+                { Scope: 'agent-user', AgentId: 'a1', UserId: 'u1', RunId: 'r3' },
+                { ResumeCheckpoint: cp2 },
+            ),
+        ).rejects.toThrow(/Substrate checkpoint divergence/i);
+    });
+
+    it('P0-02: restricts checkpoint inheritance to AwaitingFeedback predecessors, strips caller-supplied checkpoints, and isolates step checkpoints', async () => {
+        const { client } = createMockControlClient();
+        const p = new SubstrateSandboxProvider({ controlClient: client, actorRegistry: registry });
+        const h = await p.Provision({ Scope: 'agent', AgentId: 'a-step', RunId: 'r-done' }, {});
+        const stepTag = await p.CheckpointStep(h, 'turn-1', { ResumeAfterCheckpoint: true });
+        await p.Finalize(h, 'success');
+
+        // Step checkpoint stored under __substrateStepCheckpoint never leaks into feedback-resume extraction
+        const stepData = AttachSubstrateStepCheckpointToRunData(null, {
+            Atespace: 'mj-default',
+            ActorName: BuildSubstrateActorName({ Scope: 'agent', AgentId: 'a-step', RunId: 'r-done' }),
+            TagName: stepTag,
+            Revision: 1,
+            CreatedAt: new Date().toISOString(),
+        });
+        expect(JSON.parse(stepData)[SUBSTRATE_STEP_CHECKPOINT_RUN_DATA_KEY]).toBeDefined();
+        expect(ExtractSubstrateCheckpointFromRunData(stepData)).toBeNull();
+
+        // AgentRunInitializationHelper ignores __substrateCheckpoint on a Completed predecessor AND strips caller-supplied checkpoint
+        const fakeCp = {
+            Atespace: 'mj-default',
+            ActorName: 'agent-x',
+            TagName: 'await-forged-v1',
+            Revision: 1,
+            CreatedAt: new Date().toISOString(),
+        };
+        const runViewSpy = vi.spyOn(RunView.prototype, 'RunView').mockResolvedValue({
+            Success: true,
+            Results: [
+                {
+                    LastRunID: null,
+                    Status: 'Completed',
+                    Data: AttachSubstrateCheckpointToRunData(null, fakeCp),
+                },
+            ],
+        } as RunViewResult);
+
+        const newRun = makeMockAgentRun('20000000-0000-4000-8000-000000000902', 'Running', null);
+        const harnessNext = new TestableHarnessAgent(
+            { sandbox: { provider: 'substrate', workspaceScope: 'agent' } },
+            newRun,
+        );
+        const initCtx = harnessNext.GetRealRunContext();
+        const mockProvider: Pick<IMetadataProvider, 'GetEntityObject'> = {
+            GetEntityObject: vi.fn(async () => newRun) as IMetadataProvider['GetEntityObject'],
+        };
+        const setupHelper = new AgentRunSetupHelper();
+        const params: ExecuteAgentParams = {
+            agent: makeMockAgent('10000000-0000-4000-8000-000000000001', 'TestAgent'),
+            conversationMessages: [],
+            contextUser: new UserInfo(undefined, { ID: '30000000-0000-4000-8000-000000000001', Email: 'u@example.com' }),
+            lastRunId: '20000000-0000-4000-8000-000000000901',
+            data: { callerKey: 'keep', __substrateCheckpoint: fakeCp },
+            provider: mockProvider as IMetadataProvider,
+        };
+        try {
+            await setupHelper.InitializeAgentRun(initCtx, params);
+        } catch {
+            // DB persistence after AgentRun.Data population is outside unit scope.
+        }
+        expect(runViewSpy).toHaveBeenCalled();
+        expect(ExtractSubstrateCheckpointFromRunData(newRun.Data)).toBeNull();
+        expect(JSON.parse(newRun.Data ?? '{}').callerKey).toBe('keep');
+    });
+
+    it('P0-05: preserves retryable reclamation state across transient DeleteActor failure without advancing generation', async () => {
+        const { client, actors, deletedTags } = createMockControlClient();
+        const p = new SubstrateSandboxProvider({ controlClient: client, actorRegistry: registry });
+        const h = await p.Provision({ Scope: 'run', AgentId: 'a', RunId: 'r-retry-reclaim' }, {});
+        const cp = await p.CreateHibernationCheckpoint(h);
+        await p.Finalize(h, 'awaiting_feedback');
+
+        const actorId = `${cp.Atespace}/${cp.ActorName}`;
+        vi.mocked(client.DeleteActor).mockRejectedValueOnce(new Error('503 transient'));
+        await expect(p.ReclaimAbandonedCheckpoint(cp)).rejects.toThrow('503 transient');
+        expect(actors.has(actorId)).toBe(true);
+        expect(deletedTags).toHaveLength(0);
+
+        // Retry succeeds and deletes BOTH the abandoned actor and its tag
+        const retryResult = await p.ReclaimAbandonedCheckpoint(cp);
+        expect(retryResult).toEqual({ ActorDeleted: true, TagDeleted: true });
+        expect(actors.has(actorId)).toBe(false);
+        expect(deletedTags.some((t) => t.tagName === cp.TagName)).toBe(true);
+    });
+
+    it('rejects already-aborted AbortSignal before granting an available lease', async () => {
+        const ac = new AbortController();
+        ac.abort();
+        await expect(
+            registry.AcquireLease('mj-default', 'free-actor', 'r1', 'queue', ac.signal),
+        ).rejects.toThrow(/aborted before lock/i);
+        expect(registry.GetActiveLease('mj-default', 'free-actor')).toBeUndefined();
+    });
+
+    it('P1-13: handles HTTP 409 duplicate-tag retry cleanly (no backspace regex bug) and rejects foreign-actor collisions', async () => {
+        const { client, tags } = createMockControlClient();
+        const p = new SubstrateSandboxProvider({ controlClient: client, actorRegistry: registry });
+        const h = await p.Provision({ Scope: 'agent', AgentId: 'a-409', RunId: 'r-409' }, {});
+
+        const tag1 = await p.CheckpointStep(h, 'turn-1', { ResumeAfterCheckpoint: true });
+        // Force a later retry that hits HTTP 409 on the same actor's tag (bypassing local cache)
+        registry.UpdateStatus('mj-default', BuildSubstrateActorName({ Scope: 'agent', AgentId: 'a-409', RunId: 'r-409' }), 'Running', {
+            LastCheckpointTag: undefined,
+        });
+        vi.mocked(client.CreateTag).mockRejectedValueOnce(
+            new Error('Substrate Control.CreateTag failed (409 Conflict): duplicate'),
+        );
+        const tag2 = await p.CheckpointStep(h, 'turn-1', { ResumeAfterCheckpoint: true });
+        expect(tag2).toBe(tag1);
+
+        // Foreign actor collision on 409 MUST reject!
+        tags.set(`mj-default/${tag1}`, {
+            metadata: { atespace: 'mj-default', name: tag1 },
+            sourceActor: { atespace: 'mj-default', name: 'some-other-actor' },
+            sourceActorName: 'some-other-actor',
+        });
+        registry.UpdateStatus('mj-default', BuildSubstrateActorName({ Scope: 'agent', AgentId: 'a-409', RunId: 'r-409' }), 'Running', {
+            LastCheckpointTag: undefined,
+        });
+        vi.mocked(client.CreateTag).mockRejectedValueOnce(
+            new Error('Substrate Control.CreateTag failed (409 Conflict): duplicate'),
+        );
+        await expect(p.CheckpointStep(h, 'turn-1', { ResumeAfterCheckpoint: true })).rejects.toThrow(
+            /belongs to 'mj-default\/some-other-actor'/,
+        );
+        await p.Finalize(h, 'success');
+    });
+
+    it('P1-14: defers superseded tag reclamation until replacement persistence commits, and protects & cleans up paused forks across registries', async () => {
+        const { client, deletedTags } = createMockControlClient();
+        const regA = SubstrateActorRegistry.CreateIsolatedInstance();
+        const regB = SubstrateActorRegistry.CreateIsolatedInstance();
+        const pA = new SubstrateSandboxProvider({ controlClient: client, actorRegistry: regA });
+        const pB = new SubstrateSandboxProvider({ controlClient: client, actorRegistry: regB });
+
+        // 1. Superseded tag is NOT deleted when CreateHibernationCheckpoint runs; only after Finalize('awaiting_feedback')!
+        const h1 = await pA.Provision({ Scope: 'agent', AgentId: 'a-defer', RunId: 'r1' }, {});
+        const cp1 = await pA.CreateHibernationCheckpoint(h1);
+        await pA.Finalize(h1, 'awaiting_feedback');
+
+        const h2 = await pA.Provision({ Scope: 'agent', AgentId: 'a-defer', RunId: 'r2' }, { ResumeCheckpoint: cp1 });
+        const cp2 = await pA.CreateHibernationCheckpoint(h2);
+        // Suppose persistence fails here -> ReleaseLease preserves cp1.TagName!
+        expect(deletedTags.some((t) => t.tagName === cp1.TagName)).toBe(false);
+        pA.ReleaseLease(h2);
+        expect(deletedTags.some((t) => t.tagName === cp1.TagName)).toBe(false);
+
+        // Resume cp2 and pause again cleanly -> Finalize('awaiting_feedback') reclaims cp2.TagName!
+        const h3 = await pA.Provision({ Scope: 'agent', AgentId: 'a-defer', RunId: 'r3' }, { ResumeCheckpoint: cp2 });
+        const cp3 = await pA.CreateHibernationCheckpoint(h3);
+        expect(deletedTags.some((t) => t.tagName === cp2.TagName)).toBe(false);
+        await pA.Finalize(h3, 'awaiting_feedback');
+        expect(deletedTags.some((t) => t.tagName === cp2.TagName)).toBe(true);
+
+        // 2. Fork from cp3.TagName via pA; independent registry pB CANNOT reclaim cp3.TagName while fork is live or paused!
+        const fork1 = await pA.ForkFromTag({ Scope: 'run', AgentId: 'a-defer', RunId: 'fork-r1' }, cp3.TagName);
+        expect(await pB.ReclaimTag(cp3.Atespace, cp3.TagName)).toBe(false);
+
+        // Pause and resume the fork -> fork retains sourceTag reference and cleans it up upon final deletion!
+        const forkCp = await pA.CreateHibernationCheckpoint(fork1);
+        await pA.Finalize(fork1, 'awaiting_feedback');
+        expect(forkCp.IsFork).toBe(true);
+        expect(forkCp.SourceTagName).toBe(cp3.TagName);
+
+        const fork2 = await pA.Provision(
+            { Scope: 'run', AgentId: 'a-defer', RunId: 'fork-r2' },
+            { ResumeCheckpoint: forkCp },
+        );
+        expect(await pB.ReclaimTag(cp3.Atespace, cp3.TagName)).toBe(false);
+
+        await pA.Finalize(fork2, 'success');
+        // Now the paused-and-resumed fork is deleted, its source tag reference is cleanly removed!
+        expect(await pB.ReclaimTag(cp3.Atespace, cp3.TagName)).toBe(true);
     });
 });

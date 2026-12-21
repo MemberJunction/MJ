@@ -184,6 +184,16 @@ export interface SandboxCheckpointResult {
     OriginalEphemeral?: boolean;
     /** Original workspace scope when paused. */
     OriginalScope?: WorkspaceKey['Scope'];
+    /** Authoritative control-plane UID of the paused actor incarnation. */
+    ActorUid?: string;
+    /** Authoritative control-plane resource version of the paused actor at checkpoint creation. */
+    ActorVersion?: number;
+    /** True when the paused workspace is an ephemeral copy-on-write fork actor. */
+    IsFork?: boolean;
+    /** Atespace of the parent snapshot tag referenced by a forked workspace. */
+    SourceTagAtespace?: string;
+    /** Name of the parent snapshot tag referenced by a forked workspace. */
+    SourceTagName?: string;
 }
 
 export interface ISandboxProvider {

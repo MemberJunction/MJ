@@ -270,6 +270,8 @@ export function BuildCrossAccountContinuityHandoff(context: CrossAccountHandoffC
  */
 /** Key inside `AIAgentRun.Data` JSON holding the latest confirmed Substrate sandbox checkpoint. */
 export const SUBSTRATE_CHECKPOINT_RUN_DATA_KEY = '__substrateCheckpoint';
+/** Separate run-data key for step-boundary checkpoints so completed runs never pollute feedback-resume lineage. */
+export const SUBSTRATE_STEP_CHECKPOINT_RUN_DATA_KEY = '__substrateStepCheckpoint';
 
 /** Key inside `AIAgentRun.Data` JSON recording a failed hibernation checkpoint transition. */
 export const SUBSTRATE_CHECKPOINT_ERROR_RUN_DATA_KEY = '__substrateCheckpointError';
@@ -344,6 +346,27 @@ export function RemoveSubstrateCheckpointFromRunData(
     }
 }
 
+export function AttachSubstrateStepCheckpointToRunData(
+    existingDataJson: string | null | undefined,
+    checkpoint: SubstrateCheckpointReference,
+): string {
+    let base: Record<string, unknown> = {};
+    if (typeof existingDataJson === 'string' && existingDataJson.trim().length > 0) {
+        try {
+            const parsed = JSON.parse(existingDataJson);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                base = parsed as Record<string, unknown>;
+            }
+        } catch {
+            // Replace malformed JSON with structured object containing the step checkpoint.
+        }
+    }
+    return JSON.stringify({
+        ...base,
+        [SUBSTRATE_STEP_CHECKPOINT_RUN_DATA_KEY]: checkpoint,
+    });
+}
+
 export function ExtractSubstrateCheckpointFromRunData(
     dataJson: string | null | undefined,
 ): SubstrateCheckpointReference | null {
@@ -362,15 +385,41 @@ export function ExtractSubstrateCheckpointFromRunData(
             typeof rec.ActorName === 'string' &&
             typeof rec.TagName === 'string' &&
             typeof rec.Revision === 'number' &&
+            Number.isFinite(rec.Revision) &&
             typeof rec.CreatedAt === 'string'
         ) {
-            return {
+            const out: SubstrateCheckpointReference = {
                 Atespace: rec.Atespace,
                 ActorName: rec.ActorName,
                 TagName: rec.TagName,
                 Revision: rec.Revision,
                 CreatedAt: rec.CreatedAt,
             };
+            if (typeof rec.Generation === 'number' && Number.isFinite(rec.Generation)) {
+                out.Generation = rec.Generation;
+            }
+            if (typeof rec.OriginalEphemeral === 'boolean') {
+                out.OriginalEphemeral = rec.OriginalEphemeral;
+            }
+            if (rec.OriginalScope === 'run' || rec.OriginalScope === 'agent' || rec.OriginalScope === 'agent-user') {
+                out.OriginalScope = rec.OriginalScope;
+            }
+            if (typeof rec.ActorUid === 'string') {
+                out.ActorUid = rec.ActorUid;
+            }
+            if (typeof rec.ActorVersion === 'number' && Number.isFinite(rec.ActorVersion)) {
+                out.ActorVersion = rec.ActorVersion;
+            }
+            if (typeof rec.IsFork === 'boolean') {
+                out.IsFork = rec.IsFork;
+            }
+            if (typeof rec.SourceTagAtespace === 'string') {
+                out.SourceTagAtespace = rec.SourceTagAtespace;
+            }
+            if (typeof rec.SourceTagName === 'string') {
+                out.SourceTagName = rec.SourceTagName;
+            }
+            return out;
         }
     } catch {
         return null;
@@ -519,8 +568,6 @@ export class HarnessAgentBase extends BaseAgent {
             this.persistExternalSessionId(turn.SessionId);
             if (turn.TimedOut || turn.Stalled) {
                 await this.EndHarnessSession('failure');
-            } else if (!turn.ErrorMessage && !turn.TimedOut && !turn.Stalled && Boolean(promptRun?.Success)) {
-                await this.checkpointStepIfConfigured();
             }
 
             return this.buildPromptResult(turn, promptRun, startTime);
@@ -573,6 +620,7 @@ export class HarnessAgentBase extends BaseAgent {
             workspace: config.sandbox?.workspace,
             resolvedWorkspacePath,
             resolvedAdditionalDirectories: config.sandbox?.workspace?.additionalDirectories,
+            AbortSignal: promptParams.cancellationToken,
         });
 
         // Consume inherited checkpoint exactly once so normal completion of this continuation run
@@ -2308,6 +2356,16 @@ export class HarnessAgentBase extends BaseAgent {
                 errorMessage: promptResult.errorMessage,
             };
         }
+        // Only checkpoint a step boundary AFTER logical response parsing/validation succeeded.
+        // Malformed saved responses (step='Failed' or 'Retry') never create premature step tags.
+        if (
+            promptResult?.success &&
+            Boolean(promptResult.promptRun?.Success) &&
+            nextStep.step !== 'Failed' &&
+            nextStep.step !== 'Retry'
+        ) {
+            await this.checkpointStepIfConfigured();
+        }
         return nextStep;
     }
 
@@ -2405,7 +2463,7 @@ export class HarnessAgentBase extends BaseAgent {
         const cleanup = this.sandboxHandle.CleanupToken
             ? (JSON.parse(this.sandboxHandle.CleanupToken) as { atespace?: string; actorName?: string })
             : {};
-        await this.persistSubstrateCheckpoint({
+        await this.persistSubstrateStepCheckpoint({
             Atespace: cleanup.atespace ?? config.sandbox.substrate.atespace ?? 'mj-default',
             ActorName: cleanup.actorName ?? this._agentRunId(),
             TagName: tag,
@@ -2413,6 +2471,21 @@ export class HarnessAgentBase extends BaseAgent {
             CreatedAt: new Date().toISOString(),
         });
         return tag;
+    }
+
+    /** Persists step-boundary recovery metadata under `__substrateStepCheckpoint` (distinct from feedback hibernation). */
+    protected async persistSubstrateStepCheckpoint(checkpoint: SubstrateCheckpointReference): Promise<void> {
+        if (!this.AgentRun) {
+            return;
+        }
+        this.AgentRun.Data = AttachSubstrateStepCheckpointToRunData(this.AgentRun.Data, checkpoint);
+        if (typeof this.AgentRun.Save === 'function') {
+            const saved = await this.AgentRun.Save();
+            if (!saved) {
+                const detail = this.AgentRun.LatestResult?.CompleteMessage || 'AgentRun.Save() returned false';
+                throw new Error(`Failed to save AgentRun step checkpoint metadata: ${detail}`);
+            }
+        }
     }
 
     /**
