@@ -102,7 +102,16 @@ export interface SuspendSubstrateActorOptions {
  */
 export interface SubstrateDeleteActorOptions {
     uid?: string;
-    version?: number;
+    version?: SubstrateResourceVersion;
+}
+
+/**
+ * Conditional precondition guards for `Control.ResumeActor` (`ateapi.proto` `ResumeActorRequest.Options`).
+ * When provided, the control plane aborts with `ABORTED` if the actor's UID or version no longer matches.
+ */
+export interface ResumeSubstrateActorOptions {
+    uid?: string;
+    version?: SubstrateResourceVersion;
 }
 
 /** Extracts the effective lifecycle state from a Substrate Actor resource (nested status or legacy flat mirror). */
@@ -122,12 +131,44 @@ export interface SubstrateObjectRef {
     name: string;
 }
 
+/**
+ * Protobuf `int64` resource version (`ateapi.proto` `ResourceMetadata.version`).
+ * ProtoJSON encodes 64-bit integers as decimal strings (`"3"`), while in-memory fixtures may
+ * supply finite numbers (`3`). Normalize and compare losslessly via {@link NormalizeSubstrateVersion}.
+ */
+export type SubstrateResourceVersion = number | string;
+
+/** Losslessly normalizes a Substrate `int64` resource version (`number` or decimal `string`) to a canonical string. */
+export function NormalizeSubstrateVersion(raw: unknown): string | undefined {
+    if (typeof raw === 'number') {
+        if (Number.isFinite(raw) && Number.isInteger(raw)) {
+            return String(raw);
+        }
+        return undefined;
+    }
+    if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        if (/^-?\d+$/.test(trimmed)) {
+            return trimmed;
+        }
+        return undefined;
+    }
+    return undefined;
+}
+
+/** Returns true when two Substrate resource versions represent the exact same int64 value. */
+export function SubstrateVersionsEqual(a: unknown, b: unknown): boolean {
+    const na = NormalizeSubstrateVersion(a);
+    const nb = NormalizeSubstrateVersion(b);
+    return na !== undefined && nb !== undefined && na === nb;
+}
+
 /** Standard metadata block shared by Substrate resources (`ateapi.proto` `ResourceMetadata`). */
 export interface SubstrateResourceMetadata {
     atespace: string;
     name: string;
     uid?: string;
-    version?: number;
+    version?: SubstrateResourceVersion;
 }
 
 /** Agent Substrate Actor resource. */
@@ -178,9 +219,27 @@ export interface SubstrateEgressPolicy {
     rules: SubstrateEgressRule[];
 }
 
+/** Durable storage lifecycle state of a Tag snapshot (`ateapi.proto` `SnapshotStorageState`). */
+export type SubstrateSnapshotStorageState =
+    | 'SNAPSHOT_STORAGE_STATE_UNSPECIFIED'
+    | 'SNAPSHOT_STORAGE_STATE_PENDING'
+    | 'SNAPSHOT_STORAGE_STATE_COMPLETED';
+
+/** Tag status returned by `Control.GetTag` (`ateapi.proto` `TagStatus`). */
+export interface SubstrateTagStatus {
+    snapshot?: {
+        uuid?: string;
+        generation?: number;
+        durableSnapshot?: { state?: SubstrateSnapshotStorageState };
+        durable_snapshot?: { state?: SubstrateSnapshotStorageState };
+    };
+    actorTemplateUid?: string;
+}
+
 /** Snapshot tag pinned to external object storage (`ateapi.proto` `Tag`). */
 export interface SubstrateTag {
     metadata: SubstrateResourceMetadata;
+    status?: SubstrateTagStatus;
     scope?: 'TAG_SCOPE_ATESPACE' | 'TAG_SCOPE_PUBLISHED';
     sourceActor?: SubstrateObjectRef;
     sourceActorName?: string;
@@ -215,7 +274,7 @@ export interface ISubstrateControlClient {
     GetActorTemplate?(atespace: string, name: string): Promise<SubstrateActorTemplate | null>;
     CreateActorTemplate?(input: CreateSubstrateActorTemplateInput): Promise<SubstrateActorTemplate>;
     CreateActor(input: CreateSubstrateActorInput): Promise<SubstrateActor>;
-    ResumeActor(atespace: string, name: string): Promise<SubstrateActor>;
+    ResumeActor(atespace: string, name: string, options?: ResumeSubstrateActorOptions): Promise<SubstrateActor>;
     SuspendActor(
         atespace: string,
         name: string,
@@ -447,11 +506,26 @@ export class HttpSubstrateControlClient implements ISubstrateControlClient {
         return res.actor ?? res;
     }
 
-    public async ResumeActor(atespace: string, name: string): Promise<SubstrateActor> {
-        const res = await this.rpc<{ actor?: SubstrateActor }>('ResumeActor', {
+    public async ResumeActor(
+        atespace: string,
+        name: string,
+        options?: ResumeSubstrateActorOptions,
+    ): Promise<SubstrateActor> {
+        const resumeOptions: Record<string, unknown> = {};
+        if (options?.uid !== undefined) {
+            resumeOptions.uid = options.uid;
+        }
+        if (options?.version !== undefined) {
+            const norm = NormalizeSubstrateVersion(options.version);
+            if (norm !== undefined) {
+                resumeOptions.version = norm;
+            }
+        }
+        const res = await this.rpc<SubstrateActor & { actor?: SubstrateActor }>('ResumeActor', {
             actor: { atespace, name },
+            ...(Object.keys(resumeOptions).length > 0 ? { options: resumeOptions } : {}),
         });
-        return res.actor ?? { metadata: { atespace, name }, status: { state: 'ACTOR_STATE_RUNNING' }, state: 'ACTOR_STATE_RUNNING' };
+        return res.actor ?? (res.metadata ? res : { metadata: { atespace, name }, status: { state: 'ACTOR_STATE_RUNNING' }, state: 'ACTOR_STATE_RUNNING' });
     }
 
     public async SuspendActor(
@@ -483,7 +557,10 @@ export class HttpSubstrateControlClient implements ISubstrateControlClient {
             deleteOptions.uid = options.uid;
         }
         if (options?.version !== undefined) {
-            deleteOptions.version = options.version;
+            const norm = NormalizeSubstrateVersion(options.version);
+            if (norm !== undefined) {
+                deleteOptions.version = typeof options.version === 'number' ? options.version : norm;
+            }
         }
         await this.rpc<Record<string, unknown>>(
             'DeleteActor',

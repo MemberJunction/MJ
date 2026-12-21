@@ -186,14 +186,16 @@ export interface SandboxCheckpointResult {
     OriginalScope?: WorkspaceKey['Scope'];
     /** Authoritative control-plane UID of the paused actor incarnation. */
     ActorUid?: string;
-    /** Authoritative control-plane resource version of the paused actor at checkpoint creation. */
-    ActorVersion?: number;
+    /** Authoritative control-plane int64 resource version (number or protoJSON decimal string) at checkpoint creation. */
+    ActorVersion?: number | string;
     /** True when the paused workspace is an ephemeral copy-on-write fork actor. */
     IsFork?: boolean;
     /** Atespace of the parent snapshot tag referenced by a forked workspace. */
     SourceTagAtespace?: string;
     /** Name of the parent snapshot tag referenced by a forked workspace. */
     SourceTagName?: string;
+    /** Acquisition-specific tag reference owner token for paused copy-on-write forks. */
+    ForkTagRefId?: string;
 }
 
 export interface ISandboxProvider {
@@ -211,7 +213,13 @@ export interface ISandboxProvider {
      * is true; providers with remote durable checkpoints (such as Substrate) surface checkpoint creation
      * failures explicitly so callers can record and retry them rather than falsely marking a run suspended.
      */
-    Finalize(handle: SandboxHandle, outcome: SandboxFinalizeOutcome): Promise<void>;
+    Finalize(
+        handle: SandboxHandle,
+        outcome: SandboxFinalizeOutcome,
+        options?: { DeferSupersededTagReclamation?: boolean },
+    ): Promise<void>;
+    /** Reclaims a deferred superseded hibernation tag once terminal AwaitingFeedback persistence commits. */
+    ReclaimPendingSupersededTag?(handle: SandboxHandle): Promise<boolean>;
     /**
      * Optional durable hibernation checkpoint API. Separates confirmed snapshot creation from
      * best-effort teardown so callers can persist the confirmed checkpoint reference before

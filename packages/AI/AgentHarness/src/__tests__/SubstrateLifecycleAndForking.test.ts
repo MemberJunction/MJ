@@ -93,16 +93,24 @@ function createMockControlClient(
             actors.set(`${input.atespace}/${input.name}`, actor);
             return actor;
         }),
-        ResumeActor: vi.fn(async (atespace, name) => {
+        ResumeActor: vi.fn(async (atespace, name, options?: { uid?: string; version?: number | string }) => {
             ops.push(`ResumeActor:${name}`);
             const existing = actors.get(`${atespace}/${name}`);
+            if (existing && options) {
+                if (options.uid !== undefined && existing.metadata.uid !== options.uid) {
+                    throw new Error('409 ABORTED: uid mismatch');
+                }
+                if (options.version !== undefined && String(existing.metadata.version) !== String(options.version)) {
+                    throw new Error('409 ABORTED: version mismatch');
+                }
+            }
             const actor: SubstrateActor = {
                 ...existing,
                 metadata: {
                     atespace,
                     name,
                     uid: existing?.metadata.uid ?? `uid-${++uidCounter}`,
-                    version: (existing?.metadata.version ?? 0) + 1,
+                    version: Number(existing?.metadata.version ?? 0) + 1,
                 },
                 status: { state: 'ACTOR_STATE_RUNNING' },
                 state: 'ACTOR_STATE_RUNNING',
@@ -119,7 +127,7 @@ function createMockControlClient(
                     atespace,
                     name,
                     uid: existing?.metadata.uid ?? `uid-${++uidCounter}`,
-                    version: (existing?.metadata.version ?? 0) + 1,
+                    version: Number(existing?.metadata.version ?? 0) + 1,
                 },
                 status: { state: 'ACTOR_STATE_SUSPENDED' },
                 state: 'ACTOR_STATE_SUSPENDED',
@@ -136,7 +144,7 @@ function createMockControlClient(
                     atespace,
                     name,
                     uid: existing?.metadata.uid ?? `uid-${++uidCounter}`,
-                    version: (existing?.metadata.version ?? 0) + 1,
+                    version: Number(existing?.metadata.version ?? 0) + 1,
                 },
                 status: { state: 'ACTOR_STATE_SUSPENDED' },
                 state: 'ACTOR_STATE_SUSPENDED',
@@ -151,7 +159,7 @@ function createMockControlClient(
                 if (options.uid !== undefined && existing.metadata.uid !== options.uid) {
                     throw new Error('412 FAILED_PRECONDITION: uid mismatch');
                 }
-                if (options.version !== undefined && existing.metadata.version !== options.version) {
+                if (options.version !== undefined && String(existing.metadata.version) !== String(options.version)) {
                     throw new Error('412 FAILED_PRECONDITION: version mismatch');
                 }
             }
@@ -166,6 +174,7 @@ function createMockControlClient(
             createdTags.push({ atespace, actorName, tagName });
             const tag: SubstrateTag = {
                 metadata: { atespace, name: tagName },
+                status: { snapshot: { durableSnapshot: { state: 'SNAPSHOT_STORAGE_STATE_COMPLETED' } } },
                 scope: 'TAG_SCOPE_ATESPACE',
                 sourceActor: { atespace, name: actorName },
                 sourceActorName: actorName,
@@ -1156,5 +1165,160 @@ describe('Round 5 regressions (#7318 — Astra R4)', () => {
         await pA.Finalize(fork2, 'success');
         // Now the paused-and-resumed fork is deleted, its source tag reference is cleanly removed!
         expect(await pB.ReclaimTag(cp3.Atespace, cp3.TagName)).toBe(true);
+    });
+
+
+    it('requires a version to reclaim', async () => {
+        const { client } = createMockControlClient();
+        const p = new SubstrateSandboxProvider({
+            controlClient: client,
+            actorRegistry: registry,
+        });
+        const h = await p.Provision(
+            {
+                Scope: 'run',
+                AgentId: 'a',
+                RunId: 'r',
+            },
+            {},
+        );
+        const cp = await p.CreateHibernationCheckpoint(h);
+        await p.Finalize(h, 'awaiting_feedback');
+
+        const data = JSON.stringify({
+            __substrateCheckpoint: {
+                ...cp,
+                ActorVersion: String(cp.ActorVersion),
+            },
+        });
+        const restored = ExtractSubstrateCheckpointFromRunData(data)!;
+        const retained = String(restored.ActorVersion) === String(cp.ActorVersion);
+
+        delete restored.ActorVersion;
+        await p.ReclaimAbandonedCheckpoint(restored);
+
+        expect([retained, vi.mocked(client.DeleteActor).mock.calls.length]).toEqual([true, 0]);
+    });
+
+    it('deletes an ephemeral actor after one step', async () => {
+        const { client, actors } = createMockControlClient();
+        const p = new SubstrateSandboxProvider({
+            controlClient: client,
+            actorRegistry: registry,
+        });
+        const h = await p.Provision(
+            {
+                Scope: 'run',
+                AgentId: 'a',
+                RunId: 'r',
+            },
+            {},
+        );
+
+        await p.CheckpointStep(h, 's');
+        await p.Finalize(h, 'success');
+        await p.ReconcilePendingCleanups();
+
+        expect(actors.size).toBe(0);
+    });
+
+    it('P0-02: preserves retry eligibility after transient GetActor failure and retains string-encoded ActorVersion', async () => {
+        const { client } = createMockControlClient();
+        const p = new SubstrateSandboxProvider({ controlClient: client, actorRegistry: registry });
+        const h = await p.Provision({ Scope: 'agent', AgentId: 'a-strver', RunId: 'r1' }, {});
+        const cp = await p.CreateHibernationCheckpoint(h);
+        await p.Finalize(h, 'awaiting_feedback');
+
+        const serialized = JSON.stringify({
+            __substrateCheckpoint: { ...cp, ActorVersion: String(cp.ActorVersion) },
+        });
+        const restored = ExtractSubstrateCheckpointFromRunData(serialized)!;
+        expect(restored.ActorVersion).toBe(String(cp.ActorVersion));
+
+        // Transient GetActor failure before remote mutation rolls back generation -> retry succeeds
+        vi.mocked(client.GetActor).mockRejectedValueOnce(new Error('503 transient get'));
+        await expect(
+            p.Provision({ Scope: 'agent', AgentId: 'a-strver', RunId: 'r2' }, { ResumeCheckpoint: restored }),
+        ).rejects.toThrow('503 transient get');
+
+        const h2 = await p.Provision(
+            { Scope: 'agent', AgentId: 'a-strver', RunId: 'r2' },
+            { ResumeCheckpoint: restored },
+        );
+        await p.Finalize(h2, 'success');
+    });
+
+    it('P0-05: retries partial ACTOR_STATE_DELETING reclamation without deleting tag prematurely', async () => {
+        const { client, actors, deletedTags } = createMockControlClient();
+        const p = new SubstrateSandboxProvider({ controlClient: client, actorRegistry: registry });
+        const h = await p.Provision({ Scope: 'run', AgentId: 'a', RunId: 'r-deleting' }, {});
+        const cp = await p.CreateHibernationCheckpoint(h);
+        await p.Finalize(h, 'awaiting_feedback');
+
+        const id = `${cp.Atespace}/${cp.ActorName}`;
+        vi.mocked(client.DeleteActor).mockImplementationOnce(async () => {
+            const cur = actors.get(id)!;
+            actors.set(id, {
+                ...cur,
+                metadata: { ...cur.metadata, version: Number(cur.metadata.version ?? 1) + 1 },
+                status: { state: 'ACTOR_STATE_DELETING' },
+                state: 'ACTOR_STATE_DELETING',
+            });
+            throw new Error('503 mid-delete');
+        });
+
+        await expect(p.ReclaimAbandonedCheckpoint(cp)).rejects.toThrow('503 mid-delete');
+        expect(deletedTags).toHaveLength(0);
+        expect(actors.get(id)?.status?.state).toBe('ACTOR_STATE_DELETING');
+
+        const res = await p.ReclaimAbandonedCheckpoint(cp);
+        expect(res).toEqual({ ActorDeleted: true, TagDeleted: true });
+        expect(actors.has(id)).toBe(false);
+    });
+
+    it('P1-13: rejects HTTP 409 duplicate step tag when durable snapshot is PENDING', async () => {
+        const { client, tags } = createMockControlClient();
+        const p = new SubstrateSandboxProvider({ controlClient: client, actorRegistry: registry });
+        const h = await p.Provision({ Scope: 'agent', AgentId: 'a-pending', RunId: 'r-pending' }, {});
+        const actorName = BuildSubstrateActorName({ Scope: 'agent', AgentId: 'a-pending', RunId: 'r-pending' });
+
+        tags.set('mj-default/step-r-pending-turn-1', {
+            metadata: { atespace: 'mj-default', name: 'step-r-pending-turn-1' },
+            status: { snapshot: { durableSnapshot: { state: 'SNAPSHOT_STORAGE_STATE_PENDING' } } },
+            sourceActor: { atespace: 'mj-default', name: actorName },
+            sourceActorName: actorName,
+        });
+        vi.mocked(client.CreateTag).mockRejectedValueOnce(new Error('409 Conflict: already exists'));
+
+        await expect(p.CheckpointStep(h, 'turn-1')).rejects.toThrow(/durable snapshot is not COMPLETED/i);
+        await p.Finalize(h, 'success');
+    });
+
+    it('P1-14: acquisition-specific fork tag reference prevents duplicate failed acquisition from releasing live fork ref', async () => {
+        const { client } = createMockControlClient();
+        const pA = new SubstrateSandboxProvider({
+            controlClient: client,
+            actorRegistry: SubstrateActorRegistry.CreateIsolatedInstance(),
+        });
+        const pB = new SubstrateSandboxProvider({
+            controlClient: client,
+            actorRegistry: SubstrateActorRegistry.CreateIsolatedInstance(),
+        });
+
+        const parent = await pA.Provision({ Scope: 'agent', AgentId: 'a-dup', RunId: 'r-parent' }, {});
+        const snap = await pA.CheckpointStep(parent, 's1');
+        const forkKey = { Scope: 'run', AgentId: 'a-dup', RunId: 'r-fork-dup' } as const;
+
+        const liveFork = await pA.ForkFromTag(forkKey, snap);
+        expect(await pB.ReclaimTag('mj-default', snap)).toBe(false);
+
+        vi.mocked(client.CreateActor).mockRejectedValueOnce(new Error('409 already exists'));
+        await expect(pB.ForkFromTag(forkKey, snap)).rejects.toThrow('409 already exists');
+
+        expect(await pB.ReclaimTag('mj-default', snap)).toBe(false);
+
+        await pA.Finalize(liveFork, 'success');
+        expect(await pB.ReclaimTag('mj-default', snap)).toBe(true);
+        await pA.Finalize(parent, 'success');
     });
 });

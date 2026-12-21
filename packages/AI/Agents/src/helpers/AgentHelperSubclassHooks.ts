@@ -476,6 +476,7 @@ export interface AgentHelperSubclassHooks {
     ExecuteSkillStep(params: ExecuteAgentParams, config: AgentConfiguration, previousDecision: BaseAgentNextStep, stepCount?: number): Promise<BaseAgentNextStep>;
     ExecuteWhileLoop(params: ExecuteAgentParams, config: AgentConfiguration, previousDecision: BaseAgentNextStep): Promise<BaseAgentNextStep>;
     FinalizeRun(outcome: AgentRunLifecycleOutcome): Promise<void>;
+    OnPausePersistenceConfirmed?(): Promise<void>;
     FinishAfterSubAgent<P>(params: ExecuteAgentParams, decision: BaseAgentNextStep<P>, result: SubAgentStepResult<P>): Promise<BaseAgentNextStep<P> | undefined>;
     FlushPendingCheckpointPersistence(agentRunId?: string, provider?: IMetadataProvider | null): Promise<PauseRunWithCheckpointResult | null>;
     GetStorageAccountID(params: ExecuteAgentParams): Promise<string | null>;

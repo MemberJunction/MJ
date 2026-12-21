@@ -10,6 +10,7 @@ import {
     ChildPromptParam,
     ExecuteAgentParams,
     GetPromptRunLogEntityObject,
+    MJAIAgentRunStepEntityExtended,
     MJAIPromptRunEntityExtended,
     ResolvePromptRunUserID,
 } from '@memberjunction/ai-core-plus';
@@ -407,8 +408,10 @@ export function ExtractSubstrateCheckpointFromRunData(
             if (typeof rec.ActorUid === 'string') {
                 out.ActorUid = rec.ActorUid;
             }
-            if (typeof rec.ActorVersion === 'number' && Number.isFinite(rec.ActorVersion)) {
+            if (typeof rec.ActorVersion === 'number' && Number.isFinite(rec.ActorVersion) && Number.isInteger(rec.ActorVersion)) {
                 out.ActorVersion = rec.ActorVersion;
+            } else if (typeof rec.ActorVersion === 'string' && /^-?\d+$/.test(rec.ActorVersion.trim())) {
+                out.ActorVersion = rec.ActorVersion.trim();
             }
             if (typeof rec.IsFork === 'boolean') {
                 out.IsFork = rec.IsFork;
@@ -418,6 +421,9 @@ export function ExtractSubstrateCheckpointFromRunData(
             }
             if (typeof rec.SourceTagName === 'string') {
                 out.SourceTagName = rec.SourceTagName;
+            }
+            if (typeof rec.ForkTagRefId === 'string') {
+                out.ForkTagRefId = rec.ForkTagRefId;
             }
             return out;
         }
@@ -434,6 +440,7 @@ export class HarnessAgentBase extends BaseAgent {
     protected sandboxProvider: ISandboxProvider | null = null;
     protected sandboxHandle: SandboxHandle | null = null;
     protected lastSandboxCheckpointError: string | null = null;
+    private pendingSupersededTagReclaim: (() => Promise<void>) | null = null;
 
     /** Latest sandbox hibernation/step checkpoint error encountered during this run, if any. */
     public get LastSandboxCheckpointError(): string | null {
@@ -2356,17 +2363,38 @@ export class HarnessAgentBase extends BaseAgent {
                 errorMessage: promptResult.errorMessage,
             };
         }
-        // Only checkpoint a step boundary AFTER logical response parsing/validation succeeded.
-        // Malformed saved responses (step='Failed' or 'Retry') never create premature step tags.
+        return nextStep;
+    }
+
+    /**
+     * Captures a step-boundary checkpoint ONLY AFTER `ProcessNextStep` validation, Plan Mode, and
+     * execution guardrails accept the step (never when validation/guardrails rewrite to `Retry` or `Failed`).
+     */
+    protected override async processNextStep<P>(
+        nextStep: BaseAgentNextStep<P>,
+        params: ExecuteAgentParams,
+        agentType: MJAIAgentTypeEntity,
+        promptResult: AIPromptRunResult,
+        currentPayload: P,
+        currentStep: MJAIAgentRunStepEntityExtended,
+    ): Promise<BaseAgentNextStep<P>> {
+        const processed = await super.processNextStep(
+            nextStep,
+            params,
+            agentType,
+            promptResult,
+            currentPayload,
+            currentStep,
+        );
         if (
             promptResult?.success &&
             Boolean(promptResult.promptRun?.Success) &&
-            nextStep.step !== 'Failed' &&
-            nextStep.step !== 'Retry'
+            processed.step !== 'Failed' &&
+            processed.step !== 'Retry'
         ) {
             await this.checkpointStepIfConfigured();
         }
-        return nextStep;
+        return processed;
     }
 
     /**
@@ -2379,9 +2407,19 @@ export class HarnessAgentBase extends BaseAgent {
         await this.EndHarnessSession(outcome);
     }
 
+    /** Reclaims any deferred superseded hibernation tag ONLY after terminal AwaitingFeedback save succeeds. */
+    protected override async onPausePersistenceConfirmed(): Promise<void> {
+        const reclaim = this.pendingSupersededTagReclaim;
+        this.pendingSupersededTagReclaim = null;
+        if (reclaim) {
+            await reclaim();
+        }
+    }
+
     /** Tears the session and sandbox down (or hibernates with a persisted checkpoint on `awaiting_feedback`). */
     public async EndHarnessSession(outcome: AgentRunLifecycleOutcome): Promise<void> {
         this.lastSandboxCheckpointError = null;
+        this.pendingSupersededTagReclaim = null;
         try {
             await this.adapter?.EndSession();
         } catch (e) {
@@ -2411,7 +2449,14 @@ export class HarnessAgentBase extends BaseAgent {
                         }
                     }
                     if (checkpointPersisted) {
-                        await provider.Finalize(handle, 'awaiting_feedback');
+                        await provider.Finalize(handle, 'awaiting_feedback', {
+                            DeferSupersededTagReclamation: true,
+                        });
+                        if (provider.ReclaimPendingSupersededTag) {
+                            this.pendingSupersededTagReclaim = async () => {
+                                await provider.ReclaimPendingSupersededTag!(handle);
+                            };
+                        }
                     }
                 } else {
                     await provider.Finalize(handle, outcome);

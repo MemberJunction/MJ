@@ -661,7 +661,11 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
                     stepToFinalize = { ...executionResult.finalStep, step: 'Failed', errorMessage: ctx.AgentRun.ErrorMessage || executionResult.finalStep.errorMessage || 'Sandbox hibernation checkpoint failed' };
                 }
             }
-            return await ctx.Hooks.FinalizeAgentRun<R>(stepToFinalize, finalPayload, params.contextUser);
+            const finalResult = await ctx.Hooks.FinalizeAgentRun<R>(stepToFinalize, finalPayload, params.contextUser);
+            if (finalResult.success && ctx.AgentRun?.Status === 'AwaitingFeedback') {
+                await ctx.Hooks.OnPausePersistenceConfirmed?.();
+            }
+            return finalResult;
         } catch (error) {
             const errMsg = error instanceof Error ? error.message : String(error);
             if (params.cancellationToken?.aborted || errMsg === 'Cancelled during execution') {

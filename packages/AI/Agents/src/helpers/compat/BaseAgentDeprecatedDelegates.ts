@@ -214,6 +214,9 @@ export abstract class BaseAgentDeprecatedDelegates extends BaseAgentDeprecatedDe
         return this.getRunSetupHelper().FinalizeRun(this.getRunContext(), outcome);
     }
 
+    /** Optional hook called strictly AFTER terminal AwaitingFeedback persistence succeeds. */
+    protected async onPausePersistenceConfirmed(): Promise<void> {}
+
     /** @deprecated Use `BaseAgentRunSetupHelper.DeriveRunOutcome` instead (slated for v7.0 removal). */
     protected deriveRunOutcome(): AgentRunLifecycleOutcome {
         return this.getRunSetupHelper().DeriveRunOutcome(this.getRunContext());
