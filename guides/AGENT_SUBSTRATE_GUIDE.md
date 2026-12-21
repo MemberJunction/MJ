@@ -1,6 +1,6 @@
 # Agent Substrate Guide
 
-MemberJunction uses **Agent Substrate** (`agent-substrate/substrate`) as its Kubernetes-native, gVisor-isolated execution plane for autonomous agent harnesses, persistent Python data-science sessions, headless Chromium remote browsers, and actor-addressed MCP connections.
+MemberJunction uses **[Agent Substrate](https://github.com/agent-substrate/substrate)** — originally created by Google and donated to the CNCF as a Sandbox project ([Google Open Source Blog announcement](https://opensource.googleblog.com/2026/11/sandboxing-untrusted-ai-agents-at-scale.html)) — as its Kubernetes-native, [gVisor](https://github.com/google/gvisor)-isolated execution plane for autonomous agent harnesses, persistent Python data-science sessions, headless Chromium remote browsers, and actor-addressed MCP connections.
 
 > **Companion guides:** For the harness runtime contract (`HarnessAgentBase`, adapters, Loop-protocol turns, and `AIPromptRun` accounting), read the **[External Agent Harness Guide](AGENT_HARNESS_GUIDE.md)**. For browser channel concepts above the container runner, read the **[Remote Browser Channel Guide](REMOTE_BROWSER_GUIDE.md)**. For L7 egress policy governance and operator workflows, see **Agent Computer Egress Governance** (`guides/AGENT_COMPUTER_EGRESS_GOVERNANCE_GUIDE.md`, companion PR `#8025`).
 
@@ -8,7 +8,7 @@ MemberJunction uses **Agent Substrate** (`agent-substrate/substrate`) as its Kub
 
 ## 1. Overview & Architecture
 
-Agent Substrate lets MemberJunction give each run, user, or persistent Chief of Staff persona an isolated Linux environment ("actor") that:
+Agent Substrate lets MemberJunction give each run, user, or persistent agent instance (for example, a Chief of Staff, research analyst, or coding assistant) an isolated Linux environment ("actor") that:
 
 - Runs inside a **gVisor (`runsc`)** sandbox with zero host mounts and zero plaintext secrets in process environment variables.
 - Persists `/workspace` files, SQLite state, and Chromium browser profiles in **S3-compatible object storage (`rustfs`)** via `SNAPSHOT_FIDELITY_ROOTFS`.
@@ -74,19 +74,19 @@ flowchart LR
 
 | Layer | Package / Path | Primary Symbols |
 |---|---|---|
-| Sandbox provider & registry | `packages/AI/AgentHarness/src/sandbox/SubstrateSandboxProvider.ts` | `SubstrateSandboxProvider`, `SubstrateActorRegistry`, `BuildSubstrateActorName`, `BuildForkedSubstrateActorName` |
-| Remote exec transport | `packages/AI/AgentHarness/src/sandbox/SubstrateExecExecutor.ts` | `SubstrateExecExecutor`, `SubstrateExecFrame` |
-| Control-plane client & egress compiler | `packages/AI/AgentHarness/src/substrate/SubstrateControlClient.ts` | `ISubstrateControlClient`, `HttpSubstrateControlClient`, `CompileSubstrateEgressRules`, `MapSnapshotFidelityToWire`, `NormalizeSubstrateVersion`, `SubstrateVersionsEqual`, `SUBSTRATE_SECRET_PLACEHOLDER` |
-| Secret provider (mTLS server side) | `packages/AI/AgentHarness/src/substrate/MJSubstrateCredentialProvider.ts` | `MJSubstrateCredentialProvider`, `ParseMjSecretUri`, `ParseActorSpiffeId`, `SubstrateCredentialError` |
-| Harness workload daemon (Go) | `packages/AI/AgentHarness/docker/substrate-harness-workload/main.go` | `mj-exec-daemon` (`/healthz`, `/v1/exec`, `/v1/files`) |
-| Stateful code execution backend | `packages/Actions/CodeExecution/src/SubstrateCodeExecutionBackend.ts` | `SubstrateCodeExecutionBackend`, `SubstrateCodeExecutionOptions` |
-| Python 3.12 kernel daemon | `packages/Actions/CodeExecution/docker/python-sandbox/server.py` | `mj-python-kernel.py` (`/healthz`, `/v1/kernel/execute`, `/v1/kernel/cancel`) |
-| Code limits & worker isolation | `packages/Actions/CodeExecution/src/limits.ts`, `WorkerPool.ts` | `CODE_EXECUTION_LIMITS`, `ResolveExecutionLimits`, `BuildWorkerEnvironment` |
-| Governed code action | `packages/Actions/CoreActions/src/custom/code-execution/execute-code.action.ts` | `ExecuteCodeAction` (`enableBridge`, `maxBridgeCalls`, `allowedEntities`, `allowedActions`) |
-| Remote browser runner | `packages/AI/RemoteBrowser/Providers/SelfHost/src/substrate-chrome-container-runner.ts` | `SubstrateChromeContainerRunner`, `SubstrateCdpRoutingMode`, `SubstrateRouterTlsOptions` |
-| MCP client routing | `packages/AI/MCPClient/src/MCPClientManager.ts`, `types.ts` | `MCPConnectionConfig.SubstrateActorTarget`, `MCPConnectOptions.SubstrateActorTarget` |
-| MCP server JWT verification | `packages/AI/MCPServer/src/auth/SubstrateActorJwtVerifier.ts`, `AuthGate.ts` | `SubstrateActorJwtVerifier`, `AuthGateConfig.SubstrateActorJwt` |
-| Local cluster bootstrap | `scripts/dev/setup-substrate-kind.sh` | Pinned `kind` + `ate-system` + `mj-exec-daemon` setup |
+| Sandbox provider & registry | [`packages/AI/AgentHarness/src/sandbox/SubstrateSandboxProvider.ts`](../packages/AI/AgentHarness/src/sandbox/SubstrateSandboxProvider.ts) | `SubstrateSandboxProvider`, `SubstrateActorRegistry`, `BuildSubstrateActorName`, `BuildForkedSubstrateActorName` |
+| Remote exec transport | [`packages/AI/AgentHarness/src/sandbox/SubstrateExecExecutor.ts`](../packages/AI/AgentHarness/src/sandbox/SubstrateExecExecutor.ts) | `SubstrateExecExecutor`, `SubstrateExecFrame` |
+| Control-plane client & egress compiler | [`packages/AI/AgentHarness/src/substrate/SubstrateControlClient.ts`](../packages/AI/AgentHarness/src/substrate/SubstrateControlClient.ts) | `ISubstrateControlClient`, `HttpSubstrateControlClient`, `CompileSubstrateEgressRules`, `MapSnapshotFidelityToWire`, `NormalizeSubstrateVersion`, `SubstrateVersionsEqual`, `SUBSTRATE_SECRET_PLACEHOLDER` |
+| Secret provider (mTLS server side) | [`packages/AI/AgentHarness/src/substrate/MJSubstrateCredentialProvider.ts`](../packages/AI/AgentHarness/src/substrate/MJSubstrateCredentialProvider.ts) | `MJSubstrateCredentialProvider`, `ParseMjSecretUri`, `ParseActorSpiffeId`, `SubstrateCredentialError` |
+| Harness workload daemon (Go) | [`packages/AI/AgentHarness/docker/substrate-harness-workload/main.go`](../packages/AI/AgentHarness/docker/substrate-harness-workload/main.go) | `mj-exec-daemon` (`/healthz`, `/v1/exec`, `/v1/files`) |
+| Stateful code execution backend | [`packages/Actions/CodeExecution/src/SubstrateCodeExecutionBackend.ts`](../packages/Actions/CodeExecution/src/SubstrateCodeExecutionBackend.ts) | `SubstrateCodeExecutionBackend`, `SubstrateCodeExecutionOptions` |
+| Python 3.12 kernel daemon | [`packages/Actions/CodeExecution/docker/python-sandbox/server.py`](../packages/Actions/CodeExecution/docker/python-sandbox/server.py) | `mj-python-kernel.py` (`/healthz`, `/v1/kernel/execute`, `/v1/kernel/cancel`) |
+| Code limits & worker isolation | [`packages/Actions/CodeExecution/src/limits.ts`](../packages/Actions/CodeExecution/src/limits.ts), [`WorkerPool.ts`](../packages/Actions/CodeExecution/src/WorkerPool.ts) | `CODE_EXECUTION_LIMITS`, `ResolveExecutionLimits`, `BuildWorkerEnvironment` |
+| Governed code action | [`packages/Actions/CoreActions/src/custom/code-execution/execute-code.action.ts`](../packages/Actions/CoreActions/src/custom/code-execution/execute-code.action.ts) | `ExecuteCodeAction` (`enableBridge`, `maxBridgeCalls`, `allowedEntities`, `allowedActions`) |
+| Remote browser runner | [`packages/AI/RemoteBrowser/Providers/SelfHost/src/substrate-chrome-container-runner.ts`](../packages/AI/RemoteBrowser/Providers/SelfHost/src/substrate-chrome-container-runner.ts) | `SubstrateChromeContainerRunner`, `SubstrateCdpRoutingMode`, `SubstrateRouterTlsOptions` |
+| MCP client routing | [`packages/AI/MCPClient/src/MCPClientManager.ts`](../packages/AI/MCPClient/src/MCPClientManager.ts), [`types.ts`](../packages/AI/MCPClient/src/types.ts) | `MCPConnectionConfig.SubstrateActorTarget`, `MCPConnectOptions.SubstrateActorTarget` |
+| MCP server JWT verification | [`packages/AI/MCPServer/src/auth/SubstrateActorJwtVerifier.ts`](../packages/AI/MCPServer/src/auth/SubstrateActorJwtVerifier.ts), [`AuthGate.ts`](../packages/AI/MCPServer/src/auth/AuthGate.ts) | `SubstrateActorJwtVerifier`, `AuthGateConfig.SubstrateActorJwt` |
+| Local cluster bootstrap | [`scripts/dev/setup-substrate-kind.sh`](../scripts/dev/setup-substrate-kind.sh) | Pinned `kind` + `ate-system` + `mj-exec-daemon` setup |
 
 ---
 
@@ -100,7 +100,7 @@ flowchart LR
 |---|---|---|---|
 | `'run'` | `run-<runSlug>-<hash8>` | Yes | Fresh sandbox deleted on run completion/failure/cancellation (unless paused for `awaiting_feedback`). |
 | `'agent'` | `agent-<agentSlug>-<hash8>` | No | Durable workspace shared across runs of a single agent. |
-| `'agent-user'` | `au-<agentSlug>-<userSlug>-<hash8>` | No | **Default.** Durable per-agent, per-user workspace — the pattern used for persistent Chief of Staff computers (e.g., `cos-alice`, `cos-bob`, `cos-carol`). |
+| `'agent-user'` | `au-<agentSlug>-<userSlug>-<hash8>` | No | **Default.** Durable per-agent, per-user workspace — the pattern used for persistent agent instances belonging to any MJ agent (for example, a Chief of Staff, analyst, or operations agent). |
 | Copy-on-write fork | `fork-<runSlug>-<agentSlug>-<hash8>` | Yes | Ephemeral branch actor created from a snapshot tag via `BuildForkedSubstrateActorName` (`Concurrency: 'fork'`). |
 
 The 8-character suffix (`shortStableHash`) is a SHA-256 digest of the JSON-encoded structured tuple `[Scope, AgentId, UserId, RunId]`, preventing hyphen-boundary collisions (such as `(a-b, c)` vs `(a, b-c)`).
@@ -379,14 +379,14 @@ When testing cross-node wake and eviction locally on macOS without disturbing an
 
 ## 7. Verified Multi-Node Benchmark Summary
 
-All numbers below come from a live **3-node Kubernetes `v1.37.0` (`kind`) cluster** inside an isolated 14 GiB Apple `vz` Colima VM (`1 control-plane + 2 worker nodes`, `mj-gvisor-pool` 2 replicas balanced 1+1, `SNAPSHOT_FIDELITY_ROOTFS`, `gVisor` `runsc`, `rustfs`, `atenet-egress`, `ate-idp-server`, `k8s-credential-provider`).
+All numbers below come from a live **3-node Kubernetes `v1.37.0` (`kind`) cluster** inside an isolated 14 GiB Apple `vz` Colima VM (`1 control-plane + 2 worker nodes`, `mj-gvisor-pool` 2 replicas balanced 1+1, `SNAPSHOT_FIDELITY_ROOTFS`, `gVisor` `runsc`, `rustfs`, `atenet-egress`, `ate-idp-server`, `k8s-credential-provider`). The benchmark used Chief of Staff actors (`cos-alice`, `cos-bob`, `cos-carol`) as one representative example of persistent agent instances; the same lifecycle applies to any MJ agent.
 
 ### Cluster Footprint
 
 | State | Total VM RAM | Node Breakdown |
 |---|---:|---|
 | Idle / steady-state | **2.03 GiB** | `worker-1` 471 MiB, `worker-2` 809 MiB, `control-plane` 733 MiB, `kind-registry` 19 MiB |
-| Active (3 CoS actors) | **2.63 GiB** | 11+ GiB headroom remaining inside the 14 GiB VM |
+| Active (3 persistent agent actors) | **2.63 GiB** | 11+ GiB headroom remaining inside the 14 GiB VM |
 
 ### Initial Placement & Latency (`SNAPSHOT_FIDELITY_ROOTFS`)
 
@@ -463,6 +463,17 @@ Every wake below happened **after full `atelet` auto-detach**, pulling the `ROOT
 ---
 
 ## 9. Related Guides & Test Coverage
+
+### Upstream Attribution & Resources
+
+MemberJunction's integration builds on open-source Agent Substrate and gVisor, originally created by Google and donated to the CNCF:
+
+- **[`agent-substrate/substrate`](https://github.com/agent-substrate/substrate)** — Core runtime, control plane, `atelet`, and architecture docs (CNCF Sandbox project).
+- **[Official Agent Substrate Site (`ate.dev`)](https://ate.dev)** — Project overview and documentation.
+- **[Google Open Source Blog — Sandboxing Untrusted AI Agents at Scale](https://opensource.googleblog.com/2026/11/sandboxing-untrusted-ai-agents-at-scale.html)** — Announcement of Google's donation of Agent Substrate and gVisor to the CNCF.
+- **[Google Cloud Blog — Scaling Agent Substrate on GKE](https://cloud.google.com/blog/products/containers-kubernetes/agent-substrate-available-on-gke)** — Background on GKE scale, snapshot streaming, and sub-second resumes.
+- **[`GoogleCloudPlatform/agent-substrate-demos`](https://github.com/GoogleCloudPlatform/agent-substrate-demos)** — Reference architectures and demos.
+- **[`google/gvisor`](https://github.com/google/gvisor)** — Application kernel (`runsc`) providing VM-grade sandbox isolation.
 
 ### Related Guides
 
