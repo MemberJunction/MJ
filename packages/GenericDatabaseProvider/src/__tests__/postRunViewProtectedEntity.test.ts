@@ -485,3 +485,109 @@ describe('GenericDatabaseProvider PostRunView-protected Aggregates & Differentia
         }
     });
 });
+
+describe('Record Changes — reads other than RunView rows', () => {
+    const MSSQL = new SQLServerDialect();
+    const USER = createTestUser();
+    const SYSTEM_USER = new UserInfo(null, { ID: SystemUserID, Name: 'System', Email: 'sys@example.com' });
+    const RECORD_CHANGES = new StubEntityInfo('MJ: Record Changes', 'vwRecordChanges');
+    const ENTITIES: EntityInfo[] = [RECORD_CHANGES, new StubEntityInfo('Accounts', 'vwAccounts')];
+    const SUBQUERY = 'ID IN (SELECT RecordID FROM __mj.vwRecordChanges)';
+
+    beforeEach(() => {
+        ClearPostRunViewProtectedEntities();
+        ClearAllDataHooks();
+    });
+
+    afterEach(() => {
+        ClearPostRunViewProtectedEntities();
+        ClearAllDataHooks();
+    });
+
+    it('refuses a subquery over the Record Changes view in another entity filter for non-system users', () => {
+        expect(() => ClientClauseScreen.AssertClauseUsesEntityBaseViews(SUBQUERY, 'ExtraFilter', ENTITIES, MSSQL, USER)).toThrow(
+            /entity 'MJ: Record Changes' must be read with RunView/,
+        );
+        expect(() => ClientClauseScreen.AssertClauseUsesEntityBaseViews(SUBQUERY, 'ExtraFilter', ENTITIES, MSSQL, SYSTEM_USER)).not.toThrow();
+    });
+
+    it('refuses ad-hoc SQL over the Record Changes view for non-system users', () => {
+        expect(() =>
+            ClientClauseScreen.AssertStatementReadsUnscopedEntityViews('SELECT * FROM __mj.vwRecordChanges', ENTITIES, MSSQL, USER, 'ExecuteAdhocQuery'),
+        ).toThrow(/entity 'MJ: Record Changes' must be read with RunView/);
+    });
+
+    function recordChangesProvider(): ProtectedProviderHarness {
+        const ent = new EntityInfo({
+            ID: 'ent-rc-1',
+            Name: 'MJ: Record Changes',
+            SchemaName: '__mj',
+            BaseTable: 'RecordChange',
+            BaseView: 'vwRecordChanges',
+            AllowAllRowsAPI: true,
+            Fields: [
+                { ID: 'r1', EntityID: 'ent-rc-1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+                { ID: 'r2', EntityID: 'ent-rc-1', Name: 'EntityID', Type: 'uniqueidentifier', Sequence: 2 },
+                { ID: 'r3', EntityID: 'ent-rc-1', Name: 'FullRecordJSON', Type: 'nvarchar', Sequence: 3 },
+                { ID: 'r4', EntityID: 'ent-rc-1', Name: '__mj_UpdatedAt', Type: 'datetimeoffset', Sequence: 4 },
+            ],
+        });
+        Object.defineProperty(ent, 'GetUserPermisions', {
+            value: () => ({ CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }),
+        });
+        return new ProtectedProviderHarness([ent]);
+    }
+
+    async function withProvider(provider: ProtectedProviderHarness, run: () => Promise<void>): Promise<void> {
+        const prevProvider = Metadata.Provider;
+        Metadata.Provider = provider;
+        try {
+            await run();
+        } finally {
+            Metadata.Provider = prevProvider;
+        }
+    }
+
+    const AGGREGATES = [{ expression: 'MAX([FullRecordJSON])' }];
+
+    it('refuses aggregates on Record Changes for non-system users in InternalRunView and RunViewsWithCacheCheck', async () => {
+        const provider = recordChangesProvider();
+        await withProvider(provider, async () => {
+            const aggRes = await provider.InternalRunView({ EntityName: 'MJ: Record Changes', Aggregates: AGGREGATES, ResultType: 'simple' }, USER);
+            expect(aggRes.Success).toBe(false);
+            expect(aggRes.ErrorMessage).toMatch(/aggregates are not available on entity 'MJ: Record Changes'/);
+
+            const batchRes = await provider.RunViewsWithCacheCheck(
+                [
+                    { params: { EntityName: 'MJ: Record Changes', Aggregates: AGGREGATES, ResultType: 'simple', BypassCache: true } },
+                    {
+                        params: { EntityName: 'MJ: Record Changes', Aggregates: AGGREGATES, ResultType: 'simple' },
+                        cacheStatus: { maxUpdatedAt: '2020-01-01T00:00:00.000Z', rowCount: 0 },
+                    },
+                ],
+                USER,
+            );
+            expect(batchRes.results.map((r) => r.status)).toEqual(['error', 'error']);
+            expect(provider.SqlCalls).toHaveLength(0);
+        });
+    });
+
+    it('allows aggregates on Record Changes for the system user', async () => {
+        const provider = recordChangesProvider();
+        await withProvider(provider, async () => {
+            const res = await provider.InternalRunView({ EntityName: 'MJ: Record Changes', Aggregates: AGGREGATES, ResultType: 'simple' }, SYSTEM_USER);
+            expect(res.Success).toBe(true);
+            expect(res.ErrorMessage).toBe('');
+            expect(provider.SqlCalls.length).toBeGreaterThan(0);
+        });
+    });
+
+    it('still runs a plain RunView of Record Changes for non-system users', async () => {
+        const provider = recordChangesProvider();
+        await withProvider(provider, async () => {
+            const res = await provider.InternalRunView({ EntityName: 'MJ: Record Changes', ResultType: 'simple' }, USER);
+            expect(res.Success).toBe(true);
+            expect(provider.SqlCalls.some((sql) => sql.includes('vwRecordChanges'))).toBe(true);
+        });
+    });
+});
