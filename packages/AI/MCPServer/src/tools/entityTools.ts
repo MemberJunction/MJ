@@ -47,7 +47,7 @@ export function AddEntityRunViewTool(addToolWithFilter: AddToolFn, entity: Entit
             const md = new Metadata(); // global-provider-ok: MCP server bootstrap
             const extraFilter = props.extraFilter ? props.extraFilter as string : undefined;
             const orderBy = props.orderBy ? props.orderBy as string : undefined;
-            const refusal = clientClauseRefusal(md, extraFilter, orderBy, sessionUser);
+            const refusal = clientClauseRefusal(md, entity, extraFilter, orderBy, sessionUser);
             if (refusal) {
                 return JSON.stringify({ Success: false, Results: [], ErrorMessage: refusal });
             }
@@ -71,13 +71,14 @@ export function AddEntityRunViewTool(addToolWithFilter: AddToolFn, entity: Entit
  * clause reads must be an entity base view the caller may read unscoped, and the text must parse
  * as a read-only fragment. Returns the refusal message, or null when both clauses pass.
  */
-function clientClauseRefusal(md: Metadata, extraFilter: string | undefined, orderBy: string | undefined, user: UserInfo): string | null {
+function clientClauseRefusal(md: Metadata, entity: EntityInfo, extraFilter: string | undefined, orderBy: string | undefined, user: UserInfo): string | null {
     try {
         ClientClauseScreen.ScreenViewClauses(
             { ExtraFilter: extraFilter, OrderBy: orderBy },
             md.Entities,
             ClientClauseScreen.DialectFor(Metadata.Provider), // global-provider-ok: MCP server bootstrap
             user,
+            entity,
         );
         return null;
     } catch (error) {
