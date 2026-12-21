@@ -145,4 +145,40 @@ describe('HarnessAgentBase granted credentials for a user who cannot read MJ: Cr
         expect(env.OTHER_API_KEY).toBeUndefined();
         expect(Object.values(env)).not.toContain('other-user-token-marker');
     });
+
+    it('fails closed on an inactive credential grant without falling back to process.env', async () => {
+        vi.stubEnv('TEST_API_KEY', 'server-env-fallback-should-not-leak');
+        store.push({
+            ID: GRANTED_ID,
+            Name: 'Inactive Grant',
+            Values: '{"apiKey":"inactive-marker"}',
+            IsActive: false,
+            ExpiresAt: null,
+        });
+        stubRunViewAsUiUser([{ CredentialID: GRANTED_ID, EnvVariableName: 'TEST_API_KEY' }]);
+
+        const env = await resolveEnvironment(makeAgent(), user(USER_A));
+
+        expect(env.TEST_API_KEY).toBeUndefined();
+        expect(Object.values(env)).not.toContain('inactive-marker');
+        expect(Object.values(env)).not.toContain('server-env-fallback-should-not-leak');
+    });
+
+    it('fails closed on an expired credential grant without falling back to process.env', async () => {
+        vi.stubEnv('TEST_API_KEY', 'server-env-fallback-should-not-leak');
+        store.push({
+            ID: GRANTED_ID,
+            Name: 'Expired Grant',
+            Values: '{"apiKey":"expired-marker"}',
+            IsActive: true,
+            ExpiresAt: new Date(Date.now() - 60_000),
+        });
+        stubRunViewAsUiUser([{ CredentialID: GRANTED_ID, EnvVariableName: 'TEST_API_KEY' }]);
+
+        const env = await resolveEnvironment(makeAgent(), user(USER_A));
+
+        expect(env.TEST_API_KEY).toBeUndefined();
+        expect(Object.values(env)).not.toContain('expired-marker');
+        expect(Object.values(env)).not.toContain('server-env-fallback-should-not-leak');
+    });
 });
