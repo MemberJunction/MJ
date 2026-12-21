@@ -1874,4 +1874,220 @@ describe('Round 5 regressions (#7312 — Astra R4)', () => {
         expect(recAfterFail).toEqual({ Reconciled: 1, Remaining: 0 });
         expect(actors.size).toBe(0);
     });
+
+    it('P1 (R9): defers without clearing when provisioning starts during reconciliation GetActor returning a running actor without version', async () => {
+        const actors = new Map<string, { uid: string; version?: number; state: string }>();
+        let deleteAttempts = 0;
+        let p2Provision: Promise<SandboxHandle> | undefined;
+        let releaseP2Get!: () => void;
+        const p2GetBlocked = new Promise<void>((resolve) => {
+            releaseP2Get = resolve;
+        });
+        let reconGetRunning = false;
+        let p2Started = false;
+
+        const reg1 = SubstrateActorRegistry.CreateIsolatedInstance();
+        const reg2 = SubstrateActorRegistry.CreateIsolatedInstance();
+        const key: WorkspaceKey = { Scope: 'run', AgentId: 'a', RunId: 'r9-get-race' };
+
+        const client: ISubstrateControlClient = {
+            GetActor: vi.fn(async (atespace, name) => {
+                if (reconGetRunning && !p2Started) {
+                    p2Started = true;
+                    // Start concurrent provisioning on sibling registry p2 while reconciliation's GetActor is in flight.
+                    p2Provision = p2.Provision(key, {});
+                    // Return running actor WITHOUT version so the old order would have retired cleanup early!
+                    const a = actors.get(`${atespace}/${name}`)!;
+                    return {
+                        metadata: { atespace, name, uid: a.uid },
+                        status: { state: 'ACTOR_STATE_RUNNING' },
+                    };
+                }
+                if (p2Started && reconGetRunning) {
+                    await p2GetBlocked;
+                    throw new Error('503 sibling GetActor failed');
+                }
+                const a = actors.get(`${atespace}/${name}`);
+                if (!a) return null;
+                return {
+                    metadata: {
+                        atespace,
+                        name,
+                        uid: a.uid,
+                        ...(a.version !== undefined ? { version: a.version } : {}),
+                    },
+                    status: { state: a.state as 'ACTOR_STATE_RUNNING' | 'ACTOR_STATE_SUSPENDED' },
+                };
+            }),
+            CreateActor: vi.fn(async (req) => {
+                actors.set(`${req.atespace}/${req.name}`, {
+                    uid: 'uid-r9',
+                    version: 1,
+                    state: 'ACTOR_STATE_SUSPENDED',
+                });
+                return {
+                    metadata: { atespace: req.atespace, name: req.name, uid: 'uid-r9', version: 1 },
+                    status: { state: 'ACTOR_STATE_SUSPENDED' },
+                };
+            }),
+            ResumeActor: vi.fn(async (atespace, name) => {
+                const a = actors.get(`${atespace}/${name}`)!;
+                a.version = (a.version ?? 1) + 1;
+                a.state = 'ACTOR_STATE_RUNNING';
+                return {
+                    metadata: { atespace, name, uid: a.uid, version: a.version },
+                    status: { state: 'ACTOR_STATE_RUNNING' },
+                };
+            }),
+            SuspendActor: vi.fn(async () => ({})),
+            RevertActor: vi.fn(async () => ({})),
+            DeleteActor: vi.fn(async (atespace, name, opts) => {
+                deleteAttempts += 1;
+                if (deleteAttempts === 1) {
+                    throw new Error('503 initial Finalize delete failed');
+                }
+                const a = actors.get(`${atespace}/${name}`);
+                if (a && opts?.uid === a.uid && Number(opts?.version) === a.version) {
+                    actors.delete(`${atespace}/${name}`);
+                }
+            }),
+            CreateActorEgressPolicy: vi.fn(async () => undefined),
+            GetActorTemplate: vi.fn(async (atespace, name) => ({
+                metadata: { atespace, name },
+                snapshotConfig: { preferredFidelity: 'SNAPSHOT_FIDELITY_ROOTFS' },
+            })),
+            CreateActorTemplate: vi.fn(async (req) => ({
+                metadata: { atespace: req.atespace, name: req.name },
+                snapshotConfig: { preferredFidelity: 'SNAPSHOT_FIDELITY_ROOTFS' },
+            })),
+        };
+
+        const p1 = new SubstrateSandboxProvider({ controlClient: client, actorRegistry: reg1 });
+        const p2 = new SubstrateSandboxProvider({ controlClient: client, actorRegistry: reg2 });
+
+        const h1 = await p1.Provision(key, {});
+        await p1.Finalize(h1, 'success');
+        expect(reg1.GetPendingCleanups()).toHaveLength(1);
+
+        reconGetRunning = true;
+        const rec1 = await p1.ReconcilePendingCleanups();
+        expect(rec1).toEqual({ Reconciled: 0, Remaining: 1 });
+        expect(reg1.GetPendingCleanups()).toHaveLength(1);
+
+        releaseP2Get();
+        await expect(p2Provision!).rejects.toThrow('503 sibling GetActor failed');
+        reconGetRunning = false;
+
+        // Next reconciliation tick deletes the orphan cleanly!
+        const rec2 = await p1.ReconcilePendingCleanups();
+        expect(rec2).toEqual({ Reconciled: 1, Remaining: 0 });
+        expect(actors.size).toBe(0);
+    });
+
+    it('P1 (R9): skips warm-idle suspension when sibling registry is actively provisioning the same actor', async () => {
+        vi.useFakeTimers();
+        try {
+            const actors = new Map<string, { uid: string; version: number; state: string }>();
+            let suspendCalls = 0;
+            let releaseP2Resume!: () => void;
+            let markP2EnteredResume!: () => void;
+            const p2EnteredResume = new Promise<void>((resolve) => {
+                markP2EnteredResume = resolve;
+            });
+            const p2ResumeGate = new Promise<void>((resolve) => {
+                releaseP2Resume = resolve;
+            });
+            let blockSecondResume = false;
+
+            const client: ISubstrateControlClient = {
+                GetActor: vi.fn(async (atespace, name) => {
+                    const a = actors.get(`${atespace}/${name}`);
+                    if (!a) return null;
+                    return {
+                        metadata: { atespace, name, uid: a.uid, version: a.version },
+                        status: { state: a.state as 'ACTOR_STATE_RUNNING' | 'ACTOR_STATE_SUSPENDED' },
+                    };
+                }),
+                CreateActor: vi.fn(async (req) => {
+                    actors.set(`${req.atespace}/${req.name}`, {
+                        uid: 'uid-idle-r9',
+                        version: 1,
+                        state: 'ACTOR_STATE_SUSPENDED',
+                    });
+                    return {
+                        metadata: { atespace: req.atespace, name: req.name, uid: 'uid-idle-r9', version: 1 },
+                        status: { state: 'ACTOR_STATE_SUSPENDED' },
+                    };
+                }),
+                ResumeActor: vi.fn(async (atespace, name) => {
+                    if (blockSecondResume) {
+                        blockSecondResume = false;
+                        markP2EnteredResume();
+                        await p2ResumeGate;
+                    }
+                    const a = actors.get(`${atespace}/${name}`)!;
+                    a.version += 1;
+                    a.state = 'ACTOR_STATE_RUNNING';
+                    return {
+                        metadata: { atespace, name, uid: a.uid, version: a.version },
+                        status: { state: 'ACTOR_STATE_RUNNING' },
+                    };
+                }),
+                SuspendActor: vi.fn(async (atespace, name) => {
+                    suspendCalls += 1;
+                    const a = actors.get(`${atespace}/${name}`)!;
+                    a.version += 1;
+                    a.state = 'ACTOR_STATE_SUSPENDED';
+                    return {
+                        metadata: { atespace, name, uid: a.uid, version: a.version },
+                        status: { state: 'ACTOR_STATE_SUSPENDED' },
+                    };
+                }),
+                RevertActor: vi.fn(async () => ({})),
+                DeleteActor: vi.fn(async () => undefined),
+                CreateActorEgressPolicy: vi.fn(async () => undefined),
+                GetActorTemplate: vi.fn(async (atespace, name) => ({
+                    metadata: { atespace, name },
+                    snapshotConfig: { preferredFidelity: 'SNAPSHOT_FIDELITY_ROOTFS' },
+                })),
+                CreateActorTemplate: vi.fn(async (req) => ({
+                    metadata: { atespace: req.atespace, name: req.name },
+                    snapshotConfig: { preferredFidelity: 'SNAPSHOT_FIDELITY_ROOTFS' },
+                })),
+            };
+
+            const reg1 = SubstrateActorRegistry.CreateIsolatedInstance();
+            const reg2 = SubstrateActorRegistry.CreateIsolatedInstance();
+            const p1 = new SubstrateSandboxProvider({
+                controlClient: client,
+                actorRegistry: reg1,
+                defaults: { warmIdleTtlSeconds: 5 },
+            });
+            const p2 = new SubstrateSandboxProvider({
+                controlClient: client,
+                actorRegistry: reg2,
+            });
+            const key: WorkspaceKey = { Scope: 'agent-user', AgentId: 'a', UserId: 'u', RunId: 'r9-idle' };
+
+            const h1 = await p1.Provision(key, {});
+            await p1.Finalize(h1, 'success');
+
+            // Start sibling provisioning on p2 and pause mid-ResumeActor while p1's warm idle timer fires!
+            blockSecondResume = true;
+            const p2Promise = p2.Provision(key, {});
+            await p2EnteredResume;
+
+            await vi.advanceTimersByTimeAsync(6000);
+            expect(suspendCalls).toBe(0);
+
+            releaseP2Resume();
+            const h2 = await p2Promise;
+            expect(Array.from(actors.values())[0].state).toBe('ACTOR_STATE_RUNNING');
+            expect(suspendCalls).toBe(0);
+
+            await p2.Finalize(h2, 'success');
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 });
