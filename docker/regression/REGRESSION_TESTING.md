@@ -35,7 +35,7 @@ Each regression test logs in as its own MJ user, `cu-t###@regression.test`, with
 
 - **The test names its user.** `InputDefinition.auth.bindings` holds one `APIKey` method with `HeaderName: "X-MJ-Dev-User"` and the email as `Key`. The browser sends that header on each request. `mj test regression new` writes it, and `check:regression-suite` fails when a test names another test's user.
 - **`db-setup` creates the users** ([`scripts/setup-per-test-users.cjs`](scripts/setup-per-test-users.cjs)), before MJAPI starts: MJAPI reads the users one time at start, and dev login finds a user only in that cache. Each user gets what `setup-test-user.cjs` gives the shared test user: roles, all applications, favorites.
-- **Extra records for one test** go in [`test-user-fixtures.json`](test-user-fixtures.json): the conversation fixture (`conversations`), copies of the shared user's lists (`lists`), or a copy of an installed dashboard that the user owns (`dashboards`). A test that changes or deletes a record must own that record.
+- **Extra records and privileges for one test** go in [`test-user-fixtures.json`](test-user-fixtures.json): Owner user type (`owners`, for Owner-only screens like App Roles), the conversation fixture (`conversations`), copies of the shared user's lists (`lists`), or a copy of an installed dashboard that the user owns (`dashboards`). A test that changes or deletes a record must own that record.
 - **`dev-auth-proxy`** ([`scripts/dev-auth-proxy.cjs`](scripts/dev-auth-proxy.cjs)) is a small container in the network namespace of MJAPI. MJAPI accepts `/auth/dev-login` only from loopback, and the Explorer container is not loopback. The proxy sends the login request to MJAPI with the email from the header, and accepts only emails that end in `@regression.test`. All other requests go to `mjexplorer`.
 - **Switches.** MJAPI runs with `MJ_DEV_AUTH_ENABLED=true` and Explorer is built with `EXPLORER_AUTH_TYPE=local`. Set `EXPLORER_AUTH_TYPE=auth0` (and rebuild Explorer) for a stack that a person logs in to with Auth0; the committed tests do not log in on such a stack. On the dev login stack a browser on the host cannot log in at `localhost:4200`, because the host port goes to `mjexplorer` and not through the proxy.
 
@@ -76,7 +76,7 @@ mj test regression build
 #    Fast path: docker compose up under the "full" profile, no codegen.
 mj test regression up
 #    Only some tests: mj test regression up --test "T001 - Login Smoke" (repeatable;
-#    sets TEST_NAMES, a comma-separated list of exact names, for the test runner)
+#    sets TEST_NAMES as a JSON array of exact names for the test runner)
 #    Harvest a run's replay scripts before you run tests again on the same stack: the
 #    test runner pushes the test files at start, which replaces a script not yet pulled.
 

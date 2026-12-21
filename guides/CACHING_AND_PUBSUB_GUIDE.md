@@ -2632,10 +2632,12 @@ mechanisms available (`BaseEngine` property configs, a `LocalCacheManager` chang
 periodic staleness check). A cache with none of those is stale from the first write on any other
 server, and no amount of testing in one process will show it.
 
-## Further Reading
-
+## Related Guides & Package References
 - [`packages/MJCore/README.md`](../packages/MJCore/readme.md) — Core framework overview
 - [`packages/RedisProvider/README.md`](../packages/RedisProvider/README.md) — Redis provider setup
 - [`packages/GraphQLDataProvider/README.md`](../packages/GraphQLDataProvider/README.md) — Client-side data provider
 - [`packages/MJServer/README.md`](../packages/MJServer/README.md) — Server configuration
 - [`guides/DASHBOARD_BEST_PRACTICES.md`](DASHBOARD_BEST_PRACTICES.md) — Dashboard patterns including engine caching
+- [Server Scaling & Pluggable Broadcast Architecture](SERVER_SCALING_AND_BROADCAST_ARCHITECTURE.md) — Multi-replica cache invalidation and broadcast adapters
+- [Serverless Database Auto-Pause Guide](SERVERLESS_DATABASE_AUTO_PAUSE_GUIDE.md) — Keeping engines warm and avoiding idle DB wake-ups
+- [Transport-Layer Architecture Guide](TRANSPORT_LAYER_ARCHITECTURE_GUIDE.md) — How invalidation events travel between server and client

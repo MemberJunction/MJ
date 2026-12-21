@@ -212,6 +212,18 @@ export interface RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: RealtimeUnitPrice | null;
 }
 
 /** The `Realtime` section — knobs the realtime drivers consume. */

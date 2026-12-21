@@ -52,6 +52,7 @@ export interface WorkspaceWindowSnapshot {
     ChatConversationId?: string;
     EntityName?: string;
     RecordKey?: string;
+    AppSlug?: string;
     Bounds: DisplayBounds;
     PinnedWidgetId?: string;
     AlwaysOnTop?: boolean;
@@ -64,6 +65,9 @@ export interface DesktopWorkspaceSnapshot {
     ActiveRoute: DesktopPrimaryRoute;
     ActiveChatConversationId?: string;
     ActiveDashboardId?: string;
+    ActiveEntityName?: string;
+    ActiveRecordKey?: string;
+    ActiveAppSlug?: string;
     OpenWindows: readonly WorkspaceWindowSnapshot[];
 }
 
@@ -279,6 +283,10 @@ export class ElectronUpdateHostAdapter {
         if (this.snapshot.status !== 'ready-to-apply') {
             throw new Error(`Cannot restart to apply update while status is "${this.snapshot.status}".`);
         }
+        if (!this.doesTargetVersionSatisfyMinimum(this.snapshot.targetVersion)) {
+            this.enforceStoreUpgrade();
+            throw new Error('Cannot apply staged update because its version is below minSupportedClientVersion.');
+        }
 
         await this.persistWorkspaceSnapshotBeforeRestart();
         try {
@@ -370,24 +378,24 @@ export class ElectronUpdateHostAdapter {
     }
 
     private async executeCheckForUpdates(): Promise<UpdateStateSnapshot> {
-        await this.refreshPolicy();
-        if (this.isStoreUpgradeEnforced()) {
-            this.enforceStoreUpgrade();
-            return this.snapshot;
-        }
-        if (this.snapshot.status === 'ready-to-apply') {
-            return this.snapshot;
-        }
-
-        this.transitionToChecking();
         try {
+            await this.refreshPolicy();
+            if (this.snapshot.status === 'ready-to-apply') {
+                if (this.doesTargetVersionSatisfyMinimum(this.snapshot.targetVersion)) {
+                    return this.snapshot;
+                }
+                this.enforceStoreUpgrade();
+            }
+
+            this.transitionToChecking();
             const checkResult = await this.autoUpdater.CheckForUpdates();
             await this.refreshPolicy();
-            if (this.isStoreUpgradeEnforced()) {
-                this.enforceStoreUpgrade();
-                return this.snapshot;
-            }
+
             if (!checkResult || !checkResult.UpdateAvailable) {
+                if (this.isStoreUpgradeEnforced()) {
+                    this.enforceStoreUpgrade();
+                    return this.snapshot;
+                }
                 if (this.snapshot.status === 'checking') {
                     this.publishTransition(
                         this.buildSnapshot('idle', {
@@ -396,6 +404,11 @@ export class ElectronUpdateHostAdapter {
                         })
                     );
                 }
+                return this.snapshot;
+            }
+
+            if (!this.doesTargetVersionSatisfyMinimum(checkResult.Version)) {
+                this.enforceStoreUpgrade();
                 return this.snapshot;
             }
 
@@ -440,15 +453,12 @@ export class ElectronUpdateHostAdapter {
     }
 
     private onChecking(): void {
-        if (this.isStoreUpgradeEnforced()) {
-            this.enforceStoreUpgrade();
-            return;
-        }
         this.transitionToChecking();
     }
 
     private onUpdateAvailable(payload?: ElectronAutoUpdaterEventPayload): void {
-        if (this.isStoreUpgradeEnforced()) {
+        const candidateVersion = payload?.Version ?? this.snapshot.targetVersion;
+        if (!this.doesTargetVersionSatisfyMinimum(candidateVersion)) {
             this.enforceStoreUpgrade();
             return;
         }
@@ -457,7 +467,7 @@ export class ElectronUpdateHostAdapter {
             this.lastProgressEmitMs = this.now();
             this.publishTransition(
                 this.buildSnapshot('downloading', {
-                    targetVersion: payload?.Version ?? this.snapshot.targetVersion,
+                    targetVersion: candidateVersion,
                     releaseNotesUrl: payload?.ReleaseNotesUrl ?? this.snapshot.releaseNotesUrl,
                     downloadProgress: MIN_UPDATE_DOWNLOAD_PROGRESS,
                     error: undefined,
@@ -482,7 +492,7 @@ export class ElectronUpdateHostAdapter {
     }
 
     private onDownloadProgress(payload?: ElectronAutoUpdaterEventPayload): void {
-        if (this.isStoreUpgradeEnforced()) {
+        if (!this.doesTargetVersionSatisfyMinimum(payload?.Version ?? this.snapshot.targetVersion)) {
             return;
         }
         if (this.snapshot.status === 'checking') {
@@ -510,17 +520,18 @@ export class ElectronUpdateHostAdapter {
     }
 
     private onUpdateDownloaded(payload?: ElectronAutoUpdaterEventPayload): void {
-        if (this.isStoreUpgradeEnforced()) {
+        const candidateVersion = payload?.Version ?? this.snapshot.targetVersion;
+        if (!this.doesTargetVersionSatisfyMinimum(candidateVersion)) {
             this.enforceStoreUpgrade();
             return;
         }
-        if (this.snapshot.status === 'idle') {
+        if (this.snapshot.status === 'idle' || this.snapshot.status === 'store-upgrade-required') {
             this.transitionToChecking();
         }
         if (this.snapshot.status === 'checking' || this.snapshot.status === 'downloading') {
             this.publishTransition(
                 this.buildSnapshot('ready-to-apply', {
-                    targetVersion: payload?.Version ?? this.snapshot.targetVersion,
+                    targetVersion: candidateVersion,
                     releaseNotesUrl: payload?.ReleaseNotesUrl ?? this.snapshot.releaseNotesUrl,
                     downloadProgress: MAX_UPDATE_DOWNLOAD_PROGRESS,
                     lastCheckedAt: new Date(this.now()).toISOString(),
@@ -551,6 +562,22 @@ export class ElectronUpdateHostAdapter {
 
     private isStoreUpgradeEnforced(): boolean {
         return IsDesktopVersionBelowMinimum(this.snapshot.currentVersion, this.snapshot.minSupportedClientVersion);
+    }
+
+    private doesTargetVersionSatisfyMinimum(candidateVersion?: string): boolean {
+        if (!this.isStoreUpgradeEnforced()) {
+            return true;
+        }
+        const trimmed = candidateVersion?.trim();
+        if (!trimmed) {
+            return true;
+        }
+        const minVersion = this.snapshot.minSupportedClientVersion;
+        if (!minVersion) {
+            return true;
+        }
+        const cmp = CompareDesktopSemVer(trimmed, minVersion);
+        return cmp !== null && cmp >= 0;
     }
 
     private enforceStoreUpgrade(error?: UpdateErrorDescriptor): void {
@@ -706,12 +733,18 @@ function parseWorkspaceSnapshotJson(raw: string): DesktopWorkspaceSnapshot | nul
         }
         const activeChat = Reflect.get(parsed, 'ActiveChatConversationId');
         const activeDashboard = Reflect.get(parsed, 'ActiveDashboardId');
+        const activeEntityName = Reflect.get(parsed, 'ActiveEntityName');
+        const activeRecordKey = Reflect.get(parsed, 'ActiveRecordKey');
+        const activeAppSlug = Reflect.get(parsed, 'ActiveAppSlug');
         return {
             Version: version,
             CapturedAt: capturedAt,
             ActiveRoute: activeRoute,
             ...(typeof activeChat === 'string' ? { ActiveChatConversationId: activeChat } : {}),
             ...(typeof activeDashboard === 'string' ? { ActiveDashboardId: activeDashboard } : {}),
+            ...(typeof activeEntityName === 'string' ? { ActiveEntityName: activeEntityName } : {}),
+            ...(typeof activeRecordKey === 'string' ? { ActiveRecordKey: activeRecordKey } : {}),
+            ...(typeof activeAppSlug === 'string' ? { ActiveAppSlug: activeAppSlug } : {}),
             OpenWindows: validWindows,
         };
     } catch {
@@ -739,6 +772,7 @@ function parseWindowSnapshot(entry: RuntimeValue): WorkspaceWindowSnapshot | nul
     const chatId = Reflect.get(entry, 'ChatConversationId');
     const entityName = Reflect.get(entry, 'EntityName');
     const recordKey = Reflect.get(entry, 'RecordKey');
+    const appSlug = Reflect.get(entry, 'AppSlug');
     const pinnedWidgetId = Reflect.get(entry, 'PinnedWidgetId');
     const alwaysOnTop = Reflect.get(entry, 'AlwaysOnTop');
     return {
@@ -750,6 +784,7 @@ function parseWindowSnapshot(entry: RuntimeValue): WorkspaceWindowSnapshot | nul
         ...(typeof chatId === 'string' ? { ChatConversationId: chatId } : {}),
         ...(typeof entityName === 'string' ? { EntityName: entityName } : {}),
         ...(typeof recordKey === 'string' ? { RecordKey: recordKey } : {}),
+        ...(typeof appSlug === 'string' ? { AppSlug: appSlug } : {}),
         ...(typeof pinnedWidgetId === 'string' ? { PinnedWidgetId: pinnedWidgetId } : {}),
         ...(typeof alwaysOnTop === 'boolean' ? { AlwaysOnTop: alwaysOnTop } : {}),
     };

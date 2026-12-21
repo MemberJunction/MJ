@@ -1,5 +1,207 @@
 # @memberjunction/integration-test-suite
 
+## 6.3.0-edge.6
+
+### Minor Changes
+
+- 1f4ce82: A document retrieval benchmark and integration coverage for document structure and extraction evidence.
+  - `RunDocumentRetrievalBenchmark` (`@memberjunction/content-pipeline`) scores retrievers on whether they find the section and pages that answer a question, with two offline baselines (`PassageSearchRetriever`, `OutlineRetriever`) and an `IDocumentRetriever` interface for model-driven ones.
+  - `BuildFixturePdf` (`@memberjunction/unit-testing`) writes small deterministic PDFs, with a bookmark outline, for tests.
+  - New integration bundle `document-structure` (IT240, DS1–DS6) runs the CWRS Volunteer and Facility Handbook, a new 11-page PDF in the Canon demonstration world, through the real pipeline, both actions, the Document Structure graph and the Section Summary process, and checks the world's 12 retrieval questions against what was extracted. `canon-wave1b-extraction.W1B_24` checks extraction evidence end to end on a real database.
+
+- b183e15: Add Google's Gemini Decision 2 (`gemini-decision-2`, released 2026-12-15) to `metadata/ai-models/.gemini-decision-models.json`.
+
+  It is a `Decision` model at `PowerRank` 62, served by the existing `GeminiDecision` driver through the same Gemini Decisions API as Gemini Decision 1, so no code change is needed. It has a Google Model Developer row, one Google Inference Provider row (`APIName` `gemini-decision-2`, 262,144 input tokens), and an `Active` Realtime cost row at $0.10 per million input tokens and $0 output, the same price as Gemini Decision 1. It reads text, images, audio, video and PDFs. Its question, option and level limits are Gemini Decision 1's, because both models use the same API. It has no OpenRouter route yet, and MJ holds no calibration for it.
+
+  It is not bound to `Default Decision`. Like the other unbound decision models, it joins that prompt's power-matched fallback list, after Gemini Decision 1 (distance 5 from the target rank 57, against Gemini Decision 1's 4), so routing for existing hosts does not change. The `GeminiDecision` driver comments and the Gemini, Providers and Core READMEs now name both models, and the Gemini README's stale note that MJ sends Gemini decisions text only is corrected: media goes through `DecisionParams.Media`.
+
+- 976e255: Add normalized external messaging app hosting (`MJ: Messaging Apps`, `MJ: Messaging App Agents`) and scoped channel notification routing (`MJ: Scoped Notification Targets`), plus the `Messaging` direct-message channel across user notification types, preferences, and scoped notification configs.
+  - **Normalized schema:** `MessagingApp` links to `CommunicationProvider` (seeded with `Microsoft Teams` and `Slack` under the `Messaging` base message type) and stores encrypted secrets in `Credential`. `MessagingAppAgent` maps N:M agent assignments for `Assigned Agents` apps. `ScopedNotificationTarget` routes notification types and scoped entity records (such as failed scheduled job runs) to external chat channels without adding platform-specific columns to `ScheduledJob`.
+  - **Unified runtime & notifications:** `NotificationEngine` loads `MJ: Scoped Notification Targets` and dispatches both personal DMs and scoped channel alerts through a unified `MessagingNotificationSender` for Teams and Slack. `ScheduledJobEngine` and `NotificationManager` pass job scope and run status to `NotificationEngine`.
+  - **4 Remote Operations:** `MessagingApps.GetStatus`, `MessagingApps.VerifyCredentials`, `MessagingApps.Save`, and `MessagingApps.BuildManifest`. Deleting an app uses standard entity `Delete()` with cascade cleanup of child assignments, targets, and unreferenced credentials.
+  - **Explorer UI & CLI:** `@memberjunction/ng-messaging-apps` powers the Agent Relay Microsoft Teams and Slack pages and the AI Agent publish buttons. `mj teams manifest` builds Teams app packages from `MJ: Messaging Apps` records.
+
+- 303c70b: Add instant Meet Now rooms, unauthenticated standalone `/meet/:code` and Magic Link external guest routes backed by `GuestMeetingResolver` with fail-closed pre-JWT Waiting Room admission, dual-key passcode rate limiting, Host/Co-Host moderation controls, blocking Recording Consent modal and chime, and native SQL Server + PostgreSQL Row-Level Security filters across Meeting, MeetingParticipant, and MeetingWaitingRoomEntry.
+- 3f9dda5: Notifications have a new Messaging channel: a direct message from a connected chat app, such as Microsoft Teams or Slack. It works like the in-app, email and SMS channels. New columns: `DefaultMessaging` on `MJ: User Notification Types` (default off), `MessagingEnabled` on `MJ: User Notification Preferences`, and `Messaging` (Allow or Deny) on `MJ: Scoped Notification Configs`. A chat app registers with `NotificationEngine.Instance.RegisterMessagingSender`; the engine sends to each registered chat app without waiting, and `NotificationResult.messagingSent` tells whether one got the notification. A scheduled job sends a chat app direct message only when it sends in-app notifications. The notification settings in MJ Explorer have a Chat Apps checkbox for each type, shown when `MessagingAppEngine` has at least one active messaging app. The seeded scoped config that silences grants written by the system user now also denies the Messaging channel. The PostgreSQL migration is made at release time.
+
+### Patch Changes
+
+- 12e668d: When a chat agent asks for input, keep its actionable request and suppress competing completion notices for the same turn. Intermediate handoffs also stop announcing that work is finished. The deterministic conversation suite now checks that SQL Server binds Unicode message text with a stable input width during permission checks.
+- 94fb062: Enrich the Web Studio and MJ Meet 2.0 integration test worlds and deterministic checks with synthetic multi-brand (`Northstar Labs` and `Harborline Events`) Brand Kits, 10-block landing specs across 10 pages and 2 domains, multi-lifecycle Split Tests (`Running` 3-arm Hero CTA, `Running` 6-arm `A–F` Thompson Sampling `Enterprise Team Passes`, `Completed` Renewal, `Paused` Webinar), multi-touch visitor journeys with GDPR tombstone and `BotEventClassifier` machine-traffic coverage, and a 6-meeting MJ Meet 2.0 world spanning `Live`, `Scheduled`, `Video + Recap`, `Notes only`, `No recording`, and `Cancelled` states with timezone parity, whiteboard association isolation, and AI Co-Host behavior checks.
+- 03284e7: Measure PB13 using the median of three complete ten-save batches and report each sample so a single stall is visible without dominating the calibrated timing gate.
+- 2ce2a05: Rebalance integration workers using observed test durations. Report missing SQL Server fixture capabilities before setup and distinguish failed agent runs from model compliance errors. Request JSON for scripted agent fixtures and verify proposed payload writes against the model response.
+- daf4f82: Wait for saved view deletion to finish before reporting success or refreshing permissions. Return the provider's actual result, pass through deletion options, and verify that the original view ID disappears from the engine after a successful delete.
+- Updated dependencies [12e668d]
+- Updated dependencies [b4d5e33]
+- Updated dependencies [e8f3172]
+- Updated dependencies [d7f90b5]
+- Updated dependencies [fb4c0ed]
+- Updated dependencies [4924d0b]
+- Updated dependencies [60404be]
+- Updated dependencies [b7c2a8a]
+- Updated dependencies [b93aba7]
+- Updated dependencies [0c8f1ac]
+- Updated dependencies [e028032]
+- Updated dependencies [d953084]
+- Updated dependencies [849fbd7]
+- Updated dependencies [9455f9c]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [8ba47da]
+- Updated dependencies [0563a5e]
+- Updated dependencies [8c2b191]
+- Updated dependencies [2e1e780]
+- Updated dependencies [5cdce8f]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [9db0caf]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [c2ba730]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [d8116b5]
+- Updated dependencies [5f53d0e]
+- Updated dependencies [434a681]
+- Updated dependencies [976e255]
+- Updated dependencies [12f6997]
+- Updated dependencies [a85e693]
+- Updated dependencies [7271698]
+- Updated dependencies [4763f00]
+- Updated dependencies [f0507b7]
+- Updated dependencies [303c70b]
+- Updated dependencies [94409e7]
+- Updated dependencies [7335284]
+- Updated dependencies [eaa1a53]
+- Updated dependencies [950a469]
+- Updated dependencies [3f9dda5]
+- Updated dependencies [be6d288]
+- Updated dependencies [bcdf4ca]
+- Updated dependencies [77e695f]
+- Updated dependencies [2e247ea]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [efc5416]
+- Updated dependencies [2ce2a05]
+- Updated dependencies [4b3b063]
+- Updated dependencies [7764e64]
+- Updated dependencies [910f3e1]
+- Updated dependencies [a82ac1f]
+- Updated dependencies [82ea783]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [e055a4f]
+- Updated dependencies [83a7e6a]
+- Updated dependencies [0c72686]
+- Updated dependencies [5305047]
+- Updated dependencies [a51b5a0]
+- Updated dependencies [4db71e8]
+- Updated dependencies [1684a4b]
+- Updated dependencies [0b1c871]
+- Updated dependencies [bc896a4]
+- Updated dependencies [cb8024b]
+- Updated dependencies [4a4aa72]
+- Updated dependencies [daf4f82]
+- Updated dependencies [1d34911]
+- Updated dependencies [b1f263f]
+- Updated dependencies [eae3313]
+  - @memberjunction/server@6.3.0-edge.6
+  - @memberjunction/core@6.3.0-edge.6
+  - @memberjunction/core-entities@6.3.0-edge.6
+  - @memberjunction/generic-database-provider@6.3.0-edge.6
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.6
+  - @memberjunction/redis-provider@6.3.0-edge.6
+  - @memberjunction/ai@6.3.0-edge.6
+  - @memberjunction/ai-cli-harnesses@6.3.0-edge.6
+  - @memberjunction/ai-engine-base@6.3.0-edge.6
+  - @memberjunction/ai-prompts@6.3.0-edge.6
+  - @memberjunction/aiengine@6.3.0-edge.6
+  - @memberjunction/server-bootstrap-lite@6.3.0-edge.6
+  - @memberjunction/core-entities-server@6.3.0-edge.6
+  - @memberjunction/communication-engine@6.3.0-edge.6
+  - @memberjunction/ai-core-plus@6.3.0-edge.6
+  - @memberjunction/ai-agents@6.3.0-edge.6
+  - @memberjunction/content-pipeline@6.3.0-edge.6
+  - @memberjunction/content-pipeline-base@6.3.0-edge.6
+  - @memberjunction/conversations-runtime@6.3.0-edge.6
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.6
+  - @memberjunction/core-actions@6.3.0-edge.6
+  - @memberjunction/communication-types@6.3.0-edge.6
+  - @memberjunction/integration-engine@6.3.0-edge.6
+  - @memberjunction/scheduling-engine@6.3.0-edge.6
+  - @memberjunction/unit-testing@6.3.0-edge.6
+  - @memberjunction/ai-segmentation@6.3.0-edge.6
+  - @memberjunction/ai-gemini@6.3.0-edge.6
+  - @memberjunction/ai-openai@6.3.0-edge.6
+  - @memberjunction/ai-bridge-server@6.3.0-edge.6
+  - @memberjunction/livekit-room-server@6.3.0-edge.6
+  - @memberjunction/telephony-adapters@6.3.0-edge.6
+  - @memberjunction/ai-bridge-base@6.3.0-edge.6
+  - @memberjunction/credentials@6.3.0-edge.6
+  - @memberjunction/messaging-adapters@6.3.0-edge.6
+  - @memberjunction/notifications@6.3.0-edge.6
+  - @memberjunction/codegen-lib@6.3.0-edge.6
+  - @memberjunction/schema-engine@6.3.0-edge.6
+  - @memberjunction/integration-schema-builder@6.3.0-edge.6
+  - @memberjunction/open-app-engine@6.3.0-edge.6
+  - @memberjunction/metadata-sync@6.3.0-edge.6
+  - @memberjunction/testing-engine@6.3.0-edge.6
+  - @memberjunction/sqlserver-dataprovider@6.3.0-edge.6
+  - @memberjunction/code-execution@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+  - @memberjunction/queue@6.3.0-edge.6
+  - @memberjunction/task-graph@6.3.0-edge.6
+  - @memberjunction/a2aserver@6.3.0-edge.6
+  - @memberjunction/diagnostics-server@6.3.0-edge.6
+  - @memberjunction/ai-agent-harness@6.3.0-edge.6
+  - @memberjunction/feature-pipelines@6.3.0-edge.6
+  - @memberjunction/feature-pipelines-engine@6.3.0-edge.6
+  - @memberjunction/predictive-studio@6.3.0-edge.6
+  - @memberjunction/predictive-studio-truth-suite@6.3.0-edge.6
+  - @memberjunction/ai-vectordb@6.3.0-edge.6
+  - @memberjunction/ai-vector-dupe@6.3.0-edge.6
+  - @memberjunction/video-studio@6.3.0-edge.6
+  - @memberjunction/api-keys@6.3.0-edge.6
+  - @memberjunction/actions-base@6.3.0-edge.6
+  - @memberjunction/actions-content-autotag@6.3.0-edge.6
+  - @memberjunction/actions@6.3.0-edge.6
+  - @memberjunction/archiving-engine@6.3.0-edge.6
+  - @memberjunction/auth-providers@6.3.0-edge.6
+  - @memberjunction/entity-communications-server@6.3.0-edge.6
+  - @memberjunction/communication-ms-graph@6.3.0-edge.6
+  - @memberjunction/communication-expo-push@6.3.0-edge.6
+  - @memberjunction/communication-gmail@6.3.0-edge.6
+  - @memberjunction/communication-sendgrid@6.3.0-edge.6
+  - @memberjunction/communication-twilio@6.3.0-edge.6
+  - @memberjunction/content-autotagging@6.3.0-edge.6
+  - @memberjunction/encryption@6.3.0-edge.6
+  - @memberjunction/external-data-sources@6.3.0-edge.6
+  - @memberjunction/lists@6.3.0-edge.6
+  - @memberjunction/storage@6.3.0-edge.6
+  - @memberjunction/postgresql-dataprovider@6.3.0-edge.6
+  - @memberjunction/query-processor@6.3.0-edge.6
+  - @memberjunction/record-set-processor-base@6.3.0-edge.6
+  - @memberjunction/record-set-processor@6.3.0-edge.6
+  - @memberjunction/rubrics-base@6.3.0-edge.6
+  - @memberjunction/rubrics@6.3.0-edge.6
+  - @memberjunction/search-engine@6.3.0-edge.6
+  - @memberjunction/templates-base-types@6.3.0-edge.6
+  - @memberjunction/templates@6.3.0-edge.6
+  - @memberjunction/testing-engine-base@6.3.0-edge.6
+  - @memberjunction/testing-integration@6.3.0-edge.6
+  - @memberjunction/viewing-core@6.3.0-edge.6
+  - @memberjunction/work-queue-engine@6.3.0-edge.6
+  - @memberjunction/work-queue-server@6.3.0-edge.6
+  - @memberjunction/ai-anthropic@6.3.0-edge.6
+  - @memberjunction/ai-cloudflare@6.3.0-edge.6
+  - @memberjunction/ai-inception@6.3.0-edge.6
+  - @memberjunction/ai-openrouter@6.3.0-edge.6
+  - @memberjunction/ai-systemone@6.3.0-edge.6
+  - @memberjunction/predictive-studio-core@6.3.0-edge.6
+  - @memberjunction/diagnostics@6.3.0-edge.6
+  - @memberjunction/sql-dialect@6.3.0-edge.6
+  - @memberjunction/video-studio-core@6.3.0-edge.6
+  - @memberjunction/work-queue-core@6.3.0-edge.6
+
 ## 6.3.0-edge.5
 
 ### Minor Changes

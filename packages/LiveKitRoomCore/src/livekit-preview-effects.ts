@@ -168,6 +168,9 @@ export class LiveKitPreviewBackgroundEffects<TTrack extends LiveKitPreviewEffect
     if (this.outputStream && current === processed) {
       return this.outputStream;
     }
+    if (typeof MediaStream === 'undefined') {
+      return null;
+    }
     this.outputStream = new MediaStream([processed]);
     return this.outputStream;
   }

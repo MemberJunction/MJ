@@ -91,11 +91,8 @@ export type TaskGraphDependency = {
      * be rescued by an `Optional` route when an exclusive loser seeds it for skipping, because seed
      * confirmation asks the same question.
      *
-     * An OR-join is a coherent thing to want and is NOT implemented. Nothing in the compiler emits
-     * `Optional` today, so the gap is latent; implementing it means teaching eligibility that a
-     * target with only optional routes waits for the FIRST of them, which is a real semantic change
-     * and not a doc fix. Recorded here so the next person reads the code's meaning rather than the
-     * intention it was described with.
+     * For an OR-join set `joinMode: 'Any'` on the destination. Its first satisfied
+     * prerequisite releases the step. Skipped routes cannot win the join.
      *
      * `Corequisite` is likewise non-gating today and carries no scheduling behaviour of its own.
      */
@@ -224,6 +221,7 @@ export type ActionCompensationFailurePolicy = 'EscalateToHumanTask' | 'HaltSaga'
  * Saga compensation contract for an `Action` step.
  */
 export interface ActionCompensationSpec {
+    readonly compensateOnFailedStart?: boolean;
     /** Overrides `Action.CompensationActionID` when specified on the workflow node (UUID). */
     readonly compensationActionId?: string;
     /** Optional action name of the compensation action (resolved to `compensationActionId` at submit time). */
@@ -267,8 +265,11 @@ export type TaskGraphFailurePolicy = 'Halt' | 'CompensateCompleted';
  * Note the deliberate asymmetry the operations carry: `ForEachOperation.maxIterations` defaults to
  * 1000, `WhileOperation.maxIterations` to 100. A conditional loop is the one that runs away.
  */
+/** Stored on the existing Sub-Agent arm, preserving the ID even when the flow is renamed. */
+export type FlowSubGraphReference = { flowAgentId: string; definitionSha256?: string };
+
 export type TaskGraphNodeConfigMap = {
-    Agent: { agentName: string; message?: string; templateParameters?: Record<string, string>; presetName?: string };
+    Agent: { agentName: string; subGraph?: FlowSubGraphReference; message?: string; templateParameters?: Record<string, string>; presetName?: string };
     Action: { actionName: string; inputMapping?: string; outputMapping?: string; compensation?: ActionCompensationSpec };
     Human: {
         assignToUserID?: string;
@@ -398,6 +399,10 @@ export type TaskGraphNodeConfigMap = {
 
 /** Per-node execution policy. All optional; absent means the engine's default. */
 export type NodeExecutionPolicy = {
+    maxCostUsd?: number;
+    concurrencyGroup?: { key: string; maxActive: number };
+    retryTransientOnly?: boolean;
+    namespaceInputs?: boolean;
     timeoutSeconds?: number;
     retryCount?: number;
     /**
@@ -454,6 +459,9 @@ export type TaskGraphSpecNode<K extends TaskGraphNodeKind = TaskGraphNodeKind> =
     dependsOn: Array<string | TaskGraphDependency>;
 
     /** Per-node execution policy. */
+    joinMode?: 'All' | 'Any';
+    /** Materialized by the dispatcher from finallyTasks. */
+    isFinallyStep?: boolean;
     policy?: NodeExecutionPolicy;
 
     /** Canvas geometry. Presentation only — see {@link NodeLayout}. */
@@ -471,6 +479,9 @@ export type TaskGraphSpec = {
     reasoning?: string;
 
     tasks: TaskGraphSpecNode[];
+    finallyTasks?: TaskGraphSpecNode<'Action'>[];
+    traversalMode?: 'sequential' | 'parallel';
+    templateRef?: { projectTypeId?: string; releaseId?: string; flowAgentId: string; specSha256: string };
 
     /**
      * What happens when the graph finishes. Default `'message'`.

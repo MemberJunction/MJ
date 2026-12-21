@@ -18,6 +18,20 @@ import { RegisterClass } from "@memberjunction/global";
 import { LogError, LogStatus } from "@memberjunction/core";
 import * as Config from "./config";
 
+/** Expo push receipt error code indicating the device token is no longer valid and should be deactivated. */
+export const EXPO_ERROR_DEVICE_NOT_REGISTERED = 'DeviceNotRegistered';
+
+/**
+ * Returns `true` when an Expo Push API error message indicates that the recipient token
+ * is no longer registered with APNs/FCM and should be deactivated.
+ */
+export function IsExpoDeviceNotRegisteredError(errorMessage: string | null | undefined): boolean {
+  if (!errorMessage) {
+    return false;
+  }
+  return errorMessage.toLowerCase().includes(EXPO_ERROR_DEVICE_NOT_REGISTERED.toLowerCase());
+}
+
 /**
  * Credentials for the Expo Push provider.
  * Extends {@link ProviderCredentialsBase} to support per-request credential override.
@@ -53,6 +67,14 @@ interface ExpoPushPayload {
   body: string;
   /** Arbitrary JSON data delivered alongside the notification. */
   data?: Record<string, unknown>;
+  /** Optional sound to play on iOS/Android (e.g. `'default'`). */
+  sound?: string;
+  /** Optional iOS unread badge count. */
+  badge?: number;
+  /** Optional Android notification channel ID. */
+  channelId?: string;
+  /** Optional delivery priority (`'default' | 'normal' | 'high'`). */
+  priority?: 'default' | 'normal' | 'high';
 }
 
 /**
@@ -131,6 +153,36 @@ export class ExpoPushProvider extends BaseCommunicationProvider {
   }
 
   /**
+   * Builds the Expo push payload from the framework message, attaching optional Expo fields
+   * (`sound`, `badge`, `channelId`, `priority`) only when explicitly supplied in `ContextData`.
+   */
+  private buildPayload(message: ProcessedMessage): ExpoPushPayload {
+    const payload: ExpoPushPayload = {
+      to: message.To,
+      title: message.ProcessedSubject || message.Subject || undefined,
+      body: message.ProcessedBody || message.Body || '',
+      data: this.extractData(message)
+    };
+    const context = message.ContextData as Record<string, unknown> | undefined;
+    if (!context) {
+      return payload;
+    }
+    if (typeof context.pushSound === 'string' && context.pushSound.trim()) {
+      payload.sound = context.pushSound;
+    }
+    if (typeof context.pushBadge === 'number' && Number.isFinite(context.pushBadge) && context.pushBadge >= 0) {
+      payload.badge = Math.floor(context.pushBadge);
+    }
+    if (typeof context.pushChannelId === 'string' && context.pushChannelId.trim()) {
+      payload.channelId = context.pushChannelId;
+    }
+    if (context.pushPriority === 'default' || context.pushPriority === 'normal' || context.pushPriority === 'high') {
+      payload.priority = context.pushPriority;
+    }
+    return payload;
+  }
+
+  /**
    * Builds the Expo Push API request headers, attaching the Bearer token when present.
    */
   private buildHeaders(creds: ResolvedExpoPushCredentials): Record<string, string> {
@@ -184,13 +236,7 @@ export class ExpoPushProvider extends BaseCommunicationProvider {
       }
 
       const creds = this.resolveCredentials(credentials);
-
-      const payload: ExpoPushPayload = {
-        to: message.To,
-        title: message.ProcessedSubject || message.Subject || undefined,
-        body: message.ProcessedBody || message.Body || '',
-        data: this.extractData(message)
-      };
+      const payload = this.buildPayload(message);
 
       // DRY RUN: full pipeline ran (credential resolution + complete Expo payload and
       // headers construction) — stop at the transport boundary, never calling the Expo Push API.

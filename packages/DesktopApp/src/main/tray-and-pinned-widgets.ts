@@ -81,6 +81,9 @@ export interface DesktopTrayControllerOptions {
     readonly PopoverUrl?: string;
     readonly Widgets?: readonly TrayWidgetPlacement[];
     readonly OnOpenMainShell?: () => void;
+    readonly OnQuickSummon?: () => void;
+    readonly OnStartVoiceCall?: () => void;
+    readonly OnQuitApp?: () => void;
     readonly OnRecordOpenRequested?: (request: WidgetOpenRecordRequest) => Promise<void> | void;
 }
 
@@ -175,6 +178,9 @@ export class DesktopTrayController {
     private readonly popoverUrl: string;
     private readonly widgets: TrayWidgetPlacement[];
     private readonly onOpenMainShell?: () => void;
+    private readonly onQuickSummon?: () => void;
+    private readonly onStartVoiceCall?: () => void;
+    private readonly onQuitApp?: () => void;
     private readonly onRecordOpenRequested?: (request: WidgetOpenRecordRequest) => Promise<void> | void;
 
     private popoverWindow: ElectronBrowserWindow | null = null;
@@ -188,7 +194,15 @@ export class DesktopTrayController {
         this.popoverUrl = options.PopoverUrl ?? 'app://mj-shell/tray.html';
         this.widgets = [...(options.Widgets ?? DEFAULT_TRAY_WIDGET_PLACEMENTS)];
         this.onOpenMainShell = options.OnOpenMainShell;
+        this.onQuickSummon = options.OnQuickSummon;
+        this.onStartVoiceCall = options.OnStartVoiceCall;
+        this.onQuitApp = options.OnQuitApp;
         this.onRecordOpenRequested = options.OnRecordOpenRequested;
+    }
+
+    /** Returns the live tray popover window handle, if created and not destroyed. */
+    public get PopoverWindow(): ElectronBrowserWindow | null {
+        return this.popoverWindow && !this.popoverWindow.IsDestroyed() ? this.popoverWindow : null;
     }
 
     /** Returns the configured Tray Card Grid widget placements. */
@@ -205,9 +219,27 @@ export class DesktopTrayController {
     public Initialize(): void {
         this.trayHost.SetToolTip('MemberJunction');
         const menuItems: ElectronTrayMenuItem[] = [
+            ...(this.onStartVoiceCall
+                ? [
+                      {
+                          Id: 'tray-talk-to-agent',
+                          Label: 'Talk to Agent',
+                          OnClick: () => this.onStartVoiceCall?.(),
+                      },
+                  ]
+                : []),
+            ...(this.onQuickSummon
+                ? [
+                      {
+                          Id: 'tray-quick-summon',
+                          Label: 'Quick Summon',
+                          OnClick: () => this.onQuickSummon?.(),
+                      },
+                  ]
+                : []),
             {
                 Id: 'tray-toggle-popover',
-                Label: 'Open Quick Widgets',
+                Label: 'Open Companion Popover',
                 OnClick: () => void this.TogglePopover(),
             },
             {
@@ -215,6 +247,16 @@ export class DesktopTrayController {
                 Label: 'Open MemberJunction Window',
                 OnClick: () => this.onOpenMainShell?.(),
             },
+            ...(this.onQuitApp
+                ? [
+                      { Id: 'tray-sep-quit', Label: '', Type: 'separator' as const },
+                      {
+                          Id: 'tray-quit',
+                          Label: 'Quit MemberJunction',
+                          OnClick: () => this.onQuitApp?.(),
+                      },
+                  ]
+                : []),
         ];
         this.trayHost.SetContextMenu(menuItems);
         this.unsubscribers.push(
@@ -421,7 +463,7 @@ export class PinnedDesktopWidgetsManager {
             this.widgetsByPlacementId.delete(normalizedConfig.PlacementId);
         });
 
-        const widgetUrl = `${this.widgetBaseUrl}?placementId=${encodeURIComponent(normalizedConfig.PlacementId)}&surface=desktop-widget`;
+        const widgetUrl = `${this.widgetBaseUrl}#/widget/${encodeURIComponent(normalizedConfig.PlacementId)}`;
         await win.LoadURL(widgetUrl);
         win.Show();
 

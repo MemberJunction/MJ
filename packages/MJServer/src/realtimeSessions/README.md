@@ -99,9 +99,11 @@ person is held to are fixed server-side and cannot be chosen later.
 | `unverifiedMaxSeconds` | none | Absolute session cap until verified. Applies to **any** principal. |
 | `verifiedMaxSeconds` | none | Cap after verification, measured from session start. Only ever *extends*. |
 
-Server-wide limits (`realtime.identityVerification.rateLimits`, in memory, per instance; `0` disables):
-`perIpSends`, `perEmailDomainSends`, `perEmailSends` over `sendWindowMs`; `perSessionCodeAttempts` over
-`codeAttemptWindowMs`; `redeemPerIp` over `redeemWindowMs`.
+Server-wide limits (`realtime.identityVerification.rateLimits`, in memory, per instance):
+- Send and code-attempt limits (`0` disables): `perIpSends`, `perEmailDomainSends`, `perEmailSends` over
+  `sendWindowMs`; `perSessionCodeAttempts` over `codeAttemptWindowMs`.
+- Public `/realtime/verify` route limiter (required positive integers; `0` is rejected at config load):
+  `redeemPerIp` (minimum `1`, default `30`) over `redeemWindowMs` (`1`–`2_147_483_647` ms, default `60_000`).
 
 Other settings: `communicationProvider`, `fromAddress`, `publicBaseUrl` (defaults like magic links),
 `contextUserForVerification` (the service principal; falls back to the system user), and:
@@ -144,7 +146,9 @@ Other settings: `communicationProvider`, `fromAddress`, `publicBaseUrl` (default
   Keep read access to that entity restricted to administrators.
 
 - Rate limiters are per process. Across replicas the in-memory limits are best-effort; per-session send and
-  attempt counts are persisted and exact.
+  attempt counts are persisted and exact. Behind a reverse proxy or load balancer, configure Express
+  `trust proxy` appropriately (see `guides/PUBLIC_FACING_ARCHITECTURE_GUIDE.md`) so per-IP limiters key on
+  the client address rather than the proxy's address.
 - Single-use redemption is serialised per session in one process. Across replicas it is best-effort (there
   is no compare-and-swap on a JSON column without a schema change).
 - The session janitor enforces `maxSessionDeadlineIso`; it closes with its normal `Janitor` reason (there
@@ -165,6 +169,28 @@ if (!result.Success) { /* result.ErrorMessage — Publish never throws */ }
 Add new event types by extending `RealtimeSessionEventPayloadMap` (declaration merging) in
 `@memberjunction/ai-core-plus`; clients must ignore types they do not know.
 
+## Mounting a custom verify-link router from an app
+
+Server extensions and Open Apps that need a dedicated verify-link mount can import `CreateVerifyLinkRouter`
+and `EscapeHtml` from `@memberjunction/server/realtime-sessions` (config-free) and mount the router **before**
+authentication middleware (place `cors()` ahead of it if `OPTIONS` preflight should be answered by CORS):
+
+```ts
+import { CreateVerifyLinkRouter, EscapeHtml } from '@memberjunction/server/realtime-sessions';
+
+app.use(
+    '/app/verify',
+    CreateVerifyLinkRouter({
+        ActionPath: '/app/verify',
+        RedeemLink: (token, clientIp) => myVerifier.RedeemLink(token, clientIp),
+        Pages: {
+            BuildConfirmHtml: (token, actionPath) =>
+                `<form method="POST" action="${EscapeHtml(actionPath)}"><input type="hidden" name="token" value="${EscapeHtml(token)}"><button type="submit">Confirm</button></form>`,
+        },
+    }),
+);
+```
+
 ## Where things are
 
 | File | Role |
@@ -175,7 +201,7 @@ Add new event types by extending `RealtimeSessionEventPayloadMap` (declaration m
 | `verificationWorkflow.ts` | The operations, written against injected ports. |
 | `SessionVerificationPortsBase.ts` | Config-free production ports (session IO, trusted writes, publish, audit). |
 | `RealtimeSessionVerificationService.ts` | Binds the ports to server configuration; process singleton. |
-| `RealtimeVerifyRouter.ts`, `verificationPages.ts` | The public routes and their pages. |
+| `verifyLinkRouter.ts`, `RealtimeVerifyRouter.ts`, `verificationPages.ts` | The config-free verify-link router factory, its `/realtime/verify` wrapper, and the leak-free HTML pages. |
 | `sessionConfigStamps.ts` | What session start stamps (policy snapshot, unverified cap, inherited identity). |
 | `core.ts` | The configuration-free surface, published as `@memberjunction/server/realtime-sessions`. |
 

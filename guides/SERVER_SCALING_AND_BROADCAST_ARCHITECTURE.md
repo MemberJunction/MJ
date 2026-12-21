@@ -321,3 +321,14 @@ Reproducible benchmark suite (`packages/MJServer/src/__tests__/scalabilityBenchm
 | **Pillar 3** | 100 concurrent identical `RunView` calls (live SQL Server) | Physical SQL queries executed | 100 SQL queries | 1 SQL query | **100x fewer SQL queries (99% DB load reduction)** |
 | **Pillar 3** | 100 concurrent identical `RunView` calls (live SQL Server) | Total burst wall time / p50 / p95 | 1349.7 ms (p50: 764.1 ms, p95: 1288.4 ms) | 329.5 ms (p50: 329.1 ms, p95: 329.3 ms) | **4.1x faster burst completion** |
 
+
+---
+
+## Related Guides & Package References
+
+- [Caching & Real-Time Synchronization Guide](CACHING_AND_PUBSUB_GUIDE.md) — Engine caching, pub/sub channels, and invalidation flow
+- [Serverless Database Auto-Pause Guide](SERVERLESS_DATABASE_AUTO_PAUSE_GUIDE.md) — `MJ_SERVER_ROLE` and background timer coordination
+- [Diagnostic Bundles Guide](DIAGNOSTIC_BUNDLES_GUIDE.md) — Collecting diagnostics across multi-replica deployments
+- [Work Queue Consumer Guide](WORK_QUEUE_CONSUMER_GUIDE.md) — Offloading async work from API replicas
+- [`packages/RedisProvider/README.md`](../packages/RedisProvider/README.md) — Redis-backed broadcast and cache provider
+- [`packages/MJServer/README.md`](../packages/MJServer/README.md) — Server runtime and scaling configuration

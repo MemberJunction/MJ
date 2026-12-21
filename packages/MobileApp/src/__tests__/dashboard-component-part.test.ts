@@ -53,11 +53,13 @@ vi.mock('@memberjunction/core-entities', () => ({
 }));
 
 import {
-    BuildDashboardConfig,
     COMPONENT_PART_TYPE_ID,
+    QUERY_PART_TYPE_ID,
+} from '@memberjunction/dashboards-core';
+import {
+    BuildDashboardConfig,
     DeriveWidgetSizeClass,
     ParseDashboardConfig,
-    QUERY_PART_TYPE_ID,
     ReadDashboardQueryIDs,
 } from '@/dashboards/dashboard-config';
 import { KindFromTypeName, kindFromTypeName, LoadDashboard } from '@/data/services/explorer';

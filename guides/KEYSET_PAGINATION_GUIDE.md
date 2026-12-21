@@ -169,3 +169,12 @@ The migration itself is small:
 - Seek values are inlined as SQL literals with type-aware escaping in `formatKeysetSeekValue()` rather than parameter-bound, consistent with how the rest of the WHERE clause is assembled. UUID values are validated against a strict pattern; numeric values are validated as finite numbers; string/date values are escape-quoted and rejected if they contain semicolons, comment markers, or other suspicious patterns.
 - Cache bypass is enforced at three layers: `LocalCacheManager.SetRunViewResult` short-circuits writes; `ProviderBase.RunView`/`PreRunView`/`PreRunViews` short-circuit reads; `GenericDatabaseProvider.RunViewsWithCacheCheck` routes keyset items to the no-cache-check pipeline.
 - The GraphQL surface uses the existing `CompositeKeyInputType` so the `AfterKey` field doesn't require any new scalar shape on the wire.
+
+---
+
+## Related Guides & Package References
+
+- [Record Set Processing Guide](RECORD_SET_PROCESSING_GUIDE.md) — Streaming large record sets using `AfterKey`
+- [Filter Builder and Evaluation](FILTER_BUILDER_AND_EVALUATION.md) — Combining structured filters with keyset cursors
+- [`packages/MJCore/readme.md`](../packages/MJCore/readme.md) — `RunViewParams` and pagination contracts
+- [`packages/GraphQLDataProvider/README.md`](../packages/GraphQLDataProvider/README.md) — Client-side pagination transport

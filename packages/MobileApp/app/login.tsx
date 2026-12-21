@@ -2,6 +2,7 @@ import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
 import {
     ActivityIndicator,
+    Image,
     KeyboardAvoidingView,
     Modal,
     Platform,
@@ -17,7 +18,8 @@ import { useAuth0Auth } from '@/auth/useAuth0Auth';
 import { useMsalAuth } from '@/auth/useMsalAuth';
 import { Icons } from '@/components/Icon';
 import { useMJ } from '@/providers/mj-provider';
-import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * Sign-in screen — boot destination when no token is stored.
@@ -29,9 +31,8 @@ import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
  *   plus `status`/`error`), `useAuth0Auth()` and `useMsalAuth()` (interactive
  *   OAuth sign-in hooks exposing `signIn` + `ready`).
  * Interactions:
- *   - Primary: "Continue with Auth0" (BlueCypress dev tenant).
- *   - Secondary: "Continue with Microsoft" (works once the Azure AD redirect
- *     URI is registered — surfaces a clear error otherwise).
+ *   - Primary: "Continue with Auth0" (configured via `EXPO_PUBLIC_AUTH0_*`).
+ *   - Secondary: "Continue with Microsoft" (configured via `EXPO_PUBLIC_MSAL_*`).
  *   - Tertiary: "Developer options" opens {@link DevTokenSheet} for paste-JWT
  *     testing.
  *   On success the MJ provider transitions to `ready`; a `useEffect` here (and
@@ -39,13 +40,20 @@ import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
  * Mockup: `plans/mobile-app-react-native/html/login.html`.
  */
 export default function LoginScreen() {
+    const { Colors, BrandDisplayName, ActiveLogoUrl } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const { status, error, bootWithAuth0Tokens, bootWithMsalTokens } = useMJ();
-    const { signIn: signInAuth0, ready: auth0Ready } = useAuth0Auth();
-    const { signIn: signInMsal, ready: msalReady } = useMsalAuth();
+    const { signIn: signInAuth0, ready: auth0Ready, configured: auth0Configured } = useAuth0Auth();
+    const { signIn: signInMsal, ready: msalReady, configured: msalConfigured } = useMsalAuth();
 
     const [signingIn, setSigningIn] = useState<'auth0' | 'msal' | null>(null);
     const [localError, setLocalError] = useState<string | null>(null);
     const [devSheet, setDevSheet] = useState(false);
+    const [logoFailed, setLogoFailed] = useState(false);
+
+    useEffect(() => {
+        setLogoFailed(false);
+    }, [ActiveLogoUrl]);
 
     // Once the MJ provider goes ready, jump to the conversations list.
     useEffect(() => {
@@ -84,9 +92,20 @@ export default function LoginScreen() {
         <SafeAreaView style={styles.safe}>
             <View style={styles.hero}>
                 <View style={styles.logoMark}>
-                    <Text style={styles.logoLetter}>M</Text>
+                    {ActiveLogoUrl && !logoFailed ? (
+                        <Image
+                            source={{ uri: ActiveLogoUrl }}
+                            style={styles.logoImage}
+                            resizeMode="contain"
+                            onError={() => setLogoFailed(true)}
+                        />
+                    ) : (
+                        <Text style={styles.logoLetter}>
+                            {BrandDisplayName.trim().charAt(0).toUpperCase() || 'M'}
+                        </Text>
+                    )}
                 </View>
-                <Text style={styles.wordmark}>MemberJunction</Text>
+                <Text style={styles.wordmark}>{BrandDisplayName}</Text>
                 <Text style={styles.tagline}>Talk to your data. Anywhere.</Text>
             </View>
 
@@ -127,6 +146,15 @@ export default function LoginScreen() {
                     )}
                 </Pressable>
 
+                {!auth0Configured && !msalConfigured ? (
+                    <View style={styles.configNotice}>
+                        <Text style={styles.configNoticeTitle}>Identity provider not configured</Text>
+                        <Text style={styles.configNoticeText}>
+                            Set EXPO_PUBLIC_AUTH0_* or EXPO_PUBLIC_MSAL_* in packages/MobileApp/.env (see .env.example), or use Developer options below.
+                        </Text>
+                    </View>
+                ) : null}
+
                 {(localError || error) ? (
                     <View style={styles.errorBox}>
                         <Text style={styles.errorTitle}>Sign-in failed</Text>
@@ -142,7 +170,7 @@ export default function LoginScreen() {
             </View>
 
             <Text style={styles.footer}>
-                By signing in you agree to MemberJunction's Terms and Privacy Policy.
+                By signing in you agree to {BrandDisplayName}'s Terms and Privacy Policy.
             </Text>
 
             <DevTokenSheet open={devSheet} onClose={() => setDevSheet(false)} />
@@ -162,18 +190,24 @@ export default function LoginScreen() {
  *   a successful token submit).
  */
 function DevTokenSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const { setDevToken, status } = useMJ();
     const [token, setToken] = useState('');
     const [submitting, setSubmitting] = useState(false);
+    const [submitError, setSubmitError] = useState<string | null>(null);
 
     const handleSubmit = async () => {
         const t = token.trim();
         if (!t) return;
+        setSubmitError(null);
         setSubmitting(true);
         try {
             await setDevToken(t);
             setToken('');
             onClose();
+        } catch (e) {
+            setSubmitError(e instanceof Error ? e.message : String(e));
         } finally {
             setSubmitting(false);
         }
@@ -217,6 +251,14 @@ function DevTokenSheet({ open, onClose }: { open: boolean; onClose: () => void }
                                 ? <ActivityIndicator color={Colors.inverse} />
                                 : <Text style={styles.primaryText}>Connect</Text>}
                         </Pressable>
+                        {submitError ? (
+                            <View style={styles.errorBox}>
+                                <Text style={styles.errorTitle}>Connection failed</Text>
+                                <Text style={styles.errorText} numberOfLines={6}>
+                                    {submitError}
+                                </Text>
+                            </View>
+                        ) : null}
                     </ScrollView>
                 </KeyboardAvoidingView>
             </SafeAreaView>
@@ -224,7 +266,7 @@ function DevTokenSheet({ open, onClose }: { open: boolean; onClose: () => void }
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     safe: { flex: 1, backgroundColor: Colors.bg },
 
     hero: { paddingHorizontal: 36, paddingTop: 60, alignItems: 'center' },
@@ -235,6 +277,7 @@ const styles = StyleSheet.create({
         marginBottom: 24,
         ...Shadow.cardLarge,
     },
+    logoImage: { width: 52, height: 52 },
     logoLetter: { color: Colors.inverse, fontSize: 38, fontWeight: '800', letterSpacing: -1.5 },
     wordmark: { fontSize: 32, fontWeight: '700', letterSpacing: -0.6, color: Colors.ink },
     tagline: { fontSize: 16, color: Colors.ink2, marginTop: 6, textAlign: 'center' },
@@ -280,6 +323,16 @@ const styles = StyleSheet.create({
     },
     errorTitle: { fontSize: 12, fontWeight: Type.bold, color: Colors.danger, letterSpacing: 0.8 },
     errorText: { fontSize: 12.5, color: Colors.danger, marginTop: 4, lineHeight: 17 },
+
+    configNotice: {
+        marginTop: 18,
+        padding: 14,
+        backgroundColor: Colors.warnSoft,
+        borderRadius: Radius.lg,
+        borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2,
+    },
+    configNoticeTitle: { fontSize: 12, fontWeight: Type.bold, color: Colors.warn, letterSpacing: 0.6 },
+    configNoticeText: { fontSize: 12.5, color: Colors.ink2, marginTop: 4, lineHeight: 17 },
 
     devLink: {
         textAlign: 'center', marginTop: 22,

@@ -418,6 +418,9 @@ export interface SyncRecordError {
     ExternalRecord?: ExternalRecord;
 }
 
+/** Direction phase of a per-map progress update */
+export type SyncProgressPhase = 'Pull' | 'Push';
+
 /** Progress tracking for a running sync operation */
 export interface SyncProgress {
     /** Index of the current entity map being processed (0-based) */
@@ -426,16 +429,49 @@ export interface SyncProgress {
     TotalEntityMaps: number;
     /** Number of records processed in the current entity map */
     RecordsProcessedInCurrentMap: number;
-    /** Total records fetched for the current entity map */
+    /** Total records known for the current entity map (0 when indeterminate while fetching) */
     TotalRecordsInCurrentMap: number;
     /** Overall percent complete (0-100) */
     PercentComplete: number;
+    /** ID of the entity map emitting this progress update */
+    EntityMapID?: string;
+    /** Display name of the external object or MJ entity being processed */
+    EntityName?: string;
+    /** Direction phase for this tick so bidirectional pull and push accumulate independently */
+    Phase?: SyncProgressPhase;
+    /** Cumulative records created in the current map and phase */
+    RecordsCreatedInCurrentMap?: number;
+    /** Cumulative records updated in the current map and phase */
+    RecordsUpdatedInCurrentMap?: number;
+    /** Cumulative records deleted in the current map and phase */
+    RecordsDeletedInCurrentMap?: number;
+    /** Cumulative records skipped in the current map and phase */
+    RecordsSkippedInCurrentMap?: number;
+    /** Cumulative records errored in the current map and phase */
+    RecordsErroredInCurrentMap?: number;
+    /** True when emitted as the map starts work (before its first batch completes) */
+    MapStarted?: boolean;
+    /** True when the map has finished all phases */
+    MapCompleted?: boolean;
 }
 
 /** Callback for progress tracking during sync */
 export type OnProgressCallback = (progress: SyncProgress) => void;
 
-/** Snapshot of sync progress for a connector — stored in IntegrationEngine's static map */
+/** Per-entity-map progress summary persisted inside SyncProgressSnapshot */
+export interface MapProgressSummary {
+    EntityMapID: string;
+    EntityName: string;
+    Processed: number;
+    Created: number;
+    Updated: number;
+    Deleted: number;
+    Skipped: number;
+    Errored: number;
+    Completed: boolean;
+}
+
+/** Snapshot of sync progress for a connector — persisted to ProgressJSON and mirrored in memory */
 export interface SyncProgressSnapshot {
     StartedAt: Date;
     CurrentEntity: string;
@@ -444,24 +480,21 @@ export interface SyncProgressSnapshot {
     RecordsProcessed: number;
     RecordsCreated: number;
     RecordsUpdated: number;
+    RecordsDeleted?: number;
     RecordsErrored: number;
     /**
-     * Records the sync decided not to write because the content hash matched. plan.md wants this
-     * next to created and updated: "it must show the number of NEW records or update records are
-     * being done ... and also how many are skipped, it must be clear. Synced is different between
-     * created and updated."
+     * Records the sync decided not to write because the content hash matched or a filter excluded them.
      */
     RecordsSkipped: number;
     TriggerType: string;
     /**
      * The run this progress belongs to, when it is known.
-     *
-     * Optional because the in-process fallback snapshot predates the durable run row and a
-     * pre-6.1.x tenant has no ProgressJSON to read an id back out of. A caller that wants to
-     * TAIL the run (or name it in a message) needs the id, and re-deriving it from a second
-     * query races the run ending between the two reads.
      */
     RunID?: string;
+    /** Live execution state of the run ('Queued' | 'In Progress'). */
+    Status?: 'Queued' | 'In Progress';
+    /** Bounded per-map live breakdown used for UI display and non-double-counted resume seeding. */
+    Maps?: MapProgressSummary[];
 }
 
 /** Notification event type — what triggered the notification */

@@ -1,0 +1,62 @@
+{
+  "primaryKey": {
+    "ID": "D9348780-AC7C-4B7F-AEAE-D4F6CB26C3D3"
+  },
+  "fields": {
+    "Name": "Browser Extension - Side Panel Suppressed Instructions",
+    "Description": "Base agent instructions injected by the Browser Extension Side Panel when browser tab perception is paused or disabled by policy. Paired with the parity-tested fallback in @memberjunction/browser-extension-host.",
+    "UserID": "@lookup:MJ: Users.Name=System",
+    "IsActive": true
+  },
+  "relatedEntities": {
+    "MJ: Template Contents": [
+      {
+        "primaryKey": {
+          "ID": "A73B11D4-F5F2-42DE-969A-CD8EEE0C089A"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "TypeID": "@lookup:MJ: Template Content Types.Name=Text",
+          "TemplateText": "@file:templates/browser-extension-sidepanel-suppressed-instructions.template.md",
+          "Priority": 100,
+          "IsActive": true
+        }
+      }
+    ],
+    "MJ: Template Params": [
+      {
+        "primaryKey": {
+          "ID": "7873DDB3-8CA9-4F4E-904D-D904D0977784"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "assistantDisplayName",
+          "Type": "Scalar",
+          "Description": "Branded display name of the assistant operating inside the side panel."
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "8FE0925E-7E2B-4D2A-8FA2-B4B5903D549B"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "brandName",
+          "Type": "Scalar",
+          "Description": "Branded product name of the browser extension host."
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "A56A0EA1-D167-4A8C-939F-CA89B19A42E6"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "reasonSentence",
+          "Type": "Scalar",
+          "Description": "Human-readable sentence explaining why perception and browser tools are unavailable."
+        }
+      }
+    ]
+  }
+}

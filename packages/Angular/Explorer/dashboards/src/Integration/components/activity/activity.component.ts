@@ -234,8 +234,13 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
     if (!result.Success) {
       throw new Error(result.ErrorMessage || 'Failed to load sync run history.');
     }
+    const enriched = await this.dataService.EnrichInProgressRuns(result.Results, provider);
+    const runs: IntegrationRunRowWithAnalytics[] = enriched.map(r => ({
+      ...r,
+      TotalRecords: this.dataService.ResolveEffectiveTotalRecords(r),
+    }));
     if (this.HasTelemetryAccess) {
-      const records: ConnectorRunRecord[] = result.Results
+      const records: ConnectorRunRecord[] = runs
         .filter(r => !!r.AnalyticsJSON)
         .map(r => ({
           ID: r.ID,
@@ -250,7 +255,7 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
     } else {
       this.AnalyticsRowByRunID = new Map();
     }
-    return result.Results;
+    return runs;
   }
 
   private buildIntegrationOptions(summaries: IntegrationSummary[]): IntegrationOption[] {

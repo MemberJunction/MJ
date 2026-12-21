@@ -428,13 +428,16 @@ export class AntigravityCliAdapter extends BaseCliHarnessAdapter {
             this.readNumber(usageObj, 'prompt_token_count') ??
             this.readNumber(usageObj, 'input_tokens') ??
             0;
-        const completionTokens =
-            this.readNumber(usageObj, 'candidates_token_count') ??
-            this.readNumber(usageObj, 'output_tokens') ??
-            0;
         const thinkingTokens =
             this.readNumber(usageObj, 'thoughts_token_count') ??
             this.readNumber(usageObj, 'thinking_tokens');
+        const candidatesTokens = this.readNumber(usageObj, 'candidates_token_count');
+        // Gemini reports candidates_token_count excluding thoughts_token_count; fold thinking into
+        // OutputTokens/CompletionTokens so ThinkingTokens is a true subset matching MJ's invariant.
+        const completionTokens =
+            candidatesTokens !== undefined
+                ? candidatesTokens + (thinkingTokens ?? 0)
+                : this.readNumber(usageObj, 'output_tokens') ?? 0;
         const costUsd =
             this.readNumber(usageObj, 'cost_usd') ??
             this.readNumber(envelope, 'total_cost_usd') ??

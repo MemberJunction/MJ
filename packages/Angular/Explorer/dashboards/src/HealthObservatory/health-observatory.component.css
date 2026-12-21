@@ -1056,3 +1056,35 @@
     color: var(--mj-status-success-text);
     font-weight: var(--mj-font-semibold);
 }
+
+@media (max-width: 768px) {
+    .observatory-header-meta,
+    .observatory-header-actions,
+    .toolbar-filters,
+    .tier-selector-row {
+        flex-wrap: wrap;
+        max-width: 100%;
+    }
+
+    .tab-pill-group {
+        max-width: 100%;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    .tab-pill {
+        flex-shrink: 0;
+    }
+
+    .otel-properties-grid,
+    .proof-badges-row {
+        grid-template-columns: 1fr;
+    }
+
+    .mj-select-input,
+    .mj-text-input {
+        min-width: 0;
+        max-width: 100%;
+        box-sizing: border-box;
+    }
+}

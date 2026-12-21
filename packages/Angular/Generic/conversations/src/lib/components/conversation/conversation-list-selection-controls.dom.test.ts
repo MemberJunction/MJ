@@ -10,7 +10,6 @@ import type { MJConversationEntity, MJProjectEntity, SharedByInfo } from '@membe
 import { renderComponentFixture, query, queryAll } from '@memberjunction/ng-test-utils';
 import { ConversationListComponent } from './conversation-list.component';
 import { DialogService } from '../../services/dialog.service';
-import { NotificationService } from '../../services/notification.service';
 import { ActiveTasksService } from '../../services/active-tasks.service';
 
 /**
@@ -91,7 +90,6 @@ const render = (
     declarations: [ConversationListComponent, StubNotificationBadgeComponent, StubShareDialogComponent],
     providers: [
       { provide: DialogService, useValue: { alert: vi.fn().mockResolvedValue(undefined), confirm } },
-      { provide: NotificationService, useValue: { markConversationAsRead: () => {} } },
       { provide: ActiveTasksService, useValue: { conversationIdsWithTasks$: { subscribe: () => {} } } },
       { provide: MJDialogService, useValue: {} },
     ],

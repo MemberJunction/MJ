@@ -691,6 +691,16 @@ A success clears both counters. A blocked call returns a `CircuitBreakerActionRe
 
 ## Root-Tree Cumulative Budget Guards (`AgentTreeBudget`)
 
+### Long-running work with verified progress
+
+`MaxTimePerRun` on an agent is an explicit duration in **seconds**. A value of 32,400 sets a nine-hour budget even though the default per-run budget is two hours. The limits resolver treats an agent setting as metadata. A caller requesting nine hours via a run override can still be clamped to the two-hour fallback. The separate default liveness watchdog monitors 15 minutes of inactivity and has a 72-hour outer ceiling.
+
+Trusted hosts can register specific agents and Custom actions for work whose duration depends on the approved scope. In the API and every dispatcher worker, call `RegisterObjectiveProgressAgent(agentId, policy)` from `@memberjunction/ai-agents` and `RegisterObjectiveProgressAction(actionId, policy)` from `@memberjunction/actions`. Supply `{ InactivityTimeoutMs }` from trusted server policy. A registered agent replaces only fallback wall limits with an inactivity window that stays active while waiting for an action. Explicit action and agent durations, caller and workflow deadlines, policy ceilings, spending limits and cancellation remain binding.
+
+In the registered class action, call `this.ReportObjectiveProgress(params, stableReceiptKey)` **after** confirming a durable change, such as integration of an approved slice. Repeat reports, retries, streaming output, log messages and heartbeats must not advance that clock. The engine deduplicates receipt keys within the active invocation and its enclosing agent guard. On resume, the application must verify the transition against its durable journal before reporting a new receipt. A replay of stored results is not a new transition.
+
+For a per-run policy use `RunWithObjectiveProgressPolicy(policy, work)` from `@memberjunction/actions`. Async scopes do not cross processes. A worker can enter this scope once after verifying a pinned launch policy during action initialization, before reporting progress. Elapsed startup time still counts. The graph dispatcher matches the hydrated agent to the parent task's agent ID on each worker. Parked graphs use durable checkpoints and existing wait/approval rules, with active work timed by its executing action or agent. Hosts without registration retain standard limits.
+
 Per-agent entity guardrails (`MaxIterationsPerRun`, `MaxTokensPerRun`, `MaxCostPerRun`, `MaxTimePerRun`) bound each `AIAgentRun` in isolation, which cannot stop multiplicative fan-out when a parent agent delegates to sequential or parallel sub-agents (for example, a depth-3 tree where each agent stays under a 10-step limit can still execute hundreds of steps across the tree).
 
 `BaseAgent` enforces **root-tree cumulative budget guards** via a single shared `AgentTreeBudget` instance initialized at the root run and passed by object reference (`params.treeBudget`) to every child, related, parallel, and realtime-delegated sub-agent run:
@@ -874,3 +884,18 @@ Full architecture & diagrams: [Agent Permissions & Inheritance Guide](../../../g
 - **Strict `(UserID, CompanyID)` Boundaries**: Consolidation clusters and contradiction pairs group notes within strict nullable `UserID` and `CompanyID` equality buckets and short-circuit singleton buckets prior to vector similarity calls.
 - **Pending Note Routing & Expiration**: Tainted `Pending` notes (excluded from `AIEngine.AgentNotes`) are queried from storage directly to archive expired entries and idempotently route unreviewed entries to `MJ: AI Agent Requests` without auto-promoting them.
 - **Concurrent Extraction Guard & Rating Reconciliation**: `createNoteRecords` serializes writes under an in-process async lock with intra-batch/cache dedupe, and `loadConversationsWithNewActivity` reconciles direct `ConversationDetail.UserRating` / `UserFeedback` values alongside `ConversationDetailRating`.
+
+## Artifact Comment Threads, Server-Authored AI Replies & Progress Persistence
+
+- **`SaveCommentReplyDetail` (`src/artifact-tools/artifact-comment-reply-writer.ts`)**: Persists human or AI replies onto `MJ: Conversation Details` for anchored artifact threads, calling `MarkServerAuthoredReply()` (A19) before `Save()` whenever `IsAgentReply` is `true`.
+- **Anchored Suggestion Helpers (`src/artifact-tools/artifact-comment-suggestion-helper.ts`)**: Shared helpers for `DocumentToolLibrary`, `SpreadsheetToolLibrary`, and `SlideDeckToolLibrary` covering `ArtifactSuggestionAnchor`, `ArtifactSuggestionRecord` (`Pending` | `Accepted` | `Rejected`), and embedded-artifact access validation.
+- **Progress Persistence (`AgentRunner.ts`)**: Supports `persistProgressToDetail` so long-running agent invocations (such as fire-and-forget `InvokeAgentInCommentThread` runs from `MJServer`) can stream live status updates into the thread's conversation detail record.
+
+## Related Guides
+
+- [Building AI Agents Guide](../../../guides/BUILDING_AI_AGENTS_GUIDE.md)
+- [Agent Harness Guide](../../../guides/AGENT_HARNESS_GUIDE.md)
+- [Agent Builder & Extension Guide](../../../guides/AGENT_BUILDER_EXTENSION_GUIDE.md)
+- [Anchored Conversations & Record Comments Guide](../../../guides/ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md)
+- [MJ Docs, Comments & Notes Guide](../../../guides/MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md)
+- [Docs, Slides & Sheets Architecture](../../../guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md)

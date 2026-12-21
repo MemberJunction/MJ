@@ -38,6 +38,67 @@ export interface SourceObjectSelectionInput {
     Fields?: string[];
 }
 
+export interface MapProgressInfo {
+    EntityMapID: string;
+    EntityName: string;
+    Processed: number;
+    Created: number;
+    Updated: number;
+    Deleted: number;
+    Skipped: number;
+    Errored: number;
+    Completed: boolean;
+}
+
+export interface OperationProgressResult {
+    Success: boolean;
+    Message: string;
+    OperationType?: string;
+    IsRunning?: boolean;
+    RunID?: string;
+    Status?: string;
+    CurrentEntity?: string;
+    EntityMapsTotal?: number;
+    EntityMapsCompleted?: number;
+    RecordsProcessed?: number;
+    RecordsCreated?: number;
+    RecordsUpdated?: number;
+    RecordsDeleted?: number;
+    RecordsErrored?: number;
+    RecordsSkipped?: number;
+    Maps?: MapProgressInfo[];
+    RSUStep?: string;
+    RSURunning?: boolean;
+    RSUStepIndex?: number;
+    RSUStepTotal?: number;
+    ElapsedMs?: number;
+    StartedAt?: string;
+}
+
+export interface ActiveOperationInfo {
+    Kind: string;
+    Scope: string;
+    Label: string;
+    RunID?: string | null;
+    StartedAt?: string | null;
+    StepLabel?: string | null;
+    StepIndex?: number | null;
+    StepTotal?: number | null;
+    RecordsCreated?: number | null;
+    RecordsUpdated?: number | null;
+    RecordsDeleted?: number | null;
+    RecordsSkipped?: number | null;
+    RecordsErrored?: number | null;
+    Cancellable: boolean;
+}
+
+export interface ActiveOperationsResult {
+    Success: boolean;
+    Message: string;
+    Operations?: ActiveOperationInfo[];
+    MaintenanceLockReason?: string | null;
+}
+
 /** Describes a field on an external object */
 export interface DiscoveredFieldResult {
     Name: string;
@@ -255,27 +316,8 @@ export interface ListSchedulesResult extends MutationResult {
     Schedules: IntegrationScheduleSummaryResult[];
 }
 
-/** Server-derived active operation (sync, RSU, discovery, or maintenance). */
-export interface ActiveOperationItem {
-    Kind: string;
-    Scope: string;
-    Label: string;
-    RunID?: string | null;
-    StartedAt?: string | null;
-    StepLabel?: string | null;
-    StepIndex?: number | null;
-    StepTotal?: number | null;
-    RecordsCreated?: number | null;
-    RecordsUpdated?: number | null;
-    RecordsSkipped?: number | null;
-    RecordsErrored?: number | null;
-    Cancellable: boolean;
-}
-
-export interface ActiveOperationsResult extends MutationResult {
-    Operations: ActiveOperationItem[];
-    MaintenanceLockReason?: string | null;
-}
+/** Alias for {@link ActiveOperationInfo} retained for integration UI callers. */
+export type ActiveOperationItem = ActiveOperationInfo;
 
 /** Result of generating an on-demand Integration-as-Actions MJ Action. */
 export interface IntegrationGenerateActionItem {
@@ -1223,7 +1265,7 @@ export class GraphQLIntegrationClient {
                     Success Message MaintenanceLockReason
                     Operations {
                         Kind Scope Label RunID StartedAt StepLabel StepIndex StepTotal
-                        RecordsCreated RecordsUpdated RecordsSkipped RecordsErrored Cancellable
+                        RecordsCreated RecordsUpdated RecordsDeleted RecordsSkipped RecordsErrored Cancellable
                     }
                 }
             }`;
@@ -1484,6 +1526,22 @@ export class GraphQLIntegrationClient {
             });
             return result?.IntegrationSchemaEvolution ?? { Success: false, Message: 'No response', HasChanges: false };
         } catch (e) { return { Success: false, Message: (e as Error).message, HasChanges: false }; }
+    }
+
+    public async GetSyncProgress(companyIntegrationID: string): Promise<OperationProgressResult> {
+        try {
+            const query = gql`query IntegrationGetSyncProgress($companyIntegrationID: String!) {
+                IntegrationGetSyncProgress(companyIntegrationID: $companyIntegrationID) {
+                    Success Message OperationType IsRunning RunID Status CurrentEntity
+                    EntityMapsTotal EntityMapsCompleted
+                    RecordsProcessed RecordsCreated RecordsUpdated RecordsDeleted RecordsErrored RecordsSkipped
+                    Maps { EntityMapID EntityName Processed Created Updated Deleted Skipped Errored Completed }
+                    RSUStep RSURunning RSUStepIndex RSUStepTotal ElapsedMs StartedAt
+                }
+            }`;
+            const result = await this._dataProvider.ExecuteGQL(query, { companyIntegrationID });
+            return result?.IntegrationGetSyncProgress ?? { Success: false, Message: 'No response' };
+        } catch (e) { return { Success: false, Message: (e as Error).message }; }
     }
 
     // ── Connector Capabilities ─────────────────────────────────────────

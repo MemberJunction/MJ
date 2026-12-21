@@ -1,5 +1,19 @@
 # @memberjunction/desktop-app
 
+## 6.3.0-edge.6
+
+### Patch Changes
+
+- Updated dependencies [d30efd8]
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [77c7987]
+- Updated dependencies [83a7e6a]
+  - @memberjunction/react-runtime@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+  - @memberjunction/ui-primitives-core@6.3.0-edge.6
+  - @memberjunction/interactive-component-types@6.3.0-edge.6
+
 ## 6.3.0-edge.5
 
 ### Patch Changes
