@@ -1,5 +1,20 @@
 # Change Log - @memberjunction/ng-chat
 
+## 6.1.13
+
+### Patch Changes
+
+- Updated dependencies [656c48c]
+- Updated dependencies [ce4ac8b]
+- Updated dependencies [3504ef6]
+- Updated dependencies [c7fed43]
+- Updated dependencies [939948a]
+  - @memberjunction/core@6.1.13
+  - @memberjunction/ng-markdown@6.1.13
+  - @memberjunction/ng-shared-generic@6.1.13
+  - @memberjunction/ng-container-directives@6.1.13
+  - @memberjunction/ng-ui-components@6.1.13
+
 ## 6.1.12
 
 ### Patch Changes

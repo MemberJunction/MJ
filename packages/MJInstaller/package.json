@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/installer",
-  "version": "6.1.12",
+  "version": "6.1.13",
   "description": "Headless, event-driven installer engine for MemberJunction",
   "type": "module",
   "main": "dist/index.js",

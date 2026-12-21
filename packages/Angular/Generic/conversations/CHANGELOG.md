@@ -1,5 +1,51 @@
 # @memberjunction/ng-conversations
 
+## 6.1.13
+
+### Patch Changes
+
+- 2379fb3: Security fix in whiteboard printing.
+- Updated dependencies [2379fb3]
+- Updated dependencies [7f658bc]
+- Updated dependencies [656c48c]
+- Updated dependencies [ce4ac8b]
+- Updated dependencies [3504ef6]
+- Updated dependencies [b4323cb]
+- Updated dependencies [c7fed43]
+- Updated dependencies [939948a]
+- Updated dependencies [8e2aa00]
+- Updated dependencies [fd24b36]
+- Updated dependencies [15a657f]
+  - @memberjunction/ng-artifacts@6.1.13
+  - @memberjunction/core-entities@6.1.13
+  - @memberjunction/core@6.1.13
+  - @memberjunction/ng-code-editor@6.1.13
+  - @memberjunction/ng-markdown@6.1.13
+  - @memberjunction/ai-engine-base@6.1.13
+  - @memberjunction/ai-core-plus@6.1.13
+  - @memberjunction/ng-testing@6.1.13
+  - @memberjunction/ng-base-types@6.1.13
+  - @memberjunction/ng-notifications@6.1.13
+  - @memberjunction/ng-resource-permissions@6.1.13
+  - @memberjunction/ng-shared-generic@6.1.13
+  - @memberjunction/ng-task-graph-editor@6.1.13
+  - @memberjunction/ng-tasks@6.1.13
+  - @memberjunction/ng-user-routines@6.1.13
+  - @memberjunction/conversations-runtime@6.1.13
+  - @memberjunction/graphql-dataprovider@6.1.13
+  - @memberjunction/ai-agent-client@6.1.13
+  - @memberjunction/ng-composer@6.1.13
+  - @memberjunction/ng-container-directives@6.1.13
+  - @memberjunction/ng-media-player@6.1.13
+  - @memberjunction/interactive-component-types@6.1.13
+  - @memberjunction/ng-whiteboard@6.1.13
+  - @memberjunction/ng-forms@6.1.13
+  - @memberjunction/ng-agent-client@6.1.13
+  - @memberjunction/ng-ui-components@6.1.13
+  - @memberjunction/ai@6.1.13
+  - @memberjunction/ai-realtime-client@6.1.13
+  - @memberjunction/global@6.1.13
+
 ## 6.1.12
 
 ### Patch Changes
