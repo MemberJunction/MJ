@@ -66,6 +66,10 @@ import { Subscription } from 'rxjs';
  * `mj: files`: its server entity refuses a change to `ProviderID` or `ProviderKey` on an existing row, a rule that
  * decides on `Dirty`, so the baseline must be the stored row even where a host turns record-change tracking off.
  *
+ * `mj: tasks`: its server entity decides from the stored row whether a task is a workflow or a workflow step and
+ * which of the task graph's fields a save changes (a rule that decides on `Dirty`), so the baseline must be the
+ * stored row.
+ *
  * `mj: resource permissions` is refused a change to its grant fields (status, level, grantee, resource, grantor,
  * time window) without grant rights, a rule that decides on `Dirty` and reads the stored grantee and grantor, so
  * the baseline must be the stored row.
@@ -81,6 +85,7 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: collection permissions',
   'mj: dashboard permissions',
   'mj: files',
+  'mj: tasks',
   'mj: resource permissions',
   'mj: user routines',
 ]);

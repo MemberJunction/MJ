@@ -49,6 +49,7 @@ import { ActionRunAuthorizer } from './ActionRunAuthorizer';
 import { TaskClaimStore, type TaskGraphDebugFieldWrite } from './TaskClaimStore';
 import { ParseTaskGraphDebugState, type EdgeOverrideVerdict, type StepTarget, type TaskGraphDebugState } from './debug-state';
 import { KickTaskGraphDispatchers } from './task-graph-kick';
+import { SaveAsTaskGraph } from './TaskGraphWriteScope';
 
 /**
  * Normalizes a caller-supplied reinvoke depth to a safe cap seed.
@@ -918,13 +919,13 @@ export class TaskGraphService {
             // Clear any stale claim so the task is immediately claimable.
             task.ClaimedBy = null;
             task.ClaimExpiresAt = null;
-            if (!(await task.Save())) return false;
+            if (!(await SaveAsTaskGraph(task))) return false;
 
             if (task.ParentID) {
                 for (const sibling of await this.loadChildren(task.ParentID, context)) {
                     if (sibling.Status === 'Blocked') {
                         sibling.Status = 'Pending';
-                        await sibling.Save();
+                        await SaveAsTaskGraph(sibling);
                     }
                 }
             }
@@ -1486,7 +1487,7 @@ export class TaskGraphService {
                 : null,
             startPaused: context.Debug?.paused === true,
         }));
-        if (!(await parent.Save())) {
+        if (!(await SaveAsTaskGraph(parent))) {
             throw new Error(`Could not create parent task: ${parent.LatestResult?.CompleteMessage ?? 'unknown error'}`);
         }
         return parent.ID;
@@ -1593,7 +1594,7 @@ export class TaskGraphService {
             // Input rides in its own column; Description stays human-readable.
             task.InputPayload = node.inputPayload ? JSON.stringify(node.inputPayload) : null;
 
-            if (!(await task.Save())) {
+            if (!(await SaveAsTaskGraph(task))) {
                 throw new Error(`Could not create task "${node.name}": ${task.LatestResult?.CompleteMessage ?? 'unknown error'}`);
             }
             map.set(node.tempId, task.ID);
