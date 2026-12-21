@@ -61,6 +61,22 @@ describe.each(DIALECTS)('ClientClauseScreen — Record Changes columns (%s)', (_
         },
     );
 
+    const MORE_SPELLINGS: Array<[string, boolean]> = [
+        ['Chan\u0218gesJSON', true],
+        ['C\u029CangesJSON', true],
+        ['Ful\u30FCRecordJSON', true],
+        ['Changes\u{1F600}JSON', false],
+    ];
+    const MORE_FORMS = MORE_SPELLINGS.flatMap(([name, bare]) => [...(bare ? [name] : []), `[${name}]`, `"${name}"`]);
+
+    it.each(MORE_FORMS)('refuses more spellings of the columns in a filter (%#)', (column) => {
+        expect(() => screen({ ExtraFilter: `${column} LIKE '%a%'` }, dialect, USER, RECORD_CHANGES)).toThrow(/Invalid ExtraFilter: .* cannot be used in a filter or sort on entity 'MJ: Record Changes'/);
+    });
+
+    it.each(MORE_FORMS)('refuses more spellings of the columns in a sort (%#)', (column) => {
+        expect(() => screen({ OrderBy: `${column} DESC` }, dialect, USER, RECORD_CHANGES)).toThrow(/Invalid OrderBy: .* cannot be used in a filter or sort on entity 'MJ: Record Changes'/);
+    });
+
     it('refuses when the caller is unknown', () => {
         expect(() => screen({ ExtraFilter: "ChangesJSON LIKE '%a%'" }, dialect, undefined, RECORD_CHANGES)).toThrow(/cannot be used/);
     });
@@ -76,6 +92,7 @@ describe.each(DIALECTS)('ClientClauseScreen — Record Changes columns (%s)', (_
             { ExtraFilter: "Entity IN ('Accounts') AND ChangedAt >= '2026-01-01T00:00:00.000Z' AND RecordID = 'ID|1'", OrderBy: 'ChangedAt DESC' },
             { ExtraFilter: "EntityID='e1'", OrderBy: 'ID' },
             { ExtraFilter: "Type = 'ChangesJSON'" },
+            { ExtraFilter: "Entity = 'Caf\u00E9 \u{1F600}' AND RecordID = 'ID|1'", OrderBy: 'ChangedAt DESC' },
         ];
         for (const clauses of readers) {
             expect(() => screen(clauses, dialect, USER, RECORD_CHANGES)).not.toThrow();
