@@ -7,7 +7,9 @@
  * as that user. This script reads the emails from the test files, then:
  *
  *   1. runs setup-test-user.cjs for each email (user, roles, applications, favorites);
- *   2. seeds the extra records listed in test-user-fixtures.json:
+ *   2. seeds the extra records and user attributes listed in test-user-fixtures.json:
+ *      - `owners`: promotes the user to `Type = 'Owner'` (required for Owner-only screens such as
+ *        Admin App Roles and Security Center edits);
  *      - `conversations`: the conversation fixture, owned by the user;
  *      - `lists`: copies of the shared test user's lists and their records;
  *      - `dashboards`: a dashboard with no parts, or with `copyOf` a copy of an installed
@@ -162,6 +164,18 @@ async function copyDashboard(pool, { user, name, copyOf }) {
     return result.recordset[0];
 }
 
+/** Promotes `email` to `Type = 'Owner'` so Owner-only admin screens allow edits. */
+async function promoteOwner(pool, email) {
+    const result = await pool.request()
+        .input('email', sql.NVarChar, email)
+        .query(`
+            UPDATE __mj.[User]
+            SET Type = 'Owner'
+            WHERE Email = @email AND LTRIM(RTRIM(Type)) <> 'Owner';
+            SELECT @@ROWCOUNT AS updated;`);
+    return result.recordset[0].updated > 0;
+}
+
 /** Seeds one completed AI Agent Run with two steps owned by `email` so RLS-protected agent-run views show data. */
 async function seedAgentRun(pool, email) {
     const result = await pool.request()
@@ -222,6 +236,7 @@ async function seedAgentRun(pool, email) {
     const fixtures = JSON.parse(fs.readFileSync(FIXTURES_FILE, 'utf8'));
     const known = new Set(emails);
     const unknown = [
+        ...(fixtures.owners ?? []),
         ...(fixtures.conversations ?? []),
         ...(fixtures.lists ?? []),
         ...(fixtures.agentRuns ?? []),
@@ -237,6 +252,9 @@ async function seedAgentRun(pool, email) {
     console.log(`  Conversation fixture: ${(fixtures.conversations ?? []).length} users`);
 
     const pool = await connect();
+    for (const email of fixtures.owners ?? []) {
+        console.log(`  Owner type for ${email}: ${(await promoteOwner(pool, email)) ? 'updated' : 'already Owner'}`);
+    }
     for (const email of fixtures.lists ?? []) {
         console.log(`  Lists for ${email}: ${await copyLists(pool, email)} copied`);
     }
