@@ -3216,11 +3216,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     GetTypeformFormsAction,
     GetTypeformResponsesAction,
     GetTypeformStatisticsAction,
-    UpdateJotFormAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    UpdateJotFormAction,
     UpdateSurveyMonkeyAction,
     UpdateTypeformAction,
     WatchNewJotFormSubmissionsAction,
@@ -3420,11 +3420,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GoogleMeetTranscriptSource,
     MJMeetProvider,
     MJMeetTranscriptSource,
-    TeamsTranscriptSource,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    TeamsTranscriptSource,
     ZoomMeetingProvider,
     ZoomTranscriptSource,
     TagEngineBase,
@@ -3624,11 +3624,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     HeadlessPageRenderer,
     HtmlExtractor,
     ManagedPromptClassifier,
-    ManagedPromptConceptSynthesizer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    ManagedPromptConceptSynthesizer,
     ManagedPromptSectionSummarizer,
     ManifestExtractor,
     NoOpStage,
@@ -3828,11 +3828,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJRemoteOperationEntityServer,
     MJResourcePermissionEntityServer,
     MJRoleEntityServer,
-    MJRowLevelSecurityFilterEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJRowLevelSecurityFilterEntityServer,
     MJRubricBandEntityServer,
     MJRubricCriterionEntityServer,
     MJRubricCriterionLevelEntityServer,
@@ -4032,11 +4032,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetDownloadUrlAction,
     GetEntityDetailsAction,
     GetEntityListAction,
-    GetEntitySchemaForFormAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GetEntitySchemaForFormAction,
     GetFileContentAction,
     GetFormCompositionForEntityAction,
     GetFormContributionsForEntityAction,
@@ -4236,11 +4236,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     PublishPageAction,
     RateLimitMiddleware,
     RedisStreamBroadcastProvider,
-    RevokeGuestShareLinkServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
     SynthesizeArtifactFromSourcesServerOperation,
     WorkflowEnrollmentWorkHandler,
@@ -4280,7 +4280,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1819;
+export const CLASS_REGISTRATIONS_COUNT = 1820;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
