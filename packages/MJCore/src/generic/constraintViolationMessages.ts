@@ -61,6 +61,11 @@ export interface WriteConstraintViolation {
     RelatedEntityName: string | null;
 }
 
+/** Anything that says whether the database refused a write on security grounds, such as a `BaseEntityResult`. */
+export interface AccessDeniedCarrier {
+    AccessDenied?: boolean;
+}
+
 /** Anything that carries a {@link WriteConstraintViolation}, such as a `BaseEntityResult`. */
 export interface ConstraintViolationCarrier {
     ConstraintViolation?: WriteConstraintViolation | null;
@@ -138,6 +143,9 @@ export function ApplyCallerSafeWriteFailure(result: BaseEntityResult, error: unk
     const safe = WriteErrorForCaller(message, context);
     result.Message = safe.Message;
     result.ConstraintViolation = safe.Violation;
+    // Not claimed for a transaction group's other items: the refusal belongs to one of them, and
+    // nothing in the message says which.
+    result.AccessDenied = !context.SharedFailure && ParseAccessDenied(StripExecutedSQL(message));
     if (safe.Errors.length > 0) {
         result.Errors = safe.Errors;
         result.MessageIncludesErrors = true;
@@ -162,6 +170,18 @@ export function IsConstraintViolation(result: ConstraintViolationCarrier | null 
  */
 export function IsUniqueViolation(result: ConstraintViolationCarrier | null | undefined): boolean {
     return IsConstraintViolation(result, 'unique');
+}
+
+/**
+ * True when the DATABASE refused a failed save or delete on security grounds: a row-level security
+ * policy, or a permission the connection's login does not hold. The same write gets the same answer
+ * until somebody changes the policy or the grant, so a caller that retries should stop. Reads the
+ * result's typed `AccessDenied`, never its message.
+ *
+ * @param result - Usually an entity's `LatestResult`.
+ */
+export function IsAccessDenied(result: AccessDeniedCarrier | null | undefined): boolean {
+    return result?.AccessDenied === true;
 }
 
 const CONSTRAINT_VIOLATION_KINDS: readonly ConstraintViolationKind[] = ['unique', 'referenced', 'missing-reference'];
@@ -196,6 +216,24 @@ export function ParseConstraintViolation(message: string): ConstraintViolation |
         ?? parseSQLServerForeignKey(message)
         ?? parsePostgreSQLUnique(message)
         ?? parsePostgreSQLForeignKey(message);
+}
+
+/**
+ * The wording SQL Server and PostgreSQL use when security refuses a statement.
+ * - SQL Server 33504: `… has a block predicate that conflicts with this operation.`
+ * - SQL Server 229 / 230: `The INSERT permission was denied on the object 'X' …` / `… on the column 'C' …`
+ * - PostgreSQL 42501: `new row violates row-level security policy …` / `permission denied for table X`
+ */
+const ACCESS_DENIED_WORDING: readonly string[] = [
+    ' has a block predicate that conflicts with this operation',
+    ' permission was denied on the ',
+    'violates row-level security policy',
+    'permission denied for ',
+];
+
+/** True when a SQL Server or PostgreSQL error message says security refused the statement. */
+export function ParseAccessDenied(message: string): boolean {
+    return !!message && ACCESS_DENIED_WORDING.some((wording) => message.includes(wording));
 }
 
 /** The caller-facing description of a parsed violation. */

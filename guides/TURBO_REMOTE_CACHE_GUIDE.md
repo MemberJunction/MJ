@@ -205,7 +205,11 @@ catch this, because the variable is still *set*; only a live round-trip would re
 
 ---
 
-## Related
+## Related Guides & Package References
 
 - **[Release Engineering Runbook](RELEASE_ENGINEERING_RUNBOOK.md)** — the publish path this cache accelerates.
+- **[Open App CI/CD & GitHub Rulesets Guide](OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md)** — CI workflows and rulesets for Open App repositories.
+- **[Dependency Security Guide](DEPENDENCY_SECURITY_GUIDE.md)** — Renovate automation and dependency pinning governance.
+- **[Integration Testing Quickstart](INTEGRATION_TESTING_QUICKSTART.md)** — deterministic and live-model integration verification.
 - **[Caching & Pub/Sub](CACHING_AND_PUBSUB_GUIDE.md)** — MJ's *runtime data* caching. Unrelated to the build cache; named similarly enough to be worth disambiguating.
+- **[`@memberjunction/open-app` README](../packages/OpenApp/README.md)** — Open App repository structure and packaging.

@@ -283,3 +283,14 @@ The engine is **always** present — it's the home of the logic. Everything else
 - [`guides/DASHBOARD_BEST_PRACTICES.md`](DASHBOARD_BEST_PRACTICES.md) — Engine classes for UI domain logic + reactive `ObserveProperty`.
 - [`packages/Angular/CLAUDE.md`](../packages/Angular/CLAUDE.md) — multi-provider `Provider` threading for the UI layer.
 - [`packages/Angular/Bootstrap/CLAUDE.md`](../packages/Angular/Bootstrap/CLAUDE.md) — keeping server-only engine deps out of browser bundles (`-engine-base` rule).
+
+---
+
+## Related Guides & Package References
+
+- [Remote Operations Guide](REMOTE_OPERATIONS_GUIDE.md) — Higher-level typed remote operation contracts
+- [Caching & Real-Time Synchronization Guide](CACHING_AND_PUBSUB_GUIDE.md) — Real-time subscriptions and cache invalidation over transport
+- [Field-Level Security Guide](FIELD_LEVEL_SECURITY_GUIDE.md) — Shared output projection across GraphQL, REST, MCP, and A2A
+- [`packages/GraphQLDataProvider/README.md`](../packages/GraphQLDataProvider/README.md) — Browser/Node GraphQL transport client
+- [`packages/MJServer/README.md`](../packages/MJServer/README.md) — Server transport endpoints and middleware
+- [`packages/MJAPI/CLAUDE.md`](../packages/MJAPI/CLAUDE.md) — `ApiRoute()` and base-path conventions

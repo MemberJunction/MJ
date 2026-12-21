@@ -83,4 +83,56 @@ describe('GraphQLIntegrationClient', () => {
       expect(result.Message).toBe('network down');
     });
   });
+
+  describe('GetSyncProgress & GetActiveOperations', () => {
+    it('queries IntegrationGetSyncProgress with RunID, RecordsDeleted, Status, and Maps', async () => {
+      const { provider, calls } = makeProvider({
+        IntegrationGetSyncProgress: {
+          Success: true,
+          Message: 'Sync in progress (Manual)',
+          IsRunning: true,
+          RunID: 'run-1',
+          Status: 'In Progress',
+          CurrentEntity: 'contacts',
+          EntityMapsTotal: 2,
+          EntityMapsCompleted: 1,
+          RecordsProcessed: 50,
+          RecordsCreated: 40,
+          RecordsUpdated: 8,
+          RecordsDeleted: 1,
+          RecordsSkipped: 1,
+          RecordsErrored: 0,
+          Maps: [{ EntityMapID: 'em-1', EntityName: 'contacts', Processed: 50, Created: 40, Updated: 8, Deleted: 1, Skipped: 1, Errored: 0, Completed: true }],
+        },
+      });
+      const client = new GraphQLIntegrationClient(provider as unknown as never);
+
+      const result = await client.GetSyncProgress('ci-123');
+      expect(result.Success).toBe(true);
+      expect(result.RunID).toBe('run-1');
+      expect(result.RecordsDeleted).toBe(1);
+      expect(result.Maps).toHaveLength(1);
+      expect(calls[0].query).toContain('IntegrationGetSyncProgress');
+      expect(calls[0].query).toContain('RecordsDeleted');
+      expect(calls[0].query).toContain('Maps');
+    });
+
+    it('queries IntegrationGetActiveOperations with RunID and RecordsDeleted', async () => {
+      const { provider, calls } = makeProvider({
+        IntegrationGetActiveOperations: {
+          Success: true,
+          Message: '1 active operation(s)',
+          Operations: [{ Kind: 'sync', Scope: 'connection', Label: 'Syncing contacts', RunID: 'run-1', RecordsDeleted: 2, Cancellable: true }],
+        },
+      });
+      const client = new GraphQLIntegrationClient(provider as unknown as never);
+
+      const result = await client.GetActiveOperations('ci-123');
+      expect(result.Success).toBe(true);
+      expect(result.Operations?.[0].RunID).toBe('run-1');
+      expect(result.Operations?.[0].RecordsDeleted).toBe(2);
+      expect(calls[0].query).toContain('IntegrationGetActiveOperations');
+      expect(calls[0].query).toContain('RecordsDeleted');
+    });
+  });
 });

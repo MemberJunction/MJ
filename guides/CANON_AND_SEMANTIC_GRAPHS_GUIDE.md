@@ -880,3 +880,13 @@ Read these before turning anything on. Each is recorded as an open item in the C
   - **Executable Canon (`packages/AI/CorePlus/src/__tests__/`)**: [`dag-similarity.test.ts`](../packages/AI/CorePlus/src/__tests__/dag-similarity.test.ts) and [`workflow-telemetry.test.ts`](../packages/AI/CorePlus/src/__tests__/workflow-telemetry.test.ts).
 - **Dual-Database Integration Suites (`@memberjunction/integration-test-suite`)**:
   - Deterministic integration checks run against both SQL Server and PostgreSQL 16+ covering Semantic Graph metadata, constraints, and `GraphStage` execution ([`semantic-graph.checks.ts`](../packages/TestingFramework/integration-test-suite/src/checks/semantic-graph.checks.ts)), MJ Docs indexing and ACL parity ([`docs-semantic-graph.checks.ts`](../packages/TestingFramework/integration-test-suite/src/checks/docs-semantic-graph.checks.ts)), cross-database Field-Level Security enforcement ([`fls-cross-db-enforcement.checks.ts`](../packages/TestingFramework/integration-test-suite/src/checks/fls-cross-db-enforcement.checks.ts)), scorecards, retrospectives, lazy per-graph loading, and demo provenance ([health and scale checks](../packages/TestingFramework/integration-test-suite/src/checks/canon-wave7-health-and-scale.checks.ts)), and taxonomy importers, metric triggers, and the Skip bridge ([importers, triggers, and Skip checks](../packages/TestingFramework/integration-test-suite/src/checks/canon-wave8-importers-triggers-skip.checks.ts)), plus live-model evaluation suites for answer quality, extraction, and replay verification.
+
+---
+
+## Related Guides & Package References
+
+- [Search Scopes & RAG+ Guide](SEARCH_SCOPES_AND_RAG_GUIDE.md) — How semantic graphs feed RAG+ retrieval
+- [Duplicate Management Guide](DUPLICATE_MANAGEMENT_GUIDE.md) — Resolving duplicates into canonical records
+- [Taxonomy & Tagging Guide](TAXONOMY_TAGGING_GUIDE.md) — Structured taxonomies alongside semantic graphs
+- [`packages/RecordGraph/README.md`](../packages/RecordGraph/README.md) — Record graph traversal and representation
+- [`packages/AI/Vectors/Core/README.md`](../packages/AI/Vectors/Core/README.md) — Embedding foundations for semantic links

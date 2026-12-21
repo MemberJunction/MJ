@@ -74,6 +74,9 @@ import { AssertAPIKeyScopeForRequest } from '../auth/APIKeyRequestScope.js';
 import {
   GetImpersonationSession,
   IMPERSONATION_FORBIDDEN_ENTITY_NAMES,
+  IsConversationAllowedDuringImpersonation,
+  IsConversationDetailChildEntity,
+  IsConversationDirectChildEntity,
   IsEntityForbiddenDuringImpersonation,
 } from '../auth/impersonationGuard.js';
 import sql from 'mssql';
@@ -453,22 +456,47 @@ export class ResolverBase {
       }
       if (entityName === 'MJ: Conversations') {
         if (
-          !dataObject.AnchorType &&
-          (!dataObject.UserID || !UUIDsEqual(dataObject.UserID, impersonationSession.targetUserId))
+          !IsConversationAllowedDuringImpersonation(
+            { UserID: dataObject.UserID, AnchorType: dataObject.AnchorType },
+            impersonationSession.targetUserId
+          )
         ) {
           return false;
         }
-      } else if (entityName === 'MJ: Conversation Details') {
-        const convId = typeof dataObject.ConversationID === 'string' ? dataObject.ConversationID.trim() : '';
-        if (!IsValidUUID(convId)) {
-          return false;
-        }
+      } else if (
+        IsConversationDirectChildEntity(entityName) ||
+        IsConversationDetailChildEntity(entityName)
+      ) {
         const aclProvider = provider ?? contextUser?.OwningProvider ?? Metadata.Provider;
         const systemUser = UserCache.Instance.GetSystemUser();
         if (!aclProvider || !systemUser) {
           return false;
         }
         const rv = RunView.FromMetadataProvider(aclProvider);
+        let convId = '';
+        if (IsConversationDirectChildEntity(entityName)) {
+          convId = typeof dataObject.ConversationID === 'string' ? dataObject.ConversationID.trim() : '';
+        } else {
+          const detailId = typeof dataObject.ConversationDetailID === 'string' ? dataObject.ConversationDetailID.trim() : '';
+          if (!IsValidUUID(detailId)) {
+            return false;
+          }
+          const detailRes = await rv.RunView<{ ID: string; ConversationID?: string | null }>(
+            {
+              EntityName: 'MJ: Conversation Details',
+              ExtraFilter: `ID='${EscapeSQLString(detailId)}'`,
+              Fields: ['ID', 'ConversationID'],
+              SkipTotalRowCount: true,
+              ResultType: 'simple',
+            },
+            systemUser
+          );
+          const parentDetail = detailRes.Success ? detailRes.Results?.[0] : undefined;
+          convId = typeof parentDetail?.ConversationID === 'string' ? parentDetail.ConversationID.trim() : '';
+        }
+        if (!IsValidUUID(convId)) {
+          return false;
+        }
         const convRes = await rv.RunView<{ ID: string; UserID?: string | null; AnchorType?: string | null }>(
           {
             EntityName: 'MJ: Conversations',
@@ -481,9 +509,7 @@ export class ResolverBase {
         );
         const parentConv = convRes.Success ? convRes.Results?.[0] : undefined;
         if (
-          !parentConv ||
-          (!parentConv.AnchorType &&
-            (!parentConv.UserID || !UUIDsEqual(parentConv.UserID, impersonationSession.targetUserId)))
+          !IsConversationAllowedDuringImpersonation(parentConv, impersonationSession.targetUserId)
         ) {
           return false;
         }
@@ -802,7 +828,11 @@ export class ResolverBase {
       if (IsEntityForbiddenDuringImpersonation(entityName, contextUser, entityMeta)) {
         return [];
       }
-      if (entityName === 'MJ: Conversations' || entityName === 'MJ: Conversation Details') {
+      if (
+        entityName === 'MJ: Conversations' ||
+        IsConversationDirectChildEntity(entityName) ||
+        IsConversationDetailChildEntity(entityName)
+      ) {
         const permittedRows: typeof dataObjectArray = [];
         for (let i = 0; i < dataObjectArray.length; i++) {
           if (await this.canMapEntityRecordForUser(entityName, dataObjectArray[i], contextUser, provider)) {

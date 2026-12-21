@@ -1094,6 +1094,19 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     this.cdr.detectChanges();
   }
 
+  public IsTransferDialogOpen = false;
+  public TransferDialogMode: 'import' | 'export' = 'import';
+
+  public OpenTransferDialog(mode: 'import' | 'export'): void {
+    this.TransferDialogMode = mode;
+    this.IsTransferDialogOpen = true;
+    this.cdr.detectChanges();
+  }
+
+  public OnTransferCompleted(): void {
+    void this.ReloadWorkspaceData();
+  }
+
   public OpenUploadConvertDialog(): void {
     this.CreateDialogTab = 'upload';
     this.DefaultSynthesisArtifactIds = [];
@@ -1118,25 +1131,25 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
   public async OnArtifactCreated(result: CreatedLibraryArtifactResult): Promise<void> {
     this.IsCreateDialogOpen = false;
-    await this.ReloadWorkspaceData();
     this.OpenArtifactStudio(result.Artifact.ID, {
       fullCanvas: true,
     });
+    await this.ReloadWorkspaceData();
   }
 
   public async OnArtifactSynthesized(result: SynthesizeArtifactFromSourcesResult): Promise<void> {
     this.IsCreateDialogOpen = false;
-    await this.ReloadWorkspaceData();
     this.OpenArtifactStudio(result.ArtifactID, {
       fullCanvas: true,
     });
+    await this.ReloadWorkspaceData();
   }
 
   public async OnRemoteDriveArtifactConverted(event: { ArtifactId: string; VersionNumber: number }): Promise<void> {
-    await this.ReloadWorkspaceData();
     this.OpenArtifactStudio(event.ArtifactId, {
       fullCanvas: true,
     });
+    await this.ReloadWorkspaceData();
   }
 
   public ToggleStar(item: LibraryItemSummary, event?: MouseEvent): void {

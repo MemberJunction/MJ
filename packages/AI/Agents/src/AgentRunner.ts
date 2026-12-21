@@ -507,6 +507,14 @@ export class AgentRunner {
              * (run, steps, prompt runs, artifacts) are still written as `params.contextUser`.
              */
             ConversationWriter?: UserInfo;
+            /**
+             * Whether intermediate step progress messages are persisted to `MJ: Conversation Details.Message`.
+             * Defaults to `true` for standard chat. When `false`, intermediate step progress is streamed only via the
+             * `onProgress` callback / ephemeral status publisher (and a newly created placeholder row starts with an
+             * empty `Message` instead of `'⏳ Starting...'`), keeping anchored comment threads free of noisy
+             * step-by-step status updates. The final completed or error response is still persisted once cleanly.
+             */
+            persistProgressToDetail?: boolean;
         } & TurnSourceProvenance
     ): Promise<{
         /** The agent execution result */
@@ -537,6 +545,7 @@ export class AgentRunner {
             throw new Error('contextUser is required for RunAgentInConversation');
         }
         const conversationWriter = options.ConversationWriter ?? contextUser;
+        const persistProgressToDetail = options.persistProgressToDetail !== false;
 
         let agentResponseDetail: MJConversationDetailEntityExtended | undefined;
         let saveGeneratedName: (() => Promise<void>) | undefined;
@@ -682,6 +691,7 @@ export class AgentRunner {
                     conversationId, branchId: params.ConversationBranchID ?? null, agentId: params.agent.ID,
                     contextUser: conversationWriter, parentId: userMessageDetailId, testRunId: options.testRunId,
                     provider: md, sourceTypeId: options.sourceTypeId, sourceEntityId: options.sourceEntityId, sourceRecordId: options.sourceRecordId, isUntrustedExternal: Boolean(options.isUntrustedExternal || IsUntrustedExternalSenderRun(params)),
+                    ...(persistProgressToDetail ? {} : { message: '' }),
                 });
                 agentResponseDetailId = agentResponseDetail.ID;
                 LogStatus(`Created agent response detail ${agentResponseDetailId}`);
@@ -726,7 +736,7 @@ export class AgentRunner {
 
             // Wrap progress callback to emit live updates immediately and persist progress asynchronously
             const originalOnProgress = params.onProgress;
-            const wrappedOnProgress: AgentExecutionProgressCallback | undefined = agentResponseDetail
+            const wrappedOnProgress: AgentExecutionProgressCallback | undefined = agentResponseDetail && persistProgressToDetail
                 ? async (progress: Parameters<AgentExecutionProgressCallback>[0]) => {
                     // Emit live WebSocket/PubSub progress immediately without waiting on DB writes
                     if (originalOnProgress) {

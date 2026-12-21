@@ -213,6 +213,8 @@ export interface DesktopIpcRouterOptions {
     /** Whether opt-in OS desktop control is enabled for this brand build (default `true`). */
     readonly DesktopControlEnabled?: boolean;
     readonly NotetakerController?: DesktopNotetakerController;
+    /** Optional standalone consent dialog window (external `--url` launches). */
+    readonly GetConsentWindow?: () => ElectronBrowserWindow | null;
     readonly OnWidgetIntent?: (intentName: string, payload: JsonObject) => Promise<JsonValue | void> | JsonValue | void;
     readonly BroadcastToWindows?: (channel: DesktopIpcChannel, payload: JsonValue) => void;
 }
@@ -251,7 +253,9 @@ export interface DesktopIpcRouterHandle {
  */
 export function RegisterDesktopIpcHandlers(options: DesktopIpcRouterOptions): DesktopIpcRouterHandle {
     const handlers = buildInvokeHandlerMap(options);
-    const broadcast = options.BroadcastToWindows ?? ((ch, payload) => broadcastToShellWindows(options.AppShell, ch, payload));
+    const broadcast =
+        options.BroadcastToWindows ??
+        ((ch, payload) => broadcastToShellWindows(options.AppShell, ch, payload, options.GetConsentWindow?.() ?? null));
     let disposed = false;
 
     for (const [channel, handler] of handlers.entries()) {
@@ -639,16 +643,27 @@ function registerMediaIpcHandlers(
         const sources = await options.MediaPermissionsManager.ListDisplaySources();
         return sources.map(serializeCaptureSourceDescriptor);
     });
-    handlers.set(DESKTOP_IPC_CHANNELS.MediaSelectDisplaySource, (payload) => {
+    handlers.set(DESKTOP_IPC_CHANNELS.MediaSelectDisplaySource, async (payload) => {
         if (!options.MediaPermissionsManager) {
             throw new DesktopSecurityError('MediaPermissionsManager is not configured on this desktop shell.');
         }
         const parsed = parseSelectDisplaySourcePayload(payload);
-        return options.MediaPermissionsManager.ResolveDisplaySelection(
+        const selected = options.MediaPermissionsManager.ResolveDisplaySelection(
             parsed.RequestId,
             parsed.SourceId,
             parsed.IncludeAudio
         );
+        if (selected && parsed.AllowControl && options.DesktopControlEnabled !== false && options.ControlManager) {
+            // G10: quick desktop control is only permitted for a verified whole-screen source with bound display geometry.
+            const isScreenSource = parsed.SourceId.startsWith('screen:');
+            if (isScreenSource) {
+                await options.ControlManager.SetScreenShareActive(true);
+                await options.ControlManager.GrantQuickControlFromPicker({
+                    SessionId: parsed.RequestId,
+                });
+            }
+        }
+        return selected;
     });
     handlers.set(DESKTOP_IPC_CHANNELS.MediaCancelDisplaySelection, (payload) => {
         const requestId = expectNonEmptyString(payload, 'RequestId');
@@ -782,7 +797,7 @@ function registerControlIpcHandlers(
         if (!options.ControlManager) {
             throw new DesktopSecurityError('DesktopControlHostManager is not configured on this desktop shell.');
         }
-        assertMainWindowSender(options, context, DESKTOP_IPC_CHANNELS.ControlRespondConsent);
+        assertMainWindowOrConsentSender(options, context, DESKTOP_IPC_CHANNELS.ControlRespondConsent);
         const parsed = parseControlConsentResponsePayload(payload);
         const result = await options.ControlManager.RespondToConsentRequest(parsed.RequestId, parsed.Approved, {
             ExpectedLeaseId: parsed.LeaseId,
@@ -919,10 +934,18 @@ async function dispatchWidgetIntent(
     }
 }
 
-function broadcastToShellWindows(shell: DesktopAppShell, channel: DesktopIpcChannel, payload: JsonValue): void {
+function broadcastToShellWindows(
+    shell: DesktopAppShell,
+    channel: DesktopIpcChannel,
+    payload: JsonValue,
+    consentWindow: ElectronBrowserWindow | null = null
+): void {
     const targets: ElectronBrowserWindow[] = [];
     if (shell.MainWindow) {
         targets.push(shell.MainWindow);
+    }
+    if (consentWindow && !consentWindow.IsDestroyed()) {
+        targets.push(consentWindow);
     }
     if (shell.QuickSummonWindow) {
         targets.push(shell.QuickSummonWindow);
@@ -1445,7 +1468,7 @@ function parseSystemPreferencesPane(value: RuntimeValue): DesktopSystemPreferenc
 
 function parseSelectDisplaySourcePayload(
     payload: RuntimeValue
-): { readonly RequestId: string; readonly SourceId: string; readonly IncludeAudio: boolean } {
+): { readonly RequestId: string; readonly SourceId: string; readonly IncludeAudio: boolean; readonly AllowControl: boolean } {
     if (!IsPlainObject(payload)) {
         throw new DesktopSecurityError('Invalid IPC payload: MediaSelectDisplaySource requires an object.');
     }
@@ -1453,6 +1476,7 @@ function parseSelectDisplaySourcePayload(
         RequestId: expectNonEmptyString(Reflect.get(payload, 'RequestId'), 'RequestId'),
         SourceId: expectNonEmptyString(Reflect.get(payload, 'SourceId'), 'SourceId'),
         IncludeAudio: expectOptionalBoolean(payload, 'IncludeAudio', 'IncludeAudio') ?? false,
+        AllowControl: expectOptionalBoolean(payload, 'AllowControl', 'AllowControl') ?? false,
     };
 }
 
@@ -1727,6 +1751,32 @@ function parseControlLeaseRequestPayload(payload: RuntimeValue): ControlLeaseReq
     };
 }
 
+function assertMainWindowOrConsentSender(
+    options: DesktopIpcRouterOptions,
+    context: ElectronIpcInvokeContext | undefined,
+    channel: string
+): void {
+    const mainWindowId = options.AppShell.MainWindow?.Id;
+    const consentWindowId = options.GetConsentWindow?.()?.Id;
+    if (context !== undefined) {
+        if (
+            context.SenderWindowId !== undefined &&
+            ((mainWindowId !== undefined && context.SenderWindowId === mainWindowId) ||
+                (consentWindowId !== undefined && context.SenderWindowId === consentWindowId))
+        ) {
+            return;
+        }
+        throw new DesktopSecurityError(
+            `IPC channel "${channel}" is restricted to the main desktop shell or active consent window.`
+        );
+    }
+    if (mainWindowId !== undefined || consentWindowId !== undefined) {
+        throw new DesktopSecurityError(
+            `IPC channel "${channel}" requires verified main-window or consent-window sender context.`
+        );
+    }
+}
+
 function assertMainWindowSender(
     options: DesktopIpcRouterOptions,
     context: ElectronIpcInvokeContext | undefined,
@@ -1791,7 +1841,11 @@ function parseControlActionRequestPayload(payload: RuntimeValue): DesktopControl
         throw new DesktopSecurityError('Invalid IPC payload: ControlExecuteAction requires an object.');
     }
     const kind = Reflect.get(payload, 'Kind');
-    const approvedByUser = expectOptionalBoolean(payload, 'ApprovedByUser', 'ApprovedByUser');
+    // G8: caller-supplied ApprovedByUser over IPC carries zero authority and is ignored.
+    const approvedByUser: boolean | undefined = undefined;
+    const spaceRaw = Reflect.get(payload, 'CoordinateSpace');
+    const coordinateSpace: 'global' | 'shared-display' | undefined =
+        spaceRaw === 'shared-display' || spaceRaw === 'global' ? spaceRaw : undefined;
     switch (kind) {
         case 'snapshot':
             return { Kind: 'snapshot', ...(approvedByUser !== undefined ? { ApprovedByUser: approvedByUser } : {}) };
@@ -1817,6 +1871,7 @@ function parseControlActionRequestPayload(payload: RuntimeValue): DesktopControl
                 Kind: 'moveMouse',
                 X: parseFiniteNumber(Reflect.get(payload, 'X'), 'X'),
                 Y: parseFiniteNumber(Reflect.get(payload, 'Y'), 'Y'),
+                ...(coordinateSpace ? { CoordinateSpace: coordinateSpace } : {}),
                 ...(approvedByUser !== undefined ? { ApprovedByUser: approvedByUser } : {}),
             };
         case 'click':
@@ -1827,6 +1882,7 @@ function parseControlActionRequestPayload(payload: RuntimeValue): DesktopControl
                 X: parseFiniteNumber(Reflect.get(payload, 'X'), 'X'),
                 Y: parseFiniteNumber(Reflect.get(payload, 'Y'), 'Y'),
                 ...(button ? { Button: button } : {}),
+                ...(coordinateSpace ? { CoordinateSpace: coordinateSpace } : {}),
                 ...(approvedByUser !== undefined ? { ApprovedByUser: approvedByUser } : {}),
             };
         }
@@ -1839,6 +1895,7 @@ function parseControlActionRequestPayload(payload: RuntimeValue): DesktopControl
                 ToX: parseFiniteNumber(Reflect.get(payload, 'ToX'), 'ToX'),
                 ToY: parseFiniteNumber(Reflect.get(payload, 'ToY'), 'ToY'),
                 ...(button ? { Button: button } : {}),
+                ...(coordinateSpace ? { CoordinateSpace: coordinateSpace } : {}),
                 ...(approvedByUser !== undefined ? { ApprovedByUser: approvedByUser } : {}),
             };
         }
@@ -1851,6 +1908,7 @@ function parseControlActionRequestPayload(payload: RuntimeValue): DesktopControl
                 DeltaY: parseFiniteNumber(Reflect.get(payload, 'DeltaY'), 'DeltaY'),
                 ...(typeof xRaw === 'number' && Number.isFinite(xRaw) ? { X: xRaw } : {}),
                 ...(typeof yRaw === 'number' && Number.isFinite(yRaw) ? { Y: yRaw } : {}),
+                ...(coordinateSpace ? { CoordinateSpace: coordinateSpace } : {}),
                 ...(approvedByUser !== undefined ? { ApprovedByUser: approvedByUser } : {}),
             };
         }

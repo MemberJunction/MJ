@@ -1361,6 +1361,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (!user || isMaterializedTarget) {
             return false;
         }
+        // Native DB RLS stamps the target user identity only, never the impersonating actor ceiling.
+        if (user.ImpersonationContext?.ScopeMode === 'targetWithinActor') {
+            return false;
+        }
         if (!this.EnableRLSSessionStamping) {
             return false;
         }
@@ -1423,6 +1427,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         isMaterializedTarget = false
     ): boolean {
         if (!user || isMaterializedTarget) {
+            return false;
+        }
+        // Native DB RLS stamps the target user identity only, never the impersonating actor ceiling.
+        if (user.ImpersonationContext?.ScopeMode === 'targetWithinActor') {
             return false;
         }
         const entries = GetServerSecurityPredicateEntries(params);
@@ -9748,6 +9756,23 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     throw new Error(this.queryRunRefusalMessage(requestedLabel));
                 }
             }
+            if (user.ImpersonationContext?.ScopeMode === 'targetWithinActor') {
+                const actorUser = user.ImpersonationActorUser;
+                const rawSqlForImp = typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? '');
+                if (
+                    !actorUser ||
+                    actorUser.ImpersonationContext ||
+                    Boolean(query.ExternalDataSourceID) ||
+                    /\{\{\s*context\b/i.test(rawSqlForImp)
+                ) {
+                    this.logQueryRunRefusal(query, user, {
+                        deniedEntities: [],
+                        unrecognizedRelationRefusal:
+                            "saved query execution refused under impersonation scopeMode 'targetWithinActor' (missing/nested actor, external data source, or dynamic {{Context.*}} template)",
+                    });
+                    throw new Error(this.queryRunRefusalMessage(requestedLabel));
+                }
+            }
             const result = query.UserCanRun(user);
             if (!result.canRun) {
                 // This gate, not the rendered-SQL one, is where a role-list denial lands: it
@@ -10037,6 +10062,16 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     private draftScreenRefusal(query: MJQueryEntityExtended, renderedSQL: string, user: UserInfo): string | null {
+        // Under targetWithinActor, saved queries CANNOT bypass the operator's RLS/FLS ceiling
+        // via Approved status, explicit role lists, or Queries: Approve exemption. Screen every
+        // referenced relation against the impersonating actor (fail closed on any scoped/denied/
+        // unrecognized/external relation or dynamic {{Context.*}} template).
+        if (user.ImpersonationContext?.ScopeMode === 'targetWithinActor') {
+            const actorRefusal = this.impersonationActorQueryRefusal(query, renderedSQL, user);
+            if (actorRefusal) {
+                return actorRefusal;
+            }
+        }
         if (GenericDatabaseProvider.roleListGrants(query)) return null;
 
         // PostRunView-protected entities (such as Conversations, Conversation Details, Artifacts,
@@ -10114,8 +10149,39 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * Owner), and the session carries no API-key row filter. A key's row filter narrows what the
      * session may read whatever its user could approve, so such a session is screened.
      */
+    private impersonationActorQueryRefusal(
+        query: MJQueryEntityExtended,
+        renderedSQL: string,
+        user: UserInfo
+    ): string | null {
+        const actorUser = user.ImpersonationActorUser;
+        if (!actorUser || actorUser.ImpersonationContext) {
+            return `query '${query.Name}' refused under 'targetWithinActor': missing or nested impersonating actor context`;
+        }
+        if (query.ExternalDataSourceID) {
+            return `query '${query.Name}' refused under 'targetWithinActor': external data source queries cannot be verified against actor ceiling`;
+        }
+        const rawSql = typeof query.GetPlatformSQL === 'function' ? query.GetPlatformSQL(this.PlatformKey) : (query.SQL ?? '');
+        if (/\{\{\s*context\b/i.test(rawSql) || /\{\{\s*context\b/i.test(renderedSQL)) {
+            return `query '${query.Name}' refused under 'targetWithinActor': {{Context.*}} templates cannot be verified against actor ceiling`;
+        }
+        try {
+            ClientClauseScreen.AssertStatementReadsUnscopedEntityViews(
+                renderedSQL,
+                this.Entities,
+                this.Dialect,
+                actorUser,
+                `impersonated query '${query.Name}'`,
+                this.GetProtectedRLSBaseTables(),
+            );
+            return null;
+        } catch (e) {
+            return e instanceof Error ? e.message : String(e);
+        }
+    }
+
     private static exemptFromDraftScreen(user: UserInfo, provider: GenericDatabaseProvider): boolean {
-        return !user.APIKeyRowFilters?.length && UserCanApproveQueries(user, provider);
+        return !user.APIKeyRowFilters?.length && !user.ImpersonationContext && UserCanApproveQueries(user, provider);
     }
 
     /** Projection-star offsets per rendered statement and dialect ({@link FindProjectionStars}). */

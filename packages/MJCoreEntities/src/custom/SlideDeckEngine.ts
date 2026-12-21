@@ -21,6 +21,8 @@ import {
     ImportDeckFromPptxBytesInternal,
     SlideDeckPptxExportOptions
 } from './SlideDeckPptxEngine.js';
+import { PptxPatchAdapter, type PptxPatchOptions } from './office/PptxPatchAdapter.js';
+import type { OfficeAnchoredCommentItem, OfficeFidelityReport } from './office/OfficeRoundTripTypes.js';
 export type { SlideDeckPptxExportOptions } from './SlideDeckPptxEngine.js';
 
 /**
@@ -3025,6 +3027,27 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
     public ImportDeckFromPptxBytes(pptxBytes: Uint8Array, fallbackTitle = 'Imported Presentation'): SlideDeckSpec {
         const parsed = ImportDeckFromPptxBytesInternal(pptxBytes, fallbackTitle);
         return this.normalizeDeckSpec(parsed, parsed.Title, parsed.DeckID);
+    }
+
+    /**
+     * Surgically patches an existing `.pptx` archive with updated deck text, speaker notes, slide
+     * visibility, and native PowerPoint comments (in `'markup'` mode) while preserving untouched
+     * slide masters, layouts, themes, media, animations (`<p:timing>`), charts, and SmartArt byte-for-byte.
+     */
+    public PatchDeckPptxBytes(
+        originalPptxBytes: Uint8Array | ArrayBuffer,
+        deck: SlideDeckSpec,
+        options?: PptxPatchOptions
+    ): { Bytes: Uint8Array; Report: OfficeFidelityReport } {
+        return PptxPatchAdapter.Instance.PatchPptxBytes(originalPptxBytes, deck, options);
+    }
+
+    /**
+     * Extracts native PowerPoint comments (`ppt/comments/commentN.xml` + `ppt/commentAuthors.xml`)
+     * from a `.pptx` archive into structured anchored comment items.
+     */
+    public ImportDeckCommentsFromPptxBytes(pptxBytes: Uint8Array | ArrayBuffer): OfficeAnchoredCommentItem[] {
+        return PptxPatchAdapter.Instance.ParsePptxComments(pptxBytes);
     }
 
     /**

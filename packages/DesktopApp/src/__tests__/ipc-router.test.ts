@@ -1281,7 +1281,7 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
                     },
                     { SenderWindowId: secondaryWin.Id }
                 )
-            ).rejects.toThrow(/restricted to the main desktop shell window/i);
+            ).rejects.toThrow(/restricted to the main desktop shell (window|or active consent window)/i);
 
             // Unknown / missing SenderWindowId -> REJECTED!
             await expect(
@@ -1294,7 +1294,7 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
                     },
                     { SenderWindowId: undefined }
                 )
-            ).rejects.toThrow(/restricted to the main desktop shell window/i);
+            ).rejects.toThrow(/restricted to the main desktop shell (window|or active consent window)/i);
 
             // Main window with missing or forged LeaseId -> REJECTED!
             await expect(
@@ -1339,7 +1339,7 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
                     { Kind: 'snapshot' },
                     { SenderWindowId: secondaryWin.Id }
                 )
-            ).rejects.toThrow(/restricted to the main desktop shell window/i);
+            ).rejects.toThrow(/restricted to the main desktop shell (window|or active consent window)/i);
 
             const snapRes = (await h.IpcMain.Invoke(
                 DESKTOP_IPC_CHANNELS.ControlExecuteAction,

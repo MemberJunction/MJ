@@ -64,6 +64,7 @@ export * from './catalog-narrowing';
 export * from './prior-turn-tool-result-cache';
 export * from './tool-result-format';
 export * from './prompt-component-resolver';
+export * from './prompt-template-lookup';
 export * from './scoped-prompt-config-resolver';
 export * from './agent-run-watchdog';
 export * from './agent-types';
@@ -178,7 +179,18 @@ export * from './realtime/realtime-moderator-decision';
 // DelegateToTargetRequest, DelegatedResult, ToolExecutionResult, loggers) is surfaced via the
 // runner's `export *` above, so only the broker-specific symbols are named here to avoid a
 // duplicate-export collision.
-export { RealtimeToolBroker, RealtimeToolBrokerDeps, ExecutedToolCall, DelegatedRunArtifact } from './realtime/realtime-tool-broker';
+export {
+    RealtimeToolBroker,
+    RealtimeToolBrokerDeps,
+    ExecutedToolCall,
+    DelegatedRunArtifact,
+    BuildRealtimeAgentFraming,
+    BuildInteractiveSurfaceFraming,
+    BuildRealtimeAppControlGuidance,
+    BuildColleaguesClause,
+    BuildTourGuidanceClause,
+} from './realtime/realtime-tool-broker';
+export * from './realtime/realtime-prompts';
 export * from './realtime/realtime-client-session-service';
 export * from './realtime/realtime-coagent-config';
 export * from './realtime/realtime-vendor-resolution';
@@ -225,3 +237,7 @@ export * from './InboundCommsWakeRouter';
 export * from './canon/CanonSkipBridge';
 export * from './notetaker';
 export * from './work-surfaces';
+export { CompileAndValidateFlowAgent } from './agent-types/flow-graph-executor';
+export * from './agent-types/flow-definition-digest';
+
+export { RegisterObjectiveProgressAgent, ResolveProgressAwareLimits, GetObjectiveLoopScope } from './helpers/limits/ObjectiveProgress';
