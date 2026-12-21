@@ -26,9 +26,12 @@ export interface SubstrateExecExecutorOptions {
  * Runs harness commands inside a remote Agent Substrate Actor via `atenet-router`.
  *
  * Every request sends `POST /v1/exec` with header `ate-target-actor: <atespace>/<actorName>`
- * and streams newline-delimited JSON (`NDJSON`) frames back into `Stdout`, `Stderr`, and `ExitCode`.
- * Aborting `CancellationToken` or calling `Kill()` aborts the HTTP request, causing `mj-exec-daemon`
- * inside the Actor to kill the child process cleanly.
+ * (including any buffered `Stdin` payload) and streams newline-delimited JSON (`NDJSON`) frames
+ * back into `Stdout`, `Stderr`, and `ExitCode`.
+ *
+ * Transport integrity: a stream that ends without an explicit integer `exit` frame (including an
+ * empty response body or a truncated stream) resolves `ExitCode` to `null` and records a transport
+ * error on `Stderr` — never silently reporting exit code `0`.
  */
 export class SubstrateExecExecutor implements SandboxExecutor {
     private readonly routerBaseUrl: string;
@@ -55,7 +58,7 @@ export class SubstrateExecExecutor implements SandboxExecutor {
             }
         }
 
-        const stdinStream = new PassThrough();
+        const stdinCapture = createStdinCapture(abortController.signal);
         const stdoutQueue = createAsyncLineChannel();
         const stderrQueue = createAsyncLineChannel();
 
@@ -67,18 +70,24 @@ export class SubstrateExecExecutor implements SandboxExecutor {
         const execute = async (): Promise<void> => {
             let finalExitCode: number | null = null;
             try {
+                const stdinPayload = await stdinCapture.readPayload();
+                const requestPayload: Record<string, unknown> = {
+                    command: spec.Command,
+                    args: spec.Args,
+                    env: spec.Environment,
+                    cwd: spec.WorkingDirectory ?? this.defaultWorkingDirectory,
+                };
+                if (stdinPayload !== undefined && stdinPayload.length > 0) {
+                    requestPayload.stdin = stdinPayload;
+                }
+
                 const response = await this.fetchImpl(`${this.routerBaseUrl}/v1/exec`, {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
                         'ate-target-actor': this.targetActorHeader,
                     },
-                    body: JSON.stringify({
-                        command: spec.Command,
-                        args: spec.Args,
-                        env: spec.Environment,
-                        cwd: spec.WorkingDirectory ?? this.defaultWorkingDirectory,
-                    }),
+                    body: JSON.stringify(requestPayload),
                     signal: abortController.signal,
                 });
 
@@ -92,37 +101,22 @@ export class SubstrateExecExecutor implements SandboxExecutor {
                 }
 
                 if (!response.body) {
-                    finalExitCode = 0;
+                    stderrQueue.push(
+                        'Substrate exec transport error: empty response body without terminal exit frame',
+                    );
+                    finalExitCode = null;
                     return;
                 }
 
-                const reader = response.body.getReader();
-                const decoder = new TextDecoder();
-                let buffer = '';
-
-                while (true) {
-                    const { value, done } = await reader.read();
-                    if (done) {
-                        break;
-                    }
-                    buffer += decoder.decode(value, { stream: true });
-                    let newlineIndex = buffer.indexOf('\n');
-                    while (newlineIndex !== -1) {
-                        const rawLine = buffer.slice(0, newlineIndex).trim();
-                        buffer = buffer.slice(newlineIndex + 1);
-                        if (rawLine.length > 0) {
-                            finalExitCode = applyExecFrame(rawLine, stdoutQueue, stderrQueue, finalExitCode);
-                        }
-                        newlineIndex = buffer.indexOf('\n');
-                    }
-                }
-
-                const trailing = buffer.trim();
-                if (trailing.length > 0) {
-                    finalExitCode = applyExecFrame(trailing, stdoutQueue, stderrQueue, finalExitCode);
-                }
-                if (finalExitCode === null) {
-                    finalExitCode = 0;
+                finalExitCode = await consumeNdjsonStream(
+                    response.body,
+                    stdoutQueue,
+                    stderrQueue,
+                );
+                if (finalExitCode === null && !abortController.signal.aborted) {
+                    stderrQueue.push(
+                        'Substrate exec transport error: stream ended before terminal exit frame',
+                    );
                 }
             } catch (error) {
                 if (!abortController.signal.aborted) {
@@ -136,7 +130,7 @@ export class SubstrateExecExecutor implements SandboxExecutor {
                 }
                 stdoutQueue.close();
                 stderrQueue.close();
-                stdinStream.end();
+                stdinCapture.close();
                 resolveExit(finalExitCode);
             }
         };
@@ -144,7 +138,7 @@ export class SubstrateExecExecutor implements SandboxExecutor {
         void execute();
 
         return {
-            Stdin: stdinStream,
+            Stdin: stdinCapture.stream,
             Stdout: stdoutQueue.iterable,
             Stderr: stderrQueue.iterable,
             ExitCode: exitCodePromise,
@@ -155,6 +149,129 @@ export class SubstrateExecExecutor implements SandboxExecutor {
             },
         };
     }
+}
+
+interface StdinCapture {
+    readonly stream: PassThrough;
+    readPayload(): Promise<string | undefined>;
+    close(): void;
+}
+
+/**
+ * Captures writes to the returned `PassThrough` stdin stream so callers like `BaseCliHarnessAdapter`
+ * that immediately call `proc.Stdin.end(oversizedPrompt)` (or write multiple chunks before ending)
+ * have their full payload included in the `POST /v1/exec` body, while callers that never touch
+ * `proc.Stdin` execute immediately without blocking.
+ */
+function createStdinCapture(signal: AbortSignal): StdinCapture {
+    const stream = new PassThrough();
+    const chunks: Buffer[] = [];
+    let touched = false;
+    let ended = false;
+    let resolveDone: (() => void) | null = null;
+    const donePromise = new Promise<void>((resolve) => {
+        resolveDone = resolve;
+    });
+
+    const markDone = (): void => {
+        if (!ended) {
+            ended = true;
+            resolveDone?.();
+        }
+    };
+
+    const originalWrite = stream.write.bind(stream);
+    stream.write = ((
+        chunk: unknown,
+        encodingOrCb?: BufferEncoding | ((error: Error | null | undefined) => void),
+        cb?: (error: Error | null | undefined) => void,
+    ): boolean => {
+        touched = true;
+        if (typeof encodingOrCb === 'function') {
+            return originalWrite(chunk, encodingOrCb);
+        }
+        return originalWrite(chunk, encodingOrCb, cb);
+    }) as typeof stream.write;
+
+    stream.on('data', (chunk: Buffer | string) => {
+        touched = true;
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8'));
+    });
+    stream.once('end', markDone);
+    stream.once('close', markDone);
+    stream.once('error', markDone);
+
+    return {
+        stream,
+        async readPayload(): Promise<string | undefined> {
+            // Allow synchronous `proc.Stdin.write(...)` / `proc.Stdin.end(payload)` issued
+            // immediately after `executor.Run(spec)` to enqueue before dispatching the HTTP POST.
+            await Promise.resolve();
+            if (!touched && !stream.writableEnded) {
+                return undefined;
+            }
+            if (!ended) {
+                if (signal.aborted) {
+                    throw new Error('Aborted while waiting for stdin');
+                }
+                await new Promise<void>((resolve, reject) => {
+                    const onAbort = (): void => {
+                        reject(new Error('Aborted while waiting for stdin'));
+                    };
+                    signal.addEventListener('abort', onAbort, { once: true });
+                    void donePromise.then(() => {
+                        signal.removeEventListener('abort', onAbort);
+                        resolve();
+                    });
+                });
+            }
+            if (chunks.length === 0) {
+                return undefined;
+            }
+            return Buffer.concat(chunks).toString('utf8');
+        },
+        close(): void {
+            markDone();
+            if (!stream.writableEnded) {
+                stream.end();
+            }
+        },
+    };
+}
+
+async function consumeNdjsonStream(
+    body: ReadableStream<Uint8Array>,
+    stdoutQueue: AsyncLineChannel,
+    stderrQueue: AsyncLineChannel,
+): Promise<number | null> {
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let finalExitCode: number | null = null;
+
+    while (true) {
+        const { value, done } = await reader.read();
+        if (done) {
+            break;
+        }
+        buffer += decoder.decode(value, { stream: true });
+        let newlineIndex = buffer.indexOf('\n');
+        while (newlineIndex !== -1) {
+            const rawLine = buffer.slice(0, newlineIndex).trim();
+            buffer = buffer.slice(newlineIndex + 1);
+            if (rawLine.length > 0) {
+                finalExitCode = applyExecFrame(rawLine, stdoutQueue, stderrQueue, finalExitCode);
+            }
+            newlineIndex = buffer.indexOf('\n');
+        }
+    }
+
+    buffer += decoder.decode();
+    const trailing = buffer.trim();
+    if (trailing.length > 0) {
+        finalExitCode = applyExecFrame(trailing, stdoutQueue, stderrQueue, finalExitCode);
+    }
+    return finalExitCode;
 }
 
 interface AsyncLineChannel {
@@ -223,7 +340,7 @@ function applyExecFrame(
             stderrQueue.push(frame.data);
             return currentExitCode;
         }
-        if (frame.type === 'exit' && typeof frame.code === 'number') {
+        if (frame.type === 'exit' && typeof frame.code === 'number' && Number.isInteger(frame.code)) {
             return frame.code;
         }
     } catch {

@@ -12,7 +12,7 @@ describe('MJSubstrateCredentialProvider', () => {
     let registry: SubstrateActorRegistry;
 
     beforeEach(() => {
-        registry = new SubstrateActorRegistry();
+        registry = SubstrateActorRegistry.CreateIsolatedInstance();
         registry.Register({
             Atespace: 'mj-default',
             ActorName: 'run-123',

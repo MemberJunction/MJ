@@ -1,3 +1,4 @@
+import type { AgentRunLifecycleOutcome } from '../base-agent-types';
 /**
  * @fileoverview Default pluggable implementation of {@link BaseAgentRunSetupHelper}.
  *
@@ -755,17 +756,19 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
 
     public override async FinalizeRun(
         _ctx: AgentRunContext,
-        _outcome: 'success' | 'failure' | 'cancelled'
+        _outcome: AgentRunLifecycleOutcome
     ): Promise<void> {
         // Intentionally empty — subclasses override as needed.
     }
 
-    public override DeriveRunOutcome(ctx: AgentRunContext): 'success' | 'failure' | 'cancelled' {
+    public override DeriveRunOutcome(ctx: AgentRunContext): AgentRunLifecycleOutcome {
         switch (ctx.AgentRun?.Status) {
             case 'Cancelled':
                 return 'cancelled';
             case 'Failed':
                 return 'failure';
+            case 'AwaitingFeedback':
+                return 'awaiting_feedback';
             default:
                 return 'success';
         }

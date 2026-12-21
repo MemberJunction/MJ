@@ -1,3 +1,4 @@
+import type { AgentRunLifecycleOutcome } from '../base-agent-types';
 /**
  * @fileoverview Logic-free `@deprecated` compatibility pass-through layer extending
  * {@link BaseAgentDeprecatedDelegatesSubAgents} for seam `s11` (step execution loop,
@@ -209,12 +210,12 @@ export abstract class BaseAgentDeprecatedDelegates extends BaseAgentDeprecatedDe
     }
 
     /** @deprecated Use `BaseAgentRunSetupHelper.FinalizeRun` instead (slated for v7.0 removal). */
-    protected finalizeRun(outcome: 'success' | 'failure' | 'cancelled'): Promise<void> {
+    protected finalizeRun(outcome: AgentRunLifecycleOutcome): Promise<void> {
         return this.getRunSetupHelper().FinalizeRun(this.getRunContext(), outcome);
     }
 
     /** @deprecated Use `BaseAgentRunSetupHelper.DeriveRunOutcome` instead (slated for v7.0 removal). */
-    protected deriveRunOutcome(): 'success' | 'failure' | 'cancelled' {
+    protected deriveRunOutcome(): AgentRunLifecycleOutcome {
         return this.getRunSetupHelper().DeriveRunOutcome(this.getRunContext());
     }
 

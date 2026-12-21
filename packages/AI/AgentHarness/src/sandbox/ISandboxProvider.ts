@@ -150,22 +150,54 @@ export interface SandboxHandle {
  * enforces it for real, which is why `mcp-only` is the recommended production posture and only
  * meaningful there.
  */
+/** Teardown outcome passed to {@link ISandboxProvider.Finalize}. */
+export type SandboxFinalizeOutcome = 'success' | 'failure' | 'cancelled' | 'awaiting_feedback';
+
+/** Explicit persistence, checkpointing, and copy-on-write capability flags for a sandbox provider. */
+export interface SandboxProviderCapabilities {
+    /** Whether `Finalize(handle, 'awaiting_feedback')` preserves ephemeral workspaces for later resume. */
+    SupportsHibernation: boolean;
+    /** Whether the provider supports step-boundary snapshot checkpoints (`CheckpointStep`). */
+    SupportsCheckpoints: boolean;
+    /** Whether the provider supports copy-on-write workspace forking (`Concurrency: 'fork'`). */
+    SupportsForking: boolean;
+}
+
+/** Confirmed durable checkpoint metadata returned when hibernating or checkpointing a workspace. */
+export interface SandboxCheckpointResult {
+    Atespace: string;
+    ActorName: string;
+    TagName: string;
+    Revision: number;
+    CreatedAt: string;
+}
+
 export interface ISandboxProvider {
-    /** Identifier of the sandbox provider (`'local' | 'docker' | 'cloud'`). */
+    /** Identifier of the sandbox provider (`'local' | 'docker' | 'cloud' | 'substrate'`). */
     readonly Name?: HarnessSandboxProviderType;
+    /** Declared persistence, checkpointing, and forking capabilities of this provider. */
+    readonly Capabilities?: SandboxProviderCapabilities;
     /** Provisions (or reattaches to) the workspace identified by `key`. */
     Provision(key: WorkspaceKey, config: SandboxConfig): Promise<SandboxHandle>;
     /**
-     * Releases the workspace.
+     * Releases or hibernates the workspace.
      *
-     * Must be safe to call on every exit path including crash and cancellation, and must not throw —
-     * a finalize that throws inside a failure path masks the original error with a cleanup error.
-     * Passing `'awaiting_feedback'` hibernates the workspace (on Substrate: synchronous suspend +
-     * snapshot Tag using the Day-1 portable disk/workspace + browser-profile persistence baseline;
-     * full RAM checkpoint/restore via `'MEMORY'` is an optional turbo fast-path).
+     * Must be safe to call on failure and cancellation paths without masking the original run error.
+     * Passing `'awaiting_feedback'` preserves/hibernates the workspace when `Capabilities.SupportsHibernation`
+     * is true; providers with remote durable checkpoints (such as Substrate) surface checkpoint creation
+     * failures explicitly so callers can record and retry them rather than falsely marking a run suspended.
      */
-    Finalize(
+    Finalize(handle: SandboxHandle, outcome: SandboxFinalizeOutcome): Promise<void>;
+    /**
+     * Optional durable hibernation checkpoint API. Separates confirmed snapshot creation from
+     * best-effort teardown so callers can persist the confirmed checkpoint reference before
+     * completing an `AwaitingFeedback` pause transition.
+     */
+    CreateHibernationCheckpoint?(handle: SandboxHandle): Promise<SandboxCheckpointResult>;
+    /** Optional step-boundary checkpoint API invoked when `checkpointOnStep` is enabled. */
+    CheckpointStep?(
         handle: SandboxHandle,
-        outcome: 'success' | 'failure' | 'cancelled' | 'awaiting_feedback',
-    ): Promise<void>;
+        stepId: string,
+        options?: { ResumeAfterCheckpoint?: boolean },
+    ): Promise<string>;
 }

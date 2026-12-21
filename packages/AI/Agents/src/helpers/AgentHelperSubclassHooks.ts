@@ -1,3 +1,4 @@
+import type { AgentRunLifecycleOutcome } from './base-agent-types';
 /**
  * @fileoverview Shared per-run context and virtual-dispatch hook bridge passed to every
  * `BaseAgent*Helper` seam.
@@ -385,7 +386,7 @@ export interface AgentHelperSubclassHooks {
     InjectPipelineResultMessage(params: ExecuteAgentParams, result: PipelineExecutionResult): void;
     ExecutePipelineAsStep(pipeline: AgentPipelineRequest, params: ExecuteAgentParams): Promise<PipelineExecutionResult>;
     GetRequestedSubAgents<P = unknown, C = unknown>(step: BaseAgentNextStep<P, C> | undefined | null): AgentSubAgentRequest<C>[];
-    DeriveRunOutcome(): 'success' | 'failure' | 'cancelled';
+    DeriveRunOutcome(): AgentRunLifecycleOutcome;
     ValidateSuccessNextStep<P>(params: ExecuteAgentParams, nextStep: BaseAgentNextStep<P>, currentPayload: P, agentRun: MJAIAgentRunEntityExtended, currentStep: MJAIAgentRunStepEntityExtended): Promise<BaseAgentNextStep<P>>;
     RecordToolCallingInstrumentation(stepEntity: MJAIAgentRunStepEntityExtended, promptResult: AIPromptRunResult): void;
     ApplyNativeTools(promptParams: AIPromptParams, params: ExecuteAgentParams): void;
@@ -474,7 +475,7 @@ export interface AgentHelperSubclassHooks {
     ExecuteRealtimeSession<R>(params: ExecuteAgentParams, config: AgentConfiguration): Promise<ExecuteAgentResult<R>>;
     ExecuteSkillStep(params: ExecuteAgentParams, config: AgentConfiguration, previousDecision: BaseAgentNextStep, stepCount?: number): Promise<BaseAgentNextStep>;
     ExecuteWhileLoop(params: ExecuteAgentParams, config: AgentConfiguration, previousDecision: BaseAgentNextStep): Promise<BaseAgentNextStep>;
-    FinalizeRun(outcome: 'success' | 'failure' | 'cancelled'): Promise<void>;
+    FinalizeRun(outcome: AgentRunLifecycleOutcome): Promise<void>;
     FinishAfterSubAgent<P>(params: ExecuteAgentParams, decision: BaseAgentNextStep<P>, result: SubAgentStepResult<P>): Promise<BaseAgentNextStep<P> | undefined>;
     FlushPendingCheckpointPersistence(agentRunId?: string, provider?: IMetadataProvider | null): Promise<PauseRunWithCheckpointResult | null>;
     GetStorageAccountID(params: ExecuteAgentParams): Promise<string | null>;

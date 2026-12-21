@@ -514,6 +514,11 @@ export interface MCPConnectOptions extends MCPClientOptions {
     forceReconnect?: boolean;
     /** Skip auto-sync of tools */
     skipAutoSync?: boolean;
+    /**
+     * Optional runtime Agent Substrate actor target (`<atespace>/<actorName>`) injected as the
+     * `ate-target-actor` header on HTTP/SSE transports without requiring a schema column.
+     */
+    SubstrateActorTarget?: string;
 }
 
 /**

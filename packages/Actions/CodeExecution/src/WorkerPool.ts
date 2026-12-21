@@ -135,6 +135,8 @@ export interface WorkerPoolOptions {
     crashTimeWindow?: number;
     /** Maximum queue size before rejecting requests (default: 100) */
     maxQueueSize?: number;
+    /** Optional explicit path to the compiled worker script (defaults to adjacent worker.js) */
+    WorkerScriptPath?: string;
 }
 
 /**
@@ -148,6 +150,7 @@ export class WorkerPool {
     private maxCrashesPerWorker: number;
     private crashTimeWindow: number;
     private maxQueueSize: number;
+    private workerScriptPath: string;
     private isShuttingDown = false;
 
     constructor(options: WorkerPoolOptions = {}) {
@@ -155,6 +158,7 @@ export class WorkerPool {
         this.maxCrashesPerWorker = options.maxCrashesPerWorker || 3;
         this.crashTimeWindow = options.crashTimeWindow || 60000; // 1 minute
         this.maxQueueSize = options.maxQueueSize || 100;
+        this.workerScriptPath = options.WorkerScriptPath ?? path.join(__dirname, 'worker.js');
     }
 
     /**
@@ -177,7 +181,7 @@ export class WorkerPool {
      * Create a new worker process
      */
     private async createWorker(id: number): Promise<void> {
-        const workerPath = path.join(__dirname, 'worker.js'); // Use .js because worker.ts is compiled
+        const workerPath = this.workerScriptPath; // Use .js because worker.ts is compiled
         // stdout 'inherit' so debug logs still reach MJAPI's console.
         // stderr 'pipe' so we can capture a rolling tail for crash diagnostics
         // AND still forward it to MJAPI's stderr — we listen below and echo.
@@ -665,6 +669,19 @@ export class WorkerPool {
         queueLength: number;
     } {
         return this.GetStats();
+    }
+
+    /**
+     * Returns the OS process IDs of all active worker child processes.
+     */
+    public GetWorkerPids(): number[] {
+        const pids: number[] = [];
+        for (const worker of this.workers) {
+            if (worker && typeof worker.process.pid === 'number') {
+                pids.push(worker.process.pid);
+            }
+        }
+        return pids;
     }
 
     /**

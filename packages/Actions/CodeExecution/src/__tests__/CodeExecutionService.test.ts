@@ -136,18 +136,36 @@ describe('CodeExecutionService', () => {
       expect(result.error).toContain('Code parameter is required');
     });
 
-    it('should return error for unsupported language', async () => {
-      const params = {
-        code: 'print("hello")',
-        language: 'python'
-      } as unknown as CodeExecutionParams;
-
-      const result = await service.execute(params);
+    it('returns an explicit configuration error for python when Substrate backend is unconfigured', async () => {
+      const unconfiguredService = new CodeExecutionService({
+        substrate: { routerBaseUrl: '' },
+      });
+      const result = await unconfiguredService.Execute({
+        code: 'output = 1 + 1',
+        language: 'python',
+      });
 
       expect(result.success).toBe(false);
       expect(result.error).toContain('Unsupported language');
       expect(result.error).toContain('python');
       expect(result.errorType).toBe('RUNTIME_ERROR');
+    });
+
+    it('dispatches python execution to SubstrateCodeExecutionBackend when configured without starting local WorkerPool', async () => {
+      const fetchMock: typeof fetch = vi.fn(async () =>
+        new Response(JSON.stringify({ success: true, output: 123, logs: [] }), { status: 200 }),
+      );
+      const configuredService = new CodeExecutionService({
+        substrate: { routerBaseUrl: 'http://127.0.0.1:8000', fetchImpl: fetchMock },
+      });
+      const result = await configuredService.Execute({
+        code: 'output = 123',
+        language: 'python',
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.output).toBe(123);
+      expect(fetchMock).toHaveBeenCalledOnce();
     });
 
     it('should delegate valid requests to worker pool', async () => {

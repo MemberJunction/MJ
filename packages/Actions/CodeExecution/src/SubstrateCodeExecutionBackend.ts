@@ -1,4 +1,4 @@
-import { LogStatus } from '@memberjunction/core';
+import { LogError, LogStatus } from '@memberjunction/core';
 import { CodeExecutionParams, CodeExecutionResult } from './types';
 import { ResolveExecutionLimits } from './limits';
 
@@ -6,15 +6,21 @@ import { ResolveExecutionLimits } from './limits';
 export interface SubstrateCodeExecutionOptions {
     /** Base URL of `atenet-router` (defaults to `process.env.SUBSTRATE_ATE_ROUTER_URL`). */
     routerBaseUrl?: string;
-    /** Base URL of `ate-api-server` for lifecycle suspend/delete (defaults to `process.env.SUBSTRATE_ATE_API_URL`). */
+    /** Base URL of `ate-api-server` for cold-actor provisioning and lifecycle suspend/delete (defaults to `process.env.SUBSTRATE_ATE_API_URL`). */
     ateApiBaseUrl?: string;
     /** Optional bearer token for `ate-api-server` (`Authorization: Bearer <token>`). Defaults to `process.env.SUBSTRATE_ATE_API_TOKEN`. */
     ateApiToken?: string;
     /** Substrate atespace for code execution actors (defaults to `'mj-code'`). */
     atespace?: string;
+    /** Atespace containing the `ActorTemplate` referenced on `CreateActor`. Defaults to `atespace`. */
+    actorTemplateAtespace?: string;
     /** Golden Snapshot ActorTemplate for Python data science workloads. */
     pythonTemplateName?: string;
-    /** Golden Snapshot ActorTemplate for Node runtime workloads. */
+    /**
+     * Optional custom Golden Snapshot ActorTemplate for stateful JavaScript workloads.
+     * Omit unless the cluster ships a custom Node kernel workload implementing `/v1/kernel/execute`;
+     * otherwise stateful JavaScript is explicitly rejected.
+     */
     nodeTemplateName?: string;
     /** Optional fetch override for unit tests. */
     fetchImpl?: typeof fetch;
@@ -32,25 +38,36 @@ interface KernelExecuteResponse {
 
 /**
  * Stateful polyglot code execution backend backed by Agent Substrate Actors
- * (`mj-python-datascience` for Python and `mj-node-runtime` for stateful Node).
+ * (`mj-python-datascience` for Python; optional custom `nodeTemplateName` for stateful Node).
  *
- * Pure, stateless JavaScript stays on the `<10ms` local `isolated-vm` `WorkerPool`; this backend
- * handles `'python'` workloads and stateful sessions (`statefulSessionId`).
+ * Pure, stateless JavaScript stays on the `<10ms` local `isolated-vm` `WorkerPool`.
  *
- * **Persistence baseline**: Day-1 portable disk/workspace persistence (`DISK`/`ROOTFS` +
- * 5–10 min warm idle TTL, 15–30s cold wake) is the baseline across GKE/EKS/AKS/`kind`/arm64,
- * preserving `/workspace` files across suspend/resume without host-kernel checkpoint coupling.
- * Full RAM snapshot resume (`MEMORY`) for live in-memory kernel variables is an optional turbo
- * fast-path when supported by the cluster.
+ * **Lifecycle contract**:
+ * - When `ateApiBaseUrl` is configured, cold actors are explicitly provisioned on demand via
+ *   `Control.GetActor -> Control.CreateActor -> Control.ResumeActor` before executing code.
+ *   If `ResumeActor` fails after creating a new actor, compensating `DeleteActor` runs.
+ * - Ephemeral sessions (omitting `statefulSessionId`) are deterministically deleted via
+ *   `Control.DeleteActor` once execution finishes so temporary actors never leak.
+ * - Durable sessions (`statefulSessionId`) remain warm for reuse across turns and can be
+ *   explicitly suspended (`SuspendSession`) or deleted (`DeleteSession`), checking HTTP statuses.
+ *
+ * **Persistence baseline**:
+ * - Day-1 portable disk/workspace persistence (`DISK`/`ROOTFS` + warm idle TTL) preserves
+ *   `/workspace` files across suspend/resume; in-memory kernel variables survive while warm and
+ *   reset on cold restart after disk-only suspend.
+ * - Full RAM snapshot resume (`MEMORY`) for live in-memory kernel variables is an optional turbo
+ *   fast-path when supported by the cluster.
  */
 export class SubstrateCodeExecutionBackend {
     private readonly routerBaseUrl: string;
     private readonly ateApiBaseUrl: string;
     private readonly ateApiToken: string | undefined;
     private readonly atespace: string;
+    private readonly actorTemplateAtespace: string;
     private readonly pythonTemplateName: string;
-    private readonly nodeTemplateName: string;
+    private readonly nodeTemplateName: string | undefined;
     private readonly fetchImpl: typeof fetch;
+    private readonly provisionedActors = new Set<string>();
 
     public constructor(options: SubstrateCodeExecutionOptions = {}) {
         this.routerBaseUrl = (
@@ -66,8 +83,9 @@ export class SubstrateCodeExecutionBackend {
         ).replace(/\/+$/, '');
         this.ateApiToken = options.ateApiToken ?? process.env.SUBSTRATE_ATE_API_TOKEN;
         this.atespace = options.atespace ?? process.env.SUBSTRATE_CODE_ATESPACE ?? 'mj-code';
+        this.actorTemplateAtespace = options.actorTemplateAtespace ?? this.atespace;
         this.pythonTemplateName = options.pythonTemplateName ?? 'mj-python-datascience';
-        this.nodeTemplateName = options.nodeTemplateName ?? 'mj-node-runtime';
+        this.nodeTemplateName = options.nodeTemplateName?.trim() || undefined;
         this.fetchImpl = options.fetchImpl ?? fetch;
     }
 
@@ -89,7 +107,7 @@ export class SubstrateCodeExecutionBackend {
         return `code-${prefix}-${safe || 'session'}`.slice(0, 63).replace(/-+$/g, '');
     }
 
-    /** Executes code inside a Substrate Golden Snapshot kernel actor via `atenet-router`. */
+    /** Executes code inside a Substrate kernel actor via `atenet-router` with cold-actor lifecycle. */
     public async Execute(params: CodeExecutionParams): Promise<CodeExecutionResult> {
         if (!this.IsConfigured) {
             return {
@@ -101,14 +119,136 @@ export class SubstrateCodeExecutionBackend {
             };
         }
 
+        if (params.language === 'javascript' && !this.nodeTemplateName) {
+            return {
+                success: false,
+                error:
+                    'Stateful JavaScript execution via Agent Substrate is not supported without a configured custom nodeTemplateName kernel workload. ' +
+                    "Use stateless 'javascript' (local isolated-vm) or 'python' for stateful Substrate sessions.",
+                errorType: 'RUNTIME_ERROR',
+            };
+        }
+
         const resolvedLimits = ResolveExecutionLimits({
             timeoutSeconds: params.timeoutSeconds,
             memoryLimitMB: params.memoryLimitMB,
         });
         const timeoutSeconds = resolvedLimits.TimeoutSeconds ?? 30;
+        const isEphemeral = !params.statefulSessionId;
         const actorName = this.BuildActorName(params.language, params.statefulSessionId);
-        const templateName = params.language === 'python' ? this.pythonTemplateName : this.nodeTemplateName;
+        const templateName = params.language === 'python' ? this.pythonTemplateName : this.nodeTemplateName!;
 
+        const startMs = Date.now();
+        let provisionedViaControlPlane = false;
+
+        try {
+            if (this.ateApiBaseUrl) {
+                await this.ensureActorReady(actorName, templateName);
+                provisionedViaControlPlane = true;
+            }
+
+            const result = await this.invokeKernel(
+                actorName,
+                templateName,
+                params,
+                timeoutSeconds,
+                resolvedLimits.MemoryLimitMB ?? 128,
+                startMs,
+            );
+            return result;
+        } catch (error) {
+            return {
+                success: false,
+                error: error instanceof Error ? error.message : String(error),
+                errorType: 'RUNTIME_ERROR',
+                executionTimeMs: Date.now() - startMs,
+            };
+        } finally {
+            if (isEphemeral && provisionedViaControlPlane && this.ateApiBaseUrl) {
+                try {
+                    await this.deleteActorInternal(actorName);
+                } catch (cleanupError) {
+                    const detail = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
+                    LogError(
+                        `SubstrateCodeExecutionBackend: failed to clean up ephemeral actor ${this.atespace}/${actorName}: ${detail}`,
+                    );
+                }
+            }
+        }
+    }
+
+    /** Suspends a stateful code execution session's Substrate Actor, throwing on non-2xx responses. */
+    public async SuspendSession(language: 'javascript' | 'python', sessionId: string): Promise<void> {
+        if (!this.ateApiBaseUrl) {
+            throw new Error('Cannot suspend Substrate code session: ateApiBaseUrl (SUBSTRATE_ATE_API_URL) is not configured.');
+        }
+        const actorName = this.BuildActorName(language, sessionId);
+        await this.controlRpc('SuspendActor', {
+            actor: { atespace: this.atespace, name: actorName },
+        });
+        this.provisionedActors.delete(actorName);
+    }
+
+    /** Permanently deletes a code execution session's Substrate Actor, throwing on non-2xx/non-404 responses. */
+    public async DeleteSession(language: 'javascript' | 'python', sessionId: string): Promise<void> {
+        if (!this.ateApiBaseUrl) {
+            throw new Error('Cannot delete Substrate code session: ateApiBaseUrl (SUBSTRATE_ATE_API_URL) is not configured.');
+        }
+        const actorName = this.BuildActorName(language, sessionId);
+        await this.deleteActorInternal(actorName);
+    }
+
+    /** Ensures the target actor exists (creating from template when cold) and is resumed. */
+    private async ensureActorReady(actorName: string, templateName: string): Promise<void> {
+        if (this.provisionedActors.has(actorName)) {
+            return;
+        }
+        let createdInThisAttempt = false;
+        try {
+            const existing = await this.controlRpc(
+                'GetActor',
+                { actor: { atespace: this.atespace, name: actorName } },
+                true,
+            );
+            if (!existing) {
+                await this.controlRpc('CreateActor', {
+                    actor: {
+                        metadata: { atespace: this.atespace, name: actorName },
+                        actorTemplate: {
+                            atespace: this.actorTemplateAtespace,
+                            name: templateName,
+                        },
+                    },
+                });
+                createdInThisAttempt = true;
+            }
+            await this.controlRpc('ResumeActor', {
+                actor: { atespace: this.atespace, name: actorName },
+            });
+            this.provisionedActors.add(actorName);
+        } catch (error) {
+            if (createdInThisAttempt) {
+                try {
+                    await this.deleteActorInternal(actorName);
+                } catch (cleanupErr) {
+                    const detail = cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr);
+                    LogError(
+                        `SubstrateCodeExecutionBackend: compensating DeleteActor failed for ${this.atespace}/${actorName}: ${detail}`,
+                    );
+                }
+            }
+            throw error;
+        }
+    }
+
+    private async invokeKernel(
+        actorName: string,
+        templateName: string,
+        params: CodeExecutionParams,
+        timeoutSeconds: number,
+        memoryLimitMB: number,
+        startMs: number,
+    ): Promise<CodeExecutionResult> {
         const controller = new AbortController();
         const timeoutHandle = setTimeout(() => controller.abort(), timeoutSeconds * 1000);
         const onExternalAbort = (): void => controller.abort();
@@ -120,7 +260,6 @@ export class SubstrateCodeExecutionBackend {
             }
         }
 
-        const startMs = Date.now();
         try {
             const response = await this.fetchImpl(`${this.routerBaseUrl}/v1/kernel/execute`, {
                 method: 'POST',
@@ -134,10 +273,22 @@ export class SubstrateCodeExecutionBackend {
                     language: params.language,
                     inputData: params.inputData,
                     timeoutSeconds,
-                    memoryLimitMB: resolvedLimits.MemoryLimitMB ?? 128,
+                    memoryLimitMB,
                 }),
                 signal: controller.signal,
             });
+
+            if (response.status === 404 && !this.ateApiBaseUrl) {
+                this.provisionedActors.delete(actorName);
+                return {
+                    success: false,
+                    error:
+                        `Substrate kernel actor ${this.atespace}/${actorName} not found (404) and ateApiBaseUrl ` +
+                        '(SUBSTRATE_ATE_API_URL) is not configured to provision cold actors on demand.',
+                    errorType: 'RUNTIME_ERROR',
+                    executionTimeMs: Date.now() - startMs,
+                };
+            }
 
             if (!response.ok) {
                 const detail = await response.text().catch(() => '');
@@ -182,30 +333,36 @@ export class SubstrateCodeExecutionBackend {
         }
     }
 
-    /**
-     * Suspends a stateful code execution actor to free worker capacity.
-     * Day-1 baseline persists `/workspace` via portable `DISK`/`ROOTFS` storage (5–10 min warm idle TTL);
-     * live RAM checkpointing (`MEMORY`) is an optional turbo fast-path.
-     */
-    public async SuspendSession(language: 'javascript' | 'python', sessionId: string): Promise<void> {
-        if (!this.ateApiBaseUrl) return;
-        const actorName = this.BuildActorName(language, sessionId);
-        await this.fetchImpl(`${this.ateApiBaseUrl}/substrate.ateapi.v1.Control/SuspendActor`, {
-            method: 'POST',
-            headers: this.buildAteApiHeaders(),
-            body: JSON.stringify({ actor: { atespace: this.atespace, name: actorName } }),
-        });
+    private async deleteActorInternal(actorName: string): Promise<void> {
+        await this.controlRpc(
+            'DeleteActor',
+            { actor: { atespace: this.atespace, name: actorName } },
+            true,
+        );
+        this.provisionedActors.delete(actorName);
     }
 
-    /** Deletes a stateful code execution actor when the owning run finishes. */
-    public async DeleteSession(language: 'javascript' | 'python', sessionId: string): Promise<void> {
-        if (!this.ateApiBaseUrl) return;
-        const actorName = this.BuildActorName(language, sessionId);
-        await this.fetchImpl(`${this.ateApiBaseUrl}/substrate.ateapi.v1.Control/DeleteActor`, {
+    private async controlRpc(
+        method: string,
+        body: Record<string, unknown>,
+        allowNotFound = false,
+    ): Promise<Record<string, unknown> | null> {
+        const response = await this.fetchImpl(`${this.ateApiBaseUrl}/substrate.ateapi.v1.Control/${method}`, {
             method: 'POST',
             headers: this.buildAteApiHeaders(),
-            body: JSON.stringify({ actor: { atespace: this.atespace, name: actorName } }),
+            body: JSON.stringify(body),
         });
+        if (allowNotFound && response.status === 404) {
+            return null;
+        }
+        if (!response.ok) {
+            const detail = await response.text().catch(() => '');
+            throw new Error(
+                `Substrate Control.${method} failed (${response.status} ${response.statusText}): ${detail}`,
+            );
+        }
+        const text = await response.text();
+        return text ? (JSON.parse(text) as Record<string, unknown>) : {};
     }
 
     private buildAteApiHeaders(): Record<string, string> {

@@ -43,7 +43,14 @@ export interface CodeExecutionParams {
 
     /**
      * Optional durable session identifier. When provided, routes execution to a stateful
-     * Agent Substrate Actor so in-memory variables and `/workspace` files persist across turns.
+     * Agent Substrate Actor.
+     *
+     * Persistence guarantee by fidelity:
+     * - Day-1 `DISK`/`ROOTFS` baseline: `/workspace` files persist across suspend/resume, while
+     *   in-memory kernel variables persist across turns while the actor remains warm and reset on
+     *   cold restart after disk-only suspend.
+     * - Optional `MEMORY` fidelity (when supported by the cluster): preserves both `/workspace`
+     *   files and live in-memory kernel variables across suspend/resume.
      */
     statefulSessionId?: string;
 

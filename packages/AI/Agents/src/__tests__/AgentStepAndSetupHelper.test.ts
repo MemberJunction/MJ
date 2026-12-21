@@ -577,7 +577,7 @@ describe('BaseAgentStepExecutionHelper & BaseAgentRunSetupHelper (s11)', () => {
             'failure'
         );
         expect(setup.DeriveRunOutcome(CreateMockAgentRunContext({ AgentRun: makeRun({ Status: 'AwaitingFeedback' }) }))).toBe(
-            'success'
+            'awaiting_feedback'
         );
         expect(setup.DeriveRunOutcome(CreateMockAgentRunContext({ AgentRun: makeRun({ Status: 'Completed' }) }))).toBe(
             'success'
