@@ -1321,4 +1321,87 @@ describe('Round 5 regressions (#7318 — Astra R4)', () => {
         expect(await pB.ReclaimTag('mj-default', snap)).toBe(true);
         await pA.Finalize(parent, 'success');
     });
+
+
+    for (const mode of ['busy', 'conflict', 'late', 'release'] as const) {
+        it(mode, async () => {
+            const { client, actors, tags } = createMockControlClient();
+            const acquire = vi.fn(async () => ({ LeaseToken: 'lease' }));
+
+            const p = new SubstrateSandboxProvider({
+                controlClient: client,
+                actorRegistry: registry,
+                coordinationMode: 'distributed',
+                workspaceCoordinator: {
+                    Acquire: acquire,
+                    Release: async () => {},
+                },
+            });
+
+            const key = {
+                Scope: 'run',
+                AgentId: 'a',
+                RunId: mode,
+            } as const;
+
+            const h = await p.Provision(key, {});
+            const cp = await p.CreateHibernationCheckpoint(h);
+
+            if (mode === 'release') p.ReleaseLease(h);
+            else await p.Finalize(h, 'awaiting_feedback');
+
+            const resume = () =>
+                p.Provision(key, {
+                    ResumeCheckpoint: cp,
+                });
+
+            if (mode === 'busy') {
+                acquire.mockRejectedValueOnce(Error('busy'));
+                await expect(resume()).rejects.toThrow('busy');
+                await expect(resume()).resolves.toBeDefined();
+            } else if (mode === 'conflict') {
+                vi.mocked(client.DeleteActor).mockImplementationOnce(async () => {
+                    const a = actors.get(cp.Atespace + '/' + cp.ActorName)!;
+                    a.status = { state: 'ACTOR_STATE_DELETING' };
+                    a.metadata.version = 4;
+                    throw Error('409 ABORTED: concurrent update conflict');
+                });
+
+                await p.ReclaimAbandonedCheckpoint(cp).catch(() => {});
+                expect(tags.size).toBe(1);
+                expect((await p.ReclaimAbandonedCheckpoint(cp)).ActorDeleted).toBe(true);
+            } else if (mode === 'late') {
+                const h2 = await resume();
+                const cp2 = await p.CreateHibernationCheckpoint(h2);
+
+                await p.Finalize(h2, 'awaiting_feedback', {
+                    DeferSupersededTagReclamation: true,
+                });
+
+                const h3 = await p.Provision(key, {
+                    ResumeCheckpoint: cp2,
+                });
+
+                await p.CreateHibernationCheckpoint(h3);
+                await p.ReclaimPendingSupersededTag(h2);
+
+                expect(tags.has(cp2.Atespace + '/' + cp2.TagName)).toBe(true);
+            } else {
+                const next = await resume();
+                vi.mocked(client.DeleteActor).mockRejectedValueOnce(Error('503'));
+                await p.Finalize(next, 'success');
+                await p.ReconcilePendingCleanups();
+                expect(actors.size).toBe(0);
+            }
+        });
+    }
+
+    it('keeps int64 digits', async () => {
+        const c = new HttpSubstrateControlClient({
+            baseUrl: 'http://a',
+            fetchImpl: async () => new Response('{"metadata":{"version":9007199254740993}}'),
+        });
+
+        expect(String((await c.GetActor('ns', 'a'))?.metadata.version)).toBe('9007199254740993');
+    });
 });

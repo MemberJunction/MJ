@@ -1512,4 +1512,87 @@ describe('Round 5 regressions (#7312 — Astra R4)', () => {
             { uid: 'uid-A', version: 1 },
         );
     });
+
+
+    for (const race of [true, false]) {
+        it('protects recovery, overlap=' + race, async () => {
+            const c = createMockControlClient();
+            const k = {
+                Scope: 'agent',
+                AgentId: 'recover' + race,
+                RunId: 'a',
+            } as const;
+
+            const make = (bad: boolean) =>
+                new SubstrateSandboxProvider({
+                    controlClient: c,
+                    actorRegistry: SubstrateActorRegistry.CreateIsolatedInstance(),
+                    defaults: { warmIdleTtlSeconds: 0 },
+                    executorFactory: bad
+                        ? () => {
+                              throw Error('setup');
+                          }
+                        : undefined,
+                });
+
+            const a = make(true);
+            const b = make(false);
+
+            vi.mocked(c.DeleteActor).mockRejectedValueOnce(Error('503'));
+            await expect(a.Provision(k, {})).rejects.toThrow('setup');
+
+            const recover = () => b.Provision({ ...k, RunId: 'b' }, {});
+
+            if (race) {
+                vi.mocked(c.ResumeActor).mockImplementationOnce(
+                    async (ns, n) => c.actors.get(ns + '/' + n)!,
+                );
+                vi.mocked(c.GetActor).mockImplementationOnce(async (ns, n) => {
+                    await recover();
+                    return c.actors.get(ns + '/' + n)!;
+                });
+            } else {
+                await b.Finalize(await recover(), 'success');
+                await expect(a.Provision({ ...k, RunId: 'c' }, {})).rejects.toThrow('setup');
+            }
+
+            await a.ReconcilePendingCleanups();
+            expect(c.actors.size).toBe(1);
+        });
+    }
+
+    it('unidentified creation cannot transfer ownership', async () => {
+        const c = createMockControlClient();
+        const metadata = {
+            atespace: 'mj-default',
+            name: 'a',
+            version: 1,
+        };
+
+        vi.mocked(c.CreateActor).mockResolvedValueOnce({ metadata });
+        vi.mocked(c.ResumeActor).mockResolvedValueOnce({
+            metadata: { ...metadata, uid: 'B', version: 2 },
+        });
+
+        const p = new SubstrateSandboxProvider({
+            controlClient: c,
+            actorRegistry: registry,
+            executorFactory: () => {
+                throw Error('setup');
+            },
+        });
+
+        await p
+            .Provision(
+                {
+                    Scope: 'run',
+                    AgentId: 'a',
+                    RunId: 'unidentified',
+                },
+                {},
+            )
+            .catch(() => {});
+
+        expect(c.DeleteActor).not.toHaveBeenCalled();
+    });
 });

@@ -650,6 +650,8 @@ export class HttpSubstrateControlClient implements ISubstrateControlClient {
         if (!text) {
             return {} as T;
         }
-        return JSON.parse(text) as T;
+        // Preserve >53-bit unquoted int64 version integers losslessly before JSON.parse.
+        const safeText = text.replace(/"version"\s*:\s*(-?\d{16,})/g, '"version":"$1"');
+        return JSON.parse(safeText) as T;
     }
 }
