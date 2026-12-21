@@ -563,6 +563,12 @@ export interface StartRealtimeClientSessionResult {
    */
   NarrationInstructionsTemplate: string | null;
   /**
+   * OPTIONAL — DB-driven desktop-control session note (`Realtime Co-Agent - Desktop Control Note`).
+   * Absent or null when talking to an older server or an unsynced deployment — Electron desktop
+   * clients fall back to their concise built-in note.
+   */
+  DesktopControlNoteTemplate?: string | null;
+  /**
    * JSON map of the PRIOR session's saved channel states keyed by channel name (present only
    * when the start carried `lastSessionId` and the prior session — owned by the same user —
    * had saved states). Applied to the matching channel plugins via
@@ -1064,7 +1070,19 @@ export class RealtimeSessionRuntime {
    * Whether the user muted the call's microphone, as {@link ToggleMute} last reported it. While the call has no microphone
    * track there is nothing to mute, and a microphone opened again after the call lost one starts this way.
    */
-  private microphoneMuted = false;
+  private readonly _microphoneMuted$ = new BehaviorSubject(false);
+  /** The user's microphone mute, replayed when a call control is mounted or restored. */
+  public readonly MicrophoneMuted$: Observable<boolean> = this._microphoneMuted$.asObservable();
+
+  /** A call can be active before capture starts, while changing devices, or without a local mic. */
+  public get CanMuteMicrophone(): boolean {
+    return !!this.localStream?.getAudioTracks().some(track => track.readyState !== 'ended');
+  }
+
+  private setMicrophoneMuted(muted: boolean): void {
+    if (this._microphoneMuted$.value !== muted) this._microphoneMuted$.next(muted);
+  }
+
   /** The host's camera-and-microphone controller for this session, when the host offers one. */
   private localMedia: ILocalMediaController | null = null;
   /** Follows the controller's microphone, so a swapped-in track or a reopened microphone reaches the driver and the recorder. */
@@ -1145,6 +1163,16 @@ export class RealtimeSessionRuntime {
    * prompt — {@link buildNarrationInstructions} then falls back to the built-in wording.
    */
   private narrationTemplate: string | null = null;
+  /**
+   * The DB-driven desktop-control session note (`Realtime Co-Agent - Desktop Control Note`),
+   * server-resolved at session start. `null` when absent or unsupported by the server.
+   */
+  private desktopControlNoteTemplate: string | null = null;
+
+  /** Server-resolved desktop-control session note for the active call, or `null` when absent. */
+  public get DesktopControlNoteTemplate(): string | null {
+    return this.desktopControlNoteTemplate;
+  }
 
   // ── Browser-side call recording ────────────────────────────────────────────
   /**
@@ -2063,6 +2091,7 @@ export class RealtimeSessionRuntime {
       this.sessionConversationId = session.ConversationId ?? inputConversationId ?? null;
       this.firstUserTranscript = null;
       this.narrationTemplate = session.NarrationInstructionsTemplate ?? null;
+      this.desktopControlNoteTemplate = session.DesktopControlNoteTemplate ?? null;
       this._modelName$.next(session.ModelName ?? null);
       // Resume continuity: rehydrate channel plugins from the PRIOR session's saved states
       // (e.g. the whiteboard) BEFORE any surface binds — tolerant, never blocks the start.
@@ -2235,7 +2264,7 @@ export class RealtimeSessionRuntime {
       this.localStream?.getTracks().forEach(t => t.stop());
     }
     this.localStream = null;
-    this.microphoneMuted = false;
+    this.setMicrophoneMuted(false);
     // Teardown left the release to this start when the microphone was still opening. A cleared or
     // replaced lease means teardown already released it, or a newer start has opened the microphone
     // since and its own end releases it.
@@ -2326,7 +2355,7 @@ export class RealtimeSessionRuntime {
       const track = current.getAudioTracks()[0] ?? null;
       if (track && track !== followedTrack) {
         if (current !== followedStream) {
-          track.enabled = !this.microphoneMuted;
+          track.enabled = !this._microphoneMuted$.value;
           this.localStream = current;
           followedStream = current;
         }
@@ -2677,13 +2706,13 @@ export class RealtimeSessionRuntime {
    * returns the call's mute, which the next microphone keeps. Outside a call it returns `false`.
    */
   public ToggleMute(): boolean {
-    const tracks = this.localStream?.getAudioTracks() ?? [];
-    if (tracks.length === 0) {
-      return this.microphoneMuted;
+    const track = this.localStream?.getAudioTracks().find(candidate => candidate.readyState !== 'ended');
+    if (!track) {
+      return this._microphoneMuted$.value;
     }
-    const muted = tracks[0].enabled; // currently enabled → becomes muted
+    const muted = track.enabled; // currently enabled → becomes muted
     this.client?.SetMuted(muted);
-    this.microphoneMuted = muted;
+    this.setMicrophoneMuted(muted);
     return muted;
   }
 
@@ -6294,7 +6323,7 @@ export class RealtimeSessionRuntime {
       this.localStream?.getTracks().forEach(t => t.stop());
     }
     this.localStream = null;
-    this.microphoneMuted = false;
+    this.setMicrophoneMuted(false);
 
     // Hand the platform back whatever opening the microphone changed. Stopping the tracks is not
     // the same thing: iOS, for instance, is put into a record-and-play audio category for the call,
@@ -6355,6 +6384,7 @@ export class RealtimeSessionRuntime {
     this.sessionConversationId = null;
     this.sessionClockStartMs = null;
     this.narrationTemplate = null;
+    this.desktopControlNoteTemplate = null;
     this.clientResponseActive = false;
     this.inFlightClientTools.clear();
     this._inFlightClientTools$.next([]);
@@ -6436,7 +6466,7 @@ export class RealtimeSessionRuntime {
     this.userSpeechStartSuperseded = false;
     this.userSpeechStartByItemId.clear();
     this.usedChannelNames.clear();
-    this.microphoneMuted = false;
+    this.setMicrophoneMuted(false);
     this.activeOutputMode = 'audio-and-text';
     this.activeToolPolicy = 'full';
     this.activeListenOnlyOptions = null;

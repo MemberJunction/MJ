@@ -79,6 +79,44 @@ describe('VertexLLM — the turns a native tool loop sends', () => {
         expect(contents[5].parts).toEqual([{ text: 'Turn 3 of 10.' }]);
     });
 
+    it('preserves thinkingTokens from thoughtsTokenCount in non-streaming and streaming responses', async () => {
+        const llm = new VertexLLM(JSON.stringify({ project: 'test-project', location: 'global' }));
+        const client = new GoogleGenAI({ vertexai: true, project: 'test-project', location: 'global' });
+        client.models.generateContent = async () => ({
+            candidates: [{ content: { role: 'model', parts: [{ text: 'Done.' }] }, finishReason: 'STOP' }],
+            usageMetadata: { promptTokenCount: 100, cachedContentTokenCount: 20, candidatesTokenCount: 15, thoughtsTokenCount: 85 },
+        }) as never;
+        (llm as unknown as { _gemini: GoogleGenAI })._gemini = client;
+
+        const params = new ChatParams();
+        params.model = 'gemini-3.8-flash';
+        params.messages = [{ role: 'user', content: 'Think carefully.' }];
+        const nonStreamResult = await llm.ChatCompletion(params);
+        expect(nonStreamResult.success).toBe(true);
+        expect(nonStreamResult.data.usage.promptTokens).toBe(80);
+        expect(nonStreamResult.data.usage.completionTokens).toBe(100);
+        expect(nonStreamResult.data.usage.thinkingTokens).toBe(85);
+        expect(nonStreamResult.data.usage.totalTokens).toBe(180);
+
+        // Streaming path via inherited GeminiLLM.processStreamingChunk / finalizeStreamingResponse
+        client.models.generateContentStream = async () => (async function* () {
+            yield {
+                candidates: [{ content: { role: 'model', parts: [{ text: 'Streamed.' }] }, finishReason: 'STOP' }],
+                usageMetadata: { promptTokenCount: 50, candidatesTokenCount: 10, thoughtsTokenCount: 40 },
+            };
+        })() as never;
+        const streamParams = new ChatParams();
+        streamParams.model = 'gemini-3.8-flash';
+        streamParams.messages = [{ role: 'user', content: 'Think in stream.' }];
+        streamParams.streaming = true;
+        streamParams.streamingCallbacks = { OnContent: () => {}, OnComplete: () => {} };
+        const streamResult = await llm.ChatCompletion(streamParams);
+        expect(streamResult.success).toBe(true);
+        expect(streamResult.data.usage.completionTokens).toBe(50);
+        expect(streamResult.data.usage.thinkingTokens).toBe(40);
+        expect(streamResult.data.usage.totalTokens).toBe(100);
+    });
+
     it('merges trailing volatileState (tagged or untagged) into a preceding plain user turn without a synthetic OK turn', async () => {
         const llm = new VertexLLM(JSON.stringify({ project: 'test-project', location: 'global' }));
         const client = new GoogleGenAI({ vertexai: true, project: 'test-project', location: 'global' });

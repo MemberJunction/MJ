@@ -1,5 +1,197 @@
 # Change Log - @memberjunction/ng-explorer-core
 
+## 6.3.0-edge.6
+
+### Minor Changes
+
+- 8c2b191: Record what a connector did during each sync run and store it on the run row.
+  - `ConnectorRunRecorder` and `ClassifyFailureCause` collect the HTTP calls, the result of each object and the schema drift of one run, and give each failure one cause (credential, vendor, configuration, platform, connector or unknown), so that a failure rate can show the part that the connector is responsible for.
+  - The integration engine makes one recorder for each sync run. It records each object and direction, including an object whose sync throws, and returns the summary as `SyncResult.Analytics`.
+  - `BaseRESTIntegrationConnector.AttachRunRecorder` records each HTTP call of a REST connector: status, response time, retries and `Retry-After` headers.
+  - New column `CompanyIntegrationRun.AnalyticsJSON` (typed as `IConnectorRunAnalytics`) holds the summary. The engine writes it when the run ends, and when the run fails, with the cause of the failure. It holds no URL, no record ID, no query text and no record data. The summary itself stays on the install. With consent, the share layer sends rows made from it (one row for each run), as `docs/telemetry-shareable-schema.md` describes in "Connector runs".
+  - New package `@memberjunction/ng-integration-analytics`: functions that turn `AnalyticsJSON` into table rows and totals, the access rule, and two widgets (`mj-connector-run-table`, `mj-connector-run-detail`).
+  - New "Connector analytics" page in the Integrations app. It shows the runs that have a summary, with filters for integration and date range, the connector success rate, and the detail of one run (HTTP status counts, retries, response times, one row for each object, undeclared fields and objects). Only Owner users and users with the `Diagnostics: Run Sessions` or `System Administrator` authorization see the runs.
+  - Shared telemetry can carry the metadata IDs of integrations, integration objects and integration object fields, and the new `Integration` telemetry category.
+  - New tables `TelemetryConfig`, `TelemetryWatermark`, `TelemetryOutboundQueue` and `TelemetryAuditLog` hold the telemetry consent tier, the last window sent for each section, the signed packages waiting to be sent and one audit row for each delivery attempt. New credential type `Telemetry Signing Key`, authorization `Telemetry: Manage Consent` and API scopes `telemetry` and `telemetry:manage`.
+  - Run records also hold the connector version and the trigger of the run (`Scheduled`, `Manual` or `Webhook`).
+  - The share layer has payload providers. Each provider adds one section of tables to the package. The first provider adds the `ConnectorRuns` section: tables `Runs`, `Objects` and `MissingFields`.
+  - New Blue Cypress product sink. It sends signed packages to the Blue Cypress receiver.
+  - New hourly scheduled job `Telemetry Share`. It builds, queues and sends the packages. It ships `Disabled`. Selecting a consent tier other than `Off` turns it on. When the environment variables `MJ_TELEMETRY_SHARE_TIER`, `MJ_TELEMETRY_INSTALL_ID` and `MJ_TELEMETRY_SIGNING_KEY` are set, they give the consent and it cannot be set on the install. At server start, the server applies that consent and sets the job status to match.
+  - New consent store and two remote operations, `Telemetry.GetConsent` and `Telemetry.SetConsent`, that read and set the consent tier. After the caller is authorized, they read and write as the system user. A tier change saves the tier and the job status in one transaction.
+  - Only the server's own telemetry code writes the telemetry tables, as the system user. Server entity classes in `@memberjunction/core-entities-server` refuse other writers, audit rows cannot be updated or deleted, and only one config row can exist. The `UI` role does not read the config, queue or audit log rows.
+  - The send job checks each queued package against its stored SHA-256 and its schemas before it signs it, and does not send a package that fails. The receiver address must be https (http only for localhost, 127.0.0.1 and ::1). `MJ_TELEMETRY_ENDPOINT_URL` sets the address in place of the config row.
+  - Sending starts at consent time: when the tier rises, each section that the new tier includes starts at the time of the change, so nothing recorded before consent is sent. Connector versions are sent as major.minor.patch only.
+  - New "Telemetry sharing" page in Admin > Monitoring. It shows the consent tier and lets an administrator change it.
+  - New "Preview what sharing sends" button on the Connector analytics page. It shows the connector rows that sharing would send.
+
+- 976e255: Add normalized external messaging app hosting (`MJ: Messaging Apps`, `MJ: Messaging App Agents`) and scoped channel notification routing (`MJ: Scoped Notification Targets`), plus the `Messaging` direct-message channel across user notification types, preferences, and scoped notification configs.
+  - **Normalized schema:** `MessagingApp` links to `CommunicationProvider` (seeded with `Microsoft Teams` and `Slack` under the `Messaging` base message type) and stores encrypted secrets in `Credential`. `MessagingAppAgent` maps N:M agent assignments for `Assigned Agents` apps. `ScopedNotificationTarget` routes notification types and scoped entity records (such as failed scheduled job runs) to external chat channels without adding platform-specific columns to `ScheduledJob`.
+  - **Unified runtime & notifications:** `NotificationEngine` loads `MJ: Scoped Notification Targets` and dispatches both personal DMs and scoped channel alerts through a unified `MessagingNotificationSender` for Teams and Slack. `ScheduledJobEngine` and `NotificationManager` pass job scope and run status to `NotificationEngine`.
+  - **4 Remote Operations:** `MessagingApps.GetStatus`, `MessagingApps.VerifyCredentials`, `MessagingApps.Save`, and `MessagingApps.BuildManifest`. Deleting an app uses standard entity `Delete()` with cascade cleanup of child assignments, targets, and unreferenced credentials.
+  - **Explorer UI & CLI:** `@memberjunction/ng-messaging-apps` powers the Agent Relay Microsoft Teams and Slack pages and the AI Agent publish buttons. `mj teams manifest` builds Teams app packages from `MJ: Messaging Apps` records.
+
+- 4763f00: MJ Meet 2.0 redesign. Meet's tabs are now `Meetings` and `Library` (the Conversation Console and Operations resources stay registered for Contact Center / Telephony Operations).
+  - `@memberjunction/livekit-room-core`: one local-timezone meeting timestamp formatter (`FormatMeetingTimestamp`, `FormatMeetingRange`, `FormatMeetingElapsed`), honest artifact readiness (`Video + Recap` / `Notes only` / `No recording`; replay only with playable media), AI co-host behavior presets (`On Cue` / `Silent Scribe` / `Co-Host` mapped onto turn-taking), a single overlay/drawer coordinator reducer, and the whiteboard↔meeting association convention.
+  - `@memberjunction/ng-whiteboard` / `@memberjunction/ng-livekit-room`: full-bleed stage with a floating top bar, one dock, one coordinated right drawer (AI Memory / People & AI / Chat), an AI presence tile, Studio whiteboard mode, and `lkDrawerMemory` / `lkDrawerPeopleAi` / `lkMoreMenu` projection slots.
+  - `@memberjunction/ng-mj-livekit-room`: the room binding drives the one overlay coordinator (`DispatchOverlay`), renders the real Invite People dialog (`InviteSender`), projects the AI Memory drawer (linked records, proposed actions, live notes) and People & AI (add agent with behavior + collapsible model/voice tuning, pause, tune, remove), explains recording availability (`RecordingAvailability`), forwards `ShowExplorerBack` / `ExplorerBackRequested` and `BehaviorMode`, and saves whiteboards linked to their `MeetingID`. Adds the green room, unified schedule/edit form, notes-only aware recap, and pure Meet Home row builders (`BuildMeetAgendaRows`, `BuildMeetMemoryRows`, `LoadMeetRecordingFlags`).
+  - `@memberjunction/ng-base-application`: `MeetActiveSessionService` enforces single-call ownership: `RegisterSession(info, ownerToken, callbacks)` refuses a second owner, and `UpdateSession` / `SetImmersive` / `UnregisterSession` are no-ops for anyone but the owner (`ForceClearSession` on sign-out; `CreateMeetSessionOwnerToken` mints tokens). Also `ImmersiveModeActive$`, `ReturnToCall` (`RestoreCall` callback), and `AiAgentStatus` / `StageMode` on the snapshot. `StartSession` / `ClearSession` / `SetImmersiveModeActive` are replaced by the owner-scoped methods.
+  - `@memberjunction/ng-ui-components`: `MJMenuTriggerDirective` exposes `IsOpen` and `Close()` so hosts can coordinate a menu with other overlays.
+  - `@memberjunction/ng-realtime-media`: `<mj-media-controls>` emits `ShareMenuOpened` / `ShareMenuClosed` and offers `CloseShareMenu()`.
+  - `@memberjunction/server` / `@memberjunction/graphql-dataprovider`: `StartMeeting` accepts optional `StartMeetingInput` (`AgentTurnMode` / `AgentTurnAddressing`, default `Active` / `Auto`); `UpdateMeeting` fails before removing agents when any participant save fails; recording-segment lookup failures propagate instead of reading as "no recording"; `StartLiveKitAgentRoomSession` returns the started bot's `AgentIdentity`.
+  - `@memberjunction/ng-explorer-core` / `@memberjunction/ng-explorer-app`: immersive mode collapses the shell header and tab strip and suppresses the floating chat FAB during an on-screen call; the floating PiP is a compact audio-first pill (or compact video card); Meet Home has one launch bar (Start meeting → Green Room, Schedule, meeting code → Green Room), Today's Agenda and Recent Meeting Memory, a filterable Library, a schedule confirmation that never forces the Green Room, `← Explorer` minimize-to-PiP, and the post-call recap on leave.
+
+  Reliability and honesty fixes:
+  - `@memberjunction/core`: the Meet app's `Library` nav item now uses its own `MeetLibraryResource` driver class (`metadata/applications/.meet-application.json`).
+  - `@memberjunction/server` / `@memberjunction/graphql-dataprovider`: `UpdateMeetingInput.RemoveAgentIDs` removes a replaced or cleared scheduled AI co-host; `CreateMeetingGuestInviteResult.EmailSent` reports whether the guest invite email was actually delivered.
+  - `@memberjunction/ng-shared`: `NavigationService.ObserveTabActive(tabId)` and `FindNavItemByLabel` (with `LEGACY_NAV_ITEM_LABEL_ALIASES`, so saved `Meet Home` references land on `Meetings`).
+  - `@memberjunction/livekit-room-core`: one exclusive overlay surface (`ReturnDrawer` restores the displaced drawer), `MJ_WHITEBOARD_ARTIFACT_TYPE_ID` + `IsWhiteboardArtifactForMeeting`, `CheckWallClockInTimeZone` (DST gap/overlap), `ResolveMeetPublicBaseUrl`, a `recording` error kind, and the honest `Voice muted` presence status.
+  - `@memberjunction/ng-livekit-room` / `@memberjunction/ng-whiteboard`: `ShortcutsActive` (background/minimized rooms ignore Space/M/V and release push-to-talk on minimize, tab switch, blur and destroy), a room-owned `WhiteboardState` that survives Stage ↔ Whiteboard, `WhiteboardDirty`, local agent voice muting (`Muted` on participant audio, Silent Scribe muted), a single People & AI roster (`ProjectedAgentKeys`), floating top bar/dock and a full-width drawer sheet under 768px, token-only colours and a contrast-safe AI badge.
+  - `@memberjunction/ng-mj-livekit-room`: no fake success — approval requires an executor's acknowledgement, the recap's Ask box requires an `AskAgentHandler`; inline agent Tune with a real restart; recording stop/pause resolves the server's active egress and never disconnects on failure; debounced whiteboard auto-save into one artifact with a flush before leave/end; invite dialog stale-match guard and honest delivery states; playable-only recap media with lookup-error and `loadedmetadata` autoplay; `Transcript Highlights` labelling; Library rows open board/chat-only meetings; schedule form agent reconciliation, DST validation and timer cleanup.
+  - `@memberjunction/ng-explorer-core` / `@memberjunction/ng-base-application`: an immutable connected-call snapshot (`ConnectedCall`) so browsing never retargets the live room, join-attempt cancellation, unused instant meetings ended on abandonment, foreground-gated shortcuts, `MeetLibraryResource`, exact-tab PiP Return (`SourceTabId`), Green Room invite, `phase=schedule&meetingId` edit deep links, absolute shared links, `.ics` kept after edits, a real proposed-action executor (`MJ: Tasks`) and recap Ask handler.
+
+- 303c70b: Add instant Meet Now rooms, unauthenticated standalone `/meet/:code` and Magic Link external guest routes backed by `GuestMeetingResolver` with fail-closed pre-JWT Waiting Room admission, dual-key passcode rate limiting, Host/Co-Host moderation controls, blocking Recording Consent modal and chime, and native SQL Server + PostgreSQL Row-Level Security filters across Meeting, MeetingParticipant, and MeetingWaitingRoomEntry.
+- 94409e7: Add native `MJMeetProvider` and `MJMeetTranscriptSource` (`RequiresProviderCredentials = false`), seed `MJMeet` provider metadata and `MEETING_PROVIDER_IDS.MJ_MEET`, and ship the layered L0/L1/L2 MJ Meet scheduling, RFC-5545 `.ics`, dial-in (`tel:+1...,,PIN#`), embed card, quick-meet, and `BaseDashboardPart` dashboard widgets (`MeetQuickLaunchWidget`, `MeetUpcomingMeetingsWidget`).
+- 7335284: Add MJ Meet Slice 9 (P4-A, P4-B, P4-C): multi-segment cloud recording (`__mj.MeetingRecordingSegment` across SQL Server and PostgreSQL with Native RLS), Pause/Resume and `AudioOnly` LiveKit egress with E2EE refusal (`E2EE_RECORDING_UNSUPPORTED`), storage account config check, idempotent `egress_ended` segment registration, synchronized `<mj-meeting-replay>` post-meeting replay workspace (multi-segment playlist, clickable transcript seek, WebVTT captions, Chat Archive, Saved Whiteboards), and unified **Meet Home** hub with nav disambiguation, zero-compile-dep runtime BizApps Meetings merge/deduplication, and mobile `< 768px` 44px touch targets.
+- 1d34911: Web Studio app. New `metadata/applications/.web-studio-application.json` and `metadata/application-roles/.web-studio-application-roles.json` declare the `Web Studio` application with strictly four tabs — Pages, Brand Kits, Split Tests and Visitors — accessible to UI, Developer and Integration roles. The new `WebStudioDashboardsModule` (`@memberjunction/ng-dashboards/web-studio-dashboards.module`) adds three Explorer surfaces over keyset-paginated real data: `BrandKitsResource` (live WCAG 2.1 AA palette audit via `CompileBrandKitCssVariables`, typography scale, logo assets, NeverInvent guardrails, effective GenerationPolicy, version history, CSS token export and a confirmed `PublishBrandKitVersion`), `SplitTestsResource` (KPI cards, variants table with Beta-Binomial 95% credible intervals, P(best) and z-test p-values computed from latest `MJ: Split Test Snapshots` or live from assignments + human engagement events, cumulative conversion and posterior SVG charts, guardrail evaluation, confirmed Pause/Resume and Promote) and `VisitorsResource` (live engagement stream with identity, page, variant and machine-traffic classification, search + filters, KPI cards and a profile & consent inspector). Explorer lazy config and Angular bootstrap manifests register the module, `@memberjunction/ng-pages` fixes block-list label truncation beside move/delete actions, and `packages/IntegrationTests/world/web-studio-seed.mjs` seeds the synthetic `Northstar Labs / Summit 2027` world.
+- b1f263f: Web Studio Home widgets, responsive split-test charts and persisted layout preferences.
+  - `@memberjunction/ng-dashboard-viewer`: `ComponentConfigPanelComponent` now implements `OnInit` to invoke `loadComponents()` when adding a new part with `config === null` (previously `BaseConfigPanel.set config` skipped `initFromConfig` when `null === null`, leaving the Component picker empty until edited).
+  - `@memberjunction/ng-pages`: `BuildLineChart` / `BuildIntervalChart` accept optional `LineChartOptions` / `IntervalChartOptions` (measured `Width`, `Height`/`RowHeight`, `MaxHeight`) and keep chart height bounded at any width; `<mj-split-test-analytics>` measures its chart containers with `ResizeObserver` and renders SVGs 1:1 with CSS pixels, so the charts no longer balloon on wide and ultrawide screens. It also adds a `ChartLayout` (`split` / `stacked`) toggle, collapsible `CollapsedPanels`, and tighter variants-table container queries. `<mj-brand-kit-overview>` gains collapsible `CollapsedSections`; `PagesWorkspaceComponent` gains a resizable/collapsible page rail and a resizable/collapsible composer-preview split, persisted via `UserInfoEngine`.
+  - `@memberjunction/ng-dashboards`: four compiled `BaseDashboardPart` widgets (`WebStudioPagesWidget`, `WebStudioBrandKitsWidget`, `WebStudioSplitTestsWidget`, `WebStudioVisitorsWidget`), plus `LoadWebStudioDashboardsWidgets()`. Brand Kits, Split Tests and Visitors persist per-user preferences (last selection, collapsed sections and panels, chart layout, inspector width and collapse, pause state, filters) via `MJ: User Settings`, and Visitors gains a keyboard-accessible inspector splitter.
+  - Metadata: four `MJ: Components` rows (`ExecutionMode: Compiled`, `Category: Web Studio`) in `metadata/applications/.web-studio-application.json`.
+
+### Patch Changes
+
+- 9bbe710: Show outgoing messages in their final transcript position as soon as the user sends them. Show the expected agent while it prepares to reply. Avoid reading empty history and checking for prior presets on the first turn in a new Explorer chat. Preserve drafts and files when delivery fails, offer retry and edit, and distinguish unavailable history from an empty conversation. Display messages before secondary reads finish and skip attachment lookups for local text-only sends.
+
+  Show the New Conversation title before the first message and let Explorer users start a new chat directly beside the sidebar toggle without opening the conversation list.
+
+- 59fd3ff: MJ Meet 2.0 UX polish from a light/dark, 1440x900 and 2400x1080 visual audit. The dock now sits in its own band below the live stage, sized by the dock itself, so participant nameplates, the AI tile's Mute voice / Tune buttons, the Studio whiteboard status bar and picture-in-picture boxes are never covered, even when the dock wraps to two rows. The top bar shows one AI presence pill (no second agent-state orb beside it; `ShowAgentState` now animates a state dot on the pill), and the Stats trigger matches the translucent top-bar pills in both themes. The People & AI drawer stacks each agent's actions on a second row so names and roles no longer truncate, and drops its duplicate "People" heading. Meet Home's Recent Meeting Memory rows become two-row cards, row borders stay visible in dark mode, and the row overflow menu closes on Escape or an outside click with single-line items. The schedule form's time zone column is wider and labels the viewer's zone "(local)", the Agenda uses the UI font, and Back buttons align with the centered Schedule card and Green Room on ultrawide screens. The agent picker's chevron sits flush right, and the Green Room's Microphone and Camera dropdowns show the active device instead of rendering blank (after a failed device switch, the device still capturing). Join preferences never submit an unplugged device. A recap with archived chat or notes but no media reads "Notes only" with an honest banner that says "No audio or video recording" only when there truly is none (not when the recording lookup failed or its segments cannot play), and the Executive Summary empty state no longer points "below" or promises a transcript that does not exist. A Meetings or Library deep link that cannot open its meeting, including a later query-param navigation in the same tab, now clears the stale meeting and loads the user's meetings, and Meet's secondary buttons use card-toned fills with a gentle hover in dark mode.
+- e3eb91a: Upgrade MJ Meet pre-join Green Room with live camera/speaker testing, effect toggles, iOS audio unlock, Screen Wake Lock, and UserInfoEngine persistence; add 9/16/25 paginated gallery with speaker bubbling and Host Spotlight (`mj.roomState`); and add Explorer-wide `MeetActiveSessionService` + global Floating PiP & Document PiP support.
+- a049ffd: MJ Meet live-test fixes: starting a meeting with an AI agent now sends the Realtime co-agent as `AgentID` (fixes "An AgentID is required to start an agent room session"); the in-room "AI Agents" panel is available in every live meeting (not only agent rooms) with a searchable add picker; Meet Home's native agent `<select>` is replaced by the new searchable `mj-meet-agent-picker`; the Devices / Layout popovers paint above the floating Share / Annotations toolbar; the invitation link shows as a compact floating toast with Copy Link instead of a banner with the raw tokenized URL; and the room header shows the meeting's title instead of its `mj-mtg-<uuid>` room name.
+- eaa1a53: MJ Meet polish: restore model, voice, and persona/avatar selection on Meet Home and the in-room AI Agents panel (honoring `REALTIME_ADVANCED_SESSION_CONTROLS` and per-agent `realtime.allowUserModelOverride` / default model); hydrate active room agent rosters (`GetLiveKitRoomAgents`), surface removal errors cleanly, and replace "Remove & Ban" with "Remove Agent" on AI participants; switch default multi-agent turn-taking to model-native live roster awareness (preserving `MJ_REALTIME_MODERATOR_MODE=on`); fix chat message duplication via server-ID reconciliation, project the stage action strip cleanly above the footer control bar without overlapping chat or video nameplates, polish Green Room pre-join layout and device defaults, enable Whiteboard and Pinning in Meet, and refresh `ServerBootstrap` class registrations.
+- 77e695f: Core MJ Pages. The new zero-dependency `@memberjunction/public-pages-core` holds the typed page-spec AST, `ValidatePageSpec` / `SanitizePageSpec` (XSS-safe rich text, URL, CSS-token and JSON-LD handling), an extensible `BlockRegistry` with 12 core blocks and plugin/alias support, `CompileBrandKitCssVariables` with a WCAG contrast audit and automatic on-colors, and a nonce-protected SSR renderer with lazy web-component islands and a strict CSP builder. `@memberjunction/ng-public-host` now reuses its path, slug and URL helpers. MJServer mounts `PagesEdgeRouter` at `ApiRoute('/pages')` (custom domains, safe redirects and headers, `PublicEdgeGuard`, split-test assignment before render, pinned BrandKit styling, consent-aware `Page View` engagement events, a client beacon) and adds the `Pages: Create Page From Brief`, `Pages: Clone Page As Split Variant`, `Pages: Publish Page` and `Pages: Get Page Metrics` actions. The new `@memberjunction/ng-pages` widgets (`<mj-pages-workspace>`, `<mj-page-block-editor>`, `<mj-page-domains-panel>`) power the `PagesResource` Explorer dashboard. Server and Angular bootstrap manifests register the new classes, and Explorer core lazy-loads the Pages dashboard module.
+- 77c7987: Share Explorer's client tool dispatcher across chat and realtime. Standard widgets expose scoped navigation and inspection through ComponentUI. Realtime screen and camera indicators follow frame delivery, and shared input requires a live, verified grant. Fix realtime test loading in the xAI and ElevenLabs packages.
+- Updated dependencies [12e668d]
+- Updated dependencies [b4d5e33]
+- Updated dependencies [e8f3172]
+- Updated dependencies [d7f90b5]
+- Updated dependencies [1131671]
+- Updated dependencies [4924d0b]
+- Updated dependencies [60404be]
+- Updated dependencies [b7c2a8a]
+- Updated dependencies [d953084]
+- Updated dependencies [849fbd7]
+- Updated dependencies [9bbe710]
+- Updated dependencies [9455f9c]
+- Updated dependencies [8ba47da]
+- Updated dependencies [8c2b191]
+- Updated dependencies [2e1e780]
+- Updated dependencies [5cdce8f]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [b214135]
+- Updated dependencies [3a4d6b2]
+- Updated dependencies [b338259]
+- Updated dependencies [f074499]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [bcbb4ed]
+- Updated dependencies [88aa27f]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [d8116b5]
+- Updated dependencies [5f53d0e]
+- Updated dependencies [434a681]
+- Updated dependencies [976e255]
+- Updated dependencies [4763f00]
+- Updated dependencies [59fd3ff]
+- Updated dependencies [f0507b7]
+- Updated dependencies [e3eb91a]
+- Updated dependencies [2b49e09]
+- Updated dependencies [303c70b]
+- Updated dependencies [a049ffd]
+- Updated dependencies [94409e7]
+- Updated dependencies [7335284]
+- Updated dependencies [0a6bfe6]
+- Updated dependencies [eaa1a53]
+- Updated dependencies [950a469]
+- Updated dependencies [3f9dda5]
+- Updated dependencies [bcdf4ca]
+- Updated dependencies [77e695f]
+- Updated dependencies [efc5416]
+- Updated dependencies [7764e64]
+- Updated dependencies [910f3e1]
+- Updated dependencies [608ba57]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [e055a4f]
+- Updated dependencies [77c7987]
+- Updated dependencies [83a7e6a]
+- Updated dependencies [0c72686]
+- Updated dependencies [5305047]
+- Updated dependencies [516f94f]
+- Updated dependencies [daf4f82]
+- Updated dependencies [1d34911]
+- Updated dependencies [b1f263f]
+- Updated dependencies [2799136]
+- Updated dependencies [eae3313]
+  - @memberjunction/ng-conversations@6.3.0-edge.6
+  - @memberjunction/core@6.3.0-edge.6
+  - @memberjunction/core-entities@6.3.0-edge.6
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.6
+  - @memberjunction/ai-engine-base@6.3.0-edge.6
+  - @memberjunction/ng-artifacts@6.3.0-edge.6
+  - @memberjunction/theme-engine@6.3.0-edge.6
+  - @memberjunction/ai-core-plus@6.3.0-edge.6
+  - @memberjunction/ng-dashboards@6.3.0-edge.6
+  - @memberjunction/conversations-runtime@6.3.0-edge.6
+  - @memberjunction/ng-composer@6.3.0-edge.6
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.6
+  - @memberjunction/communication-types@6.3.0-edge.6
+  - @memberjunction/ng-entity-viewer@6.3.0-edge.6
+  - @memberjunction/ng-base-forms@6.3.0-edge.6
+  - @memberjunction/ng-mj-livekit-room@6.3.0-edge.6
+  - @memberjunction/export-engine@6.3.0-edge.6
+  - @memberjunction/ng-explorer-settings@6.3.0-edge.6
+  - @memberjunction/ng-shared@6.3.0-edge.6
+  - @memberjunction/ng-base-application@6.3.0-edge.6
+  - @memberjunction/ng-ui-components@6.3.0-edge.6
+  - @memberjunction/ng-realtime-media@6.3.0-edge.6
+  - @memberjunction/ng-notifications@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+  - @memberjunction/excel-addin@6.3.0-edge.6
+  - @memberjunction/ng-markdown@6.3.0-edge.6
+  - @memberjunction/ng-dashboard-viewer@6.3.0-edge.6
+  - @memberjunction/ng-entity-form-dialog@6.3.0-edge.6
+  - @memberjunction/ng-entity-permissions@6.3.0-edge.6
+  - @memberjunction/ng-list-detail-grid@6.3.0-edge.6
+  - @memberjunction/ng-ai-test-harness@6.3.0-edge.6
+  - @memberjunction/ng-auth-services@6.3.0-edge.6
+  - @memberjunction/ng-base-types@6.3.0-edge.6
+  - @memberjunction/ng-container-directives@6.3.0-edge.6
+  - @memberjunction/ng-conversation-offers@6.3.0-edge.6
+  - @memberjunction/ng-diagnostics@6.3.0-edge.6
+  - @memberjunction/ng-export-service@6.3.0-edge.6
+  - @memberjunction/ng-feedback@6.3.0-edge.6
+  - @memberjunction/ng-file-storage@6.3.0-edge.6
+  - @memberjunction/ng-list-management@6.3.0-edge.6
+  - @memberjunction/ng-query-viewer@6.3.0-edge.6
+  - @memberjunction/ng-react@6.3.0-edge.6
+  - @memberjunction/ng-record-changes@6.3.0-edge.6
+  - @memberjunction/ng-record-selector@6.3.0-edge.6
+  - @memberjunction/ng-record-tags@6.3.0-edge.6
+  - @memberjunction/ng-resource-permissions@6.3.0-edge.6
+  - @memberjunction/ng-search@6.3.0-edge.6
+  - @memberjunction/ng-shared-generic@6.3.0-edge.6
+  - @memberjunction/ng-user-avatar@6.3.0-edge.6
+  - @memberjunction/entity-communications-client@6.3.0-edge.6
+  - @memberjunction/interactive-component-types@6.3.0-edge.6
+  - @memberjunction/templates-base-types@6.3.0-edge.6
+  - @memberjunction/viewing-core@6.3.0-edge.6
+  - @memberjunction/ng-generic-dialog@6.3.0-edge.6
+  - @memberjunction/ng-word-cloud@6.3.0-edge.6
+  - @memberjunction/ng-pagination@6.3.0-edge.6
+  - @memberjunction/lists-base@6.3.0-edge.6
+
 ## 6.3.0-edge.5
 
 ### Minor Changes

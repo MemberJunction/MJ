@@ -1,0 +1,758 @@
+@if (Mode === 'dialog') {
+  <section
+    class="wnb-dialog"
+    [class.wnb-dialog--compact]="IsCompactViewport"
+    [class.wnb-dialog--no-inspector]="!ShowInspector"
+    role="dialog"
+    aria-modal="true"
+    [attr.aria-label]="Title">
+
+    <!-- Dialog Header -->
+    <header class="wnb-header">
+      <div class="wnb-title-group">
+        <span class="wnb-title-icon" aria-hidden="true">
+          <i class="fa-solid fa-cubes"></i>
+        </span>
+        <h3 class="wnb-title">{{ Title }}</h3>
+        <span class="wnb-count-badge" data-testid="wnb-count-badge">
+          {{ VisibleEntries.length }} available
+        </span>
+      </div>
+      <div class="wnb-header-actions">
+        <button
+          type="button"
+          class="wnb-icon-btn"
+          title="Reset filters"
+          aria-label="Reset filters"
+          (click)="ResetFilters()">
+          <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
+        </button>
+        @if (ShowCloseButton) {
+          <button
+            type="button"
+            class="wnb-icon-btn wnb-close-btn"
+            title="Close (Esc)"
+            aria-label="Close Part Gallery"
+            (click)="CloseRequested.emit()">
+            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+          </button>
+        }
+      </div>
+    </header>
+
+    <!-- Search & Filter Strip -->
+    <div class="wnb-controls">
+      <div class="wnb-search-row">
+        <div class="wnb-search-box">
+          <i class="fa-solid fa-magnifying-glass wnb-search-icon" aria-hidden="true"></i>
+          <input
+            #searchInput
+            type="search"
+            class="wnb-search-input"
+            placeholder="Search by name, namespace, or intent..."
+            aria-label="Search parts"
+            [value]="SearchQuery"
+            (input)="OnSearchInput(ReadInputValue($event))" />
+          @if (SearchQuery) {
+            <button
+              type="button"
+              class="wnb-search-clear"
+              aria-label="Clear search"
+              (click)="ClearSearch()">
+              <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+            </button>
+          } @else {
+            <kbd class="wnb-kbd" aria-hidden="true">/</kbd>
+          }
+        </div>
+
+        @if (EnableSemanticSearch) {
+          <button
+            type="button"
+            class="wnb-mode-toggle"
+            [class.is-hybrid]="HybridSearchEnabled"
+            [attr.aria-pressed]="HybridSearchEnabled"
+            data-testid="wnb-hybrid-toggle"
+            title="Toggle between Hybrid (Keyword + Semantic Intent) and Keyword-Only search"
+            (click)="ToggleHybridSearch()">
+            <i [class]="IsSemanticSearching ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-wand-magic-sparkles'" aria-hidden="true"></i>
+            <span>{{ HybridSearchEnabled ? 'Hybrid' : 'Keyword' }}</span>
+          </button>
+        }
+
+        @if (ShowSurfaceFilter) {
+          <select
+            class="wnb-filter-select"
+            aria-label="Filter by surface"
+            data-testid="wnb-surface-filter"
+            [value]="SurfaceFilter"
+            (change)="OnSurfaceFilterChange(ReadInputValue($event))">
+            @for (opt of SurfaceOptions; track opt.Value) {
+              <option [value]="opt.Value" [selected]="SurfaceFilter === opt.Value">{{ opt.Label }}</option>
+            }
+          </select>
+        }
+
+        <select
+          class="wnb-filter-select"
+          aria-label="Filter by execution mode"
+          data-testid="wnb-kind-filter"
+          [value]="KindFilter"
+          (change)="OnKindFilterChange(ReadInputValue($event))">
+          @for (opt of KindOptions; track opt.Value) {
+            <option [value]="opt.Value" [selected]="KindFilter === opt.Value">{{ opt.Label }}</option>
+          }
+        </select>
+
+        <label class="wnb-fold-toggle" title="Fold redundant trailing /Widgets segments in the tree">
+          <input
+            type="checkbox"
+            [checked]="FoldTrailingWidgets"
+            (change)="OnFoldWidgetsChange(ReadCheckboxValue($event))" />
+          <span>Fold <code>/Widgets</code></span>
+        </label>
+      </div>
+
+      <!-- Option B Compact Responsive Fallback (< 640px): Root Pills + Drill-Down Strip -->
+      @if (IsCompactViewport) {
+        <div class="wnb-compact-nav" data-testid="wnb-compact-nav">
+          <div class="wnb-compact-top-row">
+            <div class="wnb-root-pills" role="tablist" aria-label="Namespace groups">
+              <button
+                type="button"
+                role="tab"
+                class="wnb-root-pill"
+                [class.is-active]="ActiveRootKey === AllNodeKey"
+                [attr.aria-selected]="ActiveRootKey === AllNodeKey"
+                [attr.data-node-key]="AllNodeKey"
+                (click)="SelectTreeNode(AllNodeKey)">
+                <i class="fa-solid fa-cubes" aria-hidden="true"></i>
+                <span>All</span>
+                <span class="wnb-pill-count">{{ RootNode.TotalCount }}</span>
+              </button>
+              @for (rootChild of RootNode.Children; track rootChild.Key) {
+                <button
+                  type="button"
+                  role="tab"
+                  class="wnb-root-pill"
+                  [class.is-active]="ActiveRootKey === rootChild.Key"
+                  [attr.aria-selected]="ActiveRootKey === rootChild.Key"
+                  [attr.data-node-key]="rootChild.Key"
+                  [title]="rootChild.Description || rootChild.Label"
+                  (click)="SelectTreeNode(rootChild.Key)">
+                  <i [class]="rootChild.Icon" aria-hidden="true"></i>
+                  <span>{{ rootChild.Label }}</span>
+                  <span class="wnb-pill-count">{{ rootChild.TotalCount }}</span>
+                </button>
+              }
+            </div>
+            <div class="wnb-seg-group" role="group" aria-label="Browse grouping mode">
+              <button
+                type="button"
+                class="wnb-seg-btn"
+                [class.is-active]="GroupBy === 'namespace'"
+                [attr.aria-pressed]="GroupBy === 'namespace'"
+                data-groupby="namespace"
+                (click)="SetGroupBy('namespace')">
+                Namespace
+              </button>
+              <button
+                type="button"
+                class="wnb-seg-btn"
+                [class.is-active]="GroupBy === 'app'"
+                [attr.aria-pressed]="GroupBy === 'app'"
+                data-groupby="app"
+                (click)="SetGroupBy('app')">
+                App
+              </button>
+            </div>
+          </div>
+
+          @if (DrillDownParentNode; as drillParent) {
+            <div class="wnb-drill-strip" role="group" aria-label="Sub-namespace drill-down" data-testid="wnb-drill-strip">
+              <span class="wnb-drill-label">{{ drillParent.Label }} /</span>
+              <button
+                type="button"
+                class="wnb-sub-pill"
+                [class.is-active]="SelectedNodeKey === drillParent.Key"
+                (click)="SelectTreeNode(drillParent.Key)">
+                All ({{ drillParent.TotalCount }})
+              </button>
+              @for (sub of drillParent.Children; track sub.Key) {
+                <button
+                  type="button"
+                  class="wnb-sub-pill"
+                  [class.is-active]="SelectedNodeKey === sub.Key"
+                  [attr.data-node-key]="sub.Key"
+                  (click)="SelectTreeNode(sub.Key)">
+                  <i [class]="sub.Icon" aria-hidden="true"></i>
+                  <span>{{ sub.Label }} ({{ sub.TotalCount }})</span>
+                </button>
+              }
+            </div>
+          }
+        </div>
+      }
+
+      <!-- Hidden Default Sections Restore Strip (used by Home) -->
+      @if (HiddenSections.length > 0) {
+        <div class="wnb-hidden-strip" role="region" aria-label="Hidden default sections">
+          <span class="wnb-hidden-label">Hidden sections:</span>
+          @for (hiddenItem of HiddenSections; track hiddenItem.PlacementId) {
+            <button
+              type="button"
+              class="wnb-restore-chip"
+              [attr.aria-label]="'Restore ' + hiddenItem.Title"
+              (click)="HiddenSectionRestored.emit(hiddenItem.PlacementId)">
+              <i class="fa-solid fa-plus" aria-hidden="true"></i>
+              <span>{{ hiddenItem.Title }}</span>
+            </button>
+          }
+        </div>
+      }
+    </div>
+
+    <!-- Hybrid Semantic Status Banner -->
+    @if (SearchQuery.trim() && EnableSemanticSearch && (UsedRemoteSemantic || IsSemanticSearching)) {
+      <div class="wnb-semantic-bar" data-testid="wnb-semantic-bar">
+        @if (IsSemanticSearching) {
+          <span>
+            <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+            Ranking semantic intent matches...
+          </span>
+        } @else {
+          <span>
+            <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+            Hybrid search matched <strong>{{ VisibleEntries.length }}</strong> parts
+            @if (SemanticHitCount > 0) {
+              ({{ SemanticHitCount }} semantic/hybrid)
+            }
+          </span>
+        }
+      </div>
+    }
+
+    <!-- Main 3-Pane Body (Option A desktop) / 1-Pane Body (Option B compact) -->
+    <div class="wnb-body">
+      <!-- Left Sidebar Tree (Option A desktop >= 640px) -->
+      @if (!IsCompactViewport) {
+        <aside class="wnb-tree-pane" aria-label="Namespace hierarchy" data-testid="wnb-tree-pane">
+          <div class="wnb-tree-hdr">
+            <span class="wnb-tree-hdr-label">Browse by</span>
+            <div class="wnb-seg-group" role="group" aria-label="Browse grouping mode">
+              <button
+                type="button"
+                class="wnb-seg-btn"
+                [class.is-active]="GroupBy === 'namespace'"
+                [attr.aria-pressed]="GroupBy === 'namespace'"
+                data-groupby="namespace"
+                (click)="SetGroupBy('namespace')">
+                Namespace
+              </button>
+              <button
+                type="button"
+                class="wnb-seg-btn"
+                [class.is-active]="GroupBy === 'app'"
+                [attr.aria-pressed]="GroupBy === 'app'"
+                data-groupby="app"
+                (click)="SetGroupBy('app')">
+                App
+              </button>
+            </div>
+          </div>
+
+          <div
+            #treeContainer
+            class="wnb-tree-scroll"
+            role="tree"
+            aria-label="Component namespaces">
+            @for (node of VisibleTreeNodes; track node.Key; let idx = $index) {
+              <div
+                role="treeitem"
+                class="wnb-tree-item"
+                [class.is-selected]="SelectedNodeKey === node.Key"
+                [attr.aria-selected]="SelectedNodeKey === node.Key"
+                [attr.aria-expanded]="node.HasChildren ? IsTreeNodeExpanded(node) : null"
+                [attr.aria-level]="node.Depth + 1"
+                [attr.tabindex]="FocusedTreeKey === node.Key ? 0 : -1"
+                [attr.data-node-key]="node.Key"
+                [title]="node.Description || node.Label"
+                [style.padding-left.px]="8 + node.Depth * 14"
+                (click)="SelectTreeNode(node.Key)"
+                (keydown)="OnTreeKeydown($event, node, idx)">
+                <span
+                  class="wnb-tree-twist"
+                  [class.is-open]="node.HasChildren && IsTreeNodeExpanded(node)"
+                  [class.is-empty]="!node.HasChildren || node.Key === AllNodeKey"
+                  aria-hidden="true"
+                  (click)="ToggleTreeNodeExpand(node.Key, $event)">
+                  <i class="fa-solid fa-chevron-right"></i>
+                </span>
+                <span
+                  class="wnb-tree-icon"
+                  [style.color]="node.Color || null"
+                  aria-hidden="true">
+                  <i [class]="node.Icon"></i>
+                </span>
+                <span class="wnb-tree-label">{{ node.Label }}</span>
+                <span class="wnb-tree-count">{{ node.TotalCount }}</span>
+              </div>
+            }
+          </div>
+        </aside>
+      }
+
+      <!-- Center Results Pane (Breadcrumbs + Card Grid) -->
+      <div class="wnb-results-pane">
+        <div class="wnb-breadcrumb-bar">
+          <nav class="wnb-breadcrumbs" aria-label="Selected namespace path" data-testid="wnb-breadcrumbs">
+            @for (crumb of Breadcrumbs; track crumb.Key; let last = $last; let first = $first) {
+              @if (!first) {
+                <span class="wnb-crumb-sep" aria-hidden="true">/</span>
+              }
+              @if (last) {
+                <span class="wnb-crumb-current" aria-current="page">{{ crumb.Label }}</span>
+              } @else {
+                <button
+                  type="button"
+                  class="wnb-crumb-btn"
+                  [attr.data-crumb-key]="crumb.Key"
+                  (click)="SelectTreeNode(crumb.Key)">
+                  {{ crumb.Label }}
+                </button>
+              }
+            }
+          </nav>
+          <span class="wnb-path-hint">
+            {{ GroupBy === 'namespace' ? 'Grouped by Namespace' : 'Grouped by Application' }}
+          </span>
+        </div>
+
+        <div class="wnb-cards-scroll">
+          @if (Loading && VisibleEntries.length === 0) {
+            <div class="wnb-empty-state">
+              <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+              <span>Loading parts...</span>
+            </div>
+          } @else if (VisibleEntries.length === 0) {
+            <div class="wnb-empty-state">
+              <i class="fa-solid fa-cubes" aria-hidden="true"></i>
+              <div class="wnb-empty-title">No matching parts found</div>
+              <div class="wnb-empty-desc">Try selecting another namespace, switching grouping mode, or clearing your filters.</div>
+            </div>
+          } @else {
+            <div class="wnb-cards-grid">
+              @for (entry of VisibleEntries; track entry.Id) {
+                <article
+                  class="wnb-card"
+                  [class.is-selected]="SelectedEntryId === entry.Id"
+                  [class.is-semantic-hit]="GetMatchMeta(entry)?.MatchType === 'semantic' || GetMatchMeta(entry)?.MatchType === 'hybrid'"
+                  [attr.data-widget-id]="entry.Kind !== 'data-view' ? entry.Id : null"
+                  [attr.data-widget-kind]="entry.Kind !== 'data-view' ? entry.Kind : null"
+                  [attr.data-part-kind]="entry.Kind === 'data-view' ? 'data-view' : null"
+                  [attr.data-part-type]="entry.DataView?.PartTypeName ?? null"
+                  (click)="SelectEntry(entry)">
+                  <div class="wnb-card-top">
+                    <span
+                      class="wnb-card-icon"
+                      [class.kind-compiled]="entry.Kind === 'compiled-angular'"
+                      [class.kind-runtime]="entry.Kind === 'runtime-spec'"
+                      [class.kind-builtin]="entry.Kind === 'data-view'"
+                      aria-hidden="true">
+                      <i [class]="entry.Icon"></i>
+                    </span>
+                    <div class="wnb-card-title-block">
+                      <div class="wnb-card-title">{{ entry.Title }}</div>
+                      <div class="wnb-card-ns" [title]="entry.Namespace || entry.ApplicationName || 'Custom'">
+                        {{ entry.Namespace || (entry.Kind === 'data-view' ? 'Data & Views' : (entry.ApplicationName || 'Custom')) }}
+                      </div>
+                    </div>
+                  </div>
+
+                  @if (entry.Description) {
+                    <p class="wnb-card-desc">{{ entry.Description }}</p>
+                  }
+
+                  <div class="wnb-card-meta">
+                    @if (GetMatchMeta(entry); as meta) {
+                      @if (meta.MatchType === 'semantic' || meta.MatchType === 'hybrid') {
+                        <span class="wnb-chip wnb-chip--semantic">
+                          <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                          {{ meta.MatchType === 'hybrid' ? 'Hybrid' : 'Semantic' }}
+                        </span>
+                      } @else {
+                        <span class="wnb-chip wnb-chip--outline">Exact</span>
+                      }
+                    }
+                    <span
+                      class="wnb-chip"
+                      [class.wnb-chip--compiled]="entry.Kind === 'compiled-angular'"
+                      [class.wnb-chip--runtime]="entry.Kind === 'runtime-spec'"
+                      [class.wnb-chip--builtin]="entry.Kind === 'data-view'">
+                      {{ GetKindLabel(entry.Kind) }}
+                    </span>
+                    @if (entry.ApplicationName) {
+                      <span class="wnb-chip wnb-chip--outline">{{ entry.ApplicationName }}</span>
+                    } @else if (entry.Kind !== 'data-view') {
+                      <span class="wnb-chip wnb-chip--outline">Custom</span>
+                    }
+                    @if (entry.Category) {
+                      <span class="wnb-chip">{{ entry.Category }}</span>
+                    }
+                  </div>
+
+                  <div class="wnb-card-foot">
+                    <span class="wnb-card-span">{{ entry.DefaultColSpan }}×{{ entry.DefaultRowSpan }}</span>
+                    @if (IsEntryAdded(entry)) {
+                      <button
+                        type="button"
+                        mjButton
+                        Variant="outline"
+                        Size="sm"
+                        class="wnb-action-btn wnb-added-btn"
+                        [attr.aria-label]="AllowRemoveAdded ? ('Remove ' + entry.Title) : ('Add another ' + entry.Title)"
+                        [title]="AllowRemoveAdded ? 'Click to remove' : 'Already added — click to add another instance'"
+                        (click)="OnPrimaryActionClick(entry, $event)">
+                        <i class="fa-solid fa-check" aria-hidden="true"></i>
+                        <span>Added</span>
+                      </button>
+                    } @else {
+                      <button
+                        type="button"
+                        mjButton
+                        Variant="primary"
+                        Size="sm"
+                        class="wnb-action-btn wnb-add-btn"
+                        [attr.aria-label]="'Add ' + entry.Title"
+                        (click)="OnPrimaryActionClick(entry, $event)">
+                        <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                        <span>Add</span>
+                      </button>
+                    }
+                  </div>
+                </article>
+              }
+            </div>
+          }
+        </div>
+      </div>
+
+      <!-- Right Preview / Inspector Pane (Option A desktop) -->
+      @if (ShowInspector && !IsCompactViewport) {
+        <aside class="wnb-inspector-pane" aria-label="Selected widget details" data-testid="wnb-inspector-pane">
+          @if (SelectedEntry; as selected) {
+            <div class="wnb-insp-hdr">
+              <span
+                class="wnb-card-icon"
+                [class.kind-compiled]="selected.Kind === 'compiled-angular'"
+                [class.kind-runtime]="selected.Kind === 'runtime-spec'"
+                [class.kind-builtin]="selected.Kind === 'data-view'"
+                aria-hidden="true">
+                <i [class]="selected.Icon"></i>
+              </span>
+              <div class="wnb-insp-title-wrap">
+                <h4 class="wnb-insp-title">{{ selected.Title }}</h4>
+                <div class="wnb-insp-name">{{ selected.Name }}</div>
+              </div>
+            </div>
+
+            <p class="wnb-insp-desc">{{ selected.Description || 'No description provided.' }}</p>
+
+            <dl class="wnb-insp-kv">
+              <dt>Namespace</dt>
+              <dd class="wnb-mono">{{ selected.Namespace || '(none)' }}</dd>
+
+              <dt>Kind</dt>
+              <dd>
+                <span
+                  class="wnb-chip"
+                  [class.wnb-chip--compiled]="selected.Kind === 'compiled-angular'"
+                  [class.wnb-chip--runtime]="selected.Kind === 'runtime-spec'"
+                  [class.wnb-chip--builtin]="selected.Kind === 'data-view'">
+                  {{ GetKindLabel(selected.Kind) }}
+                </span>
+              </dd>
+
+              <dt>Application</dt>
+              <dd>{{ selected.ApplicationName || 'Custom' }}</dd>
+
+              @if (selected.Category) {
+                <dt>Category</dt>
+                <dd>{{ selected.Category }}</dd>
+              }
+
+              <dt>Surfaces</dt>
+              <dd class="wnb-insp-surfaces">
+                @for (surface of selected.SupportedSurfaces; track surface) {
+                  <span class="wnb-chip wnb-chip--outline">{{ surface }}</span>
+                }
+              </dd>
+            </dl>
+
+            <div class="wnb-insp-footprint">
+              <div class="wnb-insp-footprint-label">
+                Default footprint: {{ selected.DefaultColSpan }} / 12 cols × {{ selected.DefaultRowSpan }} rows
+              </div>
+              <div class="wnb-span-bar" aria-hidden="true">
+                @for (slot of GridPreviewSlots; track slot) {
+                  <span class="wnb-span-cell" [class.is-on]="slot <= selected.DefaultColSpan"></span>
+                }
+              </div>
+            </div>
+
+            <div class="wnb-insp-footer">
+              @if (IsEntryAdded(selected)) {
+                <button
+                  type="button"
+                  mjButton
+                  Variant="outline"
+                  Size="sm"
+                  class="wnb-insp-cta wnb-added-btn"
+                  (click)="OnPrimaryActionClick(selected, $event)">
+                  <i class="fa-solid fa-check" aria-hidden="true"></i>
+                  <span>{{ AllowRemoveAdded ? 'Remove from Dashboard' : 'Added — Add Another' }}</span>
+                </button>
+              } @else {
+                <button
+                  type="button"
+                  mjButton
+                  Variant="primary"
+                  Size="sm"
+                  class="wnb-insp-cta"
+                  (click)="OnPrimaryActionClick(selected, $event)">
+                  <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                  <span>Add Part to Dashboard</span>
+                </button>
+              }
+            </div>
+          } @else {
+            <div class="wnb-insp-empty">
+              Select any part to inspect its namespace, application, surfaces, and grid footprint.
+            </div>
+          }
+        </aside>
+      }
+    </div>
+  </section>
+} @else {
+  <!-- Dashboard Studio Left-Rail Palette Mode -->
+  <aside class="wnb-palette" aria-label="Parts palette" data-testid="wnb-palette">
+    <div class="wnb-palette-hdr">
+      <div class="wnb-palette-title-row">
+        <span class="wnb-palette-title">
+          <i class="fa-solid fa-cubes" aria-hidden="true"></i>
+          <span>{{ Title }}</span>
+        </span>
+        <div class="wnb-palette-hdr-right">
+          @if (EnableSemanticSearch) {
+            <button
+              type="button"
+              class="wnb-palette-hybrid-pill"
+              [class.is-hybrid]="HybridSearchEnabled"
+              [attr.aria-pressed]="HybridSearchEnabled"
+              title="Toggle Hybrid Semantic Search"
+              (click)="ToggleHybridSearch()">
+              <i [class]="IsSemanticSearching ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-wand-magic-sparkles'" aria-hidden="true"></i>
+              <span>{{ HybridSearchEnabled ? 'Hybrid' : 'Exact' }}</span>
+            </button>
+          }
+          <button
+            type="button"
+            class="wnb-icon-btn wnb-palette-collapse-btn"
+            title="Collapse parts palette"
+            aria-label="Collapse parts palette"
+            (click)="CollapsePaletteRequested.emit()">
+            <i class="fa-solid fa-angles-left" aria-hidden="true"></i>
+          </button>
+        </div>
+      </div>
+
+      <div class="wnb-search-box wnb-search-box--compact">
+        <i class="fa-solid fa-magnifying-glass wnb-search-icon" aria-hidden="true"></i>
+        <input
+          #searchInput
+          type="search"
+          class="wnb-search-input"
+          placeholder="Filter or describe a widget..."
+          aria-label="Filter parts palette"
+          [value]="SearchQuery"
+          (input)="OnSearchInput(ReadInputValue($event))" />
+        @if (SearchQuery) {
+          <button
+            type="button"
+            class="wnb-search-clear"
+            aria-label="Clear palette search"
+            (click)="ClearSearch()">
+            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+          </button>
+        }
+      </div>
+
+      <div class="wnb-palette-toolbar">
+        <div class="wnb-seg-group" role="group" aria-label="Palette grouping mode">
+          <button
+            type="button"
+            class="wnb-seg-btn"
+            [class.is-active]="GroupBy === 'namespace'"
+            [attr.aria-pressed]="GroupBy === 'namespace'"
+            data-groupby="namespace"
+            (click)="SetGroupBy('namespace')">
+            Namespace
+          </button>
+          <button
+            type="button"
+            class="wnb-seg-btn"
+            [class.is-active]="GroupBy === 'app'"
+            [attr.aria-pressed]="GroupBy === 'app'"
+            data-groupby="app"
+            (click)="SetGroupBy('app')">
+            App
+          </button>
+        </div>
+        <button
+          type="button"
+          class="wnb-palette-expand-btn"
+          (click)="TogglePaletteExpandAll()">
+          {{ PaletteExpandAll ? 'Collapse' : 'Expand all' }}
+        </button>
+      </div>
+    </div>
+
+    <div class="wnb-palette-scroll">
+      @if (Loading && VisibleEntries.length === 0) {
+        <div class="wnb-empty-state wnb-empty-state--compact">
+          <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+          <span>Loading parts...</span>
+        </div>
+      } @else {
+        <!-- Pinned & Recent Section -->
+        @if (!SearchQuery.trim() && PinnedAndRecentEntries.length > 0) {
+          <div class="wnb-palette-section" data-testid="wnb-palette-pinned-recent">
+            <div class="wnb-palette-section-hdr">
+              <i class="fa-solid fa-star" aria-hidden="true"></i>
+              <span>Pinned &amp; Recent</span>
+            </div>
+            <div class="wnb-palette-leaves">
+              @for (entry of PinnedAndRecentEntries; track entry.Id) {
+                <div
+                  class="wnb-palette-leaf"
+                  [attr.draggable]="EnableDrag && entry.Kind !== 'data-view' ? 'true' : null"
+                  [attr.data-widget-id]="entry.Kind !== 'data-view' ? entry.Id : null"
+                  [attr.data-part-type]="entry.DataView?.PartTypeName ?? null"
+                  (dragstart)="OnPaletteLeafDragStart($event, entry)">
+                  @if (EnableDrag && entry.Kind !== 'data-view') {
+                    <span class="wnb-drag-grip" aria-hidden="true"><i class="fa-solid fa-grip-vertical"></i></span>
+                  }
+                  <div class="wnb-leaf-info">
+                    <div class="wnb-leaf-title">{{ entry.Title }}</div>
+                    <div class="wnb-leaf-meta">{{ GetKindLabel(entry.Kind) }} · {{ entry.DefaultColSpan }}c</div>
+                  </div>
+                  <button
+                    type="button"
+                    class="wnb-leaf-pin"
+                    [class.is-pinned]="IsEntryPinned(entry)"
+                    [title]="IsEntryPinned(entry) ? 'Unpin' : 'Pin to top'"
+                    [attr.aria-label]="(IsEntryPinned(entry) ? 'Unpin ' : 'Pin ') + entry.Title"
+                    (click)="TogglePinEntry(entry, $event)">
+                    <i [class]="IsEntryPinned(entry) ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i>
+                  </button>
+                  <button
+                    type="button"
+                    class="wnb-leaf-add"
+                    [attr.aria-label]="'Add ' + entry.Title"
+                    [title]="'Add ' + entry.Title"
+                    (click)="OnPrimaryActionClick(entry, $event)">
+                    <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                  </button>
+                </div>
+              }
+            </div>
+          </div>
+        }
+
+        <div class="wnb-palette-section-hdr wnb-palette-section-hdr--tree">
+          <span>{{ GroupBy === 'namespace' ? 'Namespaces' : 'Applications' }} ({{ RootNode.TotalCount }})</span>
+        </div>
+
+        @if (RootNode.TotalCount === 0) {
+          <div class="wnb-empty-state wnb-empty-state--compact">No matching parts.</div>
+        } @else {
+          <div #treeContainer role="tree" aria-label="Parts palette tree">
+            @for (node of VisibleTreeNodes; track node.Key; let idx = $index) {
+              @if (node.Key !== AllNodeKey) {
+                <div
+                  role="treeitem"
+                  class="wnb-palette-branch"
+                  [attr.aria-expanded]="IsTreeNodeExpanded(node)"
+                  [attr.aria-level]="node.Depth"
+                  [attr.tabindex]="FocusedTreeKey === node.Key ? 0 : -1"
+                  [attr.data-node-key]="node.Key"
+                  [title]="node.Description || node.Label"
+                  [style.padding-left.px]="(node.Depth - 1) * 12"
+                  (click)="ToggleTreeNodeExpand(node.Key)"
+                  (keydown)="OnTreeKeydown($event, node, idx)">
+                  <span class="wnb-tree-twist" [class.is-open]="IsTreeNodeExpanded(node)" aria-hidden="true">
+                    <i class="fa-solid fa-chevron-right"></i>
+                  </span>
+                  <span class="wnb-tree-icon" [style.color]="node.Color || null" aria-hidden="true">
+                    <i [class]="node.Icon"></i>
+                  </span>
+                  <span class="wnb-tree-label">{{ node.Label }}</span>
+                  <span class="wnb-tree-count">{{ node.TotalCount }}</span>
+                </div>
+
+                @if (IsTreeNodeExpanded(node) && node.DirectItems.length > 0) {
+                  <div class="wnb-palette-leaves wnb-palette-leaves--nested" [style.padding-left.px]="14 + (node.Depth - 1) * 12">
+                    @for (entry of node.DirectItems; track entry.Id) {
+                      <div
+                        class="wnb-palette-leaf"
+                        [attr.draggable]="EnableDrag && entry.Kind !== 'data-view' ? 'true' : null"
+                        [attr.data-widget-id]="entry.Kind !== 'data-view' ? entry.Id : null"
+                        [attr.data-part-type]="entry.DataView?.PartTypeName ?? null"
+                        [title]="EnableDrag && entry.Kind !== 'data-view' ? ('Drag onto canvas or click + to add ' + entry.Title) : ('Click + to add ' + entry.Title)"
+                        (dragstart)="OnPaletteLeafDragStart($event, entry)">
+                        @if (EnableDrag && entry.Kind !== 'data-view') {
+                          <span class="wnb-drag-grip" aria-hidden="true"><i class="fa-solid fa-grip-vertical"></i></span>
+                        }
+                        <div class="wnb-leaf-info">
+                          <div class="wnb-leaf-title">{{ entry.Title }}</div>
+                          <div class="wnb-leaf-meta">
+                            <span>{{ GetKindLabel(entry.Kind) }}</span>
+                            <span>·</span>
+                            <span>{{ entry.DefaultColSpan }}c</span>
+                            @if (GetMatchMeta(entry); as meta) {
+                              @if (meta.MatchType === 'semantic' || meta.MatchType === 'hybrid') {
+                                <span class="wnb-chip wnb-chip--semantic wnb-chip--xs">{{ meta.MatchType === 'hybrid' ? 'Hybrid' : 'Semantic' }}</span>
+                              }
+                            }
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          class="wnb-leaf-pin"
+                          [class.is-pinned]="IsEntryPinned(entry)"
+                          [title]="IsEntryPinned(entry) ? 'Unpin' : 'Pin to top'"
+                          [attr.aria-label]="(IsEntryPinned(entry) ? 'Unpin ' : 'Pin ') + entry.Title"
+                          (click)="TogglePinEntry(entry, $event)">
+                          <i [class]="IsEntryPinned(entry) ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i>
+                        </button>
+                        <button
+                          type="button"
+                          class="wnb-leaf-add"
+                          [attr.aria-label]="'Add ' + entry.Title"
+                          [title]="'Add ' + entry.Title"
+                          (click)="OnPrimaryActionClick(entry, $event)">
+                          <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                        </button>
+                      </div>
+                    }
+                  </div>
+                }
+              }
+            }
+          </div>
+        }
+      }
+    </div>
+  </aside>
+}

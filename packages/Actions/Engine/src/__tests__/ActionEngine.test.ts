@@ -114,6 +114,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => ({
         typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase(),
     NormalizeUUID: (value: unknown): string =>
         typeof value === 'string' ? value.toLowerCase() : String(value),
+    IsValidUUID: (id: string) => /^[0-9a-f-]{36}$/i.test(id),
     // Minimal BaseSingleton — transitive dep from @memberjunction/action-runtime
     // which is pulled in as part of the ActionEngine module graph even though
     // the existing tests don't exercise Runtime actions directly.
@@ -228,10 +229,11 @@ vi.mock('@memberjunction/actions-base', async (importOriginal) => {
 // Now import the modules under test
 // ============================================================================
 import { ACTION_PREVENTED_BY_FILTER_MESSAGE, ActionEngineServer, ENGINE_RESULT_CODES } from '../generic/ActionEngine';
+import { GetCurrentObjectiveProgressPolicy, RegisterObjectiveProgressAction, RunWithObjectiveProgressPolicy, RunWithObjectiveProgressGuard } from '../generic/ObjectiveProgressPolicy';
 import { BaseAction } from '../generic/BaseAction';
 import { Metadata, LogError, LogErrorEx, type UserInfo } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
-import { ActionEngineBase, type RunActionParams } from '@memberjunction/actions-base';
+import { ActionEngineBase, RunActionParams } from '@memberjunction/actions-base';
 
 // ============================================================================
 // Create a concrete subclass of BaseAction for testing
@@ -1625,5 +1627,164 @@ describe('ActionEngineServer.Config system-user preservation', () => {
             (base as { ContextUser: UserInfo }).ContextUser = origBaseUser;
             engine.ContextUser = origEngineUser;
         }
+    });
+});
+
+
+describe('class action objective progress', () => {
+    const hour = 60 * 60 * 1000;
+    class Probe extends BaseAction {
+        public Finish!: () => void;
+        public Pin!: (duration: number) => void;
+        public Fail!: (error: Error) => void;
+        public Report(params: RunActionParams, key: string) {
+            return this.ReportObjectiveProgress(params, key);
+        }
+        protected async InternalRunAction() {
+            void new Promise<number>(resolve => { this.Pin = resolve; }).then(async duration => {
+                await RunWithObjectiveProgressPolicy({ InactivityTimeoutMs: duration }, async () => {});
+                await RunWithObjectiveProgressPolicy({ InactivityTimeoutMs: duration * 2 }, async () => {});
+            });
+            await new Promise<void>((resolve, reject) => {
+                this.Finish = resolve;
+                this.Fail = reject;
+            });
+            return { Success: true, ResultCode: 'SUCCESS', Message: 'finished' };
+        }
+    }
+    class Harness extends ActionEngineServer {
+        public readonly action = new Probe();
+        public Start(params: RunActionParams) { return this.RunActionWithTimeout(params); }
+        protected override GetOrCreateActionInstance() { return this.action; }
+        protected override async InternalRunAction(params: RunActionParams) {
+            const result = await this.RunClassBasedAction(params);
+            return { ...result, RunParams: params, Params: params.Params, LogEntry: null };
+        }
+    }
+    const id = '7e84ba35-4793-418b-93f2-b65064358596';
+    const ordinary = '7e84ba35-4793-418b-93f2-b65064358597';
+    function launch(duration: number | null = null, signal?: AbortSignal, actionID = id, type = 'Custom') {
+        const engine = new Harness();
+        const params = Object.assign(new RunActionParams(), {
+            Action: { ID: actionID, Type: type, Name: 'Probe', MaxExecutionTimeMS: duration },
+            AbortSignal: signal, SkipActionLog: true, Params: []
+        });
+        const result = engine.Start(params);
+        return { result, params, action: engine.action };
+    }
+
+    beforeEach(() => {
+        vi.useFakeTimers();
+        RegisterObjectiveProgressAction(id, { InactivityTimeoutMs: 2 * hour });
+    });
+    afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+    it('keeps the default two-hour limit without proof', async () => {
+        const { action, params, result } = launch(null, undefined, ordinary);
+        expect(action.Report(params, 'unauthorized')).toBe(false);
+        await vi.advanceTimersByTimeAsync(2 * hour);
+        expect((await result).ResultCode).toBe(ENGINE_RESULT_CODES.Timeout);
+    });
+    it('refuses a runtime action and isolates policy overrides across scopes', async () => {
+        const runtime = launch(null, undefined, id, 'Runtime');
+        expect(runtime.action.Report(runtime.params, 'untrusted')).toBe(false);
+        const scoped = RunWithObjectiveProgressPolicy({ InactivityTimeoutMs: 4 * hour }, async () => launch().result);
+        await vi.advanceTimersByTimeAsync(2 * hour);
+        expect((await runtime.result).Message).toContain('default action timeout');
+        await vi.advanceTimersByTimeAsync(2 * hour);
+        expect((await scoped).Message).toContain('inactivity window (' + (4 * hour) + 'ms)');
+    });
+    it('renews a suspended outer run only on new proof and expires on a hung action', async () => {
+        const outer = new AbortController();
+        await RunWithObjectiveProgressGuard({ InactivityTimeoutMs: hour }, outer, async () => {
+            const a = launch(null, outer.signal);
+            await vi.advanceTimersByTimeAsync(hour / 2);
+            expect(a.action.Report(a.params, 'receipt')).toBe(true);
+            a.action.Finish();
+            await a.result;
+            const b = launch(null, outer.signal);
+            await vi.advanceTimersByTimeAsync(hour / 2);
+            expect(outer.signal.aborted).toBe(false);
+            expect(b.action.Report(b.params, 'receipt')).toBe(true);
+            await vi.advanceTimersByTimeAsync(hour / 2);
+            expect(outer.signal.aborted).toBe(true);
+            expect((await b.result).ResultCode).toBe(ENGINE_RESULT_CODES.Aborted);
+            b.action.Finish();
+            expect(b.action.Report(b.params, 'ignored')).toBe(false);
+        });
+        expect(vi.getTimerCount()).toBe(0);
+    });
+    it('binds the durable worker policy once without resetting the original start time', async () => {
+        const a = launch();
+        await vi.advanceTimersByTimeAsync(hour);
+        a.action.Pin(3 * hour);
+        await vi.advanceTimersByTimeAsync(2 * hour);
+        expect((await a.result).Message).toContain('inactivity window (' + (3 * hour) + 'ms)');
+    });
+    it('revokes the scope for detached callbacks on return', async () => {
+        let observed: number | undefined = 1;
+        await RunWithObjectiveProgressPolicy({ InactivityTimeoutMs: hour }, async () => {
+            setTimeout(() => { observed = GetCurrentObjectiveProgressPolicy()?.InactivityTimeoutMs; }, 10);
+        });
+        await vi.advanceTimersByTimeAsync(10);
+        expect(observed).toBeUndefined();
+    });
+    it('renews past 72 hours on distinct completed work, then cleans up', async () => {
+        const { action, params, result } = launch();
+        for (let i = 0; i < 74; i++) {
+            await vi.advanceTimersByTimeAsync(hour);
+            expect(action.Report(params, 'slice-' + i)).toBe(true);
+        }
+        action.Finish();
+        expect((await result).Success).toBe(true);
+        expect(action.Report(params, 'after')).toBe(false);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+    it('rejects duplicate, blank and cross-invocation reports', async () => {
+        const a = launch();
+        const b = launch();
+        await vi.advanceTimersByTimeAsync(hour);
+        expect(a.action.Report(b.params, 'receipt')).toBe(false);
+        expect(a.action.Report(a.params, 'receipt')).toBe(true);
+        await vi.advanceTimersByTimeAsync(hour);
+        expect((await b.result).ResultCode).toBe(ENGINE_RESULT_CODES.Timeout);
+        expect(b.action.Report(b.params, 'late')).toBe(false);
+        expect(a.action.Report(a.params, ' receipt ')).toBe(false);
+        expect(a.action.Report(a.params, '  ')).toBe(false);
+        await vi.advanceTimersByTimeAsync(hour);
+        expect((await a.result).ResultCode).toBe(ENGINE_RESULT_CODES.Timeout);
+    });
+    it('declines a late report before the delayed event loop has fired the timer', async () => {
+        const { action, params, result } = launch();
+        vi.spyOn(performance, 'now').mockReturnValue(3 * hour);
+        expect(action.Report(params, 'late')).toBe(false);
+        await vi.advanceTimersByTimeAsync(2 * hour);
+        expect((await result).ResultCode).toBe(ENGINE_RESULT_CODES.Timeout);
+    });
+    it('never extends explicit deadlines even when equal to the default', async () => {
+        const { action, params, result } = launch(2 * hour);
+        await vi.advanceTimersByTimeAsync(hour);
+        expect(action.Report(params, 'receipt')).toBe(false);
+        await vi.advanceTimersByTimeAsync(hour);
+        expect((await result).ResultCode).toBe(ENGINE_RESULT_CODES.Timeout);
+    });
+    it('respects cancellation before dispatch and mid-run and restores the caller signal', async () => {
+        const upstream = new AbortController();
+        const a = launch(null, upstream.signal);
+        upstream.abort('cancelled');
+        expect(a.action.Report(a.params, 'late')).toBe(false);
+        expect((await a.result).ResultCode).toBe(ENGINE_RESULT_CODES.Aborted);
+        expect(a.params.AbortSignal).toBe(upstream.signal);
+        const b = launch(null, upstream.signal);
+        expect((await b.result).ResultCode).toBe(ENGINE_RESULT_CODES.Aborted);
+        expect(b.action.Finish).toBeUndefined();
+        expect(vi.getTimerCount()).toBe(0);
+    });
+    it('cleans up on an exception', async () => {
+        const { action, params, result } = launch();
+        action.Fail(new Error('stop'));
+        await expect(result).rejects.toThrow('stop');
+        expect(action.Report(params, 'late')).toBe(false);
+        expect(vi.getTimerCount()).toBe(0);
     });
 });

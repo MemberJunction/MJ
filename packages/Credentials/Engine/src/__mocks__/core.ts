@@ -150,3 +150,26 @@ export type EntityInfo = {
 // ---- Logging ----
 export const LogError = vi.fn();
 export const LogStatus = vi.fn();
+
+// ---- System identity and usage stamps ----
+// Stand-ins for a process with no system user. credential-engine.usage-stamps.test.ts replaces both
+// with the real MJCore implementations, because there they are the behavior under test.
+export class WellKnownUserSource {
+    public static readonly Instance = new WellKnownUserSource();
+    public async GetSystemUserOr<T>(_provider: unknown, caller: T): Promise<T> {
+        return caller;
+    }
+}
+
+export async function StampRecordAsSystem(_request: unknown): Promise<string> {
+    return 'Stamped';
+}
+
+export const EntityPermissionType = { Read: 'Read', Create: 'Create', Update: 'Update', Delete: 'Delete' } as const;
+
+export class CompositeKey {
+    constructor(public readonly ID: string) {}
+    public static FromID(id: string): CompositeKey {
+        return new CompositeKey(id);
+    }
+}

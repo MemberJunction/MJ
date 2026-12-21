@@ -8,6 +8,7 @@ import { mergeConfigs, parseBooleanEnv } from '@memberjunction/config';
 import { TelemetryEnabledDefault } from './telemetryConfigUnits.js';
 import { RealtimeEnabledDefault } from './realtimeConfigUnits.js';
 import { EngagementBeaconSchema } from './engagementBeaconConfigUnits.js';
+import { ClientVersionPolicyConfigSchema } from './clientVersionPolicyConfigUnits.js';
 import { ZodBooleanWithTransforms as zodBooleanWithTransforms } from './zodConfigBoolean.js';
 import { ArtifactGuestSharingEnabledDefault } from './magicLinkConfigUnits.js';
 import { ResolveServerRole, type ServerRole } from './serverRoleConfigUnits.js';
@@ -241,6 +242,7 @@ const componentRegistrySchema = z.object({
 const notificationsSchema = z.object({
   emailProvider: z.string().optional(),
   smsProvider: z.string().optional(),
+  pushProvider: z.string().optional(),
 }).passthrough();
 
 const scheduledJobsSchema = z.object({
@@ -256,6 +258,12 @@ const scheduledJobsSchema = z.object({
    * wake, so this bounds how late such a change applies. Minimum 1.
    */
   routineIndexRefreshMinutes: z.number().min(1).optional().default(60),
+  /**
+   * How long a due job whose driver class this server does not have is left alone before one failed
+   * run and one notification record it (#7922). Must outlast the gap between a deployment's database
+   * step and its new server code going live. Minimum 1.
+   */
+  missingDriverGraceMinutes: z.number().min(1).optional().default(360),
 });
 
 /**
@@ -1275,6 +1283,8 @@ const limitsResourceGuardsSchema = z.object({
   MaxReinvokeDepth: z.number().int().positive().optional(),
   maxProviderRaiseAttempts: z.number().int().positive().optional(),
   MaxProviderRaiseAttempts: z.number().int().positive().optional(),
+  maxHumanRequestRaiseAttempts: z.number().int().positive().optional(),
+  MaxHumanRequestRaiseAttempts: z.number().int().positive().optional(),
   clientToolTimeoutMs: z.number().int().positive().optional(),
   ClientToolTimeoutMs: z.number().int().positive().optional(),
   pipelineDeadlineMs: z.number().int().positive().optional(),
@@ -1375,6 +1385,7 @@ const configInfoSchema = z.object({
   telephony: telephonySchema.optional().default({}),
   realtime: realtimeSchema.optional().default({}),
   engagementBeacon: EngagementBeaconSchema.optional().default({}),
+  clientVersionPolicy: ClientVersionPolicyConfigSchema.optional().default({}),
   databaseSettings: databaseSettingsInfoSchema,
   viewingSystem: viewingSystemInfoSchema.optional(),
   restApiOptions: restApiOptionsSchema.optional().default({}),
@@ -1641,7 +1652,8 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
     maxConcurrentJobs: 5,
     defaultLockTimeout: 600000,
     staleLockCleanupInterval: 300000,
-    routineIndexRefreshMinutes: 60
+    routineIndexRefreshMinutes: 60,
+    missingDriverGraceMinutes: 360
   },
 
   // Event-loop stall monitor defaults (MJ #5510) — on; warns on a >=1s stall, 5s sampling window

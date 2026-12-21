@@ -29,7 +29,7 @@ import { CreateJWTIssuer, type JWTIssuer } from './JWTIssuer.js';
 import { LoadMJServerModule } from './TokenValidator.js';
 import { AuthProviderFactory } from '@memberjunction/auth-providers';
 import { LoadActiveScopes, GetDefaultScopes } from './ScopeService.js';
-import { RenderConsentPage, RenderConsentDeniedPage } from './ConsentPage.js';
+import { RenderConsentPageAsync, RenderConsentDeniedPage } from './ConsentPage.js';
 import { RenderLoginPage, RenderErrorPage } from './LoginPage.js';
 import type { APIScopeInfo } from './types.js';
 import type {
@@ -1182,7 +1182,7 @@ async function handleGetConsentEndpoint(
   // Render the consent page. Show the name the client registered, never the client ID: a signed
   // client ID is a long opaque string. RenderConsentPage escapes the name.
   const registeredName = clientRegistry.GetClient(consentRequest.clientId)?.clientName;
-  const html = RenderConsentPage(consentRequest, registeredName || 'An application');
+  const html = await RenderConsentPageAsync(consentRequest, registeredName || 'An application');
   res.type('html').send(html);
 }
 

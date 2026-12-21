@@ -2825,9 +2825,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                                 autoNumberTxCommitted = true;
                             }
                         } else {
-                            if (bNewRecord)
+                            if (bNewRecord) {
+                                entityResult.CreatedRowNotReturned = true;
                                 throw new Error(`SQL Error: Error creating new record, no rows returned from SQL: ${sqlDetails.literalSQL ?? sqlDetails.fullSQL}`);
-                            else
+                            } else
                                 throw new Error(`SQL Error: Error updating record, no MATCHING rows found within the database: ${sqlDetails.literalSQL ?? sqlDetails.fullSQL}`);
                         }
                     } catch (innerErr) {

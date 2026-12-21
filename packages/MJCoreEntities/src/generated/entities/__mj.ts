@@ -535,6 +535,7 @@ import type {
   MJUserNotificationPreferenceEntityType,
   MJUserNotificationTypeEntityType,
   MJUserNotificationEntityType,
+  MJUserPushDeviceEntityType,
   MJUserRecordLogEntityType,
   MJUserRoleEntityType,
   MJUserRoutineRecipientEntityType,
@@ -12630,6 +12631,19 @@ each time the agent processes a prompt step.
     }
 
     /**
+    * * Field Name: TotalThinkingTokensUsed
+    * * Display Name: Total Thinking Tokens Used
+    * * SQL Data Type: int
+    * * Description: Total thinking/reasoning tokens used across this agent run, summed from child prompt runs' TokensThinkingRollup and sub-agent runs' TotalThinkingTokensUsed. Subset of TotalCompletionTokensUsed — NOT added on top of TotalCompletionTokensUsed or TotalTokensUsed, and cost is unchanged. NULL if no child run reported thinking tokens separately.
+    */
+    get TotalThinkingTokensUsed(): number | null {
+        return this.Get('TotalThinkingTokensUsed');
+    }
+    set TotalThinkingTokensUsed(value: number | null) {
+        this.Set('TotalThinkingTokensUsed', value);
+    }
+
+    /**
     * * Field Name: Agent
     * * Display Name: Agent Name
     * * SQL Data Type: nvarchar(255)
@@ -24181,6 +24195,18 @@ export interface MJAIModelTypeEntity_RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: MJAIModelTypeEntity_RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: MJAIModelTypeEntity_RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: MJAIModelTypeEntity_RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
@@ -24978,6 +25004,18 @@ export interface MJAIModelVendorEntity_RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: MJAIModelVendorEntity_RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: MJAIModelVendorEntity_RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: MJAIModelVendorEntity_RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
@@ -25967,6 +26005,18 @@ export interface MJAIModelEntity_RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: MJAIModelEntity_RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: MJAIModelEntity_RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: MJAIModelEntity_RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
@@ -27682,6 +27732,18 @@ export interface MJAIPromptModelEntity_RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: MJAIPromptModelEntity_RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: MJAIPromptModelEntity_RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: MJAIPromptModelEntity_RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
@@ -30030,6 +30092,32 @@ export class MJAIPromptRunEntity extends BaseEntity<MJAIPromptRunEntityType> {
     }
 
     /**
+    * * Field Name: TokensThinking
+    * * Display Name: Tokens Thinking
+    * * SQL Data Type: int
+    * * Description: Number of completion tokens spent on internal thinking/reasoning for this prompt run, as reported by the AI provider (e.g. Gemini/Vertex thoughtsTokenCount, OpenAI/compatible reasoning_tokens, Anthropic/Bedrock usage.output_tokens_details.thinking_tokens). Subset of TokensCompletion — NOT added on top of TokensCompletion or TokensUsed, and cost is unchanged. NULL if the provider did not report thinking tokens separately.
+    */
+    get TokensThinking(): number | null {
+        return this.Get('TokensThinking');
+    }
+    set TokensThinking(value: number | null) {
+        this.Set('TokensThinking', value);
+    }
+
+    /**
+    * * Field Name: TokensThinkingRollup
+    * * Display Name: Tokens Thinking Rollup
+    * * SQL Data Type: int
+    * * Description: Rollup of TokensThinking across this prompt run and all of its descendant prompt runs (e.g. individual attempts behind a parallel / multi-attempt / failover consolidation). For a leaf run this equals TokensThinking. Subset of TokensCompletionRollup. NULL if no run in the subtree reported thinking tokens separately.
+    */
+    get TokensThinkingRollup(): number | null {
+        return this.Get('TokensThinkingRollup');
+    }
+    set TokensThinkingRollup(value: number | null) {
+        this.Set('TokensThinkingRollup', value);
+    }
+
+    /**
     * * Field Name: Prompt
     * * Display Name: Prompt
     * * SQL Data Type: nvarchar(255)
@@ -30618,6 +30706,18 @@ export interface MJAIPromptEntity_RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: MJAIPromptEntity_RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: MJAIPromptEntity_RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: MJAIPromptEntity_RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
@@ -34240,6 +34340,18 @@ export interface MJAIVendorEntity_RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: MJAIVendorEntity_RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: MJAIVendorEntity_RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: MJAIVendorEntity_RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
@@ -40289,6 +40401,8 @@ export interface MJApplicationEntity_IDefaultNavItem {
     DriverClass?: string | null;
     /** Whether this is the default tab when the app opens */
     isDefault?: boolean;
+    /** Optional MJ: Authorizations name required to display this nav item */
+    AuthorizationName?: string | null;
 }
 
 /**
@@ -43076,11 +43190,38 @@ export type MJArtifactVersionEntity_ArtifactVersionConfigurationValue =
   | MJArtifactVersionEntity_ArtifactVersionConfigurationValue[]
   | { [key: string]: MJArtifactVersionEntity_ArtifactVersionConfigurationValue };
 
+/**
+ * Metadata persisted inside `MJ: Artifact Versions.Configuration.sourceArchive` so exports can
+ * retrieve the original Office/ODF archive bytes and run lossless `Patch*Bytes` round-trip patching.
+ */
+export type MJArtifactVersionEntity_ISourceArchiveParagraphNodeMapEntry = {
+  OriginalIndex: number;
+  XmlNodeID?: string;
+  Kind: 'p' | 'h' | 'tbl';
+  HeadingLevel?: number;
+  BaselineText: string;
+  MarkdownText: string;
+};
+
+export type MJArtifactVersionEntity_ISourceArchiveMetadata = {
+  Format: 'docx' | 'xlsx' | 'pptx' | 'odt' | 'ods' | 'odp' | 'md' | 'csv';
+  OriginalFileName: string;
+  MimeType: string;
+  SizeBytes: number;
+  Sha256: string;
+  FileID?: string;
+  InlineBase64?: string;
+  PreservedParts?: string[];
+  ParagraphNodeMap?: MJArtifactVersionEntity_ISourceArchiveParagraphNodeMapEntry[];
+  ImportedAt: string;
+};
+
 export interface MJArtifactVersionEntity_IArtifactVersionConfiguration {
   previewSnapshot?: MJArtifactVersionEntity_IArtifactPreviewSnapshot;
   thumbnailDataUrl?: string;
   connectedDriveLink?: MJArtifactVersionEntity_IConnectedDriveLinkMetadata;
   guestShareLinks?: MJArtifactVersionEntity_IGuestShareLinkRecord[];
+  sourceArchive?: MJArtifactVersionEntity_ISourceArchiveMetadata;
   [key: string]: MJArtifactVersionEntity_ArtifactVersionConfigurationValue;
 }
 
@@ -135481,6 +135622,23 @@ export class MJScopedNotificationConfigEntity extends BaseEntity<MJScopedNotific
     }
 
     /**
+    * * Field Name: Push
+    * * Display Name: Push
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Allow
+    *   * Deny
+    * * Description: The Push channel (mobile/web push notification): Allow, Deny, or NULL to leave it to the next row.
+    */
+    get Push(): 'Allow' | 'Deny' | null {
+        return this.Get('Push');
+    }
+    set Push(value: 'Allow' | 'Deny' | null) {
+        this.Set('Push', value);
+    }
+
+    /**
     * * Field Name: NotificationType
     * * Display Name: Notification Type Name
     * * SQL Data Type: nvarchar(100)
@@ -152072,6 +152230,19 @@ export class MJUserNotificationPreferenceEntity extends BaseEntity<MJUserNotific
     }
 
     /**
+    * * Field Name: PushEnabled
+    * * Display Name: Push Enabled
+    * * SQL Data Type: bit
+    * * Description: User preference for mobile/web push notifications (Push channel) (NULL = use default).
+    */
+    get PushEnabled(): boolean | null {
+        return this.Get('PushEnabled');
+    }
+    set PushEnabled(value: boolean | null) {
+        this.Set('PushEnabled', value);
+    }
+
+    /**
     * * Field Name: User
     * * Display Name: User Name
     * * SQL Data Type: nvarchar(100)
@@ -152325,6 +152496,20 @@ export class MJUserNotificationTypeEntity extends BaseEntity<MJUserNotificationT
     }
 
     /**
+    * * Field Name: DefaultPush
+    * * Display Name: Default Push
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether mobile/web push notifications (Push channel) are enabled by default for this type.
+    */
+    get DefaultPush(): boolean {
+        return this.Get('DefaultPush');
+    }
+    set DefaultPush(value: boolean) {
+        this.Set('DefaultPush', value);
+    }
+
+    /**
     * * Field Name: EmailTemplate
     * * Display Name: Email Template Name
     * * SQL Data Type: nvarchar(255)
@@ -152551,6 +152736,251 @@ export class MJUserNotificationEntity extends BaseEntity<MJUserNotificationEntit
     */
     get NotificationType(): string | null {
         return this.Get('NotificationType');
+    }
+}
+
+
+/**
+ * MJ: User Push Devices - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: UserPushDevice
+ * * Base View: vwUserPushDevices
+ * * @description Registered mobile, web, or desktop push notification device endpoints owned by a MemberJunction user.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: User Push Devices')
+export class MJUserPushDeviceEntity extends BaseEntity<MJUserPushDeviceEntityType> {
+    /**
+    * Loads the MJ: User Push Devices record from the database
+    * @param ID: string - primary key value to load the MJ: User Push Devices record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJUserPushDeviceEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: UserID
+    * * Display Name: User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get UserID(): string {
+        return this.Get('UserID');
+    }
+    set UserID(value: string) {
+        this.Set('UserID', value);
+    }
+
+    /**
+    * * Field Name: Platform
+    * * Display Name: Platform
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Android
+    *   * Desktop
+    *   * Web
+    *   * iOS
+    * * Description: Client operating system or runtime platform for this push device (iOS, Android, Web, or Desktop).
+    */
+    get Platform(): 'Android' | 'Desktop' | 'Web' | 'iOS' {
+        return this.Get('Platform');
+    }
+    set Platform(value: 'Android' | 'Desktop' | 'Web' | 'iOS') {
+        this.Set('Platform', value);
+    }
+
+    /**
+    * * Field Name: Provider
+    * * Display Name: Provider
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Expo
+    * * Value List Type: List
+    * * Possible Values 
+    *   * APNs
+    *   * Expo
+    *   * FCM
+    *   * WebPush
+    * * Description: Push transport provider that accepts DeviceToken (Expo, WebPush, APNs, or FCM).
+    */
+    get Provider(): 'APNs' | 'Expo' | 'FCM' | 'WebPush' {
+        return this.Get('Provider');
+    }
+    set Provider(value: 'APNs' | 'Expo' | 'FCM' | 'WebPush') {
+        this.Set('Provider', value);
+    }
+
+    /**
+    * * Field Name: DeviceToken
+    * * Display Name: Device Token
+    * * SQL Data Type: nvarchar(400)
+    * * Description: Provider-issued push destination token or subscription endpoint (for example ExponentPushToken[...]).
+    */
+    get DeviceToken(): string {
+        return this.Get('DeviceToken');
+    }
+    set DeviceToken(value: string) {
+        this.Set('DeviceToken', value);
+    }
+
+    /**
+    * * Field Name: SubscriptionData
+    * * Display Name: Subscription Data
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON payload for providers requiring structured subscription credentials beyond DeviceToken (such as Web Push p256dh/auth keys).
+    */
+    get SubscriptionData(): string | null {
+        return this.Get('SubscriptionData');
+    }
+    set SubscriptionData(value: string | null) {
+        this.Set('SubscriptionData', value);
+    }
+
+    /**
+    * * Field Name: InstallationID
+    * * Display Name: Installation ID
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional stable per-installation identifier allowing token refreshes to update the same logical device row.
+    */
+    get InstallationID(): string | null {
+        return this.Get('InstallationID');
+    }
+    set InstallationID(value: string | null) {
+        this.Set('InstallationID', value);
+    }
+
+    /**
+    * * Field Name: DeviceName
+    * * Display Name: Device Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional human-readable device label displayed in user notification settings.
+    */
+    get DeviceName(): string | null {
+        return this.Get('DeviceName');
+    }
+    set DeviceName(value: string | null) {
+        this.Set('DeviceName', value);
+    }
+
+    /**
+    * * Field Name: AppSlug
+    * * Display Name: App Slug
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Optional white-label application slug associating this device registration with a specific client app.
+    */
+    get AppSlug(): string | null {
+        return this.Get('AppSlug');
+    }
+    set AppSlug(value: string | null) {
+        this.Set('AppSlug', value);
+    }
+
+    /**
+    * * Field Name: IsActive
+    * * Display Name: Is Active
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether this device is eligible to receive push notifications. Automatically set to 0 when the provider reports DeviceNotRegistered.
+    */
+    get IsActive(): boolean {
+        return this.Get('IsActive');
+    }
+    set IsActive(value: boolean) {
+        this.Set('IsActive', value);
+    }
+
+    /**
+    * * Field Name: LastSeenAt
+    * * Display Name: Last Seen At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    * * Description: UTC timestamp when this device last registered or refreshed its push token.
+    */
+    get LastSeenAt(): Date {
+        return this.Get('LastSeenAt');
+    }
+    set LastSeenAt(value: Date) {
+        this.Set('LastSeenAt', value);
+    }
+
+    /**
+    * * Field Name: LastError
+    * * Display Name: Last Error
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Most recent push delivery error reported for this device, such as DeviceNotRegistered.
+    */
+    get LastError(): string | null {
+        return this.Get('LastError');
+    }
+    set LastError(value: string | null) {
+        this.Set('LastError', value);
+    }
+
+    /**
+    * * Field Name: LastErrorAt
+    * * Display Name: Last Error At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp of the most recent push delivery error recorded in LastError.
+    */
+    get LastErrorAt(): Date | null {
+        return this.Get('LastErrorAt');
+    }
+    set LastErrorAt(value: Date | null) {
+        this.Set('LastErrorAt', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: User
+    * * Display Name: User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get User(): string | null {
+        return this.Get('User');
     }
 }
 

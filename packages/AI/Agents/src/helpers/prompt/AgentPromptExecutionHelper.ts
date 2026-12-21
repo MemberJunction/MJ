@@ -36,7 +36,7 @@ import type { MemoryWriteRequest } from '../../MemoryWriteManager';
 import { CompactAnsweredToolCallArguments, type NativeToolResult } from '../../native-tools/tool-result-turns';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import type { PayloadChangeResultSummary } from '../../PayloadManager';
-import { BuildPipelineToolDocs, type PipelineExecutionResult, type PipelineStage } from '../../pipeline';
+import { BuildPipelineToolDocsAsync, type PipelineExecutionResult, type PipelineStage } from '../../pipeline';
 import { ApplyScopedPromptConfig, ScopedPromptConfigResolver } from '../../scoped-prompt-config-resolver';
 import { DeliverPipelineResult } from '../actions/NativeStepToolAnswer';
 import type { AgentRunContext } from '../AgentRunContext';
@@ -113,6 +113,11 @@ export class AgentPromptExecutionHelper {
             (effectiveNativeProps?.DeclareActionsAsNativeTools ?? params.agent?.DeclareActionsAsNativeTools) !== false;
 
         if (promptParams.data) {
+            try {
+                await ctx.Hooks.EnsureTemplateEngineConfigured(params.contextUser);
+            } catch {
+                // Fail open: tool-documentation helpers fall back to identical built-in wording.
+            }
             const agentTypePromptParams = promptParams.data.__agentTypePromptParams as Record<string, unknown> | undefined;
             const scratchpadEnabled = agentTypePromptParams?.includeScratchpadDocs !== false;
             if (scratchpadEnabled && ctx.ScratchpadManager) {
@@ -128,7 +133,7 @@ export class AgentPromptExecutionHelper {
                 if (nativeToolsCapable) {
                     promptParams.data['_ARTIFACT_MANIFEST_NATIVE'] = ctx.ArtifactToolManager.ToManifestString({ nativeTools: true });
                 }
-                promptParams.data['_ARTIFACT_TOOLS'] = ctx.ArtifactToolManager.GetToolDocumentation();
+                promptParams.data['_ARTIFACT_TOOLS'] = await ctx.ArtifactToolManager.GetToolDocumentationAsync(params.contextUser);
                 promptParams.data['_ARTIFACT_TOOL_SUMMARY'] = ctx.ArtifactToolManager.GetSummary();
                 ctx.Hooks.LogStatus(
                     `[ArtifactTools] Injected workspace/manifest into prompt: ${ctx.ArtifactToolManager.GetSummary() || 'workspace tools ready'}`,
@@ -145,13 +150,13 @@ export class AgentPromptExecutionHelper {
 
             const conversationToolsEnabled = agentTypePromptParams?.includeConversationToolsDocs !== false;
             if (conversationToolsEnabled && ctx.ConversationToolManager.IsAvailable) {
-                promptParams.data['_CONVERSATION_TOOLS'] = ctx.ConversationToolManager.GetToolDocumentation();
+                promptParams.data['_CONVERSATION_TOOLS'] = await ctx.ConversationToolManager.GetToolDocumentationAsync(false, params.contextUser);
                 if (nativeToolsCapable) {
-                    promptParams.data['_CONVERSATION_TOOLS_NATIVE'] = ctx.ConversationToolManager.GetToolDocumentation(true);
+                    promptParams.data['_CONVERSATION_TOOLS_NATIVE'] = await ctx.ConversationToolManager.GetToolDocumentationAsync(true, params.contextUser);
                 }
             }
             if (ctx.MemoryToolManager?.IsAvailable) {
-                promptParams.data['_MEMORY_TOOLS'] = ctx.MemoryToolManager.GetToolDocumentation();
+                promptParams.data['_MEMORY_TOOLS'] = await ctx.MemoryToolManager.GetToolDocumentationAsync(params.contextUser);
             }
 
             const memoryWritesDocsEnabled = agentTypePromptParams?.includeMemoryWritesDocs !== false;
@@ -165,11 +170,15 @@ export class AgentPromptExecutionHelper {
                     ...ctx.Hooks.GetEffectiveActionsForValidation(params.agent.ID).map((a) => a.Name),
                     ...ctx.ArtifactToolManager.GetAvailableToolNames(),
                 ];
-                const pipelineDocs = BuildPipelineToolDocs(sourceNames);
+                const pipelineDocs = await BuildPipelineToolDocsAsync(sourceNames, undefined, params.contextUser);
                 if (pipelineDocs) {
                     promptParams.data['_PIPELINE_TOOLS'] = pipelineDocs;
                     if (nativeToolsCapable) {
-                        promptParams.data['_PIPELINE_TOOLS_NATIVE'] = BuildPipelineToolDocs(sourceNames, { nativeTools: true });
+                        promptParams.data['_PIPELINE_TOOLS_NATIVE'] = await BuildPipelineToolDocsAsync(
+                            sourceNames,
+                            { nativeTools: true },
+                            params.contextUser
+                        );
                     }
                 }
             }

@@ -71,6 +71,48 @@
   font-weight: normal;
   color: var(--mj-text-secondary);
 }
+.desktop-control {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.floating-share .desktop-control {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--mj-space-2);
+  padding: var(--mj-space-2) 0;
+}
+.floating-share .desktop-control button {
+  align-self: flex-end;
+  white-space: nowrap;
+}
+.floating-share-ask {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mj-space-2);
+  margin-bottom: var(--mj-space-2);
+  padding: var(--mj-space-2) var(--mj-space-3);
+}
+.floating-share-ask__body {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--mj-space-2);
+  color: var(--mj-text-primary);
+}
+.floating-share-ask__body > i {
+  margin-top: 2px;
+  color: var(--mj-brand-primary);
+}
+.floating-share-ask__reason {
+  display: block;
+  color: var(--mj-text-secondary);
+  font-size: var(--mj-text-xs);
+}
+.floating-share-ask__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--mj-space-2);
+  justify-content: flex-end;
+}
 /* While the call itself is hidden, sit above the chat area's return-to-call pill. */
 .tab-control-floating {
   position: absolute;
@@ -604,4 +646,179 @@
   .hero__reveal {
     margin-top: 10px;
   }
+}
+
+/* The floating panel can be resized independently of the browser. */
+.floating-call .call-main {
+  container: floating / size;
+  color: var(--mj-text-primary);
+  background: var(--mj-bg-page);
+  --call-raised: color-mix(in srgb, var(--mj-brand-primary) 6%, var(--mj-bg-surface));
+}
+.floating-call-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 11px 8px 17px;
+  border-bottom: 1px solid var(--mj-border-default);
+}
+.call-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 4px;
+  background: var(--mj-status-success);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--mj-status-success) 10%, transparent);
+}
+.floating-call-header strong, .floating-status {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.floating-call-header strong {
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.4px;
+}
+.elapsed, .floating-status {
+  color: var(--mj-text-secondary);
+  font-size: 13px;
+}
+.elapsed {
+  margin: 0 auto 0 8px;
+  font-variant-numeric: tabular-nums;
+}
+.floating-call-header button, .floating-source button {
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  border-radius: 10px;
+  flex: none;
+}
+.floating-call-header button {
+  width: 42px;
+  height: 42px;
+  font-size: 17px;
+}
+.floating-call-header button:hover, .floating-source button:hover {
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+.floating-call .call-body--hero {
+  padding: 0;
+  container: call-body / size;
+  background: radial-gradient(ellipse closest-side, color-mix(in srgb, var(--mj-brand-primary) 8%, transparent), transparent);
+}
+.floating-call .hero:not(.hero--presenting) {
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-items: center;
+  column-gap: 6px;
+}
+.floating-call .hero__orb {
+  grid-column: 1 / -1;
+  --mj-realtime-orb-size: clamp(36px, 42cqh, 102px);
+}
+.floating-call .hero__eq {
+  margin: 0;
+  width: 68px;
+  margin-left: -32px;
+  justify-self: end;
+  transform: scale(.55);
+  transform-origin: right;
+}
+.floating-call .hero__eq span { flex-shrink: 0; }
+.floating-call .hero__sub {
+  margin: 0;
+  font-size: 14px;
+  color: var(--mj-text-secondary);
+  justify-self: start;
+}
+.floating-call .hero__reveal { grid-column: 1 / -1; }
+.floating-call .small-orb:not(.hero--presenting) {
+  display: flex;
+  flex-direction: row;
+}
+.floating-call .small-orb .hero__orb { --mj-realtime-orb-size: 36px; }
+@container call-body (max-height: 120px) {
+  .floating-call .hero:not(.hero--presenting) {
+    display: flex;
+    flex-direction: row;
+  }
+}
+.floating-share {
+  position: relative;
+  margin: 0 14px;
+  padding: 4px 13px;
+  background: var(--call-raised);
+  border: 1px solid var(--mj-border-default);
+  border-radius: 15px;
+  font-size: 13px;
+}
+.floating-source {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 54px;
+}
+.floating-source > :first-child { flex: 1; min-width: 0; }
+.floating-source .share-preview-restore {
+  width: 32px;
+  height: 34px;
+  color: var(--mj-text-secondary);
+}
+.floating-source .stop-sharing {
+  border: 1px solid color-mix(in srgb, currentColor 50%, transparent);
+  color: var(--mj-status-error-text);
+  font-weight: 600;
+  min-height: 34px;
+  padding: 0 10px;
+}
+.floating-share .tab-control {
+  width: auto;
+  margin: 0;
+  padding: 0;
+  min-height: 50px;
+  border: 0;
+  border-top: 1px solid var(--mj-border-default);
+  border-radius: 0;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 500;
+}
+.floating-share label {
+  width: 100%;
+  flex-direction: row-reverse;
+  justify-content: space-between;
+  cursor: pointer;
+}
+.floating-share input {
+  appearance: none;
+  width: 38px;
+  height: 22px;
+  padding: 3px;
+  box-sizing: border-box;
+  background: var(--mj-text-secondary);
+  border-radius: 14px;
+  cursor: pointer;
+}
+.floating-share input::before {
+  content: '';
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--mj-bg-surface);
+}
+.floating-share input:checked { background: var(--mj-brand-primary); }
+.floating-share input:checked::before {
+  transform: translateX(16px);
+  background: var(--mj-brand-on-primary);
+}
+.floating-share input:disabled { opacity: .55; cursor: default; }
+@container floating (max-width: 365px) {
+  .floating-share { margin: 0 10px; padding: 3px 9px; font-size: 12px; }
+  .floating-source .stop-sharing { padding: 0 7px; }
 }

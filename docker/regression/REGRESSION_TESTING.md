@@ -76,7 +76,7 @@ mj test regression build
 #    Fast path: docker compose up under the "full" profile, no codegen.
 mj test regression up
 #    Only some tests: mj test regression up --test "T001 - Login Smoke" (repeatable;
-#    sets TEST_NAMES, a comma-separated list of exact names, for the test runner)
+#    sets TEST_NAMES as a JSON array of exact names for the test runner)
 #    Harvest a run's replay scripts before you run tests again on the same stack: the
 #    test runner pushes the test files at start, which replaces a script not yet pulled.
 

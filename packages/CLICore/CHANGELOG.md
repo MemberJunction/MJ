@@ -1,5 +1,15 @@
 # @memberjunction/cli-core
 
+## 6.3.0-edge.6
+
+### Patch Changes
+
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [83a7e6a]
+  - @memberjunction/global@6.3.0-edge.6
+  - @memberjunction/dynamic-packages@6.3.0-edge.6
+
 ## 6.3.0-edge.5
 
 ### Patch Changes

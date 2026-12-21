@@ -3158,6 +3158,17 @@
           "primaryKey": {
             "ID": "95496299-0DE9-42AF-9E04-9E8774D38000"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT243 - Credential Usage Stamps for Restricted Callers",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "60A1C989-A562-4F2B-B3F5-3206BAA23319"
+          }
         }
       ]
     },

@@ -20,7 +20,7 @@ import {
     SubAgentOutputMapping,
     SubAgentSpec
 } from '@memberjunction/ai-core-plus';
-import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
+import type { MJAIPromptEntityExtended, IFlowAgentTypeConfiguration } from '@memberjunction/ai-core-plus';
 import { UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { IsLoopStep, StepConfigurationText } from './flow-step-validation';
 
@@ -662,6 +662,7 @@ export class AgentSpecSync {
             DefaultPromptEffortLevel: agent.DefaultPromptEffortLevel || undefined,
             ChatHandlingOption: agent.ChatHandlingOption || undefined,
             MaxSubAgentConsultRounds: agent.MaxSubAgentConsultRounds ?? undefined,
+            TypeConfiguration: agent.TypeConfiguration,
             Isolation: agent.Isolation ?? 'InProcess',
             DefaultArtifactTypeID: agent.DefaultArtifactTypeID || undefined,
             OwnerUserID: agent.OwnerUserID || undefined,
@@ -919,7 +920,9 @@ export class AgentSpecSync {
             await this.saveSteps(agentId);
 
             // Step 6: Save step paths (Flow agents only)
+            const originalIDs = this.Spec.Paths?.map((p) => p.ID) ?? [];
             await this.saveStepPaths(agentId);
+            await this.remapPathSettings(originalIDs, validate);
 
             this._isDirty = false;
             this._isLoaded = true;
@@ -1026,6 +1029,7 @@ export class AgentSpecSync {
         agentEntity.DefaultPromptEffortLevel = this.Spec.DefaultPromptEffortLevel || null;
         agentEntity.ChatHandlingOption = this.Spec.ChatHandlingOption || null;
         agentEntity.MaxSubAgentConsultRounds = this.Spec.MaxSubAgentConsultRounds ?? null;
+        if (this.Spec.TypeConfiguration !== undefined) agentEntity.TypeConfiguration = this.Spec.TypeConfiguration;
         if (this.Spec.Isolation !== undefined) {
             agentEntity.Isolation = this.Spec.Isolation;
         }
@@ -1736,6 +1740,25 @@ export class AgentSpecSync {
      * @param agentId - The parent agent ID
      * @throws {Error} If any path save fails
      */
+    private async remapPathSettings(originalIDs: Array<AgentStepPath['ID']>, validate: boolean): Promise<void> {
+        if (!this.Spec.TypeConfiguration || !originalIDs.length) return;
+        const config: IFlowAgentTypeConfiguration = JSON.parse(this.Spec.TypeConfiguration);
+        if (!config.paths) return;
+        let changed = false;
+        for (const [index, oldID] of originalIDs.entries()) {
+            const id = this.Spec.Paths?.[index].ID;
+            const key = oldID?.toLowerCase();
+            if (!key || !id || UUIDsEqual(oldID, id) || !Object.hasOwn(config.paths, key)) continue;
+            config.paths[id.toLowerCase()] = config.paths[key];
+            delete config.paths[key];
+            changed = true;
+        }
+        if (changed) {
+            this.Spec.TypeConfiguration = JSON.stringify(config);
+            await this.saveAgentEntity(validate);
+        }
+    }
+
     private async saveStepPaths(agentId: string): Promise<void> {
         console.log(`🔶 saveStepPaths: Called with agentId=${agentId}, Paths=${this.Spec.Paths ? this.Spec.Paths.length : 'undefined'}`);
 
@@ -1879,6 +1902,7 @@ export class AgentSpecSync {
             DefaultPromptEffortLevel: partial.DefaultPromptEffortLevel,
             ChatHandlingOption: partial.ChatHandlingOption,
             MaxSubAgentConsultRounds: partial.MaxSubAgentConsultRounds,
+            TypeConfiguration: partial.TypeConfiguration,
             Isolation: partial.Isolation,
             DefaultArtifactTypeID: partial.DefaultArtifactTypeID,
             OwnerUserID: partial.OwnerUserID,

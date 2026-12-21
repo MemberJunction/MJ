@@ -1,0 +1,311 @@
+<div class="mj-transfer-panel" data-testid="office-transfer-panel">
+  @if (ShowModeTabs) {
+    <div class="mj-transfer-tabs" role="tablist">
+      <button
+        type="button"
+        class="mj-transfer-tab"
+        [class.active]="Mode === 'import'"
+        (click)="SetMode('import')"
+        data-testid="transfer-tab-import"
+        role="tab"
+      >
+        <i class="fa-solid fa-file-import" aria-hidden="true"></i>
+        Import Files / Folder
+      </button>
+      <button
+        type="button"
+        class="mj-transfer-tab"
+        [class.active]="Mode === 'export'"
+        (click)="SetMode('export')"
+        data-testid="transfer-tab-export"
+        role="tab"
+      >
+        <i class="fa-solid fa-file-export" aria-hidden="true"></i>
+        Export OpenXML / ODF
+      </button>
+    </div>
+  }
+
+  @if (Mode === 'import') {
+    <div class="mj-transfer-body" data-testid="transfer-import-view">
+      <div
+        class="mj-transfer-dropzone"
+        [class.drag-over]="IsDragOver"
+        (dragover)="OnDragOver($event)"
+        (dragleave)="OnDragLeave()"
+        (drop)="OnDrop($event)"
+        data-testid="transfer-dropzone"
+      >
+        <i class="fa-solid fa-cloud-arrow-up mj-transfer-drop-icon" aria-hidden="true"></i>
+        <p class="mj-transfer-drop-title">Drop files, a .zip archive, or an entire folder here</p>
+        <p class="mj-transfer-drop-sub">
+          Supports lossless round-trip for <strong>.docx, .xlsx, .pptx</strong> and OpenDocument <strong>.odt, .ods, .odp</strong>, plus <strong>.md</strong> and <strong>.csv</strong>
+        </p>
+        <div class="mj-transfer-picker-row">
+          <label class="mj-transfer-file-label">
+            <input
+              type="file"
+              multiple
+              accept=".docx,.xlsx,.pptx,.odt,.ods,.odp,.md,.csv,.zip"
+              (change)="OnFilesPicked($event)"
+              data-testid="transfer-file-input"
+            />
+            <i class="fa-solid fa-file-circle-plus" aria-hidden="true"></i>
+            Choose Files / .zip
+          </label>
+          <label class="mj-transfer-file-label secondary">
+            <input
+              type="file"
+              webkitdirectory
+              directory
+              multiple
+              (change)="OnFilesPicked($event)"
+              data-testid="transfer-folder-input"
+            />
+            <i class="fa-solid fa-folder-open" aria-hidden="true"></i>
+            Choose Folder
+          </label>
+        </div>
+      </div>
+
+      @if (QueuedFiles.length > 0) {
+        <div class="mj-transfer-preview-card" data-testid="transfer-folder-preview">
+          <div class="mj-transfer-preview-header">
+            <span class="mj-transfer-preview-title">
+              {{ QueuedFiles.length }} file(s) queued
+              @if (TargetCollectionName) {
+                <span class="mj-transfer-target-pill">→ {{ TargetCollectionName }}</span>
+              }
+            </span>
+            <button type="button" mjButton variant="secondary" size="sm" (click)="ClearQueue()">Clear</button>
+          </div>
+          <div class="mj-transfer-chip-row">
+            @for (chip of FormatChips; track chip.Label) {
+              <span class="mj-transfer-format-chip" [attr.data-format]="chip.Label">
+                {{ chip.Label }} · {{ chip.Count }}
+              </span>
+            }
+          </div>
+          @if (FolderSummaries.length > 0) {
+            <div class="mj-transfer-folder-list">
+              @for (folder of FolderSummaries; track folder.FolderPath) {
+                <div class="mj-transfer-folder-row">
+                  <i class="fa-solid fa-folder" aria-hidden="true"></i>
+                  <span class="mj-transfer-folder-path">{{ folder.FolderPath }}</span>
+                  <span class="mj-transfer-folder-count">{{ folder.FileCount }}</span>
+                </div>
+              }
+            </div>
+          }
+        </div>
+      }
+
+      <div class="mj-transfer-options-grid">
+        <div class="mj-transfer-field">
+          <label class="mj-transfer-label" for="conflict-policy">Duplicate File Policy</label>
+          <select
+            id="conflict-policy"
+            class="mj-transfer-select"
+            [(ngModel)]="ConflictPolicy"
+            data-testid="transfer-conflict-policy"
+          >
+            <option value="NewVersion">Save as New Version (Recommended)</option>
+            <option value="Rename">Keep Both (Rename Copy)</option>
+            <option value="Skip">Skip Existing</option>
+          </select>
+        </div>
+
+        <label class="mj-transfer-toggle-row">
+          <input
+            type="checkbox"
+            [(ngModel)]="ImportCommentsAndSuggestions"
+            data-testid="transfer-import-comments-toggle"
+          />
+          <span>
+            <strong>Import native comments &amp; tracked changes</strong>
+            <small>Restores Word/ODF revisions and Excel/PowerPoint comment threads</small>
+          </span>
+        </label>
+
+        <label class="mj-transfer-toggle-row">
+          <input
+            type="checkbox"
+            [(ngModel)]="PreserveSourceArchive"
+            data-testid="transfer-preserve-archive-toggle"
+          />
+          <span>
+            <strong>Preserve original archive for lossless export</strong>
+            <small>Passes untouched headers, styles, SmartArt, animations &amp; media through byte-for-byte</small>
+          </span>
+        </label>
+      </div>
+    </div>
+  } @else {
+    <div class="mj-transfer-body" data-testid="transfer-export-view">
+      <div class="mj-transfer-scope-banner">
+        <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+        @if (ExportScope === 'artifact') {
+          <span>Exporting <strong>{{ ArtifactName || 'Artifact' }}</strong></span>
+        } @else if (ExportScope === 'selection') {
+          <span>Exporting <strong>{{ SelectedArtifactIDs.length }} selected artifact(s)</strong> as ZIP</span>
+        } @else if (ExportScope === 'collection') {
+          <span>Exporting folder <strong>{{ TargetCollectionName || 'Collection' }}</strong> as ZIP</span>
+        } @else {
+          <span>Exporting <strong>Entire Readable Library</strong> preserving nested folders</span>
+        }
+      </div>
+
+      @if (ExportScope === 'artifact') {
+        <div class="mj-transfer-format-grid" data-testid="transfer-single-format-grid">
+          @for (opt of SingleFormatOptions; track opt.Value) {
+            <button
+              type="button"
+              class="mj-transfer-format-card"
+              [class.selected]="FormatConfig.SingleFormat === opt.Value"
+              (click)="FormatConfig.SingleFormat = opt.Value"
+              [attr.data-testid]="'export-format-' + opt.Value"
+            >
+              <strong>{{ opt.Label }}</strong>
+              <span>{{ opt.Sublabel }}</span>
+            </button>
+          }
+        </div>
+      } @else {
+        <div class="mj-transfer-options-grid">
+          <div class="mj-transfer-field">
+            <label class="mj-transfer-label" for="exp-doc-fmt">MJ Docs Format</label>
+            <select id="exp-doc-fmt" class="mj-transfer-select" [(ngModel)]="FormatConfig.Doc" data-testid="export-doc-format">
+              <option value="docx">Word OpenXML (.docx — Lossless Patch)</option>
+              <option value="odt">OpenDocument Text (.odt)</option>
+              <option value="md">Markdown (.md)</option>
+            </select>
+          </div>
+          <div class="mj-transfer-field">
+            <label class="mj-transfer-label" for="exp-sheet-fmt">MJ Sheets Format</label>
+            <select id="exp-sheet-fmt" class="mj-transfer-select" [(ngModel)]="FormatConfig.Sheet" data-testid="export-sheet-format">
+              <option value="xlsx">Excel OpenXML (.xlsx — Lossless Patch)</option>
+              <option value="ods">OpenDocument Calc (.ods — OpenFormula)</option>
+              <option value="csv">CSV (.csv)</option>
+            </select>
+          </div>
+          <div class="mj-transfer-field">
+            <label class="mj-transfer-label" for="exp-slide-fmt">MJ Slides Format</label>
+            <select id="exp-slide-fmt" class="mj-transfer-select" [(ngModel)]="FormatConfig.Slide" data-testid="export-slide-format">
+              <option value="pptx">PowerPoint OpenXML (.pptx — Lossless Patch)</option>
+              <option value="odp">OpenDocument Impress (.odp)</option>
+            </select>
+          </div>
+          <label class="mj-transfer-toggle-row">
+            <input type="checkbox" [(ngModel)]="FormatConfig.IncludeSubcollections" />
+            <span>
+              <strong>Include nested subcollections</strong>
+              <small>Reconstructs the exact collection hierarchy inside the ZIP archive</small>
+            </span>
+          </label>
+          <label class="mj-transfer-toggle-row">
+            <input type="checkbox" [(ngModel)]="FormatConfig.IncludeManifest" />
+            <span>
+              <strong>Include .mj-library-manifest.json</strong>
+              <small>Records version numbers, lossless status, and comment counts</small>
+            </span>
+          </label>
+        </div>
+      }
+
+      <div class="mj-transfer-mode-group" data-testid="transfer-export-mode-toggle">
+        <button
+          type="button"
+          class="mj-transfer-mode-btn"
+          [class.active]="FormatConfig.ExportMode === 'clean'"
+          (click)="SetExportMode('clean')"
+          data-testid="export-mode-clean"
+        >
+          <strong>Clean Final</strong>
+          <span>Accepted content only, ready to publish</span>
+        </button>
+        <button
+          type="button"
+          class="mj-transfer-mode-btn"
+          [class.active]="FormatConfig.ExportMode === 'markup'"
+          (click)="SetExportMode('markup')"
+          data-testid="export-mode-markup"
+        >
+          <strong>With Comments &amp; Tracked Changes</strong>
+          <span>Native Office/ODF redlines &amp; anchored threads</span>
+        </button>
+      </div>
+    </div>
+  }
+
+  @if (IsRunning || ProgressPercent > 0) {
+    <div class="mj-transfer-progress" data-testid="transfer-progress-bar">
+      <div class="mj-transfer-progress-track">
+        <div class="mj-transfer-progress-fill" [style.width.%]="ProgressPercent"></div>
+      </div>
+      <span class="mj-transfer-progress-label">{{ ProgressMessage }}</span>
+    </div>
+  }
+
+  @if (ErrorMessage) {
+    <div class="mj-transfer-alert error" role="alert" data-testid="transfer-error">
+      <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+      <span>{{ ErrorMessage }}</span>
+    </div>
+  }
+
+  @if (HasSummary) {
+    <div class="mj-transfer-summary" data-testid="transfer-fidelity-summary">
+      <i class="fa-solid fa-shield-check" aria-hidden="true"></i>
+      <div>
+        @if (SingleImportResult; as sir) {
+          <strong>Import Complete · {{ sir.Name }} (v{{ sir.VersionNumber }})</strong>
+          <p>{{ sir.FidelityReport.SummaryText }}</p>
+        } @else if (LibraryImportResult; as lir) {
+          <strong>Folder Import Complete</strong>
+          <p>{{ lir.FidelitySummary }}</p>
+        } @else if (SingleExportResult; as ser) {
+          <strong>Export Ready · {{ ser.FileName }} ({{ FormatBytes(ser.SizeBytes) }})</strong>
+          <p>{{ ser.FidelityReport.SummaryText }}</p>
+        } @else if (LibraryExportResult; as ler) {
+          <strong>Archive Ready · {{ ler.FileName }} ({{ FormatBytes(ler.SizeBytes) }})</strong>
+          <p>
+            {{ ler.ExportedCount }} exported ({{ ler.LosslessPatchedCount }} lossless patch),
+            {{ ler.CollectionsIncludedCount }} folder(s)
+            @if (ler.SkippedUnauthorizedCount > 0) {
+              · {{ ler.SkippedUnauthorizedCount }} unauthorized skipped
+            }
+          </p>
+        }
+      </div>
+    </div>
+  }
+
+  <div class="mj-transfer-footer">
+    <button type="button" mjButton variant="secondary" (click)="CloseRequested.emit()">Close</button>
+    @if (Mode === 'import') {
+      <button
+        type="button"
+        mjButton
+        variant="primary"
+        [disabled]="!CanStartImport"
+        (click)="StartImport()"
+        data-testid="transfer-submit-import"
+      >
+        <i class="fa-solid" [ngClass]="IsRunning ? 'fa-spinner fa-spin' : 'fa-file-import'" aria-hidden="true"></i>
+        {{ IsRunning ? 'Importing…' : (IsSingleFileImport ? 'Import Document' : 'Import Folder Tree') }}
+      </button>
+    } @else {
+      <button
+        type="button"
+        mjButton
+        variant="primary"
+        [disabled]="!CanStartExport"
+        (click)="StartExport()"
+        data-testid="transfer-submit-export"
+      >
+        <i class="fa-solid" [ngClass]="IsRunning ? 'fa-spinner fa-spin' : 'fa-download'" aria-hidden="true"></i>
+        {{ IsRunning ? 'Exporting…' : (ExportScope === 'artifact' ? 'Export File' : 'Export ZIP Archive') }}
+      </button>
+    }
+  </div>
+</div>

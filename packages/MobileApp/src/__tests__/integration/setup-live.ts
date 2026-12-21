@@ -25,7 +25,8 @@ export function hasToken(): boolean {
 }
 
 /** The email of the user the test JWT is expected to authenticate as. */
-export const EXPECTED_USER_EMAIL = 'da-robot-tester@bluecypress.io';
+export const EXPECTED_USER_EMAIL =
+    process.env.MJ_TEST_USER_EMAIL?.trim() || 'alex.rivera@northstar-demo.example';
 
 /** Memoized boot promise so repeated `initLiveProvider()` calls share one setup. */
 let bootPromise: Promise<boolean> | null = null;

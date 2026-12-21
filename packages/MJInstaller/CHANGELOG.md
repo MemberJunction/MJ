@@ -1,5 +1,11 @@
 # @memberjunction/installer
 
+## 6.3.0-edge.6
+
+### Patch Changes
+
+- 2f3a410: test(installer): the cross-platform smoke script is launched with `node --import tsx` instead of `npx tsx`, which stopped working on Windows runners with npm 11.21.2 and later. No change to the published package.
+
 ## 6.3.0-edge.5
 
 ### Patch Changes

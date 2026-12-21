@@ -360,3 +360,13 @@ To add an internal or third-party connector (such as Salesforce, Notion, Jira, o
 - **[Notetaker, Transcript & Meeting Provider Architecture Guide](NOTETAKER_AND_TRANSCRIPT_ARCHITECTURE_GUIDE.md)** — How meeting providers and transcript sources consume per-user connected accounts before `OrgCredentialID`.
 - **[Native Database Row-Level Security (RLS) Guide](NATIVE_RLS_GUIDE.md)** — SQL Server and PostgreSQL native RLS across `MJ: User Connected Accounts`, `Tokens`, and `Bindings`.
 - **[Unified Permissions Guide](UNIFIED_PERMISSIONS_GUIDE.md)** — Authorizations, Entity Permissions / RLS, and per-record permissions across MemberJunction.
+
+---
+
+## Related Guides & Package References
+
+- [User and Role Administration Guide](USER_AND_ROLE_ADMINISTRATION_GUIDE.md) — User identity and lifecycle
+- [Unified Permissions Guide](UNIFIED_PERMISSIONS_GUIDE.md) — Access control for connected account actions
+- [External Data Sources Guide](EXTERNAL_DATA_SOURCES_GUIDE.md) — Using user credentials against external systems
+- [`packages/Credentials/Engine/README.md`](../packages/Credentials/Engine/README.md) — Credential storage and retrieval engine
+- [`packages/Encryption/README.md`](../packages/Encryption/README.md) — At-rest encryption for OAuth tokens and secrets

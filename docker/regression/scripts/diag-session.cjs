@@ -3,7 +3,7 @@
  * as the lane user through the dev login proxy and calls MJAPI directly.
  *
  *   node diag-session.cjs start <sessions file>
- *       Starts one session per test of TEST_NAMES (comma-separated), limited to the user of
+ *       Starts one session per test of TEST_NAMES (JSON array or legacy comma-separated), limited to the user of
  *       that test. Writes the session ids to the file.
  *   node diag-session.cjs finish <sessions file> <failures folder>
  *       Stops every session of the file. For each test of FAILED_NAMES, builds the bundle and
@@ -15,6 +15,7 @@
 const fs = require('fs');
 const path = require('path');
 const { sql, connect } = require('./lib/db.cjs');
+const { parseTestNames } = require('./lib/test-names.cjs');
 
 const API = process.env.LANE_MJAPI_URL || 'http://mjapi:4000';
 const DEV_LOGIN = process.env.LANE_DEV_LOGIN_URL || 'http://mjapi:4200/api/auth/dev-login';
@@ -24,7 +25,7 @@ const SESSION_MINUTES = 180;
 const MUTATION = 'mutation($input: ExecuteRemoteOperationInput!){ ExecuteRemoteOperation(input:$input){ success resultCode outputJSON errorMessage } }';
 
 function namesOf(variable) {
-    return (process.env[variable] || '').split(',').map((n) => n.trim()).filter(Boolean);
+    return parseTestNames(process.env[variable] || '');
 }
 
 /** Returns test name → the dev login email of its user, from the test files. */

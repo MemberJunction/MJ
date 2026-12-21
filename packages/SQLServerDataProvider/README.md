@@ -785,3 +785,10 @@ For comprehensive documentation on virtual entities, their configuration, and ad
 ## License
 
 Business Source License 1.1 — see [LICENSE](../../LICENSE) for details.
+
+## Related Guides
+
+- [Transactions & Batching Guide](../../guides/TRANSACTIONS_AND_BATCHING_GUIDE.md)
+- [Caching & Pub/Sub Guide](../../guides/CACHING_AND_PUBSUB_GUIDE.md)
+- [Native Row-Level Security Guide](../../guides/NATIVE_RLS_GUIDE.md)
+- [Serverless Database Auto-Pause Guide](../../guides/SERVERLESS_DATABASE_AUTO_PAUSE_GUIDE.md)

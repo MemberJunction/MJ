@@ -25,6 +25,7 @@ class StubArtifactViewerPanel {
   @Input() currentUser: UserInfo | null = null;
   @Input() environmentId = '';
   @Input() VersionNumber: number | undefined = undefined;
+  @Input() NavigationAnchor: unknown = null;
   @Input() showSaveToCollection = false;
   @Input() canShare = false;
   @Input() canEdit = false;

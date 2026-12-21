@@ -152,8 +152,10 @@ if (!deleted) {
 
 ---
 
-## Related
-
+## Related Guides & Package References
 - [BaseEntity Server-Side Patterns](BASE_ENTITY_SERVER_PATTERNS.md) — for `ValidateAsync` cross-record invariants and FK cleanup before delete.
 - [Caching & Real-Time Synchronization Guide](CACHING_AND_PUBSUB_GUIDE.md) — soft deletes go through the same `BaseEntity.Delete()` path and trigger the same cache invalidation events as hard deletes.
 - `migrations/CLAUDE.md` — general migration rules; `__mj_DeletedAt` is in the "CodeGen handles this — don't write it yourself" bucket.
+- [Alternate Base Views Guide](ALTERNATE_BASE_VIEWS_GUIDE.md) — Filtering or exposing soft-deleted records in alternate views
+- [`packages/MJCore/readme.md`](../packages/MJCore/readme.md) — `BaseEntity.Delete()` and `RunView` behavior
+- [`packages/GenericDatabaseProvider/README.md`](../packages/GenericDatabaseProvider/README.md) — Provider-level SQL generation for soft deletes

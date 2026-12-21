@@ -188,12 +188,24 @@ jobs:
           bash /data/repo/docker/regression/azure/run-suite.sh "$RESULTS" "$TARGETS" "$LANES" false
 
       - if: always()
-        name: Write job summary
+        name: Generate interactive HTML report and job summary
         run: |
+          if [ -d "$RESULTS" ] && [ ! -s "$RESULTS/index.html" ]; then
+            node /data/repo/docker/regression/lanes/run-target.mjs report \
+              --dir "$RESULTS" \
+              --run-id "${{ github.run_id }}" \
+              --repo "${{ github.repository }}" \
+              --artifact-name "regression-${{ github.run_id }}" \
+              || echo "WARNING: HTML report generation failed"
+          fi
           if [ -s "$RESULTS/summary.md" ]; then
             cat "$RESULTS/summary.md" >> "$GITHUB_STEP_SUMMARY"
           elif [ -d "$RESULTS" ]; then
-            node /data/repo/docker/regression/lanes/run-target.mjs summary --dir "$RESULTS" >> "$GITHUB_STEP_SUMMARY"
+            node /data/repo/docker/regression/lanes/run-target.mjs summary \
+              --dir "$RESULTS" \
+              --run-id "${{ github.run_id }}" \
+              --repo "${{ github.repository }}" \
+              --artifact-name "regression-${{ github.run_id }}" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - if: always()

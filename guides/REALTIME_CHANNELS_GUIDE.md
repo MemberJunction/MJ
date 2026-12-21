@@ -612,3 +612,20 @@ The adapter's own tests (`@memberjunction/ng-realtime-channels`, `src/__tests__/
 * Plan and decisions: [`plans/realtime/channels-v2/README.md`](../plans/realtime/channels-v2/README.md).
 * Package READMEs: `packages/Angular/Generic/realtime-widget/README.md` (embedding the call in a page), `packages/RealtimeRuntime/README.md` (dispatch, scoping, exposure), `packages/AI/CorePlus/README.md` (the contract types), `packages/Angular/Generic/realtime-channels/README.md` (the adapter and the rasterizer), `packages/Angular/Generic/realtime-channel-examples/README.md` (the sample), `packages/Angular/Generic/conversations/src/lib/components/realtime/README.md` (the overlay and the built-in channels).
 * The stack the channels sit in: [Real-Time Co-Agents Guide](REALTIME_CO_AGENTS_GUIDE.md); remote browser specifics: [Remote Browser Guide](REMOTE_BROWSER_GUIDE.md).
+
+---
+
+## Related Guides & Package References
+
+- [Realtime Bridges Guide](REALTIME_BRIDGES_GUIDE.md) — Bridge providers and media track routing
+- [Real-Time Co-Agents Guide](REALTIME_CO_AGENTS_GUIDE.md) — Live session co-agents and client session lifecycle
+- [Realtime Session Capture & Recording Guide](REALTIME_SESSION_CAPTURE_GUIDE.md) — Recording and playback over HTTP Range
+- [Notetaker & Transcript Architecture Guide](NOTETAKER_AND_TRANSCRIPT_ARCHITECTURE_GUIDE.md) — Meeting transcripts and provider integration
+- [MemberJunction Meet Guide](MJ_MEET_GUIDE.md) — Meeting recording, replay, and Home Hub integration
+- [Remote Browser Channel Guide](REMOTE_BROWSER_GUIDE.md) — Remote browser streaming channel
+- [Chief of Staff Primary Thread & Work Surfaces Guide](CHIEF_OF_STAFF_WORK_SURFACES_AND_HOME_THREAD_GUIDE.md) — Using realtime channels inside Chief of Staff
+- [`@memberjunction/ng-realtime-channels` README](../packages/Angular/Generic/realtime-channels/README.md) — Channel adapter and rasterizer package
+- [`@memberjunction/ng-realtime-media` README](../packages/Angular/Generic/realtime-media/README.md) — Media stream Angular primitives
+- [`@memberjunction/ng-realtime-widget` README](../packages/Angular/Generic/realtime-widget/README.md) — Embeddable Angular call widget
+- [`@memberjunction/realtime-widget` README](../packages/Web/RealtimeWidget/README.md) — Standalone web realtime widget
+- [`@memberjunction/realtime-runtime` README](../packages/RealtimeRuntime/README.md) — Dispatch, scoping, and exposure runtime

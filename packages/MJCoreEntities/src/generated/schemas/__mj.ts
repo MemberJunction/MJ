@@ -4088,6 +4088,11 @@ each time the agent processes a prompt step.`),
         * * Display Name: Bound Action Params
         * * SQL Data Type: nvarchar(MAX)
         * * Description: The run's bound action parameters (ExecuteAgentParams.boundActionParams) as JSON, keyed by Action ID and then parameter name. Written when the run starts, so a run resumed from a stored request applies the same bindings. Null when the run had none.`),
+    TotalThinkingTokensUsed: z.number().nullable().describe(`
+        * * Field Name: TotalThinkingTokensUsed
+        * * Display Name: Total Thinking Tokens Used
+        * * SQL Data Type: int
+        * * Description: Total thinking/reasoning tokens used across this agent run, summed from child prompt runs' TokensThinkingRollup and sub-agent runs' TotalThinkingTokensUsed. Subset of TotalCompletionTokensUsed — NOT added on top of TotalCompletionTokensUsed or TotalTokensUsed, and cost is unchanged. NULL if no child run reported thinking tokens separately.`),
     Agent: z.string().nullable().describe(`
         * * Field Name: Agent
         * * Display Name: Agent Name
@@ -8968,6 +8973,16 @@ export const MJAIPromptRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
         * * Description: The user on whose behalf this prompt was executed, written when the run is created. NULL for automated/unauthenticated runs and for runs that pre-date this column. For an agent-driven run the agent run's user is also reachable through AIAgentRunStep.TargetLogID, which vwAIUsageFacts falls back to.`),
+    TokensThinking: z.number().nullable().describe(`
+        * * Field Name: TokensThinking
+        * * Display Name: Tokens Thinking
+        * * SQL Data Type: int
+        * * Description: Number of completion tokens spent on internal thinking/reasoning for this prompt run, as reported by the AI provider (e.g. Gemini/Vertex thoughtsTokenCount, OpenAI/compatible reasoning_tokens, Anthropic/Bedrock usage.output_tokens_details.thinking_tokens). Subset of TokensCompletion — NOT added on top of TokensCompletion or TokensUsed, and cost is unchanged. NULL if the provider did not report thinking tokens separately.`),
+    TokensThinkingRollup: z.number().nullable().describe(`
+        * * Field Name: TokensThinkingRollup
+        * * Display Name: Tokens Thinking Rollup
+        * * SQL Data Type: int
+        * * Description: Rollup of TokensThinking across this prompt run and all of its descendant prompt runs (e.g. individual attempts behind a parallel / multi-attempt / failover consolidation). For a leaf run this equals TokensThinking. Subset of TokensCompletionRollup. NULL if no run in the subtree reported thinking tokens separately.`),
     Prompt: z.string().nullable().describe(`
         * * Field Name: Prompt
         * * Display Name: Prompt
@@ -48006,6 +48021,15 @@ export const MJScopedNotificationConfigSchema = /* @__PURE__ */ deferredEntitySc
     *   * Allow
     *   * Deny
         * * Description: The Messaging channel (a chat app direct message): Allow, Deny, or NULL to leave it to the next row.`),
+    Push: z.union([z.literal('Allow'), z.literal('Deny')]).nullable().describe(`
+        * * Field Name: Push
+        * * Display Name: Push
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Allow
+    *   * Deny
+        * * Description: The Push channel (mobile/web push notification): Allow, Deny, or NULL to leave it to the next row.`),
     NotificationType: z.string().nullable().describe(`
         * * Field Name: NotificationType
         * * Display Name: Notification Type Name
@@ -54105,6 +54129,11 @@ export const MJUserNotificationPreferenceSchema = /* @__PURE__ */ deferredEntity
         * * Display Name: Messaging Enabled
         * * SQL Data Type: bit
         * * Description: User preference for chat app direct messages (Messaging channel) (NULL = use default).`),
+    PushEnabled: z.boolean().nullable().describe(`
+        * * Field Name: PushEnabled
+        * * Display Name: Push Enabled
+        * * SQL Data Type: bit
+        * * Description: User preference for mobile/web push notifications (Push channel) (NULL = use default).`),
     User: z.string().nullable().describe(`
         * * Field Name: User
         * * Display Name: User Name
@@ -54204,6 +54233,12 @@ export const MJUserNotificationTypeSchema = /* @__PURE__ */ deferredEntitySchema
         * * SQL Data Type: bit
         * * Default Value: 0
         * * Description: Whether chat app direct messages (Messaging channel, such as Microsoft Teams or Slack) are enabled by default for this type.`),
+    DefaultPush: z.boolean().describe(`
+        * * Field Name: DefaultPush
+        * * Display Name: Default Push
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether mobile/web push notifications (Push channel) are enabled by default for this type.`),
     EmailTemplate: z.string().nullable().describe(`
         * * Field Name: EmailTemplate
         * * Display Name: Email Template Name
@@ -54300,6 +54335,110 @@ export const MJUserNotificationSchema = /* @__PURE__ */ deferredEntitySchema(() 
 });
 
 export type MJUserNotificationEntityType = z.infer<typeof MJUserNotificationSchema>;
+
+/**
+ * zod schema definition for the entity MJ: User Push Devices
+ */
+export const MJUserPushDeviceSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    UserID: z.string().describe(`
+        * * Field Name: UserID
+        * * Display Name: User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    Platform: z.union([z.literal('Android'), z.literal('Desktop'), z.literal('Web'), z.literal('iOS')]).describe(`
+        * * Field Name: Platform
+        * * Display Name: Platform
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Android
+    *   * Desktop
+    *   * Web
+    *   * iOS
+        * * Description: Client operating system or runtime platform for this push device (iOS, Android, Web, or Desktop).`),
+    Provider: z.union([z.literal('APNs'), z.literal('Expo'), z.literal('FCM'), z.literal('WebPush')]).describe(`
+        * * Field Name: Provider
+        * * Display Name: Provider
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Expo
+    * * Value List Type: List
+    * * Possible Values 
+    *   * APNs
+    *   * Expo
+    *   * FCM
+    *   * WebPush
+        * * Description: Push transport provider that accepts DeviceToken (Expo, WebPush, APNs, or FCM).`),
+    DeviceToken: z.string().describe(`
+        * * Field Name: DeviceToken
+        * * Display Name: Device Token
+        * * SQL Data Type: nvarchar(400)
+        * * Description: Provider-issued push destination token or subscription endpoint (for example ExponentPushToken[...]).`),
+    SubscriptionData: z.string().nullable().describe(`
+        * * Field Name: SubscriptionData
+        * * Display Name: Subscription Data
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON payload for providers requiring structured subscription credentials beyond DeviceToken (such as Web Push p256dh/auth keys).`),
+    InstallationID: z.string().nullable().describe(`
+        * * Field Name: InstallationID
+        * * Display Name: Installation ID
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Optional stable per-installation identifier allowing token refreshes to update the same logical device row.`),
+    DeviceName: z.string().nullable().describe(`
+        * * Field Name: DeviceName
+        * * Display Name: Device Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Optional human-readable device label displayed in user notification settings.`),
+    AppSlug: z.string().nullable().describe(`
+        * * Field Name: AppSlug
+        * * Display Name: App Slug
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional white-label application slug associating this device registration with a specific client app.`),
+    IsActive: z.boolean().describe(`
+        * * Field Name: IsActive
+        * * Display Name: Is Active
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this device is eligible to receive push notifications. Automatically set to 0 when the provider reports DeviceNotRegistered.`),
+    LastSeenAt: z.date().describe(`
+        * * Field Name: LastSeenAt
+        * * Display Name: Last Seen At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()
+        * * Description: UTC timestamp when this device last registered or refreshed its push token.`),
+    LastError: z.string().nullable().describe(`
+        * * Field Name: LastError
+        * * Display Name: Last Error
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Most recent push delivery error reported for this device, such as DeviceNotRegistered.`),
+    LastErrorAt: z.date().nullable().describe(`
+        * * Field Name: LastErrorAt
+        * * Display Name: Last Error At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp of the most recent push delivery error recorded in LastError.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    User: z.string().nullable().describe(`
+        * * Field Name: User
+        * * Display Name: User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJUserPushDeviceEntityType = z.infer<typeof MJUserPushDeviceSchema>;
 
 /**
  * zod schema definition for the entity MJ: User Record Logs
