@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/ai-recommendations",
   "type": "module",
-  "version": "6.1.12",
+  "version": "6.1.13",
   "description": "MemberJunction Recommendations Engine",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -21,10 +21,10 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
-    "@memberjunction/global": "6.1.12",
-    "@memberjunction/core": "6.1.12",
-    "@memberjunction/core-entities": "6.1.12",
-    "@memberjunction/ai": "6.1.12"
+    "@memberjunction/global": "6.1.13",
+    "@memberjunction/core": "6.1.13",
+    "@memberjunction/core-entities": "6.1.13",
+    "@memberjunction/ai": "6.1.13"
   },
   "repository": {
     "type": "git",

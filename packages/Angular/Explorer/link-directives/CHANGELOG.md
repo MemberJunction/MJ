@@ -1,5 +1,17 @@
 # Change Log - @memberjunction/ng-link-directives
 
+## 6.1.13
+
+### Patch Changes
+
+- Updated dependencies [656c48c]
+- Updated dependencies [ce4ac8b]
+- Updated dependencies [3504ef6]
+- Updated dependencies [c7fed43]
+  - @memberjunction/core@6.1.13
+  - @memberjunction/ng-shared@6.1.13
+  - @memberjunction/ng-base-types@6.1.13
+
 ## 6.1.12
 
 ### Patch Changes

@@ -1,5 +1,16 @@
 # Change Log - @memberjunction/core
 
+## 6.1.13
+
+### Patch Changes
+
+- 656c48c: Security fix in record access checks.
+- ce4ac8b: Failed entity saves and deletes no longer return the executed SQL to the caller. The caller gets the database's own message without the statement, its parameters or the provider's "Error executing SQL" wrapper; the server log keeps the full text. MJServer's GraphQL server also removes provider SQL from any error message before it is sent.
+- 3504ef6: Explorer shows user-supplied values as data. The entity data grid uses only plain CSS colours from a saved view's column styles and escapes every value it writes into an HTML attribute; a URL cell links with `http:` or `https:` only. `HighlightUtil.escapeHtml` escapes `&`, `<`, `>`, `"` and `'` in every environment, and entity cards use it for their text. The composition token tooltip in the code editor shows the query category as text. `CoerceImageSrc` reads a value's scheme the way a browser does and returns the cleaned value. The Component artifact viewer asks before it runs a component from a version that a different user wrote, and names that user; `IsArtifactVersionWrittenByUser` and `ArtifactVersionAuthorName` are exported from `@memberjunction/ng-artifacts`.
+- c7fed43: Security fix in server-side view read handling and view request handling.
+  - @memberjunction/global@6.1.13
+  - @memberjunction/sql-dialect@6.1.13
+
 ## 6.1.12
 
 ### Patch Changes
