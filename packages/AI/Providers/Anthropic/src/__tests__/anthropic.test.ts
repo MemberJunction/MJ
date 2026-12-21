@@ -62,6 +62,7 @@ vi.mock('@memberjunction/ai', () => {
             completionTokens: number;
             cacheReadTokens?: number;
             cacheWriteTokens?: number;
+            thinkingTokens?: number;
             cost?: number;
             costCurrency?: string;
             promptTokensAlreadyExcludesCache?: boolean;
@@ -74,6 +75,7 @@ vi.mock('@memberjunction/ai', () => {
             const u = new ModelUsage(netPrompt, Math.max(0, p.completionTokens ?? 0));
             u.cacheReadTokens = cacheRead;
             u.cacheWriteTokens = cacheWrite;
+            if (p.thinkingTokens !== undefined) u.thinkingTokens = Math.max(0, p.thinkingTokens);
             if (p.cost !== undefined) u.cost = p.cost;
             if (p.costCurrency !== undefined) u.costCurrency = p.costCurrency;
             return u;
@@ -1468,6 +1470,89 @@ describe('AnthropicLLM — native tool calling', () => {
             const sent = mockStream.mock.calls[0][0];
             expect(sent.thinking).toBeUndefined();
             expect(sent.temperature).toBe(0.7);
+        });
+    });
+
+    describe('thinkingTokens extraction (non-streaming and streaming)', () => {
+        const base = { messages: [{ role: ChatMessageRole.user, content: 'think' }] };
+
+        it('captures thinking_usage.output_tokens on non-streaming and leaves undefined when absent', async () => {
+            mockStream.mockReturnValueOnce({
+                on: vi.fn().mockReturnValue({
+                    finalMessage: vi.fn().mockResolvedValue({
+                        id: 'msg_think',
+                        type: 'message',
+                        role: 'assistant',
+                        model: 'claude-sonnet-4-5',
+                        content: [{ type: 'text', text: 'answer' }],
+                        stop_reason: 'end_turn',
+                        stop_sequence: null,
+                        usage: { input_tokens: 100, output_tokens: 300 },
+                        thinking_usage: { output_tokens: 210, budget_tokens: 1024 },
+                    }),
+                }),
+            });
+            const withThinking = await (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion']({ ...base, model: 'claude-sonnet-4-5' });
+            expect(withThinking.data.usage.completionTokens).toBe(300);
+            expect(withThinking.data.usage.thinkingTokens).toBe(210);
+
+            mockStream.mockReturnValueOnce({
+                on: vi.fn().mockReturnValue({
+                    finalMessage: vi.fn().mockResolvedValue({
+                        id: 'msg_no_think',
+                        type: 'message',
+                        role: 'assistant',
+                        model: 'claude-sonnet-4-5',
+                        content: [{ type: 'text', text: 'answer' }],
+                        stop_reason: 'end_turn',
+                        stop_sequence: null,
+                        usage: { input_tokens: 100, output_tokens: 40 },
+                    }),
+                }),
+            });
+            const withoutThinking = await (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion']({ ...base, model: 'claude-sonnet-4-5' });
+            expect(withoutThinking.data.usage.completionTokens).toBe(40);
+            expect(withoutThinking.data.usage.thinkingTokens).toBeUndefined();
+        });
+
+        it('tracks thinking_usage.output_tokens in streaming state and resets between requests', () => {
+            const internals = instance as unknown as {
+                resetStreamingState(): void;
+                processStreamingChunk(chunk: unknown): unknown;
+                finalizeStreamingResponse(content: string, lastChunk: unknown, usage: unknown): {
+                    data: { usage: { completionTokens: number; thinkingTokens?: number } };
+                    modelSpecificResponseDetails?: { usage?: { thinking_tokens?: number } };
+                };
+            };
+
+            internals.resetStreamingState();
+            internals.processStreamingChunk({
+                type: 'message_start',
+                message: { usage: { input_tokens: 50, output_tokens: 0 }, thinking_usage: { output_tokens: 12 } },
+            });
+            internals.processStreamingChunk({
+                type: 'message_delta',
+                usage: { output_tokens: 140, thinking_usage: { output_tokens: 95 } },
+                delta: { stop_reason: 'end_turn' },
+            });
+            const first = internals.finalizeStreamingResponse('answer', null, null);
+            expect(first.data.usage.completionTokens).toBe(140);
+            expect(first.data.usage.thinkingTokens).toBe(95);
+            expect(first.modelSpecificResponseDetails?.usage?.thinking_tokens).toBe(95);
+
+            // Reset clears thinkingTokens so the next request without thinking_usage reports undefined
+            internals.resetStreamingState();
+            internals.processStreamingChunk({
+                type: 'message_start',
+                message: { usage: { input_tokens: 25, output_tokens: 0 } },
+            });
+            internals.processStreamingChunk({
+                type: 'message_delta',
+                usage: { output_tokens: 30 },
+                delta: { stop_reason: 'end_turn' },
+            });
+            const second = internals.finalizeStreamingResponse('plain', null, null);
+            expect(second.data.usage.thinkingTokens).toBeUndefined();
         });
     });
 });

@@ -1427,4 +1427,52 @@ describe('BaseAgentStepExecutionHelper & BaseAgentRunSetupHelper (s11)', () => {
         expect(res.responseForm?.approval?.agentRequestId).toBeUndefined();
         expect(ValidateAndSanitizeAskUserResponseForm(null).retryError).toContain('must be an object');
     });
+
+    it('snapshots TotalThinkingTokensUsed and forwards ThinkingTokens to TreePersistence.RecordChildRunTotals', async () => {
+        const finalizer = new AgentRunFinalizationHelper();
+        const recordChildRunTotals = vi.fn();
+        const childRun = makeRun({
+            ID: '20000000-0000-4000-8000-000000000601',
+            TotalTokensUsed: 150,
+            TotalPromptTokensUsed: 100,
+            TotalCompletionTokensUsed: 50,
+            TotalCacheReadTokensUsed: 0,
+            TotalCacheWriteTokensUsed: 0,
+            TotalThinkingTokensUsed: 32,
+            TotalCost: 0.02,
+        });
+        let capturedApply: ((target: MJAIAgentRunEntityExtended) => void) | undefined;
+        const ctx = CreateMockAgentRunContext({
+            AgentRun: childRun,
+            OwnsTreePersistence: false,
+            ExecuteParams: { parentRun: { ID: 'parent-run-601' } } as never,
+            TreePersistence: {
+                RecordChildRunTotals: recordChildRunTotals,
+                RegisterStepFlusher: vi.fn(),
+                RegisterPromptFlusher: vi.fn(),
+                QueueRunUpdate: vi.fn((_run: unknown, apply: (target: MJAIAgentRunEntityExtended) => void) => {
+                    capturedApply = apply;
+                    return Promise.resolve({ Saved: true });
+                }),
+            } as never,
+        });
+
+        await (finalizer as unknown as {
+            persistFinalRunAndFlush(c: unknown, r: unknown, s: unknown): Promise<{ Saved: boolean }>;
+        }).persistFinalRunAndFlush(ctx, childRun, null);
+
+        expect(recordChildRunTotals).toHaveBeenCalledWith(
+            'parent-run-601',
+            '20000000-0000-4000-8000-000000000601',
+            expect.objectContaining({
+                CompletionTokens: 50,
+                TotalTokens: 150,
+                ThinkingTokens: 32,
+                TotalCost: 0.02,
+            })
+        );
+        const replayed = makeRun({});
+        capturedApply?.(replayed);
+        expect(replayed.TotalThinkingTokensUsed).toBe(32);
+    });
 });

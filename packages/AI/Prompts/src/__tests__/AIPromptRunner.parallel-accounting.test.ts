@@ -318,6 +318,102 @@ describe('Spec §5 — Parallel-execution accounting', () => {
     expect(arm2Run.WasSelectedResult).toBe(true);
     expect(arm1Run.WasSelectedResult).toBe(false);
     expect(arm3Run.WasSelectedResult).toBe(false);
+
+    // 7. When no arm reports thinkingTokens, consolidated parent records null (not 0)
+    expect(parentRun.TokensThinking).toBeNull();
+    expect(parentRun.TokensThinkingRollup).toBeNull();
+    expect(parentRun.TokensCompletionRollup).toBe(15);
+    expect(parentRun.TokensUsedRollup).toBe(45);
+  });
+
+  it('Parallel parent rolls up non-null thinkingTokens without changing TokensCompletion, TokensUsed, or Cost', async () => {
+    const prompt = makePrompt({
+      ID: 'prompt-parallel-think',
+      Name: 'Parallel Think Prompt',
+      ParallelizationMode: 'ModelSpecific',
+      ParallelCount: 3,
+      ResultSelectorMode: 'PromptSelector',
+      ResultSelectorPromptID: 'judge-think',
+    });
+    const model = h.state.models[0] as { ID: string; Name: string };
+    const runner = new AIPromptRunner();
+
+    const makeArm = (taskId: string, ranking: number, cost: number, thinkingTokens: number | undefined): ExecutionTaskResult => {
+      const pr = new FakePromptRun();
+      pr.NewRecord();
+      pr.RunType = 'ParallelChild';
+      pr.Cost = cost;
+      const usage = makeModelUsage({ promptTokens: 10, completionTokens: 25, cost, costCurrency: 'USD' });
+      if (thinkingTokens !== undefined) {
+        usage.thinkingTokens = thinkingTokens;
+      }
+      return {
+        task: {
+          taskId,
+          prompt: prompt as never,
+          model: { ID: model.ID, Name: model.Name } as never,
+          vendorId: 'vendor-1',
+          executionGroup: 0,
+          priority: 1,
+          renderedPrompt: 'test',
+          contextUser: testUser,
+        },
+        success: true,
+        rawResult: taskId,
+        executionTimeMS: 50,
+        tokensUsed: 35,
+        ranking,
+        modelResult: makeSuccessChatResult(taskId, { usage }),
+        startTime: new Date(),
+        endTime: new Date(),
+        promptRun: pr as never,
+      };
+    };
+
+    const armResults = [
+      makeArm('t1', 2, 0.005, undefined),
+      makeArm('t2', 1, 0.008, 18), // winner
+      makeArm('t3', 3, 0.003, 0),
+    ];
+
+    (runner as unknown as { _executionPlanner: { createExecutionPlan: () => unknown[] } })._executionPlanner = {
+      createExecutionPlan: () => armResults.map(r => r.task),
+    };
+    (runner as unknown as { _parallelCoordinator: { executeTasksInParallel: (...args: unknown[]) => Promise<unknown>; selectBestResult: (...args: unknown[]) => Promise<unknown> } })._parallelCoordinator = {
+      executeTasksInParallel: async () => ({
+        success: true,
+        taskResults: armResults,
+        errors: [],
+        successCount: 3,
+        failureCount: 0,
+        cancelledCount: 0,
+        totalExecutionTimeMS: 150,
+        totalTokensUsed: 105,
+        groupResults: new Map([[0, {}]]),
+        startTime: new Date(),
+        endTime: new Date(),
+      }),
+      selectBestResult: async () => armResults[1],
+    };
+
+    const result = await runner.ExecutePrompt({
+      prompt,
+      contextUser: testUser,
+      provider: fakeProvider,
+      conversationMessages: [{ role: 'user', content: 'think' }],
+      templateMessageRole: 'none',
+      verbose: false,
+    } as never);
+
+    expect(result.success).toBe(true);
+    const parentRun = result.promptRun as unknown as FakePromptRun;
+    expect(parentRun.TokensThinking).toBe(18);
+    expect(parentRun.TokensThinkingRollup).toBe(18);
+    // Subset invariant: completion, total tokens, and cost are NOT inflated by thinkingTokens
+    expect(parentRun.TokensCompletion).toBe(25);
+    expect(parentRun.TokensCompletionRollup).toBe(75);
+    expect(parentRun.TokensUsedRollup).toBe(105);
+    expect(parentRun.TotalCost).toBeCloseTo(0.016, 5);
   });
 
   it('ParallelExecutionCoordinator selectResultWithPrompt saves ResultSelector with contextUser, ModelID, and records JudgeID/JudgeScore', async () => {
