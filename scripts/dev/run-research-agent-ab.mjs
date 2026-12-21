@@ -125,7 +125,7 @@ async function main() {
     console.log(`==> Connecting to ${DB_HOST}:${DB_PORT}/${DB_DATABASE}...`);
     const { pool, contextUser } = await initProvider();
 
-    let tempAgentActionId = null;
+    let tempAgentActionEntity = null;
     try {
         const agent = AIEngine.Instance.Agents.find((a) => a.Name === 'Database Research Agent');
         if (!agent) {
@@ -141,7 +141,7 @@ async function main() {
         const armA = await runArm('Arm A (Baseline Loop)', agent, contextUser, TASK_PROMPT, false);
         console.log('Arm A complete:', armA.summary);
 
-        // Temporarily attach Execute Code to Database Research Agent for Arm B
+        // Temporarily attach Execute Code to Database Research Agent for Arm B via MJ entity lifecycle
         const rv = new RunView();
         const existingLink = await rv.RunView(
             {
@@ -151,22 +151,31 @@ async function main() {
             },
             contextUser,
         );
+        if (!existingLink.Success) {
+            throw new Error(`Failed to query MJ: AI Agent Actions: ${existingLink.ErrorMessage || 'unknown error'}`);
+        }
 
         if (!existingLink.Results || existingLink.Results.length === 0) {
-            const insertRes = await pool
-                .request()
-                .input('AgentID', sql.UniqueIdentifier, agent.ID)
-                .input('ActionID', sql.UniqueIdentifier, execCodeAction.ID)
-                .query(
-                    `INSERT INTO __mj.AIAgentAction (AgentID, ActionID, Status)
-                     OUTPUT INSERTED.ID
-                     VALUES (@AgentID, @ActionID, 'Active')`,
+            const md = new Metadata();
+            const link = await md.GetEntityObject('MJ: AI Agent Actions', contextUser);
+            link.NewRecord();
+            link.AgentID = agent.ID;
+            link.ActionID = execCodeAction.ID;
+            link.Status = 'Active';
+            const saved = await link.Save();
+            if (!saved) {
+                throw new Error(
+                    `Failed to attach Execute Code action to agent: ${link.LatestResult?.CompleteMessage || 'unknown error'}`,
                 );
-            tempAgentActionId = insertRes.recordset[0]?.ID ?? null;
+            }
+            tempAgentActionEntity = link;
             await AIEngine.Instance.Config(true, contextUser);
         }
 
-        const refreshedAgent = AIEngine.Instance.Agents.find((a) => a.ID === agent.ID) ?? agent;
+        const refreshedAgent = AIEngine.Instance.Agents.find((a) => a.ID === agent.ID);
+        if (!refreshedAgent) {
+            throw new Error(`Failed to reload agent '${agent.ID}' after attaching Execute Code action.`);
+        }
         console.log('==> Running Arm B (Governed Execute Code + Runtime Meter)...');
         const armB = await runArm(
             'Arm B (Governed Code + Meter)',
@@ -181,15 +190,16 @@ async function main() {
         console.table([armA.summary, armB.summary]);
         console.log(JSON.stringify({ armA: armA.summary, armB: armB.summary }, null, 2));
     } finally {
-        if (tempAgentActionId) {
-            try {
-                await pool
-                    .request()
-                    .input('ID', sql.UniqueIdentifier, tempAgentActionId)
-                    .query('DELETE FROM __mj.AIAgentAction WHERE ID = @ID');
+        if (tempAgentActionEntity) {
+            const deleted = await tempAgentActionEntity.Delete();
+            if (!deleted) {
+                console.error(
+                    'Failed to clean up temp agent-action link:',
+                    tempAgentActionEntity.LatestResult?.CompleteMessage || 'unknown error',
+                );
+                process.exitCode = 1;
+            } else {
                 console.log('==> Cleaned up temporary Execute Code agent-action link.');
-            } catch (e) {
-                console.error('Failed to clean up temp agent-action link:', e);
             }
         }
         await pool.close();

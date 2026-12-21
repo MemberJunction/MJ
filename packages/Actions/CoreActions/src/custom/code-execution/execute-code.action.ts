@@ -57,7 +57,7 @@ export class ExecuteCodeAction extends BaseAction {
         try {
             // 1. Extract parameters (this is all the action does besides delegation)
             const code = this.getStringParam(params, "code");
-            const language = this.getStringParam(params, "language", "javascript") as 'javascript';
+            const rawLanguage = (this.getStringParam(params, "language", "javascript") || "javascript").trim().toLowerCase();
             const inputDataStr = this.getStringParam(params, "inputData");
             const timeout = this.getNumericParam(params, "timeout", 30);
             const memoryLimit = this.getNumericParam(params, "memoryLimit", 128);
@@ -66,7 +66,7 @@ export class ExecuteCodeAction extends BaseAction {
             const allowedEntities = this.getStringListParam(params, "allowedEntities");
             const allowedActions = this.getStringListParam(params, "allowedActions");
 
-            // Validate required parameters
+            // Validate required parameters and explicit language/bridge combinations
             if (!code) {
                 return {
                     Success: false,
@@ -74,6 +74,22 @@ export class ExecuteCodeAction extends BaseAction {
                     Message: "Parameter 'code' is required"
                 };
             }
+
+            if (rawLanguage !== "javascript") {
+                if (enableBridge) {
+                    return {
+                        Success: false,
+                        ResultCode: "UNSUPPORTED_BRIDGE_LANGUAGE",
+                        Message: `Parameter 'enableBridge=true' is only supported for 'javascript' executions (received '${rawLanguage}').`
+                    };
+                }
+                return {
+                    Success: false,
+                    ResultCode: "UNSUPPORTED_LANGUAGE",
+                    Message: `Unsupported language '${rawLanguage}'. Supported languages: 'javascript'.`
+                };
+            }
+            const language: 'javascript' = 'javascript';
 
             // Parse input data if provided
             let inputData: unknown = undefined;
@@ -151,6 +167,7 @@ export class ExecuteCodeAction extends BaseAction {
                 inputData,
                 timeoutSeconds: timeout,
                 memoryLimitMB: memoryLimit,
+                abortSignal: params.AbortSignal,
                 ...(bridgeHandlers ? { bridgeHandlers, maxBridgeCalls } : {}),
             };
 
