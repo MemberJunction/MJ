@@ -21,6 +21,7 @@
     "@memberjunction/ai-core-plus": "6.1.13",
     "@memberjunction/core": "6.1.13",
     "@memberjunction/core-entities": "6.1.13",
+    "@memberjunction/credentials": "6.1.13",
     "@memberjunction/global": "6.1.13",
     "@memberjunction/templates": "6.1.13"
   },
