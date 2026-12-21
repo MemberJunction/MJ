@@ -93,3 +93,5 @@ export * from './workflow-budget';
 export * from './bound-approval-operations';
 
 
+
+export * from './egress-governance';
