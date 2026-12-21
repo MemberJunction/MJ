@@ -215,7 +215,7 @@ class DifferentialProvider extends HookCaptureProvider {
     public changedRows: Array<Record<string, unknown>> = [];
 
     public override EntityByName(name: string): EntityInfo | undefined {
-        return { ID: 'tracked-entity', Name: name, TrackRecordChanges: true, ExternalDataSourceID: null, PrimaryKeys: [{ Name: 'ID' }], Fields: [] } as unknown as EntityInfo;
+        return { ID: 'tracked-entity', Name: name, TrackRecordChanges: true, ExternalDataSourceID: null } as unknown as EntityInfo;
     }
     protected override CheckUserReadPermissions(): void {}
     protected override AssertPredicatesRespectFieldSecurity(): void {}
