@@ -3,13 +3,7 @@
 # builds the MJ harness workload image (mj-exec-daemon), registers the default atespace
 # and ActorTemplate, and verifies cluster/template readiness for Track B/C testing.
 #
-# Architecture baseline:
-# - Day-1 baseline uses `DISK` (`SNAPSHOT_FIDELITY_ROOTFS`) fidelity (portable disk/workspace +
-#   browser-profile persistence across GKE/EKS/AKS/kind/arm64) with a 5-10 min warm idle TTL.
-# - `MEMORY` (`SNAPSHOT_FIDELITY_MEMORY`) is an optional turbo fast-path when supported by the
-#   underlying runtime (e.g., KVM-enabled Linux hosts with Kata/gVisor checkpointing).
-#
-# Prerequisites: docker, kind, kubectl, go, curl
+# Prerequisites: docker, kind, kubectl, go, curl, jq
 # Usage: KIND_CLUSTER_NAME=mj-substrate-test ./scripts/dev/setup-substrate-kind.sh [substrate-checkout-dir]
 
 set -euo pipefail
@@ -21,11 +15,12 @@ KUBE_CONTEXT="kind-${KIND_CLUSTER_NAME}"
 ATESPACE="${SUBSTRATE_ATESPACE:-mj-default}"
 ACTOR_TEMPLATE="${SUBSTRATE_ACTOR_TEMPLATE:-mj-harness-sandbox}"
 ATE_API_URL="${SUBSTRATE_ATE_API_URL:-http://127.0.0.1:8080}"
+HARNESS_CLI_PACKAGES="${HARNESS_CLI_PACKAGES:-}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 WORKLOAD_DIR="${REPO_ROOT}/packages/AI/AgentHarness/docker/substrate-harness-workload"
 
-for bin in docker kind kubectl go curl; do
+for bin in docker kind kubectl go curl jq; do
   if ! command -v "${bin}" >/dev/null 2>&1; then
     echo "ERROR: required tool '${bin}' not found in PATH." >&2
     exit 1
@@ -72,7 +67,7 @@ kubectl --context "${KUBE_CONTEXT}" wait --for=condition=Available --timeout=180
 
 echo "==> 6. Building & publishing mj-exec-daemon workload image"
 IMAGE_TAG="localhost:5001/${ACTOR_TEMPLATE}:dev"
-docker build -t "${IMAGE_TAG}" "${WORKLOAD_DIR}"
+docker build --build-arg "HARNESS_CLI_PACKAGES=${HARNESS_CLI_PACKAGES}" -t "${IMAGE_TAG}" "${WORKLOAD_DIR}"
 docker push "${IMAGE_TAG}"
 IMAGE_DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "${IMAGE_TAG}")"
 if [ -z "${IMAGE_DIGEST}" ]; then
@@ -93,32 +88,62 @@ trap cleanup_pf EXIT
 if ! curl -sf "${ATE_API_URL}/healthz" >/dev/null 2>&1; then
   kubectl --context "${KUBE_CONTEXT}" -n ate-system port-forward svc/ate-api-server 8080:8080 >/dev/null 2>&1 &
   PF_PID=$!
+  READY=0
   for _ in $(seq 1 30); do
     if curl -sf "${ATE_API_URL}/healthz" >/dev/null 2>&1; then
+      READY=1
       break
     fi
     sleep 1
   done
+  if [ "${READY}" -ne 1 ]; then
+    echo "ERROR: ate-api-server did not become reachable at ${ATE_API_URL}." >&2
+    exit 1
+  fi
 fi
 
-curl -sS -X POST "${ATE_API_URL}/substrate.ateapi.v1.Control/CreateAtespace" \
-  -H "Content-Type: application/json" \
-  -d "{\"atespace\":{\"metadata\":{\"name\":\"${ATESPACE}\"}}}" >/dev/null || true
+post_expect_ok_or_exists() {
+  local endpoint="$1"
+  local payload="$2"
+  local body_file
+  body_file="$(mktemp)"
+  local code
+  code="$(curl -sS -o "${body_file}" -w '%{http_code}' -X POST "${ATE_API_URL}${endpoint}"     -H "Content-Type: application/json"     -d "${payload}")"
+  if [ "${code}" = "200" ] || [ "${code}" = "409" ]; then
+    rm -f "${body_file}"
+    return 0
+  fi
+  echo "ERROR: ${endpoint} failed with HTTP ${code}: $(cat "${body_file}")" >&2
+  rm -f "${body_file}"
+  exit 1
+}
 
-curl -sS -X POST "${ATE_API_URL}/substrate.ateapi.v1.Control/CreateActorTemplate" \
-  -H "Content-Type: application/json" \
-  -d "{\"actorTemplate\":{\"metadata\":{\"atespace\":\"${ATESPACE}\",\"name\":\"${ACTOR_TEMPLATE}\"},\"containers\":[{\"name\":\"harness\",\"image\":\"${IMAGE_DIGEST}\"}],\"snapshotConfig\":{\"preferredFidelity\":\"SNAPSHOT_FIDELITY_ROOTFS\"},\"resources\":{\"limits\":{\"cpuMillicores\":1000,\"memoryBytes\":1073741824}}}}" >/dev/null || true
+post_expect_ok_or_exists "/substrate.ateapi.v1.Control/CreateAtespace"   "{"atespace":{"metadata":{"name":"${ATESPACE}"}}}"
 
-echo "==> 8. Verifying ActorTemplate '${ATESPACE}/${ACTOR_TEMPLATE}' readiness"
-curl -sf -X POST "${ATE_API_URL}/substrate.ateapi.v1.Control/GetActorTemplate" \
-  -H "Content-Type: application/json" \
-  -d "{\"actorTemplate\":{\"atespace\":\"${ATESPACE}\",\"name\":\"${ACTOR_TEMPLATE}\"}}" >/dev/null
+post_expect_ok_or_exists "/substrate.ateapi.v1.Control/CreateActorTemplate"   "{"actorTemplate":{"metadata":{"atespace":"${ATESPACE}","name":"${ACTOR_TEMPLATE}"},"containers":[{"name":"harness","image":"${IMAGE_DIGEST}"}],"snapshotConfig":{"preferredFidelity":"SNAPSHOT_FIDELITY_ROOTFS"},"resources":{"limits":{"cpuMillicores":1000,"memoryBytes":1073741824}}}}"
+
+echo "==> 8. Verifying ActorTemplate '${ATESPACE}/${ACTOR_TEMPLATE}' image digest and fidelity"
+TEMPLATE_JSON="$(curl -sf -X POST "${ATE_API_URL}/substrate.ateapi.v1.Control/GetActorTemplate"   -H "Content-Type: application/json"   -d "{"actorTemplate":{"atespace":"${ATESPACE}","name":"${ACTOR_TEMPLATE}"}}")"
+ACTUAL_IMAGE="$(printf '%s' "${TEMPLATE_JSON}" | jq -r '.containers[0].image // .actorTemplate.containers[0].image // empty')"
+ACTUAL_FIDELITY="$(printf '%s' "${TEMPLATE_JSON}" | jq -r '.snapshotConfig.preferredFidelity // .actorTemplate.snapshotConfig.preferredFidelity // empty')"
+if [ "${ACTUAL_IMAGE}" != "${IMAGE_DIGEST}" ]; then
+  echo "ERROR: ActorTemplate image mismatch (expected ${IMAGE_DIGEST}, got ${ACTUAL_IMAGE}). Delete stale template and rerun." >&2
+  exit 1
+fi
+if [ "${ACTUAL_FIDELITY}" != "SNAPSHOT_FIDELITY_ROOTFS" ]; then
+  echo "ERROR: ActorTemplate fidelity mismatch (expected SNAPSHOT_FIDELITY_ROOTFS, got ${ACTUAL_FIDELITY})." >&2
+  exit 1
+fi
 
 echo ""
-echo "Agent Substrate kind cluster (${KUBE_CONTEXT}) is ready with template ${ATESPACE}/${ACTOR_TEMPLATE}!"
+echo "Agent Substrate kind cluster (${KUBE_CONTEXT}) is ready with verified template ${ATESPACE}/${ACTOR_TEMPLATE}!"
 kubectl --context "${KUBE_CONTEXT}" get pods -n ate-system
 echo ""
-echo "Export these variables to connect MJ's SubstrateSandboxProvider:"
+echo "Note: temporary setup port-forward exits when this script ends. Start local port-forwards before running MJ:"
+echo "  kubectl --context ${KUBE_CONTEXT} -n ate-system port-forward svc/ate-api-server 8080:8080 &"
+echo "  kubectl --context ${KUBE_CONTEXT} -n ate-system port-forward svc/atenet-router 8000:8000 &"
+echo ""
+echo "Then export these variables to connect MJ's SubstrateSandboxProvider:"
 echo "  export SUBSTRATE_ATESPACE=${ATESPACE}"
 echo "  export SUBSTRATE_ACTOR_TEMPLATE=${ACTOR_TEMPLATE}"
 echo "  export SUBSTRATE_ATE_API_URL=${ATE_API_URL}"
