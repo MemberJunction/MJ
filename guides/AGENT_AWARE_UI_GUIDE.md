@@ -110,3 +110,15 @@ node scripts/smoke-agent-aware-ui.mjs http://localhost:4201
 ```
 
 This muted headless check invokes the browser's realtime adapter, observes the shared SDK completion event, verifies the visible grid and record form, and checks stale target rejection. It requires no live model. The [Explorer parity test](../packages/Angular/Explorer/explorer-app/src/__tests__/explorer-client-tools.test.ts) supplies an observable in place of the WebSocket transport and checks the same commands, veto and response correlation through both entry points.
+
+---
+
+## Related Guides & Package References
+
+- [Conversations UX Stack Guide](CONVERSATIONS_UX_STACK_GUIDE.md) — Chat surfaces dispatching client tools into Explorer
+- [Chat Extensibility Guide](CHAT_EXTENSIBILITY_GUIDE.md) — Slot contracts and custom interactive cards
+- [Browser Extension Guide](BROWSER_EXTENSION_GUIDE.md) — `PreActSupervisorHook` and permission ladder for browser-level agent actions
+- [UI Layering Guide](UI_LAYERING_GUIDE.md) — Where client-tool handlers live across L0–L3 layers
+- [Navigation and Routing Guide](NAVIGATION_AND_ROUTING_GUIDE.md) — Opening entity records and updating view state from tools
+- [`packages/Angular/Generic/agent-client/README.md`](../packages/Angular/Generic/agent-client/README.md) — Client-side agent tool SDK and adapter layer
+- [`packages/Angular/Generic/agents/README.md`](../packages/Angular/Generic/agents/README.md) — Agent UI components in Angular

@@ -79,7 +79,27 @@ export type FlowCompilerPath = {
 };
 
 /** Everything the compiler cannot derive from the graph itself. */
+/** Stored in AIAgent.TypeConfiguration. Path IDs are remapped on AgentSpecSync insert. */
+export type IFlowAgentTypeConfiguration = Pick<TaskGraphSpec,
+    'failurePolicy' | 'failureSemantics' | 'traversalMode' | 'workflowBudget' | 'limitsOverride' | 'dispatch' | 'queueTopic'> & {
+    paths?: Record<string, Pick<TaskGraphDependency, 'exclusiveGroup' | 'sequence' | 'dependencyType'>>;
+};
+
+export type FlowStepSettings = {
+    message?: string;
+    presetName?: string;
+    templateParameters?: Record<string, string>;
+    prompt?: ForEachOperation['prompt'];
+    subAgent?: ForEachOperation['subAgent'];
+    isFinallyStep?: boolean;
+    joinMode?: TaskNodeBase['joinMode'];
+    compensation?: TaskGraphNodeConfigMap['Action']['compensation'];
+    policy?: NodeExecutionPolicy;
+    subGraph?: true | TaskGraphNodeConfigMap['Agent']['subGraph'];
+};
+
 export type FlowCompilerOptions = {
+    TypeConfiguration?: IFlowAgentTypeConfiguration;
     /** Name for the compiled graph — the agent's name. */
     WorkflowName: string;
     /** Why this graph exists, carried to the parent task's description. */
@@ -149,7 +169,14 @@ export function CompileFlowToTaskGraph(
     // Non-Active steps are excluded ENTIRELY — no node, and no dependency from any path touching
     // them in either direction. Never emit-with-dropped-edges: a node whose edges were dropped has
     // no prerequisites left, which makes it immediately eligible and it would run at wave one.
-    const active = steps.filter((s) => s.Status === 'Active');
+    const config = options.TypeConfiguration ?? {};
+    const enabled = steps.filter((s) => s.Status === 'Active');
+    const cleanup = enabled.filter((s) => parseJSONObject(s.Configuration)['isFinallyStep'] === true);
+    const cleanupIDs = new Set(cleanup.map((s) => s.ID));
+    const active = enabled.filter((s) => !cleanupIDs.has(s.ID));
+    if (paths.some((p) => cleanupIDs.has(p.OriginStepID) || cleanupIDs.has(p.DestinationStepID))) {
+        errors.push({ Code: 'UnsupportedStepType', Message: 'Finally actions run after all forward steps and cannot have paths.' });
+    }
     for (const s of steps) if (s.Status !== 'Active') excluded.push({ StepID: s.ID, Reason: 'NotActive' });
 
     const activeIDs = new Set(active.map((s) => s.ID));
@@ -204,6 +231,12 @@ export function CompileFlowToTaskGraph(
     errors.push(...decisionKeys.Errors);
     const routedPaths = compiledPaths.map((p) => withDecisionStepIDs(p, decisionKeys.StepIDByKey, compiledSteps, errors));
     const dependenciesByDestination = buildDependencies(routedPaths, options);
+    const finallyTasks: TaskGraphSpecNode<'Action'>[] = [];
+    for (const step of cleanup) {
+        const node = emitNode(step, [], options, errors);
+        if (node?.kind === 'Action') finallyTasks.push(node as TaskGraphSpecNode<'Action'>);
+        else errors.push({ Code: 'UnsupportedStepType', Message: 'Only actions may run as finally steps.', StepID: step.ID });
+    }
 
     const tasks: TaskGraphSpecNode[] = [];
     for (const step of compiledSteps) {
@@ -222,7 +255,14 @@ export function CompileFlowToTaskGraph(
             // A flow's failure handling IS its outgoing edges: after a failed step the walker
             // evaluates its paths with the failure in context, and a satisfied one is a recovery
             // path. The dispatcher's default is the opposite, so every compiled flow says so.
-            failureSemantics: 'edges',
+            ...(finallyTasks.length ? { finallyTasks } : {}),
+            failureSemantics: config.failureSemantics ?? 'edges',
+            failurePolicy: config.failurePolicy,
+            traversalMode: config.traversalMode ?? options.TraversalMode,
+            workflowBudget: config.workflowBudget,
+            limitsOverride: config.limitsOverride,
+            dispatch: config.dispatch,
+            queueTopic: config.queueTopic,
             ...(options.Isolation ? { isolation: options.Isolation } : {}),
         },
         Errors: [],
@@ -351,7 +391,7 @@ function buildDependencies(
     paths: readonly FlowCompilerPath[],
     options: FlowCompilerOptions,
 ): Map<string, TaskGraphDependency[]> {
-    const sequential = (options.TraversalMode ?? 'sequential') === 'sequential';
+    const sequential = (options.TypeConfiguration?.traversalMode ?? options.TraversalMode ?? 'sequential') === 'sequential';
 
     const byOrigin = new Map<string, FlowCompilerPath[]>();
     for (const p of paths) {
@@ -379,9 +419,14 @@ function buildDependencies(
             // Joins stay Prerequisite even on the sequential path: it is the Skipped-satisfies rule
             // that makes them safe. Rewriting them to Optional would be wrong — an Optional edge
             // does not gate at all today.
-            dependencyType: !sequential && options.JoinMode === 'any' ? 'Optional' : undefined,
+
         };
-        if (exclusiveOrigins.has(p.OriginStepID)) {
+        const authored = options.TypeConfiguration?.paths?.[p.ID.toLowerCase()];
+        if (authored) {
+            dep.exclusiveGroup = authored.exclusiveGroup;
+            dep.sequence = authored.sequence;
+            dep.dependencyType = authored.dependencyType;
+        } else if (exclusiveOrigins.has(p.OriginStepID)) {
             dep.exclusiveGroup = p.OriginStepID;
             dep.sequence = sequenceByPathID.get(p.ID) ?? 0;
         }
@@ -398,7 +443,9 @@ function emitNode(
     options: FlowCompilerOptions,
     errors: FlowCompileError[],
 ): TaskGraphSpecNode | null {
+    const settings: FlowStepSettings = parseJSONObject(step.Configuration);
     const base: TaskNodeBase = {
+        joinMode: settings.joinMode ?? (options.JoinMode === 'any' ? 'Any' : undefined),
         tempId: step.ID,
         name: step.Name,
         description: step.Description ?? '',
@@ -422,7 +469,11 @@ function emitNode(
             const agentName = options.ResolveAgentName(step.SubAgentID);
             if (!agentName) return unresolved('an agent', step.SubAgentID);
             // The step's description IS the sub-agent's task, matching the runtime.
-            return TaskNode.Agent(base, { agentName, message: step.Description ?? '' });
+            return TaskNode.Agent(base, {
+                agentName, ...agentSettings(step), message: settings.message ?? step.Description ?? '',
+                ...(settings.presetName !== undefined ? { presetName: settings.presetName } : {}),
+                ...(settings.templateParameters ? { templateParameters: settings.templateParameters } : {}),
+            });
         }
         case 'Action': {
             if (!step.ActionID) return unresolved('an action', '(none set)');
@@ -430,6 +481,7 @@ function emitNode(
             if (!actionName) return unresolved('an action', step.ActionID);
             return TaskNode.Action(base, {
                 actionName,
+                ...(settings.compensation ? { compensation: settings.compensation } : {}),
                 inputMapping: step.ActionInputMapping ?? undefined,
                 outputMapping: step.ActionOutputMapping ?? undefined,
             });
@@ -438,7 +490,7 @@ function emitNode(
             if (!step.PromptID) return unresolved('a prompt', '(none set)');
             const promptName = options.ResolvePromptName(step.PromptID);
             if (!promptName) return unresolved('a prompt', step.PromptID);
-            return TaskNode.Prompt(base, { promptName });
+            return TaskNode.Prompt(base, { promptName, ...(settings.templateParameters ? { templateParameters: settings.templateParameters } : {}) });
         }
         case 'Human': {
             // A person's step. It compiles with no assignee resolved here on purpose: who should be
@@ -548,8 +600,16 @@ function emitDecisionNode(
  * Carried for round-trip fidelity. Behaviour comes from the spec's `failureSemantics`, not from
  * `OnErrorBehavior` — a flow's real error handling is its recovery-path edges.
  */
+function agentSettings(step: FlowCompilerStep): Pick<TaskGraphNodeConfigMap['Agent'], 'subGraph'> {
+    const settings: FlowStepSettings = parseJSONObject(step.Configuration);
+    if (!settings.subGraph || !step.SubAgentID) return {};
+    const pin = settings.subGraph === true ? undefined : settings.subGraph.definitionSha256;
+    return { subGraph: { flowAgentId: step.SubAgentID, ...(pin ? { definitionSha256: pin } : {}) } };
+}
+
 function emitPolicy(step: FlowCompilerStep): NodeExecutionPolicy | undefined {
-    const policy: NodeExecutionPolicy = {};
+    const settings: FlowStepSettings = parseJSONObject(step.Configuration);
+    const policy: NodeExecutionPolicy = { ...settings.policy };
     if (step.TimeoutSeconds != null) policy.timeoutSeconds = step.TimeoutSeconds;
     if (step.RetryCount != null) policy.retryCount = step.RetryCount;
     if (step.OnErrorBehavior === 'continue' || step.OnErrorBehavior === 'fail') policy.onError = step.OnErrorBehavior;
@@ -568,7 +628,9 @@ function emitLayout(step: FlowCompilerStep): NodeLayout | undefined {
 
 /** The `Configuration` JSON a loop step stores, parsed defensively. */
 type LoopConfigJSON = {
+    onExhausted?: WhileOperation['onExhausted'];
     collectionPath?: string;
+    items?: ForEachOperation['items'];
     itemVariable?: string;
     indexVariable?: string;
     maxIterations?: number;
@@ -661,7 +723,11 @@ function buildLoopBody(
         case 'Sub-Agent': {
             const agentName = step.SubAgentID ? options.ResolveAgentName(step.SubAgentID) : null;
             if (!agentName) break;
-            return { subAgent: { name: agentName, message: step.Description ?? '' } };
+            const { subAgent }: FlowStepSettings = stepConfig;
+            return { subAgent: {
+                ...subAgent, name: agentName, ...agentSettings(step),
+                message: subAgent?.message ?? step.Description ?? '',
+            } };
         }
         case 'Prompt': {
             // Supported since the Prompt runner landed. Previously refused outright, on the grounds
@@ -669,11 +735,11 @@ function buildLoopBody(
             // refusal outlived the reason for it.
             const promptName = step.PromptID ? options.ResolvePromptName?.(step.PromptID) ?? null : null;
             if (!promptName) break;
-            const config = parseJSONObject(step.Configuration);
+            const config: FlowStepSettings = stepConfig;
             return {
                 prompt: {
                     name: promptName,
-                    templateParameters: config['templateParameters'] as Record<string, string> | undefined,
+                    templateParameters: config.prompt?.templateParameters ?? config.templateParameters,
                     // Carried UNRESOLVED, for the same reason an action body's params are: the
                     // mapping references the item and index this loop binds on each pass, so
                     // resolving it here would freeze every iteration to the first one's values.
@@ -696,6 +762,7 @@ function buildForEach(step: FlowCompilerStep, options: FlowCompilerOptions, erro
         // collectionPath resolves against the live payload, so a loop can NEVER be unrolled at
         // compile time — the dispatcher expands it, honouring executionMode and maxConcurrency.
         collectionPath: config.collectionPath ?? '',
+        ...(config.items ? { items: config.items } : {}),
         itemVariable: config.itemVariable,
         indexVariable: config.indexVariable,
         maxIterations: config.maxIterations,
@@ -711,6 +778,7 @@ function buildWhile(step: FlowCompilerStep, options: FlowCompilerOptions, errors
     const config = parseLoopConfig(step, errors);
     return {
         condition: config.condition ?? '',
+        ...(config.onExhausted ? { onExhausted: config.onExhausted } : {}),
         itemVariable: config.itemVariable,
         maxIterations: config.maxIterations,
         continueOnError: config.continueOnError,

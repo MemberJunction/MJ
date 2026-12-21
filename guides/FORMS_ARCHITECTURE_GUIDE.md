@@ -996,3 +996,17 @@ That keeps the Generic stack routing-free and lets each consumer pick the UX.
 - **Panels:** [PANELS.md](../packages/Angular/Generic/base-forms/PANELS.md)
 - **Custom forms + toolbar pattern:** [packages/Angular/CLAUDE.md](../packages/Angular/CLAUDE.md)
 - **Slide-in primitive:** `MjSlidePanelComponent` in `@memberjunction/ng-ui-components`
+
+---
+
+## Related Guides & Package References
+
+- [Optimistic UI Save Pattern](OPTIMISTIC_UI_SAVE_PATTERN.md) — Fast form save feedback without waiting for server round-trips
+- [MJ Docs, Comments, and Notes Guide](MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md) — Attaching collaborative docs, notes, and comments to record forms
+- [Anchored Conversations and Record Comments Guide](ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md) — Record comment sidebars and mention tokens
+- [UI Layering Guide](UI_LAYERING_GUIDE.md) — L1–L3 component hierarchy behind entity forms
+- [Conversations UX Stack Guide](CONVERSATIONS_UX_STACK_GUIDE.md) — Interactive agent response forms inside chat
+- [Navigation and Routing Guide](NAVIGATION_AND_ROUTING_GUIDE.md) — Opening entity records and deep-linking tabs
+- [`packages/Angular/Generic/base-forms/README.md`](../packages/Angular/Generic/base-forms/README.md) — `BaseFormComponent` and panel infrastructure
+- [`packages/Angular/Generic/ui-components/README.md`](../packages/Angular/Generic/ui-components/README.md) — `MjSlidePanelComponent` and shared form primitives
+- [`packages/Angular/Generic/record-changes/README.md`](../packages/Angular/Generic/record-changes/README.md) — Built-in version history panel for records

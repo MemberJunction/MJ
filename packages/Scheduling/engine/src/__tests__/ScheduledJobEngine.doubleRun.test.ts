@@ -127,6 +127,7 @@ const sim = vi.hoisted(() => {
     }
 
     const fakeProvider = {
+        GetEntityObject: async (): Promise<RunEntity> => newRun(),
         MJCoreSchemaName: '__mj',
         get PlatformKey() {
             return state.platformKey;
@@ -298,11 +299,7 @@ vi.mock('@memberjunction/core', () => ({
             RunWithUser: <T>(_user: object | null | undefined, fn: () => T): T => fn(),
         },
     },
-    Metadata: class {
-        async GetEntityObject(): Promise<RunEntity> {
-            return sim.newRun();
-        }
-    },
+    Metadata: class {},
     IMetadataProvider: class {},
     LocalCacheManager: { Instance: { IsInitialized: false } },
     LogError: vi.fn(),
@@ -356,6 +353,7 @@ vi.mock('@memberjunction/scheduling-base-types', () => ({}));
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/global')>();
+    const { FakeClassFactory } = await import('./fakeClassFactory');
     const store: Record<string, unknown> = {};
     class BaseSingleton<T> {
         protected static getInstance<T>(this: new () => T): T {
@@ -369,13 +367,13 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
         BaseSingleton,
         ToEpochMs: actual.ToEpochMs,
         UUIDSet: actual.UUIDSet,
+        UUIDMap: actual.UUIDMap,
+        RequiresSubclass: actual.RequiresSubclass,
         UUIDsEqual: (a: string, b: string) => a?.toLowerCase() === b?.toLowerCase(),
         RegisterClass: () => () => undefined,
         MJGlobal: {
             Instance: {
-                ClassFactory: {
-                    CreateInstance: () => sim.plugin,
-                },
+                ClassFactory: FakeClassFactory(() => sim.plugin),
             },
         },
     };

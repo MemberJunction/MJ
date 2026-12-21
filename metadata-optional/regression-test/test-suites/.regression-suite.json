@@ -2733,6 +2733,39 @@
         "primaryKey": {
           "ID": "2569E9A7-A225-4B27-B6AD-7DF6D565055C"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T188 - MJ Docs Inline Track-Changes and Margin Comments",
+          "Sequence": 188,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "9701A7B2-D158-4470-9012-E5E9ED481C01"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T189 - Record Comment Mention Notification and Deep-Link Anchor Focus",
+          "Sequence": 189,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "F5667608-4D8D-4005-8353-C28DF1C5A582"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T190 - Tab Reuse Return Same Query Params",
+          "Sequence": 190,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "5F82670E-4B2E-446D-A97B-5B920581CF3F"
+        }
       }
     ]
   },

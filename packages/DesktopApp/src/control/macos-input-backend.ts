@@ -19,6 +19,7 @@ import {
     DesktopControlPermissionError,
     type DesktopAccessibilityNode,
     type DesktopActiveWindowInfo,
+    type DesktopCaptureDisplayTarget,
     type DesktopControlCommandRunner,
     type DesktopCursorPoint,
     type DesktopMouseButton,
@@ -136,12 +137,31 @@ export class MacOSDesktopInputBackend implements INativeDesktopInputBackend {
         return ParseAccessibilityNodeJson(res.Stdout);
     }
 
-    public async CaptureScreenSnapshot(): Promise<string> {
+    public async CaptureScreenSnapshot(target?: DesktopCaptureDisplayTarget): Promise<string> {
         await this.assertAccessibilityGranted();
         const tmpDir = await mkdtemp(join(tmpdir(), 'mj-desktop-ctrl-'));
         const tmpPath = join(tmpDir, 'snapshot.png');
         try {
-            const res = await this.runner.Run('screencapture', ['-x', '-t', 'png', tmpPath]);
+            const captureArgs: string[] = ['-x', '-t', 'png'];
+            if (target) {
+                const { X, Y, Width, Height } = target.Bounds;
+                if (
+                    !Number.isFinite(X) ||
+                    !Number.isFinite(Y) ||
+                    !Number.isFinite(Width) ||
+                    !Number.isFinite(Height) ||
+                    Width <= 0 ||
+                    Height <= 0
+                ) {
+                    throw new DesktopControlPermissionError(
+                        'Invalid shared display geometry for macOS screen capture.',
+                        'invalid_display_geometry'
+                    );
+                }
+                captureArgs.push('-R', `${Math.round(X)},${Math.round(Y)},${Math.round(Width)},${Math.round(Height)}`);
+            }
+            captureArgs.push(tmpPath);
+            const res = await this.runner.Run('screencapture', captureArgs);
             if (res.ExitCode !== 0) {
                 throw new DesktopControlPermissionError(
                     `macOS screencapture failed: ${res.Stderr.trim() || 'permission required'}`,
@@ -461,11 +481,10 @@ function run(argv) {
 `.trim();
 
 const MACOS_CURSOR_POS_JXA = `
-ObjC.import('AppKit');
-const pt = $.NSEvent.mouseLocation;
-const screen = $.NSScreen.mainScreen;
-const h = screen ? screen.frame.size.height : 0;
-JSON.stringify({ X: Math.round(pt.x), Y: Math.round(h - pt.y) });
+ObjC.import('CoreGraphics');
+const ev = $.CGEventCreate(null);
+const pt = $.CGEventGetLocation(ev);
+JSON.stringify({ X: Math.round(pt.x), Y: Math.round(pt.y) });
 `.trim();
 
 const MACOS_MOUSE_JXA = `

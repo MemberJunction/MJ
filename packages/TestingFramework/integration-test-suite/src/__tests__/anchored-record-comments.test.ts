@@ -12,6 +12,7 @@ import {
     DispatchConversationMentionNotifications,
     IsConversationHiddenByFieldSecurity,
     MJConversationEntity,
+    RegisterMentionNotificationHandler,
     RegisterShareNotificationHandler,
     UserMayWriteConversation
 } from '@memberjunction/core-entities';
@@ -120,6 +121,7 @@ describe('Anchored Record Comments Cross-Package Security & Notification Integra
         // 1. Register a semantic classifier simulating LLM detection of indirect compensation discussion,
         //    and use the in-app MJ: User Notifications dispatcher for isolated provider testing.
         RegisterShareNotificationHandler(null);
+        RegisterMentionNotificationHandler(null);
         RegisterRestrictedFieldLLMClassifier(async (prompt) => {
             if (prompt.MessageText.toLowerCase().includes('total comp package')) {
                 return ['Salary'];

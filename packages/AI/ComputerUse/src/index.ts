@@ -62,3 +62,8 @@ export * from './tools/ToolProvider.js';
 
 // ─── Utility Exports ───────────────────────────────────────
 export * from './utils/perceptual-hash.js';
+
+// ─── Shared Contracts, Controls & Sanitized Diagnostics ────
+export * from './contracts/index.js';
+export * from './controls/index.js';
+export * from './diagnostics/SanitizedTrajectoryWriter.js';

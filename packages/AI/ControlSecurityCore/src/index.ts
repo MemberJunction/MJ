@@ -17,3 +17,4 @@ export * from './cascade/ControlPolicyCascade.js';
 export * from './lease/ControlLeaseManager.js';
 export * from './guard/SensitiveTargetGuard.js';
 export * from './audit/ControlAuditSanitizer.js';
+export * from './approval/PendingApprovalStore.js';
