@@ -1,5 +1,17 @@
 # Change Log - @memberjunction/ai-vectordb
 
+## 6.1.13
+
+### Patch Changes
+
+- Updated dependencies [656c48c]
+- Updated dependencies [ce4ac8b]
+- Updated dependencies [3504ef6]
+- Updated dependencies [c7fed43]
+  - @memberjunction/core@6.1.13
+  - @memberjunction/global@6.1.13
+  - @memberjunction/sql-dialect@6.1.13
+
 ## 6.1.12
 
 ### Patch Changes

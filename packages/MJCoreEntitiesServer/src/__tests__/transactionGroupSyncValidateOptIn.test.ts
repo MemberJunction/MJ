@@ -11,6 +11,7 @@ import { MJEntityFieldPermissionEntityServer } from '../custom/MJEntityFieldPerm
 import { MJFileEntityServer } from '../custom/MJFileEntityServer.server';
 import { MJConversationEntityServer } from '../custom/MJConversationEntityServer.server';
 import { MJAIAgentSessionEntityServer } from '../custom/MJAIAgentSessionEntityServer.server';
+import { MJTaskEntityServer } from '../custom/MJTaskEntityServer.server';
 
 const OPTED_IN: Array<[string, { prototype: object }]> = [
     ['MJUserRoleEntityServer', MJUserRoleEntityServer],
@@ -21,6 +22,7 @@ const OPTED_IN: Array<[string, { prototype: object }]> = [
     ['MJConversationEntityServer', MJConversationEntityServer],
     ['MJAIAgentSessionEntityServer', MJAIAgentSessionEntityServer],
     ['MJFileEntityServer', MJFileEntityServer],
+    ['MJTaskEntityServer', MJTaskEntityServer],
 ];
 
 describe('EnforceSyncValidateOnTransactionVariable opt-ins', () => {

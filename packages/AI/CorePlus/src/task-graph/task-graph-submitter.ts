@@ -109,6 +109,16 @@ export abstract class TaskGraphSubmitter {
 /** ClassFactory key under which the durable implementation registers itself. */
 export const TASK_GRAPH_SUBMITTER_KEY = 'TaskGraphSubmitter';
 
+/** Name of the `MJ: Task Types` row that marks a task as a workflow. */
+export const TASK_GRAPH_WORKFLOW_TYPE_NAME = 'AI Workflow';
+
+/**
+ * Global-object-store key of the in-process scope that the task-graph service and dispatcher enter
+ * around their own `MJ: Tasks` saves (`@memberjunction/task-graph`), and that `MJTaskEntityServer`
+ * (`@memberjunction/core-entities-server`) reads.
+ */
+export const TASK_GRAPH_WRITE_SCOPE_STORE_KEY = '___MJTaskGraph___TaskWriteScope';
+
 /**
  * Resolves the registered submitter, or `null` when no durable-execution package is loaded.
  *

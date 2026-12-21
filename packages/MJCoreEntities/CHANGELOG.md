@@ -1,5 +1,22 @@
 # Change Log - @memberjunction/core-entities
 
+## 6.1.13
+
+### Patch Changes
+
+- 7f658bc: Security fix in owner checks for user routines and resource permissions (#6782).
+- 8e2aa00: Security fix in artifact, collection and dashboard sharing (backport of #6671).
+- fd24b36: Security fix in agent runs in conversations. A web-widget guest's agent reply is saved again.
+- 15a657f: Security fix in the Execute Agent action.
+- Updated dependencies [656c48c]
+- Updated dependencies [ce4ac8b]
+- Updated dependencies [3504ef6]
+- Updated dependencies [c7fed43]
+  - @memberjunction/core@6.1.13
+  - @memberjunction/interactive-component-types@6.1.13
+  - @memberjunction/ai@6.1.13
+  - @memberjunction/global@6.1.13
+
 ## 6.1.12
 
 ### Patch Changes

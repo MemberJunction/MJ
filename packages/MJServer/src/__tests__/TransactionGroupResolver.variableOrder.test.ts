@@ -68,7 +68,7 @@ vi.mock('../util.js', () => ({
             PrimaryKeys: [{ Name: 'ID' }],
             InnerLoad: async () => true,
             SetMany: () => undefined,
-            GetDataObjectJSON: async () => '{}',
+            GetDataObject: async () => ({}),
             Save: async () => {
                 variablesSeenAtSave.push(group.Variables.length);
                 return true;

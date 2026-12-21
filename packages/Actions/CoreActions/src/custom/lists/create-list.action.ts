@@ -1,5 +1,5 @@
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
-import { RegisterClass } from "@memberjunction/global";
+import { EscapeSQLString, RegisterClass } from "@memberjunction/global";
 import { BaseAction } from "@memberjunction/actions";
 import { DatabaseProviderBase, Metadata, RunView } from "@memberjunction/core";
 import { MJListEntity, MJListDetailEntity, MJEntityEntity } from "@memberjunction/core-entities";
@@ -59,7 +59,7 @@ export class CreateListAction extends BaseAction {
       if (entityName && !entityId) {
         const entityResult = await rv.RunView<MJEntityEntity>({
           EntityName: 'MJ: Entities',
-          ExtraFilter: `Name = '${entityName}'`,
+          ExtraFilter: `Name = '${EscapeSQLString(entityName)}'`,
           ResultType: 'entity_object'
         }, params.ContextUser);
 

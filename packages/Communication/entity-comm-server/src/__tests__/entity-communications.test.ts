@@ -95,6 +95,7 @@ vi.mock('@memberjunction/entity-communications-base', () => {
 });
 
 import { EntityCommunicationsEngine } from '../entity-communications';
+import type { UserInfo } from '@memberjunction/core';
 
 describe('EntityCommunicationsEngine', () => {
     let engine: EntityCommunicationsEngine;
@@ -214,6 +215,7 @@ describe('EntityCommunicationsEngine', () => {
                 ProviderName: 'SendGrid',
                 ProviderMessageTypeName: 'Email',
                 Message: {} as never,
+                ContextUser: { ID: 'user-1' } as unknown as UserInfo,
             });
 
             expect(result.Success).toBe(false);

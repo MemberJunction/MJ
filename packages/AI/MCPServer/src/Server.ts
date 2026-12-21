@@ -13,10 +13,10 @@
  * @module @memberjunction/ai-mcp-server
  */
 
-import { BaseEntity, CompositeKey, EntityFieldInfo, EntityInfo, LoadRecordPassingReadHooks, Metadata, RunView, RunQuery, UserInfo } from "@memberjunction/core";
-import { UUIDsEqual } from "@memberjunction/global";
+import { BaseEntity, CompositeKey, EntityFieldInfo, EntityInfo, LoadRecordPassingReadHooks, Metadata, ProjectEntityValueRowsForUser, ProjectEntityValuesForUser, RunView, RunQuery, UserInfo } from "@memberjunction/core";
+import { EscapeSQLString, IsValidUUID, UUIDsEqual } from "@memberjunction/global";
 import { setupSQLServerClient, SQLServerProviderConfigData } from "@memberjunction/sqlserver-dataprovider";
-import { UserCache } from "@memberjunction/generic-database-provider";
+import { ClientClauseScreen, UserCache } from "@memberjunction/generic-database-provider";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -1984,6 +1984,16 @@ async function loadAgentTools(
     }
 }
 
+/** Status values the agent run list accepts; 'all' applies no status filter. */
+const AGENT_RUN_STATUS_FILTERS = ['Success', 'Failed', 'Running', 'Cancelled', 'all'] as const;
+
+const INVALID_AGENT_RUN_ID = 'Invalid run ID: expected a UUID';
+
+/** Returns the run ID trimmed when it is a well-formed UUID, otherwise null. */
+function agentRunIdOrNull(runId: unknown): string | null {
+    return typeof runId === 'string' && IsValidUUID(runId) ? runId.trim() : null;
+}
+
 /**
  * Registers diagnostic tools for debugging and auditing agent executions.
  *
@@ -1999,19 +2009,23 @@ async function loadAgentTools(
  * @param addToolWithFilter - Function to register tools with filter check
  * @param sessionContext - The authenticated session context
  */
-function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContext: MCPSessionContext): void {
+export function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContext: MCPSessionContext): void {
     // Tool 1: List Recent Agent Runs
     addToolWithFilter({
         name: "List_Recent_Agent_Runs",
         description: "Fast query for recent AI agent runs with optional filtering by agent name, status, and date range",
         parameters: z.object({
             agentName: z.string().optional().describe("Filter by agent name (partial match)"),
-            status: z.enum(['Success', 'Failed', 'Running', 'Cancelled', 'all']).default('all').describe("Filter by run status"),
+            status: z.enum(AGENT_RUN_STATUS_FILTERS).default('all').describe("Filter by run status"),
             days: z.number().default(7).describe("Number of days to look back"),
             limit: z.number().default(10).describe("Maximum number of runs to return")
         }),
         scopeInfo: { scopePath: 'agent:monitor', resource: '*' },
         async execute(props) {
+            const status = (props.status ?? 'all') as string;
+            if (!(AGENT_RUN_STATUS_FILTERS as readonly string[]).includes(status)) {
+                return JSON.stringify({ error: `Invalid status filter. Expected one of: ${AGENT_RUN_STATUS_FILTERS.join(', ')}` });
+            }
             const sessionUser = sessionContext.user;
             const rv = new RunView();
             const cutoffDate = new Date();
@@ -2020,10 +2034,10 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
 
             let filter = dateFilter;
             if (props.agentName) {
-                filter += ` AND Agent LIKE '%${props.agentName}%'`;
+                filter += ` AND Agent LIKE '%${EscapeSQLString(String(props.agentName))}%'`;
             }
-            if (props.status !== 'all') {
-                filter += ` AND Status = '${props.status}'`;
+            if (status !== 'all') {
+                filter += ` AND Status = '${status}'`;
             }
 
             const result = await rv.RunView({
@@ -2048,13 +2062,17 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
         description: "Comprehensive summary of an agent run with step-level metadata (excludes large I/O data)",
         scopeInfo: (props) => ({ scopePath: 'agent:monitor', resource: (props as Record<string, unknown>).runId as string || '*' }),
         parameters: z.object({
-            runId: z.string().describe("The agent run ID to summarize")
+            runId: z.string().uuid().describe("The agent run ID to summarize")
         }),
         async execute(props) {
+            const runId = agentRunIdOrNull(props.runId);
+            if (!runId) {
+                return JSON.stringify({ error: INVALID_AGENT_RUN_ID });
+            }
             const sessionUser = sessionContext.user;
             const md = new Metadata(); // global-provider-ok: MCP server bootstrap
             const agentRun = await md.GetEntityObject<MJAIAgentRunEntityExtended>('MJ: AI Agent Runs', sessionUser);
-            const loaded = await agentRun.Load(props.runId as string);
+            const loaded = await agentRun.Load(runId);
 
             if (!loaded) {
                 return JSON.stringify({ error: "Agent run not found" });
@@ -2064,7 +2082,7 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
             const rv = new RunView();
             const stepsResult = await rv.RunView<MJAIAgentRunStepEntityExtended>({
                 EntityName: 'MJ: AI Agent Run Steps',
-                ExtraFilter: `AgentRunID = '${props.runId}'`,
+                ExtraFilter: `AgentRunID = '${runId}'`,
                 OrderBy: 'StepNumber',
                 Fields: ['ID', 'StepNumber', 'StepName', 'StepType', 'Status', 'StartedAt', 'CompletedAt', 'ErrorMessage'],
                 ResultType: 'entity_object'
@@ -2119,17 +2137,21 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
         name: "Get_Agent_Run_Step_Detail",
         description: "Detailed information about a specific step including input/output data with smart truncation",
         parameters: z.object({
-            runId: z.string().describe("The agent run ID"),
+            runId: z.string().uuid().describe("The agent run ID"),
             stepNumber: z.number().describe("The step number to retrieve (1-based)"),
             maxChars: z.number().default(5000).describe("Maximum characters for I/O data (0 = no truncation)")
         }),
         scopeInfo: (props) => ({ scopePath: 'agent:monitor', resource: props.runId as string || '*' }),
         async execute(props) {
+            const runId = agentRunIdOrNull(props.runId);
+            if (!runId) {
+                return JSON.stringify({ error: INVALID_AGENT_RUN_ID });
+            }
             const sessionUser = sessionContext.user;
             const rv = new RunView();
             const stepsResult = await rv.RunView<MJAIAgentRunStepEntityExtended>({
                 EntityName: 'MJ: AI Agent Run Steps',
-                ExtraFilter: `AgentRunID = '${props.runId}'`,
+                ExtraFilter: `AgentRunID = '${runId}'`,
                 OrderBy: 'StepNumber',
                 ResultType: 'entity_object'
             }, sessionUser);
@@ -2182,16 +2204,20 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
         description: "Export complete untruncated step data to JSON file for detailed analysis",
         scopeInfo: (props) => ({ scopePath: 'agent:monitor', resource: (props as Record<string, unknown>).runId as string || '*' }),
         parameters: z.object({
-            runId: z.string().describe("The agent run ID"),
+            runId: z.string().uuid().describe("The agent run ID"),
             stepNumber: z.number().describe("The step number to retrieve (1-based)"),
             outputFile: z.string().optional().describe("File path to write JSON output (optional)")
         }),
         async execute(props) {
+            const runId = agentRunIdOrNull(props.runId);
+            if (!runId) {
+                return JSON.stringify({ error: INVALID_AGENT_RUN_ID });
+            }
             const sessionUser = sessionContext.user;
             const rv = new RunView();
             const stepsResult = await rv.RunView<MJAIAgentRunStepEntityExtended>({
                 EntityName: 'MJ: AI Agent Run Steps',
-                ExtraFilter: `AgentRunID = '${props.runId}'`,
+                ExtraFilter: `AgentRunID = '${runId}'`,
                 OrderBy: 'StepNumber',
                 ResultType: 'entity_object'
             }, sessionUser);
@@ -2210,7 +2236,7 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
             const stepData = step.GetAll();
 
             // Determine output file path
-            const runIdShort = (props.runId as string).substring(0, 8);
+            const runIdShort = runId.substring(0, 8);
             const defaultFile = `./agent-run-${runIdShort}-step-${stepNumber}.json`;
             const filePath = path.resolve(process.cwd(), (props.outputFile as string) || defaultFile);
 
@@ -2831,7 +2857,7 @@ async function loadEntityTools(addToolWithFilter: AddToolFn): Promise<void> {
  * @param addToolWithFilter - Function to register tools with filter check
  * @param entity - The entity to create the tool for
  */
-function addEntityRunViewTool(addToolWithFilter: AddToolFn, entity: EntityInfo): void {
+export function addEntityRunViewTool(addToolWithFilter: AddToolFn, entity: EntityInfo): void {
     const paramObject = z.object({
         extraFilter: z.string().optional(),
         orderBy: z.string().optional(),
@@ -2845,16 +2871,43 @@ function addEntityRunViewTool(addToolWithFilter: AddToolFn, entity: EntityInfo):
         scopeInfo: { scopePath: 'view:run', resource: entity.Name },
         async execute(props, sessionContext) {
             const sessionUser = sessionContext.user;
+            const extraFilter = props.extraFilter ? props.extraFilter as string : undefined;
+            const orderBy = props.orderBy ? props.orderBy as string : undefined;
+            const refusal = clientClauseRefusal(extraFilter, orderBy, sessionUser);
+            if (refusal) {
+                return JSON.stringify({ Success: false, Results: [], ErrorMessage: refusal });
+            }
             const rv = new RunView();
             const result = await rv.RunView({
                 EntityName: entity.Name,
-                ExtraFilter: props.extraFilter ? props.extraFilter as string : undefined,
-                OrderBy: props.orderBy ? props.orderBy as string : undefined,
+                ExtraFilter: extraFilter,
+                OrderBy: orderBy,
                 Fields: props.fields ? props.fields as string[] : undefined,
             }, sessionUser);
-            return JSON.stringify(result);
+            const md = new Metadata(); // global-provider-ok: MCP server bootstrap
+            const rows = ProjectEntityValueRowsForUser(md, entity, result.Results, sessionUser) ?? result.Results;
+            return JSON.stringify(rows === result.Results ? result : { ...result, Results: rows });
         }
     });
+}
+
+/**
+ * Screens a caller's filter and sort as the GraphQL and REST view routes do. Returns the refusal
+ * message, or null when both clauses pass.
+ */
+function clientClauseRefusal(extraFilter: string | undefined, orderBy: string | undefined, user: UserInfo): string | null {
+    const md = new Metadata(); // global-provider-ok: MCP server bootstrap
+    try {
+        ClientClauseScreen.ScreenViewClauses(
+            { ExtraFilter: extraFilter, OrderBy: orderBy },
+            md.Entities,
+            ClientClauseScreen.DialectFor(Metadata.Provider), // global-provider-ok: MCP server bootstrap
+            user,
+        );
+        return null;
+    } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+    }
 }
 
 /**
@@ -2882,7 +2935,7 @@ function addEntityCreateTool(addToolWithFilter: AddToolFn, entity: EntityInfo): 
                 return JSON.stringify({success, record: undefined, errorMessage: record.LatestResult.CompleteMessage });
             }
             else {
-                return JSON.stringify({success, record: await convertEntityObjectToJSON(record), errorMessage: undefined });
+                return JSON.stringify({success, record: await convertEntityObjectToJSON(record, sessionUser), errorMessage: undefined });
             }
         }
     });
@@ -2916,7 +2969,7 @@ export function addEntityUpdateTool(addToolWithFilter: AddToolFn, entity: Entity
                 });
                 record.SetMany(newProps, true);
                 const success = await record.Save();
-                return JSON.stringify({success, record: await convertEntityObjectToJSON(record), errorMessage: !success ? record.LatestResult.CompleteMessage : undefined });
+                return JSON.stringify({success, record: await convertEntityObjectToJSON(record, sessionUser), errorMessage: !success ? record.LatestResult.CompleteMessage : undefined });
             }
             else {
                 return JSON.stringify({success: false, record: undefined, errorMessage: "Record not found"});
@@ -2946,7 +2999,7 @@ export function addEntityDeleteTool(addToolWithFilter: AddToolFn, entity: Entity
             const record = await md.GetEntityObject(entity.Name, sessionUser);
             const loaded = await LoadRecordPassingReadHooks(record, primaryKeyOf(entity, props), sessionUser);
             if (loaded) {
-                const savedRecordJSON = await convertEntityObjectToJSON(record);
+                const savedRecordJSON = await convertEntityObjectToJSON(record, sessionUser);
                 const success = await record.Delete();
                 return JSON.stringify({success, record: savedRecordJSON, errorMessage: !success ? record.LatestResult.CompleteMessage : undefined });
             }
@@ -2963,13 +3016,16 @@ export function addEntityDeleteTool(addToolWithFilter: AddToolFn, entity: Entity
  ******************************************************************************/
 
 /**
- * Converts a BaseEntity object to a JSON representation suitable for API responses.
+ * Converts a BaseEntity object to a JSON representation suitable for API responses, projected for
+ * `user` the way the GraphQL resolvers project it (encrypted-field rule and Record Changes payload
+ * masking).
  *
  * @param record - The entity record to convert
+ * @param user - The caller the JSON is returned to
  * @returns JSON string representation of the entity data
  */
-async function convertEntityObjectToJSON(record: BaseEntity): Promise<string> {
-    const output = await record.GetDataObjectJSON({
+async function convertEntityObjectToJSON(record: BaseEntity, user: UserInfo): Promise<string> {
+    const values: Record<string, unknown> = await record.GetDataObject({
         includeRelatedEntityData: false,
         oldValues: false,
         omitEmptyStrings: false,
@@ -2977,7 +3033,8 @@ async function convertEntityObjectToJSON(record: BaseEntity): Promise<string> {
         excludeFields: [],
         relatedEntityList: [],
     });
-    return output;
+    const md = new Metadata(); // global-provider-ok: MCP server bootstrap
+    return JSON.stringify(ProjectEntityValuesForUser(md, record.EntityInfo, values, user) ?? values);
 }
 
 /**
@@ -3115,10 +3172,10 @@ export function addEntityGetTool(addToolWithFilter: AddToolFn, entity: EntityInf
             const md = new Metadata(); // global-provider-ok: MCP server bootstrap
             const record = await md.GetEntityObject(entity.Name, sessionUser);
             if (await LoadRecordPassingReadHooks(record, primaryKeyOf(entity, props), sessionUser)) {
-                return await convertEntityObjectToJSON(record);
+                return await convertEntityObjectToJSON(record, sessionUser);
             }
             // A record that is not found or that the read hooks remove: an unloaded record, so no value is returned.
-            return await convertEntityObjectToJSON(await md.GetEntityObject(entity.Name, sessionUser));
+            return await convertEntityObjectToJSON(await md.GetEntityObject(entity.Name, sessionUser), sessionUser);
         }
     });
 }

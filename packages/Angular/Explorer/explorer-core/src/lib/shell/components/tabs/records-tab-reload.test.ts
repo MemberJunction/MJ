@@ -159,6 +159,30 @@ describe('records region — reload on in-place replacement', () => {
     expect(h.loadTabContent).not.toHaveBeenCalled();
   });
 
+  it('does NOTHING when ResourceRecordSaved rewrites ResourceRecordID to URL-segment form', () => {
+    // BaseResourceComponent.ResourceRecordSaved sets Data.ResourceRecordID to
+    // PrimaryKey.ToURLSegment() ('ID|<uuid>'), while the tab config may hold the
+    // bare UUID from a route or link. Treating that as a changed record detaches
+    // and reattaches the same cached component in an infinite microtask loop.
+    const id = 'a1b2c3d4-e5f6-4789-abcd-0123456789ab';
+    const h = createHarness({ bound: boundResource('Deals', `ID|${id}`) });
+    expect(reload(h, tabFor('Deals', id))).toBe(false);
+    expect(h.cleanupTabComponent).not.toHaveBeenCalled();
+    expect(h.loadTabContent).not.toHaveBeenCalled();
+  });
+
+  it('does NOTHING when SQL Server returns an uppercase UUID after save for a lowercase tab id', () => {
+    const lower = 'a1b2c3d4-e5f6-4789-abcd-0123456789ab';
+    const upper = lower.toUpperCase();
+    const hBare = createHarness({ bound: boundResource('Contracts', `ID|${upper}`) });
+    expect(reload(hBare, tabFor('Contracts', lower))).toBe(false);
+    expect(hBare.cleanupTabComponent).not.toHaveBeenCalled();
+
+    const hSegment = createHarness({ bound: boundResource('Contracts', `ID|${upper}`) });
+    expect(reload(hSegment, tabFor('Contracts', `ID|${lower}`))).toBe(false);
+    expect(hSegment.cleanupTabComponent).not.toHaveBeenCalled();
+  });
+
   it('does nothing for a tab with no live component', () => {
     // Never loaded, or already detached — nothing rendered to go stale, and it
     // reloads from current config on its next show.
@@ -188,5 +212,85 @@ describe('records region — reload on in-place replacement', () => {
       expect(reload(h, tabFor('Widgets', 'r2'))).toBe(false);
       expect(h.cleanupTabComponent).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('TabContainerComponent.IsSameRecordId', () => {
+  it('treats a single-field URL segment and its bare value as the same record', () => {
+    expect(TabContainerComponent.IsSameRecordId('ID|rec-1', 'rec-1')).toBe(true);
+    expect(TabContainerComponent.IsSameRecordId('rec-1', 'ID|rec-1')).toBe(true);
+    expect(TabContainerComponent.IsSameRecordId(' ID|rec-1 ', 'rec-1')).toBe(true);
+  });
+
+  it('treats UUIDs differing only in case as the same record', () => {
+    const lower = 'a1b2c3d4-e5f6-4789-abcd-0123456789ab';
+    const upper = lower.toUpperCase();
+    expect(TabContainerComponent.IsSameRecordId(`ID|${upper}`, lower)).toBe(true);
+    expect(TabContainerComponent.IsSameRecordId(`ID|${upper}`, `ID|${lower}`)).toBe(true);
+    expect(TabContainerComponent.IsSameRecordId(lower, upper)).toBe(true);
+  });
+
+  it('keeps different records different', () => {
+    expect(TabContainerComponent.IsSameRecordId('ID|rec-1', 'rec-2')).toBe(false);
+    expect(TabContainerComponent.IsSameRecordId('rec-1', '')).toBe(false);
+    expect(TabContainerComponent.IsSameRecordId('rec-1', undefined)).toBe(false);
+  });
+
+  it('compares a key with more than one field as it is', () => {
+    expect(TabContainerComponent.IsSameRecordId('OrderID|1||LineNo|3', 'OrderID|1||LineNo|3')).toBe(true);
+    expect(TabContainerComponent.IsSameRecordId('OrderID|1||LineNo|3', '3')).toBe(false);
+  });
+
+  it('keeps two ids that both contain one | different when the text before it differs', () => {
+    expect(TabContainerComponent.IsSameRecordId('search-foo|bar', 'search-baz|bar')).toBe(false);
+    expect(TabContainerComponent.IsSameRecordId('ID|x', 'Name|x')).toBe(false);
+  });
+});
+
+describe('main layout sync — record id rewritten by ResourceRecordSaved', () => {
+  /** A main-layout tab container whose live component for tab-1 holds `boundRecordId`. */
+  function createMainHarness(boundRecordId: string) {
+    const cleanupTabComponent = vi.fn();
+    const loadTabContent = vi.fn(() => Promise.resolve());
+    const component = Object.create(TabContainerComponent.prototype) as TabContainerComponent;
+    const internals = component as unknown as Record<string, unknown>;
+    const data = { ResourceType: 'Records', ResourceRecordID: boundRecordId, Configuration: { Entity: 'Deals', applicationId: 'app-1' } };
+    internals['componentRefs'] = new Map([['tab-1', { instance: { Data: data } }]]);
+    internals['layoutInitialized'] = true;
+    internals['layoutManager'] = {
+      IsInitialized: true,
+      GetAllTabIds: () => ['tab-1'],
+      RemoveTab: vi.fn(),
+      MarkTabNotLoaded: vi.fn(),
+      GetContainer: vi.fn(() => ({ element: {} })),
+      UpdateTabStyle: vi.fn(),
+      FocusTab: vi.fn(),
+    };
+    internals['workspaceManager'] = { GetConfiguration: () => ({ activeTabId: 'tab-1' }) };
+    internals['appManager'] = { GetAppById: () => undefined };
+    internals['cleanupTabComponent'] = cleanupTabComponent;
+    internals['loadTabContent'] = loadTabContent;
+    internals['updateTabDisplayName'] = vi.fn();
+    internals['resolveTabTypeIcon'] = vi.fn(() => '');
+    internals['upgradeNavTabIcon'] = vi.fn(async () => undefined);
+    internals['updateOriginCrumb'] = vi.fn();
+    const sync = (tab: ReturnType<typeof tabFor>) =>
+      (component as unknown as { syncTabsWithConfiguration(t: unknown[]): void }).syncTabsWithConfiguration([tab]);
+    return { sync, cleanupTabComponent, loadTabContent };
+  }
+
+  it('keeps the component when only the URL-segment form and case of the id differ', () => {
+    const lower = 'a1b2c3d4-e5f6-4789-abcd-0123456789ab';
+    const h = createMainHarness(`ID|${lower.toUpperCase()}`);
+    h.sync(tabFor('Deals', lower));
+    expect(h.cleanupTabComponent).not.toHaveBeenCalled();
+    expect(h.loadTabContent).not.toHaveBeenCalled();
+  });
+
+  it('reloads when the tab now names a different record', () => {
+    const h = createMainHarness('ID|rec-1');
+    h.sync(tabFor('Deals', 'rec-2'));
+    expect(h.cleanupTabComponent).toHaveBeenCalledWith('tab-1');
+    expect(h.loadTabContent).toHaveBeenCalledTimes(1);
   });
 });

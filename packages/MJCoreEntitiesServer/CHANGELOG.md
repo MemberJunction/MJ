@@ -1,5 +1,55 @@
 # @memberjunction/core-entities-server
 
+## 6.1.13
+
+### Patch Changes
+
+- 8e4f9a4: Security fix in file storage access (backport of #5175).
+- 7f658bc: Security fix in owner checks for user routines and resource permissions (#6782).
+- f8c91c3: Security fix in magic link user record access.
+- 3fa1f82: Only an Owner may now create, change or delete the records that define access: Entity Permissions, Entity Field Permissions, Row Level Security Filters, Authorizations, Authorization Roles, Action Authorizations and Application Roles, and only an Owner may turn an entity's EnableFieldLevelSecurity on or off. On MJ: Users, no save or delete may leave the platform without an active Owner other than the system user, and only an Owner may change the EmployeeID, LinkedRecordType, LinkedEntityID and LinkedEntityRecordID links on a user record. Metadata sync and CodeGen run as the system user and are unaffected. Deployments where people who are not Owners manage permissions, apps or authorizations need to make those people Owners.
+- 849e9c6: Security fix in Magic Link Baseline row filters (backport #7607).
+- Updated dependencies [8e4f9a4]
+- Updated dependencies [7f658bc]
+- Updated dependencies [1a1be62]
+- Updated dependencies [a632e2d]
+- Updated dependencies [656c48c]
+- Updated dependencies [ce4ac8b]
+- Updated dependencies [3504ef6]
+- Updated dependencies [c7fed43]
+- Updated dependencies [aac2d8c]
+- Updated dependencies [8e2aa00]
+- Updated dependencies [330836f]
+- Updated dependencies [fd24b36]
+- Updated dependencies [15a657f]
+  - @memberjunction/aiengine@6.1.13
+  - @memberjunction/core-entities@6.1.13
+  - @memberjunction/actions-base@6.1.13
+  - @memberjunction/doc-utils@6.1.13
+  - @memberjunction/core@6.1.13
+  - @memberjunction/generic-database-provider@6.1.13
+  - @memberjunction/scheduling-engine@6.1.13
+  - @memberjunction/tag-engine@6.1.13
+  - @memberjunction/ai-prompts@6.1.13
+  - @memberjunction/ai-vector-dupe@6.1.13
+  - @memberjunction/sqlserver-dataprovider@6.1.13
+  - @memberjunction/templates@6.1.13
+  - @memberjunction/ai-engine-base@6.1.13
+  - @memberjunction/ai-core-plus@6.1.13
+  - @memberjunction/communication-types@6.1.13
+  - @memberjunction/communication-engine@6.1.13
+  - @memberjunction/integration-engine@6.1.13
+  - @memberjunction/integration-pk-classifier@6.1.13
+  - @memberjunction/ai-vectordb@6.1.13
+  - @memberjunction/ai-vectors-memory@6.1.13
+  - @memberjunction/ai-provider-bundle@6.1.13
+  - @memberjunction/ai@6.1.13
+  - @memberjunction/predictive-studio-core@6.1.13
+  - @memberjunction/global@6.1.13
+  - @memberjunction/sql-converter@6.1.13
+  - @memberjunction/sql-dialect@6.1.13
+  - @memberjunction/sql-parser@6.1.13
+
 ## 6.1.12
 
 ### Patch Changes

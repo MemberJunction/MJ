@@ -1,5 +1,7 @@
 # @memberjunction/ng-ui-components
 
+## 6.1.13
+
 ## 6.1.12
 
 ## 6.1.11
