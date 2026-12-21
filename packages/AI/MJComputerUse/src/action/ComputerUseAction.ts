@@ -116,6 +116,8 @@ export class ComputerUseAction extends BaseAction {
             runParams.PersistStepMedia = false;
         }
         runParams.OmitMediaInOutput = omitMedia;
+        // G19: enable scoped interactive element grounding by default on supported targets unless explicitly disabled.
+        runParams.ElementGrounding = this.getBooleanParam(params, 'ElementGrounding', true);
 
         return runParams;
     }
@@ -140,6 +142,10 @@ export class ComputerUseAction extends BaseAction {
 
         if (result.Error) {
             this.addOutputParam(params, 'Error', SanitizeSafeSummaryText(result.Error.Message));
+        }
+
+        if (result.SafeProjection) {
+            this.addOutputParam(params, 'CompletionEvidenceJson', JSON.stringify(result.SafeProjection));
         }
 
         if (result.FinalJudgeVerdict) {

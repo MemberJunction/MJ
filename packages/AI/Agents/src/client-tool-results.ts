@@ -200,7 +200,8 @@ export function FormatClientToolResults(results: ClientToolResultSummary[], maxC
         const icon = r.Success ? '✓' : '✗';
         let line = `${icon} **${r.ToolName}**: ${r.Success ? 'succeeded' : 'failed'}`;
         if (r.ErrorMessage) line += ` — ${r.ErrorMessage}`;
-        if (r.Success && r.Result != null) {
+        // G15: preserve safe structured Result (e.g. CompletionEvidence status & NextStep) on failed outcomes too.
+        if (r.Result != null) {
             line += `\n  Result: ${capResult(r.Result, maxChars)}`;
         }
         if (r.TrustLevel === 'Untrusted' || r.TrustLevel === 'SemiTrusted') {
