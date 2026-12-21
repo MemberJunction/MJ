@@ -16829,6 +16829,12 @@ importers:
         specifier: 6.3.0-edge.6
         version: link:../../Templates/engine
     devDependencies:
+      '@memberjunction/sql-dialect':
+        specifier: 6.3.0-edge.6
+        version: link:../../SQLDialect
+      '@memberjunction/sql-parser':
+        specifier: 6.3.0-edge.6
+        version: link:../../SQLParser
       '@memberjunction/unit-testing':
         specifier: 6.3.0-edge.6
         version: link:../../UnitTesting

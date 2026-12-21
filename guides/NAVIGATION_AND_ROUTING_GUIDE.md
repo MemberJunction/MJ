@@ -198,7 +198,7 @@ With one unpinned tab, opening another app replaces that tab in place and keeps 
 
 So `BaseResourceComponent` passes its own `Data` as the owner on both delivery paths:
 
-- `NavigationService.ObserveTabQueryParams(tabId, owner)` emits only while the tab shows `owner`.
+- `NavigationService.ObserveTabQueryParams(tabId, owner)` emits only while the tab shows `owner`. Consecutive identical param emissions for the same visible owner are deduplicated, while switching away to another resource and back re-emits the current params even if they are unchanged (and ownerless observers deduplicate purely by params). One exception protects cached state during plain tab switches: if an owner previously had non-empty params and becomes visible again with an empty `{}` object before the tab container restores `savedQueryParams`, that transient empty emission is skipped. Returning with non-empty params still emits immediately, clearing params while the owner stays visible still emits `{}`, and explicit resets still flow through `SwitchToAppHome` (which calls `NotifyQueryParamsChanged(tabId, {}, true)`). State is kept per subscription so observers do not interfere with each other.
 - The back/forward path checks `NavigationService.IsTabShowingResource(tabId, owner)`.
 
 A tab shows `owner` when the app, resource type, driver class, entity and record match the `ResourceData` the tab container gave the component. This is the read-side match to the write guard in `UpdateTabQueryParams`. A child that a host stamps with `ParentTabId` has no owner, so it still receives its host tab's params.

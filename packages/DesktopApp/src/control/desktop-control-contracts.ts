@@ -30,6 +30,14 @@ export class DesktopControlPermissionError extends Error {
 /** Mouse button identifier for native desktop pointer actions. */
 export type DesktopMouseButton = 'left' | 'right' | 'middle';
 
+/** Verified target display identity passed into native screen capture (G1). */
+export interface DesktopCaptureDisplayTarget {
+    readonly DisplayId: string | number;
+    readonly Bounds: DisplayBounds;
+    readonly ScaleFactor?: number;
+    readonly LayoutEpoch?: number;
+}
+
 /** Screen cursor point in logical display coordinates. */
 export interface DesktopCursorPoint {
     readonly X: number;
@@ -105,7 +113,7 @@ export interface INativeDesktopInputBackend {
     /** Hit-tests the window and accessibility element at logical screen coordinates `(x, y)`. */
     GetTargetAtPoint?(x: number, y: number): Promise<DesktopActiveWindowInfo | null>;
     GetAccessibilityTree(maxDepth?: number): Promise<DesktopAccessibilityNode | null>;
-    CaptureScreenSnapshot(): Promise<string>;
+    CaptureScreenSnapshot(target?: DesktopCaptureDisplayTarget): Promise<string>;
     GetCursorPosition(): Promise<DesktopCursorPoint | null>;
     MoveMouse(x: number, y: number): Promise<void>;
     Click(x: number, y: number, button?: DesktopMouseButton): Promise<void>;
