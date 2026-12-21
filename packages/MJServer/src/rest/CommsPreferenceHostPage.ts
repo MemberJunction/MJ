@@ -271,6 +271,9 @@ const PAGE_CSS = `
   --pc-primary-text: #ffffff;
   --pc-danger: #dc2626;
   --pc-ok: #0f7b3b;
+  --pc-warning-bg: #fffbeb;
+  --pc-warning-border: #f59e0b;
+  --pc-warning-text: #92400e;
   --pc-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
 @media (prefers-color-scheme: dark) {
@@ -280,6 +283,9 @@ const PAGE_CSS = `
     --pc-text: #f8fafc;
     --pc-muted: #94a3b8;
     --pc-border: #334155;
+    --pc-warning-bg: #451a03;
+    --pc-warning-border: #d97706;
+    --pc-warning-text: #fde68a;
   }
 }
 /* The preference-center element is styled with MJ design tokens. This page is served on its own,
@@ -299,6 +305,9 @@ const PAGE_CSS = `
   --mj-status-error-text: var(--pc-danger);
   --mj-status-success: var(--pc-ok);
   --mj-status-success-text: var(--pc-ok);
+  --mj-status-warning-bg: var(--pc-warning-bg);
+  --mj-status-warning-border: var(--pc-warning-border);
+  --mj-status-warning-text: var(--pc-warning-text);
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; min-height: 100%; }
@@ -387,6 +396,17 @@ body {
   font-size: 0.8125rem;
   color: var(--pc-muted);
 }
+.mj-pc__preview-banner {
+  margin-bottom: 1.25rem;
+  padding: 0.75rem 1rem;
+  border-radius: 8px;
+  border: 1px solid var(--pc-warning-border);
+  background: var(--pc-warning-bg);
+  color: var(--pc-warning-text);
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+.mj-pc__preview-banner strong { display: block; margin-bottom: 0.125rem; }
 `;
 
 const PREFERENCE_BOOT_SCRIPT = `
@@ -413,6 +433,24 @@ const PREFERENCE_BOOT_SCRIPT = `
     host.innerHTML = '';
     var card = document.createElement('div');
     card.className = 'mj-pc__card';
+
+    if (data.PreviewMode) {
+      var banner = document.createElement('div');
+      banner.className = 'mj-pc__preview-banner';
+      banner.setAttribute('role', 'note');
+      var bannerTitle = document.createElement('strong');
+      bannerTitle.textContent = 'Test Send Preview';
+      banner.appendChild(bannerTitle);
+      var bannerText = document.createElement('span');
+      var msg = 'Actions on this page are simulated. Saving preferences or unsubscribing will not modify any recipient consent or suppression records.';
+      var customUrl = safeUrl(data.CustomPreferenceCenterURL);
+      if (customUrl) {
+        msg += ' In live sends, recipients redirect to ' + customUrl + '.';
+      }
+      bannerText.textContent = msg;
+      banner.appendChild(bannerText);
+      card.appendChild(banner);
+    }
     var p = document.createElement('p');
     p.className = 'mj-pc__error';
     p.setAttribute('role', 'alert');
@@ -443,6 +481,24 @@ const PREFERENCE_BOOT_SCRIPT = `
     host.innerHTML = '';
     var card = document.createElement('div');
     card.className = 'mj-pc__card';
+
+    if (data.PreviewMode) {
+      var banner = document.createElement('div');
+      banner.className = 'mj-pc__preview-banner';
+      banner.setAttribute('role', 'note');
+      var bannerTitle = document.createElement('strong');
+      bannerTitle.textContent = 'Test Send Preview';
+      banner.appendChild(bannerTitle);
+      var bannerText = document.createElement('span');
+      var msg = 'Actions on this page are simulated. Saving preferences or unsubscribing will not modify any recipient consent or suppression records.';
+      var customUrl = safeUrl(data.CustomPreferenceCenterURL);
+      if (customUrl) {
+        msg += ' In live sends, recipients redirect to ' + customUrl + '.';
+      }
+      bannerText.textContent = msg;
+      banner.appendChild(bannerText);
+      card.appendChild(banner);
+    }
 
     var header = document.createElement('div');
     header.className = 'mj-pc__header';
@@ -565,19 +621,24 @@ const PREFERENCE_BOOT_SCRIPT = `
           return result;
         });
       }).then(function (result) {
+        var isPreview = Boolean((result && result.PreviewMode) || data.PreviewMode);
         if (unsubscribeAll) {
           inputs.forEach(function (item) {
             item.checkbox.checked = false;
             item.badge.textContent = 'Opted Out';
           });
           status.className = 'mj-pc__ok';
-          status.textContent = 'You have been unsubscribed from all communications.';
+          status.textContent = isPreview
+            ? 'Simulated: unsubscribed from all communications (test preview — no records were modified).'
+            : 'You have been unsubscribed from all communications.';
         } else {
           inputs.forEach(function (item) {
             item.badge.textContent = item.checkbox.checked ? 'Opted In' : 'Opted Out';
           });
           status.className = 'mj-pc__ok';
-          status.textContent = 'Preferences saved.';
+          status.textContent = isPreview
+            ? 'Simulated: preferences saved (test preview — no records were modified).'
+            : 'Preferences saved.';
         }
       }).catch(function (err) {
         status.className = 'mj-pc__error';

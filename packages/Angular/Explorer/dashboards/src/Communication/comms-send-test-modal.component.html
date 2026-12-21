@@ -111,6 +111,82 @@
                 <input class="mj-input" type="text" [(ngModel)]="Subject" placeholder="Uses template name if blank" />
               </label>
             </div>
+            @if (PreviewEntityOptions.length > 0) {
+              <div class="test-preview-person-box">
+                <div class="test-preview-person-header">
+                  <span class="test-preview-person-title">
+                    <i class="fa-solid fa-user-check"></i> Preview as Person (optional)
+                  </span>
+                  @if (SelectedPreviewRecordId) {
+                    <span class="test-preview-person-chip">
+                      {{ SelectedPreviewRecordLabel }}
+                      <button
+                        type="button"
+                        class="test-preview-person-clear"
+                        aria-label="Clear preview person"
+                        (click)="ClearPreviewPerson()"
+                      >
+                        <i class="fa-solid fa-xmark"></i>
+                      </button>
+                    </span>
+                  }
+                </div>
+                <div class="test-grid-2">
+                  <label class="test-field">
+                    <span>Principal Entity</span>
+                    <select
+                      class="mj-input mj-select"
+                      [(ngModel)]="SelectedPreviewEntityId"
+                      (ngModelChange)="OnPreviewEntityChange()"
+                    >
+                      <option value="">(None — use sample JSON only)</option>
+                      @for (opt of PreviewEntityOptions; track opt.EntityID) {
+                        <option [value]="opt.EntityID">{{ opt.EntityName }}</option>
+                      }
+                    </select>
+                  </label>
+                  <div class="test-field">
+                    <span>Find Person Record</span>
+                    <div class="test-person-search-row">
+                      <input
+                        class="mj-input"
+                        type="text"
+                        [(ngModel)]="PreviewSearchText"
+                        [disabled]="!SelectedPreviewEntityId"
+                        placeholder="Search by name…"
+                        (keydown.enter)="SearchPreviewRecords()"
+                      />
+                      <button
+                        type="button"
+                        mjButton
+                        variant="outline"
+                        size="sm"
+                        [disabled]="!SelectedPreviewEntityId || IsSearchingPreviewRecords"
+                        (click)="SearchPreviewRecords()"
+                      >
+                        {{ IsSearchingPreviewRecords ? 'Searching…' : 'Search' }}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                @if (PreviewRecordMatches.length > 0) {
+                  <div class="test-person-matches" role="listbox" aria-label="Matching person records">
+                    @for (match of PreviewRecordMatches; track match.RecordID) {
+                      <button
+                        type="button"
+                        class="test-person-match-item"
+                        (click)="SelectPreviewRecord(match)"
+                      >
+                        {{ match.Label }}
+                      </button>
+                    }
+                  </div>
+                }
+                <small class="test-field-hint">
+                  Populates merge fields from the selected record while delivering strictly to your To Address. Unsubscribe and preference links open in safe Test Preview mode (no real consent changes).
+                </small>
+              </div>
+            }
             <label class="test-field">
               <span>Sample Merge Data (JSON)</span>
               <textarea
@@ -119,6 +195,9 @@
                 [(ngModel)]="TemplateDataJSON"
                 placeholder='{"FirstName": "Alex", "CompanyName": "Acme Corp"}'
               ></textarea>
+              <small class="test-field-hint">
+                Optional JSON overrides. <code>UnsubscribeUrl</code> and <code>PreferenceCenterUrl</code> are automatically injected as safe Test Preview links unless overridden here.
+              </small>
             </label>
           } @else {
             <label class="test-field">

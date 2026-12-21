@@ -20,9 +20,12 @@ import {
   type AggregateExpression,
   AuthorizationEvaluator,
   BaseRemotableOperation,
+  CompositeKey,
+  type EntityInfo,
   type IEntityDataProvider,
   type IMetadataProvider,
   LogError,
+  ProjectEntityValuesForUser,
   RemoteOperationError,
   type RemoteOpServerContext,
   RunInEntityTransaction,
@@ -103,6 +106,7 @@ import { CredentialEngine } from '@memberjunction/credentials';
 import { EscapeSQLString, GroupByUUID, IndexByUUID, IsValidUUID, RegisterClass, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { IsOwner } from '@memberjunction/actions-base';
 import { TemplateEngineServer } from '@memberjunction/templates';
+import { BuildCommsPreviewUrls } from '../rest/CommsWebhookHandler.js';
 
 /** Operation key for simulating the Communications compliance gate. */
 export const COMMS_SIMULATE_GATE_KEY = 'Communications.SimulateComplianceGate';
@@ -1492,7 +1496,81 @@ interface SendTestPlan {
   Provider: MJCommunicationProviderEntityExtended;
   MessageType: MJCommunicationProviderMessageTypeEntity;
   TemplateData: Record<string, unknown>;
+  PreviewRecordData: Record<string, unknown>;
+  PreviewRecordSummary: string | undefined;
+  PreviewUrls: { UnsubscribeUrl: string; PreferenceCenterUrl: string };
   Credentials: ProviderCredentialsBase | undefined;
+}
+
+function parseSenderTemplateContext(sender: MJCommunicationSenderEntity | undefined): Record<string, unknown> {
+  if (!sender) {
+    return {};
+  }
+  const parsed = sender.TemplateContext?.trim()
+    ? SafeJSONParse<Record<string, unknown> | unknown[] | string | number | boolean>(sender.TemplateContext)
+    : null;
+  const base = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  return {
+    ...base,
+    ID: sender.ID,
+    Name: sender.Name,
+    FromEmail: sender.FromEmail ?? undefined,
+    FromName: sender.FromName ?? undefined,
+    PreferenceCenterURL: sender.PreferenceCenterURL ?? undefined,
+  };
+}
+
+function formatPreviewRecordSummary(
+  entityInfo: EntityInfo,
+  data: Record<string, unknown>,
+  recordId: string,
+): string {
+  const nameFieldName = entityInfo.NameField?.Name;
+  const candidates: unknown[] = [
+    nameFieldName ? data[nameFieldName] : undefined,
+    data['Name'],
+    [data['FirstName'], data['LastName']].filter((v) => typeof v === 'string' && v.trim()).join(' '),
+    data['Email'],
+  ];
+  const label = candidates.find((v): v is string => typeof v === 'string' && v.trim().length > 0)?.trim() || recordId;
+  return `${label} (${entityInfo.Name})`;
+}
+
+function buildSendTestContextData(
+  plan: SendTestPlan,
+  messageClass: NonNullable<CommsSendTestMessageInput['MessageClass']>,
+): Record<string, unknown> {
+  const effectiveUnsubUrl =
+    typeof plan.TemplateData['UnsubscribeUrl'] === 'string' && plan.TemplateData['UnsubscribeUrl'].trim()
+      ? plan.TemplateData['UnsubscribeUrl']
+      : plan.PreviewUrls.UnsubscribeUrl;
+  const effectivePrefUrl =
+    typeof plan.TemplateData['PreferenceCenterUrl'] === 'string' && plan.TemplateData['PreferenceCenterUrl'].trim()
+      ? plan.TemplateData['PreferenceCenterUrl']
+      : plan.PreviewUrls.PreferenceCenterUrl;
+  const obligations = {
+    UnsubscribeURL: effectiveUnsubUrl,
+    PreferenceCenterURL: effectivePrefUrl,
+    RequireFooterUnsubscribe: messageClass === 'Marketing',
+    RequireOneClickHeader: messageClass === 'Marketing',
+    SenderPostalAddress: plan.Sender?.PostalAddress ?? undefined,
+  };
+  return {
+    ...plan.PreviewRecordData,
+    ...plan.TemplateData,
+    UnsubscribeUrl: effectiveUnsubUrl,
+    PreferenceCenterUrl: effectivePrefUrl,
+    Sender: parseSenderTemplateContext(plan.Sender),
+    Recipient: {
+      ...plan.PreviewRecordData,
+      ...plan.TemplateData,
+      Endpoint: {
+        Address: plan.ToAddress,
+      },
+    },
+    Comms: { Obligations: obligations },
+    ...(plan.Sender ? { SenderID: plan.Sender.ID, CommunicationSenderID: plan.Sender.ID } : {}),
+  };
 }
 
 function sendTestEcho(plan: SendTestPlan): SendTestEcho {
@@ -1570,6 +1648,9 @@ export class CommsSendTestMessageServerOperation extends CommunicationsSendTestM
       throw new SendTestRefusedError('FromAddress is required (or select a Sender with a configured FromEmail)', route);
     }
     const echo: SendTestEcho = { ...route, FromAddress: fromAddress, ToAddress: toAddress };
+    const previewRecord = await this.loadPreviewRecord(input, provider, user, echo);
+    const commsBaseUrl = CommunicationEngine.Instance.BaseTrackingURL?.trim() || '/comms';
+    const previewUrls = BuildCommsPreviewUrls(commsBaseUrl, sender?.ID);
     return {
       Mode: mode,
       ToAddress: toAddress,
@@ -1579,6 +1660,9 @@ export class CommsSendTestMessageServerOperation extends CommunicationsSendTestM
       Provider: providerEntity,
       MessageType: messageType,
       TemplateData: templateData,
+      PreviewRecordData: previewRecord.Data,
+      PreviewRecordSummary: previewRecord.Summary,
+      PreviewUrls: previewUrls,
       // A sender tied to no provider says nothing about which provider its credential is for,
       // so its credential is only used when the sender belongs to the provider being sent through.
       Credentials: await this.resolveCredentials(
@@ -1589,6 +1673,46 @@ export class CommsSendTestMessageServerOperation extends CommunicationsSendTestM
         provider,
         user,
       ),
+    };
+  }
+
+  /**
+   * Loads an optional person/principal record strictly as the caller (`user`) and projects its
+   * readable fields through field-level security so personalization can be previewed safely without
+   * ever redirecting delivery or binding live unsubscribe tokens to that person.
+   */
+  private async loadPreviewRecord(
+    input: CommsSendTestMessageInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+    echo: SendTestEcho,
+  ): Promise<{ Data: Record<string, unknown>; Summary: string | undefined }> {
+    const entityId = input.PreviewEntityID?.trim() ?? '';
+    const recordId = input.PreviewRecordID?.trim() ?? '';
+    if (!entityId && !recordId) {
+      return { Data: {}, Summary: undefined };
+    }
+    if (!entityId || !recordId) {
+      throw new SendTestRefusedError('PreviewEntityID and PreviewRecordID must both be provided together', echo);
+    }
+    if (!IsValidUUID(entityId)) {
+      throw new SendTestRefusedError('Invalid PreviewEntityID', echo);
+    }
+    const entityInfo = provider.Entities.find((e) => UUIDsEqual(e.ID, entityId));
+    if (!entityInfo) {
+      throw new SendTestRefusedError(`Preview entity '${entityId}' was not found`, echo);
+    }
+    const record = await provider.GetEntityObject(entityInfo.Name, user);
+    const compositeKey = CompositeKey.FromURLSegment(entityInfo, recordId);
+    if (!(await record.InnerLoad(compositeKey))) {
+      throw new SendTestRefusedError(`Preview record '${recordId}' was not found or is not accessible in '${entityInfo.Name}'`, echo);
+    }
+    // fls-guard: loaded as the caller and projected via ProjectEntityValuesForUser before entering template context
+    const rawValues = record.GetAll();
+    const projected = (ProjectEntityValuesForUser(provider, entityInfo, rawValues, user) ?? {}) as Record<string, unknown>;
+    return {
+      Data: projected,
+      Summary: formatPreviewRecordSummary(entityInfo, projected, recordId),
     };
   }
 
@@ -1665,10 +1789,7 @@ export class CommsSendTestMessageServerOperation extends CommunicationsSendTestM
         : 'Transactional';
     msg.CheckComplianceGate = Boolean(input.CheckComplianceGate);
     msg.DryRun = plan.Mode === 'DryRun';
-    msg.ContextData = {
-      ...plan.TemplateData,
-      ...(plan.Sender ? { SenderID: plan.Sender.ID, CommunicationSenderID: plan.Sender.ID } : {}),
-    };
+    msg.ContextData = buildSendTestContextData(plan, msg.MessageClass);
     msg.CorrelationData = {
       TestSend: true,
       Mode: plan.Mode,
@@ -1736,6 +1857,14 @@ export class CommsSendTestMessageServerOperation extends CommunicationsSendTestM
         user,
       );
       const complianceBlocked = sendResult.ComplianceBlocked === true;
+      const effectiveUnsubUrl =
+        typeof msg.ContextData?.['UnsubscribeUrl'] === 'string'
+          ? msg.ContextData['UnsubscribeUrl']
+          : plan.PreviewUrls.UnsubscribeUrl;
+      const effectivePrefUrl =
+        typeof msg.ContextData?.['PreferenceCenterUrl'] === 'string'
+          ? msg.ContextData['PreferenceCenterUrl']
+          : plan.PreviewUrls.PreferenceCenterUrl;
       return {
         Success: sendResult.Success,
         Mode: plan.Mode,
@@ -1748,6 +1877,9 @@ export class CommsSendTestMessageServerOperation extends CommunicationsSendTestM
         CommunicationLogID: sendResult.CommunicationLogID,
         ComplianceBlocked: complianceBlocked || undefined,
         ComplianceReason: complianceBlocked ? sendResult.Error : undefined,
+        UnsubscribeUrl: effectiveUnsubUrl,
+        PreferenceCenterUrl: effectivePrefUrl,
+        PreviewRecordSummary: plan.PreviewRecordSummary,
         ErrorMessage: sendResult.Success ? undefined : sendResult.Error || 'Failed to send test message',
       };
     } catch (ex) {

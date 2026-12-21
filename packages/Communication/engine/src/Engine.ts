@@ -112,6 +112,13 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
     }
 
     /**
+     * Returns the configured public `/comms` base URL set via {@link ConfigureDispatch}, when present.
+     */
+    public get BaseTrackingURL(): string | undefined {
+        return this._sendService.BaseTrackingURL;
+    }
+
+    /**
      * Processes due `Pending` communication logs whose `ScheduledAt` has arrived.
      */
     public async ProcessDueScheduledLogs(

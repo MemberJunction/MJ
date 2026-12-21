@@ -413,6 +413,11 @@ export class CommunicationSendService {
     this.ClearCache();
   }
 
+  /** The configured public `/comms` base URL used for tracking, unsubscribe, and preview links. */
+  public get BaseTrackingURL(): string | undefined {
+    return this.config.BaseTrackingURL;
+  }
+
   /**
    * Drops the 60-second caches of senders, sender ancestry, sender template context and
    * preferences. Call it after changing those rows when the change must apply at once.

@@ -97,3 +97,35 @@
   border: none;
   background: var(--mj-bg-surface);
 }
+
+.test-preview-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: 6px;
+  background: var(--mj-bg-surface-sunken);
+  border: 1px solid var(--mj-border-subtle);
+  font-size: 0.78rem;
+}
+
+.test-preview-links-label {
+  color: var(--mj-text-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.test-preview-link {
+  color: var(--mj-text-link);
+  font-weight: 600;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.test-preview-link:hover {
+  text-decoration: underline;
+}

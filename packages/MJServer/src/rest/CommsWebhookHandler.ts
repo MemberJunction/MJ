@@ -35,7 +35,7 @@ import {
     VerifyOpenPixelSignature,
     VerifyTrackingSignature,
 } from '@memberjunction/communication-engine';
-import { EscapeSQLString, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
     MJCommunicationConsentAuditLogEntity,
     MJCommunicationEndpointPrincipalEntity,
@@ -91,6 +91,56 @@ export const TRANSPARENT_GIF_1X1 = Buffer.from(
 
 const UUID_V4_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+/** Reserved non-mutating token used for test-send preference and unsubscribe previews. */
+export const COMMS_PREVIEW_TOKEN = 'preview';
+const COMMS_PREVIEW_TOKEN_PREFIX = `${COMMS_PREVIEW_TOKEN}-`;
+
+/**
+ * Builds the non-mutating preview token passed into the hosted preference center page.
+ * Carries an optional sender UUID so the preview renders that sender's branding and topics.
+ */
+export function BuildCommsPreviewToken(senderId?: string | null): string {
+    const trimmed = senderId?.trim() ?? '';
+    return trimmed && IsValidUUID(trimmed) ? `${COMMS_PREVIEW_TOKEN_PREFIX}${trimmed}` : COMMS_PREVIEW_TOKEN;
+}
+
+/**
+ * Parses a sandboxed preview token (`preview` or `preview-<senderUuid>`). Returns `null` for live tokens.
+ */
+export function ParseCommsPreviewToken(raw: string | undefined): { IsPreview: true; SenderID: string | null } | null {
+    const trimmed = raw?.trim() ?? '';
+    if (!trimmed) return null;
+    if (trimmed.toLowerCase() === COMMS_PREVIEW_TOKEN) {
+        return { IsPreview: true, SenderID: null };
+    }
+    if (trimmed.toLowerCase().startsWith(COMMS_PREVIEW_TOKEN_PREFIX)) {
+        const candidateSenderId = trimmed.slice(COMMS_PREVIEW_TOKEN_PREFIX.length);
+        if (IsValidUUID(candidateSenderId)) {
+            return { IsPreview: true, SenderID: candidateSenderId };
+        }
+    }
+    return null;
+}
+
+/**
+ * Builds the sandboxed preview unsubscribe and preference-center URLs injected into test sends.
+ * Clicking these opens the real hosted pages in non-mutating preview mode without touching recipient data.
+ */
+export function BuildCommsPreviewUrls(
+    commsBaseUrl: string,
+    senderId?: string | null,
+): { UnsubscribeUrl: string; PreferenceCenterUrl: string } {
+    const base = commsBaseUrl.replace(/\/+$/, '');
+    const trimmedSenderId = senderId?.trim() ?? '';
+    const query = trimmedSenderId && IsValidUUID(trimmedSenderId)
+        ? `?senderId=${encodeURIComponent(trimmedSenderId)}`
+        : '';
+    return {
+        UnsubscribeUrl: `${base}/preview/unsubscribe${query}`,
+        PreferenceCenterUrl: `${base}/preview/preferences${query}`,
+    };
+}
+
 /**
  * How long after a pending double opt-in was recorded its confirmation link still works. Measured
  * from the principal preference's `ConsentAt`, which is when the pending request was made.
@@ -130,6 +180,10 @@ export interface PreferenceCenterData {
     };
     Preferences: PreferenceCenterItem[];
     CanUnsubscribeAll: boolean;
+    /** True when opened from a test-send preview link; actions are simulated without modifying records. */
+    PreviewMode?: boolean;
+    /** Sender's external PreferenceCenterURL shown as informational context in preview mode. */
+    CustomPreferenceCenterURL?: string;
 }
 
 /** Input to saving a recipient's choices from the preference center. */
@@ -154,6 +208,8 @@ export interface SavePreferenceChoicesResult {
     UnsubscribedAll: boolean;
     /** The preferences with their state after the save. */
     Preferences: PreferenceCenterItem[];
+    /** True when the save/unsubscribe was simulated in preview mode with zero database writes. */
+    PreviewMode?: boolean;
     /** Why the choices were not saved. */
     ErrorMessage?: string;
 }
@@ -226,6 +282,8 @@ export interface CommsWebhookHandlerOptions {
     NowSeconds?: () => number;
     /** Override for loading preference center data by UnsubscribeToken. */
     ResolvePreferenceCenterData?: (token: string) => Promise<PreferenceCenterData | null>;
+    /** Override for loading non-mutating test-send preview preference center data by optional SenderID. */
+    ResolvePreviewPreferenceCenterData?: (senderId: string | null) => Promise<PreferenceCenterData>;
     /** Override for saving preference center choices by UnsubscribeToken. */
     SavePreferenceCenterChoices?: (input: SavePreferenceChoicesInput) => Promise<SavePreferenceChoicesResult>;
     /** Override for confirming double opt-in by ConfirmationToken. */
@@ -257,6 +315,8 @@ export function CreateCommsWebhookHandler(options: CommsWebhookHandlerOptions = 
     const getHmacSecret = resolveSecretAccessor(options.HmacSecret);
     const nowSeconds = options.NowSeconds ?? (() => Math.floor(Date.now() / 1000));
     const resolvePrefData = options.ResolvePreferenceCenterData ?? defaultResolvePreferenceCenterData;
+    const resolvePreviewPrefData =
+        options.ResolvePreviewPreferenceCenterData ?? defaultResolvePreviewPreferenceCenterData;
     const savePrefChoices: SavePreferenceChoicesFn = options.SavePreferenceCenterChoices
         ? (input) => options.SavePreferenceCenterChoices!(input)
         : (input, onPostResponse) => defaultSavePreferenceCenterChoices(input, undefined, onPostResponse);
@@ -350,8 +410,42 @@ export function CreateCommsWebhookHandler(options: CommsWebhookHandlerOptions = 
         res.sendFile(bundlePath);
     });
 
+    router.get('/preview/unsubscribe', unsubscribeLimiter, (req, res) => {
+        handleGetPreviewUnsubscribe(req, res);
+    });
+
+    router.post(
+        '/preview/unsubscribe',
+        unsubscribeLimiter,
+        BodyParser.json({ limit: '64kb' }),
+        BodyParser.urlencoded({ extended: false, limit: '64kb' }),
+        (_req, res) => {
+            res.setHeader('Cache-Control', 'no-store');
+            res.status(200).json({
+                unsubscribed: true,
+                previewMode: true,
+                message: 'Test send preview — unsubscribe simulated without modifying any consent or suppression records.',
+            });
+        },
+    );
+
+    router.get('/preview/preferences', unsubscribeLimiter, async (req, res) => {
+        const senderId = extractValidQuerySenderId(req);
+        await handleGetPreviewPreferences(req, res, senderId, resolvePreviewPrefData, generateNonce, elementSrc);
+    });
+
+    router.post(
+        '/preview/preferences',
+        unsubscribeLimiter,
+        BodyParser.json({ limit: '64kb' }),
+        async (req, res) => {
+            const senderId = extractValidQuerySenderId(req);
+            await handlePostPreviewPreferences(req, res, senderId, resolvePreviewPrefData);
+        },
+    );
+
     router.get('/preferences/:token', unsubscribeLimiter, async (req, res) => {
-        await handleGetPreferences(req, res, resolvePrefData, generateNonce, elementSrc);
+        await handleGetPreferences(req, res, resolvePrefData, resolvePreviewPrefData, generateNonce, elementSrc);
     });
 
     router.post(
@@ -359,7 +453,7 @@ export function CreateCommsWebhookHandler(options: CommsWebhookHandlerOptions = 
         unsubscribeLimiter,
         BodyParser.json({ limit: '64kb' }),
         async (req, res) => {
-            await handlePostPreferences(req, res, savePrefChoices);
+            await handlePostPreferences(req, res, savePrefChoices, resolvePreviewPrefData);
         },
     );
 
@@ -414,6 +508,15 @@ async function handleUnsubscribe(
     verifyToken: (kind: 'tracking' | 'unsubscribe', token: string) => Promise<boolean>,
 ): Promise<void> {
     res.setHeader('Cache-Control', 'no-store');
+    const rawPreview = ParseCommsPreviewToken(extractRawTokenParam(req));
+    if (rawPreview) {
+        res.status(200).json({
+            unsubscribed: true,
+            previewMode: true,
+            message: 'Test send preview — unsubscribe simulated without modifying any consent or suppression records.',
+        });
+        return;
+    }
     const token = extractUnsubscribeToken(req);
     if (!token || !UUID_V4_REGEX.test(token)) {
         res.status(400).json({ error: 'Invalid or missing UnsubscribeToken' });
@@ -662,13 +765,137 @@ async function handleUnsubscribeRedirect(
     res.redirect(302, `${base}/preferences/${encodeURIComponent(token)}`);
 }
 
+function extractRawTokenParam(req: express.Request): string | undefined {
+    const raw = req.params.token;
+    const fromParam = (Array.isArray(raw) ? raw[0] : raw)?.trim();
+    if (fromParam) return fromParam;
+    if (typeof req.query.token === 'string' && req.query.token.trim().length > 0) {
+        return req.query.token.trim();
+    }
+    return undefined;
+}
+
+function extractValidQuerySenderId(req: express.Request): string | null {
+    const raw = typeof req.query.senderId === 'string' ? req.query.senderId.trim() : '';
+    return raw && IsValidUUID(raw) ? raw : null;
+}
+
+function handleGetPreviewUnsubscribe(req: express.Request, res: express.Response): void {
+    const base = (req.baseUrl || '/comms').replace(/\/+$/, '');
+    const senderId = extractValidQuerySenderId(req);
+    const query = senderId ? `?senderId=${encodeURIComponent(senderId)}` : '';
+    res.redirect(302, `${base}/preview/preferences${query}`);
+}
+
+async function handleGetPreviewPreferences(
+    req: express.Request,
+    res: express.Response,
+    senderId: string | null,
+    resolvePreviewPrefData: (senderId: string | null) => Promise<PreferenceCenterData>,
+    generateNonce: () => string,
+    elementSrc?: string,
+): Promise<void> {
+    if (prefersJson(req)) {
+        try {
+            const data = await resolvePreviewPrefData(senderId);
+            res.setHeader('Cache-Control', 'no-store');
+            res.status(200).json({ ...data, PreviewMode: true });
+        } catch (ex) {
+            LogError(`[CommsWebhook] Failed to load preview preference center data: ${ex instanceof Error ? ex.message : String(ex)}`);
+            res.status(500).json({ error: 'Failed to load preview preferences' });
+        }
+        return;
+    }
+
+    const nonce = generateNonce();
+    setSecurityHeaders(res, nonce);
+    const apiRoot = (req.baseUrl || '/comms').replace(/\/+$/, '');
+    const resolvedElementSrc = elementSrc ?? (resolvePreferenceElementBundlePath() ? `${apiRoot}/preferences-element.js` : undefined);
+    res.status(200).send(
+        RenderCommsPreferenceHostPage({
+            Token: BuildCommsPreviewToken(senderId),
+            ApiRoot: apiRoot,
+            CspNonce: nonce,
+            ElementSrc: resolvedElementSrc,
+        }),
+    );
+}
+
+function parsePreferenceChoiceBody(
+    body: Record<string, unknown>,
+): { UnsubscribeAll: boolean; Preferences?: Array<{ PreferenceID: string; State: 'Opted In' | 'Opted Out' }> } | null {
+    const unsubscribeAll = body.UnsubscribeAll === true;
+    const rawPrefs = Array.isArray(body.Preferences) ? body.Preferences : undefined;
+    const prefs = rawPrefs?.filter(
+        (p): p is { PreferenceID: string; State: 'Opted In' | 'Opted Out' } =>
+            Boolean(p) &&
+            typeof p === 'object' &&
+            typeof (p as Record<string, unknown>).PreferenceID === 'string' &&
+            ((p as Record<string, unknown>).State === 'Opted In' ||
+                (p as Record<string, unknown>).State === 'Opted Out'),
+    );
+    if (!unsubscribeAll && (!prefs || prefs.length === 0)) {
+        return null;
+    }
+    return { UnsubscribeAll: unsubscribeAll, Preferences: prefs };
+}
+
+function applySimulatedPreferenceChoices(
+    currentPreferences: ReadonlyArray<PreferenceCenterItem>,
+    unsubscribeAll: boolean,
+    choices?: ReadonlyArray<{ PreferenceID: string; State: 'Opted In' | 'Opted Out' }>,
+): PreferenceCenterItem[] {
+    if (unsubscribeAll) {
+        return currentPreferences.map((pref) => ({ ...pref, State: 'Opted Out' }));
+    }
+    const chosen = new Map((choices ?? []).map((c) => [c.PreferenceID.toLowerCase(), c.State]));
+    return currentPreferences.map((pref) => {
+        const nextState = chosen.get(pref.ID.toLowerCase());
+        return nextState ? { ...pref, State: nextState } : { ...pref };
+    });
+}
+
+async function handlePostPreviewPreferences(
+    req: express.Request,
+    res: express.Response,
+    senderId: string | null,
+    resolvePreviewPrefData: (senderId: string | null) => Promise<PreferenceCenterData>,
+): Promise<void> {
+    const parsed = parsePreferenceChoiceBody((req.body ?? {}) as Record<string, unknown>);
+    if (!parsed) {
+        res.status(400).json({ error: 'Provide Preferences array or UnsubscribeAll: true' });
+        return;
+    }
+    try {
+        const current = await resolvePreviewPrefData(senderId);
+        const simulated = applySimulatedPreferenceChoices(current.Preferences, parsed.UnsubscribeAll, parsed.Preferences);
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(200).json({
+            Found: true,
+            Success: true,
+            PreviewMode: true,
+            UnsubscribedAll: parsed.UnsubscribeAll,
+            Preferences: simulated,
+        } satisfies SavePreferenceChoicesResult);
+    } catch (ex) {
+        LogError(`[CommsWebhook] Failed to simulate preview preference choices: ${ex instanceof Error ? ex.message : String(ex)}`);
+        res.status(500).json({ error: 'Failed to simulate preferences' });
+    }
+}
+
 async function handleGetPreferences(
     req: express.Request,
     res: express.Response,
     resolvePrefData: (token: string) => Promise<PreferenceCenterData | null>,
+    resolvePreviewPrefData: (senderId: string | null) => Promise<PreferenceCenterData>,
     generateNonce: () => string,
     elementSrc?: string,
 ): Promise<void> {
+    const preview = ParseCommsPreviewToken(extractRawTokenParam(req));
+    if (preview) {
+        await handleGetPreviewPreferences(req, res, preview.SenderID, resolvePreviewPrefData, generateNonce, elementSrc);
+        return;
+    }
     const token = extractRouteToken(req);
     if (!token) {
         if (prefersJson(req)) {
@@ -744,30 +971,25 @@ async function handlePostPreferences(
     req: express.Request,
     res: express.Response,
     savePrefChoices: SavePreferenceChoicesFn,
+    resolvePreviewPrefData: (senderId: string | null) => Promise<PreferenceCenterData>,
 ): Promise<void> {
+    const preview = ParseCommsPreviewToken(extractRawTokenParam(req));
+    if (preview) {
+        await handlePostPreviewPreferences(req, res, preview.SenderID, resolvePreviewPrefData);
+        return;
+    }
     const token = extractRouteToken(req);
     if (!token) {
         res.status(400).json({ error: 'Invalid preference token' });
         return;
     }
 
-    const body = (req.body ?? {}) as Record<string, unknown>;
-    const unsubscribeAll = body.UnsubscribeAll === true;
-    const rawPrefs = Array.isArray(body.Preferences) ? body.Preferences : undefined;
-    const prefs = rawPrefs
-        ?.filter(
-            (p): p is { PreferenceID: string; State: 'Opted In' | 'Opted Out' } =>
-                Boolean(p) &&
-                typeof p === 'object' &&
-                typeof (p as Record<string, unknown>).PreferenceID === 'string' &&
-                ((p as Record<string, unknown>).State === 'Opted In' ||
-                    (p as Record<string, unknown>).State === 'Opted Out'),
-        );
-
-    if (!unsubscribeAll && (!prefs || prefs.length === 0)) {
+    const parsed = parsePreferenceChoiceBody((req.body ?? {}) as Record<string, unknown>);
+    if (!parsed) {
         res.status(400).json({ error: 'Provide Preferences array or UnsubscribeAll: true' });
         return;
     }
+    const { UnsubscribeAll: unsubscribeAll, Preferences: prefs } = parsed;
 
     const postResponseTasks: Array<() => Promise<void>> = [];
     try {
@@ -1052,6 +1274,79 @@ async function defaultResolveUnsubscribeRedirect(token: string, provider?: IMeta
     return found?.sender?.PreferenceCenterURL ?? undefined;
 }
 
+function isTestSendCorrelationData(raw: string | null | undefined): boolean {
+    if (!raw) return false;
+    try {
+        const parsed = JSON.parse(raw) as unknown;
+        return Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed) && (parsed as Record<string, unknown>).TestSend === true);
+    } catch {
+        return false;
+    }
+}
+
+async function defaultResolvePreviewPreferenceCenterData(
+    senderId: string | null,
+    provider?: IMetadataProvider,
+): Promise<PreferenceCenterData> {
+    const fallback: PreferenceCenterData = {
+        Token: BuildCommsPreviewToken(senderId),
+        Sender: { ID: '', Name: 'Communications', TemplateContext: {} },
+        Preferences: [],
+        CanUnsubscribeAll: true,
+        PreviewMode: true,
+    };
+    const systemUser = getSystemUser();
+    if (!systemUser) return fallback;
+
+    const md = getCommsProvider(provider);
+    let sender: MJCommunicationSenderEntity | null = null;
+    if (senderId && IsValidUUID(senderId)) {
+        const loaded = await md.GetEntityObject<MJCommunicationSenderEntity>('MJ: Communication Senders', systemUser);
+        if (await loaded.Load(senderId)) {
+            sender = loaded;
+        }
+    }
+
+    const senderFilter = sender
+        ? `(CommunicationSenderID='${EscapeSQLString(sender.ID)}' OR CommunicationSenderID IS NULL)`
+        : 'CommunicationSenderID IS NULL';
+    const prefRes = await RunView.FromMetadataProvider(md).RunView<MJCommunicationPreferenceEntity>(
+        {
+            EntityName: 'MJ: Communication Preferences',
+            ExtraFilter: `Status='Active' AND IsUserVisible=1 AND ${senderFilter}`,
+            OrderBy: 'DisplayOrder ASC, Name ASC',
+            ResultType: 'entity_object',
+        },
+        systemUser,
+    );
+    if (!prefRes.Success) {
+        throw new Error(prefRes.ErrorMessage || 'Failed to load communication preferences');
+    }
+
+    const customUrl = sender?.PreferenceCenterURL && isSafeHttpUrl(sender.PreferenceCenterURL)
+        ? sender.PreferenceCenterURL
+        : undefined;
+    return {
+        Token: BuildCommsPreviewToken(sender?.ID),
+        Sender: {
+            ID: sender?.ID ?? '',
+            Name: sender?.Name ?? 'Communications',
+            TemplateContext: parseTemplateContext(sender?.TemplateContext),
+        },
+        Preferences: prefRes.Results.map((pref) => ({
+            ID: pref.ID,
+            Name: pref.Name,
+            Description: pref.Description,
+            Category: pref.Category,
+            MessageClass: pref.MessageClass,
+            State: pref.DefaultState,
+        })),
+        CanUnsubscribeAll: true,
+        PreviewMode: true,
+        ...(customUrl ? { CustomPreferenceCenterURL: customUrl } : {}),
+    };
+}
+
 async function defaultResolvePreferenceCenterData(token: string, provider?: IMetadataProvider): Promise<PreferenceCenterData | null> {
     const systemUser = getSystemUser();
     if (!systemUser) return null;
@@ -1162,6 +1457,10 @@ async function defaultResolvePreferenceCenterData(token: string, provider?: IMet
         };
     });
 
+    const isPreviewLog = isTestSendCorrelationData(log.CorrelationData);
+    const customUrl = isPreviewLog && sender?.PreferenceCenterURL && isSafeHttpUrl(sender.PreferenceCenterURL)
+        ? sender.PreferenceCenterURL
+        : undefined;
     return {
         Token: token,
         Sender: {
@@ -1171,6 +1470,8 @@ async function defaultResolvePreferenceCenterData(token: string, provider?: IMet
         },
         Preferences: items,
         CanUnsubscribeAll: true,
+        ...(isPreviewLog ? { PreviewMode: true } : {}),
+        ...(customUrl ? { CustomPreferenceCenterURL: customUrl } : {}),
     };
 }
 
@@ -1271,6 +1572,17 @@ async function defaultSavePreferenceCenterChoices(
     const found = await loadLogAndSenderByToken(input.Token, systemUser, md);
     if (!found) {
         return { Found: false, Success: false, UnsubscribedAll: false, Preferences: [] };
+    }
+
+    // Defense in depth: a log written by a test send never mutates real consent or suppressions.
+    if (isTestSendCorrelationData(found.log.CorrelationData)) {
+        return {
+            Found: true,
+            Success: true,
+            PreviewMode: true,
+            UnsubscribedAll: input.UnsubscribeAll,
+            Preferences: applySimulatedPreferenceChoices(data.Preferences, input.UnsubscribeAll, input.Preferences),
+        };
     }
 
     const principal = await resolvePrincipalFromLog(found.log, systemUser, md);

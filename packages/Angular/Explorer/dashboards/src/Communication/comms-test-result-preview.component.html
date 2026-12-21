@@ -20,6 +20,9 @@
         @if (Result.ProviderMessageID) {
           <span class="test-meta-pill test-mono">Msg ID: {{ Result.ProviderMessageID }}</span>
         }
+        @if (Result.PreviewRecordSummary) {
+          <span class="test-meta-pill">Previewing as: {{ Result.PreviewRecordSummary }}</span>
+        }
       </div>
       @if (Result.CommunicationLogID) {
         <button
@@ -36,6 +39,24 @@
 
     @if (Result.ErrorMessage) {
       <p class="test-error-detail">{{ Result.ErrorMessage }}</p>
+    }
+
+    @if (SafeUnsubscribeUrl || SafePreferenceCenterUrl) {
+      <div class="test-preview-links">
+        <span class="test-preview-links-label">
+          <i class="fa-solid fa-shield-halved"></i> Sandboxed test links (no real consent changes):
+        </span>
+        @if (SafeUnsubscribeUrl) {
+          <a class="test-preview-link" [href]="SafeUnsubscribeUrl" target="_blank" rel="noopener noreferrer">
+            Test Unsubscribe Page <i class="fa-solid fa-arrow-up-right-from-square"></i>
+          </a>
+        }
+        @if (SafePreferenceCenterUrl) {
+          <a class="test-preview-link" [href]="SafePreferenceCenterUrl" target="_blank" rel="noopener noreferrer">
+            Test Preference Page <i class="fa-solid fa-arrow-up-right-from-square"></i>
+          </a>
+        }
+      </div>
     }
 
     @if (HasRenderedPreview) {

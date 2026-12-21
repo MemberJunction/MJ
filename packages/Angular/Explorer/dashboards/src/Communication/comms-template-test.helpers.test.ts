@@ -8,6 +8,7 @@ import {
   IsComplianceMergeToken,
   RenderSafeSamplePreview,
   ResolveDefaultTestPreviewTab,
+  SanitizePreviewLinkUrl,
 } from './comms-template-test.helpers';
 
 describe('comms-template-test.helpers', () => {
@@ -124,5 +125,45 @@ describe('comms-template-test.helpers', () => {
       'html-rendered',
     );
     expect(ResolveDefaultTestPreviewTab({ Success: true, Mode: 'Preview', RenderedBody: 'Hi' })).toBe('text');
+  });
+
+  it('includes PreviewEntityID and PreviewRecordID only when both are provided, and sanitizes preview link URLs', () => {
+    const withPerson = BuildSendTestMessageInput({
+      Mode: 'Preview',
+      ToAddress: 'tester@example.com',
+      MessageClass: 'Marketing',
+      CheckComplianceGate: false,
+      ContentMode: 'template',
+      TemplateID: 'tpl-1',
+      Subject: '',
+      Body: '',
+      HTMLBody: '',
+      PreviewEntityID: ' ent-1 ',
+      PreviewRecordID: ' rec-1 ',
+    });
+    expect(withPerson.PreviewEntityID).toBe('ent-1');
+    expect(withPerson.PreviewRecordID).toBe('rec-1');
+
+    const partialPerson = BuildSendTestMessageInput({
+      Mode: 'Preview',
+      ToAddress: 'tester@example.com',
+      MessageClass: 'Marketing',
+      CheckComplianceGate: false,
+      ContentMode: 'custom',
+      Subject: 'Hi',
+      Body: 'Hello',
+      HTMLBody: '',
+      PreviewEntityID: 'ent-1',
+      PreviewRecordID: '',
+    });
+    expect(partialPerson.PreviewEntityID).toBeUndefined();
+    expect(partialPerson.PreviewRecordID).toBeUndefined();
+
+    expect(SanitizePreviewLinkUrl('https://api.example.com/comms/preview/unsubscribe?senderId=1')).toBe(
+      'https://api.example.com/comms/preview/unsubscribe?senderId=1',
+    );
+    expect(SanitizePreviewLinkUrl('javascript:alert(1)')).toBe('');
+    expect(SanitizePreviewLinkUrl('not a url')).toBe('');
+    expect(SanitizePreviewLinkUrl(undefined)).toBe('');
   });
 });

@@ -45,6 +45,8 @@ export interface SendTestFormPayloadInput {
   Subject: string;
   Body: string;
   HTMLBody: string;
+  PreviewEntityID?: string | null;
+  PreviewRecordID?: string | null;
 }
 
 const MERGE_TOKEN_REGEX = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g;
@@ -234,7 +236,27 @@ export function BuildSendTestMessageInput(params: SendTestFormPayloadInput): Com
     }
   }
 
+  if (params.PreviewEntityID?.trim() && params.PreviewRecordID?.trim()) {
+    input.PreviewEntityID = params.PreviewEntityID.trim();
+    input.PreviewRecordID = params.PreviewRecordID.trim();
+  }
+
   return input;
+}
+
+/** Returns `raw` trimmed when it is an http/https or same-origin root-relative URL safe for `href`, else empty string. */
+export function SanitizePreviewLinkUrl(raw: string | null | undefined): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? trimmed : '';
+  } catch {
+    return '';
+  }
 }
 
 /**

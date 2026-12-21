@@ -8,7 +8,7 @@ import {
   inject,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { RunView } from '@memberjunction/core';
+import { CompositeKey, RunView } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import {
@@ -20,7 +20,7 @@ import {
   MJViewToggleComponent,
   type ViewToggleOption,
 } from '@memberjunction/ng-ui-components';
-import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type {
   CommsSendTestMessageInput,
   CommsSendTestMessageOutput,
@@ -52,6 +52,19 @@ type SenderRow = Pick<
 >;
 
 type CredentialRow = Pick<MJCredentialEntity, 'ID' | 'Name' | 'IsActive'>;
+
+interface PreviewEntityOption {
+  EntityID: string;
+  EntityName: string;
+}
+
+interface PreviewRecordOption {
+  RecordID: string;
+  Label: string;
+}
+
+/** Maximum candidate records returned by the optional Preview-as-Person lookup in the test modal. */
+const PREVIEW_PERSON_SEARCH_LIMIT = 10; // compact dropdown list; callers narrow by typing a search query
 
 @Component({
   selector: 'mj-comms-send-test-modal',
@@ -133,6 +146,16 @@ export class CommsSendTestModalComponent extends BaseAngularComponent {
   public Subject = 'Test Email from MemberJunction';
   public Body = 'This is a test message sent from the MemberJunction Communications workspace.';
   public HTMLBody = '';
+
+  /** Active principal entities that can be chosen for optional "Preview as Person" merge hydration. */
+  public PreviewEntityOptions: PreviewEntityOption[] = [];
+  public SelectedPreviewEntityId = '';
+  public PreviewSearchText = '';
+  public IsSearchingPreviewRecords = false;
+  public PreviewRecordMatches: PreviewRecordOption[] = [];
+  public SelectedPreviewRecordId = '';
+  public SelectedPreviewRecordLabel = '';
+  private previewSearchSequence = 0;
 
   public get IsBusy(): boolean {
     return this.BusyMode !== null;
@@ -221,6 +244,71 @@ export class CommsSendTestModalComponent extends BaseAngularComponent {
     this.cdr.markForCheck();
   }
 
+  public OnPreviewEntityChange(): void {
+    this.SelectedPreviewRecordId = '';
+    this.SelectedPreviewRecordLabel = '';
+    this.PreviewRecordMatches = [];
+    this.PreviewSearchText = '';
+    this.previewSearchSequence++;
+    this.cdr.markForCheck();
+  }
+
+  public ClearPreviewPerson(): void {
+    this.SelectedPreviewRecordId = '';
+    this.SelectedPreviewRecordLabel = '';
+    this.cdr.markForCheck();
+  }
+
+  public SelectPreviewRecord(option: PreviewRecordOption): void {
+    this.SelectedPreviewRecordId = option.RecordID;
+    this.SelectedPreviewRecordLabel = option.Label;
+    this.PreviewRecordMatches = [];
+    this.cdr.markForCheck();
+  }
+
+  public async SearchPreviewRecords(): Promise<void> {
+    const entityId = this.SelectedPreviewEntityId.trim();
+    if (!entityId) return;
+    const entityInfo = this.ProviderToUse?.Entities?.find((e) => UUIDsEqual(e.ID, entityId));
+    if (!entityInfo) return;
+
+    const seq = ++this.previewSearchSequence;
+    this.IsSearchingPreviewRecords = true;
+    this.cdr.markForCheck();
+
+    try {
+      const pkNames = entityInfo.PrimaryKeys.map((pk) => pk.Name);
+      const nameField = entityInfo.NameField?.Name;
+      const fields = Array.from(new Set([...pkNames, ...(nameField ? [nameField] : [])]));
+      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+      const res = await rv.RunView<Record<string, unknown>>({
+        EntityName: entityInfo.Name,
+        UserSearchString: this.PreviewSearchText.trim() || undefined,
+        Fields: fields,
+        MaxRows: PREVIEW_PERSON_SEARCH_LIMIT,
+        OrderBy: nameField ? `${nameField} ASC` : undefined,
+        ResultType: 'simple',
+      });
+      if (seq !== this.previewSearchSequence) return;
+      this.PreviewRecordMatches = res.Success
+        ? (res.Results ?? []).map((row) => {
+            const recordId = CompositeKey.FromEntityRecord(entityInfo, row).ToCompactURLSegment();
+            const rawLabel = nameField ? row[nameField] : undefined;
+            const label = typeof rawLabel === 'string' && rawLabel.trim() ? rawLabel.trim() : recordId;
+            return { RecordID: recordId, Label: `${label} (${entityInfo.Name})` };
+          })
+        : [];
+    } catch {
+      if (seq !== this.previewSearchSequence) return;
+      this.PreviewRecordMatches = [];
+    } finally {
+      if (seq === this.previewSearchSequence) {
+        this.IsSearchingPreviewRecords = false;
+        this.cdr.markForCheck();
+      }
+    }
+  }
+
   public OpenCommunicationLog(logId: string): void {
     OpenCommsEntityRecord('MJ: Communication Logs', logId);
   }
@@ -249,6 +337,8 @@ export class CommsSendTestModalComponent extends BaseAngularComponent {
         Subject: this.Subject,
         Body: this.Body,
         HTMLBody: this.HTMLBody,
+        PreviewEntityID: this.SelectedPreviewRecordId ? this.SelectedPreviewEntityId : null,
+        PreviewRecordID: this.SelectedPreviewRecordId || null,
       });
 
       const output = await ExecuteSendTestMessage(this.ProviderToUse, input);
@@ -286,6 +376,23 @@ export class CommsSendTestModalComponent extends BaseAngularComponent {
     this.Providers = SortByName(engines.Comms.Providers.filter((p) => p.Status === 'Active' && p.SupportsSending));
     this.MessageTypes = SortByName(engines.Comms.ProviderMessageTypes.filter((mt) => mt.Status === 'Active'));
     this.Templates = SortByName(engines.Templates.Templates.filter((t) => t.IsActive));
+    this.PreviewEntityOptions = this.buildPreviewEntityOptions(engines);
+  }
+
+  private buildPreviewEntityOptions(engines: ComposeEngines): PreviewEntityOption[] {
+    const entitiesById = IndexByUUID(this.ProviderToUse?.Entities ?? []);
+    const seen = new UUIDSet();
+    const options: PreviewEntityOption[] = [];
+    for (const principal of engines.Comms.Principals) {
+      if (principal.Status !== 'Active' || !principal.EntityID || seen.Has(principal.EntityID)) {
+        continue;
+      }
+      const entityInfo = entitiesById.Get(principal.EntityID);
+      if (!entityInfo) continue;
+      seen.Add(principal.EntityID);
+      options.push({ EntityID: entityInfo.ID, EntityName: entityInfo.Name });
+    }
+    return options.sort((a, b) => a.EntityName.localeCompare(b.EntityName));
   }
 
   /** Senders and credentials have no engine cache, so they load as narrow read-only rows. */
@@ -337,6 +444,12 @@ export class CommsSendTestModalComponent extends BaseAngularComponent {
     this.SelectedMessageTypeId = '';
     this.SelectedCredentialId = '';
     this.FromAddress = '';
+    this.SelectedPreviewEntityId = '';
+    this.PreviewSearchText = '';
+    this.PreviewRecordMatches = [];
+    this.SelectedPreviewRecordId = '';
+    this.SelectedPreviewRecordLabel = '';
+    this.previewSearchSequence++;
     this.applyInitialRouting();
     this.dropIrrelevantCredential();
     this.applyInitialContent();

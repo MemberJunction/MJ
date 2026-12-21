@@ -4,6 +4,7 @@ import type { CommsSendTestMessageOutput } from '@memberjunction/core-entities';
 import {
   FormatSendTestResultHeadline,
   ResolveDefaultTestPreviewTab,
+  SanitizePreviewLinkUrl,
   type TestPreviewTab,
 } from './comms-template-test.helpers';
 
@@ -55,6 +56,14 @@ export class CommsTestResultPreviewComponent {
   public get HasRenderedPreview(): boolean {
     const r = this._result;
     return Boolean(r && (r.RenderedSubject || r.RenderedBody || r.RenderedHTMLBody));
+  }
+
+  public get SafeUnsubscribeUrl(): string {
+    return SanitizePreviewLinkUrl(this._result?.UnsubscribeUrl);
+  }
+
+  public get SafePreferenceCenterUrl(): string {
+    return SanitizePreviewLinkUrl(this._result?.PreferenceCenterUrl);
   }
 
   public OnPreviewTabChange(key: string): void {

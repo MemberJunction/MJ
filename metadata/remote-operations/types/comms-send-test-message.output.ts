@@ -14,5 +14,11 @@ export interface CommsSendTestMessageOutput {
   CommunicationLogID?: string;
   ComplianceBlocked?: boolean;
   ComplianceReason?: string;
+  /** Sandboxed preview unsubscribe URL injected into the message (opens test preview mode without modifying real consent). */
+  UnsubscribeUrl?: string;
+  /** Sandboxed preview preference center URL injected into the message (opens test preview mode without modifying real consent). */
+  PreferenceCenterUrl?: string;
+  /** Human-readable summary of the optional preview person record used to populate merge fields. */
+  PreviewRecordSummary?: string;
   ErrorMessage?: string;
 }

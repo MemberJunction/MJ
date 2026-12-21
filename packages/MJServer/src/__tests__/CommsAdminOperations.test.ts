@@ -1309,4 +1309,162 @@ describe('CommsAdminOperations', () => {
       expect(send.mock.calls[0][5]).toEqual({ apiKey: 'key-for-SendGrid Main' });
     });
   });
+
+  describe('CommsSendTestMessage sandboxed preview links and Preview as Person', () => {
+    const SENDER_UUID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const CONTACTS_ENTITY_ID = '11111111-2222-4333-8444-555555555555';
+    const CONTACT_RECORD_ID = '99999999-8888-4777-8666-555555555555';
+
+    function setUpPreview() {
+      vi.spyOn(CommunicationEngine.Instance, 'BaseTrackingURL', 'get').mockReturnValue('https://api.example.com/comms');
+      vi.spyOn(CommunicationEngine.Instance, 'Providers', 'get').mockReturnValue([{
+        ID: 'prov-sg',
+        Name: 'SendGrid',
+        Status: 'Active',
+        SupportsSending: true,
+        DefaultCredentialID: null,
+        MessageTypes: [{ ID: 'mt-email', Name: 'Email', Status: 'Active' }],
+      }] as never);
+      const send = vi.spyOn(CommunicationEngine.Instance, 'SendSingleMessage').mockResolvedValue({
+        Success: true,
+        Error: '',
+      } as never);
+      return { send };
+    }
+
+    it('injects sandboxed preview UnsubscribeUrl and PreferenceCenterUrl into ContextData and output by default', async () => {
+      const { send } = setUpPreview();
+      const provider = makeProvider();
+      vi.spyOn(provider, 'GetEntityObject').mockResolvedValue({
+        ID: SENDER_UUID,
+        Name: 'Newsletter',
+        FromEmail: 'news@example.com',
+        FromName: 'Acme News',
+        CommunicationProviderID: 'prov-sg',
+        CredentialID: null,
+        PreferenceCenterURL: 'https://prefs.example.com/manage',
+        PostalAddress: '123 Main St',
+        TemplateContext: JSON.stringify({ BrandName: 'Acme Brand' }),
+        Load: vi.fn().mockResolvedValue(true),
+      } as never);
+
+      const res = await new CommsSendTestMessageServerOperation().ExecuteServer(
+        {
+          Mode: 'Preview',
+          ToAddress: 'tester@example.com',
+          FromAddress: 'news@example.com',
+          SenderID: SENDER_UUID,
+          ProviderID: 'prov-sg',
+          MessageClass: 'Marketing',
+          Subject: 'Preview check',
+          Body: 'Body text',
+        },
+        { provider, user: makeUser({ Type: 'Owner' }), emitProgress: vi.fn() },
+      );
+
+      expect(res.Output?.Success).toBe(true);
+      expect(res.Output?.UnsubscribeUrl).toContain(`/comms/preview/unsubscribe?senderId=${SENDER_UUID}`);
+      expect(res.Output?.PreferenceCenterUrl).toContain(`/comms/preview/preferences?senderId=${SENDER_UUID}`);
+      const sentMsg = send.mock.calls[0][2] as { ContextData: Record<string, unknown>; CorrelationData: Record<string, unknown> };
+      expect(sentMsg.ContextData['UnsubscribeUrl']).toBe(res.Output?.UnsubscribeUrl);
+      expect(sentMsg.ContextData['PreferenceCenterUrl']).toBe(res.Output?.PreferenceCenterUrl);
+      expect((sentMsg.ContextData['Sender'] as Record<string, unknown>)['BrandName']).toBe('Acme Brand');
+      expect((sentMsg.ContextData['Comms'] as { Obligations: Record<string, unknown> }).Obligations['UnsubscribeURL']).toBe(
+        res.Output?.UnsubscribeUrl,
+      );
+      expect(sentMsg.CorrelationData).toMatchObject({ TestSend: true, Mode: 'Preview' });
+    });
+
+    it('loads an optional Preview Person as the caller, hydrates Recipient/top-level merge fields, and still delivers to ToAddress', async () => {
+      const { send } = setUpPreview();
+      const contactsEntity = {
+        ID: CONTACTS_ENTITY_ID,
+        Name: 'Contacts',
+        FirstPrimaryKey: { Name: 'ID', Type: 'uniqueidentifier' },
+        PrimaryKeys: [{ Name: 'ID', Type: 'uniqueidentifier' }],
+        NameField: { Name: 'FullName' },
+        FieldLevelSecurityApplies: false,
+        Fields: [],
+      };
+      const provider = makeProvider();
+      (provider as unknown as { Entities: unknown[] }).Entities = [contactsEntity];
+      const innerLoad = vi.fn().mockResolvedValue(true);
+      const getEntityObject = vi.spyOn(provider, 'GetEntityObject').mockResolvedValue({
+        InnerLoad: innerLoad,
+        GetAll: () => ({
+          ID: CONTACT_RECORD_ID,
+          FullName: 'Ada Lovelace',
+          FirstName: 'Ada',
+          Email: 'ada@customer.example',
+        }),
+      } as never);
+
+      const caller = makeUser({ Type: 'Owner' });
+      const res = await new CommsSendTestMessageServerOperation().ExecuteServer(
+        {
+          Mode: 'Preview',
+          ToAddress: 'tester@internal.example',
+          FromAddress: 'news@example.com',
+          ProviderID: 'prov-sg',
+          Subject: 'Hi',
+          Body: 'Hello',
+          PreviewEntityID: CONTACTS_ENTITY_ID,
+          PreviewRecordID: CONTACT_RECORD_ID,
+          TemplateDataJSON: JSON.stringify({ CustomTag: 'VIP' }),
+        },
+        { provider, user: caller, emitProgress: vi.fn() },
+      );
+
+      expect(res.Output?.Success).toBe(true);
+      expect(res.Output?.ToAddress).toBe('tester@internal.example');
+      expect(res.Output?.PreviewRecordSummary).toBe('Ada Lovelace (Contacts)');
+      expect(getEntityObject).toHaveBeenCalledWith('Contacts', caller);
+      expect(innerLoad).toHaveBeenCalledTimes(1);
+
+      const sentMsg = send.mock.calls[0][2] as { To: string; ContextData: Record<string, unknown> };
+      expect(sentMsg.To).toBe('tester@internal.example');
+      expect(sentMsg.ContextData['FirstName']).toBe('Ada');
+      expect(sentMsg.ContextData['CustomTag']).toBe('VIP');
+      expect((sentMsg.ContextData['Recipient'] as Record<string, unknown>)['FirstName']).toBe('Ada');
+      expect(sentMsg.ContextData['UnsubscribeUrl']).toContain('/comms/preview/unsubscribe');
+    });
+
+    it('refuses mismatched PreviewEntityID/PreviewRecordID or invalid PreviewEntityID', async () => {
+      const { send } = setUpPreview();
+      const provider = makeProvider();
+      const op = new CommsSendTestMessageServerOperation();
+
+      const onlyEntity = await op.ExecuteServer(
+        {
+          Mode: 'Preview',
+          ToAddress: 'tester@example.com',
+          FromAddress: 'news@example.com',
+          ProviderID: 'prov-sg',
+          Subject: 'Hi',
+          Body: 'Hello',
+          PreviewEntityID: CONTACTS_ENTITY_ID,
+        },
+        { provider, user: makeUser({ Type: 'Owner' }), emitProgress: vi.fn() },
+      );
+      expect(onlyEntity.Output?.Success).toBe(false);
+      expect(onlyEntity.Output?.ErrorMessage).toContain('PreviewEntityID and PreviewRecordID must both be provided together');
+
+      const badUuid = await op.ExecuteServer(
+        {
+          Mode: 'Preview',
+          ToAddress: 'tester@example.com',
+          FromAddress: 'news@example.com',
+          ProviderID: 'prov-sg',
+          Subject: 'Hi',
+          Body: 'Hello',
+          PreviewEntityID: 'not-a-uuid',
+          PreviewRecordID: CONTACT_RECORD_ID,
+        },
+        { provider, user: makeUser({ Type: 'Owner' }), emitProgress: vi.fn() },
+      );
+      expect(badUuid.Output?.Success).toBe(false);
+      expect(badUuid.Output?.ErrorMessage).toContain('Invalid PreviewEntityID');
+      expect(send).not.toHaveBeenCalled();
+    });
+  });
 });

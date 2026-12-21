@@ -30,4 +30,8 @@ export interface CommsSendTestMessageInput {
   MessageClass?: 'Marketing' | 'Operational' | 'Transactional';
   /** When true, runs pre-send endpoint/suppression compliance gate checks before sending. */
   CheckComplianceGate?: boolean;
+  /** Optional entity ID of a person/principal record whose readable fields populate merge data for previewing personalization. Never changes ToAddress or binds live unsubscribe tokens. */
+  PreviewEntityID?: string;
+  /** Optional primary key value of the record in PreviewEntityID used to populate merge data for previewing personalization. */
+  PreviewRecordID?: string;
 }
