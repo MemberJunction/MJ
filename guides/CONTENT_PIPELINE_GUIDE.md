@@ -778,3 +778,14 @@ Setting `"IsTest": true` in `RecordProcess.Configuration` (or running a Record P
   - [`document-structure.checks.ts`](../packages/TestingFramework/integration-test-suite/src/checks/document-structure.checks.ts) (`IT240`, checks `DS1`–`DS6`, `RequiresMutation: true`, so run with `RUN_MUTATION_TESTS=1`) — Runs the CWRS Volunteer and Facility Handbook (an 11-page PDF with a two-level bookmark outline) through `Discover`, `Extract` and `Segment` and checks each chunk's page, title and parent; `Get Document Outline` and `Read Document Section` through `ActionEngineServer` (by section, by page range, and in parts); a per-content-source Document Structure graph's `Contains` edges, cross-source isolation, and deleted-chunk removal; the shipped `Section Summary` record process with only the model call stubbed; and every CWRS document-structure question against what was extracted, ending with the retrieval benchmark over the real chunks.
   - `canon-wave1b-extraction.checks.ts` (`IT201`) check `W1B_24` — a model's evidence quote is located in the chunk text and stored on the `SourcedFrom` edge's `Attributes` with offsets that slice the chunk back to the passage; a fabricated quote is stored as `NotFound` with its confidence capped.
   - [`semantic-graph.checks.ts`](../packages/TestingFramework/integration-test-suite/src/checks/semantic-graph.checks.ts) (`IT162`, checks `SG1`–`SG7`) — Validates the Semantic Graph substrate, `ContentSource.GraphID`, `GraphStage` multi-source clustering + authority-tier conflict detection + live `Provider.Entities` grounding, and Executable Canon DAG similarity & telemetry.
+
+---
+
+## Related Guides & Package References
+
+- [Content Segmentation Guide](CONTENT_SEGMENTATION_GUIDE.md) — Chunking strategies within the content pipeline
+- [Content Autotagging Guide](CONTENT_AUTOTAGGING_GUIDE.md) — Automated tagging downstream of content ingestion
+- [Taxonomy & Tagging Guide](TAXONOMY_TAGGING_GUIDE.md) — Tag hierarchies and suggestion review
+- [Search Scopes & RAG+ Guide](SEARCH_SCOPES_AND_RAG_GUIDE.md) — Making ingested content searchable via RAG+
+- [`packages/ContentPipeline/base/README.md`](../packages/ContentPipeline/base/README.md) — Pipeline base types and stage contracts
+- [`packages/ContentPipeline/engine/README.md`](../packages/ContentPipeline/engine/README.md) — Pipeline execution engine

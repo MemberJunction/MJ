@@ -449,7 +449,7 @@ export class CdpRemoteBrowserSession implements IRemoteBrowserSession {
     // Model-blind credential/context injection: when a Context is supplied, drive a proxy adapter that
     // resolves `{{label}}` tokens to real values at the CDP boundary — neither model ever sees the value.
     const adapter = options?.Context ? WrapAdapterWithContext(this.adapter, options.Context) : this.adapter;
-    engine.SetBrowserAdapter(adapter);
+    engine.SetBrowserAdapter(adapter, 'borrowed');
     if (options?.OnProgress) {
       engine.OnProgress = (p) => options.OnProgress?.({ Step: p.Step, Message: p.Message, Url: p.Url });
     }
@@ -468,7 +468,7 @@ export class CdpRemoteBrowserSession implements IRemoteBrowserSession {
     options?.Signal?.addEventListener('abort', onAbort, { once: true });
     try {
       // Build via the class so defaulted required fields (e.g. MaxSteps) are present; override only what we have.
-      const params = Object.assign(new RunComputerUseParams(), { Goal: goal });
+      const params = Object.assign(new RunComputerUseParams(), { Goal: goal, ElementGrounding: true });
       if (options?.StartUrl) {
         params.StartUrl = options.StartUrl;
       }

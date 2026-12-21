@@ -512,3 +512,14 @@ Registered in [`metadata/actions/.user-views-actions.json`](../metadata/actions/
 - **GraphQL Query (`SmartFilterPreviewResolver`)**: Accepts `entityName`, `prompt`, `alternateBaseView`, `currentColumns`, `currentOrderBy`, `currentViewType`, `currentWhereClause`, `currentSmartFilterPrompt`.
 - **Response (`SmartFilterPreviewResult`)**: Returns `Success`, `WhereClause`, `HasWhereClauseChange`, `SmartFilterPrompt`, `ClearFilter`, `UserExplanation`, `ErrorMessage`, `OrderBy`, `Columns`, `AddColumns`, `RemoveColumns`, `ViewTypeName` (all 10 built-in ViewTypes), `GroupByField`, and **`ViewTypeConfigJson`** (server-validated via `ValidateTypedViewConfig` against entity metadata + caller FLS before returning).
 - **Client Wiring**: `GraphQLDataProvider.PreviewSmartFilter` → `<mj-ai-filter-bar>` (`PreviewGenerated`) → `<mj-view-workspace>` (`OnAiFilterPreviewGenerated`), which validates `ViewTypeConfigJson` with `ValidateTypedViewConfig` and forwards the merged patch to `EntityViewerComponent.SelectViewTypeByName(targetViewType, configPatch, { persist: false })` while preserving active filter pills.
+
+---
+
+## Related Guides & Package References
+
+- [Data Explorer Guide](DATA_EXPLORER_GUIDE.md) — End-user Data Explorer experience built on these viewing components
+- [User Views and Data Explorer Guide](USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md) — Saved view persistence, sharing, and view switching
+- [Filter Builder and Evaluation](FILTER_BUILDER_AND_EVALUATION.md) — Filter AST and server evaluation backing `<mj-ai-filter-bar>`
+- [Field-Level Security Guide](FIELD_LEVEL_SECURITY_GUIDE.md) — How `ValidateTypedViewConfig` enforces caller FLS
+- [`packages/Angular/Generic/entity-viewer/README.md`](../packages/Angular/Generic/entity-viewer/README.md) — `EntityViewerComponent` and built-in ViewTypes
+- [`packages/Angular/Generic/data-context/README.md`](../packages/Angular/Generic/data-context/README.md) — Data context integration for views

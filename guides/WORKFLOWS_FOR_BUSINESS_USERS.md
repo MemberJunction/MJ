@@ -199,3 +199,14 @@ What you can count on once it is set up:
 - [Sales](https://github.com/MemberJunction/bizapps-sales/blob/next/docs/WORKFLOWS.md): deals, stages,
   wins and losses
 - [MemberJunction BizApps](BIZAPPS_GUIDE.md): the catalog of business apps
+
+---
+
+## Related Guides & Package References
+
+- [Workflows and Task Graphs Guide](WORKFLOW_AND_TASK_GRAPH_GUIDE.md) — Technical reference for Flow agents, Task Graphs, conditions, and failure handling
+- [Workflow Debugger Guide](WORKFLOW_DEBUGGER_GUIDE.md) — Stepping through and inspecting a live workflow graph
+- [Agent End-User Guide](AGENT_END_USER_GUIDE.md) — Working with personal agents, personas, and policy controls
+- [User Routines Guide](USER_ROUTINES_GUIDE.md) — Scheduling recurring agent tasks and reminders
+- [`@memberjunction/ng-task-graph-editor` README](../packages/Angular/Generic/task-graph-editor/README.md) — Visual workflow canvas and run viewer
+- [`@memberjunction/task-graph` README](../packages/TaskGraph/README.md) — Durable Task Graph execution engine

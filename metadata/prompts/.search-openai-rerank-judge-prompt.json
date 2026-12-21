@@ -1,0 +1,77 @@
+[
+  {
+    "fields": {
+      "Name": "Search OpenAI Rerank Judge",
+      "Description": "Governed chat-judge prompt used by OpenAIReRanker to score search result candidates in [0, 1] relevance order.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "TemplateText": "@file:templates/system/search-openai-rerank-judge.template.md",
+      "Status": "Active",
+      "ResponseFormat": "JSON",
+      "OutputType": "object",
+      "OutputExample": "@file:output/system/search-openai-rerank-judge.example.json",
+      "ValidationBehavior": "None",
+      "SelectionStrategy": "Specific",
+      "PowerPreference": "Lowest",
+      "ParallelizationMode": "None",
+      "MaxRetries": 0,
+      "PromptRole": "System",
+      "PromptPosition": "First",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT 4o-mini",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 10,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "ED56E018-A32A-4F1A-927E-0059940D2F68"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT 4.1-mini",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 9,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "3F94FC43-75B3-4B79-B9F4-E3FC9E728F33"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT 4o",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 8,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "41895C5C-BD70-4FA3-9306-77E5B4C07F9F"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT 4.1",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 7,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "4071D922-7B89-4237-8565-F303DD6640F5"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "624EE91A-0D07-44B9-846C-255B47BFD19D"
+    }
+  }
+]

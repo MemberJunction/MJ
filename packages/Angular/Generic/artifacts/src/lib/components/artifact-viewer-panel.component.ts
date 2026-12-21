@@ -2866,10 +2866,51 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
 
   /** True while an export is being prepared: the header button shows progress and ignores clicks. */
   IsExporting = false;
+  public IsTransferDialogOpen = false;
+  public TransferDialogMode: 'import' | 'export' = 'export';
+
+  /** True for collaborative Office/ODF-compatible artifact types that support lossless round-trip transfer. */
+  public get SupportsOfficeRoundTripTransfer(): boolean {
+    const typeName = this.artifact?.Type ?? '';
+    return typeName === 'Markdown Document' || typeName === 'Excel Spreadsheet' || typeName === 'Presentation';
+  }
+
+  /** Opens the drop-in lossless Office/ODF import or export dialog for this artifact. */
+  public OpenOfficeTransferDialog(mode: 'import' | 'export'): void {
+    this.TransferDialogMode = mode;
+    this.IsTransferDialogOpen = true;
+    this.cdr.detectChanges();
+  }
+
+  public async OnOfficeTransferCompleted(): Promise<void> {
+    if (this.TransferDialogMode === 'import' && this.artifactId) {
+      await this.loadArtifact();
+    }
+  }
 
   /** The export formats the loaded viewer offers. The header shows no Export button when empty. */
   get ExportOptions(): ArtifactExportOption[] {
-    return this.pluginViewer?.GetExportOptions() ?? [];
+    const base = this.pluginViewer?.GetExportOptions() ?? [];
+    if (!this.SupportsOfficeRoundTripTransfer || !this.artifactId) {
+      return base;
+    }
+    const roundTrip: ArtifactExportOption[] = [
+      {
+        Key: '__office_roundtrip_export__',
+        Label: 'Round-Trip Export (OpenXML / ODF)…',
+        Icon: 'fa-solid fa-file-shield',
+        Description: 'Lossless patch with comments & tracked changes',
+        Group: 'Lossless Transfer',
+      },
+      {
+        Key: '__office_roundtrip_import__',
+        Label: 'Import New Version (.docx/.xlsx/.pptx/.odt/.ods/.odp)…',
+        Icon: 'fa-solid fa-file-import',
+        Description: 'Update from Office or OpenDocument file',
+        Group: 'Lossless Transfer',
+      },
+    ];
+    return [...base, ...roundTrip];
   }
 
   /** True when the option at `index` starts a new group, so the menu shows the group's heading above it. */
@@ -2890,6 +2931,14 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
 
   /** Runs the chosen Export menu option through the viewer and tells the user if it fails. */
   async OnExport(option: ArtifactExportOption): Promise<void> {
+    if (option.Key === '__office_roundtrip_export__') {
+      this.OpenOfficeTransferDialog('export');
+      return;
+    }
+    if (option.Key === '__office_roundtrip_import__') {
+      this.OpenOfficeTransferDialog('import');
+      return;
+    }
     if (option.DisabledReason || this.IsExporting) {
       return;
     }

@@ -55,11 +55,12 @@
     @if (ShowEnd) {
       <div class="ctrl-group">
         <button type="button" mjButton Shape="circle" Size="lg" Variant="danger"
-                AriaLabel="End call" title="End call" (click)="EndRequested.emit()">
-          <i class="fa-solid fa-phone-slash" aria-hidden="true"></i>
+                [disabled]="Ending"
+                [AriaLabel]="Ending ? 'Ending call' : 'End call'" [title]="Ending ? 'Ending call…' : 'End call'" (click)="EndRequested.emit()">
+          <i class="fa-solid" [ngClass]="Ending ? 'fa-spinner fa-spin' : 'fa-phone-slash'" aria-hidden="true"></i>
         </button>
         @if (!Compact) {
-          <span class="ctrl-label ctrl-label--end" aria-hidden="true">End call</span>
+          <span class="ctrl-label ctrl-label--end" aria-hidden="true">{{ Ending ? 'Ending…' : 'End call' }}</span>
         }
       </div>
     }
@@ -143,8 +144,9 @@
     </button>
     @if (ShowEnd && !FloatingCall) {
       <button type="button" mjButton Shape="circle" Size="sm" Variant="danger"
-              AriaLabel="End call" title="End call" (click)="EndRequested.emit()">
-        <i class="fa-solid fa-phone-slash" aria-hidden="true"></i>
+              [disabled]="Ending"
+              [AriaLabel]="Ending ? 'Ending call' : 'End call'" [title]="Ending ? 'Ending call…' : 'End call'" (click)="EndRequested.emit()">
+        <i class="fa-solid" [ngClass]="Ending ? 'fa-spinner fa-spin' : 'fa-phone-slash'" aria-hidden="true"></i>
       </button>
     }
   </div>
@@ -167,8 +169,8 @@
       </button>
     }
     @if (ShowEnd) {
-      <button type="button" class="hangup" (click)="EndRequested.emit()">
-        <i class="fa-solid fa-phone-slash" aria-hidden="true"></i>End call
+      <button type="button" class="hangup" [disabled]="Ending" (click)="EndRequested.emit()">
+        <i class="fa-solid" [ngClass]="Ending ? 'fa-spinner fa-spin' : 'fa-phone-slash'" aria-hidden="true"></i>{{ Ending ? 'Ending…' : 'End call' }}
       </button>
     }
   </div>

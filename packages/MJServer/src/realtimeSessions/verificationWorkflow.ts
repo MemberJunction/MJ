@@ -76,7 +76,7 @@ import {
     type VerifiedIdentity,
 } from './verificationCore.js';
 import { randomBytes } from 'node:crypto';
-import { BuildVerificationEmail, BuildVerificationSms } from './verificationPages.js';
+import { BuildVerificationEmail, BuildVerificationEmailAsync, BuildVerificationSms } from './verificationPages.js';
 import type {
     ChallengeStoreStatus,
     RedeemCodeAtomicallyResult,
@@ -1561,7 +1561,7 @@ export class RealtimeSessionVerificationWorkflow {
         if (early || stored.Outcome?.Kind !== 'stored') {
             return early ?? failure('persist_failed', 'We could not start verification. Please try again.');
         }
-        const email = BuildVerificationEmail({
+        const email = await BuildVerificationEmailAsync({
             Name: recipient.Name,
             Code: issued.Code,
             LinkUrl: `${settings.PublicBaseUrl}/realtime/verify/${issued.Token}`,

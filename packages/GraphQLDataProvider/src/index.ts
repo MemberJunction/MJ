@@ -175,7 +175,11 @@ export type {
     ApplyAllEntityMapCreated,
     ApplyAllResult,
     SourceObjectListItem,
-    SourceObjectSelectionInput
+    SourceObjectSelectionInput,
+    MapProgressInfo,
+    OperationProgressResult,
+    ActiveOperationInfo,
+    ActiveOperationsResult
 } from './graphQLIntegrationClient';
 export { GraphQLConversationClient } from './graphQLConversationClient';
 export type { ConversationRunEvent, ConversationTailResult, HomeConversationResult } from './graphQLConversationClient';

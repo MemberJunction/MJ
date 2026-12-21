@@ -1,0 +1,40 @@
+{
+  "primaryKey": {
+    "ID": "CB13AD0D-1484-4875-97F0-6D2FA0ECC0DB"
+  },
+  "fields": {
+    "Name": "Agent Tool Docs - Artifact Workspace",
+    "Description": "Markdown tool documentation fragment listing per-artifact-type domain tools plus workspace and cross-artifact tools. Resolved by ArtifactToolManager.GetToolDocumentationAsync in @memberjunction/ai-agents.",
+    "UserID": "@lookup:MJ: Users.Name=System",
+    "IsActive": true
+  },
+  "relatedEntities": {
+    "MJ: Template Contents": [
+      {
+        "primaryKey": {
+          "ID": "3D55BE05-6E07-4CF9-AFA7-A946D035B22D"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "TypeID": "@lookup:MJ: Template Content Types.Name=Text",
+          "TemplateText": "@file:templates/agent-tool-docs-artifact-workspace.template.md",
+          "Priority": 100,
+          "IsActive": true
+        }
+      }
+    ],
+    "MJ: Template Params": [
+      {
+        "primaryKey": {
+          "ID": "F4CD3028-84E5-423A-8369-E20F4400EE41"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "artifactTypes",
+          "Type": "Array",
+          "Description": "Array of { typeName, tools: [{ name, params, description }] } for active artifact tool libraries."
+        }
+      }
+    ]
+  }
+}

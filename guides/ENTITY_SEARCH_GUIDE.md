@@ -172,6 +172,8 @@ Opting another entity in is purely additive metadata — no code.
 
    > **`VectorIndexID` is required.** `VectorizeEntity` throws a configuration error if the EntityDocument has no Vector Index. Use the seeded `Default - SVS + gte-small (Local)` index unless you've created your own.
    >
+   > **One Active `Search` document per entity.** `SearchEntity` reads one document; when an entity has several, it uses the one with a Vector Index, then the oldest, unless the caller passes `entityDocumentId`. A document whose vectors another subsystem writes must not be a `Search` document: give it its own type, as Canon's documents have (`Canon`). `check:entity-documents` holds the documents MJ ships to this.
+   >
    > **`TemplateText` (not `TemplateID`)** is the convenient path: on `mj sync push`, the `MJ: Entity Documents` server entity auto-creates the backing `Template` + `Template Content` records from the `@file:` content and stamps `TemplateID` for you. Omit `primaryKey`/`sync` for new records — mj-sync stamps them on first push.
 
 2. **Write the template** at `templates/accounts-search.njk`. A reasonable default:
@@ -226,3 +228,12 @@ Permission evaluation uses the existing `RunView` pipeline — no separate permi
 - An admin UI for "enable search on this entity" — metadata + `mj sync` is the v1 surface.
 
 See **[plans/entity-search-via-entity-document.md](../plans/entity-search-via-entity-document.md)** for the original design discussion and the deferred ideas.
+
+---
+
+## Related Guides & Package References
+
+- [Search Overview Guide](SEARCH_OVERVIEW_GUIDE.md) — Choosing the right MJ search API
+- [Search Scopes & RAG+ Guide](SEARCH_SCOPES_AND_RAG_GUIDE.md) — Combining entity search with scoped RAG+
+- [Field-Level Security Guide](FIELD_LEVEL_SECURITY_GUIDE.md) — FLS filtering of search inputs and outputs
+- [`packages/SearchEngine/README.md`](../packages/SearchEngine/README.md) — `SearchEntity` / `SearchEntities` implementation

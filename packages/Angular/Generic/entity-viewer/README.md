@@ -560,3 +560,10 @@ npm run build
 ## License
 
 Business Source License 1.1 — see [LICENSE](../../../../LICENSE) for details.
+
+## Related Guides
+
+- [User Views & Data Explorer Guide](../../../../guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md)
+- [Data Explorer Guide](../../../../guides/DATA_EXPLORER_GUIDE.md)
+- [Filter Builder & Evaluation](../../../../guides/FILTER_BUILDER_AND_EVALUATION.md)
+- [Keyset Pagination Guide](../../../../guides/KEYSET_PAGINATION_GUIDE.md)

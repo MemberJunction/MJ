@@ -106,6 +106,24 @@ Standalone component (also embedded inside `<mj-artifact-viewer-panel>`) providi
 | `SQL` / `Query` | `QueryVersionDiffComponent` — line-numbered SQL diff with intra-line token highlights |
 | Any JSON / Code / Text | `GitDiffLinesViewComponent` + semantic JSON key-path tree diff (`added`, `removed`, `changed`) |
 
+### Lossless Office/ODF Round-Trip & Library Transfer (`<mj-artifact-transfer-dialog>` / `<mj-library-transfer-panel>`)
+
+Drop-in L2 transfer wrappers (zero `@angular/router` dependency, `--mj-*` tokens, `OnPush`) backed by the 4 typed `MJ: Remote Operations` (`Artifact.ImportDocument`, `Artifact.ExportDocument`, `Library.ExportCollection`, `Library.ImportFolder`):
+
+```html
+<mj-artifact-transfer-dialog
+  [Open]="isTransferOpen"
+  [Mode]="'import'"
+  [TargetCollectionID]="selectedCollectionId"
+  [TargetCollectionName]="selectedCollectionName"
+  [ExportScope]="selectedCollectionId ? 'collection' : 'library'"
+  (TransferCompleted)="onTransferCompleted()"
+  (Closed)="isTransferOpen = false">
+</mj-artifact-transfer-dialog>
+```
+
+Supports single files (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, `.odp`, `.md`, `.csv`), `.zip` archives, full recursive local folders (`webkitdirectory` + drag-and-drop), conflict policies (`NewVersion` / `Rename` / `Skip`), native comment & tracked-change round-trip (`markup` vs `clean`), live `RemoteOperationProgress` bars, and lossless `Patch*Bytes` fidelity summaries.
+
 ### Artifact Type Plugin Viewer (Dynamic Plugin & MS OLE Host)
 
 Automatically resolves and mounts the registered plugin for an artifact type — used both top-level and recursively for inline **MS OLE** embedded artifacts inside Docs, Slides, and Sheets (with `AncestorArtifactIDs` cycle detection):
@@ -213,9 +231,22 @@ export class MyCustomViewerComponent extends BaseArtifactViewerPluginComponent {
 | `ArtifactFileService` | Authenticated binary download/preview streaming for `ContentMode = 'File'` artifacts |
 | `InteractiveFormApplyService` | End-to-end confirmation & action execution for applying `componentRole: 'form'` specs to entity forms |
 
+### Unified Commenting, Inline WYSIWYG Suggestions & Sync Utilities
+
+- **Inline track-changes & margin comments** across **MJ Docs** (`MarkdownArtifactViewerComponent`), **MJ Sheets** (`SpreadsheetArtifactViewerComponent`), and **MJ Slides** (`SlideDeckArtifactViewerComponent`) pair Yjs-backed `suggestions` and anchored comment threads (`DocBlock`, `SheetRange`, `SlideRegion`) with the unified `@User` / `@Agent` composer from `@memberjunction/ng-base-forms`.
+- **`artifact-comment-sync.util.ts`** (re-exported from `public-api.ts`) keeps comment-thread state synchronized across viewers and deep-link navigation anchors (`ArtifactNavigationAnchor`).
+
 ## Form-Aware Artifact Viewer (Interactive Forms)
 
 When an artifact's spec declares `componentRole: 'form'`, `ComponentArtifactViewerComponent` resolves the target entity, binds `TOP 1` real record (or `NewRecord()` fallback) into `<mj-interactive-form>` with a live record switcher, and emits `(ApplyFormRequested)` on `<mj-artifact-viewer-panel>` for `InteractiveFormApplyService` to persist via `Create Interactive Form` / `Modify Interactive Form`.
+
+## Related Guides
+
+- [Docs, Slides & Sheets Architecture](../../../../guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md)
+- [MJ Docs, Comments & Notes Guide](../../../../guides/MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md)
+- [Anchored Conversations & Record Comments Guide](../../../../guides/ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md)
+- [Conversations UX Stack Guide](../../../../guides/CONVERSATIONS_UX_STACK_GUIDE.md)
+- [UI Layering Guide](../../../../guides/UI_LAYERING_GUIDE.md)
 
 ## Build & Test
 

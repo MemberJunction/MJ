@@ -210,8 +210,16 @@ grant_api_app_schemas
 echo "  ✓ Open Apps database step complete"
 echo ""
 
-# Step 4: Sync application and view-type metadata (baseline migration omits newer apps and view types)
-echo "Step 4: Syncing application and view-type metadata..."
+# Step 4: Sync authorization, application, and view-type metadata
+echo "Step 4a: Syncing authorization metadata..."
+DB_USERNAME=mj_rls_codegen DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+    CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+    node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="authorizations,authorization-roles" 2>&1 || {
+    echo "  WARNING: Authorization metadata sync failed — role-gated nav items may be hidden"
+}
+echo "  ✓ Authorization metadata sync complete"
+
+echo "Step 4b: Syncing application and view-type metadata..."
 DB_USERNAME=mj_rls_codegen DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
     CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
     node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="applications,view-types" 2>&1 || {

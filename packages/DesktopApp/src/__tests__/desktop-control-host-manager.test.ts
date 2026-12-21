@@ -176,10 +176,12 @@ describe('DesktopControlHostManager (ADR-6 Opt-In OS Desktop Control)', () => {
             expect(unapprovedClick.Allowed).toBe(false);
             expect(unapprovedClick.ErrorCode).toBe('approval_required');
 
-            const approvedClick = await manager.ExecuteAction({ Kind: 'click', X: 200, Y: 300, ApprovedByUser: true });
-            expect(approvedClick.Allowed).toBe(true);
-            expect(approvedClick.Executed).toBe(true);
-            expect(fakeBackend.Calls).toContain('click:200,300:left');
+            // Phase 0A (G8): caller-supplied ApprovedByUser=true carries zero authority; Guided Click stays gated until Phase 2D
+            const forgedApprovalClick = await manager.ExecuteAction({ Kind: 'click', X: 200, Y: 300, ApprovedByUser: true });
+            expect(forgedApprovalClick.Allowed).toBe(false);
+            expect(forgedApprovalClick.Executed).toBe(false);
+            expect(forgedApprovalClick.ErrorCode).toBe('approval_required');
+            expect(fakeBackend.Calls).not.toContain('click:200,300:left');
 
             // Advance clock past 5 minutes -> lease auto-expires and OS input is refused
             now += 5 * 60 * 1000 + 1;
