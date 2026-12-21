@@ -1,4 +1,4 @@
-import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, ViewContainerRef, ViewChild, ElementRef, HostListener, Type, inject, isDevMode } from '@angular/core';
+import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, ViewContainerRef, ViewChild, ElementRef, HostListener, Output, EventEmitter, Type, inject, isDevMode } from '@angular/core';
 import { AngularAdapterService } from '@memberjunction/ng-react';
 import { ActivatedRoute, Router, NavigationEnd, NavigationError, NavigationCancel } from '@angular/router';
 import { Subscription, combineLatest, Subject } from 'rxjs';
@@ -63,6 +63,13 @@ import { AppShellContext, BaseAppShellRegion } from './app-shell-region';
 import { ResolveAppShellLayout } from './app-shell-layout-resolver';
 import { AppShellNavState } from './app-shell-nav-state';
 import { FindRegionLandmarkProblems, IsFocusInSwappableChrome } from './app-shell-region-a11y';
+/** Cancelable event emitted when the user clicks the shell header logo button. */
+export interface LogoClickedEvent {
+  Cancel: boolean;
+  AppId: string | null;
+  OriginalEvent: MouseEvent | Event;
+}
+
 /**
  * Main shell component for the new Explorer UX.
  *
@@ -86,7 +93,50 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private latestSyncedConfig: WorkspaceConfiguration | null = null;
   private initialNavigationComplete = false; // Track if initial navigation has completed
 
+  /** Emitted synchronously when the header logo button is clicked; set `Cancel = true` to suppress default home navigation. */
+  @Output() public readonly LogoClicked = new EventEmitter<LogoClickedEvent>();
+
   ActiveApp: BaseApplication | null = null;
+
+  /** Accessible label for the header logo button. */
+  public get LogoAriaLabel(): string {
+    return this.ActiveApp?.Name ? `${this.ActiveApp.Name} Home` : 'MemberJunction Home';
+  }
+
+  /**
+   * Handles header logo click/keyboard activation. Emits cancelable {@link LogoClicked}, checks
+   * `NavigationService.BeforeNavigate$` with `Kind: 'logo'`, and otherwise opens the active
+   * application's default nav item via `NavigationService.OpenNavItem`.
+   */
+  public async OnLogoClick(event: MouseEvent | Event): Promise<void> {
+    const app = this.ActiveApp;
+    const payload: LogoClickedEvent = {
+      Cancel: false,
+      AppId: app?.ID ?? null,
+      OriginalEvent: event,
+    };
+    this.LogoClicked.emit(payload);
+    if (payload.Cancel || !app) {
+      return;
+    }
+
+    const navItems = await app.GetNavItems();
+    const defaultNavItem = navItems.find(item => item.isDefault) ?? navItems[0];
+    if (!defaultNavItem) {
+      return;
+    }
+
+    if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
+      Kind: 'logo',
+      AppId: app.ID,
+      NavItemName: defaultNavItem.Label,
+      Label: defaultNavItem.Label,
+    })) {
+      return;
+    }
+
+    this.navigationService.OpenNavItem(app.ID, defaultNavItem, app.GetColor());
+  }
 
   /** True when the user is currently viewing the Notetaker Studio workspace tab (not a record tab or another app). */
   public get IsViewingNotetakerStudioTab(): boolean {

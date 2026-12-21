@@ -20,7 +20,7 @@
   <!-- Header -->
   <header class="shell-header">
     <!-- MJ Logo -->
-    <div class="mj-logo" title="MemberJunction"></div>
+    <button type="button" class="mj-logo" [attr.aria-label]="LogoAriaLabel" title="MemberJunction" (click)="OnLogoClick($event)"></button>
 
     <!-- Mobile Hamburger Button -->
     <button class="hamburger-btn" #mobileNavToggle (click)="toggleMobileNav()" title="Menu"
