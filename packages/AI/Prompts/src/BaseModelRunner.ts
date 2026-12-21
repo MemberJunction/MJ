@@ -3109,11 +3109,13 @@ export abstract class BaseModelRunner {
     'TokensUsed',
     'TokensCacheRead',
     'TokensCacheWrite',
+    'TokensThinking',
     'TokensPromptRollup',
     'TokensCompletionRollup',
     'TokensUsedRollup',
     'TokensCacheReadRollup',
     'TokensCacheWriteRollup',
+    'TokensThinkingRollup',
     'Cost',
     'CostCurrency',
     'DescendantCost',
@@ -3207,6 +3209,7 @@ export abstract class BaseModelRunner {
       promptRun.TokensUsedRollup = promptRun.TokensUsed;
       promptRun.TokensCacheReadRollup = promptRun.TokensCacheRead;
       promptRun.TokensCacheWriteRollup = promptRun.TokensCacheWrite;
+      promptRun.TokensThinkingRollup = promptRun.TokensThinking;
       // TotalCost is Cost plus DescendantCost. A parallel parent carries no own Cost (its arms do), so
       // its TotalCost is their sum; a run with no Cost of its own (NULL once its INSERT has reloaded
       // it) keeps the TotalCost applyResultFields gave it, rather than being nulled.

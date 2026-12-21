@@ -1008,6 +1008,8 @@ export class AIPromptRunner extends BaseModelRunner {
     let totalCompletionTokens = 0;
     let totalCacheReadTokens = 0;
     let totalCacheWriteTokens = 0;
+    let totalThinkingTokens = 0;
+    let hasThinkingTokens = false;
     let totalCost = 0;
     let hasCost = false;
 
@@ -1020,6 +1022,10 @@ export class AIPromptRunner extends BaseModelRunner {
         // cache usage is the sum, not the selected result's alone (which feeds the non-rollup field).
         totalCacheReadTokens += usage.cacheReadTokens || 0;
         totalCacheWriteTokens += usage.cacheWriteTokens || 0;
+        if (typeof usage.thinkingTokens === 'number') {
+          totalThinkingTokens += usage.thinkingTokens;
+          hasThinkingTokens = true;
+        }
         if (usage.cost !== undefined) {
           totalCost += usage.cost;
           hasCost = true;
@@ -1074,6 +1080,7 @@ export class AIPromptRunner extends BaseModelRunner {
         // prices the full input including cached tokens rather than dropping them.
         consolidatedPromptRun.TokensCacheRead = selectedResultUsage.cacheReadTokens ?? 0;
         consolidatedPromptRun.TokensCacheWrite = selectedResultUsage.cacheWriteTokens ?? 0;
+        consolidatedPromptRun.TokensThinking = selectedResultUsage.thinkingTokens ?? null;
         // NOTE (§5.1): On the parent, do NOT assign Cost from the selected arm. Leave Cost = null.
         // TotalCost is maintained by server-side TriggerParentCostRollup.
         if (selectedResultUsage.costCurrency !== undefined) {
@@ -1092,6 +1099,7 @@ export class AIPromptRunner extends BaseModelRunner {
       consolidatedPromptRun.TokensUsedRollup = totalPromptTokens + totalCompletionTokens;
       consolidatedPromptRun.TokensCacheReadRollup = totalCacheReadTokens;
       consolidatedPromptRun.TokensCacheWriteRollup = totalCacheWriteTokens;
+      consolidatedPromptRun.TokensThinkingRollup = hasThinkingTokens ? totalThinkingTokens : null;
       if (hasCost) {
         consolidatedPromptRun.DescendantCost = totalCost;
         consolidatedPromptRun.TotalCost = totalCost;
@@ -5041,6 +5049,7 @@ export class AIPromptRunner extends BaseModelRunner {
     if (modelResult.data?.usage) {
       promptRun.TokensCacheRead = modelResult.data.usage.cacheReadTokens ?? 0;
       promptRun.TokensCacheWrite = modelResult.data.usage.cacheWriteTokens ?? 0;
+      promptRun.TokensThinking = modelResult.data.usage.thinkingTokens ?? null;
     }
 
     // Save model-specific response details if available (redacted for blind samples, Finding 802)
