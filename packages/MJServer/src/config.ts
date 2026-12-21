@@ -1066,7 +1066,7 @@ const telephonySchema = z.object({
  * `communicationProvider` is configured. Policy set here is the BASE layer; the config cascade
  * (`channels.config.IdentityVerification`) snapshotted onto each session at mint overrides it per knob.
  */
-const identityVerificationSchema = z.object({
+export const IdentityVerificationConfigSchema = z.object({
   /** Master switch. When false the verify routes are not mounted and the GraphQL operations refuse. */
   enabled: zodBooleanWithTransforms().default(false),
   /** CommunicationEngine provider that delivers the verification email (e.g. 'SendGrid', 'Microsoft Graph'). Required to send. */
@@ -1123,10 +1123,10 @@ const identityVerificationSchema = z.object({
     codeAttemptWindowMs: z.coerce.number().optional().default(600_000),
     /** Code submissions per session per window. Default 10. 0 disables. */
     perSessionCodeAttempts: z.coerce.number().optional().default(10),
-    /** Window (ms) of the public `/realtime/verify` route limiter. Default 60s. */
-    redeemWindowMs: z.coerce.number().optional().default(60_000),
-    /** `/realtime/verify` requests per IP per window. Default 30. */
-    redeemPerIp: z.coerce.number().optional().default(30),
+    /** Window (ms) of the public `/realtime/verify` route limiter. Positive integer up to 2,147,483,647 ms. Default 60s. */
+    redeemWindowMs: z.coerce.number().int().min(1).max(2_147_483_647).optional().default(60_000),
+    /** `/realtime/verify` requests per IP per window. Positive integer (cannot be disabled with 0). Default 30. */
+    redeemPerIp: z.coerce.number().int().min(1).optional().default(30),
   }).optional().default({}),
 }).passthrough();
 
@@ -1172,7 +1172,7 @@ const realtimeSchema = z.object({
   /** Master switch. When false, the WebRTC SDP broker router is not mounted. Defaults to true. */
   enabled: zodBooleanWithTransforms().default(true),
   /** Mid-session identity verification (off by default). */
-  identityVerification: identityVerificationSchema.optional().default({}),
+  identityVerification: IdentityVerificationConfigSchema.optional().default({}),
   /**
    * Seconds a client-direct call's recording waits for missing shards after its terminal signal before it
    * is assembled anyway as `Partial` (gaps become silence). Defaults to 90.
@@ -1496,7 +1496,7 @@ export type TelephonyConfig = z.infer<typeof telephonySchema>;
 export type RealtimeConfig = z.infer<typeof realtimeSchema>;
 export type EngagementBeaconConfig = z.infer<typeof EngagementBeaconSchema>;
 export type ConversationBrowserConfig = z.infer<typeof conversationBrowserSchema>;
-export type IdentityVerificationConfig = z.infer<typeof identityVerificationSchema>;
+export type IdentityVerificationConfig = z.infer<typeof IdentityVerificationConfigSchema>;
 export type TwilioTelephonyConfig = z.infer<typeof twilioTelephonySchema>;
 export type VonageTelephonyConfig = z.infer<typeof vonageTelephonySchema>;
 export type RingCentralTelephonyConfig = z.infer<typeof ringcentralTelephonySchema>;
