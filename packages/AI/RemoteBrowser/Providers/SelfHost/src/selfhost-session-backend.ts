@@ -51,8 +51,11 @@ export class SelfHostSessionBackend implements ICdpSessionBackend {
      */
     private readonly containerHandle: ChromeContainerHandle;
 
-    /** Guards {@link Release} so the container is torn down at most once even if called repeatedly. */
+    /** True only once the underlying container handle has confirmed release. */
     private released: boolean = false;
+
+    /** Single-flight promise for an in-progress {@link Release} call. */
+    private inFlightRelease: Promise<void> | null = null;
 
     /**
      * Constructs a {@link SelfHostSessionBackend} around a running container handle.
@@ -149,7 +152,24 @@ export class SelfHostSessionBackend implements ICdpSessionBackend {
         if (this.released) {
             return;
         }
-        this.released = true;
-        await this.containerHandle.Release();
+        if (this.inFlightRelease) {
+            return this.inFlightRelease;
+        }
+
+        const runRelease = async (): Promise<void> => {
+            try {
+                await this.containerHandle.Release();
+                // Mark released only when the underlying handle confirms teardown (or does not
+                // expose release telemetry, preserving compatibility with simple handles/fakes).
+                if (!this.containerHandle.IsReleased || this.containerHandle.IsReleased()) {
+                    this.released = true;
+                }
+            } finally {
+                this.inFlightRelease = null;
+            }
+        };
+
+        this.inFlightRelease = runRelease();
+        return this.inFlightRelease;
     }
 }

@@ -136,18 +136,85 @@ describe('CodeExecutionService', () => {
       expect(result.error).toContain('Code parameter is required');
     });
 
-    it('should return error for unsupported language', async () => {
-      const params = {
-        code: 'print("hello")',
-        language: 'python'
-      } as unknown as CodeExecutionParams;
-
-      const result = await service.execute(params);
+    it('returns an explicit configuration error for python when Substrate backend is unconfigured', async () => {
+      const unconfiguredService = new CodeExecutionService({
+        substrate: { routerBaseUrl: '' },
+      });
+      const result = await unconfiguredService.Execute({
+        code: 'output = 1 + 1',
+        language: 'python',
+      });
 
       expect(result.success).toBe(false);
       expect(result.error).toContain('Unsupported language');
       expect(result.error).toContain('python');
       expect(result.errorType).toBe('RUNTIME_ERROR');
+    });
+
+    it('dispatches pre-provisioned stateful python execution in router-only mode without starting local WorkerPool', async () => {
+      const fetchMock: typeof fetch = vi.fn(async () =>
+        new Response(JSON.stringify({ success: true, output: 123, logs: [] }), { status: 200 }),
+      );
+      const configuredService = new CodeExecutionService({
+        substrate: { routerBaseUrl: 'http://127.0.0.1:8000', ateApiBaseUrl: '', fetchImpl: fetchMock },
+      });
+      const result = await configuredService.Execute({
+        code: 'output = 123',
+        language: 'python',
+        statefulSessionId: 'preprovisioned-session',
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.output).toBe(123);
+      expect(fetchMock).toHaveBeenCalledOnce();
+    });
+
+    it('provisions and cleans up ephemeral python execution when control plane ateApiBaseUrl is configured', async () => {
+      const ops: string[] = [];
+      const fetchMock: typeof fetch = vi.fn(async (url: string | URL | Request) => {
+        const op = String(url).split('/').pop() ?? '';
+        ops.push(op);
+        if (op === 'GetActor') {
+          return new Response('missing', { status: 404 });
+        }
+        if (op === 'CreateActor') {
+          return new Response(JSON.stringify({ actor: { metadata: { uid: 'eph-svc-uid', version: 1 } } }), { status: 200 });
+        }
+        if (op === 'ResumeActor') {
+          return new Response(JSON.stringify({ actor: { metadata: { uid: 'eph-svc-uid', version: 2 } } }), { status: 200 });
+        }
+        if (op === 'execute') {
+          return new Response(JSON.stringify({ success: true, output: 456, logs: [] }), { status: 200 });
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      });
+      const configuredService = new CodeExecutionService({
+        substrate: {
+          routerBaseUrl: 'http://127.0.0.1:8000',
+          ateApiBaseUrl: 'http://127.0.0.1:8080',
+          fetchImpl: fetchMock,
+        },
+      });
+      const result = await configuredService.Execute({
+        code: 'output = 456',
+        language: 'python',
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.output).toBe(456);
+      expect(ops).toEqual(['GetActor', 'CreateActor', 'ResumeActor', 'execute', 'DeleteActor']);
+    });
+
+    it('rejects blank statefulSessionId for javascript without falling back to local WorkerPool', async () => {
+      const result = await service.Execute({
+        code: 'output = 42;',
+        language: 'javascript',
+        statefulSessionId: '   ',
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('non-empty');
+      expect(mockPoolInstance.execute).not.toHaveBeenCalled();
     });
 
     it('should delegate valid requests to worker pool', async () => {
