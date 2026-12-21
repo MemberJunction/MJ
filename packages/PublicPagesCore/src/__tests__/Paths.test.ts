@@ -3,13 +3,18 @@ import {
     BuildLoginScreenURL,
     BuildLowercaseSlugPath,
     BuildSignInURL,
+    HasExplicitSignInIntent,
+    HasPublicAuthCallbackParams,
     IsPublicPagePath,
     IsValidPageSlug,
+    MatchPublicPageHostname,
     MAX_PAGE_SLUG_LENGTH,
     NormalizePageHostname,
     NormalizePageSlug,
     ParsePublicPagePath,
     PUBLIC_PAGE_PATH_PREFIX,
+    PUBLIC_SIGN_IN_QUERY_PARAM,
+    ResolveHostnamePublicPagePath,
     ResolvePublicMJAPIURL,
 } from '../index.js';
 
@@ -44,6 +49,7 @@ describe('public page paths', () => {
         expect(ResolvePublicMJAPIURL({ GRAPHQL_URI: 'https://api.example.org:8443/graphql' })).toBe('https://api.example.org:8443');
         expect(BuildLoginScreenURL({ GRAPHQL_URI: 'http://localhost:4000/' })).toBe('http://localhost:4000/auth/login-screen');
         expect(BuildSignInURL()).toBe('/');
+        expect(BuildSignInURL({ ForceSignIn: true })).toBe(`/?${PUBLIC_SIGN_IN_QUERY_PARAM}=1`);
     });
 
     it('normalizes Host / X-Forwarded-Host values', () => {
@@ -62,5 +68,77 @@ describe('public page paths', () => {
         expect(NormalizePageSlug(`${'a'.repeat(127)} b`)).toBe('a'.repeat(127));
         expect(ParsePublicPagePath(`/p/${'a'.repeat(128)}`).Slug).toBe('a'.repeat(128));
         expect(ParsePublicPagePath(`/p/${'a'.repeat(129)}/x`)).toEqual({ Slug: null, SubPath: 'x' });
+    });
+
+    it('matches exact and wildcard public-page hostnames safely', () => {
+        expect(MatchPublicPageHostname('Example.COM.', 'example.com')).toBe('exact');
+        expect(MatchPublicPageHostname('dev.example.com', '*.example.com')).toBe('wildcard');
+        expect(MatchPublicPageHostname('a.b.example.com', '*.example.com')).toBe('wildcard');
+        expect(MatchPublicPageHostname('example.com', '*.example.com')).toBeNull();
+        expect(MatchPublicPageHostname('notexample.com', '*.example.com')).toBeNull();
+        expect(MatchPublicPageHostname('notexample.com', 'example.com')).toBeNull();
+        expect(MatchPublicPageHostname('dev.example.com', '*')).toBeNull();
+        expect(MatchPublicPageHostname('dev.example.com', '*.')).toBeNull();
+    });
+
+    it('detects OAuth callbacks and explicit ?signin intent', () => {
+        expect(HasPublicAuthCallbackParams('?code=abc&state=xyz', '')).toBe(true);
+        expect(HasPublicAuthCallbackParams('', '#id_token=tok&state=xyz')).toBe(true);
+        expect(HasPublicAuthCallbackParams('?listing=42', '#details')).toBe(false);
+        expect(HasExplicitSignInIntent('?signin=1')).toBe(true);
+        expect(HasExplicitSignInIntent('?listing=42&SIGNIN=1')).toBe(true);
+        expect(HasExplicitSignInIntent('?listing=42')).toBe(false);
+    });
+
+    it('resolves bare-root visits on matched hostnames while preserving sign-in and OAuth flows', () => {
+        const routes = [
+            { Hostname: '*.example.com', Slug: 'catalog' },
+            { Hostname: 'example.com', Slug: 'catalog' },
+            { Hostname: 'events.example.com', Slug: 'events' },
+        ];
+        expect(
+            ResolveHostnamePublicPagePath(
+                { hostname: 'dev.example.com', pathname: '/', search: '?item=7', hash: '#top' },
+                routes
+            )
+        ).toBe('/p/catalog?item=7#top');
+        expect(
+            ResolveHostnamePublicPagePath(
+                { hostname: 'example.com', pathname: '/', search: '', hash: '' },
+                routes
+            )
+        ).toBe('/p/catalog');
+        // Exact match outranks wildcard regardless of order
+        expect(
+            ResolveHostnamePublicPagePath(
+                { hostname: 'events.example.com', pathname: '/', search: '', hash: '' },
+                routes
+            )
+        ).toBe('/p/events');
+        // Non-root, OAuth callbacks, explicit ?signin, and unmatched hosts return null
+        expect(
+            ResolveHostnamePublicPagePath(
+                { hostname: 'dev.example.com', pathname: '/app/catalog', search: '', hash: '' },
+                routes
+            )
+        ).toBeNull();
+        expect(
+            ResolveHostnamePublicPagePath(
+                { hostname: 'dev.example.com', pathname: '/', search: '?code=123&state=abc', hash: '' },
+                routes
+            )
+        ).toBeNull();
+        expect(
+            ResolveHostnamePublicPagePath(
+                { hostname: 'dev.example.com', pathname: '/', search: '?signin=1', hash: '' },
+                routes
+            )
+        ).toBeNull();
+        expect(
+            ResolveHostnamePublicPagePath(
+                { hostname: 'intranet.example.test', pathname: '/', search: '', hash: '' },
+                routes
+            )
+        ).toBeNull();
     });
 });

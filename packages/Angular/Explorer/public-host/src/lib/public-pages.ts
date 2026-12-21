@@ -7,7 +7,10 @@ import {
   IsValidPageSlug,
   ParsePublicPagePath as CoreParsePublicPagePath,
   PUBLIC_PAGE_PATH_PREFIX as CORE_PUBLIC_PAGE_PATH_PREFIX,
+  ResolveHostnamePublicPagePath as CoreResolveHostnamePublicPagePath,
   ResolvePublicMJAPIURL as CoreResolvePublicMJAPIURL,
+  type BuildSignInURLOptions,
+  type HostnamePublicPageRoute,
   type PublicHostEnvironmentLike,
   type PublicPagePath as CorePublicPagePath,
 } from '@memberjunction/public-pages-core';
@@ -49,6 +52,17 @@ export interface PublicHostEnvironment extends PublicHostEnvironmentLike {
 export interface PublicHostConfig {
   Environment: PublicHostEnvironment;
   PublicPages: readonly PublicPageEntry[];
+  /**
+   * Optional bare-root (`/`) hostname-to-public-page routes (e.g. mapping `example.com` and
+   * `*.example.com` to `/p/catalog`). Skipped for OAuth callbacks, `?signin=1`, and when
+   * {@link HasCachedSession} returns true.
+   */
+  HostnameRoutes?: readonly HostnamePublicPageRoute[];
+  /**
+   * Optional pre-auth session check. When provided and returning true, bare-root visits skip
+   * {@link HostnameRoutes} so signed-in users proceed directly to Explorer.
+   */
+  HasCachedSession?: () => boolean;
 }
 
 /**
@@ -151,21 +165,49 @@ export function BuildLoginScreenURL(environment: PublicHostEnvironment): string 
 }
 
 /** Explorer's root. A visitor with no session sees the sign-in screen there. */
-export function BuildSignInURL(): string {
-  return CoreBuildSignInURL();
+export function BuildSignInURL(options?: BuildSignInURLOptions): string {
+  return CoreBuildSignInURL(options);
 }
 
 /**
- * Starts the public host when the address is a public page (`/p/<slug>`). When it returns true,
- * the caller must not start Explorer. An address with capital letters in its slug is sent to its
- * lowercase form. Its only static dependency is the zero-dependency, side-effect-free
+ * Starts the public host when the address is a public page (`/p/<slug>`), or when a bare-root
+ * visit matches {@link PublicHostConfig.HostnameRoutes} (unless an OAuth callback, explicit
+ * `?signin` opt-out, or cached session is present). When it returns true, the caller must not
+ * start Explorer. An address with capital letters in its slug is sent to its lowercase form.
+ * Its only static dependency is the zero-dependency, side-effect-free
  * `@memberjunction/public-pages-core` path helpers (tree-shaken to a few hundred bytes).
  */
 export async function TryStartPublicPage(config: PublicHostConfig): Promise<boolean> {
-  if (!IsPublicPagePath(window.location.pathname)) {
+  let pathname = window.location.pathname;
+  if (!IsPublicPagePath(pathname) && config.HostnameRoutes && config.HostnameRoutes.length > 0) {
+    let hasSession = false;
+    if (config.HasCachedSession) {
+      try {
+        hasSession = Boolean(config.HasCachedSession());
+      } catch {
+        hasSession = false;
+      }
+    }
+    if (!hasSession) {
+      const target = CoreResolveHostnamePublicPagePath(
+        {
+          hostname: window.location.hostname ?? '',
+          pathname,
+          search: window.location.search ?? '',
+          hash: window.location.hash ?? '',
+        },
+        config.HostnameRoutes
+      );
+      if (target) {
+        window.history?.replaceState?.(null, '', target);
+        pathname = target.split(/[?#]/)[0] ?? pathname;
+      }
+    }
+  }
+  if (!IsPublicPagePath(pathname)) {
     return false;
   }
-  const lowercasePath = BuildLowercaseSlugPath(window.location.pathname);
+  const lowercasePath = BuildLowercaseSlugPath(pathname);
   if (lowercasePath) {
     window.location.replace(lowercasePath + window.location.search + window.location.hash);
     return true;

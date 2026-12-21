@@ -50,6 +50,54 @@ describe('TryStartPublicPage', () => {
     expect(logError).toHaveBeenCalled();
     logError.mockRestore();
   });
+
+  it('routes bare-root visits on a configured HostnameRoutes domain to /p/<slug> and starts public host', async () => {
+    const replaceState = vi.fn();
+    vi.stubGlobal('window', {
+      location: { hostname: 'dev.example.com', pathname: '/', search: '?item=9', hash: '#top' },
+      history: { replaceState },
+    });
+    startPublicHost.mockResolvedValue(undefined);
+    const configWithRoutes = {
+      ...options,
+      HostnameRoutes: [
+        { Hostname: 'example.com', Slug: 'pricing' },
+        { Hostname: '*.example.com', Slug: 'pricing' },
+      ],
+    };
+
+    await expect(TryStartPublicPage(configWithRoutes)).resolves.toBe(true);
+    expect(replaceState).toHaveBeenCalledWith(null, '', '/p/pricing?item=9#top');
+    expect(startPublicHost).toHaveBeenCalledWith(configWithRoutes);
+  });
+
+  it('skips bare-root HostnameRoutes when ?signin=1, an OAuth callback, or a cached session is present', async () => {
+    const replaceState = vi.fn();
+    const routes = [{ Hostname: '*.example.com', Slug: 'pricing' }];
+
+    vi.stubGlobal('window', {
+      location: { hostname: 'dev.example.com', pathname: '/', search: '?signin=1', hash: '' },
+      history: { replaceState },
+    });
+    await expect(TryStartPublicPage({ ...options, HostnameRoutes: routes })).resolves.toBe(false);
+
+    vi.stubGlobal('window', {
+      location: { hostname: 'dev.example.com', pathname: '/', search: '?code=abc&state=xyz', hash: '' },
+      history: { replaceState },
+    });
+    await expect(TryStartPublicPage({ ...options, HostnameRoutes: routes })).resolves.toBe(false);
+
+    vi.stubGlobal('window', {
+      location: { hostname: 'dev.example.com', pathname: '/', search: '', hash: '' },
+      history: { replaceState },
+    });
+    await expect(
+      TryStartPublicPage({ ...options, HostnameRoutes: routes, HasCachedSession: () => true })
+    ).resolves.toBe(false);
+
+    expect(replaceState).not.toHaveBeenCalled();
+    expect(startPublicHost).not.toHaveBeenCalled();
+  });
 });
 
 class FakePage {}

@@ -127,10 +127,52 @@ export function BuildLoginScreenURL(environment: PublicHostEnvironmentLike): str
     return `${ResolvePublicMJAPIURL(environment)}/auth/login-screen`;
 }
 
-/** Explorer's root. A visitor with no session sees the sign-in screen there. */
-export function BuildSignInURL(): string {
-    return '/';
+/** Query parameter that bypasses bare-root hostname routing to public pages so visitors can reach sign-in. */
+export const PUBLIC_SIGN_IN_QUERY_PARAM = 'signin';
+
+/** Options for {@link BuildSignInURL}. */
+export interface BuildSignInURLOptions {
+    /**
+     * When true, appends `?signin=1` so a bare-root hostname route to `/p/<slug>` yields to
+     * Explorer's sign-in screen instead of redirecting the visitor back to the public page.
+     */
+    readonly ForceSignIn?: boolean;
 }
+
+/** Explorer's root. A visitor with no session sees the sign-in screen there. */
+export function BuildSignInURL(options?: BuildSignInURLOptions): string {
+    return options?.ForceSignIn ? `/?${PUBLIC_SIGN_IN_QUERY_PARAM}=1` : '/';
+}
+
+/** Maps a hostname (exact or `*.` wildcard) to a public page slug for bare-root (`/`) visits. */
+export interface HostnamePublicPageRoute {
+    /** Exact hostname (e.g. `example.com`) or wildcard subdomain pattern (e.g. `*.example.com`). */
+    readonly Hostname: string;
+    /** Target public page slug (e.g. `catalog`, served at `/p/catalog`). */
+    readonly Slug: string;
+}
+
+/** Minimal location shape needed by {@link ResolveHostnamePublicPagePath}. */
+export interface PublicPageLocationLike {
+    readonly hostname: string;
+    readonly pathname: string;
+    readonly search: string;
+    readonly hash: string;
+}
+
+/** Specificity of a hostname pattern match (`'exact'` outranks `'wildcard'`). */
+export type PublicPageHostnameMatchKind = 'exact' | 'wildcard';
+
+const AUTH_CALLBACK_PARAM_KEYS: ReadonlySet<string> = new Set([
+    'code',
+    'state',
+    'error',
+    'error_description',
+    'id_token',
+    'access_token',
+    'session_state',
+    'client_info',
+]);
 
 /** Longest accepted hostname (RFC 1035 total length). */
 export const MAX_HOSTNAME_LENGTH = 253; // RFC 1035 §2.3.4 maximum fully-qualified domain name length
@@ -150,4 +192,109 @@ export function NormalizePageHostname(raw: string | null | undefined): string | 
     }
     const label = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
     return new RegExp(`^${label}(?:\\.${label})*$`).test(withoutPort) ? withoutPort : null;
+}
+
+/**
+ * Tests whether `hostname` matches an exact or `*.`-prefixed wildcard pattern.
+ * Wildcard patterns match subdomains only (not the apex domain or spoofed suffixes).
+ */
+export function MatchPublicPageHostname(
+    hostname: string | null | undefined,
+    pattern: string | null | undefined
+): PublicPageHostnameMatchKind | null {
+    const normalizedHost = NormalizePageHostname(hostname);
+    if (!normalizedHost || typeof pattern !== 'string') {
+        return null;
+    }
+    const trimmedPattern = pattern.trim().toLowerCase();
+    if (trimmedPattern.startsWith('*.')) {
+        const baseDomain = NormalizePageHostname(trimmedPattern.slice(2));
+        if (!baseDomain) {
+            return null;
+        }
+        return normalizedHost.endsWith(`.${baseDomain}`) ? 'wildcard' : null;
+    }
+    const exactDomain = NormalizePageHostname(trimmedPattern);
+    if (!exactDomain) {
+        return null;
+    }
+    return normalizedHost === exactDomain ? 'exact' : null;
+}
+
+function hasParamInQuery(raw: string, keys: ReadonlySet<string>): boolean {
+    if (!raw) {
+        return false;
+    }
+    const params = new URLSearchParams(raw);
+    let found = false;
+    params.forEach((_value, key) => {
+        if (keys.has(key.toLowerCase())) {
+            found = true;
+        }
+    });
+    return found;
+}
+
+/**
+ * True when `search` or `hash` contains OAuth/OIDC redirect callback parameters that Explorer's
+ * auth provider must consume before any bare-root public-page redirect.
+ */
+export function HasPublicAuthCallbackParams(search: string, hash: string): boolean {
+    return (
+        hasParamInQuery(search.replace(/^\?/, ''), AUTH_CALLBACK_PARAM_KEYS) ||
+        hasParamInQuery(hash.replace(/^#/, ''), AUTH_CALLBACK_PARAM_KEYS)
+    );
+}
+
+/** True when `search` includes the explicit `?signin` opt-out parameter. */
+export function HasExplicitSignInIntent(search: string): boolean {
+    return hasParamInQuery(search.replace(/^\?/, ''), new Set([PUBLIC_SIGN_IN_QUERY_PARAM]));
+}
+
+/**
+ * Resolves a bare-root (`/`) visit on a configured hostname to its `/p/<slug>` path (preserving
+ * query string and hash), or returns `null` when the visit should proceed to Explorer instead
+ * (non-root path, OAuth callback, explicit `?signin`, or no matching route).
+ *
+ * Exact hostname matches outrank `*.` wildcard matches.
+ */
+export function ResolveHostnamePublicPagePath(
+    location: PublicPageLocationLike,
+    routes: readonly HostnamePublicPageRoute[]
+): string | null {
+    const isBareRoot = location.pathname === '/' || location.pathname === '';
+    if (!isBareRoot || routes.length === 0) {
+        return null;
+    }
+    if (HasPublicAuthCallbackParams(location.search, location.hash) || HasExplicitSignInIntent(location.search)) {
+        return null;
+    }
+
+    let bestSlug: string | null = null;
+    let bestKind: PublicPageHostnameMatchKind | null = null;
+
+    for (const route of routes) {
+        const normalizedSlug = typeof route.Slug === 'string' ? route.Slug.trim().toLowerCase() : '';
+        if (!IsValidPageSlug(normalizedSlug)) {
+            continue;
+        }
+        const match = MatchPublicPageHostname(location.hostname, route.Hostname);
+        if (!match) {
+            continue;
+        }
+        if (match === 'exact') {
+            bestSlug = normalizedSlug;
+            bestKind = 'exact';
+            break;
+        }
+        if (!bestKind) {
+            bestSlug = normalizedSlug;
+            bestKind = 'wildcard';
+        }
+    }
+
+    if (!bestSlug) {
+        return null;
+    }
+    return `${PUBLIC_PAGE_PATH_PREFIX}${bestSlug}${location.search}${location.hash}`;
 }
