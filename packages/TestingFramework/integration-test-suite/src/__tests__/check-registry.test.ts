@@ -251,7 +251,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         // + RF1–RF3 (rolerowfilter.checks.ts, role filter edits) share one bundle
         ['rls-isolation', [...RlsIsolationChecks, ...KeyRowFilterChecks, ...RoleRowFilterChecks], 22],
         ['rls-isolation-client', RlsIsolationClientChecks, 1],
-        ['record-process', RecordProcessChecks, 12],
+        ['record-process', RecordProcessChecks, 13],
         ['record-process-facade', RecordProcessFacadeChecks, 2],
         ['scheduled-jobs', ScheduledJobsChecks, 2],
         ['field-rules-bulk-update', FieldRulesBulkUpdateChecks, 3],
@@ -770,7 +770,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'realtime-session-verification': 6,
         'record-change-snapshot': 4,
         'record-cloning': 13,
-        'record-process': 12,
+        'record-process': 13,
         'record-process-facade': 2,
         'remote-op-ai-authoring': 3,
         'remote-op-wire-progress': 1,
