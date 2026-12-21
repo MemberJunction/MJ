@@ -59,10 +59,12 @@ export interface RuntimeStateScratchpad {
  * cached prompt prefix.
  */
 export interface RuntimeStateMeter {
-    /** Current conversation context size in tokens. */
+    /** Current conversation context size in tokens (estimated from assembled conversation messages). */
     ContextTokens?: number;
     /** Maximum context window in tokens (optional, for percentage display). */
     MaxContextTokens?: number;
+    /** Cumulative token usage across the entire agent execution tree (kept distinct from current context size). */
+    TreeTokens?: number;
     /** Cumulative cost of this run so far in USD. */
     RunCostUsd?: number;
     /** Remaining budget in the agent tree in USD. */
@@ -152,6 +154,9 @@ export class RuntimeStateFragmentBuilder {
             } else {
                 segments.push(`context=${meter.ContextTokens.toLocaleString('en-US')} tok`);
             }
+        }
+        if (typeof meter.TreeTokens === 'number' && Number.isFinite(meter.TreeTokens)) {
+            segments.push(`tree_tokens=${meter.TreeTokens.toLocaleString('en-US')} tok`);
         }
         if (typeof meter.RunCostUsd === 'number' && Number.isFinite(meter.RunCostUsd)) {
             segments.push(`cost=$${meter.RunCostUsd.toFixed(4)}`);

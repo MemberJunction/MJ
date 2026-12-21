@@ -10,6 +10,68 @@ export type SubstrateActorState = 'RUNNING' | 'SUSPENDED' | 'CRASHED' | 'UNKNOWN
 /** Durability mode for `SuspendActor` (mirrors `substrate.ateapi.v1.DurabilityMode`). */
 export type SubstrateDurabilityMode = 'DURABILITY_MODE_SYNCHRONOUS' | 'DURABILITY_MODE_ASYNCHRONOUS';
 
+/** Wire snapshot fidelity enum (mirrors `substrate.ateapi.v1.SnapshotFidelity`). */
+export type SubstrateWireSnapshotFidelity =
+    | 'SNAPSHOT_FIDELITY_VOLUMES'
+    | 'SNAPSHOT_FIDELITY_ROOTFS'
+    | 'SNAPSHOT_FIDELITY_MEMORY';
+
+/**
+ * Maps an MJ {@link SubstrateSnapshotFidelity} preference to the `ateapi.v1.SnapshotFidelity`
+ * wire enum value used by `ActorTemplate.snapshotConfig.preferredFidelity`.
+ * Throws an explicit error on unsupported fidelity strings.
+ */
+export function MapSnapshotFidelityToWire(
+    fidelity: SubstrateSnapshotFidelity,
+): SubstrateWireSnapshotFidelity {
+    switch (fidelity) {
+        case 'DISK':
+        case 'ROOTFS':
+            return 'SNAPSHOT_FIDELITY_ROOTFS';
+        case 'MEMORY':
+            return 'SNAPSHOT_FIDELITY_MEMORY';
+        case 'VOLUMES':
+            return 'SNAPSHOT_FIDELITY_VOLUMES';
+        default:
+            throw new Error(`Unsupported Substrate snapshot fidelity: ${String(fidelity)}`);
+    }
+}
+
+/** Snapshot configuration on an `ActorTemplate` (`ateapi.proto` `SnapshotConfig`). */
+export interface SubstrateTemplateSnapshotConfig {
+    preferredFidelity?: SubstrateWireSnapshotFidelity;
+    storageLocation?: string;
+}
+
+/** Agent Substrate `ActorTemplate` resource (`ateapi.proto` `ActorTemplate`). */
+export interface SubstrateActorTemplate {
+    metadata: SubstrateResourceMetadata;
+    snapshotConfig?: SubstrateTemplateSnapshotConfig;
+    containers?: Array<{
+        name: string;
+        image: string;
+        command?: string[];
+        args?: string[];
+    }>;
+    resources?: {
+        limits?: {
+            cpuMillicores?: number;
+            memoryBytes?: number;
+        };
+    };
+}
+
+/** Input for creating an `ActorTemplate` via `Control.CreateActorTemplate`. */
+export interface CreateSubstrateActorTemplateInput {
+    atespace: string;
+    name: string;
+    image: string;
+    containerName?: string;
+    preferredFidelity?: SubstrateSnapshotFidelity;
+    cpuMillicores?: number;
+    memoryBytes?: number;
+}
+
 /** Options for suspending a Substrate Actor. */
 export interface SuspendSubstrateActorOptions {
     durabilityMode?: SubstrateDurabilityMode;
@@ -109,6 +171,8 @@ export interface CreateSubstrateActorInput {
  */
 export interface ISubstrateControlClient {
     GetActor(atespace: string, name: string): Promise<SubstrateActor | null>;
+    GetActorTemplate?(atespace: string, name: string): Promise<SubstrateActorTemplate | null>;
+    CreateActorTemplate?(input: CreateSubstrateActorTemplateInput): Promise<SubstrateActorTemplate>;
     CreateActor(input: CreateSubstrateActorInput): Promise<SubstrateActor>;
     ResumeActor(atespace: string, name: string): Promise<SubstrateActor>;
     SuspendActor(
@@ -273,7 +337,50 @@ export class HttpSubstrateControlClient implements ISubstrateControlClient {
         return res;
     }
 
+    public async GetActorTemplate(
+        atespace: string,
+        name: string,
+    ): Promise<SubstrateActorTemplate | null> {
+        return this.rpc<SubstrateActorTemplate | null>(
+            'GetActorTemplate',
+            { actorTemplate: { atespace, name } },
+            true,
+        );
+    }
+
+    public async CreateActorTemplate(
+        input: CreateSubstrateActorTemplateInput,
+    ): Promise<SubstrateActorTemplate> {
+        const wireFidelity = MapSnapshotFidelityToWire(input.preferredFidelity ?? 'DISK');
+        return this.rpc<SubstrateActorTemplate>('CreateActorTemplate', {
+            actorTemplate: {
+                metadata: { atespace: input.atespace, name: input.name },
+                containers: [
+                    {
+                        name: input.containerName ?? 'harness',
+                        image: input.image,
+                    },
+                ],
+                snapshotConfig: {
+                    preferredFidelity: wireFidelity,
+                },
+                resources: {
+                    limits: {
+                        cpuMillicores: input.cpuMillicores ?? 1000,
+                        memoryBytes: input.memoryBytes ?? 1024 * 1024 * 1024,
+                    },
+                },
+            },
+        });
+    }
+
     public async CreateActor(input: CreateSubstrateActorInput): Promise<SubstrateActor> {
+        if (input.preferredFidelity !== undefined) {
+            throw new Error(
+                'ateapi.v1 Control.CreateActor does not accept per-actor preferredFidelity; ' +
+                    'configure snapshotConfig.preferredFidelity on the ActorTemplate via CreateActorTemplate.',
+            );
+        }
         return this.rpc<SubstrateActor>('CreateActor', {
             actor: {
                 metadata: { atespace: input.atespace, name: input.name },

@@ -152,6 +152,13 @@ export class CodeExecutionService {
     }
 
     /**
+     * Returns the OS process IDs of active forked worker processes.
+     */
+    public GetWorkerPids(): number[] {
+        return this.workerPool.GetWorkerPids();
+    }
+
+    /**
      * Shutdown the service and all worker processes
      *
      * This should be called during application shutdown to gracefully terminate
