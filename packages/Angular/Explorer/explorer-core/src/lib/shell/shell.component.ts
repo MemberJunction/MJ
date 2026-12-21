@@ -3586,6 +3586,13 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * Open a nav bar app's default content in a new tab
    */
   private async openNavBarAppInNewTab(app: BaseApplication): Promise<void> {
+    if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
+      Kind: 'nav-item',
+      AppId: app.ID,
+      Label: app.Name
+    })) {
+      return;
+    }
     // Create the default tab for this app with forceNewTab
     const tabRequest = await app.CreateDefaultTab();
     if (tabRequest) {
@@ -3875,6 +3882,13 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       if (targetItem && (targetItem.adminOnly || targetItem.developerOnly)) {
         return;
       }
+    }
+
+    if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
+      Kind: 'user-menu',
+      Label: itemId
+    })) {
+      return;
     }
 
     const result = await this.userMenu.HandleItemClick(itemId);
@@ -4699,6 +4713,30 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     if (changed) {
       this.cdr.detectChanges();
     }
+  }
+
+  /** Handle the Search action button in the mobile navigation drawer. */
+  public OnMobileNavSearchClick(): void {
+    if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
+      Kind: 'mobile-nav',
+      Label: 'search'
+    })) {
+      return;
+    }
+    this.ToggleSearch();
+    this.CloseMobileNav();
+  }
+
+  /** Handle the Notifications action button in the mobile navigation drawer. */
+  public OnMobileNavNotificationsClick(): void {
+    if (this.navigationService?.CheckBeforeNavigate && !this.navigationService.CheckBeforeNavigate({
+      Kind: 'mobile-nav',
+      Label: 'notifications'
+    })) {
+      return;
+    }
+    this.showNotifications();
+    this.CloseMobileNav();
   }
 
   showNotifications(): void {  // case-violation-ok-legacy-back-compat: the PascalCase name is already taken in this scope

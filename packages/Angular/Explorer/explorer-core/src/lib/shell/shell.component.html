@@ -358,13 +358,13 @@
     }
     <div class="mobile-nav-footer">
       @if (ShowSearchBar) {
-        <button class="mobile-nav-action" title="Search" (click)="toggleSearch(); closeMobileNav()">
+        <button class="mobile-nav-action" title="Search" (click)="OnMobileNavSearchClick()">
           <i class="fa-solid fa-search"></i>
           <span>Search</span>
         </button>
       }
       @if (ShowNotifications) {
-        <button class="mobile-nav-action" title="Notifications" (click)="showNotifications(); closeMobileNav()">
+        <button class="mobile-nav-action" title="Notifications" (click)="OnMobileNavNotificationsClick()">
           <i class="fa-solid fa-bell"></i>
           <span>Notifications</span>
           @if (unreadNotificationCount > 0) {

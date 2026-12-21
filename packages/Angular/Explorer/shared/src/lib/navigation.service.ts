@@ -92,6 +92,44 @@ export interface TabQueryParamUpdateGuard {
     entity?: string | null;
 }
 
+/** Kinds of navigation targets emitted through {@link NavigationService.BeforeNavigate$}. */
+export type BeforeNavigateTargetKind =
+  | 'nav-item'
+  | 'entity-record'
+  | 'view'
+  | 'dashboard'
+  | 'artifact'
+  | 'dynamic-view'
+  | 'query'
+  | 'new-entity-record'
+  | 'search'
+  | 'nav-item-by-name'
+  | 'user-menu'
+  | 'mobile-nav'
+  | 'logo';
+
+/** Typed metadata describing a pending navigation emitted on {@link NavigationService.BeforeNavigate$}. */
+export interface BeforeNavigateTarget {
+  Kind: BeforeNavigateTargetKind;
+  AppId?: string;
+  EntityName?: string;
+  RecordId?: string;
+  NavItemName?: string;
+  Label?: string;
+  Options?: NavigationOptions | DashboardNavigationOptions;
+  Configuration?: Record<string, unknown>;
+}
+
+/**
+ * Synchronous cancelable event emitted before navigation proceeds.
+ * Subscribers may set `Cancel = true` (and optionally `Reason`) to block navigation.
+ */
+export interface BeforeNavigateEvent {
+  Target: BeforeNavigateTarget;
+  Cancel: boolean;
+  Reason?: string;
+}
+
 /**
  * System application ID for non-app-specific resources (fallback only)
  * Uses double underscore prefix to indicate system-level resource
@@ -144,6 +182,36 @@ export class NavigationService implements OnDestroy {
   public QueryParamChanged$ = this.queryParamChanged$.asObservable();
 
   private dashboardEditModeRequests = new Subject<string>();
+
+  private beforeNavigate$ = new Subject<BeforeNavigateEvent>();
+  /**
+   * Synchronous cancelable stream emitted before navigation proceeds.
+   * Subscribers may set `event.Cancel = true` (and optionally `event.Reason`) to abort navigation.
+   */
+  public get BeforeNavigate$(): Observable<BeforeNavigateEvent> {
+    return this.beforeNavigate$.asObservable();
+  }
+
+  /**
+   * Dispatches a synchronous {@link BeforeNavigate$} event for shell click paths that bypass
+   * the `Open*` methods directly. Returns `true` when navigation may proceed, `false` if canceled.
+   */
+  public CheckBeforeNavigate(target: BeforeNavigateTarget): boolean {
+    return this.allowNavigation({ Target: target });
+  }
+
+  /**
+   * Centralized dispatch helper for {@link BeforeNavigate$}.
+   * Returns `false` when any subscriber sets `event.Cancel = true`.
+   */
+  protected allowNavigation(event: Omit<BeforeNavigateEvent, 'Cancel'>): boolean {
+    if (!this.beforeNavigate$) {
+      return true;
+    }
+    const payload: BeforeNavigateEvent = { ...event, Cancel: false };
+    this.beforeNavigate$.next(payload);
+    return !payload.Cancel;
+  }
 
   /** Cached Home app ID (null means not found, undefined means not checked) */
   private _homeAppId: string | null | undefined = undefined;
@@ -518,6 +586,24 @@ export class NavigationService implements OnDestroy {
    * Open a navigation item within an app
    */
   public OpenNavItem(appId: string, navItem: NavItem, appColor: string, options?: NavigationOptions): string {
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'nav-item',
+        AppId: appId,
+        NavItemName: navItem.Label,
+        Label: navItem.Label,
+        RecordId: navItem.RecordID,
+        Options: options,
+        Configuration: navItem.Configuration
+      }
+    })) {
+      return '';
+    }
+    return this.openNavItemInternal(appId, navItem, appColor, options);
+  }
+
+  /** Shared implementation used by {@link OpenNavItem} and {@link OpenNavItemByName} so `BeforeNavigate$` fires once. */
+  private openNavItemInternal(appId: string, navItem: NavItem, appColor: string, options?: NavigationOptions): string {
     let forceNew = this.shouldForceNewTab(options);
 
     // Get the app to find its name
@@ -590,6 +676,18 @@ export class NavigationService implements OnDestroy {
     const appColor = tabsMode && activeApp ? activeApp.GetColor() : this.getDefaultAppColor();
 
     const recordId = recordPkey.ToURLSegment();
+
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'entity-record',
+        AppId: appId,
+        EntityName: entityName,
+        RecordId: recordId,
+        Options: options
+      }
+    })) {
+      return '';
+    }
 
     // Browser-style dedup: if this exact record is already open in a tab,
     // focus that tab instead of opening a second copy
@@ -1020,6 +1118,17 @@ export class NavigationService implements OnDestroy {
   ): string {
     const appId = this.getDefaultApplicationId();
     const appColor = this.getDefaultAppColor();
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'view',
+        AppId: appId,
+        RecordId: viewId,
+        Label: viewName,
+        Options: options
+      }
+    })) {
+      return '';
+    }
     let forceNew = this.shouldForceNewTab(options);
 
     const request: TabRequest = {
@@ -1063,6 +1172,17 @@ export class NavigationService implements OnDestroy {
     const app = options?.applicationId ? this.appManager.GetAppById(options.applicationId) : undefined;
     const appId = app ? app.ID : this.getDefaultApplicationId();
     const appColor = app ? app.GetColor() : this.getDefaultAppColor();
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'dashboard',
+        AppId: appId,
+        RecordId: dashboardId,
+        Label: dashboardName,
+        Options: options
+      }
+    })) {
+      return '';
+    }
     let forceNew = this.shouldForceNewTab(options);
 
     const request: TabRequest = {
@@ -1158,6 +1278,17 @@ export class NavigationService implements OnDestroy {
   ): string {
     const appId = this.getDefaultApplicationId();
     const appColor = this.getDefaultAppColor();
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'artifact',
+        AppId: appId,
+        RecordId: artifactId,
+        Label: artifactName,
+        Options: options
+      }
+    })) {
+      return '';
+    }
     let forceNew = this.shouldForceNewTab(options);
 
     // Dedup across open artifact tabs (case-insensitive UUID match) so deep-link
@@ -1228,9 +1359,19 @@ export class NavigationService implements OnDestroy {
   ): string {
     const appId = this.getDefaultApplicationId();
     const appColor = this.getDefaultAppColor();
-    let forceNew = this.shouldForceNewTab(options);
-
     const filterSuffix = extraFilter ? ' (Filtered)' : '';
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'dynamic-view',
+        AppId: appId,
+        EntityName: entityName,
+        Label: `${entityName}${filterSuffix}`,
+        Options: options
+      }
+    })) {
+      return '';
+    }
+    let forceNew = this.shouldForceNewTab(options);
     const request: TabRequest = {
       ApplicationId: appId,
       Title: `${entityName}${filterSuffix}`,
@@ -1267,6 +1408,17 @@ export class NavigationService implements OnDestroy {
   ): string {
     const appId = this.getDefaultApplicationId();
     const appColor = this.getDefaultAppColor();
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'query',
+        AppId: appId,
+        RecordId: queryId,
+        Label: queryName,
+        Options: options
+      }
+    })) {
+      return '';
+    }
     let forceNew = this.shouldForceNewTab(options);
 
     const request: TabRequest = {
@@ -1311,6 +1463,17 @@ export class NavigationService implements OnDestroy {
     const activeApp = this.appManager.GetActiveApp();
     const appId = tabsMode && activeApp ? activeApp.ID : this.getDefaultApplicationId();
     const appColor = tabsMode && activeApp ? activeApp.GetColor() : this.getDefaultAppColor();
+
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'new-entity-record',
+        AppId: appId,
+        EntityName: entityName,
+        Options: options
+      }
+    })) {
+      return '';
+    }
 
     // A NEW record keeps forcing its own tab under the records style: it is
     // unsaved work from the moment it opens, so it must never land on top of
@@ -1390,6 +1553,17 @@ export class NavigationService implements OnDestroy {
   ): string {
     const appId = this.getDefaultApplicationId();
     const appColor = this.getDefaultAppColor();
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'search',
+        AppId: appId,
+        Label: query,
+        Options: options,
+        Configuration: searchOptions ? { ...searchOptions } : undefined
+      }
+    })) {
+      return '';
+    }
     let forceNew = this.shouldForceNewTab(options);
 
     const config: Record<string, unknown> = {
@@ -1468,8 +1642,22 @@ export class NavigationService implements OnDestroy {
       }
     };
 
-    // Use existing OpenNavItem
-    return this.OpenNavItem(targetAppId, mergedNavItem, app.GetColor(), options);
+    if (!this.allowNavigation({
+      Target: {
+        Kind: 'nav-item-by-name',
+        AppId: targetAppId,
+        NavItemName: navItemName,
+        Label: navItem.Label,
+        RecordId: navItem.RecordID,
+        Options: options,
+        Configuration: mergedNavItem.Configuration
+      }
+    })) {
+      return null;
+    }
+
+    // Use internal helper so BeforeNavigate$ is emitted exactly once
+    return this.openNavItemInternal(targetAppId, mergedNavItem, app.GetColor(), options);
   }
 
   /**
