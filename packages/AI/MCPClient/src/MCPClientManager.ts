@@ -293,7 +293,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
 
         // Disconnect existing if forcing reconnect or switching effective Substrate actor target
         if (existingConnection && (forceReconnect || substrateTargetChanged)) {
-            await this.disconnect(connectionId, { contextUser, force: true });
+            await this.disconnectInternal(connectionId, { contextUser, force: true });
         }
 
         // Held outside the try so the catch can release them if the connect never completes
@@ -470,6 +470,15 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
      * @param options - Disconnect options
      */
     public async disconnect(
+        connectionId: string,
+        options: MCPDisconnectOptions
+    ): Promise<void> {
+        return this.enqueueConnectionOperation(connectionId, () =>
+            this.disconnectInternal(connectionId, options)
+        );
+    }
+
+    private async disconnectInternal(
         connectionId: string,
         options: MCPDisconnectOptions
     ): Promise<void> {

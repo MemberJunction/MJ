@@ -51,6 +51,17 @@ interface KernelExecuteResponse {
 interface ActorReadinessResult {
     /** True ONLY when this specific invocation created the actor via `Control.CreateActor`. */
     createdByThisInvocation: boolean;
+    /** Acquisition generation identifying this specific actor incarnation. */
+    generation: number;
+    /** Unique incarnation token for generation-fenced cleanup reconciliation. */
+    incarnationId: string;
+}
+
+/** Generation-fenced record of an actor whose remote `DeleteActor` failed and awaits reconciliation. */
+interface PendingActorCleanup {
+    actorName: string;
+    generation: number;
+    incarnationId: string;
 }
 
 /**
@@ -69,10 +80,10 @@ interface ActorReadinessResult {
  *   deterministically, and deletion runs ONLY when this invocation confirmed creation ownership.
  *   Router-only mode (`ateApiBaseUrl === ''`) is supported exclusively for pre-provisioned durable
  *   `statefulSessionId` actors managed externally.
- * - Cold actor acquisitions are coordinated per actor name so concurrent cold callers share one
- *   `GetActor -> CreateActor -> ResumeActor` flight rather than racing duplicate creations.
- * - Kernel HTTP 404 responses always invalidate the local readiness cache (even when `ateApiBaseUrl`
- *   is configured) and safely reprovision once before retrying.
+ * - Cold actor acquisitions and cleanup reconciliations are coordinated per actor and fenced by
+ *   monotonic acquisition generation so stale compensation records are automatically retired when
+ *   a session recovers and can NEVER delete a healthy or actively executing durable actor.
+ * - A single absolute end-to-end deadline covers provisioning, reprovisioning, and kernel execution.
  *
  * **Persistence baseline**:
  * - Day-1 portable disk/workspace persistence (`DISK`/`ROOTFS` + warm idle TTL) preserves
@@ -91,8 +102,10 @@ export class SubstrateCodeExecutionBackend {
     private readonly nodeTemplateName: string | undefined;
     private readonly fetchImpl: typeof fetch;
     private readonly provisionedActors = new Set<string>();
+    private readonly actorGenerations = new Map<string, number>();
+    private readonly activeExecutions = new Map<string, number>();
     private readonly inFlightAcquisitions = new Map<string, Promise<ActorReadinessResult>>();
-    private readonly pendingCleanups = new Set<string>();
+    private readonly pendingCleanups = new Map<string, PendingActorCleanup>();
 
     public constructor(options: SubstrateCodeExecutionOptions = {}) {
         this.routerBaseUrl = (
@@ -119,27 +132,59 @@ export class SubstrateCodeExecutionBackend {
         return this.routerBaseUrl.length > 0;
     }
 
-    /** Returns actor names whose ephemeral cleanup failed and are pending reconciliation. */
+    /** Returns actor names whose failed cleanup is still pending reconciliation. */
     public GetPendingCleanups(): string[] {
-        return Array.from(this.pendingCleanups);
+        return Array.from(this.pendingCleanups.keys());
     }
 
-    /** Retries deletion for any actors whose ephemeral cleanup previously failed. */
+    /**
+     * Retries deletion for pending failed cleanups whose actor incarnation has NOT been
+     * recovered/reacquired and is NOT currently acquiring or executing. Stale compensation records
+     * for recovered actors are retired without calling `DeleteActor`.
+     */
     public async ReconcilePendingCleanups(): Promise<{ Reconciled: string[]; Remaining: string[] }> {
         const reconciled: string[] = [];
-        for (const actorName of Array.from(this.pendingCleanups)) {
+        for (const [actorName, entry] of Array.from(this.pendingCleanups.entries())) {
             if (!this.ateApiBaseUrl) {
                 break;
             }
-            try {
+            const currentGen = this.actorGenerations.get(actorName) ?? 0;
+            if (currentGen > entry.generation) {
+                // Actor recovered under a newer generation — retire obsolete cleanup record.
+                this.pendingCleanups.delete(actorName);
+                continue;
+            }
+            if (this.inFlightAcquisitions.has(actorName) || (this.activeExecutions.get(actorName) ?? 0) > 0) {
+                // Actor is currently being acquired or executed — never delete live work.
+                continue;
+            }
+
+            // Serialize reconciliation against concurrent acquisitions via a generation-checked flight.
+            const reconFlight = (async (): Promise<ActorReadinessResult> => {
+                // Re-verify generation inside the serialized slot before deleting.
+                const latestGen = this.actorGenerations.get(actorName) ?? 0;
+                if (latestGen > entry.generation) {
+                    this.pendingCleanups.delete(actorName);
+                    return { createdByThisInvocation: false, generation: latestGen, incarnationId: entry.incarnationId };
+                }
                 await this.deleteActorInternal(actorName);
                 this.pendingCleanups.delete(actorName);
                 reconciled.push(actorName);
+                return { createdByThisInvocation: false, generation: latestGen, incarnationId: entry.incarnationId };
+            })();
+
+            this.inFlightAcquisitions.set(actorName, reconFlight);
+            try {
+                await reconFlight;
             } catch {
-                // Keep in pendingCleanups for next reconciliation attempt.
+                // Keep recorded for next reconciliation attempt.
+            } finally {
+                if (this.inFlightAcquisitions.get(actorName) === reconFlight) {
+                    this.inFlightAcquisitions.delete(actorName);
+                }
             }
         }
-        return { Reconciled: reconciled, Remaining: Array.from(this.pendingCleanups) };
+        return { Reconciled: reconciled, Remaining: Array.from(this.pendingCleanups.keys()) };
     }
 
     /**
@@ -177,7 +222,7 @@ export class SubstrateCodeExecutionBackend {
         return `${namePrefix}${safeSlug || 's'}-${hash}`;
     }
 
-    /** Executes code inside a Substrate kernel actor via `atenet-router` with cold-actor lifecycle. */
+    /** Executes code inside a Substrate kernel actor via `atenet-router` under one end-to-end deadline. */
     public async Execute(params: CodeExecutionParams): Promise<CodeExecutionResult> {
         if (!this.IsConfigured) {
             return {
@@ -247,58 +292,112 @@ export class SubstrateCodeExecutionBackend {
         const actorName = this.BuildActorName(params.language, durableSessionId);
         const templateName = params.language === 'python' ? this.pythonTemplateName : this.nodeTemplateName!;
 
+        // Single absolute end-to-end deadline shared across provisioning, reprovisioning, and kernel execution.
         const startMs = Date.now();
+        const deadlineMs = startMs + timeoutSeconds * 1000;
+        const invocationController = new AbortController();
+        const deadlineTimer = setTimeout(() => invocationController.abort(), timeoutSeconds * 1000);
+        const onExternalAbort = (): void => invocationController.abort();
+        if (params.abortSignal) {
+            params.abortSignal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+
         let createdByThisInvocation = false;
+        let readinessGeneration = this.actorGenerations.get(actorName) ?? 0;
+        let readinessIncarnationId: string = crypto.randomUUID();
+        this.activeExecutions.set(actorName, (this.activeExecutions.get(actorName) ?? 0) + 1);
 
         try {
             if (this.ateApiBaseUrl) {
-                const readiness = await this.ensureActorReady(actorName, templateName);
+                const readiness = await this.ensureActorReady(actorName, templateName, invocationController.signal);
                 createdByThisInvocation = readiness.createdByThisInvocation;
+                readinessGeneration = readiness.generation;
+                readinessIncarnationId = readiness.incarnationId;
+            }
+
+            if (invocationController.signal.aborted || Date.now() >= deadlineMs) {
+                return {
+                    success: false,
+                    error: `Code execution timed out or was cancelled after ${timeoutSeconds}s`,
+                    errorType: 'TIMEOUT',
+                    executionTimeMs: Date.now() - startMs,
+                };
             }
 
             const firstAttempt = await this.invokeKernel(
                 actorName,
                 templateName,
                 params,
+                deadlineMs,
                 timeoutSeconds,
                 memoryLimitMB,
                 startMs,
+                invocationController.signal,
             );
 
             // If a cached durable actor disappeared remotely (router HTTP 404 before kernel execution),
-            // invalidate cache, reprovision cleanly via control plane, and retry once.
-            if (firstAttempt.actorNotFound && this.ateApiBaseUrl && !params.abortSignal?.aborted) {
+            // invalidate cache, reprovision cleanly within the remaining deadline, and retry once.
+            if (
+                firstAttempt.actorNotFound &&
+                this.ateApiBaseUrl &&
+                !invocationController.signal.aborted &&
+                Date.now() < deadlineMs
+            ) {
                 this.provisionedActors.delete(actorName);
-                const reprovisioned = await this.ensureActorReady(actorName, templateName);
+                const reprovisioned = await this.ensureActorReady(actorName, templateName, invocationController.signal);
                 createdByThisInvocation = createdByThisInvocation || reprovisioned.createdByThisInvocation;
+                readinessGeneration = reprovisioned.generation;
+                readinessIncarnationId = reprovisioned.incarnationId;
                 const retryAttempt = await this.invokeKernel(
                     actorName,
                     templateName,
                     params,
+                    deadlineMs,
                     timeoutSeconds,
                     memoryLimitMB,
                     startMs,
+                    invocationController.signal,
                 );
                 return retryAttempt.result;
             }
 
             return firstAttempt.result;
         } catch (error) {
+            const isAbort = invocationController.signal.aborted;
             return {
                 success: false,
-                error: error instanceof Error ? error.message : String(error),
-                errorType: 'RUNTIME_ERROR',
+                error: isAbort
+                    ? `Code execution timed out or was cancelled after ${timeoutSeconds}s`
+                    : error instanceof Error
+                      ? error.message
+                      : String(error),
+                errorType: isAbort ? 'TIMEOUT' : 'RUNTIME_ERROR',
                 executionTimeMs: Date.now() - startMs,
             };
         } finally {
+            clearTimeout(deadlineTimer);
+            if (params.abortSignal) {
+                params.abortSignal.removeEventListener('abort', onExternalAbort);
+            }
+            const remainingActive = Math.max(0, (this.activeExecutions.get(actorName) ?? 1) - 1);
+            if (remainingActive === 0) {
+                this.activeExecutions.delete(actorName);
+            } else {
+                this.activeExecutions.set(actorName, remainingActive);
+            }
+
             // Delete an ephemeral actor ONLY when this invocation confirmed creation ownership.
             if (isEphemeral && createdByThisInvocation && this.ateApiBaseUrl) {
                 try {
                     await this.deleteActorInternal(actorName);
                     this.pendingCleanups.delete(actorName);
                 } catch (cleanupError) {
-                    // Retain actor in provisionedActors and record pending cleanup until deletion succeeds.
-                    this.pendingCleanups.add(actorName);
+                    this.provisionedActors.delete(actorName);
+                    this.pendingCleanups.set(actorName, {
+                        actorName,
+                        generation: readinessGeneration,
+                        incarnationId: readinessIncarnationId,
+                    });
                     const detail = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
                     LogError(
                         `SubstrateCodeExecutionBackend: failed to clean up ephemeral actor ${this.atespace}/${actorName}: ${detail}`,
@@ -335,18 +434,30 @@ export class SubstrateCodeExecutionBackend {
      * Coordinates concurrent cold callers targeting the same actor so only one acquisition runs
      * at a time; callers that join an in-flight acquisition never claim creation ownership.
      */
-    private async ensureActorReady(actorName: string, templateName: string): Promise<ActorReadinessResult> {
+    private async ensureActorReady(
+        actorName: string,
+        templateName: string,
+        signal?: AbortSignal,
+    ): Promise<ActorReadinessResult> {
         if (this.provisionedActors.has(actorName)) {
-            return { createdByThisInvocation: false };
+            return {
+                createdByThisInvocation: false,
+                generation: this.actorGenerations.get(actorName) ?? 0,
+                incarnationId: crypto.randomUUID(),
+            };
         }
 
         const existingFlight = this.inFlightAcquisitions.get(actorName);
         if (existingFlight) {
-            await existingFlight;
-            return { createdByThisInvocation: false };
+            const joined = await existingFlight;
+            return {
+                createdByThisInvocation: false,
+                generation: joined.generation,
+                incarnationId: joined.incarnationId,
+            };
         }
 
-        const flight = this.provisionActorInternal(actorName, templateName);
+        const flight = this.provisionActorInternal(actorName, templateName, signal);
         this.inFlightAcquisitions.set(actorName, flight);
         try {
             return await flight;
@@ -357,37 +468,61 @@ export class SubstrateCodeExecutionBackend {
         }
     }
 
-    private async provisionActorInternal(actorName: string, templateName: string): Promise<ActorReadinessResult> {
+    private async provisionActorInternal(
+        actorName: string,
+        templateName: string,
+        signal?: AbortSignal,
+    ): Promise<ActorReadinessResult> {
+        const generation = (this.actorGenerations.get(actorName) ?? 0) + 1;
+        this.actorGenerations.set(actorName, generation);
+        const incarnationId = crypto.randomUUID();
         let createdInThisAttempt = false;
         try {
             const existing = await this.controlRpc(
                 'GetActor',
                 { actor: { atespace: this.atespace, name: actorName } },
                 true,
+                signal,
             );
             if (!existing) {
-                await this.controlRpc('CreateActor', {
-                    actor: {
-                        metadata: { atespace: this.atespace, name: actorName },
-                        actorTemplate: {
-                            atespace: this.actorTemplateAtespace,
-                            name: templateName,
+                await this.controlRpc(
+                    'CreateActor',
+                    {
+                        actor: {
+                            metadata: { atespace: this.atespace, name: actorName },
+                            actorTemplate: {
+                                atespace: this.actorTemplateAtespace,
+                                name: templateName,
+                            },
                         },
                     },
-                });
+                    false,
+                    signal,
+                );
                 createdInThisAttempt = true;
             }
-            await this.controlRpc('ResumeActor', {
-                actor: { atespace: this.atespace, name: actorName },
-            });
+            await this.controlRpc(
+                'ResumeActor',
+                {
+                    actor: { atespace: this.atespace, name: actorName },
+                },
+                false,
+                signal,
+            );
+            // Retire any stale failed-compensation record from an earlier incarnation now that the actor is healthy.
+            this.pendingCleanups.delete(actorName);
             this.provisionedActors.add(actorName);
-            return { createdByThisInvocation: createdInThisAttempt };
+            return { createdByThisInvocation: createdInThisAttempt, generation, incarnationId };
         } catch (error) {
             if (createdInThisAttempt) {
                 try {
                     await this.deleteActorInternal(actorName);
                 } catch (cleanupErr) {
-                    this.pendingCleanups.add(actorName);
+                    this.pendingCleanups.set(actorName, {
+                        actorName,
+                        generation,
+                        incarnationId,
+                    });
                     const detail = cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr);
                     LogError(
                         `SubstrateCodeExecutionBackend: compensating DeleteActor failed for ${this.atespace}/${actorName}: ${detail}`,
@@ -402,12 +537,27 @@ export class SubstrateCodeExecutionBackend {
         actorName: string,
         templateName: string,
         params: CodeExecutionParams,
-        timeoutSeconds: number,
+        deadlineMs: number,
+        totalTimeoutSeconds: number,
         memoryLimitMB: number,
         startMs: number,
+        signal: AbortSignal,
     ): Promise<{ result: CodeExecutionResult; actorNotFound: boolean }> {
+        const remainingMs = deadlineMs - Date.now();
+        if (signal.aborted || remainingMs <= 0) {
+            return {
+                actorNotFound: false,
+                result: {
+                    success: false,
+                    error: `Code execution timed out or was cancelled after ${totalTimeoutSeconds}s`,
+                    errorType: 'TIMEOUT',
+                    executionTimeMs: Date.now() - startMs,
+                },
+            };
+        }
+
         const requestId = crypto.randomUUID();
-        const controller = new AbortController();
+        const remainingTimeoutSeconds = Math.max(0.05, remainingMs / 1000);
         let cancelledRemotely = false;
 
         const notifyRemoteCancel = (): void => {
@@ -427,22 +577,7 @@ export class SubstrateCodeExecutionBackend {
             });
         };
 
-        const timeoutHandle = setTimeout(() => {
-            notifyRemoteCancel();
-            controller.abort();
-        }, timeoutSeconds * 1000);
-        const onExternalAbort = (): void => {
-            notifyRemoteCancel();
-            controller.abort();
-        };
-
-        if (params.abortSignal) {
-            if (params.abortSignal.aborted) {
-                controller.abort();
-            } else {
-                params.abortSignal.addEventListener('abort', onExternalAbort, { once: true });
-            }
-        }
+        signal.addEventListener('abort', notifyRemoteCancel, { once: true });
 
         try {
             const response = await this.fetchImpl(`${this.routerBaseUrl}/v1/kernel/execute`, {
@@ -457,10 +592,10 @@ export class SubstrateCodeExecutionBackend {
                     code: params.code,
                     language: params.language,
                     inputData: params.inputData,
-                    timeoutSeconds,
+                    timeoutSeconds: remainingTimeoutSeconds,
                     memoryLimitMB,
                 }),
-                signal: controller.signal,
+                signal,
             });
 
             if (response.status === 404) {
@@ -510,13 +645,13 @@ export class SubstrateCodeExecutionBackend {
             }
             return { actorNotFound: false, result };
         } catch (error) {
-            const isAbort = controller.signal.aborted;
+            const isAbort = signal.aborted;
             return {
                 actorNotFound: false,
                 result: {
                     success: false,
                     error: isAbort
-                        ? `Code execution timed out or was cancelled after ${timeoutSeconds}s`
+                        ? `Code execution timed out or was cancelled after ${totalTimeoutSeconds}s`
                         : error instanceof Error
                           ? error.message
                           : String(error),
@@ -525,10 +660,7 @@ export class SubstrateCodeExecutionBackend {
                 },
             };
         } finally {
-            clearTimeout(timeoutHandle);
-            if (params.abortSignal) {
-                params.abortSignal.removeEventListener('abort', onExternalAbort);
-            }
+            signal.removeEventListener('abort', notifyRemoteCancel);
         }
     }
 
@@ -545,11 +677,13 @@ export class SubstrateCodeExecutionBackend {
         method: string,
         body: Record<string, unknown>,
         allowNotFound = false,
+        signal?: AbortSignal,
     ): Promise<Record<string, unknown> | null> {
         const response = await this.fetchImpl(`${this.ateApiBaseUrl}/substrate.ateapi.v1.Control/${method}`, {
             method: 'POST',
             headers: this.buildAteApiHeaders(),
             body: JSON.stringify(body),
+            ...(signal ? { signal } : {}),
         });
         if (allowNotFound && response.status === 404) {
             return null;

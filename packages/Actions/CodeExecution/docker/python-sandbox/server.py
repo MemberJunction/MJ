@@ -266,16 +266,30 @@ class KernelSupervisor:
         self._proc: subprocess.Popen[str] | None = None
         self._requests_lock = threading.Lock()
         self._active_requests: dict[str, threading.Event] = {}
+        # Retains cancel intent for requestIds whose /v1/kernel/cancel arrived before /v1/kernel/execute registered.
+        self._pre_cancelled: dict[str, float] = {}
+
+    def _prune_pre_cancelled_locked(self, now: float) -> None:
+        cutoff = now - 300.0
+        stale = [rid for rid, ts in self._pre_cancelled.items() if ts < cutoff]
+        for rid in stale:
+            self._pre_cancelled.pop(rid, None)
+        while len(self._pre_cancelled) > 1024:
+            oldest_key = next(iter(self._pre_cancelled))
+            self._pre_cancelled.pop(oldest_key, None)
 
     def cancel(self, request_id: str) -> bool:
-        """Signals cancellation for a queued or actively running execution request."""
+        """Signals cancellation for a queued, running, or not-yet-registered execution request."""
         if not request_id:
             return False
         with self._requests_lock:
             event = self._active_requests.get(request_id)
-        if event is None:
-            return False
-        event.set()
+            if event is not None:
+                event.set()
+            else:
+                now = time.monotonic()
+                self._prune_pre_cancelled_locked(now)
+                self._pre_cancelled[request_id] = now
         with self._cond:
             self._cond.notify_all()
         return True
@@ -339,6 +353,50 @@ class KernelSupervisor:
                     stream.close()
                 except Exception:
                     pass
+
+    @staticmethod
+    def _write_line_until(
+        stream: Any,
+        payload: str,
+        deadline: float,
+        cancel_event: threading.Event | None,
+    ) -> str | None:
+        """
+        Writes UTF-8 `payload` to worker stdin using non-blocking `select` slices bounded by
+        `deadline` and `cancel_event`, preventing large payloads or stalled workers from blocking
+        indefinitely past the request deadline. Returns `None` on success or abort reason string.
+        """
+        fd = stream.fileno()
+        data = payload.encode("utf-8")
+        view = memoryview(data)
+        written = 0
+        was_blocking = os.get_blocking(fd)
+        try:
+            os.set_blocking(fd, False)
+            while written < len(data):
+                if cancel_event is not None and cancel_event.is_set():
+                    return "cancelled"
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return "timeout"
+                _, writable, _ = select.select([], [fd], [], min(remaining, POLL_SLICE_SECONDS))
+                if not writable:
+                    continue
+                try:
+                    n = os.write(fd, view[written:])
+                    if n == 0:
+                        return "broken_pipe"
+                    written += n
+                except BlockingIOError:
+                    continue
+                except BrokenPipeError:
+                    return "broken_pipe"
+            return None
+        finally:
+            try:
+                os.set_blocking(fd, was_blocking)
+            except Exception:
+                pass
 
     @staticmethod
     def _readline_until(
@@ -411,6 +469,8 @@ class KernelSupervisor:
 
         if request_id:
             with self._requests_lock:
+                if self._pre_cancelled.pop(request_id, None) is not None:
+                    effective_cancel.set()
                 self._active_requests[request_id] = effective_cancel
 
         acquired = False
@@ -493,10 +553,8 @@ class KernelSupervisor:
                 },
                 default=str,
             ) + "\n"
-            try:
-                proc.stdin.write(request_line)
-                proc.stdin.flush()
-            except BrokenPipeError:
+            write_err = self._write_line_until(proc.stdin, request_line, deadline, effective_cancel)
+            if write_err == "broken_pipe":
                 self._terminate_proc(proc)
                 self._proc = None
                 proc, retry_err = self._ensure_worker(deadline, effective_cancel)
@@ -515,8 +573,26 @@ class KernelSupervisor:
                         "kernelReset": True,
                     }
                 assert proc.stdin is not None and proc.stdout is not None
-                proc.stdin.write(request_line)
-                proc.stdin.flush()
+                write_err = self._write_line_until(proc.stdin, request_line, deadline, effective_cancel)
+
+            if write_err is not None:
+                self._terminate_proc(proc)
+                self._proc = None
+                elapsed_ms = int((time.monotonic() - accepted_at) * 1000)
+                return {
+                    "success": False,
+                    "error": (
+                        "Code execution was cancelled while sending request to kernel (kernel reset)"
+                        if write_err == "cancelled"
+                        else f"Code execution timed out after {eff_timeout:.2f}s while sending request to kernel (kernel reset)"
+                        if write_err == "timeout"
+                        else "Python kernel worker stdin closed unexpectedly (kernel reset)"
+                    ),
+                    "errorType": "TIMEOUT" if write_err in ("timeout", "cancelled") else "RUNTIME_ERROR",
+                    "logs": [],
+                    "executionTimeMs": elapsed_ms,
+                    "kernelReset": True,
+                }
 
             response_line, read_abort = self._readline_until(proc.stdout, deadline, effective_cancel)
             elapsed_ms = int((time.monotonic() - accepted_at) * 1000)
