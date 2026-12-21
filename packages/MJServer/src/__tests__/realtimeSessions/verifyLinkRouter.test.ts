@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import * as mjCore from '@memberjunction/core';
 import {
     BuildVerificationEmail,
     BuildVerifyConfirmHtml,
@@ -245,24 +246,279 @@ describe('CreateVerifyLinkRouter', () => {
         expect(await res.text()).toBe(BuildVerifyErrorHtml());
     });
 
-    it('rejects non-finite or non-positive rate-limit bounds at factory creation', () => {
+    it('falls back to BuildVerifySuccessHtml when custom BuildSuccessHtml throws after redemption succeeds', async () => {
+        const redeem = vi.fn(async (): Promise<VerifyLinkRedeemResult> => ({ Success: true }));
+        const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => undefined);
+        try {
+            const srv = await startRouterServer(
+                '/custom/verify',
+                CreateVerifyLinkRouter({
+                    RedeemLink: redeem,
+                    ActionPath: '/custom/verify',
+                    Pages: {
+                        BuildSuccessHtml: () => {
+                            throw new Error('success template boom');
+                        },
+                    },
+                }),
+            );
+            servers.push(srv);
+
+            const res = await fetch(`${srv.BaseUrl}/custom/verify`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: new URLSearchParams({ token: 'secret_success_tok_987' }).toString(),
+            });
+            expect(res.status).toBe(200);
+            assertSecurityHeaders(res.headers);
+            expect(await res.text()).toBe(BuildVerifySuccessHtml());
+            expect(logErrorSpy).toHaveBeenCalledTimes(1);
+            expect(logErrorSpy.mock.calls.flat().join(' ')).not.toContain('secret_success_tok_987');
+        } finally {
+            logErrorSpy.mockRestore();
+        }
+    });
+
+    it('falls back to BuildVerifyFailureHtml when custom BuildFailureHtml throws', async () => {
+        const redeem = vi.fn(async (): Promise<VerifyLinkRedeemResult> => ({ Success: false, ErrorCode: 'invalid_link' }));
+        const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => undefined);
+        try {
+            const srv = await startRouterServer(
+                '/custom/verify',
+                CreateVerifyLinkRouter({
+                    RedeemLink: redeem,
+                    ActionPath: '/custom/verify',
+                    Pages: {
+                        BuildFailureHtml: () => {
+                            throw new Error('failure template boom');
+                        },
+                    },
+                }),
+            );
+            servers.push(srv);
+
+            const res = await fetch(`${srv.BaseUrl}/custom/verify`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: new URLSearchParams({ token: 'secret_fail_tok_654' }).toString(),
+            });
+            expect(res.status).toBe(410);
+            assertSecurityHeaders(res.headers);
+            expect(await res.text()).toBe(BuildVerifyFailureHtml());
+            expect(logErrorSpy).toHaveBeenCalledTimes(1);
+            expect(logErrorSpy.mock.calls.flat().join(' ')).not.toContain('secret_fail_tok_654');
+        } finally {
+            logErrorSpy.mockRestore();
+        }
+    });
+
+    it('never logs the token or path segment when page builders throw or percent-decoding fails', async () => {
+        const secretToken = 'SECRET_PATH_TOKEN_NEVER_LOG_12345';
         const redeem = vi.fn<(_token: string, _ip?: string) => Promise<VerifyLinkRedeemResult>>();
-        for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => undefined);
+        const logStatusSpy = vi.spyOn(mjCore, 'LogStatus').mockImplementation(() => undefined);
+        try {
+            const srv = await startRouterServer(
+                '/custom/verify',
+                CreateVerifyLinkRouter({
+                    RedeemLink: redeem,
+                    ActionPath: '/custom/verify',
+                    Pages: {
+                        BuildConfirmHtml: () => {
+                            throw new Error('confirm template fault');
+                        },
+                        BuildErrorHtml: () => {
+                            throw new Error('error template fault');
+                        },
+                    },
+                }),
+            );
+            servers.push(srv);
+
+            const rConfirm = await fetch(`${srv.BaseUrl}/custom/verify/${secretToken}`);
+            expect(rConfirm.status).toBe(500);
+            assertSecurityHeaders(rConfirm.headers);
+
+            const rMalformed = await fetch(`${srv.BaseUrl}/custom/verify/%E0%A4%A`);
+            expect(rMalformed.status).toBe(400);
+            assertSecurityHeaders(rMalformed.headers);
+
+            const logged = [...logErrorSpy.mock.calls, ...logStatusSpy.mock.calls].flat().map(String).join('\n');
+            expect(logged).not.toContain(secretToken);
+            expect(logged).not.toContain('%E0%A4%A');
+        } finally {
+            logErrorSpy.mockRestore();
+            logStatusSpy.mockRestore();
+        }
+    });
+
+    it('rejects non-integer, non-positive, non-number, or overflowing rate-limit bounds at factory creation', () => {
+        const redeem = vi.fn<(_token: string, _ip?: string) => Promise<VerifyLinkRedeemResult>>();
+        const badCommon: unknown[] = [
+            0,
+            -1,
+            0.5,
+            2.5,
+            Number.NaN,
+            Number.POSITIVE_INFINITY,
+            Number.NEGATIVE_INFINITY,
+            null,
+            '3',
+            true,
+        ];
+        for (const bad of badCommon) {
             expect(() =>
                 CreateVerifyLinkRouter({
                     RedeemLink: redeem,
                     ActionPath: '/custom/verify',
-                    RateLimitMaxRequests: bad,
+                    RateLimitMaxRequests: bad as number,
                 }),
             ).toThrow(RangeError);
             expect(() =>
                 CreateVerifyLinkRouter({
                     RedeemLink: redeem,
                     ActionPath: '/custom/verify',
-                    RateLimitWindowMs: bad,
+                    RateLimitWindowMs: bad as number,
                 }),
             ).toThrow(RangeError);
         }
+        // Node.js clamps setTimeout delays above signed 32-bit int max (2**31 - 1) to 1 ms.
+        expect(() =>
+            CreateVerifyLinkRouter({
+                RedeemLink: redeem,
+                ActionPath: '/custom/verify',
+                RateLimitWindowMs: 2_147_483_648,
+            }),
+        ).toThrow(RangeError);
+        expect(() =>
+            CreateVerifyLinkRouter({
+                RedeemLink: redeem,
+                ActionPath: '/custom/verify',
+                RateLimitWindowMs: 2_147_483_647,
+                RateLimitMaxRequests: 1,
+            }),
+        ).not.toThrow();
+    });
+
+    it('answers 415 for unsupported charset or content-encoding without logging request header text', async () => {
+        const redeem = vi.fn<(_token: string, _ip?: string) => Promise<VerifyLinkRedeemResult>>();
+        const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => undefined);
+        const logStatusSpy = vi.spyOn(mjCore, 'LogStatus').mockImplementation(() => undefined);
+        const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        try {
+            const srv = await startRouterServer(
+                '/custom/verify',
+                CreateVerifyLinkRouter({ RedeemLink: redeem, ActionPath: '/custom/verify' }),
+            );
+            servers.push(srv);
+
+            const badCharset = await fetch(`${srv.BaseUrl}/custom/verify`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=klingon' },
+                body: 'token=abc',
+            });
+            expect(badCharset.status).toBe(415);
+            assertSecurityHeaders(badCharset.headers);
+            expect(await badCharset.text()).toBe(BuildVerifyFailureHtml());
+
+            const badEncoding = await fetch(`${srv.BaseUrl}/custom/verify`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                    'Content-Encoding': 'br2',
+                },
+                body: 'token=abc',
+            });
+            expect(badEncoding.status).toBe(415);
+            assertSecurityHeaders(badEncoding.headers);
+            expect(await badEncoding.text()).toBe(BuildVerifyFailureHtml());
+
+            const allLogs = [
+                ...logErrorSpy.mock.calls,
+                ...logStatusSpy.mock.calls,
+                ...consoleErrorSpy.mock.calls,
+                ...consoleWarnSpy.mock.calls,
+            ]
+                .flat()
+                .map(String)
+                .join('\n');
+            expect(logErrorSpy).not.toHaveBeenCalled();
+            expect(allLogs.toUpperCase()).not.toContain('KLINGON');
+            expect(allLogs).not.toContain('br2');
+            expect(redeem).not.toHaveBeenCalled();
+        } finally {
+            logErrorSpy.mockRestore();
+            logStatusSpy.mockRestore();
+            consoleErrorSpy.mockRestore();
+            consoleWarnSpy.mockRestore();
+        }
+    });
+
+    it('answers 500 with error page and headers when non-4xx or non-integer middleware errors reach the router error handler', async () => {
+        const redeem = vi.fn<(_token: string, _ip?: string) => Promise<VerifyLinkRedeemResult>>();
+        const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => undefined);
+        try {
+            const router = CreateVerifyLinkRouter({ RedeemLink: redeem, ActionPath: '/custom/verify' });
+            const faultRouter = express.Router();
+            faultRouter.use((req, _res, next) => {
+                if (req.path === '/trigger-500') {
+                    next(new Error('internal parser fault'));
+                    return;
+                }
+                if (req.path === '/trigger-fractional-4xx') {
+                    const err = new Error('fractional status fault') as Error & { status?: number };
+                    err.status = 400.5;
+                    next(err);
+                    return;
+                }
+                next();
+            });
+            // Prepend the synthetic middleware fault layer so the router's own 4-arg error handler handles it.
+            const routerStack = (router as unknown as { stack: unknown[] }).stack;
+            const faultLayer = (faultRouter as unknown as { stack: unknown[] }).stack[0];
+            routerStack.unshift(faultLayer);
+
+            const srv = await startRouterServer('/custom/verify', router);
+            servers.push(srv);
+
+            const res = await fetch(`${srv.BaseUrl}/custom/verify/trigger-500`);
+            expect(res.status).toBe(500);
+            assertSecurityHeaders(res.headers);
+            expect(await res.text()).toBe(BuildVerifyErrorHtml());
+
+            const resFrac = await fetch(`${srv.BaseUrl}/custom/verify/trigger-fractional-4xx`);
+            expect(resFrac.status).toBe(500);
+            assertSecurityHeaders(resFrac.headers);
+            expect(await resFrac.text()).toBe(BuildVerifyErrorHtml());
+
+            expect(logErrorSpy).toHaveBeenCalledTimes(2);
+        } finally {
+            logErrorSpy.mockRestore();
+        }
+    });
+
+    it('throttles unmatched methods under the mount using the same per-IP limiter', async () => {
+        const redeem = vi.fn<(_token: string, _ip?: string) => Promise<VerifyLinkRedeemResult>>();
+        const srv = await startRouterServer(
+            '/custom/verify',
+            CreateVerifyLinkRouter({
+                RedeemLink: redeem,
+                ActionPath: '/custom/verify',
+                RateLimitWindowMs: 60_000,
+                RateLimitMaxRequests: 2,
+            }),
+        );
+        servers.push(srv);
+
+        const r1 = await fetch(`${srv.BaseUrl}/custom/verify/tok_a`, { method: 'PUT' });
+        const r2 = await fetch(`${srv.BaseUrl}/custom/verify/tok_b`, { method: 'PUT' });
+        const r3 = await fetch(`${srv.BaseUrl}/custom/verify/tok_c`, { method: 'PUT' });
+        expect(r1.status).toBe(404);
+        expect(r2.status).toBe(404);
+        expect(r3.status).toBe(429);
+        assertSecurityHeaders(r3.headers);
+        expect(await r3.text()).toBe(BuildVerifyFailureHtml());
     });
 
     it('applies default rate limit of 30 requests per window when rate-limit options are omitted', async () => {

@@ -157,4 +157,37 @@ describe('RealtimeVerifyRouter', () => {
             await new Promise<void>((resolve) => basePathServer.close(() => resolve()));
         }
     });
+
+    it('passes configured redeemWindowMs through to the limiter and rejects invalid config values', async () => {
+        mockConfigState.realtime = { identityVerification: { rateLimits: { redeemWindowMs: 100, redeemPerIp: 1 } } };
+        const app = express();
+        app.use(REALTIME_VERIFY_MOUNT_PATH, CreateRealtimeVerifyRouter({ RedeemLink: redeemLink }));
+        const shortWindowServer = await new Promise<Server>((resolve) => {
+            const s = app.listen(0, '127.0.0.1', () => resolve(s));
+        });
+        try {
+            const port = (shortWindowServer.address() as AddressInfo).port;
+            const url = `http://127.0.0.1:${port}${REALTIME_VERIFY_MOUNT_PATH}/${TOKEN}`;
+            expect((await fetch(url)).status).toBe(200);
+            expect((await fetch(url)).status).toBe(429);
+            await new Promise((resolve) => setTimeout(resolve, 150));
+            expect((await fetch(url)).status).toBe(200);
+        } finally {
+            await new Promise<void>((resolve) => shortWindowServer.close(() => resolve()));
+        }
+
+        for (const badLimits of [
+            { redeemWindowMs: 60_000, redeemPerIp: 0 },
+            { redeemWindowMs: 60_000, redeemPerIp: -1 },
+            { redeemWindowMs: 60_000, redeemPerIp: 0.5 },
+            { redeemWindowMs: 60_000, redeemPerIp: 1.5 },
+            { redeemWindowMs: 0, redeemPerIp: 30 },
+            { redeemWindowMs: -1, redeemPerIp: 30 },
+            { redeemWindowMs: 0.5, redeemPerIp: 30 },
+            { redeemWindowMs: 2_147_483_648, redeemPerIp: 30 },
+        ]) {
+            mockConfigState.realtime = { identityVerification: { rateLimits: badLimits } };
+            expect(() => CreateRealtimeVerifyRouter({ RedeemLink: redeemLink })).toThrow(RangeError);
+        }
+    });
 });

@@ -38,10 +38,17 @@ import type { VerificationOperationResult } from './verificationWorkflow.js';
 
 /** Default per-IP rate-limit window (1 minute) matching `realtime.identityVerification.rateLimits.redeemWindowMs`. */
 const DEFAULT_VERIFY_RATE_LIMIT_WINDOW_MS = 60_000;
+/**
+ * Maximum per-IP rate-limit window accepted (2^31 - 1 ms, ~24.8 days): Node.js clamps larger
+ * `setTimeout` delays to 1 ms, which would collapse the rate-limit window in `express-rate-limit`.
+ */
+const MAX_VERIFY_RATE_LIMIT_WINDOW_MS = 2_147_483_647;
 /** Default per-IP request cap per window matching `realtime.identityVerification.rateLimits.redeemPerIp` (allows mail scanners plus retries without opening DB load). */
 const DEFAULT_VERIFY_RATE_LIMIT_MAX_REQUESTS = 30;
 const HTTP_STATUS_OK = 200;
 const HTTP_STATUS_BAD_REQUEST = 400;
+const HTTP_STATUS_CLIENT_ERROR_MIN = 400;
+const HTTP_STATUS_CLIENT_ERROR_MAX = 499;
 const HTTP_STATUS_NOT_FOUND = 404;
 const HTTP_STATUS_GONE = 410;
 const HTTP_STATUS_PAYLOAD_TOO_LARGE = 413;
@@ -68,13 +75,18 @@ export interface VerifyLinkRouterPages {
 
 /** Options for {@link CreateVerifyLinkRouter}. */
 export interface VerifyLinkRouterOptions {
-    /** Redeems a raw link token (and optional client IP). */
+    /**
+     * Redeems a raw link token (and optional client IP).
+     *
+     * Returning `{ Success: true }` answers `200`; returning `{ Success: false, ErrorCode: 'persist_failed' }`
+     * (the sole retryable server-fault code) answers `500`; every other non-success result answers `410`.
+     */
     RedeemLink: (token: string, clientIp?: string) => Promise<VerifyLinkRedeemResult>;
-    /** Same-origin POST action path embedded in the confirmation form (e.g. `'/realtime/verify'`). */
+    /** Externally-mounted same-origin POST action path embedded in the confirmation form (e.g. `'/realtime/verify'`). */
     ActionPath: string;
-    /** Per-IP rate-limit window in milliseconds (must be a finite positive number; default `60_000`). */
+    /** Per-IP rate-limit window in milliseconds (positive integer `<= 2_147_483_647`; default `60_000`). */
     RateLimitWindowMs?: number;
-    /** Per-IP request cap per window (must be a finite positive number; default `30`). */
+    /** Per-IP request cap per window (positive integer `>= 1`; default `30`). */
     RateLimitMaxRequests?: number;
     /** Optional HTML page builder overrides; defaults to MJ's leak-free verify pages. */
     Pages?: VerifyLinkRouterPages;
@@ -82,13 +94,21 @@ export interface VerifyLinkRouterOptions {
     LogPrefix?: string;
 }
 
-/** Validates a positive finite rate-limit option, falling back when omitted. */
-function resolvePositiveFiniteOption(value: number | undefined, fallback: number, optionName: string): number {
+/** Validates a positive integer rate-limit option (with optional upper bound), falling back when omitted. */
+function resolvePositiveIntegerOption(
+    value: number | undefined,
+    fallback: number,
+    optionName: string,
+    maxValue?: number,
+): number {
     if (value === undefined) {
         return fallback;
     }
-    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-        throw new RangeError(`${optionName} must be a finite positive number (got ${String(value)})`);
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+        throw new RangeError(`${optionName} must be a positive integer (got ${String(value)})`);
+    }
+    if (maxValue !== undefined && value > maxValue) {
+        throw new RangeError(`${optionName} must be at most ${maxValue} (got ${String(value)})`);
     }
     return value;
 }
@@ -130,15 +150,26 @@ function getMiddlewareErrorInfo(error: unknown): { status?: number; type?: strin
 /**
  * Builds a config-free public verify-link Express router (`GET /:token` confirm + `POST /` redeem).
  *
- * Mount BEFORE the auth middleware at the desired path (matching `options.ActionPath`).
+ * Mount BEFORE the auth middleware at the desired path matching `options.ActionPath`.
+ *
+ * - Each call creates its own in-memory per-IP rate limiter.
+ * - Owns every unmatched method and sub-path under its mount (throttled under the same per-IP
+ *   limiter and answered `404` with the verify security headers); mount `cors()` ahead of this
+ *   router if `OPTIONS` preflight should be handled by CORS.
+ * - `'persist_failed'` is the single `ErrorCode` that answers `500` (all other non-success outcomes
+ *   answer `410` with a uniform failure page).
+ *
+ * @throws {RangeError} when `RateLimitWindowMs` is not a positive integer `<= 2_147_483_647` or
+ * `RateLimitMaxRequests` is not a positive integer `>= 1`.
  */
 export function CreateVerifyLinkRouter(options: VerifyLinkRouterOptions): Router {
-    const windowMs = resolvePositiveFiniteOption(
+    const windowMs = resolvePositiveIntegerOption(
         options.RateLimitWindowMs,
         DEFAULT_VERIFY_RATE_LIMIT_WINDOW_MS,
         'RateLimitWindowMs',
+        MAX_VERIFY_RATE_LIMIT_WINDOW_MS,
     );
-    const maxRequests = resolvePositiveFiniteOption(
+    const maxRequests = resolvePositiveIntegerOption(
         options.RateLimitMaxRequests,
         DEFAULT_VERIFY_RATE_LIMIT_MAX_REQUESTS,
         'RateLimitMaxRequests',
@@ -149,6 +180,17 @@ export function CreateVerifyLinkRouter(options: VerifyLinkRouterOptions): Router
     const buildFailureHtml = options.Pages?.BuildFailureHtml ?? BuildVerifyFailureHtml;
     const buildErrorHtml = options.Pages?.BuildErrorHtml ?? BuildVerifyErrorHtml;
     const logPrefix = options.LogPrefix ?? 'VerifyLinkRouter';
+
+    const safeBuildSuccessHtml = (): string => {
+        try {
+            return buildSuccessHtml();
+        } catch (fallbackError) {
+            LogError(
+                `${logPrefix}: custom success page builder threw: ${fallbackError instanceof Error ? fallbackError.message : String(fallbackError)}`,
+            );
+            return BuildVerifySuccessHtml();
+        }
+    };
 
     const safeBuildErrorHtml = (): string => {
         try {
@@ -205,7 +247,7 @@ export function CreateVerifyLinkRouter(options: VerifyLinkRouterOptions): Router
         try {
             const result = await options.RedeemLink(token, req.ip);
             if (result.Success) {
-                sendPage(res, HTTP_STATUS_OK, buildSuccessHtml());
+                sendPage(res, HTTP_STATUS_OK, safeBuildSuccessHtml());
             } else if (result.ErrorCode === 'persist_failed') {
                 // A server fault after a VALID token: the link is still redeemable, so say "try again".
                 sendPage(res, HTTP_STATUS_INTERNAL_SERVER_ERROR, safeBuildErrorHtml());
@@ -221,14 +263,15 @@ export function CreateVerifyLinkRouter(options: VerifyLinkRouterOptions): Router
     });
 
     // Catch-all for unmatched methods or sub-paths under this mount so every response carries the
-    // verify security headers and never falls through to downstream middleware.
-    router.use((_req: Request, res: Response) => {
+    // verify security headers, shares the per-IP rate limit, and never falls through to downstream
+    // middleware.
+    router.use(limiter, (_req: Request, res: Response) => {
         sendPage(res, HTTP_STATUS_NOT_FOUND, safeBuildFailureHtml());
     });
 
-    // Router-local error handler for middleware faults (e.g. oversized POST body 413 or malformed
-    // percent-encoding 400) so responses always carry the verify security headers and never fall
-    // through to generic app error handlers.
+    // Router-local error handler for middleware faults (e.g. oversized POST body 413, unsupported
+    // charset/encoding 415, or malformed percent-encoding 400) so responses always carry the verify
+    // security headers and never fall through to generic app error handlers.
     router.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
         if (res.headersSent) {
             return;
@@ -238,7 +281,16 @@ export function CreateVerifyLinkRouter(options: VerifyLinkRouterOptions): Router
             sendPage(res, HTTP_STATUS_PAYLOAD_TOO_LARGE, safeBuildFailureHtml());
             return;
         }
-        if (error instanceof URIError || info.status === HTTP_STATUS_BAD_REQUEST) {
+        if (
+            typeof info.status === 'number' &&
+            Number.isInteger(info.status) &&
+            info.status >= HTTP_STATUS_CLIENT_ERROR_MIN &&
+            info.status <= HTTP_STATUS_CLIENT_ERROR_MAX
+        ) {
+            sendPage(res, info.status, safeBuildFailureHtml());
+            return;
+        }
+        if (error instanceof URIError) {
             sendPage(res, HTTP_STATUS_BAD_REQUEST, safeBuildFailureHtml());
             return;
         }
