@@ -1,6 +1,7 @@
-import { EntityPermissionType, IsPlatformSQL, type EntityInfo, type PlatformSQL, type UserInfo } from '@memberjunction/core';
+import { EntityPermissionType, IsPlatformSQL, RecordChangeFieldSecurityProjector, type EntityInfo, type PlatformSQL, type UserInfo } from '@memberjunction/core';
 import { FindForbiddenFunctionCalls, IsKeyword, LexSQL, SignificantTokens, SQLParser } from '@memberjunction/sql-parser';
 import { PostgreSQLDialect, SQLServerDialect, type SQLParserDialect } from '@memberjunction/sql-dialect';
+import { IsSystemUser } from './systemUser.js';
 
 /** A client-supplied SQL fragment: plain text, or a set of per-platform variants. */
 export type ClientClauseText = string | PlatformSQL | null | undefined;
@@ -342,9 +343,13 @@ export class ClientClauseScreen {
      * Refuses an entity whose read `user` holds under a row filter (role row-level security or an
      * API-key row filter) or with denied fields. SQL that reads the entity's base view directly, such
      * as a subquery in a client clause or an ad-hoc query, applies neither; RunView on that entity
-     * does. For any other entity, a granted read covers every row and field of its base view.
+     * does. `MJ: Record Changes` is refused for every caller except the system user; read it with
+     * RunView. For any other entity, a granted read covers every row and field of its base view.
      */
     public static AssertUnscopedRead(entity: EntityInfo, user: UserInfo, label: string): void {
+        if (RecordChangeFieldSecurityProjector.IsRecordChangesEntity(entity) && !IsSystemUser(user)) {
+            throw new Error(`Invalid ${label}: entity '${entity.Name}' must be read with RunView`);
+        }
         if (entity.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '').length > 0) {
             throw new Error(
                 `Invalid ${label}: entity '${entity.Name}' is row-level-security filtered for you — SQL that reads its base view directly cannot apply that filter; read that entity with RunView`,
