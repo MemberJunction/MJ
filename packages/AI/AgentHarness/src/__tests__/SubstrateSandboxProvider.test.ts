@@ -1042,10 +1042,15 @@ describe('Round 2/3 regressions (#7312)', () => {
         const proc = executor.Run({ Command: 'cat', Args: [], Environment: {} });
         await fetchGate;
 
+        const stdin = proc.Stdin;
+        expect(stdin).toBeDefined();
+        if (!stdin) {
+            throw new Error('Expected Stdin stream');
+        }
         const errPromise = new Promise<Error>((resolve) => {
-            proc.Stdin.once('error', (err) => resolve(err));
+            stdin.once('error', (err) => resolve(err));
         });
-        proc.Stdin.end('late payload after dispatch');
+        stdin.end('late payload after dispatch');
         const err = await errPromise;
         expect(err.message).toMatch(/after the execution request has already been dispatched/);
         await proc.ExitCode;
