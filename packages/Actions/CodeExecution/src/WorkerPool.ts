@@ -64,6 +64,60 @@ interface Worker {
     stderrTail: string;
 }
 
+/**
+ * Host environment variables a worker process is allowed to inherit.
+ *
+ * Deliberately an ALLOWLIST. `fork()` with no `env` option hands the child the parent's entire
+ * `process.env`, and the parent here is MJAPI — which holds database credentials, vendor API keys
+ * and signing secrets. The worker runs code an AI agent wrote moments ago; even though that code
+ * runs inside an isolated-vm isolate with no `process` object, the worker process itself (the
+ * thing hosting the isolate) is one memory-corruption bug away from exposing its own environment.
+ * A worker that was never given a secret cannot leak one.
+ *
+ * What is on the list and why:
+ *  - `PATH`: lets Node resolve helpers it may spawn (none today, but cheap and non-sensitive).
+ *  - `NODE_ENV`: some bundled libraries branch on it.
+ *  - `NODE_OPTIONS`: operator-chosen V8/Node flags (e.g. `--max-old-space-size`) should keep applying
+ *    to workers. By convention it carries flags, not secrets.
+ *  - `TZ`, `LANG`, `LC_ALL`: so date-fns / Intl formatting inside the sandbox matches the host.
+ *  - `TMPDIR`, `TEMP`, `TMP`, `SystemRoot`, `WINDIR`: Node itself needs these on some platforms
+ *    (Windows will not start a child without `SystemRoot`).
+ *
+ * Nothing the sandboxed code runs needs anything else: isolated-vm is a native addon loaded by path
+ * and the bundled libraries are inlined source.
+ */
+export const WORKER_ENV_ALLOWLIST: readonly string[] = [
+    'PATH',
+    'NODE_ENV',
+    'NODE_OPTIONS',
+    'TZ',
+    'LANG',
+    'LC_ALL',
+    'TMPDIR',
+    'TEMP',
+    'TMP',
+    'SystemRoot',
+    'WINDIR'
+];
+
+/**
+ * Builds the minimal environment a code-execution worker is forked with.
+ *
+ * Pure so it can be tested without forking; see {@link WORKER_ENV_ALLOWLIST} for the policy.
+ *
+ * @param parentEnv - The environment to filter. Defaults to the host's `process.env`.
+ */
+export function BuildWorkerEnvironment(parentEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = {};
+    for (const name of WORKER_ENV_ALLOWLIST) {
+        const value = parentEnv[name];
+        if (value !== undefined) {
+            env[name] = value;
+        }
+    }
+    return env;
+}
+
 /** Max bytes of stderr we keep per worker for crash diagnostics. 64KB is
  *  big enough for a full V8 fatal-error banner + stack trace, small
  *  enough that the host can't be starved by pathological output. */
@@ -81,6 +135,8 @@ export interface WorkerPoolOptions {
     crashTimeWindow?: number;
     /** Maximum queue size before rejecting requests (default: 100) */
     maxQueueSize?: number;
+    /** Optional explicit path to the compiled worker script (defaults to adjacent worker.js) */
+    WorkerScriptPath?: string;
 }
 
 /**
@@ -94,6 +150,7 @@ export class WorkerPool {
     private maxCrashesPerWorker: number;
     private crashTimeWindow: number;
     private maxQueueSize: number;
+    private workerScriptPath: string;
     private isShuttingDown = false;
 
     constructor(options: WorkerPoolOptions = {}) {
@@ -101,6 +158,7 @@ export class WorkerPool {
         this.maxCrashesPerWorker = options.maxCrashesPerWorker || 3;
         this.crashTimeWindow = options.crashTimeWindow || 60000; // 1 minute
         this.maxQueueSize = options.maxQueueSize || 100;
+        this.workerScriptPath = options.WorkerScriptPath ?? path.join(__dirname, 'worker.js');
     }
 
     /**
@@ -123,12 +181,15 @@ export class WorkerPool {
      * Create a new worker process
      */
     private async createWorker(id: number): Promise<void> {
-        const workerPath = path.join(__dirname, 'worker.js'); // Use .js because worker.ts is compiled
+        const workerPath = this.workerScriptPath; // Use .js because worker.ts is compiled
         // stdout 'inherit' so debug logs still reach MJAPI's console.
         // stderr 'pipe' so we can capture a rolling tail for crash diagnostics
         // AND still forward it to MJAPI's stderr — we listen below and echo.
+        // env is strictly allowlisted so MJAPI's DB credentials and API keys
+        // never cross into the worker process.
         const childProcess = fork(workerPath, [], {
-            stdio: ['ignore', 'inherit', 'pipe', 'ipc']
+            stdio: ['ignore', 'inherit', 'pipe', 'ipc'],
+            env: BuildWorkerEnvironment()
         });
 
         const worker: Worker = {
@@ -608,6 +669,19 @@ export class WorkerPool {
         queueLength: number;
     } {
         return this.GetStats();
+    }
+
+    /**
+     * Returns the OS process IDs of all active worker child processes.
+     */
+    public GetWorkerPids(): number[] {
+        const pids: number[] = [];
+        for (const worker of this.workers) {
+            if (worker && typeof worker.process.pid === 'number') {
+                pids.push(worker.process.pid);
+            }
+        }
+        return pids;
     }
 
     /**

@@ -238,4 +238,54 @@ describe('CodeExecutionService', () => {
       expect(mockPoolInstance.initialize).toHaveBeenCalledTimes(2);
     });
   });
+
+  describe('resource limit clamping', () => {
+    it('clamps excessive timeoutSeconds and memoryLimitMB before passing to WorkerPool', async () => {
+      await service.execute({
+        code: 'output = 1;',
+        language: 'javascript',
+        timeoutSeconds: 99999,
+        memoryLimitMB: 8192,
+      });
+
+      expect(mockPoolInstance.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          timeoutSeconds: 120,
+          memoryLimitMB: 512,
+        }),
+      );
+    });
+
+    it('clamps below-minimum limits up to safe floors', async () => {
+      await service.execute({
+        code: 'output = 1;',
+        language: 'javascript',
+        timeoutSeconds: 0.1,
+        memoryLimitMB: 2,
+      });
+
+      expect(mockPoolInstance.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          timeoutSeconds: 1,
+          memoryLimitMB: 8,
+        }),
+      );
+    });
+
+    it('replaces invalid limits with defaults', async () => {
+      await service.execute({
+        code: 'output = 1;',
+        language: 'javascript',
+        timeoutSeconds: -5,
+        memoryLimitMB: Number.NaN,
+      });
+
+      expect(mockPoolInstance.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          timeoutSeconds: 30,
+          memoryLimitMB: 128,
+        }),
+      );
+    });
+  });
 });

@@ -21,6 +21,7 @@ export * from './adapters/PiAdapter.js';
 export * from './sandbox/SandboxExecutor.js';
 export * from './sandbox/ISandboxProvider.js';
 export * from './sandbox/ChildProcessExecutor.js';
+export * from './sandbox/HostEnvironment.js';
 export * from './sandbox/DockerSandboxProvider.js';
 export * from './sandbox/LocalDirectorySandboxProvider.js';
 export * from './sandbox/CloudSandboxProvider.js';
