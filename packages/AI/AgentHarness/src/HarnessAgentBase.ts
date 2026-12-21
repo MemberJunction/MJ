@@ -445,9 +445,11 @@ export class HarnessAgentBase extends BaseAgent {
             NetworkPolicy: networkPolicy,
             Image: config.sandbox?.image,
             cloud: config.sandbox?.cloud,
+            substrate: config.sandbox?.substrate,
             workspace: config.sandbox?.workspace,
             resolvedWorkspacePath,
             resolvedAdditionalDirectories: config.sandbox?.workspace?.additionalDirectories,
+            AbortSignal: promptParams.cancellationToken,
         });
 
         const baseEnvironment = await this.resolveGrantedEnvironment(contextUser, config);

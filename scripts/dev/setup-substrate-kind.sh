@@ -145,10 +145,18 @@ if [ "${ACTUAL_FIDELITY}" != "SNAPSHOT_FIDELITY_ROOTFS" ]; then
 fi
 
 echo ""
-if [ -n "${HARNESS_CLI:-}" ]; then
+if [ "${ALLOW_NO_HARNESS_CLI:-0}" = "1" ]; then
+  echo "==> 9. Skipping harness CLI verification (ALLOW_NO_HARNESS_CLI=1; daemon-only exec image)"
+elif [ -n "${HARNESS_CLI:-}" ]; then
   echo "==> 9. Verifying harness CLI '${HARNESS_CLI}' is installed in image ${IMAGE_DIGEST}"
   if ! docker run --rm --entrypoint sh "${IMAGE_DIGEST}" -c "command -v '${HARNESS_CLI}' >/dev/null 2>&1"; then
     echo "ERROR: Harness CLI '${HARNESS_CLI}' is not installed in ${IMAGE_DIGEST}. Rebuild with --build-arg HARNESS_CLI_PACKAGES=<pkg>." >&2
+    exit 1
+  fi
+else
+  echo "==> 9. Verifying at least one harness CLI (claude, codex, agy) is installed in image ${IMAGE_DIGEST}"
+  if ! docker run --rm --entrypoint sh "${IMAGE_DIGEST}" -c "command -v claude >/dev/null 2>&1 || command -v codex >/dev/null 2>&1 || command -v agy >/dev/null 2>&1"; then
+    echo "ERROR: No harness CLI (claude, codex, or agy) is installed in ${IMAGE_DIGEST}. Pass HARNESS_CLI_PACKAGES=<pkg> (e.g. '@anthropic-ai/claude-code') or set ALLOW_NO_HARNESS_CLI=1 for a daemon-only test cluster." >&2
     exit 1
   fi
 fi

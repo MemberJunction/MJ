@@ -13,27 +13,48 @@ import {
     MapSnapshotFidelityToWire,
     SubstrateActor,
     SubstrateActorTemplate,
+    SubstrateDeleteActorOptions,
     SuspendSubstrateActorOptions,
 } from '../substrate/SubstrateControlClient.js';
 
+const DEFAULT_MOCK_TEMPLATES: SubstrateActorTemplate[] = [
+    {
+        metadata: { atespace: 'mj-default', name: 'mj-harness-sandbox' },
+        snapshotConfig: { preferredFidelity: 'SNAPSHOT_FIDELITY_ROOTFS' },
+    },
+    {
+        metadata: { atespace: 'mj-test', name: 'mj-harness-sandbox' },
+        snapshotConfig: { preferredFidelity: 'SNAPSHOT_FIDELITY_ROOTFS' },
+    },
+];
+
 function createMockControlClient(
     initialActors: SubstrateActor[] = [],
-    initialTemplates: SubstrateActorTemplate[] = [],
+    initialTemplates?: SubstrateActorTemplate[],
 ): ISubstrateControlClient & {
     calls: Array<{ method: string; args: unknown[] }>;
+    actors: Map<string, SubstrateActor>;
 } {
+    let uidCounter = 0;
     const actors = new Map<string, SubstrateActor>();
     for (const a of initialActors) {
-        actors.set(`${a.metadata.atespace}/${a.metadata.name}`, a);
+        const uid = a.metadata.uid ?? `uid-init-${++uidCounter}`;
+        const version = a.metadata.version ?? 1;
+        actors.set(`${a.metadata.atespace}/${a.metadata.name}`, {
+            ...a,
+            metadata: { ...a.metadata, uid, version },
+        });
     }
     const templates = new Map<string, SubstrateActorTemplate>();
-    for (const t of initialTemplates) {
+    const seededTemplates = initialTemplates ?? DEFAULT_MOCK_TEMPLATES;
+    for (const t of seededTemplates) {
         templates.set(`${t.metadata.atespace}/${t.metadata.name}`, t);
     }
     const calls: Array<{ method: string; args: unknown[] }> = [];
 
     return {
         calls,
+        actors,
         GetActor: vi.fn(async (atespace: string, name: string) => {
             calls.push({ method: 'GetActor', args: [atespace, name] });
             return actors.get(`${atespace}/${name}`) ?? null;
@@ -56,8 +77,14 @@ function createMockControlClient(
         CreateActor: vi.fn(async (input) => {
             calls.push({ method: 'CreateActor', args: [input] });
             const actor: SubstrateActor = {
-                metadata: { atespace: input.atespace, name: input.name },
+                metadata: {
+                    atespace: input.atespace,
+                    name: input.name,
+                    uid: `uid-${++uidCounter}`,
+                    version: 1,
+                },
                 actorTemplateName: input.actorTemplateName,
+                status: { state: 'ACTOR_STATE_SUSPENDED' },
                 state: 'SUSPENDED',
             };
             actors.set(`${input.atespace}/${input.name}`, actor);
@@ -65,24 +92,68 @@ function createMockControlClient(
         }),
         ResumeActor: vi.fn(async (atespace: string, name: string) => {
             calls.push({ method: 'ResumeActor', args: [atespace, name] });
-            const actor: SubstrateActor = { metadata: { atespace, name }, state: 'RUNNING' };
+            const existing = actors.get(`${atespace}/${name}`);
+            const actor: SubstrateActor = {
+                ...existing,
+                metadata: {
+                    atespace,
+                    name,
+                    uid: existing?.metadata.uid ?? `uid-${++uidCounter}`,
+                    version: (existing?.metadata.version ?? 0) + 1,
+                },
+                status: { state: 'ACTOR_STATE_RUNNING' },
+                state: 'RUNNING',
+            };
             actors.set(`${atespace}/${name}`, actor);
             return actor;
         }),
         SuspendActor: vi.fn(
             async (atespace: string, name: string, options?: SuspendSubstrateActorOptions) => {
                 calls.push({ method: 'SuspendActor', args: options ? [atespace, name, options] : [atespace, name] });
-                const actor: SubstrateActor = { metadata: { atespace, name }, state: 'SUSPENDED' };
+                const existing = actors.get(`${atespace}/${name}`);
+                const actor: SubstrateActor = {
+                    ...existing,
+                    metadata: {
+                        atespace,
+                        name,
+                        uid: existing?.metadata.uid ?? `uid-${++uidCounter}`,
+                        version: (existing?.metadata.version ?? 0) + 1,
+                    },
+                    status: { state: 'ACTOR_STATE_SUSPENDED' },
+                    state: 'SUSPENDED',
+                };
                 actors.set(`${atespace}/${name}`, actor);
                 return actor;
             },
         ),
         RevertActor: vi.fn(async (atespace: string, name: string) => {
             calls.push({ method: 'RevertActor', args: [atespace, name] });
-            return { metadata: { atespace, name }, state: 'SUSPENDED' as const };
+            const existing = actors.get(`${atespace}/${name}`);
+            const actor: SubstrateActor = {
+                ...existing,
+                metadata: {
+                    atespace,
+                    name,
+                    uid: existing?.metadata.uid ?? `uid-${++uidCounter}`,
+                    version: (existing?.metadata.version ?? 0) + 1,
+                },
+                status: { state: 'ACTOR_STATE_SUSPENDED' },
+                state: 'SUSPENDED',
+            };
+            actors.set(`${atespace}/${name}`, actor);
+            return actor;
         }),
-        DeleteActor: vi.fn(async (atespace: string, name: string) => {
-            calls.push({ method: 'DeleteActor', args: [atespace, name] });
+        DeleteActor: vi.fn(async (atespace: string, name: string, options?: SubstrateDeleteActorOptions) => {
+            calls.push({ method: 'DeleteActor', args: options ? [atespace, name, options] : [atespace, name] });
+            const existing = actors.get(`${atespace}/${name}`);
+            if (existing && options) {
+                if (options.uid !== undefined && existing.metadata.uid !== options.uid) {
+                    throw new Error(`412 FAILED_PRECONDITION: uid mismatch`);
+                }
+                if (options.version !== undefined && existing.metadata.version !== options.version) {
+                    throw new Error(`412 FAILED_PRECONDITION: version mismatch`);
+                }
+            }
             actors.delete(`${atespace}/${name}`);
         }),
         CreateActorEgressPolicy: vi.fn(async (atespace: string, actorName: string, rules) => {
@@ -223,7 +294,7 @@ describe('SubstrateSandboxProvider', () => {
         expect(registry.Lookup('mj-test', BuildSubstrateActorName({ Scope: 'run', AgentId: 'agent-1', RunId: 'run-123' }))?.Status).toBe('Running');
 
         await provider.Finalize(handle, 'success');
-        expect(client.DeleteActor).toHaveBeenCalledWith('mj-test', BuildSubstrateActorName({ Scope: 'run', AgentId: 'agent-1', RunId: 'run-123' }));
+        expect(client.DeleteActor).toHaveBeenCalledWith('mj-test', BuildSubstrateActorName({ Scope: 'run', AgentId: 'agent-1', RunId: 'run-123' }), expect.objectContaining({ uid: expect.any(String), version: expect.any(Number) }));
         // Completed ephemeral bindings are deterministically retired from the registry.
         expect(registry.Lookup('mj-test', BuildSubstrateActorName({ Scope: 'run', AgentId: 'agent-1', RunId: 'run-123' }))).toBeUndefined();
     });
@@ -1067,5 +1138,209 @@ describe('Round 2/3 regressions (#7312)', () => {
         const strippedPrefix = longId.replace(/^run-/, '');
         const literalAlias = BuildSubstrateActorName({ Scope: 'run', AgentId: 'a', RunId: strippedPrefix });
         expect(longId).not.toBe(literalAlias);
+    });
+});
+
+
+describe('Round 5 regressions (#7312 — Astra R4)', () => {
+    let registry: SubstrateActorRegistry;
+
+    beforeEach(() => {
+        registry = SubstrateActorRegistry.CreateIsolatedInstance();
+    });
+
+    it('retains a workspace recovered by another registry', async () => {
+        const client = createMockControlClient();
+        const key = { Scope: 'agent', AgentId: 'a', RunId: 'r1' } as const;
+        const first = new SubstrateSandboxProvider({
+            controlClient: client,
+            actorRegistry: registry,
+            executorFactory: () => {
+                throw Error('setup');
+            },
+        });
+
+        vi.mocked(client.DeleteActor).mockRejectedValueOnce(Error('503'));
+        await expect(first.Provision(key, {})).rejects.toThrow('setup');
+
+        const next = new SubstrateSandboxProvider({
+            controlClient: client,
+            actorRegistry: SubstrateActorRegistry.CreateIsolatedInstance(),
+        });
+        const h = await next.Provision({ ...key, RunId: 'r2' }, {});
+
+        await first.ReconcilePendingCleanups();
+        expect(client.DeleteActor).toHaveBeenCalledTimes(1);
+        await next.Finalize(h, 'success');
+    });
+
+    it('P0-04: never deletes a replacement actor incarnation with a different UID under the same name', async () => {
+        const client = createMockControlClient();
+        const key = { Scope: 'run', AgentId: 'a', RunId: 'r-replace' } as const;
+        const provider = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test' },
+            controlClient: client,
+            actorRegistry: registry,
+        });
+
+        vi.mocked(client.ResumeActor).mockRejectedValueOnce(new Error('resume boom'));
+        vi.mocked(client.DeleteActor).mockRejectedValueOnce(new Error('503 delete'));
+        await expect(provider.Provision(key, {})).rejects.toThrow('resume boom');
+
+        // Simulate remote actor replaced by a brand-new incarnation under the same name
+        const actorName = BuildSubstrateActorName(key);
+        client.actors.set(`mj-test/${actorName}`, {
+            metadata: { atespace: 'mj-test', name: actorName, uid: 'uid-replacement-99', version: 1 },
+            status: { state: 'ACTOR_STATE_SUSPENDED' },
+            state: 'SUSPENDED',
+        });
+
+        await provider.ReconcilePendingCleanups();
+        expect(client.DeleteActor).toHaveBeenCalledTimes(1);
+        expect(client.actors.get(`mj-test/${actorName}`)?.metadata.uid).toBe('uid-replacement-99');
+        expect(provider.GetPendingCleanups()).toHaveLength(0);
+    });
+
+    it('P1-04: retains unresolved pending cleanup when a subsequent reacquisition attempt fails', async () => {
+        const client = createMockControlClient();
+        const key = { Scope: 'run', AgentId: 'a', RunId: 'r-failed-reacq' } as const;
+        const provider = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test' },
+            controlClient: client,
+            actorRegistry: registry,
+        });
+
+        // Initial creation fails resume AND compensating delete -> pending cleanup recorded
+        vi.mocked(client.ResumeActor).mockRejectedValueOnce(new Error('resume 1 failed'));
+        vi.mocked(client.DeleteActor).mockRejectedValueOnce(new Error('503 delete 1'));
+        await expect(provider.Provision(key, {})).rejects.toThrow('resume 1 failed');
+        expect(provider.GetPendingCleanups()).toHaveLength(1);
+
+        // Second reacquisition attempt also fails -> must NOT discard the unresolved pending cleanup
+        vi.mocked(client.ResumeActor).mockRejectedValueOnce(new Error('resume 2 failed'));
+        await expect(provider.Provision(key, {})).rejects.toThrow('resume 2 failed');
+        expect(provider.GetPendingCleanups()).toHaveLength(1);
+
+        // Now reconciliation succeeds and deletes the orphaned actor
+        const result = await provider.ReconcilePendingCleanups();
+        expect(result.Reconciled).toBe(1);
+        expect(result.Remaining).toBe(0);
+        expect(client.DeleteActor).toHaveBeenCalledTimes(2);
+    });
+
+    it('P0-04: HttpSubstrateControlClient serializes DeleteOptions uid and version preconditions', async () => {
+        const sent: Array<{ url: string; body: Record<string, unknown> }> = [];
+        const mockFetch: typeof fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+            const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+            sent.push({ url: String(url), body: JSON.parse(rawBody) as Record<string, unknown> });
+            return new Response(JSON.stringify({}), { status: 200 });
+        });
+        const client = new HttpSubstrateControlClient({ baseUrl: 'http://127.0.0.1:8080', fetchImpl: mockFetch });
+        await client.DeleteActor('mj-default', 'run-1', { uid: 'actor-uid-42', version: 7 });
+        expect(sent[0].url).toBe('http://127.0.0.1:8080/substrate.ateapi.v1.Control/DeleteActor');
+        expect(sent[0].body).toEqual({
+            actor: { atespace: 'mj-default', name: 'run-1' },
+            options: { uid: 'actor-uid-42', version: 7 },
+        });
+    });
+
+    it('P1-05: validates effective default DISK fidelity when template lookup is absent or returns null (new & existing actors)', async () => {
+        const emptyTplClient = createMockControlClient([], []);
+        const provider = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test', actorTemplateName: 'missing-tpl' },
+            controlClient: emptyTplClient,
+            actorRegistry: registry,
+        });
+        await expect(
+            provider.Provision({ Scope: 'run', AgentId: 'a', RunId: 'r-implicit-disk-new' }, {}),
+        ).rejects.toThrow(/was not found/);
+
+        // Existing actor whose template lookup returns null also rejects implicit DISK fidelity
+        const existingKey = { Scope: 'agent', AgentId: 'existing-null-tpl', RunId: 'r1' } as const;
+        const existingClient = createMockControlClient(
+            [
+                {
+                    metadata: { atespace: 'mj-test', name: BuildSubstrateActorName(existingKey) },
+                    actorTemplate: { atespace: 'mj-test', name: 'missing-tpl' },
+                    state: 'SUSPENDED',
+                },
+            ],
+            [],
+        );
+        const existingProvider = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test', actorTemplateName: 'missing-tpl' },
+            controlClient: existingClient,
+            actorRegistry: registry,
+        });
+        await expect(existingProvider.Provision(existingKey, {})).rejects.toThrow(/was not found/);
+
+        // Control client without GetActorTemplate method also rejects implicit DISK fidelity
+        const noLookupClient: ISubstrateControlClient = {
+            GetActor: emptyTplClient.GetActor,
+            CreateActor: emptyTplClient.CreateActor,
+            ResumeActor: emptyTplClient.ResumeActor,
+            SuspendActor: emptyTplClient.SuspendActor,
+            RevertActor: emptyTplClient.RevertActor,
+            DeleteActor: emptyTplClient.DeleteActor,
+            CreateActorEgressPolicy: emptyTplClient.CreateActorEgressPolicy,
+            CreateTag: emptyTplClient.CreateTag,
+        };
+        const noLookupProvider = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test' },
+            controlClient: noLookupClient,
+            actorRegistry: registry,
+        });
+        await expect(
+            noLookupProvider.Provision({ Scope: 'run', AgentId: 'a', RunId: 'r-no-lookup' }, {}),
+        ).rejects.toThrow(/does not implement GetActorTemplate/);
+    });
+
+    it('P1-03: enforces fail-closed distributed coordination mode and coordinates across isolated registries via workspaceCoordinator', async () => {
+        expect(
+            () =>
+                new SubstrateSandboxProvider({
+                    coordinationMode: 'distributed',
+                    actorRegistry: registry,
+                }),
+        ).toThrow(/requires a workspaceCoordinator/);
+
+        const locks = new Set<string>();
+        const sharedCoordinator = {
+            Acquire: vi.fn(async (atespace: string, actorName: string, _runId: string, concurrency: 'queue' | 'fail') => {
+                const k = `${atespace}/${actorName}`;
+                if (locks.has(k) && concurrency === 'fail') {
+                    throw new Error(`distributed lock held for ${k}`);
+                }
+                locks.add(k);
+                return { LeaseToken: `${k}-token` };
+            }),
+            Release: vi.fn(async (atespace: string, actorName: string) => {
+                locks.delete(`${atespace}/${actorName}`);
+            }),
+        };
+
+        const client = createMockControlClient();
+        const p1 = new SubstrateSandboxProvider({
+            controlClient: client,
+            actorRegistry: SubstrateActorRegistry.CreateIsolatedInstance(),
+            coordinationMode: 'distributed',
+            workspaceCoordinator: sharedCoordinator,
+        });
+        const p2 = new SubstrateSandboxProvider({
+            controlClient: client,
+            actorRegistry: SubstrateActorRegistry.CreateIsolatedInstance(),
+            coordinationMode: 'distributed',
+            workspaceCoordinator: sharedCoordinator,
+        });
+
+        const key = { Scope: 'agent', AgentId: 'dist-a', RunId: 'r1' } as const;
+        const h1 = await p1.Provision(key, { Concurrency: 'fail' });
+        await expect(p2.Provision({ ...key, RunId: 'r2' }, { Concurrency: 'fail' })).rejects.toThrow(
+            /distributed lock held/,
+        );
+        await p1.Finalize(h1, 'success');
+
+        const h2 = await p2.Provision({ ...key, RunId: 'r2' }, { Concurrency: 'fail' });
+        await p2.Finalize(h2, 'success');
     });
 });
