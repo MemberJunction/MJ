@@ -94,7 +94,6 @@ import {
     MJQueryParameterEntity,
     MJUserViewEntityExtended,
     QueryEngine,
-    UserHoldsConversationDeleteRole,
     ViewInfo,
 } from '@memberjunction/core-entities';
 
@@ -129,15 +128,6 @@ export interface ExecuteSQLBatchOptions {
  * queries): run it read-only and roll back, so it can neither write nor leave session state behind.
  */
 const CALLER_SQL_OPTIONS: ExecuteSQLOptions = { readOnlyTransaction: true, description: 'caller-supplied query' };
-
-/**
- * Most rows the readable-row count of a PostRunView-protected entity reads: 50 of the read hook's
- * 200-ID chunks. A run that matches more is refused rather than counted.
- */
-export const READABLE_COUNT_MAX_ROWS = 10_000;
-
-/** Params of the provider's own readable-row count reads, which write no audit log entry. */
-const READABLE_COUNT_PARAMS = new WeakSet<object>();
 
 /** How one dataset item reads for the caller, or why it is refused. */
 interface DatasetItemScope {
@@ -1896,8 +1886,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
             // ── Audit log ──
             const stopTime = new Date();
-            const auditable = !READABLE_COUNT_PARAMS.has(params);
-            if (auditable && (params.ForceAuditLog || (viewEntity?.ID && (!extraFilter || extraFilter.trim().length === 0) && entityInfo.AuditViewRuns))) {
+            if (params.ForceAuditLog || (viewEntity?.ID && (!extraFilter || extraFilter.trim().length === 0) && entityInfo.AuditViewRuns)) {
                 this.CreateAuditLogRecord(user, 'Run View', 'Run View', 'Success',
                     JSON.stringify({ ViewID: viewEntity?.ID, ViewName: viewEntity?.Name, Description: params.AuditLogDescription, RowCount: retData.length, SQL: viewSQL }),
                     entityInfo.ID, null, params.AuditLogDescription ?? null, null,
@@ -1945,16 +1934,6 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
-     * Whether the conversation read hook filters rows for `user`: the same test the hook makes. The
-     * system user, anonymous visitors and users in the Developer or Integration roles read every row,
-     * so their counts need no second read.
-     */
-    private async readHookFiltersFor(user: UserInfo | undefined): Promise<boolean> {
-        if (!user || user.IsMagicLinkAnonymous || UserHoldsConversationDeleteRole(user)) return false;
-        return !(await this.isSystemUser(user));
-    }
-
-    /**
      * The refusal for an aggregate run on a PostRunView-protected entity by anyone but the system
      * user, or null. The hook filters rows, and an aggregate's value is computed in SQL from rows it
      * never sees.
@@ -1976,98 +1955,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return super.IsServerCacheAllowedForEntity(params);
     }
 
-    /**
-     * Runs the PostRunView hooks, then, on a PostRunView-protected entity, makes the result's count
-     * match the rows the hooks let the caller read: for a `count_only` run or a partial page, it
-     * counts an unpaged read of the row keys through the same hooks. The system user's counts are
-     * left as they are.
-     */
-    protected override async RunPostRunViewHooks(params: RunViewParams, result: RunViewResult, contextUser?: UserInfo): Promise<RunViewResult> {
-        const hooked = await super.RunPostRunViewHooks(params, result, contextUser);
-        const shownRows = Array.isArray(hooked?.Results) ? hooked.Results.length : 0;
-        if (!hooked?.Success || !(typeof hooked.TotalRowCount === 'number' && hooked.TotalRowCount > shownRows)) {
-            return hooked;
-        }
-        const entityInfo = await this.runViewTargetEntity(params, contextUser);
-        if (!entityInfo || !IsPostRunViewProtectedEntity(entityInfo.Name) || !(await this.readHookFiltersFor(contextUser ?? this.CurrentUser))) {
-            return hooked;
-        }
-        // The outer count already shows the run matches more rows than the count may read.
-        const readable = hooked.TotalRowCount > READABLE_COUNT_MAX_ROWS ? null : await this.readableRowCount(params, entityInfo, contextUser);
-        if (readable === null) {
-            return GenericDatabaseProvider.readableCountOverCap(params, hooked, entityInfo.Name, shownRows);
-        }
-        if (typeof readable === 'string') {
-            LogError(`Could not count the readable rows of '${entityInfo.Name}': ${readable}`);
-            return { ...hooked, Success: false, ErrorMessage: readable, Results: [], RowCount: 0, TotalRowCount: 0 };
-        }
-        return { ...hooked, RowCount: params.ResultType === 'count_only' ? readable : hooked.RowCount, TotalRowCount: readable };
-    }
-
     /** The entity a run names by `EntityName` or a loaded `ViewEntity`. Undefined for a run that names only a stored view. */
     private runViewNamedEntity(params: RunViewParams): EntityInfo | undefined {
         if (params.EntityName) return this.EntityByName(params.EntityName);
         const view = params.ViewEntity as MJUserViewEntityExtended | undefined;
         return view ? this.EntityByID(view.EntityID) : undefined;
-    }
-
-    /** The entity a run targets: its `EntityName`, else its view's entity. Undefined when neither resolves. */
-    private async runViewTargetEntity(params: RunViewParams, contextUser?: UserInfo): Promise<EntityInfo | undefined> {
-        const named = this.runViewNamedEntity(params);
-        if (named || params.EntityName || params.ViewEntity) return named;
-        let view: MJUserViewEntityExtended | null = null;
-        if (params.ViewID) view = (await ViewInfo.GetViewEntity(params.ViewID, contextUser)) ?? null;
-        else if (params.ViewName) view = (await ViewInfo.GetViewEntityByName(params.ViewName, contextUser)) ?? null;
-        return view ? this.EntityByID(view.EntityID) : undefined;
-    }
-
-    /**
-     * The result of a run whose count would read more than {@link READABLE_COUNT_MAX_ROWS} rows. A
-     * `count_only` run is refused. A page keeps the rows the hooks let the caller read, and reports
-     * their number as its total.
-     */
-    private static readableCountOverCap(params: RunViewParams, hooked: RunViewResult, entityName: string, shownRows: number): RunViewResult {
-        const message = `the count matches more than ${READABLE_COUNT_MAX_ROWS} rows; narrow the filter`;
-        if (params.ResultType === 'count_only') {
-            LogError(`Could not count the readable rows of '${entityName}': ${message}`);
-            return { ...hooked, Success: false, ErrorMessage: message, Results: [], RowCount: 0, TotalRowCount: 0 };
-        }
-        LogStatus(`The total of a page of '${entityName}' is the rows on that page: ${message}`);
-        return { ...hooked, TotalRowCount: shownRows };
-    }
-
-    /**
-     * How many rows of `params` the PostRunView hooks let the caller read: the same run with no
-     * paging, reading only the primary and foreign keys (the columns a read hook places rows by),
-     * through the same hooks. It logs no view run and writes no audit entry, and reads at most
-     * {@link READABLE_COUNT_MAX_ROWS} rows. Null when the run matches more; the error message when
-     * the read fails.
-     */
-    private async readableRowCount(params: RunViewParams, entityInfo: EntityInfo, contextUser?: UserInfo): Promise<number | string | null> {
-        const keyFields = new Set([...entityInfo.PrimaryKeys, ...entityInfo.Fields.filter((f) => f.RelatedEntityID)].map((f) => f.Name));
-        const keyParams: RunViewParams = {
-            ...params,
-            ResultType: 'simple',
-            Fields: [...keyFields],
-            StartRow: undefined,
-            MaxRows: READABLE_COUNT_MAX_ROWS + 1,
-            IgnoreMaxRows: false,
-            AfterKey: undefined,
-            OrderBy: undefined,
-            Aggregates: undefined,
-            BypassCache: true,
-            CacheLocal: false,
-            SaveViewResults: false,
-            ForceAuditLog: false,
-            AuditLogDescription: undefined,
-        };
-        READABLE_COUNT_PARAMS.add(keyParams);
-        const raw = await this.InternalRunView(keyParams, contextUser);
-        if (!raw?.Success) return raw?.ErrorMessage || 'the read failed';
-        if (raw.Results.length > READABLE_COUNT_MAX_ROWS) return null;
-        const hooked = await super.RunPostRunViewHooks(keyParams, raw, contextUser);
-        if (!hooked?.Success || !Array.isArray(hooked.Results)) return hooked?.ErrorMessage || 'the read hooks failed';
-        return hooked.Results.length;
     }
 
     protected override async InternalRunViews<T = unknown>(params: RunViewParams[], contextUser?: UserInfo): Promise<RunViewResult<T>[]> {

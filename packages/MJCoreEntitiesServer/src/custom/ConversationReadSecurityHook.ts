@@ -14,8 +14,10 @@ import {
     RunViewResult,
     UserInfo
 } from '@memberjunction/core';
-import { EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { ResourcePermissionEngine, UserHoldsConversationDeleteRole, ViewInfo } from '@memberjunction/core-entities';
+import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
+import { IsBalancedSQLFragment } from '@memberjunction/sql-parser';
 
 /** `MJ: Resource Types.ID` for conversations. */
 const CONVERSATIONS_RESOURCE_TYPE_ID = '81D4BC3D-9FEB-EF11-B01A-286B35C04427';
@@ -180,6 +182,104 @@ export const ConversationReadFieldsPreRunViewHook: PreRunViewHook = async (
     return { ...params, Fields: [...params.Fields, keyField] };
 };
 
+/** UUID literals per SQL `IN (...)` list. */
+const UUID_IN_CHUNK_SIZE = 200;
+
+/** `column IN (...)` over `ids`, split into lists of {@link UUID_IN_CHUNK_SIZE}; null when there are none. */
+function chunkedUuidInClause(column: string, ids: readonly string[]): string | null {
+    const unique = [...new Set(ids.map((id) => id.trim()).filter((id) => IsValidUUID(id)))];
+    if (unique.length === 0) {
+        return null;
+    }
+    const chunks: string[] = [];
+    for (let i = 0; i < unique.length; i += UUID_IN_CHUNK_SIZE) {
+        chunks.push(`${column} IN (${unique.slice(i, i + UUID_IN_CHUNK_SIZE).map((id) => `'${EscapeSQLString(id)}'`).join(',')})`);
+    }
+    return chunks.length === 1 ? chunks[0] : `(${chunks.join(' OR ')})`;
+}
+
+/** The `MJ: Conversations` base view, bracket-quoted; the PostgreSQL provider rewrites the quoting. */
+function conversationsViewSQL(provider: IMetadataProvider): string {
+    const entity = provider.EntityByName?.('MJ: Conversations');
+    const schema = entity?.SchemaName?.trim() || '__mj';
+    const view = entity?.BaseView?.trim() || 'vwConversations';
+    if (!/^\w+$/.test(schema) || !/^\w+$/.test(view)) {
+        throw new Error(`Unexpected schema or view name for MJ: Conversations: ${schema}.${view}`);
+    }
+    return `[${schema}].[${view}]`;
+}
+
+/**
+ * The rows of `entityName` that `user` may read, in SQL: those of the conversations they own or that are shared
+ * with them, the same rule {@link readableConversationIds} applies. Every shared ID is named.
+ */
+export async function BuildReadableConversationPredicate(provider: IMetadataProvider, user: UserInfo, entityName: string): Promise<string> {
+    if (!IsValidUUID(user.ID)) {
+        throw new Error(`Expected a user ID, got: ${user.ID}`);
+    }
+    const engine = ResourcePermissionEngine.GetProviderInstance<ResourcePermissionEngine>(provider, ResourcePermissionEngine) as ResourcePermissionEngine;
+    await engine.Config(false, user);
+    const sharedIn = chunkedUuidInClause('[ID]', engine.GetUserAvailableResources(user, CONVERSATIONS_RESOURCE_TYPE_ID).map((p) => p.ResourceRecordID));
+    const own = `[UserID] = '${EscapeSQLString(user.ID)}'`;
+    const readable = sharedIn ? `${own} OR ${sharedIn}` : own;
+    if (entityName === 'MJ: Conversations') {
+        return readable;
+    }
+    return `[ConversationID] IN (SELECT [ID] FROM ${conversationsViewSQL(provider)} WHERE ${readable})`;
+}
+
+/**
+ * True when the provider would write a view-run audit row for this stored-view run. It does that only for a run
+ * with no ExtraFilter, so a run the hook adds a predicate to keeps it with `ForceAuditLog`.
+ */
+function wouldAuditStoredViewRun(params: RunViewParams, provider: IMetadataProvider, entityName: string): boolean {
+    const hasFilter = typeof params.ExtraFilter === 'string' && params.ExtraFilter.trim().length > 0;
+    const namesView = Boolean(params.ViewID || params.ViewName || params.ViewEntity);
+    return !hasFilter && namesView && Boolean(provider.EntityByName?.(entityName)?.AuditViewRuns);
+}
+
+/**
+ * Server-side `PreRunView` data hook: scopes a run of `MJ: Conversations` or `MJ: Conversation Details` that the
+ * read check applies to in SQL, ANDing {@link BuildReadableConversationPredicate} onto its ExtraFilter. SQL paging,
+ * `count_only` and a page's `TotalRowCount` then cover exactly the rows {@link ConversationReadPostRunViewHook}
+ * lets through, so every readable row is on a page the total reaches. The caller's filter stays inside its own
+ * parentheses, and one that would not is refused.
+ */
+export const ConversationReadScopePreRunViewHook: PreRunViewHook = async (
+    params: RunViewParams,
+    contextUser: UserInfo | undefined
+): Promise<RunViewParams> => {
+    if (!contextUser || INTERNAL_SECURITY_QUERY_PARAMS.has(params)) {
+        return params;
+    }
+    const provider = serverProvider();
+    if (!provider || provider.ProviderType !== 'Database' || !(await readCheckAppliesTo(contextUser, provider))) {
+        return params;
+    }
+    let entityName: string;
+    try {
+        entityName = await resolveTargetEntityName(params, provider, contextUser);
+    } catch {
+        return params; // the PostRunView hook returns no rows for a view it cannot place
+    }
+    const callerFilter = params.ExtraFilter ?? '';
+    if (!CONVERSATION_READ_PROTECTED_ENTITIES.includes(entityName) || typeof callerFilter !== 'string') {
+        return params;
+    }
+    if (callerFilter.trim().length > 0) {
+        const check = IsBalancedSQLFragment(callerFilter, ClientClauseScreen.DialectFor(provider));
+        if (!check.IsBalanced) {
+            throw new Error(`Invalid ExtraFilter: ${check.Reason}`);
+        }
+    }
+    const predicate = await BuildReadableConversationPredicate(provider, contextUser, entityName);
+    const scoped: RunViewParams = { ...params, ExtraFilter: callerFilter.trim().length > 0 ? `(${callerFilter.trim()}) AND (${predicate})` : predicate };
+    if (wouldAuditStoredViewRun(params, provider, entityName)) {
+        scoped.ForceAuditLog = true;
+    }
+    return scoped;
+};
+
 async function filterConversations(provider: IMetadataProvider, user: UserInfo, results: RunViewResult): Promise<RunViewResult> {
     const rows = results.Results as unknown[];
     // Rows a narrow `Fields` list returned without `UserID` are checked against the stored row; one that cannot be
@@ -313,13 +413,18 @@ async function readByIdsAsSystemUser<T>(
 }
 
 /**
- * Registers {@link ConversationReadPostRunViewHook}, scoped to {@link CONVERSATION_READ_PROTECTED_ENTITIES}, and
- * {@link ConversationReadFieldsPreRunViewHook}. Safe to call more than once.
+ * Registers {@link ConversationReadPostRunViewHook}, scoped to {@link CONVERSATION_READ_PROTECTED_ENTITIES},
+ * {@link ConversationReadFieldsPreRunViewHook} and {@link ConversationReadScopePreRunViewHook}. Safe to call more
+ * than once.
  */
 export function EnsureConversationReadHookRegistered(): void {
     RegisterEntityScopedPostRunViewHook(ConversationReadPostRunViewHook, CONVERSATION_READ_PROTECTED_ENTITIES);
-    if (!GetDataHooks<PreRunViewHook>('PreRunView').includes(ConversationReadFieldsPreRunViewHook)) {
+    const preHooks = GetDataHooks<PreRunViewHook>('PreRunView');
+    if (!preHooks.includes(ConversationReadFieldsPreRunViewHook)) {
         RegisterDataHook('PreRunView', ConversationReadFieldsPreRunViewHook);
+    }
+    if (!preHooks.includes(ConversationReadScopePreRunViewHook)) {
+        RegisterDataHook('PreRunView', ConversationReadScopePreRunViewHook);
     }
 }
 
