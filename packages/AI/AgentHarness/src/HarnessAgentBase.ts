@@ -43,8 +43,11 @@ import { ISandboxProvider, SandboxHandle, SandboxWorkspaceOptions, WorkspaceKey 
 import { LocalDirectorySandboxProvider } from './sandbox/LocalDirectorySandboxProvider.js';
 import { DockerSandboxProvider } from './sandbox/DockerSandboxProvider.js';
 import { CloudSandboxProvider } from './sandbox/CloudSandboxProvider.js';
+import { SubstrateSandboxProvider } from './sandbox/SubstrateSandboxProvider.js';
+import { SUBSTRATE_SECRET_PLACEHOLDER } from './substrate/SubstrateControlClient.js';
 import {
     CloudSandboxOptions,
+    SubstrateSandboxOptions,
     HarnessAccountPoolExecutionOptions,
     HarnessActivityHeartbeatCallback,
     HarnessActivityHeartbeatInfo,
@@ -164,7 +167,9 @@ export interface HarnessAgentConfig {
         image?: string;
         workspaceScope?: HarnessWorkspaceScope;
         networkPolicy?: HarnessNetworkPolicy;
+        allowedHosts?: string[];
         cloud?: CloudSandboxOptions;
+        substrate?: SubstrateSandboxOptions;
         workspace?: SandboxWorkspaceOptions;
     };
     mcpServerUrl?: string;
@@ -440,9 +445,11 @@ export class HarnessAgentBase extends BaseAgent {
             NetworkPolicy: networkPolicy,
             Image: config.sandbox?.image,
             cloud: config.sandbox?.cloud,
+            substrate: config.sandbox?.substrate,
             workspace: config.sandbox?.workspace,
             resolvedWorkspacePath,
             resolvedAdditionalDirectories: config.sandbox?.workspace?.additionalDirectories,
+            AbortSignal: promptParams.cancellationToken,
         });
 
         const baseEnvironment = await this.resolveGrantedEnvironment(contextUser, config);
@@ -1424,6 +1431,7 @@ export class HarnessAgentBase extends BaseAgent {
         config?: HarnessAgentConfig,
     ): Promise<Record<string, string>> {
         const environment: Record<string, string> = {};
+        const isSubstrateSandbox = config?.sandbox?.provider === 'substrate';
         let hasExplicitApiKeyGrant = false;
         try {
             const rv = new RunView();
@@ -1445,6 +1453,16 @@ export class HarnessAgentBase extends BaseAgent {
                 if (!grant.EnvVariableName) {
                     // No variable name means the adapter decides how to surface it; nothing to
                     // inject generically.
+                    continue;
+                }
+                if (isSubstrateSandbox) {
+                    // Zero-credential sandbox mode: never load plaintext secret bytes into the
+                    // Substrate Actor environment. Place a non-secret placeholder that
+                    // atenet-egress replaces on the wire via MJSubstrateCredentialProvider.
+                    environment[grant.EnvVariableName] = SUBSTRATE_SECRET_PLACEHOLDER;
+                    if (IsHarnessApiKeyEnvVar(grant.EnvVariableName)) {
+                        hasExplicitApiKeyGrant = true;
+                    }
                     continue;
                 }
                 const credOutcome = await this.loadCredentialValueWithStatus(
@@ -1548,7 +1566,7 @@ export class HarnessAgentBase extends BaseAgent {
                     `(subscription; indicator=${resolvedAuthIndicator ?? 'detected'}); ` +
                     `skipping API-key fallback and stripping provider API-key env vars.`,
             );
-        } else if (Object.keys(environment).length === 0) {
+        } else if (Object.keys(environment).length === 0 && !isSubstrateSandbox) {
             this.applyVendorKeyFallback(environment);
         } else if (
             driverClass === 'AntigravityCliAdapter' ||
@@ -1565,7 +1583,9 @@ export class HarnessAgentBase extends BaseAgent {
             if (!environment.GH_TOKEN && !environment.GITHUB_TOKEN && contextUser?.ID) {
                 const delegatedToken = await this.resolveUserDelegatedGitHubToken(contextUser);
                 if (delegatedToken) {
-                    environment.GH_TOKEN = delegatedToken;
+                    environment.GH_TOKEN = isSubstrateSandbox
+                        ? SUBSTRATE_SECRET_PLACEHOLDER
+                        : delegatedToken;
                     isUserDelegatedGitHub = true;
                 }
             }
@@ -1775,12 +1795,14 @@ export class HarnessAgentBase extends BaseAgent {
                 return new CloudSandboxProvider(config.sandbox?.cloud);
             case 'docker':
                 return new DockerSandboxProvider({ defaultImage: config.sandbox?.image });
+            case 'substrate':
+                return new SubstrateSandboxProvider(config.sandbox?.substrate);
             case 'local':
             case undefined:
                 return new LocalDirectorySandboxProvider();
             default:
                 throw new Error(
-                    `Unknown sandbox.provider '${String(provider)}'. Supported providers: 'local', 'docker', 'cloud'.`,
+                    `Unknown sandbox.provider '${String(provider)}'. Supported providers: 'local', 'docker', 'cloud', 'substrate'.`,
                 );
         }
     }

@@ -25,6 +25,10 @@ export * from './sandbox/HostEnvironment.js';
 export * from './sandbox/DockerSandboxProvider.js';
 export * from './sandbox/LocalDirectorySandboxProvider.js';
 export * from './sandbox/CloudSandboxProvider.js';
+export * from './sandbox/SubstrateSandboxProvider.js';
+export * from './sandbox/SubstrateExecExecutor.js';
+export * from './substrate/SubstrateControlClient.js';
+export * from './substrate/MJSubstrateCredentialProvider.js';
 
 /**
  * Tree-shaking guard.

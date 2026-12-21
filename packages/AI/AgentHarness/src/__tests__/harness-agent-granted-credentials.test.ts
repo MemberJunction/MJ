@@ -5,7 +5,8 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RunView, type RunViewParams, type RunViewResult, type UserInfo } from '@memberjunction/core';
-import { HarnessAgentBase } from '../HarnessAgentBase';
+import { HarnessAgentBase, type HarnessAgentConfig } from '../HarnessAgentBase';
+import { SUBSTRATE_SECRET_PLACEHOLDER } from '../substrate/SubstrateControlClient.js';
 
 vi.mock('@memberjunction/core', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@memberjunction/core')>()),
@@ -90,10 +91,14 @@ function makeAgent(): HarnessAgentBase {
     return agent;
 }
 
-function resolveEnvironment(agent: HarnessAgentBase, contextUser: UserInfo): Promise<Record<string, string>> {
+function resolveEnvironment(
+    agent: HarnessAgentBase,
+    contextUser: UserInfo,
+    config?: HarnessAgentConfig,
+): Promise<Record<string, string>> {
     return (agent as unknown as {
-        resolveGrantedEnvironment(u: UserInfo): Promise<Record<string, string>>;
-    }).resolveGrantedEnvironment(contextUser);
+        resolveGrantedEnvironment(u: UserInfo, c?: HarnessAgentConfig): Promise<Record<string, string>>;
+    }).resolveGrantedEnvironment(contextUser, config);
 }
 
 describe('HarnessAgentBase granted credentials for a user who cannot read MJ: Credentials', () => {
@@ -180,5 +185,42 @@ describe('HarnessAgentBase granted credentials for a user who cannot read MJ: Cr
         expect(env.TEST_API_KEY).toBeUndefined();
         expect(Object.values(env)).not.toContain('expired-marker');
         expect(Object.values(env)).not.toContain('server-env-fallback-should-not-leak');
+    });
+
+    it('never injects plaintext secrets, vendor fallbacks, or delegated GitHub tokens when sandbox.provider is substrate', async () => {
+        vi.stubEnv('ANTHROPIC_API_KEY', 'sk-ant-host-fallback-should-not-leak');
+        vi.stubEnv('OPENAI_API_KEY', 'sk-openai-host-fallback-should-not-leak');
+        vi.stubEnv('GEMINI_API_KEY', 'gemini-host-fallback-should-not-leak');
+        vi.stubEnv('AI_VENDOR_API_KEY__ANTHROPIC', 'sk-ant-vendor-fallback-should-not-leak');
+        store.push(
+            { ID: GRANTED_ID, Name: 'Granted', Values: '{"apiKey":"granted-plaintext-secret"}', IsActive: true, ExpiresAt: null },
+            delegatedRow(USER_A, 'ghp-delegated-plaintext-secret'),
+        );
+        stubRunViewAsUiUser([{ CredentialID: GRANTED_ID, EnvVariableName: 'ANTHROPIC_API_KEY' }]);
+
+        const substrateConfig: HarnessAgentConfig = {
+            sandbox: { provider: 'substrate' },
+        };
+
+        const envWithGrants = await resolveEnvironment(makeAgent(), user(USER_A), substrateConfig);
+        expect(envWithGrants.ANTHROPIC_API_KEY).toBe(SUBSTRATE_SECRET_PLACEHOLDER);
+        expect(envWithGrants.GH_TOKEN).toBe(SUBSTRATE_SECRET_PLACEHOLDER);
+        expect(Object.values(envWithGrants)).not.toContain('granted-plaintext-secret');
+        expect(Object.values(envWithGrants)).not.toContain('ghp-delegated-plaintext-secret');
+        expect(Object.values(envWithGrants)).not.toContain('sk-ant-host-fallback-should-not-leak');
+        expect(Object.values(envWithGrants)).not.toContain('sk-ant-vendor-fallback-should-not-leak');
+
+        // Even with zero explicit grants, vendor fallback env vars must NOT leak into Substrate.
+        stubRunViewAsUiUser([]);
+        const envWithoutGrants = await resolveEnvironment(makeAgent(), user(USER_A), substrateConfig);
+        expect(envWithoutGrants.ANTHROPIC_API_KEY).toBeUndefined();
+        expect(envWithoutGrants.OPENAI_API_KEY).toBeUndefined();
+        expect(envWithoutGrants.GEMINI_API_KEY).toBeUndefined();
+        expect(envWithoutGrants.GH_TOKEN).toBe(SUBSTRATE_SECRET_PLACEHOLDER);
+        expect(Object.values(envWithoutGrants)).not.toContain('ghp-delegated-plaintext-secret');
+        expect(Object.values(envWithoutGrants)).not.toContain('sk-ant-host-fallback-should-not-leak');
+        expect(Object.values(envWithoutGrants)).not.toContain('sk-openai-host-fallback-should-not-leak');
+        expect(Object.values(envWithoutGrants)).not.toContain('gemini-host-fallback-should-not-leak');
+        expect(Object.values(envWithoutGrants)).not.toContain('sk-ant-vendor-fallback-should-not-leak');
     });
 });
