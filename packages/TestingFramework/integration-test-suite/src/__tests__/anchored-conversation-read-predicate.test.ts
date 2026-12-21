@@ -9,7 +9,9 @@ import {
     BuildCandidatePredicate,
     BuildCheckedPredicate,
     BuildConversationReadScope,
+    BuildDirectPredicate,
     BuildExactPredicate,
+    NO_ROWS_PREDICATE,
     type AnchoredScopeKind,
     type ConversationReadScope
 } from '@memberjunction/core-entities-server';
@@ -64,20 +66,21 @@ describe('anchored conversation read predicates through the database providers',
         for (const [kind, entity, callerFilter] of CASES) {
             for (const [label, predicate] of OWNERS.flatMap((owner) => {
                 const who = owner ? 'owner' : 'every owner';
-                const scope: ConversationReadScope = BuildConversationReadScope(METADATA, {
+                const scope: ConversationReadScope = BuildConversationReadScope(METADATA, kind, {
                     OwnerUserID: owner,
                     SharedConversationIds: [SHARED_ID],
                     SharedFolderIds: [FOLDER_ID],
                     ReadableEntityIds: [ENTITY_ID],
                     UnreadableEntityIds: [OWNER_ID, SHARED_ID]
                 });
-                const readable = BuildExactPredicate(METADATA, kind, scope, { Readable: READABLE_IDS, Unreadable: UNREADABLE_IDS, Complete: true });
-                const unreadable = BuildExactPredicate(METADATA, kind, scope, { Readable: UNREADABLE_IDS, Unreadable: READABLE_IDS, Complete: true });
+                const readable = BuildExactPredicate(METADATA, scope, { Readable: READABLE_IDS, Unreadable: UNREADABLE_IDS, ReadableRowCount: 2, Complete: true });
+                const unreadable = BuildExactPredicate(METADATA, scope, { Readable: UNREADABLE_IDS, Unreadable: READABLE_IDS, ReadableRowCount: 3, Complete: true });
                 return [
                     [`readable (${who})`, readable ?? ''],
                     [`readable by exclusion (${who})`, unreadable ?? ''],
-                    [`candidate (${who})`, BuildCandidatePredicate(METADATA, kind, scope)],
-                    [`checked (${who})`, BuildCheckedPredicate(METADATA, kind, scope)]
+                    [`candidate (${who})`, BuildCandidatePredicate(METADATA, scope)],
+                    [`checked (${who})`, BuildCheckedPredicate(METADATA, scope)],
+                    [`direct (${who})`, BuildDirectPredicate(METADATA, scope)]
                 ] as const;
             })) {
                 it(`${platform}: the ${label} predicate on ${entity.Name} passes ExtraFilter preparation`, () => {
@@ -89,6 +92,13 @@ describe('anchored conversation read predicates through the database providers',
                     if (platform === 'PostgreSQL') {
                         expect(prepared).not.toMatch(/\[/);
                         expect(prepared).toMatch(/"AnchorType" IS (NOT )?NULL/);
+                        if (kind === 'details') {
+                            expect(prepared).toMatch(/_mj_c\."AnchorType"/);
+                        }
+                    }
+                    if (label.startsWith('checked (owner)') || label.startsWith('candidate (owner)')) {
+                        // The folder-inheritance text survives each platform's preparation unchanged.
+                        expect(prepared).toContain(`LIKE '%"inheritFolderAccess":true%'`);
                     }
                     if (kind === 'details') {
                         expect(prepared).toMatch(viewPattern);
@@ -99,11 +109,21 @@ describe('anchored conversation read predicates through the database providers',
                     if (label.startsWith('readable')) {
                         expect(prepared).toContain(`'${READABLE_IDS[1]}'`);
                     }
-                    if (label.includes('(owner)')) {
+                    if (label.includes('(owner)') && !label.startsWith('direct')) {
                         expect(prepared).toMatch(/vwProjects/);
                     }
                 });
             }
         }
+    }
+
+    for (const [platform, create] of PROVIDERS) {
+        it(`${platform}: the predicate of a run whose check cannot finish passes ExtraFilter preparation`, () => {
+            const provider = create();
+            const prepared = provider.PrepareExtraFilterSQL(`(UserID='U1') AND (${NO_ROWS_PREDICATE})`, CONVERSATIONS);
+            expect(() => provider.AssertClauseFragmentIsSingleStatement(prepared, 'ExtraFilter')).not.toThrow();
+            expect(provider.ValidateUserProvidedSQLClause(prepared)).toBe(true);
+            expect(prepared).toContain('1 = 0');
+        });
     }
 });

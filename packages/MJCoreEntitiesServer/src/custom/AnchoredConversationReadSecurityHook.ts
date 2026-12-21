@@ -32,7 +32,9 @@ import {
     AndFilter,
     BuildCandidatePredicate,
     BuildConversationReadScope,
+    BuildDirectPredicate,
     BuildExactPredicate,
+    NO_ROWS_PREDICATE,
     GetAnchoredScopeState,
     IsInternalAnchoredQuery,
     MarkInternalAnchoredQuery,
@@ -41,6 +43,7 @@ import {
     SetAnchoredScopeState,
     type AnchoredScopeKind,
     type AnchoredScopeState,
+    type CheckedConversationScan,
     type ConversationReadScope,
     type EntityAccess,
     type ReadableConversationCheck
@@ -247,9 +250,9 @@ function entityAccess(provider: IMetadataProvider, user: UserInfo): EntityAccess
 }
 
 /** The caller's {@link ConversationReadScope}, built from the same inputs {@link readableConversationIds} uses. */
-async function readScopeFor(provider: IMetadataProvider, user: UserInfo): Promise<ConversationReadScope> {
+async function readScopeFor(provider: IMetadataProvider, user: UserInfo, kind: AnchoredScopeKind): Promise<ConversationReadScope> {
     const owned = ownerRuleAppliesTo(user);
-    return BuildConversationReadScope(provider, {
+    return BuildConversationReadScope(provider, kind, {
         OwnerUserID: owned ? user.ID : null,
         SharedConversationIds: owned ? await sharedResourceIds(provider, user, CONVERSATIONS_RESOURCE_TYPE_ID) : [],
         SharedFolderIds: owned ? await sharedResourceIds(provider, user, PROJECTS_RESOURCE_TYPE_ID) : [],
@@ -267,24 +270,33 @@ function readableConversationCheck(provider: IMetadataProvider, user: UserInfo):
 }
 
 /**
- * The exact predicate for a run the provider counts in SQL, or null when the scan of its checked
- * conversations does not finish or its result does not fit inline (logged when the scan fails).
+ * The predicate and state for a run the provider counts in SQL, from a scan of its checked
+ * conversations:
+ * - the scan finishes and fits inline: exactly the readable rows;
+ * - otherwise: the direct rows, which the caller may always read; a `count_only` run adds the
+ *   readable checked rows the scan confirmed before its cap, so its total is a lower bound;
+ * - the scan fails: no rows, and the run is reported as failed.
  */
-async function exactPredicateOrNull(
+async function countedRunScope(
     provider: IMetadataProvider,
     contextUser: UserInfo,
-    kind: AnchoredScopeKind,
     params: RunViewParams,
     scope: ConversationReadScope
-): Promise<string | null> {
-    const check = readableConversationCheck(provider, contextUser);
+): Promise<{ predicate: string; state: AnchoredScopeState }> {
+    const countOnly = params.ResultType === 'count_only';
+    let scan: CheckedConversationScan;
     try {
-        const scan = await ScanCheckedConversations(provider, contextUser, kind, PickCallerScope(params), scope, check);
-        return BuildExactPredicate(provider, kind, scope, scan);
+        const check = readableConversationCheck(provider, contextUser);
+        scan = await ScanCheckedConversations(provider, contextUser, PickCallerScope(params), scope, check, !countOnly);
     } catch (error) {
         LogError(`AnchoredConversationPreRunViewHook could not scan checked conversations: ${describeError(error)}`);
-        return null;
+        return { predicate: NO_ROWS_PREDICATE, state: { Mode: 'failed' } };
     }
+    const exact = BuildExactPredicate(provider, scope, scan);
+    if (exact !== null) {
+        return { predicate: exact, state: { Mode: 'exact' } };
+    }
+    return { predicate: BuildDirectPredicate(provider, scope), state: { Mode: 'lowerBound', CheckedRows: countOnly ? scan.ReadableRowCount : 0 } };
 }
 
 /**
@@ -310,10 +322,8 @@ function runCountsInSql(params: RunViewParams): boolean {
  *   or a page. A run that is not counted, by a caller who reads every unanchored conversation, is
  *   left as it is.
  * - A run the provider counts in SQL (`count_only`, or an OFFSET page that wants its total) also
- *   has its checked conversations scanned and checked by the read rule; when that finishes and fits
- *   inline, the run is scoped exactly to the readable rows.
- * - Otherwise its SQL total counts the same direct and checked rows its pages are cut from, so every
- *   readable row stays on a page the total reaches.
+ *   has its checked conversations scanned and checked by the read rule; see `countedRunScope`.
+ *   Its total never counts a row the caller may not read.
  *
  * The PostRunView hook filters every page's rows either way. Runs the hook passes through (see
  * `providerForGuardedRun`) are returned unchanged.
@@ -335,9 +345,12 @@ export const AnchoredConversationPreRunViewHook: PreRunViewHook = async (
         return params;
     }
     const kind = scopeKindFor(entityName);
-    const callerFilter = params.ExtraFilter ?? '';
-    if (!kind || typeof callerFilter !== 'string') {
+    if (!kind) {
         return params;
+    }
+    const callerFilter = params.ExtraFilter ?? '';
+    if (typeof callerFilter !== 'string') {
+        throw new Error('Invalid ExtraFilter: expected a string');
     }
     assertCallerFilterBalanced(callerFilter, provider);
 
@@ -345,16 +358,12 @@ export const AnchoredConversationPreRunViewHook: PreRunViewHook = async (
     if (!counted && !ownerRuleAppliesTo(contextUser)) {
         return params; // reads every unanchored conversation; the PostRunView hook filters threads
     }
-    const scope = await readScopeFor(provider, contextUser);
-    const candidates = BuildCandidatePredicate(provider, kind, scope);
+    const scope = await readScopeFor(provider, contextUser, kind);
     if (!counted) {
-        return scopedParams(params, provider, entityName, candidates, null);
+        return scopedParams(params, provider, entityName, BuildCandidatePredicate(provider, scope), null);
     }
-    const exact = await exactPredicateOrNull(provider, contextUser, kind, params, scope);
-    if (exact !== null) {
-        return scopedParams(params, provider, entityName, exact, { Mode: 'exact' });
-    }
-    return scopedParams(params, provider, entityName, candidates, { Mode: 'candidates' });
+    const { predicate, state } = await countedRunScope(provider, contextUser, params, scope);
+    return scopedParams(params, provider, entityName, predicate, state);
 };
 
 /**
@@ -373,7 +382,7 @@ export const AnchoredConversationPreRunViewHook: PreRunViewHook = async (
  * `TotalRowCount` (and `RowCount` of a `count_only` run) is the SQL count of the rows
  * {@link AnchoredConversationPreRunViewHook} scoped the run to; see {@link readableTotalRowCount}.
  *
- * A check that cannot finish returns no rows and a zero count.
+ * A check that cannot finish returns no rows, a zero count and `Success: false`.
  *
  * Never mutates `results.Results` in place (safe with frozen cache entries); returns a replacement
  * `RunViewResult` whenever rows are filtered out or the total changes.
@@ -412,7 +421,11 @@ export const AnchoredConversationPostRunViewHook: PostRunViewHook = async (
                 : kind === 'conversations'
                     ? await readableConversationRows(provider, contextUser, rows)
                     : await readableConversationDetailRows(provider, contextUser, rows);
-        const total = readableTotalRowCount(GetAnchoredScopeState(params), results, rows.length, kept.length);
+        const state = GetAnchoredScopeState(params);
+        if (state?.Mode === 'failed') {
+            return { ...results, Success: false, ErrorMessage: 'The conversation read check could not finish', Results: [], RowCount: 0, TotalRowCount: 0 };
+        }
+        const total = readableTotalRowCount(state, results, rows.length, kept.length);
         if (kept === rows && total === results.TotalRowCount) {
             return results;
         }
@@ -430,19 +443,19 @@ export const AnchoredConversationPostRunViewHook: PostRunViewHook = async (
 
 /**
  * A run's total, from how {@link AnchoredConversationPreRunViewHook} scoped it (`state`):
- * - `candidates`: the SQL total, which counts the same rows the pages are cut from;
  * - `exact`: the SQL total, less any row the check still removed from this page;
+ * - `lowerBound`: the same, plus the readable checked rows the scan confirmed;
  * - otherwise (a run the provider does not count in SQL): never above the readable rows seen
  *   (zero for an empty run).
  */
 function readableTotalRowCount(state: AnchoredScopeState | undefined, results: RunViewResult, rowCount: number, keptCount: number): number {
     const reported = results.TotalRowCount ?? results.RowCount ?? rowCount;
     const removed = rowCount - keptCount;
-    if (state?.Mode === 'candidates') {
-        return Math.max(keptCount, reported);
-    }
     if (state?.Mode === 'exact') {
         return Math.max(keptCount, reported - removed);
+    }
+    if (state?.Mode === 'lowerBound') {
+        return Math.max(keptCount, reported - removed + state.CheckedRows);
     }
     if (rowCount === 0) {
         return 0;

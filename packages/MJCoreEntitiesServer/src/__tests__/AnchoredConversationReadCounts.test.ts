@@ -95,15 +95,26 @@ function conversation(id: string, userId: string, linkedRecordId: string | null)
     };
 }
 
-/** Rewrites the SQL shapes the tests and hooks use (no subqueries) into a JS expression over `alias`. */
-function toExpression(sql: string, alias: string, sets: Set<unknown>[]): string {
+type Tables = Record<string, Row[]>;
+
+/**
+ * Rewrites the SQL shapes the tests and hooks use (no subqueries) into a JS expression over `alias`.
+ * IN lists and LIKE patterns go into `consts`, so each test is one lookup per row.
+ */
+function toExpression(sql: string, alias: string, consts: unknown[]): string {
     return sql
+        .replace(/\b\w+\.\[/g, '[') // a subquery alias: its columns are the row's own
+        .replace(/\b1 = 0\b/g, 'false')
+        .replace(/\[?(\w+)\]?\s+LIKE\s+'%([^']*)%'/gi, (_m, c: string, text: string) => {
+            consts.push(text);
+            return `String(${alias}.${c} ?? '').includes(consts[${consts.length - 1}])`;
+        })
         .replace(/\[?(\w+)\]?\s+IS\s+NOT\s+NULL/gi, (_m, c: string) => `${alias}.${c} != null`)
         .replace(/\[?(\w+)\]?\s+IS\s+NULL/gi, (_m, c: string) => `${alias}.${c} == null`)
         .replace(/\[?(\w+)\]?\s+IN\s*\(([^()]*)\)/gi, (_m, c: string, list: string) => {
             // Case-insensitive, like UUID comparison in the database.
-            sets.push(new Set(list.split(',').map((v) => v.trim().replace(/^'|'$/g, '').toUpperCase())));
-            return `sets[${sets.length - 1}].has(String(${alias}.${c}).toUpperCase())`;
+            consts.push(new Set(list.split(',').map((v) => v.trim().replace(/^'|'$/g, '').toUpperCase())));
+            return `consts[${consts.length - 1}].has(String(${alias}.${c}).toUpperCase())`;
         })
         .replace(/\[?(\w+)\]?\s*<>\s*'([^']*)'/g, (_m, c: string, v: string) => `${alias}.${c} !== '${v}'`)
         .replace(/\[?(\w+)\]?\s*=\s*'([^']*)'/g, (_m, c: string, v: string) => `${alias}.${c} === '${v}'`)
@@ -112,37 +123,37 @@ function toExpression(sql: string, alias: string, sets: Set<unknown>[]): string 
         .replace(/\bOR\b/g, '||');
 }
 
-/** `[Column] IN (SELECT [ID] FROM [__mj].[vwView] WHERE ...)`, the only subquery shape the hooks write. */
-const SUBQUERY = /\[(\w+)\] IN \(SELECT \[ID\] FROM \[__mj\]\.\[(\w+)\] WHERE /;
+/** `[Column] IN (SELECT a.[ID] FROM [__mj].[vwView] a WHERE ...)`, the only subquery shape the hooks write. */
+const SUBQUERY = /(?:\w+\.)?\[(\w+)\] IN \(SELECT (\w+)\.\[ID\] FROM \[__mj\]\.\[(\w+)\] \2 WHERE /;
 
-/** Translates `sql` over `alias`, nested subqueries included, into a JS expression over `tables`. */
-function translate(sql: string, alias: string, sets: Set<unknown>[], depth = 0): string {
-    const parts: string[] = [];
+/**
+ * Compiles `sql` over `alias` against `tables`. Each subquery is run once, over its table, into a
+ * set of IDs, so a filter costs one pass over each table it names.
+ */
+function compileExpression(sql: string, tables: Tables): (row: Row) => boolean {
+    const consts: unknown[] = [];
     let rest = sql;
-    for (let match = SUBQUERY.exec(rest); match; match = SUBQUERY.exec(rest)) {
+    for (let i = 0, match = SUBQUERY.exec(rest); match; i++, match = SUBQUERY.exec(rest)) {
+        expect(i).toBeLessThan(10);
         let open = 1;
         let end = match.index + match[0].length;
         for (; end < rest.length && open > 0; end++) {
             open += rest[end] === '(' ? 1 : rest[end] === ')' ? -1 : 0;
         }
-        const inner = rest.slice(match.index + match[0].length, end - 1);
-        const s = `s${depth}_${parts.length}`;
-        parts.push(`tables.${match[2]}.some((${s}) => ${s}.ID === ${alias}.${match[1]} && (${translate(inner, s, sets, depth + 1)}))`);
-        rest = `${rest.slice(0, match.index)}__SUB${parts.length - 1}__${rest.slice(end)}`;
+        const inner = compileExpression(rest.slice(match.index + match[0].length, end - 1), tables);
+        consts.push(new Set((tables[match[3]] ?? []).filter(inner).map((r) => String(r.ID).toUpperCase())));
+        rest = `${rest.slice(0, match.index)}__SUB${consts.length - 1}_${match[1]}__${rest.slice(end)}`;
     }
-    return toExpression(rest, alias, sets).replace(/__SUB(\d+)__/g, (_m, i: string) => parts[Number(i)]);
+    const body = toExpression(rest, 'row', consts).replace(
+        /__SUB(\d+)_(\w+)__/g,
+        (_m, i: string, c: string) => `consts[${i}].has(String(row.${c}).toUpperCase())`
+    );
+    const compiled = new Function('row', 'consts', `return ${body};`) as (row: Row, consts: unknown[]) => boolean;
+    return (row) => compiled(row, consts);
 }
 
-type Tables = Record<string, Row[]>;
-
-function compileFilter(filter: string | undefined): (row: Row, tables: Tables) => boolean {
-    if (!filter) {
-        return () => true;
-    }
-    const sets: Set<unknown>[] = [];
-    const body = translate(filter, 'row', sets);
-    const compiled = new Function('row', 'tables', 'sets', `return ${body};`) as (row: Row, tables: Tables, sets: Set<unknown>[]) => boolean;
-    return (row, tables) => compiled(row, tables, sets);
+function compileFilter(filter: string | undefined, tables: Tables): (row: Row) => boolean {
+    return filter ? compileExpression(filter, tables) : () => true;
 }
 
 interface Store {
@@ -173,11 +184,11 @@ function runQuery(store: Store, params: RunViewParams): RunViewResult {
     }
     const tables: Tables = { vwConversations: store.Conversations, vwProjects: store.Projects ?? [] };
     const table = params.EntityName === 'MJ: Conversations' ? store.Conversations : params.EntityName === 'MJ: Projects' ? tables.vwProjects : store.Details;
-    const matches = compileFilter(params.ExtraFilter as string | undefined);
+    const matches = compileFilter(params.ExtraFilter as string | undefined, tables);
     const afterKey = (params.AfterKey as CompositeKey | undefined)?.KeyValuePairs?.[0]?.Value as string | undefined;
     const descending = /\bDESC\b/i.test(String(params.OrderBy ?? ''));
     const matched = table
-        .filter((row) => matches(row, tables))
+        .filter(matches)
         .sort((a, b) => (descending ? -1 : 1) * String(a.ID).localeCompare(String(b.ID)));
     if (params.ResultType === 'count_only') {
         return { Success: true, Results: [], RowCount: matched.length, TotalRowCount: matched.length } as RunViewResult;
@@ -487,7 +498,7 @@ describe('Anchored conversation read hooks — readable sets above the inline ca
         const result = await runThroughHooks(store, params, CALLER);
         expect(result.TotalRowCount).toBe(readableCount + 1);
         const main = store.Queries.filter((q) => q.EntityName === 'MJ: Conversation Details' && q.StartRow === 0).pop();
-        expect(String(main?.ExtraFilter)).toContain(`AND NOT [ID] IN ('${A2}')`);
+        expect(String(main?.ExtraFilter)).toContain(`AND NOT _mj_c.[ID] IN ('${A2}')`);
         const own = store.Queries.filter((q) => q !== main);
         expect(own.length).toBeGreaterThan(0);
         for (const query of own) {
@@ -504,23 +515,25 @@ describe('Anchored conversation read hooks — scan cap', () => {
         ClearPostRunViewProtectedEntities();
     });
 
-    it('skips a scan that cannot finish within its pages, then totals the candidate rows its pages are cut from', async () => {
+    it('counts only checked rows it confirmed, and pages only rows the caller may always read, past the scan cap', async () => {
         const total = CONVERSATION_SCAN_PAGE_SIZE * CONVERSATION_SCAN_MAX_PAGES + 10;
-        const conversations: Row[] = [];
+        const conversations: Row[] = [conversation(N1, U1, null)];
         for (let i = 0; i < total; i++) {
-            conversations.push(conversation(uuid('7', i), U2, READABLE_RECORD));
+            // Every other thread is on a record the caller cannot read.
+            conversations.push(conversation(uuid('7', i), U2, i % 2 === 0 ? READABLE_RECORD : HIDDEN_RECORD));
         }
         const store: Store = { Conversations: conversations, Details: [], ReadableRecords: new Set([READABLE_RECORD]), Queries: [] };
         installStore(store);
 
         const count = await runThroughHooks(store, { EntityName: 'MJ: Conversations', ResultType: 'count_only' }, CALLER);
         const pages = store.Queries.filter((q) => q.EntityName === 'MJ: Conversations' && q.MaxRows === CONVERSATION_SCAN_PAGE_SIZE);
-        expect(pages).toHaveLength(0);
-        expect(count.TotalRowCount).toBe(total);
+        expect(pages).toHaveLength(CONVERSATION_SCAN_MAX_PAGES);
+        // N1, plus the readable half of the scanned threads: never more than the caller may read.
+        expect(count.TotalRowCount).toBe(1 + (CONVERSATION_SCAN_PAGE_SIZE * CONVERSATION_SCAN_MAX_PAGES) / 2);
 
-        const last = await runThroughHooks(store, { EntityName: 'MJ: Conversations', StartRow: total - 5, MaxRows: 100 }, CALLER);
-        expect(last.TotalRowCount).toBe(total);
-        expect(last.Results).toHaveLength(5);
+        const page = await runThroughHooks(store, { EntityName: 'MJ: Conversations', StartRow: 0, MaxRows: 100 }, CALLER);
+        expect(page.Results).toEqual([expect.objectContaining({ ID: N1 })]);
+        expect(page.TotalRowCount).toBe(1);
     });
 });
 
@@ -651,28 +664,55 @@ describe('Conversation read hooks — page through every readable conversation',
         const scanned = fixture.Store.Queries.filter((q) => q.OrderBy === 'ID ASC' && q.SkipTotalRowCount);
         expect(scanned).toHaveLength(1);
         const [page] = scanned.map((q) => runQuery({ ...fixture.Store, Queries: [] }, { ...q }));
-        // The messages of the three threads (1 + 2 + 2) and of the three conversations in readable folders.
-        expect((page.Results as Row[]).length).toBe(1 + 2 + 2 + 1 + 1 + 1);
+        // The messages of the three threads (1 + 2 + 2) and of the two inheriting conversations in readable folders.
+        expect((page.Results as Row[]).length).toBe(1 + 2 + 2 + 1 + 1);
     });
 
-    for (const orderBy of ['ID ASC', 'ID DESC']) {
-        it(`keeps every readable row on a page the total reaches when a run cannot be scoped exactly (${orderBy})`, async () => {
-            const fixture = walkFixture(3000);
-            fixture.Store.Fails = (q) => q.OrderBy === 'ID ASC' && q.SkipTotalRowCount === true;
-            installStore(fixture.Store);
-            vi.spyOn(console, 'error').mockImplementation(() => undefined);
-
-            for (const [entityName, readable] of [
-                ['MJ: Conversations', fixture.ReadableConversations],
-                ['MJ: Conversation Details', fixture.ReadableDetails]
-            ] as const) {
-                const walk = await walkPages(fixture.Store, entityName, orderBy, CALLER);
-                expect(walk.Count).toBeGreaterThanOrEqual(readable.size);
-                expect(new Set(walk.Totals)).toEqual(new Set([walk.Count]));
-                expect(walk.Seen.sort()).toEqual([...readable].sort());
+    it('reports a counted run as failed, with no rows and a zero count, when its scan fails', async () => {
+        const fixture = walkFixture(50);
+        fixture.Store.Fails = (q) => q.OrderBy === 'ID ASC' && q.SkipTotalRowCount === true;
+        installStore(fixture.Store);
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        for (const entityName of ['MJ: Conversations', 'MJ: Conversation Details']) {
+            const count = await runThroughHooks(fixture.Store, { EntityName: entityName, ResultType: 'count_only' }, CALLER);
+            const page = await runThroughHooks(fixture.Store, { EntityName: entityName, StartRow: 0, MaxRows: 100 }, CALLER);
+            for (const result of [count, page]) {
+                expect(result.Success).toBe(false);
+                expect(result.Results).toEqual([]);
+                expect(result.RowCount).toBe(0);
+                expect(result.TotalRowCount).toBe(0);
             }
-        });
-    }
+        }
+    });
+
+    it('reports a counted run as failed when its first count fails', async () => {
+        const fixture = walkFixture(5);
+        // The scan's count is the first count the store runs; the caller's own count comes after it.
+        let counts = 0;
+        fixture.Store.Fails = (q) => q.ResultType === 'count_only' && ++counts === 1;
+        installStore(fixture.Store);
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const result = await runThroughHooks(fixture.Store, { EntityName: 'MJ: Conversations', ResultType: 'count_only' }, CALLER);
+        expect(result.Success).toBe(false);
+        expect(result.TotalRowCount).toBe(0);
+    });
+
+    it('leaves conversations that do not inherit their folder out of the rows it checks', async () => {
+        const fixture = walkFixture(5);
+        installStore(fixture.Store);
+        await runThroughHooks(fixture.Store, { EntityName: 'MJ: Conversations', ResultType: 'count_only' }, CALLER);
+        const scan = fixture.Store.Queries.find((q) => q.OrderBy === 'ID ASC' && q.SkipTotalRowCount);
+        const page = runQuery({ ...fixture.Store, Queries: [] }, { ...scan! });
+        const ids = (page.Results as Row[]).map((r) => String(r.ID));
+        expect(ids).not.toContain(uuid('D', 5));
+        expect(ids).toContain(uuid('D', 3));
+    });
+
+    it('refuses an ExtraFilter that is not text', async () => {
+        await expect(
+            AnchoredConversationPreRunViewHook({ EntityName: 'MJ: Conversations', ExtraFilter: 42 as unknown as string }, CALLER)
+        ).rejects.toThrow(/ExtraFilter/);
+    });
 
     it('keeps a caller filter with a top-level OR inside its parentheses', async () => {
         const fixture = walkFixture(50);

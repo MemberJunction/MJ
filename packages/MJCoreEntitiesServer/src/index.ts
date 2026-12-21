@@ -50,10 +50,12 @@ export {
     BuildCandidatePredicate,
     BuildCheckedPredicate,
     BuildConversationReadScope,
+    BuildDirectPredicate,
     BuildExactPredicate,
     CONVERSATION_SCAN_MAX_PAGES,
     CONVERSATION_SCAN_PAGE_SIZE,
-    MAX_INLINE_CONVERSATION_IDS
+    MAX_INLINE_CONVERSATION_IDS,
+    NO_ROWS_PREDICATE
 } from './custom/AnchoredConversationReadScope';
 export type { AnchoredScopeKind, ConversationReadScope } from './custom/AnchoredConversationReadScope';
 export * from './custom/MJProjectEntityServer.server';
