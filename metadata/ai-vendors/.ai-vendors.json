@@ -565,7 +565,7 @@
   {
     "fields": {
       "Name": "Subquadratic",
-      "Description": "Subquadratic develops SubQ Snap (subq-snap-preview), a multimodal decision model announced on October 12, 2026 and in public preview, and serves it through its SubQ Decisions API at POST https://api.subq.ai/v1/systemone, authenticated with a SubQ API key (created at console.subq.ai) sent as a bearer token. That API is the model's only host. MJ reaches it through the SubQDecision driver.",
+      "Description": "Subquadratic develops long-context reasoning LLMs (SubQ Savant 1.5, served via its OpenAI-compatible API at https://api.subq.ai/v1 through the SubQLLM driver) and the SubQ Snap multimodal decision model (subq-snap-preview, served via POST https://api.subq.ai/v1/systemone through the SubQDecision driver), authenticated with a SubQ API key (created at console.subq.ai) sent as a bearer token.",
       "CredentialTypeID": "@lookup:MJ: Credential Types.Name=API Key"
     },
     "primaryKey": {
