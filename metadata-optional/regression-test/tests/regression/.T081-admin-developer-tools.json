@@ -34,8 +34,7 @@
       "scoringWeights": {
         "goal-completion": 0.7,
         "url-match": 0.3
-      },
-      "ReplayScript": "@file:regression/scripts/t081-admin-developer-tools.json"
+      }
     },
     "Status": "Active",
     "Tags": "P2,regression,admin",

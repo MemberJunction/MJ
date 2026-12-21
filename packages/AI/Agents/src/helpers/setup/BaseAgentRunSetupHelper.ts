@@ -1,3 +1,4 @@
+import type { AgentRunLifecycleOutcome } from '../base-agent-types';
 /**
  * @fileoverview Abstract pluggable base seam for `BaseAgent` run lifecycle setup,
  * 3-phase initialization pipeline (`ExecuteRun`), data preloading, checkpoint restore,
@@ -45,11 +46,11 @@ export class BaseAgentRunSetupHelper {
         throw new Error('BaseAgentRunSetupHelper.ReleasePerRunDataCache must be implemented by a registered subclass.');
     }
 
-    public FinalizeRun(_ctx: AgentRunContext, _outcome: 'success' | 'failure' | 'cancelled'): Promise<void> {
+    public FinalizeRun(_ctx: AgentRunContext, _outcome: AgentRunLifecycleOutcome): Promise<void> {
         throw new Error('BaseAgentRunSetupHelper.FinalizeRun must be implemented by a registered subclass.');
     }
 
-    public DeriveRunOutcome(_ctx: AgentRunContext): 'success' | 'failure' | 'cancelled' {
+    public DeriveRunOutcome(_ctx: AgentRunContext): AgentRunLifecycleOutcome {
         throw new Error('BaseAgentRunSetupHelper.DeriveRunOutcome must be implemented by a registered subclass.');
     }
 
