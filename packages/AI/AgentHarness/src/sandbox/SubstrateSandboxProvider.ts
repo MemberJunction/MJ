@@ -49,6 +49,7 @@ export interface SubstrateActorBinding {
     LastResumeMs?: number;
     LastCheckpointTag?: string;
     LastCheckpointRevision?: number;
+    LastCheckpointGeneration?: number;
     LastCheckpointError?: string;
     PendingCleanupError?: string;
 }
@@ -68,6 +69,10 @@ export interface SubstratePendingCleanup {
     Atespace: string;
     ActorName: string;
     AteApiAddress: string;
+    /** Acquisition generation that created/owned this actor incarnation; reconciliation aborts if generation advanced. */
+    Generation: number;
+    /** Unique lease/incarnation token identifying the exact acquisition that failed cleanup. */
+    IncarnationId: string;
     LastError: string;
     FailedAt: string;
     SourceTagAtespace?: string;
@@ -84,12 +89,14 @@ interface PendingLeaseWaiter {
 interface ScheduledIdleTimer {
     Timer: ReturnType<typeof setTimeout>;
     Generation: number;
+    OwnerId?: string;
 }
 
 interface ParsedCleanupToken {
     atespace: string;
     actorName: string;
     ateApiAddress: string;
+    ateRouterAddress?: string;
     actorTemplateName?: string;
     actorTemplateAtespace?: string;
     leaseId?: string;
@@ -105,15 +112,16 @@ interface ParsedCleanupToken {
 /**
  * In-process registry mapping Substrate Actors to active MJ Agent Runs and coordinating
  * exclusive workspace leases, generation-fenced idle-suspend timers, monotonic checkpoint
- * revisions, live-fork tag references, and failed-cleanup reconciliation across all
- * `SubstrateSandboxProvider` instances sharing the registry.
+ * revisions, live-fork tag references, and generation-fenced failed-cleanup reconciliation
+ * across all `SubstrateSandboxProvider` instances sharing the registry.
  *
  * Uses MJ's standard {@link BaseSingleton} (`GetGlobalObjectStore()`) so bundler module
- * duplication never splits actor bindings or lease coordination.
+ * duplication never splits actor bindings, tag references, or lease coordination.
  *
  * **Scope note:** Coordination is strictly in-process across providers sharing the same registry
- * instance. Multi-host deployments addressing the same durable actor must configure external
- * distributed locking or scope actors per host/run.
+ * instance. Multi-host deployments addressing the same durable actor or sharing tag reclamation
+ * across processes must configure external distributed locking/tag-reference coordination or
+ * isolate actors per host/run.
  */
 export class SubstrateActorRegistry extends BaseSingleton<SubstrateActorRegistry> {
     private readonly bindings = new Map<string, SubstrateActorBinding>();
@@ -154,7 +162,11 @@ export class SubstrateActorRegistry extends BaseSingleton<SubstrateActorRegistry
         patch?: Partial<
             Pick<
                 SubstrateActorBinding,
-                'LastCheckpointTag' | 'LastCheckpointRevision' | 'LastCheckpointError' | 'PendingCleanupError'
+                | 'LastCheckpointTag'
+                | 'LastCheckpointRevision'
+                | 'LastCheckpointGeneration'
+                | 'LastCheckpointError'
+                | 'PendingCleanupError'
             >
         >,
     ): void {
@@ -173,10 +185,6 @@ export class SubstrateActorRegistry extends BaseSingleton<SubstrateActorRegistry
         }
     }
 
-    /**
-     * Allocates the next monotonic hibernation checkpoint revision for `(atespace, actorName)`
-     * shared across all `SubstrateSandboxProvider` instances using this registry.
-     */
     public NextCheckpointRevision(atespace: string, actorName: string, minPriorRevision = 0): number {
         const key = this.keyOf(atespace, actorName);
         const bindingRev = this.bindings.get(key)?.LastCheckpointRevision ?? 0;
@@ -186,7 +194,6 @@ export class SubstrateActorRegistry extends BaseSingleton<SubstrateActorRegistry
         return next;
     }
 
-    /** Seeds the tracked checkpoint revision when resuming an inherited checkpoint across restarts. */
     public SeedCheckpointRevision(atespace: string, actorName: string, revision: number): void {
         if (!Number.isFinite(revision) || revision <= 0) {
             return;
@@ -292,7 +299,7 @@ export class SubstrateActorRegistry extends BaseSingleton<SubstrateActorRegistry
             );
         }
         if (signal?.aborted) {
-            throw new Error(`Workspace lease acquisition aborted for ${atespace}/${actorName}.`);
+            throw new Error(`Substrate workspace acquisition cancelled while queued for ${atespace}/${actorName}.`);
         }
         return new Promise<SubstrateWorkspaceLease>((resolve, reject) => {
             const waiter: PendingLeaseWaiter = { RunId: runId, Resolve: resolve, Reject: reject };
@@ -311,7 +318,7 @@ export class SubstrateActorRegistry extends BaseSingleton<SubstrateActorRegistry
                             }
                         }
                     }
-                    reject(new Error(`Workspace lease acquisition aborted for ${atespace}/${actorName}.`));
+                    reject(new Error(`Substrate workspace acquisition cancelled while queued for ${atespace}/${actorName}.`));
                 };
                 signal.addEventListener('abort', onAbort, { once: true });
                 waiter.CleanupAbort = () => signal.removeEventListener('abort', onAbort);
@@ -364,6 +371,7 @@ export class SubstrateActorRegistry extends BaseSingleton<SubstrateActorRegistry
         delayMs: number,
         expectedGeneration: number,
         callback: (maintenanceLease: SubstrateWorkspaceLease) => Promise<void>,
+        ownerId?: string,
     ): void {
         const key = this.keyOf(atespace, actorName);
         this.CancelIdleTimer(atespace, actorName);
@@ -384,7 +392,7 @@ export class SubstrateActorRegistry extends BaseSingleton<SubstrateActorRegistry
         if (typeof timer.unref === 'function') {
             timer.unref();
         }
-        this.idleTimers.set(key, { Timer: timer, Generation: expectedGeneration });
+        this.idleTimers.set(key, { Timer: timer, Generation: expectedGeneration, OwnerId: ownerId });
     }
 
     public CancelIdleTimer(atespace: string, actorName: string): void {
@@ -401,6 +409,16 @@ export class SubstrateActorRegistry extends BaseSingleton<SubstrateActorRegistry
             clearTimeout(entry.Timer);
         }
         this.idleTimers.clear();
+    }
+
+    /** Cancels only idle timers scheduled by the specified provider instance `ownerId`. */
+    public CancelIdleTimersForOwner(ownerId: string): void {
+        for (const [key, entry] of Array.from(this.idleTimers.entries())) {
+            if (entry.OwnerId === ownerId) {
+                clearTimeout(entry.Timer);
+                this.idleTimers.delete(key);
+            }
+        }
     }
 
     public Clear(): void {
@@ -441,25 +459,35 @@ export class SubstrateActorRegistry extends BaseSingleton<SubstrateActorRegistry
 
 /**
  * Deterministic DNS-1123 actor naming from an MJ {@link WorkspaceKey}.
- * Preserves uniqueness across truncated or symbol-sanitized inputs via an 8-hex SHA-256 suffix.
+ * Hashes the complete structured workspace tuple `[Scope, AgentId, UserId, RunId]` so
+ * hyphen-boundary pairs like `(a-b, c)` vs `(a, b-c)` and truncated-vs-literal IDs never collide.
  */
 export function BuildSubstrateActorName(key: WorkspaceKey): string {
+    const structuredIdentity = JSON.stringify([
+        key.Scope,
+        key.Scope === 'run' ? null : key.AgentId,
+        key.Scope === 'agent-user' ? (key.UserId ?? 'anon') : null,
+        key.Scope === 'run' ? key.RunId : null,
+    ]);
+    const digest = shortStableHash(structuredIdentity);
+
     switch (key.Scope) {
         case 'run':
-            return finalizeDnsLabel(`run-${normalizeSegment(key.RunId, 50)}`);
+            return finalizeDnsLabel(`run-${sanitizeSlug(key.RunId, 49)}-${digest}`);
         case 'agent':
-            return finalizeDnsLabel(`agent-${normalizeSegment(key.AgentId, 50)}`);
+            return finalizeDnsLabel(`agent-${sanitizeSlug(key.AgentId, 47)}-${digest}`);
         case 'agent-user':
             return finalizeDnsLabel(
-                `au-${normalizeSegment(key.AgentId, 24)}-${normalizeSegment(key.UserId ?? 'anon', 24)}`,
+                `au-${sanitizeSlug(key.AgentId, 20)}-${sanitizeSlug(key.UserId ?? 'anon', 20)}-${digest}`,
             );
     }
 }
 
 /** Builds a unique, collision-resistant DNS-1123 actor name for a copy-on-write forked branch workspace. */
 export function BuildForkedSubstrateActorName(key: WorkspaceKey): string {
+    const digest = shortStableHash(JSON.stringify(['fork', key.Scope, key.AgentId, key.UserId ?? null, key.RunId]));
     return finalizeDnsLabel(
-        `fork-${normalizeSegment(key.RunId, 28)}-${normalizeSegment(key.AgentId, 24)}`,
+        `fork-${sanitizeSlug(key.RunId, 24)}-${sanitizeSlug(key.AgentId, 20)}-${digest}`,
     );
 }
 
@@ -470,6 +498,16 @@ function buildStepCheckpointTagName(runId: string, stepId: string): string {
 
 function shortStableHash(raw: string): string {
     return createHash('sha256').update(raw).digest('hex').slice(0, 8);
+}
+
+function sanitizeSlug(raw: string, maxLen: number): string {
+    const cleaned = raw
+        .toLowerCase()
+        .replace(/[^a-z0-9-]/g, '-')
+        .replace(/-+/g, '-')
+        .replace(/^-+|-+$/g, '');
+    const sliced = cleaned.slice(0, maxLen).replace(/-+$/g, '');
+    return sliced.length > 0 ? sliced : 'id';
 }
 
 function normalizeSegment(raw: string, maxLen: number): string {
@@ -495,6 +533,11 @@ function finalizeDnsLabel(label: string): string {
 
 function isActorRunningState(state: SubstrateActorState | undefined): boolean {
     return state === 'ACTOR_STATE_RUNNING' || state === 'RUNNING';
+}
+
+function isAlreadyExistsTagError(error: unknown): boolean {
+    const msg = error instanceof Error ? error.message : String(error);
+    return /409|already exists/i.test(msg);
 }
 
 /** Constructor options for {@link SubstrateSandboxProvider}. */
@@ -523,6 +566,7 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
     private readonly controlClientOverride?: ISubstrateControlClient;
     private readonly executorFactory?: (atespace: string, actorName: string, routerUrl: string) => SandboxExecutor;
     private readonly actorRegistry: SubstrateActorRegistry;
+    private readonly providerInstanceId = randomUUID();
 
     public constructor(options?: SubstrateSandboxProviderOptions | SubstrateSandboxOptions) {
         if (options && ('defaults' in options || 'controlClient' in options || 'executorFactory' in options || 'actorRegistry' in options)) {
@@ -537,9 +581,9 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
         }
     }
 
-    /** Cancels all pending warm-idle suspend timers managed on the shared registry. */
+    /** Cancels pending warm-idle suspend timers scheduled by this provider instance without disturbing sibling providers. */
     public Dispose(): void {
-        this.actorRegistry.CancelAllIdleTimers();
+        this.actorRegistry.CancelIdleTimersForOwner(this.providerInstanceId);
     }
 
     /** Returns any ephemeral/fork actors whose remote `DeleteActor` previously failed and awaits retry. */
@@ -547,11 +591,31 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
         return this.actorRegistry.GetPendingCleanups();
     }
 
-    /** Retries remote deletion for all pending failed ephemeral/fork cleanups. */
+    /**
+     * Retries remote deletion for pending failed cleanups whose actor incarnation has NOT been
+     * reacquired. Coordinates via a generation-fenced maintenance lease so stale compensation
+     * records can NEVER delete a recovered or actively leased workspace.
+     */
     public async ReconcilePendingCleanups(): Promise<{ Reconciled: number; Remaining: number }> {
         const pending = this.actorRegistry.GetPendingCleanups();
         let reconciled = 0;
         for (const item of pending) {
+            const currentGeneration = this.actorRegistry.GetGeneration(item.Atespace, item.ActorName);
+            if (currentGeneration > item.Generation) {
+                this.actorRegistry.ClearPendingCleanup(item.Atespace, item.ActorName);
+                continue;
+            }
+            const maintLease = this.actorRegistry.TryAcquireMaintenanceLease(
+                item.Atespace,
+                item.ActorName,
+                item.Generation,
+            );
+            if (!maintLease) {
+                if (this.actorRegistry.GetGeneration(item.Atespace, item.ActorName) > item.Generation) {
+                    this.actorRegistry.ClearPendingCleanup(item.Atespace, item.ActorName);
+                }
+                continue;
+            }
             try {
                 const client = this.getControlClient(item.AteApiAddress);
                 await client.DeleteActor(item.Atespace, item.ActorName);
@@ -568,9 +632,12 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                 const detail = error instanceof Error ? error.message : String(error);
                 this.actorRegistry.RecordPendingCleanup({
                     ...item,
+                    Generation: maintLease.Generation,
                     LastError: detail,
                     FailedAt: new Date().toISOString(),
                 });
+            } finally {
+                this.actorRegistry.ReleaseLease(item.Atespace, item.ActorName, maintLease.LeaseId);
             }
         }
         return { Reconciled: reconciled, Remaining: this.actorRegistry.GetPendingCleanups().length };
@@ -578,14 +645,18 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
 
     /**
      * Reclaims a snapshot tag via `Control.DeleteTag` ONLY when no live (or pending-cleanup) fork
-     * still references it. Returns `true` if deleted, `false` if skipped.
+     * still references it in this registry (or the global singleton registry). Returns `true` if
+     * deleted, `false` if skipped.
      */
     public async ReclaimTag(
         atespace: string,
         tagName: string,
         ateApiAddress?: string,
     ): Promise<boolean> {
-        if (this.actorRegistry.HasActiveTagReferences(atespace, tagName)) {
+        if (
+            this.actorRegistry.HasActiveTagReferences(atespace, tagName) ||
+            SubstrateActorRegistry.Instance.HasActiveTagReferences(atespace, tagName)
+        ) {
             return false;
         }
         const merged = this.mergeOptions();
@@ -598,16 +669,21 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
     }
 
     /**
-     * Reclaims an abandoned paused workspace by deleting its actor and reclaiming its hibernation
-     * tag when no live forks reference it.
+     * Reclaims an abandoned paused workspace safely:
+     * - Verifies actor lifetime (`OriginalEphemeral`), current registry binding, and checkpoint
+     *   generation BEFORE deleting any actor.
+     * - If the actor is durable (`OriginalEphemeral === false`) OR has subsequently advanced past
+     *   `checkpoint.TagName` / `checkpoint.Generation`, deletes **ONLY the obsolete tag** and
+     *   preserves the live/newer workspace actor untouched.
      */
     public async ReclaimAbandonedCheckpoint(
         checkpoint: SandboxCheckpointResult,
         ateApiAddress?: string,
-    ): Promise<void> {
+    ): Promise<{ ActorDeleted: boolean; TagDeleted: boolean }> {
         const merged = this.mergeOptions();
         const effectiveApi = ateApiAddress ?? merged.ateApiAddress;
         const client = this.getControlClient(effectiveApi);
+        const currentGenBefore = this.actorRegistry.GetGeneration(checkpoint.Atespace, checkpoint.ActorName);
         const lease = await this.actorRegistry.AcquireLease(
             checkpoint.Atespace,
             checkpoint.ActorName,
@@ -615,9 +691,23 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
             'fail',
         );
         try {
-            await client.DeleteActor(checkpoint.Atespace, checkpoint.ActorName);
-            this.actorRegistry.Delete(checkpoint.Atespace, checkpoint.ActorName);
-            await this.ReclaimTag(checkpoint.Atespace, checkpoint.TagName, effectiveApi);
+            const binding = this.actorRegistry.Lookup(checkpoint.Atespace, checkpoint.ActorName);
+            const isConfirmedEphemeral = checkpoint.OriginalEphemeral === true;
+            const generationMatches =
+                checkpoint.Generation === undefined || currentGenBefore === checkpoint.Generation;
+            const stillAtExactCheckpoint =
+                binding?.Status === 'Suspended' &&
+                binding.LastCheckpointTag === checkpoint.TagName &&
+                generationMatches;
+
+            let actorDeleted = false;
+            if (isConfirmedEphemeral && stillAtExactCheckpoint) {
+                await client.DeleteActor(checkpoint.Atespace, checkpoint.ActorName);
+                this.actorRegistry.Delete(checkpoint.Atespace, checkpoint.ActorName);
+                actorDeleted = true;
+            }
+            const tagDeleted = await this.ReclaimTag(checkpoint.Atespace, checkpoint.TagName, effectiveApi);
+            return { ActorDeleted: actorDeleted, TagDeleted: tagDeleted };
         } finally {
             this.actorRegistry.ReleaseLease(checkpoint.Atespace, checkpoint.ActorName, lease.LeaseId);
         }
@@ -646,7 +736,17 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
             ? BuildForkedSubstrateActorName(key)
             : resumeCheckpoint?.ActorName ?? BuildSubstrateActorName(key);
         const concurrencyMode: 'queue' | 'fail' = concurrency === 'fail' ? 'fail' : 'queue';
-        const lease = await this.actorRegistry.AcquireLease(atespace, actorName, key.RunId, concurrencyMode);
+
+        // Snapshot generation & binding BEFORE AcquireLease bumps generation so resume verification
+        // compares against the exact pre-wake generation.
+        const preAcquireGeneration = this.actorRegistry.GetGeneration(atespace, actorName);
+        const lease = await this.actorRegistry.AcquireLease(
+            atespace,
+            actorName,
+            key.RunId,
+            concurrencyMode,
+            config.AbortSignal,
+        );
 
         const client = this.getControlClient(merged.ateApiAddress);
         const startMs = Date.now();
@@ -660,19 +760,9 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
             : resumeCheckpoint?.TagName ?? config.SourceSnapshotTag;
 
         try {
+            const priorBinding = this.actorRegistry.Lookup(atespace, actorName);
             if (resumeCheckpoint) {
                 this.actorRegistry.SeedCheckpointRevision(atespace, actorName, resumeCheckpoint.Revision);
-                const priorBinding = this.actorRegistry.Lookup(atespace, actorName);
-                if (
-                    priorBinding?.LastCheckpointTag &&
-                    priorBinding.LastCheckpointTag !== resumeCheckpoint.TagName
-                ) {
-                    throw new Error(
-                        `Substrate checkpoint divergence for ${atespace}/${actorName}: ` +
-                            `expected checkpoint tag '${resumeCheckpoint.TagName}', but workspace was modified ` +
-                            `to '${priorBinding.LastCheckpointTag}' by run '${priorBinding.RunId}'.`,
-                    );
-                }
             }
 
             if (isFork) {
@@ -737,10 +827,22 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                 } else {
                     if (resumeCheckpoint) {
                         const remoteState = existing.status?.state ?? existing.state;
-                        if (isActorRunningState(remoteState)) {
+                        const generationVerified =
+                            resumeCheckpoint.Generation === undefined ||
+                            preAcquireGeneration === resumeCheckpoint.Generation;
+                        const verifiedAtExactCheckpoint =
+                            !isActorRunningState(remoteState) &&
+                            priorBinding?.Status === 'Suspended' &&
+                            priorBinding.LastCheckpointTag === resumeCheckpoint.TagName &&
+                            generationVerified;
+
+                        if (!verifiedAtExactCheckpoint) {
                             throw new Error(
                                 `Substrate checkpoint divergence for ${atespace}/${actorName}: ` +
-                                    `expected suspended checkpoint '${resumeCheckpoint.TagName}', but remote actor is currently RUNNING.`,
+                                    `cannot verify existing remote actor matches recorded checkpoint tag '${resumeCheckpoint.TagName}' ` +
+                                    `(remoteState=${String(remoteState ?? 'unknown')}, ` +
+                                    `localStatus=${String(priorBinding?.Status ?? 'untracked')}, ` +
+                                    `localTag=${String(priorBinding?.LastCheckpointTag ?? 'none')}).`,
                             );
                         }
                     }
@@ -771,7 +873,12 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                       defaultWorkingDirectory: SUBSTRATE_WORKSPACE_PATH,
                   });
 
+            // Retire any obsolete failed-cleanup record now that this actor incarnation is healthy.
+            this.actorRegistry.ClearPendingCleanup(atespace, actorName);
+
             // Publish binding ONLY after all provisioning steps (including executor creation) succeed.
+            // Note: clear LastCheckpointTag on active running workspaces so any subsequent untagged
+            // suspension is never mistaken for an older checkpoint tag!
             this.actorRegistry.Register({
                 Atespace: atespace,
                 ActorName: actorName,
@@ -782,8 +889,9 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                 ProvisionedAt: new Date().toISOString(),
                 LastColdStartMs: coldStartMs,
                 LastResumeMs: resumeMs,
-                LastCheckpointTag: resumeCheckpoint?.TagName,
-                LastCheckpointRevision: resumeCheckpoint?.Revision,
+                LastCheckpointTag: undefined,
+                LastCheckpointRevision: resumeCheckpoint?.Revision ?? priorBinding?.LastCheckpointRevision,
+                LastCheckpointGeneration: undefined,
             });
 
             LogStatus(
@@ -791,10 +899,18 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                     `resume=${Boolean(resumeCheckpoint)}, coldMs=${coldStartMs ?? 0}, resumeMs=${resumeMs})`,
             );
 
+            // Preserve original durable actor lifetime even if a continuation run changes WorkspaceKey.Scope.
+            const effectiveEphemeral = isFork
+                ? true
+                : resumeCheckpoint?.OriginalEphemeral !== undefined
+                  ? resumeCheckpoint.OriginalEphemeral
+                  : key.Scope === 'run';
+
             const cleanupToken: ParsedCleanupToken = {
                 atespace,
                 actorName,
                 ateApiAddress: merged.ateApiAddress,
+                ateRouterAddress: merged.ateRouterAddress,
                 actorTemplateName: merged.actorTemplateName,
                 actorTemplateAtespace,
                 leaseId: lease.LeaseId,
@@ -814,7 +930,7 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                 Provider: 'substrate',
                 WorkspacePath: SUBSTRATE_WORKSPACE_PATH,
                 Key: key,
-                Ephemeral: isFork || key.Scope === 'run',
+                Ephemeral: effectiveEphemeral,
                 CleanupToken: JSON.stringify(cleanupToken),
                 Executor: executor,
             };
@@ -832,6 +948,8 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                         Atespace: atespace,
                         ActorName: actorName,
                         AteApiAddress: merged.ateApiAddress,
+                        Generation: lease.Generation,
+                        IncarnationId: lease.LeaseId,
                         LastError: detail,
                         FailedAt: new Date().toISOString(),
                         ...(tagRefAdded && sourceTagName
@@ -852,7 +970,8 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
 
     /**
      * Suspends the actor and creates a globally unique, monotonic hibernation snapshot tag,
-     * updating the registry to `Suspended` with `LastCheckpointTag` ONLY after confirmed `CreateTag`.
+     * stamping exact generation and original lifetime metadata, and reclaiming any superseded
+     * earlier hibernation tag when unreferenced.
      */
     public async CreateHibernationCheckpoint(handle: SandboxHandle): Promise<SandboxCheckpointResult> {
         const meta = this.parseCleanupToken(handle);
@@ -865,6 +984,10 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
         const client = this.getControlClient(meta.ateApiAddress);
         const runId = meta.runId ?? handle.Key.RunId;
         const revision = this.actorRegistry.NextCheckpointRevision(meta.atespace, meta.actorName);
+        const currentGeneration = this.actorRegistry.GetGeneration(meta.atespace, meta.actorName);
+        const supersededTag =
+            meta.consumedCheckpointTag ?? this.actorRegistry.Lookup(meta.atespace, meta.actorName)?.LastCheckpointTag;
+        const supersededAtespace = meta.consumedCheckpointAtespace ?? meta.atespace;
         const runSegment = normalizeSegment(runId, 28);
         const uniqueToken = randomUUID().replace(/-/g, '').slice(0, 8);
         const tagName = finalizeDnsLabel(`await-${runSegment}-v${revision}-${uniqueToken}`);
@@ -882,12 +1005,30 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                 TagName: tagName,
                 Revision: revision,
                 CreatedAt: new Date().toISOString(),
+                Generation: currentGeneration,
+                OriginalEphemeral: handle.Ephemeral,
+                OriginalScope: handle.Key.Scope,
             };
             this.actorRegistry.UpdateStatus(meta.atespace, meta.actorName, 'Suspended', {
                 LastCheckpointTag: tagName,
                 LastCheckpointRevision: revision,
+                LastCheckpointGeneration: currentGeneration,
                 LastCheckpointError: undefined,
             });
+
+            // Reclaim superseded hibernation tag (e.g., from an earlier pause on the same workspace)
+            // when no active forks reference it so consecutive pauses never leak obsolete tags.
+            if (supersededTag && supersededTag !== tagName) {
+                try {
+                    await this.ReclaimTag(supersededAtespace, supersededTag, meta.ateApiAddress);
+                } catch (reclaimErr) {
+                    const detail = reclaimErr instanceof Error ? reclaimErr.message : String(reclaimErr);
+                    LogError(
+                        `Failed to reclaim superseded checkpoint tag ${supersededAtespace}/${supersededTag}: ${detail}`,
+                    );
+                }
+            }
+
             return result;
         } catch (error) {
             const detail = error instanceof Error ? error.message : String(error);
@@ -898,7 +1039,6 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
 
     /**
      * Releases workspace lease ownership without deleting a suspended remote actor.
-     * Used by `HarnessAgentBase` when a hibernation checkpoint or its metadata save fails.
      */
     public ReleaseLease(handle: SandboxHandle): void {
         const meta = this.parseCleanupToken(handle);
@@ -954,21 +1094,6 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                 }
                 ephemeralDeleted = true;
                 LogStatus(`Substrate actor deleted (${outcome}): ${meta.atespace}/${meta.actorName}`);
-
-                if (meta.consumedCheckpointTag && meta.consumedCheckpointAtespace) {
-                    try {
-                        await this.ReclaimTag(
-                            meta.consumedCheckpointAtespace,
-                            meta.consumedCheckpointTag,
-                            meta.ateApiAddress,
-                        );
-                    } catch (tagErr) {
-                        const detail = tagErr instanceof Error ? tagErr.message : String(tagErr);
-                        LogError(
-                            `Failed to reclaim consumed checkpoint tag ${meta.consumedCheckpointAtespace}/${meta.consumedCheckpointTag}: ${detail}`,
-                        );
-                    }
-                }
             } else if (outcome === 'cancelled' || outcome === 'failure') {
                 this.actorRegistry.CancelIdleTimer(meta.atespace, meta.actorName);
                 await client.RevertActor(meta.atespace, meta.actorName);
@@ -985,8 +1110,28 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                     );
                 } else {
                     await client.SuspendActor(meta.atespace, meta.actorName);
-                    this.actorRegistry.UpdateStatus(meta.atespace, meta.actorName, 'Suspended');
+                    this.actorRegistry.UpdateStatus(meta.atespace, meta.actorName, 'Suspended', {
+                        LastCheckpointTag: undefined,
+                        LastCheckpointGeneration: undefined,
+                    });
                     LogStatus(`Substrate actor suspended (${outcome}): ${meta.atespace}/${meta.actorName}`);
+                }
+            }
+
+            // Reclaim consumed hibernation checkpoint tag once continuation finishes (for BOTH
+            // ephemeral AND durable continuations!), if no live forks still depend on it.
+            if (meta.consumedCheckpointTag && meta.consumedCheckpointAtespace) {
+                try {
+                    await this.ReclaimTag(
+                        meta.consumedCheckpointAtespace,
+                        meta.consumedCheckpointTag,
+                        meta.ateApiAddress,
+                    );
+                } catch (tagErr) {
+                    const detail = tagErr instanceof Error ? tagErr.message : String(tagErr);
+                    LogError(
+                        `Failed to reclaim consumed checkpoint tag ${meta.consumedCheckpointAtespace}/${meta.consumedCheckpointTag}: ${detail}`,
+                    );
                 }
             }
         } catch (error) {
@@ -999,6 +1144,8 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                     Atespace: meta.atespace,
                     ActorName: meta.actorName,
                     AteApiAddress: meta.ateApiAddress,
+                    Generation: this.actorRegistry.GetGeneration(meta.atespace, meta.actorName),
+                    IncarnationId: meta.leaseId ?? randomUUID(),
                     LastError: detail,
                     FailedAt: new Date().toISOString(),
                     ...(meta.isFork && meta.sourceTagAtespace && meta.sourceTagName
@@ -1028,7 +1175,8 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
 
     /**
      * Captures a durable run-scoped snapshot Tag at a verified step boundary (`SuspendActor` → `CreateTag`),
-     * enforcing lease ownership and optionally resuming the actor immediately for subsequent turns.
+     * enforcing lease ownership, making same-step retry idempotent, and recovering actor state on
+     * tagging failure when `ResumeAfterCheckpoint !== false`.
      */
     public async CheckpointStep(
         handle: SandboxHandle,
@@ -1044,20 +1192,45 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
         const client = this.getControlClient(meta.ateApiAddress);
         const runId = meta.runId ?? handle.Key.RunId;
         const tagName = buildStepCheckpointTagName(runId, stepId);
+        const shouldResume = options.ResumeAfterCheckpoint !== false;
 
+        // Idempotent retry: if this exact step tag was already confirmed for this workspace, ensure
+        // desired running/suspended state without triggering a duplicate CreateTag collision.
+        const existingBinding = this.actorRegistry.Lookup(meta.atespace, meta.actorName);
+        if (existingBinding?.LastCheckpointTag === tagName && !existingBinding.LastCheckpointError) {
+            if (shouldResume && existingBinding.Status === 'Suspended') {
+                await client.ResumeActor(meta.atespace, meta.actorName);
+                this.actorRegistry.UpdateStatus(meta.atespace, meta.actorName, 'Running', {
+                    LastCheckpointTag: tagName,
+                    LastCheckpointError: undefined,
+                });
+            }
+            return tagName;
+        }
+
+        let suspended = false;
         try {
             await client.SuspendActor(meta.atespace, meta.actorName, {
                 durabilityMode: 'DURABILITY_MODE_SYNCHRONOUS',
             });
+            suspended = true;
             this.actorRegistry.UpdateStatus(meta.atespace, meta.actorName, 'Suspended');
 
-            await client.CreateTag(meta.atespace, meta.actorName, tagName);
+            try {
+                await client.CreateTag(meta.atespace, meta.actorName, tagName);
+            } catch (tagError) {
+                if (!isAlreadyExistsTagError(tagError)) {
+                    throw tagError;
+                }
+                // Treat 409 / AlreadyExists on our run-scoped step tag as an idempotent retry.
+            }
+
             this.actorRegistry.UpdateStatus(meta.atespace, meta.actorName, 'Suspended', {
                 LastCheckpointTag: tagName,
                 LastCheckpointError: undefined,
             });
 
-            if (options.ResumeAfterCheckpoint !== false) {
+            if (shouldResume) {
                 await client.ResumeActor(meta.atespace, meta.actorName);
                 this.actorRegistry.UpdateStatus(meta.atespace, meta.actorName, 'Running', {
                     LastCheckpointTag: tagName,
@@ -1067,7 +1240,22 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
             return tagName;
         } catch (error) {
             const detail = error instanceof Error ? error.message : String(error);
-            this.actorRegistry.RecordCheckpointError(meta.atespace, meta.actorName, detail);
+            if (suspended && shouldResume) {
+                // Attempt recovery back to Running so a transient CreateTag error does not leave
+                // an active turn stranded in Suspended state.
+                try {
+                    await client.ResumeActor(meta.atespace, meta.actorName);
+                    this.actorRegistry.UpdateStatus(meta.atespace, meta.actorName, 'Running', {
+                        LastCheckpointError: detail,
+                    });
+                } catch {
+                    this.actorRegistry.UpdateStatus(meta.atespace, meta.actorName, 'Suspended', {
+                        LastCheckpointError: detail,
+                    });
+                }
+            } else {
+                this.actorRegistry.RecordCheckpointError(meta.atespace, meta.actorName, detail);
+            }
             throw error;
         }
     }
@@ -1097,8 +1285,8 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
 
     /**
      * Captures a fresh snapshot tag from a live parent workspace handle and forks a new
-     * copy-on-write branch workspace from it, inheriting the parent's effective atespace,
-     * control API address, and ActorTemplate configuration.
+     * copy-on-write branch workspace from it, inheriting the parent's complete effective
+     * routing, atespace, control API address, and ActorTemplate configuration.
      */
     public async ForkFromHandle(
         parentHandle: SandboxHandle,
@@ -1112,6 +1300,7 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
         const inheritedSubstrate: SubstrateSandboxOptions = {
             atespace: parentToken.atespace,
             ateApiAddress: parentToken.ateApiAddress,
+            ...(parentToken.ateRouterAddress ? { ateRouterAddress: parentToken.ateRouterAddress } : {}),
             ...(parentToken.actorTemplateName ? { actorTemplateName: parentToken.actorTemplateName } : {}),
             ...(parentToken.actorTemplateAtespace
                 ? { actorTemplateAtespace: parentToken.actorTemplateAtespace }
@@ -1153,13 +1342,17 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
     ): Promise<void> {
         const desiredWire = MapSnapshotFidelityToWire(preferredFidelity);
         if (!client.GetActorTemplate) {
+            if (requireConfirmedFidelity) {
+                throw new Error(
+                    `Control client does not implement GetActorTemplate; cannot confirm requested preferredFidelity=${preferredFidelity} (${desiredWire}) for ${templateAtespace}/${templateName}.`,
+                );
+            }
             return;
         }
         const existingTemplate = await client.GetActorTemplate(templateAtespace, templateName);
         if (existingTemplate) {
             const actualWire = existingTemplate.snapshotConfig?.preferredFidelity;
             if (!actualWire) {
-                // Per ateapi.proto, an omitted snapshotConfig.preferred_fidelity defaults to SNAPSHOT_FIDELITY_MEMORY.
                 if (requireConfirmedFidelity || desiredWire !== 'SNAPSHOT_FIDELITY_MEMORY') {
                     throw new Error(
                         `ActorTemplate ${templateAtespace}/${templateName} omits snapshotConfig.preferredFidelity ` +
@@ -1183,6 +1376,13 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                 image: actorTemplateImage,
                 preferredFidelity,
             });
+            return;
+        }
+        if (requireConfirmedFidelity) {
+            throw new Error(
+                `ActorTemplate ${templateAtespace}/${templateName} was not found and no actorTemplateImage was supplied; ` +
+                    `cannot confirm requested preferredFidelity=${preferredFidelity} (${desiredWire}).`,
+            );
         }
     }
 
@@ -1204,12 +1404,16 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                     await client.SuspendActor(atespace, actorName, {
                         durabilityMode: 'DURABILITY_MODE_ASYNCHRONOUS',
                     });
-                    this.actorRegistry.UpdateStatus(atespace, actorName, 'Suspended');
+                    this.actorRegistry.UpdateStatus(atespace, actorName, 'Suspended', {
+                        LastCheckpointTag: undefined,
+                        LastCheckpointGeneration: undefined,
+                    });
                 } catch (error) {
                     const detail = error instanceof Error ? error.message : String(error);
                     LogError(`Warm-idle suspend failed for ${atespace}/${actorName}: ${detail}`);
                 }
             },
+            this.providerInstanceId,
         );
     }
 
@@ -1275,6 +1479,7 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                             this.defaults.ateApiAddress ??
                             process.env.SUBSTRATE_ATE_API_URL ??
                             'http://127.0.0.1:8080',
+                        ateRouterAddress: parsed.ateRouterAddress ?? this.defaults.ateRouterAddress,
                         actorTemplateName: parsed.actorTemplateName,
                         actorTemplateAtespace: parsed.actorTemplateAtespace,
                         leaseId: parsed.leaseId,
@@ -1296,6 +1501,7 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
             atespace: merged.atespace,
             actorName: BuildSubstrateActorName(handle.Key),
             ateApiAddress: merged.ateApiAddress,
+            ateRouterAddress: merged.ateRouterAddress,
             actorTemplateName: merged.actorTemplateName,
             actorTemplateAtespace: merged.actorTemplateAtespace ?? merged.atespace,
             warmIdleTtlSeconds: merged.warmIdleTtlSeconds,

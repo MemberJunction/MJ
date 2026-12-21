@@ -321,6 +321,29 @@ export function AttachSubstrateCheckpointToRunData(
 }
 
 /** Extracts a persisted {@link SubstrateCheckpointReference} from `AIAgentRun.Data` JSON, if present. */
+/** Removes `__substrateCheckpoint` from `AIAgentRun.Data` JSON once consumed by a waking continuation run. */
+export function RemoveSubstrateCheckpointFromRunData(
+    existingDataJson: string | null | undefined,
+): string | null {
+    if (!existingDataJson) {
+        return existingDataJson ?? null;
+    }
+    try {
+        const parsed = JSON.parse(existingDataJson) as unknown;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return existingDataJson;
+        }
+        const record = { ...(parsed as Record<string, unknown>) };
+        if (!(SUBSTRATE_CHECKPOINT_RUN_DATA_KEY in record)) {
+            return existingDataJson;
+        }
+        delete record[SUBSTRATE_CHECKPOINT_RUN_DATA_KEY];
+        return JSON.stringify(record);
+    } catch {
+        return existingDataJson;
+    }
+}
+
 export function ExtractSubstrateCheckpointFromRunData(
     dataJson: string | null | undefined,
 ): SubstrateCheckpointReference | null {
@@ -496,7 +519,7 @@ export class HarnessAgentBase extends BaseAgent {
             this.persistExternalSessionId(turn.SessionId);
             if (turn.TimedOut || turn.Stalled) {
                 await this.EndHarnessSession('failure');
-            } else if (!turn.ErrorMessage && promptRun?.Success !== false) {
+            } else if (!turn.ErrorMessage && !turn.TimedOut && !turn.Stalled && Boolean(promptRun?.Success)) {
                 await this.checkpointStepIfConfigured();
             }
 
@@ -551,6 +574,12 @@ export class HarnessAgentBase extends BaseAgent {
             resolvedWorkspacePath,
             resolvedAdditionalDirectories: config.sandbox?.workspace?.additionalDirectories,
         });
+
+        // Consume inherited checkpoint exactly once so normal completion of this continuation run
+        // never leaves an already-consumed tag in AgentRun.Data for subsequent runs (r3).
+        if (persistedCheckpoint && this.AgentRun) {
+            this.AgentRun.Data = RemoveSubstrateCheckpointFromRunData(this.AgentRun.Data);
+        }
 
         const baseEnvironment = await this.resolveGrantedEnvironment(contextUser, config);
         this.baseSessionEnvironment = { ...baseEnvironment };
@@ -2420,9 +2449,16 @@ Sandbox checkpoint failed: ${errorMessage}`
             : `Sandbox checkpoint failed: ${errorMessage}`;
         if (typeof this.AgentRun.Save === 'function') {
             try {
-                await this.AgentRun.Save();
+                const saved = await this.AgentRun.Save();
+                if (!saved) {
+                    const detail = this.AgentRun.LatestResult?.CompleteMessage || 'AgentRun.Save() returned false';
+                    this.lastSandboxCheckpointError = `${errorMessage}; additionally failed to persist Failed status: ${detail}`;
+                    LogError(`Failed to persist checkpoint failure status on AgentRun: ${detail}`);
+                }
             } catch (saveErr) {
-                LogError(`Failed to persist checkpoint failure status on AgentRun: ${describeError(saveErr)}`);
+                const detail = describeError(saveErr);
+                this.lastSandboxCheckpointError = `${errorMessage}; additionally failed to persist Failed status: ${detail}`;
+                LogError(`Failed to persist checkpoint failure status on AgentRun: ${detail}`);
             }
         }
     }

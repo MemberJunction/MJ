@@ -648,7 +648,19 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             ctx.Hooks.LogStatus(`✅ Finalizing execution for agent '${params.agent.Name}'`, true, params);
             const finalPayload = executionResult.finalStep.newPayload || executionResult.finalStep.previousPayload;
 
-            return await ctx.Hooks.FinalizeAgentRun<R>(executionResult.finalStep, finalPayload, params.contextUser);
+            let stepToFinalize = executionResult.finalStep;
+            if (executionResult.finalStep.step === 'Chat' && !ctx.AwaitingWorkflowTaskID) {
+                // Run hibernation checkpoint before FinalizeAgentRun persists AwaitingFeedback / publishes success=true.
+                try {
+                    await ctx.Hooks.FinalizeRun('awaiting_feedback');
+                } catch (finalizeErr) {
+                    stepToFinalize = { ...executionResult.finalStep, step: 'Failed', errorMessage: finalizeErr instanceof Error ? finalizeErr.message : String(finalizeErr) };
+                }
+                if (ctx.AgentRun?.Status === 'Failed') {
+                    stepToFinalize = { ...executionResult.finalStep, step: 'Failed', errorMessage: ctx.AgentRun.ErrorMessage || executionResult.finalStep.errorMessage || 'Sandbox hibernation checkpoint failed' };
+                }
+            }
+            return await ctx.Hooks.FinalizeAgentRun<R>(stepToFinalize, finalPayload, params.contextUser);
         } catch (error) {
             const errMsg = error instanceof Error ? error.message : String(error);
             if (params.cancellationToken?.aborted || errMsg === 'Cancelled during execution') {

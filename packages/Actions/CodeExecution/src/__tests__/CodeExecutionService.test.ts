@@ -199,6 +199,18 @@ describe('CodeExecutionService', () => {
       expect(ops).toEqual(['GetActor', 'CreateActor', 'ResumeActor', 'execute', 'DeleteActor']);
     });
 
+    it('rejects blank statefulSessionId for javascript without falling back to local WorkerPool', async () => {
+      const result = await service.Execute({
+        code: 'output = 42;',
+        language: 'javascript',
+        statefulSessionId: '   ',
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('non-empty');
+      expect(mockPoolInstance.execute).not.toHaveBeenCalled();
+    });
+
     it('should delegate valid requests to worker pool', async () => {
       const params: CodeExecutionParams = {
         code: 'output = 42;',

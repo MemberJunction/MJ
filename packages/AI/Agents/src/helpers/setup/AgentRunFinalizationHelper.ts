@@ -348,6 +348,13 @@ export class AgentRunFinalizationHelper {
             this.ReleaseFinishedRun(ctx, ok);
             if (!ok) {
                 LogError(`Failed to finalize agent run ${ctx.AgentRun.ID}`);
+                if (ctx.AgentRun.Status === 'AwaitingFeedback') {
+                    ctx.AgentRun.Status = 'Failed';
+                    ctx.AgentRun.Success = false;
+                    ctx.AgentRun.ErrorMessage =
+                        (ctx.AgentRun.ErrorMessage ? ctx.AgentRun.ErrorMessage + '\n\n' : '') +
+                        'Failed to persist AwaitingFeedback run state and checkpoint metadata.';
+                }
             } else {
                 ctx.Hooks.CachePriorTurnToolResults();
             }
@@ -448,8 +455,13 @@ export class AgentRunFinalizationHelper {
                 ? StampResponseFormAgentRequestId(sanitizedResponseForm, ctx.FeedbackRequestId)
                 : sanitizedResponseForm;
 
+        const finalSuccess =
+            (finalStep.step === 'Success' || finalStep.step === 'Chat') &&
+            ctx.AgentRun?.Status !== 'Failed' &&
+            ctx.AgentRun?.Success !== false;
+
         return {
-            success: finalStep.step === 'Success' || finalStep.step === 'Chat',
+            success: finalSuccess,
             payload: resolvedPayload,
             agentRun: ctx.AgentRun!,
             payloadArtifactTypeID: resolvedPayloadArtifactTypeID,

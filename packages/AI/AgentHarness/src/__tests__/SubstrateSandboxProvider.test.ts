@@ -105,7 +105,7 @@ describe('BuildSubstrateActorName', () => {
         });
         expect(runName).toMatch(/^[a-z0-9][a-z0-9-]*[a-z0-9]$/);
         expect(runName.length).toBeLessThanOrEqual(63);
-        expect(runName).toBe('run-8f3a12bc-0000-4000-8000-112233445566');
+        expect(runName).toMatch(/^run-8f3a12bc-0000-4000-8000-112233445566-[0-9a-f]{8}$/);
 
         const agentName = BuildSubstrateActorName({
             Scope: 'agent',
@@ -217,15 +217,15 @@ describe('SubstrateSandboxProvider', () => {
         ]);
         expect(client.CreateActor).toHaveBeenCalledWith({
             atespace: 'mj-test',
-            name: 'run-run-123',
+            name: BuildSubstrateActorName({ Scope: 'run', AgentId: 'agent-1', RunId: 'run-123' }),
             actorTemplateName: 'mj-harness-sandbox',
         });
-        expect(registry.Lookup('mj-test', 'run-run-123')?.Status).toBe('Running');
+        expect(registry.Lookup('mj-test', BuildSubstrateActorName({ Scope: 'run', AgentId: 'agent-1', RunId: 'run-123' }))?.Status).toBe('Running');
 
         await provider.Finalize(handle, 'success');
-        expect(client.DeleteActor).toHaveBeenCalledWith('mj-test', 'run-run-123');
+        expect(client.DeleteActor).toHaveBeenCalledWith('mj-test', BuildSubstrateActorName({ Scope: 'run', AgentId: 'agent-1', RunId: 'run-123' }));
         // Completed ephemeral bindings are deterministically retired from the registry.
-        expect(registry.Lookup('mj-test', 'run-run-123')).toBeUndefined();
+        expect(registry.Lookup('mj-test', BuildSubstrateActorName({ Scope: 'run', AgentId: 'agent-1', RunId: 'run-123' }))).toBeUndefined();
     });
 
     it('enforces ActorTemplate preferredFidelity and auto-creates template with serialized wire fidelity when image provided', async () => {
@@ -274,17 +274,17 @@ describe('SubstrateSandboxProvider', () => {
 
         const tagName = await autoProvider.CheckpointStep(handle, 'Step_01/Verify');
         expect(tagName).toMatch(/^step-run-turbo-step-01-verify-[0-9a-f]{8}$/);
-        expect(autoClient.SuspendActor).toHaveBeenCalledWith('mj-test', 'au-agent-1-user-1', {
+        expect(autoClient.SuspendActor).toHaveBeenCalledWith('mj-test', BuildSubstrateActorName({ Scope: 'agent-user', AgentId: 'agent-1', UserId: 'user-1', RunId: 'r' }), {
             durabilityMode: 'DURABILITY_MODE_SYNCHRONOUS',
         });
-        expect(autoClient.CreateTag).toHaveBeenCalledWith('mj-test', 'au-agent-1-user-1', tagName);
+        expect(autoClient.CreateTag).toHaveBeenCalledWith('mj-test', BuildSubstrateActorName({ Scope: 'agent-user', AgentId: 'agent-1', UserId: 'user-1', RunId: 'r' }), tagName);
         await autoProvider.Finalize(handle, 'success');
     });
 
     it('honors warmIdleTtlSeconds (0 = immediate suspend, >0 = deferred async suspend cancelled on re-acquire)', async () => {
         vi.useFakeTimers();
         const existingActor: SubstrateActor = {
-            metadata: { atespace: 'mj-test', name: 'au-agent-1-user-1' },
+            metadata: { atespace: 'mj-test', name: BuildSubstrateActorName({ Scope: 'agent-user', AgentId: 'agent-1', UserId: 'user-1', RunId: 'r' }) },
             state: 'SUSPENDED',
         };
         const client = createMockControlClient([existingActor]);
@@ -314,10 +314,10 @@ describe('SubstrateSandboxProvider', () => {
         // Finalizing h2 schedules a fresh 5s idle suspend.
         await provider.Finalize(h2, 'success');
         await vi.advanceTimersByTimeAsync(5000);
-        expect(client.SuspendActor).toHaveBeenCalledWith('mj-test', 'au-agent-1-user-1', {
+        expect(client.SuspendActor).toHaveBeenCalledWith('mj-test', BuildSubstrateActorName({ Scope: 'agent-user', AgentId: 'agent-1', UserId: 'user-1', RunId: 'r' }), {
             durabilityMode: 'DURABILITY_MODE_ASYNCHRONOUS',
         });
-        expect(registry.Lookup('mj-test', 'au-agent-1-user-1')?.Status).toBe('Suspended');
+        expect(registry.Lookup('mj-test', BuildSubstrateActorName({ Scope: 'agent-user', AgentId: 'agent-1', UserId: 'user-1', RunId: 'r' }))?.Status).toBe('Suspended');
         provider.Dispose();
     });
 
@@ -339,7 +339,7 @@ describe('SubstrateSandboxProvider', () => {
 
     it('reuses existing durable actor without recreating, suspends immediately when warmIdleTtlSeconds=0, reverts on cancel, and never throws', async () => {
         const existingActor: SubstrateActor = {
-            metadata: { atespace: 'mj-test', name: 'au-agent-1-user-1' },
+            metadata: { atespace: 'mj-test', name: BuildSubstrateActorName({ Scope: 'agent-user', AgentId: 'agent-1', UserId: 'user-1', RunId: 'r' }) },
             state: 'SUSPENDED',
         };
         const client = createMockControlClient([existingActor]);
@@ -357,16 +357,16 @@ describe('SubstrateSandboxProvider', () => {
         expect(client.calls.map((c) => c.method)).toEqual(['GetActor', 'GetActorTemplate', 'ResumeActor']);
 
         await provider.Finalize(handle1, 'success');
-        expect(client.SuspendActor).toHaveBeenCalledWith('mj-test', 'au-agent-1-user-1');
-        expect(registry.Lookup('mj-test', 'au-agent-1-user-1')?.Status).toBe('Suspended');
+        expect(client.SuspendActor).toHaveBeenCalledWith('mj-test', BuildSubstrateActorName({ Scope: 'agent-user', AgentId: 'agent-1', UserId: 'user-1', RunId: 'r' }));
+        expect(registry.Lookup('mj-test', BuildSubstrateActorName({ Scope: 'agent-user', AgentId: 'agent-1', UserId: 'user-1', RunId: 'r' }))?.Status).toBe('Suspended');
 
         const handle2 = await provider.Provision(
             { Scope: 'agent-user', AgentId: 'agent-1', UserId: 'user-1', RunId: 'run-457' },
             { NetworkPolicy: 'none' },
         );
         await provider.Finalize(handle2, 'cancelled');
-        expect(client.RevertActor).toHaveBeenCalledWith('mj-test', 'au-agent-1-user-1');
-        expect(registry.Lookup('mj-test', 'au-agent-1-user-1')?.Status).toBe('Cancelled');
+        expect(client.RevertActor).toHaveBeenCalledWith('mj-test', BuildSubstrateActorName({ Scope: 'agent-user', AgentId: 'agent-1', UserId: 'user-1', RunId: 'r' }));
+        expect(registry.Lookup('mj-test', BuildSubstrateActorName({ Scope: 'agent-user', AgentId: 'agent-1', UserId: 'user-1', RunId: 'r' }))?.Status).toBe('Cancelled');
 
         // Finalize must never throw even if control plane returns an error
         const handle3 = await provider.Provision(
@@ -405,8 +405,8 @@ describe('SubstrateSandboxProvider', () => {
         const suspendCountBefore = vi.mocked(client.SuspendActor).mock.calls.length;
         await provider.Finalize(handleA, 'success');
         expect(vi.mocked(client.SuspendActor).mock.calls.length).toBe(suspendCountBefore);
-        expect(registry.Lookup('mj-test', 'agent-agent-1')?.Status).toBe('Running');
-        expect(registry.Lookup('mj-test', 'agent-agent-1')?.RunId).toBe('run-b');
+        expect(registry.Lookup('mj-test', BuildSubstrateActorName({ Scope: 'agent', AgentId: 'agent-1', RunId: 'r' }))?.Status).toBe('Running');
+        expect(registry.Lookup('mj-test', BuildSubstrateActorName({ Scope: 'agent', AgentId: 'agent-1', RunId: 'r' }))?.RunId).toBe('run-b');
 
         await provider.Finalize(handleB, 'success');
     });
@@ -436,7 +436,7 @@ describe('SubstrateSandboxProvider', () => {
         await provider.Finalize(handle1, 'success');
         const handle2 = await run2Promise;
         expect(run2Acquired).toBe(true);
-        expect(registry.Lookup('mj-test', 'agent-agent-q')?.RunId).toBe('run-2');
+        expect(registry.Lookup('mj-test', BuildSubstrateActorName({ Scope: 'agent', AgentId: 'agent-q', RunId: 'r' }))?.RunId).toBe('run-2');
         await provider.Finalize(handle2, 'success');
     });
 
@@ -455,7 +455,7 @@ describe('SubstrateSandboxProvider', () => {
             provider1.Provision({ Scope: 'run', AgentId: 'a', RunId: 'r-fail-resume' }, {}),
         ).rejects.toThrow('resume failed');
         expect(client1.DeleteActor).toHaveBeenCalledOnce();
-        expect(registry.GetActiveLease('mj-test', 'run-r-fail-resume')).toBeUndefined();
+        expect(registry.GetActiveLease('mj-test', BuildSubstrateActorName({ Scope: 'run', AgentId: 'a', RunId: 'r-fail-resume' }))).toBeUndefined();
 
         // Case 2: Newly created actor fails during CreateActorEgressPolicy -> DeleteActor called once
         const client2 = createMockControlClient();
@@ -472,7 +472,7 @@ describe('SubstrateSandboxProvider', () => {
 
         // Case 3: Pre-existing durable actor fails during ResumeActor -> DeleteActor NOT called
         const existingDurable: SubstrateActor = {
-            metadata: { atespace: 'mj-test', name: 'au-a-u1' },
+            metadata: { atespace: 'mj-test', name: BuildSubstrateActorName({ Scope: 'agent-user', AgentId: 'a', UserId: 'u1', RunId: 'r' }) },
             state: 'SUSPENDED',
         };
         const client3 = createMockControlClient([existingDurable]);
@@ -731,7 +731,7 @@ describe('Round 2/3 regressions (#7312)', () => {
             type: 'item.completed',
             item: { type: 'agent_message', text: 'looks done' },
         });
-        const turnCompletedLine = JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5 } });
+        const turnCompletedLine = JSON.stringify({ type: 'turn_complete', usage: { input_tokens: 10, output_tokens: 5 } });
 
         for (const ndjson of [
             // Missing transport exit frame after CLI turn.completed
@@ -793,7 +793,7 @@ describe('Round 2/3 regressions (#7312)', () => {
             let remoteState: 'RUNNING' | 'SUSPENDED' = 'SUSPENDED';
 
             const client = createMockControlClient([
-                { metadata: { atespace: 'mj-test', name: 'agent-race' }, state: 'ACTOR_STATE_SUSPENDED' },
+                { metadata: { atespace: 'mj-test', name: BuildSubstrateActorName({ Scope: 'agent', AgentId: 'race', RunId: 'r' }) }, state: 'ACTOR_STATE_SUSPENDED' },
             ]);
             vi.mocked(client.ResumeActor).mockImplementation(async (atespace, name) => {
                 remoteState = 'RUNNING';
@@ -848,7 +848,7 @@ describe('Round 2/3 regressions (#7312)', () => {
             const hC = await runCPromise;
             expect(runCResolved).toBe(true);
             expect(remoteState).toBe('RUNNING');
-            expect(registry.Lookup('mj-test', 'agent-race')?.Status).toBe('Running');
+            expect(registry.Lookup('mj-test', BuildSubstrateActorName({ Scope: 'agent', AgentId: 'race', RunId: 'r' }))?.Status).toBe('Running');
 
             await providerB.Finalize(hC, 'cancelled');
             providerB.Dispose();
@@ -873,8 +873,8 @@ describe('Round 2/3 regressions (#7312)', () => {
             failingProvider.Provision({ Scope: 'run', AgentId: 'a', RunId: 'r-exec-fail' }, {}),
         ).rejects.toThrow('executor factory boom');
         expect(client.DeleteActor).toHaveBeenCalledOnce();
-        expect(registry.Lookup('mj-test', 'run-r-exec-fail')).toBeUndefined();
-        expect(registry.GetActiveLease('mj-test', 'run-r-exec-fail')).toBeUndefined();
+        expect(registry.Lookup('mj-test', BuildSubstrateActorName({ Scope: 'run', AgentId: 'a', RunId: 'r-exec-fail' }))).toBeUndefined();
+        expect(registry.GetActiveLease('mj-test', BuildSubstrateActorName({ Scope: 'run', AgentId: 'a', RunId: 'r-exec-fail' }))).toBeUndefined();
 
         // Ephemeral DeleteActor failure retains pending cleanup until reconciliation succeeds
         const client2 = createMockControlClient();
@@ -887,18 +887,18 @@ describe('Round 2/3 regressions (#7312)', () => {
         vi.mocked(client2.DeleteActor).mockRejectedValueOnce(new Error('503 unavailable'));
         await provider2.Finalize(handle, 'success');
 
-        expect(registry.Lookup('mj-test', 'run-r-del-fail')?.Status).toBe('Failed');
+        expect(registry.Lookup('mj-test', BuildSubstrateActorName({ Scope: 'run', AgentId: 'a', RunId: 'r-del-fail' }))?.Status).toBe('Failed');
         expect(provider2.GetPendingCleanups()).toHaveLength(1);
 
         const rec = await provider2.ReconcilePendingCleanups();
         expect(rec).toEqual({ Reconciled: 1, Remaining: 0 });
-        expect(registry.Lookup('mj-test', 'run-r-del-fail')).toBeUndefined();
+        expect(registry.Lookup('mj-test', BuildSubstrateActorName({ Scope: 'run', AgentId: 'a', RunId: 'r-del-fail' }))).toBeUndefined();
     });
 
     it('P1-05: validates template fidelity on pre-existing actors and rejects templates with missing fidelity field', async () => {
         const registry = SubstrateActorRegistry.CreateIsolatedInstance();
         const existingRootfsActor: SubstrateActor = {
-            metadata: { atespace: 'mj-test', name: 'au-a-u1' },
+            metadata: { atespace: 'mj-test', name: BuildSubstrateActorName({ Scope: 'agent-user', AgentId: 'a', UserId: 'u1', RunId: 'r' }) },
             actorTemplate: { atespace: 'mj-test', name: 'tmpl-rootfs' },
             status: { state: 'ACTOR_STATE_SUSPENDED' },
         };
@@ -937,5 +937,135 @@ describe('Round 2/3 regressions (#7312)', () => {
                 { substrate: { actorTemplateName: 'tmpl-omitted', preferredFidelity: 'DISK' } },
             ),
         ).rejects.toThrow(/omits snapshotConfig\.preferredFidelity/);
+    });
+
+    it('P0-04 (Astra §7): keeps a reacquired actor during cleanup', async () => {
+        const registry = SubstrateActorRegistry.CreateIsolatedInstance();
+        const client = createMockControlClient();
+        const options = { controlClient: client, actorRegistry: registry };
+        const key = { Scope: 'agent', AgentId: 'a', RunId: 'r1' } as const;
+
+        vi.mocked(client.DeleteActor).mockRejectedValueOnce(new Error('503'));
+
+        const bad = new SubstrateSandboxProvider({
+            ...options,
+            executorFactory: () => {
+                throw Error('setup');
+            },
+        });
+
+        await expect(bad.Provision(key, {})).rejects.toThrow('setup');
+
+        const p = new SubstrateSandboxProvider(options);
+        const h = await p.Provision({ ...key, RunId: 'r2' }, {});
+
+        await p.ReconcilePendingCleanups();
+
+        expect(client.DeleteActor).toHaveBeenCalledTimes(1);
+        await p.Finalize(h, 'success');
+    });
+
+    it('P1-03: forwards AbortSignal to queued Provision() and isolates Dispose() per provider instance', async () => {
+        vi.useFakeTimers();
+        try {
+            const registry = SubstrateActorRegistry.CreateIsolatedInstance();
+            const client = createMockControlClient();
+            const p1 = new SubstrateSandboxProvider({
+                defaults: { atespace: 'mj-test', warmIdleTtlSeconds: 5 },
+                controlClient: client,
+                actorRegistry: registry,
+            });
+            const p2 = new SubstrateSandboxProvider({
+                defaults: { atespace: 'mj-test', warmIdleTtlSeconds: 5 },
+                controlClient: client,
+                actorRegistry: registry,
+            });
+
+            // 1. AbortSignal cancels queued Provision() without hanging
+            const key = { Scope: 'agent' as const, AgentId: 'abort-agent', RunId: 'r1' };
+            const h1 = await p1.Provision(key, { Concurrency: 'queue' });
+            const ac = new AbortController();
+            const queuedPromise = p2.Provision({ ...key, RunId: 'r2' }, { Concurrency: 'queue', AbortSignal: ac.signal });
+            ac.abort();
+            await expect(queuedPromise).rejects.toThrow(/cancelled/i);
+            await p1.Finalize(h1, 'success');
+
+            // 2. Disposing p1 does NOT cancel p2's scheduled idle timer for a different actor
+            const key2 = { Scope: 'agent' as const, AgentId: 'other-agent', RunId: 'r3' };
+            const h2 = await p2.Provision(key2, {});
+            await p2.Finalize(h2, 'success');
+            p1.Dispose();
+
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(client.SuspendActor).toHaveBeenCalledWith(
+                'mj-test',
+                BuildSubstrateActorName(key2),
+                { durabilityMode: 'DURABILITY_MODE_ASYNCHRONOUS' },
+            );
+            p2.Dispose();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('P1-05: rejects explicit preferredFidelity when ActorTemplate lookup returns null without actorTemplateImage', async () => {
+        const registry = SubstrateActorRegistry.CreateIsolatedInstance();
+        const client = createMockControlClient([], []);
+        const provider = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test', actorTemplateName: 'missing-tpl' },
+            controlClient: client,
+            actorRegistry: registry,
+        });
+
+        await expect(
+            provider.Provision(
+                { Scope: 'run', AgentId: 'a', RunId: 'r-null-tpl' },
+                { substrate: { preferredFidelity: 'DISK' } },
+            ),
+        ).rejects.toThrow(/was not found/);
+    });
+
+    it('P2-N01: rejects Stdin.end(payload) attempted after HTTP request dispatch', async () => {
+        let resolveFetch!: () => void;
+        const fetchGate = new Promise<void>((r) => {
+            resolveFetch = r;
+        });
+        const executor = new SubstrateExecExecutor({
+            routerBaseUrl: 'http://mock.invalid',
+            atespace: 'test',
+            actorName: 'actor',
+            fetchImpl: async () => {
+                resolveFetch();
+                return new Response('{"type":"exit","code":0}\n', { status: 200 });
+            },
+        });
+        const proc = executor.Run({ Command: 'cat', Args: [], Environment: {} });
+        await fetchGate;
+
+        const stdin = proc.Stdin;
+        expect(stdin).toBeDefined();
+        if (!stdin) {
+            throw new Error('Expected Stdin stream');
+        }
+        const errPromise = new Promise<Error>((resolve) => {
+            stdin.once('error', (err) => resolve(err));
+        });
+        stdin.end('late payload after dispatch');
+        const err = await errPromise;
+        expect(err.message).toMatch(/after the execution request has already been dispatched/);
+        await proc.ExitCode;
+    });
+
+    it('P2-N06: distinguishes hyphen-boundary workspace tuples and truncated-vs-literal IDs', () => {
+        const left = BuildSubstrateActorName({ Scope: 'agent-user', AgentId: 'a-b', UserId: 'c', RunId: 'r1' });
+        const right = BuildSubstrateActorName({ Scope: 'agent-user', AgentId: 'a', UserId: 'b-c', RunId: 'r1' });
+        expect(left).not.toBe(right);
+        expect(left.length).toBeLessThanOrEqual(63);
+        expect(right.length).toBeLessThanOrEqual(63);
+
+        const longId = BuildSubstrateActorName({ Scope: 'run', AgentId: 'a', RunId: 'x'.repeat(60) });
+        const strippedPrefix = longId.replace(/^run-/, '');
+        const literalAlias = BuildSubstrateActorName({ Scope: 'run', AgentId: 'a', RunId: strippedPrefix });
+        expect(longId).not.toBe(literalAlias);
     });
 });

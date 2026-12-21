@@ -460,4 +460,43 @@ describe('SubstrateCodeExecutionBackend', () => {
         await expect(backend.SuspendSession('python', 'session-1')).rejects.toThrow(/503/);
         await expect(backend.DeleteSession('python', 'session-1')).rejects.toThrow(/503/);
     });
+
+    it('P0-04 (Astra §7): retires failed compensation when a session recovers', async () => {
+        let exists = false;
+        let failing = true;
+
+        const b = new SubstrateCodeExecutionBackend({
+            routerBaseUrl: 'http://mock.invalid',
+            ateApiBaseUrl: 'http://mock.invalid',
+            fetchImpl: async (url) => {
+                const op = String(url).split('/').pop();
+
+                if (op === 'GetActor' && !exists)
+                    return new Response('', { status: 404 });
+
+                if (op === 'CreateActor') exists = true;
+
+                if (failing && (op === 'ResumeActor' || op === 'DeleteActor'))
+                    return new Response('', { status: 503 });
+
+                if (op === 'DeleteActor') exists = false;
+
+                return Response.json({ success: true });
+            },
+        });
+
+        const run = () =>
+            b.Execute({
+                language: 'python',
+                code: 'x=1',
+                statefulSessionId: 's',
+            });
+
+        expect((await run()).success).toBe(false);
+        failing = false;
+        expect((await run()).success).toBe(true);
+
+        await b.ReconcilePendingCleanups();
+        expect(exists).toBe(true);
+    });
 });

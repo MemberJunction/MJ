@@ -65,6 +65,8 @@ export interface SandboxConfig {
     Image?: string;
     /** How to handle two runs wanting the same durable workspace. */
     Concurrency?: 'queue' | 'fail' | 'fork';
+    /** Optional abort signal cancelling queued workspace lease acquisition. */
+    AbortSignal?: AbortSignal;
     /** CPU quota in cores (`--cpus <n>`) for container providers. Ignored by the local provider. */
     Cpus?: number;
     /** Hard memory limit in megabytes (`--memory <n>m`) for container providers. Ignored by the local provider. */
@@ -176,6 +178,12 @@ export interface SandboxCheckpointResult {
     TagName: string;
     Revision: number;
     CreatedAt: string;
+    /** Acquisition generation at which this checkpoint was created (used to detect intervening runs). */
+    Generation?: number;
+    /** Original workspace ephemerality when paused so continuation scope changes never delete durable actors. */
+    OriginalEphemeral?: boolean;
+    /** Original workspace scope when paused. */
+    OriginalScope?: WorkspaceKey['Scope'];
 }
 
 export interface ISandboxProvider {

@@ -272,4 +272,77 @@ describe('SubstrateChromeContainerRunner', () => {
             await new Promise<void>((resolve) => mockRouter.close(() => resolve()));
         }
     });
+
+    it('P1-10: rolls back newly created actor when router proxy startup fails (invalid router URL)', async () => {
+        const methods: string[] = [];
+        const fetchMock: typeof fetch = vi.fn(async (url: string | URL | Request) => {
+            const method = String(url).split('/').pop() ?? '';
+            methods.push(method);
+            if (method === 'GetActor') {
+                return new Response('not found', { status: 404 });
+            }
+            return new Response(JSON.stringify({}), { status: 200 });
+        });
+
+        const runner = new SubstrateChromeContainerRunner({
+            ateRouterBaseUrl: 'ftp://invalid-router.local',
+            cdpRoutingMode: 'router-proxy',
+            fetchImpl: fetchMock,
+        });
+        runnersToDispose.push(runner);
+
+        await expect(runner.Acquire({ Configuration: { sessionKey: 'bad-router' } })).rejects.toThrow(/Unsupported Substrate router protocol/);
+        expect(methods).toEqual(['GetActor', 'CreateActor', 'ResumeActor', 'DeleteActor']);
+    });
+
+    it('P1-10 / P2-N05: serializes in-flight TTL deletion against reacquisition so active browser is never destroyed', async () => {
+        let actorExists = false;
+        let releaseSlowDelete!: () => void;
+        let deleteStarted!: () => void;
+        const deleteStartedPromise = new Promise<void>((r) => {
+            deleteStarted = r;
+        });
+
+        const fetchMock: typeof fetch = vi.fn(async (url: string | URL | Request) => {
+            const method = String(url).split('/').pop() ?? '';
+            if (method === 'GetActor') {
+                return actorExists ? new Response(JSON.stringify({}), { status: 200 }) : new Response('missing', { status: 404 });
+            }
+            if (method === 'CreateActor') {
+                actorExists = true;
+                return new Response(JSON.stringify({}), { status: 200 });
+            }
+            if (method === 'DeleteActor') {
+                deleteStarted();
+                await new Promise<void>((r) => {
+                    releaseSlowDelete = r;
+                });
+                actorExists = false;
+                return new Response(JSON.stringify({}), { status: 200 });
+            }
+            return new Response(JSON.stringify({}), { status: 200 });
+        });
+
+        const runner = new SubstrateChromeContainerRunner({
+            cdpRoutingMode: 'gateway-path',
+            suspendOnRelease: true,
+            warmIdleTtlSeconds: 0.02,
+            fetchImpl: fetchMock,
+        });
+        runnersToDispose.push(runner);
+
+        const h1 = await runner.Acquire({ Configuration: { sessionKey: 'ttl-race' } });
+        await h1.Release();
+
+        // Wait until TTL DeleteActor starts in flight, then re-acquire the same session
+        await deleteStartedPromise;
+        const reacquirePromise = runner.Acquire({ Configuration: { sessionKey: 'ttl-race' } });
+        // Finish the slow in-flight DeleteActor
+        releaseSlowDelete();
+
+        const h2 = await reacquirePromise;
+        // Because Acquire serialized behind the in-flight DeleteActor, it cleanly recreated the actor after deletion
+        expect(actorExists).toBe(true);
+        await h2.Release();
+    });
 });

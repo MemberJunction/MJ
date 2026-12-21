@@ -22,9 +22,13 @@ type execRequest struct {
 }
 
 type execFrame struct {
-	Type string `json:"type"`
-	Data string `json:"data,omitempty"`
-	Code *int   `json:"code,omitempty"`
+	Type string  `json:"type"`
+	Data *string `json:"data,omitempty"`
+	Code *int    `json:"code,omitempty"`
+}
+
+func strPtr(s string) *string {
+	return &s
 }
 
 const workspaceRoot = "/workspace"
@@ -140,7 +144,7 @@ func handleExec(w http.ResponseWriter, r *http.Request) {
 		scanner := bufio.NewScanner(reader)
 		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 		for scanner.Scan() {
-			writeFrame(execFrame{Type: streamName, Data: scanner.Text()})
+			writeFrame(execFrame{Type: streamName, Data: strPtr(scanner.Text())})
 		}
 		if err := scanner.Err(); err != nil {
 			// Drain remaining pipe data so the child process does not deadlock on a full pipe.
@@ -150,7 +154,7 @@ func handleExec(w http.ResponseWriter, r *http.Request) {
 				streamErr = err
 			}
 			streamErrMu.Unlock()
-			writeFrame(execFrame{Type: "error", Data: streamName + " stream error: " + err.Error()})
+			writeFrame(execFrame{Type: "error", Data: strPtr(streamName + " stream error: " + err.Error())})
 		}
 	}
 
@@ -165,7 +169,7 @@ func handleExec(w http.ResponseWriter, r *http.Request) {
 			exitCode = exitErr.ExitCode()
 		} else {
 			exitCode = 1
-			writeFrame(execFrame{Type: "error", Data: err.Error()})
+			writeFrame(execFrame{Type: "error", Data: strPtr(err.Error())})
 		}
 	}
 	if streamErr != nil && exitCode == 0 {

@@ -377,4 +377,75 @@ describe('MCPClientManager runtime SubstrateActorTarget propagation (P1-11)', ()
 
         await manager.disconnect(connectionId, { contextUser, force: true });
     });
+
+    it('P1-11: serializes disconnect() behind an in-flight connect() so connect cannot reactivate after disconnect returns', async () => {
+        const observedTargets: Array<string | undefined> = [];
+        const server = createStreamableHttpMockServer(observedTargets);
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const addr = server.address();
+        const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+        const connectionId = '44444444-5555-4666-8777-888888888888';
+        const serverId = 'dddddddd-eeee-4fff-8000-111111111111';
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params: RunViewParams): Promise<RunViewResult> => {
+            // Delay config lookup slightly so disconnect() arrives while connect() is in flight
+            await new Promise((r) => setTimeout(r, 20));
+            if (params.EntityName === 'MJ: MCP Server Connections') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: connectionId,
+                            MCPServerID: serverId,
+                            Name: 'Race Disconnect MCP',
+                            CompanyID: '00000000-0000-0000-0000-000000000001',
+                            Status: 'Active',
+                            AutoSyncTools: false,
+                            AutoGenerateActions: false,
+                            LogToolCalls: false,
+                            LogInputParameters: false,
+                            LogOutputContent: false,
+                        } satisfies MCPConnectionConfig,
+                    ],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
+            }
+            return {
+                Success: true,
+                Results: [
+                    {
+                        ID: serverId,
+                        Name: 'Race Disconnect Router',
+                        ServerURL: `http://127.0.0.1:${port}/mcp`,
+                        TransportType: 'StreamableHTTP',
+                        DefaultAuthType: 'None',
+                        Status: 'Active',
+                    } satisfies MCPServerConfig,
+                ],
+                RowCount: 1,
+                TotalRowCount: 1,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            };
+        });
+
+        const manager = new MCPClientManager();
+        const contextUser = new UserInfo(undefined, { ID: 'user-mcp-disc', Email: 'disc@example.com' });
+
+        const connectPromise = manager.connect(connectionId, {
+            contextUser,
+            skipAutoSync: true,
+            skipPermissionCheck: true,
+            SubstrateActorTarget: 'mj-default/actor-race',
+        });
+        const disconnectPromise = manager.disconnect(connectionId, { contextUser, force: true });
+
+        await Promise.all([connectPromise, disconnectPromise]);
+        expect(manager.getActiveConnections()).not.toContain(connectionId);
+    });
 });

@@ -286,5 +286,25 @@ class PythonSandboxServerTest(unittest.TestCase):
         self.assertIn("simulated setrlimit failure", err4 or "")
 
 
+    def test_cancel_before_execute_registration_prevents_mutation(self) -> None:
+        req_id = "pre-cancel-req-1"
+        cancel_resp = self._post("/v1/kernel/cancel", {"requestId": req_id})
+        self.assertTrue(cancel_resp["cancelled"])
+
+        exec_resp = self._exec(
+            {
+                "requestId": req_id,
+                "code": "pre_cancelled_var = 'must_not_run'\noutput = pre_cancelled_var",
+                "timeoutSeconds": 5.0,
+            }
+        )
+        self.assertFalse(exec_resp["success"])
+        self.assertEqual(exec_resp["errorType"], "TIMEOUT")
+
+        check = self._exec({"code": "output = 'pre_cancelled_var' in globals()"})
+        self.assertTrue(check["success"])
+        self.assertEqual(check["output"], False)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import tls from 'node:tls';
 import {
     ChromeContainerAcquireOptions,
     ChromeContainerHandle,
@@ -10,6 +11,8 @@ import {
 
 /** Default warm idle TTL in seconds before a suspended Chromium actor is reclaimed. */
 const DEFAULT_WARM_IDLE_TTL_SECONDS = 300;
+/** Default Chromium DevTools port inside the actor workload. */
+const DEFAULT_CDP_ACTOR_PORT = 9222;
 /** Max DNS-1123 actor name length. */
 const MAX_DNS_LABEL_LENGTH = 63;
 /** Short SHA-256 hex digest length for collision-resistant actor names. */
@@ -19,10 +22,11 @@ const HASH_SUFFIX_LENGTH = 8;
  * How CDP traffic reaches the Chromium actor behind `atenet-router`:
  * - `'router-proxy'`: starts a lightweight loopback HTTP+WebSocket proxy on `127.0.0.1:0` that
  *   injects the pinned Substrate router header (`ate-target-actor: <atespace>/<actor>`) on every
- *   DevTools discovery (`GET /json/version`, `/json/list`) and WebSocket `Upgrade` request,
+ *   DevTools discovery (`GET /json/version`, `/json/list`) and WebSocket `Upgrade` request
+ *   (TLS-aware for `https://` routers, and supporting HTTP `CONNECT` tunneling via
+ *   `useConnectTunnel: true` for non-default actor port `9222` per upstream `atenet-router` docs),
  *   rewriting `webSocketDebuggerUrl` back to the local proxy so unmodified Playwright
- *   `connectOverCDP(endpoint)` discovers Chromium's real browser WebSocket UUID and executes CDP
- *   commands through `atenet-router`. The proxy is closed automatically on `Release()`.
+ *   `connectOverCDP(endpoint)` attaches cleanly.
  * - `'gateway-path'`: returns a path-addressed WebSocket URL
  *   (`${wsBase}/devtools/browser/${atespace}/${actorName}`) for deployments where an external
  *   ingress/gateway translates the path into `ate-target-actor` and DevTools WebSocket discovery.
@@ -39,10 +43,18 @@ export interface SubstrateChromeContainerRunnerOptions {
     ateRouterBaseUrl?: string;
     /**
      * CDP routing strategy (`'router-proxy'` or `'gateway-path'`).
-     * Defaults to `'router-proxy'` so Playwright `connectOverCDP` works directly against the pinned
-     * Substrate `atenet-router` `ate-target-actor` header contract without an external gateway.
+     * Defaults to `'router-proxy'`.
      */
     cdpRoutingMode?: SubstrateCdpRoutingMode;
+    /**
+     * When `true` in `'router-proxy'` mode, opens an HTTP `CONNECT actor-upstream:<cdpActorPort>`
+     * tunnel to `ateRouterBaseUrl` carrying `ate-target-actor: <atespace>/<actor>` on the outer
+     * `CONNECT` request (matching upstream `atenet-router` non-default actor port routing for `:9222`).
+     * Defaults to `false` (direct HTTP/WS forwarding when the router/sidecar targets port `9222` directly).
+     */
+    useConnectTunnel?: boolean;
+    /** Target Chromium DevTools port inside the actor when `useConnectTunnel` is enabled. Defaults to `9222`. */
+    cdpActorPort?: number;
     /** Substrate atespace for headless Chromium actors. Defaults to `'mj-browser'`. */
     atespace?: string;
     /** Atespace containing the `ActorTemplate` referenced on `CreateActor`. Defaults to `atespace`. */
@@ -67,25 +79,23 @@ export interface SubstrateChromeContainerRunnerOptions {
 /**
  * Agent Substrate implementation of {@link IChromeContainerRunner}.
  *
- * Creates/resumes a headless Chromium Actor from an `ActorTemplate` (`mj-chromium-headless`),
- * exposes its CDP endpoint via either a local `ate-target-actor`-injecting router proxy
- * (`cdpRoutingMode: 'router-proxy'`, default) or a gateway path (`'gateway-path'`), and either
- * suspends (with `warmIdleTtlSeconds` idle reclamation) or deletes the Actor on `Release()`.
- *
  * Lifecycle guarantees:
- * - Compensating `DeleteActor` executes if `ResumeActor` fails after creating a new actor
- *   (preserving pre-existing durable actors).
- * - `Release()` is single-flight and retryable: `IsReleased()` returns `true` ONLY after a
- *   confirmed remote success or confirmed absence (HTTP 404). Failed attempts remain non-throwing
- *   per the `IChromeContainerRunner` contract, record the actor in `GetPendingCleanups()`, invoke
- *   `onReleaseError` if provided, and allow a subsequent `Release()` or `ReconcilePendingCleanups()`
- *   call to retry cleanly.
+ * - Proxy startup is wrapped inside acquisition compensation: if `ResumeActor` or local proxy
+ *   initialization fails after creating a new actor, compensating `DeleteActor` cleans up the
+ *   newly created actor (preserving pre-existing durable actors).
+ * - `Release()` is single-flight and retryable (`IsReleased()` becomes `true` only after confirmed
+ *   remote success or 404).
+ * - Warm-idle TTL reclamation is generation-fenced and serialized per actor against `Acquire()`
+ *   so an already-started TTL deletion can never complete after reacquisition and destroy an
+ *   active browser session.
  */
 export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
     private readonly ateApiBaseUrl: string;
     private readonly ateApiToken: string | undefined;
     private readonly ateRouterBaseUrl: string;
     private readonly cdpRoutingMode: SubstrateCdpRoutingMode;
+    private readonly useConnectTunnel: boolean;
+    private readonly cdpActorPort: number;
     private readonly atespace: string;
     private readonly actorTemplateAtespace: string;
     private readonly actorTemplateName: string;
@@ -95,7 +105,9 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
     private readonly onReleaseError?: (error: Error, actorRef: string) => void;
     private readonly fetchImpl: typeof fetch;
     private readonly idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
-    private readonly pendingCleanups = new Map<string, 'SuspendActor' | 'DeleteActor'>();
+    private readonly actorGenerations = new Map<string, number>();
+    private readonly actorQueues = new Map<string, Promise<void>>();
+    private readonly pendingCleanups = new Map<string, { Method: 'SuspendActor' | 'DeleteActor'; Generation: number }>();
     private readonly activeProxies = new Map<http.Server, Set<net.Socket>>();
 
     public constructor(options: SubstrateChromeContainerRunnerOptions = {}) {
@@ -116,6 +128,8 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
             'http://127.0.0.1:8000'
         ).replace(/\/+$/, '');
         this.cdpRoutingMode = options.cdpRoutingMode ?? 'router-proxy';
+        this.useConnectTunnel = options.useConnectTunnel ?? false;
+        this.cdpActorPort = options.cdpActorPort ?? DEFAULT_CDP_ACTOR_PORT;
         this.atespace = options.atespace ?? process.env.SUBSTRATE_BROWSER_ATESPACE ?? 'mj-browser';
         this.actorTemplateAtespace = options.actorTemplateAtespace ?? this.atespace;
         this.actorTemplateName = options.actorTemplateName ?? 'mj-chromium-headless';
@@ -133,20 +147,33 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
 
     /** Returns actor names whose release/teardown previously failed and remain pending reconciliation. */
     public GetPendingCleanups(): Array<{ ActorName: string; Method: 'SuspendActor' | 'DeleteActor' }> {
-        return Array.from(this.pendingCleanups.entries()).map(([ActorName, Method]) => ({ ActorName, Method }));
+        return Array.from(this.pendingCleanups.entries()).map(([ActorName, entry]) => ({
+            ActorName,
+            Method: entry.Method,
+        }));
     }
 
-    /** Retries any failed `SuspendActor`/`DeleteActor` cleanups recorded during earlier releases. */
+    /**
+     * Retries any failed `SuspendActor`/`DeleteActor` cleanups whose actor generation has NOT
+     * advanced (reacquired actors retire stale cleanup records automatically).
+     */
     public async ReconcilePendingCleanups(): Promise<{ Reconciled: string[]; Remaining: string[] }> {
         const reconciled: string[] = [];
-        for (const [actorName, method] of Array.from(this.pendingCleanups.entries())) {
-            try {
-                await this.rpc(method, { actor: { atespace: this.atespace, name: actorName } }, true);
-                this.pendingCleanups.delete(actorName);
-                reconciled.push(actorName);
-            } catch {
-                // Keep recorded for next reconciliation pass.
-            }
+        for (const [actorName, entry] of Array.from(this.pendingCleanups.entries())) {
+            await this.serializeActorOp(actorName, async () => {
+                const currentGen = this.actorGenerations.get(actorName) ?? 0;
+                if (currentGen > entry.Generation) {
+                    this.pendingCleanups.delete(actorName);
+                    return;
+                }
+                try {
+                    await this.rpc(entry.Method, { actor: { atespace: this.atespace, name: actorName } }, true);
+                    this.pendingCleanups.delete(actorName);
+                    reconciled.push(actorName);
+                } catch {
+                    // Keep recorded for next reconciliation pass.
+                }
+            });
         }
         return { Reconciled: reconciled, Remaining: Array.from(this.pendingCleanups.keys()) };
     }
@@ -172,52 +199,68 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
         const suspendOnRelease =
             typeof cfg.suspendOnRelease === 'boolean' ? cfg.suspendOnRelease : this.suspendOnRelease;
 
-        // Re-acquiring a warm/suspended actor cancels any pending idle-reclamation timer.
+        // Cancel any pending idle timer immediately and advance generation BEFORE waiting in queue
+        // so any not-yet-started queued TTL reclamation sees the newer generation and aborts.
         this.cancelIdleTimer(actorName);
+        const generation = (this.actorGenerations.get(actorName) ?? 0) + 1;
+        this.actorGenerations.set(actorName, generation);
 
-        let createdInThisAttempt = false;
-        try {
-            // 1. Ensure Actor exists from ActorTemplate (aligned with api/ateapi/v1/ateapi.proto ObjectRef)
-            const getRes = await this.rpc('GetActor', { actor: { atespace: this.atespace, name: actorName } }, true);
-            if (!getRes) {
-                await this.rpc('CreateActor', {
-                    actor: {
-                        metadata: { atespace: this.atespace, name: actorName },
-                        actorTemplate: {
-                            atespace: this.actorTemplateAtespace,
-                            name: this.actorTemplateName,
+        // Serialize against any already-in-flight TTL deletion or release on the same actor so
+        // an in-flight deletion finishes BEFORE we call GetActor/CreateActor/ResumeActor.
+        const acquired = await this.serializeActorOp(actorName, async () => {
+            let createdInThisAttempt = false;
+            let proxyServer: http.Server | null = null;
+            try {
+                // 1. Ensure Actor exists from ActorTemplate (aligned with api/ateapi/v1/ateapi.proto ObjectRef)
+                const getRes = await this.rpc('GetActor', { actor: { atespace: this.atespace, name: actorName } }, true);
+                if (!getRes) {
+                    await this.rpc('CreateActor', {
+                        actor: {
+                            metadata: { atespace: this.atespace, name: actorName },
+                            actorTemplate: {
+                                atespace: this.actorTemplateAtespace,
+                                name: this.actorTemplateName,
+                            },
                         },
-                    },
-                });
-                createdInThisAttempt = true;
-            }
-
-            // 2. Resume Actor onto a warm Worker pod
-            await this.rpc('ResumeActor', { actor: { atespace: this.atespace, name: actorName } });
-        } catch (error) {
-            if (createdInThisAttempt) {
-                try {
-                    await this.rpc('DeleteActor', { actor: { atespace: this.atespace, name: actorName } }, true);
-                } catch {
-                    this.pendingCleanups.set(actorName, 'DeleteActor');
+                    });
+                    createdInThisAttempt = true;
                 }
+
+                // 2. Resume Actor onto a warm Worker pod
+                await this.rpc('ResumeActor', { actor: { atespace: this.atespace, name: actorName } });
+
+                // 3. Start local CDP routing proxy INSIDE compensation boundary so invalid router
+                //    configuration or bind failures clean up newly created actors cleanly.
+                let cdpEndpoint: string;
+                if (this.cdpRoutingMode === 'router-proxy') {
+                    const started = await this.startRouterCdpProxy(actorRef);
+                    proxyServer = started.server;
+                    cdpEndpoint = started.endpoint;
+                } else {
+                    const wsBase = this.ateRouterBaseUrl.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
+                    cdpEndpoint = `${wsBase}/devtools/browser/${this.atespace}/${actorName}`;
+                }
+
+                // Retire any stale failed-cleanup record now that the actor is active under `generation`.
+                this.pendingCleanups.delete(actorName);
+                return { cdpEndpoint, proxyServer };
+            } catch (error) {
+                if (proxyServer) {
+                    await this.closeProxyServer(proxyServer);
+                }
+                if (createdInThisAttempt) {
+                    try {
+                        await this.rpc('DeleteActor', { actor: { atespace: this.atespace, name: actorName } }, true);
+                    } catch {
+                        this.pendingCleanups.set(actorName, { Method: 'DeleteActor', Generation: generation });
+                    }
+                }
+                throw error;
             }
-            throw error;
-        }
+        });
 
-        let proxyServer: http.Server | null = null;
-        let cdpEndpoint: string;
-        if (this.cdpRoutingMode === 'router-proxy') {
-            const started = await this.startRouterCdpProxy(actorRef);
-            proxyServer = started.server;
-            cdpEndpoint = started.endpoint;
-        } else {
-            const wsBase = this.ateRouterBaseUrl.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
-            cdpEndpoint = `${wsBase}/devtools/browser/${this.atespace}/${actorName}`;
-        }
-
+        let proxyServer: http.Server | null = acquired.proxyServer;
         const viewerUrl = `${this.viewerBaseUrl}?actor=${encodeURIComponent(actorRef)}`;
-
         let released = false;
         let inFlightRelease: Promise<void> | null = null;
 
@@ -229,16 +272,22 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
             }
             const method: 'SuspendActor' | 'DeleteActor' = suspendOnRelease ? 'SuspendActor' : 'DeleteActor';
             try {
-                // `allowNotFound = true` treats confirmed absence (HTTP 404) as released.
-                await this.rpc(method, { actor: { atespace: this.atespace, name: actorName } }, true);
-                this.pendingCleanups.delete(actorName);
-                released = true;
-                if (suspendOnRelease && this.warmIdleTtlSeconds > 0) {
-                    this.scheduleIdleReclamation(actorName);
-                }
+                await this.serializeActorOp(actorName, async () => {
+                    // Do not tear down an actor that has already been reacquired by a newer generation.
+                    if ((this.actorGenerations.get(actorName) ?? 0) !== generation) {
+                        released = true;
+                        return;
+                    }
+                    await this.rpc(method, { actor: { atespace: this.atespace, name: actorName } }, true);
+                    this.pendingCleanups.delete(actorName);
+                    released = true;
+                    if (suspendOnRelease && this.warmIdleTtlSeconds > 0) {
+                        this.scheduleIdleReclamation(actorName, generation);
+                    }
+                });
             } catch (error) {
                 // Keep `released = false` so callers/wrappers can retry; preserve non-throwing contract.
-                this.pendingCleanups.set(actorName, method);
+                this.pendingCleanups.set(actorName, { Method: method, Generation: generation });
                 const err = error instanceof Error ? error : new Error(String(error));
                 if (this.onReleaseError) {
                     this.onReleaseError(err, actorRef);
@@ -249,7 +298,7 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
         };
 
         return {
-            CdpEndpoint: cdpEndpoint,
+            CdpEndpoint: acquired.cdpEndpoint,
             ViewerUrl: viewerUrl,
             IsReleased: (): boolean => released,
             Release: async (): Promise<void> => {
@@ -265,13 +314,96 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
         };
     }
 
+    /** Serializes acquisition, release, and idle-reclamation operations per actor name. */
+    private serializeActorOp<T>(actorName: string, op: () => Promise<T>): Promise<T> {
+        const previous = this.actorQueues.get(actorName) ?? Promise.resolve();
+        const result = previous.catch(() => undefined).then(op);
+        const tail = result.then(
+            () => undefined,
+            () => undefined,
+        );
+        this.actorQueues.set(actorName, tail);
+        void tail.finally(() => {
+            if (this.actorQueues.get(actorName) === tail) {
+                this.actorQueues.delete(actorName);
+            }
+        });
+        return result;
+    }
+
+    /**
+     * Opens a TCP or TLS socket to `ateRouterBaseUrl`, optionally establishing an HTTP `CONNECT`
+     * tunnel to `actor-upstream:<cdpActorPort>` with `ate-target-actor` on the outer `CONNECT`
+     * request for non-default actor ports (`:9222`).
+     */
+    private openUpstreamSocket(
+        routerUrl: URL,
+        actorRef: string,
+        onConnected: (socket: net.Socket) => void,
+        onError: (err: Error) => void,
+    ): void {
+        const isHttps = routerUrl.protocol === 'https:';
+        const upstreamPort = routerUrl.port ? Number(routerUrl.port) : isHttps ? 443 : 80;
+        const upstreamHost = routerUrl.hostname;
+
+        const baseSocket: net.Socket = isHttps
+            ? tls.connect({ host: upstreamHost, port: upstreamPort, servername: upstreamHost })
+            : net.connect(upstreamPort, upstreamHost);
+
+        baseSocket.once('error', onError);
+
+        const connectEvent = isHttps ? 'secureConnect' : 'connect';
+        baseSocket.once(connectEvent, () => {
+            if (!this.useConnectTunnel) {
+                baseSocket.removeListener('error', onError);
+                onConnected(baseSocket);
+                return;
+            }
+
+            // Establish HTTP CONNECT tunnel to Chromium's non-default port inside the actor.
+            const authority = `actor-upstream:${this.cdpActorPort}`;
+            const connectReq =
+                `CONNECT ${authority} HTTP/1.1\r\n` +
+                `Host: ${authority}\r\n` +
+                `ate-target-actor: ${actorRef}\r\n\r\n`;
+            baseSocket.write(connectReq);
+
+            let headerBuf = Buffer.alloc(0);
+            const onData = (chunk: Buffer): void => {
+                headerBuf = Buffer.concat([headerBuf, chunk]);
+                const sepIdx = headerBuf.indexOf('\r\n\r\n');
+                if (sepIdx < 0) {
+                    return;
+                }
+                baseSocket.removeListener('data', onData);
+                const statusLine = headerBuf.subarray(0, sepIdx).toString('utf8').split('\r\n')[0] ?? '';
+                if (!/^HTTP\/1\.[01]\s+200\b/.test(statusLine)) {
+                    baseSocket.destroy();
+                    onError(new Error(`Substrate router CONNECT tunnel rejected: ${statusLine}`));
+                    return;
+                }
+                const remainder = headerBuf.subarray(sepIdx + 4);
+                baseSocket.removeListener('error', onError);
+                if (remainder.length > 0) {
+                    baseSocket.unshift(remainder);
+                }
+                onConnected(baseSocket);
+            };
+            baseSocket.on('data', onData);
+        });
+    }
+
     /**
      * Starts a loopback HTTP+WebSocket proxy on `127.0.0.1:0` that injects the Substrate
      * `ate-target-actor` header on every CDP discovery and WebSocket upgrade request forwarded to
-     * `ateRouterBaseUrl`, rewriting `webSocketDebuggerUrl` back to the local proxy port.
+     * `ateRouterBaseUrl` (TLS-aware for `https://`, optional HTTP `CONNECT` tunnel for `:9222`),
+     * rewriting `webSocketDebuggerUrl` back to the local proxy port.
      */
     private async startRouterCdpProxy(actorRef: string): Promise<{ server: http.Server; endpoint: string }> {
         const routerUrl = new URL(this.ateRouterBaseUrl);
+        if (routerUrl.protocol !== 'http:' && routerUrl.protocol !== 'https:') {
+            throw new Error(`Unsupported Substrate router protocol '${routerUrl.protocol}' in '${this.ateRouterBaseUrl}'.`);
+        }
         const isHttps = routerUrl.protocol === 'https:';
         const upstreamPort = routerUrl.port ? Number(routerUrl.port) : isHttps ? 443 : 80;
         const upstreamHost = routerUrl.hostname;
@@ -279,13 +411,67 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
 
         const server = http.createServer((req, res) => {
             const reqPath = req.url ?? '/';
-            const fullPath = `${routerBasePath}${reqPath.startsWith('/') ? reqPath : `/${reqPath}`}`;
+            const fullPath = this.useConnectTunnel
+                ? reqPath
+                : `${routerBasePath}${reqPath.startsWith('/') ? reqPath : `/${reqPath}`}`;
             const forwardHeaders: http.OutgoingHttpHeaders = {
                 ...req.headers,
-                host: routerUrl.host,
+                host: this.useConnectTunnel ? `actor-upstream:${this.cdpActorPort}` : routerUrl.host,
                 'ate-target-actor': actorRef,
             };
             delete forwardHeaders['accept-encoding'];
+
+            const handleUpstreamResponse = (upstreamRes: http.IncomingMessage): void => {
+                const chunks: Buffer[] = [];
+                upstreamRes.on('data', (chunk: Buffer) => chunks.push(chunk));
+                upstreamRes.on('end', () => {
+                    const addr = server.address();
+                    const localPort = typeof addr === 'object' && addr ? addr.port : 0;
+                    let bodyBuf = Buffer.concat(chunks);
+                    const contentType = String(upstreamRes.headers['content-type'] ?? '');
+                    if (contentType.includes('application/json') || reqPath.startsWith('/json')) {
+                        const rewritten = this.rewriteDevToolsJsonUrls(bodyBuf.toString('utf8'), localPort);
+                        bodyBuf = Buffer.from(rewritten, 'utf8');
+                    }
+                    const outHeaders: http.OutgoingHttpHeaders = { ...upstreamRes.headers };
+                    delete outHeaders['transfer-encoding'];
+                    outHeaders['content-length'] = String(bodyBuf.length);
+                    res.writeHead(upstreamRes.statusCode ?? 502, outHeaders);
+                    res.end(bodyBuf);
+                });
+            };
+
+            if (this.useConnectTunnel) {
+                this.openUpstreamSocket(
+                    routerUrl,
+                    actorRef,
+                    (tunnelSocket) => {
+                        const upstreamReq = http.request(
+                            {
+                                createConnection: () => tunnelSocket,
+                                path: fullPath,
+                                method: req.method,
+                                headers: forwardHeaders,
+                            },
+                            handleUpstreamResponse,
+                        );
+                        upstreamReq.on('error', (err) => {
+                            if (!res.headersSent) {
+                                res.writeHead(502, { 'Content-Type': 'text/plain' });
+                            }
+                            res.end(`Substrate CDP proxy tunnel error: ${err.message}`);
+                        });
+                        req.pipe(upstreamReq);
+                    },
+                    (err) => {
+                        if (!res.headersSent) {
+                            res.writeHead(502, { 'Content-Type': 'text/plain' });
+                        }
+                        res.end(`Substrate CDP proxy CONNECT error: ${err.message}`);
+                    },
+                );
+                return;
+            }
 
             const transport = isHttps ? https : http;
             const upstreamReq = transport.request(
@@ -296,25 +482,7 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
                     method: req.method,
                     headers: forwardHeaders,
                 },
-                (upstreamRes) => {
-                    const chunks: Buffer[] = [];
-                    upstreamRes.on('data', (chunk: Buffer) => chunks.push(chunk));
-                    upstreamRes.on('end', () => {
-                        const addr = server.address();
-                        const localPort = typeof addr === 'object' && addr ? addr.port : 0;
-                        let bodyBuf = Buffer.concat(chunks);
-                        const contentType = String(upstreamRes.headers['content-type'] ?? '');
-                        if (contentType.includes('application/json') || reqPath.startsWith('/json')) {
-                            const rewritten = this.rewriteDevToolsJsonUrls(bodyBuf.toString('utf8'), localPort);
-                            bodyBuf = Buffer.from(rewritten, 'utf8');
-                        }
-                        const outHeaders: http.OutgoingHttpHeaders = { ...upstreamRes.headers };
-                        delete outHeaders['transfer-encoding'];
-                        outHeaders['content-length'] = String(bodyBuf.length);
-                        res.writeHead(upstreamRes.statusCode ?? 502, outHeaders);
-                        res.end(bodyBuf);
-                    });
-                },
+                handleUpstreamResponse,
             );
             upstreamReq.on('error', (err) => {
                 if (!res.headersSent) {
@@ -333,40 +501,51 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
 
         server.on('upgrade', (req, clientSocket, head) => {
             const reqPath = req.url ?? '/';
-            const fullPath = `${routerBasePath}${reqPath.startsWith('/') ? reqPath : `/${reqPath}`}`;
-            const upstreamSocket = net.connect(upstreamPort, upstreamHost, () => {
-                const headerLines: string[] = [`${req.method ?? 'GET'} ${fullPath} HTTP/1.1`];
-                for (let i = 0; i < req.rawHeaders.length; i += 2) {
-                    const name = req.rawHeaders[i];
-                    const value = req.rawHeaders[i + 1];
-                    const lower = name.toLowerCase();
-                    if (lower === 'host' || lower === 'ate-target-actor') {
-                        continue;
+            const fullPath = this.useConnectTunnel
+                ? reqPath
+                : `${routerBasePath}${reqPath.startsWith('/') ? reqPath : `/${reqPath}`}`;
+
+            this.openUpstreamSocket(
+                routerUrl,
+                actorRef,
+                (upstreamSocket) => {
+                    const headerLines: string[] = [`${req.method ?? 'GET'} ${fullPath} HTTP/1.1`];
+                    for (let i = 0; i < req.rawHeaders.length; i += 2) {
+                        const name = req.rawHeaders[i];
+                        const value = req.rawHeaders[i + 1];
+                        const lower = name.toLowerCase();
+                        if (lower === 'host' || lower === 'ate-target-actor') {
+                            continue;
+                        }
+                        headerLines.push(`${name}: ${value}`);
                     }
-                    headerLines.push(`${name}: ${value}`);
-                }
-                headerLines.push(`Host: ${routerUrl.host}`);
-                headerLines.push(`ate-target-actor: ${actorRef}`);
-                headerLines.push('', '');
-                upstreamSocket.write(headerLines.join('\r\n'));
-                if (head.length > 0) {
-                    upstreamSocket.write(head);
-                }
-                upstreamSocket.pipe(clientSocket);
-                clientSocket.pipe(upstreamSocket);
-            });
-            upstreamSocket.on('error', () => {
-                clientSocket.destroy();
-            });
-            clientSocket.on('error', () => {
-                upstreamSocket.destroy();
-            });
-            clientSocket.on('close', () => {
-                upstreamSocket.destroy();
-            });
-            upstreamSocket.on('close', () => {
-                clientSocket.destroy();
-            });
+                    headerLines.push(`Host: ${this.useConnectTunnel ? `actor-upstream:${this.cdpActorPort}` : routerUrl.host}`);
+                    headerLines.push(`ate-target-actor: ${actorRef}`);
+                    headerLines.push('', '');
+                    upstreamSocket.write(headerLines.join('\r\n'));
+                    if (head.length > 0) {
+                        upstreamSocket.write(head);
+                    }
+                    upstreamSocket.pipe(clientSocket);
+                    clientSocket.pipe(upstreamSocket);
+
+                    upstreamSocket.on('error', () => {
+                        clientSocket.destroy();
+                    });
+                    clientSocket.on('error', () => {
+                        upstreamSocket.destroy();
+                    });
+                    clientSocket.on('close', () => {
+                        upstreamSocket.destroy();
+                    });
+                    upstreamSocket.on('close', () => {
+                        clientSocket.destroy();
+                    });
+                },
+                () => {
+                    clientSocket.destroy();
+                },
+            );
         });
 
         await new Promise<void>((resolve, reject) => {
@@ -406,12 +585,21 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
         });
     }
 
-    private scheduleIdleReclamation(actorName: string): void {
+    private scheduleIdleReclamation(actorName: string, expectedGeneration: number): void {
         this.cancelIdleTimer(actorName);
         const timer = setTimeout(() => {
             this.idleTimers.delete(actorName);
-            void this.rpc('DeleteActor', { actor: { atespace: this.atespace, name: actorName } }, true).catch(() => {
-                this.pendingCleanups.set(actorName, 'DeleteActor');
+            void this.serializeActorOp(actorName, async () => {
+                // Generation check INSIDE the serialized actor slot ensures an already-queued or
+                // delayed reclamation NEVER deletes an actor reacquired under a newer generation.
+                if ((this.actorGenerations.get(actorName) ?? 0) !== expectedGeneration) {
+                    return;
+                }
+                try {
+                    await this.rpc('DeleteActor', { actor: { atespace: this.atespace, name: actorName } }, true);
+                } catch {
+                    this.pendingCleanups.set(actorName, { Method: 'DeleteActor', Generation: expectedGeneration });
+                }
             });
         }, this.warmIdleTtlSeconds * 1000);
         timer.unref();

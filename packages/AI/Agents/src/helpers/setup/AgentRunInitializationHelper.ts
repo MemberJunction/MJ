@@ -522,9 +522,11 @@ export class AgentRunInitializationHelper {
             agentRun.OverrideVendorID = params.override.vendorId;
         }
         if (params.data || inheritedSubstrateCheckpoint) {
+            // Inherited sandbox checkpoint from prior AwaitingFeedback run takes precedence over
+            // caller-supplied data so callers cannot spoof or overwrite durable checkpoint lineage.
             const mergedData: Record<string, unknown> = {
-                ...(inheritedSubstrateCheckpoint ? { __substrateCheckpoint: inheritedSubstrateCheckpoint } : {}),
                 ...(params.data ?? {}),
+                ...(inheritedSubstrateCheckpoint ? { __substrateCheckpoint: inheritedSubstrateCheckpoint } : {}),
             };
             const sanitized = StringifyForPersistence(mergedData, 'data');
             agentRun.Data = sanitized.JSON;
