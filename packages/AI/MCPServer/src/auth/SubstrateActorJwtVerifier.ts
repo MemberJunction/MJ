@@ -3,15 +3,15 @@ import { createPublicKey, verify as cryptoVerify, JsonWebKey } from 'node:crypto
 /** Configuration for verifying Agent Substrate `actorJwt` tokens issued by `ate-idp-server`. */
 export interface SubstrateActorJwtConfig {
     /** Expected `iss` claim (e.g. `process.env.SUBSTRATE_ACTOR_JWT_ISSUER`). */
-    issuer: string;
+    Issuer: string;
     /** Expected `aud` claim (e.g. MJ MCPServer URL). */
-    audience: string;
+    Audience: string;
     /** JWKS endpoint URL (e.g. `process.env.SUBSTRATE_IDP_JWKS_URI`). */
-    jwksUri: string;
+    JwksUri: string;
     /** Optional fetch override for unit tests. */
-    fetchImpl?: typeof fetch;
+    FetchImpl?: typeof fetch;
     /** Optional clock skew tolerance in seconds (defaults to 30). */
-    clockSkewSeconds?: number;
+    ClockSkewSeconds?: number;
 }
 
 /** Active MJ Agent Run binding resolved for a Substrate actor. */
@@ -31,16 +31,16 @@ export type SubstrateActorRunResolver = (
 /** Result of verifying a Substrate `actorJwt`. */
 export type SubstrateActorJwtVerifyResult =
     | {
-          valid: true;
-          atespace: string;
-          actorName: string;
-          actorUid?: string;
-          run: SubstrateActorRunLookupResult;
+          Valid: true;
+          Atespace: string;
+          ActorName: string;
+          ActorUid?: string;
+          Run: SubstrateActorRunLookupResult;
       }
     | {
-          valid: false;
-          statusCode: 401 | 403;
-          reason: string;
+          Valid: false;
+          StatusCode: 401 | 403;
+          Reason: string;
       };
 
 interface JwtHeader {
@@ -80,8 +80,8 @@ export class SubstrateActorJwtVerifier {
 
     public constructor(config: SubstrateActorJwtConfig) {
         this.config = config;
-        this.fetchImpl = config.fetchImpl ?? fetch;
-        this.clockSkewSeconds = config.clockSkewSeconds ?? 30;
+        this.fetchImpl = config.FetchImpl ?? fetch;
+        this.clockSkewSeconds = config.ClockSkewSeconds ?? 30;
     }
 
     /** Clears cached JWKS keys (e.g. after key rotation). */
@@ -99,7 +99,7 @@ export class SubstrateActorJwtVerifier {
     ): Promise<SubstrateActorJwtVerifyResult> {
         const parts = token.split('.');
         if (parts.length !== 3) {
-            return { valid: false, statusCode: 401, reason: 'Malformed JWT structure.' };
+            return { Valid: false, StatusCode: 401, Reason: 'Malformed JWT structure.' };
         }
 
         const [encodedHeader, encodedPayload, encodedSignature] = parts;
@@ -109,16 +109,16 @@ export class SubstrateActorJwtVerifier {
             header = JSON.parse(Buffer.from(encodedHeader, 'base64url').toString('utf8')) as JwtHeader;
             payload = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8')) as JwtPayload;
         } catch {
-            return { valid: false, statusCode: 401, reason: 'Invalid JWT base64url JSON.' };
+            return { Valid: false, StatusCode: 401, Reason: 'Invalid JWT base64url JSON.' };
         }
 
         if (header.alg !== 'RS256' && header.alg !== 'ES256') {
-            return { valid: false, statusCode: 401, reason: `Unsupported JWT alg '${header.alg ?? ''}'.` };
+            return { Valid: false, StatusCode: 401, Reason: `Unsupported JWT alg '${header.alg ?? ''}'.` };
         }
 
         const jwk = await this.findSigningKey(header.kid);
         if (!jwk) {
-            return { valid: false, statusCode: 401, reason: `Unknown JWKS signing key '${header.kid ?? ''}'.` };
+            return { Valid: false, StatusCode: 401, Reason: `Unknown JWKS signing key '${header.kid ?? ''}'.` };
         }
 
         const signingInput = Buffer.from(`${encodedHeader}.${encodedPayload}`, 'utf8');
@@ -132,53 +132,53 @@ export class SubstrateActorJwtVerifier {
             signature,
         );
         if (!signatureValid) {
-            return { valid: false, statusCode: 401, reason: 'JWT signature verification failed.' };
+            return { Valid: false, StatusCode: 401, Reason: 'JWT signature verification failed.' };
         }
 
-        if (payload.iss !== this.config.issuer) {
-            return { valid: false, statusCode: 401, reason: `JWT issuer mismatch: '${payload.iss ?? ''}'.` };
+        if (payload.iss !== this.config.Issuer) {
+            return { Valid: false, StatusCode: 401, Reason: `JWT issuer mismatch: '${payload.iss ?? ''}'.` };
         }
 
         const audiences = Array.isArray(payload.aud) ? payload.aud : payload.aud ? [payload.aud] : [];
-        if (!audiences.includes(this.config.audience)) {
-            return { valid: false, statusCode: 401, reason: 'JWT audience mismatch.' };
+        if (!audiences.includes(this.config.Audience)) {
+            return { Valid: false, StatusCode: 401, Reason: 'JWT audience mismatch.' };
         }
 
         if (typeof payload.exp !== 'number' || payload.exp + this.clockSkewSeconds < nowSeconds) {
-            return { valid: false, statusCode: 401, reason: 'JWT has expired.' };
+            return { Valid: false, StatusCode: 401, Reason: 'JWT has expired.' };
         }
         if (typeof payload.nbf === 'number' && payload.nbf - this.clockSkewSeconds > nowSeconds) {
-            return { valid: false, statusCode: 401, reason: 'JWT is not yet valid.' };
+            return { Valid: false, StatusCode: 401, Reason: 'JWT is not yet valid.' };
         }
 
         const subMatch = /^actor\/([^/]+)\/([^/]+)$/.exec(payload.sub ?? '');
         if (!subMatch) {
-            return { valid: false, statusCode: 401, reason: `Invalid Substrate actor subject '${payload.sub ?? ''}'.` };
+            return { Valid: false, StatusCode: 401, Reason: `Invalid Substrate actor subject '${payload.sub ?? ''}'.` };
         }
 
         const [, atespace, actorName] = subMatch;
         const run = await resolveRun(atespace, actorName);
         if (!run) {
             return {
-                valid: false,
-                statusCode: 403,
-                reason: `No MJ Agent Run bound to actor '${atespace}/${actorName}'.`,
+                Valid: false,
+                StatusCode: 403,
+                Reason: `No MJ Agent Run bound to actor '${atespace}/${actorName}'.`,
             };
         }
         if (run.Status !== 'Running') {
             return {
-                valid: false,
-                statusCode: 403,
-                reason: `Actor '${atespace}/${actorName}' run '${run.RunId}' is '${run.Status}', not 'Running'.`,
+                Valid: false,
+                StatusCode: 403,
+                Reason: `Actor '${atespace}/${actorName}' run '${run.RunId}' is '${run.Status}', not 'Running'.`,
             };
         }
 
         return {
-            valid: true,
-            atespace,
-            actorName,
-            actorUid: payload.uid,
-            run,
+            Valid: true,
+            Atespace: atespace,
+            ActorName: actorName,
+            ActorUid: payload.uid,
+            Run: run,
         };
     }
 
@@ -204,9 +204,9 @@ export class SubstrateActorJwtVerifier {
         if (this.cachedKeys && !forceRefresh) {
             return this.cachedKeys;
         }
-        const response = await this.fetchImpl(this.config.jwksUri);
+        const response = await this.fetchImpl(this.config.JwksUri);
         if (!response.ok) {
-            throw new Error(`Failed to fetch Substrate JWKS from ${this.config.jwksUri}: ${response.status}`);
+            throw new Error(`Failed to fetch Substrate JWKS from ${this.config.JwksUri}: ${response.status}`);
         }
         const doc = (await response.json()) as { keys?: JwkWithKid[] };
         this.cachedKeys = Array.isArray(doc.keys) ? doc.keys : [];
