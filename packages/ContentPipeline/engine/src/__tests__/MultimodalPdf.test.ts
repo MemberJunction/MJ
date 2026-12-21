@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FileCapabilities } from '@memberjunction/ai';
 import { AIEmbeddingRunner, type EmbeddingContent } from '@memberjunction/ai-prompts';
 import * as contentAutotagging from '@memberjunction/content-autotagging';
+import { WellKnownUserSource } from '@memberjunction/core';
 import { KnowledgeHubMetadataEngine } from '@memberjunction/core-entities';
 import {
     CountPdfPages,
@@ -2080,6 +2081,381 @@ describe('Multimodal zero-text PDF pipeline', () => {
             const multiRes = await new MultiFileEmbedStage().Finalize([a1, b1, a2], makeContext());
             expect(multiRes.map((r) => r.Outcome.Status)).toEqual(['Complete', 'Complete', 'Complete']);
             expect(events).toEqual(['download:FILE-A', 'cleanup:FILE-A', 'download:FILE-B', 'cleanup:FILE-B']);
+        });
+
+        it('should enforce readFileBounded size cap up-front and reject non-regular file / directory paths', async () => {
+            const dir = await mkdtemp(path.join(tmpdir(), 'mj-test-bounded-'));
+            try {
+                const oversizedPath = path.join(dir, 'big.png');
+                await writeFile(oversizedPath, Buffer.alloc(128, 0x41));
+                const oversizedHandle: DownloadedTempMediaFile = {
+                    FilePath: oversizedPath,
+                    MimeType: 'image/png',
+                    FileName: 'big.png',
+                    Cleanup: async () => undefined,
+                };
+                const dirHandle: DownloadedTempMediaFile = {
+                    FilePath: dir,
+                    MimeType: 'image/png',
+                    FileName: 'dir.png',
+                    Cleanup: async () => undefined,
+                };
+
+                const tinyCaps: FileCapabilities = {
+                    ...IMAGE_ONLY_CAPS,
+                    MaxFileSize: 64,
+                };
+                vi.spyOn(contentAutotagging, 'LoadContentItemTags').mockResolvedValue(new Map());
+
+                const makeStage = (handle: DownloadedTempMediaFile) =>
+                    new (class extends EmbedStage {
+                        protected override async RouteRecords(records: readonly WorkingRecord[]) {
+                            return new Map(records.map((r) => [r.Identity.Key, makeRoute('FILE-BOUNDED')]));
+                        }
+                        protected override async ResolveModelCapabilities(): Promise<FileCapabilities | null> {
+                            return tinyCaps;
+                        }
+                        protected override async DownloadMediaTempFile(): Promise<DownloadedTempMediaFile> {
+                            return handle;
+                        }
+                    })();
+
+                const chunk1 = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', 'upload://big#0', 'CH-BIG'));
+                chunk1.Propose('Modality', 'multimodal', 8, 'Segment');
+                chunk1.SetExtension('Pipeline', 'contentItemID', 'ITEM-PDF-1');
+                const oversizedRes = await makeStage(oversizedHandle).Finalize([chunk1], makeContext());
+                expect(oversizedRes[0].Outcome.Status).toBe('Failed');
+                expect(oversizedRes[0].Outcome.Message).toMatch(/exceeds maximum inline size/i);
+
+                const chunk2 = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', 'upload://dir#0', 'CH-DIR'));
+                chunk2.Propose('Modality', 'multimodal', 8, 'Segment');
+                chunk2.SetExtension('Pipeline', 'contentItemID', 'ITEM-PDF-1');
+                const dirRes = await makeStage(dirHandle).Finalize([chunk2], makeContext());
+                expect(dirRes[0].Outcome.Status).toBe('Failed');
+                expect(dirRes[0].Outcome.Message).toMatch(/not a regular file/i);
+            } finally {
+                await rm(dir, { recursive: true, force: true });
+            }
+        });
+
+        it('should assign distinct nonced object keys to first copies of untitled scanned PDFs sharing an ObjectKeyTemplate', async () => {
+            const scan = BuildFixturePdf({ Pages: [[], []] });
+            fetchContent.mockResolvedValue({ Content: scan, ContentType: 'application/pdf' });
+            const uploadedKeys: string[] = [];
+            vi.spyOn(FileStorageEngine.Instance, 'UploadFile').mockImplementation(async (params) => {
+                const key = params.pathPrefix ? `${params.pathPrefix}/${params.fileName}` : params.fileName;
+                uploadedKeys.push(key);
+                return {
+                    FileID: `FILE-FIRST-${uploadedKeys.length}`,
+                    StoragePath: key,
+                } as never;
+            });
+
+            const templateCtx = makeContext({
+                MultiModalEnabled: true,
+                ObjectKeyTemplate: 'tenant/{ContentSourceID}/{Name}.pdf',
+            });
+
+            const recA = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://example.test/doc-a', 'ITEM-A'));
+            recA.SetExtension('Pipeline', 'contentSourceID', 'SRC-1');
+            const recB = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://example.test/doc-b', 'ITEM-B'));
+            recB.SetExtension('Pipeline', 'contentSourceID', 'SRC-1');
+
+            expect((await new ExtractStage().Run(recA, templateCtx)).Status).toBe('Complete');
+            expect((await new ExtractStage().Run(recB, templateCtx)).Status).toBe('Complete');
+
+            expect(uploadedKeys).toHaveLength(2);
+            expect(uploadedKeys[0]).toMatch(/^tenant\/SRC-1\/content-[0-9a-f]{8}-[0-9a-f]{8}\.pdf$/);
+            expect(uploadedKeys[1]).toMatch(/^tenant\/SRC-1\/content-[0-9a-f]{8}-[0-9a-f]{8}\.pdf$/);
+            expect(uploadedKeys[0]).not.toBe(uploadedKeys[1]);
+        });
+
+        it('should fail safe in isBlobReferencedByAnotherFile (empty key, missing system user, failed query) and query siblings as the system user', async () => {
+            const callerUser = { ID: 'u-caller', Name: 'Caller' } as never;
+            const systemUser = { ID: 'u-system', Name: 'System' } as never;
+
+            const makeCommitCase = async (options: {
+                providerKey: string;
+                fileName?: string;
+                hasEntityMeta: boolean;
+                systemUserResult: unknown;
+                runViewResult: { Success: boolean; Results?: unknown[]; ErrorMessage?: string };
+            }) => {
+                const deletedBlobs: string[] = [];
+                const deletedFileRows: string[] = [];
+                const runViewUsers: unknown[] = [];
+
+                vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(options.systemUserResult as never);
+                vi.spyOn(FileStorageEngine.Instance, 'ResolveFileObject').mockResolvedValue({
+                    ObjectKey: options.providerKey || 'fallback.pdf',
+                    Driver: {
+                        DeleteObject: async (key: string) => {
+                            deletedBlobs.push(key);
+                            return true;
+                        },
+                    },
+                } as never);
+
+                const itemEntity: Record<string, unknown> = {
+                    ID: 'ITEM-FS',
+                    URL: 'https://example.test/fs.pdf',
+                    Checksum: '0'.repeat(64),
+                    FileID: 'FILE-OLD-FS',
+                    Modality: 'multimodal',
+                    Text: '',
+                    ExtractionStatus: 'Pending',
+                    TaggingStatus: 'Complete',
+                    SegmentationStatus: 'Complete',
+                    EmbeddingStatus: 'Complete',
+                    FieldConfidence: '{}',
+                    EntityInfo: { Name: 'MJ: Content Items' },
+                    Fields: [
+                        'ID',
+                        'URL',
+                        'Checksum',
+                        'FileID',
+                        'Modality',
+                        'Text',
+                        'ExtractionStatus',
+                        'TaggingStatus',
+                        'SegmentationStatus',
+                        'EmbeddingStatus',
+                        'FieldConfidence',
+                    ].map((Name) => ({ Name })),
+                    InnerLoad: async () => true,
+                    Save: async () => true,
+                };
+                const provider = {
+                    EntityByName: (name: string) =>
+                        options.hasEntityMeta && name === 'MJ: Files' ? { Name: 'MJ: Files' } : undefined,
+                    GetEntityObject: async (entityName: string) => {
+                        if (entityName === 'MJ: Files') {
+                            return {
+                                ID: 'FILE-OLD-FS',
+                                ProviderID: 'P1',
+                                ProviderKey: options.providerKey,
+                                Name: options.fileName ?? '',
+                                InnerLoad: async () => true,
+                                Delete: async () => {
+                                    deletedFileRows.push('FILE-OLD-FS');
+                                    return true;
+                                },
+                            };
+                        }
+                        return itemEntity;
+                    },
+                    RunView: async (_params: unknown, contextUser?: unknown) => {
+                        runViewUsers.push(contextUser);
+                        return options.runViewResult;
+                    },
+                } as never;
+
+                const rec = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://example.test/fs.pdf', 'ITEM-FS'));
+                rec.Propose('Text', 'Now searchable prose', 6, 'Extract');
+                rec.SetExtension('Pipeline', 'checksum', 'c'.repeat(64));
+                rec.SetExtension('Pipeline', 'completionClears', ['FileID']);
+                rec.SetExtension('Pipeline', 'deleteSupersededFile', true);
+
+                await new WorkingRecordCommitter(provider, callerUser).Commit(rec, 'ExtractionStatus', 'Complete', true);
+                return { deletedBlobs, deletedFileRows, runViewUsers };
+            };
+
+            // 1) Empty ProviderKey and Name -> fail safe: keep blob, still delete orphaned MJ: Files row
+            const emptyKey = await makeCommitCase({
+                providerKey: '',
+                fileName: '',
+                hasEntityMeta: true,
+                systemUserResult: systemUser,
+                runViewResult: { Success: true, Results: [] },
+            });
+            expect(emptyKey.deletedBlobs).toEqual([]);
+            expect(emptyKey.deletedFileRows).toEqual(['FILE-OLD-FS']);
+
+            // 2) Missing system user when MJ: Files metadata exists -> fail safe: keep blob
+            const noSysUser = await makeCommitCase({
+                providerKey: 'tenant/SRC-1/old.pdf',
+                hasEntityMeta: true,
+                systemUserResult: null,
+                runViewResult: { Success: true, Results: [] },
+            });
+            expect(noSysUser.deletedBlobs).toEqual([]);
+            expect(noSysUser.deletedFileRows).toEqual(['FILE-OLD-FS']);
+            expect(noSysUser.runViewUsers).toEqual([]);
+
+            // 3) Failed sibling RunView -> fail safe: keep blob, and verify systemUser was passed to RunView
+            const failedQuery = await makeCommitCase({
+                providerKey: 'tenant/SRC-1/old.pdf',
+                hasEntityMeta: true,
+                systemUserResult: systemUser,
+                runViewResult: { Success: false, ErrorMessage: 'simulated DB error' },
+            });
+            expect(failedQuery.deletedBlobs).toEqual([]);
+            expect(failedQuery.deletedFileRows).toEqual(['FILE-OLD-FS']);
+            expect(failedQuery.runViewUsers).toEqual([systemUser]);
+
+            // 4) Successful empty sibling RunView -> deletes blob AND verifies sibling query used systemUser (not callerUser)
+            const safeDelete = await makeCommitCase({
+                providerKey: 'tenant/SRC-1/old.pdf',
+                hasEntityMeta: true,
+                systemUserResult: systemUser,
+                runViewResult: { Success: true, Results: [] },
+            });
+            expect(safeDelete.deletedBlobs).toEqual(['tenant/SRC-1/old.pdf']);
+            expect(safeDelete.deletedFileRows).toEqual(['FILE-OLD-FS']);
+            expect(safeDelete.runViewUsers).toEqual([systemUser]);
+            expect(safeDelete.runViewUsers[0]).not.toBe(callerUser);
+        });
+
+        it('should enforce magic-header and 50 MiB checks in keepOrCompleteMultimodalPdfMember and reset multimodal state on NoExtractor fallback', async () => {
+            // 1) Non-PDF magic bytes with .pdf extension inside a real zip -> keepOrCompleteMultimodalPdfMember closes out without uploading
+            const uploadSpy = vi.spyOn(FileStorageEngine.Instance, 'UploadFile');
+            vi.spyOn(PdfExtractor.prototype, 'Extract').mockResolvedValue({ Blocks: [] });
+
+            const badMagicZip = new JSZip();
+            badMagicZip.file('impostor.pdf', 'not actually a pdf');
+            const badMagicBytes = await badMagicZip.generateAsync({ type: 'uint8array' });
+            fetchContent.mockResolvedValueOnce({ Content: badMagicBytes, ContentType: 'application/zip' });
+
+            const badMagicRec = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://example.test/bad-magic.zip', 'ITEM-ZM-1'));
+            badMagicRec.SetExtension('Pipeline', 'contentSourceID', 'SRC-1');
+            const badMagicOutcome = await new ExtractStage().Run(
+                badMagicRec,
+                makeContext({
+                    MultiModalEnabled: true,
+                    ObjectKeyTemplate: 'tenant/{ContentSourceID}/{RecordID}.pdf',
+                    Tuning: { MaxArchiveMembers: 100, MaxArchiveBytes: 10 * 1024 * 1024 },
+                }),
+            );
+            expect(badMagicOutcome.Status).toBe('Complete');
+            expect(badMagicRec.Children).toHaveLength(1);
+            expect(badMagicRec.Children[0].Get('Modality')).toBeNull();
+            expect(uploadSpy).not.toHaveBeenCalled();
+
+            // 2) Oversized (>50 MiB) zero-text PDF archive member -> rejected by keepOrCompleteMultimodalPdfMember without uploading
+            const oversizedPdf = Buffer.alloc(DEFAULT_MAX_PDF_SOURCE_BYTES + 16);
+            oversizedPdf.write('%PDF-1.4\n', 0, 'latin1');
+            vi.spyOn(ArchiveExtractor.prototype, 'Extract').mockResolvedValueOnce({
+                IsContainer: true,
+                Blocks: [{ Key: 'huge-member.pdf', Text: '', Content: oversizedPdf }],
+            });
+            fetchContent.mockResolvedValueOnce({
+                Content: Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x00]),
+                ContentType: 'application/zip',
+            });
+            const oversizedRec = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://example.test/big-member.zip', 'ITEM-ZM-2'));
+            oversizedRec.SetExtension('Pipeline', 'contentSourceID', 'SRC-1');
+            const oversizedOutcome = await new ExtractStage().Run(
+                oversizedRec,
+                makeContext({
+                    MultiModalEnabled: true,
+                    ObjectKeyTemplate: 'tenant/{ContentSourceID}/{RecordID}.pdf',
+                    Tuning: { MaxArchiveMembers: 100, MaxArchiveBytes: DEFAULT_MAX_PDF_SOURCE_BYTES + 1024 },
+                }),
+            );
+            expect(oversizedOutcome.Status).toBe('Complete');
+            expect(oversizedRec.Children).toHaveLength(1);
+            expect(oversizedRec.Children[0].Get('Modality')).toBeNull();
+            expect(uploadSpy).not.toHaveBeenCalled();
+
+            // 3) NoExtractor fallback path in extractMember resets an existing multimodal archive member back to text
+            const fallbackZip = new JSZip();
+            fallbackZip.file('notes.customext', 'Plausible plain text extracted via NoExtractor fallback.');
+            const fallbackBytes = await fallbackZip.generateAsync({ type: 'uint8array' });
+            fetchContent.mockResolvedValueOnce({ Content: fallbackBytes, ContentType: 'application/zip' });
+
+            const fallbackRec = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://example.test/fallback.zip', 'ITEM-ZM-3'));
+            fallbackRec.SetExtension('Pipeline', 'contentSourceID', 'SRC-1');
+            const fallbackOutcome = await new ExtractStage().Run(
+                fallbackRec,
+                makeContext({
+                    MultiModalEnabled: true,
+                    ObjectKeyTemplate: 'tenant/{ContentSourceID}/{RecordID}.pdf',
+                    Tuning: { MaxArchiveMembers: 100, MaxArchiveBytes: 10 * 1024 * 1024 },
+                }),
+            );
+            expect(fallbackOutcome.Status).toBe('Complete');
+            expect(fallbackRec.Children).toHaveLength(1);
+            const fallbackChild = fallbackRec.Children[0];
+            expect(fallbackChild.Get('Text')).toContain('NoExtractor fallback');
+            expect(fallbackChild.GetExtension<boolean>('Pipeline', 'resetMultimodalToText')).toBe(true);
+
+            // Commit the NoExtractor child against an existing multimodal row -> resets Modality to 'text' and clears FileID
+            const cleanupEvents: string[] = [];
+            vi.spyOn(FileStorageEngine.Instance, 'ResolveFileObject').mockResolvedValue({
+                ObjectKey: 'tenant/SRC-1/old-custom.pdf',
+                Driver: {
+                    DeleteObject: async (key: string) => {
+                        cleanupEvents.push(`DeleteObject:${key}`);
+                        return true;
+                    },
+                },
+            } as never);
+            const existingEntity: Record<string, unknown> = {
+                ID: 'ITEM-CUSTOM-1',
+                URL: fallbackChild.Identity.EphemeralID,
+                Name: 'notes',
+                Checksum: '0'.repeat(64),
+                FileID: 'FILE-OLD-CUSTOM',
+                Modality: 'multimodal',
+                Text: '',
+                ExtractionStatus: 'Complete',
+                TaggingStatus: 'Complete',
+                SegmentationStatus: 'Complete',
+                EmbeddingStatus: 'Complete',
+                FieldConfidence: JSON.stringify({ Modality: { Score: 8, SetBy: 'Extract.MultimodalPdf' } }),
+                EntityInfo: { Name: 'MJ: Content Items' },
+                Fields: [
+                    'ID',
+                    'URL',
+                    'Name',
+                    'Checksum',
+                    'FileID',
+                    'Modality',
+                    'Text',
+                    'ExtractionStatus',
+                    'TaggingStatus',
+                    'SegmentationStatus',
+                    'EmbeddingStatus',
+                    'FieldConfidence',
+                ].map((Name) => ({ Name })),
+                InnerLoad: async () => true,
+                Save: async () => true,
+            };
+            const fallbackProvider = {
+                EntityByName: () => undefined,
+                GetEntityObject: async (entityName: string) => {
+                    if (entityName === 'MJ: Files') {
+                        return {
+                            ID: 'FILE-OLD-CUSTOM',
+                            ProviderID: 'P1',
+                            ProviderKey: 'tenant/SRC-1/old-custom.pdf',
+                            InnerLoad: async () => true,
+                            Delete: async () => {
+                                cleanupEvents.push('File.Delete');
+                                return true;
+                            },
+                        };
+                    }
+                    return existingEntity;
+                },
+                RunView: async (params: { EntityName: string }) => {
+                    if (params.EntityName === 'MJ: Files') {
+                        return { Success: true, Results: [] };
+                    }
+                    return { Success: true, Results: [{ ID: 'ITEM-CUSTOM-1' }] };
+                },
+            } as never;
+
+            await new WorkingRecordCommitter(fallbackProvider, { ID: 'u-1', Name: 'Tester' } as never).CommitChild(
+                fallbackChild,
+                { ContentSourceID: 'SRC-1' },
+                'ExtractionStatus',
+                'Complete',
+            );
+            expect(existingEntity.Modality).toBe('text');
+            expect(existingEntity.FileID).toBeNull();
+            expect(String(existingEntity.Text)).toContain('NoExtractor fallback');
+            expect(cleanupEvents).toEqual(['DeleteObject:tenant/SRC-1/old-custom.pdf', 'File.Delete']);
         });
     });
 });

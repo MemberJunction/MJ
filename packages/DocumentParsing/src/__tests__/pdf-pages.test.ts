@@ -1,6 +1,6 @@
-import { deflateSync } from 'node:zlib';
+import { deflateRawSync, deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { PDFDocument, rgb } from 'pdf-lib';
+import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { BuildStructuredPdfText } from '../pdf-structure.js';
 import {
     CountPdfPages,
@@ -20,6 +20,132 @@ async function createBlankPdf(pageCount: number): Promise<Uint8Array> {
     for (let i = 0; i < pageCount; i++) {
         doc.addPage([612, 792]);
     }
+    return doc.save();
+}
+
+/** Builds a minimal valid RGB PNG (width x height) for embedding real FlateDecode images in pdf-lib. */
+function buildSolidPng(width: number, height: number): Uint8Array {
+    const crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+        let c = n;
+        for (let k = 0; k < 8; k++) {
+            c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+        }
+        crcTable[n] = c >>> 0;
+    }
+    const crc32 = (buf: Uint8Array): number => {
+        let c = 0xffffffff;
+        for (let i = 0; i < buf.byteLength; i++) {
+            c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+        }
+        return (c ^ 0xffffffff) >>> 0;
+    };
+    const chunk = (type: string, data: Uint8Array): Buffer => {
+        const typeBuf = Buffer.from(type, 'ascii');
+        const lenBuf = Buffer.alloc(4);
+        lenBuf.writeUInt32BE(data.byteLength, 0);
+        const body = Buffer.concat([typeBuf, data]);
+        const crcBuf = Buffer.alloc(4);
+        crcBuf.writeUInt32BE(crc32(body), 0);
+        return Buffer.concat([lenBuf, body, crcBuf]);
+    };
+
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(width, 0);
+    ihdr.writeUInt32BE(height, 4);
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 2; // RGB color type
+    const rawScanlines = Buffer.alloc((1 + width * 3) * height);
+    for (let y = 0; y < height; y++) {
+        const rowStart = y * (1 + width * 3);
+        rawScanlines[rowStart] = 0; // filter type None
+        for (let x = 0; x < width; x++) {
+            const px = rowStart + 1 + x * 3;
+            rawScanlines[px] = (x + y) & 0xff;
+            rawScanlines[px + 1] = (x * 3) & 0xff;
+            rawScanlines[px + 2] = (y * 5) & 0xff;
+        }
+    }
+    const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    return Buffer.concat([
+        signature,
+        chunk('IHDR', ihdr),
+        chunk('IDAT', deflateSync(rawScanlines)),
+        chunk('IEND', Buffer.alloc(0)),
+    ]);
+}
+
+/**
+ * Builds a valid RFC 1950 zlib stream whose first deflate block is an uncompressed stored block
+ * containing literal `\nendstream\n` bytes, followed by a compressed block expanding to `totalBytes`.
+ */
+function buildStoredEndstreamZlibBomb(totalBytes: number): Buffer {
+    const marker = Buffer.from('\nendstream\n', 'latin1');
+    const padLen = Math.max(1, totalBytes - marker.byteLength);
+    const padPayload = Buffer.alloc(padLen, 0x20);
+    const storedHeader = Buffer.alloc(5);
+    storedHeader[0] = 0x00; // BFINAL=0, BTYPE=00 (stored)
+    storedHeader.writeUInt16LE(marker.byteLength, 1);
+    storedHeader.writeUInt16LE(~marker.byteLength & 0xffff, 3);
+    const rawCompressed = deflateRawSync(padPayload);
+    const checksum = Buffer.alloc(4);
+    // Compute Adler-32 over marker + padPayload without allocating a second 66 MiB buffer.
+    let s1 = 1;
+    let s2 = 0;
+    const mod = 65521;
+    for (let i = 0; i < marker.byteLength; i++) {
+        s1 = (s1 + marker[i]) % mod;
+        s2 = (s2 + s1) % mod;
+    }
+    for (let i = 0; i < padPayload.byteLength; i++) {
+        s1 = (s1 + padPayload[i]) % mod;
+        s2 = (s2 + s1) % mod;
+    }
+    checksum.writeUInt32BE(((s2 << 16) | s1) >>> 0, 0);
+    return Buffer.concat([Buffer.from([0x78, 0x01]), storedHeader, marker, rawCompressed, checksum]);
+}
+
+/**
+ * Wraps one or more extra indirect PDF objects inside a valid 1-page PDF (Catalog + Pages + Page)
+ * so `pdf-lib` opens the document cleanly whenever `assertSafeObjectStreams` allows it.
+ */
+function buildValidOnePagePdfWithObjects(extraObjects: Buffer | string): Buffer {
+    const prefix = Buffer.from(
+        '%PDF-1.5\n' +
+            '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n' +
+            '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n' +
+            '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >> endobj\n',
+        'latin1',
+    );
+    const middle = typeof extraObjects === 'string' ? Buffer.from(extraObjects, 'latin1') : extraObjects;
+    const suffix = Buffer.from('\ntrailer << /Root 1 0 R >>\n%%EOF\n', 'latin1');
+    return Buffer.concat([prefix, middle, suffix]);
+}
+
+async function createImageOnlyPdf(pageCount: number, imageWidth = 64, imageHeight = 64): Promise<Uint8Array> {
+    const doc = await PDFDocument.create();
+    const png = await doc.embedPng(buildSolidPng(imageWidth, imageHeight));
+    for (let i = 0; i < pageCount; i++) {
+        const page = doc.addPage([612, 792]);
+        page.drawImage(png, { x: 0, y: 0, width: 612, height: 792 });
+    }
+    // Default options use object streams (`useObjectStreams: true`).
+    return doc.save();
+}
+
+async function createMultiPageTextPdf(pageCount: number): Promise<Uint8Array> {
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    for (let i = 0; i < pageCount; i++) {
+        const page = doc.addPage([612, 792]);
+        page.drawText(`Page ${i + 1} content line for object-stream regression check.`, {
+            x: 50,
+            y: 700,
+            size: 12,
+            font,
+        });
+    }
+    // Default options use object streams (`useObjectStreams: true`).
     return doc.save();
 }
 
@@ -274,53 +400,291 @@ describe('pdf-pages helpers', () => {
                 Code: 'ENCRYPTED_PDF',
             });
 
-            // /ObjStm FlateDecode decompression bomb (compresses >MAX_PDF_OBJSTM_INFLATED_BYTES into ~100 KB)
+            // Valid PDF with a benign Flate /ObjStm opens cleanly through OpenPdfDocument & CountPdfPages
+            const benignObjStmContent = Buffer.from('5 0 << /Benign true >>', 'latin1');
+            const benignObjStmDeflated = deflateSync(benignObjStmContent);
+            const benignObjStmPdf = buildValidOnePagePdfWithObjects(
+                Buffer.concat([
+                    Buffer.from(
+                        `4 0 obj << /Type /ObjStm /N 1 /First 4 /Filter /FlateDecode /Length ${benignObjStmDeflated.byteLength} >>\nstream\n`,
+                        'latin1',
+                    ),
+                    benignObjStmDeflated,
+                    Buffer.from('\nendstream\nendobj\n', 'latin1'),
+                ]),
+            );
+            expect(await CountPdfPages(benignObjStmPdf)).toBe(1);
+
+            // Real /ObjStm and /XRef decompression bombs inside valid 1-page PDFs (all would open in pdf-lib if unguarded)
             const bombPayload = Buffer.alloc(MAX_PDF_OBJSTM_INFLATED_BYTES + 2 * 1024 * 1024, 0x20);
             const compressed = deflateSync(bombPayload);
-            const header = Buffer.from(
-                `%PDF-1.5\n1 0 obj << /Type /ObjStm /N 1 /First 5 /Filter /FlateDecode /Length ${compressed.byteLength} >>\nstream\n`,
-                'latin1',
-            );
-            const footer = Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1');
-            const bombPdf = Buffer.concat([header, compressed, footer]);
-            expect(bombPdf.byteLength).toBeLessThan(1024 * 1024);
+            const endStreamFooter = Buffer.from('\nendstream\nendobj\n', 'latin1');
+            expect(compressed.byteLength).toBeLessThan(1024 * 1024);
 
+            // 1) Baseline Flate /ObjStm bomb
+            const baselineBomb = buildValidOnePagePdfWithObjects(
+                Buffer.concat([
+                    Buffer.from(
+                        `4 0 obj << /Type /ObjStm /N 1 /First 5 /Filter /FlateDecode /Length ${compressed.byteLength} >>\nstream\n`,
+                        'latin1',
+                    ),
+                    compressed,
+                    endStreamFooter,
+                ]),
+            );
             const startMs = Date.now();
-            await expect(OpenPdfDocument(bombPdf)).rejects.toMatchObject({
+            await expect(OpenPdfDocument(baselineBomb)).rejects.toMatchObject({
                 Code: 'INVALID_PDF',
+                message: expect.stringMatching(/exceed maximum decompressed size/i),
             });
             expect(Date.now() - startMs).toBeLessThan(5000);
 
-            // Hex-escaped /Obj#53tm and /XRef FlateDecode bombs are also rejected
-            const hexEscapedBomb = Buffer.concat([
-                Buffer.from(
-                    `%PDF-1.5\n1 0 obj << /Type /Obj#53tm /N 1 /First 5 /Filter /Flate#44ecode /Length ${compressed.byteLength} >>\nstream\n`,
-                    'latin1',
-                ),
-                compressed,
-                footer,
-            ]);
-            await expect(OpenPdfDocument(hexEscapedBomb)).rejects.toMatchObject({ Code: 'INVALID_PDF' });
+            // 2) /XRef bomb
+            const xrefBomb = buildValidOnePagePdfWithObjects(
+                Buffer.concat([
+                    Buffer.from(
+                        `4 0 obj << /Type /XRef /Size 5 /W [1 1 1] /Filter /FlateDecode /Length ${compressed.byteLength} >>\nstream\n`,
+                        'latin1',
+                    ),
+                    compressed,
+                    endStreamFooter,
+                ]),
+            );
+            await expect(OpenPdfDocument(xrefBomb)).rejects.toMatchObject({
+                Code: 'INVALID_PDF',
+                message: expect.stringMatching(/exceed maximum decompressed size/i),
+            });
 
-            const xrefBomb = Buffer.concat([
-                Buffer.from(
-                    `%PDF-1.5\n1 0 obj << /Type /XRef /Size 2 /W [1 1 1] /Filter /FlateDecode /Length ${compressed.byteLength} >>\nstream\n`,
-                    'latin1',
-                ),
-                compressed,
-                footer,
-            ]);
-            await expect(OpenPdfDocument(xrefBomb)).rejects.toMatchObject({ Code: 'INVALID_PDF' });
+            // 3) Hex-escaped /Obj#53tm, /T#79pe, and /Flate#44ecode bomb
+            const hexEscapedBomb = buildValidOnePagePdfWithObjects(
+                Buffer.concat([
+                    Buffer.from(
+                        `4 0 obj << /T#79pe /Obj#53tm /N 1 /First 5 /Filter /Flate#44ecode /Length ${compressed.byteLength} >>\nstream\n`,
+                        'latin1',
+                    ),
+                    compressed,
+                    endStreamFooter,
+                ]),
+            );
+            await expect(OpenPdfDocument(hexEscapedBomb)).rejects.toMatchObject({
+                Code: 'INVALID_PDF',
+                message: expect.stringMatching(/exceed maximum decompressed size/i),
+            });
 
-            // Linear O(N) scan check: 2 MiB buffer with 10,000 '/ObjStm>>' tokens completes in milliseconds
-            const repeatedTokens = Buffer.concat([
-                Buffer.from('%PDF-1.5\n', 'latin1'),
-                Buffer.alloc(2 * 1024 * 1024, 0x20),
-                Buffer.from('/ObjStm>>'.repeat(10_000), 'latin1'),
-            ]);
+            // 4) noEol: bare `stream` keyword immediately followed by compressed bytes (no CR/LF)
+            const noEolBomb = buildValidOnePagePdfWithObjects(
+                Buffer.concat([
+                    Buffer.from(
+                        `4 0 obj << /Type /ObjStm /N 1 /First 5 /Filter /FlateDecode /Length ${compressed.byteLength} >>\nstream`,
+                        'latin1',
+                    ),
+                    compressed,
+                    endStreamFooter,
+                ]),
+            );
+            await expect(OpenPdfDocument(noEolBomb)).rejects.toMatchObject({
+                Code: 'INVALID_PDF',
+                message: expect.stringMatching(/exceed maximum decompressed size/i),
+            });
+
+            // 5) spaceCrlf: `stream \r\n` (pdf-lib Keywords.streamEOF1)
+            const spaceCrlfBomb = buildValidOnePagePdfWithObjects(
+                Buffer.concat([
+                    Buffer.from(
+                        `4 0 obj << /Type /ObjStm /N 1 /First 5 /Filter /FlateDecode /Length ${compressed.byteLength} >>\nstream \r\n`,
+                        'latin1',
+                    ),
+                    compressed,
+                    endStreamFooter,
+                ]),
+            );
+            await expect(OpenPdfDocument(spaceCrlfBomb)).rejects.toMatchObject({
+                Code: 'INVALID_PDF',
+                message: expect.stringMatching(/exceed maximum decompressed size/i),
+            });
+
+            // 6) farType: /Type /ObjStm padded > 4 KiB before `stream`
+            const padding = 'A'.repeat(8192);
+            const farTypeBomb = buildValidOnePagePdfWithObjects(
+                Buffer.concat([
+                    Buffer.from(
+                        `4 0 obj << /Type /ObjStm /N 1 /First 5 /Filter /FlateDecode /Length ${compressed.byteLength} /Pad (${padding}) >>\nstream\n`,
+                        'latin1',
+                    ),
+                    compressed,
+                    endStreamFooter,
+                ]),
+            );
+            await expect(OpenPdfDocument(farTypeBomb)).rejects.toMatchObject({
+                Code: 'INVALID_PDF',
+                message: expect.stringMatching(/exceed maximum decompressed size/i),
+            });
+
+            // 7) Nested dictionary after /Type (/DecodeParms << /Foo 1 >>)
+            const nestedDictBomb = buildValidOnePagePdfWithObjects(
+                Buffer.concat([
+                    Buffer.from(
+                        `4 0 obj << /Type /ObjStm /N 1 /First 5 /Filter /FlateDecode /DecodeParms << /Foo 1 >> /Length ${compressed.byteLength} >>\nstream\n`,
+                        'latin1',
+                    ),
+                    compressed,
+                    endStreamFooter,
+                ]),
+            );
+            await expect(OpenPdfDocument(nestedDictBomb)).rejects.toMatchObject({
+                Code: 'INVALID_PDF',
+                message: expect.stringMatching(/exceed maximum decompressed size/i),
+            });
+
+            // 8) storedEndstream: valid zlib stream containing literal `endstream` inside a stored block + direct /Length
+            const storedEndstreamCompressed = buildStoredEndstreamZlibBomb(
+                MAX_PDF_OBJSTM_INFLATED_BYTES + 2 * 1024 * 1024,
+            );
+            const storedEndstreamBomb = buildValidOnePagePdfWithObjects(
+                Buffer.concat([
+                    Buffer.from(
+                        `4 0 obj << /Type /ObjStm /N 1 /First 5 /Filter /FlateDecode /Length ${storedEndstreamCompressed.byteLength} >>\nstream\n`,
+                        'latin1',
+                    ),
+                    storedEndstreamCompressed,
+                    endStreamFooter,
+                ]),
+            );
+            await expect(OpenPdfDocument(storedEndstreamBomb)).rejects.toMatchObject({
+                Code: 'INVALID_PDF',
+                message: expect.stringMatching(/exceed maximum decompressed size/i),
+            });
+
+            // 8b) Indirect /Length with truncated/corrupt Flate /ObjStm fails closed instead of silently skipping
+            const truncatedFlate = buildValidOnePagePdfWithObjects(
+                Buffer.concat([
+                    Buffer.from(
+                        `5 0 obj ${storedEndstreamCompressed.byteLength} endobj\n` +
+                            `4 0 obj << /Type /ObjStm /N 1 /First 5 /Filter /FlateDecode /Length 5 0 R >>\nstream\n`,
+                        'latin1',
+                    ),
+                    storedEndstreamCompressed,
+                    endStreamFooter,
+                ]),
+            );
+            await expect(OpenPdfDocument(truncatedFlate)).rejects.toMatchObject({
+                Code: 'INVALID_PDF',
+                message: expect.stringMatching(/failed Flate decompression/i),
+            });
+
+            // 9) Non-Flate expanding filters on /ObjStm: RunLengthDecode, LZWDecode, ASCII85Decode, ASCIIHexDecode
+            for (const filterName of ['RunLengthDecode', 'LZWDecode', 'ASCII85Decode', 'ASCIIHexDecode']) {
+                const filterBomb = buildValidOnePagePdfWithObjects(
+                    `4 0 obj << /Type /ObjStm /N 1 /First 5 /Filter /${filterName} /Length 4 >>\nstream\n\x80\x00\x00\x00\nendstream\nendobj\n`,
+                );
+                await expect(OpenPdfDocument(filterBomb)).rejects.toMatchObject({
+                    Code: 'INVALID_PDF',
+                    message: expect.stringMatching(/unsupported or indirect compression filter/i),
+                });
+            }
+
+            // 10) indirectType: /Type 4 0 R where obj 4 resolves to /ObjStm
+            const indirectTypeBomb = buildValidOnePagePdfWithObjects(
+                Buffer.concat([
+                    Buffer.from(
+                        `4 0 obj /ObjStm endobj\n` +
+                            `5 0 obj << /Type 4 0 R /N 1 /First 5 /Filter /FlateDecode /Length ${compressed.byteLength} >>\nstream\n`,
+                        'latin1',
+                    ),
+                    compressed,
+                    endStreamFooter,
+                ]),
+            );
+            await expect(OpenPdfDocument(indirectTypeBomb)).rejects.toMatchObject({
+                Code: 'INVALID_PDF',
+                message: expect.stringMatching(/unsupported indirect \/Type/i),
+            });
+
+            // 10b) Indirect /Filter on /ObjStm
+            const indirectFilterBomb = buildValidOnePagePdfWithObjects(
+                Buffer.concat([
+                    Buffer.from(
+                        `4 0 obj /FlateDecode endobj\n` +
+                            `5 0 obj << /Type /ObjStm /N 1 /First 5 /Filter 4 0 R /Length ${compressed.byteLength} >>\nstream\n`,
+                        'latin1',
+                    ),
+                    compressed,
+                    endStreamFooter,
+                ]),
+            );
+            await expect(OpenPdfDocument(indirectFilterBomb)).rejects.toMatchObject({
+                Code: 'INVALID_PDF',
+                message: expect.stringMatching(/unsupported or indirect compression filter/i),
+            });
+
+            // 11) Chained /Filter [/FlateDecode /FlateDecode] on /ObjStm
+            const chainedFlateBomb = buildValidOnePagePdfWithObjects(
+                Buffer.concat([
+                    Buffer.from(
+                        `4 0 obj << /Type /ObjStm /N 1 /First 5 /Filter [/FlateDecode /FlateDecode] /Length ${compressed.byteLength} >>\nstream\n`,
+                        'latin1',
+                    ),
+                    compressed,
+                    endStreamFooter,
+                ]),
+            );
+            await expect(OpenPdfDocument(chainedFlateBomb)).rejects.toMatchObject({
+                Code: 'INVALID_PDF',
+                message: expect.stringMatching(/unsupported or indirect compression filter/i),
+            });
+
+            // 12) O(N) linear scan check: 50,000 tiny indirect stream objects followed by a sentinel
+            // rejected by assertSafeObjectStreams (so timing isolates the pre-scan, not pdf-lib) finishes well under 500 ms.
+            const tinyStreamChunk = '1 0 obj <<>>\nstream\n\nendstream\nendobj\n';
+            const sentinelObjStm =
+                '50001 0 obj << /Type /ObjStm /N 1 /First 5 /Filter /RunLengthDecode /Length 4 >>\nstream\n0000\nendstream\nendobj\n';
+            const fiftyThousandStreams = Buffer.from(
+                `%PDF-1.5\n${tinyStreamChunk.repeat(50_000)}${sentinelObjStm}%%EOF\n`,
+                'latin1',
+            );
             const linearStart = Date.now();
-            await expect(OpenPdfDocument(repeatedTokens)).rejects.toMatchObject({ Code: 'INVALID_PDF' });
-            expect(Date.now() - linearStart).toBeLessThan(1000);
+            await expect(OpenPdfDocument(fiftyThousandStreams)).rejects.toMatchObject({
+                Code: 'INVALID_PDF',
+                message: expect.stringMatching(/unsupported or indirect compression filter/i),
+            });
+            expect(Date.now() - linearStart).toBeLessThan(500);
+        });
+
+        it('should open real pdf-lib PDFs saved with useObjectStreams: true without false positives', async () => {
+            // 3-page, 6-page, and 20-page image-only PDFs saved with default options (useObjectStreams: true)
+            for (const pageCount of [3, 6, 20]) {
+                const imgPdf = await createImageOnlyPdf(pageCount);
+                const doc = await OpenPdfDocument(imgPdf);
+                expect(doc.PageCount).toBe(pageCount);
+                expect(await CountPdfPages(imgPdf)).toBe(pageCount);
+            }
+
+            // 10-page text PDF saved with default options (useObjectStreams: true)
+            const text10 = await createMultiPageTextPdf(10);
+            expect((await OpenPdfDocument(text10)).PageCount).toBe(10);
+            expect(await CountPdfPages(text10)).toBe(10);
+
+            // Large FlateDecode image stream (> MAX_PDF_OBJSTM_INFLATED_BYTES uncompressed, mimicking a 600 dpi scan)
+            // immediately following a real /ObjStm must NOT be charged to the /ObjStm budget.
+            const smallObjStm = deflateSync(Buffer.from('6 0 << /Meta 1 >>', 'latin1'));
+            const hugeImageFlate = deflateSync(Buffer.alloc(MAX_PDF_OBJSTM_INFLATED_BYTES + 4 * 1024 * 1024, 0x00));
+            const scanAfterObjStmPdf = buildValidOnePagePdfWithObjects(
+                Buffer.concat([
+                    Buffer.from(
+                        `4 0 obj << /Type /ObjStm /N 1 /First 4 /Filter /FlateDecode /Length ${smallObjStm.byteLength} >>\nstream\n`,
+                        'latin1',
+                    ),
+                    smallObjStm,
+                    Buffer.from('\nendstream\nendobj\n', 'latin1'),
+                    Buffer.from(
+                        `5 0 obj << /Type /XObject /Subtype /Image /Width 8000 /Height 8500 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /FlateDecode /Length ${hugeImageFlate.byteLength} >>\nstream\n`,
+                        'latin1',
+                    ),
+                    hugeImageFlate,
+                    Buffer.from('\nendstream\nendobj\n', 'latin1'),
+                ]),
+            );
+            expect(await CountPdfPages(scanAfterObjStmPdf)).toBe(1);
         });
     });
 });
