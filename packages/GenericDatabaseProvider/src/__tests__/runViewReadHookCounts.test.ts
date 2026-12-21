@@ -277,7 +277,7 @@ describe('GenericDatabaseProvider — counts and aggregates on an entity a read 
         expect(provider.ExecutedSQL.some((sql) => /^SELECT \[ID\],\s*\[OwnerID\] FROM/.test(sql))).toBe(false);
     });
 
-    it('refuses a count that matches more rows than the cap', async () => {
+    it('refuses a count_only run that matches more rows than the cap', async () => {
         provider.Rows = Array.from({ length: READABLE_COUNT_MAX_ROWS + 1 }, (_v, i) => ({ ID: `n${i}` }));
 
         const result = await provider.RunViewAs({ EntityName: GUARDED, ResultType: 'count_only' }, namedUser);
@@ -285,12 +285,25 @@ describe('GenericDatabaseProvider — counts and aggregates on an entity a read 
         expect(result.Success).toBe(false);
         expect(result.TotalRowCount).toBe(0);
         expect(result.ErrorMessage).toMatch(/more than/);
+        expect(provider.ExecutedSQL.some((sql) => /^SELECT \[ID\],\s*\[OwnerID\] FROM/.test(sql))).toBe(false);
+    });
+
+    it('a paged run over the cap keeps its checked rows and totals them', async () => {
+        provider.Rows = Array.from({ length: READABLE_COUNT_MAX_ROWS + 1 }, (_v, i) => ({ ID: i === 0 ? 'n0-x' : `n${i}` }));
+
+        const result = await provider.RunViewAs({ EntityName: GUARDED, StartRow: 0, MaxRows: 2 }, namedUser);
+
+        expect(result.Success).toBe(true);
+        expect(result.ErrorMessage ?? '').toBe('');
+        expect(result.Results.map((r) => (r as { ID: string }).ID)).toEqual(['n1']);
+        expect(result.TotalRowCount).toBe(1);
+        expect(provider.ExecutedSQL.some((sql) => /^SELECT \[ID\],\s*\[OwnerID\] FROM/.test(sql))).toBe(false);
     });
 
     it('RunViewsWithCacheCheck: reports a count that cannot be taken as an error', async () => {
         provider.Rows = Array.from({ length: READABLE_COUNT_MAX_ROWS + 1 }, (_v, i) => ({ ID: `n${i}` }));
 
-        const response = await provider.RunViewsWithCacheCheck([{ params: { EntityName: GUARDED, StartRow: 0, MaxRows: 2, BypassCache: true } }], namedUser);
+        const response = await provider.RunViewsWithCacheCheck([{ params: { EntityName: GUARDED, ResultType: 'count_only', BypassCache: true } }], namedUser);
 
         expect(response.results[0].status).toBe('error');
         expect(response.results[0].errorMessage).toMatch(/more than/);

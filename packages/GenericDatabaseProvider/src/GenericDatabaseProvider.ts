@@ -60,6 +60,7 @@ import {
     LocalCacheManager,
     CachedRunViewResult,
     LogError,
+    LogWarning,
     LogStatus,
     LogStatusEx,
     PostCommitTask,
@@ -2335,7 +2336,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (!entityInfo || !IsPostRunViewProtectedEntity(entityInfo.Name)) {
             return hooked;
         }
-        const readable = await this.readableRowCount(params, entityInfo, contextUser);
+        // The outer count already shows the run matches more rows than the count may read.
+        const readable = hooked.TotalRowCount > READABLE_COUNT_MAX_ROWS ? null : await this.readableRowCount(params, entityInfo, contextUser);
+        if (readable === null) {
+            return GenericDatabaseProvider.readableCountOverCap(params, hooked, entityInfo.Name, shownRows);
+        }
         if (typeof readable === 'string') {
             LogError(`Could not count the readable rows of '${entityInfo.Name}': ${readable}`);
             return { ...hooked, Success: false, ErrorMessage: readable, Results: [], RowCount: 0, TotalRowCount: 0 };
@@ -2363,12 +2368,28 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
+     * The result of a run whose count would read more than {@link READABLE_COUNT_MAX_ROWS} rows. A
+     * `count_only` run is refused. A page keeps the rows the hooks let the caller read, and reports
+     * their number as its total.
+     */
+    private static readableCountOverCap(params: RunViewParams, hooked: RunViewResult, entityName: string, shownRows: number): RunViewResult {
+        const message = `the count matches more than ${READABLE_COUNT_MAX_ROWS} rows; narrow the filter`;
+        if (params.ResultType === 'count_only') {
+            LogError(`Could not count the readable rows of '${entityName}': ${message}`);
+            return { ...hooked, Success: false, ErrorMessage: message, Results: [], RowCount: 0, TotalRowCount: 0 };
+        }
+        LogWarning(`The total of a page of '${entityName}' is the rows on that page: ${message}`);
+        return { ...hooked, TotalRowCount: shownRows };
+    }
+
+    /**
      * How many rows of `params` the PostRunView hooks let the caller read: the same run with no
      * paging, reading only the primary and foreign keys (the columns a read hook places rows by),
      * through the same hooks. It logs no view run and writes no audit entry, and reads at most
-     * {@link READABLE_COUNT_MAX_ROWS} rows. The error message when the read fails or matches more.
+     * {@link READABLE_COUNT_MAX_ROWS} rows. Null when the run matches more; the error message when
+     * the read fails.
      */
-    private async readableRowCount(params: RunViewParams, entityInfo: EntityInfo, contextUser?: UserInfo): Promise<number | string> {
+    private async readableRowCount(params: RunViewParams, entityInfo: EntityInfo, contextUser?: UserInfo): Promise<number | string | null> {
         const keyFields = new Set([...entityInfo.PrimaryKeys, ...entityInfo.Fields.filter((f) => f.RelatedEntityID)].map((f) => f.Name));
         const keyParams: RunViewParams = {
             ...params,
@@ -2389,9 +2410,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         READABLE_COUNT_PARAMS.add(keyParams);
         const raw = await this.InternalRunView(keyParams, contextUser);
         if (!raw?.Success) return raw?.ErrorMessage || 'the read failed';
-        if (raw.Results.length > READABLE_COUNT_MAX_ROWS) {
-            return `the count matches more than ${READABLE_COUNT_MAX_ROWS} rows; narrow the filter`;
-        }
+        if (raw.Results.length > READABLE_COUNT_MAX_ROWS) return null;
         const hooked = await super.RunPostRunViewHooks(keyParams, raw, contextUser);
         if (!hooked?.Success || !Array.isArray(hooked.Results)) return hooked?.ErrorMessage || 'the read hooks failed';
         return hooked.Results.length;
