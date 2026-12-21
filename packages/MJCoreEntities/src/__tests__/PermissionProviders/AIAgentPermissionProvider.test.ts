@@ -85,7 +85,18 @@ describe('AIAgentPermissionProvider', () => {
             runViewQueue.push({
                 Success: true,
                 Results: [{ ID: 'P1', AgentID: 'AG1', UserID: null, RoleID: 'ROLE-UI',
-                    CanView: true, CanRun: false, CanEdit: false, CanDelete: false }],
+                    CanView: true, CanRun: false, CanEdit: false, CanDelete: false, CanInstantiate: false }],
+            });
+            const result = await provider.CheckPermission(USER_A, 'AI Agents', 'AG1', 'Read');
+            expect(result.Allowed).toBe(true);
+        });
+
+        it('treats CanInstantiate=true as implying Read without altering SupportedActions', async () => {
+            expect(provider.SupportedActions).toEqual(['Read', 'Execute', 'Update', 'Delete']);
+            runViewQueue.push({
+                Success: true,
+                Results: [{ ID: 'P1', AgentID: 'AG1', UserID: 'AAA', RoleID: null,
+                    CanView: false, CanRun: false, CanEdit: false, CanDelete: false, CanInstantiate: true }],
             });
             const result = await provider.CheckPermission(USER_A, 'AI Agents', 'AG1', 'Read');
             expect(result.Allowed).toBe(true);

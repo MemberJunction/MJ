@@ -1,0 +1,9 @@
+{
+  "$comment": [
+    "Accepted dependency advisories. The weekly report (.github/workflows/dependency-security.yml) lists an advisory here as an accepted risk instead of an open one.",
+    "Every entry needs: advisory (GHSA or CVE id), package, reason (why the vulnerable code cannot be reached, or why no fix exists yet), owner (GitHub login), expires (YYYY-MM-DD, at most 180 days out).",
+    "An expired or malformed entry fails the report, so an accepted risk is re-decided rather than forgotten. An entry that no longer matches anything is reported for removal.",
+    "Policy: guides/DEPENDENCY_SECURITY_GUIDE.md"
+  ],
+  "exceptions": []
+}

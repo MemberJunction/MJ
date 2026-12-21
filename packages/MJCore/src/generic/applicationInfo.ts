@@ -1,5 +1,6 @@
 import { BaseInfo } from './baseInfo'
 import { EntityInfo } from './entityInfo'
+import { MetadataProviderFor } from './infoProviderResolution'
 import { IMetadataProvider } from './interfaces';
 
 
@@ -42,8 +43,9 @@ export class ApplicationSettingInfo extends BaseInfo {
      */
     __mj_UpdatedAt: Date = null
 
-    constructor (initData: any = null) {
+    constructor (initData: any = null, md: IMetadataProvider = null) {
         super()
+        this.SetOwningProvider(md)
         this.copyInitData(initData)
     }
 }
@@ -107,27 +109,39 @@ export class ApplicationEntityInfo extends BaseInfo {
      */
     EntityBaseTableCodeName: string = null
 
-    private _EntityInfo: EntityInfo = null  // case-violation-ok-legacy-back-compat: a class in the same hierarchy already declares the camelCase name — TypeScript rejects two declarations of one private property (TS2415)
+    private static readonly skipInitKeys: ReadonlySet<string> = new Set<string>(['EntityInfo', '_EntityInfo']);
+
+    // Named without a matching getter (`ExplicitEntityInfo`) so `BaseInfo.toJSON()`
+    // skips it automatically and never embeds full `EntityInfo` trees in `AllApplications`.
+    private _explicitEntityInfo: EntityInfo | null = null;
+
     /**
      * Gets the full entity metadata for the entity linked to this application.
+     * Resolves live from the owning metadata provider when available so serialized
+     * metadata snapshots stay compact and never pin stale `EntityInfo` instances across
+     * reloads, while honoring any entity explicitly passed to {@link SetEntity}.
      * @returns {EntityInfo} The entity information object
      */
     public get EntityInfo(): EntityInfo {
-        return this._EntityInfo
+        if (this._explicitEntityInfo) {
+            return this._explicitEntityInfo;
+        }
+        return (this.EntityID ? MetadataProviderFor(this)?.EntityByID(this.EntityID) : undefined) ?? null;
     }
 
-    SetEntity(entity: EntityInfo) {
-        this._EntityInfo = entity
+    SetEntity(entity: EntityInfo | null) {
+        this._explicitEntityInfo = entity
     }
 
     /** @deprecated Use {@link SetEntity}. */
-    _setEntity(entity: EntityInfo) {
+    _setEntity(entity: EntityInfo | null) {
         return this.SetEntity(entity);
     }
 
-    constructor (initData: any = null) {
+    constructor (initData: any = null, md: IMetadataProvider = null) {
         super()
-        this.copyInitData(initData)
+        this.SetOwningProvider(md)
+        this.copyInitData(initData, ApplicationEntityInfo.skipInitKeys)
     }
 }
 
@@ -258,24 +272,20 @@ export class ApplicationInfo extends BaseInfo {
 
     constructor (initData: any = null, md: IMetadataProvider) {
         super()
+        this.SetOwningProvider(md)
         this.copyInitData(initData)
         if (initData) {
             let ae = initData.ApplicationEntities || initData._ApplicationEntities;
             if (ae) {
                 this._applicationEntities = [];
                 for (let i = 0; i < ae.length; i++) {
-                    const aei = new ApplicationEntityInfo(ae[i])
-                    this._applicationEntities.push(aei)
-
-                    const match = md.EntityByID(ae[i].EntityID);
-                    if (match)
-                        aei._setEntity(match)
+                    this._applicationEntities.push(new ApplicationEntityInfo(ae[i], md));
                 }
             }
 
             let as = initData.ApplicationSettings || initData._ApplicationSettings;
             if (as)
-                this._applicationSettings = as.map(s => new ApplicationSettingInfo(s));
+                this._applicationSettings = as.map(s => new ApplicationSettingInfo(s, md));
         }
     }
 }

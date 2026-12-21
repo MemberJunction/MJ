@@ -1,13 +1,15 @@
 # Entity Viewer — View-Type Plug-in Architecture
 
 `mj-entity-viewer` renders a set of entity records and lets the user switch between **view types** —
-Grid, Cards, Timeline, Map, **Cluster**, and anything a third party contributes. View types are a
+Grid, Cards, Timeline, Map, Calendar, **Kanban**, **Chart**, **Pivot**, **Cluster**, **Tag Cloud**, and anything a third party contributes. View types are a
 **plug-in system**: a view type is a class registered with MemberJunction's `ClassFactory` plus a row
-in the `MJ: View Types` metadata table. The host discovers them at runtime, asks each whether it's
+in the `MJ: View Types` metadata table. The host discovers them at runtime via `ViewTypeRegistryCore`
+(`@memberjunction/viewing-core`) and `ViewTypeEngine` / `AngularViewTypeHostRegistry`, asks each whether it's
 available for the current entity, renders a switcher, and mounts the selected one.
 
 This document explains the architecture and shows **how to add your own view type with zero changes to
-the host**.
+the host**. For the broader end-to-end User Views & Data Explorer stack, see
+[`guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md`](../../../../guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md).
 
 ---
 
@@ -16,12 +18,12 @@ the host**.
 | Piece | Where | Responsibility |
 |---|---|---|
 | **`IViewTypeDescriptor`** | `view-types/view-type.contracts.ts` | Metadata (name/icon) + availability predicate + the components to mount. |
-| **`IViewRenderer`** | `view-types/view-type.contracts.ts` | The contract a renderer component honors so the host can feed it data + listen for events uniformly. |
+| **`IViewRenderer`** | `view-types/view-type.contracts.ts` | The contract a renderer component honors so the host can feed it data + listen for events uniformly (including optional `GetRequiredFields` and `SavedViewID`). |
 | **`IViewPropSheet`** | `view-types/view-type.contracts.ts` | The contract a configuration prop-sheet honors. |
 | **`BaseViewTypeDescriptor`** | `view-types/view-type.contracts.ts` | Abstract base; subclasses carry `@RegisterClass(BaseViewTypeDescriptor, '<DriverClass>')`. |
-| **`ViewTypeEngine`** | `view-types/view-type.engine.ts` | Loads `MJ: View Types` rows, resolves descriptors via the ClassFactory, returns the ones available for an entity. |
+| **`ViewTypeEngine` / `AngularViewTypeHostRegistry`** | `view-types/view-type.engine.ts` | Loads `MJ: View Types` rows, resolves descriptors via `ViewTypeRegistryCore` and ClassFactory, returns the ones available for an entity. |
 | **`MJ: View Types`** | metadata (`metadata/view-types/.view-types.json`) | One row per view type: `Name`, `DisplayName`, `DriverClass`, `PropertySheetDriverClass`, `Icon`, `Sequence`, `IsActive`. |
-| **The host** | `entity-viewer/entity-viewer.component.*` | Renders the switcher, mounts the active renderer, persists the selection. |
+| **The host** | `entity-viewer/entity-viewer.component.*` | Renders the switcher, mounts the active renderer dynamically, persists the selection. |
 
 ### How a view type is resolved (runtime)
 
@@ -41,22 +43,12 @@ The DriverClass string is the single source of truth that links the **metadata r
 
 ---
 
-## 2. Two rendering paths (and why)
+## 2. Dynamic Pluggable Rendering Path
 
-The four **built-in** view types (Grid, Cards, Timeline, Map) are deeply integrated with the host —
-the Grid in particular is wired into the host's pagination, toolbar, grid-state persistence, export,
-and foreign-key navigation. They render through dedicated, richly-bound template blocks.
-
-**Plug-in** view types (Cluster and any third-party type) render through a **generic dynamic-mount
-path**: the host calls `ViewContainerRef.createComponent(descriptor.RendererComponent)`, binds the
-`IViewRenderer` inputs via `setInput`, and subscribes to its outputs. **This is the extension point —
-a new view type needs no host changes.** It appears in the switcher and mounts automatically as soon as
-its descriptor is registered and its `MJ: View Types` row exists.
+Every view type — including **Grid**, **Cards**, **Timeline**, **Map**, **Calendar**, **Kanban**, **Chart**, **Pivot**, **Cluster**, **Tag Cloud**, and third-party types — renders through the unified **dynamic-mount path**: the host calls `ViewContainerRef.createComponent(descriptor.RendererComponent)`, binds the `IViewRenderer` inputs via `setInput` (including `SavedViewID`, `provider`, pagination state, and `config`), optionally asks `GetRequiredFields(entity, config)` to narrow wire payload fields via `ViewerQueryPlanner`, and subscribes to its outputs. **This is the extension point — a new view type needs no host changes.** It appears in the switcher and mounts automatically as soon as its descriptor is registered and its `MJ: View Types` row exists.
 
 > The switcher renders as an **icon strip** while there are few view types and collapses to a compact
 > **dropdown** (showing the active type's icon + label) once there are more than five, to save space.
-
-![View-type switcher — icon strip and the Cluster view active](./docs/images/view-type-switcher.png)
 
 ---
 
@@ -82,7 +74,7 @@ availability, so the predicate can read from a now-populated cache.
 
 ### `IViewRenderer`
 
-The host binds these inputs (by these exact camelCase names, via `setInput`) and subscribes to these
+The host binds these inputs (by these exact names, via `setInput`) and subscribes to these
 outputs:
 
 ```typescript
@@ -92,6 +84,9 @@ export interface IViewRenderer<TConfig = unknown> {
   selectedRecordId: string | null;
   filterText: string | null;
   config: TConfig;
+  provider?: IMetadataProvider | null;
+  SavedViewID?: string | null;
+  GetRequiredFields?(entity: EntityInfo, config: TConfig): string[] | null;
   recordSelected: EventEmitter<unknown>;
   recordOpened: EventEmitter<unknown>;
   configChanged: EventEmitter<TConfig>;
@@ -108,8 +103,6 @@ export interface IViewPropSheet<TConfig = unknown> {
 }
 ```
 
-![A view type's configuration prop-sheet (Cluster)](./docs/images/view-type-prop-sheet.png)
-
 ---
 
 ## 4. Configuration & persistence
@@ -118,22 +111,22 @@ export interface IViewPropSheet<TConfig = unknown> {
   the legacy `DisplayState.defaultMode`).
 - **Per-view-type config** is persisted in **`UserView.DisplayState.viewTypeConfigs`** — an array of
   `{ viewTypeId, config }` keyed by the `MJ: View Types` row ID, so each type keeps its own settings in
-  parallel (switching Map↔Timeline↔Cluster and back preserves each one's config).
+  parallel (switching Map↔Timeline↔Kanban↔Chart and back preserves each one's config).
 - The host treats `config` **opaquely** (`Record<string, unknown>`). Each plug-in owns the shape of its
-  own config and parses it with its own typed interface (e.g. `ClusterViewConfig`). The host emits
+  own config and parses it with its own typed interface (e.g. `ClusterViewConfig`, `KanbanViewConfig`, `ChartViewConfig`, `PivotViewConfig`). The host emits
   `viewTypeConfigChange` when a renderer/prop-sheet mutates config; the host app persists it.
 
 ---
 
 ## 5. How to add a new view type (worked example)
 
-Suppose you want a **Kanban** view type for entities that have a status field.
+Suppose you want a custom **Status Board** view type for entities that have a status field.
 
 ### Step 1 — Renderer component (implements `IViewRenderer`)
 
 ```typescript
-@Component({ standalone: false, selector: 'my-kanban-renderer', template: `...` })
-export class KanbanRendererComponent implements IViewRenderer<Record<string, unknown>> {
+@Component({ standalone: false, selector: 'my-status-board-renderer', template: `...` })
+export class StatusBoardRendererComponent implements IViewRenderer<Record<string, unknown>> {
   @Input() entity: EntityInfo | null = null;
   @Input() records: Record<string, unknown>[] = [];
   @Input() selectedRecordId: string | null = null;
@@ -151,8 +144,8 @@ export class KanbanRendererComponent implements IViewRenderer<Record<string, unk
 ### Step 2 — (optional) Prop-sheet component (implements `IViewPropSheet`)
 
 ```typescript
-@Component({ standalone: false, selector: 'my-kanban-prop-sheet', template: `...` })
-export class KanbanPropSheetComponent implements IViewPropSheet<Record<string, unknown>> {
+@Component({ standalone: false, selector: 'my-status-board-prop-sheet', template: `...` })
+export class StatusBoardPropSheetComponent implements IViewPropSheet<Record<string, unknown>> {
   @Input() entity: EntityInfo | null = null;
   @Input() config: Record<string, unknown> = {};
   @Output() configChange = new EventEmitter<Record<string, unknown>>();
@@ -163,24 +156,23 @@ export class KanbanPropSheetComponent implements IViewPropSheet<Record<string, u
 ### Step 3 — Descriptor (registered with the ClassFactory)
 
 ```typescript
-@RegisterClass(BaseViewTypeDescriptor, 'KanbanViewType')
-export class KanbanViewType extends BaseViewTypeDescriptor {
-  readonly Name = 'KanbanViewType';
-  readonly DisplayName = 'Kanban';
+@RegisterClass(BaseViewTypeDescriptor, 'StatusBoardViewType')
+export class StatusBoardViewType extends BaseViewTypeDescriptor {
+  readonly Name = 'StatusBoardViewType';
+  readonly DisplayName = 'Status Board';
   readonly Icon = 'fa-solid fa-table-columns';
-  readonly RendererComponent: Type<unknown> = KanbanRendererComponent;
-  override readonly PropSheetComponent: Type<unknown> = KanbanPropSheetComponent;
+  readonly RendererComponent: Type<unknown> = StatusBoardRendererComponent;
+  override readonly PropSheetComponent: Type<unknown> = StatusBoardPropSheetComponent;
 
   override IsAvailableFor(entity: EntityInfo): boolean {
     return entity.Fields.some(f => f.Name.toLowerCase() === 'status');
   }
 }
 
-export function LoadKanbanViewType(): void { /* tree-shaking guard */ }
+export function LoadStatusBoardViewType(): void { /* tree-shaking guard */ }
 ```
 
-Declare the two components in your module, and call `LoadKanbanViewType()` (e.g. from the module
-constructor) so the `@RegisterClass` side effect survives bundling.
+Declare the two components in your module, and call `LoadStatusBoardViewType()` (matching `LoadViewTypeDescriptors()` in `view-types/index.ts`) so the `@RegisterClass` side effect survives bundling.
 
 ### Step 4 — Seed the `MJ: View Types` metadata row
 
@@ -189,36 +181,28 @@ Add to `metadata/view-types/.view-types.json` (then `mj sync push`):
 ```json
 {
   "fields": {
-    "Name": "Kanban",
-    "DisplayName": "Kanban",
-    "DriverClass": "KanbanViewType",
-    "PropertySheetDriverClass": "KanbanViewType",
+    "Name": "StatusBoard",
+    "DisplayName": "Status Board",
+    "DriverClass": "StatusBoardViewType",
+    "PropertySheetDriverClass": "StatusBoardViewType",
     "Icon": "fa-solid fa-table-columns",
-    "Sequence": 70,
+    "Sequence": 100,
     "IsActive": 1,
     "SupportsConfiguration": 1
   }
 }
 ```
 
-That's it. The Kanban view type now appears in the switcher for any entity with a `status` field — **no
+That's it. The view type now appears in the switcher for any entity with a `status` field — **no
 changes to `mj-entity-viewer`.**
 
 ---
 
-## 6. Reference implementation — the Cluster view type
+## 6. Reference implementations
 
-The **Cluster** view type lives in `@memberjunction/ng-clustering` and is the canonical proof of the
-model: a *feature package contributes a view type by depending only on this package's contracts* (the
-dependency edge is `ng-clustering → ng-entity-viewer`, never the reverse).
-
-- `view-type/cluster-view-type.ts` — the descriptor.
-- `view-type/cluster-view-renderer.component.ts` — `IViewRenderer` wrapper over `mj-cluster-scatter`
-  that runs the shared `ClusteringService` pipeline (same code the Knowledge Hub uses).
-- `view-type/cluster-view-prop-sheet.component.ts` — `IViewPropSheet` for algorithm / K / 2D-3D /
-  color-by / record cap / AI naming.
-- `view-type/entity-document-availability.engine.ts` — a `BaseEngine` cache of active
-  `MJ: Entity Documents`; the descriptor's `IsAvailableFor` returns true only for entities that have
-  vectors, and `EnsureAvailabilityData` preloads it.
-
-![The Cluster view type rendered inside the entity viewer](./docs/images/view-type-cluster.png)
+- **L0-Backed Built-In Plug-Ins (`@memberjunction/ng-entity-viewer` + `@memberjunction/viewing-core`)**: `GridViewType`, `CardsViewType`, `TimelineViewType`, `MapViewType`, `CalendarViewType`, `KanbanViewType` (`KanbanGroupingEngine`), `ChartViewType` (`ChartSeriesEngine`), and `PivotViewType` (`PivotAggregatorEngine`).
+- **External Package Plug-In (`@memberjunction/ng-clustering`)**:
+  - `view-type/cluster-view-type.ts` — the descriptor.
+  - `view-type/cluster-view-renderer.component.ts` — `IViewRenderer` wrapper over `mj-cluster-scatter` that runs the shared `ClusteringService` pipeline.
+  - `view-type/cluster-view-prop-sheet.component.ts` — `IViewPropSheet` for algorithm / K / 2D-3D / color-by / record cap / AI naming.
+  - `view-type/entity-document-availability.engine.ts` — a `BaseEngine` cache of active `MJ: Entity Documents`; `IsAvailableFor` returns true only for entities that have vectors, and `EnsureAvailabilityData` preloads it.

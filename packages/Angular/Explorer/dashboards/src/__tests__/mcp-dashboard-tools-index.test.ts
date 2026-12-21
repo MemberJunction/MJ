@@ -38,6 +38,8 @@ vi.mock('@memberjunction/ng-shared', () => ({
   },
 }));
 
+vi.mock('@memberjunction/ng-ui-components', () => ({ BuildTabNavigationTool: vi.fn() }));
+
 vi.mock('@memberjunction/core', () => ({
   RunView: class {},
   Metadata: class {},

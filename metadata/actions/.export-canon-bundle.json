@@ -23,6 +23,10 @@
           },
           "primaryKey": {
             "ID": "F8100001-8A11-4F1A-9B01-000000000011"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:47.108Z",
+            "checksum": "a823a8646f0f90f3adabf6a445121393186ac11e6cd0c37d8e8ee8411cb0c7d1"
           }
         },
         {
@@ -38,6 +42,10 @@
           },
           "primaryKey": {
             "ID": "F8100001-8A11-4F1A-9B01-000000000012"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:47.120Z",
+            "checksum": "fdd614552a5daae6c7e3ddcfb0261774813b97f73f6039db585db344993bbce5"
           }
         },
         {
@@ -52,6 +60,10 @@
           },
           "primaryKey": {
             "ID": "F8100001-8A11-4F1A-9B01-000000000013"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:47.133Z",
+            "checksum": "b67517e9a5003d0d63826d0b0204eb9d9389341ee99f1efa1a45992aa6d4ed06"
           }
         },
         {
@@ -66,6 +78,10 @@
           },
           "primaryKey": {
             "ID": "F8100001-8A11-4F1A-9B01-000000000014"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:47.148Z",
+            "checksum": "7b178206f5aa2b549bb069651f6af650304fc8e67344f8a3a1397688edfb4144"
           }
         },
         {
@@ -80,6 +96,10 @@
           },
           "primaryKey": {
             "ID": "F8100001-8A11-4F1A-9B01-000000000015"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:47.159Z",
+            "checksum": "a5c934011ed4a9bb013f049da8c05e3adc44d9a9c0e38395b337e03f72d9aaf9"
           }
         },
         {
@@ -94,12 +114,20 @@
           },
           "primaryKey": {
             "ID": "F8100001-8A11-4F1A-9B01-000000000016"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:47.172Z",
+            "checksum": "19fd1468b779ab53f49e2ac68d660289484de545f65d4f5b28db47ed11e39a11"
           }
         }
       ]
     },
     "primaryKey": {
       "ID": "F8100001-8A11-4F1A-9B01-000000000010"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:47.098Z",
+      "checksum": "8d7b13e358139be30ff5a3e6fb25523f615b36441221012a9d8e680f209fa5a6"
     }
   }
 ]

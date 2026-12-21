@@ -110,19 +110,19 @@ const params: EntityCommunicationParams = {
 | `PreviewOnly` | `boolean` | No | Preview without sending |
 | `IncludeProcessedMessages` | `boolean` | No | Include rendered content in results |
 | `Provider` | `IMetadataProvider & IRunViewProvider` | No | Provider for the request, when not the process default |
-| `UseV2` | `boolean` | No | Route the communication through the Communications V2 compliance-gated pipeline. Defaults to `false`, which keeps V1 behavior. |
+| `UseCompliancePipeline` | `boolean` | No | Route the communication through the compliance-gated send pipeline. Defaults to `false`, which keeps the direct send path. |
 
-#### `UseV2`: opting in to Communications V2
+#### `UseCompliancePipeline`: opting in to the compliance pipeline
 
-With `UseV2: true` (or `Message.ContextData.UseV2 = true`), `EntityCommunicationsEngine.RunEntityCommunication()`
-in [`@memberjunction/entity-communications-server`](../entity-comm-server/README.md) sends each record as a V2
-principal: through the default sender, as an `Operational` message, with the compliance gate, compliance footer,
+With `UseCompliancePipeline: true` (or `Message.ContextData.UseCompliancePipeline = true`), `EntityCommunicationsEngine.RunEntityCommunication()`
+in [`@memberjunction/entity-communications-server`](../entity-comm-server/README.md) sends each record as a
+principal through the compliance-gated pipeline: using the default sender, as an `Operational` message, with the compliance gate, compliance footer,
 unsubscribe headers and tracking applied. The result keeps the `EntityCommunicationResult` shape; recipients the
 gate blocks or defers come back as items with `Skipped: true` and a `SkipReason`.
 
-The flag is ignored, and the V1 path used, when the message sets `From`, CC or BCC recipients, or pairs a
+The flag is ignored, and the direct send path used, when the message sets `From`, CC or BCC recipients, or pairs a
 literal `Subject` with a body template. See the
-[Communications V2 Guide](../../../guides/COMMUNICATIONS_V2_GUIDE.md#10-v1-behavior-and-the-v1-bridge).
+[Communications Guide](../../../guides/COMMUNICATIONS_GUIDE.md#10-direct-send-behavior-and-opt-in-compliance-routing).
 
 ### EntityCommunicationResult / EntityCommunicationResultItem
 

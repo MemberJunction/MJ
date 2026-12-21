@@ -1,6 +1,6 @@
 # MemberJunction Dashboard Development Best Practices
 
-> **Part of the UI guide set.** Dashboards are L3 Explorer surfaces; this guide covers how to build them well. For the big picture (the layers, choosing where UI lives, and why), start with [Building UI on MemberJunction](BUILDING_UI_ON_MJ.md) ([illustrated edition](https://docs.memberjunction.org/v6/building-ui/)).
+> **Part of the UI guide set.** Dashboards are L3 Explorer surfaces; this guide covers how to build code-authored dashboards and compiled parts well. For the big picture (the layers, choosing where UI lives, and why), start with [Building UI on MemberJunction](BUILDING_UI_ON_MJ.md) ([illustrated edition](https://docs.memberjunction.org/v6/building-ui/)). For configuring the **Home App**, **Card Grid & Golden Layout metadata dashboards**, all 5 built-in part types, `Properties` & event wires, 6 role blueprints, and MJ Academy labs, see the **[Home App & Metadata Dashboards Guide](HOME_APP_AND_DASHBOARDS_GUIDE.md)**.
 
 This guide covers patterns and best practices for building dashboards in MemberJunction Angular applications. These patterns have been refined through production use and are designed to work well with MJ's metadata-driven architecture.
 
@@ -1466,3 +1466,18 @@ When building a new dashboard:
 - [ ] Use Angular 17+ control flow syntax (`@if`, `@for`, `@switch`)
 - [ ] Use `mj-loading` component for loading states
 - [ ] Cache permission checks for performance
+
+---
+
+## Related Guides & Package References
+
+- [Home App and Dashboards Guide](HOME_APP_AND_DASHBOARDS_GUIDE.md) — Home workspace, pinning, and multi-app dashboard hosting
+- [Building UI on MJ](BUILDING_UI_ON_MJ.md) — Choosing between reusing widgets, extending Explorer, and creating new dashboards
+- [UI Layering Guide](UI_LAYERING_GUIDE.md) — Separating L1/L2 reusable widgets from L3 Explorer dashboards
+- [Optimistic UI Save Pattern](OPTIMISTIC_UI_SAVE_PATTERN.md) — Responsive user preference and widget state saves
+- [Angular Testing Guide](ANGULAR_TESTING_GUIDE.md) — Writing DOM specs and meeting Explorer coverage gates
+- [App Color Architecture](APP_COLOR_ARCHITECTURE.md) — Semantic `--mj-*` tokens required across all dashboard stylesheets
+- [AI Usage and Cost Analytics Guide](AI_USAGE_AND_COST_ANALYTICS_GUIDE.md) — Cost-basis doctrine before building AI spend dashboards
+- [`packages/Angular/Explorer/dashboards/CLAUDE.md`](../packages/Angular/Explorer/dashboards/CLAUDE.md) — Required dashboard chrome and conventions
+- [`packages/Angular/Explorer/dashboards/README.md`](../packages/Angular/Explorer/dashboards/README.md) — Built-in dashboards reference
+- [`packages/Angular/Generic/ui-components/README.md`](../packages/Angular/Generic/ui-components/README.md) — `mj-loading`, `mjButton`, and shared UI primitives

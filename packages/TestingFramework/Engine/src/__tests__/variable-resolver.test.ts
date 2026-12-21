@@ -2,7 +2,7 @@
  * Unit tests for VariableResolver
  */
 
-import { VariableResolver, VariableResolutionError } from '../utils/variable-resolver';
+import { VariableResolver, VariableResolutionError, RedactSecretVariables, RedactResolvedVariables } from '../utils/variable-resolver';
 import {
   TestTypeVariablesSchema,
   TestVariablesConfig,
@@ -153,6 +153,60 @@ describe('VariableResolver', () => {
       };
       const result = resolver.resolveVariables(JSON.stringify(schema), null, null, {});
       expect(result).toEqual({ values: {}, sources: {} });
+    });
+
+    it('should preserve ad-hoc run, suite, and test variables when type schema is null or empty', () => {
+      const testConfig: TestVariablesConfig = {
+        variables: {
+          baseUrl: { exposed: true, defaultValue: 'http://localhost:4200' },
+          hiddenVar: { exposed: false, defaultValue: 'secret' },
+          fromTest: { exposed: true, defaultValue: 'test-val' }
+        }
+      };
+      const suiteConfig: TestSuiteVariablesConfig = {
+        variables: {
+          baseUrl: 'http://suite:4200',
+          fromSuite: 'suite-val'
+        }
+      };
+      const result = resolver.resolveVariables(
+        null,
+        JSON.stringify(testConfig),
+        JSON.stringify(suiteConfig),
+        { variables: { baseUrl: 'http://localhost:4201', fromCli: 'cli-val' } }
+      );
+
+      expect(result.values).toEqual({
+        baseUrl: 'http://localhost:4201',
+        fromTest: 'test-val',
+        fromSuite: 'suite-val',
+        fromCli: 'cli-val'
+      });
+      expect(result.sources).toEqual({
+        baseUrl: 'run',
+        fromTest: 'test',
+        fromSuite: 'suite',
+        fromCli: 'run'
+      });
+    });
+
+    it('RedactSecretVariables masks credential keys without mutating the source object', () => {
+      const original = {
+        baseUrl: 'http://localhost:4201',
+        authUsername: 'tester@example.com',
+        authPassword: 'super-secret-password',
+        apiKey: 'sk-1234',
+        accessToken: 'jwt-xyz',
+      };
+      const redacted = RedactSecretVariables(original);
+      expect(redacted).toEqual({
+        baseUrl: 'http://localhost:4201',
+        authUsername: 'tester@example.com',
+        authPassword: '[REDACTED]',
+        apiKey: '[REDACTED]',
+        accessToken: '[REDACTED]',
+      });
+      expect(original.authPassword).toBe('super-secret-password');
     });
 
     it('should use type defaults when no overrides provided', () => {
@@ -542,6 +596,35 @@ describe('VariableResolver', () => {
       expect(typeof result['num']).toBe('number');
       expect(result['bool']).toBe(true);
       expect(typeof result['bool']).toBe('boolean');
+    });
+  });
+
+  describe('RedactResolvedVariables', () => {
+    it('redacts secret keys while preserving sources and leaving input unmutated', () => {
+      const original = {
+        values: {
+          baseUrl: 'http://localhost:4201',
+          authPassword: 'secret-password',
+          probeApiSecret: 'secret-value',
+          accessToken: 'tok-123',
+        },
+        sources: {
+          baseUrl: 'run' as const,
+          authPassword: 'run' as const,
+          probeApiSecret: 'run' as const,
+          accessToken: 'suite' as const,
+        },
+      };
+
+      const redacted = RedactResolvedVariables(original);
+      expect(redacted.values).toEqual({
+        baseUrl: 'http://localhost:4201',
+        authPassword: '[REDACTED]',
+        probeApiSecret: '[REDACTED]',
+        accessToken: '[REDACTED]',
+      });
+      expect(redacted.sources).toEqual(original.sources);
+      expect(original.values.authPassword).toBe('secret-password');
     });
   });
 });

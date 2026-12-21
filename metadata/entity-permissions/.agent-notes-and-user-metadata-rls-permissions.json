@@ -1,0 +1,196 @@
+[
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agent Notes",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible AI Agent Notes"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Notes&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.147Z",
+      "checksum": "772e4701174b816d7d7f848dc259460ae3a331d7396930fbe0951bca5521662b"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agent Notes",
+      "RoleID": "@lookup:MJ: Roles.Name=System",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Notes&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.234Z",
+      "checksum": "c12a98c450d83b712bd452e23d797faf786c5f83d839c0cf579cc32fe1775d25"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: User Applications",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Personal Rows by UserID",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Personal Rows by UserID",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Personal Rows by UserID",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Personal Rows by UserID"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: User Applications&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.259Z",
+      "checksum": "25702e8aba3c0348f8013ba9684ff94ab95549701f7c8ac5ea99409f6872a76d"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: User Applications",
+      "RoleID": "@lookup:MJ: Roles.Name=System",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: User Applications&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.278Z",
+      "checksum": "12805712d7b7a33bed2897c27ce228d660f1d06428e9e0b29c838f00b25790bb"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Workspaces",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Personal Rows by UserID",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Personal Rows by UserID",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Personal Rows by UserID",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Personal Rows by UserID"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Workspaces&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.289Z",
+      "checksum": "08fd1366e604fb9580736dc50082410ea64824b808e7f5aebbacb73a7a9128fc"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Workspaces",
+      "RoleID": "@lookup:MJ: Roles.Name=System",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Workspaces&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.305Z",
+      "checksum": "ba75183ee5d55fd192d2d51f516b94a64f8149a1eef65afb9f9057bf56607ec9"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Dashboard User Preferences",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own or Default Dashboard User Preferences",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Personal Rows by UserID",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Personal Rows by UserID",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Personal Rows by UserID"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Dashboard User Preferences&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.320Z",
+      "checksum": "3861bec54ad455c2faddb6e977bb7f2abc8b0fe149050ff89a417e6d46aae62d"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Dashboard User Preferences",
+      "RoleID": "@lookup:MJ: Roles.Name=System",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Dashboard User Preferences&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.336Z",
+      "checksum": "f4021b73f0c901b7940b8f26e1ba687dcfc608fdbc26ed3ea5e547b5406eeb88"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Artifact Uses",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Personal Rows by UserID"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Artifact Uses&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.344Z",
+      "checksum": "2997214477bce0b89bb7cfe6800e3cf989564ec695d84e7f488f8ff95e27dbd8"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Artifact Uses",
+      "RoleID": "@lookup:MJ: Roles.Name=System",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Artifact Uses&RoleID=@lookup:MJ: Roles.Name=System&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:17.359Z",
+      "checksum": "2ab3f9adf682b9eaead3c9820cc1f4c8988149f24323191e4bf7a59b37d0ae81"
+    }
+  }
+]

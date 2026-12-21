@@ -1,6 +1,6 @@
 # @memberjunction/ng-communications
 
-The public preference center for [Communications V2](../../../../guides/COMMUNICATIONS_V2_GUIDE.md): the page a
+The public preference center for [Communications](../../../../guides/COMMUNICATIONS_GUIDE.md): the page a
 recipient reaches from the unsubscribe link in a message. It ships in two forms from one source:
 
 - `CommsPreferenceCenterComponent`, a standalone Angular component (`mj-comms-preference-center`) for use inside
@@ -98,7 +98,7 @@ To send recipients to your own page instead of MJAPI's, set the sender's `Prefer
 | `POST <api-root>/preferences/<token>` with `{ Preferences: [{ PreferenceID, State }] }` or `{ UnsubscribeAll: true }` | `{ Found, Success, UnsubscribedAll, Preferences, ErrorMessage? }` |
 
 Both are implemented by `CreateCommsWebhookHandler` in
-[`@memberjunction/server`](../../../MJServer/README.md#communications-v2).
+[`@memberjunction/server`](../../../MJServer/README.md#communications).
 
 ## Building
 

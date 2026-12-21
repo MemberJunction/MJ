@@ -189,10 +189,59 @@
                     </p>
                     @if (SelectedType.AvailableScopes.length > 0) {
                         <div class="ca-wizard-scopes">
-                            <span class="ca-wizard-scopes__label">Permissions that may be requested:</span>
-                            <div class="ca-scope-chips">
+                            <div class="ca-wizard-scopes__header">
+                                <span class="ca-wizard-scopes__label">
+                                    Permissions to request ({{ SelectedOAuthScopeCount }} of {{ SelectedType.AvailableScopes.length }} selected)
+                                </span>
+                                <div class="ca-wizard-scopes__actions">
+                                    @if (!AllOAuthScopesSelected) {
+                                        <button
+                                            mjButton
+                                            variant="flat"
+                                            size="sm"
+                                            type="button"
+                                            [disabled]="IsBusy"
+                                            (click)="SelectAllOAuthScopes()">
+                                            Select all
+                                        </button>
+                                    }
+                                    <button
+                                        mjButton
+                                        variant="flat"
+                                        size="sm"
+                                        type="button"
+                                        [disabled]="IsBusy"
+                                        (click)="ResetOAuthScopesToDefaults()">
+                                        Defaults
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="ca-wizard-scope-list" role="group" aria-label="OAuth permissions">
                                 @for (opt of SelectedType.AvailableScopes; track opt.scope) {
-                                    <span class="ca-pill" [title]="opt.description || opt.scope">{{ opt.label }}</span>
+                                    @let isSelected = IsOAuthScopeSelected(opt.scope);
+                                    @let isCurrentlyGranted = !!ExistingAccount && IsOAuthScopeCurrentlyGranted(opt.scope);
+                                    <label
+                                        class="ca-wizard-scope-item"
+                                        [class.ca-wizard-scope-item--selected]="isSelected">
+                                        <input
+                                            type="checkbox"
+                                            class="ca-wizard-scope-item__checkbox"
+                                            [checked]="isSelected"
+                                            [disabled]="IsBusy"
+                                            (change)="ToggleOAuthScope(opt.scope)" />
+                                        <div class="ca-wizard-scope-item__content">
+                                            <div class="ca-wizard-scope-item__top">
+                                                <span class="ca-wizard-scope-item__title">{{ opt.label }}</span>
+                                                @if (isCurrentlyGranted) {
+                                                    <span class="ca-pill ca-pill--success">Granted</span>
+                                                }
+                                                <code class="ca-wizard-scope-item__code">{{ opt.scope }}</code>
+                                            </div>
+                                            @if (opt.description) {
+                                                <span class="ca-wizard-scope-item__desc">{{ opt.description }}</span>
+                                            }
+                                        </div>
+                                    </label>
                                 }
                             </div>
                         </div>
@@ -319,7 +368,7 @@
                     @if (IsBusy) {
                         Waiting for {{ SelectedType.Name }}...
                     } @else if (ExistingAccount) {
-                        Reconnect {{ SelectedType.Name }}
+                        Reconnect &amp; Authorize
                     } @else {
                         Continue with {{ SelectedType.Name }}
                     }

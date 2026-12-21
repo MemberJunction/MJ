@@ -45,13 +45,13 @@ import {
     type RealtimeClientReconnectContext,
     type RefreshedRealtimeClientCredential,
 } from '../generic/baseRealtimeClient';
-import { Base64ToArrayBuffer } from '../audio/pcmUtils';
+import { Base64ToArrayBuffer, BytesToBase64 } from '../audio/pcmUtils';
 import { IRealtimePcmPlayback, RealtimePcmPlayback } from '../audio/pcmPlayback';
 import { RealtimeAudioMeter } from '../audio/audioMeter';
 import { CreatePcmMicCapture, IPcmMicCapture } from '../audio/micCapture';
-import { FrameSampler } from '../media/frameSampler';
-import { DEFAULT_INBOUND_VIDEO_RATE, MinVideoFrameSpacingMs } from '../media/videoPacing';
-import { VideoSourceArbiter } from '../media/videoSourceArbiter';
+import { MinVideoFrameSpacingMs } from '../media/videoPacing';
+import { LoadGeminiDuplexClient } from './geminiDuplexClient';
+import { ReadGeminiRequestedTracks, StartGeminiCamera } from './geminiVideoInput';
 import { GEMINI_AVATAR_MP4_TYPE, VideoPlayout, type IAvatarVideoPlayout, type VideoPlayoutOptions } from '../media/videoPlayout';
 import { GeminiAvatarOutput, type GeminiAvatarGrant } from './geminiAvatarOutput';
 import type { RealtimeUsageModalityDetail } from '@memberjunction/ai';
@@ -98,9 +98,6 @@ const GEMINI_MODALITY_TOKEN_FIELDS: Partial<Record<string, 'TextTokens' | 'Audio
 const LEGACY_VIDEO_MODEL_PREFIX = 'gemini-3.8-live';
 /** The frame-rate ceiling this client hardcoded before `MaxInboundVideoRate` was minted. */
 const LEGACY_VIDEO_MODEL_RATE = 1;
-
-/** The arbiter source id of the camera stream passed to `Connect`. */
-const CONNECT_CAMERA_SOURCE_ID = 'connect-camera';
 
 // ── Structural transport seams (typed subsets — fakes in tests, SDK in prod) ──
 
@@ -163,6 +160,7 @@ interface GeminiParsedSessionConfig {
     idleSignal: RealtimeIdleSignal;
     supportsScheduling: boolean;
     supportsBlocking: boolean;
+    userOnlyHistory: boolean;
     supportsInboundVideo?: boolean;
     maxInboundVideoRate?: number;
     maxInboundVideoStreams?: number;
@@ -418,7 +416,7 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
     private micStream: MediaStream | null = null;
     private cameraStream: MediaStream | null = null;
     private micCapture: IGeminiMicCapture | null = null;
-    private cameraSampler: FrameSampler | null = null;
+    private stopCamera: (() => void) | null = null;
     private playback: IGeminiAudioPlayback | null = null;
     /**
      * The avatar half of the session: created at connect when the server granted an avatar and the host shows it (the
@@ -496,6 +494,7 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
     private idleSignal: RealtimeIdleSignal = 'turnComplete';
     private supportsScheduling = true;
     private supportsBlocking = true;
+    private userOnlyHistory = false;
     private interactionInProgress = false;
     private toolBatchBarrier = new RealtimeToolBatchBarrier();
     private assistantSafetyBackstopTimer: ReturnType<typeof setTimeout> | null = null;
@@ -601,6 +600,7 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
         this.idleSignal = session.idleSignal;
         this.supportsScheduling = session.supportsScheduling;
         this.supportsBlocking = session.supportsBlocking;
+        this.userOnlyHistory = session.userOnlyHistory;
         const hasContextCompression =
             session.contextWindowCompression ??
             (session.uncompressedVideoConnectionMaxSeconds === 0
@@ -613,12 +613,12 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
               ? rawUncompressedVideoSec
               : GeminiRealtimeClient.GEMINI_LIVE_UNCOMPRESSED_VIDEO_CONNECTION_SECONDS;
         this.negotiateSessionTracks(session);
-        const playback = this.createPlayback();
+        const playback = this.IsListenOnly ? null : this.createPlayback();
         this.playback = playback;
         // The agent voice plays through Web Audio only; publish it so a host recorder can mix
-        // it in (issue #5153). Null for playbacks with no output stream (fakes, no WebAudio).
-        this.publishRemoteMediaStream(playback.GetOutputStream?.() ?? null);
-        const liveConfig = this.prepareAvatar(session, playback);
+        // it in (issue #5153). Null for playbacks with no output stream (fakes, no WebAudio, listen-only).
+        this.publishRemoteMediaStream(playback?.GetOutputStream?.() ?? null);
+        const liveConfig = playback ? this.prepareAvatar(session, playback) : session.liveConfig;
         const target: GeminiConnectTarget = {
             Model: session.model,
             Config: liveConfig,
@@ -781,15 +781,29 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
 
     /** Starts the microphone capture, the camera passed to `Connect` when inbound video is live, and both audio meters. */
     private async startLocalCapture(micStream: MediaStream): Promise<void> {
-        this.micCapture = await this.createMicCapture(micStream, (base64Pcm16) => this.sendMicChunk(base64Pcm16));
+        if (!this.externalAudioFeedActive) {
+            this.micCapture = await this.createMicCapture(micStream, (base64Pcm16) => this.sendMicChunk(base64Pcm16));
+        }
         if (this.cameraStream && this.IsTrackEstablished('video', 'inbound')) {
-            this.cameraSampler = this.startConnectCamera(this.cameraStream);
+            this.stopCamera = StartGeminiCamera(this, this.cameraStream);
         }
         // Audio-activity capability (base obligation #9): agent side taps the playout
-        // engine's master gain; user side meters the mic stream. Null-safe — test fakes /
-        // no-WebAudio environments simply leave the session un-metered.
-        this.attachOutputAudioMeter(this.playback?.CreateMeter?.() ?? null);
-        this.attachInputAudioMeter(RealtimeAudioMeter.ForMicStream(micStream));
+        // engine's master gain (omitted in listen-only mode); user side meters the mic stream.
+        if (!this.IsListenOnly) {
+            this.attachOutputAudioMeter(this.playback?.CreateMeter?.() ?? null);
+        }
+        if (!this.externalAudioFeedActive) {
+            this.attachInputAudioMeter(RealtimeAudioMeter.ForMicStream(micStream));
+        }
+    }
+
+    /** Streams a 16 kHz PCM16 frame from an external audio tap (e.g. `INotetakerAudioTap`) directly onto the socket. */
+    public override SendExternalAudioPcm(pcm16: Int16Array, _sampleRate: number): void {
+        if (pcm16.length === 0) {
+            return;
+        }
+        const bytes = new Uint8Array(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength);
+        this.sendMicChunk(BytesToBase64(bytes));
     }
 
     /**
@@ -800,32 +814,6 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
         this.emitAvatarVideoSeconds();
         this.avatarOutput?.Dispose();
         this.avatarOutput = null;
-    }
-
-    /**
-     * Samples the camera passed to {@link Connect} at the rate the video track negotiated and feeds it to
-     * the session's {@link VideoSourceArbiter} as a `'camera'` source. The arbiter stays the only writer of
-     * inbound video, and it tells the model when it switches to the camera.
-     */
-    private startConnectCamera(stream: MediaStream): FrameSampler {
-        const arbiter = VideoSourceArbiter.ForSink(this);
-        arbiter.RegisterSource({ SourceID: CONNECT_CAMERA_SOURCE_ID, Label: 'Camera', Kind: 'camera' });
-        const sampler = new FrameSampler(stream, {
-            Rate: this.InboundVideoRate ?? DEFAULT_INBOUND_VIDEO_RATE,
-            OnFrame: (frame) => arbiter.PushFrame(CONNECT_CAMERA_SOURCE_ID, frame.Data, frame.MimeType),
-        });
-        sampler.Start();
-        return sampler;
-    }
-
-    /** Stops sampling the `Connect` camera and removes it from the arbiter. Does not stop its tracks. */
-    private stopConnectCamera(): void {
-        if (!this.cameraSampler) {
-            return;
-        }
-        this.cameraSampler.Stop();
-        this.cameraSampler = null;
-        VideoSourceArbiter.ForSink(this).UnregisterSource(CONNECT_CAMERA_SOURCE_ID);
     }
 
     /**
@@ -840,7 +828,8 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
         this.toolBatchBarrier.Clear();
         this.micStream?.getTracks().forEach((track) => track.stop());
         this.micStream = null;
-        this.stopConnectCamera();
+        this.stopCamera?.();
+        this.stopCamera = null;
         this.cameraStream?.getTracks().forEach((track) => track.stop());
         this.cameraStream = null;
         this.micCapture?.Stop();
@@ -1208,39 +1197,13 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
                 : undefined;
         return {
             model, liveConfig, idleSignal, supportsScheduling, supportsBlocking, supportsInboundVideo, maxInboundVideoRate,
+            userOnlyHistory: sessionConfig['userOnlyHistory'] === true,
             maxInboundVideoStreams,
             uncompressedVideoConnectionMaxSeconds,
             contextWindowCompression,
-            requestedTracks: GeminiRealtimeClient.readRequestedTracks(sessionConfig[REQUESTED_TRACKS_SESSION_KEY]),
+            requestedTracks: ReadGeminiRequestedTracks(sessionConfig[REQUESTED_TRACKS_SESSION_KEY]),
             avatar: GeminiRealtimeClient.readAvatarGrant(sessionConfig['avatar']),
         };
-    }
-
-    /** The tracks the runtime asks the session for (`requestedTracks`); `undefined` when it sent no list. */
-    private static readRequestedTracks(raw: JSONValue | undefined): readonly RealtimeTrackDescriptor[] | undefined {
-        if (!Array.isArray(raw)) {
-            return undefined;
-        }
-        const list: RealtimeTrackDescriptor[] = [];
-        for (const item of raw) {
-            if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
-                const modality = typeof item['Modality'] === 'string' ? item['Modality'] : undefined;
-                const direction = item['Direction'];
-                if (modality && (direction === 'inbound' || direction === 'outbound')) {
-                    list.push({
-                        Modality: modality,
-                        Direction: direction,
-                        Encoding: typeof item['Encoding'] === 'string' ? item['Encoding'] : undefined,
-                        Rate: typeof item['Rate'] === 'number' ? item['Rate'] : undefined,
-                        RequiresConsent:
-                            typeof item['RequiresConsent'] === 'boolean' ? item['RequiresConsent'] : undefined,
-                        SourceID: typeof item['SourceID'] === 'string' ? item['SourceID'] : undefined,
-                        Label: typeof item['Label'] === 'string' ? item['Label'] : undefined,
-                    });
-                }
-            }
-        }
-        return list;
     }
 
     /**
@@ -1600,7 +1563,8 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
             this.closeBlockingBatch();
         }
         if (!handle && context.ConversationSeed && context.ConversationSeed.Entries.length > 0) {
-            if (target.Transport === 'relay') {
+            // Gemini Live 1 and the relay accept only user turns. Preserve both speakers in a single labeled note.
+            if (target.Transport === 'relay' || this.userOnlyHistory) {
                 const note = RenderRealtimeMemorySeedAsContextNote(context.ConversationSeed);
                 if (note) {
                     this.session?.sendClientContent({
@@ -1785,6 +1749,14 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
      */
     private handleUsageMetadata(usageMetadata: NonNullable<LiveServerMessage['usageMetadata']>): void {
         let inputDetails = GeminiRealtimeClient.modalityTokens(usageMetadata.promptTokensDetails);
+        // Cache hits are already included in the prompt count, including any cached audio.
+        const cachedAudio = GeminiRealtimeClient.modalityTokens(usageMetadata.cacheTokensDetails)?.AudioTokens;
+        if (typeof usageMetadata.cachedContentTokenCount === 'number') {
+            inputDetails = { ...inputDetails, CachedTokens: usageMetadata.cachedContentTokenCount };
+        }
+        if (cachedAudio !== undefined) {
+            inputDetails = { ...inputDetails, CachedAudioTokens: cachedAudio };
+        }
         // The response side: TEXT and AUDIO, and VIDEO for a generated avatar (when Google reports it).
         const outputDetails = GeminiRealtimeClient.modalityTokens(usageMetadata.responseTokensDetails);
         /**
@@ -1932,8 +1904,24 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
             if (part.thought) {
                 continue; // Thoughts are reasoning summaries, never spoken audio
             }
+            if (this.IsListenOnly && typeof part.text === 'string' && part.text.length > 0) {
+                this.markGenerationStarted();
+                this.pendingAssistantText += part.text;
+                this.emitTranscript({
+                    Role: 'Assistant',
+                    Text: part.text,
+                    IsFinal: false,
+                    Kind: this.activeResponseKind,
+                });
+                continue;
+            }
             const inline = part.inlineData;
             if (!inline?.data) {
+                continue;
+            }
+            if (this.IsListenOnly) {
+                // Listen-only sessions discard audio output frames silently (no playback, no speaking state).
+                this.markGenerationStarted();
                 continue;
             }
             if (this.avatarOutput) {
@@ -2150,7 +2138,7 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
         } else {
             this.clearSafetyBackstop(); // the reply to a blocking batch has started
         }
-        if (this.currentState !== 'speaking') {
+        if (!this.IsListenOnly && this.currentState !== 'speaking') {
             this.setState('speaking');
         }
     }
@@ -2659,5 +2647,5 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
  * to create a static code path that keeps the `@RegisterClass` side effect alive.
  */
 export function LoadGeminiRealtimeClient(): void {
-    // intentional no-op — the static import of this module is the point
+    LoadGeminiDuplexClient();
 }

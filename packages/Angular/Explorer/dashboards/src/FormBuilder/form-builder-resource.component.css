@@ -1799,3 +1799,55 @@ mj-code-editor.fb-code-editor {
   display: flex;
   justify-content: flex-end;
 }
+
+@media (max-width: 768px) {
+  .fb-resource,
+  .fb-resource.left-collapsed,
+  .fb-resource.right-collapsed,
+  .fb-resource.left-collapsed.right-collapsed {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr auto;
+    overflow-y: auto;
+  }
+
+  .fb-cockpit {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .fb-toolbar {
+    flex-wrap: wrap;
+    padding: var(--mj-space-2) var(--mj-space-3);
+    gap: var(--mj-space-2);
+  }
+
+  .fb-name-input {
+    max-width: 100%;
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  .fb-toolbar > .fb-action--primary {
+    margin-left: 0;
+  }
+
+  .fb-entity-popover,
+  .fb-status-popover {
+    width: min(320px, calc(100vw - var(--mj-space-6)));
+    min-width: 0;
+    max-width: calc(100vw - var(--mj-space-6));
+  }
+
+  .fb-diff-body {
+    grid-template-columns: 1fr;
+  }
+
+  .fb-diff-pane {
+    border-right: 0;
+    border-bottom: 1px solid var(--mj-border-default);
+  }
+
+  .fb-canvas-host {
+    padding: var(--mj-space-3);
+  }
+}

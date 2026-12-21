@@ -1,0 +1,62 @@
+[
+  {
+    "fields": {
+      "Name": "Content Section Summary",
+      "Description": "Writes a one-to-three sentence summary of one section of a document (a run of Content Item Chunks under one heading). The Section Summary pipeline stage stores it on the section's first chunk (Content Item Chunk.Description), where document outlines show it so an agent can choose which section to read. Opt-in per Content Source (Configuration.SectionSummaries.Enabled).",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "TemplateText": "@file:templates/knowledge-hub/content-section-summary.template.md",
+      "Status": "Active",
+      "ResponseFormat": "Text",
+      "SelectionStrategy": "Specific",
+      "PowerPreference": "Lowest",
+      "ParallelizationMode": "None",
+      "MaxRetries": 1,
+      "RetryDelayMS": 500,
+      "RetryStrategy": "Fixed",
+      "PromptRole": "System",
+      "PromptPosition": "First",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
+    },
+    "primaryKey": {
+      "ID": "115EBB95-53D1-4B42-887F-59EE984B1E75"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 3.5 Flash-Lite",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 1
+          },
+          "primaryKey": {
+            "ID": "2694BE3A-5851-4235-92F5-96D45009743D"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:27:11.222Z",
+            "checksum": "23e43262769cec8ae72f55ca5157f1ac328561328f22946519d13c7c0231b686"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 3.5 Flash-Lite",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "Priority": 2
+          },
+          "primaryKey": {
+            "ID": "2E56419A-FB76-4E28-965A-48DBC9A6D424"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:27:11.242Z",
+            "checksum": "c63a92df293ad0bd3701e7b60ace9795532414f6b3d978a9c9e2945f5f99f549"
+          }
+        }
+      ]
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:27:11.109Z",
+      "checksum": "fbe125b2549cc6d4a4b92a37364816ac585d00cb2c4c3176cb76b39df3393f41"
+    }
+  }
+]

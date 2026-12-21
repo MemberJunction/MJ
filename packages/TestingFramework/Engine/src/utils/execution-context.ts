@@ -133,11 +133,13 @@ function detectCIProvider(): {
 
 /**
  * Gather execution context details for test runs.
- * This collects machine info, OS details, Node version, and CI/CD context.
+ * This collects machine info, OS details, Node version, and CI/CD context,
+ * optionally merging caller-supplied extras (such as benchmark `MachineProfile` data).
  *
+ * @param extras - Optional extra fields merged into the returned context object
  * @returns RunContextDetails object with all available context
  */
-export function GatherExecutionContext(): RunContextDetails {
+export function GatherExecutionContext(extras?: Record<string, unknown>): RunContextDetails {
     const ciInfo = detectCIProvider();
 
     return {
@@ -147,13 +149,14 @@ export function GatherExecutionContext(): RunContextDetails {
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         locale: Intl.DateTimeFormat().resolvedOptions().locale,
         ipAddress: getIpAddress(),
-        ...ciInfo
+        ...ciInfo,
+        ...(extras ?? {}),
     };
 }
 
 /** @deprecated Use {@link GatherExecutionContext}. */
-export function gatherExecutionContext(): RunContextDetails {
-    return GatherExecutionContext();
+export function gatherExecutionContext(extras?: Record<string, unknown>): RunContextDetails {
+    return GatherExecutionContext(extras);
 }
 
 /**

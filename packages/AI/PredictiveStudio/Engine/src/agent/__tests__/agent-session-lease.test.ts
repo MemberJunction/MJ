@@ -112,3 +112,58 @@ describe('attack 22: two live runs of one session', () => {
     expect(seen).toEqual(DB_NOW);
   });
 });
+
+describe('PR 6: a chat turn has no LastRunID — the agent\'s running runs in the conversation are siblings (F-002)', () => {
+  const CONV = 'C0000000-0000-4000-8000-000000000001';
+  const MDA = 'A0000000-0000-4000-8000-000000000001';
+  const OTHER_AGENT = 'A9999999-0000-4000-8000-000000000009';
+  interface ConvRow { ID: string; Status: 'Running'; StartedAt: Date; LastHeartbeatAt: Date | null; LastRunID: string | null; ConversationID: string | null; AgentID: string }
+  let convRuns: ConvRow[];
+  let filters: string[];
+
+  /** Evaluates the sibling filter the way SQL would: Running and (ID IN | LastRunID IN | ConversationID AND AgentID). */
+  function matches(row: ConvRow, filter: string): boolean {
+    const ids = (/ID IN \(([^)]*)\)/.exec(filter)?.[1] ?? '').split(',').map((x) => x.trim().replace(/'/g, '').toUpperCase());
+    const conv = /ConversationID='([^']+)' AND AgentID='([^']+)'/.exec(filter);
+    const byConversation = conv !== null && row.ConversationID?.toUpperCase() === conv[1].toUpperCase() && row.AgentID.toUpperCase() === conv[2].toUpperCase();
+    return row.Status === 'Running' && (ids.includes(row.ID.toUpperCase()) || (row.LastRunID !== null && ids.includes(row.LastRunID.toUpperCase())) || byConversation);
+  }
+
+  beforeEach(() => {
+    filters = [];
+    convRuns = [];
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn(async (p: { ExtraFilter: string }) => {
+        filters.push(p.ExtraFilter);
+        return { Success: true, Results: convRuns.filter((r) => matches(r, p.ExtraFilter)) };
+      }),
+    } as unknown as RunView);
+  });
+
+  it('two concurrent no-LastRunID chat turns on one conversation: the earlier proceeds, the later is session-busy', async () => {
+    convRuns = [
+      { ID: DASHBOARD_RUN, Status: 'Running', StartedAt: new Date(DB_NOW.getTime() - 4_000), LastHeartbeatAt: null, LastRunID: null, ConversationID: CONV, AgentID: MDA },
+      { ID: CHAT_RUN, Status: 'Running', StartedAt: new Date(DB_NOW.getTime() - 3_000), LastHeartbeatAt: null, LastRunID: null, ConversationID: CONV, AgentID: MDA },
+    ];
+    const work = vi.fn(async () => 'proceeded');
+    const opts = (current: string) => ({ CurrentRunID: current, SessionRunIDs: [SESSION, current], ConversationID: CONV, AgentID: MDA });
+    expect(await AgentSessionLease.WithSessionLock(SESSION, work, ctx, opts(DASHBOARD_RUN))).toBe('proceeded');
+    expect(await AgentSessionLease.WithSessionLock(SESSION, work, ctx, opts(CHAT_RUN))).toEqual({ kind: 'session-busy', liveRunId: DASHBOARD_RUN });
+    expect(filters.every((f) => f.includes(`ConversationID='${CONV}' AND AgentID='${MDA}'`))).toBe(true);
+  });
+
+  it("another agent's live run in the conversation is not a sibling", async () => {
+    convRuns = [
+      { ID: DASHBOARD_RUN, Status: 'Running', StartedAt: new Date(DB_NOW.getTime() - 4_000), LastHeartbeatAt: null, LastRunID: null, ConversationID: CONV, AgentID: OTHER_AGENT },
+      { ID: CHAT_RUN, Status: 'Running', StartedAt: new Date(DB_NOW.getTime() - 3_000), LastHeartbeatAt: null, LastRunID: null, ConversationID: CONV, AgentID: MDA },
+    ];
+    const work = vi.fn(async () => 'proceeded');
+    expect(await AgentSessionLease.WithSessionLock(SESSION, work, ctx, { CurrentRunID: CHAT_RUN, SessionRunIDs: [SESSION], ConversationID: CONV, AgentID: MDA })).toBe('proceeded');
+  });
+
+  it('without a conversation the filter is the LastRunID chain only, as before', async () => {
+    const work = vi.fn(async () => 'proceeded');
+    await AgentSessionLease.WithSessionLock(SESSION, work, ctx, { CurrentRunID: CHAT_RUN, SessionRunIDs: [SESSION] });
+    expect(filters[0]).not.toContain('ConversationID');
+  });
+});

@@ -439,7 +439,9 @@ export class IncrementalBaker {
       .join('\n\n')
       // Replacement functions, not strings — see MigrationConverter.assemblePgSQL (issue #3171).
       .replaceAll('${flyway:defaultSchema}', () => this.schema)
-      .replaceAll('${mjSchema}', () => this.coreSchema) + '\n';
+      .replaceAll('__mj_flyway_default_schema__', () => this.schema)
+      .replaceAll('${mjSchema}', () => this.coreSchema)
+      .replaceAll('__mj_flyway_mjschema__', () => this.coreSchema) + '\n';
   }
 
   /** A committed hand region followed by a freshly captured CodeGen section. */

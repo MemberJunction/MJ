@@ -13,7 +13,7 @@
  * @module @memberjunction/telephony-adapters
  */
 
-import { IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, IRunViewProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
 import { BaseSingleton, EscapeSQLString } from '@memberjunction/global';
 import type {
     MJInteractionEntity,
@@ -53,13 +53,26 @@ export interface CreateInteractionParams {
     MetadataProvider: IMetadataProvider;
 }
 
+/** JSON-serializable primitive or nested structure permitted in interaction event `Details`. */
+export type InteractionEventDetailValue =
+    | string
+    | number
+    | boolean
+    | null
+    | undefined
+    | InteractionEventDetailValue[]
+    | { [key: string]: InteractionEventDetailValue };
+
+/** Strongly-typed JSON object map for interaction event `Details`. */
+export type InteractionEventDetailsMap = Record<string, InteractionEventDetailValue>;
+
 export interface RecordInteractionEventParams {
     InteractionID: string;
     EventType: MJInteractionEventEntity['EventType'];
     OccurredAt?: Date;
     ActorUserID?: string | null;
     ActorAgentID?: string | null;
-    Details?: string | Record<string, unknown> | null;
+    Details?: string | object | null;
     ContextUser: UserInfo;
     MetadataProvider: IMetadataProvider;
 }
@@ -85,6 +98,99 @@ export interface CloseInteractionParams {
     ContextUser: UserInfo;
     MetadataProvider: IMetadataProvider;
 }
+
+/** Domain-neutral observation and intervention transition kinds audited on an interaction. */
+export type ObservationTransitionType =
+    | 'ObservationStarted'
+    | 'ObservationEnded'
+    | 'ObservationDenied'
+    | 'WhisperStarted'
+    | 'WhisperEnded'
+    | 'WhisperDenied'
+    | 'BargeStarted'
+    | 'BargeEnded'
+    | 'BargeDenied';
+
+/** Parameters for auditing a room observation or intervention transition via {@link InteractionLifecycleService.RecordEvent}. */
+export interface RecordObservationTransitionParams {
+    /** Interaction ID to append the audit event to. */
+    InteractionID: string;
+    /** Domain-neutral transition kind. */
+    Transition: ObservationTransitionType;
+    /** LiveKit room name where the observation or intervention occurred. */
+    RoomName?: string;
+    /** Observer participant identity in the room. */
+    ObserverIdentity?: string;
+    /** Optional target participant identity for targeted interventions. */
+    TargetParticipantIdentity?: string;
+    /** Whether authorization permitted the transition. */
+    Authorized?: boolean;
+    /** Optional human-readable reason (e.g., denial reason or intervention note). */
+    Reason?: string;
+    /** Optional override for the persisted `MJ: Interaction Events.EventType` value. */
+    EventType?: MJInteractionEventEntity['EventType'];
+    /** Timestamp of the transition (defaults to now). */
+    OccurredAt?: Date;
+    /** Authenticated MJ user performing or attempting the transition. */
+    ActorUserID?: string | null;
+    /** Optional AI agent ID associated with the transition. */
+    ActorAgentID?: string | null;
+    /** Additional structured domain-neutral metadata merged into `Details` (reserved audit keys cannot be overridden). */
+    Details?: InteractionEventDetailsMap | null;
+    /** Authenticated context user for entity persistence. */
+    ContextUser: UserInfo;
+    /** Metadata provider for entity persistence. */
+    MetadataProvider: IMetadataProvider;
+}
+
+/** Parameters for auditing a room observation or intervention transition resolved by room name. */
+export interface RecordRoomObservationTransitionParams extends Omit<RecordObservationTransitionParams, 'InteractionID'> {
+    /** LiveKit room name used to resolve the active/queued interaction ID. */
+    RoomName: string;
+    /** Optional explicit interaction ID when already known. */
+    InteractionID?: string;
+}
+
+/** Structured `Details.AuditCategory` marker stamped on all room observation and intervention audit events. */
+export const ROOM_OBSERVATION_AUDIT_CATEGORY = 'RoomObservation' as const;
+
+/** Reserved audit payload keys that caller-supplied `Details` may never override or inject. */
+const RESERVED_OBSERVATION_AUDIT_DETAIL_KEYS = new Set<string>([
+    'AuditCategory',
+    'Transition',
+    'RoomName',
+    'ObserverIdentity',
+    'TargetParticipantIdentity',
+    'Authorized',
+    'Reason',
+]);
+
+/**
+ * Maps domain-neutral observation and intervention transitions to valid `MJ: Interaction Events.EventType` values.
+ *
+ * **Schema Constraint & Consumer Filtering Note:** `MJ: Interaction Events.EventType` is enforced by
+ * `CK_InteractionEvent_EventType` (`'Created' | 'Queued' | 'Offered' | 'Accepted' | 'Declined' | 'Answered' |
+ * 'Transferred' | 'Escalated' | 'Held' | 'Resumed' | 'RecordingStarted' | 'RecordingStopped' | 'Ended' | 'Abandoned'`).
+ * Because no dedicated `Observation*` enum value exists in the schema, `*Started` transitions map to `'Escalated'`,
+ * `*Denied` transitions map to `'Declined'`, and `*Ended` transitions (`ObservationEnded`, `WhisperEnded`,
+ * `BargeEnded`) map to `'Resumed'` (returning the interaction to normal un-intervened flow).
+ *
+ * Consumers querying observation/intervention audit trails MUST filter on
+ * `Details.AuditCategory === 'RoomObservation'` ({@link ROOM_OBSERVATION_AUDIT_CATEGORY}) and inspect
+ * `Details.Transition` rather than filtering on `EventType` alone so observation-end events are never confused
+ * with call hold/resume events.
+ */
+const OBSERVATION_TRANSITION_EVENT_MAP: Record<ObservationTransitionType, MJInteractionEventEntity['EventType']> = {
+    ObservationStarted: 'Escalated',
+    ObservationEnded: 'Resumed',
+    ObservationDenied: 'Declined',
+    WhisperStarted: 'Escalated',
+    WhisperEnded: 'Resumed',
+    WhisperDenied: 'Declined',
+    BargeStarted: 'Escalated',
+    BargeEnded: 'Resumed',
+    BargeDenied: 'Declined',
+};
 
 /** Service managing interactions, interaction events, and interaction links. */
 export class InteractionLifecycleService extends BaseSingleton<InteractionLifecycleService> {
@@ -206,6 +312,61 @@ export class InteractionLifecycleService extends BaseSingleton<InteractionLifecy
         }
     }
 
+    /**
+     * Audits a domain-neutral room observation or intervention transition (observe, whisper, barge, or denial)
+     * through {@link RecordEvent} with structured metadata in `Details`.
+     *
+     * Note on `EventType` mapping: because `CK_InteractionEvent_EventType` constrains `EventType` to the core
+     * interaction enum, `*Started` maps to `'Escalated'`, `*Denied` maps to `'Declined'`, and `*Ended`
+     * (`ObservationEnded`, `WhisperEnded`, `BargeEnded`) maps to `'Resumed'`. Consumers MUST filter on
+     * `Details.AuditCategory === 'RoomObservation'` ({@link ROOM_OBSERVATION_AUDIT_CATEGORY}) and `Details.Transition`
+     * rather than `EventType` alone.
+     *
+     * @returns The persisted `MJ: Interaction Events` entity, or `null` if validation/persistence fails.
+     *   Callers MUST treat a `null` return as an audit failure.
+     */
+    public async RecordObservationTransition(params: RecordObservationTransitionParams): Promise<MJInteractionEventEntity | null> {
+        const eventType = params.EventType ?? OBSERVATION_TRANSITION_EVENT_MAP[params.Transition];
+        const details = buildObservationAuditDetails(params);
+        return this.RecordEvent({
+            InteractionID: params.InteractionID,
+            EventType: eventType,
+            OccurredAt: params.OccurredAt,
+            ActorUserID: params.ActorUserID,
+            ActorAgentID: params.ActorAgentID,
+            Details: details,
+            ContextUser: params.ContextUser,
+            MetadataProvider: params.MetadataProvider,
+        });
+    }
+
+    /**
+     * Resolves the active or queued interaction for `params.RoomName` (unless `params.InteractionID` is supplied)
+     * and audits an observation or intervention transition via {@link RecordObservationTransition}.
+     *
+     * Note on `EventType` mapping: `*Ended` transitions map to `'Resumed'` under `CK_InteractionEvent_EventType`;
+     * consumers MUST filter on `Details.AuditCategory === 'RoomObservation'` ({@link ROOM_OBSERVATION_AUDIT_CATEGORY})
+     * and `Details.Transition`.
+     *
+     * @returns The persisted `MJ: Interaction Events` entity, or `null` when no active/queued interaction can be
+     *   resolved for `params.RoomName` or persistence fails (logged via `LogError`). Callers MUST treat a `null`
+     *   return as an audit failure rather than a silent no-op.
+     */
+    public async RecordRoomObservationTransition(params: RecordRoomObservationTransitionParams): Promise<MJInteractionEventEntity | null> {
+        const interactionId =
+            params.InteractionID ?? (await this.ResolveRoomInteractionID(params.RoomName, params.ContextUser, params.MetadataProvider));
+        if (!interactionId) {
+            LogError(
+                `[InteractionLifecycle] cannot audit room observation transition '${params.Transition}' for room '${params.RoomName}': no active or queued interaction resolved.`
+            );
+            return null;
+        }
+        return this.RecordObservationTransition({
+            ...params,
+            InteractionID: interactionId,
+        });
+    }
+
     /** Links a related record (Caller, Regarding, Created) to an interaction. */
     public async CreateLink(params: CreateInteractionLinkParams): Promise<MJInteractionLinkEntity | null> {
         try {
@@ -289,7 +450,7 @@ export class InteractionLifecycleService extends BaseSingleton<InteractionLifecy
         contextUser: UserInfo,
         provider: IMetadataProvider,
         actorUserId?: string,
-        details?: Record<string, unknown>,
+        details?: object,
     ): Promise<boolean> {
         try {
             const entity = await provider.GetEntityObject<MJInteractionEntity>(INTERACTION_ENTITY, contextUser);
@@ -373,8 +534,9 @@ export class InteractionLifecycleService extends BaseSingleton<InteractionLifecy
         }
 
         try {
-            const runView = (provider && typeof (provider as { RunView?: unknown }).RunView === 'function')
-                ? RunView.FromMetadataProvider(provider)
+            const runViewProvider = provider as (IMetadataProvider & Partial<IRunViewProvider>) | undefined;
+            const runView = runViewProvider && typeof runViewProvider.RunView === 'function'
+                ? RunView.FromMetadataProvider(runViewProvider)
                 : new RunView();
             if (!runView.ProviderToUse && typeof runView.RunView !== 'function') {
                 return null;
@@ -415,7 +577,7 @@ export class InteractionLifecycleService extends BaseSingleton<InteractionLifecy
         provider: IMetadataProvider,
         actorUserId?: string | null,
         actorAgentId?: string | null,
-        details?: Record<string, unknown> | null,
+        details?: object | null,
     ): Promise<boolean> {
         try {
             const interactionId = await this.ResolveRoomInteractionID(roomName, contextUser, provider);
@@ -450,4 +612,42 @@ export class InteractionLifecycleService extends BaseSingleton<InteractionLifecy
     private roomKey(roomName: string): string {
         return roomName.trim().toLowerCase();
     }
+}
+
+/** Structured audit payload serialized into `MJ: Interaction Events.Details` for observation and intervention transitions. */
+export interface ObservationAuditDetails {
+    AuditCategory: typeof ROOM_OBSERVATION_AUDIT_CATEGORY;
+    Transition: ObservationTransitionType;
+    RoomName?: string;
+    ObserverIdentity?: string;
+    TargetParticipantIdentity?: string;
+    Authorized?: boolean;
+    Reason?: string;
+    [key: string]: InteractionEventDetailValue;
+}
+
+/**
+ * Constructs the observation audit `Details` payload with caller metadata merged first and
+ * reserved audit keys stripped from caller metadata so authoritative fields cannot be overridden.
+ */
+function buildObservationAuditDetails(params: RecordObservationTransitionParams): ObservationAuditDetails {
+    const callerDetails: InteractionEventDetailsMap = {};
+    if (params.Details) {
+        for (const [key, value] of Object.entries(params.Details)) {
+            if (!RESERVED_OBSERVATION_AUDIT_DETAIL_KEYS.has(key)) {
+                callerDetails[key] = value;
+            }
+        }
+    }
+
+    return {
+        ...callerDetails,
+        AuditCategory: ROOM_OBSERVATION_AUDIT_CATEGORY,
+        Transition: params.Transition,
+        ...(params.RoomName !== undefined ? { RoomName: params.RoomName } : {}),
+        ...(params.ObserverIdentity !== undefined ? { ObserverIdentity: params.ObserverIdentity } : {}),
+        ...(params.TargetParticipantIdentity !== undefined ? { TargetParticipantIdentity: params.TargetParticipantIdentity } : {}),
+        ...(params.Authorized !== undefined ? { Authorized: params.Authorized } : {}),
+        ...(params.Reason !== undefined ? { Reason: params.Reason } : {}),
+    };
 }

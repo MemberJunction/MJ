@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import { IMetadataProvider, RunView, ServerOperationScopeManager, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, IRunViewProvider, RunView, ServerOperationScopeManager, UserInfo, UserRoleInfo } from '@memberjunction/core';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import {
     MJAIAgentRequestEntity,
     MJAIAgentRhythmTemplateEntity,
@@ -12,6 +13,7 @@ import {
 import {
     EscapeSQLString,
     IndexByUUID,
+    IsValidUUID,
     SafeJSONParse,
     UUIDMap,
     UUIDSet,
@@ -269,13 +271,13 @@ export async function VerifyActiveRhythmTemplate(
     return template;
 }
 
-/** Supported outbound email operations covered by canonical content-bound approvals. */
-export type EmailApprovalOperation = 'Send' | 'Reply' | 'Forward' | 'CreateDraft';
+/** Supported email operations covered by canonical content-bound approvals. */
+export type EmailApprovalOperation = 'Send' | 'Reply' | 'Forward' | 'CreateDraft' | 'DeleteMessage';
 
 /** Supported calendar write operations covered by canonical content-bound approvals. */
 export type CalendarApprovalOperation = 'CreateEvent' | 'UpdateEvent' | 'CancelEvent' | 'RespondToEvent';
 
-/** Canonical input fields bound into an outbound email approval digest. */
+/** Canonical input fields bound into an outbound email or trash-delete approval digest. */
 export interface EmailApprovalBindingInput {
     Channel: 'Email';
     Operation: EmailApprovalOperation;
@@ -287,6 +289,7 @@ export interface EmailApprovalBindingInput {
     Body?: string | null;
     IsHTML?: boolean | null;
     MessageID?: string | null;
+    MessageIDs?: ReadonlyArray<string> | null;
 }
 
 /** Canonical input fields bound into a calendar mutation approval digest. */
@@ -485,7 +488,7 @@ function normalizeTimestamp(value: string | Date | null | undefined): string {
 
 function canonicalizeBindingInput(input: CommunicationApprovalBindingInput): Record<string, unknown> {
     if (input.Channel === 'Email') {
-        return {
+        const base: Record<string, unknown> = {
             version: APPROVAL_BINDING_VERSION,
             channel: 'Email',
             operation: input.Operation,
@@ -498,6 +501,12 @@ function canonicalizeBindingInput(input: CommunicationApprovalBindingInput): Rec
             isHtml: Boolean(input.IsHTML),
             messageId: (input.MessageID ?? '').trim(),
         };
+        if (input.MessageIDs && input.MessageIDs.length > 0) {
+            base['messageIds'] = Array.from(
+                new Set(input.MessageIDs.map((id) => id.trim()).filter((id) => id.length > 0))
+            ).sort();
+        }
+        return base;
     }
 
     return {
@@ -918,4 +927,58 @@ export async function VerifyAndConsumeBoundApprovalRequest(
             Message: `Verified and consumed ConfirmedApprovalRequestID '${trimmedId}'.`,
         };
     });
+}
+
+/**
+ * Resolves a target user's {@link UserInfo} (including role memberships) for template RBAC routing.
+ * Checks `contextUser`, then `UserCache`, then falls back to `MJ: User Roles` via `md`; returns
+ * `undefined` (failing closed) when the target user cannot be verified.
+ */
+export async function ResolveUserInfoForTemplateRouting(
+    userId: string,
+    contextUser: UserInfo | undefined,
+    md: IMetadataProvider | undefined,
+    queryUser?: UserInfo
+): Promise<UserInfo | undefined> {
+    if (!userId) {
+        return undefined;
+    }
+    if (contextUser && UUIDsEqual(contextUser.ID, userId)) {
+        return contextUser;
+    }
+    try {
+        if (typeof UserCache.Instance?.FindUser === 'function') {
+            const cached = await UserCache.Instance.FindUser({ ID: userId });
+            if (cached) {
+                return cached;
+            }
+        }
+    } catch {
+        // Ignore cache lookup errors and try DB fallback
+    }
+    try {
+        if (md && IsValidUUID(userId) && typeof (md as Partial<IRunViewProvider>).RunView === 'function') {
+            const rv = RunView.FromMetadataProvider(md);
+            const safeUser = EscapeSQLString(userId);
+            const rolesRes = await rv.RunView<{ RoleID: string }>(
+                {
+                    EntityName: 'MJ: User Roles',
+                    ExtraFilter: `UserID='${safeUser}'`,
+                    Fields: ['RoleID'],
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple',
+                },
+                queryUser ?? contextUser
+            );
+            if (rolesRes.Success && Array.isArray(rolesRes.Results)) {
+                return new UserInfo(md, {
+                    ID: userId,
+                    UserRoles: rolesRes.Results.map((r) => new UserRoleInfo({ UserID: userId, RoleID: r.RoleID })),
+                });
+            }
+        }
+    } catch {
+        // Fail closed when target user roles cannot be resolved
+    }
+    return undefined;
 }

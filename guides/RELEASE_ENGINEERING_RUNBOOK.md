@@ -396,3 +396,14 @@ v6.1.0-edge.6 went ([#4382](https://github.com/MemberJunction/MJ/pull/4382)).
   reports success while ignoring the commit that triggered it.
 - Every loop in this document is bounded by a human noticing. If a step's verification
   fails, stop — don't improvise past a red check.
+
+---
+
+## Related Guides & Package References
+
+- [Turbo Remote Cache Guide](TURBO_REMOTE_CACHE_GUIDE.md) — Remote build cache accelerating CI and publish workflows
+- [Dependency Security Guide](DEPENDENCY_SECURITY_GUIDE.md) — Renovate automation, pinning tiers, and security triage
+- [Open App CI/CD & GitHub Rulesets Guide](OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md) — Rulesets, required status checks, and release workflows for Open Apps
+- [Integration Testing Quickstart](INTEGRATION_TESTING_QUICKSTART.md) — Deterministic and live-model integration verification before release
+- [`@memberjunction/open-app` README](../packages/OpenApp/README.md) — Open App packaging and compatibility model
+- [`MJAPI CLAUDE.md`](../packages/MJAPI/CLAUDE.md) — Server runtime configuration and startup modes

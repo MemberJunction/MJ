@@ -26,6 +26,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Proposal Blind Reviews&RoleID=@lookup:MJ: Roles.Name=UI"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:57.582Z",
+            "checksum": "5d5a75ff1826cde843d30029d92b97a98de3463d95ab65ce7f048abbdab9ed01"
           }
         },
         {
@@ -37,6 +41,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Proposal Blind Reviews&RoleID=@lookup:MJ: Roles.Name=Developer"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:57.603Z",
+            "checksum": "5d5a75ff1826cde843d30029d92b97a98de3463d95ab65ce7f048abbdab9ed01"
           }
         },
         {
@@ -48,12 +56,20 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Proposal Blind Reviews&RoleID=@lookup:MJ: Roles.Name=Integration"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:57.616Z",
+            "checksum": "5d5a75ff1826cde843d30029d92b97a98de3463d95ab65ce7f048abbdab9ed01"
           }
         }
       ]
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Proposal Blind Reviews"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:02:57.534Z",
+      "checksum": "1890da8fc091c2c55f8593ba81c82c7450e330c02fdaf4f6e5252db62f1efc2a"
     }
   },
   {
@@ -72,6 +88,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Learning Cycle Proposals&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Proposal Blind Reviews&RelatedEntityJoinField=ProposalID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:57.657Z",
+            "checksum": "1c7da65e84981d09a839496a681e6536417994d223c638146a16fe0ad67c3087"
           }
         }
       ]

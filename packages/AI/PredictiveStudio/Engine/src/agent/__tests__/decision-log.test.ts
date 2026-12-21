@@ -217,6 +217,13 @@ describe("A4 attack 4 (the session rule): SessionRunID is the session's first ru
     expect(await AgentDecisionLog.SessionOf(run('RUN3', 'RUN2'), provider, user)).toBe('RUN1');
   });
 
+  it("a chat turn (no LastRunID) continues its conversation's presenting session: two chat turns write to one session (PR 6)", async () => {
+    seed([{ SessionRunID: 'RUN1', AgentRunID: 'RUN1', Step: 1, Decision: 'present-plan', PayloadHash: h('a'), ResultingPayloadHash: h('a') }]);
+    chains = { CHAT1: ['CHAT1', 'RUN1'], CHAT2: ['CHAT2', 'RUN1'] };
+    expect(await AgentDecisionLog.SessionOf(run('CHAT1'), provider, user)).toBe('RUN1');
+    expect(await AgentDecisionLog.SessionOf(run('CHAT2'), provider, user)).toBe('RUN1');
+  });
+
   it.each(['report', 'decline-no-signal', 'decline-small-data', 'decline-unresolved-reference'] as const)(
     'after a terminal %s row, a new request in the same conversation starts a new session', async (terminal) => {
       seed([

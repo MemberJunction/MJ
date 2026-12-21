@@ -54,6 +54,8 @@ export class SkillPermissionsPanelComponent implements OnInit {
     public IsSaving = false;
     public Rows: SkillPermissionRow[] = [];
     public OwnerName: string | null = null;
+    /** Set when the skill's permission rows could not be read; the access banner then says so. */
+    public LoadError: string | null = null;
 
     // --- Form state ---
     public IsFormOpen = false;
@@ -84,16 +86,36 @@ export class SkillPermissionsPanelComponent implements OnInit {
     // =========================================================================
 
     private async loadData(): Promise<void> {
-        if (!this._skill) return;
+        const skill = this._skill;
+        if (!skill) return;
         this.IsLoading = true;
+        this.LoadError = null;
         this.cdr.markForCheck();
 
         try {
-            this.Rows = await this.permsSvc.LoadAll(this._skill.ID);
-            this.OwnerName = await this.permsSvc.ResolveOwnerName(this._skill.CreatedByUserID || null);
+            this.Rows = await this.permsSvc.LoadAll(skill.ID);
+        } catch (error: unknown) {
+            this.Rows = [];
+            this.LoadError = errorMessageOf(error);
+        }
+        try {
+            this.OwnerName = await this.permsSvc.ResolveOwnerName(skill.CreatedByUserID || null);
+        } catch {
+            this.OwnerName = null;
         } finally {
             this.IsLoading = false;
             this.cdr.markForCheck();
+        }
+    }
+
+    /** Reloads the rows after a save or delete; a failed read surfaces as {@link LoadError}. */
+    private async refreshRows(skillId: string): Promise<void> {
+        try {
+            this.Rows = await this.permsSvc.RefreshPermissions(skillId);
+            this.LoadError = null;
+        } catch (error: unknown) {
+            this.Rows = [];
+            this.LoadError = errorMessageOf(error);
         }
     }
 
@@ -138,7 +160,7 @@ export class SkillPermissionsPanelComponent implements OnInit {
         if (!this._skill) return;
         const deleted = await this.permsSvc.DeletePermission(row.Entity);
         if (deleted) {
-            this.Rows = await this.permsSvc.RefreshPermissions(this._skill.ID);
+            await this.refreshRows(this._skill.ID);
             this.PermissionsChanged.emit();
             this.cdr.markForCheck();
         }
@@ -200,7 +222,7 @@ export class SkillPermissionsPanelComponent implements OnInit {
             );
 
             if (saved) {
-                this.Rows = await this.permsSvc.RefreshPermissions(this._skill.ID);
+                await this.refreshRows(this._skill.ID);
                 this.resetForm();
                 this.PermissionsChanged.emit();
             }
@@ -243,4 +265,8 @@ export class SkillPermissionsPanelComponent implements OnInit {
             this.FilteredGrantees = this.FilteredGrantees.slice(0, 20);
         }
     }
+}
+
+function errorMessageOf(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
 }

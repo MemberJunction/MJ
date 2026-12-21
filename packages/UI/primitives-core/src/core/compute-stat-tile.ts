@@ -46,6 +46,24 @@ const STAT_TILE_GAP_MAP: Readonly<Record<string, string>> = {
   lg: 'md',
 };
 
+const STAT_TILE_SIZE_PADDING_VAR_MAP: Readonly<Record<string, string>> = {
+  xs: 'var(--mj-stat-tile-xs-padding, var(--mj-space-2))',
+  sm: 'var(--mj-stat-tile-sm-padding, var(--mj-space-3))',
+  lg: 'var(--mj-stat-tile-lg-padding, var(--mj-space-6))',
+};
+
+const STAT_TILE_SIZE_GAP_VAR_MAP: Readonly<Record<string, string>> = {
+  xs: 'var(--mj-stat-tile-xs-gap, var(--mj-space-2))',
+  sm: 'var(--mj-stat-tile-sm-gap, var(--mj-space-3))',
+  lg: 'var(--mj-stat-tile-lg-gap, var(--mj-space-4))',
+};
+
+const STAT_TILE_SIZE_MIN_HEIGHT_VAR_MAP: Readonly<Record<string, string>> = {
+  xs: 'var(--mj-stat-tile-xs-min-height, var(--mj-control-height-xs))',
+  sm: 'var(--mj-stat-tile-sm-min-height, var(--mj-control-height-sm))',
+  lg: 'var(--mj-stat-tile-lg-min-height, var(--mj-control-height-lg))',
+};
+
 function computeSparklineMetadata(
   hasSparkline: boolean | null | undefined,
   rawValues: readonly number[] | null | undefined,
@@ -178,12 +196,23 @@ export function ComputeStatTileProps(input: StatTileInputProps = {}): ComputedSt
     hasSparkline: sparkline.Enabled,
   });
 
+  const {
+    '--_mj-card-explicit-padding': _omittedCardPadding,
+    '--_mj-card-explicit-gap': _omittedCardGap,
+    ...cardHostVars
+  } = card.CssVars;
+
   const cssVars: Record<string, string> = {
-    ...card.CssVars,
-    ...metric.CssVars,
+    ...cardHostVars,
   };
-  if (isCompact) {
-    cssVars['--_mj-stat-tile-min-height'] = 'var(--mj-control-height-xs)';
+  if (safeSize !== STAT_TILE_DEFAULTS.Size) {
+    cssVars['--_mj-stat-tile-padding'] =
+      STAT_TILE_SIZE_PADDING_VAR_MAP[safeSize] ?? `var(--mj-stat-tile-${safeSize}-padding, var(--mj-space-4))`;
+    cssVars['--_mj-stat-tile-gap'] =
+      STAT_TILE_SIZE_GAP_VAR_MAP[safeSize] ?? `var(--mj-stat-tile-${safeSize}-gap, var(--mj-space-3))`;
+    cssVars['--_mj-stat-tile-min-height'] =
+      STAT_TILE_SIZE_MIN_HEIGHT_VAR_MAP[safeSize] ??
+      `var(--mj-stat-tile-${safeSize}-min-height, var(--mj-control-height-md))`;
   }
 
   const ariaLabel = card.AriaLabel ?? metric.AriaLabel;

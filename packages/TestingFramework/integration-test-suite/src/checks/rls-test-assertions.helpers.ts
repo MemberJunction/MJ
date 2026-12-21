@@ -230,14 +230,47 @@ export function AssertCallerSQLRefusal(err: unknown, label: string): void {
     const e = err as Error;
     const isQuerySafetyError = e.name === 'QuerySafetyError';
     const isScreenRefusal =
-        /^(?:Invalid ExtraFilter|Invalid OrderBy|Invalid caller SQL|RenderPipeline:|SafetyGate:|Caller SQL|Ad-hoc SQL|Data context SQL|Stored query)/i.test(
+        /^(?:Invalid ExtraFilter|Invalid OrderBy|Invalid caller SQL|Invalid ad-hoc SQL|Invalid data context SQL|Invalid stored query|RenderPipeline:|SafetyGate:|Caller SQL|Ad-hoc SQL|Data context SQL|Stored query)/i.test(
             e.message
         ) ||
-        /(?:unfiltered RLS wrapper|RLS-protected base table|cannot be queried directly|statement separator|forbidden SQL function|forbidden function|multiple statements|only SELECT|read-only|may not reference|may not call|must reference entity base view|disallowed in caller SQL|session context|RLS-scoped entity)/i.test(
+        /(?:unfiltered RLS wrapper|RLS-protected base table|cannot be queried directly|statement separator|forbidden SQL function|forbidden function|multiple statements|only SELECT|read-only|may not reference|may not call|must reference entity base view|disallowed in caller SQL|session context|RLS-scoped entity|row-level-security filtered for you|enforces row-level access via server RunView hooks|fields you are not permitted to read|D41 blind-sample holdout store|internal record-access index entity)/i.test(
             e.message
         );
     Assert(
         isQuerySafetyError || isScreenRefusal,
         `${label}: expected QuerySafetyError or explicit caller-SQL screen refusal, got (${e.name}: ${e.message})`
     );
+}
+
+/**
+ * Executes an intentional negative unstamped fail-closed probe against `provider` without
+ * tripping the bundle-wide `rls-stamping-census` oracle (`MJ_RLS_STAMPING_CENSUS=1`), while
+ * still verifying that `provider.OnUnstampedRLSStatement` DOES fire on the unstamped path
+ * when `ExpectObserved !== false` and restoring the prior observer in `finally`.
+ */
+export async function RunIntentionalUnstampedProbe<T>(
+    provider: GenericDatabaseProvider,
+    fn: () => Promise<T>,
+    options?: {
+        readonly Label?: string;
+        readonly ExpectObserved?: boolean;
+    }
+): Promise<T> {
+    const prevHook = provider.OnUnstampedRLSStatement;
+    const observed: string[] = [];
+    provider.OnUnstampedRLSStatement = (callerLabel: string) => {
+        observed.push(callerLabel);
+    };
+    try {
+        const result = await fn();
+        if (options?.ExpectObserved !== false && provider.EnableRLSSessionStamping) {
+            Assert(
+                observed.length > 0,
+                `${options?.Label ?? 'RunIntentionalUnstampedProbe'}: expected OnUnstampedRLSStatement to observe the deliberate unstamped probe`
+            );
+        }
+        return result;
+    } finally {
+        provider.OnUnstampedRLSStatement = prevHook;
+    }
 }

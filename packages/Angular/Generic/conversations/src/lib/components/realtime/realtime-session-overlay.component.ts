@@ -1,6 +1,16 @@
-import { Component, ElementRef, EventEmitter, HostListener, Input, Output, OnDestroy, AfterViewInit, AfterViewChecked, ChangeDetectorRef, NgZone, TemplateRef, ViewChild, inject } from '@angular/core';
+import { afterNextRender, Injector, Component, ElementRef, EventEmitter, HostListener, Input, Output, OnDestroy, AfterViewInit, AfterViewChecked, ChangeDetectorRef, NgZone, TemplateRef, ViewChild, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Subscription } from 'rxjs';
+import type { RealtimeOutputMode } from '@memberjunction/ai';
+import type {
+  RealtimeCardAppLink,
+  RealtimeCardEntityLink,
+  RealtimeOpenAppEvent,
+  RealtimeOpenEntityRecordEvent,
+  RealtimeOpenUrlEvent,
+  RealtimeRunProposedActionEvent,
+  RealtimeToolPolicy,
+} from '@memberjunction/ai-core-plus';
 import type { VideoSourceState } from '@memberjunction/ai-realtime-client';
 import { UserInfo } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
@@ -18,21 +28,24 @@ import {
   type RealtimeCaptureStates,
   type RealtimeConnectionState,
   type RealtimeMicrophoneState,
+  type INotetakerAudioTap,
 } from '@memberjunction/realtime-runtime';
-import { MJAlertComponent } from '@memberjunction/ng-ui-components';
+import { MJAlertComponent, MJButtonDirective, MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective } from '@memberjunction/ng-ui-components';
+import { FLOATING_CALL_HOST } from '../overlay/floating-call-host';
 import { RealtimeSessionService } from '../../services/realtime-session.service';
+import { RealtimeDesktopControlService } from '../../services/realtime-desktop-control.service';
+import { RealtimeTabControlService } from '../../services/realtime-tab-control.service';
 import { ParsedDelegationArtifact } from '@memberjunction/realtime-runtime';
 import { BuildReviewThreadItems, RealtimeSessionReview, RealtimeSessionReviewTurn } from '../../services/realtime-session-review.service';
 import { RealtimeSessionState } from './realtime-session-state';
 import { RealtimeAgentBannerComponent } from './realtime-agent-banner.component';
 import { RealtimeSessionThreadComponent } from './realtime-session-thread.component';
-import { RealtimeChannelStripComponent } from './realtime-channel-strip.component';
 import { RealtimePerceptionChipComponent, RealtimePerceptionToggle } from './realtime-perception-chip.component';
 import { RealtimeComposerComponent } from './realtime-composer.component';
 import { RealtimeSurfaceTabsComponent, RealtimeChannelSlot } from './realtime-surface-tabs.component';
 import { RealtimeSurfaceStageModel } from './realtime-surface-stage.model';
 import { AgentOrbStateFor, RealtimeAgentOrbComponent, type RealtimeAgentOrbState } from './realtime-agent-orb.component';
-import { IsNarrowRealtimeViewport } from './capture/realtime-capture-channel';
+import { IsNarrowRealtimeViewport, REALTIME_SCREEN_SHARE_CHANNEL_NAME, RealtimeCaptureChannel, RealtimeScreenShareChannel } from './capture/realtime-capture-channel';
 import { RealtimeCameraCheckCardComponent } from './capture/realtime-camera-check-card.component';
 import { SURFACE_PIP_PREF_KEY, SURFACE_PLACEMENT_PREF_KEY } from './realtime-surface-placement-prefs';
 import { RealtimeChannelPaneComponent } from './channels/realtime-channel-pane.component';
@@ -50,12 +63,17 @@ import {
 import { RealtimeAudioVisualFrame, RealtimeAudioVisualSmoother, RealtimeDirection } from './realtime-audio-visuals';
 import { RealtimeChannelTabRegistration, ShouldRemoveReviewChannelTab } from './realtime-surface-tabs.model';
 import { ChannelTabSortOrder, ShouldRegisterChannelTabUpFront } from './realtime-surface-tab-style';
-import { BaseRealtimeChannelClient } from '@memberjunction/realtime-runtime';
+import { BaseRealtimeChannelClient, CardsChannelStateEngine } from '@memberjunction/realtime-runtime';
 import { SafeJSONParse } from '@memberjunction/global';
 import { RealtimeWhiteboardBoardComponent, WhiteboardState } from '@memberjunction/ng-whiteboard';
 import { ArtifactWorkspaceEngine } from './artifact-workspace/artifact-workspace-engine';
 import { RealtimeArtifactWorkspaceSurfaceComponent } from './artifact-workspace/realtime-artifact-workspace-surface.component';
 import { IsComponentArtifactDescriptor, type ArtifactWorkspaceOpenPayload } from './artifact-workspace/artifact-workspace-types';
+import { RealtimeCardsChannel } from './cards/realtime-cards-channel';
+import {
+  RealtimeCardsSurfaceComponent,
+  type RealtimeCardsWorkingState,
+} from './cards/realtime-cards-surface.component';
 import { IsAllowedExternalMediaUrl, MediaChannelState } from './media/media-channel-state';
 import { RealtimeMediaSurfaceComponent } from './media/realtime-media-surface.component';
 import {
@@ -191,7 +209,6 @@ export interface RealtimeAvatarCaption {
     RealtimeAgentOrbComponent,
     RealtimeCameraCheckCardComponent,
     RealtimeSessionThreadComponent,
-    RealtimeChannelStripComponent,
     RealtimePerceptionChipComponent,
     RealtimeComposerComponent,
     RealtimeSurfaceTabsComponent,
@@ -203,10 +220,13 @@ export interface RealtimeAvatarCaption {
     SharePanelDirective,
     RealtimeWhiteboardBoardComponent,
     RealtimeArtifactWorkspaceSurfaceComponent,
+    RealtimeCardsSurfaceComponent,
     RealtimeMediaSurfaceComponent,
     RemoteBrowserSurfaceComponent,
     MJStorageMediaPlayerComponent,
-    MJAlertComponent
+    MJAlertComponent,
+    MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective,
+    MJButtonDirective
   ],
   templateUrl: './realtime-session-overlay.component.html',
   styleUrl: './realtime-session-overlay.component.css'
@@ -337,7 +357,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   set ShowCaptionsControl(value: boolean | undefined) { this.setUiInput('showCaptionsControl', value); }
   get ShowCaptionsControl(): boolean | undefined { return this._uiInputs.showCaptionsControl; }
 
-  /** Show the density picker inside the gear menu. Default `true`. */
+  /** @deprecated The call has one layout and the gear offers no densities; this no longer has any effect. */
   @Input()
   set ShowDensityPicker(value: boolean | undefined) { this.setUiInput('showDensityPicker', value); }
   get ShowDensityPicker(): boolean | undefined { return this._uiInputs.showDensityPicker; }
@@ -360,7 +380,10 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   set ShowSurfacePanel(value: boolean | undefined) { this.setUiInput('showSurfacePanel', value); }
   get ShowSurfacePanel(): boolean | undefined { return this._uiInputs.showSurfacePanel; }
 
-  /** Show the channel strip (active interactive channels). Default `true`. */
+  /**
+   * @deprecated The channel strip was removed (the surface panel's tabs list the live channels); this no longer has
+   * any effect.
+   */
   @Input()
   set ShowChannels(value: boolean | undefined) { this.setUiInput('showChannels', value); }
   get ShowChannels(): boolean | undefined { return this._uiInputs.showChannels; }
@@ -383,6 +406,54 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   @Input()
   set AllowResize(value: boolean | undefined) { this.setUiInput('allowResize', value); }
   get AllowResize(): boolean | undefined { return this._uiInputs.allowResize; }
+
+  /** Show the top agent banner header. Default `true`. */
+  @Input()
+  set ShowHeader(value: boolean | undefined) { this.setUiInput('showHeader', value); }
+  get ShowHeader(): boolean | undefined { return this._uiInputs.showHeader; }
+
+  /** Show the ambient pure-audio hero orb when no thread is visible. Default `true`. */
+  @Input()
+  set ShowOrb(value: boolean | undefined) { this.setUiInput('showOrb', value); }
+  get ShowOrb(): boolean | undefined { return this._uiInputs.showOrb; }
+
+  /** Show the conversation transcript thread. Default `true`. */
+  @Input()
+  set ShowTranscript(value: boolean | undefined) { this.setUiInput('showTranscript', value); }
+  get ShowTranscript(): boolean | undefined { return this._uiInputs.showTranscript; }
+
+  /** Show the bottom composer / call controls dock. Default `true`. */
+  @Input()
+  set ShowComposer(value: boolean | undefined) { this.setUiInput('showComposer', value); }
+  get ShowComposer(): boolean | undefined { return this._uiInputs.showComposer; }
+
+  /** Show the surface panel's tab strip header. Set `false` for single-channel edge-to-edge mode. Default `true`. */
+  @Input()
+  set ShowChannelTabs(value: boolean | undefined) { this.setUiInput('showChannelTabs', value); }
+  get ShowChannelTabs(): boolean | undefined { return this._uiInputs.showChannelTabs; }
+
+  // ── Session narrowing & host context inputs (pass-through metadata for embedded hosts) ──
+
+  /** Optional output modality ceiling (`'audio-and-text'` or `'listen-only'`). */
+  @Input() OutputMode: RealtimeOutputMode | null = null;
+
+  /** Optional tool execution policy ceiling (`'full'` or `'read-only'`). */
+  @Input() ToolPolicy: RealtimeToolPolicy | null = null;
+
+  /** Optional channel allow-list narrowing (`Channels.Only`). */
+  @Input() AllowedChannels: string[] | null = null;
+
+  /** Optional channel block-list narrowing (`Channels.Exclude`). */
+  @Input() ExcludedChannels: string[] | null = null;
+
+  /** Optional external audio tap (e.g. Notetaker dual-track audio tap). */
+  @Input() ExternalAudioTap: INotetakerAudioTap | null = null;
+
+  /** Optional explicit realtime model ID preference. */
+  @Input() PreferredModelId: string | null = null;
+
+  /** Optional list of selected agent IDs (lead + colleagues). */
+  @Input() AgentIds: string[] | null = null;
 
   /**
    * A programmatic override bag, merged UNDER the individual inputs — any field also set
@@ -441,6 +512,18 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    */
   @Output() NavigateRequest = new EventEmitter<RealtimeNavigateRequest>();
 
+  /** Router-free semantic event emitted when a channel (e.g. Cards) or dev link asks to open an entity record. */
+  @Output() OpenEntityRecord = new EventEmitter<RealtimeOpenEntityRecordEvent>();
+
+  /** Router-free semantic event emitted when a channel (e.g. Cards) asks to navigate to an application/nav item. */
+  @Output() OpenApp = new EventEmitter<RealtimeOpenAppEvent>();
+
+  /** Router-free semantic event emitted when a channel (e.g. Cards) asks to open a validated http(s) URL. */
+  @Output() OpenUrl = new EventEmitter<RealtimeOpenUrlEvent>();
+
+  /** Router-free semantic event emitted when a human clicks a validated proposed action on a card. */
+  @Output() RunProposedAction = new EventEmitter<RealtimeRunProposedActionEvent>();
+
   /**
    * Review mode's "Start live session": the host clears its review state and resumes the
    * reviewed session as a new live call (chaining `LastSessionId` to restore channel states).
@@ -467,7 +550,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   /** Emitted when the mic mute is toggled; payload is the new muted state. */
   @Output() MuteChanged = new EventEmitter<boolean>();
 
-  /** Emitted when the interface density changes. */
+  /** @deprecated The gear offers no densities, so this never emits. */
   @Output() DensityChanged = new EventEmitter<RealtimeUxDensity>();
 
   /** Emitted (px) when the user finishes resizing the surface panel. */
@@ -482,6 +565,15 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   @Output() ControlInvoked = new EventEmitter<RealtimeControlId>();
 
   private realtime = inject(RealtimeSessionService);
+  /** Only the floating chat host uses the single-header call layout. */
+  @Input() FloatingCall = false;
+  public readonly FloatingHost = inject(FLOATING_CALL_HOST, { optional: true });
+  public SmallOrb = false;
+  public PreviewOpened = false;
+
+  public readonly TabControl = inject(RealtimeTabControlService);
+  public readonly DesktopControl = inject(RealtimeDesktopControlService);
+  public EndingCall = false;
   private cdr = inject(ChangeDetectorRef);
 
   /**
@@ -567,6 +659,12 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   public get IsReviewing(): boolean {
     return this._reviewData !== null && !this.realtime.IsActive;
   }
+
+  /**
+   * The reviewed session's rehydrated Cards channel state, when it saved valid Cards items —
+   * rendered read-only by the review Cards tab. Null = no tab.
+   */
+  public ReviewCardsEngine: CardsChannelStateEngine | null = null;
 
   /**
    * The reviewed session's rehydrated Docs workspace (`ArtifactWorkspace` state or deduplicated
@@ -780,6 +878,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   private prevActive = false;
 
   /** Template hosting the read-only review Docs (`ArtifactWorkspace`) surface. */
+  @ViewChild('reviewCardsTpl') private reviewCardsTpl?: TemplateRef<unknown>;
   @ViewChild('reviewDocsTpl') private reviewDocsTpl?: TemplateRef<unknown>;
 
   /** Template hosting the read-only review Media surface. */
@@ -892,6 +991,10 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   }
 
   private subs: Subscription[] = [];
+  private readonly cardsChannelSubs = new Map<RealtimeCardsChannel, Subscription>();
+  private readonly captureChannelSubs = new Map<RealtimeCaptureChannel, Subscription>();
+  private inFlightClientTools: readonly string[] = [];
+  private thinkingStartedAtMs: number | null = null;
 
   constructor() {
     super();
@@ -916,9 +1019,15 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
       this.realtime.VideoSources$.subscribe(sources => { this.VideoSources = sources; this.cdr.markForCheck(); }),
       // The camera and screen share, and which of them the call offers: the composer's Camera and Share follow both.
       this.realtime.Captures$.subscribe(states => this.onCapturesChanged(states)),
-      this.realtime.CaptureOffers$.subscribe(offers => { this.CaptureOffers = offers; this.cdr.markForCheck(); }),
+      this.realtime.CaptureOffers$.subscribe(offers => { this.CaptureOffers = offers; this.recomputeUi(); }),
       // The call's microphone and the ones it can move to: the composer's device menu lists them.
       this.realtime.Microphone$.subscribe(microphone => this.onMicrophoneChanged(microphone)),
+      // The minimized call bar can change mute while this panel is hidden or unmounted.
+      this.realtime.MicrophoneMuted$.subscribe(muted => {
+        this.Muted = muted;
+        this.FocusPillMuted = muted;
+        this.cdr.markForCheck();
+      }),
       // The panels of the page on screen, which the Share menu offers under "This panel"; a shared one that goes away
       // ends its share.
       this.sharePanelRegistry.PanelsFor$(this.hostRef.nativeElement).subscribe(panels => {
@@ -933,6 +1042,14 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
       // Why the call shows no avatar its agent asked for: once per call, after it connects.
       this.realtime.AvatarNotice$.subscribe(notice => this.onAvatarNotice(notice))
     );
+    if (this.realtime.InFlightClientTools$) {
+      this.subs.push(
+        this.realtime.InFlightClientTools$.subscribe(tools => {
+          this.inFlightClientTools = tools;
+          this.pushCardsWorkingState();
+        })
+      );
+    }
   }
 
   /** The runtime's notice for this call (`null` when none). */
@@ -1049,6 +1166,22 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   }
 
   /**
+   * True when any active capture channel (`ScreenShare` or `Camera`) has a standing user consent
+   * prompt (`Status === 'asked'`), so a compact floating call card expands to show the PiP prompt.
+   */
+  public get HasPendingCapturePrompt(): boolean {
+    if (this.IsReviewing || this.Ui.surfaceOnly) {
+      return false;
+    }
+    for (const channel of this.captureChannelSubs.keys()) {
+      if (channel.Model.View.Status === 'asked') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * The composer's Camera button. The session starts or stops the camera; its channel's box shows it, or why it could not
    * start.
    */
@@ -1086,8 +1219,57 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
     this.ControlInvoked.emit('share');
   }
 
-  /** The composer's Stop sharing. */
+  /** Only an active share in PiP has a compact alternative. A permission request must always remain visible. */
+  public get ScreenSharePip(): RealtimeScreenShareChannel | null {
+    if (this.IsReviewing || this.Ui.surfaceOnly || this.ChannelFocusMode || this.CaptureStates.Screen.Status !== 'on'
+        || this.SurfaceStage.Placements.get(REALTIME_SCREEN_SHARE_CHANNEL_NAME) !== 'pip') return null;
+    const channel = this.SurfaceStage.PluginFor(REALTIME_SCREEN_SHARE_CHANNEL_NAME);
+    return channel instanceof RealtimeScreenShareChannel ? channel : null;
+  }
+
+  private readonly injector = inject(Injector);
+
+  /** Both actions replace their button. Move focus to its counterpart after the stage has rendered. */
+  public SetSharePreviewMinimized(minimized: boolean): void {
+    const share = this.ScreenSharePip;
+    if (!share) return;
+    if (this.FloatingCall) {
+      this.PreviewOpened = !minimized;
+    } else {
+      share.Model.PreviewMinimized = minimized;
+    }
+    afterNextRender(() => {
+      const host: HTMLElement = this.hostRef.nativeElement;
+      host.querySelector<HTMLButtonElement>(minimized ? '.share-preview-restore' : '.share-preview-minimize')?.focus({ preventScroll: true });
+    }, { injector: this.injector });
+  }
+
+  /** Pending agent screen-share ask so compact/floating call bubbles always display it even if ScreenShare is in a tab. */
+  public get PendingScreenShareAsk(): { Channel: RealtimeScreenShareChannel; Reason: string | null } | null {
+    if (this.IsReviewing || this.Ui.surfaceOnly || this.CaptureStates.Screen.Status === 'on' || this.CaptureStates.Screen.Status === 'starting') {
+      return null;
+    }
+    const channel = this.SurfaceStage.PluginFor(REALTIME_SCREEN_SHARE_CHANNEL_NAME);
+    if (!(channel instanceof RealtimeScreenShareChannel) || channel.Model.View.Status !== 'asked') {
+      return null;
+    }
+    return { Channel: channel, Reason: channel.Model.View.Reason };
+  }
+
+  /** User accepted the floating screen-share prompt. */
+  public OnApproveScreenShareAsk(): void {
+    this.OnShareRequested({ Kind: 'display' });
+  }
+
+  /** User dismissed the floating screen-share prompt. */
+  public OnDeclineScreenShareAsk(): void {
+    this.PendingScreenShareAsk?.Channel.Model.Decline();
+    this.cdr.markForCheck();
+  }
+
+  /** Stop sharing from the source chip, minimized preview or composer. */
   public OnStopShareRequested(): void {
+    this.TabControl.Revoke();
     this.realtime.StopScreenShare();
     this.ControlInvoked.emit('share');
   }
@@ -1115,6 +1297,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
 
   /** The captures changed: the composer follows them, and a share that is over no longer holds its panel. */
   private onCapturesChanged(states: RealtimeCaptureStates): void {
+    if (states.Screen.Status !== 'on') this.PreviewOpened = false;
     this.CaptureStates = states;
     if (!isCapturing(states.Screen)) {
       this.sharedPanelKey = null;
@@ -1281,7 +1464,8 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    * inputs layered ON TOP, so a dedicated `@Input()` always wins over its bag entry.
    */
   private get mergedUiInputs(): RealtimeUiInputs {
-    return { ...(this._uiConfigBag ?? {}), ...this._uiInputs };
+    const inputs = { ...(this._uiConfigBag ?? {}), ...this._uiInputs };
+    return this.realtime?.SupportsTextInput === false ? { ...inputs, allowTyping: false } : inputs;
   }
 
   /**
@@ -1359,6 +1543,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
     }
     this.currentConnectionState = state;
     this.ConnectionStateChanged.emit(this.mapConnectionState(state));
+    this.pushCardsWorkingState();
     this.recomputeUi();
   }
 
@@ -1459,7 +1644,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    */
   public get PanelResizeDisabled(): boolean {
     const hostAllows = this.mergedUiInputs.allowResize ?? DEFAULT_REALTIME_UI_INPUTS.allowResize;
-    return this.PanelCollapsed || this.ChannelFocusMode || !hostAllows;
+    return this.PanelCollapsed || this.ChannelFocusMode || this._ui.surfaceOnly || !hostAllows;
   }
 
   /**
@@ -1649,18 +1834,11 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   }
 
   /**
-   * Whether the active-channels strip renders: the resolved {@link Ui.showChannelStrip}, which
-   * honours the host's `[ShowChannels]` input (false hard-disables the strip), needs an active
-   * channel and console chrome, and hides it in channel-focus mode. The strip component itself
-   * self-hides when no channels are active, so this stays decluttered.
+   * @deprecated The overlay no longer renders the active-channels strip: the surface panel's tabs list the same
+   * channels. Always `false`.
    */
   public get ChannelStripVisible(): boolean {
-    // Reads the RESOLVED Ui.showChannelStrip flag — which already ANDs the host's
-    // [ShowChannels] input, an active channel, console chrome, and the no-focus rule.
-    // In orb/compact chrome it is false, so the overlay never shows the "CHANNELS · Voice"
-    // strip (the lean Calm-Orb surface). The strip component itself still self-hides when
-    // no channels are active, keeping the console decluttered too.
-    return this._ui.showChannelStrip;
+    return false;
   }
 
   /**
@@ -1719,6 +1897,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    */
   private onSessionStateChanged(): void {
     // State.Cards drives the resolver's hasActivity signal — re-resolve (also marks for check).
+    this.pushCardsWorkingState();
     this.recomputeUi();
   }
 
@@ -1909,6 +2088,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   }
 
   /**
+   * @deprecated The gear no longer offers densities and nothing in the overlay calls this; kept for hosts that do.
    * The gear popover picked an interface density — apply + persist + emit. `Simple` IS the
    * "pure audio" surface (the standalone headphones control was folded into the gear here): it
    * returns to the orb-only view AND makes it stick across refresh/next call, so picking it also
@@ -1941,16 +2121,30 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
 
   /** App-bar Minimize: hide the call view (CSS) — the call stays fully live. */
   public OnMinimize(): void {
-    this.realtime.SetMinimized(true);
+    if (this.FloatingCall && this.FloatingHost) {
+      this.FloatingHost.Collapse();
+    } else {
+      this.realtime.SetMinimized(true);
+    }
     this.Minimized.emit();
     this.ControlInvoked.emit('minimize');
   }
 
   /** App-bar / strip End: tear the session down, then notify the host. */
   public async OnEndCall(): Promise<void> {
+    if (this.EndingCall) {
+      return;
+    }
+    this.EndingCall = true;
+    this.cdr.markForCheck();
     this.ControlInvoked.emit('end');
-    await this.realtime.EndRealtimeSession();
-    this.Ended.emit();
+    try {
+      await this.realtime.EndRealtimeSession();
+      this.Ended.emit();
+    } finally {
+      this.EndingCall = false;
+      this.cdr.markForCheck();
+    }
   }
 
   /** Maps the realtime state onto the hero orb's `data-state` (active turn-states only). */
@@ -1969,8 +2163,8 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   /** Short first-person status line for the pure-audio hero. */
   public HeroStateLabel(state: RealtimeConnectionState): string {
     switch (state) {
-      case 'speaking': return `${this.AgentName} is speaking…`;
-      case 'thinking': return `${this.AgentName} is working…`;
+      case 'speaking': return this.FloatingCall ? 'Speaking' : `${this.AgentName} is speaking…`;
+      case 'thinking': return this.FloatingCall ? 'Working' : `${this.AgentName} is working…`;
       case 'listening': return 'Listening';
       case 'connecting': return 'Connecting…';
       case 'error': return this.CallEndLabel ?? 'Connection error';
@@ -2086,6 +2280,14 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
       sub.unsubscribe();
     }
     this.subs = [];
+    for (const sub of this.cardsChannelSubs.values()) {
+      sub.unsubscribe();
+    }
+    this.cardsChannelSubs.clear();
+    for (const sub of this.captureChannelSubs.values()) {
+      sub.unsubscribe();
+    }
+    this.captureChannelSubs.clear();
     this.disposeReviewModels();
     this.State.Detach();
   }
@@ -2134,8 +2336,8 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
       if (!plugin.HasSurface()) {
         continue; // server-only channel — no surface to tab.
       }
-      if (!ShouldRegisterChannelTabUpFront(plugin.ChannelName, this.realtime.HasChannelBeenUsed(plugin.ChannelName))) {
-        continue; // not the whiteboard and not used yet — it earns its tab on first activity.
+      if (!this._ui.surfaceOnly && !ShouldRegisterChannelTabUpFront(plugin.ChannelName, this.realtime.HasChannelBeenUsed(plugin.ChannelName))) {
+        continue; // not yet used — it earns its tab on first activity (unless in surface-only mode).
       }
       if (!firstSurfacedKey) {
         firstSurfacedKey = plugin.ChannelName;
@@ -2161,8 +2363,114 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    */
   private onActiveChannelsChanged(channels: BaseRealtimeChannelClient[]): void {
     this.SurfaceStage.KeepOnly(channels);
-    this.registerChannelTabs(channels);
+    this.syncCardsChannelSubscriptions(channels);
+    this.syncCaptureChannelSubscriptions(channels);
     this.recomputeUi();
+    this.registerChannelTabs(channels);
+  }
+
+  /** Subscribes to capture-channel view status transitions so consent prompts expand/collapse compact calls promptly. */
+  private syncCaptureChannelSubscriptions(channels: BaseRealtimeChannelClient[]): void {
+    const liveCaptureChannels = new Set<RealtimeCaptureChannel>();
+    for (const ch of channels) {
+      if (ch instanceof RealtimeCaptureChannel) {
+        liveCaptureChannels.add(ch);
+        if (!this.captureChannelSubs.has(ch)) {
+          let previousStatus = ch.Model.View.Status;
+          this.captureChannelSubs.set(
+            ch,
+            ch.Model.View$.subscribe((view) => {
+              if (view.Status === previousStatus) {
+                return;
+              }
+              previousStatus = view.Status;
+              this.ngZone.run(() => this.cdr.markForCheck());
+            })
+          );
+        }
+      }
+    }
+    for (const [ch, sub] of this.captureChannelSubs) {
+      if (!liveCaptureChannels.has(ch)) {
+        sub.unsubscribe();
+        this.captureChannelSubs.delete(ch);
+      }
+    }
+  }
+
+  /** Subscribes to router-free card navigation/action events from any active `RealtimeCardsChannel`. */
+  private syncCardsChannelSubscriptions(channels: BaseRealtimeChannelClient[]): void {
+    const liveCardsChannels = new Set<RealtimeCardsChannel>();
+    for (const ch of channels) {
+      if (ch instanceof RealtimeCardsChannel) {
+        liveCardsChannels.add(ch);
+        if (!this.cardsChannelSubs.has(ch)) {
+          const sub = new Subscription();
+          sub.add(ch.OpenEntityRecord$.subscribe((e) => this.OpenEntityRecord.emit(e)));
+          sub.add(ch.OpenApp$.subscribe((e) => this.OpenApp.emit(e)));
+          sub.add(ch.OpenUrl$.subscribe((e) => this.OpenUrl.emit(e)));
+          sub.add(ch.RunProposedAction$.subscribe((e) => this.RunProposedAction.emit(e)));
+          this.cardsChannelSubs.set(ch, sub);
+        }
+      }
+    }
+    for (const [ch, sub] of this.cardsChannelSubs) {
+      if (!liveCardsChannels.has(ch)) {
+        sub.unsubscribe();
+        this.cardsChannelSubs.delete(ch);
+      }
+    }
+    this.pushCardsWorkingState();
+  }
+
+  /** Pushes live thinking/delegation status into every mounted `RealtimeCardsChannel` surface. */
+  private pushCardsWorkingState(): void {
+    if (this.cardsChannelSubs.size === 0) {
+      return;
+    }
+    const next = this.computeCardsWorkingState();
+    for (const ch of this.cardsChannelSubs.keys()) {
+      ch.SetWorkingState(next);
+    }
+  }
+
+  private computeCardsWorkingState(): RealtimeCardsWorkingState | null {
+    if (this.IsReviewing) {
+      this.thinkingStartedAtMs = null;
+      return null;
+    }
+    const running = this.State.Cards.filter((c) => !c.Done && c.Kind !== 'narration');
+    const isThinking = this.currentConnectionState === 'thinking';
+    const hasInFlightClientTools = this.inFlightClientTools.length > 0;
+    if (!isThinking && running.length === 0 && !hasInFlightClientTools) {
+      this.thinkingStartedAtMs = null;
+      return null;
+    }
+    if (this.thinkingStartedAtMs === null) {
+      this.thinkingStartedAtMs = Date.now();
+    }
+    // Preserve oldest-first order for display labels so concurrent delegations don't jump around.
+    const activeLabels: string[] = [];
+    const seen = new Set<string>();
+    let earliestStartedAt: number | null = null;
+    for (let i = running.length - 1; i >= 0; i--) {
+      const card = running[i];
+      const label = card.AgentName?.trim();
+      if (label && !seen.has(label)) {
+        seen.add(label);
+        activeLabels.push(label);
+      }
+      if (typeof card.StartedAt === 'number' && (earliestStartedAt === null || card.StartedAt < earliestStartedAt)) {
+        earliestStartedAt = card.StartedAt;
+      }
+    }
+    const latestDetail = running[0]?.LatestMessage?.trim() || null;
+    return {
+      IsWorking: true,
+      ActiveLabels: activeLabels,
+      StartedAtMs: earliestStartedAt ?? this.thinkingStartedAtMs,
+      DetailText: latestDetail,
+    };
   }
 
   // ── Moving surfaces: "Move to…", saved per user ────────────────────────────
@@ -2363,6 +2671,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
     this.disposeReviewModels();
     this.State.AgentName = review.AgentName;
     this.State.LoadHistoricalItems(BuildReviewThreadItems(review));
+    this.ReviewCardsEngine = this.parseReviewCards(review);
     this.ReviewWorkspaceEngine = this.parseReviewDocsWorkspace(review);
     this.ReviewWhiteboard = this.parseReviewWhiteboard(review);
     this.ReviewMedia = this.parseReviewMedia(review);
@@ -2462,6 +2771,8 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
 
   /** Disposes / clears all rehydrated review models. */
   private disposeReviewModels(): void {
+    this.ReviewCardsEngine?.Dispose();
+    this.ReviewCardsEngine = null;
     this.ReviewWorkspaceEngine?.Dispose();
     this.ReviewWorkspaceEngine = null;
     this.ReviewMedia = null;
@@ -2476,16 +2787,27 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    * workspace tab so past sessions open with the same tabbed workspace layout as live calls.
    */
   private registerReviewTabs(): void {
-    const focusKey = this.ReviewWorkspaceEngine
-      ? 'ArtifactWorkspace'
-      : this.ReviewWhiteboard
-        ? 'Whiteboard'
-        : this.ReviewBrowser
-          ? 'Remote Browser'
-          : this.ReviewMedia
-            ? 'Media'
-            : null;
+    const focusKey = this.ReviewCardsEngine
+      ? 'Cards'
+      : this.ReviewWorkspaceEngine
+        ? 'ArtifactWorkspace'
+        : this.ReviewWhiteboard
+          ? 'Whiteboard'
+          : this.ReviewBrowser
+            ? 'Remote Browser'
+            : this.ReviewMedia
+              ? 'Media'
+              : null;
 
+    if (this.ReviewCardsEngine && this.reviewCardsTpl) {
+      this.registerReviewTemplateTab({
+        Key: 'Cards',
+        Title: 'Cards',
+        Icon: 'fa-solid fa-layer-group',
+        Content: this.reviewCardsTpl,
+        Focus: focusKey === 'Cards'
+      });
+    }
     if (this.ReviewWorkspaceEngine && this.reviewDocsTpl) {
       this.registerReviewTemplateTab({
         Key: 'ArtifactWorkspace',
@@ -2547,6 +2869,57 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
     // flips the gate on without opening any tab of its own.
     this.surfaceTabs.RegisterArtifactTab(this.reviewArtifacts[0], false);
     this.cdr.markForCheck();
+  }
+
+  /** Emits router-free entity link navigation from read-only review Cards. */
+  public OnReviewCardEntityLink(event: { CardID: string; Link: RealtimeCardEntityLink }): void {
+    if (!event.Link.Verified) {
+      return;
+    }
+    this.OpenEntityRecord.emit({
+      EntityName: event.Link.EntityName,
+      RecordID: event.Link.RecordID,
+      CardID: event.CardID,
+      SourceChannel: 'Cards',
+    });
+  }
+
+  /** Emits router-free app navigation from read-only review Cards. */
+  public OnReviewCardAppLink(event: { CardID: string; Link: RealtimeCardAppLink }): void {
+    const rawParams = event.Link.Params;
+    let routeParams: Record<string, string> | undefined;
+    if (rawParams && typeof rawParams === 'object') {
+      const entries: Record<string, string> = {};
+      for (const [k, v] of Object.entries(rawParams)) {
+        if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+          entries[k] = String(v);
+        }
+      }
+      if (Object.keys(entries).length > 0) {
+        routeParams = entries;
+      }
+    }
+    this.OpenApp.emit({
+      AppNameOrID: event.Link.AppNameOrID,
+      NavItemName: event.Link.NavItemName,
+      ...(routeParams ? { RouteParams: routeParams } : {}),
+      CardID: event.CardID,
+      SourceChannel: 'Cards',
+    });
+  }
+
+  /** Rehydrates a read-only `CardsChannelStateEngine` from `review.ChannelStates` when saved Cards exist. */
+  private parseReviewCards(review: RealtimeSessionReview): CardsChannelStateEngine | null {
+    const channel = review.ChannelStates.find(c => c.ChannelName.trim().toLowerCase() === 'cards');
+    if (!channel?.StateJson) {
+      return null;
+    }
+    const engine = new CardsChannelStateEngine();
+    if (!engine.Restore(channel.StateJson) || engine.ActiveCards.length === 0) {
+      engine.Dispose();
+      return null;
+    }
+    return engine;
   }
 
   /**
@@ -2744,6 +3117,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   private requestNavigate(entityName: string, recordId: string): void {
     this.realtime.SetMinimized(true);
     this.NavigateRequest.emit({ EntityName: entityName, RecordID: recordId });
+    this.OpenEntityRecord.emit({ EntityName: entityName, RecordID: recordId, SourceChannel: 'Overlay' });
   }
 
   // ── Focus layout + pill ────────────────────────────────────────────────────
@@ -2796,15 +3170,9 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   }
 
   /**
-   * The composer dock toggled the mic. Syncs the overlay's single {@link Muted} source (and
-   * the focus pill) and surfaces the {@link MuteChanged} / {@link ControlInvoked} outputs.
+   * Report the local action to the host. The session publishes mute state to all controls.
    */
   public OnComposerMuteChanged(muted: boolean): void {
-    if (muted !== this.Muted) {
-      this.Muted = muted;
-      this.FocusPillMuted = muted;
-      this.cdr.markForCheck();
-    }
     this.MuteChanged.emit(muted);
     this.ControlInvoked.emit('mute');
   }
@@ -2853,11 +3221,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    * {@link ControlInvoked}.
    */
   public ToggleMute(): void {
-    this.Muted = this.realtime.ToggleMute();
-    this.FocusPillMuted = this.Muted;
-    this.MuteChanged.emit(this.Muted);
-    this.ControlInvoked.emit('mute');
-    this.cdr.markForCheck();
+    this.OnComposerMuteChanged(this.realtime.ToggleMute());
   }
 
   /**

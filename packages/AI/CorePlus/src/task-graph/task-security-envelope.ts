@@ -3,7 +3,8 @@
  *
  * A graph runs outside the agent run that wrote it: the dispatcher claims its nodes later, on any
  * server, as a background worker. Everything that bounded the run — the parameters the host bound,
- * the audience, the validated scope, the caller's tenant and the taint bit — would be lost at that
+ * the audience, the validated scope, the caller's tenant, the caller's API-key scope and the taint bit —
+ * would be lost at that
  * boundary, so the submitter writes it into `MJ: Tasks.SecurityEnvelope` on the graph's root and on
  * every child, and the dispatcher enforces it on each node.
  *
@@ -13,7 +14,7 @@
  *
  * @module @memberjunction/ai-core-plus
  */
-import type { TenantContext } from '@memberjunction/core';
+import type { APIKeyActingContext, APIKeyRowFilterBinding, TenantContext } from '@memberjunction/core';
 import { NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { AgentAudienceMode, BoundActionParams, SecondaryScopeValue } from '../agent-types';
 
@@ -26,6 +27,13 @@ export const TASK_SECURITY_ENVELOPE_VERSION = 1;
  * node's taint does not change between attempts.
  */
 export const TAINTED_EGRESS_BLOCKED = 'TAINTED_EGRESS_BLOCKED';
+
+/**
+ * The result code returned when a run originating from an unverified external sender or observed
+ * third-party content attempts to execute a governed, outbound, or state-mutating action without
+ * explicit owner approval.
+ */
+export const UNTRUSTED_SENDER_ACTION_BLOCKED = 'UNTRUSTED_SENDER_ACTION_BLOCKED';
 
 /**
  * The keys of `MJ: Tasks.Configuration.runtime` the dispatcher's security decisions read: a step's
@@ -80,6 +88,18 @@ export type TaskAudienceEnvelope =
           readonly ReaderUserIDs?: never;
       };
 
+/**
+ * The caller's request-level API-key restrictions (`UserInfo.APIKeyRowFilters` /
+ * `UserInfo.APIKeyActingContext`). Both are plain data, so — unlike a magic-link or impersonation
+ * session — they can be reproduced faithfully on the per-task user a node runs as.
+ */
+export interface TaskCallerAPIKeyScope {
+    /** The API key's row-filter bindings (its RLS ceiling); absent when the key binds none. */
+    readonly RowFilters?: readonly APIKeyRowFilterBinding[];
+    /** The API key's acting context (the `{{Acting*}}` token values); absent when it has none. */
+    readonly ActingContext?: Readonly<APIKeyActingContext>;
+}
+
 /** A run's security constraints, persisted on a task graph's rows and enforced on every node. */
 export interface TaskSecurityEnvelope {
     /** Always {@link TASK_SECURITY_ENVELOPE_VERSION}. */
@@ -96,10 +116,21 @@ export interface TaskSecurityEnvelope {
      */
     readonly CallerTenantContext?: TenantContext;
     /**
+     * The caller's request-level API-key scope, when the request was API-key scoped. Each node runs as a
+     * per-task clone of its user stamped with exactly these restrictions — without them a graph
+     * submitted under a narrowly scoped key would execute with the user's FULL access.
+     */
+    readonly CallerAPIKeyScope?: TaskCallerAPIKeyScope;
+    /**
      * Whether the run had ingested `SemiTrusted` or `Untrusted` content. Monotonic within a graph: a
      * node's output is tainted when any of its inputs was, until a completed `Human` step reviews it.
      */
     readonly IsRunTainted: boolean;
+    /**
+     * Whether the originating turn came from an unverified external sender. Monotonic across graph
+     * steps and reinvoke continuations so only explicitly read-only actions can execute.
+     */
+    readonly UntrustedExternalSender?: boolean;
 }
 
 /** What a stored envelope column holds. */
@@ -124,7 +155,10 @@ export interface TaskSecurityEnvelopeSource {
     RunScope?: TaskRunScope | null;
     /** The caller's `UserInfo.TenantContext`. */
     CallerTenantContext?: TenantContext;
+    /** The caller's API-key scope (see {@link CallerAPIKeyScopeOf}). */
+    CallerAPIKeyScope?: TaskCallerAPIKeyScope;
     IsRunTainted?: boolean;
+    UntrustedExternalSender?: boolean;
 }
 
 /** Result of applying an envelope's bound parameters to one action's input. */
@@ -135,8 +169,15 @@ export interface TaskSecurityParamEnforcementResult {
 }
 
 const ENVELOPE_KEYS: ReadonlySet<string> = new Set([
-    'Version', 'BoundActionParams', 'Audience', 'RunScope', 'CallerTenantContext', 'IsRunTainted',
+    'Version', 'BoundActionParams', 'Audience', 'RunScope', 'CallerTenantContext', 'CallerAPIKeyScope', 'IsRunTainted', 'UntrustedExternalSender',
 ]);
+const API_KEY_SCOPE_KEYS: ReadonlySet<string> = new Set(['RowFilters', 'ActingContext']);
+const ROW_FILTER_BINDING_KEYS: ReadonlySet<string> = new Set(['EntityID', 'PermissionType', 'FilterID']);
+const ROW_FILTER_PERMISSION_TYPES: ReadonlySet<string> = new Set<APIKeyRowFilterBinding['PermissionType']>(['Read', 'Create', 'Update', 'Delete']);
+/** Scalar acting-context keys (each a string when present). */
+const ACTING_SCALAR_KEYS = ['ActingOrganizationID', 'ActingPersonID', 'ActingScopeID'] as const;
+/** The list-capable acting-context key (an array of strings when present). */
+const ACTING_LIST_KEY = 'ActingCompanyIDs';
 const RUN_SCOPE_KEYS: ReadonlySet<string> = new Set([
     'PrimaryScopeEntityName', 'PrimaryScopeRecordID', 'SecondaryScopes', 'SearchScopeIDs',
 ]);
@@ -171,10 +212,14 @@ export function ParseTaskSecurityEnvelope(raw: string | null | undefined): TaskS
     if (typeof parsed.IsRunTainted !== 'boolean') {
         return invalid('IsRunTainted is not a boolean');
     }
+    if (parsed.UntrustedExternalSender !== undefined && typeof parsed.UntrustedExternalSender !== 'boolean') {
+        return invalid('UntrustedExternalSender is not a boolean');
+    }
     const problem = boundParamsProblem(parsed.BoundActionParams)
         ?? audienceProblem(parsed.Audience)
         ?? runScopeProblem(parsed.RunScope)
-        ?? tenantContextProblem(parsed.CallerTenantContext);
+        ?? tenantContextProblem(parsed.CallerTenantContext)
+        ?? apiKeyScopeProblem(parsed.CallerAPIKeyScope);
     if (problem) {
         return invalid(problem);
     }
@@ -202,8 +247,10 @@ export function BuildTaskSecurityEnvelope(source: TaskSecurityEnvelopeSource): T
         : undefined;
     const runScope = constrainingRunScope(source.RunScope);
     const tenant = source.CallerTenantContext;
-    const tainted = source.IsRunTainted === true;
-    if (!bound && !audienceEnvelope && !runScope && !tenant && !tainted) {
+    const apiKeyScope = copyAPIKeyScope(source.CallerAPIKeyScope);
+    const untrustedSender = source.UntrustedExternalSender === true;
+    const tainted = source.IsRunTainted === true || untrustedSender;
+    if (!bound && !audienceEnvelope && !runScope && !tenant && !apiKeyScope && !tainted) {
         return undefined;
     }
     return {
@@ -212,8 +259,21 @@ export function BuildTaskSecurityEnvelope(source: TaskSecurityEnvelopeSource): T
         ...(audienceEnvelope ? { Audience: audienceEnvelope } : {}),
         ...(runScope ? { RunScope: runScope } : {}),
         ...(tenant ? { CallerTenantContext: { ...tenant } } : {}),
+        ...(apiKeyScope ? { CallerAPIKeyScope: apiKeyScope } : {}),
         IsRunTainted: tainted,
+        ...(untrustedSender ? { UntrustedExternalSender: true } : {}),
     };
+}
+
+/**
+ * The API-key scope a request-level user carries (`APIKeyRowFilters` / `APIKeyActingContext`), copied,
+ * or `undefined` when it carries none. What {@link TaskSecurityEnvelope.CallerAPIKeyScope} holds.
+ */
+export function CallerAPIKeyScopeOf(
+    user: { APIKeyRowFilters?: readonly APIKeyRowFilterBinding[]; APIKeyActingContext?: Readonly<APIKeyActingContext> } | null | undefined,
+): TaskCallerAPIKeyScope | undefined {
+    if (!user) return undefined;
+    return copyAPIKeyScope({ RowFilters: user.APIKeyRowFilters, ActingContext: user.APIKeyActingContext });
 }
 
 /**
@@ -295,9 +355,16 @@ function mergeTwo(a: TaskSecurityEnvelope, b: TaskSecurityEnvelope): TaskSecurit
     if (a.CallerTenantContext && b.CallerTenantContext && !jsonEqual(a.CallerTenantContext, b.CallerTenantContext)) {
         return { Success: false, Reason: 'the envelopes name different caller tenant contexts' };
     }
+    // Two different API-key scopes have no faithful combination (a row filter is a ceiling, and an
+    // acting context names ONE actor), so they refuse rather than pick one.
+    if (a.CallerAPIKeyScope && b.CallerAPIKeyScope && !jsonEqual(a.CallerAPIKeyScope, b.CallerAPIKeyScope)) {
+        return { Success: false, Reason: 'the envelopes name different caller API-key scopes' };
+    }
+    const apiKeyScope = a.CallerAPIKeyScope ?? b.CallerAPIKeyScope;
     const audience = mergeAudienceEnvelopes(a.Audience, b.Audience);
     if (typeof audience === 'string') return { Success: false, Reason: audience };
     const tenant = a.CallerTenantContext ?? b.CallerTenantContext;
+    const untrustedSender = a.UntrustedExternalSender === true || b.UntrustedExternalSender === true;
     return {
         Success: true,
         Envelope: {
@@ -306,7 +373,9 @@ function mergeTwo(a: TaskSecurityEnvelope, b: TaskSecurityEnvelope): TaskSecurit
             ...(audience ? { Audience: audience } : {}),
             ...(runScope ? { RunScope: runScope } : {}),
             ...(tenant ? { CallerTenantContext: tenant } : {}),
-            IsRunTainted: a.IsRunTainted || b.IsRunTainted,
+            ...(apiKeyScope ? { CallerAPIKeyScope: apiKeyScope } : {}),
+            IsRunTainted: a.IsRunTainted || b.IsRunTainted || untrustedSender,
+            ...(untrustedSender ? { UntrustedExternalSender: true } : {}),
         },
     };
 }
@@ -459,13 +528,16 @@ function toAudienceEnvelope(raw: object): TaskAudienceEnvelope {
 function toEnvelope(parsed: Record<string, unknown>): TaskSecurityEnvelope {
     const runScope = isPlainObject(parsed.RunScope) ? parsed.RunScope : undefined;
     const audience = isPlainObject(parsed.Audience) ? parsed.Audience : undefined;
+    const untrustedSender = parsed.UntrustedExternalSender === true;
     return {
         Version: TASK_SECURITY_ENVELOPE_VERSION,
         ...(isPlainObject(parsed.BoundActionParams) ? { BoundActionParams: toBoundParams(parsed.BoundActionParams) } : {}),
         ...(audience ? { Audience: toAudienceEnvelope(audience) } : {}),
         ...(runScope ? { RunScope: toRunScope(runScope) } : {}),
         ...(isPlainObject(parsed.CallerTenantContext) ? { CallerTenantContext: toTenantContext(parsed.CallerTenantContext) } : {}),
-        IsRunTainted: parsed.IsRunTainted === true,
+        ...(isPlainObject(parsed.CallerAPIKeyScope) ? { CallerAPIKeyScope: toAPIKeyScope(parsed.CallerAPIKeyScope) } : {}),
+        IsRunTainted: parsed.IsRunTainted === true || untrustedSender,
+        ...(untrustedSender ? { UntrustedExternalSender: true } : {}),
     };
 }
 
@@ -493,6 +565,39 @@ function toRunScope(raw: Record<string, unknown>): TaskRunScope {
 function toTenantContext(raw: Record<string, unknown>): TenantContext {
     const source = raw.Source === 'header' || raw.Source === 'linkedEntity' ? raw.Source : 'custom';
     return { ...raw, TenantID: String(raw.TenantID), Source: source };
+}
+
+/** Copies a parsed (already validated) API-key scope. */
+function toAPIKeyScope(raw: Record<string, unknown>): TaskCallerAPIKeyScope {
+    const rowFilters = Array.isArray(raw.RowFilters) ? raw.RowFilters.filter(isPlainObject).map(toRowFilterBinding) : undefined;
+    const acting = isPlainObject(raw.ActingContext) ? toActingContext(raw.ActingContext) : undefined;
+    return { ...(rowFilters ? { RowFilters: rowFilters } : {}), ...(acting ? { ActingContext: acting } : {}) };
+}
+
+function toRowFilterBinding(raw: Record<string, unknown>): APIKeyRowFilterBinding {
+    const permission = raw.PermissionType === 'Create' || raw.PermissionType === 'Update' || raw.PermissionType === 'Delete' ? raw.PermissionType : 'Read';
+    return { EntityID: String(raw.EntityID), PermissionType: permission, FilterID: String(raw.FilterID) };
+}
+
+function toActingContext(raw: Record<string, unknown>): APIKeyActingContext {
+    const context: APIKeyActingContext = {};
+    for (const key of ACTING_SCALAR_KEYS) {
+        const value = raw[key];
+        if (typeof value === 'string') context[key] = value;
+    }
+    const list = raw[ACTING_LIST_KEY];
+    if (Array.isArray(list)) context.ActingCompanyIDs = toStrings(list);
+    return context;
+}
+
+/** A copy of an API-key scope, or `undefined` when it restricts nothing (no bindings, no acting context). */
+function copyAPIKeyScope(scope: TaskCallerAPIKeyScope | null | undefined): TaskCallerAPIKeyScope | undefined {
+    if (!scope) return undefined;
+    const rowFilters = scope.RowFilters?.map((b) => ({ EntityID: b.EntityID, PermissionType: b.PermissionType, FilterID: b.FilterID }));
+    const acting = scope.ActingContext ? toActingContext({ ...scope.ActingContext }) : undefined;
+    // An empty bindings list is still a restriction marker (the key was scoped), so it travels.
+    if (!rowFilters && !acting) return undefined;
+    return { ...(rowFilters ? { RowFilters: rowFilters } : {}), ...(acting ? { ActingContext: acting } : {}) };
 }
 
 function toStrings(raw: unknown): string[] {
@@ -557,6 +662,52 @@ function tenantContextProblem(raw: unknown): string | null {
     if (!isPlainObject(raw)) return 'CallerTenantContext is not an object';
     if (typeof raw.TenantID !== 'string' || raw.TenantID.trim().length === 0) return 'CallerTenantContext.TenantID is not a non-blank string';
     if (typeof raw.Source !== 'string' || !TENANT_SOURCES.has(raw.Source)) return 'CallerTenantContext.Source is not a known tenant source';
+    return null;
+}
+
+function apiKeyScopeProblem(raw: unknown): string | null {
+    if (raw === undefined) return null;
+    if (!isPlainObject(raw)) return 'CallerAPIKeyScope is not an object';
+    const unknownKey = Object.keys(raw).find((key) => !API_KEY_SCOPE_KEYS.has(key));
+    if (unknownKey) return `CallerAPIKeyScope has an unknown key '${unknownKey}'`;
+    if (raw.RowFilters === undefined && raw.ActingContext === undefined) return 'CallerAPIKeyScope restricts nothing';
+    if (raw.RowFilters !== undefined) {
+        if (!Array.isArray(raw.RowFilters)) return 'CallerAPIKeyScope.RowFilters is not a list';
+        for (const [i, binding] of raw.RowFilters.entries()) {
+            const problem = rowFilterBindingProblem(binding);
+            if (problem) return `CallerAPIKeyScope.RowFilters[${i}] ${problem}`;
+        }
+    }
+    if (raw.ActingContext !== undefined) {
+        const problem = actingContextProblem(raw.ActingContext);
+        if (problem) return `CallerAPIKeyScope.ActingContext ${problem}`;
+    }
+    return null;
+}
+
+function rowFilterBindingProblem(raw: unknown): string | null {
+    if (!isPlainObject(raw)) return 'is not an object';
+    const unknownKey = Object.keys(raw).find((key) => !ROW_FILTER_BINDING_KEYS.has(key));
+    if (unknownKey) return `has an unknown key '${unknownKey}'`;
+    if (typeof raw.EntityID !== 'string' || raw.EntityID.trim().length === 0) return 'has no EntityID';
+    if (typeof raw.FilterID !== 'string' || raw.FilterID.trim().length === 0) return 'has no FilterID';
+    if (typeof raw.PermissionType !== 'string' || !ROW_FILTER_PERMISSION_TYPES.has(raw.PermissionType)) return 'has an unknown PermissionType';
+    return null;
+}
+
+function actingContextProblem(raw: unknown): string | null {
+    if (!isPlainObject(raw)) return 'is not an object';
+    for (const [key, value] of Object.entries(raw)) {
+        if (ACTING_SCALAR_KEYS.some((k) => k === key)) {
+            if (typeof value !== 'string') return `${key} is not a string`;
+            continue;
+        }
+        if (key === ACTING_LIST_KEY) {
+            if (!Array.isArray(value) || !value.every((v) => typeof v === 'string')) return `${key} is not a list of strings`;
+            continue;
+        }
+        return `has an unknown key '${key}'`;
+    }
     return null;
 }
 

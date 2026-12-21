@@ -114,6 +114,14 @@ export class MJUserConnectedAccountTokenEntityServer extends MJUserConnectedAcco
         return false;
     }
 
+    public override async Load(
+        ID: string,
+        EntityRelationshipsToLoad?: string[]
+    ): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: User Connected Account Tokens' has the single key ID
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
+    }
+
     public override async InnerLoad(
         CompositeKey: CompositeKey,
         EntityRelationshipsToLoad?: string[]

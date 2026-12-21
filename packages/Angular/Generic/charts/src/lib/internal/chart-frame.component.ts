@@ -131,7 +131,16 @@ function scheduleFrame(callback: () => void): () => void {
             @if (LegendRendered) {
                 <ul class="mj-chart-legend" [style.line-height.px]="Type.LegendRowHeight" [style.height.px]="LegendLayout.Rows * Type.LegendRowHeight">
                     @for (item of LegendLayout.Visible; track item.Key) {
-                        <li class="mj-chart-legend-item"><span class="mj-chart-swatch" [style.width.px]="Type.LegendSwatch" [style.height.px]="Type.LegendSwatch" [style.background]="item.Color"></span>{{ item.Label }}</li>
+                        @if (InteractiveLegend) {
+                            <li class="mj-chart-legend-item">
+                                <button type="button" class="mj-chart-legend-btn" [class.mj-chart-legend-btn-muted]="item.Muted" [attr.aria-pressed]="!item.Muted" (click)="OnLegendItemClick(item)">
+                                    <span class="mj-chart-swatch" [class.mj-chart-swatch-line]="item.LineStyle" [style.width.px]="Type.LegendSwatch" [style.height.px]="item.LineStyle ? 3 : Type.LegendSwatch" [style.background]="item.Color"></span>
+                                    <span class="mj-chart-legend-label">{{ item.Label }}</span>
+                                </button>
+                            </li>
+                        } @else {
+                            <li class="mj-chart-legend-item" [class.mj-chart-legend-item-muted]="item.Muted"><span class="mj-chart-swatch" [class.mj-chart-swatch-line]="item.LineStyle" [style.width.px]="Type.LegendSwatch" [style.height.px]="item.LineStyle ? 3 : Type.LegendSwatch" [style.background]="item.Color"></span>{{ item.Label }}</li>
+                        }
                     }
                     @if (LegendLayout.HiddenCount > 0) {
                         <li class="mj-chart-legend-item mj-chart-legend-more">+{{ LegendLayout.HiddenCount }} more</li>
@@ -198,6 +207,8 @@ export class MJChartFrameComponent implements OnDestroy {
     @Input() set Legend(items: LegendItem[]) { this.legend = items ?? []; this.schedulePublish(); }
     get Legend(): LegendItem[] { return this.legend; }
 
+    @Input() InteractiveLegend = false;
+
     /** Falls back to 'above' for any unknown value. A stable array per placement, so the overlay is not re-positioned on every check. */
     @Input() set TooltipPlacement(value: TooltipPlacement | null | undefined) { this.placement = value === 'right' ? 'right' : 'above'; }
     get TooltipPlacement(): TooltipPlacement { return this.placement; }
@@ -217,6 +228,7 @@ export class MJChartFrameComponent implements OnDestroy {
     @Output() KeyCommand = new EventEmitter<ChartFrameKey>();
     @Output() FocusChange = new EventEmitter<boolean>();
     @Output() TooltipHoverChange = new EventEmitter<boolean>();
+    @Output() LegendItemClick = new EventEmitter<LegendItem>();
 
     public readonly HelpId = `mj-chart-${++nextFrameId}-help`;
     /** Derived from the chart root's computed font size; refreshed on every publish. */
@@ -353,6 +365,10 @@ export class MJChartFrameComponent implements OnDestroy {
         if (event.key === 'Escape') {
             this.KeyCommand.emit('Escape');
         }
+    }
+
+    public OnLegendItemClick(item: LegendItem): void {
+        this.LegendItemClick.emit(item);
     }
 
     public ngOnDestroy(): void {

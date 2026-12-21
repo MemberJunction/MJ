@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { mockParseExpression, mockRunView } = vi.hoisted(() => ({
+const { mockParseExpression, mockRunView, mockLogError } = vi.hoisted(() => ({
   mockParseExpression: vi.fn(),
   mockRunView: vi.fn(),
+  mockLogError: vi.fn(),
 }));
 
 vi.mock('cron-parser', () => ({
@@ -24,6 +25,7 @@ vi.mock('@memberjunction/actions-base', () => ({
 }));
 
 vi.mock('@memberjunction/core', () => ({
+  LogError: mockLogError,
   Metadata: class {},
   UserInfo: class {},
   RunView: class {
@@ -39,6 +41,7 @@ vi.mock('@memberjunction/core-entities', () => ({
   MJScheduledJobTypeEntity: class {},
 }));
 
+import type { UserInfo } from '@memberjunction/core';
 import { BaseJobAction } from '../BaseJobAction';
 
 /**
@@ -82,6 +85,10 @@ class TestJobAction extends BaseJobAction {
 
   public testAddOutputParam(params: { Params: Array<{ Name: string; Value: unknown; Type?: string }> }, name: string, value: unknown) {
     return this.addOutputParam(params as Parameters<typeof this.addOutputParam>[0], name, value);
+  }
+
+  public testResolveJobTypeId(jobTypeInput: string, contextUser: UserInfo) {
+    return this.resolveJobTypeId(jobTypeInput, contextUser);
   }
 }
 
@@ -259,6 +266,26 @@ describe('BaseJobAction', () => {
       expect(params.Params[0].Name).toBe('JobID');
       expect(params.Params[0].Value).toBe('new-id-123');
       expect(params.Params[0].Type).toBe('Output');
+    });
+  });
+
+  describe('resolveJobTypeId', () => {
+    it('does not leak raw provider error text when loading job types fails and logs it server-side', async () => {
+      mockRunView.mockResolvedValueOnce({
+        Success: false,
+        ErrorMessage: 'raw-provider-error-detail',
+      });
+
+      const result = await action.testResolveJobTypeId('Agent', { ID: 'user-1' } as UserInfo);
+
+      expect(result.jobTypeId).toBeUndefined();
+      expect(result.error).toEqual({
+        Success: false,
+        ResultCode: 'FAILED',
+        Message: 'Failed to load scheduled job types',
+      });
+      expect(result.error?.Message).not.toContain('raw-provider-error-detail');
+      expect(mockLogError).toHaveBeenCalledWith(expect.stringContaining('raw-provider-error-detail'));
     });
   });
 });

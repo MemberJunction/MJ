@@ -238,3 +238,12 @@ rows are left in place when a rule's text changes.
 * Generated code: `packages/CodeGenLib/src/__tests__/entity-subclass-jsontype*.test.ts`.
 * Live database: the `jsontype-live-sync` integration bundles (IT99 server, IT100 client wire), which
   prove edit → `Save()` → fresh load through a real provider.
+
+---
+
+## Related Guides & Package References
+
+- [Migration → CodeGen Workflow Guide](MIGRATION_CODEGEN_WORKFLOW_GUIDE.md) — Push `metadata/` JSONType definitions before running CodeGen
+- [Schema and Code Authoring Guide](SCHEMA_AND_CODE_AUTHORING_GUIDE.md) — When to use typed JSON columns vs. normalized tables
+- [`metadata/CLAUDE.md`](../metadata/CLAUDE.md) — Authoring JSONType metadata definitions
+- [`packages/CodeGenLib/README.md`](../packages/CodeGenLib/README.md) — CodeGen TypeScript generation for JSONType fields

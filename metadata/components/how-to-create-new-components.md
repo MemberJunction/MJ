@@ -490,6 +490,22 @@ console.log('[ComponentName] Data loaded:', {
 - Styling issues → Check container dimensions
 - State not persisting → Call onSaveUserSettings
 
+## Pure TypeScript Utility Parts (`language: "ts"`, `type: "utility"`)
+
+When shared helper logic, formatters, query builders, or domain projections do not render UI, publish them as a pure TypeScript utility component instead of wrapping a hidden JSX component:
+
+- Spec settings: `"language": "ts"`, `"type": "utility"`, `"erasableSyntaxOnly": true` (default for `"ts"` and `"tsx"`).
+- Export functions, typed interfaces/type aliases, and constants directly (no `export *`, no JSX, no React lifecycle or `<div>` wrapper at runtime).
+- Consume from parent TSX/JSX specs via `dependencies` with `"language": "ts"`, `"type": "utility"`; the parent accesses exports on `components.<DependencyName>` and receives full TypeScript signatures in its generated declarations (`MJUtil_<DependencyName>`).
+
+## Viewing Utilities (`utilities.views`) and Navigation (`callbacks.OpenUserView`)
+
+Interactive components that work with saved `MJ: User Views`, composite filters, Kanban boards, Pivot tables, or card templates should use the shared host utilities instead of re-implementing view resolution or FLS checks:
+
+- **View Execution & Inspection**: Declare permitted views or entities under `dataRequirements.views` (fail-closed default-deny in the sandbox host) and invoke `utilities.views?.GetView(...)`, `utilities.views?.ListViewsForEntity(...)`, and `utilities.views?.ExecuteView(...)`. Host bridges strip denied read fields (`GetDeniedReadFields(user)`) before crossing the sandbox boundary.
+- **Pure Projection Helpers**: `utilities.views?.BuildFilterPills`, `RemoveFilterPill`, `GroupForKanban`, `AggregateForPivot`, `GenerateCardTemplate`, and `FormatFieldValue` provide FLS-aware pure projections in both in-realm and opaque-iframe runtimes.
+- **View Navigation Callback**: Trigger `callbacks.OpenUserView?.({ viewId, viewName, entityName, extraFilter, viewMode, target })` to open a saved view in Data Explorer (`UserViewViewer` exposes view switching and deep-linking out of the box alongside `EntityDataGrid`, `FilterPillBar`, `RecordCardGrid`, `KanbanBoard`, and `PivotMatrix`).
+
 ## Summary
 
 Creating MemberJunction components requires:

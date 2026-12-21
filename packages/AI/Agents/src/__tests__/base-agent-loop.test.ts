@@ -3824,13 +3824,23 @@ describe('BaseAgent.Execute — native-only control plane: framework capabilitie
         expect(runner.Calls[0].tools?.map((t) => t.name) ?? []).not.toContain('memory_write');
     });
 
-    it('declares no framework tools for an agent that did not opt in', async () => {
+    it('declares scratchpad_write and loop control tools even without NativeOnly, while honoring includeScratchpadDocs: false', async () => {
         const { agent, runner } = makeAgent([() => llmEnvelope(successEnvelope())]);
 
         await agent.Execute(makeParams());
 
-        expect(runner.Calls[0].tools?.map((t) => t.name) ?? []).not.toContain('scratchpad_write');
+        expect(runner.Calls[0].tools?.map((t) => t.name) ?? []).toContain('scratchpad_write');
+        expect(runner.Calls[0].tools?.map((t) => t.name) ?? []).toContain('run_foreach');
         expect(runner.Calls[0].data?._NATIVE_ONLY_REQUESTED).toBeUndefined();
+
+        const noPadParams: ExecuteAgentParams = {
+            ...makeParams(),
+            TrustReservedRunData: true,
+            data: { __agentTypePromptParams: { includeScratchpadDocs: false } },
+        };
+        const { agent: noPadAgent, runner: noPadRunner } = makeAgent([() => llmEnvelope(successEnvelope())]);
+        await noPadAgent.Execute(noPadParams);
+        expect(noPadRunner.Calls[0].tools?.map((t) => t.name) ?? []).not.toContain('scratchpad_write');
     });
 });
 

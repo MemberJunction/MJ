@@ -1,4 +1,5 @@
-import { MJGlobal, MJLruCache, RegisterClass, SafeJSONParse, UUIDsEqual } from "@memberjunction/global";
+import { createHash } from 'node:crypto';
+import { IsValidUUID, MJGlobal, MJLruCache, RegisterClass, SafeJSONParse, UUIDsEqual } from "@memberjunction/global";
 import { MJActionFilterEntity, MJActionParamEntity, MJEntityActionParamEntity } from "@memberjunction/core-entities";
 import { BaseEntity, DatabaseProviderBase, LogError, Metadata, RunView } from "@memberjunction/core";
 import {
@@ -25,6 +26,11 @@ import { ActionEngineServer } from "../generic/ActionEngine";
  * `actions-base`, so the edge would run the wrong way through the graph for three string literals.
  */
 const AFTER_INVOCATION_TYPES: readonly string[] = ['AfterCreate', 'AfterUpdate', 'AfterDelete'];
+
+interface CompiledEntityActionScript {
+    sourceHash: string;
+    fn: (...args: unknown[]) => Promise<unknown>;
+}
 
 /**
  * Base class for invocation of any entity action invocation type
@@ -137,7 +143,7 @@ export abstract class EntityActionInvocationBase {
     }
 
     // Bounded LRU cache prevents unbounded growth from one compiled function per unique EntityActionID.
-    private _scriptCache = new MJLruCache<string, (...args: unknown[]) => Promise<unknown>>({ maxSize: 1000 });
+    private _scriptCache = new MJLruCache<string, CompiledEntityActionScript>({ maxSize: 1000 });
 
     /**
      * Attempt to execute a script and wraps in try/catch to handle any errors so that no exceptions are thrown
@@ -153,18 +159,20 @@ export abstract class EntityActionInvocationBase {
         };
     
         try {
-            let scriptFunction = this._scriptCache.Get(EntityActionID);
+            const sourceHash = createHash('sha256').update(scriptText ?? '').digest('hex');
+            const cached = this._scriptCache.Get(EntityActionID);
+            let scriptFunction = cached && cached.sourceHash === sourceHash ? cached.fn : undefined;
             if (!scriptFunction) {
                 scriptFunction = new Function('EntityActionContext', `
                     return (async () => {
                         ${scriptText}
                     })();
                 `) as (...args: unknown[]) => Promise<unknown>;
-                this._scriptCache.Set(EntityActionID, scriptFunction);
+                this._scriptCache.Set(EntityActionID, { sourceHash, fn: scriptFunction });
             }
 
             const ret = await scriptFunction(entityActionContext);
-            return ret || entityActionContext.result;
+            return ret ?? entityActionContext.result;
         }
         catch (e) {
             console.error(`Error executing script: ${e.message}`);
@@ -503,13 +511,17 @@ export class EntityActionInvocationMultipleRecords extends EntityActionInvocatio
 
     /** Loads all records of a User View as entity objects. */
     protected async loadRecordsForView(params: EntityActionInvocationParams): Promise<BaseEntity[]> {
+        if (!IsValidUUID(params.ViewID)) {
+            throw new Error('ViewID must be a UUID');
+        }
         const rv = new RunView();
         const result = await rv.RunView<BaseEntity>({
             ViewID: params.ViewID,
             ResultType: 'entity_object'
         }, params.ContextUser);
         if (!result.Success) {
-            throw new Error(`Failed to load records for view '${params.ViewID}': ${result.ErrorMessage}`);
+            LogError(`Failed to load records for view '${params.ViewID}': ${result.ErrorMessage}`);
+            throw new Error(`Failed to load records for view '${params.ViewID}'`);
         }
         return result.Results ?? [];
     }
@@ -524,6 +536,9 @@ export class EntityActionInvocationMultipleRecords extends EntityActionInvocatio
             throw new Error(`List invocation currently supports single-primary-key entities only; '${entity.Name}' has a composite key`);
         }
 
+        if (!IsValidUUID(params.ListID)) {
+            throw new Error('ListID must be a UUID');
+        }
         const rv = new RunView();
         const memberResult = await rv.RunView<{ RecordID: string }>({
             EntityName: 'MJ: List Details',
@@ -532,7 +547,8 @@ export class EntityActionInvocationMultipleRecords extends EntityActionInvocatio
             ResultType: 'simple'
         }, params.ContextUser);
         if (!memberResult.Success) {
-            throw new Error(`Failed to load members for list '${params.ListID}': ${memberResult.ErrorMessage}`);
+            LogError(`Failed to load members for list '${params.ListID}': ${memberResult.ErrorMessage}`);
+            throw new Error(`Failed to load members for list '${params.ListID}'`);
         }
         const recordIDs = (memberResult.Results ?? []).map(r => String(r.RecordID)).filter(id => id.length > 0);
         if (recordIDs.length === 0) {
@@ -550,7 +566,8 @@ export class EntityActionInvocationMultipleRecords extends EntityActionInvocatio
             ResultType: 'entity_object'
         }, params.ContextUser);
         if (!result.Success) {
-            throw new Error(`Failed to load list member records for '${entity.Name}': ${result.ErrorMessage}`);
+            LogError(`Failed to load list member records for '${entity.Name}': ${result.ErrorMessage}`);
+            throw new Error(`Failed to load list member records for '${entity.Name}'`);
         }
         return result.Results ?? [];
     }

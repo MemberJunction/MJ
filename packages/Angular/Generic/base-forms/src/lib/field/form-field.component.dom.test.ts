@@ -71,6 +71,12 @@ class StubSafeRichHtmlPipe implements PipeTransform {
   }
 }
 
+@Component({ standalone: true, selector: 'mj-field-override-badge', template: '' })
+class StubFieldOverrideBadgeComponent {
+  @Input() FieldName = '';
+  @Input() Record: BaseEntity | null = null;
+}
+
 // ---- Real entity fixture ----
 
 class TestWidgetEntity extends BaseEntity {}
@@ -126,13 +132,24 @@ function makeWidget(values: Record<string, unknown> = {}): BaseEntity {
   return entity;
 }
 
+/** Runs `fn` with the process time zone set to `tz`, then puts the original zone back. */
+function AT(tz: string, fn: () => void): void {
+  const original = process.env.TZ;
+  process.env.TZ = tz;
+  try {
+    fn();
+  } finally {
+    process.env.TZ = original;
+  }
+}
+
 function render(
   inputs: Record<string, unknown>,
   setup?: (c: MjFormFieldComponent) => void,
 ): ComponentFixture<MjFormFieldComponent> {
   return renderComponentFixture(MjFormFieldComponent, {
     declarations: [MjFormFieldComponent, MjRecordLinkDirective],
-    imports: [CommonModule, MJViewToggleComponent, StubMarkdownComponent, StubCodeEditorComponent, StubHtmlEditorComponent, StubSafeRichHtmlPipe],
+    imports: [CommonModule, MJViewToggleComponent, StubMarkdownComponent, StubCodeEditorComponent, StubHtmlEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
     inputs,
     setup,
   });
@@ -482,8 +499,8 @@ describe('MjFormFieldComponent (DOM)', () => {
     });
 
     it('renders a date input pre-filled yyyy-MM-dd and change emits a Date', () => {
-      const record = makeWidget({ LaunchDate: new Date(Date.UTC(2026, 0, 15)) });
-      const f = render({ Record: record, FieldName: 'LaunchDate', Type: 'datepicker', EditMode: true });
+      const record = makeWidget({ EffectiveDate: new Date(Date.UTC(2026, 0, 15)) });
+      const f = render({ Record: record, FieldName: 'EffectiveDate', Type: 'datepicker', EditMode: true });
       const changes = capture(f.componentInstance.ValueChange);
       const input = query(f, 'input[type="date"]') as HTMLInputElement;
       expect(input.value).toBe('2026-01-15');
@@ -493,6 +510,99 @@ describe('MjFormFieldComponent (DOM)', () => {
       expect(changes).toHaveLength(1);
       expect(changes[0].NewValue).toBeInstanceOf(Date);
       expect((changes[0].NewValue as Date).toISOString().startsWith('2026-03-02')).toBe(true);
+    });
+
+    /**
+     * A TIMESTAMP PICKED IN THE DATE EDITOR MUST LAND ON THE DAY THE USER PICKED.
+     *
+     * The picker returns a bare `YYYY-MM-DD`. Parsed with `new Date()` that is UTC midnight, which
+     * for a `datetime` / `datetimeoffset` is still the previous day in every zone west of
+     * Greenwich: a rep picked 26 November for an activity's start and read back
+     * `Nov 25, 7:00 PM`. Run in UTC these assertions pass against the old code too, so each one
+     * pins a zone.
+     */
+    describe('a timestamp edited through the date picker keeps the picked local day', () => {
+      const localDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+      for (const tz of ['America/New_York', 'America/Los_Angeles', 'Asia/Kolkata']) {
+        it(`stores the picked day and keeps the time of day (${tz})`, () => {
+          AT(tz, () => {
+            const before = new Date(2026, 10, 30, 11, 14, 0, 0); // 30 Nov 2026, 11:14 local
+            const record = makeWidget({ LaunchDate: before });
+            const f = render({ Record: record, FieldName: 'LaunchDate', Type: 'datepicker', EditMode: true });
+            const changes = capture(f.componentInstance.ValueChange);
+            const input = query(f, 'input[type="date"]') as HTMLInputElement;
+            expect(input.value, 'the editor opens on the local day read mode shows').toBe('2026-11-30');
+
+            input.value = '2026-11-26';
+            input.dispatchEvent(new Event('change'));
+            const saved = changes[0].NewValue as Date;
+            expect(localDay(saved), 'the picked day is the day that displays').toBe('2026-11-26');
+            expect([saved.getHours(), saved.getMinutes()], 'the time of day survives a date-only edit').toEqual([11, 14]);
+          });
+        });
+      }
+
+      it('opens on the local day for an instant that is already tomorrow in UTC', () => {
+        AT('America/New_York', () => {
+          // 30 Nov 2026 21:30 in New York is 1 Dec 02:30 UTC.
+          const record = makeWidget({ LaunchDate: new Date('2026-12-01T02:30:00.000Z') });
+          const f = render({ Record: record, FieldName: 'LaunchDate', Type: 'datepicker', EditMode: true });
+          expect((query(f, 'input[type="date"]') as HTMLInputElement).value).toBe('2026-11-30');
+        });
+      });
+
+      it('read mode shows the day that was picked', () => {
+        AT('America/New_York', () => {
+          const record = makeWidget({ LaunchDate: new Date(2026, 10, 30, 11, 14, 0, 0) });
+          const editing = render({ Record: record, FieldName: 'LaunchDate', Type: 'datepicker', EditMode: true });
+          const input = query(editing, 'input[type="date"]') as HTMLInputElement;
+          input.value = '2026-11-26';
+          input.dispatchEvent(new Event('change'));
+
+          // FormatValue() is what read mode renders; a second render() in one test is not allowed.
+          const shown = editing.componentInstance.FormatValue();
+          expect(shown, 'the old code read back 11/25/2026, 7:00:00 PM here').toContain('11/26/2026');
+          expect(shown).not.toContain('11/25/2026');
+        });
+      });
+
+      it('an empty timestamp takes local midnight of the picked day', () => {
+        AT('America/New_York', () => {
+          const record = makeWidget({ LaunchDate: null });
+          const f = render({ Record: record, FieldName: 'LaunchDate', Type: 'datepicker', EditMode: true });
+          const changes = capture(f.componentInstance.ValueChange);
+          const input = query(f, 'input[type="date"]') as HTMLInputElement;
+          input.value = '2026-11-26';
+          input.dispatchEvent(new Event('change'));
+          const saved = changes[0].NewValue as Date;
+          expect(localDay(saved)).toBe('2026-11-26');
+          expect([saved.getHours(), saved.getMinutes(), saved.getSeconds()]).toEqual([0, 0, 0]);
+        });
+      });
+
+      it('a date-only column still stores UTC midnight of the picked day', () => {
+        AT('America/New_York', () => {
+          const record = makeWidget({ EffectiveDate: new Date('2026-11-20T00:00:00.000Z') });
+          const f = render({ Record: record, FieldName: 'EffectiveDate', Type: 'datepicker', EditMode: true });
+          const changes = capture(f.componentInstance.ValueChange);
+          const input = query(f, 'input[type="date"]') as HTMLInputElement;
+          expect(input.value).toBe('2026-11-20');
+          input.value = '2026-11-26';
+          input.dispatchEvent(new Event('change'));
+          expect((changes[0].NewValue as Date).toISOString()).toBe('2026-11-26T00:00:00.000Z');
+        });
+      });
+
+      it('clearing the picker still clears the field', () => {
+        const record = makeWidget({ LaunchDate: new Date(2026, 10, 30, 11, 14) });
+        const f = render({ Record: record, FieldName: 'LaunchDate', Type: 'datepicker', EditMode: true });
+        const changes = capture(f.componentInstance.ValueChange);
+        const input = query(f, 'input[type="date"]') as HTMLInputElement;
+        input.value = '';
+        input.dispatchEvent(new Event('change'));
+        expect(changes[0].NewValue).toBeNull();
+      });
     });
 
     it('renders an editable checkbox and clicking it emits the toggled boolean', () => {
@@ -680,16 +790,6 @@ describe('date-only fields are a calendar day, not an instant', () => {
      * UTC cannot observe this bug at all, which is how it survived: every assertion passes at
      * Greenwich and fails in New York.
      */
-    const AT = (tz: string, fn: () => void) => {
-        const original = process.env.TZ;
-        process.env.TZ = tz;
-        try {
-            fn();
-        } finally {
-            process.env.TZ = original;
-        }
-    };
-
     it('renders the stored day, not the previous one, west of Greenwich', () => {
         AT('America/New_York', () => {
             const w = makeWidget({ EffectiveDate: new Date('2026-11-20T00:00:00.000Z') });
@@ -752,7 +852,7 @@ describe('an unreadable stored date is announced, not hidden (bc-aidp-next-goliv
     });
 
     it('does NOT warn for a perfectly good date', () => {
-        const f = render({ Record: makeWidget({ LaunchDate: new Date('2026-11-20T00:00:00.000Z') }), FieldName: 'LaunchDate', Type: 'datepicker', EditMode: true });
+        const f = render({ Record: makeWidget({ EffectiveDate: new Date('2026-11-20T00:00:00.000Z') }), FieldName: 'EffectiveDate', Type: 'datepicker', EditMode: true });
         const input = query(f, 'input[type="date"]') as HTMLInputElement | null;
         expect(input!.value).toBe('2026-11-20');
         expect(query(f, WARNING)).toBeNull();
@@ -789,7 +889,7 @@ describe('an unreadable stored date is announced, not hidden (bc-aidp-next-goliv
     it('the epoch-millisecond wire format is NOT announced — that is the normal load path', () => {
         // 1790726400000 is a real value taken off the running API for a `date` column holding
         // 2026-09-30. If this ever warns, the warning has started firing on ordinary data.
-        const f = render({ Record: makeWidget({ LaunchDate: 1790726400000 }), FieldName: 'LaunchDate', Type: 'datepicker', EditMode: true });
+        const f = render({ Record: makeWidget({ EffectiveDate: 1790726400000 }), FieldName: 'EffectiveDate', Type: 'datepicker', EditMode: true });
         expect((query(f, 'input[type="date"]') as HTMLInputElement).value).toBe('2026-09-30');
         expect(query(f, WARNING)).toBeNull();
     });
@@ -805,7 +905,7 @@ describe('an unreadable stored date is announced, not hidden (bc-aidp-next-goliv
      * asked to display it. Recorded here so the limit of this warning is written down next to it.
      */
     it('does NOT catch a value that parses to the wrong date — a known limit', () => {
-        const f = render({ Record: makeWidget({ LaunchDate: 46346 }), FieldName: 'LaunchDate', Type: 'datepicker', EditMode: true });
+        const f = render({ Record: makeWidget({ EffectiveDate: 46346 }), FieldName: 'EffectiveDate', Type: 'datepicker', EditMode: true });
         expect((query(f, 'input[type="date"]') as HTMLInputElement).value).toBe('1970-01-01');
         expect(query(f, WARNING), 'documents the gap: a parseable-but-wrong value is invisible here').toBeNull();
     });
@@ -1212,7 +1312,7 @@ describe('MjFormFieldComponent — declaring itself to its section', () => {
     const host = spyHost();
     const f = renderComponentFixture(MjFormFieldComponent, {
       declarations: [MjFormFieldComponent],
-      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
       providers: [{ provide: FORM_SECTION_FIELD_HOST, useValue: host }],
       inputs: { Record: makeWidget(), FieldName: 'Name', Type: 'textbox' },
     });
@@ -1226,7 +1326,7 @@ describe('MjFormFieldComponent — declaring itself to its section', () => {
     const host = spyHost();
     const f = renderComponentFixture(MjFormFieldComponent, {
       declarations: [MjFormFieldComponent],
-      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
       providers: [{ provide: FORM_SECTION_FIELD_HOST, useValue: host }],
       inputs: { Record: makeWidget(), FieldName: 'Name', Type: 'textbox' },
     });
@@ -1242,7 +1342,7 @@ describe('MjFormFieldComponent — declaring itself to its section', () => {
     const host = spyHost();
     const f = renderComponentFixture(MjFormFieldComponent, {
       declarations: [MjFormFieldComponent],
-      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
       providers: [{ provide: FORM_SECTION_FIELD_HOST, useValue: host }],
       inputs: { Record: makeWidget(), FieldName: 'Name', Type: 'textbox', FormContext: { showValidation: false, validationRevision: 0 } },
     });
@@ -1261,7 +1361,7 @@ describe('MjFormFieldComponent — declaring itself to its section', () => {
     const host = spyHost();
     const f = renderComponentFixture(MjFormFieldComponent, {
       declarations: [MjFormFieldComponent],
-      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
       providers: [{ provide: FORM_SECTION_FIELD_HOST, useValue: host }],
       inputs: { Record: makeWidget(), FieldName: 'Name', Type: 'textbox' },
     });
@@ -1286,7 +1386,7 @@ describe('MjFormFieldComponent — reporting edits to the form', () => {
     coordinator.Edited$.subscribe((edit) => edits.push(edit));
     const fixture = renderComponentFixture(MjFormFieldComponent, {
       declarations: [MjFormFieldComponent],
-      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
       providers: [{ provide: FormFieldEditCoordinator, useValue: coordinator }],
       inputs,
     });

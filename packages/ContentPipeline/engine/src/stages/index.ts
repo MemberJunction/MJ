@@ -17,15 +17,18 @@ export * from './EntityGraphOverlayStore.js';
 export * from './EntityGroundingTargetReader.js';
 export * from './GraphStage.js';
 export * from './GraphStageItemState.js';
+export { NewExtractionRunState, type ExtractionRunState } from './GraphStageRunState.js';
 export * from './GraphStagePromptFingerprint.js';
 export * from './GraphStageMultiTarget.js';
 export * from './GraphStageSectionPersister.js';
+export * from './MultiPassGraphExtractor.js';
 export * from './GraphExtractionCostTracker.js';
 export * from './GraphPromptCandidates.js';
 export * from './GraphStageConceptWriter.js';
 export * from './EntityConceptReadabilityReader.js';
 export * from './DeleteStage.js';
 export * from './SettleItemEmbeddingStage.js';
+export * from './SectionSummaryStage.js';
 
 /** Static import target that keeps the built-in stages out of the bundler's tree-shaker. */
 export function LoadContentPipelineStages(): void {

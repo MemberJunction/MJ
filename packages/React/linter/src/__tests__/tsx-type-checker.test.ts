@@ -345,4 +345,65 @@ describe('TypeCheckTsxComponentSpec (Gate G8)', () => {
     expect(r1.contractHash).toBe(r2.contractHash);
     expect(r1.contractHash).not.toBe(r3.contractHash);
   });
+
+  it('type-checks standalone pure-TS utility specs (language: "ts") and parent consumption of utility exports, utilities.views, and callbacks.OpenUserView', () => {
+    const utilityCode = `
+      export interface SummaryMetric {
+        Count: number;
+        Total: number;
+      }
+
+      export function computeSummary(values: readonly number[]): SummaryMetric {
+        return {
+          Count: values.length,
+          Total: values.reduce((acc, v) => acc + v, 0),
+        };
+      }
+    `;
+
+    const utilitySpec: ComponentSpec = {
+      name: 'ViewingQueryHelpers',
+      title: 'Viewing Query Helpers',
+      description: 'Pure-TS helpers',
+      type: 'utility',
+      language: 'ts',
+      location: 'embedded',
+      functionalRequirements: 'Pure helpers',
+      technicalDesign: 'Pure TS',
+      exampleUsage: 'computeSummary([1, 2])',
+      code: utilityCode,
+      dataRequirements: { mode: 'views', entities: [], queries: [] },
+    };
+
+    const utilCheck = TypeCheckTsxComponentSpec(utilitySpec);
+    expect(utilCheck.passed).toBe(true);
+
+    const parentValid = makeTsxSpec(
+      `
+      function DealBoard({ components, utilities, callbacks }: DealBoardProps) {
+        const { computeSummary } = components.ViewingQueryHelpers;
+        const summary = computeSummary([10, 20]);
+        const openView = () => callbacks.OpenUserView?.({ viewName: 'Active Deals', entityName: 'Deals' });
+        const loadView = async () => utilities.views?.GetView({ viewName: 'Active Deals', entityName: 'Deals' });
+        return <div onClick={openView} data-count={summary.Count}>{typeof loadView}</div>;
+      }
+    `,
+      { dependencies: [utilitySpec] },
+    );
+    const parentValidRes = TypeCheckTsxComponentSpec(parentValid);
+    expect(parentValidRes.passed).toBe(true);
+
+    const parentInvalid = makeTsxSpec(
+      `
+      function DealBoard({ components }: DealBoardProps) {
+        const bad = components.ViewingQueryHelpers.computeSummary(['not-a-number']);
+        return <div>{bad.Count}</div>;
+      }
+    `,
+      { dependencies: [utilitySpec] },
+    );
+    const parentInvalidRes = TypeCheckTsxComponentSpec(parentInvalid);
+    expect(parentInvalidRes.passed).toBe(false);
+    expect(parentInvalidRes.diagnostics.some((d) => d.code === 2322)).toBe(true);
+  });
 });

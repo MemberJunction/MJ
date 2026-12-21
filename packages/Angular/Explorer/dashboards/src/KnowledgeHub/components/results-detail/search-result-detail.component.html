@@ -3,7 +3,7 @@
         <!-- Breadcrumb (full page mode only) -->
         @if (!SidePanelMode) {
             <nav class="detail-breadcrumb">
-                <button class="breadcrumb-back" (click)="GoBack()">
+                <button type="button" mjButton variant="flat" size="sm" class="breadcrumb-back" (click)="GoBack()">
                     <i class="fa-solid fa-arrow-left"></i>
                     Back to Search Results
                 </button>
@@ -35,7 +35,7 @@
                             </span>
                         </div>
                     </div>
-                    <button class="detail-open-record-btn" (click)="OpenSourceRecord()">
+                    <button type="button" mjButton variant="primary" size="sm" class="detail-open-record-btn" (click)="OpenSourceRecord()">
                         <i class="fa-solid fa-external-link-alt"></i>
                         Open Record
                     </button>

@@ -17,7 +17,8 @@ export class MJMeetingProviderFormComponent extends BaseFormComponent {
         await super.ngOnInit();
         this.initSections([
             { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
-            { sectionKey: 'mJTranscripts', sectionName: 'Transcripts', isExpanded: false }
+            { sectionKey: 'mJTranscripts', sectionName: 'Transcripts', isExpanded: false },
+            { sectionKey: 'mJMeetingProviderAccounts', sectionName: 'Meeting Provider Accounts', isExpanded: false }
         ]);
     }
 }

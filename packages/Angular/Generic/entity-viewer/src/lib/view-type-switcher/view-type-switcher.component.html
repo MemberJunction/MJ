@@ -4,20 +4,28 @@
 @if (AvailableViewTypes.length > 1) {
   <div class="view-type-dropdown">
     <button
+      #triggerBtn
       type="button"
       class="toggle-btn view-type-dropdown-trigger"
       [class.active]="DropdownOpen"
-      (click)="ToggleDropdown()"
+      [attr.aria-expanded]="DropdownOpen"
+      aria-haspopup="menu"
+      (click)="ToggleDropdown($event)"
       [title]="(ActiveOption?.Label ?? '') + ' View'">
       <i [class]="ActiveOption?.Icon"></i>
       <span class="view-type-dropdown-label">{{ ActiveOption?.Label }}</span>
       <i class="fa-solid fa-chevron-down view-type-dropdown-caret"></i>
     </button>
     @if (DropdownOpen) {
-      <div class="view-type-dropdown-menu">
+      <div
+        class="view-type-dropdown-menu"
+        role="menu"
+        [ngStyle]="MenuOverlayStyle"
+        (click)="$event.stopPropagation()">
         @for (vt of AvailableViewTypes; track vt.Key) {
           <button
             type="button"
+            role="menuitem"
             class="view-type-dropdown-item"
             [class.active]="ActiveOption?.Key === vt.Key"
             (click)="SelectViewType(vt)">

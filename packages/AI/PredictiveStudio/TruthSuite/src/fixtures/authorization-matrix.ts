@@ -1,10 +1,10 @@
 /**
  * A-FV-AUTHZ's grant matrix (Task M5b.2, D4-52): the cases over which `__mj.vwUserHeldAuthorizations` must hold exactly
  * what MJ's authorization rule grants. The oracle is the rule `EvaluateActionRunAuthorization` applies
- * (`packages/MJServer/src/auth/actionAuthorization.ts:46-111`, not exported, D4-52): an Owner holds every
+ * (`packages/Actions/Base/src/ActionRunAuthorization.ts`): an Owner holds every
  * authorization; anyone else holds a linked authorization when it is active, none of the user's roles is denied it, and
  * the user holds it or an ancestor directly (that node active, an Allow and no Deny among the user's roles). Each case
- * names the `it(...)` of `packages/MJServer/src/__tests__/actionAuthorization.test.ts` it mirrors (`Mirrors`), and the
+ * names the `it(...)` of `packages/Actions/Base/src/__tests__/ActionRunAuthorization.test.ts` it mirrors (`Mirrors`), and the
  * matrix's unit test fails when a mirrored title leaves that file, so a change to the TypeScript rule re-opens this
  * matrix (A-FV-AUTHZ re-reads it at every refresh).
  */
@@ -88,7 +88,7 @@ const grant = (authorizationKey: string, roleKey: string, type: MatrixGrantType)
 /** The grant matrix and its seeding. */
 export class AuthorizationMatrix {
   /** The mirrored test file, relative to the repository root. */
-  public static readonly MirroredTestFile = 'packages/MJServer/src/__tests__/actionAuthorization.test.ts';
+  public static readonly MirroredTestFile = 'packages/Actions/Base/src/__tests__/ActionRunAuthorization.test.ts';
 
   /** Every case, each with MJ's answer. */
   public static readonly Cases: readonly AuthorizationMatrixCase[] = [

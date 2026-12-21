@@ -3,7 +3,8 @@ import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-n
 import { NormalizeToTables, type DataTable } from '@memberjunction/core';
 import { Icons } from '@/components/Icon';
 import { HighlightCode } from '@/components/markdown/highlight';
-import { Colors, Radius, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Type, type MobileColorPalette } from '@/theme/tokens';
 import type { MobileArtifactRendererProps } from '../BaseMobileArtifactRenderer';
 
 /**
@@ -65,6 +66,7 @@ function CellText(value: unknown): string {
 
 /** Renders one `DataTable` as a stack of row cards. */
 function TableView({ Table }: { Table: DataTable }) {
+    const styles = UseThemedStyles(createStyles);
     const [expanded, setExpanded] = useState(false);
     const rows = Table.rows ?? [];
     const shown = expanded ? rows : rows.slice(0, INITIAL_ROWS);
@@ -119,6 +121,8 @@ function TableView({ Table }: { Table: DataTable }) {
 
 /** A collapsible block — used for the SQL and the plan, which are reference, not headline. */
 function Disclosure({ Title, children }: { Title: string; children: React.ReactNode }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const [open, setOpen] = useState(false);
     return (
         <View style={styles.disclosure}>
@@ -144,6 +148,8 @@ function Disclosure({ Title, children }: { Title: string; children: React.ReactN
  * @param Content The raw artifact version content (JSON).
  */
 export function DataArtifactView({ Content }: MobileArtifactRendererProps) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const parsed = useMemo(() => {
         try {
             return JSON.parse(Content) as Record<string, unknown>;
@@ -197,7 +203,7 @@ export function DataArtifactView({ Content }: MobileArtifactRendererProps) {
                     <ScrollView horizontal directionalLockEnabled nestedScrollEnabled showsHorizontalScrollIndicator>
                         {/* Same highlighter fenced code uses, so SQL here reads as SQL there. */}
                         <Text style={styles.sqlText}>
-                            {HighlightCode(sql, 'sql').map((run, i) => (
+                            {HighlightCode(sql, 'sql', Colors).map((run, i) => (
                                 <Text key={i} style={{ color: run.Color }}>{run.Text}</Text>
                             ))}
                         </Text>
@@ -208,7 +214,7 @@ export function DataArtifactView({ Content }: MobileArtifactRendererProps) {
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     root: { gap: 14 },
     interpretation: { fontSize: 15, color: Colors.ink, lineHeight: 22 },
 

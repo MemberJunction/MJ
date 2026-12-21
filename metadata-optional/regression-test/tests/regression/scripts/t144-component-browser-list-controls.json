@@ -1,0 +1,104 @@
+{
+  "TestId": "183EA69E-6D61-45AC-9460-5089DEFDE214",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "e2f7633b",
+  "RecordedAt": "2026-12-09T17:07:53.386Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "We are in Component Studio -> Components. First, let's type 'Account' into the 'Search components...' textbox (index 17) to test the search-narrows checkpoint.",
+      "UrlBefore": "http://localhost:4200/app/component-studio",
+      "Action": {
+        "Method": "type",
+        "Text": "Account",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search components...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 14,
+            "YMin": 208,
+            "XMax": 325,
+            "YMax": 247
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio"
+      }
+    },
+    {
+      "Instruction": "Typing 'Account' narrowed the component list from '41 of 53' to '5 of 53', confirming the search-narrows checkpoint. Next, click the 'Show filters' button (index 16) to expand the collapsible filter p",
+      "UrlBefore": "http://localhost:4200/app/component-studio",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Show filters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 14,
+            "YMin": 166,
+            "XMax": 49,
+            "YMax": 191
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio"
+      },
+      "CheckpointsSeen": [
+        "search-narrows"
+      ]
+    },
+    {
+      "Instruction": "The filter panel is expanded and renders 'Favorites only', 'Show deprecated (12)', and category pill buttons. Next, I will toggle the 'Favorites only' checkbox (index 18) to confirm the component list",
+      "UrlBefore": "http://localhost:4200/app/component-studio",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "checkbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[3]/div[1]/div[1]/div[1]/label[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 24,
+            "YMin": 290,
+            "XMax": 38,
+            "YMax": 304
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/component-studio",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "filter-panel"
+  ]
+}

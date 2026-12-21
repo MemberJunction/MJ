@@ -1,8 +1,17 @@
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
 import { BaseAction } from "@memberjunction/actions";
+import { UNTRUSTED_SENDER_ACTION_BLOCKED } from "@memberjunction/ai-core-plus";
 import { RegisterClass } from "@memberjunction/global";
 import { CommunicationEngine } from "@memberjunction/communication-engine";
 import { Message } from "@memberjunction/communication-types";
+
+function isUntrustedExternalSenderContext(context: unknown): boolean {
+    if (!context || typeof context !== 'object') {
+        return false;
+    }
+    const rec = context as Record<string, unknown>;
+    return rec['UntrustedExternalSender'] === true || rec['SenderTrustLevel'] === 'untrusted_external';
+}
 
 /**
  * This class provides a simple wrapper of the most basic feature in the MJ Communication Framework, sending a single message. 
@@ -19,6 +28,16 @@ import { Message } from "@memberjunction/communication-types";
 @RegisterClass(BaseAction, "__SendSingleMessage")
 export class SendSingleMessageAction extends BaseAction {
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
+        // Refuse outbound sends during turns originating from an unverified external sender.
+        if (isUntrustedExternalSenderContext(params.Context)) {
+            return {
+                Success: false,
+                ResultCode: UNTRUSTED_SENDER_ACTION_BLOCKED,
+                Message:
+                    'Send Single Message refused: turns originating from an unverified external sender cannot trigger outbound messages without explicit owner approval.',
+            };
+        }
+
         // Extract all parameters first
         const subject = params.Params.find(p => p.Name.trim().toLowerCase() === 'subject');
         const body = params.Params.find(p => p.Name.trim().toLowerCase() === 'body');

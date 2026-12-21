@@ -389,7 +389,7 @@
     gap: 4px;
     padding: 4px 10px;
     background: var(--mj-status-warning);
-    color: var(--mj-color-warning-800);
+    color: var(--mj-status-on-warning);
     border-radius: var(--mj-radius-full);
     font-size: var(--mj-text-xs);
     font-weight: var(--mj-font-medium);
@@ -563,7 +563,7 @@
 
 .required-badge {
     background: var(--mj-status-warning);
-    color: var(--mj-color-warning-800);
+    color: var(--mj-status-on-warning);
     padding: 2px 6px;
     border-radius: var(--mj-radius-sm);
     font-size: var(--mj-text-xs);
@@ -693,7 +693,7 @@
 
 .result-delete-btn:hover {
     background: var(--mj-status-error);
-    color: var(--mj-text-inverse);
+    color: var(--mj-status-on-error);
     border-color: var(--mj-status-error);
 }
 

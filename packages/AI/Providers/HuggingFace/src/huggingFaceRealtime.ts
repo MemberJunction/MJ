@@ -83,6 +83,11 @@ export const HUGGINGFACE_REALTIME_PROFILE: OpenAIRealtimeProfile = {
     supportsParallelToolCalls: false,
     supportsMcpTools: false,
     supportsVoiceOutput: true,
+    // Upstream huggingface/speech-to-speech only reads `output_modalities` on per-response
+    // `response.create` (`response_wants_audio(current_response_params)`), never on `session.update`;
+    // a session-level `output_modalities: ['text']` is silently ignored and TTS still runs. Keep
+    // this GA gate OFF so listen-only sessions omit the dead field and use `SupportsSilentAudioMode`.
+    supportsTextOnlyOutput: false,
     // The compat layer has no create_response gating — no live turn-mode reconfiguration.
     supportsLiveReconfigure: false,
     // Self-hosted speech-to-speech compat layers use fixed toolsets declared at session start.

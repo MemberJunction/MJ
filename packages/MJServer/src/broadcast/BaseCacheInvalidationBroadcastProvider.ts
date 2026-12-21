@@ -7,6 +7,10 @@ import type {
     ReadPermissionRow,
     RoleHolder,
 } from '../generic/CacheInvalidationResolver.js';
+import {
+    DEFAULT_BROADCAST_EXCLUDED_ENTITIES,
+    IsRegisteredBroadcastExcludedEntity,
+} from './broadcastExclusionRegistry.js';
 
 /**
  * Supported cache invalidation broadcast topologies.
@@ -36,8 +40,15 @@ export interface CacheBroadcastProviderConfig {
     /**
      * Optional list of entity names whose cache invalidation broadcasts should be suppressed
      * (e.g., high-churn telemetry/audit tables never cached on the client).
+     * Defaults to {@link DEFAULT_BROADCAST_EXCLUDED_ENTITIES} when omitted.
      */
     excludedEntities?: string[];
+    /**
+     * Optional additional entity names unioned with `excludedEntities` (and programmatic
+     * registrations via `RegisterBroadcastExcludedEntities`). Allows hosts and Open Apps to
+     * exclude their own telemetry tables without duplicating MJ's built-in defaults.
+     */
+    additionalExcludedEntities?: string[];
     /**
      * Redis Stream cluster sequencing and catch-up configuration (used when `provider === 'RedisStream'`).
      */
@@ -300,8 +311,10 @@ export abstract class BaseCacheInvalidationBroadcastProvider {
             this._ringHead = 0;
             this._ringCount = 0;
         }
+        const baseExcluded = config?.excludedEntities ?? DEFAULT_BROADCAST_EXCLUDED_ENTITIES;
+        const additionalExcluded = config?.additionalExcludedEntities ?? [];
         this._excludedEntities = new Set(
-            (config?.excludedEntities ?? [])
+            [...baseExcluded, ...additionalExcluded]
                 .map((name) => name.trim().toLowerCase())
                 .filter((name) => name.length > 0)
         );
@@ -309,7 +322,8 @@ export abstract class BaseCacheInvalidationBroadcastProvider {
 
     /**
      * Returns whether invalidation events for `entityName` should be broadcast to clients.
-     * Returns `false` for blank names or entities explicitly listed in `excludedEntities`.
+     * Returns `false` for blank names or entities listed in `excludedEntities`,
+     * `additionalExcludedEntities`, or registered via `RegisterBroadcastExcludedEntities`.
      */
     public ShouldBroadcastEntity(entityName: string | undefined | null): boolean {
         if (!entityName) {
@@ -319,7 +333,10 @@ export abstract class BaseCacheInvalidationBroadcastProvider {
         if (normalized.length === 0) {
             return false;
         }
-        return !this._excludedEntities.has(normalized);
+        if (this._excludedEntities.has(normalized) || IsRegisteredBroadcastExcludedEntity(normalized)) {
+            return false;
+        }
+        return true;
     }
 
     /**

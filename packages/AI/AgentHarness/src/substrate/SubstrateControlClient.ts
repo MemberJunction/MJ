@@ -7,6 +7,20 @@ import {
 /** Lifecycle state of an Agent Substrate Actor (mirrors `substrate.ateapi.v1.ActorState`). */
 export type SubstrateActorState = 'RUNNING' | 'SUSPENDED' | 'CRASHED' | 'UNKNOWN';
 
+/** Durability mode for `SuspendActor` (mirrors `substrate.ateapi.v1.DurabilityMode`). */
+export type SubstrateDurabilityMode = 'DURABILITY_MODE_SYNCHRONOUS' | 'DURABILITY_MODE_ASYNCHRONOUS';
+
+/** Options for suspending a Substrate Actor. */
+export interface SuspendSubstrateActorOptions {
+    durabilityMode?: SubstrateDurabilityMode;
+}
+
+/** Reference to a namespaced Substrate object (`ateapi.proto` `ObjectRef`). */
+export interface SubstrateObjectRef {
+    atespace: string;
+    name: string;
+}
+
 /** Standard metadata block shared by Substrate resources (`ateapi.proto` `ResourceMetadata`). */
 export interface SubstrateResourceMetadata {
     atespace: string;
@@ -18,7 +32,9 @@ export interface SubstrateResourceMetadata {
 /** Agent Substrate Actor resource. */
 export interface SubstrateActor {
     metadata: SubstrateResourceMetadata;
+    actorTemplate?: SubstrateObjectRef;
     actorTemplateName?: string;
+    sourceTag?: SubstrateObjectRef;
     state?: SubstrateActorState;
 }
 
@@ -33,10 +49,16 @@ export interface SubstrateReplaceHeaderEffect {
     };
 }
 
+/** Port match specification matching `ateapi.proto` `Ports`. */
+export interface SubstratePorts {
+    numbers?: number[];
+    all?: Record<string, never>;
+}
+
 /** HTTPS egress rule (MITM-intercepted by `atenet-egress` for policy & header injection). */
 export interface SubstrateHttpsRule {
     hostnames: string[];
-    ports?: number[];
+    ports?: SubstratePorts;
     effects?: {
         replaceHeaders?: SubstrateReplaceHeaderEffect[];
     };
@@ -56,16 +78,27 @@ export interface SubstrateEgressPolicy {
 /** Snapshot tag pinned to external object storage (`ateapi.proto` `Tag`). */
 export interface SubstrateTag {
     metadata: SubstrateResourceMetadata;
+    scope?: 'TAG_SCOPE_ATESPACE' | 'TAG_SCOPE_GLOBAL';
+    sourceActor?: SubstrateObjectRef;
     sourceActorName?: string;
 }
 
-/** Options for creating a new Substrate Actor. */
+/**
+ * Options for creating a new Substrate Actor.
+ *
+ * `preferredFidelity` is retained as a template/snapshot preference (Day-1 baseline `'DISK'`
+ * for portable disk/workspace + browser-profile persistence with warm idle TTL; `'MEMORY'`
+ * as an optional turbo fast-path when supported by the runtime). It is honored by the
+ * `ActorTemplate` rather than sent directly on `ateapi.Actor`.
+ */
 export interface CreateSubstrateActorInput {
     atespace: string;
     name: string;
     actorTemplateName: string;
+    actorTemplateAtespace?: string;
     preferredFidelity?: SubstrateSnapshotFidelity;
     sourceTagName?: string;
+    sourceTagAtespace?: string;
 }
 
 /**
@@ -78,7 +111,11 @@ export interface ISubstrateControlClient {
     GetActor(atespace: string, name: string): Promise<SubstrateActor | null>;
     CreateActor(input: CreateSubstrateActorInput): Promise<SubstrateActor>;
     ResumeActor(atespace: string, name: string): Promise<SubstrateActor>;
-    SuspendActor(atespace: string, name: string): Promise<SubstrateActor>;
+    SuspendActor(
+        atespace: string,
+        name: string,
+        options?: SuspendSubstrateActorOptions,
+    ): Promise<SubstrateActor>;
     RevertActor(atespace: string, name: string): Promise<SubstrateActor>;
     DeleteActor(atespace: string, name: string): Promise<void>;
     CreateActorEgressPolicy(
@@ -162,7 +199,7 @@ export function CompileSubstrateEgressRules(options: {
         rules.push({
             https: {
                 hostnames: [mcpHost],
-                ports: [443],
+                ports: { numbers: [443] },
                 effects: {
                     replaceHeaders: [
                         {
@@ -186,7 +223,7 @@ export function CompileSubstrateEgressRules(options: {
             rules.push({
                 https: {
                     hostnames: [host],
-                    ports: [443],
+                    ports: { numbers: [443] },
                     effects: { replaceHeaders: effects },
                 },
             });
@@ -199,7 +236,7 @@ export function CompileSubstrateEgressRules(options: {
         rules.push({
             https: {
                 hostnames: Array.from(permittedHosts).sort(),
-                ports: [443],
+                ports: { numbers: [443] },
             },
         });
     }
@@ -240,9 +277,18 @@ export class HttpSubstrateControlClient implements ISubstrateControlClient {
         return this.rpc<SubstrateActor>('CreateActor', {
             actor: {
                 metadata: { atespace: input.atespace, name: input.name },
-                actorTemplateName: input.actorTemplateName,
-                ...(input.preferredFidelity ? { preferredFidelity: input.preferredFidelity } : {}),
-                ...(input.sourceTagName ? { sourceTagName: input.sourceTagName } : {}),
+                actorTemplate: {
+                    atespace: input.actorTemplateAtespace ?? input.atespace,
+                    name: input.actorTemplateName,
+                },
+                ...(input.sourceTagName
+                    ? {
+                          sourceTag: {
+                              atespace: input.sourceTagAtespace ?? input.atespace,
+                              name: input.sourceTagName,
+                          },
+                      }
+                    : {}),
             },
         });
     }
@@ -254,9 +300,14 @@ export class HttpSubstrateControlClient implements ISubstrateControlClient {
         return res.actor ?? { metadata: { atespace, name }, state: 'RUNNING' };
     }
 
-    public async SuspendActor(atespace: string, name: string): Promise<SubstrateActor> {
+    public async SuspendActor(
+        atespace: string,
+        name: string,
+        options?: SuspendSubstrateActorOptions,
+    ): Promise<SubstrateActor> {
         const res = await this.rpc<{ actor?: SubstrateActor }>('SuspendActor', {
             actor: { atespace, name },
+            ...(options?.durabilityMode ? { options: { mode: options.durabilityMode } } : {}),
         });
         return res.actor ?? { metadata: { atespace, name }, state: 'SUSPENDED' };
     }
@@ -281,7 +332,7 @@ export class HttpSubstrateControlClient implements ISubstrateControlClient {
     ): Promise<SubstrateEgressPolicy> {
         return this.rpc<SubstrateEgressPolicy>('CreateActorEgressPolicy', {
             actor: { atespace, name: actorName },
-            policy: {
+            egressPolicy: {
                 metadata: { atespace, name: 'default' },
                 rules,
             },
@@ -290,9 +341,10 @@ export class HttpSubstrateControlClient implements ISubstrateControlClient {
 
     public async CreateTag(atespace: string, actorName: string, tagName: string): Promise<SubstrateTag> {
         return this.rpc<SubstrateTag>('CreateTag', {
-            actor: { atespace, name: actorName },
             tag: {
                 metadata: { atespace, name: tagName },
+                scope: 'TAG_SCOPE_ATESPACE',
+                sourceActor: { atespace, name: actorName },
             },
         });
     }

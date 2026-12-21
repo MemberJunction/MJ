@@ -22,12 +22,10 @@ import {
     UserInfo,
     type MJLimitsBudgetsConfig,
 } from '@memberjunction/core';
-import {
-    MJAIAgentRequestEntity,
-    MJUserNotificationEntity,
-} from '@memberjunction/core-entities';
+import { MJAIAgentRequestEntity, MJUserNotificationEntity } from '@memberjunction/core-entities';
 import {
     AttachRunawayCheckpointToAgentRun,
+    BuildCheckpointTrustStatePatch,
     ExtractRunawayCheckpointFromAgentRun,
     ToRunawayJsonValue,
     type AgentResponseForm,
@@ -47,6 +45,7 @@ import {
     type PendingStepDecision,
     type ProgressEvaluationResult,
     type RunawayCheckpointState,
+    type RunawayCheckpointTrustState,
     type RunawayJsonObject,
     type RunawayJsonValue,
     type RunawayPauseReason,
@@ -87,6 +86,7 @@ export interface PauseRunWithCheckpointInput {
     /** Base retry delay in milliseconds between transient save attempts (defaults to 25ms). */
     SaveRetryDelayMs?: number;
     OnOwnerNotification?: (payload: OwnerPauseNotificationPayload) => Promise<void> | void;
+    TrustState?: RunawayCheckpointTrustState;
 }
 
 /** Result returned by {@link RunawayCheckpointManager.PauseRunWithCheckpoint}. */
@@ -535,10 +535,7 @@ export class RunawayCheckpointManager {
             Checkpoint: checkpoint,
             ExtendedBudgets: extendedBudgets,
             RestoredPayload: checkpoint.InFlightPayload,
-            RestoredScratchpad: {
-                notes: checkpoint.Scratchpad.notes,
-                tasks: checkpoint.Scratchpad.tasks.map((t) => ({ ...t })),
-            },
+            RestoredScratchpad: this.cloneScratchpadSnapshot(checkpoint.Scratchpad),
             RestoredMessages: this.restoreChatMessages(checkpoint.ConversationMessages),
             RestoredNextStep: this.RestoreNextStepFromDecision(checkpoint.PendingStepDecision),
             RestoredLoopCursor: checkpoint.LoopCursor ?? checkpoint.PendingStepDecision?.LoopCursor ?? null,
@@ -739,10 +736,7 @@ export class RunawayCheckpointManager {
             CompletedNodeIDs: input.CompletedNodeIDs ? [...input.CompletedNodeIDs] : [],
             ConversationMessages: this.serializeMessages(input.ConversationMessages),
             InFlightPayload: ToRunawayJsonValue(input.InFlightPayload),
-            Scratchpad: {
-                notes: input.Scratchpad.notes,
-                tasks: input.Scratchpad.tasks.map((t) => ({ ...t })),
-            },
+            Scratchpad: this.cloneScratchpadSnapshot(input.Scratchpad),
             NextStepSummary: input.NextStepToResume ? `${input.NextStepToResume.step}` : null,
             PendingStepDecision: this.serializePendingStepDecision(input.NextStepToResume, input.LoopCursor),
             LoopCursor: input.LoopCursor ?? null,
@@ -753,10 +747,14 @@ export class RunawayCheckpointManager {
                 RecentStepSummaries: stepSummaries,
             },
             CumulativeLedger: ledger,
-            HumanApproval: {
-                Status: 'Pending',
-            },
+            HumanApproval: { Status: 'Pending' },
+            ...BuildCheckpointTrustStatePatch(input.TrustState),
         };
+    }
+
+    private cloneScratchpadSnapshot(s: ScratchpadSnapshot): ScratchpadSnapshot {
+        const data = s.data ? ToRunawayJsonValue(s.data) : undefined;
+        return { notes: s.notes, tasks: s.tasks.map((t) => ({ ...t })), ...(IsPlainObject(data) ? { data } : {}) };
     }
 
     private serializePendingStepDecision(

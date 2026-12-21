@@ -278,11 +278,14 @@ function classifyBannerMode(
   // Transpile when there is real schema DDL, data DML that isn't an mj-sync seed, or
   // hand-procedural content (whose surrounding DDL must still be emitted — the dialect
   // routes the routine bodies themselves to `unhandled`).
-  // A hand-written view counts as schema DDL: before, a file holding only a wrapper view and its
-  // grants had nothing "translatable" and became a regen-only marker (issue #5551).
-  const handView = handWrittenViews && /\bCREATE\s+(?:OR\s+ALTER\s+)?VIEW\b/i.test(StripComments(split.handAuthored));
+  // A hand-written view or standalone DCL grant/revoke migration counts as translatable:
+  // without a CodeGen banner or generated routines, nothing regenerates hand-authored views
+  // (issue #5551) or explicit REVOKE/GRANT hardening scripts.
+  const handStripped = StripComments(split.handAuthored);
+  const handView = handWrittenViews && /\bCREATE\s+(?:OR\s+ALTER\s+)?VIEW\b/i.test(handStripped);
+  const handDcl = handWrittenViews && /^\s*(?:GRANT|REVOKE|DENY)\b/im.test(handStripped);
   const translatable =
-    handProcedural.length > 0 || has('schema-ddl') || handView || (has('data-dml') && !has('metadata-sync'));
+    handProcedural.length > 0 || has('schema-ddl') || handView || handDcl || (has('data-dml') && !has('metadata-sync'));
 
   // Recover entity-REGISTRATION INSERTs from the dropped CodeGen block. On SQL Server,
   // CodeGen's schema-introspection sprocs (spUpdateExistingEntitiesFromSchema, …) recreate
@@ -738,8 +741,9 @@ function assemblePgSQL(
     .replaceAll('__mj_flyway_default_schema__', () => schema)
     // `${mjSchema}` names MJ CORE, not the app's own schema, so it resolves to a different value
     // and was previously left in the output — surviving into the file AND into the SQL that
-    // `--bake-codegen` executes against the working database (issue #3838).
-    .replaceAll('${mjSchema}', () => coreSchema);
+    // `--bake-codegen` executes against the working database (issue #3838, #7618).
+    .replaceAll('${mjSchema}', () => coreSchema)
+    .replaceAll('__mj_flyway_mjschema__', () => coreSchema);
 
   // Boolean coercion runs AFTER schema substitution, not before. The INSERT matcher keys on a
   // `schema.Table` reference whose schema is word characters; until the replacements above run,

@@ -30,11 +30,24 @@ export class RealtimeSurfaceStageModel {
   /** Picture-in-picture surfaces, newest first. */
   private pipOrder: readonly string[] = [];
   private surfaces: readonly MediaStageSurface[] = [];
+  private minimized: { Key: string; Surfaces: readonly MediaStageSurface[] } | null = null;
   private allowedPlacements: ReadonlyMap<string, readonly MediaStagePlacement[]> = new Map();
 
   /** The stage's surfaces. The array is replaced only when a surface or a placement changes, so it binds cheaply. */
   public get Surfaces(): readonly MediaStageSurface[] {
     return this.surfaces;
+  }
+
+  /** Hide just the preview. Keep the mounted surface, resolved layout and saved PiP rectangle intact. */
+  public WithMinimizedPip(key: string | null): readonly MediaStageSurface[] {
+    if (!key || this.placements.get(key) !== 'pip') return this.surfaces;
+    if (this.minimized?.Key !== key) {
+      this.minimized = {
+        Key: key,
+        Surfaces: this.surfaces.map(surface => surface.Key === key ? { ...surface, Placement: 'hidden' } : surface),
+      };
+    }
+    return this.minimized.Surfaces;
   }
 
   /** Where each registered channel's surface is placed, by key. Replaced only when a placement changes. */
@@ -142,6 +155,7 @@ export class RealtimeSurfaceStageModel {
     const surfaces = [...this.plugins.keys()].filter((key) => this.seen.has(key)).map((key) => this.surfaceFor(key));
     if (!sameSurfaces(surfaces, this.surfaces)) {
       this.surfaces = surfaces;
+      this.minimized = null;
     }
   }
 

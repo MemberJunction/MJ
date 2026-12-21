@@ -24,8 +24,8 @@
             "ID": "80bc1238-4604-456b-806d-88e0f63baeae"
           },
           "sync": {
-            "lastModified": "2026-07-22T13:40:36.722Z",
-            "checksum": "9adc9cf7dfb5e0e2c609a21c88ea04ff94732fe27536e49bcf3d9da8fe008a2d"
+            "lastModified": "2026-12-10T03:04:49.518Z",
+            "checksum": "9431cd4bf97f15d290ced293000ff86808af02823ac3a2e01853c592850f8a43"
           }
         }
       ],
@@ -182,8 +182,8 @@
       "ID": "574FD9D5-AB9E-4FA5-A36C-C25E7D3F63FC"
     },
     "sync": {
-      "lastModified": "2026-10-28T22:14:02.141Z",
-      "checksum": "455f76d86d1574aa4ae4e44045d6e71283035261295fa8323a8703d70f85d854"
+      "lastModified": "2026-12-10T03:04:49.448Z",
+      "checksum": "0be1a39df66addd99f4994c20c8cab638630082bf6e630e0466c1bd405f82c7a"
     }
   }
 ]

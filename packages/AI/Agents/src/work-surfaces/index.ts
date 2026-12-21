@@ -5,6 +5,7 @@ export * from './mail-and-calendar-surfaces';
 export * from './chat-surface-shared';
 export * from './slack-surface';
 export * from './teams-chat-surface';
+export * from './google-chat-surface';
 export * from './proactive-delegation-policy';
 export * from './proactive-delegation-store';
 export * from './proactive-sub-agent-runner';

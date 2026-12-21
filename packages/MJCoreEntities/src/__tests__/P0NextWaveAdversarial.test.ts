@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Metadata, RunView, UserInfo, type RunViewResult } from '@memberjunction/core';
+import { Metadata, RunView, type RunViewParameters, type RunViewParams, type RunViewResult, UserInfo } from '@memberjunction/core';
 import { ArtifactPermissionEngine } from '../custom/ArtifactPermissionDelegate';
 import {
     BuildArtifactPreviewSnapshot,
@@ -34,6 +34,32 @@ function makeUser(id: string, name = 'Test User'): UserInfo {
     u.Name = name;
     u.Email = `${id}@example.com`;
     return u;
+}
+
+function expandMockExtraFilter(
+    filter: RunViewParams['ExtraFilter'],
+    parameters?: RunViewParameters
+): string {
+    const raw = typeof filter === 'string' ? filter : '';
+    if (!raw || !parameters) {
+        return raw;
+    }
+    const formatScalar = (val: unknown): string => {
+        if (val === null || val === undefined) return 'NULL';
+        if (typeof val === 'number') return String(val);
+        if (typeof val === 'boolean') return val ? '1' : '0';
+        return `'${String(val).replace(/'/g, "''")}'`;
+    };
+    return raw.replace(/@([A-Za-z_][A-Za-z0-9_]*)\b/g, (full, name: string) => {
+        if (!Object.prototype.hasOwnProperty.call(parameters, name)) {
+            return full;
+        }
+        const val = parameters[name];
+        if (Array.isArray(val)) {
+            return val.map(formatScalar).join(',');
+        }
+        return formatScalar(val);
+    });
 }
 
 const UUID_OWNER = '10000000-0000-4000-8000-000000000010';
@@ -112,7 +138,7 @@ describe('P0 Next-Wave Adversarial Regression Suite (NW-2, P0-R5, P0-R6)', () =>
                 };
             }
             if (params.EntityName === 'MJ: Collections') {
-                const filterStr = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
+                const filterStr = expandMockExtraFilter(params.ExtraFilter, params.Parameters);
                 if (filterStr.includes(UUID_COLL)) {
                     return {
                         Success: true,
@@ -182,7 +208,7 @@ describe('P0 Next-Wave Adversarial Regression Suite (NW-2, P0-R5, P0-R6)', () =>
         const grantee = makeUser(UUID_GRANTEE, 'Grantee');
         const rv = new RunView();
         vi.spyOn(rv, 'RunView').mockImplementation(async (params) => {
-            const filterStr = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
+            const filterStr = expandMockExtraFilter(params.ExtraFilter, params.Parameters);
             if (params.EntityName === 'MJ: Artifacts') {
                 if (filterStr.includes(`DelegateEntityID='${UUID_ART_ENTITY}'`)) {
                     return {

@@ -19,6 +19,10 @@ import { ArtifactAgentRegionIndicatorComponent } from '../presence/artifact-agen
 import { ArtifactCommandPaletteComponent } from '../plugins/artifact-command-palette.component';
 import { DocumentCollaborationService } from '../../services/document-collaboration.service';
 import { DocumentImportExportService } from '../../services/document-import-export.service';
+import {
+  StubArtifactEmbedFrameComponent,
+  StubUniversalEmbedPickerComponent,
+} from '../artifact-embed-frame/embed-test-stubs';
 
 const ARTIFACT_ID = '11111111-1111-4111-8111-111111111111';
 const USER_ID = '33333333-3333-4333-8333-333333333333';
@@ -288,6 +292,8 @@ describe('MJEmbeddedDocPanelComponent DOM contract', () => {
         MJButtonDirective,
         StubMarkdownPreviewComponent,
         StubArtifactTypePluginViewerComponent,
+      StubArtifactEmbedFrameComponent,
+      StubUniversalEmbedPickerComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
         ArtifactAgentRegionIndicatorComponent,
@@ -393,6 +399,8 @@ describe('MJEmbeddedDocPanelComponent DOM contract', () => {
         MJButtonDirective,
         StubMarkdownPreviewComponent,
         StubArtifactTypePluginViewerComponent,
+      StubArtifactEmbedFrameComponent,
+      StubUniversalEmbedPickerComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
         ArtifactAgentRegionIndicatorComponent,

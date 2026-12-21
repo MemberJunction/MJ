@@ -17,10 +17,10 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { type EntityTransactionScope, IMetadataProvider, LogError, LogStatusEx, Metadata, RunInEntityTransaction, RunView, UserInfo } from '@memberjunction/core';
-import { BaseSingleton, EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { type EntityTransactionScope, IMetadataProvider, type IRunViewProvider, LogError, LogStatusEx, Metadata, RunInEntityTransaction, RunView, UserInfo } from '@memberjunction/core';
+import { BaseSingleton, EscapeSQLString, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import type { MJInteractionOfferEntity, MJInteractionEntity } from '@memberjunction/core-entities';
-import type { HandoffMode, HandoffOfferStatus, HandoffOfferView } from './handoff-types';
+import { ValidateHandoffContext, type HandoffContext, type HandoffMode, type HandoffOfferStatus, type HandoffOfferView } from './handoff-types';
 
 /** How long a person has to accept an offer before it expires. */
 export const HANDOFF_OFFER_TIMEOUT_MS = 45_000;
@@ -51,6 +51,8 @@ export interface HandoffOfferRecord {
     ResolvedAtMs?: number;
     InteractionID?: string;
     OfferedByAgentID?: string | null;
+    /** Optional structured handoff context supplied with the request. */
+    Context?: HandoffContext;
 }
 
 /** What it takes to create an offer. */
@@ -63,6 +65,7 @@ export interface CreateOfferInput {
     AgentName: string;
     InteractionID?: string;
     OfferedByAgentID?: string | null;
+    Context?: HandoffContext;
     ContextUser?: UserInfo;
     Provider?: IMetadataProvider;
 }
@@ -75,7 +78,7 @@ export const OFFER_UNAVAILABLE = 'This conversation offer is no longer available
 
 /** Converts a stored offer to what a console may see. */
 export function ToOfferView(offer: HandoffOfferRecord): HandoffOfferView {
-    return {
+    const view: HandoffOfferView = {
         OfferID: offer.OfferID,
         RoomName: offer.RoomName,
         Mode: offer.Mode,
@@ -87,6 +90,10 @@ export function ToOfferView(offer: HandoffOfferRecord): HandoffOfferView {
         ExpiresAt: new Date(offer.ExpiresAtMs).toISOString(),
         InteractionID: offer.InteractionID ?? null,
     };
+    if (offer.Context !== undefined) {
+        view.Context = ValidateHandoffContext(offer.Context);
+    }
+    return view;
 }
 
 export interface HandoffOfferRegistryDeps {
@@ -113,10 +120,37 @@ function asTransactionCapable(provider: IMetadataProvider | null | undefined): T
         : undefined;
 }
 
+/** Internal sentinel thrown inside `RunInEntityTransaction` when an offer Save() fails (e.g. unique index conflict) so PostgreSQL rolls back its savepoint cleanly instead of leaving an aborted transaction (`25P02`). */
+class OfferSaveConflictError extends Error {
+    constructor() {
+        super('Offer save conflicted with an existing accepted offer or concurrent modification');
+        this.name = 'OfferSaveConflictError';
+    }
+}
+
+/** What it takes to cache validated context alongside an offer for peer-instance DB reloads. */
+export interface RememberContextOptions {
+    /** Epoch ms when the offer expires (used to align side-map eviction with {@link HANDOFF_OFFER_RETENTION_MS}). */
+    ExpiresAtMs?: number;
+    /** Epoch ms when the offer reached a terminal state. */
+    ResolvedAtMs?: number;
+    /** Marks the offer as resolved at the registry's current clock time when `ResolvedAtMs` is omitted. */
+    MarkResolved?: boolean;
+}
+
+interface RememberedOfferContext {
+    Context: HandoffContext;
+    RememberedAtMs: number;
+    ExpiresAtMs?: number;
+    ResolvedAtMs?: number;
+}
+
 /** Holds handoff offers in `MJ: Interaction Offers` with in-memory caching and compare-and-set concurrency guards. */
 export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
     private deps: HandoffOfferRegistryDeps = {};
-    private readonly offers = new Map<string, HandoffOfferRecord>();
+    private readonly offers = new UUIDMap<HandoffOfferRecord>();
+    private readonly rememberedContexts = new UUIDMap<RememberedOfferContext>();
+    private readonly providerResolveQueues = new WeakMap<object, Promise<void>>();
     private now: () => number = Date.now;
     private sweepTimer?: ReturnType<typeof setInterval>;
 
@@ -172,9 +206,45 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
         this.now = now;
     }
 
-    /** Forgets every cached offer (tests, shutdown). */
+    /** Forgets every cached offer and remembered context (tests, shutdown). */
     public Clear(): void {
-        this.offers.clear();
+        this.offers.Clear();
+        this.rememberedContexts.Clear();
+    }
+
+    /**
+     * Stores validated {@link HandoffContext} in a case-insensitive side map keyed by offer ID so peer
+     * instances reading DB-backed offers (`Get`, `PendingForUser`, `ListForUser`, `ForRoom`, `ResolveForUser`)
+     * retain `Context` after receiving replicated offer updates.
+     */
+    public RememberContext(offerID: string, context: HandoffContext | undefined, options?: RememberContextOptions): void {
+        if (!offerID || !offerID.trim() || context === undefined) {
+            return;
+        }
+        const validated = ValidateHandoffContext(context);
+        if (!validated) {
+            return;
+        }
+        const now = this.now();
+        const existing = this.rememberedContexts.Get(offerID);
+        const resolvedAtMs = options?.ResolvedAtMs ?? (options?.MarkResolved ? now : existing?.ResolvedAtMs);
+        this.rememberedContexts.Set(offerID, {
+            Context: validated,
+            RememberedAtMs: now,
+            ExpiresAtMs: options?.ExpiresAtMs ?? existing?.ExpiresAtMs,
+            ResolvedAtMs: resolvedAtMs,
+        });
+    }
+
+    /** Marks a remembered context entry as resolved so it expires on the standard retention cutoff. */
+    public MarkContextResolved(offerID: string, resolvedAtMs?: number): void {
+        if (!offerID || !offerID.trim()) {
+            return;
+        }
+        const existing = this.rememberedContexts.Get(offerID);
+        if (existing) {
+            existing.ResolvedAtMs = resolvedAtMs ?? this.now();
+        }
     }
 
     /**
@@ -183,6 +253,7 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
      * @returns The new offer, or `undefined` when the person's pending-offer cap is reached.
      */
     public async Create(input: CreateOfferInput, timeoutMs: number = HANDOFF_OFFER_TIMEOUT_MS): Promise<HandoffOfferRecord | undefined> {
+        const validatedContext = ValidateHandoffContext(input.Context);
         await this.sweep(input.ContextUser, input.Provider);
         const pending = await this.PendingForUser(input.TargetUserID, input.ContextUser, input.Provider);
         if (pending.length >= MAX_PENDING_OFFERS_PER_USER) {
@@ -237,8 +308,11 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
                     entity.ExpiresAt = new Date(expiresAt);
                     const saved = await entity.Save();
                     if (saved) {
-                        const record = this.entityToRecord(entity, input.AgentName);
-                        this.offers.set(record.OfferID, record);
+                        if (validatedContext !== undefined) {
+                            this.RememberContext(entity.ID, validatedContext, { ExpiresAtMs: expiresAt });
+                        }
+                        const record = this.entityToRecord(entity, input.AgentName, validatedContext);
+                        this.offers.Set(record.OfferID, record);
                         return record;
                     }
                     LogError(`[HandoffOfferRegistry] Failed to save offer entity: ${entity.LatestResult?.CompleteMessage ?? 'unknown'}`);
@@ -262,8 +336,12 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
             ExpiresAtMs: expiresAt,
             InteractionID: input.InteractionID,
             OfferedByAgentID: input.OfferedByAgentID ?? null,
+            ...(validatedContext !== undefined ? { Context: validatedContext } : {}),
         };
-        this.offers.set(offer.OfferID, offer);
+        if (validatedContext !== undefined) {
+            this.RememberContext(offer.OfferID, validatedContext, { ExpiresAtMs: expiresAt });
+        }
+        this.offers.Set(offer.OfferID, offer);
         return offer;
     }
 
@@ -282,13 +360,14 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
                         entity.Status = 'Expired';
                         entity.RespondedAt = new Date(now);
                         await entity.Save();
+                        this.MarkContextResolved(entity.ID, now);
                         const record = this.entityToRecord(entity);
-                        this.offers.set(record.OfferID, record);
+                        this.offers.Set(record.OfferID, record);
                         this.notifyPublisher(record);
                         return record;
                     }
                     const record = this.entityToRecord(entity);
-                    this.offers.set(record.OfferID, record);
+                    this.offers.Set(record.OfferID, record);
                     return record;
                 }
             } catch (err) {
@@ -296,7 +375,7 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
             }
         }
 
-        const cached = this.offers.get(offerID);
+        const cached = this.offers.Get(offerID);
         if (cached && cached.Status === 'Pending' && cached.ExpiresAtMs <= now) {
             this.finish(cached, 'Expired');
             this.notifyPublisher(cached);
@@ -332,12 +411,13 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
                             entity.Status = 'Expired';
                             entity.RespondedAt = new Date(now);
                             await entity.Save();
+                            this.MarkContextResolved(entity.ID, now);
                             const rec = this.entityToRecord(entity);
-                            this.offers.set(rec.OfferID, rec);
+                            this.offers.Set(rec.OfferID, rec);
                             this.notifyPublisher(rec);
                         } else {
                             const rec = this.entityToRecord(entity);
-                            this.offers.set(rec.OfferID, rec);
+                            this.offers.Set(rec.OfferID, rec);
                             records.push(rec);
                         }
                     }
@@ -349,7 +429,7 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
         }
 
         // In-memory fallback
-        return [...this.offers.values()]
+        return [...this.offers.Values()]
             .filter((o) => o.Status === 'Pending' && o.ExpiresAtMs > now && UUIDsEqual(o.TargetUserID, userID))
             .sort((a, b) => a.ExpiresAtMs - b.ExpiresAtMs);
     }
@@ -379,7 +459,7 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
                 if (result.Success && result.Results) {
                     const records = result.Results.map((e) => {
                         const rec = this.entityToRecord(e);
-                        this.offers.set(rec.OfferID, rec);
+                        this.offers.Set(rec.OfferID, rec);
                         return rec;
                     });
                     return records.sort((a, b) => b.CreatedAtMs - a.CreatedAtMs);
@@ -390,7 +470,7 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
         }
 
         // In-memory fallback
-        return [...this.offers.values()]
+        return [...this.offers.Values()]
             .filter((o) => UUIDsEqual(o.TargetUserID, userID))
             .sort((a, b) => b.CreatedAtMs - a.CreatedAtMs);
     }
@@ -424,7 +504,7 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
         }
 
         // In-memory fallback
-        return [...this.offers.values()].filter((o) => o.RoomName.trim().toLowerCase() === key);
+        return [...this.offers.Values()].filter((o) => o.RoomName.trim().toLowerCase() === key);
     }
 
     /**
@@ -434,6 +514,32 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
      * Compares and sets atomically in a transaction on `Status = 'Pending'` so concurrent requests across
      * multiple instances cannot both succeed.
      */
+    /**
+     * Serializes `ResolveForUser` transactions that share the exact same provider instance so two
+     * concurrent calls on one single-connection provider do not interleave non-LIFO savepoints (on
+     * PostgreSQL, a unique-index violation on the second call would abort the shared transaction and
+     * roll back the winner too). Calls on distinct per-request providers run concurrently against
+     * the database and rely on `UX_InteractionOffer_OneAccepted`.
+     */
+    private async withProviderResolveLock<T>(provider: object, fn: () => Promise<T>): Promise<T> {
+        const previous = this.providerResolveQueues.get(provider) ?? Promise.resolve();
+        let release!: () => void;
+        const next = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const tail = previous.then(() => next);
+        this.providerResolveQueues.set(provider, tail);
+        await previous;
+        try {
+            return await fn();
+        } finally {
+            release();
+            if (this.providerResolveQueues.get(provider) === tail) {
+                this.providerResolveQueues.delete(provider);
+            }
+        }
+    }
+
     public async ResolveForUser(
         offerID: string,
         userID: string,
@@ -444,48 +550,55 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
         const p = this.getProvider(provider);
         if (p && typeof p.GetEntityObject === 'function') {
             const user = this.resolveUser(contextUser);
-            try {
-                return await RunInEntityTransaction(asTransactionCapable(p), async () => {
-                    const entity = await p.GetEntityObject<MJInteractionOfferEntity>('MJ: Interaction Offers', user);
-                    const loaded = await entity.Load(offerID);
-                    if (!loaded) {
-                        return { Ok: false, Reason: OFFER_UNAVAILABLE };
-                    }
-                    if (!UUIDsEqual(entity.TargetUserID, userID)) {
-                        return { Ok: false, Reason: OFFER_UNAVAILABLE };
-                    }
-                    const now = this.now();
-                    const expiresAtMs = entity.ExpiresAt ? new Date(entity.ExpiresAt).getTime() : 0;
-                    if (entity.Status !== 'Pending' || expiresAtMs <= now) {
-                        if (entity.Status === 'Pending' && expiresAtMs <= now) {
-                            entity.Status = 'Expired';
-                            entity.RespondedAt = new Date(now);
-                            await entity.Save();
-                            const rec = this.entityToRecord(entity);
-                            this.offers.set(rec.OfferID, rec);
-                            this.notifyPublisher(rec);
+            return await this.withProviderResolveLock(p, async () => {
+                try {
+                    return await RunInEntityTransaction(asTransactionCapable(p), async () => {
+                        const entity = await p.GetEntityObject<MJInteractionOfferEntity>('MJ: Interaction Offers', user);
+                        const loaded = await entity.Load(offerID);
+                        if (!loaded) {
+                            return { Ok: false, Reason: OFFER_UNAVAILABLE };
                         }
+                        if (!UUIDsEqual(entity.TargetUserID, userID)) {
+                            return { Ok: false, Reason: OFFER_UNAVAILABLE };
+                        }
+                        const now = this.now();
+                        const expiresAtMs = entity.ExpiresAt ? new Date(entity.ExpiresAt).getTime() : 0;
+                        if (entity.Status !== 'Pending' || expiresAtMs <= now) {
+                            if (entity.Status === 'Pending' && expiresAtMs <= now) {
+                                entity.Status = 'Expired';
+                                entity.RespondedAt = new Date(now);
+                                await entity.Save();
+                                this.MarkContextResolved(entity.ID, now);
+                                const rec = this.entityToRecord(entity);
+                                this.offers.Set(rec.OfferID, rec);
+                                this.notifyPublisher(rec);
+                            }
+                            return { Ok: false, Reason: OFFER_UNAVAILABLE };
+                        }
+                        entity.Status = status;
+                        entity.RespondedAt = new Date(now);
+                        const saved = await entity.Save();
+                        if (!saved) {
+                            throw new OfferSaveConflictError();
+                        }
+                        this.MarkContextResolved(entity.ID, now);
+                        const record = this.entityToRecord(entity);
+                        this.offers.Set(record.OfferID, record);
+                        this.notifyPublisher(record);
+                        return { Ok: true, Offer: record };
+                    });
+                } catch (err) {
+                    if (err instanceof OfferSaveConflictError) {
                         return { Ok: false, Reason: OFFER_UNAVAILABLE };
                     }
-                    entity.Status = status;
-                    entity.RespondedAt = new Date(now);
-                    const saved = await entity.Save();
-                    if (!saved) {
-                        return { Ok: false, Reason: OFFER_UNAVAILABLE };
-                    }
-                    const record = this.entityToRecord(entity);
-                    this.offers.set(record.OfferID, record);
-                    this.notifyPublisher(record);
-                    return { Ok: true, Offer: record };
-                });
-            } catch (err) {
-                LogError(`[HandoffOfferRegistry] ResolveForUser transaction failed: ${err instanceof Error ? err.message : String(err)}`);
-                return { Ok: false, Reason: OFFER_UNAVAILABLE };
-            }
+                    LogError(`[HandoffOfferRegistry] ResolveForUser transaction failed: ${err instanceof Error ? err.message : String(err)}`);
+                    return { Ok: false, Reason: OFFER_UNAVAILABLE };
+                }
+            });
         }
 
         // In-memory fallback
-        const offer = this.offers.get(offerID);
+        const offer = this.offers.Get(offerID);
         if (!offer || !UUIDsEqual(offer.TargetUserID, userID)) {
             return { Ok: false, Reason: OFFER_UNAVAILABLE };
         }
@@ -518,14 +631,16 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
                     if (!loaded || entity.Status !== 'Pending') {
                         return undefined;
                     }
+                    const now = this.now();
                     entity.Status = status;
-                    entity.RespondedAt = new Date(this.now());
+                    entity.RespondedAt = new Date(now);
                     const saved = await entity.Save();
                     if (!saved) {
                         return undefined;
                     }
+                    this.MarkContextResolved(entity.ID, now);
                     const record = this.entityToRecord(entity);
-                    this.offers.set(record.OfferID, record);
+                    this.offers.Set(record.OfferID, record);
                     this.notifyPublisher(record);
                     return record;
                 });
@@ -536,7 +651,7 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
         }
 
         // In-memory fallback
-        const offer = this.offers.get(offerID);
+        const offer = this.offers.Get(offerID);
         if (!offer || offer.Status !== 'Pending') {
             return undefined;
         }
@@ -579,8 +694,9 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
                         entity.RespondedAt = new Date(now);
                         const saved = await entity.Save();
                         if (saved) {
+                            this.MarkContextResolved(entity.ID, now);
                             const record = this.entityToRecord(entity);
-                            this.offers.set(record.OfferID, record);
+                            this.offers.Set(record.OfferID, record);
                             this.notifyPublisher(record);
                             swept++;
                         }
@@ -599,18 +715,37 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
                 swept++;
             }
             if (offer.ResolvedAtMs !== undefined && offer.ResolvedAtMs < cutoff) {
-                this.offers.delete(id);
+                this.offers.Delete(id);
+                this.rememberedContexts.Delete(id);
+            }
+        }
+        for (const [id, entry] of this.rememberedContexts) {
+            const effectiveResolvedAt =
+                entry.ResolvedAtMs ??
+                (entry.ExpiresAtMs !== undefined && entry.ExpiresAtMs <= now ? entry.ExpiresAtMs : undefined);
+            if (effectiveResolvedAt !== undefined) {
+                if (effectiveResolvedAt < cutoff) {
+                    this.rememberedContexts.Delete(id);
+                }
+            } else if (entry.ExpiresAtMs === undefined && entry.RememberedAtMs < cutoff) {
+                this.rememberedContexts.Delete(id);
             }
         }
         return swept;
     }
 
     private finish(offer: HandoffOfferRecord, status: HandoffOfferStatus): void {
+        const now = this.now();
         offer.Status = status;
-        offer.ResolvedAtMs = this.now();
+        offer.ResolvedAtMs = now;
+        this.MarkContextResolved(offer.OfferID, now);
     }
 
-    private entityToRecord(entity: MJInteractionOfferEntity, agentNameFallback?: string): HandoffOfferRecord {
+    private entityToRecord(
+        entity: MJInteractionOfferEntity,
+        agentNameFallback?: string,
+        contextOverride?: HandoffContext,
+    ): HandoffOfferRecord {
         const createdAtMs = entity.OfferedAt
             ? new Date(entity.OfferedAt).getTime()
             : entity.__mj_CreatedAt
@@ -620,6 +755,11 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
         const resolvedAtMs = entity.RespondedAt ? new Date(entity.RespondedAt).getTime() : undefined;
         const mode = (entity.Mode?.toLowerCase() === 'warm' ? 'warm' : 'blind') as HandoffMode;
         const agentName = entity.OfferedByAgent || agentNameFallback || 'AI Agent';
+        const remembered = this.rememberedContexts.Get(entity.ID);
+        if (remembered && resolvedAtMs !== undefined && remembered.ResolvedAtMs === undefined) {
+            remembered.ResolvedAtMs = resolvedAtMs;
+        }
+        const context = contextOverride ?? remembered?.Context ?? this.offers.Get(entity.ID)?.Context;
         return {
             OfferID: entity.ID,
             InteractionID: entity.InteractionID,
@@ -634,6 +774,7 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
             CreatedAtMs: createdAtMs,
             ExpiresAtMs: expiresAtMs,
             ResolvedAtMs: resolvedAtMs,
+            ...(context !== undefined ? { Context: context } : {}),
         };
     }
 
@@ -672,7 +813,7 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
     }
 
     private getRunView(provider: IMetadataProvider): RunView {
-        if (typeof (provider as { RunView?: unknown }).RunView === 'function') {
+        if (typeof (provider as Partial<IRunViewProvider>).RunView === 'function') {
             return RunView.FromMetadataProvider(provider);
         }
         return new RunView();

@@ -334,7 +334,7 @@ export class RunCodeGenBase {
         // exempt (member of mj_rls_bypass or PG BYPASSRLS).
         const rlsPlatform: 'sqlserver' | 'postgresql' = DbPlatform() === 'postgresql' ? 'postgresql' : 'sqlserver';
         const rlsEnabling =
-          (configInfo.rlsEnforcement?.mode ?? 'off') !== 'off' ||
+          (configInfo.rlsEnforcement?.mode ?? 'sensitive') !== 'off' ||
           Object.values(configInfo.rlsEnforcement?.entityOverrides ?? {}).some((v) => v === 'on');
         const rlsBypassCheck = await CheckDBLoginRLSExemption(
           conn,
@@ -436,7 +436,7 @@ export class RunCodeGenBase {
             // Row-level security deterministic filter classification + rollout-gated DDL emission/execution.
             // Runs AFTER manageSQLScriptsAndExecution (so generated base views exist and are not overwritten)
             // and BEFORE SyncEntityIndexes (so newly created RLS indexes are recorded in the same pass).
-            // Ships mode='off' by default so zero RLS DDL is generated or applied until opted in.
+            // Defaults to mode='sensitive' (67 core sensitive entities); explicit opt-out uses `mode: 'off'` + `mj rls reconcile --mode off`.
             const rlsResult = await reporter.phase('reconcileRLSEnforcement', () =>
               ReconcileRLSEnforcement(provider, currentUser, configInfo.rlsEnforcement, sqlOutputDir, conn, {
                 AllowDropPolicies: false,

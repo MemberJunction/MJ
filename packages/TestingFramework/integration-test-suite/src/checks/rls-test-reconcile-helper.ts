@@ -96,87 +96,6 @@ export async function SetupProductionSensitiveRLSForTest(
         }
     );
 
-    Assert(
-        applyResult.Success && applyResult.FailedApplyEntities.length === 0,
-        `${suiteTag}: production ReconcileRLSEnforcement(mode='sensitive') failed: ` +
-        `failed=[${applyResult.FailedApplyEntities.join(', ')}], warnings=[${applyResult.Warnings.join('; ')}]`
-    );
-
-    if (options?.VerifyWarmSkipAndDropRefusal) {
-        // 1. Warm second pass MUST skip every unchanged sensitive entity (hash match + zero integrity violations)
-        const warmResult = await ReconcileRLSEnforcement(
-            adminProvider,
-            sysUser,
-            {
-                mode: 'sensitive',
-                allowBootstrapEntities: false,
-                bypassRoleName,
-                classifyFilters: false,
-            },
-            null,
-            conn,
-            {
-                AllowDropPolicies: false,
-                SkipExemptionCheck: skipExemptionCheck,
-            }
-        );
-        Assert(
-            warmResult.Success &&
-            warmResult.FailedApplyEntities.length === 0 &&
-            warmResult.PoliciesApplied.length === 0 &&
-            warmResult.PoliciesSkippedUnchanged.length >= SENSITIVE_RLS_ENTITY_NAMES.size,
-            `${suiteTag}: warm ReconcileRLSEnforcement did not cleanly hash-skip unchanged policies ` +
-            `(applied=${warmResult.PoliciesApplied.length}, skipped=${warmResult.PoliciesSkippedUnchanged.length}, failed=${warmResult.FailedApplyEntities.length})`
-        );
-
-        // 2. Drop-refusal check: mode='off' with AllowDropPolicies=false MUST refuse and drop 0 policies
-        const refusedDrop = await ReconcileRLSEnforcement(
-            adminProvider,
-            sysUser,
-            {
-                mode: 'off',
-                allowBootstrapEntities: false,
-                bypassRoleName,
-                classifyFilters: false,
-            },
-            null,
-            conn,
-            {
-                AllowDropPolicies: false,
-                SkipExemptionCheck: skipExemptionCheck,
-            }
-        );
-        Assert(
-            !refusedDrop.Success && refusedDrop.PoliciesDropped.length === 0,
-            `${suiteTag}: ReconcileRLSEnforcement(mode='off', AllowDropPolicies=false) failed to refuse drop ` +
-            `(success=${refusedDrop.Success}, dropped=${refusedDrop.PoliciesDropped.length})`
-        );
-    }
-
-    const reapplyAll = async (): Promise<RLSEnforcementReconciliationResult> => {
-        const res = await ReconcileRLSEnforcement(
-            adminProvider,
-            sysUser,
-            {
-                mode: 'sensitive',
-                allowBootstrapEntities: false,
-                bypassRoleName,
-                classifyFilters: false,
-            },
-            null,
-            conn,
-            {
-                AllowDropPolicies: false,
-                SkipExemptionCheck: skipExemptionCheck,
-            }
-        );
-        Assert(
-            res.Success && res.FailedApplyEntities.length === 0,
-            `${suiteTag}: ReconcileRLSEnforcement reapply failed: failed=[${res.FailedApplyEntities.join(', ')}]`
-        );
-        return res;
-    };
-
     const restore = async (): Promise<void> => {
         // Compute exact per-entity overrides so any entity that ALREADY had live policies before
         // this test stays 'on' (and is reconciled cleanly back to production metadata), while ONLY
@@ -217,6 +136,93 @@ export async function SetupProductionSensitiveRLSForTest(
                 `failed=[${restoreRes.FailedApplyEntities.join(', ')}], warnings=[${restoreRes.Warnings.join('; ')}]`
             );
         }
+    };
+
+    try {
+        Assert(
+            applyResult.Success && applyResult.FailedApplyEntities.length === 0,
+            `${suiteTag}: production ReconcileRLSEnforcement(mode='sensitive') failed: ` +
+            `failed=[${applyResult.FailedApplyEntities.join(', ')}], warnings=[${applyResult.Warnings.join('; ')}]`
+        );
+
+        if (options?.VerifyWarmSkipAndDropRefusal) {
+            // 1. Warm second pass MUST skip every unchanged sensitive entity (hash match + zero integrity violations)
+            const warmResult = await ReconcileRLSEnforcement(
+                adminProvider,
+                sysUser,
+                {
+                    mode: 'sensitive',
+                    allowBootstrapEntities: false,
+                    bypassRoleName,
+                    classifyFilters: false,
+                },
+                null,
+                conn,
+                {
+                    AllowDropPolicies: false,
+                    SkipExemptionCheck: skipExemptionCheck,
+                }
+            );
+            Assert(
+                warmResult.Success &&
+                warmResult.FailedApplyEntities.length === 0 &&
+                warmResult.PoliciesApplied.length === 0 &&
+                warmResult.PoliciesSkippedUnchanged.length >= SENSITIVE_RLS_ENTITY_NAMES.size,
+                `${suiteTag}: warm ReconcileRLSEnforcement did not cleanly hash-skip unchanged policies ` +
+                `(applied=${warmResult.PoliciesApplied.length}, skipped=${warmResult.PoliciesSkippedUnchanged.length}, failed=${warmResult.FailedApplyEntities.length})`
+            );
+
+            // 2. Drop-refusal check: mode='off' with AllowDropPolicies=false MUST refuse and drop 0 policies
+            const refusedDrop = await ReconcileRLSEnforcement(
+                adminProvider,
+                sysUser,
+                {
+                    mode: 'off',
+                    allowBootstrapEntities: false,
+                    bypassRoleName,
+                    classifyFilters: false,
+                },
+                null,
+                conn,
+                {
+                    AllowDropPolicies: false,
+                    SkipExemptionCheck: skipExemptionCheck,
+                }
+            );
+            Assert(
+                !refusedDrop.Success && refusedDrop.PoliciesDropped.length === 0,
+                `${suiteTag}: ReconcileRLSEnforcement(mode='off', AllowDropPolicies=false) failed to refuse drop ` +
+                `(success=${refusedDrop.Success}, dropped=${refusedDrop.PoliciesDropped.length})`
+            );
+        }
+    } catch (err) {
+        // Restore pre-existing RLS state so a verification assertion failure never leaves live policies behind.
+        await restore().catch(() => undefined);
+        throw err;
+    }
+
+    const reapplyAll = async (): Promise<RLSEnforcementReconciliationResult> => {
+        const res = await ReconcileRLSEnforcement(
+            adminProvider,
+            sysUser,
+            {
+                mode: 'sensitive',
+                allowBootstrapEntities: false,
+                bypassRoleName,
+                classifyFilters: false,
+            },
+            null,
+            conn,
+            {
+                AllowDropPolicies: false,
+                SkipExemptionCheck: skipExemptionCheck,
+            }
+        );
+        Assert(
+            res.Success && res.FailedApplyEntities.length === 0,
+            `${suiteTag}: ReconcileRLSEnforcement reapply failed: failed=[${res.FailedApplyEntities.join(', ')}]`
+        );
+        return res;
     };
 
     return {

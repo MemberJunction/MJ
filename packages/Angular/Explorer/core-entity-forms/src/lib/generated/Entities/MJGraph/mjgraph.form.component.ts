@@ -18,6 +18,7 @@ export class MJGraphFormComponent extends BaseFormComponent {
         this.initSections([
             { sectionKey: 'graphOverview', sectionName: 'Graph Overview', isExpanded: true },
             { sectionKey: 'configurationAndPolicies', sectionName: 'Configuration and Policies', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJGraphConcepts', sectionName: 'Graph Concepts', isExpanded: false },
             { sectionKey: 'mJGraphEdges', sectionName: 'Graph Edges', isExpanded: false },
@@ -31,7 +32,8 @@ export class MJGraphFormComponent extends BaseFormComponent {
             { sectionKey: 'mJGraphMetricTriggers', sectionName: 'Graph Metric Triggers', isExpanded: false },
             { sectionKey: 'mJGraphScorecardRuns', sectionName: 'Graph Scorecard Runs', isExpanded: false },
             { sectionKey: 'mJGraphMetricTriggerEvents', sectionName: 'Graph Metric Trigger Events', isExpanded: false },
-            { sectionKey: 'mJGraphExtractionEvaluationRuns', sectionName: 'Graph Extraction Evaluation Runs', isExpanded: false }
+            { sectionKey: 'mJGraphExtractionEvaluationRuns', sectionName: 'Graph Extraction Evaluation Runs', isExpanded: false },
+            { sectionKey: 'mJGraphContradictionSweepVerdicts', sectionName: 'Graph Contradiction Sweep Verdicts', isExpanded: false }
         ]);
     }
 }

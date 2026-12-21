@@ -21,6 +21,7 @@ export class MJNotetakerSessionFormComponent extends BaseFormComponent {
             { sectionKey: 'captureAndContent', sectionName: 'Capture and Content', isExpanded: true },
             { sectionKey: 'disclosureAndCompliance', sectionName: 'Disclosure and Compliance', isExpanded: true },
             { sectionKey: 'retentionAndLifecycle', sectionName: 'Retention and Lifecycle', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJNotetakerNotes', sectionName: 'Notetaker Notes', isExpanded: false },
             { sectionKey: 'mJNotetakerRecordingShards', sectionName: 'Notetaker Recording Shards', isExpanded: false },

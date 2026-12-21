@@ -7,6 +7,10 @@
   left: 14px;
   top: 14px;
   z-index: 10;
+  /* Reserved space: the toolbar never reaches into the bottom-left band that the page strip
+     (bottom 14px + ~34px chip row) occupies. The board wrap is the containing block, so the
+     percentage resolves against the visible board height at every desktop / Studio Board size. */
+  max-height: calc(100% - 14px - var(--wb-page-strip-clearance, 76px));
 }
 
 .board-toolbar {
@@ -17,7 +21,7 @@
   background: var(--mj-bg-surface-card);
   border: 1px solid var(--mj-border-default);
   border-radius: var(--mj-radius-lg, 12px);
-  box-shadow: var(--mj-shadow-xl, 0 20px 25px -5px rgba(0, 0, 0, 0.3));
+  box-shadow: var(--mj-shadow-xl, 0 20px 25px -5px color-mix(in srgb, black 30%, transparent));
 }
 
 .tool {
@@ -41,7 +45,7 @@
 }
 .tool.active {
   background: var(--mj-brand-primary);
-  color: var(--mj-text-inverse, #fff);
+  color: var(--mj-text-inverse);
   box-shadow: var(--mj-shadow-brand, 0 4px 14px color-mix(in srgb, var(--mj-brand-primary) 35%, transparent));
 }
 .tool:disabled {
@@ -81,7 +85,7 @@
   background: var(--mj-bg-surface-card);
   border: 1px solid var(--mj-border-default);
   border-radius: var(--mj-radius-full, 9999px);
-  box-shadow: var(--mj-shadow-xl, 0 20px 25px -5px rgba(0, 0, 0, 0.3));
+  box-shadow: var(--mj-shadow-xl, 0 20px 25px -5px color-mix(in srgb, black 30%, transparent));
   white-space: nowrap;
   cursor: default;
 }
@@ -106,7 +110,7 @@
   border: 2px solid transparent;
 }
 .pen-c.sel {
-  border-color: var(--mj-text-inverse, #fff);
+  border-color: var(--mj-text-inverse);
   box-shadow: 0 0 0 2px var(--mj-brand-primary);
 }
 
@@ -229,4 +233,25 @@
   gap: 9px;
   padding-left: 9px;
   border-left: 1px solid var(--mj-border-default);
+}
+
+/* ---------- short boards: fold the column so it never collides with the page strip ----------
+   The board wrap is a size container (wb-board, see whiteboard-host.component.css). When it is too
+   short for the single column to clear the page-strip band, the tools re-flow into 2 (then 3)
+   columns instead of scrolling — scrolling would clip the tool flyouts. */
+@container wb-board (max-height: 600px) {
+  .board-toolbar {
+    display: grid;
+    grid-template-columns: repeat(2, 36px);
+    gap: 2px;
+  }
+  .tool-sep {
+    grid-column: 1 / -1;
+    justify-self: center;
+  }
+}
+@container wb-board (max-height: 400px) {
+  .board-toolbar {
+    grid-template-columns: repeat(3, 36px);
+  }
 }

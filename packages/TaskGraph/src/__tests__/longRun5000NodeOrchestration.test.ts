@@ -11,8 +11,20 @@
  *    (`CompletedNodeIDs`), followed by human approval/extension and a fresh `TaskGraphDispatcher`
  *    completing ONLY the remaining 2,500 pending nodes with zero replay of completed nodes.
  */
+import { GetCurrentTaskGraphActionContext } from '../action-context';
+import { UUIDsEqual } from '@memberjunction/global';
+import { AIEngine } from '@memberjunction/aiengine';
+import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
+import { ComputeFlowDefinitionSha256, RegisterFlowDefinitionResolver } from '@memberjunction/ai-agents';
+import type { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+
+// Action authorization has its own tests; here every action is runnable.
+vi.mock('@memberjunction/actions-base', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@memberjunction/actions-base')>()),
+    CheckActionRunAuthorization: async () => null,
+}));
 import {
     CODE_FALLBACK_LIMITS,
     LimitsConfigResolver,
@@ -86,6 +98,8 @@ const AGENT_ID = '40000000-0000-4000-8000-000000000001';
 const SUBMIT_RUN_ID = '50000000-0000-4000-8000-000000000001';
 
 interface StoredTaskRow {
+    CorrelationKey?: string | null;
+    NextAttemptAt?: Date | null;
     ID: string;
     ParentID: string | null;
     TypeID: string;
@@ -316,6 +330,10 @@ class InMemoryTaskGraphDatabase {
                 }
             },
             LatestResult: { CompleteMessage: '' },
+            get CorrelationKey() { return backing.CorrelationKey; },
+            set CorrelationKey(value: string | null) { backing.CorrelationKey = value; },
+            get NextAttemptAt() { return backing.NextAttemptAt; },
+            set NextAttemptAt(value: Date | null) { backing.NextAttemptAt = value; },
             NewRecord: () => true,
             Load: async (id: string) => {
                 const found = store.getTask(id);
@@ -520,6 +538,12 @@ class InMemoryTaskGraphDatabase {
             },
             ExecuteSQL: async (sql: string, values?: SqlValue[], _opts?: ExecuteSQLOptions) => {
                 const args = Array.isArray(values) ? values : [];
+                if (sql.includes('spTaskGraphCancelTask')) {
+                    const row = store.getTask(String(args[0]));
+                    if (!row || TERMINAL_STATUSES.has(row.Status)) return [{ AffectedRows: 0 }];
+                    row.Status = 'Cancelled';
+                    return [{ AffectedRows: 1 }];
+                }
                 if (sql.includes('spTaskGraphClaimTask')) {
                     const [taskId, claimedBy, ttlSec] = args as [string, string, number];
                     const row = store.getTask(taskId);
@@ -672,7 +696,18 @@ class InMemoryTaskGraphDatabase {
         if (params.EntityName === 'MJ: Actions') {
             return { Success: true, Results: [{ ID: ACTION_ID, Name: 'ExecuteStep', Status: 'Active' }] };
         }
+        if (params.EntityName === 'MJ: AI Agents') {
+            return { Success: true, Results: childAgents };
+        }
         if (params.EntityName === 'MJ: Tasks') {
+            if (filter.startsWith('ID IN (')) {
+                return { Success: true, Results: [...this.Tasks.values()].filter((r) => filter.includes(r.ID)).map((r) => this.wrapTaskEntity(r)) };
+            }
+            if (filter.includes('CorrelationKey LIKE')) {
+                return { Success: true, Results: [...this.Tasks.values()].filter((r) =>
+                    r.CorrelationKey && filter.includes(r.CorrelationKey.slice(0, r.CorrelationKey.lastIndexOf(':'))),
+                ) };
+            }
             if (filter.includes('ParentID IS NOT NULL') && filter.includes("Status IN ('Pending','In Progress')")) {
                 const seen = new Set<string>();
                 const rows: Array<{ ParentID: string }> = [];
@@ -1118,4 +1153,111 @@ describe('CR-19: 5,000-node workflow acceptance through real TaskGraphService an
             spyFromProvider.mockRestore();
         }
     }, 120_000);
+});
+
+const childAgents = ['Batch', 'Unit'].map((Name) => ({
+    ID: randomUUID(), Name, Type: 'Flow', Status: 'Active',
+} as MJAIAgentEntityExtended));
+
+describe('Durable released child flows', () => {
+    it.each([false, true])('dispatches While → parallel ForEach → child graph with one worker and cleanup (cancel=%s)', async (cancel) => {
+        capturedLogErrors.length = 0;
+        const db = new InMemoryTaskGraphDatabase();
+        const provider = db.CreateProvider();
+        const leaf: TaskGraphSpec = {
+            workflowName: 'Unit',
+            tasks: [
+                { tempId: 'a-final', name: 'Final', description: '', kind: 'Action', dependsOn: ['work'], configuration: { actionName: 'ExecuteStep' } },
+                { tempId: 'work', name: 'Work', description: '', kind: 'Action', dependsOn: [], configuration: { actionName: 'ExecuteStep' } },
+            ],
+        };
+        const step = (index: number, spec: TaskGraphSpec) => ({
+            name: childAgents[index].Name, message: '',
+            subGraph: { flowAgentId: childAgents[index].ID, definitionSha256: ComputeFlowDefinitionSha256(spec) },
+        });
+        const batch: TaskGraphSpec = {
+            workflowName: 'Batch',
+            tasks: [{ tempId: 'each', name: 'Each', description: '', kind: 'ForEach', dependsOn: [],
+                configuration: { collectionPath: 'static:[1,2]', itemVariable: 'item', executionMode: 'parallel',
+                    maxConcurrency: 2, subAgent: step(1, leaf) } }],
+        };
+        const root: TaskGraphSpec = {
+            workflowName: 'Root', continuation: 'none', workflowBudget: { MaxCostUsd: 20 },
+            tasks: [{ tempId: 'loop', name: 'Loop', description: '', kind: 'While', dependsOn: [], inputPayload: { launchId: 'release-job' },
+                configuration: { condition: 'true', maxIterations: 1, subAgent: step(0, batch) } }],
+            finallyTasks: [{ tempId: 'cleanup', name: 'Cleanup', description: '', kind: 'Action', dependsOn: [],
+                configuration: { actionName: 'ExecuteStep' } }],
+        };
+        const rootID = randomUUID();
+        root.templateRef = { releaseId: randomUUID(), flowAgentId: AGENT_ID, specSha256: ComputeFlowDefinitionSha256(root) };
+        const remove = RegisterFlowDefinitionResolver(async (ref) => UUIDsEqual(ref.flowAgentId, childAgents[0].ID) ? batch : leaf);
+        vi.spyOn(AIEngine.Instance, 'Agents', 'get').mockReturnValue(childAgents);
+        vi.spyOn(AIEngine.Instance, 'CanUserRunAgent').mockResolvedValue(true);
+        vi.spyOn(AIAgentPermissionHelper, 'FilterRunnableAgents').mockResolvedValue(childAgents);
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue(provider as Partial<RunView> as RunView);
+        const executed: string[] = [];
+        const inputs: object[] = [];
+        const makeWorker = (withActions: boolean) => new TaskGraphDispatcher(
+            { CreateProvider: async () => provider }, { RunAgentForTask: vi.fn() }, TEST_USER,
+            { InstanceID: 'child-worker', MaxConcurrentTasks: 1, PollIntervalSeconds: 0.01 },
+            undefined, undefined, withActions ? { RunActionForTask: async (ctx) => {
+                const current = GetCurrentTaskGraphActionContext();
+                expect(current?.TaskID).toBe(ctx.TaskID);
+                expect(current?.Provider).toBe(provider);
+                inputs.push(ctx.InputPayload as object);
+                executed.push(db.Tasks.get(ctx.TaskID.toLowerCase())!.Name);
+                return { Success: true, Output: { stage: executed.at(-1) }, CostUsd: 1 };
+            } } : undefined,
+        );
+        let dispatcher = makeWorker(!cancel);
+        try {
+            await dispatcher.Start();
+            const result = await new TaskGraphService().Submit(root, {
+                Provider: provider, ContextUser: TEST_USER, EnvironmentID: randomUUID(), AgentID: AGENT_ID, RootTaskID: rootID,
+            });
+            expect(result.ErrorMessage).toBeUndefined();
+            expect(result.ParentTaskID).toBe(rootID);
+            expect(db.Tasks.get(rootID)?.AgentID).toBe(AGENT_ID);
+            if (cancel) {
+                await waitForCondition(() => [...db.Tasks.values()].filter((r) => r.Name === 'Work').length === 2,
+                    4000, () => dispatcher.Kick());
+                await dispatcher.Stop();
+                const stopped = await new TaskGraphService().Cancel(rootID, {
+                    Provider: provider, ContextUser: TEST_USER, EnvironmentID: randomUUID(),
+                });
+                expect(stopped.Success).toBe(true);
+                expect([...db.Tasks.values()].filter((r) => r.Name === 'Work').map((r) => r.Status)).toEqual(['Cancelled', 'Cancelled']);
+                // A cancelled parent can already have spent its entire forward execution budget.
+                const parent = db.Tasks.get(rootID)!;
+                parent.InputPayload = JSON.stringify({
+                    ...JSON.parse(parent.InputPayload!), debug: { paused: true, pausedReason: 'governance:BudgetExceeded' },
+                    workflowBudget: { MaxWallClockMs: 1, StartedAtMs: Date.now() - 1000 },
+                });
+                dispatcher = makeWorker(true);
+                await dispatcher.Start();
+            }
+            await waitForCondition(() => TERMINAL_STATUSES.has(db.Tasks.get(rootID)!.Status), 4000, () => dispatcher.Kick(),
+                () => JSON.stringify([...db.Tasks.values()].map((t) => [t.Name, t.Status, t.ErrorMessage])));
+            expect([...db.Tasks.values()].filter((t) => t.ErrorMessage).map((t) => t.ErrorMessage)).toEqual([]);
+            expect(db.Tasks.get(rootID)?.Status).toBe(cancel ? 'Cancelled' : 'Complete');
+            if (cancel) {
+                expect(executed).toEqual(['Cleanup']);
+                return;
+            }
+            expect(executed.slice().sort()).toEqual(['Cleanup', 'Final', 'Final', 'Work', 'Work']);
+            const each = [...db.Tasks.values()].find((t) => t.Name === 'Each')!;
+            expect(JSON.parse(each.OutputPayload!).results).toMatchObject([{ stage: 'Final' }, { stage: 'Final' }]);
+            expect(inputs.filter((_, i) => executed[i] === 'Work')).toEqual(expect.arrayContaining([1, 2].map((item) =>
+                expect.objectContaining({ launchId: 'release-job', item }))));
+            expect(inputs[4]).toMatchObject({ launchId: 'release-job' });
+            const loop = db.TasksByParent.get(rootID)!.find((r) => r.Name === 'Loop')!;
+            expect(JSON.parse(loop.Configuration!).runtime.governanceCostUsd).toBe(4);
+            expect(JSON.parse(loop.OutputPayload!).exhausted).toBe(true);
+            expect([...db.Tasks.values()].filter((t) => t.CorrelationKey)).toHaveLength(3);
+        } finally {
+            await dispatcher.Stop();
+            remove();
+            vi.restoreAllMocks();
+        }
+    });
 });
