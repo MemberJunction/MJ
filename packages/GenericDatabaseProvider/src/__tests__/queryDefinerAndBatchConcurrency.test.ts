@@ -819,4 +819,98 @@ describe('GenericDatabaseProvider SecurityMode = Definer and batch concurrency',
         expect(provider.ProbeCacheAuth({ QueryID: scopedDefiner.ID, ServerParameters: { OrganizationID: 'ORG-REAL' } }, tenantUser).authorized).toBe(true);
         expect(provider.ProbeCacheAuth({ QueryID: scopedDefiner.ID }, tenantUser).authorized).toBe(false);
     });
+
+    it('refuses Definer queries in a tenant session when UsesTemplate is false or when UsesTemplate is true with zero required IsServerSet parameters', async () => {
+        const tenantUser = makeUser('u-tenant-precond', PERMITTED_ROLE_ID, 'User');
+        tenantUser.TenantContext = { TenantID: 'ORG-TENANT-PRECOND', Source: 'header' };
+
+        // (a) UsesTemplate = false: refused both without parameters and even if a required IsServerSet parameter row exists
+        const noTemplateNoParams = await makeQuery({
+            id: 'q-definer-tenant-notpl-noparam',
+            sql: 'SELECT ID FROM __mj.vwUsers',
+            status: 'Approved',
+            securityMode: 'Definer',
+            permissionRoles: [PERMITTED_ROLE_ID],
+            usesTemplate: false,
+            parameters: [],
+        });
+        const noTemplateWithParam = await makeQuery({
+            id: 'q-definer-tenant-notpl-withparam',
+            sql: 'SELECT ID FROM __mj.vwUsers',
+            status: 'Approved',
+            securityMode: 'Definer',
+            permissionRoles: [PERMITTED_ROLE_ID],
+            usesTemplate: false,
+            parameters: [{ Name: 'OrganizationID', Type: 'string', IsRequired: true, IsServerSet: true }],
+        });
+
+        // (b) UsesTemplate = true with zero required IsServerSet parameters:
+        //   - empty parameter list
+        //   - optional IsServerSet parameter (IsRequired: false)
+        //   - required client-supplied parameter (IsServerSet: false)
+        const tplZeroParams = await makeQuery({
+            id: 'q-definer-tenant-tpl-zeroparams',
+            sql: "SELECT ID FROM __mj.vwUsers WHERE Name = {{ Name | sqlString }}",
+            status: 'Approved',
+            securityMode: 'Definer',
+            permissionRoles: [PERMITTED_ROLE_ID],
+            usesTemplate: true,
+            parameters: [],
+        });
+        const tplOptionalServerParam = await makeQuery({
+            id: 'q-definer-tenant-tpl-optserver',
+            sql: "SELECT ID FROM __mj.vwUsers WHERE OrganizationID = {{ OrganizationID | sqlString }}",
+            status: 'Approved',
+            securityMode: 'Definer',
+            permissionRoles: [PERMITTED_ROLE_ID],
+            usesTemplate: true,
+            parameters: [{ Name: 'OrganizationID', Type: 'string', IsRequired: false, IsServerSet: true }],
+        });
+        const tplClientOnlyRequiredParam = await makeQuery({
+            id: 'q-definer-tenant-tpl-clientparam',
+            sql: "SELECT ID FROM __mj.vwUsers WHERE OrganizationID = {{ OrganizationID | sqlString }}",
+            status: 'Approved',
+            securityMode: 'Definer',
+            permissionRoles: [PERMITTED_ROLE_ID],
+            usesTemplate: true,
+            parameters: [{ Name: 'OrganizationID', Type: 'string', IsRequired: true, IsServerSet: false }],
+        });
+
+        const refusedQueries = [
+            noTemplateNoParams,
+            noTemplateWithParam,
+            tplZeroParams,
+            tplOptionalServerParam,
+            tplClientOnlyRequiredParam,
+        ];
+        seedAll(refusedQueries);
+
+        for (const q of refusedQueries) {
+            const logSpy = vi.spyOn(provider as unknown as { logQueryRunRefusal: (...args: unknown[]) => void }, 'logQueryRunRefusal');
+            const runRes = await provider.RunSingle(
+                { QueryID: q.ID, ServerParameters: { OrganizationID: 'ORG-TENANT-PRECOND' } },
+                tenantUser,
+            );
+            expect(runRes.Success).toBe(false);
+            expect(logSpy).toHaveBeenCalledWith(
+                q,
+                tenantUser,
+                expect.objectContaining({
+                    unrecognizedRelationRefusal: expect.stringContaining('UsesTemplate = 1'),
+                }),
+            );
+            expect(logSpy).toHaveBeenCalledWith(
+                q,
+                tenantUser,
+                expect.objectContaining({
+                    unrecognizedRelationRefusal: expect.stringContaining('IsServerSet'),
+                }),
+            );
+            logSpy.mockRestore();
+            expect(
+                provider.ProbeCacheAuth({ QueryID: q.ID, ServerParameters: { OrganizationID: 'ORG-TENANT-PRECOND' } }, tenantUser).authorized,
+            ).toBe(false);
+        }
+        expect(provider.ExecutedCalls).toHaveLength(0);
+    });
 });

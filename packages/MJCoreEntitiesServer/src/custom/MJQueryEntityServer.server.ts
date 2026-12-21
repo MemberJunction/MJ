@@ -69,6 +69,7 @@ import type {
 } from "./query-extraction";
 import { ApplyApprovalRulesAsync, ApprovalRefusalResult, AssertStoredColumnsPresent, RecordMissingApprovedFingerprintAsync, type StoredApprovalRow } from "./approvalStamp";
 import type { ApproverRule } from "./approvalStamp";
+import { AssertApproverCanReadDefinerQueryEntitiesAsync } from "./definerApprovalGate";
 
 type StoredQueryApproval = StoredApprovalRow & {
     SQL?: string | null;
@@ -273,6 +274,7 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
         if (this.ID && !(await this.Load(this.ID))) {
             throw new Error(`Could not reload query '${this.Name}' (${this.ID}) to finalize its Definer approval fingerprint.`);
         }
+        await this.assertApproverMayApproveDefinerEntitiesAsync();
         const fingerprint = await ComputeQueryFingerprintAsync(this, await this.loadDefinitionRowsAsync());
         this.DefinitionFingerprint = fingerprint;
         this.ApprovedFingerprint = fingerprint;
@@ -332,6 +334,9 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
                         ),
                 },
             );
+            if (!options?.ReplayOnly && this.Status === 'Approved' && this.SecurityMode === 'Definer') {
+                await this.assertApproverMayApproveDefinerEntitiesAsync();
+            }
         } catch (e) {
             this.RegisterResultHistoryEntry(ApprovalRefusalResult(this, e));
             return false;
@@ -435,6 +440,39 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
         if (user && !UserCanApproveQueries(user, this.extractionProvider)) {
             throw new Error(QUERY_DEFINER_SECURITY_MODE_REFUSAL);
         }
+    }
+
+    /**
+     * Refuses approving (or saving as `Approved`) a `SecurityMode = 'Definer'` query unless the
+     * acting user is an Owner or can read every entity touched by its SQL, dialect rows, and
+     * composed queries in full (Read permission, no Read RLS filter, no FLS denials, and not a
+     * PostRunView-protected or system-only entity).
+     */
+    private async assertApproverMayApproveDefinerEntitiesAsync(): Promise<void> {
+        const user = this.ContextCurrentUser;
+        if (!user) {
+            return;
+        }
+        const provider = this.extractionProvider;
+        if (!provider) {
+            if (user.Type?.trim().toLowerCase() === 'owner') {
+                return;
+            }
+            throw new Error(
+                `Approving SecurityMode = 'Definer' query '${this.Name}' was refused: no database metadata provider is available to verify entity read permissions.`,
+            );
+        }
+        await AssertApproverCanReadDefinerQueryEntitiesAsync({
+            QueryID: this.ID || null,
+            QueryName: this.Name || this.ID || '(unnamed query)',
+            SQL: this.SQL,
+            SQLDialectID: this.SQLDialectID ?? null,
+            ExternalDataSourceID: this.ExternalDataSourceID ?? null,
+            IsSaved: this.IsSaved,
+            Platform: this.extractionPlatform,
+            User: user,
+            Provider: provider,
+        });
     }
 
     /**
