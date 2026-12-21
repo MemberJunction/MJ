@@ -32,7 +32,7 @@ const DETAIL_FIELDS = [
     'StratifyByFields', 'AllocationMode', 'HoldoutPct', 'HoldoutCount', 'HoldoutListID', 'AttributionWindowHours', 'MinSampleSizePerVariant',
     'ConfidenceThreshold', 'Configuration', 'Status', 'WinnerVariantID', 'KillReason', 'StartedAt', 'EndedAt', '__mj_CreatedAt', '__mj_UpdatedAt',
 ];
-const RELATED_SECTIONS = ['mJPages', 'mJSplitTestVariants', 'mJSplitTestGoals', 'mJSplitTestSnapshots', 'mJSplitTestAssignments', 'mJEngagementEvents'];
+const RELATED_SECTIONS = ['mJPages', 'mJSplitTestVariants', 'mJSplitTestGoals', 'mJSplitTestSnapshots', 'mJSplitTestAssignments', 'mJEngagementEvents', 'mJSplitTestRunObservations'];
 const NUMERIC = new Set(['HoldoutPct', 'HoldoutCount', 'AttributionWindowHours', 'MinSampleSizePerVariant', 'ConfidenceThreshold']);
 const DATES = new Set(['StartedAt', 'EndedAt', '__mj_CreatedAt', '__mj_UpdatedAt']);
 
@@ -218,7 +218,7 @@ describe('MJSplitTestFormComponentExtended (DOM)', () => {
         expect(entities).toEqual(expect.arrayContaining(['MJ: Split Test Variants', 'MJ: Split Test Goals', 'MJ: Split Test Snapshots', 'MJ: Split Test Assignments', 'MJ: Engagement Events']));
     });
 
-    it('keeps all 25 Details fields, the 6 related sections and the panel slots', async () => {
+    it('keeps all 25 Details fields, the 7 related sections and the panel slots', async () => {
         const { host } = await render();
         const fieldNames = Array.from(host.querySelectorAll('mj-collapsible-panel[SectionKey="details"] mj-form-field, mj-collapsible-panel[sectionkey="details"] mj-form-field'))
             .map((f) => f.getAttribute('FieldName') ?? f.getAttribute('fieldname'));
@@ -231,6 +231,24 @@ describe('MJSplitTestFormComponentExtended (DOM)', () => {
         const formSlots = ['before-fields', 'after-fields', 'after-related'];
         const slots = Array.from(host.querySelectorAll('mj-form-panel-slot')).map((s) => s.getAttribute('Slot') ?? s.getAttribute('slot')).filter((s) => formSlots.includes(s ?? ''));
         expect(slots).toEqual(formSlots);
+        const obsPanel = host.querySelector('mj-collapsible-panel[SectionKey="mJSplitTestRunObservations"], mj-collapsible-panel[sectionkey="mJSplitTestRunObservations"]');
+        const obsGridEl = obsPanel?.querySelector('mj-explorer-entity-data-grid');
+        expect(obsGridEl).not.toBeNull();
+        expect(obsPanel?.querySelector('[data-testid="st-form-run-observations"]')).not.toBeNull();
+    });
+
+    it('configures the Run Observations grid as read-only for MJ: Split Test Run Observations', async () => {
+        const { fixture } = await render();
+        const spy = vi.spyOn(fixture.componentInstance, 'BuildRelationshipViewParamsByEntityName');
+        const obsDe = fixture.debugElement.query((de) => de.nativeElement.matches?.('[data-testid="st-form-run-observations"] mj-explorer-entity-data-grid'));
+        expect(obsDe).not.toBeNull();
+        const instance = obsDe.componentInstance as ExplorerEntityDataGridComponent;
+        expect(instance.ShowNewButton).toBe(false);
+        expect(instance.ShowDeleteButton).toBe(false);
+        expect(instance.ShowMergeButton).toBe(false);
+        expect(instance.ShowDuplicateSearchButton).toBe(false);
+        fixture.detectChanges();
+        expect(spy).toHaveBeenCalledWith('MJ: Split Test Run Observations', 'SplitTestID');
     });
 
     it('shows an empty state for an unsaved test and never loads analytics rows', async () => {

@@ -49564,6 +49564,12 @@ export const MJSplitTestAssignmentSchema = /* @__PURE__ */ deferredEntitySchema(
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJSplitTestAssignmentEntity_ISplitTestAssignmentConfiguration
+        * * Description: Structured typed JSON configuration for assignment stickiness, reason, and eligibility metadata (ISplitTestAssignmentConfiguration).`),
     SplitTest: z.string().nullable().describe(`
         * * Field Name: SplitTest
         * * Display Name: Split Test
@@ -49736,6 +49742,311 @@ export const MJSplitTestGroupSchema = /* @__PURE__ */ deferredEntitySchema(() =>
 export type MJSplitTestGroupEntityType = z.infer<typeof MJSplitTestGroupSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Split Test Run Observations
+ */
+export const MJSplitTestRunObservationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    SplitTestID: z.string().describe(`
+        * * Field Name: SplitTestID
+        * * Display Name: Split Test ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Tests (vwSplitTests.ID)`),
+    SplitTestAssignmentID: z.string().describe(`
+        * * Field Name: SplitTestAssignmentID
+        * * Display Name: Split Test Assignment ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Test Assignments (vwSplitTestAssignments.ID)`),
+    SplitTestVariantID: z.string().describe(`
+        * * Field Name: SplitTestVariantID
+        * * Display Name: Split Test Variant ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Test Variants (vwSplitTestVariants.ID)`),
+    InvocationID: z.string().describe(`
+        * * Field Name: InvocationID
+        * * Display Name: Invocation ID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: Unique client/server invocation identifier used for idempotent observation recording within a split test.`),
+    UserID: z.string().nullable().describe(`
+        * * Field Name: UserID
+        * * Display Name: User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)`),
+    CompanyID: z.string().nullable().describe(`
+        * * Field Name: CompanyID
+        * * Display Name: Company ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Companies (vwCompanies.ID)`),
+    ConversationID: z.string().nullable().describe(`
+        * * Field Name: ConversationID
+        * * Display Name: Conversation ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Conversations (vwConversations.ID)`),
+    AgentRunID: z.string().nullable().describe(`
+        * * Field Name: AgentRunID
+        * * Display Name: Agent Run ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)`),
+    PromptRunID: z.string().nullable().describe(`
+        * * Field Name: PromptRunID
+        * * Display Name: Prompt Run ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Prompt Runs (vwAIPromptRuns.ID)`),
+    ConfigurationHash: z.string().describe(`
+        * * Field Name: ConfigurationHash
+        * * Display Name: Configuration Hash
+        * * SQL Data Type: nvarchar(64)
+        * * Description: SHA-256 hash of the effective experiment configuration snapshot evaluated for this invocation.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJSplitTestRunObservationEntity_ISplitTestRunObservationConfiguration
+        * * Description: Structured typed JSON configuration for routing, execution, and sampling metadata (ISplitTestRunObservationConfiguration).`),
+    EffectiveConfiguration: z.string().nullable().describe(`
+        * * Field Name: EffectiveConfiguration
+        * * Display Name: Effective Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Sanitized effective configuration pointers and digests applied to this invocation.`),
+    SamplingDisposition: z.union([z.literal('Excluded'), z.literal('Full Cohort'), z.literal('Not Sampled'), z.literal('Sampled')]).describe(`
+        * * Field Name: SamplingDisposition
+        * * Display Name: Sampling Disposition
+        * * SQL Data Type: nvarchar(24)
+        * * Default Value: Full Cohort
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Excluded
+    *   * Full Cohort
+    *   * Not Sampled
+    *   * Sampled
+        * * Description: Sampling disposition for this observation: Full Cohort, Sampled, Not Sampled, or Excluded.`),
+    IsPrimarySubjectObservation: z.boolean().describe(`
+        * * Field Name: IsPrimarySubjectObservation
+        * * Display Name: Is Primary Subject Observation
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: True for the first qualifying confirmed exposure representing the assignment primary subject observation.`),
+    Status: z.union([z.literal('Cancelled'), z.literal('Completed'), z.literal('Exposed'), z.literal('Failed'), z.literal('Reserved'), z.literal('Unresolved')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(24)
+        * * Default Value: Reserved
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cancelled
+    *   * Completed
+    *   * Exposed
+    *   * Failed
+    *   * Reserved
+    *   * Unresolved
+        * * Description: Observation lifecycle status: Reserved, Exposed, Completed, Failed, Cancelled, or Unresolved.`),
+    AssignedAt: z.date().describe(`
+        * * Field Name: AssignedAt
+        * * Display Name: Assigned At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the split test assignment was resolved for this invocation.`),
+    ExposedAt: z.date().nullable().describe(`
+        * * Field Name: ExposedAt
+        * * Display Name: Exposed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the variant exposure was confirmed. Required before marking IsPrimarySubjectObservation = 1.`),
+    CompletedAt: z.date().nullable().describe(`
+        * * Field Name: CompletedAt
+        * * Display Name: Completed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the observed execution reached a terminal state.`),
+    DurationMS: z.number().nullable().describe(`
+        * * Field Name: DurationMS
+        * * Display Name: Duration MS
+        * * SQL Data Type: bigint
+        * * Description: Execution duration in milliseconds (non-negative).`),
+    CostUSD: z.number().nullable().describe(`
+        * * Field Name: CostUSD
+        * * Display Name: Cost USD
+        * * SQL Data Type: decimal(19, 8)
+        * * Description: Observed execution cost in USD (non-negative).`),
+    ErrorCode: z.string().nullable().describe(`
+        * * Field Name: ErrorCode
+        * * Display Name: Error Code
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional sanitized error code recorded when the observed execution failed or was cancelled.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    SplitTest: z.string().nullable().describe(`
+        * * Field Name: SplitTest
+        * * Display Name: Split Test
+        * * SQL Data Type: nvarchar(200)`),
+    SplitTestVariant: z.string().nullable().describe(`
+        * * Field Name: SplitTestVariant
+        * * Display Name: Split Test Variant
+        * * SQL Data Type: nvarchar(200)`),
+    User: z.string().nullable().describe(`
+        * * Field Name: User
+        * * Display Name: User
+        * * SQL Data Type: nvarchar(100)`),
+    Company: z.string().nullable().describe(`
+        * * Field Name: Company
+        * * Display Name: Company
+        * * SQL Data Type: nvarchar(50)`),
+    Conversation: z.string().nullable().describe(`
+        * * Field Name: Conversation
+        * * Display Name: Conversation
+        * * SQL Data Type: nvarchar(255)`),
+    AgentRun: z.string().nullable().describe(`
+        * * Field Name: AgentRun
+        * * Display Name: Agent Run
+        * * SQL Data Type: nvarchar(255)`),
+    PromptRun: z.string().nullable().describe(`
+        * * Field Name: PromptRun
+        * * Display Name: Prompt Run
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJSplitTestRunObservationEntityType = z.infer<typeof MJSplitTestRunObservationSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Split Test Run Scores
+ */
+export const MJSplitTestRunScoreSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    ObservationID: z.string().describe(`
+        * * Field Name: ObservationID
+        * * Display Name: Observation ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Test Run Observations (vwSplitTestRunObservations.ID)`),
+    SplitTestGoalID: z.string().describe(`
+        * * Field Name: SplitTestGoalID
+        * * Display Name: Split Test Goal ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Test Goals (vwSplitTestGoals.ID)`),
+    ScorerHash: z.string().describe(`
+        * * Field Name: ScorerHash
+        * * Display Name: Scorer Hash
+        * * SQL Data Type: nvarchar(64)
+        * * Description: SHA-256 hash identifying the scorer configuration and rubric version applied.`),
+    Status: z.union([z.literal('Excluded'), z.literal('Failed'), z.literal('Pending'), z.literal('Running'), z.literal('Scored'), z.literal('Unavailable')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(24)
+        * * Default Value: Pending
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Excluded
+    *   * Failed
+    *   * Pending
+    *   * Running
+    *   * Scored
+    *   * Unavailable
+        * * Description: Scoring job lifecycle status: Pending, Running, Scored, Failed, Unavailable, or Excluded.`),
+    ClaimToken: z.string().nullable().describe(`
+        * * Field Name: ClaimToken
+        * * Display Name: Claim Token
+        * * SQL Data Type: uniqueidentifier
+        * * Description: Fencing token assigned when a worker atomically claims this score row from Pending to Running.`),
+    ClaimedAt: z.date().nullable().describe(`
+        * * Field Name: ClaimedAt
+        * * Display Name: Claimed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the current ClaimToken lease was acquired.`),
+    Passed: z.boolean().nullable().describe(`
+        * * Field Name: Passed
+        * * Display Name: Passed
+        * * SQL Data Type: bit
+        * * Description: Boolean pass/fail outcome for binary goals when scoring completed.`),
+    Score: z.number().nullable().describe(`
+        * * Field Name: Score
+        * * Display Name: Score
+        * * SQL Data Type: decimal(19, 8)
+        * * Description: Normalized score in the inclusive range [0, 1].`),
+    RawValue: z.number().nullable().describe(`
+        * * Field Name: RawValue
+        * * Display Name: Raw Value
+        * * SQL Data Type: decimal(28, 10)
+        * * Description: Unnormalized metric value (for example latency in ms or cost in USD) before normalization.`),
+    RubricEvaluationID: z.string().nullable().describe(`
+        * * Field Name: RubricEvaluationID
+        * * Display Name: Rubric Evaluation ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Rubric Evaluations (vwRubricEvaluations.ID)`),
+    JudgePromptRunID: z.string().nullable().describe(`
+        * * Field Name: JudgePromptRunID
+        * * Display Name: Judge Prompt Run ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Prompt Runs (vwAIPromptRuns.ID)`),
+    JudgeCostUSD: z.number().nullable().describe(`
+        * * Field Name: JudgeCostUSD
+        * * Display Name: Judge Cost USD
+        * * SQL Data Type: decimal(19, 8)
+        * * Description: Cost in USD incurred by the judge/evaluator invocation (non-negative).`),
+    AttemptCount: z.number().describe(`
+        * * Field Name: AttemptCount
+        * * Display Name: Attempt Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Number of scoring attempts performed for this observation-goal pair.`),
+    ScoredAt: z.date().nullable().describe(`
+        * * Field Name: ScoredAt
+        * * Display Name: Scored At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when scoring finished with a terminal result.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJSplitTestRunScoreEntity_ISplitTestRunScoreConfiguration
+        * * Description: Structured typed JSON configuration for evaluator, timing, reconciliation, and evidence metadata (ISplitTestRunScoreConfiguration).`),
+    Details: z.string().nullable().describe(`
+        * * Field Name: Details
+        * * Display Name: Details
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Sanitized summary details returned by the scorer.`),
+    ErrorCode: z.string().nullable().describe(`
+        * * Field Name: ErrorCode
+        * * Display Name: Error Code
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional sanitized error code recorded when scoring failed or became unavailable.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    SplitTestGoal: z.string().nullable().describe(`
+        * * Field Name: SplitTestGoal
+        * * Display Name: Split Test Goal
+        * * SQL Data Type: nvarchar(200)`),
+    JudgePromptRun: z.string().nullable().describe(`
+        * * Field Name: JudgePromptRun
+        * * Display Name: Judge Prompt Run
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJSplitTestRunScoreEntityType = z.infer<typeof MJSplitTestRunScoreSchema>;
+
+/**
  * zod schema definition for the entity MJ: Split Test Snapshots
  */
 export const MJSplitTestSnapshotSchema = /* @__PURE__ */ deferredEntitySchema(() => {
@@ -49829,6 +50140,17 @@ export const MJSplitTestSnapshotSchema = /* @__PURE__ */ deferredEntitySchema(()
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    EvaluatedDenominator: z.number().nullable().describe(`
+        * * Field Name: EvaluatedDenominator
+        * * Display Name: Evaluated Denominator
+        * * SQL Data Type: int
+        * * Description: Optional evaluated denominator count for sampled AI canary snapshots; NULL preserves default ExposedCount/AssignedCount behavior.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJSplitTestSnapshotEntity_ISplitTestSnapshotConfiguration
+        * * Description: Structured typed JSON configuration for snapshot denominator policy, SRM, and AI metrics (ISplitTestSnapshotConfiguration).`),
     SplitTest: z.string().nullable().describe(`
         * * Field Name: SplitTest
         * * Display Name: Split Test
@@ -51934,6 +52256,12 @@ export const MJTestRunFeedbackSchema = /* @__PURE__ */ deferredEntitySchema(() =
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJTestRunFeedbackEntity_ITestRunFeedbackConfiguration
+        * * Description: Structured typed JSON configuration for test run feedback provenance, taxonomy, severity, and promotion links (ITestRunFeedbackConfiguration).`),
     TestRun: z.string().nullable().describe(`
         * * Field Name: TestRun
         * * Display Name: Test Run
@@ -52070,6 +52398,12 @@ export const MJTestRunOutputSchema = /* @__PURE__ */ deferredEntitySchema(() => 
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJTestRunOutputEntity_ITestRunOutputConfiguration
+        * * Description: Structured typed JSON configuration for test run output artifact kind, storage, redaction, and retention metadata (ITestRunOutputConfiguration).`),
     TestRun: z.string().nullable().describe(`
         * * Field Name: TestRun
         * * Display Name: Test Run Name
@@ -52262,6 +52596,12 @@ export const MJTestRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Display Name: Resolved Variables
         * * SQL Data Type: nvarchar(MAX)
         * * Description: JSON object containing the final resolved variable values used during test execution. Includes both the resolved values and the source of each value (run, suite, test, or type level). Stored for reproducibility and auditing.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJTestRunEntity_ITestRunConfiguration
+        * * Description: Structured typed JSON configuration for test run trial, replay, sandbox, disagreement, and attribution metadata (ITestRunConfiguration).`),
     Test: z.string().nullable().describe(`
         * * Field Name: Test
         * * Display Name: Test Name
@@ -52383,10 +52723,11 @@ export const MJTestSuiteRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Display Name: Total Cost USD
         * * SQL Data Type: decimal(10, 6)
         * * Description: Total cost in USD for running the entire suite (sum of all test costs)`),
-    Configuration: z.string().nullable().describe(`
+    Configuration: z.any().nullable().describe(`
         * * Field Name: Configuration
         * * Display Name: Configuration
         * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJTestSuiteRunEntity_ITestSuiteRunConfiguration
         * * Description: JSON snapshot of the runtime configuration used for this suite run`),
     ResultSummary: z.string().nullable().describe(`
         * * Field Name: ResultSummary
@@ -52500,10 +52841,11 @@ export const MJTestSuiteTestSchema = /* @__PURE__ */ deferredEntitySchema(() => 
     *   * Disabled
     *   * Skip
         * * Description: Status of this test within this suite: Active (will run), Disabled (temporarily excluded), Skip (documented exclusion)`),
-    Configuration: z.string().nullable().describe(`
+    Configuration: z.any().nullable().describe(`
         * * Field Name: Configuration
         * * Display Name: Configuration
         * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJTestSuiteTestEntity_ITestSuiteTestConfiguration
         * * Description: JSON object to override test configuration for this specific suite. Allows same test to run with different parameters in different suites.`),
     __mj_CreatedAt: z.date().describe(`
         * * Field Name: __mj_CreatedAt
@@ -52570,10 +52912,11 @@ export const MJTestSuiteSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Display Name: Tags
         * * SQL Data Type: nvarchar(MAX)
         * * Description: JSON array of tags for categorization and filtering (e.g., ["smoke", "regression", "nightly"])`),
-    Configuration: z.string().nullable().describe(`
+    Configuration: z.any().nullable().describe(`
         * * Field Name: Configuration
         * * Display Name: Configuration
         * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJTestSuiteEntity_ITestSuiteConfiguration
         * * Description: JSON configuration object for suite-level settings (e.g., environment defaults, retry policies, notification settings)`),
     __mj_CreatedAt: z.date().describe(`
         * * Field Name: __mj_CreatedAt
