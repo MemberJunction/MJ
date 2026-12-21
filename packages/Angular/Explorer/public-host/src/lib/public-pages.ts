@@ -7,6 +7,8 @@ import {
   IsValidPageSlug,
   ParsePublicPagePath as CoreParsePublicPagePath,
   PUBLIC_PAGE_PATH_PREFIX as CORE_PUBLIC_PAGE_PATH_PREFIX,
+  FindHostnamePublicPageRoute as CoreFindHostnamePublicPageRoute,
+  ResolveHostnameAppPath as CoreResolveHostnameAppPath,
   ResolveHostnamePublicPagePath as CoreResolveHostnamePublicPagePath,
   ResolvePublicMJAPIURL as CoreResolvePublicMJAPIURL,
   type BuildSignInURLOptions,
@@ -55,7 +57,8 @@ export interface PublicHostConfig {
   /**
    * Optional bare-root (`/`) hostname-to-public-page routes (e.g. mapping `example.com` and
    * `*.example.com` to `/p/catalog`). Skipped for OAuth callbacks, `?signin=1`, and when
-   * {@link HasCachedSession} returns true.
+   * {@link HasCachedSession} returns true. A route's optional `AppPath` (e.g. `/app/catalog`)
+   * is where a skipped `?signin=1` or cached-session visit goes in Explorer.
    */
   HostnameRoutes?: readonly HostnamePublicPageRoute[];
   /**
@@ -178,32 +181,7 @@ export function BuildSignInURL(options?: BuildSignInURLOptions): string {
  * `@memberjunction/public-pages-core` path helpers (tree-shaken to a few hundred bytes).
  */
 export async function TryStartPublicPage(config: PublicHostConfig): Promise<boolean> {
-  let pathname = window.location.pathname;
-  if (!IsPublicPagePath(pathname) && config.HostnameRoutes && config.HostnameRoutes.length > 0) {
-    let hasSession = false;
-    if (config.HasCachedSession) {
-      try {
-        hasSession = Boolean(config.HasCachedSession());
-      } catch {
-        hasSession = false;
-      }
-    }
-    if (!hasSession) {
-      const target = CoreResolveHostnamePublicPagePath(
-        {
-          hostname: window.location.hostname ?? '',
-          pathname,
-          search: window.location.search ?? '',
-          hash: window.location.hash ?? '',
-        },
-        config.HostnameRoutes
-      );
-      if (target) {
-        window.history?.replaceState?.(null, '', target);
-        pathname = target.split(/[?#]/)[0] ?? pathname;
-      }
-    }
-  }
+  const pathname = IsPublicPagePath(window.location.pathname) ? window.location.pathname : applyHostnameRoute(config);
   if (!IsPublicPagePath(pathname)) {
     return false;
   }
@@ -220,4 +198,49 @@ export async function TryStartPublicPage(config: PublicHostConfig): Promise<bool
     console.error('The public page could not start.', error);
   }
   return true;
+}
+
+/** The parts of the current address that hostname routing reads. */
+function currentLocation(): { hostname: string; pathname: string; search: string; hash: string } {
+  return {
+    hostname: window.location.hostname ?? '',
+    pathname: window.location.pathname,
+    search: window.location.search ?? '',
+    hash: window.location.hash ?? '',
+  };
+}
+
+/** True when the host reports a cached session. A check that throws counts as no session. */
+function hasCachedSession(config: PublicHostConfig): boolean {
+  try {
+    return Boolean(config.HasCachedSession?.());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Applies {@link PublicHostConfig.HostnameRoutes} to an address that is not a public page, and
+ * returns the path now in the address bar. A bare-root visit goes to the route's `/p/<slug>`;
+ * one that belongs to Explorer (`?signin=1`, a cached session) goes to the route's `AppPath`.
+ */
+function applyHostnameRoute(config: PublicHostConfig): string {
+  const routes = config.HostnameRoutes;
+  if (!routes || routes.length === 0) {
+    return window.location.pathname;
+  }
+  const location = currentLocation();
+  const target =
+    (hasCachedSession(config) ? null : CoreResolveHostnamePublicPagePath(location, routes)) ??
+    CoreResolveHostnameAppPath(location, routes);
+  if (!target) {
+    return location.pathname;
+  }
+  window.history?.replaceState?.(null, '', target);
+  return target.split(/[?#]/)[0] ?? location.pathname;
+}
+
+/** True when {@link PublicHostConfig.HostnameRoutes} sends this hostname's root to a public page. */
+export function IsHostnameRoutedToPublicPage(config: PublicHostConfig, hostname: string): boolean {
+  return CoreFindHostnamePublicPageRoute(hostname, config.HostnameRoutes ?? []) !== null;
 }

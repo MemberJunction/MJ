@@ -5,7 +5,7 @@ vi.mock('../public-host.component', () => ({ StartPublicHost: startPublicHost })
 
 import {
   BuildLoginScreenURL, BuildLowercaseSlugPath, BuildSignInURL, FindPublicErrorPage, FindPublicPage, IsPublicPagePath,
-  LoadPublicPageComponent, ParsePublicPagePath, ResolvePublicMJAPIURL, ResolvePublicPage, TryStartPublicPage, type PublicPageEntry,
+  IsHostnameRoutedToPublicPage, LoadPublicPageComponent, ParsePublicPagePath, ResolvePublicMJAPIURL, ResolvePublicPage, TryStartPublicPage, type PublicPageEntry,
 } from '../public-pages';
 
 const pages: PublicPageEntry[] = [{ Slug: 'pricing', AppName: 'Acme', Load: () => Promise.reject(new Error('not loaded')) }];
@@ -97,6 +97,50 @@ describe('TryStartPublicPage', () => {
 
     expect(replaceState).not.toHaveBeenCalled();
     expect(startPublicHost).not.toHaveBeenCalled();
+  });
+
+  it('sends a ?signin=1 or cached-session root visit to the route AppPath and lets Explorer start', async () => {
+    const replaceState = vi.fn();
+    const routes = [{ Hostname: '*.example.com', Slug: 'pricing', AppPath: '/app/pricing' }];
+
+    vi.stubGlobal('window', {
+      location: { hostname: 'dev.example.com', pathname: '/', search: '?signin=1&item=9', hash: '#top' },
+      history: { replaceState },
+    });
+    await expect(TryStartPublicPage({ ...options, HostnameRoutes: routes })).resolves.toBe(false);
+    expect(replaceState).toHaveBeenLastCalledWith(null, '', '/app/pricing?item=9#top');
+
+    vi.stubGlobal('window', {
+      location: { hostname: 'dev.example.com', pathname: '/', search: '', hash: '' },
+      history: { replaceState },
+    });
+    await expect(
+      TryStartPublicPage({ ...options, HostnameRoutes: routes, HasCachedSession: () => true })
+    ).resolves.toBe(false);
+    expect(replaceState).toHaveBeenLastCalledWith(null, '', '/app/pricing');
+    expect(startPublicHost).not.toHaveBeenCalled();
+  });
+
+  it('leaves an OAuth callback, another hostname and a non-root path alone when a route has an AppPath', async () => {
+    const replaceState = vi.fn();
+    const routes = [{ Hostname: '*.example.com', Slug: 'pricing', AppPath: '/app/pricing' }];
+    const visits = [
+      { hostname: 'dev.example.com', pathname: '/', search: '?code=abc&state=xyz', hash: '' },
+      { hostname: 'intranet.example.test', pathname: '/', search: '?signin=1', hash: '' },
+      { hostname: 'dev.example.com', pathname: '/app/home', search: '', hash: '' },
+    ];
+    for (const location of visits) {
+      vi.stubGlobal('window', { location, history: { replaceState } });
+      await expect(TryStartPublicPage({ ...options, HostnameRoutes: routes })).resolves.toBe(false);
+    }
+    expect(replaceState).not.toHaveBeenCalled();
+  });
+
+  it('reports whether a hostname root is routed to a public page', () => {
+    const config = { ...options, HostnameRoutes: [{ Hostname: '*.example.com', Slug: 'pricing' }] };
+    expect(IsHostnameRoutedToPublicPage(config, 'dev.example.com')).toBe(true);
+    expect(IsHostnameRoutedToPublicPage(config, 'intranet.example.test')).toBe(false);
+    expect(IsHostnameRoutedToPublicPage(options, 'dev.example.com')).toBe(false);
   });
 });
 

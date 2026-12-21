@@ -4,7 +4,7 @@ import { bootstrapApplication } from '@angular/platform-browser';
 import { SanitizePublicLoginScreen, type PublicLoginScreen } from '@memberjunction/theme-engine';
 import { PublicPageContext, type PublicPageError } from './public-page-context';
 import {
-  BuildLoginScreenURL, BuildSignInURL, FindPublicErrorPage, LoadPublicPageComponent, ParsePublicPagePath, ResolvePublicMJAPIURL, ResolvePublicPage,
+  BuildLoginScreenURL, BuildSignInURL, FindPublicErrorPage, IsHostnameRoutedToPublicPage, LoadPublicPageComponent, ParsePublicPagePath, ResolvePublicMJAPIURL, ResolvePublicPage,
   type PublicHostConfig, type PublicHostEnvironment,
 } from './public-pages';
 
@@ -163,6 +163,7 @@ export function StartPublicHost(config: PublicHostConfig): Promise<ApplicationRe
     Pathname: window.location.pathname,
     MJAPIURL: ResolvePublicMJAPIURL(config.Environment),
     Navigate: (url: string) => window.location.assign(url),
+    ForceSignIn: IsHostnameRoutedToPublicPage(config, window.location.hostname),
   });
 
   return bootstrapApplication(PublicHostComponent, {

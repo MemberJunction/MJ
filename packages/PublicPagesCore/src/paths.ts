@@ -150,6 +150,12 @@ export interface HostnamePublicPageRoute {
     readonly Hostname: string;
     /** Target public page slug (e.g. `catalog`, served at `/p/catalog`). */
     readonly Slug: string;
+    /**
+     * Optional Explorer path (e.g. `/app/catalog`) for a bare-root visit on this hostname that
+     * goes to Explorer and not to the public page: an explicit `?signin`, or a cached session.
+     * Without it such a visit stays on `/`, where Explorer opens the user's default landing.
+     */
+    readonly AppPath?: string;
 }
 
 /** Minimal location shape needed by {@link ResolveHostnamePublicPagePath}. */
@@ -270,31 +276,72 @@ export function ResolveHostnamePublicPagePath(
         return null;
     }
 
-    let bestSlug: string | null = null;
-    let bestKind: PublicPageHostnameMatchKind | null = null;
+    const route = FindHostnamePublicPageRoute(location.hostname, routes);
+    if (!route) {
+        return null;
+    }
+    return `${PUBLIC_PAGE_PATH_PREFIX}${route.Slug.trim().toLowerCase()}${location.search}${location.hash}`;
+}
 
+/**
+ * The route that answers `hostname`, or null. Routes with an invalid slug are skipped. An exact
+ * hostname match outranks a `*.` wildcard match; among equals the first listed wins.
+ */
+export function FindHostnamePublicPageRoute(
+    hostname: string | null | undefined,
+    routes: readonly HostnamePublicPageRoute[]
+): HostnamePublicPageRoute | null {
+    let wildcardRoute: HostnamePublicPageRoute | null = null;
     for (const route of routes) {
         const normalizedSlug = typeof route.Slug === 'string' ? route.Slug.trim().toLowerCase() : '';
         if (!IsValidPageSlug(normalizedSlug)) {
             continue;
         }
-        const match = MatchPublicPageHostname(location.hostname, route.Hostname);
-        if (!match) {
-            continue;
-        }
+        const match = MatchPublicPageHostname(hostname, route.Hostname);
         if (match === 'exact') {
-            bestSlug = normalizedSlug;
-            bestKind = 'exact';
-            break;
+            return route;
         }
-        if (!bestKind) {
-            bestSlug = normalizedSlug;
-            bestKind = 'wildcard';
+        if (match === 'wildcard' && !wildcardRoute) {
+            wildcardRoute = route;
         }
     }
+    return wildcardRoute;
+}
 
-    if (!bestSlug) {
+/** True for a same-origin Explorer path: one leading slash, no query or hash, and not a public page. */
+function isValidHostnameAppPath(appPath: string | undefined): appPath is string {
+    return typeof appPath === 'string' && /^\/[^/\\?#][^\\?#]*$/.test(appPath) && !IsPublicPagePath(appPath);
+}
+
+/** `search` without the `?signin` parameter, with its leading `?`, or `''` when nothing is left. */
+function removeSignInParam(search: string): string {
+    const params = new URLSearchParams(search.replace(/^\?/, ''));
+    for (const key of Array.from(params.keys())) {
+        if (key.toLowerCase() === PUBLIC_SIGN_IN_QUERY_PARAM) {
+            params.delete(key);
+        }
+    }
+    const remaining = params.toString();
+    return remaining ? `?${remaining}` : '';
+}
+
+/**
+ * Resolves a bare-root (`/`) visit that goes to Explorer on a configured hostname to the route's
+ * {@link HostnamePublicPageRoute.AppPath} (keeping the query string, minus `?signin`, and the
+ * hash). Returns `null` when the address must stay as it is: a non-root path, an OAuth callback
+ * (the auth provider reads it at `/`), no matching route, or a route with no valid `AppPath`.
+ */
+export function ResolveHostnameAppPath(
+    location: PublicPageLocationLike,
+    routes: readonly HostnamePublicPageRoute[]
+): string | null {
+    const isBareRoot = location.pathname === '/' || location.pathname === '';
+    if (!isBareRoot || HasPublicAuthCallbackParams(location.search, location.hash)) {
         return null;
     }
-    return `${PUBLIC_PAGE_PATH_PREFIX}${bestSlug}${location.search}${location.hash}`;
+    const route = FindHostnamePublicPageRoute(location.hostname, routes);
+    if (!route || !isValidHostnameAppPath(route.AppPath)) {
+        return null;
+    }
+    return `${route.AppPath}${removeSignInParam(location.search)}${location.hash}`;
 }

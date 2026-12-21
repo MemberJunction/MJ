@@ -3,6 +3,7 @@ import {
     BuildLoginScreenURL,
     BuildLowercaseSlugPath,
     BuildSignInURL,
+    FindHostnamePublicPageRoute,
     HasExplicitSignInIntent,
     HasPublicAuthCallbackParams,
     IsPublicPagePath,
@@ -14,6 +15,7 @@ import {
     ParsePublicPagePath,
     PUBLIC_PAGE_PATH_PREFIX,
     PUBLIC_SIGN_IN_QUERY_PARAM,
+    ResolveHostnameAppPath,
     ResolveHostnamePublicPagePath,
     ResolvePublicMJAPIURL,
 } from '../index.js';
@@ -140,5 +142,50 @@ describe('public page paths', () => {
                 routes
             )
         ).toBeNull();
+    });
+
+    it('finds the route for a hostname, skipping routes with an invalid slug', () => {
+        const routes = [
+            { Hostname: 'events.example.com', Slug: 'Not A Slug' },
+            { Hostname: '*.example.com', Slug: 'catalog' },
+            { Hostname: 'events.example.com', Slug: 'events' },
+        ];
+        expect(FindHostnamePublicPageRoute('events.example.com', routes)?.Slug).toBe('events');
+        expect(FindHostnamePublicPageRoute('dev.example.com', routes)?.Slug).toBe('catalog');
+        expect(FindHostnamePublicPageRoute('intranet.example.test', routes)).toBeNull();
+        expect(FindHostnamePublicPageRoute('dev.example.com', [])).toBeNull();
+    });
+
+    it('resolves a root visit that goes to Explorer to the route AppPath', () => {
+        const routes = [{ Hostname: '*.example.com', Slug: 'catalog', AppPath: '/app/catalog' }];
+        const visit = (search: string, hash = '', pathname = '/', hostname = 'dev.example.com') =>
+            ResolveHostnameAppPath({ hostname, pathname, search, hash }, routes);
+
+        expect(visit('?signin=1')).toBe('/app/catalog');
+        expect(visit('')).toBe('/app/catalog');
+        // The sign-in parameter is dropped; the rest of the query and the hash are kept
+        expect(visit('?SignIn=1&item=7', '#top')).toBe('/app/catalog?item=7#top');
+        // OAuth callbacks stay at the root for the auth provider; other paths and hosts are not touched
+        expect(visit('?code=123&state=abc')).toBeNull();
+        expect(visit('', '#id_token=abc')).toBeNull();
+        expect(visit('', '', '/app/home')).toBeNull();
+        expect(visit('', '', '/', 'intranet.example.test')).toBeNull();
+    });
+
+    it('ignores a missing or unsafe AppPath', () => {
+        const visit = (appPath?: string) =>
+            ResolveHostnameAppPath(
+                { hostname: 'example.com', pathname: '/', search: '?signin=1', hash: '' },
+                [{ Hostname: 'example.com', Slug: 'catalog', AppPath: appPath }]
+            );
+        expect(visit(undefined)).toBeNull();
+        expect(visit('')).toBeNull();
+        expect(visit('/')).toBeNull();
+        expect(visit('app/catalog')).toBeNull();
+        expect(visit('//evil.example.test/app')).toBeNull();
+        expect(visit('/\\evil.example.test')).toBeNull();
+        expect(visit('https://evil.example.test/')).toBeNull();
+        expect(visit('/app/catalog?x=1')).toBeNull();
+        expect(visit('/p/catalog')).toBeNull();
     });
 });
