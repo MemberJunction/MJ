@@ -247,13 +247,20 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             throw new Error('Connection ID must be a UUID');
         }
 
-        // Check for existing connection
-        if (this.connections.has(connectionId) && !forceReconnect) {
-            return this.connections.get(connectionId)!;
+        const runtimeSubstrateTarget = options.SubstrateActorTarget?.trim() || undefined;
+        const existingConnection = this.connections.get(connectionId);
+        const substrateTargetChanged =
+            existingConnection !== undefined &&
+            runtimeSubstrateTarget !== undefined &&
+            existingConnection.connectionConfig.SubstrateActorTarget !== runtimeSubstrateTarget;
+
+        // Check for existing connection (reconnect if runtime SubstrateActorTarget changed)
+        if (existingConnection && !forceReconnect && !substrateTargetChanged) {
+            return existingConnection;
         }
 
-        // Disconnect existing if forcing reconnect
-        if (this.connections.has(connectionId) && forceReconnect) {
+        // Disconnect existing if forcing reconnect or switching Substrate actor target
+        if (existingConnection && (forceReconnect || substrateTargetChanged)) {
             await this.disconnect(connectionId, { contextUser, force: true });
         }
 
@@ -265,6 +272,9 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             const connectionConfig = await this.loadConnectionConfig(connectionId, contextUser);
             if (!connectionConfig) {
                 throw new Error(`Connection not found: ${connectionId}`);
+            }
+            if (runtimeSubstrateTarget) {
+                connectionConfig.SubstrateActorTarget = runtimeSubstrateTarget;
             }
 
             // Check permissions

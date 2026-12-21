@@ -24,6 +24,8 @@ export interface SubstrateChromeContainerRunnerOptions {
     suspendOnRelease?: boolean;
     /** Warm idle TTL in seconds before a suspended actor is eligible for cold teardown. Defaults to `300` (5 min). */
     warmIdleTtlSeconds?: number;
+    /** Optional callback invoked if a `Release()` attempt encounters a control-plane error before retry. */
+    onReleaseError?: (error: Error, actorRef: string) => void;
     /** Optional fetch override for unit tests. */
     fetchImpl?: typeof fetch;
 }
@@ -35,10 +37,13 @@ export interface SubstrateChromeContainerRunnerOptions {
  * exposes its CDP WebSocket through `atenet-router` (port `9222`), and either suspends or deletes
  * the Actor on `Release()`.
  *
- * **Persistence baseline**: Day-1 portable browser-profile persistence (`DISK`/`ROOTFS` +
- * 5–10 min warm idle TTL, 15–30s cold wake) is the baseline across GKE/EKS/AKS/`kind`/arm64,
- * preserving cookies and `localStorage` without host-kernel checkpoint coupling. Full RAM
- * snapshot resume (`MEMORY`) is an optional turbo fast-path when supported by the cluster.
+ * Lifecycle guarantees:
+ * - Compensating `DeleteActor` executes if `ResumeActor` fails after creating a new actor
+ *   (preserving pre-existing durable actors).
+ * - `Release()` is single-flight and retryable: `released` is only marked `true` after a
+ *   confirmed remote success or confirmed absence (HTTP 404). Failed attempts remain non-throwing
+ *   per the `IChromeContainerRunner` contract, invoke `onReleaseError` if provided, and allow a
+ *   subsequent `Release()` call to retry cleanly.
  */
 export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
     private readonly ateApiBaseUrl: string;
@@ -50,6 +55,7 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
     private readonly viewerBaseUrl: string;
     private readonly suspendOnRelease: boolean;
     private readonly warmIdleTtlSeconds: number;
+    private readonly onReleaseError?: (error: Error, actorRef: string) => void;
     private readonly fetchImpl: typeof fetch;
 
     public constructor(options: SubstrateChromeContainerRunnerOptions = {}) {
@@ -70,6 +76,7 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
         this.viewerBaseUrl = (options.viewerBaseUrl ?? 'http://localhost:4200/remote-browser/live').replace(/\/+$/, '');
         this.suspendOnRelease = options.suspendOnRelease ?? false;
         this.warmIdleTtlSeconds = options.warmIdleTtlSeconds ?? 300;
+        this.onReleaseError = options.onReleaseError;
         this.fetchImpl = options.fetchImpl ?? fetch;
     }
 
@@ -85,31 +92,64 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
             ? cfg.sessionKey.trim()
             : `chrome-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         const actorName = this.normalizeActorName(sessionKey);
+        const actorRef = `${this.atespace}/${actorName}`;
         const suspendOnRelease =
             typeof cfg.suspendOnRelease === 'boolean' ? cfg.suspendOnRelease : this.suspendOnRelease;
 
-        // 1. Ensure Actor exists from ActorTemplate (aligned with api/ateapi/v1/ateapi.proto ObjectRef)
-        const getRes = await this.rpc('GetActor', { actor: { atespace: this.atespace, name: actorName } }, true);
-        if (!getRes) {
-            await this.rpc('CreateActor', {
-                actor: {
-                    metadata: { atespace: this.atespace, name: actorName },
-                    actorTemplate: {
-                        atespace: this.actorTemplateAtespace,
-                        name: this.actorTemplateName,
+        let createdInThisAttempt = false;
+        try {
+            // 1. Ensure Actor exists from ActorTemplate (aligned with api/ateapi/v1/ateapi.proto ObjectRef)
+            const getRes = await this.rpc('GetActor', { actor: { atespace: this.atespace, name: actorName } }, true);
+            if (!getRes) {
+                await this.rpc('CreateActor', {
+                    actor: {
+                        metadata: { atespace: this.atespace, name: actorName },
+                        actorTemplate: {
+                            atespace: this.actorTemplateAtespace,
+                            name: this.actorTemplateName,
+                        },
                     },
-                },
-            });
-        }
+                });
+                createdInThisAttempt = true;
+            }
 
-        // 2. Resume Actor onto a warm Worker pod
-        await this.rpc('ResumeActor', { actor: { atespace: this.atespace, name: actorName } });
+            // 2. Resume Actor onto a warm Worker pod
+            await this.rpc('ResumeActor', { actor: { atespace: this.atespace, name: actorName } });
+        } catch (error) {
+            if (createdInThisAttempt) {
+                try {
+                    await this.rpc('DeleteActor', { actor: { atespace: this.atespace, name: actorName } }, true);
+                } catch {
+                    // Best-effort compensating cleanup; rethrow the original acquisition error.
+                }
+            }
+            throw error;
+        }
 
         const wsBase = this.ateRouterBaseUrl.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
         const cdpEndpoint = `${wsBase}/devtools/browser/${this.atespace}/${actorName}`;
-        const viewerUrl = `${this.viewerBaseUrl}?actor=${encodeURIComponent(`${this.atespace}/${actorName}`)}`;
+        const viewerUrl = `${this.viewerBaseUrl}?actor=${encodeURIComponent(actorRef)}`;
 
         let released = false;
+        let inFlightRelease: Promise<void> | null = null;
+
+        const runRelease = async (): Promise<void> => {
+            const method = suspendOnRelease ? 'SuspendActor' : 'DeleteActor';
+            try {
+                // `allowNotFound = true` treats confirmed absence (HTTP 404) as released.
+                await this.rpc(method, { actor: { atespace: this.atespace, name: actorName } }, true);
+                released = true;
+            } catch (error) {
+                // Keep `released = false` so callers can retry; preserve non-throwing contract.
+                const err = error instanceof Error ? error : new Error(String(error));
+                if (this.onReleaseError) {
+                    this.onReleaseError(err, actorRef);
+                }
+            } finally {
+                inFlightRelease = null;
+            }
+        };
+
         return {
             CdpEndpoint: cdpEndpoint,
             ViewerUrl: viewerUrl,
@@ -117,13 +157,11 @@ export class SubstrateChromeContainerRunner implements IChromeContainerRunner {
                 if (released) {
                     return;
                 }
-                released = true;
-                try {
-                    const method = suspendOnRelease ? 'SuspendActor' : 'DeleteActor';
-                    await this.rpc(method, { actor: { atespace: this.atespace, name: actorName } }, true);
-                } catch {
-                    // Idempotent and non-throwing per IChromeContainerRunner contract.
+                if (inFlightRelease) {
+                    return inFlightRelease;
                 }
+                inFlightRelease = runRelease();
+                return inFlightRelease;
             },
         };
     }
