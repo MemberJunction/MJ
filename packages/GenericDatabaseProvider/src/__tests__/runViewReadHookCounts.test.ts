@@ -15,6 +15,7 @@ vi.mock('@memberjunction/encryption', () => ({
 }));
 
 import { GenericDatabaseProviderTestBase } from './helpers/GenericDatabaseProviderTestBase';
+import { READABLE_COUNT_MAX_ROWS } from '../GenericDatabaseProvider';
 import type { SaveCoercedValue, SaveCallBinding, SaveSQLFragment } from '../saveTypes.js';
 import { SystemUserID } from '../systemUser.js';
 import {
@@ -62,13 +63,16 @@ class CountTestProvider extends GenericDatabaseProviderTestBase {
     /** Every SQL statement `ExecuteSQL` received, in order. */
     public readonly ExecutedSQL: string[] = [];
 
+    /** The rows the entity holds. */
+    public Rows: Array<{ ID: string }> = ROWS;
+
     /** Counts every row, answers aggregates, and pages the data query with OFFSET/FETCH. */
     public override async ExecuteSQL<T>(sql: string): Promise<Array<T>> {
         this.ExecutedSQL.push(sql);
-        if (/^\s*SELECT COUNT\(\*\) AS \[TotalRowCount\]/i.test(sql)) return [{ TotalRowCount: ROWS.length }] as unknown as T[];
-        if (/Agg_0/.test(sql)) return [{ Agg_0: ROWS.length }] as unknown as T[];
+        if (/^\s*SELECT COUNT\(\*\) AS \[TotalRowCount\]/i.test(sql)) return [{ TotalRowCount: this.Rows.length }] as unknown as T[];
+        if (/Agg_0/.test(sql)) return [{ Agg_0: this.Rows.length }] as unknown as T[];
         const page = /OFFSET (\d+) ROWS FETCH NEXT (\d+) ROWS ONLY/i.exec(sql);
-        const rows = page ? ROWS.slice(Number(page[1]), Number(page[1]) + Number(page[2])) : ROWS;
+        const rows = page ? this.Rows.slice(Number(page[1]), Number(page[1]) + Number(page[2])) : this.Rows;
         return rows.map((r) => ({ ...r })) as unknown as T[];
     }
 
@@ -245,6 +249,51 @@ describe('GenericDatabaseProvider — counts and aggregates on an entity a read 
 
         expect(provider.CacheAllowed({ EntityName: PLAIN })).toBe(true);
         expect(provider.CacheAllowed({ EntityName: GUARDED })).toBe(false);
+    });
+
+    it('the count writes no view run and no audit entry of its own', async () => {
+        const audit = vi.spyOn(provider, 'CreateAuditLogRecord').mockResolvedValue(null);
+        const viewRunLog = vi
+            .spyOn(provider as unknown as { executeSQLForUserViewRunLogging(): Promise<null> }, 'executeSQLForUserViewRunLogging')
+            .mockResolvedValue(null);
+        const fields: Record<string, string> = { ID: '42', Name: 'Guarded view', EntityID: `ENT-${GUARDED}`, WhereClause: '' };
+        const view = { ...fields, Get: (name: string) => fields[name] };
+
+        const result = await provider.RunViewAs(
+            { ViewEntity: view as unknown as RunViewParams['ViewEntity'], ResultType: 'count_only', SaveViewResults: true, ForceAuditLog: true, AuditLogDescription: 'outer' },
+            namedUser,
+        );
+
+        expect(result.TotalRowCount).toBe(3);
+        expect(audit).toHaveBeenCalledTimes(1);
+        expect(viewRunLog).toHaveBeenCalledTimes(1);
+    });
+
+    it('skips the second read for a user the read hook does not filter', async () => {
+        const developer = new UserInfo(null as unknown as IMetadataProvider, { ID: 'U2', Email: 'dev@example.com', UserRoles: [{ Role: 'Developer' }] });
+
+        await provider.RunViewAs({ EntityName: GUARDED, ResultType: 'count_only' }, developer);
+
+        expect(provider.ExecutedSQL.some((sql) => /^SELECT \[ID\],\s*\[OwnerID\] FROM/.test(sql))).toBe(false);
+    });
+
+    it('refuses a count that matches more rows than the cap', async () => {
+        provider.Rows = Array.from({ length: READABLE_COUNT_MAX_ROWS + 1 }, (_v, i) => ({ ID: `n${i}` }));
+
+        const result = await provider.RunViewAs({ EntityName: GUARDED, ResultType: 'count_only' }, namedUser);
+
+        expect(result.Success).toBe(false);
+        expect(result.TotalRowCount).toBe(0);
+        expect(result.ErrorMessage).toMatch(/more than/);
+    });
+
+    it('RunViewsWithCacheCheck: reports a count that cannot be taken as an error', async () => {
+        provider.Rows = Array.from({ length: READABLE_COUNT_MAX_ROWS + 1 }, (_v, i) => ({ ID: `n${i}` }));
+
+        const response = await provider.RunViewsWithCacheCheck([{ params: { EntityName: GUARDED, StartRow: 0, MaxRows: 2, BypassCache: true } }], namedUser);
+
+        expect(response.results[0].status).toBe('error');
+        expect(response.results[0].errorMessage).toMatch(/more than/);
     });
 
     it('RunViewsWithCacheCheck: reports the kept total and refuses aggregates for a named user', async () => {

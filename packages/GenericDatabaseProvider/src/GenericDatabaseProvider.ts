@@ -98,6 +98,7 @@ import {
     MJQueryParameterEntity,
     MJUserViewEntityExtended,
     QueryEngine,
+    UserHoldsConversationDeleteRole,
     ViewInfo,
 } from '@memberjunction/core-entities';
 
@@ -134,6 +135,15 @@ export interface ExecuteSQLBatchOptions {
  * queries): run it read-only and roll back, so it can neither write nor leave session state behind.
  */
 const CALLER_SQL_OPTIONS: ExecuteSQLOptions = { readOnlyTransaction: true, description: 'caller-supplied query' };
+
+/**
+ * Most rows the readable-row count of a PostRunView-protected entity reads: 50 of the read hook's
+ * 200-ID chunks. A run that matches more is refused rather than counted.
+ */
+export const READABLE_COUNT_MAX_ROWS = 10_000;
+
+/** Params of the provider's own readable-row count reads, which write no audit log entry. */
+const READABLE_COUNT_PARAMS = new WeakSet<object>();
 
 /** A {@link GenericDatabaseProvider.RunAfterCommit} task waiting for the outermost commit. */
 interface PostCommitEntry {
@@ -2245,7 +2255,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
             // ── Audit log ──
             const stopTime = new Date();
-            if (params.ForceAuditLog || (viewEntity?.ID && (!extraFilter || extraFilter.trim().length === 0) && entityInfo.AuditViewRuns)) {
+            const auditable = !READABLE_COUNT_PARAMS.has(params);
+            if (auditable && (params.ForceAuditLog || (viewEntity?.ID && (!extraFilter || extraFilter.trim().length === 0) && entityInfo.AuditViewRuns))) {
                 this.CreateAuditLogRecord(user, 'Run View', 'Run View', 'Success',
                     JSON.stringify({ ViewID: viewEntity?.ID, ViewName: viewEntity?.Name, Description: params.AuditLogDescription, RowCount: retData.length, SQL: viewSQL }),
                     entityInfo.ID, null, params.AuditLogDescription ?? null, null,
@@ -2317,7 +2328,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const hooked = await super.RunPostRunViewHooks(params, result, contextUser);
         const user = contextUser ?? this.CurrentUser;
         const shownRows = Array.isArray(hooked?.Results) ? hooked.Results.length : 0;
-        if (!hooked?.Success || IsSystemUser(user) || !(typeof hooked.TotalRowCount === 'number' && hooked.TotalRowCount > shownRows)) {
+        if (!hooked?.Success || !GenericDatabaseProvider.readHookFiltersFor(user) || !(typeof hooked.TotalRowCount === 'number' && hooked.TotalRowCount > shownRows)) {
             return hooked;
         }
         const entityInfo = await this.runViewTargetEntity(params, contextUser);
@@ -2330,6 +2341,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             return { ...hooked, Success: false, ErrorMessage: readable, Results: [], RowCount: 0, TotalRowCount: 0 };
         }
         return { ...hooked, RowCount: params.ResultType === 'count_only' ? readable : hooked.RowCount, TotalRowCount: readable };
+    }
+
+    /**
+     * Whether the conversation read hook filters rows for `user`: the same test the hook makes. The
+     * system user, anonymous visitors and users in the Developer or Integration roles read every row,
+     * so their counts need no second read.
+     */
+    private static readHookFiltersFor(user: UserInfo | undefined): boolean {
+        return !!user && !IsSystemUser(user) && !user.IsMagicLinkAnonymous && !UserHoldsConversationDeleteRole(user);
     }
 
     /** The entity a run targets: its `EntityName`, else its stored view's entity. Undefined when neither resolves. */
@@ -2345,25 +2365,33 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     /**
      * How many rows of `params` the PostRunView hooks let the caller read: the same run with no
      * paging, reading only the primary and foreign keys (the columns a read hook places rows by),
-     * through the same hooks. The error message when the read fails.
+     * through the same hooks. It logs no view run and writes no audit entry, and reads at most
+     * {@link READABLE_COUNT_MAX_ROWS} rows. The error message when the read fails or matches more.
      */
     private async readableRowCount(params: RunViewParams, entityInfo: EntityInfo, contextUser?: UserInfo): Promise<number | string> {
-        // ponytail: reads every key the row filter allows; a count the hook could answer in SQL would be cheaper.
         const keyFields = new Set([...entityInfo.PrimaryKeys, ...entityInfo.Fields.filter((f) => f.RelatedEntityID)].map((f) => f.Name));
         const keyParams: RunViewParams = {
             ...params,
             ResultType: 'simple',
             Fields: [...keyFields],
             StartRow: undefined,
-            MaxRows: undefined,
-            IgnoreMaxRows: true,
+            MaxRows: READABLE_COUNT_MAX_ROWS + 1,
+            IgnoreMaxRows: false,
             AfterKey: undefined,
             OrderBy: undefined,
             Aggregates: undefined,
             BypassCache: true,
+            CacheLocal: false,
+            SaveViewResults: false,
+            ForceAuditLog: false,
+            AuditLogDescription: undefined,
         };
+        READABLE_COUNT_PARAMS.add(keyParams);
         const raw = await this.InternalRunView(keyParams, contextUser);
         if (!raw?.Success) return raw?.ErrorMessage || 'the read failed';
+        if (raw.Results.length > READABLE_COUNT_MAX_ROWS) {
+            return `the count matches more than ${READABLE_COUNT_MAX_ROWS} rows; narrow the filter`;
+        }
         const hooked = await super.RunPostRunViewHooks(keyParams, raw, contextUser);
         if (!hooked?.Success || !Array.isArray(hooked.Results)) return hooked?.ErrorMessage || 'the read hooks failed';
         return hooked.Results.length;
@@ -3258,6 +3286,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     const hooked = await this.rowsPassingPostRunViewHooks(viewParams, rowBearing.results, rowBearing.rowCount, user);
                     rowBearing.results = hooked.rows;
                     rowBearing.rowCount = hooked.totalRowCount;
+                    if (hooked.error !== null) {
+                        Object.assign(item, { status: 'error', errorMessage: hooked.error, results: undefined, rowCount: undefined, aggregateResults: undefined });
+                        continue;
+                    }
                 }
                 if (Array.isArray(rowBearing.differentialData?.updatedRows)) {
                     rowBearing.differentialData.updatedRows = (await this.rowsPassingPostRunViewHooks(
@@ -3387,23 +3419,24 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return { viewIndex, status: 'stale', results: result.Results, maxUpdatedAt, rowCount: result.TotalRowCount, aggregateResults: result.AggregateResults };
     }
 
-    /** Runs the PostRunView hooks over `rows` for `viewParams` and returns the rows they keep and their total count. */
+    /** Runs the PostRunView hooks over `rows` for `viewParams` and returns the rows they keep, their total count, and the hooks' error message (null when they succeed). */
     private async rowsPassingPostRunViewHooks<R>(
         viewParams: RunViewParams,
         rows: R[],
         totalRowCount: number | undefined,
         user: UserInfo | undefined,
-    ): Promise<{ rows: R[]; totalRowCount: number }> {
+    ): Promise<{ rows: R[]; totalRowCount: number; error: string | null }> {
         const hooked = await this.RunPostRunViewHooks(
             viewParams,
             { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: totalRowCount ?? rows.length } as unknown as RunViewResult<R>,
             user,
         );
         if (!hooked || !Array.isArray(hooked.Results)) {
-            return { rows, totalRowCount: totalRowCount ?? rows.length };
+            return { rows, totalRowCount: totalRowCount ?? rows.length, error: null };
         }
         const kept = hooked.Results as R[];
-        return { rows: kept, totalRowCount: typeof hooked.TotalRowCount === 'number' ? hooked.TotalRowCount : kept.length };
+        const error = hooked.Success === false ? hooked.ErrorMessage || 'the read hooks failed' : null;
+        return { rows: kept, totalRowCount: typeof hooked.TotalRowCount === 'number' ? hooked.TotalRowCount : kept.length, error };
     }
 
     /**
