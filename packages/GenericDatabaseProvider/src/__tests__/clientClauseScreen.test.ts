@@ -3,10 +3,10 @@
  * provider's saved-view checks, and the per-caller statement-separator check. Payloads are
  * harmless (stacked `SELECT`s).
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import type { EntityInfo, UserInfo } from '@memberjunction/core';
 import { PostgreSQLDialect, SQLServerDialect, type SQLParserDialect } from '@memberjunction/sql-dialect';
-import { SQLParser } from '@memberjunction/sql-parser';
+import { SQLParser, StrictFragmentValidator, type StrictValidationResult } from '@memberjunction/sql-parser';
 import { ClientClauseScreen, IsClientClauseScreeningProvider, type ClientViewClauseSet, type StatementRelation } from '../clientClauseScreen';
 
 const MSSQL = new SQLServerDialect();
@@ -533,5 +533,66 @@ describe('ClientClauseScreen.AssertTableRefReadable — a schema written is the 
                 USER
             )
         ).toThrow(/do not have read permission on entity 'Ledger'/);
+    });
+});
+
+describe('ClientClauseScreen — propagates StrictValidationResult.Reason', () => {
+    it('surfaces Unparseable line/column and unexpected token on full statements', () => {
+        const sql = 'SELECT a,\n  b\nFROM __mj.vwAccounts\nWHERE = 1';
+        expect(() =>
+            ClientClauseScreen.AssertFullStatementUsesReadableEntityViews(sql, ENTITIES, PG, USER, 'TestSQL')
+        ).toThrow(/Invalid TestSQL: not a safe read-only statement — refusing under uncertainty \(Unparseable:.*line 4.*column 7.*"="\)/);
+    });
+
+    it('surfaces NotPlainSelect reason on SELECT … INTO statements', () => {
+        expect(() =>
+            ClientClauseScreen.AssertFullStatementUsesReadableEntityViews(
+                'SELECT ID FROM __mj.vwAccounts UNION SELECT ID INTO #t FROM a.vwNotes',
+                ENTITIES,
+                MSSQL,
+                USER,
+                'TestSQL'
+            )
+        ).toThrow(/Invalid TestSQL: not a safe read-only statement — refusing under uncertainty \(NotPlainSelect:/);
+    });
+
+    it('preserves the dedicated NestedWrite refusal message', () => {
+        expect(() =>
+            ClientClauseScreen.AssertFullStatementUsesReadableEntityViews(
+                'WITH x AS (INSERT INTO t (a) VALUES (1) RETURNING *) SELECT * FROM x',
+                ENTITIES,
+                PG,
+                USER,
+                'TestSQL'
+            )
+        ).toThrow('Invalid TestSQL: write/DDL nested in a subquery is not permitted');
+    });
+
+    it('falls back to the generic message when Reason is absent or whitespace-only', () => {
+        const spy = vi.spyOn(StrictFragmentValidator, 'ValidateReadOnlyStatement');
+        try {
+            const reasons: Array<string | null> = [null, '', '   '];
+            for (const reason of reasons) {
+                const mocked: StrictValidationResult = {
+                    IsValid: false,
+                    Refusal: 'Unparseable',
+                    Reason: reason,
+                    ParsedSQL: 'SELECT 1',
+                    Parsed: false,
+                    StatementKind: 'other',
+                    HasWriteStatement: false,
+                    ContainsNestedWrite: false,
+                    IsSingleTypedStatement: false,
+                    Reads: null,
+                    ColumnReferences: null,
+                };
+                spy.mockReturnValueOnce(mocked);
+                expect(() =>
+                    ClientClauseScreen.AssertFullStatementUsesReadableEntityViews('SELECT 1', ENTITIES, PG, USER, 'TestSQL')
+                ).toThrow('Invalid TestSQL: not a safe read-only statement — refusing under uncertainty');
+            }
+        } finally {
+            spy.mockRestore();
+        }
     });
 });
