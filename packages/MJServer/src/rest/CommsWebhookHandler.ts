@@ -124,22 +124,53 @@ export function ParseCommsPreviewToken(raw: string | undefined): { IsPreview: tr
 
 /**
  * Builds the sandboxed preview unsubscribe and preference-center URLs injected into test sends.
- * Clicking these opens the real hosted pages in non-mutating preview mode without touching recipient data.
+ * Points at the standard `/unsubscribe/:token` and `/preferences/:token` routes using a reserved
+ * `preview` / `preview-<senderUuid>` token so clicking them renders the branded hosted pages in
+ * non-mutating preview mode with illustrative sample preferences and zero database writes.
  */
 export function BuildCommsPreviewUrls(
     commsBaseUrl: string,
     senderId?: string | null,
 ): { UnsubscribeUrl: string; PreferenceCenterUrl: string } {
     const base = commsBaseUrl.replace(/\/+$/, '');
-    const trimmedSenderId = senderId?.trim() ?? '';
-    const query = trimmedSenderId && IsValidUUID(trimmedSenderId)
-        ? `?senderId=${encodeURIComponent(trimmedSenderId)}`
-        : '';
+    const token = encodeURIComponent(BuildCommsPreviewToken(senderId));
     return {
-        UnsubscribeUrl: `${base}/preview/unsubscribe${query}`,
-        PreferenceCenterUrl: `${base}/preview/preferences${query}`,
+        UnsubscribeUrl: `${base}/unsubscribe/${token}`,
+        PreferenceCenterUrl: `${base}/preferences/${token}`,
     };
 }
+
+/**
+ * Illustrative sample preferences shown on test-send preview pages. Returning static sample
+ * topics lets testers verify the hosted page layout and branding without querying or exposing
+ * real `MJ: Communication Preferences` records on unauthenticated preview tokens.
+ */
+const PREVIEW_SAMPLE_PREFERENCES: ReadonlyArray<PreferenceCenterItem> = [
+    {
+        ID: 'preview-pref-product-updates',
+        Name: 'Product Updates',
+        Description: 'Feature announcements, release notes, and roadmap highlights (sample preview topic).',
+        Category: 'Product',
+        MessageClass: 'Marketing',
+        State: 'Opted In',
+    },
+    {
+        ID: 'preview-pref-newsletter',
+        Name: 'Newsletter',
+        Description: 'Periodic best practices, customer stories, and tips (sample preview topic).',
+        Category: 'Digest',
+        MessageClass: 'Marketing',
+        State: 'Opted In',
+    },
+    {
+        ID: 'preview-pref-events',
+        Name: 'Events & Webinars',
+        Description: 'Invitations to workshops, webinars, and live sessions (sample preview topic).',
+        Category: 'Events',
+        MessageClass: 'Marketing',
+        State: 'Opted Out',
+    },
+];
 
 /**
  * How long after a pending double opt-in was recorded its confirmation link still works. Measured
@@ -149,15 +180,16 @@ export const CONFIRMATION_TOKEN_TTL_MS = 7 * 24 * 60 * 60_000;
 
 /**
  * Sender branding shown by the preference center. Read from the sender's `TemplateContext` JSON;
- * only `BrandName`, `CompanyName`, `LogoURL`, `PrimaryColor`, `FooterText`, `SupportEmail` and
- * `PrivacyPolicyURL` string values are passed through.
+ * strictly allowlisted to these 7 public branding string fields.
  */
 export interface PreferenceCenterTemplateContext {
     BrandName?: string;
+    CompanyName?: string;
     LogoURL?: string;
     PrimaryColor?: string;
     FooterText?: string;
-    [key: string]: unknown;
+    SupportEmail?: string;
+    PrivacyPolicyURL?: string;
 }
 
 /** One preference as shown to a recipient, with the recipient's effective state. */
@@ -409,40 +441,6 @@ export function CreateCommsWebhookHandler(options: CommsWebhookHandlerOptions = 
         res.type('application/javascript; charset=utf-8');
         res.sendFile(bundlePath);
     });
-
-    router.get('/preview/unsubscribe', unsubscribeLimiter, (req, res) => {
-        handleGetPreviewUnsubscribe(req, res);
-    });
-
-    router.post(
-        '/preview/unsubscribe',
-        unsubscribeLimiter,
-        BodyParser.json({ limit: '64kb' }),
-        BodyParser.urlencoded({ extended: false, limit: '64kb' }),
-        (_req, res) => {
-            res.setHeader('Cache-Control', 'no-store');
-            res.status(200).json({
-                unsubscribed: true,
-                previewMode: true,
-                message: 'Test send preview — unsubscribe simulated without modifying any consent or suppression records.',
-            });
-        },
-    );
-
-    router.get('/preview/preferences', unsubscribeLimiter, async (req, res) => {
-        const senderId = extractValidQuerySenderId(req);
-        await handleGetPreviewPreferences(req, res, senderId, resolvePreviewPrefData, generateNonce, elementSrc);
-    });
-
-    router.post(
-        '/preview/preferences',
-        unsubscribeLimiter,
-        BodyParser.json({ limit: '64kb' }),
-        async (req, res) => {
-            const senderId = extractValidQuerySenderId(req);
-            await handlePostPreviewPreferences(req, res, senderId, resolvePreviewPrefData);
-        },
-    );
 
     router.get('/preferences/:token', unsubscribeLimiter, async (req, res) => {
         await handleGetPreferences(req, res, resolvePrefData, resolvePreviewPrefData, generateNonce, elementSrc);
@@ -742,6 +740,13 @@ async function handleUnsubscribeRedirect(
     res: express.Response,
     resolveRedirect: (token: string) => Promise<string | undefined>,
 ): Promise<void> {
+    const rawPreview = ParseCommsPreviewToken(extractRawTokenParam(req));
+    if (rawPreview) {
+        const base = (req.baseUrl || '/comms').replace(/\/+$/, '');
+        const previewToken = BuildCommsPreviewToken(rawPreview.SenderID);
+        res.redirect(302, `${base}/preferences/${encodeURIComponent(previewToken)}`);
+        return;
+    }
     const token =
         extractRouteToken(req) ??
         (typeof req.query.token === 'string' ? req.query.token.trim() : undefined);
@@ -773,18 +778,6 @@ function extractRawTokenParam(req: express.Request): string | undefined {
         return req.query.token.trim();
     }
     return undefined;
-}
-
-function extractValidQuerySenderId(req: express.Request): string | null {
-    const raw = typeof req.query.senderId === 'string' ? req.query.senderId.trim() : '';
-    return raw && IsValidUUID(raw) ? raw : null;
-}
-
-function handleGetPreviewUnsubscribe(req: express.Request, res: express.Response): void {
-    const base = (req.baseUrl || '/comms').replace(/\/+$/, '');
-    const senderId = extractValidQuerySenderId(req);
-    const query = senderId ? `?senderId=${encodeURIComponent(senderId)}` : '';
-    res.redirect(302, `${base}/preview/preferences${query}`);
 }
 
 async function handleGetPreviewPreferences(
@@ -1278,62 +1271,37 @@ async function defaultResolvePreviewPreferenceCenterData(
     senderId: string | null,
     provider?: IMetadataProvider,
 ): Promise<PreferenceCenterData> {
+    const samplePreferences = PREVIEW_SAMPLE_PREFERENCES.map((pref) => ({ ...pref }));
     const fallback: PreferenceCenterData = {
         Token: BuildCommsPreviewToken(senderId),
         Sender: { ID: '', Name: 'Communications', TemplateContext: {} },
-        Preferences: [],
+        Preferences: samplePreferences,
         CanUnsubscribeAll: true,
         PreviewMode: true,
     };
+    if (!senderId || !IsValidUUID(senderId)) {
+        return fallback;
+    }
+
     const systemUser = getSystemUser();
     if (!systemUser) return fallback;
 
     const md = getCommsProvider(provider);
-    let sender: MJCommunicationSenderEntity | null = null;
-    if (senderId && IsValidUUID(senderId)) {
-        const loaded = await md.GetEntityObject<MJCommunicationSenderEntity>('MJ: Communication Senders', systemUser);
-        if (await loaded.Load(senderId)) {
-            sender = loaded;
-        }
+    const loaded = await md.GetEntityObject<MJCommunicationSenderEntity>('MJ: Communication Senders', systemUser);
+    if (!(await loaded.Load(senderId))) {
+        return fallback;
     }
 
-    const senderFilter = sender
-        ? `(CommunicationSenderID='${EscapeSQLString(sender.ID)}' OR CommunicationSenderID IS NULL)`
-        : 'CommunicationSenderID IS NULL';
-    const prefRes = await RunView.FromMetadataProvider(md).RunView<MJCommunicationPreferenceEntity>(
-        {
-            EntityName: 'MJ: Communication Preferences',
-            ExtraFilter: `Status='Active' AND IsUserVisible=1 AND ${senderFilter}`,
-            OrderBy: 'DisplayOrder ASC, Name ASC',
-            ResultType: 'entity_object',
-        },
-        systemUser,
-    );
-    if (!prefRes.Success) {
-        throw new Error(prefRes.ErrorMessage || 'Failed to load communication preferences');
-    }
-
-    const customUrl = sender?.PreferenceCenterURL && isSafeHttpUrl(sender.PreferenceCenterURL)
-        ? sender.PreferenceCenterURL
-        : undefined;
     return {
-        Token: BuildCommsPreviewToken(sender?.ID),
+        Token: BuildCommsPreviewToken(loaded.ID),
         Sender: {
-            ID: sender?.ID ?? '',
-            Name: sender?.Name ?? 'Communications',
-            TemplateContext: parseTemplateContext(sender?.TemplateContext),
+            ID: '',
+            Name: loaded.Name ?? 'Communications',
+            TemplateContext: parseTemplateContext(loaded.TemplateContext),
         },
-        Preferences: prefRes.Results.map((pref) => ({
-            ID: pref.ID,
-            Name: pref.Name,
-            Description: pref.Description,
-            Category: pref.Category,
-            MessageClass: pref.MessageClass,
-            State: pref.DefaultState,
-        })),
+        Preferences: samplePreferences,
         CanUnsubscribeAll: true,
         PreviewMode: true,
-        ...(customUrl ? { CustomPreferenceCenterURL: customUrl } : {}),
     };
 }
 

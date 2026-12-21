@@ -1432,8 +1432,8 @@ describe('CommsAdminOperations', () => {
       );
 
       expect(res.Output?.Success).toBe(true);
-      expect(res.Output?.UnsubscribeUrl).toContain(`/comms/preview/unsubscribe?senderId=${SENDER_UUID}`);
-      expect(res.Output?.PreferenceCenterUrl).toContain(`/comms/preview/preferences?senderId=${SENDER_UUID}`);
+      expect(res.Output?.UnsubscribeUrl).toContain(`/comms/unsubscribe/preview-${SENDER_UUID}`);
+      expect(res.Output?.PreferenceCenterUrl).toContain(`/comms/preferences/preview-${SENDER_UUID}`);
       const sentMsg = send.mock.calls[0][2] as { ContextData: Record<string, unknown>; CorrelationData: Record<string, unknown> };
       expect(sentMsg.ContextData['UnsubscribeUrl']).toBe(res.Output?.UnsubscribeUrl);
       expect(sentMsg.ContextData['PreferenceCenterUrl']).toBe(res.Output?.PreferenceCenterUrl);
@@ -1495,7 +1495,7 @@ describe('CommsAdminOperations', () => {
       expect(sentMsg.ContextData['FirstName']).toBe('Ada');
       expect(sentMsg.ContextData['CustomTag']).toBe('VIP');
       expect((sentMsg.ContextData['Recipient'] as Record<string, unknown>)['FirstName']).toBe('Ada');
-      expect(sentMsg.ContextData['UnsubscribeUrl']).toContain('/comms/preview/unsubscribe');
+      expect(sentMsg.ContextData['UnsubscribeUrl']).toContain('/comms/unsubscribe/preview');
     });
 
     it('refuses mismatched PreviewEntityID/PreviewRecordID or invalid PreviewEntityID', async () => {

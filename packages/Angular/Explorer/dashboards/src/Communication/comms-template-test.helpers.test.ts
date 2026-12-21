@@ -159,8 +159,8 @@ describe('comms-template-test.helpers', () => {
     expect(partialPerson.PreviewEntityID).toBeUndefined();
     expect(partialPerson.PreviewRecordID).toBeUndefined();
 
-    expect(SanitizePreviewLinkUrl('https://api.example.com/comms/preview/unsubscribe?senderId=1')).toBe(
-      'https://api.example.com/comms/preview/unsubscribe?senderId=1',
+    expect(SanitizePreviewLinkUrl('https://api.example.com/comms/unsubscribe/preview')).toBe(
+      'https://api.example.com/comms/unsubscribe/preview',
     );
     expect(SanitizePreviewLinkUrl('javascript:alert(1)')).toBe('');
     expect(SanitizePreviewLinkUrl('not a url')).toBe('');

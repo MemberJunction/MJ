@@ -509,20 +509,19 @@ describe('CommsWebhookHandler Preference Center & Confirm Routes', () => {
         const previewDataFor = (senderId: string | null): PreferenceCenterData => ({
             Token: BuildCommsPreviewToken(senderId),
             Sender: {
-                ID: senderId ?? '',
+                ID: '',
                 Name: senderId ? 'Acme Marketing' : 'Communications',
                 TemplateContext: { BrandName: senderId ? 'Acme Brand' : 'Communications' },
             },
             Preferences: [
-                { ID: 'pref-1', Name: 'Product News', MessageClass: 'Marketing', State: 'Opted In' },
-                { ID: 'pref-2', Name: 'Events', MessageClass: 'Marketing', State: 'Opted Out' },
+                { ID: 'preview-pref-product-updates', Name: 'Product Updates', MessageClass: 'Marketing', State: 'Opted In' },
+                { ID: 'preview-pref-events', Name: 'Events & Webinars', MessageClass: 'Marketing', State: 'Opted Out' },
             ],
             CanUnsubscribeAll: true,
             PreviewMode: true,
-            CustomPreferenceCenterURL: senderId ? 'https://prefs.acme.example/manage' : undefined,
         });
 
-        it('builds and parses preview tokens and URLs cleanly', () => {
+        it('builds and parses preview tokens and unified route URLs cleanly', () => {
             expect(BuildCommsPreviewToken()).toBe('preview');
             expect(BuildCommsPreviewToken('not-a-uuid')).toBe('preview');
             expect(BuildCommsPreviewToken(SENDER_ID)).toBe(`preview-${SENDER_ID}`);
@@ -533,32 +532,44 @@ describe('CommsWebhookHandler Preference Center & Confirm Routes', () => {
             expect(ParseCommsPreviewToken('preview-not-a-uuid')).toBeNull();
 
             expect(BuildCommsPreviewUrls('https://api.example.com/comms/', SENDER_ID)).toEqual({
-                UnsubscribeUrl: `https://api.example.com/comms/preview/unsubscribe?senderId=${SENDER_ID}`,
-                PreferenceCenterUrl: `https://api.example.com/comms/preview/preferences?senderId=${SENDER_ID}`,
+                UnsubscribeUrl: `https://api.example.com/comms/unsubscribe/preview-${SENDER_ID}`,
+                PreferenceCenterUrl: `https://api.example.com/comms/preferences/preview-${SENDER_ID}`,
             });
             expect(BuildCommsPreviewUrls('https://api.example.com/comms', null)).toEqual({
-                UnsubscribeUrl: 'https://api.example.com/comms/preview/unsubscribe',
-                PreferenceCenterUrl: 'https://api.example.com/comms/preview/preferences',
+                UnsubscribeUrl: 'https://api.example.com/comms/unsubscribe/preview',
+                PreferenceCenterUrl: 'https://api.example.com/comms/preferences/preview',
             });
         });
 
-        it('redirects GET /preview/unsubscribe to /preview/preferences preserving valid senderId and dropping invalid ones', async () => {
-            await withServer({}, async (baseUrl) => {
-                const withSender = await fetch(`${baseUrl}/preview/unsubscribe?senderId=${SENDER_ID}`, { redirect: 'manual' });
+        it('redirects GET /unsubscribe/preview(-<senderId>) to /preferences/preview(-<senderId>) and does not expose separate /preview/* routes', async () => {
+            const resolveRedirect = vi.fn(async () => 'https://should-not-be-called.example');
+            await withServer({ ResolveUnsubscribeRedirect: resolveRedirect }, async (baseUrl) => {
+                const withSender = await fetch(`${baseUrl}/unsubscribe/preview-${SENDER_ID}`, { redirect: 'manual' });
                 expect(withSender.status).toBe(302);
-                expect(withSender.headers.get('location')).toBe(`/comms/preview/preferences?senderId=${SENDER_ID}`);
+                expect(withSender.headers.get('location')).toBe(`/comms/preferences/preview-${SENDER_ID}`);
 
-                const badSender = await fetch(`${baseUrl}/preview/unsubscribe?senderId=not-a-uuid`, { redirect: 'manual' });
-                expect(badSender.status).toBe(302);
-                expect(badSender.headers.get('location')).toBe('/comms/preview/preferences');
+                const generic = await fetch(`${baseUrl}/unsubscribe/preview`, { redirect: 'manual' });
+                expect(generic.status).toBe(302);
+                expect(generic.headers.get('location')).toBe('/comms/preferences/preview');
+
+                const queryForm = await fetch(`${baseUrl}/unsubscribe?token=preview-${SENDER_ID}`, { redirect: 'manual' });
+                expect(queryForm.status).toBe(302);
+                expect(queryForm.headers.get('location')).toBe(`/comms/preferences/preview-${SENDER_ID}`);
+
+                const removedPref = await fetch(`${baseUrl}/preview/preferences`);
+                expect(removedPref.status).toBe(404);
+                const removedUnsub = await fetch(`${baseUrl}/preview/unsubscribe`);
+                expect(removedUnsub.status).toBe(404);
+
+                expect(resolveRedirect).not.toHaveBeenCalled();
             });
         });
 
-        it('simulates POST /preview/unsubscribe and POST /unsubscribe/preview without publishing activity', async () => {
+        it('simulates POST /unsubscribe/preview(-<senderId>) without publishing activity or querying tokens', async () => {
             const publish = vi.fn(async () => undefined);
             const verify = vi.fn(async () => true);
             await withServer({ PublishActivity: publish, VerifyToken: verify }, async (baseUrl) => {
-                const res1 = await fetch(`${baseUrl}/preview/unsubscribe?senderId=${SENDER_ID}`, { method: 'POST' });
+                const res1 = await fetch(`${baseUrl}/unsubscribe/preview-${SENDER_ID}`, { method: 'POST' });
                 expect(res1.status).toBe(200);
                 expect(await res1.json()).toMatchObject({ unsubscribed: true, previewMode: true });
 
@@ -571,7 +582,7 @@ describe('CommsWebhookHandler Preference Center & Confirm Routes', () => {
             });
         });
 
-        it('serves preview preference center HTML + JSON and simulates POST choices with zero DB writes', async () => {
+        it('serves preview preference center HTML + JSON on /preferences/:token and simulates POST choices with zero DB writes', async () => {
             const saveSpy = vi.fn(async (): Promise<SavePreferenceChoicesResult> => ({
                 Found: true,
                 Success: true,
@@ -586,7 +597,7 @@ describe('CommsWebhookHandler Preference Center & Confirm Routes', () => {
                     GenerateNonce: () => 'preview-nonce',
                 },
                 async (baseUrl) => {
-                    const htmlRes = await fetch(`${baseUrl}/preview/preferences?senderId=${SENDER_ID}`, {
+                    const htmlRes = await fetch(`${baseUrl}/preferences/preview-${SENDER_ID}`, {
                         headers: { Accept: 'text/html' },
                     });
                     expect(htmlRes.status).toBe(200);
@@ -600,8 +611,7 @@ describe('CommsWebhookHandler Preference Center & Confirm Routes', () => {
                     expect(jsonRes.status).toBe(200);
                     expect(await jsonRes.json()).toMatchObject({
                         PreviewMode: true,
-                        CustomPreferenceCenterURL: 'https://prefs.acme.example/manage',
-                        Sender: { ID: SENDER_ID, Name: 'Acme Marketing' },
+                        Sender: { ID: '', Name: 'Acme Marketing' },
                     });
 
                     const saveChoicesRes = await fetch(`${baseUrl}/preferences/preview-${SENDER_ID}`, {
@@ -609,8 +619,8 @@ describe('CommsWebhookHandler Preference Center & Confirm Routes', () => {
                         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
                         body: JSON.stringify({
                             Preferences: [
-                                { PreferenceID: 'pref-1', State: 'Opted Out' },
-                                { PreferenceID: 'pref-2', State: 'Opted In' },
+                                { PreferenceID: 'preview-pref-product-updates', State: 'Opted Out' },
+                                { PreferenceID: 'preview-pref-events', State: 'Opted In' },
                             ],
                         }),
                     });
@@ -621,12 +631,12 @@ describe('CommsWebhookHandler Preference Center & Confirm Routes', () => {
                         PreviewMode: true,
                         UnsubscribedAll: false,
                         Preferences: [
-                            { ID: 'pref-1', State: 'Opted Out' },
-                            { ID: 'pref-2', State: 'Opted In' },
+                            { ID: 'preview-pref-product-updates', State: 'Opted Out' },
+                            { ID: 'preview-pref-events', State: 'Opted In' },
                         ],
                     });
 
-                    const unsubAllRes = await fetch(`${baseUrl}/preview/preferences?senderId=${SENDER_ID}`, {
+                    const unsubAllRes = await fetch(`${baseUrl}/preferences/preview-${SENDER_ID}`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
                         body: JSON.stringify({ UnsubscribeAll: true }),
@@ -638,14 +648,29 @@ describe('CommsWebhookHandler Preference Center & Confirm Routes', () => {
                         PreviewMode: true,
                         UnsubscribedAll: true,
                         Preferences: [
-                            { ID: 'pref-1', State: 'Opted Out' },
-                            { ID: 'pref-2', State: 'Opted Out' },
+                            { ID: 'preview-pref-product-updates', State: 'Opted Out' },
+                            { ID: 'preview-pref-events', State: 'Opted Out' },
                         ],
                     });
 
                     expect(saveSpy).not.toHaveBeenCalled();
                 },
             );
+        });
+
+        it('returns static sample preferences for bare /preferences/preview without querying the database', async () => {
+            await withServer({ GenerateNonce: () => 'preview-nonce' }, async (baseUrl) => {
+                const jsonRes = await fetch(`${baseUrl}/preferences/preview`, {
+                    headers: { Accept: 'application/json' },
+                });
+                expect(jsonRes.status).toBe(200);
+                const payload = (await jsonRes.json()) as PreferenceCenterData;
+                expect(payload.PreviewMode).toBe(true);
+                expect(payload.Sender).toEqual({ ID: '', Name: 'Communications', TemplateContext: {} });
+                expect(payload.Preferences.length).toBeGreaterThanOrEqual(2);
+                expect(payload.Preferences.every((p) => p.ID.startsWith('preview-pref-'))).toBe(true);
+                expect(payload.CustomPreferenceCenterURL).toBeUndefined();
+            });
         });
     });
 });
