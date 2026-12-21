@@ -1,5 +1,68 @@
 # @memberjunction/ai-mcp-server
 
+## 6.2.7
+
+### Patch Changes
+
+- 683dea2: Security fix in server package versions and message limits (#6784).
+  - Raises the minimum versions of `body-parser` (2.4.0, and 1.20.9 for the copy Express 4 uses), `ws` (8.23.0), `express-rate-limit` (8.2.2) and `@modelcontextprotocol/sdk` (1.32.2). Root `pnpm.overrides` keep older copies out of the lock file.
+  - Each WebSocket server MJAPI creates now has a message size limit and closes the socket with code 1009 when a client sends a larger message: 1 MiB on the GraphQL subscriptions socket, 2 MiB on the realtime proxy tunnel, and 64 KiB on the Twilio and Vonage media sockets.
+  - The MCP Server hands `POST /mcp/messages` requests straight to the SDK transport, which refuses a body larger than 4 MB.
+  - From `@modelcontextprotocol/sdk` 1.32.0, MCP HTTP/SSE client transports only follow redirects that stay on the same origin. Configure MCP server URLs with their final host and port.
+
+- 721c9eb: Security fix in sign-in email verification (#6785).
+  - Sign-in refuses an identity provider token whose `email_verified` (or Entra ID `xms_edov`) claim is false, before the user lookup and before automatic user creation. This applies to MJServer sign-in, MCP server bearer tokens and the MCP OAuth proxy.
+  - Each auth provider accepts a new `requireVerifiedEmail` option (default off). When it is on, sign-in needs a verified claim and uses only the token's `email` claim to find the user.
+
+- db39fe0: Security fix in record access checks.
+- d72e4c2: Security fix in MCP server sessions (#7432).
+  - Clients must send credentials on every request to `/mcp` and `/mcp/messages`, as the MCP authorization spec requires.
+  - A request for a session ID the server does not have gets HTTP 404 (the Streamable HTTP signal to start a new session) instead of 400.
+  - New setting `mcpServerSettings.userCacheMaxAgeSeconds` (default 60, `0` turns it off): before authenticating, the server compares its cached users and roles with the database when that cache is older than this. `UserCache.RefreshIfChangedInDatabase` takes a `force` argument for this.
+  - Messages on the legacy SSE transport (`/mcp/messages`) no longer fail with `400 Invalid message` when the OAuth proxy is enabled.
+
+- Updated dependencies [a4aaee6]
+- Updated dependencies [b691091]
+- Updated dependencies [842370b]
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [5c663d6]
+- Updated dependencies [683dea2]
+- Updated dependencies [721c9eb]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [1ee63b4]
+- Updated dependencies [d72e4c2]
+- Updated dependencies [3f5115d]
+- Updated dependencies [0da53d6]
+- Updated dependencies [c0974a2]
+- Updated dependencies [0a017d4]
+- Updated dependencies [561bb66]
+- Updated dependencies [f9943a1]
+  - @memberjunction/server@6.2.7
+  - @memberjunction/generic-database-provider@6.2.7
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/actions-base@6.2.7
+  - @memberjunction/actions@6.2.7
+  - @memberjunction/server-bootstrap-lite@6.2.7
+  - @memberjunction/ai-agents@6.2.7
+  - @memberjunction/sqlserver-dataprovider@6.2.7
+  - @memberjunction/ai-agent-manager@6.2.7
+  - @memberjunction/ai-core-plus@6.2.7
+  - @memberjunction/aiengine@6.2.7
+  - @memberjunction/ai-prompts@6.2.7
+  - @memberjunction/api-keys@6.2.7
+  - @memberjunction/credentials@6.2.7
+  - @memberjunction/encryption@6.2.7
+  - @memberjunction/auth-providers@6.2.7
+  - @memberjunction/ai-provider-bundle@6.2.7
+  - @memberjunction/ai@6.2.7
+  - @memberjunction/config@6.2.7
+  - @memberjunction/dynamic-packages@6.2.7
+  - @memberjunction/global@6.2.7
+
 ## 6.2.6
 
 ### Patch Changes

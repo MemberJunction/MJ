@@ -1,5 +1,23 @@
 # Change Log - @memberjunction/storage
 
+## 6.2.7
+
+### Patch Changes
+
+- db39fe0: Security fix in record access checks.
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/credentials@6.2.7
+  - @memberjunction/global@6.2.7
+  - @memberjunction/network-utils@6.2.7
+
 ## 6.2.6
 
 ### Patch Changes

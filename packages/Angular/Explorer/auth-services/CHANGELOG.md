@@ -1,5 +1,19 @@
 # Change Log - @memberjunction/ng-auth-services
 
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [c654894]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+  - @memberjunction/core@6.2.7
+  - @memberjunction/realtime-runtime@6.2.7
+  - @memberjunction/ng-ui-components@6.2.7
+  - @memberjunction/global@6.2.7
+  - @memberjunction/theme-engine@6.2.7
+
 ## 6.2.6
 
 ### Patch Changes

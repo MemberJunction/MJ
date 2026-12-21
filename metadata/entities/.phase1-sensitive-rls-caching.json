@@ -1,0 +1,20 @@
+[
+  {
+    "fields": {
+      "Name": "MJ: User Notification Preferences",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Notification Preferences"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: User Settings",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Settings"
+    }
+  }
+]

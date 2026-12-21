@@ -1,5 +1,36 @@
 # @memberjunction/ng-base-forms
 
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [6c7256b]
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+  - @memberjunction/ng-markdown@6.2.7
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/ng-entity-viewer@6.2.7
+  - @memberjunction/ng-code-editor@6.2.7
+  - @memberjunction/ng-base-types@6.2.7
+  - @memberjunction/ng-file-storage@6.2.7
+  - @memberjunction/ng-list-management@6.2.7
+  - @memberjunction/ng-notifications@6.2.7
+  - @memberjunction/ng-react@6.2.7
+  - @memberjunction/ng-record-changes@6.2.7
+  - @memberjunction/ng-record-clone@6.2.7
+  - @memberjunction/ng-record-tags@6.2.7
+  - @memberjunction/ng-shared-generic@6.2.7
+  - @memberjunction/graphql-dataprovider@6.2.7
+  - @memberjunction/interactive-component-types@6.2.7
+  - @memberjunction/ng-ui-components@6.2.7
+  - @memberjunction/global@6.2.7
+
 ## 6.2.6
 
 ### Patch Changes

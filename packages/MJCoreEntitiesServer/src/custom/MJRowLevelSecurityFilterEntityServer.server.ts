@@ -1,6 +1,7 @@
-import { BaseEntity, DatabaseProviderBase, IMetadataProvider, ValidationResult } from '@memberjunction/core';
+import { BaseEntity, DatabaseProviderBase, EntityDeleteOptions, EntitySaveOptions, IMetadataProvider, ValidationResult } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { MJRowLevelSecurityFilterEntity } from '@memberjunction/core-entities';
+import { ApplyOwnerOnlyValidation, CallerIsOwner, OwnerOnlyRecordLabel, OwnerOnlyRefusal, RecordOwnerOnlyRefusal } from './ownerOnlyWrites';
 import {
     BuildSameEntityErrors,
     CollectRowFilterReferrers,
@@ -41,6 +42,32 @@ import {
  */
 @RegisterClass(BaseEntity, 'MJ: Row Level Security Filters')
 export class MJRowLevelSecurityFilterEntityServer extends MJRowLevelSecurityFilterEntity {
+    private static readonly ownerOnlyLabel: OwnerOnlyRecordLabel = {
+        WithArticle: 'a row-level security filter',
+        Consequence: 'Its text decides which rows every role it is assigned to can read or change.',
+    };
+
+    /** Only an Owner may create or change a filter — see `ownerOnlyWrites.ts`. */
+    public override Validate(): ValidationResult {
+        return ApplyOwnerOnlyValidation(super.Validate(), this.ActiveUser, this.IsSaved, this.ID, MJRowLevelSecurityFilterEntityServer.ownerOnlyLabel);
+    }
+
+    /** ReplayOnly skips Validate(), where the Owner-only rule lives, so it is checked here for that path. */
+    public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        if (options?.ReplayOnly && !CallerIsOwner(this.ActiveUser)) {
+            return RecordOwnerOnlyRefusal(this, this.IsSaved ? 'update' : 'create', OwnerOnlyRefusal(MJRowLevelSecurityFilterEntityServer.ownerOnlyLabel, 'replay'));
+        }
+        return super.Save(options);
+    }
+
+    /** Only an Owner may delete a filter; Delete() never consults Validate(). */
+    public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        if (!CallerIsOwner(this.ActiveUser)) {
+            return RecordOwnerOnlyRefusal(this, 'delete', OwnerOnlyRefusal(MJRowLevelSecurityFilterEntityServer.ownerOnlyLabel, 'delete'));
+        }
+        return super.Delete(options);
+    }
+
     /** Enable async validation so the referrer re-validation (which queries three tables) runs on Save. */
     public override get DefaultSkipAsyncValidation(): boolean {
         return false;

@@ -107,6 +107,7 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: dashboard permissions',
   'mj: resource permissions',
   'mj: user routines',
+  'mj: tasks',
 ]);
 
 /** One field's values in a concurrency-conflict diagnostic. */
