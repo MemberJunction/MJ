@@ -1,0 +1,35 @@
+{
+  "fields": {
+    "Name": "Comment Mention - Email",
+    "Description": "Email template sent when another user @mentions you in a comment or conversation message",
+    "UserID": "@lookup:MJ: Users.Name=System",
+    "IsActive": true
+  },
+  "relatedEntities": {
+    "MJ: Template Contents": [
+      {
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "TypeID": "@lookup:MJ: Template Content Types.Name=HTML",
+          "TemplateText": "@file:templates/comment-mention-email.html",
+          "Priority": 100,
+          "IsActive": true
+        },
+        "primaryKey": {
+          "ID": "2141E66B-6F5C-42E7-A85F-273791AF0ECC"
+        },
+        "sync": {
+          "lastModified": "2026-12-19T21:29:08.224Z",
+          "checksum": "1690497e0e868e427ce41c3ff4e67514242c275d696640de06f1104583d64c7e"
+        }
+      }
+    ]
+  },
+  "primaryKey": {
+    "ID": "E918143E-81E5-4262-94A0-8BAC5C6D33C4"
+  },
+  "sync": {
+    "lastModified": "2026-12-19T21:29:06.214Z",
+    "checksum": "8552f421e08d4be80e179d277f44b39fe88cc8c80960492ff412729fc3040ebb"
+  }
+}

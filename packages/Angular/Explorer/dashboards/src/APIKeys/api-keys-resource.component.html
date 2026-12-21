@@ -1,39 +1,47 @@
-<!--
-  APIKeysResource is only ever loaded inside Admin → Identity & Access's
-  left-nav shell. Per Section 9b/10 of plans/explorer-chrome-conventions.md,
-  shell sub-pages must NOT render a page-level <mj-page-layout>+<mj-page-header>
-  (that produces a doubled-header). Instead the body opens with an
-  <mj-page-header-interior> card carrying the L2 tab nav and action chrome.
--->
-<mj-page-header-interior
-  Role="region"
-  AriaLabel="API Keys"
-  [Title]="currentTabTitle"
-  [Subtitle]="currentTabSubtitle">
-  <div toolbar>
-    <mj-tab-nav
-      [Tabs]="tabsConfig"
-      [ActiveKey]="MainTab"
-      (TabChange)="onTabChange($event)">
-    </mj-tab-nav>
-  </div>
-  <div actions>
-    <mj-refresh-button [Loading]="IsLoading" (Clicked)="refresh()"></mj-refresh-button>
-    @if (MainTab === 'keys' && CurrentView === 'overview' && UserCanCreateKeys) {
-      <button mjButton variant="primary" size="sm" (click)="openCreateDialog()" aria-label="Generate a new API key">
-        <i class="fa-solid fa-plus" aria-hidden="true"></i>
-        <span class="mj-action-label">Generate New Key</span>
-      </button>
-    }
-  </div>
-</mj-page-header-interior>
+<div class="ak-shell">
+  @if (!IsEmbeddedInAdmin) {
+    <mj-page-header-interior [Role]="null" AriaLabel="API Keys navigation">
+      <div toolbar>
+        <mj-tab-nav
+          [Tabs]="tabsConfig"
+          [ActiveKey]="MainTab"
+          (TabChange)="onTabChange($event)">
+        </mj-tab-nav>
+      </div>
+      <div actions>
+        <mj-refresh-button [Loading]="IsLoading" (Clicked)="refresh()"></mj-refresh-button>
+        @if (MainTab === 'keys' && CurrentView === 'overview' && UserCanCreateKeys) {
+          <button mjButton variant="primary" size="sm" (click)="openCreateDialog()" aria-label="Generate a new API key">
+            <i class="fa-solid fa-plus" aria-hidden="true"></i>
+            <span class="mj-action-label">Generate New Key</span>
+          </button>
+        }
+      </div>
+    </mj-page-header-interior>
+  }
 
 @if (IsLoading) {
   <div class="api-keys-loading">
     <mj-loading text="Loading API Keys..."></mj-loading>
   </div>
 } @else {
-  <mj-page-body-interior>
+  <div class="ak-page">
+    @if (IsEmbeddedInAdmin && MainTab === 'keys' && CurrentView === 'overview') {
+      <mj-page-header-interior
+        [Role]="null"
+        Title="API Keys Overview"
+        Subtitle="Monitor active keys, security health, and scope coverage">
+        <div actions>
+          <mj-refresh-button [Loading]="IsLoading" (Clicked)="refresh()"></mj-refresh-button>
+          @if (UserCanCreateKeys) {
+            <button mjButton variant="primary" size="sm" (click)="openCreateDialog()" aria-label="Generate a new API key">
+              <i class="fa-solid fa-plus" aria-hidden="true"></i>
+              <span class="mj-action-label">Generate New Key</span>
+            </button>
+          }
+        </div>
+      </mj-page-header-interior>
+    }
         <!-- Keys Tab Content -->
         @if (MainTab === 'keys') {
           <!-- Overview View — title + Refresh + Generate New Key now live in the page chrome above. -->
@@ -323,12 +331,6 @@
                 </div>
               </div>
             }
-            <!-- Security Notice -->
-            <mj-alert Variant="info" Icon="fa-solid fa-shield-check" Title="Security Best Practices">
-              API keys should be rotated regularly and revoked when no longer needed.
-              Keys are hashed and stored securely - the raw key is only shown once at creation time.
-              All API key usage is logged for audit purposes.
-            </mj-alert>
           }
           <!-- List View -->
           @if (CurrentView === 'list') {
@@ -361,8 +363,9 @@
         @if (MainTab === 'usage') {
           <mj-api-usage-panel></mj-api-usage-panel>
         }
-  </mj-page-body-interior>
+  </div>
 }
+</div>
 
 <!-- Create Dialog -->
 <mj-api-key-create-dialog

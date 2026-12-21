@@ -1,4 +1,4 @@
-# Boot smoke: the authenticated app cold-launches to the Conversations home.
+# Boot smoke: the authenticated app cold-launches to the 4-tab Home screen.
 #
 # Precondition: the app is already authenticated (valid token in secure-store),
 # with Metro + MJAPI running. See .maestro/README.md.
@@ -11,3 +11,15 @@ appId: org.memberjunction.mobile
     visible: "Ask an agent anything, or pick up where you left off."
     timeout: 30000
 - assertVisible: "New conversation"
+# Talk's Pressable sets accessibilityLabel="Start a voice conversation" which shadows child <Text>Talk</Text>
+# under iOS XCUITest; target its explicit testID instead.
+- assertVisible:
+    id: "home-talk-button"
+- assertVisible:
+    id: "tab-home"
+- assertVisible:
+    id: "tab-chats"
+- assertVisible:
+    id: "tab-apps"
+- assertVisible:
+    id: "tab-you"

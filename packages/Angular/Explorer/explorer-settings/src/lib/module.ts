@@ -26,6 +26,7 @@ import { EntityFormDialogModule } from '@memberjunction/ng-entity-form-dialog';
 import { SimpleRecordListModule } from '@memberjunction/ng-simple-record-list';
 import { JoinGridModule } from '@memberjunction/ng-join-grid';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
+import { OSNotificationPermissionBannerComponent } from '@memberjunction/ng-notifications';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 
 // Shared module
@@ -107,7 +108,8 @@ import { ApplicationDialogComponent } from './application-management/application
     MJAlertComponent,
     MJSwitchComponent,
     MJAccordionModule,
-    MJDropdownComponent
+    MJDropdownComponent,
+    OSNotificationPermissionBannerComponent
   ],
   exports: [
     // Re-export user settings components

@@ -370,3 +370,14 @@ makes an all-refused batch submit an empty group and report success.
 | Tests (clearest statement of intent) | `packages/MJCoreEntitiesServer/src/__tests__/MJUserEntityServer.test.ts`, `MJUserRoleEntityServer.test.ts`, `MJUserRoleEntityServer.systemUserRepoint.test.ts`, `MJRoleEntityServer.test.ts`, `fieldSecurity.systemUserGuard*.test.ts` |
 | Transaction-group refusal reporting | `packages/MJServer/src/resolvers/TransactionGroupResolver.ts` |
 | Provisioning principal settings | `packages/MJServer/src/config.ts`, `packages/MJServer/src/auth/principals.ts` |
+
+---
+
+## Related Guides & Package References
+
+- [Unified Permissions Guide](UNIFIED_PERMISSIONS_GUIDE.md) — How roles feed into authorizations and entity permissions
+- [Field-Level Security Guide](FIELD_LEVEL_SECURITY_GUIDE.md) — Configuring role-based field visibility and editability
+- [Magic Link Access Guide](MAGIC_LINK_GUIDE.md) — Provisioning external app-scoped users
+- [User Impersonation Guide](USER_IMPERSONATION_GUIDE.md) — Previewing the app as another user
+- [User Connected Accounts & OAuth Architecture](USER_CONNECTED_ACCOUNTS_GUIDE.md) — Managing per-user OAuth credentials and external accounts
+- [`packages/MJServer/README.md`](../packages/MJServer/README.md) — Auth middleware and user provisioning config

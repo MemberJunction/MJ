@@ -7,6 +7,9 @@ import { LimitsConfigResolver, LogError, LogStatus, LogStatusEx } from '@memberj
 import { mergeConfigs, parseBooleanEnv } from '@memberjunction/config';
 import { TelemetryEnabledDefault } from './telemetryConfigUnits.js';
 import { RealtimeEnabledDefault } from './realtimeConfigUnits.js';
+import { EngagementBeaconSchema } from './engagementBeaconConfigUnits.js';
+import { ClientVersionPolicyConfigSchema } from './clientVersionPolicyConfigUnits.js';
+import { ZodBooleanWithTransforms as zodBooleanWithTransforms } from './zodConfigBoolean.js';
 import { ArtifactGuestSharingEnabledDefault } from './magicLinkConfigUnits.js';
 import { ResolveServerRole, type ServerRole } from './serverRoleConfigUnits.js';
 import { NormalizeInviteOnlyUserHandling } from './auth/inviteOnlyPolicy.js';
@@ -172,32 +175,6 @@ const restApiOptionsSchema = z.object({
   excludeSchemas: z.array(z.string()).optional(),
 });
 
-/**
- * Returns a new Zod object that accepts boolean, string, or number values and transforms them to boolean.
- * @returns 
- */
-const zodBooleanWithTransforms = () => {
-  return z
-      .union([z.boolean(), z.string(), z.number()])
-          .optional()
-          .default(false)
-          .transform((v) => {
-            if (typeof v === 'string') {
-              return v === '1' || v.toLowerCase() === 'true';
-            }
-            else if (typeof v === 'number') {
-              return v === 1;
-            }
-            else if (typeof v === 'boolean') {
-              return v;
-            }
-            else {
-              return false;
-            }
-          })
-}
-
-
 const sqlLoggingOptionsSchema = z.object({
   formatAsMigration: z.boolean().optional().default(false),
   statementTypes: z.enum(['queries', 'mutations', 'both']).optional().default('both'),
@@ -265,6 +242,7 @@ const componentRegistrySchema = z.object({
 const notificationsSchema = z.object({
   emailProvider: z.string().optional(),
   smsProvider: z.string().optional(),
+  pushProvider: z.string().optional(),
 }).passthrough();
 
 const scheduledJobsSchema = z.object({
@@ -280,6 +258,12 @@ const scheduledJobsSchema = z.object({
    * wake, so this bounds how late such a change applies. Minimum 1.
    */
   routineIndexRefreshMinutes: z.number().min(1).optional().default(60),
+  /**
+   * How long a due job whose driver class this server does not have is left alone before one failed
+   * run and one notification record it (#7922). Must outlast the gap between a deployment's database
+   * step and its new server code going live. Minimum 1.
+   */
+  missingDriverGraceMinutes: z.number().min(1).optional().default(360),
 });
 
 /**
@@ -370,9 +354,11 @@ export const ServerExtensionSchema = z.object({
   Settings: z.record(z.unknown()).default({})
 }).passthrough();
 
-const cacheSettingsSchema = z.object({
+export const CacheSettingsSchema = z.object({
   /** Per-process allowance for repeated columnar and legacy row result bodies in MiB. Zero disables reuse. */
   columnarMemoMB: z.number().finite().nonnegative().optional(),
+  /** Per-process allowance for retained `MJ_Metadata` dataset bodies in MiB. Zero disables retention. */
+  metadataDatasetMemoMB: z.number().finite().nonnegative().optional(),
   /** Maximum total estimated memory for all cached results in MB. Default: 150. Set to 0 to disable memory-based eviction. */
   maxMemoryMB: z.number().optional().default(150),
   /** Maximum percentage of total cache memory that any single entity can occupy. Default: 50. Set to 0 to disable. */
@@ -440,6 +426,23 @@ const cacheSettingsSchema = z.object({
    * 0 = disabled. Default: 300 (5 minutes).
    */
   userCacheCheckIntervalSeconds: z.number().int().nonnegative().optional().default(300),
+  /**
+   * How often, in seconds, the user cache reloads every user on one of its staleness checks. This
+   * bounds staleness from changes made outside MJ that no check can name — such as raw SQL committed
+   * beyond the check's lookback — to six hours by default. Each run costs one full read per replica
+   * (13–21 s at 341k users); replicas spread out by a random offset of up to one check interval. It
+   * runs only where the staleness check does (peers share the cache, or users may change without an
+   * event), so a single-process, trusted cache is never woken. 0 = disabled. Default: 21600 (6 hours).
+   */
+  userCacheReconcileIntervalSeconds: z.number().int().nonnegative().optional().default(21600),
+  /**
+   * Whether a user change this server announces to its peers by user ID is ALSO announced with the
+   * legacy reload notice (the user-cache stamp). Default: true, so servers running an earlier 6.2.x
+   * release — which understand only the stamp — still reload during a rolling upgrade; this release
+   * answers the stamp with a delta check rather than a full reload. Set it to false once every
+   * server runs this release: that removes the fleet-wide check per user change.
+   */
+  userCacheLegacyStampNotice: z.boolean().optional().default(true),
   /**
    * How often to compare this process's metadata with the database, in seconds (0 disables).
    * Costs nothing unless an entity the metadata is built from declares
@@ -1280,6 +1283,8 @@ const limitsResourceGuardsSchema = z.object({
   MaxReinvokeDepth: z.number().int().positive().optional(),
   maxProviderRaiseAttempts: z.number().int().positive().optional(),
   MaxProviderRaiseAttempts: z.number().int().positive().optional(),
+  maxHumanRequestRaiseAttempts: z.number().int().positive().optional(),
+  MaxHumanRequestRaiseAttempts: z.number().int().positive().optional(),
   clientToolTimeoutMs: z.number().int().positive().optional(),
   ClientToolTimeoutMs: z.number().int().positive().optional(),
   pipelineDeadlineMs: z.number().int().positive().optional(),
@@ -1379,6 +1384,8 @@ const configInfoSchema = z.object({
   widget: widgetSchema.optional().default({}),
   telephony: telephonySchema.optional().default({}),
   realtime: realtimeSchema.optional().default({}),
+  engagementBeacon: EngagementBeaconSchema.optional().default({}),
+  clientVersionPolicy: ClientVersionPolicyConfigSchema.optional().default({}),
   databaseSettings: databaseSettingsInfoSchema,
   viewingSystem: viewingSystemInfoSchema.optional(),
   restApiOptions: restApiOptionsSchema.optional().default({}),
@@ -1398,7 +1405,7 @@ const configInfoSchema = z.object({
   queryDialects: queryDialectSchema.optional().default({}),
   multiTenancy: multiTenancySchema.optional().default({}),
   serverExtensions: z.array(ServerExtensionSchema).optional().default([]),
-  cacheSettings: cacheSettingsSchema.optional().default({}),
+  cacheSettings: CacheSettingsSchema.optional().default({}),
   loggingSettings: loggingSettingsSchema.optional().default({}),
   aiPromptRuns: aiPromptRunsSchema.optional(),
   feedbackSettings: feedbackSettingsSchema.optional().default({}),
@@ -1487,6 +1494,7 @@ export type MagicLinkConfig = z.infer<typeof magicLinkSchema>;
 export type WidgetConfig = z.infer<typeof widgetSchema>;
 export type TelephonyConfig = z.infer<typeof telephonySchema>;
 export type RealtimeConfig = z.infer<typeof realtimeSchema>;
+export type EngagementBeaconConfig = z.infer<typeof EngagementBeaconSchema>;
 export type ConversationBrowserConfig = z.infer<typeof conversationBrowserSchema>;
 export type IdentityVerificationConfig = z.infer<typeof identityVerificationSchema>;
 export type TwilioTelephonyConfig = z.infer<typeof twilioTelephonySchema>;
@@ -1509,7 +1517,7 @@ export type TelemetryConfig = z.infer<typeof telemetrySchema>;
 export type QueryDialectConfig = z.infer<typeof queryDialectSchema>;
 export type MultiTenancyConfig = z.infer<typeof multiTenancySchema>;
 export type ServerExtensionConfig = z.infer<typeof ServerExtensionSchema>;
-export type CacheSettingsConfig = z.infer<typeof cacheSettingsSchema>;
+export type CacheSettingsConfig = z.infer<typeof CacheSettingsSchema>;
 export type LoggingSettingsConfig = z.infer<typeof loggingSettingsSchema>;
 export type AIPromptRunsConfig = z.infer<typeof aiPromptRunsSchema>;
 export type DecisionsConfig = z.infer<typeof decisionsSchema>;
@@ -1644,7 +1652,8 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
     maxConcurrentJobs: 5,
     defaultLockTimeout: 600000,
     staleLockCleanupInterval: 300000,
-    routineIndexRefreshMinutes: 60
+    routineIndexRefreshMinutes: 60,
+    missingDriverGraceMinutes: 360
   },
 
   // Event-loop stall monitor defaults (MJ #5510) — on; warns on a >=1s stall, 5s sampling window
@@ -1698,6 +1707,10 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
   cacheSettings: {
     // One large response's worth of storage, matching the compression cache's per-body allowance.
     columnarMemoMB: 8,
+    // All four bodies (2 shapes x 2 formats) measured 180.82 MiB at the UTF-16 bound on a core MJ
+    // database of 553 entities; 256 leaves room for deployments with more entities. See
+    // MetadataDatasetMemo.DefaultBudgetMiB.
+    metadataDatasetMemoMB: 256,
     maxMemoryMB: 150,
     maxPercentOfCachePerEntity: 50,
     maxEntryPercentOfCache: 'auto',

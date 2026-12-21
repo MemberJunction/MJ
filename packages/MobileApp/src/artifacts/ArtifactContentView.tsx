@@ -6,7 +6,8 @@ import type { LoadedArtifact } from '@/data/services/artifacts';
 import { DesktopFallback } from '@/interactive/InteractiveComponentRenderer';
 import { ComponentRenderer } from '@/interactive/ComponentRenderer';
 import { ResolveMobileArtifactRenderer } from '@/artifacts/BaseMobileArtifactRenderer';
-import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * @fileoverview Rendering an artifact's CONTENT, wherever it is being shown.
@@ -36,6 +37,7 @@ const BODY_PADDING = 16;
  * guess, but it is not a contract.
  */
 export function ArtifactContentView({ artifact }: { artifact: LoadedArtifact }) {
+    const styles = UseThemedStyles(createStyles);
     const { width } = useWindowDimensions();
     const contentWidth = width - BODY_PADDING * 2;
 
@@ -111,10 +113,12 @@ function InteractiveArtifact({ artifact }: { artifact: LoadedArtifact }) {
  * prismjs-based highlighter so code artifacts match fenced code in markdown.
  */
 function CodeView({ code, language }: { code: string; language?: string }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     return (
         <ScrollView horizontal directionalLockEnabled nestedScrollEnabled showsHorizontalScrollIndicator={false} style={styles.codeScroll}>
             <Text style={styles.code}>
-                {HighlightCode(code, language).map((run, i) => (
+                {HighlightCode(code, language, Colors).map((run, i) => (
                     <Text key={i} style={{ color: run.Color }}>{run.Text}</Text>
                 ))}
             </Text>
@@ -128,6 +132,7 @@ function CodeView({ code, language }: { code: string; language?: string }) {
  * extraction lands (plan §4.3).
  */
 function MarkdownView({ source }: { source: string }) {
+    const styles = UseThemedStyles(createStyles);
     const lines = source.split('\n');
     return (
         <View>
@@ -137,26 +142,26 @@ function MarkdownView({ source }: { source: string }) {
                     return <Text key={idx} style={[styles.mdH, level <= 2 ? styles.mdH1 : styles.mdH2]}>{line.replace(/^#+\s/, '')}</Text>;
                 }
                 if (/^[-*]\s/.test(line)) {
-                    return <Text key={idx} style={styles.mdBullet}>• {renderBold(line.replace(/^[-*]\s/, ''))}</Text>;
+                    return <Text key={idx} style={styles.mdBullet}>• {renderBold(line.replace(/^[-*]\s/, ''), styles.bold)}</Text>;
                 }
                 if (line.trim() === '') return <View key={idx} style={{ height: 8 }} />;
-                return <Text key={idx} style={styles.mdP}>{renderBold(line)}</Text>;
+                return <Text key={idx} style={styles.mdP}>{renderBold(line, styles.bold)}</Text>;
             })}
         </View>
     );
 }
 
 /** Inline `**bold**` → `<Text>` runs; non-bold spans pass through unchanged. */
-function renderBold(text: string): React.ReactNode {
+function renderBold(text: string, boldStyle: ReturnType<typeof createStyles>['bold']): React.ReactNode {
     const parts = text.split(/(\*\*[^*]+\*\*)/g);
     return parts.map((part, idx) =>
         part.startsWith('**') && part.endsWith('**')
-            ? <Text key={idx} style={styles.bold}>{part.slice(2, -2)}</Text>
+            ? <Text key={idx} style={boldStyle}>{part.slice(2, -2)}</Text>
             : part,
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     cards: { gap: 6 },
     recordCard: { backgroundColor: Colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2, borderRadius: Radius.lg, padding: 14, marginBottom: 6, ...Shadow.card },
     cell: { flexDirection: 'row', justifyContent: 'space-between', gap: 12, paddingVertical: 3 },

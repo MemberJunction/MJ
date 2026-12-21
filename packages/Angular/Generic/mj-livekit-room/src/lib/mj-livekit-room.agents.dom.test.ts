@@ -210,7 +210,10 @@ describe('MJLiveKitRoomComponent: AI agents in a live meeting (DOM)', () => {
     expect(start).toHaveBeenCalledWith(
       expect.objectContaining({ AgentID: 'co-agent-host', TargetAgentID: 'agent-coach', AgentName: 'Writing Coach', RoomName: 'room-1' }),
     );
-    expect(f.componentInstance.AgentsInRoom).toEqual([{ SessionBridgeID: 'bridge-2', TargetAgentID: 'agent-coach', Name: 'Writing Coach' }]);
+    expect(f.componentInstance.AgentsInRoom).toEqual([
+      // The start response carried no agent identity here (it fills in from the roster later).
+      { SessionBridgeID: 'bridge-2', TargetAgentID: 'agent-coach', Name: 'Writing Coach', BotIdentity: null, BehaviorMode: 'on_cue' },
+    ]);
     expect(q(f, 'mj-agents-toggle')?.textContent).toContain('AI Agents (1)');
     // An agent already in the room is not offered again.
     expect(f.componentInstance.AvailableToAdd.map((a) => a.ID)).toEqual(['agent-sage']);
@@ -240,7 +243,9 @@ describe('MJLiveKitRoomComponent: AI agents in a live meeting (DOM)', () => {
     const f = render({ Mode: 'agent', AgentID: 'co-agent-host', TargetAgentID: 'agent-sage', AgentName: 'Sage', RoomName: 'mj-mtg-1', ConnectTimeoutMs: 0 });
     await f.componentInstance.Start();
     expect(start).toHaveBeenCalledWith(expect.objectContaining({ AgentID: 'co-agent-host', TargetAgentID: 'agent-sage', RoomName: 'mj-mtg-1' }));
-    expect(f.componentInstance.AgentsInRoom).toEqual([{ SessionBridgeID: 'bridge-1', TargetAgentID: 'agent-sage', Name: 'Sage' }]);
+    expect(f.componentInstance.AgentsInRoom).toEqual([
+      { SessionBridgeID: 'bridge-1', TargetAgentID: 'agent-sage', Name: 'Sage', BotIdentity: null, BehaviorMode: 'on_cue' },
+    ]);
   });
 
   it('fails an agent room with a clear reason, instead of the server error, when no co-agent exists', async () => {
@@ -253,9 +258,9 @@ describe('MJLiveKitRoomComponent: AI agents in a live meeting (DOM)', () => {
   });
 
   it("shows the meeting's title in the room header instead of the raw room name", () => {
-    const f = render({ Title: "Amith Nagarajan's Instant Meeting" });
+    const f = render({ Title: "Elena Vance's Instant Meeting" });
     const title = f.nativeElement.querySelector('.lk-room__title') as HTMLElement;
-    expect(title.textContent?.trim()).toBe("Amith Nagarajan's Instant Meeting");
+    expect(title.textContent?.trim()).toBe("Elena Vance's Instant Meeting");
     expect(title.textContent).not.toContain('mj-mtg-');
   });
 
@@ -440,6 +445,8 @@ describe('MJLiveKitRoomComponent: AI agents in a live meeting (DOM)', () => {
   it('shows the legacy turn-taking pickers when a host opts in', () => {
     const optedIn = render({ AvailableAgents: AGENTS, EnableTurnTaking: true });
     optedIn.componentInstance.ShowAgentsPanel = true;
+    // MJ Meet 2.0: the per-agent turn pickers live in the add form's collapsible Model & voice tuning section.
+    optedIn.componentInstance.ToggleModelVoiceTuning();
     refresh(optedIn);
     expect(optedIn.nativeElement.querySelector('select[title="Turn-taking mode"]')).not.toBeNull();
   });

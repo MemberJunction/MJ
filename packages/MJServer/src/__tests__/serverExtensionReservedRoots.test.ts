@@ -30,8 +30,11 @@ describe('coreReservedServerExtensionRoots', () => {
     it('stays in lockstep with exported *_MOUNT_PATH constants', () => {
         expect(CORE_CONSTANT_RESERVED_SERVER_EXTENSION_ROOTS).toEqual([
             exportedStringConst('auth/AuthProviderCatalogRouter.ts', 'AUTH_CATALOG_MOUNT_PATH'),
+            exportedStringConst('clientVersionPolicy/ClientVersionPolicyRouter.ts', 'CLIENT_VERSION_POLICY_MOUNT_PATH'),
             exportedStringConst('auth/magicLink/MagicLinkRouter.ts', 'MAGIC_LINK_MOUNT_PATH'),
             exportedStringConst('realtimeWidget/WidgetRouter.ts', 'WIDGET_MOUNT_PATH'),
+            exportedStringConst('visitors/EngagementBeaconRouter.ts', 'ENGAGEMENT_BEACON_MOUNT_PATH'),
+            exportedStringConst('pages/PagesEdgeRouter.ts', 'PAGES_MOUNT_PATH'),
         ]);
     });
 
@@ -41,8 +44,11 @@ describe('coreReservedServerExtensionRoots', () => {
         expect(roots).toEqual(
             expect.arrayContaining([
                 '/auth',
+                '/client-version-policy',
                 '/magic-link',
                 '/widget',
+                '/engagement',
+                '/pages',
                 '/healthcheck',
                 '/esignature',
                 '/media',
@@ -64,6 +70,8 @@ describe('coreReservedServerExtensionRoots', () => {
         expect(validateServerExtensionRootPath('/media', extra)).toMatch(/reserved prefix/);
         expect(validateServerExtensionRootPath('/livekit', extra)).toMatch(/reserved prefix/);
         expect(validateServerExtensionRootPath('/widget', extra)).toMatch(/reserved prefix/);
+        expect(validateServerExtensionRootPath('/engagement', extra)).toMatch(/reserved prefix/);
+        expect(validateServerExtensionRootPath('/Engagement/events', extra)).toMatch(/reserved prefix/);
         expect(validateServerExtensionRootPath('/realtime', extra)).toMatch(/reserved prefix/);
         expect(validateServerExtensionRootPath('/realtime-proxy', extra)).toMatch(/reserved prefix/);
         expect(validateServerExtensionRootPath('/Realtime', extra)).toMatch(/reserved prefix/);

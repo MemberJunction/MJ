@@ -346,6 +346,29 @@ export class UpdateMeetingInput {
 
   @Field(() => [MeetingParticipantInput], { nullable: true })
   Participants?: MeetingParticipantInput[];
+
+  /**
+   * Agents to take OFF the meeting roster (`MJ: AI Agents.ID`). `Participants` only upserts, so replacing a scheduled
+   * AI co-host or choosing none sends the previous agent here.
+   */
+  @Field(() => [String], { nullable: true })
+  RemoveAgentIDs?: string[];
+}
+
+/**
+ * Optional start-time settings for `StartMeeting`. The host's per-meeting AI co-host behavior (On Cue / Silent Scribe /
+ * Co-Host) is not stored on the meeting, so Explorer sends the bridge turn settings it maps to here; omitted fields
+ * keep the historic defaults (`Active` / `Auto`).
+ */
+@InputType()
+export class StartMeetingInput {
+  /** Bridge turn mode for the meeting's scheduled agents: `Passive`, `Active` or `Hybrid` (default `Active`). */
+  @Field(() => String, { nullable: true })
+  AgentTurnMode?: string;
+
+  /** How scheduled agents decide they were addressed: `Auto`, `ModelSide` or `Regex` (default `Auto`). */
+  @Field(() => String, { nullable: true })
+  AgentTurnAddressing?: string;
 }
 
 @InputType()
@@ -826,6 +849,13 @@ export class CreateMeetingGuestInviteResult {
 
   @Field(() => String, { nullable: true })
   ExpiresAt?: string;
+
+  /**
+   * Whether the invite email was actually delivered. `false` when no address was given, email sending is not
+   * configured, or delivery failed: the invite exists and its `RedemptionUrl` must be shared another way.
+   */
+  @Field(() => Boolean, { nullable: true })
+  EmailSent?: boolean;
 }
 
 @InputType()

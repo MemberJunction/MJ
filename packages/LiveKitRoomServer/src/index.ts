@@ -17,15 +17,19 @@ import { LoadLiveKitBridge } from '@memberjunction/ai-bridge-livekit';
 LoadLiveKitBridge();
 
 export {
+  DEFAULT_OBSERVER_TTL_SECONDS,
   LiveKitTokenService,
   LiveKitUserIdentity,
   GuestParticipantIdentity,
   DirectGuestParticipantIdentity,
   type LiveKitServerConfig,
   type LiveKitTokenRole,
+  type MintObserverTokenOptions,
   type MintTokenParams,
   type MintBotTokenOptions,
   type MintedToken,
+  type TokenMetadataMap,
+  type TokenMetadataValue,
 } from './livekit-token-service';
 
 export {
@@ -57,7 +61,9 @@ export {
   type EgressGCPSink,
   type EgressAzureSink,
   type EgressServerConfiguredSink,
+  type RecordingFileType,
   type StartRecordingParams,
+  type StartTrackRecordingParams,
   type PauseRecordingParams,
   type PausedRecordingInfo,
   type ResumeRecordingParams,
@@ -66,6 +72,7 @@ export {
   type RecordingStorageStatusOptions,
   type RecordingStorageStatus,
   type RecordingInfo,
+  type TrackRecordingInfo,
   type RoomE2EEStateResolver,
 } from './livekit-egress-service';
 
@@ -75,8 +82,13 @@ export {
   BuildCompactTurnSnapshot,
   SerializeCompactTurnSnapshot,
   type CompactTurnStateSnapshot,
+  type LiveKitParticipantServiceOptions,
   type ParticipantUpdateClientLike,
   type ParticipantUpdateResult,
+  type RemoveParticipantOptions,
+  type TrackSubscriptionParticipantKind,
+  type UpdateParticipantPermissionsParams,
+  type UpdateTrackSubscriptionsParams,
 } from './livekit-participant-service';
 
 export {
@@ -99,6 +111,7 @@ export {
   type LiveKitRoomWebhookEvent,
   type WebhookEgressInfo,
   type WebhookEgressPayloadLike,
+  type WebhookEgressType,
   type WebhookReceiverLike,
 } from './livekit-webhook';
 

@@ -63,6 +63,7 @@ export interface IntegrationRunRow {
   Integration: string;
   Company: string;
   RunByUser: string;
+  ProgressJSON?: string | null;
 }
 
 export interface SourceTypeRow {
@@ -293,7 +294,12 @@ export class IntegrationDataService {
     ]);
 
     const integrations = engine.CompanyIntegrations;
-    const runs = runsResult.Results;
+    const runs = await this.EnrichInProgressRuns(runsResult.Results, provider);
+    for (const run of runs) {
+      if (run.Status === 'In Progress') {
+        run.TotalRecords = this.ResolveEffectiveTotalRecords(run);
+      }
+    }
     const sourceTypes = engine.SourceTypes;
 
     const integrationDefs = engine.Integrations;
@@ -320,7 +326,10 @@ export class IntegrationDataService {
                'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser'],
       ResultType: 'simple'
     });
-    return result.Results;
+    const runs = await this.EnrichInProgressRuns(result.Results, provider);
+    return runs.map(r => r.Status === 'In Progress'
+      ? { ...r, TotalRecords: this.ResolveEffectiveTotalRecords(r) }
+      : r);
   }
 
   async LoadRunDetails(runID: string, provider?: IRunViewProvider | null): Promise<RunDetailRow[]> {
@@ -399,7 +408,8 @@ export class IntegrationDataService {
                'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser'],
       ResultType: 'simple'
     });
-    return result.Results.map(run => this.buildActivityFeedItem(run));
+    const runs = await this.EnrichInProgressRuns(result.Results, provider);
+    return runs.map(run => this.buildActivityFeedItem(run));
   }
 
   async LoadDailyRecordCounts(days: number = 7, provider?: IRunViewProvider | null): Promise<DailyRecordCount[]> {
@@ -417,7 +427,8 @@ export class IntegrationDataService {
       ResultType: 'simple'
     });
 
-    return this.aggregateDailyCounts(result.Results, days);
+    const runs = await this.EnrichInProgressRuns(result.Results, provider);
+    return this.aggregateDailyCounts(runs, days);
   }
 
   ComputeKPIs(summaries: IntegrationSummary[]): IntegrationKPIs {
@@ -809,6 +820,7 @@ export class IntegrationDataService {
       ResultType: 'simple'
     });
     if (runsResult.Results.length === 0) return null;
+    await this.EnrichInProgressRuns(runsResult.Results, provider);
 
     // Check each run's details to find one that touched this entity
     for (const run of runsResult.Results) {
@@ -825,7 +837,7 @@ export class IntegrationDataService {
           StartedAt: run.StartedAt,
           EndedAt: run.EndedAt,
           Status: run.Status,
-          TotalRecords: run.TotalRecords
+          TotalRecords: this.ResolveEffectiveTotalRecords(run)
         };
       }
     }
@@ -835,7 +847,7 @@ export class IntegrationDataService {
       StartedAt: latest.StartedAt,
       EndedAt: latest.EndedAt,
       Status: latest.Status,
-      TotalRecords: latest.TotalRecords
+      TotalRecords: this.ResolveEffectiveTotalRecords(latest)
     };
   }
 
@@ -1058,6 +1070,55 @@ export class IntegrationDataService {
     return sourceTypes.find(st => UUIDsEqual(st.ID, integration.SourceTypeID)) ?? null;
   }
 
+  /**
+   * Fetches ProgressJSON only for In Progress rows and merges it onto those rows by ID.
+   * Terminal runs never download ProgressJSON, and zero extra queries run when no sync is active.
+   */
+  async EnrichInProgressRuns(runs: IntegrationRunRow[], provider?: IRunViewProvider | null): Promise<IntegrationRunRow[]> {
+    const inProgress = runs.filter(r => r.Status === 'In Progress');
+    if (inProgress.length === 0) return runs;
+
+    const idList = inProgress.map(r => `'${r.ID.replace(/'/g, "''")}'`).join(',');
+    const rv = this.createRunView(provider);
+    const res = await rv.RunView<{ ID: string; ProgressJSON?: string | null }>({
+      EntityName: 'MJ: Company Integration Runs',
+      ExtraFilter: `Status='In Progress' AND ID IN (${idList})`,
+      Fields: ['ID', 'ProgressJSON'],
+      SkipTotalRowCount: true,
+      ResultType: 'simple',
+    });
+    if (!res.Success || !res.Results?.length) return runs;
+
+    const byID = new Map<string, string | null | undefined>();
+    for (const row of res.Results) {
+      byID.set(row.ID.toLowerCase(), row.ProgressJSON);
+    }
+    for (const run of inProgress) {
+      const progressJSON = byID.get(run.ID.toLowerCase());
+      if (progressJSON !== undefined) {
+        run.ProgressJSON = progressJSON;
+      }
+    }
+    return runs;
+  }
+
+  /**
+   * Returns live RecordsProcessed from ProgressJSON for In Progress runs when
+   * CompanyIntegrationRun.TotalRecords has not been finalized yet.
+   */
+  ResolveEffectiveTotalRecords(run: Pick<IntegrationRunRow, 'Status' | 'TotalRecords' | 'ProgressJSON'>): number {
+    const stored = run.TotalRecords ?? 0;
+    if (run.Status === 'In Progress' && run.ProgressJSON) {
+      try {
+        const parsed = JSON.parse(run.ProgressJSON) as { RecordsProcessed?: unknown };
+        if (typeof parsed.RecordsProcessed === 'number' && Number.isFinite(parsed.RecordsProcessed)) {
+          return Math.max(stored, parsed.RecordsProcessed);
+        }
+      } catch { /* fall back to stored TotalRecords */ }
+    }
+    return stored;
+  }
+
   private buildActivityFeedItem(run: IntegrationRunRow): ActivityFeedItem {
     return {
       RunID: run.ID,
@@ -1066,7 +1127,7 @@ export class IntegrationDataService {
       StatusColor: this.runStatusColor(run),
       StartedAt: run.StartedAt,
       RelativeTime: this.computeRelativeTime(run.StartedAt),
-      TotalRecords: run.TotalRecords,
+      TotalRecords: this.ResolveEffectiveTotalRecords(run),
       RunByUser: run.RunByUser
     };
   }
@@ -1086,7 +1147,7 @@ export class IntegrationDataService {
     todayStart.setHours(0, 0, 0, 0);
     return runs
       .filter(r => r.StartedAt && new Date(r.StartedAt) >= todayStart)
-      .reduce((acc, r) => acc + r.TotalRecords, 0);
+      .reduce((acc, r) => acc + this.ResolveEffectiveTotalRecords(r), 0);
   }
 
   private computeDuration(run: IntegrationRunRow | null): number | null {
@@ -1106,7 +1167,7 @@ export class IntegrationDataService {
 
       const dayRecords = runs
         .filter(r => DateCellDayKey(r.StartedAt) === dateStr)
-        .reduce((acc, r) => acc + r.TotalRecords, 0);
+        .reduce((acc, r) => acc + this.ResolveEffectiveTotalRecords(r), 0);
 
       result.push({ Date: dateStr, Label: label, Records: dayRecords });
     }

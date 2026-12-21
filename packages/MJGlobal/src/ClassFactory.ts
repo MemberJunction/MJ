@@ -14,7 +14,11 @@ import {
     GetClassName,
     GetRootClass,
 } from './ClassUtils';
-import { GetClassNameStampVersion, RegisterMangleProbe } from './classIdentityInternal';
+import {
+    GetClassNameStampVersion,
+    MarkConstructorIndexed,
+    RegisterMangleProbe,
+} from './classIdentityInternal';
 import { ClassRequiresSubclass } from './RequiresSubclass';
 import { ClassIsOptionalKeyedSpecialization } from './OptionalKeyedSpecialization';
 
@@ -120,6 +124,13 @@ export class ClassFactory {
      * A `null` value is a cached "no registration found" (still a valid, useful memo).
      */
     private _registrationCache: Map<string, ClassRegistration | null> = new Map();
+    /**
+     * Secondary fast-path memo keyed directly by `(baseClass, rawKey)` so hot-path
+     * `GetRegistration` / `CreateInstance` hits avoid computing `GetClassIdentityKey`,
+     * trimming/lowercasing `key`, and allocating a combined `${baseKey}|${key}` string.
+     * Replaced whenever registrations are added or indexes are rebuilt.
+     */
+    private _registrationCacheByCtor: WeakMap<object, Map<string | null | undefined, ClassRegistration | null>> = new WeakMap();
 
     /**
      * Registered lazy loader callbacks. When `GetRegistrationAsync` or `CreateInstanceAsync`
@@ -313,9 +324,10 @@ export class ClassFactory {
             this._indexedRegistrationsRef = this._registrations;
             this._indexedRegistrationsLength = this._registrations.length;
 
-            // Invalidate the GetRegistration memo — a new registration may change the
+            // Invalidate the GetRegistration memos — a new registration may change the
             // highest-priority winner for any (baseClass, key) bucket.
             this._registrationCache.clear();
+            this._registrationCacheByCtor = new WeakMap();
             // A new registration may resolve a key that previously fell back, so allow the
             // diagnostic to be emitted again if it fails a second time.
             this._reportedResolutionFailures.clear();
@@ -342,6 +354,7 @@ export class ClassFactory {
         this._byBaseAndKey.clear();
         this._byRootClass.clear();
         this._registrationCache.clear();
+        this._registrationCacheByCtor = new WeakMap();
         for (let i = 0; i < this._registrations.length; i++) {
             this.indexRegistration(this._registrations[i]);
         }
@@ -354,6 +367,7 @@ export class ClassFactory {
     private indexRegistration(reg: ClassRegistration): void {
         const effectiveBaseClassKey = reg.BaseClass ? GetClassIdentityKey(reg.BaseClass) : undefined;
         if (effectiveBaseClassKey) {
+            MarkConstructorIndexed(reg.BaseClass);
             let baseBucket = this._byBaseClass.get(effectiveBaseClassKey);
             if (!baseBucket) {
                 baseBucket = [];
@@ -374,6 +388,7 @@ export class ClassFactory {
 
         const rootClassKey = reg.RootClass ? GetClassIdentityKey(reg.RootClass) : undefined;
         if (rootClassKey) {
+            MarkConstructorIndexed(reg.RootClass);
             let rootBucket = this._byRootClass.get(rootClassKey);
             if (!rootBucket) {
                 rootBucket = [];
@@ -763,13 +778,39 @@ export class ClassFactory {
         if (!baseClass) return null;
         this.ensureIndexes();
 
-        // Memoized fast path — avoids re-filtering the entire registration list on every call.
-        const cacheKey = `${GetClassIdentityKey(baseClass)}|${key == null ? '' : key.trim().toLowerCase()}`;
-        const cached = this._registrationCache.get(cacheKey);
-        if (cached !== undefined) return cached; // includes cached `null` (no-registration) results
+        const canUseCtorCache = typeof baseClass === 'function' || typeof baseClass === 'object';
+        let byKey: Map<string | null | undefined, ClassRegistration | null> | undefined;
+        if (canUseCtorCache) {
+            byKey = this._registrationCacheByCtor.get(baseClass as object);
+            if (byKey) {
+                const fastHit = byKey.get(key);
+                if (fastHit !== undefined) {
+                    return fastHit;
+                }
+            }
+        }
 
-        const resolved = this.resolveRegistration(baseClass, key);
-        this._registrationCache.set(cacheKey, resolved);
+        // Memoized fast path — avoids re-filtering the entire registration list on every call.
+        const baseClassKey = GetClassIdentityKey(baseClass);
+        const normalizedKey = key == null ? '' : key.trim().toLowerCase();
+        const cacheKey = `${baseClassKey}|${normalizedKey}`;
+        let resolved = this._registrationCache.get(cacheKey);
+        if (resolved === undefined) {
+            resolved = this.resolveRegistration(baseClassKey, key, normalizedKey);
+            this._registrationCache.set(cacheKey, resolved);
+        }
+
+        if (canUseCtorCache) {
+            // Track baseClass so a later StampClassName(baseClass, ...) invalidates this ctor cache entry
+            // even if baseClass was not itself registered as a BaseClass (e.g. a second copy stamped late).
+            MarkConstructorIndexed(baseClass);
+            if (!byKey) {
+                byKey = new Map();
+                this._registrationCacheByCtor.set(baseClass as object, byKey);
+            }
+            byKey.set(key, resolved);
+        }
+
         return resolved;
     }
 
@@ -777,11 +818,10 @@ export class ClassFactory {
      * Uncached core of {@link GetRegistration}: finds all matching registrations in the
      * per-base/key index and returns the highest-priority (last-registered on ties).
      */
-    private resolveRegistration(baseClass: unknown, key?: string | null): ClassRegistration | null {
-        const baseClassKey = GetClassIdentityKey(baseClass);
+    private resolveRegistration(baseClassKey: string, key: string | null | undefined, normalizedKey: string): ClassRegistration | null {
         const matches = key === undefined || key === null
             ? this._byBaseClass.get(baseClassKey)
-            : this._byBaseAndKey.get(`${baseClassKey}|${key.trim().toLowerCase()}`);
+            : this._byBaseAndKey.get(`${baseClassKey}|${normalizedKey}`);
 
         if (matches && matches.length > 0) {
             let highestPriority = 0;

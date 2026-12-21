@@ -149,9 +149,17 @@ describe('integration.yml turbo build seed', () => {
         expect(restores.length).toBeGreaterThanOrEqual(buildingJobs.length);
         for (const { job, step } of restores) {
             expect(restoreKeys(step), `${job}: restore-keys must be the save key's prefix`).toEqual([seedPrefix]);
-            // The exact key is the same expression the save uses, so a re-run of a seeded commit hits it.
-            expect(field(step, 'key'), `${job}: key`).toBe(seedKey);
+            expect(field(step, 'key'), `${job}: key`).toBe(seedPrefix + '${{ github.event.pull_request.base.sha || github.sha }}');
         }
+    });
+
+    it('checks the same base and fallback for the integration planner and its seed index', () => {
+        const changes = integrationJobs.find(j => j.name === 'changes');
+        const seed = changes.steps.find(isSeedRestore);
+        const index = changes.steps.find(s => field(s, 'id') === 'index');
+        expect(field(seed, 'lookup-only')).toBe('true');
+        expect(field(index, 'key')).toBe(field(seed, 'key').replace(/^turbo-v1-/, 'turbo-index-v1-'));
+        expect(restoreKeys(index)).toEqual([seedPrefix.replace(/^turbo-v1-/, 'turbo-index-v1-')]);
     });
 
     it('turbo reads its cache from the directory the seed is restored into', () => {

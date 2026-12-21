@@ -9,7 +9,7 @@
  */
 
 import { EntityFieldTSType, EntityInfo, IMetadataProvider } from '@memberjunction/core';
-import { MJUserViewEntityExtended, UserViewEngine } from '@memberjunction/core-entities';
+import { MJUserViewEntityExtended } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import { ViewTypeEngine } from '@memberjunction/ng-entity-viewer';
 import { AppEntityGroup, DataExplorerState, DataExplorerViewMode } from './models/explorer-state.interface';
@@ -614,6 +614,7 @@ export function BuildDashboardAgentContextFromLiveState(params: {
     Provider: IMetadataProvider;
     State: DataExplorerState;
     SelectedViewEntity: MJUserViewEntityExtended | null;
+    EntityViews: readonly { ID: string; Name: string }[];
     DebouncedFilterText: string;
     TotalRecordCount: number;
     FilteredRecordCount: number;
@@ -631,9 +632,7 @@ export function BuildDashboardAgentContextFromLiveState(params: {
     FilteredAppEntityGroups: AppEntityGroup[];
 }): Record<string, unknown> {
     const entity = params.SelectedEntity;
-    const accessibleViews = entity
-        ? UserViewEngine.Instance.GetAccessibleViewsForEntity(entity.ID)
-        : [];
+    const accessibleViews = params.EntityViews;
     const activeViewId = params.State.selectedViewId;
     let activeViewName: string | null = null;
     if (activeViewId) {
@@ -642,7 +641,6 @@ export function BuildDashboardAgentContextFromLiveState(params: {
         } else {
             activeViewName =
                 accessibleViews.find(v => UUIDsEqual(v.ID, activeViewId))?.Name ??
-                UserViewEngine.Instance.GetViewById(activeViewId)?.Name ??
                 null;
         }
     }

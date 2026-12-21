@@ -1,5 +1,7 @@
 export * from './BaseGraphEdgeProvider';
 export * from './EffectiveDateFilter';
+export * from './CanonClarifiedTerms';
+export * from './CanonAsOfDateParser';
 export * from './GraphEdgeSanitizer';
 export * from './WeightedPathFinder';
 export * from './canon-members';

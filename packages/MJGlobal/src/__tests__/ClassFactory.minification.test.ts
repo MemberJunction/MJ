@@ -13,9 +13,10 @@ import {
     IsMemberOverridden,
 } from '../ClassUtils';
 import { GetClassNameStampVersion } from '../classIdentityInternal';
-import { BaseSingleton } from '../BaseSingleton';
+import { BaseSingleton, ClassNamesAreMangled } from '../BaseSingleton';
 import { RegisterClassEx } from '../RegisterClass';
 import { MJGlobal } from '../Global';
+import { GetGlobalObjectStore } from '../util';
 
 describe('ClassFactory Minification Safety', () => {
     describe('StampClassName and GetClassName', () => {
@@ -260,6 +261,93 @@ describe('ClassFactory Minification Safety', () => {
             expect(reg).not.toBeNull();
             expect(reg?.SubClass).toBe(DecoratorSub);
         });
+
+        it('isolates distinct unstamped base classes whose minified names collide in a mangled build', () => {
+            const originalSingletonName = BaseSingleton.name;
+            Object.defineProperty(BaseSingleton, 'name', { value: 'Q', configurable: true });
+            try {
+                const mangledFactory = new ClassFactory();
+
+                class FormBase {}
+                class PageForm extends FormBase {
+                    constructor() {
+                        super();
+                        throw new Error('NG0203: inject() must be called from an injection context');
+                    }
+                }
+                class LookupStrategyBase {}
+                class PageLookupStrategy extends LookupStrategyBase {}
+
+                // Simulate esbuild minifying two unrelated unstamped base classes in different chunks to 'e'
+                Object.defineProperty(FormBase, 'name', { value: 'e', configurable: true });
+                Object.defineProperty(LookupStrategyBase, 'name', { value: 'e', configurable: true });
+
+                mangledFactory.Register(FormBase, PageForm, 'MJ: Pages', 0, true, false, { slot: 'form' });
+                mangledFactory.Register(LookupStrategyBase, PageLookupStrategy, 'MJ: Pages', 0, true, false, { slot: 'lookup' });
+
+                expect(mangledFactory.GetRegistration(FormBase, 'MJ: Pages')?.SubClass).toBe(PageForm);
+                expect(mangledFactory.GetRegistration(LookupStrategyBase, 'MJ: Pages')?.SubClass).toBe(PageLookupStrategy);
+
+                expect(mangledFactory.GetAllRegistrations(FormBase).map((r) => r.SubClass)).toEqual([PageForm]);
+                expect(mangledFactory.GetAllRegistrations(LookupStrategyBase).map((r) => r.SubClass)).toEqual([PageLookupStrategy]);
+
+                expect(mangledFactory.GetAllRegistrationsByKeyPrefix(FormBase, 'MJ:').map((r) => r.SubClass)).toEqual([PageForm]);
+                expect(mangledFactory.GetAllRegistrationsByKeyPrefix(LookupStrategyBase, 'MJ:').map((r) => r.SubClass)).toEqual([PageLookupStrategy]);
+
+                expect(mangledFactory.GetAllRegistrationsByKeyPattern(FormBase, /^MJ:/).map((r) => r.SubClass)).toEqual([PageForm]);
+                expect(mangledFactory.GetAllRegistrationsByKeyPattern(LookupStrategyBase, /^MJ:/).map((r) => r.SubClass)).toEqual([PageLookupStrategy]);
+
+                expect(mangledFactory.GetAllRegistrationsByMetadata(FormBase, () => true).map((r) => r.SubClass)).toEqual([PageForm]);
+                expect(mangledFactory.GetAllRegistrationsByMetadata(LookupStrategyBase, () => true).map((r) => r.SubClass)).toEqual([PageLookupStrategy]);
+
+                expect(mangledFactory.GetRegistrationsByRootClass(FormBase).map((r) => r.SubClass)).toEqual([PageForm]);
+                expect(mangledFactory.GetRegistrationsByRootClass(LookupStrategyBase).map((r) => r.SubClass)).toEqual([PageLookupStrategy]);
+            } finally {
+                Object.defineProperty(BaseSingleton, 'name', { value: originalSingletonName, configurable: true });
+            }
+        });
+
+        it('keeps name-keyed duplicate-copy sharing in unminified esbuild bundles where ClassFactory.name is _ClassFactory', () => {
+            const originalFactoryName = ClassFactory.name;
+            Object.defineProperty(ClassFactory, 'name', { value: '_ClassFactory', configurable: true });
+            try {
+                const factory = new ClassFactory();
+                const makeCopy = () => {
+                    class SharedBase {}
+                    return SharedBase;
+                };
+                const BaseCopyA = makeCopy();
+                const BaseCopyB = makeCopy();
+                class SubImpl extends BaseCopyA {}
+
+                factory.Register(BaseCopyA, SubImpl, 'Users', 0, true);
+                expect(factory.GetRegistration(BaseCopyB, 'Users')?.SubClass).toBe(SubImpl);
+            } finally {
+                Object.defineProperty(ClassFactory, 'name', { value: originalFactoryName, configurable: true });
+            }
+        });
+
+        it('keeps stamped base classes name-keyed across distinct constructors even in a mangled build', () => {
+            const originalSingletonName = BaseSingleton.name;
+            Object.defineProperty(BaseSingleton, 'name', { value: 'Q', configurable: true });
+            try {
+                const factory = new ClassFactory();
+                const makeCopy = () => {
+                    class StampedSharedBase {}
+                    StampClassName(StampedSharedBase, 'StampedSharedBase');
+                    Object.defineProperty(StampedSharedBase, 'name', { value: 'e', configurable: true });
+                    return StampedSharedBase;
+                };
+                const CopyA = makeCopy();
+                const CopyB = makeCopy();
+                class SubImpl extends CopyA {}
+
+                factory.Register(CopyA, SubImpl, 'Users', 0, true);
+                expect(factory.GetRegistration(CopyB, 'Users')?.SubClass).toBe(SubImpl);
+            } finally {
+                Object.defineProperty(BaseSingleton, 'name', { value: originalSingletonName, configurable: true });
+            }
+        });
     });
 
     describe('Unstamped Colliding Mangled Names (esbuild/Angular optimization.scripts)', () => {
@@ -464,6 +552,28 @@ describe('ClassFactory Minification Safety', () => {
             expect(factory.GetAllRegistrations(LateBase)).toHaveLength(2);
         });
 
+        it('invalidates cached null GetRegistration misses when an unindexed second copy is stamped late', () => {
+            const makeBaseCopy = () => {
+                class LateStampedCopy {}
+                renameClass(LateStampedCopy, 'i');
+                return LateStampedCopy;
+            };
+
+            const Copy1 = makeBaseCopy();
+            const Copy2 = makeBaseCopy();
+            class SubImpl extends Copy1 {}
+
+            StampClassName(Copy1, 'LateStampedCopy');
+            factory.Register(Copy1, SubImpl, 'shared-key', 0, true);
+
+            // Copy2 is unstamped and unindexed: GetRegistration caches a null miss for Copy2
+            expect(factory.GetRegistration(Copy2, 'shared-key')).toBeNull();
+
+            // Late-stamping Copy2 must invalidate the cached null miss and resolve Copy1's registration
+            StampClassName(Copy2, 'LateStampedCopy');
+            expect(factory.GetRegistration(Copy2, 'shared-key')?.SubClass).toBe(SubImpl);
+        });
+
         it('still matches two distinct copies of a base class when both carry the same StampClassName', () => {
             const makeBaseCopy = () => {
                 class CrossBundleBase {
@@ -622,6 +732,250 @@ describe('ClassFactory Minification Safety', () => {
             // A genuine rename still bumps the stamp version
             StampClassName(StableBase, 'RenamedBase');
             expect(GetClassNameStampVersion()).toBe(versionAfterFirst + 1);
+        });
+
+        it('does not bump stamp version for fresh unindexed subclasses (avoids O(N^2) rebuilds during bulk stamped registration)', () => {
+            const factory = new ClassFactory();
+            class BulkBase {}
+            StampClassName(BulkBase, 'BulkBase');
+
+            const versionBefore = GetClassNameStampVersion();
+            const count = 1000;
+            for (let i = 0; i < count; i++) {
+                class BulkSub extends BulkBase {}
+                StampClassName(BulkSub, `BulkSub_${i}`);
+                factory.Register(BulkBase, BulkSub, `key_${i}`, 0, true);
+            }
+
+            // First-time stamps on unindexed subclasses must not trigger index rebuilds
+            expect(GetClassNameStampVersion()).toBe(versionBefore);
+            expect(factory.GetAllRegistrations(BulkBase)).toHaveLength(count);
+            expect(factory.GetRegistration(BulkBase, 'key_999')).not.toBeNull();
+        });
+
+        it('re-indexes root-class lookups and clears registration cache when a registered root class is stamped late', () => {
+            const factory = new ClassFactory();
+            Object.defineProperty(ClassFactory, 'name', { value: 'Q', configurable: true });
+            try {
+                class LateRoot {}
+                class LateMid extends LateRoot {}
+                class LateLeaf extends LateMid {}
+                Object.defineProperty(LateRoot, 'name', { value: 'r', configurable: true });
+                Object.defineProperty(LateMid, 'name', { value: 'm', configurable: true });
+                Object.defineProperty(LateLeaf, 'name', { value: 'l', configurable: true });
+
+                factory.Register(LateMid, LateLeaf, 'leaf-key', 0, true);
+                // Warm both _byRootClass and _registrationCache
+                expect(factory.GetRegistrationsByRootClass(LateRoot)).toHaveLength(1);
+                expect(factory.GetRegistration(LateMid, 'leaf-key')?.SubClass).toBe(LateLeaf);
+
+                const versionBeforeRootStamp = GetClassNameStampVersion();
+                StampClassName(LateRoot, 'LateRoot');
+                expect(GetClassNameStampVersion()).toBe(versionBeforeRootStamp + 1);
+
+                // Root-class query still finds the registration under the new stamped key
+                expect(factory.GetRegistrationsByRootClass(LateRoot).map((r) => r.SubClass)).toEqual([LateLeaf]);
+
+                // A second physical copy with the same stamp also matches via _byRootClass
+                const makeRootCopy = () => {
+                    class RootCopy {}
+                    Object.defineProperty(RootCopy, 'name', { value: 'r', configurable: true });
+                    StampClassName(RootCopy, 'LateRoot');
+                    return RootCopy;
+                };
+                expect(factory.GetRegistrationsByRootClass(makeRootCopy()).map((r) => r.SubClass)).toEqual([LateLeaf]);
+            } finally {
+                Object.defineProperty(ClassFactory, 'name', { value: 'ClassFactory', configurable: true });
+            }
+        });
+
+        it('rebuilds indexes and clears registration cache when mangled-probe state changes mid-lifecycle', () => {
+            const factory = new ClassFactory();
+            class BaseOne {}
+            class BaseTwo {}
+            class SubOne extends BaseOne {}
+            class SubTwo extends BaseTwo {}
+            Object.defineProperty(BaseOne, 'name', { value: 'i', configurable: true });
+            Object.defineProperty(BaseTwo, 'name', { value: 'i', configurable: true });
+
+            // Register while unmangled: both collide under name 'i' in _byBaseClass / _registrationCache
+            factory.Register(BaseOne, SubOne, 'k', 0, true);
+            factory.Register(BaseTwo, SubTwo, 'k', 0, true);
+            expect(factory.GetRegistration(BaseOne, 'k')?.SubClass).toBe(SubTwo);
+
+            // Flip probe to mangled: ensureIndexes() must detect _indexedMangledState change,
+            // rebuild buckets under constructor tokens, and clear _registrationCache
+            Object.defineProperty(ClassFactory, 'name', { value: 'Q', configurable: true });
+            try {
+                expect(factory.GetRegistration(BaseOne, 'k')?.SubClass).toBe(SubOne);
+                expect(factory.GetRegistration(BaseTwo, 'k')?.SubClass).toBe(SubTwo);
+                expect(factory.GetAllRegistrations(BaseOne).map((r) => r.SubClass)).toEqual([SubOne]);
+                expect(factory.GetAllRegistrations(BaseTwo).map((r) => r.SubClass)).toEqual([SubTwo]);
+            } finally {
+                Object.defineProperty(ClassFactory, 'name', { value: 'ClassFactory', configurable: true });
+            }
+        });
+
+        it('keeps BaseSingleton.ClassNamesAreMangled aligned with AreClassNamesMangled including lowering names', () => {
+            expect(ClassNamesAreMangled()).toBe(false);
+            try {
+                Object.defineProperty(BaseSingleton, 'name', { value: '_BaseSingleton2', configurable: true });
+                expect(ClassNamesAreMangled()).toBe(false);
+                expect(AreClassNamesMangled()).toBe(false);
+
+                Object.defineProperty(BaseSingleton, 'name', { value: 'Q', configurable: true });
+                expect(ClassNamesAreMangled()).toBe(true);
+                expect(AreClassNamesMangled()).toBe(true);
+            } finally {
+                Object.defineProperty(BaseSingleton, 'name', { value: 'BaseSingleton', configurable: true });
+            }
+        });
+    });
+
+    describe('Multi-Copy @memberjunction/global Isolation and Shared Identity State', () => {
+        const savedGlobalEntries = new Map<string, unknown>();
+        const testSingletonKeys = [
+            '___SINGLETON__MJGlobal',
+            '___SINGLETON__HostTestEngine',
+            '___SINGLETON__ReverseHostEngine',
+        ];
+
+        beforeEach(() => {
+            const g = GetGlobalObjectStore();
+            savedGlobalEntries.clear();
+            if (g) {
+                for (const key of testSingletonKeys) {
+                    if (Object.prototype.hasOwnProperty.call(g, key)) {
+                        savedGlobalEntries.set(key, g[key]);
+                    }
+                    delete g[key];
+                }
+            }
+        });
+
+        afterEach(() => {
+            const g = GetGlobalObjectStore();
+            if (g) {
+                for (const key of testSingletonKeys) {
+                    if (savedGlobalEntries.has(key)) {
+                        g[key] = savedGlobalEntries.get(key);
+                    } else {
+                        delete g[key];
+                    }
+                }
+            }
+            vi.resetModules();
+        });
+
+        it('does not reset an already-running unminified copy when a minified copy loads later', async () => {
+            vi.resetModules();
+            const hostGlobalMod = await import('../Global');
+            const hostSingletonMod = await import('../BaseSingleton');
+            const hostUtilsMod = await import('../ClassUtils');
+
+            class HostTestEngine extends hostSingletonMod.BaseSingleton<HostTestEngine> {
+                public readonly marker = 'host-engine';
+                public static get Instance(): HostTestEngine {
+                    return super.getInstance<HostTestEngine>();
+                }
+            }
+            class HostBase {
+                public readonly kind: string = 'base';
+            }
+            class HostSub extends HostBase {
+                public override readonly kind: string = 'sub';
+            }
+
+            const hostMJGlobalBefore = hostGlobalMod.MJGlobal.Instance;
+            const hostEngineBefore = HostTestEngine.Instance;
+            hostMJGlobalBefore.ClassFactory.Register(HostBase, HostSub, 'k', 0, true);
+            expect(hostUtilsMod.AreClassNamesMangled()).toBe(false);
+
+            // Load a second independent copy of @memberjunction/global and simulate minification on it
+            vi.resetModules();
+            const widgetSingletonMod = await import('../BaseSingleton');
+            const widgetFactoryMod = await import('../ClassFactory');
+            const widgetUtilsMod = await import('../ClassUtils');
+
+            Object.defineProperty(widgetSingletonMod.BaseSingleton, 'name', { value: 'Q', configurable: true });
+            Object.defineProperty(widgetFactoryMod.ClassFactory, 'name', { value: 'R', configurable: true });
+
+            // The late-loaded minified copy detects its own mangling, while the unminified host stays unmangled
+            expect(widgetUtilsMod.AreClassNamesMangled()).toBe(true);
+            expect(hostUtilsMod.AreClassNamesMangled()).toBe(false);
+
+            // Host singletons and ClassFactory registrations remain completely intact
+            expect(hostGlobalMod.MJGlobal.Instance).toBe(hostMJGlobalBefore);
+            expect(HostTestEngine.Instance).toBe(hostEngineBefore);
+            expect(hostGlobalMod.MJGlobal.Instance.ClassFactory.GetAllRegistrations(HostBase).map((r) => r.SubClass)).toEqual([HostSub]);
+            expect(hostGlobalMod.MJGlobal.Instance.ClassFactory.CreateInstance<HostBase>(HostBase, 'k')?.kind).toBe('sub');
+        });
+
+        it('keeps an unminified copy healthy when a minified copy loaded first', async () => {
+            vi.resetModules();
+            const minifiedSingletonMod = await import('../BaseSingleton');
+            const minifiedFactoryMod = await import('../ClassFactory');
+            const minifiedUtilsMod = await import('../ClassUtils');
+            const minifiedGlobalMod = await import('../Global');
+
+            Object.defineProperty(minifiedSingletonMod.BaseSingleton, 'name', { value: 'Q', configurable: true });
+            Object.defineProperty(minifiedFactoryMod.ClassFactory, 'name', { value: 'R', configurable: true });
+            expect(minifiedUtilsMod.AreClassNamesMangled()).toBe(true);
+            const minifiedMJGlobal = minifiedGlobalMod.MJGlobal.Instance;
+
+            vi.resetModules();
+            const hostGlobalMod = await import('../Global');
+            const hostSingletonMod = await import('../BaseSingleton');
+            const hostUtilsMod = await import('../ClassUtils');
+
+            class ReverseHostEngine extends hostSingletonMod.BaseSingleton<ReverseHostEngine> {
+                public static get Instance(): ReverseHostEngine {
+                    return super.getInstance<ReverseHostEngine>();
+                }
+            }
+
+            expect(hostUtilsMod.AreClassNamesMangled()).toBe(false);
+            expect(minifiedUtilsMod.AreClassNamesMangled()).toBe(true);
+            const hostGlobalFirst = hostGlobalMod.MJGlobal.Instance;
+            const hostEngineFirst = ReverseHostEngine.Instance;
+            expect(hostGlobalMod.MJGlobal.Instance).toBe(hostGlobalFirst);
+            expect(ReverseHostEngine.Instance).toBe(hostEngineFirst);
+            expect(minifiedGlobalMod.MJGlobal.Instance).toBe(minifiedMJGlobal);
+        });
+
+        it('shares constructor identity tokens and stamp invalidation across two physical copies via GetGlobalObjectStore', async () => {
+            vi.resetModules();
+            const copy1FactoryMod = await import('../ClassFactory');
+            const copy1UtilsMod = await import('../ClassUtils');
+            Object.defineProperty(copy1FactoryMod.ClassFactory, 'name', { value: 'A', configurable: true });
+
+            vi.resetModules();
+            const copy2FactoryMod = await import('../ClassFactory');
+            const copy2UtilsMod = await import('../ClassUtils');
+            Object.defineProperty(copy2FactoryMod.ClassFactory, 'name', { value: 'B', configurable: true });
+
+            class SharedBase {
+                public kind = 'base';
+            }
+            class SharedSub extends SharedBase {
+                public override kind = 'sub';
+            }
+            Object.defineProperty(SharedBase, 'name', { value: 'e', configurable: true });
+            Object.defineProperty(SharedSub, 'name', { value: 't', configurable: true });
+
+            // Both physical copies must assign the exact same WeakMap identity token to SharedBase
+            const tokenFromCopy1 = copy1UtilsMod.GetClassIdentityKey(SharedBase);
+            const tokenFromCopy2 = copy2UtilsMod.GetClassIdentityKey(SharedBase);
+            expect(tokenFromCopy1).toBe(tokenFromCopy2);
+
+            // Copy 1 indexes SharedBase; copy 2 later stamps SharedBase -> copy 1 must re-index via shared stampVersion
+            const copy1Factory = new copy1FactoryMod.ClassFactory();
+            copy1Factory.Register(SharedBase, SharedSub, 'shared-key', 0, true);
+            expect(copy1Factory.GetRegistration(SharedBase, 'shared-key')?.SubClass).toBe(SharedSub);
+
+            copy2UtilsMod.StampClassName(SharedBase, 'SharedBase');
+            expect(copy1UtilsMod.GetClassIdentityKey(SharedBase)).toBe('SharedBase');
+            expect(copy1Factory.GetRegistration(SharedBase, 'shared-key')?.SubClass).toBe(SharedSub);
         });
     });
 });

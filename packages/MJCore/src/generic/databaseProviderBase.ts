@@ -329,18 +329,22 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      * Drop this instance's transaction handle. Must not close the shared pool.
      */
     public async ReleaseIndependentInstance(): Promise<void> {
-        if (this.TransactionDepth > 0) {
-            try {
-                await this.RollbackTransaction();
-            } catch {
-                await this.ResetTransactionState();
+        try {
+            if (this.TransactionDepth > 0) {
+                try {
+                    await this.RollbackTransaction();
+                } catch {
+                    await this.ResetTransactionState();
+                }
             }
+        } finally {
+            // Belt and braces: whatever route the rollback took — even a reset that threw on a dead
+            // connection — this instance is going away, so it must not leave an entity-event batch
+            // behind. A batch whose owner is collected is unreachable while its entities keep
+            // counting as pending, which makes every cached read of them miss for the life of the
+            // process. The reset's error still reaches the caller.
+            await LocalCacheManager.Instance.AbandonEntityEventBatch(this);
         }
-        // Belt and braces: whatever route the rollback took, this instance is going away, so it
-        // must not leave an entity-event batch behind. A batch whose owner is collected is
-        // unreachable while its entities keep counting as pending, which makes every cached read
-        // of them miss for the life of the process.
-        await LocalCacheManager.Instance.AbandonEntityEventBatch(this);
     }
 
     /** @deprecated Use {@link TransactionDepth}. */
@@ -2818,9 +2822,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                                 autoNumberTxCommitted = true;
                             }
                         } else {
-                            if (bNewRecord)
+                            if (bNewRecord) {
+                                entityResult.CreatedRowNotReturned = true;
                                 throw new Error(`SQL Error: Error creating new record, no rows returned from SQL: ${sqlDetails.literalSQL ?? sqlDetails.fullSQL}`);
-                            else
+                            } else
                                 throw new Error(`SQL Error: Error updating record, no MATCHING rows found within the database: ${sqlDetails.literalSQL ?? sqlDetails.fullSQL}`);
                         }
                     } catch (innerErr) {

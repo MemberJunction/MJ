@@ -1317,6 +1317,7 @@ export async function CreateMeetingGuestInviteOp(
       InviteID: res.inviteId,
       RedemptionUrl: res.redemptionUrl,
       ExpiresAt: res.expiresAt,
+      EmailSent: Boolean(res.emailSent),
     };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);

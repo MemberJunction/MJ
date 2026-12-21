@@ -12,6 +12,7 @@
 import { AgentRunner, ResolveHandoffTarget, ResolveOrCreateHomeConversation } from '@memberjunction/ai-agents';
 import { ChatMessage, parseBase64DataUrl } from '@memberjunction/ai';
 import {
+    AgentExecutionProgressCallback,
     AgentUserPolicyEngine,
     COMMUNICATION_BASE_MESSAGE_TYPE_IDS,
     ExecuteAgentParams,
@@ -30,13 +31,44 @@ import {
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, NormalizeUUID, SanitizeForLog, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { UserCache } from '@memberjunction/generic-database-provider';
+import type { ComponentSpec } from '@memberjunction/interactive-component-types';
+import { LoadReportArtifact as ReadReportArtifact, ReportArtifact } from './report-artifact.js';
+import { LoadArtifactPreview as ReadArtifactPreview } from './artifact-preview.js';
+import { ArtifactFileBaseName, type ArtifactFileType } from './artifact-file-exporter.js';
+import { ReportImageRenderer } from './report-image-renderer.js';
+import { ReadImageSize } from './image-size.js';
+import { StreamingMessageUpdater } from './streaming-message-updater.js';
+import { AgentCommandName } from '@memberjunction/teams-app-manifest';
 import {
     MessagingAdapterSettings,
     IncomingMessage,
     FormattedResponse,
     AgentIdentity,
     AgentResponseMetadata,
+    ArtifactPreview,
+    DataPreview,
+    PicturePreview,
 } from './types.js';
+
+/** Image types a chat shows inline as they are. Other types are posted as a drawn copy. */
+const INLINE_IMAGE_TYPES: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/gif': 'gif' };
+
+/** Teams shows inline images up to 1024 x 1024 pixels. A larger image is posted as a smaller copy. */
+const MAX_INLINE_IMAGE_PIXELS = 1024;
+
+/** A picture to post, before it gets a file name. */
+interface PictureFile {
+    MimeType: string;
+    Extension: string;
+    Data: string;
+}
+
+/** The report, data preview and file types of the artifact a reply names. */
+interface ReplyArtifact {
+    Report: ReportArtifact | null;
+    Preview: ArtifactPreview | null;
+    FileTypes: ArtifactFileType[];
+}
 
 /**
  * Outcome of resolving which agent should handle a message for the calling user.
@@ -65,6 +97,7 @@ interface ConversationDetailHistoryRow {
 interface ThreadConversationEntry {
     conversationId: string;
     lastActivityAt: number;
+    /** Idle time (ms) after which this entry expires. */
     idleTimeoutMs: number;
     lastAgentId?: string;
     ownerUserId?: string;
@@ -165,6 +198,9 @@ export abstract class BaseMessagingAdapter {
 
     /** Extension settings from `mj.config.cjs`. */
     protected settings: MessagingAdapterSettings;
+
+    /** Makes report pictures. Created on first use. */
+    private reportImageRenderer: ReportImageRenderer | null = null;
 
     /** Fallback context user (service account) loaded from config email. */
     protected fallbackContextUser: UserInfo | null = null;
@@ -317,7 +353,12 @@ export abstract class BaseMessagingAdapter {
             return;
         }
 
-        // 5. Handle `/new` command (reset thread→MJ Conversation mapping and start fresh)
+        // 5. Handle `/agents` (list the agents the user may run) and `/new` (for the fallback service
+        //    account: reset the thread→MJ Conversation mapping and start fresh)
+        if (this.isAgentListCommand(message)) {
+            await this.sendRefusal(message, await this.describePermittedAgents(contextUser));
+            return;
+        }
         const threadKey = this.getThreadKey(message);
         const newCmd = this.parseNewConversationCommand(message);
         let effectiveMessage = message;
@@ -389,12 +430,16 @@ export abstract class BaseMessagingAdapter {
             await this.safeShowTypingIndicator(effectiveMessage, agent);
         }
 
-        // 10. Build conversation messages from platform history or DB-backed history
-        const conversationMessages = dbHistoryMessages != null
-            ? this.appendCurrentUserMessage(dbHistoryMessages, effectiveMessage)
-            : this.buildConversationMessages(effectiveThreadHistory, effectiveMessage);
+        // 12. Build conversation messages: thread context, then platform history or DB-backed history
+        const threadContext = await this.LoadThreadContext(effectiveMessage);
+        const conversationMessages = [
+            ...threadContext,
+            ...(dbHistoryMessages != null
+                ? this.appendCurrentUserMessage(dbHistoryMessages, effectiveMessage)
+                : this.buildConversationMessages(effectiveThreadHistory, effectiveMessage)),
+        ];
 
-        // 11. Run the agent with streaming
+        // 13. Run the agent with streaming
         await this.executeAgentAndRespond(
             effectiveMessage,
             agent,
@@ -595,6 +640,14 @@ export abstract class BaseMessagingAdapter {
     }
 
     /**
+     * Messages the agent sees before the conversation history on every turn of this thread,
+     * for example the alert the bot posted to start the thread. Defaults to none.
+     */
+    protected async LoadThreadContext(_message: IncomingMessage): Promise<ChatMessage[]> {
+        return [];
+    }
+
+    /**
      * Strip the bot @mention from the message text so the agent sees clean input.
      */
     protected abstract stripBotMention(text: string): string;
@@ -711,10 +764,12 @@ export abstract class BaseMessagingAdapter {
      * Handles the common Slack pattern where the user types `@Bot Marketing Agent help me`
      * — the `@Bot` becomes `<@U123>` and gets stripped, leaving `Marketing Agent help me`.
      * We check if the cleaned text starts with a known agent name (case-insensitive,
-     * longest-first to avoid prefix collisions).
+     * longest-first to avoid prefix collisions), or with the agent's command
+     * (`marketing-agent` or `/marketing-agent`, see {@link AgentCommandName}).
      */
     private matchBareAgentNames(text: string, agents: MJAIAgentEntityExtended[]): string[] {
         const trimmed = text.trim().toLowerCase();
+        const firstWord = /^\/?(\S+)/.exec(trimmed)?.[1];
         for (const agent of agents) {
             const agentName = agent.Name;
             if (!agentName) continue;
@@ -722,6 +777,9 @@ export abstract class BaseMessagingAdapter {
             // Must start with the agent name followed by a word boundary or end
             if (trimmed.startsWith(lowerName) &&
                 (trimmed.length === lowerName.length || /\W/.test(trimmed[lowerName.length]))) {
+                return [agentName];
+            }
+            if (firstWord && firstWord === AgentCommandName(agentName)) {
                 return [agentName];
             }
         }
@@ -895,6 +953,10 @@ export abstract class BaseMessagingAdapter {
         threadHistory: IncomingMessage[] = [],
         rememberedAgentId?: string
     ): Promise<ResolveAgentResult> {
+        if (this.settings.LockToDefaultAgent) {
+            return this.resolveRememberedOrDefaultAgent(contextUser, rememberedAgentId);
+        }
+
         const rawType = message.RawEvent?.['type'];
         const isProgrammaticMention = rawType === 'slash_command' || rawType === 'form_submit';
         let mentionedNames = message.MentionedAgentNames ?? [];
@@ -930,7 +992,7 @@ export abstract class BaseMessagingAdapter {
             return this.resolveUnmentionedAgent(threadHistory, contextUser, rememberedAgentId);
         }
 
-        return this.resolveMentionedAgent(message, mentionedNames, threadHistory, contextUser, rememberedAgentId);
+        return this.resolveMentionedAgent(mentionedNames, threadHistory, contextUser, rememberedAgentId);
     }
 
     /**
@@ -945,12 +1007,12 @@ export abstract class BaseMessagingAdapter {
         rememberedAgentId?: string
     ): Promise<ResolveAgentResult> {
         if (rememberedAgentId) {
-            const rememberedOutcome = await this.resolveRememberedAgent(rememberedAgentId, contextUser);
-            if (rememberedOutcome.agent) {
-                return { agent: rememberedOutcome.agent, multiAgentNote: null };
+            const remembered = await this.resolveRememberedAgent(rememberedAgentId, contextUser);
+            if (remembered.agent) {
+                return { agent: remembered.agent, multiAgentNote: null };
             }
-            if (rememberedOutcome.refusalMessage) {
-                return { agent: null, multiAgentNote: null, refusalMessage: rememberedOutcome.refusalMessage };
+            if (remembered.refusalMessage) {
+                return { agent: null, multiAgentNote: null, refusalMessage: remembered.refusalMessage };
             }
         }
         const threadOutcome = await this.resolveThreadAgent(threadHistory, contextUser);
@@ -959,6 +1021,20 @@ export abstract class BaseMessagingAdapter {
         }
         if (threadOutcome.refusalMessage) {
             return { agent: null, multiAgentNote: null, refusalMessage: threadOutcome.refusalMessage };
+        }
+        return this.authorizeDefaultAgent(contextUser, null);
+    }
+
+    /** The thread's remembered agent if `contextUser` may use it, else the default agent. */
+    private async resolveRememberedOrDefaultAgent(contextUser: UserInfo, rememberedAgentId?: string): Promise<ResolveAgentResult> {
+        if (rememberedAgentId) {
+            const remembered = await this.resolveRememberedAgent(rememberedAgentId, contextUser);
+            if (remembered.agent) {
+                return { agent: remembered.agent, multiAgentNote: null };
+            }
+            if (remembered.refusalMessage) {
+                return { agent: null, multiAgentNote: null, refusalMessage: remembered.refusalMessage };
+            }
         }
         return this.authorizeDefaultAgent(contextUser, null);
     }
@@ -999,7 +1075,6 @@ export abstract class BaseMessagingAdapter {
      * allow-list checks without leaking the existence of agents `contextUser` cannot view.
      */
     private async resolveMentionedAgent(
-        _message: IncomingMessage,
         mentionedNames: string[],
         threadHistory: IncomingMessage[],
         contextUser: UserInfo,
@@ -1082,11 +1157,7 @@ export abstract class BaseMessagingAdapter {
         requestedName: string,
         contextUser: UserInfo
     ): Promise<{ agent: MJAIAgentEntityExtended | null; refusalMessage?: string; matchedHiddenAgent?: boolean }> {
-        const normalized = requestedName.trim().toLowerCase();
-        const catalog = this.allActiveAgents.length > 0 ? this.allActiveAgents : this.availableAgents;
-        const candidates = catalog
-            .filter(a => a.Name != null && a.Name.trim().toLowerCase() === normalized)
-            .sort((a, b) => NormalizeUUID(a.ID).localeCompare(NormalizeUUID(b.ID)));
+        const candidates = this.agentsNamed(requestedName);
 
         if (candidates.length === 0) {
             return { agent: null };
@@ -1118,6 +1189,40 @@ export abstract class BaseMessagingAdapter {
         }
 
         return { agent: null, matchedHiddenAgent: sawHiddenMatch };
+    }
+
+    /** Active agents with this name (case-insensitive, trimmed), in UUID order. */
+    private agentsNamed(name: string): MJAIAgentEntityExtended[] {
+        const normalized = name.trim().toLowerCase();
+        const catalog = this.allActiveAgents.length > 0 ? this.allActiveAgents : this.availableAgents;
+        return catalog
+            .filter(a => a.Name != null && a.Name.trim().toLowerCase() === normalized)
+            .sort((a, b) => NormalizeUUID(a.ID).localeCompare(NormalizeUUID(b.ID)));
+    }
+
+    /**
+     * `names` without the names that match only agents `contextUser` cannot view. Such a name is
+     * handled as if it matched nothing, so no reply or note shows that the agent exists.
+     */
+    private async withoutHiddenAgentNames(names: string[], contextUser: UserInfo): Promise<string[]> {
+        const kept: string[] = [];
+        for (const name of names) {
+            if (!(await this.matchesOnlyHiddenAgents(name, contextUser))) {
+                kept.push(name);
+            }
+        }
+        return kept;
+    }
+
+    /** True when `name` matches at least one agent and `contextUser` can view none of them. */
+    private async matchesOnlyHiddenAgents(name: string, contextUser: UserInfo): Promise<boolean> {
+        const candidates = this.agentsNamed(name);
+        for (const candidate of candidates) {
+            if ((await this.evaluateAgentAccess(candidate, contextUser)) !== 'NotFound') {
+                return false;
+            }
+        }
+        return candidates.length > 0;
     }
 
     /** Format a user-safe refusal message for a viewable-but-blocked agent. */
@@ -1278,7 +1383,14 @@ export abstract class BaseMessagingAdapter {
         if (result.handoff && !this.settings.DisableDelegation) {
             const runner = new AgentRunner();
             let activeProgressMessageId: string | null | undefined = progressMessageId;
-            const updateInterval = this.settings.StreamingUpdateIntervalMs ?? 1000;
+            let activeProgress: StreamingMessageUpdater | null = null;
+            /** Stops the status updates of the current hop, and waits for the update that is being sent. */
+            const closeActiveProgress = async (): Promise<void> => {
+                if (activeProgress) {
+                    activeProgressMessageId = await activeProgress.Close();
+                    activeProgress = null;
+                }
+            };
 
             const outcomes = await runner.FollowHandoffs({
                 params: { ...agentResult.params, conversationMessages },
@@ -1288,6 +1400,7 @@ export abstract class BaseMessagingAdapter {
                 createArtifacts: true,
                 hooks: {
                     OnHopStart: async (hopInfo, source) => {
+                        await closeActiveProgress();
                         const sourceName = hopInfo.sourceAgent.Name ?? 'Agent';
                         const targetName = hopInfo.targetAgent.Name ?? 'Agent';
                         const presetDisplay = hopInfo.preset
@@ -1315,55 +1428,24 @@ export abstract class BaseMessagingAdapter {
                             await this.sendFinalMessage(message, formattedTransfer);
                         }
 
-                        const thinkingText = `_${targetName} is thinking..._`;
-                        let hopProgressMessageId: string | null = await this.sendOrUpdateStreamingMessage(
-                            message,
-                            thinkingText,
-                            null,
-                            hopInfo.targetAgent
-                        );
-                        activeProgressMessageId = hopProgressMessageId;
+                        const hopProgress = await this.startProgressMessage(message, hopInfo.targetAgent, targetName);
+                        activeProgress = hopProgress;
+                        activeProgressMessageId = hopProgress.MessageId;
                         let hopStreamBuffer = '';
-                        let hopLastUpdateTime = Date.now();
 
                         return {
-                            onProgress: (progress) => {
-                                if (progress.displayMode === 'historical') return;
-                                const stepCount = (progress.metadata?.stepCount as number) ?? undefined;
-                                const stepNumber = (progress.metadata?.stepNumber as number) ?? undefined;
-                                const stepSuffix = stepNumber != null && stepCount != null
-                                    ? ` (Step ${stepNumber} of ${stepCount})`
-                                    : '';
-                                const progressLabel = `_${progress.message}${stepSuffix}_`;
-                                if (!hopStreamBuffer) {
-                                    const now = Date.now();
-                                    if (now - hopLastUpdateTime >= updateInterval) {
-                                        hopLastUpdateTime = now;
-                                        this.sendOrUpdateStreamingMessage(
-                                            message, progressLabel, hopProgressMessageId, hopInfo.targetAgent
-                                        ).then(msgId => {
-                                            hopProgressMessageId = msgId;
-                                            activeProgressMessageId = msgId;
-                                        }).catch((err) => {
-                                            LogError('Progress update failed:', undefined, err);
-                                        });
-                                    }
+                            onProgress: (update) => {
+                                const label = this.progressLabel(update);
+                                // A status is shown only until the answer starts to stream.
+                                if (label && !hopStreamBuffer) {
+                                    hopProgress.Update(label);
                                 }
                             },
                             onStreaming: (chunk) => {
+                                // Only the answer is shown. Other chunks are raw model output, such as a loop agent's JSON.
+                                if (chunk.kind !== 'final-response') return;
                                 hopStreamBuffer += chunk.content;
-                                const now = Date.now();
-                                if (now - hopLastUpdateTime >= updateInterval) {
-                                    hopLastUpdateTime = now;
-                                    this.sendOrUpdateStreamingMessage(
-                                        message, hopStreamBuffer, hopProgressMessageId, hopInfo.targetAgent
-                                    ).then(msgId => {
-                                        hopProgressMessageId = msgId;
-                                        activeProgressMessageId = msgId;
-                                    }).catch((err) => {
-                                        LogError('Streaming update failed:', undefined, err);
-                                    });
-                                }
+                                hopProgress.Update(hopStreamBuffer);
                             },
                         };
                     },
@@ -1373,6 +1455,7 @@ export abstract class BaseMessagingAdapter {
                             // until the next hop starts (or is refused after the loop).
                             return;
                         }
+                        await closeActiveProgress();
                         if (outcome.agentResult) {
                             const candidateArtifactId = outcome.artifactInfo?.artifactId;
                             const hopArtifactId = candidateArtifactId
@@ -1381,6 +1464,7 @@ export abstract class BaseMessagingAdapter {
                                 : undefined;
                             await this.sendAgentResult(
                                 message,
+                                contextUser,
                                 hopInfo.targetAgent,
                                 outcome.agentResult,
                                 null,
@@ -1407,10 +1491,11 @@ export abstract class BaseMessagingAdapter {
                 },
             });
 
+            await closeActiveProgress();
             if (outcomes.length === 0) {
                 // Hop 0 target was refused before OnHopStart ran; deliver the source result.
                 const metadata: AgentResponseMetadata = { ArtifactId: artifactId, ConversationId: conversationId };
-                await this.sendAgentResult(message, agent, result, multiAgentNote, metadata, activeProgressMessageId);
+                await this.sendAgentResult(message, contextUser, agent, result, multiAgentNote, metadata, activeProgressMessageId);
             } else {
                 const lastOutcome = outcomes[outcomes.length - 1];
                 if (conversationId && lastOutcome.targetAgent?.ID) {
@@ -1426,6 +1511,7 @@ export abstract class BaseMessagingAdapter {
                         : undefined;
                     await this.sendAgentResult(
                         message,
+                        contextUser,
                         lastOutcome.targetAgent,
                         lastOutcome.agentResult,
                         null,
@@ -1458,7 +1544,7 @@ export abstract class BaseMessagingAdapter {
 
         // No delegation — send the result directly
         const metadata: AgentResponseMetadata = { ArtifactId: artifactId, ConversationId: conversationId };
-        await this.sendAgentResult(message, agent, result, multiAgentNote, metadata, progressMessageId);
+        await this.sendAgentResult(message, contextUser, agent, result, multiAgentNote, metadata, progressMessageId);
     }
 
     /**
@@ -1479,17 +1565,9 @@ export abstract class BaseMessagingAdapter {
         conversationId?: string
     ): Promise<ConversationAgentResult> {
         const runner = new AgentRunner();
-        let streamBuffer = '';
-        let lastUpdateTime = 0;
-        const updateInterval = this.settings.StreamingUpdateIntervalMs ?? 1000;
         const agentName = agent.Name ?? 'Agent';
-
-        // Send initial "thinking" message with agent name
-        const thinkingText = `_${agentName} is thinking..._`;
-        let progressMessageId: string | null = await this.sendOrUpdateStreamingMessage(
-            message, thinkingText, null, agent
-        );
-        lastUpdateTime = Date.now();
+        const progress = await this.startProgressMessage(message, agent, agentName);
+        let streamBuffer = '';
 
         // When AllowedAgentIDs is configured, propagate it through ALL_AVAILABLE_AGENTS so
         // downstream BaseAgent decision discovery, task graph validation, and FollowHandoffs
@@ -1512,43 +1590,18 @@ export abstract class BaseMessagingAdapter {
             payload: {}, // Provide empty starting payload so loop agents can apply payloadChangeRequests
             ...(hostAllowedData ? { data: hostAllowedData } : {}),
             handoffChain: this.settings.DisableDelegation ? undefined : [],
-            onProgress: (progress) => {
-                if (progress.displayMode === 'historical') return;
-
-                const stepCount = (progress.metadata?.stepCount as number) ?? undefined;
-                const stepNumber = (progress.metadata?.stepNumber as number) ?? undefined;
-                const stepSuffix = stepNumber != null && stepCount != null
-                    ? ` (Step ${stepNumber} of ${stepCount})`
-                    : '';
-                const progressLabel = `_${progress.message}${stepSuffix}_`;
-
-                if (!streamBuffer) {
-                    const now = Date.now();
-                    if (now - lastUpdateTime >= updateInterval) {
-                        lastUpdateTime = now;
-                        this.sendOrUpdateStreamingMessage(
-                            message, progressLabel, progressMessageId, agent
-                        ).then(msgId => {
-                            progressMessageId = msgId;
-                        }).catch((err) => {
-                            LogError('Progress update failed:', undefined, err);
-                        });
-                    }
+            onProgress: (update) => {
+                const label = this.progressLabel(update);
+                // A status is shown only until the answer starts to stream.
+                if (label && !streamBuffer) {
+                    progress.Update(label);
                 }
             },
             onStreaming: (chunk) => {
+                // Only the answer is shown. Other chunks are raw model output, such as a loop agent's JSON.
+                if (chunk.kind !== 'final-response') return;
                 streamBuffer += chunk.content;
-                const now = Date.now();
-                if (now - lastUpdateTime >= updateInterval) {
-                    lastUpdateTime = now;
-                    this.sendOrUpdateStreamingMessage(
-                        message, streamBuffer, progressMessageId, agent
-                    ).then(msgId => {
-                        progressMessageId = msgId;
-                    }).catch((err) => {
-                        LogError('Streaming update failed:', undefined, err);
-                    });
-                }
+                progress.Update(streamBuffer);
             }
         };
 
@@ -1564,6 +1617,7 @@ export abstract class BaseMessagingAdapter {
                 conversationName: `${this.PlatformName}: ${userMessageText.substring(0, 80)}`,
                 sourceTypeId,
             });
+            const progressMessageId = await progress.Close();
 
             // Only link an artifact the user is meant to see. MJ marks an artifact
             // `Visibility = 'System Only'` when the agent's ArtifactCreationMode says so — the
@@ -1590,6 +1644,7 @@ export abstract class BaseMessagingAdapter {
             // Send error message using the progress message if available
             const errorMessage = "I'm sorry, I encountered an error processing your request. Please try again.";
             const errorFormatted = await this.formatResponse(null, agent, errorMessage);
+            const progressMessageId = await progress.Close();
             if (progressMessageId) {
                 await this.updateFinalMessage(message, progressMessageId, errorFormatted);
             } else {
@@ -1597,6 +1652,42 @@ export abstract class BaseMessagingAdapter {
             }
             throw error;
         }
+    }
+
+    /**
+     * Sends the "thinking" message of an agent run, and gives the updater that changes it.
+     *
+     * @param message - The user's message that the run answers.
+     * @param agent - The agent that runs.
+     * @param agentName - The agent name shown in the message.
+     */
+    private async startProgressMessage(
+        message: IncomingMessage,
+        agent: MJAIAgentEntityExtended,
+        agentName: string
+    ): Promise<StreamingMessageUpdater> {
+        const messageId = await this.sendOrUpdateStreamingMessage(message, `_${agentName} is thinking..._`, null, agent);
+        return new StreamingMessageUpdater({
+            IntervalMs: this.settings.StreamingUpdateIntervalMs ?? 1000,
+            MessageId: messageId,
+            LastUpdateTime: Date.now(),
+            Send: (content, existingMessageId) => this.sendOrUpdateStreamingMessage(message, content, existingMessageId, agent),
+        });
+    }
+
+    /**
+     * The status text of a progress update, in italics, with the step number when it is known.
+     *
+     * @returns The text, or `null` for an update that only replays an earlier step.
+     */
+    private progressLabel(update: Parameters<AgentExecutionProgressCallback>[0]): string | null {
+        if (update.displayMode === 'historical') {
+            return null;
+        }
+        const stepCount = update.metadata?.stepCount as number | undefined;
+        const stepNumber = update.metadata?.stepNumber as number | undefined;
+        const stepSuffix = stepNumber != null && stepCount != null ? ` (Step ${stepNumber} of ${stepCount})` : '';
+        return `_${update.message}${stepSuffix}_`;
     }
 
     /**
@@ -1610,21 +1701,6 @@ export abstract class BaseMessagingAdapter {
      *
      * @returns The target agent name, or null if no delegation.
      */
-    /** Cached environment lookup — messaging adapters are long-lived and single-environment. */
-    private cachedEnvironmentID: string | null = null;
-    private async resolveEnvironmentID(contextUser: UserInfo): Promise<string | null> {
-        if (this.cachedEnvironmentID) return this.cachedEnvironmentID;
-        const res = await new RunView().RunView<{ ID: string }>(
-            { EntityName: 'MJ: Environments', Fields: ['ID'], ResultType: 'simple', MaxRows: 1, SkipTotalRowCount: true },
-            contextUser,
-        );
-        this.cachedEnvironmentID = res.Results?.[0]?.ID ?? null;
-        if (!this.cachedEnvironmentID) {
-            LogError('[BaseMessagingAdapter] Could not resolve an Environment; task graphs cannot be submitted.');
-        }
-        return this.cachedEnvironmentID;
-    }
-
     protected detectDelegation(result: ExecuteAgentResult): string | null {
         // A bot pinned to one agent must not be delegated away from it. Checked before any
         // strategy runs, because Strategy 3 below reads the reply TEXT — so an orchestrator
@@ -1756,7 +1832,7 @@ export abstract class BaseMessagingAdapter {
         // Prevent infinite delegation loops
         if (hopCount >= MAX_HANDOFF_HOPS) {
             LogError(`Delegation loop detected: exceeded ${MAX_HANDOFF_HOPS} hops`);
-            await this.sendAgentResult(message, sourceAgent, sourceResult, multiAgentNote);
+            await this.sendAgentResult(message, contextUser, sourceAgent, sourceResult, multiAgentNote);
             return;
         }
 
@@ -1777,7 +1853,7 @@ export abstract class BaseMessagingAdapter {
             LogError(
                 `Delegation target '${targetAgentName}' refused (${resolution.Refusal?.Reason ?? 'NotFound'}): ${resolution.Refusal?.Message ?? 'Target not found'}`
             );
-            await this.sendAgentResult(message, sourceAgent, sourceResult, multiAgentNote);
+            await this.sendAgentResult(message, contextUser, sourceAgent, sourceResult, multiAgentNote);
             return;
         }
         const targetAgent = resolution.Target;
@@ -1840,7 +1916,7 @@ export abstract class BaseMessagingAdapter {
                 ArtifactId: targetAgentResult.artifactId,
                 ConversationId: targetAgentResult.conversationId ?? conversationId,
             };
-            await this.sendAgentResult(message, targetAgent, targetAgentResult.result, null, metadata);
+            await this.sendAgentResult(message, contextUser, targetAgent, targetAgentResult.result, null, metadata);
         } catch (error) {
             // runAgentWithStreaming already sent an error message
             LogError(`Delegation target '${targetAgent.Name}' failed:`, undefined, error);
@@ -1852,6 +1928,7 @@ export abstract class BaseMessagingAdapter {
      */
     private async sendAgentResult(
         message: IncomingMessage,
+        contextUser: UserInfo,
         agent: MJAIAgentEntityExtended,
         result: ExecuteAgentResult,
         multiAgentNote: string | null,
@@ -1863,7 +1940,13 @@ export abstract class BaseMessagingAdapter {
             ? multiAgentNote + '\n\n' + responseText
             : responseText;
 
-        const formatted = await this.formatResponse(result, agent, fullResponse, metadata);
+        const { Report: report, Preview: preview, FileTypes: fileTypes } = await this.loadReplyArtifact(message, metadata?.ArtifactId, contextUser);
+        const artifactDetails: AgentResponseMetadata = {
+            ...(report ? { Report: report.Summary } : preview ? { Preview: preview } : {}),
+            ...(fileTypes.length > 0 ? { FileTypes: fileTypes } : {}),
+        };
+        const formatted = await this.formatResponse(
+            result, agent, fullResponse, Object.keys(artifactDetails).length > 0 ? { ...metadata, ...artifactDetails } : metadata);
         if (progressMessageId) {
             await this.updateFinalMessage(message, progressMessageId, formatted);
         } else {
@@ -1905,6 +1988,215 @@ export abstract class BaseMessagingAdapter {
                 }
             }
         }
+
+        if (preview?.Kind === 'data') {
+            await this.postDataTable(message, preview);
+        }
+        if (report) {
+            await this.sendReportPicture(message, report, contextUser);
+        }
+        if (preview?.Kind === 'picture') {
+            await this.sendArtifactPicture(message, preview);
+        }
+    }
+
+    /** Loads the report, data preview and file types of the reply's artifact, with the user's permissions. */
+    private async loadReplyArtifact(message: IncomingMessage, artifactId: string | undefined, contextUser: UserInfo): Promise<ReplyArtifact> {
+        if (!artifactId) {
+            return { Report: null, Preview: null, FileTypes: [] };
+        }
+        const [report, fileTypes] = await Promise.all([
+            this.LoadReportArtifact(artifactId, contextUser),
+            this.loadFileTypes(message, artifactId, contextUser),
+        ]);
+        const preview = report ? null : await this.LoadArtifactPreview(artifactId, contextUser);
+        return { Report: report, Preview: preview, FileTypes: fileTypes };
+    }
+
+    /**
+     * Loads the artifact as a report, with the user's permissions. A report is an artifact MJ
+     * Explorer runs as a live component.
+     *
+     * @returns The report, or `null` when the artifact is not a report.
+     */
+    protected async LoadReportArtifact(artifactId: string, contextUser: UserInfo): Promise<ReportArtifact | null> {
+        return ReadReportArtifact(artifactId, contextUser);
+    }
+
+    /**
+     * Makes the preview of an artifact that the reply shows, with the user's permissions.
+     *
+     * @returns The preview, or `null` when the artifact type has no preview.
+     */
+    protected async LoadArtifactPreview(artifactId: string, contextUser: UserInfo): Promise<ArtifactPreview | null> {
+        return ReadArtifactPreview(artifactId, contextUser);
+    }
+
+    /**
+     * Sends the rows of a data preview in a message after the reply. By default it sends nothing,
+     * for a platform that shows the rows in the reply itself.
+     */
+    protected async SendDataTable(_message: IncomingMessage, _preview: DataPreview): Promise<void> {
+        // The reply holds the rows.
+    }
+
+    /** Sends the data table. Errors are logged, because the text reply has already posted. */
+    private async postDataTable(message: IncomingMessage, preview: DataPreview): Promise<void> {
+        try {
+            await this.SendDataTable(message, preview);
+        } catch (error) {
+            LogError('Failed to post the data table (the text reply already posted):', undefined, error);
+        }
+    }
+
+    /**
+     * The file types the reply offers for the artifact the agent made, read as `contextUser`, the user
+     * who asked. The platform's reply shows them, for example as buttons. The default offers no file.
+     */
+    protected async LoadArtifactFileTypes(_message: IncomingMessage, _artifactId: string, _contextUser: UserInfo): Promise<ArtifactFileType[]> {
+        return [];
+    }
+
+    /** The file types of the artifact. Errors are logged, and the reply then offers no file. */
+    private async loadFileTypes(message: IncomingMessage, artifactId: string, contextUser: UserInfo): Promise<ArtifactFileType[]> {
+        try {
+            return await this.LoadArtifactFileTypes(message, artifactId, contextUser);
+        } catch (error) {
+            LogError('Failed to read the file types of the artifact, so the reply offers no file:', undefined, error);
+            return [];
+        }
+    }
+
+    /**
+     * Makes a picture of the report as the user.
+     *
+     * @returns The PNG as base64, or `null` when no picture can be made.
+     */
+    protected async RenderReportImage(spec: ComponentSpec, contextUser: UserInfo): Promise<string | null> {
+        this.reportImageRenderer ??= new ReportImageRenderer();
+        return this.reportImageRenderer.Render(spec, contextUser);
+    }
+
+    /**
+     * Makes a picture of a report's HTML mockup. The mockup holds sample data from the agent, so
+     * it is drawn with no user and no data access.
+     *
+     * @returns The PNG as base64, or `null` when no picture can be made.
+     */
+    protected async RenderMockupImage(mockupHtml: string): Promise<string | null> {
+        this.reportImageRenderer ??= new ReportImageRenderer();
+        return this.reportImageRenderer.RenderMockup(mockupHtml);
+    }
+
+    /**
+     * Draws a smaller copy of an image, as a JPEG that fits in a chat. The page has no scripts and
+     * no network access.
+     *
+     * @param mimeType - The image MIME type, for example `image/svg+xml`.
+     * @param base64 - The image file as base64.
+     * @returns The JPEG as base64, or `null` when no copy can be made.
+     */
+    protected async RenderPreviewImage(mimeType: string, base64: string): Promise<string | null> {
+        this.reportImageRenderer ??= new ReportImageRenderer();
+        return this.reportImageRenderer.RenderImage(mimeType, base64);
+    }
+
+    /**
+     * Posts a report or artifact picture in the conversation. By default it is uploaded as a file
+     * through `uploadMediaOutputs`. A platform without file uploads posts nothing unless it overrides this.
+     */
+    protected async SendReportImage(message: IncomingMessage, image: UploadableFile): Promise<void> {
+        await this.uploadMediaOutputs?.(message, [image]);
+    }
+
+    /**
+     * Posts a picture of the report when `ReportPreviewImages` allows it in this chat. A report
+     * with no code yet shows its mockup instead, marked as a mockup. Errors are logged, because
+     * the text reply has already posted.
+     */
+    private async sendReportPicture(message: IncomingMessage, report: ReportArtifact, contextUser: UserInfo): Promise<void> {
+        if (!this.reportPictureAllowed(message)) {
+            return;
+        }
+        try {
+            const mockup = report.Spec.code ? null : report.Mockup;
+            const data = mockup
+                ? await this.RenderMockupImage(mockup)
+                : await this.RenderReportImage(report.Spec, contextUser);
+            if (!data) {
+                return;
+            }
+            const title = report.Summary.Title;
+            await this.SendReportImage(message, {
+                modality: 'image',
+                mimeType: 'image/png',
+                data,
+                fileName: mockup ? `${title} mockup.png` : `${title}.png`,
+                label: mockup ? `${title} (mockup)` : title,
+            });
+        } catch (error) {
+            LogError('Failed to post the report picture (the text reply already posted):', undefined, error);
+        }
+    }
+
+    /**
+     * Posts the picture of a picture preview when `ReportPreviewImages` allows it in this chat.
+     * Errors are logged, because the text reply has already posted.
+     */
+    private async sendArtifactPicture(message: IncomingMessage, preview: PicturePreview): Promise<void> {
+        if (!this.reportPictureAllowed(message)) {
+            return;
+        }
+        try {
+            const picture = await this.drawArtifactPicture(preview);
+            if (!picture) {
+                return;
+            }
+            await this.SendReportImage(message, {
+                modality: 'image',
+                mimeType: picture.MimeType,
+                data: picture.Data,
+                fileName: `${ArtifactFileBaseName(preview.Title)}.${picture.Extension}`,
+                label: preview.Title,
+            });
+        } catch (error) {
+            LogError('Failed to post the artifact picture (the text reply already posted):', undefined, error);
+        }
+    }
+
+    /**
+     * The picture of a preview: an HTML page drawn as a PNG, an image a chat shows inline as it is,
+     * or a smaller JPEG copy of any other image. `null` when no picture can be made.
+     */
+    private async drawArtifactPicture(preview: PicturePreview): Promise<PictureFile | null> {
+        const picture = preview.Picture;
+        if (picture.Format === 'html') {
+            const png = await this.RenderMockupImage(picture.Html);
+            return png ? { MimeType: 'image/png', Extension: 'png', Data: png } : null;
+        }
+        const mimeType = picture.MimeType.toLowerCase();
+        const extension = INLINE_IMAGE_TYPES[mimeType];
+        if (extension && this.fitsInline(mimeType, picture.Data)) {
+            return { MimeType: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType, Extension: extension, Data: picture.Data };
+        }
+        const jpeg = await this.RenderPreviewImage(picture.MimeType, picture.Data);
+        return jpeg ? { MimeType: 'image/jpeg', Extension: 'jpg', Data: jpeg } : null;
+    }
+
+    /** True when the image is at most 1 MB and 1024 x 1024 pixels, so a chat shows it inline as it is. */
+    private fitsInline(mimeType: string, base64: string): boolean {
+        const bytes = Buffer.from(base64, 'base64');
+        if (bytes.length > ReportImageRenderer.MAX_IMAGE_BYTES) {
+            return false;
+        }
+        const size = ReadImageSize(bytes, mimeType);
+        return !!size && size.Width <= MAX_INLINE_IMAGE_PIXELS && size.Height <= MAX_INLINE_IMAGE_PIXELS;
+    }
+
+    /** True when `ReportPreviewImages` allows a report or artifact picture in this chat. */
+    private reportPictureAllowed(message: IncomingMessage): boolean {
+        const mode = this.settings.ReportPreviewImages ?? 'Off';
+        return mode === 'AllChats' || (mode === 'DirectMessages' && message.IsDirectMessage);
     }
 
     /**
@@ -2195,9 +2487,7 @@ export abstract class BaseMessagingAdapter {
         agent: MJAIAgentEntityExtended,
         contextUser: UserInfo
     ): Promise<string | null> {
-        const isFallbackServiceAccount =
-            this.fallbackContextUser != null && UUIDsEqual(contextUser.ID, this.fallbackContextUser.ID);
-        if (isFallbackServiceAccount || !contextUser.ID || !agent.ID) {
+        if (this.isFallbackServiceAccount(contextUser) || !contextUser.ID || !agent.ID) {
             return null;
         }
         try {
@@ -2245,9 +2535,10 @@ export abstract class BaseMessagingAdapter {
      *
      * Mapped MJ users route into their durable per-(user, agent) home conversation via
      * `ResolveOrCreateHomeConversation` so Slack/Teams turns survive restarts and unify
-     * with Explorer, routines, and wakes (Master Plan §6.2). Unmapped fallback-service-account
-     * turns (or environments where home-thread resolution is unavailable) fall back to the
-     * per-thread map.
+     * with Explorer, routines, and wakes (Master Plan §6.2). Fallback-service-account turns
+     * (or turns where home-thread resolution fails) use the thread's conversation.
+     *
+     * @param threadConversationId - The thread's conversation from the thread map, if any.
      */
     private async resolveConversationIdForMessage(
         threadKey: string,
@@ -2255,9 +2546,7 @@ export abstract class BaseMessagingAdapter {
         contextUser: UserInfo,
         idleTimeoutMs?: number
     ): Promise<string | undefined> {
-        const isFallbackServiceAccount =
-            this.fallbackContextUser != null && UUIDsEqual(contextUser.ID, this.fallbackContextUser.ID);
-        if (!isFallbackServiceAccount && contextUser.ID && agent.ID) {
+        if (!this.isFallbackServiceAccount(contextUser) && contextUser.ID && agent.ID) {
             try {
                 const resolved = await ResolveOrCreateHomeConversation({
                     userId: contextUser.ID,
@@ -2278,6 +2567,11 @@ export abstract class BaseMessagingAdapter {
         return this.getThreadConversationId(threadKey, idleTimeoutMs, contextUser.ID, agent.ID);
     }
 
+    /** True when `contextUser` is the fallback service account (the sender has no MJ user). */
+    private isFallbackServiceAccount(contextUser: UserInfo): boolean {
+        return this.fallbackContextUser != null && UUIDsEqual(contextUser.ID, this.fallbackContextUser.ID);
+    }
+
     /**
      * Maps the adapter's `PlatformName` to the corresponding seeded `MJ: Conversation Detail Source Types.ID`.
      */
@@ -2295,13 +2589,34 @@ export abstract class BaseMessagingAdapter {
         return BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.WEBHOOK;
     }
 
+    // ─── Conversation history, `/new` command, and thread map with idle rollover ──
+
+    /**
+     * True when the message is only `/agents` or `agents` (after stripping bot mentions). The Teams
+     * command menu inserts commands without the slash.
+     */
+    private isAgentListCommand(message: IncomingMessage): boolean {
+        return /^\/?agents$/i.test(this.stripBotMention(message.Text ?? '').trim());
+    }
+
+    /** The reply to `/agents`: the names of the agents `contextUser` may view and run. */
+    private async describePermittedAgents(contextUser: UserInfo): Promise<string> {
+        const names = (await this.getPermittedAvailableAgents(contextUser))
+            .map(a => a.Name ?? '')
+            .filter(Boolean)
+            .sort((a, b) => a.localeCompare(b));
+        return names.length > 0
+            ? `You can use these agents: ${names.join(', ')}. Start your message with an agent's name to ask it.`
+            : "You don't have permission to run any agents.";
+    }
+
     /**
      * Check whether the message begins with `/new` (after stripping bot mentions).
-     * Supports both bare `/new` and `/new <prompt>`.
+     * Supports `/new`, `/new <prompt>`, and `new` alone, which the Teams command menu inserts.
      */
     private parseNewConversationCommand(message: IncomingMessage): NewConversationCommandResult {
         const cleaned = this.stripBotMention(message.Text ?? '').trim();
-        if (/^\/new$/i.test(cleaned)) {
+        if (/^\/?new$/i.test(cleaned)) {
             return { isNewCommand: true, remainingText: '' };
         }
         const match = /^\/new[ \t\r\n]+([\s\S]+)$/i.exec(cleaned);

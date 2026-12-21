@@ -6,7 +6,8 @@ import {
     AreMangleProbesMangled,
     BumpClassNameStampVersion,
     GetConstructorIdentityToken,
-    RegisterMangleProbe,
+    IsConstructorIndexed,
+    RegisterStaticMangleProbe,
 } from './classIdentityInternal';
 
 export interface ClassInfo {
@@ -32,7 +33,7 @@ export const MJ_CLASS_NAME_SYMBOL: unique symbol = Symbol.for('__mjClassName') a
  */
 class MJClassNameMangleProbe {}
 
-RegisterMangleProbe(MJClassNameMangleProbe, 'MJClassNameMangleProbe');
+RegisterStaticMangleProbe(MJClassNameMangleProbe, 'MJClassNameMangleProbe');
 
 /**
  * Reads an own-property unminified class name stamp written by {@link StampClassName},
@@ -42,21 +43,32 @@ function getOwnStampedClassName(ClassRef: unknown): string | null {
     if (!ClassRef || (typeof ClassRef !== 'function' && typeof ClassRef !== 'object')) {
         return null;
     }
-    if (Object.prototype.hasOwnProperty.call(ClassRef, MJ_CLASS_NAME_SYMBOL)) {
-        const s = (ClassRef as { [MJ_CLASS_NAME_SYMBOL]?: unknown })[MJ_CLASS_NAME_SYMBOL];
-        if (typeof s === 'string') {
-            const trimmed = s.trim();
-            if (trimmed.length > 0) return trimmed;
-        }
+    const symVal = (ClassRef as { [MJ_CLASS_NAME_SYMBOL]?: unknown })[MJ_CLASS_NAME_SYMBOL];
+    if (typeof symVal === 'string' && Object.prototype.hasOwnProperty.call(ClassRef, MJ_CLASS_NAME_SYMBOL)) {
+        const trimmed = symVal.trim();
+        if (trimmed.length > 0) return trimmed;
     }
-    if (Object.prototype.hasOwnProperty.call(ClassRef, '__mjClassName')) {
-        const n = (ClassRef as { __mjClassName?: unknown }).__mjClassName;
-        if (typeof n === 'string') {
-            const trimmed = n.trim();
-            if (trimmed.length > 0) return trimmed;
-        }
+    const strVal = (ClassRef as { __mjClassName?: unknown }).__mjClassName;
+    if (typeof strVal === 'string' && Object.prototype.hasOwnProperty.call(ClassRef, '__mjClassName')) {
+        const trimmed = strVal.trim();
+        if (trimmed.length > 0) return trimmed;
     }
     return null;
+}
+
+/**
+ * Extracts a class name from `Function.prototype.toString()` when `.name` is empty,
+ * ignoring anonymous `class extends Base {}` where the first token after `class` is `extends`.
+ */
+function getFallbackClassName(ClassRef: unknown): string {
+    if (typeof ClassRef === 'function') {
+        const fnString = ClassRef.toString();
+        const match = fnString.match(/^class\s+(\w+)/);
+        if (match && match[1] && match[1] !== 'extends') {
+            return match[1];
+        }
+    }
+    return 'Anonymous';
 }
 
 /**
@@ -84,10 +96,10 @@ export function HasStampedClassName(ClassRef: unknown): boolean {
  * because the build did not mangle class names and `ClassRef` has a real (non-anonymous) name.
  */
 export function ClassNameIdentifiesClass(ClassRef: unknown): boolean {
-    if (HasStampedClassName(ClassRef)) {
+    if (getOwnStampedClassName(ClassRef) !== null) {
         return true;
     }
-    if (AreClassNamesMangled()) {
+    if (AreMangleProbesMangled()) {
         return false;
     }
     const name = GetClassName(ClassRef);
@@ -110,8 +122,22 @@ export function GetClassIdentityKey(ClassRef: unknown): string {
     if (!ClassRef || (typeof ClassRef !== 'function' && typeof ClassRef !== 'object')) {
         return 'Unknown';
     }
-    if (ClassNameIdentifiesClass(ClassRef)) {
-        return GetClassName(ClassRef);
+    const stamped = getOwnStampedClassName(ClassRef);
+    if (stamped !== null) {
+        return stamped;
+    }
+    if (!AreMangleProbesMangled()) {
+        const named = ClassRef as { name?: unknown };
+        if (typeof named.name === 'string' && named.name.length > 0) {
+            if (named.name !== 'Anonymous' && named.name !== 'Unknown') {
+                return named.name;
+            }
+            return GetConstructorIdentityToken(ClassRef);
+        }
+        const fallbackName = getFallbackClassName(ClassRef);
+        if (fallbackName !== 'Anonymous' && fallbackName !== 'Unknown') {
+            return fallbackName;
+        }
     }
     return GetConstructorIdentityToken(ClassRef);
 }
@@ -127,15 +153,18 @@ export function GetClassIdentityKey(ClassRef: unknown): string {
 export function StampClassName(ClassRef: unknown, className: string): void {
     if (typeof ClassRef === 'function' && typeof className === 'string' && className.trim().length > 0) {
         const trimmed = className.trim();
-        const existingSym = Object.prototype.hasOwnProperty.call(ClassRef, MJ_CLASS_NAME_SYMBOL)
+        const hasSym = Object.prototype.hasOwnProperty.call(ClassRef, MJ_CLASS_NAME_SYMBOL);
+        const existingSym = hasSym
             ? (ClassRef as { [MJ_CLASS_NAME_SYMBOL]?: unknown })[MJ_CLASS_NAME_SYMBOL]
             : undefined;
-        const existingStr = Object.prototype.hasOwnProperty.call(ClassRef, '__mjClassName')
+        const hasStr = Object.prototype.hasOwnProperty.call(ClassRef, '__mjClassName');
+        const existingStr = hasStr
             ? (ClassRef as { __mjClassName?: unknown }).__mjClassName
             : undefined;
         if (existingSym === trimmed && existingStr === trimmed) {
             return;
         }
+        const hadPriorStamp = hasSym || hasStr;
         Object.defineProperty(ClassRef, MJ_CLASS_NAME_SYMBOL, {
             value: trimmed,
             writable: false,
@@ -148,7 +177,13 @@ export function StampClassName(ClassRef: unknown, className: string): void {
             enumerable: false,
             configurable: true
         });
-        BumpClassNameStampVersion();
+        // Only invalidate ClassFactory indexes when this constructor was already indexed
+        // as a base or root class, or when replacing an existing stamp. Stamping a fresh
+        // subclass before registration cannot change any existing bucket key and avoids
+        // O(N^2) index rebuilds during bulk RegisterClassEx({ className }) startup.
+        if (hadPriorStamp || IsConstructorIndexed(ClassRef)) {
+            BumpClassNameStampVersion();
+        }
     }
 }
 
@@ -412,17 +447,7 @@ export function GetClassName(ClassRef: unknown): string {
         return named.name;
     }
 
-    // Try to extract from toString() as fallback; ignore anonymous `class extends Base {}`
-    // where the first token after `class` is the keyword `extends`.
-    if (typeof ClassRef === 'function') {
-        const fnString = ClassRef.toString();
-        const match = fnString.match(/^class\s+(\w+)/);
-        if (match && match[1] && match[1] !== 'extends') {
-            return match[1];
-        }
-    }
-
-    return 'Anonymous';
+    return getFallbackClassName(ClassRef);
 }
 
 /**

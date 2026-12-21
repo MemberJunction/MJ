@@ -158,4 +158,31 @@ describe('GraphQLMeetingClient', () => {
     expect(pollRes.Status).toBe('Waiting');
     expect(pollRes.LiveKitToken).toBeUndefined();
   });
+
+  it('preserves recording lookup failures', async () => {
+    const client = new GraphQLMeetingClient({
+      ExecuteGQL: async () => { throw new Error('offline'); },
+    });
+
+    await expect(client.MeetingRecordingSegments('meeting-1'))
+      .rejects.toThrow('offline');
+  });
+
+  it('distinguishes an empty recording list from a missing response', async () => {
+    const empty = new GraphQLMeetingClient(makeProvider({ MeetingRecordingSegments: [] }).provider);
+    await expect(empty.MeetingRecordingSegments('meeting-1')).resolves.toEqual([]);
+    const missing = new GraphQLMeetingClient(makeProvider({ MeetingRecordingSegments: null }).provider);
+    await expect(missing.MeetingRecordingSegments('meeting-1')).rejects.toThrow('Recording lookup returned no data.');
+  });
+
+  it('StartMeeting sends the scheduled agent turn settings only when given (H3-R2)', async () => {
+    const { provider, calls } = makeProvider({ StartMeeting: { Success: true } });
+    const client = new GraphQLMeetingClient(provider);
+    await client.StartMeeting('meeting-1');
+    expect(calls[0].variables).toEqual({ meetingID: 'meeting-1' });
+    expect(calls[0].query).not.toContain('$options');
+    await client.StartMeeting('meeting-1', { AgentTurnMode: 'Passive', AgentTurnAddressing: 'Regex' });
+    expect(calls[1].variables).toEqual({ meetingID: 'meeting-1', options: { AgentTurnMode: 'Passive', AgentTurnAddressing: 'Regex' } });
+    expect(calls[1].query).toContain('StartMeeting(meetingID: $meetingID, options: $options)');
+  });
 });

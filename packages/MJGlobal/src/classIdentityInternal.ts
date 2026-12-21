@@ -3,26 +3,43 @@ import { GetGlobalObjectStore } from './util';
 interface MangleProbeEntry {
     ctor: { readonly name?: string };
     expectedName: string;
+    lastCheckedName: string | undefined;
+    lastResult: boolean;
 }
 
 interface ClassIdentityGlobalState {
-    mangleProbes: MangleProbeEntry[];
     stampVersion: number;
     ctorIdentityTokens: WeakMap<object, string>;
+    indexedCtors: WeakSet<object>;
     nextCtorIdentityId: number;
 }
 
 const GLOBAL_STATE_KEY = '___MJ_CLASS_IDENTITY_STATE__';
 const CTOR_IDENTITY_PREFIX = '__mj_ctor_id__:';
 
+/**
+ * Minification probes registered by THIS physical copy of `@memberjunction/global`.
+ *
+ * Kept module-local rather than on `GetGlobalObjectStore()` so that a later-loaded minified
+ * copy of `@memberjunction/global` (for example, an embedded widget bundle) never flips
+ * `AreClassNamesMangled()` from `false` to `true` for an already-running unminified host copy,
+ * which would otherwise cause the host's `BaseSingleton` lookups to switch key spaces mid-process
+ * and orphan `MJGlobal.Instance`, its `ClassFactory` registrations, and existing singletons.
+ */
+const localMangleProbes: MangleProbeEntry[] = [];
+/** Latched `true` if any private non-mutable probe was already mangled at module load time. */
+let staticProbeMangled = false;
+
 /** Fallback store used only when no global object store is available. */
 let fallbackState: ClassIdentityGlobalState | null = null;
+/** Cached reference to the active shared state object for zero-overhead hot-path reads. */
+let cachedSharedState: ClassIdentityGlobalState | null = null;
 
 function createState(): ClassIdentityGlobalState {
     return {
-        mangleProbes: [],
         stampVersion: 0,
         ctorIdentityTokens: new WeakMap<object, string>(),
+        indexedCtors: new WeakSet<object>(),
         nextCtorIdentityId: 0,
     };
 }
@@ -30,17 +47,30 @@ function createState(): ClassIdentityGlobalState {
 /**
  * Returns the process-wide class-identity state stored on `GetGlobalObjectStore()`,
  * ensuring multiple physical copies of `@memberjunction/global` share one stamp version
- * counter, one set of minification probes, and one collision-free constructor token table.
+ * counter, one indexed-constructor tracking set, and one collision-free constructor token table.
  */
 function getSharedState(): ClassIdentityGlobalState {
+    if (cachedSharedState !== null) {
+        return cachedSharedState;
+    }
     const g = GetGlobalObjectStore();
     if (g) {
         const existing = g[GLOBAL_STATE_KEY] as ClassIdentityGlobalState | undefined;
-        if (existing && existing.ctorIdentityTokens instanceof WeakMap && Array.isArray(existing.mangleProbes)) {
+        if (
+            existing &&
+            existing.ctorIdentityTokens instanceof WeakMap &&
+            typeof existing.stampVersion === 'number' &&
+            typeof existing.nextCtorIdentityId === 'number'
+        ) {
+            if (!(existing.indexedCtors instanceof WeakSet)) {
+                existing.indexedCtors = new WeakSet<object>();
+            }
+            cachedSharedState = existing;
             return existing;
         }
         const created = createState();
         g[GLOBAL_STATE_KEY] = created;
+        cachedSharedState = created;
         return created;
     }
     if (!fallbackState) {
@@ -59,30 +89,74 @@ function normalizeLoweringName(name: string): string {
 }
 
 /**
- * Registers a class constructor as a minification probe (internal to `@memberjunction/global`).
+ * Evaluates a private, non-exported probe class once at module load time and latches the result.
+ * Because external code cannot mutate a module-private class's `.name`, checking it once avoids
+ * paying a function `.name` property read on every hot-path lookup.
+ */
+export function RegisterStaticMangleProbe(ctor: unknown, expectedName: string): void {
+    if (typeof ctor !== 'function' || !expectedName) {
+        return;
+    }
+    const probeName = (ctor as { readonly name?: string }).name;
+    const rawName = typeof probeName === 'string' ? probeName : '';
+    if (rawName !== expectedName && normalizeLoweringName(rawName) !== expectedName) {
+        staticProbeMangled = true;
+    }
+}
+
+/**
+ * Registers an exported class constructor as a minification probe for this module copy
+ * (internal to `@memberjunction/global`). Checked dynamically so tests that redefine
+ * `BaseSingleton.name` or `ClassFactory.name` via `Object.defineProperty` take effect immediately.
  */
 export function RegisterMangleProbe(ctor: unknown, expectedName: string): void {
     if (typeof ctor !== 'function' || !expectedName) {
         return;
     }
-    const state = getSharedState();
-    for (let i = 0; i < state.mangleProbes.length; i++) {
-        if (state.mangleProbes[i].ctor === ctor) {
+    for (let i = 0; i < localMangleProbes.length; i++) {
+        if (localMangleProbes[i].ctor === ctor) {
             return;
         }
     }
-    state.mangleProbes.push({ ctor: ctor as { readonly name?: string }, expectedName });
+    localMangleProbes.push({
+        ctor: ctor as { readonly name?: string },
+        expectedName,
+        lastCheckedName: undefined,
+        lastResult: false,
+    });
+}
+
+function isProbeMangled(probe: MangleProbeEntry): boolean {
+    const probeName = probe.ctor.name;
+    if (probeName === probe.expectedName) {
+        return false;
+    }
+    if (probeName === probe.lastCheckedName) {
+        return probe.lastResult;
+    }
+    const rawName = typeof probeName === 'string' ? probeName : '';
+    const isMangled = normalizeLoweringName(rawName) !== probe.expectedName;
+    probe.lastCheckedName = probeName;
+    probe.lastResult = isMangled;
+    return isMangled;
 }
 
 /**
- * Checks whether any registered probe constructor has had its `.name` mangled by a minifier.
+ * Checks whether any probe constructor registered by this copy of `@memberjunction/global`
+ * has had its `.name` mangled by a minifier.
+ *
+ * Uses exact string equality on the unmangled fast path and caches normalized results per
+ * observed `.name` value so hot-path callers (`ClassFactory.GetRegistration`,
+ * `GetClassIdentityKey`) avoid regex allocation while still reacting immediately if a test
+ * redefines a probe's `.name` at runtime.
  */
 export function AreMangleProbesMangled(): boolean {
-    const probes = getSharedState().mangleProbes;
-    for (let i = 0; i < probes.length; i++) {
-        const probeName = probes[i].ctor.name;
-        const rawName = typeof probeName === 'string' ? probeName : '';
-        if (normalizeLoweringName(rawName) !== probes[i].expectedName) {
+    if (staticProbeMangled) {
+        return true;
+    }
+    const len = localMangleProbes.length;
+    for (let i = 0; i < len; i++) {
+        if (isProbeMangled(localMangleProbes[i])) {
             return true;
         }
     }
@@ -90,17 +164,40 @@ export function AreMangleProbesMangled(): boolean {
 }
 
 /**
- * Returns the shared monotonic counter bumped whenever `StampClassName` assigns or changes a stamp.
+ * Returns the shared monotonic counter bumped whenever a stamp change invalidates indexed
+ * `ClassFactory` lookups.
  */
 export function GetClassNameStampVersion(): number {
     return getSharedState().stampVersion;
 }
 
 /**
- * Increments the shared stamp version counter when a constructor's stamp actually changes.
+ * Increments the shared stamp version counter when a stamp change may invalidate existing
+ * `ClassFactory` indexes.
  */
 export function BumpClassNameStampVersion(): void {
     getSharedState().stampVersion += 1;
+}
+
+/**
+ * Records that `ctor` has been indexed or lookup-cached in at least one `ClassFactory`,
+ * so a subsequent `StampClassName(ctor, ...)` call knows it must bump the shared stamp version.
+ */
+export function MarkConstructorIndexed(ctor: unknown): void {
+    if (ctor && (typeof ctor === 'function' || typeof ctor === 'object')) {
+        getSharedState().indexedCtors.add(ctor);
+    }
+}
+
+/**
+ * Returns `true` when `ctor` has previously been indexed or lookup-cached by any
+ * `ClassFactory` in this process.
+ */
+export function IsConstructorIndexed(ctor: unknown): boolean {
+    if (!ctor || (typeof ctor !== 'function' && typeof ctor !== 'object')) {
+        return false;
+    }
+    return getSharedState().indexedCtors.has(ctor);
 }
 
 /**

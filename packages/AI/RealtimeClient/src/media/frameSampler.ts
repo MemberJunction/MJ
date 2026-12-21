@@ -54,12 +54,27 @@ export interface FrameSamplerOptions {
      * enlarged. Defaults to no cap: frames are encoded at the stream's own size.
      */
     MaxDimension?: number;
+    /**
+     * Maximum base64 payload bytes per emitted frame, or a getter read on each tick so limits negotiated
+     * after capture starts (such as WebRTC SCTP message sizes) apply immediately. An `undefined` or
+     * non-positive value means no byte cap. When exceeded, JPEG quality steps down first, then dimensions
+     * step down to a 320 px longer-side floor; frames that still exceed the cap at that floor are skipped.
+     */
+    MaxFrameBytes?: number | (() => number | undefined);
     /** Receives each frame. */
     OnFrame: (frame: SampledFrame) => void;
 }
 
 /** JPEG quality when the caller doesn't set one. */
 const DEFAULT_JPEG_QUALITY = 0.8;
+/** Adaptive JPEG quality ladder tried before downscaling dimensions to fit `MaxFrameBytes`. */
+const JPEG_QUALITY_STEPS: readonly number[] = [0.6, 0.45];
+/** Multiplicative dimension step applied when quality reduction alone exceeds `MaxFrameBytes`. */
+const FRAME_DOWNSCALE_FACTOR = 0.75;
+/** Minimum longer-side pixel floor below which adaptive downscaling stops to keep content legible. */
+const MIN_ADAPTIVE_MAX_DIMENSION = 320;
+/** Upper bound on adaptive downscale passes so encoding stays bounded on unexpected frame sizes. */
+const MAX_DOWNSCALE_STEPS = 12;
 
 /**
  * The size a frame is encoded at: its own size, or scaled down so the longer side is at most
@@ -169,24 +184,113 @@ export class FrameSampler {
         if (!video || !canvas || video.videoWidth <= 0 || video.videoHeight <= 0) {
             return;
         }
-        const size = ScaleToMaxDimension({ Width: video.videoWidth, Height: video.videoHeight }, this.options.MaxDimension);
+        const context = canvas.getContext('2d');
+        if (!context) {
+            return;
+        }
+        const initialSize = ScaleToMaxDimension({ Width: video.videoWidth, Height: video.videoHeight }, this.options.MaxDimension);
+        const mimeType = this.options.MimeType ?? 'image/jpeg';
+        const initialQuality = this.options.Quality ?? DEFAULT_JPEG_QUALITY;
+        const data = this.drawAndEncode(video, canvas, context, initialSize, mimeType, initialQuality);
+        if (data.length === 0) {
+            return;
+        }
+        const fitted = this.fitFrameToByteLimit(video, canvas, context, initialSize, data, mimeType, initialQuality);
+        if (fitted) {
+            this.options.OnFrame({
+                Data: fitted.Data,
+                MimeType: mimeType,
+                Width: fitted.Size.Width,
+                Height: fitted.Size.Height,
+                TimestampMs: Date.now(),
+            });
+        }
+    }
+
+    private resolveMaxFrameBytes(): number | undefined {
+        const raw = typeof this.options.MaxFrameBytes === 'function' ? this.options.MaxFrameBytes() : this.options.MaxFrameBytes;
+        return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : undefined;
+    }
+
+    private drawAndEncode(
+        video: HTMLVideoElement,
+        canvas: HTMLCanvasElement,
+        context: CanvasRenderingContext2D,
+        size: FrameSize,
+        mimeType: SampledFrameMimeType,
+        quality: number
+    ): string {
         if (canvas.width !== size.Width) {
             canvas.width = size.Width;
         }
         if (canvas.height !== size.Height) {
             canvas.height = size.Height;
         }
-        const context = canvas.getContext('2d');
-        if (!context) {
-            return;
-        }
         context.drawImage(video, 0, 0, size.Width, size.Height);
-        const mimeType = this.options.MimeType ?? 'image/jpeg';
-        const dataUrl = canvas.toDataURL(mimeType, this.options.Quality ?? DEFAULT_JPEG_QUALITY);
+        return this.encodeCanvas(canvas, mimeType, quality);
+    }
+
+    private encodeCanvas(canvas: HTMLCanvasElement, mimeType: SampledFrameMimeType, quality: number): string {
+        const dataUrl = canvas.toDataURL(mimeType, quality);
         const commaIdx = dataUrl.indexOf(',');
-        const data = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : '';
-        if (data.length > 0) {
-            this.options.OnFrame({ Data: data, MimeType: mimeType, Width: size.Width, Height: size.Height, TimestampMs: Date.now() });
+        return commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : '';
+    }
+
+    private fitFrameToByteLimit(
+        video: HTMLVideoElement,
+        canvas: HTMLCanvasElement,
+        context: CanvasRenderingContext2D,
+        initialSize: FrameSize,
+        initialData: string,
+        mimeType: SampledFrameMimeType,
+        initialQuality: number
+    ): { Data: string; Size: FrameSize } | null {
+        const maxBytes = this.resolveMaxFrameBytes();
+        if (maxBytes === undefined || initialData.length <= maxBytes) {
+            return { Data: initialData, Size: initialSize };
         }
+        let quality = initialQuality;
+        if (mimeType === 'image/jpeg') {
+            for (const step of JPEG_QUALITY_STEPS) {
+                if (step >= initialQuality) {
+                    continue;
+                }
+                quality = step;
+                const candidate = this.encodeCanvas(canvas, mimeType, quality);
+                if (candidate.length > 0 && candidate.length <= maxBytes) {
+                    return { Data: candidate, Size: initialSize };
+                }
+            }
+        }
+        return this.downscaleToByteLimit(video, canvas, context, initialSize, mimeType, quality, maxBytes);
+    }
+
+    private downscaleToByteLimit(
+        video: HTMLVideoElement,
+        canvas: HTMLCanvasElement,
+        context: CanvasRenderingContext2D,
+        initialSize: FrameSize,
+        mimeType: SampledFrameMimeType,
+        quality: number,
+        maxBytes: number
+    ): { Data: string; Size: FrameSize } | null {
+        let currentSize = initialSize;
+        for (let step = 0; step < MAX_DOWNSCALE_STEPS; step++) {
+            const longestSide = Math.max(currentSize.Width, currentSize.Height);
+            if (longestSide <= MIN_ADAPTIVE_MAX_DIMENSION) {
+                return null;
+            }
+            const nextMax = Math.max(MIN_ADAPTIVE_MAX_DIMENSION, Math.floor(longestSide * FRAME_DOWNSCALE_FACTOR));
+            const nextSize = ScaleToMaxDimension(currentSize, nextMax);
+            if (nextSize.Width === currentSize.Width && nextSize.Height === currentSize.Height) {
+                return null;
+            }
+            currentSize = nextSize;
+            const candidate = this.drawAndEncode(video, canvas, context, currentSize, mimeType, quality);
+            if (candidate.length > 0 && candidate.length <= maxBytes) {
+                return { Data: candidate, Size: currentSize };
+            }
+        }
+        return null;
     }
 }

@@ -1,10 +1,18 @@
 import { GetGlobalObjectStore } from "./util";
-import { ClassNameIdentifiesClass, GetClassName } from "./ClassUtils";
+import { AreClassNamesMangled, ClassNameIdentifiesClass, GetClassName } from "./ClassUtils";
 import { RegisterMangleProbe } from "./classIdentityInternal";
 
 const SINGLETON_KEY_PREFIX = '___SINGLETON__';
 const BY_CTOR_STORE_KEY = '___SINGLETON__BY_CTOR__';
 
+/**
+ * True when a production minifier renamed classes (e.g. Angular/esbuild with identifier mangling).
+ * Delegates to {@link AreClassNamesMangled} so callers importing `ClassNamesAreMangled` from
+ * `BaseSingleton` stay aligned with the shared minification probes and bundler-lowering handling.
+ */
+export function ClassNamesAreMangled(): boolean {
+    return AreClassNamesMangled();
+}
 /** Singletons of classes with mangled, unstamped names, keyed by the constructor itself. */
 function getCtorMap(g: Record<string, unknown>): WeakMap<object, unknown> {
     const existing = g[BY_CTOR_STORE_KEY];

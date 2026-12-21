@@ -36,8 +36,6 @@ import {
   RunViewParams,
   RunQueryParams,
   LogError,
-  BaseEntity,
-  IEntityDataProvider,
   IMetadataProvider,
   IRunQueryProvider,
   UserInfo
@@ -65,13 +63,19 @@ import {
   SimpleDecideResult
 } from '@memberjunction/interactive-component-types';
 import { CreateInRealmViewingTransport, CreateViewingUtilities } from './viewing-utilities';
-import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
+import type { GraphQLAIClient } from '@memberjunction/graphql-dataprovider';
 import { SimpleVectorService } from '@memberjunction/ai-vectors-memory';
 import {
   MJMLModelEntity,
   PredictiveStudioScoreRecordSetOperation,
   PredictiveStudioScoreRecordSetInput
 } from '@memberjunction/core-entities';
+
+// Hosts may load a different copy of the provider package. Check only the requested method
+// when called, so rendering a data-only component never initializes an optional AI client.
+type RuntimeProvider = IMetadataProvider & {
+  readonly AI?: Partial<Pick<GraphQLAIClient, 'ExecuteSimplePrompt' | 'EmbedText' | 'RunDecision'>>;
+};
 
 /**
  * Base class for providing runtime utilities to React components in Angular.
@@ -82,13 +86,6 @@ import {
 export class RuntimeUtilities {
   private debug: boolean = false;
   /**
-   * The provider every read in the built utilities goes through. Always set by
-   * {@link buildUtilities} before use — falls back to the global provider there
-   * (`provider ?? Metadata.Provider`) when the host doesn't supply one.
-   */
-  private provider!: IMetadataProvider;
-
-  /**
    * Builds the complete utilities object for React components
    * This is the main method that components will use
    *
@@ -98,8 +95,7 @@ export class RuntimeUtilities {
    */
   public BuildUtilities(debug: boolean = false, provider?: IMetadataProvider): ComponentUtilities {
     this.debug = debug;
-    this.provider = provider ?? Metadata.Provider;
-    return this.setupUtilities(this.provider);
+    return this.setupUtilities(provider ?? Metadata.Provider);
   }
 
   /** @deprecated Use {@link BuildUtilities}. */
@@ -117,9 +113,9 @@ export class RuntimeUtilities {
       md: this.createSimpleMetadata(md),
       rv: this.createSimpleRunView(rv),
       rq: this.createSimpleRunQuery(rq),
-      ai: this.createSimpleAITools(),
+      ai: this.createSimpleAITools(md),
       geoDataEngine: this.createSimpleGeoDataEngine(),
-      ml: this.createSimpleMLTools(),
+      ml: this.createSimpleMLTools(md),
       views: this.createSimpleViewingUtilities(md, rv)
     };
     return u;
@@ -130,22 +126,15 @@ export class RuntimeUtilities {
     return CreateViewingUtilities(transport, md.CurrentUser);
   }
 
-  private createSimpleAITools(): SimpleAITools {
-    // Get the GraphQL provider - it's the same as the BaseEntity provider
-    const provider = BaseEntity.Provider;
-    
-    // Check if it's a GraphQLDataProvider
-    if (!(provider instanceof GraphQLDataProvider)) {
-      throw new Error('Current data provider is not a GraphQLDataProvider. AI tools require GraphQL provider.');
-    }
-
-    const graphQLProvider = provider as GraphQLDataProvider;
-    
+  private createSimpleAITools(provider: RuntimeProvider): SimpleAITools {
     return {
       ExecutePrompt: async (params: SimpleExecutePromptParams): Promise<SimpleExecutePromptResult> => {
         try {
-          // Use the AI client from GraphQLDataProvider to execute simple prompt
-          const result = await graphQLProvider.AI.ExecuteSimplePrompt({
+          const ai = provider.AI;
+          if (typeof ai?.ExecuteSimplePrompt !== 'function') {
+            throw new Error('The current provider does not support ExecuteSimplePrompt.');
+          }
+          const result = await ai.ExecuteSimplePrompt({
             systemPrompt: params.systemPrompt,
             messages: params.messages,
             preferredModels: params.preferredModels,
@@ -176,8 +165,11 @@ export class RuntimeUtilities {
       
       EmbedText: async (params: SimpleEmbedTextParams): Promise<SimpleEmbedTextResult> => {
         try {
-          // Use the AI client from GraphQLDataProvider to generate embeddings
-          const result = await graphQLProvider.AI.EmbedText({
+          const ai = provider.AI;
+          if (typeof ai?.EmbedText !== 'function') {
+            throw new Error('The current provider does not support EmbedText.');
+          }
+          const result = await ai.EmbedText({
             textToEmbed: params.textToEmbed,
             modelSize: params.modelSize,
             inputType: params.inputType
@@ -204,7 +196,7 @@ export class RuntimeUtilities {
         }
       },
       
-      Decide: (params: SimpleDecideParams): Promise<SimpleDecideResult> => this.runDecide(graphQLProvider, params),
+      Decide: (params: SimpleDecideParams): Promise<SimpleDecideResult> => this.runDecide(provider, params),
 
       VectorService: new SimpleVectorService()
     };
@@ -215,9 +207,13 @@ export class RuntimeUtilities {
    * transport error, comes back as `Success: false` with empty answers, so a component never acts on
    * a partial result.
    */
-  private async runDecide(graphQLProvider: GraphQLDataProvider, params: SimpleDecideParams): Promise<SimpleDecideResult> {
+  private async runDecide(provider: RuntimeProvider, params: SimpleDecideParams): Promise<SimpleDecideResult> {
     try {
-      const result = await graphQLProvider.AI.RunDecision({
+      const ai = provider.AI;
+      if (typeof ai?.RunDecision !== 'function') {
+        throw new Error('The current provider does not support RunDecision.');
+      }
+      const result = await ai.RunDecision({
         State: params.State,
         Questions: params.Questions,
         PromptName: params.PromptName,
@@ -247,27 +243,19 @@ export class RuntimeUtilities {
   /**
    * Creates the ML tools surface for components — listing trained models and scoring records.
    * `listModels` reads the `MJ: ML Models` catalog via RunView; `score` marshals the
-   * `PredictiveStudio.ScoreRecordSet` Remote Operation over GraphQL to the server engine (the
-   * Python sidecar lives server-side and cannot run in the browser). Returns `undefined` when no
-   * GraphQL provider is available, so the `ml` capability degrades cleanly.
+   * `PredictiveStudio.ScoreRecordSet` Remote Operation through that same provider. The operation
+   * checks RouteOperation at execution time and returns NO_PROVIDER when routing is unavailable.
    */
-  private createSimpleMLTools(): SimpleMLTools | undefined {
-    const provider = BaseEntity.Provider;
-    // Scoring requires a GraphQL provider to route the Remote Operation to the server engine.
-    if (!(provider instanceof GraphQLDataProvider)) {
-      return undefined;
-    }
-    const graphQLProvider = provider as GraphQLDataProvider;
-
+  private createSimpleMLTools(provider: IMetadataProvider): SimpleMLTools {
     return {
       listModels: (filter?: SimpleMLListModelsFilter, contextUser?: UserInfo): Promise<SimpleMLModelInfo[]> =>
-        this.listMLModels(filter, contextUser),
+        this.listMLModels(provider, filter, contextUser),
 
       score: (
         modelId: string,
         records: Array<Record<string, unknown> | string>,
         options?: { primaryKeyField?: string; contextUser?: UserInfo }
-      ): Promise<SimpleMLScoreResult> => this.scoreMLRecords(graphQLProvider, modelId, records, options)
+      ): Promise<SimpleMLScoreResult> => this.scoreMLRecords(provider, modelId, records, options)
     };
   }
 
@@ -275,9 +263,9 @@ export class RuntimeUtilities {
    * Loads the trained-model catalog from `MJ: ML Models`, newest version first, mapping each row
    * to a {@link SimpleMLModelInfo}. Resilient — logs and returns `[]` on any failure.
    */
-  private async listMLModels(filter?: SimpleMLListModelsFilter, contextUser?: UserInfo): Promise<SimpleMLModelInfo[]> {
+  private async listMLModels(provider: IMetadataProvider, filter?: SimpleMLListModelsFilter, contextUser?: UserInfo): Promise<SimpleMLModelInfo[]> {
     try {
-      const rv = RunView.FromMetadataProvider(this.provider);
+      const rv = RunView.FromMetadataProvider(provider);
       const result = await rv.RunView<MJMLModelEntity>(
         {
           EntityName: 'MJ: ML Models',
@@ -348,7 +336,7 @@ export class RuntimeUtilities {
    * refused or failed run (its code and message name the refusal and the scoring run) or any error.
    */
   private async scoreMLRecords(
-    provider: GraphQLDataProvider,
+    provider: IMetadataProvider,
     modelId: string,
     records: Array<Record<string, unknown> | string>,
     options?: { primaryKeyField?: string; contextUser?: UserInfo }

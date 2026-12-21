@@ -34,9 +34,12 @@ export const CORE_STATIC_RESERVED_SERVER_EXTENSION_ROOTS: readonly string[] = [
  * so this file stays import-safe; the unit test asserts they still match source.
  */
 export const CORE_CONSTANT_RESERVED_SERVER_EXTENSION_ROOTS: readonly string[] = [
-    '/auth',              // AUTH_CATALOG_MOUNT_PATH
-    '/magic-link',        // MAGIC_LINK_MOUNT_PATH
-    '/widget',            // WIDGET_MOUNT_PATH
+    '/auth',                  // AUTH_CATALOG_MOUNT_PATH
+    '/client-version-policy', // CLIENT_VERSION_POLICY_MOUNT_PATH
+    '/magic-link',            // MAGIC_LINK_MOUNT_PATH
+    '/widget',                // WIDGET_MOUNT_PATH
+    '/engagement',            // ENGAGEMENT_BEACON_MOUNT_PATH
+    '/pages',                 // PAGES_MOUNT_PATH
 ];
 
 /**

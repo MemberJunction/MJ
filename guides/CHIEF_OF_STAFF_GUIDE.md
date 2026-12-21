@@ -577,3 +577,22 @@ Every autonomous and external-facing Chief of Staff capability ships in its safe
 | **Inbound Comms & Proactive Taint Boundary** (`F14`–`F18`, `G3`) | Split: proactive gate landed (`#7264`) & routing already on `next`; inbound action/log hardening pending (`#7269`) | **Landed on `next`:** `PROACTIVE_AUTO_MODE_GATED_OFF = true` (`G3`, `#7264`), `DefaultProactiveSubAgentRunner.RunReadOnlySubAgent` taint allowlist + `SecurityEnvelope`, `InboundSenderResolverRegistry` (`allowUntrustedRouting` untrusted warning), `ApplyTurnSourceProvenanceToRun`, `LoadAndResolveEffectiveChannelPolicy`, and `Reply To Inbound Message` bound approvals & SMS suppression. **Pending follow-up hardening (`F14`–`F18`):** runtime untrusted-sender action/reply blocking gates and inbound `MJ: Communication Logs` / `MJ: Communication Endpoints` entity-server hardening. |
 | **Field Suggestions Governance & Provenance** (`F19`–`F20`, `R5`) | Implemented & hardened (`#7268`) | Target-record `Update` permission + FLS gate (`R5`); `AcceptFieldSuggestionAction` / `AcceptSuggestionGroupAction` reject active executing agent context fail-closed (`AGENT_ACCEPT_FORBIDDEN`), while `MJFieldSuggestionEntityServer.validateOutcomeTransition` refuses `Pending -> 'Accepted'` under active executing-agent ALS context (even under `System`; `System` inserts or saves outside executing-agent ALS are not blocked by that check), positional-only `IsValidEvidencePassageRef`, server-minted `SuggestionGroupID`, reversible `READ COMMITTED` undo (narrow concurrency window), and atomic IS-A transaction guards. Auto-apply fails closed unless `confidenceVerified: true`; **no production server-side confidence producer calls `RunWithTrustedSuggestionConfidence` yet, so suggestions currently remain `Pending` for human review**. |
 | **Notetaker, Transcripts & Meeting Providers** (`F22`–`F26`) | Split: core substrate landed; server Remote Operations & hardening pending (`#7272`) | **Landed on `next`:** `BaseTranscriptSource` (`Get Meeting Transcript`), `BaseMeetingProvider` (`Create Platform Meeting`), `BaseNotetaker` / `StandardNotetaker`, `LocalWhisperSpeechToText`, `MJNotetakerSessionEntityServer` disclosure/purge/TranscriptID ownership checks, `VisibilityScope = 'Private'`, `NotetakerArtifactPermissionDelegate`, and `NotetakerAudioRetentionService`. **Pending follow-up hardening (`F22`–`F26`):** `Notetaker.*` server Remote Operations, host-owned scheduled transcript fetch, bounded client timestamps, non-Owner `Email` immutability, `StartURL` redaction, and loopback-only `LocalWhisperSpeechToText`. |
+
+---
+
+## Related Guides & Package References
+
+- [Chief of Staff Primary Thread & Work Surfaces Guide](CHIEF_OF_STAFF_WORK_SURFACES_AND_HOME_THREAD_GUIDE.md) — Observed activity, inbound channels, and primary thread design
+- [MJ Docs, Comments & Quick Notes Guide](MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md) — Collaborative docs, inline comments, and quick notes used with Chief of Staff
+- [Docs, Slides & Sheets Architecture Guide](DOCS_SLIDES_SHEETS_ARCHITECTURE.md) — Architecture of agent-editable documents, decks, and spreadsheets
+- [Anchored Conversations & Record Comments Guide](ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md) — Typed record comments, anchored threads, and field suggestions
+- [Built-In AI Agents Guide](BUILT_IN_AGENTS_GUIDE.md) — Catalog of shipped agents including Chief of Staff
+- [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) — Designing and extending MJ agents
+- [Agent Memory Guide](AGENT_MEMORY_GUIDE.md) — Persistent notes, examples, and memory curation
+- [User Routines Guide](USER_ROUTINES_GUIDE.md) — Scheduled and event-driven Chief of Staff routines
+- [Notetaker & Transcript Architecture Guide](NOTETAKER_AND_TRANSCRIPT_ARCHITECTURE_GUIDE.md) — Meeting providers, transcripts, and retention policies
+- [MemberJunction Meet Guide](MJ_MEET_GUIDE.md) — Recording, replay, and Home Hub integration
+- [Realtime Channels Guide](REALTIME_CHANNELS_GUIDE.md) — Live session channels and UI overlays
+- [`@memberjunction/ai-agents` README](../packages/AI/Agents/README.md) — Core agent execution runtime
+- [`@memberjunction/ng-conversations` README](../packages/Angular/Generic/conversations/README.md) — Conversation workspace UI components
+- [`@memberjunction/scheduling-engine` README](../packages/Scheduling/engine/README.md) — Scheduled routine execution engine
