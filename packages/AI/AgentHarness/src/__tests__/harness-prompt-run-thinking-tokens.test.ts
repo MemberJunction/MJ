@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { AIPromptParams } from '@memberjunction/ai-core-plus';
+import { AIPromptParams, AIPromptRunResult } from '@memberjunction/ai-core-plus';
 import { HarnessAgentBase } from '../HarnessAgentBase';
 import { HarnessTurnResult } from '../types';
 
@@ -55,6 +55,11 @@ interface HarnessRecordInternals {
         startTime: Date,
         input: string,
     ): Promise<FakePromptRunRecord | undefined>;
+    buildPromptResult(
+        turn: HarnessTurnResult,
+        promptRun: FakePromptRunRecord | undefined,
+        startTime: Date,
+    ): AIPromptRunResult;
     resolveAccountingIds: ReturnType<typeof vi.fn>;
     resolveReportedModelId: ReturnType<typeof vi.fn>;
     _agentRunAgentId: ReturnType<typeof vi.fn>;
@@ -118,5 +123,38 @@ describe('HarnessAgentBase.recordPromptRun thinking token persistence', () => {
         expect(omitted?.TotalCost).toBe(0.01);
         expect(omitted?.TokensThinking).toBeNull();
         expect(omitted?.TokensThinkingRollup).toBeNull();
+    });
+
+    it('propagates finite numeric ThinkingTokens onto ChatResult ModelUsage in buildPromptResult', () => {
+        const harness = makeHarness();
+        const start = new Date();
+
+        const withPositive = harness.buildPromptResult(
+            { RawText: 'ok', InputTokens: 500, OutputTokens: 200, ThinkingTokens: 90 },
+            undefined,
+            start,
+        );
+        expect(withPositive.chatResult?.data?.usage?.thinkingTokens).toBe(90);
+
+        const withZero = harness.buildPromptResult(
+            { RawText: 'ok', InputTokens: 100, OutputTokens: 40, ThinkingTokens: 0 },
+            undefined,
+            start,
+        );
+        expect(withZero.chatResult?.data?.usage?.thinkingTokens).toBe(0);
+
+        const withUndefined = harness.buildPromptResult(
+            { RawText: 'ok', InputTokens: 80, OutputTokens: 30 },
+            undefined,
+            start,
+        );
+        expect(withUndefined.chatResult?.data?.usage?.thinkingTokens).toBeUndefined();
+
+        const withNaN = harness.buildPromptResult(
+            { RawText: 'ok', InputTokens: 80, OutputTokens: 30, ThinkingTokens: Number.NaN },
+            undefined,
+            start,
+        );
+        expect(withNaN.chatResult?.data?.usage?.thinkingTokens).toBeUndefined();
     });
 });
