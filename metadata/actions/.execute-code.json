@@ -157,6 +157,64 @@
             "lastModified": "2025-12-30T23:07:15.709Z",
             "checksum": "36a5f0ab46ad2aabb5068f17cbeef7aec03748676034a9b75d9bd99d5b5d04c3"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "enableBridge",
+            "DefaultValue": "false",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true (JavaScript only), binds the governed RuntimeActionBridge (`utilities.rv`, `utilities.rq`, `utilities.md`) strictly under the caller's ContextUser.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "EE4BA893-D56E-42F6-ACC4-92EA19E02C54"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "maxBridgeCalls",
+            "DefaultValue": "50",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Maximum number of RuntimeActionBridge calls allowed in a single execution (clamped between 1 and 100). Default: 50.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "BF396EF5-CB5D-4A68-B22A-465210E8E610"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "allowedEntities",
+            "Type": "Input",
+            "ValueType": "Other",
+            "IsArray": true,
+            "Description": "Optional JSON array or comma-separated allowlist of entity names accessible through the RuntimeActionBridge.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "BE7CFFE4-60A0-43F3-A977-8445A3125E06"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "allowedActions",
+            "Type": "Input",
+            "ValueType": "Other",
+            "IsArray": true,
+            "Description": "Optional JSON array or comma-separated allowlist of action names invocable through the RuntimeActionBridge.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1943ED17-851C-4DBA-9E74-94FF82E8F8F2"
+          }
         }
       ],
       "MJ: Action Result Codes": [
