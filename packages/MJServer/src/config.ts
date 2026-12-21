@@ -2,7 +2,6 @@ import { z } from 'zod';
 import { DEFAULT_BROADCAST_EXCLUDED_ENTITIES } from './broadcast/broadcastExclusionRegistry.js';
 export { DEFAULT_BROADCAST_EXCLUDED_ENTITIES } from './broadcast/broadcastExclusionRegistry.js';
 import { DEFAULT_WORK_QUEUE_CONFIG, WorkQueueSchema } from './services/workQueueConfig.js';
-import { ValidatePublicBaseUrl } from './realtimeSessions/verificationPolicy.js';
 import { cosmiconfigSync } from 'cosmiconfig';
 import { LimitsConfigResolver, LogError, LogStatus, LogStatusEx } from '@memberjunction/core';
 import { mergeConfigs, parseBooleanEnv } from '@memberjunction/config';
@@ -1098,23 +1097,10 @@ export const IdentityVerificationConfigSchema = z.object({
   /**
    * Base URL verification links are built from (`<publicBaseUrl>/realtime/verify/<token>`). Defaults to the
    * server's `publicUrl`, or `baseUrl:graphqlPort` when that is unset — the same derivation magic links use.
-   * When set, must be an `https:` URL (or `http:` for local loopback `localhost`/`127.0.0.1`/`[::1]` only).
+   * Validated when `enabled: true` (must be `https:`, or `http:` for local loopback `localhost`/`127.0.0.1`/`[::1]`
+   * only); an invalid URL logs an error and treats verification as unavailable rather than aborting startup.
    */
-  publicBaseUrl: z
-    .string()
-    .optional()
-    .superRefine((val, ctx) => {
-      if (val === undefined || val.trim() === '') {
-        return;
-      }
-      const checked = ValidatePublicBaseUrl(val);
-      if ('Reason' in checked) {
-        ctx.addIssue({
-          code: 'custom',
-          message: `Invalid realtime.identityVerification.publicBaseUrl: ${checked.Reason}`,
-        });
-      }
-    }),
+  publicBaseUrl: z.string().optional(),
   /**
    * The internal user the server acts as to read/write the session, send the email and write the audit
    * row, matched against `User.Name` then `User.Email` (falls back to the system user, then the lowest-ID

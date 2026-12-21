@@ -132,6 +132,8 @@ export interface ConfigMutationResult<T> {
     Outcome?: T;
     /** True when a write was requested AND succeeded. */
     Persisted: boolean;
+    /** True ONLY when the target session record itself does not exist (as opposed to a transient fault). */
+    NotFound?: boolean;
     /** Why a requested write (or the read) failed. */
     ErrorMessage?: string;
 }
@@ -890,11 +892,9 @@ export class RealtimeSessionVerificationWorkflow {
             // Delivery already dispatched the code/link. Retry ConfirmChallengeDelivered once on fault;
             // if both attempts throw, keep the reserved challenge redeemable and return `pending` so
             // the delivered secret is never stranded.
-            let confirmDelivered = false;
             for (let attempt = 0; attempt < 2; attempt++) {
                 try {
                     await store.ConfirmChallengeDelivered(reserved.ChallengeID, scopeKey, this.ports.Now());
-                    confirmDelivered = true;
                     break;
                 } catch (confirmErr) {
                     LogError(
@@ -945,9 +945,7 @@ export class RealtimeSessionVerificationWorkflow {
                         ? linkUrl
                             ? 'We texted you a verification code and link.'
                             : 'We texted you a verification code.'
-                        : confirmDelivered
-                          ? 'We emailed you a link and a code.'
-                          : 'We emailed you a link and a code.',
+                        : 'We emailed you a link and a code.',
             };
         };
 
@@ -1264,6 +1262,8 @@ export class RealtimeSessionVerificationWorkflow {
             | { Kind: 'already_verified_other'; ExistingState: IdentityVerificationState }
             | { Kind: 'session_closed' };
 
+        // Note: a completion already under way for a challenge that gets superseded mid-flight still
+        // verifies the session because the caller already proved possession of that valid code/link.
         return this.withSessionLock(boundSessionId, async () => {
             const settings = this.ports.GetSettings();
             const verifiedRecord: VerifiedIdentity = {
@@ -1318,12 +1318,23 @@ export class RealtimeSessionVerificationWorkflow {
                 },
             );
 
-            // Terminal: bound session was deleted between request and redemption.
-            if (!sessionUpdate.Session || !sessionUpdate.Outcome) {
+            // Terminal: bound session itself no longer exists (deleted between request and redemption).
+            if (sessionUpdate.NotFound) {
                 await this.voidChallengeBestEffort(store, challenge);
                 return caller.Kind === 'link'
                     ? failure('invalid_link', 'This link is no longer valid.')
                     : failure('session_not_found', SESSION_NOT_FOUND, { Channel: challenge.Channel });
+            }
+
+            // Transient fault during session load/mutation (no service principal, DB timeout, thrown
+            // exception): leave the consumed challenge unapplied so retrying completes verification.
+            if (!sessionUpdate.Session || !sessionUpdate.Outcome) {
+                LogError(
+                    `RealtimeSessionVerification: transient failure loading/updating bound session ${boundSessionId}: ${sessionUpdate.ErrorMessage ?? 'unknown error'}`,
+                );
+                return failure('persist_failed', 'We could not record your verification on the session. Please try again.', {
+                    Channel: challenge.Channel,
+                });
             }
 
             // Terminal: bound session closed before redemption completed.
@@ -1346,8 +1357,8 @@ export class RealtimeSessionVerificationWorkflow {
             const freshSession = sessionUpdate.Session;
 
             // Recovery retry after a fault between Config write and MarkChallengeSessionApplied:
-            // at-least-once publish (clients tolerate repeated identity.verified) and exactly-once
-            // audit (only the attempt that performed the Config write writes the audit row).
+            // at-least-once publish (clients tolerate repeated identity.verified) and per-process
+            // exactly-once audit (only the attempt that performed the Config write writes the audit row).
             if (sessionUpdate.Outcome.Kind === 'already_matched_this_challenge') {
                 const deadlineIso = sessionUpdate.Outcome.DeadlineIso;
                 this.ports.PublishVerified(
@@ -1366,7 +1377,12 @@ export class RealtimeSessionVerificationWorkflow {
                         ...(deadlineIso ? { MaxSessionDeadlineIso: deadlineIso } : {}),
                     },
                 );
-                await this.markChallengeAppliedBestEffort(store, challenge);
+                const marked = await this.markChallengeApplied(store, challenge);
+                if (!marked) {
+                    return failure('persist_failed', 'We could not finalize your verification. Please try again.', {
+                        Channel: challenge.Channel,
+                    });
+                }
                 return {
                     Success: true,
                     VerificationState: 'verified',
@@ -1416,7 +1432,12 @@ export class RealtimeSessionVerificationWorkflow {
                 ClientIp: caller.ClientIp,
                 MaxSessionDeadlineIso: deadlineIso,
             });
-            await this.markChallengeAppliedBestEffort(store, challenge);
+            const marked = await this.markChallengeApplied(store, challenge);
+            if (!marked) {
+                return failure('persist_failed', 'We could not finalize your verification. Please try again.', {
+                    Channel: challenge.Channel,
+                });
+            }
             LogStatus(
                 `RealtimeSessionVerification: session ${boundSessionId} verified by ${challenge.Channel}/${method}${deadlineIso ? `; deadline extended to ${deadlineIso}` : ''}.`,
             );
@@ -1433,20 +1454,22 @@ export class RealtimeSessionVerificationWorkflow {
         });
     }
 
-    /** Best-effort finalization after a bound session has been persisted. */
-    private async markChallengeAppliedBestEffort(
+    /** Finalizes a bound challenge in the store after session Config persistence; returns false on store error. */
+    private async markChallengeApplied(
         store: VerificationChallengeStore | undefined,
         challenge: StoredChallengeRecord,
-    ): Promise<void> {
+    ): Promise<boolean> {
         if (!store) {
-            return;
+            return true;
         }
         try {
             await store.MarkChallengeSessionApplied(challenge.ChallengeID, challenge.ScopeKey, this.ports.Now());
+            return true;
         } catch (err) {
             LogError(
                 `RealtimeSessionVerification: MarkChallengeSessionApplied failed for challenge ${challenge.ChallengeID}: ${RedactProviderErrorText(err instanceof Error ? err.message : String(err))}`,
             );
+            return false;
         }
     }
 

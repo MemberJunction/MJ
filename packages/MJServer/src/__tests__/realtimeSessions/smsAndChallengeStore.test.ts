@@ -209,6 +209,7 @@ describe('RealtimeSessionVerificationWorkflow — SMS channel & VerificationChal
     let emailNextResult: { Success: boolean; ErrorMessage?: string } | Error;
     let sessionSnapshot: SessionSnapshot | null;
     let mutateFailCount: number;
+    let mutateThrowCount: number;
     let mutateDelayMs: number;
     let authorizeScopeFn: VerificationPorts['AuthorizeScope'];
     let settingsOverride: Partial<VerificationSettings>;
@@ -246,8 +247,12 @@ describe('RealtimeSessionVerificationWorkflow — SMS channel & VerificationChal
             Now: () => nowMs,
             LoadSession: async (id) => (sessionSnapshot && id.toLowerCase() === sessionSnapshot.AgentSessionID.toLowerCase() ? { ...sessionSnapshot } : null),
             MutateSessionConfig: async <T>(id: string, _caller: unknown, mutate: ConfigMutation<T>) => {
+                if (mutateThrowCount > 0) {
+                    mutateThrowCount -= 1;
+                    return { Persisted: false, ErrorMessage: `Transient port exception on ${id}` };
+                }
                 if (!sessionSnapshot || id.toLowerCase() !== sessionSnapshot.AgentSessionID.toLowerCase()) {
-                    return { Persisted: false, ErrorMessage: `Session ${id} could not be read.` };
+                    return { Persisted: false, NotFound: true, ErrorMessage: `Session ${id} could not be read.` };
                 }
                 const loaded = { ...sessionSnapshot };
                 if (mutateDelayMs > 0) {
@@ -309,6 +314,7 @@ describe('RealtimeSessionVerificationWorkflow — SMS channel & VerificationChal
         smsNextResult = { Success: true };
         emailNextResult = { Success: true };
         mutateFailCount = 0;
+        mutateThrowCount = 0;
         mutateDelayMs = 0;
         omitSendSms = false;
         recordedReserves = [];
@@ -525,17 +531,46 @@ describe('RealtimeSessionVerificationWorkflow — SMS channel & VerificationChal
         };
 
         const r1 = await workflow.SubmitChallengeCode({ ScopeKey: 'scope:crash-mark', Code: code }, makeCaller());
-        expect(r1.Success).toBe(true);
+        expect(r1).toMatchObject({ Success: false, ErrorCode: 'persist_failed' });
         expect(published).toHaveLength(1);
         expect(audits).toHaveLength(1);
+        expect((await workflow.GetChallengeStatus({ ScopeKey: 'scope:crash-mark' }, makeCaller())).VerificationState).not.toBe('verified');
 
         // Because MarkChallengeSessionApplied threw on attempt 1, retry re-enters already_matched_this_challenge:
-        // publishes again (at-least-once), does NOT write a second audit row (exactly-once), and marks applied.
+        // publishes again (at-least-once), does NOT write a second audit row (per-process exactly-once), and marks applied.
         const r2 = await workflow.SubmitChallengeCode({ ScopeKey: 'scope:crash-mark', Code: code }, makeCaller());
         expect(r2.Success).toBe(true);
         expect(published).toHaveLength(2);
         expect(audits).toHaveLength(1);
         expect((await workflow.GetChallengeStatus({ ScopeKey: 'scope:crash-mark' }, makeCaller())).VerificationState).toBe('verified');
+    });
+
+    it('keeps a bound challenge recoverable (persist_failed, not voided) when MutateSessionConfig suffers a transient Session-less fault', async () => {
+        const req = await workflow.RequestChallengeVerification(
+            { ScopeKey: 'scope:transient-throw', Channel: 'sms', Destination: '+15552223333', Name: 'Pat', AgentSessionID: SESSION_ID },
+            makeCaller(),
+        );
+        expect(req.Success).toBe(true);
+        const code = sentSms[0].Body.match(/\b(\d{6})\b/)![1];
+        const token = sentSms[0].Body.match(/\/realtime\/verify\/(mj_rv_[0-9a-f]{64})/)![1];
+
+        // Simulate a transient DB/port exception returning { Persisted: false, ErrorMessage } WITHOUT NotFound: true.
+        mutateThrowCount = 1;
+        const r1 = await workflow.SubmitChallengeCode({ ScopeKey: 'scope:transient-throw', Code: code }, makeCaller());
+        expect(r1).toMatchObject({ Success: false, ErrorCode: 'persist_failed' });
+        expect((await workflow.GetChallengeStatus({ ScopeKey: 'scope:transient-throw' }, makeCaller())).VerificationState).not.toBe('verified');
+
+        // Link retry also encounters a transient fault -> persist_failed (not invalid_link), still not voided.
+        mutateThrowCount = 1;
+        const r2 = await workflow.RedeemLink(token, { Kind: 'link' });
+        expect(r2).toMatchObject({ Success: false, ErrorCode: 'persist_failed' });
+
+        // Once the transient fault clears, retrying completes verification cleanly.
+        const r3 = await workflow.SubmitChallengeCode({ ScopeKey: 'scope:transient-throw', Code: code }, makeCaller());
+        expect(r3).toMatchObject({ Success: true, VerificationState: 'verified', Channel: 'sms', VerifiedPhoneLast4: '3333' });
+        expect(published).toHaveLength(1);
+        expect(audits).toHaveLength(1);
+        expect((await workflow.GetChallengeStatus({ ScopeKey: 'scope:transient-throw' }, makeCaller())).VerificationState).toBe('verified');
     });
 
     it('treats deleted and closed bound sessions as terminal (voids challenge, non-retryable refusal)', async () => {

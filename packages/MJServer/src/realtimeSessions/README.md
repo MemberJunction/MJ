@@ -213,6 +213,13 @@ RealtimeSessionVerificationService.Instance.ConfigureChallengeStore({
   (`mj_rv_<64hex>`, rendered with channel-neutral confirmation/error copy), and bound-session updates share the
   same per-session lock as the built-in email flow. Calling `ConfigureChallengeStore` a second time with a
   non-null config throws rather than swapping stores underneath live challenges.
+  - **Multi-replica retry semantics:** On a bound-session recovery retry after a fault between `Config` persistence
+    and `MarkChallengeSessionApplied`, event publishing is at-least-once and `MJ: Audit Logs` deduplication holds
+    **per process** (two replicas handling the same retry concurrently can each write an audit row).
+  - **In-flight superseding:** A completion already under way for a challenge that is superseded mid-flight still
+    verifies the session, since the caller already presented a valid code/link for that challenge.
+  - **Caller-supplied `MaxCodeAttempts`:** `SubmitChallengeCode` reads optional `MaxCodeAttempts` from the caller
+    (clamped to the policy bounds `[1, 20]`, defaulting to the resolved policy's `maxCodeAttempts`).
 - **SMS configuration:** Set `realtime.identityVerification.smsCommunicationProvider` (e.g. `'Twilio'`) and
   optionally `smsFromNumber`. `RuntimeVerificationPorts.SendSms` calls
   `CommunicationEngine.SendSingleMessage(smsCommunicationProvider, 'SMS', message)`, so the configured provider

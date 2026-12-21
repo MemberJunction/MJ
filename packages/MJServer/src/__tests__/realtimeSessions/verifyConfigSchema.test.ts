@@ -117,24 +117,31 @@ describe('IdentityVerificationConfigSchema rateLimits.redeem* validation', () =>
         }
     });
 
-    it('validates publicBaseUrl once at config load with the config key in the error message', () => {
-        expect(IdentityVerificationConfigSchema.safeParse({ publicBaseUrl: 'https://verify.example.com' }).success).toBe(true);
-        expect(IdentityVerificationConfigSchema.safeParse({ publicBaseUrl: 'http://localhost:4000' }).success).toBe(true);
-        expect(IdentityVerificationConfigSchema.safeParse({ publicBaseUrl: 'http://127.0.0.1:4000' }).success).toBe(true);
-
-        for (const badUrl of [
-            'http://verify.example.com',
-            'javascript:alert(1)',
-            'https://user:pass@verify.example.com',
-            'https://verify.example.com?q=1',
-            'https://verify.example.com#frag',
-            'not-a-url',
-        ]) {
-            const parsed = IdentityVerificationConfigSchema.safeParse({ publicBaseUrl: badUrl });
-            expect(parsed.success, `expected publicBaseUrl=${badUrl} to fail`).toBe(false);
-            if (!parsed.success) {
-                expect(parsed.error.issues[0]?.message).toContain('realtime.identityVerification.publicBaseUrl');
-            }
+    it('allows non-loopback http publicBaseUrl to parse at config load when verification is disabled (validated at runtime when enabled)', () => {
+        const parsed = IdentityVerificationConfigSchema.safeParse({
+            enabled: false,
+            publicBaseUrl: 'http://mjapi.internal:4000',
+        });
+        expect(parsed.success).toBe(true);
+        if (parsed.success) {
+            expect(parsed.data.enabled).toBe(false);
+            expect(parsed.data.publicBaseUrl).toBe('http://mjapi.internal:4000');
         }
+
+        mockConfigRef.current = {
+            dbUsername: 'test-user',
+            dbPassword: 'test-password',
+            dbDatabase: 'test-db',
+            realtime: {
+                identityVerification: {
+                    enabled: false,
+                    publicBaseUrl: 'http://mjapi.internal:4000',
+                    rateLimits: { redeemPerIp: 30, redeemWindowMs: 60_000 },
+                },
+            },
+        };
+        const loaded = LoadConfig();
+        expect(loaded.realtime.identityVerification.enabled).toBe(false);
+        expect(loaded.realtime.identityVerification.publicBaseUrl).toBe('http://mjapi.internal:4000');
     });
 });

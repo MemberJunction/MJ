@@ -14,7 +14,7 @@
  * @module @memberjunction/server/realtimeSessions
  */
 
-import type { UserInfo } from '@memberjunction/core';
+import { LogError, type UserInfo } from '@memberjunction/core';
 import { BaseSingleton, TrimTrailingSlashes } from '@memberjunction/global';
 import { CommunicationEngine } from '@memberjunction/communication-engine';
 import { Message } from '@memberjunction/communication-types';
@@ -22,7 +22,7 @@ import { UserCache } from '@memberjunction/generic-database-provider';
 import { configInfo } from '../config.js';
 import { ResolveConfiguredPrincipal } from '../auth/principals.js';
 import { SessionVerificationPortsBase } from './SessionVerificationPortsBase.js';
-import { ReadIdentityVerificationPolicyLayer } from './verificationPolicy.js';
+import { ReadIdentityVerificationPolicyLayer, ValidatePublicBaseUrl } from './verificationPolicy.js';
 import {
     RealtimeSessionVerificationWorkflow,
     type OutboundEmail,
@@ -56,20 +56,46 @@ function hasUsableHmacSecret(secret: string | undefined): boolean {
     return !!secret && secret.length >= MIN_HMAC_SECRET_LENGTH;
 }
 
+/** Last invalid `publicBaseUrl` value already logged, so repeated `GetSettings()` calls log once per value. */
+let lastLoggedInvalidPublicBaseUrl: string | undefined;
+
 /** Reads the live settings from server config. */
 function readSettings(): VerificationSettings {
     const cfg = configInfo.realtime?.identityVerification;
     const limits = cfg?.rateLimits;
     const emailEnabled = !!cfg?.communicationProvider;
     const smsEnabled = !!cfg?.smsCommunicationProvider;
+    const explicitPublicBaseUrl = cfg?.publicBaseUrl?.trim();
+    let publicBaseUrlValid = true;
+    let resolvedPublicBaseUrl: string | undefined;
+
+    if (cfg?.enabled && explicitPublicBaseUrl) {
+        const checked = ValidatePublicBaseUrl(explicitPublicBaseUrl);
+        if ('Reason' in checked) {
+            publicBaseUrlValid = false;
+            if (lastLoggedInvalidPublicBaseUrl !== explicitPublicBaseUrl) {
+                lastLoggedInvalidPublicBaseUrl = explicitPublicBaseUrl;
+                LogError(
+                    `RealtimeSessionVerification: invalid realtime.identityVerification.publicBaseUrl (${checked.Reason}); identity verification is disabled until fixed.`,
+                );
+            }
+        } else {
+            lastLoggedInvalidPublicBaseUrl = undefined;
+            resolvedPublicBaseUrl = checked.Url;
+        }
+    } else {
+        lastLoggedInvalidPublicBaseUrl = undefined;
+        resolvedPublicBaseUrl = resolvePublicBaseUrl(cfg?.publicBaseUrl);
+    }
+
     return {
-        // A feature that cannot deliver on either email or SMS, or cannot protect issued codes, is unavailable — whatever `enabled` says.
-        Enabled: !!cfg?.enabled && (emailEnabled || smsEnabled) && hasUsableHmacSecret(cfg.hmacSecret),
+        // A feature that cannot deliver on either email or SMS, has an invalid publicBaseUrl, or cannot protect issued codes, is unavailable — whatever `enabled` says.
+        Enabled: !!cfg?.enabled && publicBaseUrlValid && (emailEnabled || smsEnabled) && hasUsableHmacSecret(cfg.hmacSecret),
         EmailEnabled: emailEnabled,
         SmsEnabled: smsEnabled,
         CodeHashKey: cfg?.hmacSecret ?? '',
         PolicyDefaults: ReadIdentityVerificationPolicyLayer(cfg?.policy),
-        PublicBaseUrl: resolvePublicBaseUrl(cfg?.publicBaseUrl),
+        PublicBaseUrl: resolvedPublicBaseUrl,
         RateLimits: {
             SendWindowMs: limits?.sendWindowMs ?? 3_600_000,
             PerIpSends: limits?.perIpSends ?? 10,

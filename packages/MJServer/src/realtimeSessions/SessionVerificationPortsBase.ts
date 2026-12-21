@@ -103,7 +103,7 @@ export abstract class SessionVerificationPortsBase implements VerificationPorts 
         try {
             const loaded = await LoadSessionForAccess(agentSessionId, writer.User, writer.Provider);
             if (!loaded) {
-                return { Persisted: false, ErrorMessage: `Session ${agentSessionId} could not be read.` };
+                return { Persisted: false, NotFound: true, ErrorMessage: `Session ${agentSessionId} could not be read.` };
             }
             const session = toSnapshot(loaded);
             const { NextConfigRaw, Outcome } = mutate(session);

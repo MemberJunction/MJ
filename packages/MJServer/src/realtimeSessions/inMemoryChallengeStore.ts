@@ -38,7 +38,7 @@ const CONFORMANCE_QUOTA_WINDOW_MS = 60 * 60 * 1000;
 const CONFORMANCE_COOLDOWN_MS = 30 * 1000;
 /** Default max code attempts used inside the conformance suite. */
 const CONFORMANCE_MAX_ATTEMPTS = 3;
-/** Default lockout duration (60 seconds) used for fast conformance tests. */
+/** Time jump (20 minutes, strictly past the 15-minute lockout window) used to verify lockout expiry. */
 const CONFORMANCE_LOCKOUT_STEP_MS = 20 * 60 * 1000;
 
 interface InternalChallenge {
@@ -684,11 +684,22 @@ export async function RunVerificationChallengeStoreConformanceSuite(
         await store.MarkChallengeSessionApplied(r.ChallengeID, 'scope:2p', baseMs + 200);
         const afterApplyToken = await store.RedeemTokenAtomically({ TokenHash: 'tok_2p_1', NowMs: baseMs + 210 });
         assertConformance(afterApplyToken.Kind === 'invalid', 'two-phase', `expected invalid after apply, got ${afterApplyToken.Kind}`);
+        const afterApplyCode = await store.RedeemCodeAtomically({
+            ScopeKey: 'scope:2p',
+            NowMs: baseMs + 215,
+            MaxCodeAttempts: CONFORMANCE_MAX_ATTEMPTS,
+            VerifyCodeHash: (c) => c.CodeHash === 'c_2p_1',
+        });
+        assertConformance(
+            afterApplyCode.Kind === 'already_verified' && afterApplyCode.Channel === 'sms',
+            'two-phase',
+            `expected already_verified (sms) after apply, got ${afterApplyCode.Kind}`,
+        );
         const afterApplyStatus = await store.GetChallengeStatus('scope:2p', baseMs + 220);
         assertConformance(afterApplyStatus.VerificationState === 'verified', 'two-phase', `expected status verified after apply, got ${afterApplyStatus.VerificationState}`);
     });
 
-    await runCheck('two-phase recovery expires at ExpiresAt, supports VoidChallenge, and is superseded by a fresh challenge', async (store) => {
+    await runCheck('two-phase recovery expires at ExpiresAt, supports VoidChallenge, voids on recovery lockout cap, and is superseded by a fresh challenge', async (store) => {
         const sessionId = '22222222-2222-4222-8222-222222222222';
         // 1. Expiry bound during recovery
         const rExp = await store.ReserveChallenge(baseReserve({
@@ -727,10 +738,78 @@ export async function RunVerificationChallengeStoreConformanceSuite(
         const cVoid = await store.RedeemTokenAtomically({ TokenHash: 'tok_void_1', NowMs: baseMs + 20 });
         assertConformance(cVoid.Kind === 'verified', 'two-phase-bounds', 'expected cVoid verified');
         await store.VoidChallenge(rVoid.ChallengeID, 'scope:void', baseMs + 30);
+        // Marking a voided challenge as applied must be a no-op (scope stays non-verified).
+        await store.MarkChallengeSessionApplied(rVoid.ChallengeID, 'scope:void', baseMs + 35);
         const afterVoidToken = await store.RedeemTokenAtomically({ TokenHash: 'tok_void_1', NowMs: baseMs + 40 });
         assertConformance(afterVoidToken.Kind === 'invalid', 'two-phase-bounds', `expected invalid after VoidChallenge, got ${afterVoidToken.Kind}`);
         const afterVoidStatus = await store.GetChallengeStatus('scope:void', baseMs + 50);
         assertConformance(afterVoidStatus.VerificationState !== 'verified', 'two-phase-bounds', `expected non-verified status after VoidChallenge, got ${afterVoidStatus.VerificationState}`);
+
+        // 2b. Hitting MaxCodeAttempts during recovery voids the consumed-but-unapplied challenge and locks out new reserves.
+        const rRecLock = await store.ReserveChallenge(baseReserve({
+            ScopeKey: 'scope:rec-lock',
+            TokenHash: 'tok_reclock_1',
+            CodeHash: 'c_reclock_1',
+            BoundAgentSessionID: sessionId,
+            QuotaBuckets: [{ Key: 'dest:reclock', Limit: 5, WindowMs: CONFORMANCE_QUOTA_WINDOW_MS }],
+        }));
+        assertConformance(rRecLock.Kind === 'reserved', 'two-phase-bounds', 'expected rRecLock reserved');
+        await store.ConfirmChallengeDelivered(rRecLock.ChallengeID, 'scope:rec-lock', baseMs + 10);
+        const cRecLock = await store.RedeemCodeAtomically({
+            ScopeKey: 'scope:rec-lock',
+            NowMs: baseMs + 20,
+            MaxCodeAttempts: 2,
+            VerifyCodeHash: (c) => c.CodeHash === 'c_reclock_1',
+        });
+        assertConformance(cRecLock.Kind === 'verified', 'two-phase-bounds', 'expected cRecLock verified');
+        const wrong1 = await store.RedeemCodeAtomically({
+            ScopeKey: 'scope:rec-lock',
+            NowMs: baseMs + 25,
+            MaxCodeAttempts: 2,
+            VerifyCodeHash: () => false,
+        });
+        assertConformance(wrong1.Kind === 'invalid_code', 'two-phase-bounds', `expected invalid_code on recovery wrong1, got ${wrong1.Kind}`);
+        const wrong2 = await store.RedeemCodeAtomically({
+            ScopeKey: 'scope:rec-lock',
+            NowMs: baseMs + 30,
+            MaxCodeAttempts: 2,
+            VerifyCodeHash: () => false,
+        });
+        assertConformance(
+            wrong2.Kind === 'attempts_exhausted' || wrong2.Kind === 'locked_out',
+            'two-phase-bounds',
+            `expected attempts_exhausted or locked_out on recovery cap, got ${wrong2.Kind}`,
+        );
+        const reservedWhileLocked = await store.ReserveChallenge(baseReserve({
+            ScopeKey: 'scope:rec-lock',
+            TokenHash: 'tok_reclock_2',
+            CodeHash: 'c_reclock_2',
+            BoundAgentSessionID: sessionId,
+            NowMs: baseMs + 35,
+            QuotaBuckets: [{ Key: 'dest:reclock', Limit: 5, WindowMs: CONFORMANCE_QUOTA_WINDOW_MS }],
+        }));
+        assertConformance(
+            reservedWhileLocked.Kind === 'locked_out',
+            'two-phase-bounds',
+            `expected ReserveChallenge locked_out during active lockout, got ${reservedWhileLocked.Kind}`,
+        );
+        const afterCapToken = await store.RedeemTokenAtomically({ TokenHash: 'tok_reclock_1', NowMs: baseMs + 40 });
+        assertConformance(
+            afterCapToken.Kind === 'invalid',
+            'two-phase-bounds',
+            `expected voided challenge link invalid after recovery cap, got ${afterCapToken.Kind}`,
+        );
+        const afterUnlockRetry = await store.RedeemCodeAtomically({
+            ScopeKey: 'scope:rec-lock',
+            NowMs: baseMs + CONFORMANCE_LOCKOUT_STEP_MS,
+            MaxCodeAttempts: 2,
+            VerifyCodeHash: (c) => c.CodeHash === 'c_reclock_1',
+        });
+        assertConformance(
+            afterUnlockRetry.Kind === 'no_pending',
+            'two-phase-bounds',
+            `expected voided challenge permanently dead after lockout expiry, got ${afterUnlockRetry.Kind}`,
+        );
 
         // 3. Fresh challenge supersedes a consumed-but-not-applied challenge
         const rOld = await store.ReserveChallenge(baseReserve({

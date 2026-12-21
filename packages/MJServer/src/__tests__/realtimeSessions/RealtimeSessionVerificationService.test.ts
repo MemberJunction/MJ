@@ -184,6 +184,33 @@ describe('RuntimeVerificationPorts', () => {
             expect(ports.GetSettings().PublicBaseUrl).toBe('http://localhost:4000');
         });
 
+        it('validates publicBaseUrl only when enabled: reports unavailable and logs the key once for invalid non-loopback http URLs', () => {
+            const cfg = config.configInfo.realtime.identityVerification;
+            const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            try {
+                // Disabled with non-loopback http URL: stays disabled without logging an error.
+                cfg.enabled = false;
+                cfg.publicBaseUrl = 'http://mjapi.internal:4000';
+                expect(ports.GetSettings().Enabled).toBe(false);
+                expect(errorSpy).not.toHaveBeenCalled();
+
+                // Enabled with invalid non-loopback http URL: reports unavailable and logs once naming the key.
+                cfg.enabled = true;
+                expect(ports.GetSettings().Enabled).toBe(false);
+                expect(ports.GetSettings().Enabled).toBe(false);
+                expect(errorSpy).toHaveBeenCalledTimes(1);
+                expect(errorSpy.mock.calls.flat().map(String).join('\n')).toContain('realtime.identityVerification.publicBaseUrl');
+
+                // Loopback http and https URLs are accepted when enabled.
+                cfg.publicBaseUrl = 'http://localhost:4000';
+                expect(ports.GetSettings().Enabled).toBe(true);
+                cfg.publicBaseUrl = 'https://verify.example.com';
+                expect(ports.GetSettings().Enabled).toBe(true);
+            } finally {
+                errorSpy.mockRestore();
+            }
+        });
+
         it('reads the policy base layer and the rate limits, with defaults', () => {
             const cfg = config.configInfo.realtime.identityVerification;
             cfg.policy = { requireBusinessDomain: true, linkTtlMinutes: 10, maxSendsPerSession: 'nope' };
@@ -242,20 +269,24 @@ describe('RuntimeVerificationPorts', () => {
             expect(result).toMatchObject({ Persisted: false, Outcome: 1, ErrorMessage: 'validation refused' });
         });
 
-        it('reports a missing session and a missing service principal without writing', async () => {
+        it('reports a missing session with NotFound=true and a missing service principal without NotFound', async () => {
             const h = harness();
             h.session.Load.mockResolvedValueOnce(false);
-            expect(await ports.MutateSessionConfig(SESSION_ID, principalCaller(h.provider), () => ({ NextConfigRaw: '{}', Outcome: 1 }))).toMatchObject({ Persisted: false, ErrorMessage: expect.stringContaining('could not be read') });
+            const missing = await ports.MutateSessionConfig(SESSION_ID, principalCaller(h.provider), () => ({ NextConfigRaw: '{}', Outcome: 1 }));
+            expect(missing).toMatchObject({ Persisted: false, NotFound: true, ErrorMessage: expect.stringContaining('could not be read') });
             mocks.serviceUser = null;
-            expect(await ports.MutateSessionConfig(SESSION_ID, principalCaller(h.provider), () => ({ NextConfigRaw: '{}', Outcome: 1 }))).toMatchObject({ Persisted: false, ErrorMessage: expect.stringContaining('service principal') });
+            const noPrincipal = await ports.MutateSessionConfig(SESSION_ID, principalCaller(h.provider), () => ({ NextConfigRaw: '{}', Outcome: 1 }));
+            expect(noPrincipal).toMatchObject({ Persisted: false, ErrorMessage: expect.stringContaining('service principal') });
+            expect(noPrincipal.NotFound).toBeUndefined();
             expect(h.session.Save).not.toHaveBeenCalled();
         });
 
-        it('turns a thrown error into a failed result instead of rejecting', async () => {
+        it('turns a thrown error into a transient failed result (without NotFound) instead of rejecting', async () => {
             const h = harness();
             h.session.Save.mockRejectedValueOnce(new Error('connection reset'));
             const result = await ports.MutateSessionConfig(SESSION_ID, principalCaller(h.provider), () => ({ NextConfigRaw: '{}', Outcome: 1 }));
             expect(result).toMatchObject({ Persisted: false, ErrorMessage: 'connection reset' });
+            expect(result.NotFound).toBeUndefined();
         });
     });
 
