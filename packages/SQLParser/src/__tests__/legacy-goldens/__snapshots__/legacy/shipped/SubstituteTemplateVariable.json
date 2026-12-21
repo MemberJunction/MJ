@@ -85,6 +85,6 @@
   "shipped/SQL/tag-aggregates.sql": null,
   "shipped/SQL/tag-distribution-for-entity.pg.sql": {"$patch":{"keep":[737,117],"text":"'golden'"}},
   "shipped/SQL/tag-distribution-for-entity.sql": {"$patch":{"keep":[707,105],"text":"'golden'"}},
-  "shipped/SQL/tags-for-entity-record.pg.sql": {"$patch":{"keep":[659,82],"text":"'golden'"}},
+  "shipped/SQL/tags-for-entity-record.pg.sql": {"$patch":{"keep":[947,185],"text":"'golden'"}},
   "shipped/SQL/tags-for-entity-record.sql": {"$patch":{"keep":[656,78],"text":"'golden'"}}
 }

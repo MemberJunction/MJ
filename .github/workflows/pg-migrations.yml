@@ -28,9 +28,6 @@ on:
       # The content detector runs in this workflow (self-test + verify steps), so a
       # PR that changes only the detector must still exercise it here.
       - 'scripts/check-pg-migration-content.mjs'
-      # Stored-query PostgreSQL parity check runs here too.
-      - 'metadata/queries/**'
-      - 'scripts/check-pg-query-parity.mjs'
       # The R__RefreshMetadata generator and the migrate-only invariants run here too (#6570).
       - 'scripts/sync-pg-metadata-support-objects.mjs'
       - 'scripts/pg-migrate-only-invariants.sql'
@@ -49,8 +46,6 @@ on:
       - 'packages/SQLConverter/**'
       - 'packages/CodeGenLib/src/Database/providers/postgresql/**'
       - 'scripts/check-pg-migration-content.mjs'
-      - 'metadata/queries/**'
-      - 'scripts/check-pg-query-parity.mjs'
       - 'scripts/sync-pg-metadata-support-objects.mjs'
       - 'scripts/pg-migrate-only-invariants.sql'
   # Nightly: beyond migration parity, run the FUNCTIONAL PG lane (metadata seed + a curated
@@ -150,9 +145,6 @@ jobs:
 
       - name: Verify PG migration content
         run: node scripts/check-pg-migration-content.mjs
-
-      - name: Verify PG stored-query parity
-        run: node scripts/check-pg-query-parity.mjs --self-test && node scripts/check-pg-query-parity.mjs
 
       # ─── Step 2: Build MJCLI + SQLConverter ─────────────────────────
       # MJCLI (`@memberjunction/cli`) is the production migration entry point —

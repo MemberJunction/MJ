@@ -85,6 +85,6 @@
   "shipped/SQL/tag-aggregates.sql": {"$patch":{"keep":[0,182],"text":"\n\n"}},
   "shipped/SQL/tag-distribution-for-entity.pg.sql": {"$patch":{"keep":[0,678],"text":"\n\n"}},
   "shipped/SQL/tag-distribution-for-entity.sql": {"$patch":{"keep":[0,616],"text":"\n\n"}},
-  "shipped/SQL/tags-for-entity-record.pg.sql": {"$patch":{"keep":[0,575],"text":"\n\n"}},
+  "shipped/SQL/tags-for-entity-record.pg.sql": {"$patch":{"keep":[0,678],"text":"\n\n\n\n\n"}},
   "shipped/SQL/tags-for-entity-record.sql": {"$patch":{"keep":[0,523],"text":"\n\n"}}
 }

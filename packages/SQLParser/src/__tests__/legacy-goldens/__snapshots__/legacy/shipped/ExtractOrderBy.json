@@ -85,6 +85,6 @@
   "shipped/SQL/tag-aggregates.sql": {"orderByClause":null,"sqlWithoutOrder":{"$slice":[0,368]}},
   "shipped/SQL/tag-distribution-for-entity.pg.sql": {"orderByClause":null,"sqlWithoutOrder":{"$slice":[0,882]}},
   "shipped/SQL/tag-distribution-for-entity.sql": {"orderByClause":null,"sqlWithoutOrder":{"$slice":[0,840]}},
-  "shipped/SQL/tags-for-entity-record.pg.sql": {"orderByClause":null,"sqlWithoutOrder":{"$slice":[0,769]}},
+  "shipped/SQL/tags-for-entity-record.pg.sql": {"orderByClause":null,"sqlWithoutOrder":{"$slice":[0,1160]}},
   "shipped/SQL/tags-for-entity-record.sql": {"orderByClause":null,"sqlWithoutOrder":{"$slice":[0,762]}}
 }

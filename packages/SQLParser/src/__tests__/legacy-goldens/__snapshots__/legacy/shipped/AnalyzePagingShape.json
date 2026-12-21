@@ -85,6 +85,6 @@
   "shipped/SQL/tag-aggregates.sql": {"CTEs":null,"IsDistinct":false,"IsSetOperation":false,"MainStart":187,"OrderBy":null,"OwnCaps":[],"ReturnsDocument":null,"SelectListStart":193,"Statement":{"$slice":[0,368]},"TailStart":368},
   "shipped/SQL/tag-distribution-for-entity.pg.sql": {"CTEs":null,"IsDistinct":false,"IsSetOperation":false,"MainStart":205,"OrderBy":null,"OwnCaps":[],"ReturnsDocument":null,"SelectListStart":211,"Statement":{"$slice":[0,882]},"TailStart":882},
   "shipped/SQL/tag-distribution-for-entity.sql": {"CTEs":null,"IsDistinct":false,"IsSetOperation":false,"MainStart":225,"OrderBy":null,"OwnCaps":[],"ReturnsDocument":null,"SelectListStart":231,"Statement":{"$slice":[0,840]},"TailStart":840},
-  "shipped/SQL/tags-for-entity-record.pg.sql": {"CTEs":null,"IsDistinct":false,"IsSetOperation":false,"MainStart":195,"OrderBy":null,"OwnCaps":[],"ReturnsDocument":null,"SelectListStart":201,"Statement":{"$slice":[0,769]},"TailStart":769},
+  "shipped/SQL/tags-for-entity-record.pg.sql": {"CTEs":null,"IsDistinct":false,"IsSetOperation":false,"MainStart":483,"OrderBy":null,"OwnCaps":[],"ReturnsDocument":null,"SelectListStart":489,"Statement":{"$slice":[0,1160]},"TailStart":1160},
   "shipped/SQL/tags-for-entity-record.sql": {"CTEs":null,"IsDistinct":false,"IsSetOperation":false,"MainStart":240,"OrderBy":null,"OwnCaps":[],"ReturnsDocument":null,"SelectListStart":246,"Statement":{"$slice":[0,762]},"TailStart":762}
 }

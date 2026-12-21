@@ -85,6 +85,6 @@
   "shipped/SQL/tag-aggregates.sql": null,
   "shipped/SQL/tag-distribution-for-entity.pg.sql": {"$patch":{"keep":[739,119],"text":"entityName_2 | sqlString"}},
   "shipped/SQL/tag-distribution-for-entity.sql": {"$patch":{"keep":[709,107],"text":"entityName_2 | sqlString"}},
-  "shipped/SQL/tags-for-entity-record.pg.sql": {"$patch":{"keep":[661,84],"text":"entityName_2 | sqlString"}},
+  "shipped/SQL/tags-for-entity-record.pg.sql": {"$patch":{"keep":[949,187],"text":"entityName_2 | sqlString"}},
   "shipped/SQL/tags-for-entity-record.sql": {"$patch":{"keep":[658,80],"text":"entityName_2 | sqlString"}}
 }

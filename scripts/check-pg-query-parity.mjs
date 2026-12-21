@@ -6,8 +6,15 @@
  * PostgreSQL variant wired via `relatedEntities["MJ: Query SQLs"]`
  * (`SQLDialectID: "@lookup:MJ: SQL Dialects.PlatformKey=postgresql"`), that the
  * referenced `.pg.sql` file exists and contains SQL, that no orphaned `.pg.sql`
- * files exist on disk, and that `.pg.sql` files do not contain T-SQLisms
+ * files exist on disk, and that `.pg.sql` files do not contain obvious T-SQL
  * outside comments, string literals, or Nunjucks template expressions.
+ *
+ * Scope:
+ *   - The check starts from the query JSON files. A `.sql` file that no query
+ *     JSON references is not examined.
+ *   - The T-SQL scan is a pattern list. It proves that the variant exists and
+ *     has none of the listed constructs. It does not prove that the SQL runs
+ *     on PostgreSQL or returns the same rows as the SQL Server version.
  *
  * Usage:
  *   node scripts/check-pg-query-parity.mjs              # check metadata/queries/
@@ -33,7 +40,7 @@ const PG_DIALECT_RE = /PlatformKey\s*=\s*postgresql\b/i;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * T-SQL constructs that are invalid in PostgreSQL.
+ * Common T-SQL constructs that are invalid in PostgreSQL. The list is not complete.
  * Evaluated against SQL with comments, string literals, dollar-quoted strings,
  * and Nunjucks template tags stripped.
  */
@@ -48,6 +55,11 @@ const TSQL_PATTERNS = [
                 const before = strippedSql.slice(Math.max(0, m.index - 16), m.index);
                 // Ignore PostgreSQL ARRAY[col] constructor syntax.
                 if (/\bARRAY\s*$/i.test(before)) {
+                    continue;
+                }
+                // A bracket directly after an expression is a PostgreSQL array subscript:
+                // (expr)[i], col[i], "Col"[i], arr[i][j].
+                if (/[\w)\]"]$/.test(before)) {
                     continue;
                 }
                 hits.push({ index: m.index, match: m[0] });
@@ -69,6 +81,10 @@ const TSQL_PATTERNS = [
     { name: 'NVARCHAR type', re: /\bNVARCHAR\b/gi },
     { name: 'UNIQUEIDENTIFIER type', re: /\bUNIQUEIDENTIFIER\b/gi },
     { name: 'IIF()', re: /\bIIF\s*\(/gi },
+    { name: 'LEN()', re: /\bLEN\s*\(/gi },
+    { name: 'NEWID()', re: /\bNEWID\s*\(/gi },
+    { name: 'CHARINDEX()', re: /\bCHARINDEX\s*\(/gi },
+    { name: 'CROSS/OUTER APPLY', re: /\b(?:CROSS|OUTER)\s+APPLY\b/gi },
 ];
 
 /**
@@ -493,7 +509,7 @@ export function runSelfTest() {
             },
         },
         {
-            name: 'fails on T-SQLisms in .pg.sql ([schema], SELECT TOP, ISNULL, GETUTCDATE, DATEADD, TRY_CONVERT, FOR JSON PATH)',
+            name: 'fails on T-SQLisms in .pg.sql (bracketed identifiers, SELECT TOP, T-SQL functions, FOR JSON PATH, table hints, APPLY)',
             fn() {
                 const cases = [
                     { sql: 'SELECT * FROM [__mj].[vwTags]', expectMatch: /bracketed identifier/i },
@@ -504,6 +520,12 @@ export function runSelfTest() {
                     { sql: 'SELECT TRY_CONVERT(INT, "Weight") FROM __mj."vwTaggedItems"', expectMatch: /TRY_CONVERT\(\)/i },
                     { sql: 'SELECT "ID" FROM __mj."vwTags" FOR JSON PATH', expectMatch: /FOR JSON PATH/i },
                     { sql: 'SELECT "ID" FROM __mj."vwTags" WITH (NOLOCK)', expectMatch: /table hint/i },
+                    { sql: 'SELECT LEN("Name") FROM __mj."vwTags"', expectMatch: /LEN\(\)/i },
+                    { sql: 'SELECT NEWID() AS "ID"', expectMatch: /NEWID\(\)/i },
+                    { sql: 'SELECT CHARINDEX(\'a\', "Name") FROM __mj."vwTags"', expectMatch: /CHARINDEX\(\)/i },
+                    { sql: 'SELECT t."ID" FROM __mj."vwTags" t OUTER APPLY (SELECT 1 AS "X") x', expectMatch: /APPLY/i },
+                    { sql: 'SELECT t."ID" FROM __mj."vwTags" t CROSS APPLY (SELECT 1 AS "X") x', expectMatch: /APPLY/i },
+                    { sql: 'SELECT t.[Name] FROM __mj."vwTags" t', expectMatch: /bracketed identifier/i },
                 ];
 
                 for (const tc of cases) {
@@ -519,6 +541,29 @@ export function runSelfTest() {
                     } finally {
                         rmSync(dir, { recursive: true, force: true });
                     }
+                }
+            },
+        },
+        {
+            name: 'PostgreSQL array subscripts are not reported as bracketed identifiers',
+            fn() {
+                const dir = makeTempFixture({
+                    '.sample.json': validQueryJson({ name: 'Array Subscripts' }),
+                    'SQL/sample.sql': 'SELECT 1',
+                    'SQL/sample.pg.sql': [
+                        'SELECT',
+                        '    (regexp_split_to_array(t."Name", \' \'))[n] AS "Word",',
+                        '    parts.arr[n] AS "Part",',
+                        '    t."Path"[n] AS "Segment",',
+                        '    grid.cells[n][n] AS "Cell"',
+                        'FROM __mj."vwTags" t',
+                    ].join('\n'),
+                });
+                try {
+                    const result = checkQueriesDirectory(dir);
+                    assert.deepEqual(result.errors, [], `Expected 0 errors, got: ${result.errors.join('; ')}`);
+                } finally {
+                    rmSync(dir, { recursive: true, force: true });
                 }
             },
         },
