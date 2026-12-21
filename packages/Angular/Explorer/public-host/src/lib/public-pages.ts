@@ -15,6 +15,7 @@ import {
   type HostnamePublicPageRoute,
   type PublicHostEnvironmentLike,
   type PublicPagePath as CorePublicPagePath,
+  type PublicPageLocationLike,
 } from '@memberjunction/public-pages-core';
 
 /** One public page from an installed Open App, as listed in the host's generated `PUBLIC_PAGES`. */
@@ -201,12 +202,12 @@ export async function TryStartPublicPage(config: PublicHostConfig): Promise<bool
 }
 
 /** The parts of the current address that hostname routing reads. */
-function currentLocation(): { hostname: string; pathname: string; search: string; hash: string } {
+function currentLocation(): PublicPageLocationLike {
   return {
-    hostname: window.location.hostname ?? '',
-    pathname: window.location.pathname,
-    search: window.location.search ?? '',
-    hash: window.location.hash ?? '',
+    Hostname: window.location.hostname ?? '',
+    Pathname: window.location.pathname,
+    Search: window.location.search ?? '',
+    Hash: window.location.hash ?? '',
   };
 }
 
@@ -234,10 +235,10 @@ function applyHostnameRoute(config: PublicHostConfig): string {
     (hasCachedSession(config) ? null : CoreResolveHostnamePublicPagePath(location, routes)) ??
     CoreResolveHostnameAppPath(location, routes);
   if (!target) {
-    return location.pathname;
+    return location.Pathname;
   }
   window.history?.replaceState?.(null, '', target);
-  return target.split(/[?#]/)[0] ?? location.pathname;
+  return target.split(/[?#]/)[0] ?? location.Pathname;
 }
 
 /** True when {@link PublicHostConfig.HostnameRoutes} sends this hostname's root to a public page. */

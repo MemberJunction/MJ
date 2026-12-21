@@ -158,12 +158,12 @@ export interface HostnamePublicPageRoute {
     readonly AppPath?: string;
 }
 
-/** Minimal location shape needed by {@link ResolveHostnamePublicPagePath}. */
+/** The parts of the browser's location that hostname routing reads. */
 export interface PublicPageLocationLike {
-    readonly hostname: string;
-    readonly pathname: string;
-    readonly search: string;
-    readonly hash: string;
+    readonly Hostname: string;
+    readonly Pathname: string;
+    readonly Search: string;
+    readonly Hash: string;
 }
 
 /** Specificity of a hostname pattern match (`'exact'` outranks `'wildcard'`). */
@@ -275,19 +275,19 @@ export function ResolveHostnamePublicPagePath(
     location: PublicPageLocationLike,
     routes: readonly HostnamePublicPageRoute[]
 ): string | null {
-    const isBareRoot = location.pathname === '/' || location.pathname === '';
+    const isBareRoot = location.Pathname === '/' || location.Pathname === '';
     if (!isBareRoot || routes.length === 0) {
         return null;
     }
-    if (HasPublicAuthCallbackParams(location.search, location.hash) || HasExplicitSignInIntent(location.search)) {
+    if (HasPublicAuthCallbackParams(location.Search, location.Hash) || HasExplicitSignInIntent(location.Search)) {
         return null;
     }
 
-    const route = FindHostnamePublicPageRoute(location.hostname, routes);
+    const route = FindHostnamePublicPageRoute(location.Hostname, routes);
     if (!route) {
         return null;
     }
-    return `${PUBLIC_PAGE_PATH_PREFIX}${route.Slug.trim().toLowerCase()}${location.search}${location.hash}`;
+    return `${PUBLIC_PAGE_PATH_PREFIX}${route.Slug.trim().toLowerCase()}${location.Search}${location.Hash}`;
 }
 
 /**
@@ -342,13 +342,13 @@ export function ResolveHostnameAppPath(
     location: PublicPageLocationLike,
     routes: readonly HostnamePublicPageRoute[]
 ): string | null {
-    const isBareRoot = location.pathname === '/' || location.pathname === '';
-    if (!isBareRoot || HasPublicAuthCallbackParams(location.search, location.hash)) {
+    const isBareRoot = location.Pathname === '/' || location.Pathname === '';
+    if (!isBareRoot || HasPublicAuthCallbackParams(location.Search, location.Hash)) {
         return null;
     }
-    const route = FindHostnamePublicPageRoute(location.hostname, routes);
+    const route = FindHostnamePublicPageRoute(location.Hostname, routes);
     if (!route || !isValidHostnameAppPath(route.AppPath)) {
         return null;
     }
-    return `${route.AppPath}${removeSignInParam(location.search)}${location.hash}`;
+    return `${route.AppPath}${removeSignInParam(location.Search)}${location.Hash}`;
 }

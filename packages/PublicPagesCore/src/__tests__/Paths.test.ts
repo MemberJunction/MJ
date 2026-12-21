@@ -95,12 +95,12 @@ describe('public page paths', () => {
     });
 
     it('leaves a magic-link redemption at the root to Explorer, with or without an AppPath', () => {
-        const location = { hostname: 'dev.example.com', pathname: '/', search: '', hash: '#token=jwt' };
+        const location = { Hostname: 'dev.example.com', Pathname: '/', Search: '', Hash: '#token=jwt' };
         const routes = [{ Hostname: 'dev.example.com', Slug: 'catalog', AppPath: '/app/catalog' }];
         expect(ResolveHostnamePublicPagePath(location, routes)).toBeNull();
         expect(ResolveHostnameAppPath(location, routes)).toBeNull();
         // A token in the query string belongs to the page, so the route still applies.
-        expect(ResolveHostnamePublicPagePath({ ...location, search: '?token=abc', hash: '' }, routes)).toBe('/p/catalog?token=abc');
+        expect(ResolveHostnamePublicPagePath({ ...location, Search: '?token=abc', Hash: '' }, routes)).toBe('/p/catalog?token=abc');
     });
 
     it('resolves bare-root visits on matched hostnames while preserving sign-in and OAuth flows', () => {
@@ -111,45 +111,45 @@ describe('public page paths', () => {
         ];
         expect(
             ResolveHostnamePublicPagePath(
-                { hostname: 'dev.example.com', pathname: '/', search: '?item=7', hash: '#top' },
+                { Hostname: 'dev.example.com', Pathname: '/', Search: '?item=7', Hash: '#top' },
                 routes
             )
         ).toBe('/p/catalog?item=7#top');
         expect(
             ResolveHostnamePublicPagePath(
-                { hostname: 'example.com', pathname: '/', search: '', hash: '' },
+                { Hostname: 'example.com', Pathname: '/', Search: '', Hash: '' },
                 routes
             )
         ).toBe('/p/catalog');
         // Exact match outranks wildcard regardless of order
         expect(
             ResolveHostnamePublicPagePath(
-                { hostname: 'events.example.com', pathname: '/', search: '', hash: '' },
+                { Hostname: 'events.example.com', Pathname: '/', Search: '', Hash: '' },
                 routes
             )
         ).toBe('/p/events');
         // Non-root, OAuth callbacks, explicit ?signin, and unmatched hosts return null
         expect(
             ResolveHostnamePublicPagePath(
-                { hostname: 'dev.example.com', pathname: '/app/catalog', search: '', hash: '' },
+                { Hostname: 'dev.example.com', Pathname: '/app/catalog', Search: '', Hash: '' },
                 routes
             )
         ).toBeNull();
         expect(
             ResolveHostnamePublicPagePath(
-                { hostname: 'dev.example.com', pathname: '/', search: '?code=123&state=abc', hash: '' },
+                { Hostname: 'dev.example.com', Pathname: '/', Search: '?code=123&state=abc', Hash: '' },
                 routes
             )
         ).toBeNull();
         expect(
             ResolveHostnamePublicPagePath(
-                { hostname: 'dev.example.com', pathname: '/', search: '?signin=1', hash: '' },
+                { Hostname: 'dev.example.com', Pathname: '/', Search: '?signin=1', Hash: '' },
                 routes
             )
         ).toBeNull();
         expect(
             ResolveHostnamePublicPagePath(
-                { hostname: 'intranet.example.test', pathname: '/', search: '', hash: '' },
+                { Hostname: 'intranet.example.test', Pathname: '/', Search: '', Hash: '' },
                 routes
             )
         ).toBeNull();
@@ -170,7 +170,7 @@ describe('public page paths', () => {
     it('resolves a root visit that goes to Explorer to the route AppPath', () => {
         const routes = [{ Hostname: '*.example.com', Slug: 'catalog', AppPath: '/app/catalog' }];
         const visit = (search: string, hash = '', pathname = '/', hostname = 'dev.example.com') =>
-            ResolveHostnameAppPath({ hostname, pathname, search, hash }, routes);
+            ResolveHostnameAppPath({ Hostname: hostname, Pathname: pathname, Search: search, Hash: hash }, routes);
 
         expect(visit('?signin=1')).toBe('/app/catalog');
         expect(visit('')).toBe('/app/catalog');
@@ -186,7 +186,7 @@ describe('public page paths', () => {
     it('ignores a missing or unsafe AppPath', () => {
         const visit = (appPath?: string) =>
             ResolveHostnameAppPath(
-                { hostname: 'example.com', pathname: '/', search: '?signin=1', hash: '' },
+                { Hostname: 'example.com', Pathname: '/', Search: '?signin=1', Hash: '' },
                 [{ Hostname: 'example.com', Slug: 'catalog', AppPath: appPath }]
             );
         expect(visit(undefined)).toBeNull();
