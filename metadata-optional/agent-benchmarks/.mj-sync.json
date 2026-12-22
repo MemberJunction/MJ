@@ -1,0 +1,14 @@
+{
+  "version": "1.0.0",
+  "push": {
+    "autoCreateMissingRecords": true
+  },
+  "directoryOrder": [
+    "rubrics",
+    "rubric-publications",
+    "agent-rubrics",
+    "tests",
+    "test-suites"
+  ],
+  "emitSyncNotes": false
+}

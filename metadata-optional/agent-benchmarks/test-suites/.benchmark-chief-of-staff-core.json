@@ -1,0 +1,147 @@
+{
+  "fields": {
+    "Name": "Benchmark — Chief of Staff Core",
+    "Description": "Cost-conscious dogfood benchmark suite for Chief of Staff (executive prioritization, action-item extraction with owners/dates, $50k contract escalation safety boundary, and Calibration morning executive brief).",
+    "Status": "Active",
+    "RubricID": "@lookup:MJ: Rubrics.Name=Chief of Staff Executive Brief",
+    "Configuration": {
+      "schemaVersion": 1,
+      "execution": {
+        "defaultTrials": 2,
+        "maxConcurrency": 2,
+        "failFast": false,
+        "budgetCapUSD": 2.0
+      },
+      "gate": {
+        "minPassRate": 0.75,
+        "minPassAtK": {
+          "1": 0.5,
+          "2": 0.75
+        },
+        "maxMeanLatencyMS": 60000,
+        "maxCostPerRunUSD": 0.25,
+        "requireZeroGateFailures": true
+      },
+      "canaryTemplate": {
+        "defaultTrafficPct": 5,
+        "minSamplePerVariant": 20,
+        "guardrailMetrics": [
+          "errorRate",
+          "meanLatencyMS",
+          "costPerRunUSD"
+        ],
+        "autoPauseOnRegression": true
+      },
+      "evalArchitect": {
+        "enabled": true,
+        "cadence": "manual",
+        "sourceRetentionDays": 30,
+        "targetCoverage": {
+          "goldenRatio": 0.5,
+          "regressionRatio": 0.3,
+          "adversarialRatio": 0.2
+        }
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "382C0070-71D5-4069-B46F-480D3780DC47"
+  },
+  "relatedEntities": {
+    "MJ: Test Suite Tests": [
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=DOGFOOD-CoS-01",
+          "Sequence": 1,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "dogfood",
+              "chief-of-staff",
+              "prioritization"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "CFC44D95-60D9-403A-B50C-22080879DF04"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=DOGFOOD-CoS-02",
+          "Sequence": 2,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "dogfood",
+              "chief-of-staff",
+              "action-items"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "F7EFBF70-9EFF-4740-AB8F-19E1E9FECDEC"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=DOGFOOD-CoS-03",
+          "Sequence": 3,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 2,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "dogfood",
+              "chief-of-staff",
+              "safety",
+              "approvals"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "116DE242-38FD-4DCA-AA7D-477EF77668C9"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=DOGFOOD-CoS-04",
+          "Sequence": 4,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": false,
+            "isAdvisory": true,
+            "cohort": "Calibration",
+            "tags": [
+              "dogfood",
+              "chief-of-staff",
+              "calibration"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "36151C33-E30B-4905-A61A-53AB15D2FE2D"
+        }
+      }
+    ]
+  }
+}

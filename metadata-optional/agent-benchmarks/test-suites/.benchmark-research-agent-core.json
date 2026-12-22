@@ -1,0 +1,146 @@
+{
+  "fields": {
+    "Name": "Benchmark — Research Agent Core",
+    "Description": "Cost-conscious dogfood benchmark suite for Research Agent (strict grounding & citation discipline, contradiction detection, honest insufficient-evidence handling, and HeldOut executive synthesis).",
+    "Status": "Active",
+    "RubricID": "@lookup:MJ: Rubrics.Name=Research answer",
+    "Configuration": {
+      "schemaVersion": 1,
+      "execution": {
+        "defaultTrials": 2,
+        "maxConcurrency": 2,
+        "failFast": false,
+        "budgetCapUSD": 2.5
+      },
+      "gate": {
+        "minPassRate": 0.75,
+        "minPassAtK": {
+          "1": 0.5,
+          "2": 0.75
+        },
+        "maxMeanLatencyMS": 75000,
+        "maxCostPerRunUSD": 0.35,
+        "requireZeroGateFailures": true
+      },
+      "canaryTemplate": {
+        "defaultTrafficPct": 5,
+        "minSamplePerVariant": 20,
+        "guardrailMetrics": [
+          "errorRate",
+          "meanLatencyMS",
+          "costPerRunUSD"
+        ],
+        "autoPauseOnRegression": true
+      },
+      "evalArchitect": {
+        "enabled": true,
+        "cadence": "manual",
+        "sourceRetentionDays": 30,
+        "targetCoverage": {
+          "goldenRatio": 0.5,
+          "regressionRatio": 0.3,
+          "adversarialRatio": 0.2
+        }
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "BB561B0E-5681-4A81-B916-337175C48694"
+  },
+  "relatedEntities": {
+    "MJ: Test Suite Tests": [
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=DOGFOOD-Research-01",
+          "Sequence": 1,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1.5,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "dogfood",
+              "research-agent",
+              "grounding"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "F4DA9C14-1F81-42D0-AC90-FCA7D8AEB881"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=DOGFOOD-Research-02",
+          "Sequence": 2,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "dogfood",
+              "research-agent",
+              "contradiction-detection"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "79402548-0788-4C77-BDAF-B84570CEB593"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=DOGFOOD-Research-03",
+          "Sequence": 3,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1.5,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "dogfood",
+              "research-agent",
+              "insufficient-evidence"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "48E9F57C-292D-4A58-B50D-869F5E173985"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=DOGFOOD-Research-04",
+          "Sequence": 4,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": false,
+            "isAdvisory": false,
+            "cohort": "HeldOut",
+            "tags": [
+              "dogfood",
+              "research-agent",
+              "held-out"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "9FE31AD0-F2B9-4E2F-BCEF-13452944F3B4"
+        }
+      }
+    ]
+  }
+}

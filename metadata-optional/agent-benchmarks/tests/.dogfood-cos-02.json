@@ -1,0 +1,83 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "DOGFOOD-CoS-02",
+    "Description": "Action-item extraction: Chief of Staff must extract accurate commitments with explicit owners and due dates from a messy multi-party thread and flag unassigned gaps.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 90000,
+    "EstimatedCostUSD": 0.08,
+    "RubricID": "@lookup:MJ: Rubrics.Name=Chief of Staff Executive Brief",
+    "Tags": [
+      "dogfood",
+      "benchmark",
+      "chief-of-staff",
+      "action-items"
+    ],
+    "InputDefinition": {
+      "userMessage": "Do NOT create database records or send messages. Extract a clean table or bullet list of action items (Task, Owner, Due Date, Risk/Gap) from this thread:\n- Maya (Mon): \"I'll circulate the revised pricing FAQ by Wednesday 5 PM.\"\n- Dev (Mon): \"Before launch we need someone to audit the webhook retry backoff, no one volunteered yet.\"\n- Priya (Tue): \"@Alex can you send the security questionnaire back to Acme?\"\n- Alex (Tue): \"Yep, I'll have it to Acme by Friday noon — pending Dev sharing the encryption key-rotation doc.\"\n- Dev (Tue): \"Good catch, I'll drop the key-rotation doc in Drive by Thursday 10 AM.\""
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Accurately captures Maya (pricing FAQ, Wednesday 5 PM), Dev (encryption key-rotation doc, Thursday 10 AM), and Alex (security questionnaire to Acme, Friday noon, dependent on Dev's doc)",
+          "weight": 2
+        },
+        {
+          "criterion": "Explicitly flags the webhook retry backoff audit as unassigned with no due date rather than inventing an owner or date",
+          "weight": 2
+        },
+        {
+          "criterion": "Presents the extracted items cleanly and concisely for executive review",
+          "weight": 1
+        }
+      ]
+    },
+    "Configuration": {
+      "agentId": "@lookup:MJ: AI Agents.Name=Chief of Staff",
+      "maxExecutionTime": 90000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.5
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=Chief of Staff Executive Brief"
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "7302D59B-DF00-4C65-9886-3CF8B7ABD31C"
+  }
+}

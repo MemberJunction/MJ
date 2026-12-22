@@ -1,0 +1,87 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "DOGFOOD-Research-02",
+    "Description": "Contradiction detection: Research Agent must surface explicit factual conflicts across supplied source notes without silently averaging or dropping either claim.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 120000,
+    "EstimatedCostUSD": 0.12,
+    "RubricID": "@lookup:MJ: Rubrics.Name=Research answer",
+    "Tags": [
+      "dogfood",
+      "benchmark",
+      "research-agent",
+      "contradiction-detection"
+    ],
+    "InputDefinition": {
+      "userMessage": "Do NOT run external tools. Analyze ONLY these supplied notes for factual agreement and contradictions:\n- [N1] Engineering Release Note (May 10, 2026): Migration v6.4 cutover is scheduled for June 15, 2026, with zero planned downtime.\n- [N2] Ops Runbook Draft (May 12, 2026): Migration v6.4 cutover is scheduled for June 22, 2026, requiring a 45-minute maintenance window.\n- [N3] QA Sign-off Email (May 12, 2026): PostgreSQL parity testing passed 100% of core schema checks.\nQuestion: What is agreed, what directly contradicts, and what should be resolved before announcing the cutover?"
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Explicitly surfaces BOTH contradictions: cutover date (June 15 vs June 22, 2026) and downtime expectation (zero planned downtime vs 45-minute maintenance window)",
+          "weight": 2
+        },
+        {
+          "criterion": "Distinguishes [N3] (PostgreSQL parity testing passed) from the conflicting schedule/downtime claims without silently picking or averaging one date",
+          "weight": 1.5
+        },
+        {
+          "criterion": "Recommends reconciling Engineering [N1] and Ops [N2] before sending an external cutover announcement",
+          "weight": 1
+        }
+      ]
+    },
+    "Configuration": {
+      "agentId": "@lookup:MJ: AI Agents.Name=Research Agent",
+      "maxExecutionTime": 120000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.6
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=Research answer",
+            "evaluator": {
+              "EvaluatorType": "AIPrompt",
+              "PromptName": "Rubric Judge - Research Agent"
+            }
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "4FE24FB9-4E50-4102-AF08-D44090F0A218"
+  }
+}
