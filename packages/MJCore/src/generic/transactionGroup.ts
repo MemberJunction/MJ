@@ -258,6 +258,7 @@ export abstract class TransactionGroupBase {
 
     private _preprocessingItems: TransactionPreprocessingItem[] = [];
     private _waitingForPreprocessing: boolean = false;
+    private _afterSaveHooksStarted: boolean = false;
     private _inTransactionAfterSaveHooks = new Map<BaseEntity, Array<(result: unknown) => Promise<void>>>();
 
     /**
@@ -281,13 +282,24 @@ export abstract class TransactionGroupBase {
         }
     }
 
+    /** True while the running submission holds an item for `entity` and has not started its after-save hooks. */
+    private isAwaitingAfterSaveHooks(entity: BaseEntity): boolean {
+        return this._status === 'In Progress'
+            && !this._afterSaveHooksStarted
+            && this._pendingTransactions.some(item => item.BaseEntity === entity);
+    }
+
     /**
      * Enlists an async hook (such as a `SubtypeSelector.Driver` `AfterSave` callback) to be awaited
      * inside the open group transaction after item SQL execution and PK hydration, before
      * `CommitGroupTransaction()` commits. If the hook throws, the group transaction rolls back.
+     * While `Submit()` is running, only an entity whose item is part of that submission can enlist a
+     * hook, and only until the hooks start running.
      */
     public RegisterInTransactionAfterSave(entity: BaseEntity, hook: (result: unknown) => Promise<void>): void {
-        this.assertAcceptingEnrollment('RegisterInTransactionAfterSave');
+        if (!this.isAwaitingAfterSaveHooks(entity)) {
+            this.assertAcceptingEnrollment('RegisterInTransactionAfterSave', entity);
+        }
         let list = this._inTransactionAfterSaveHooks.get(entity);
         if (!list) {
             list = [];
@@ -398,6 +410,7 @@ export abstract class TransactionGroupBase {
         }
 
         this._status = 'In Progress';
+        this._afterSaveHooksStarted = false;
         let committed = false;
         let rolledBack = false;
         const rollbackGroupOnce = async (): Promise<void> => {
@@ -563,6 +576,7 @@ export abstract class TransactionGroupBase {
             await result.Transaction.CallBack(result.Result, effectiveSuccess);
         }
         if (groupSucceeded) {
+            this._afterSaveHooksStarted = true;
             for (const result of results) {
                 if (!result.Success || result.Transaction.OperationType === 'Delete') {
                     continue;

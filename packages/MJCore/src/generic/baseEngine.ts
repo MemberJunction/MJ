@@ -500,6 +500,11 @@ export interface EngineDataMapEntry {
      * `Config(true)` re-evaluates it.
      */
     readDenied?: boolean;
+    /**
+     * True when this config was skipped only because of another config of the engine: its own
+     * entities are installed and readable, so {@link BaseEngine.RefreshItem} can still load it.
+     */
+    skippedForOtherConfig?: boolean;
 }
 
 /**
@@ -673,7 +678,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             .catch(() => undefined)
             .then(async () => {
                 try {
-                    await this.AdditionalLoading(contextUser);
+                    await this.runAdditionalLoading(contextUser);
                 } catch (e) {
                     LogError(
                         `${this.constructor.name}: derived-state rebuild after a cache change failed — ` +
@@ -682,6 +687,23 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 }
             });
         return this._derivedStateRebuild;
+    }
+
+    /** Number of {@link AdditionalLoading} calls in progress. */
+    private _additionalLoadingDepth: number = 0;
+
+    /**
+     * Runs the subclass's {@link AdditionalLoading}. While it runs, {@link GetConfigData} returns a
+     * denied property's empty array instead of throwing, so an override that reads its own guarded
+     * getters still finishes and clears its derived state.
+     */
+    private async runAdditionalLoading(contextUser?: UserInfo): Promise<void> {
+        this._additionalLoadingDepth++;
+        try {
+            await this.AdditionalLoading(contextUser);
+        } finally {
+            this._additionalLoadingDepth--;
+        }
     }
 
     private _propertySubjects: Map<string, BehaviorSubject<BaseEntity[]>> = new Map();
@@ -866,11 +888,12 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
      * @param propertyName - The config property name (e.g., '_models', '_agents'),
      *   matching the PropertyName used in the engine's Config() params array.
      * @returns The data array for the property, or an empty array if not yet loaded.
-     * @throws {PermissionConstrainedError} if the property was skipped due to permission denial.
+     * @throws {PermissionConstrainedError} if the property was skipped due to permission denial,
+     *   except while {@link AdditionalLoading} runs, when it returns the empty array.
      */
     protected GetConfigData<E>(propertyName: string): E[] {
         const entry = this._dataMap.get(propertyName);
-        if (entry?.permissionDenied) {
+        if (entry?.permissionDenied && this._additionalLoadingDepth === 0) {
             throw new PermissionConstrainedError(
                 this.constructor.name,
                 entry.entityName ? [entry.entityName] : this._deniedEntityNames
@@ -1091,9 +1114,9 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 // end-user's ambient AsyncLocalStorage identity and poisons the process-global cache.
                 await RLSSessionContext.Instance.RunWithUser(this._contextUser ?? null, async () => {
                     await this.LoadConfigs(configs, this._contextUser, forceRefresh);
-                    if (!this._isPermissionConstrained) {
-                        await this.AdditionalLoading(this._contextUser); // Call the additional loading method
-                    }
+                    // Runs for a constrained engine too: its properties are empty by now, and this is
+                    // where a subclass drops lookups derived from the rows it held before.
+                    await this.runAdditionalLoading(this._contextUser);
                 });
                 await this.SetupGlobalEventListener();
 
@@ -1492,7 +1515,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             if (action === 'delete' && payload?.primaryKeyValues) {
                 const removed = this.applyRemoteDelete(matchingConfigs, payload.primaryKeyValues);
                 if (removed) {
-                    await this.AdditionalLoading(this._contextUser);
+                    await this.runAdditionalLoading(this._contextUser);
                     return true;
                 }
                 // Fall through to server fetch if direct delete failed
@@ -1634,7 +1657,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 // remote-invalidate events directly — no need to sync here
             }
 
-            await this.AdditionalLoading(this._contextUser);
+            await this.runAdditionalLoading(this._contextUser);
             return true;
         }
         catch (e) {
@@ -1840,7 +1863,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 // after we have loaded - for example the TemplateEngine takes the TemplateContents and TemplateParams and stuffs them
                 // into arrays in each template to make it easier to get Params/Contents for each Template. Such operations are common
                 // and need to be done after the initial load and after any refreshes.
-                await this.AdditionalLoading(this._contextUser);
+                await this.runAdditionalLoading(this._contextUser);
             }
         }
         catch (e) {
@@ -2118,7 +2141,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 // could "succeed" with stale data and reinstate the one-operation-behind bug.
                 await this.LoadSingleConfig(config, this._contextUser, /*bypassCache*/ true);
                 if (this.configLoadedSuccessfully(key)) {
-                    await this.AdditionalLoading(this._contextUser);
+                    await this.runAdditionalLoading(this._contextUser);
                 } else {
                     this.scheduleEventRefreshRetry(config, attempt + 1);
                 }
@@ -2665,6 +2688,11 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         // is not installed in the target environment). Skip cleanly instead of firing N
         // guaranteed-to-fail RunView calls and logging N error stack traces at startup.
         const missingEntities = this.findMissingEntities(configs);
+
+        // Determine the user to check permissions for — on the client side contextUser
+        // may be undefined, so fall back to the current logged-in user from Metadata.
+        const user = contextUser || this.ProviderToUse?.CurrentUser;
+
         if (missingEntities.length > 0) {
             LogStatusEx({
                 message: `${this.constructor.name}: Skipping ${configs.length} config(s) — entity metadata not installed for: ${missingEntities.join(', ')}`,
@@ -2688,15 +2716,13 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                     data: [],
                     loadedSuccessfully: true,
                     readDenied: true,
+                    skippedForOtherConfig: this.isConfigReadable(config, user),
                 });
             }
 
             return [];
         }
 
-        // Determine the user to check permissions for — on the client side contextUser
-        // may be undefined, so fall back to the current logged-in user from Metadata.
-        const user = contextUser || this.ProviderToUse?.CurrentUser;
         if (!user) {
             this.clearPermissionConstrainedState(configs);
             return configs; // Can't check without a user — proceed with normal loading
@@ -2721,6 +2747,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                     data: [],
                     loadedSuccessfully: true,
                     permissionDenied: true,
+                    skippedForOtherConfig: this.isConfigReadable(config, user),
                 });
             }
 
@@ -2824,6 +2851,12 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             }
         }
         return missing;
+    }
+
+    /** True when every entity of `config` is installed and, for a known `user`, readable by them. */
+    private isConfigReadable(config: BaseEnginePropertyConfig, user: UserInfo | undefined): boolean {
+        return this.findMissingEntities([config]).length === 0
+            && (!user || this.findUnreadableEntities([config], user).length === 0);
     }
 
     /** The entity names among `configs` that `user` cannot read, per current metadata. */
@@ -3232,7 +3265,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             reloadedProperties.push(propName);
         }
         if (reloadedProperties.length > 0 && !this._isPermissionConstrained) {
-            await this.AdditionalLoading(this._contextUser);
+            await this.runAdditionalLoading(this._contextUser);
             for (const propName of reloadedProperties) {
                 this.emitPropertyChange(propName);
             }
@@ -3319,7 +3352,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 }
 
                 if (mutated && !this.isConfigReadConstrained(propName)) {
-                    await this.AdditionalLoading(this._contextUser);
+                    await this.runAdditionalLoading(this._contextUser);
                     this.emitPropertyChange(propName);
                 }
             }));
@@ -4599,6 +4632,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
 
     /** Reloads each stale config from the database, stores it once, then rebuilds derived state. */
     private async reloadStaleConfigs(stale: BaseEnginePropertyConfig[], result: EngineSweepResult): Promise<void> {
+        let emptiedByDenial = false;
         for (const config of stale) {
             if (this.isConfigReadConstrained(config.PropertyName)) {
                 continue;
@@ -4606,6 +4640,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             await this.LoadSingleConfig(config, this._contextUser, true, /*suppressEmit*/ true);
             const entry = this._dataMap.get(config.PropertyName);
             if (this._isPermissionConstrained || entry?.readDenied || entry?.permissionDenied) {
+                emptiedByDenial = true;
                 continue;
             }
             if (!entry?.loadedSuccessfully) {
@@ -4615,10 +4650,13 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             await this.storeConfigRows(config);
             result.Reloaded.push(config.PropertyName);
         }
-        if (result.Reloaded.length === 0 || this._isPermissionConstrained) {
+        if (result.Reloaded.length === 0 && !emptiedByDenial) {
             return;
         }
         await this.RebuildDerivedState(this._contextUser);
+        if (this._isPermissionConstrained) {
+            return;
+        }
         for (const propertyName of result.Reloaded) {
             this.emitPropertyChange(propertyName);
         }
@@ -4808,11 +4846,8 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
      * And a reload that drops the Expiration (an interval set to 0) must stop the timer, which
      * {@link runExpirationRefresh} would otherwise keep re-arming at the old interval.
      */
-    /** True when the engine or a specific config property is marked read-constrained or skipped. */
+    /** True when the config property is marked read-denied or was skipped by the permission check. */
     private isConfigReadConstrained(propertyName: string): boolean {
-        if (this._isPermissionConstrained) {
-            return true;
-        }
         const entry = this._dataMap.get(propertyName);
         return Boolean(entry?.permissionDenied || entry?.readDenied);
     }
@@ -4904,11 +4939,14 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
      * expiration timer fires, so without the rebuild a config with an expiry quietly served stale
      * derived state until something else happened to rebuild it.
      *
+     * A property whose own entity the user cannot read is left empty without a read. One that was
+     * skipped only because of another property is loaded.
+     *
      * @param propertyName - The name of the property to refresh
      * @param bypassCache - When `true`, forces a server/database read instead of consulting `LocalCacheManager`
      */
     public async RefreshItem(propertyName: string, forceDirect?: boolean): Promise<void> {
-        if (this.isConfigReadConstrained(propertyName)) {
+        if (this.isConfigReadConstrained(propertyName) && !this._dataMap.get(propertyName)?.skippedForOtherConfig) {
             return;
         }
         const config = this._metadataConfigs.find(c => c.PropertyName === propertyName) || this._dynamicConfigs.get(propertyName);
@@ -4916,18 +4954,17 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             // A config with an Expiration exists to pick up changes made outside this process, which
             // the local cache never hears about — so its timed refresh must read the database.
             await this.LoadSingleConfig(config, this._contextUser, forceDirect ?? !!config.Expiration, /*suppressEmit*/ true);
-            if (!this._isPermissionConstrained) {
-                await this.RebuildDerivedState(this._contextUser);
-                this.emitPropertyChange(config.PropertyName);
-            }
+            await this.RebuildDerivedState(this._contextUser);
+            this.emitPropertyChange(config.PropertyName);
         }
     }
 
     /**
-     * Refreshes all items
+     * Refreshes all items, then rebuilds derived state from them.
      */
     public async RefreshAllItems(): Promise<void> {
         await this.LoadConfigs([...this._metadataConfigs, ...Array.from(this._dynamicConfigs.values())], this._contextUser);
+        await this.RebuildDerivedState(this._contextUser);
     }
 
     /**

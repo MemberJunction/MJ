@@ -119,10 +119,54 @@ class ConsistencyTestEngine extends BaseEngine<ConsistencyTestEngine> {
     }
 }
 
+/** Keeps a lookup map rebuilt from the raw config array. */
+class DerivedLookupEngine extends ConsistencyTestEngine {
+    public AlphaByID = new Map<string, unknown>();
+
+    protected SourceRows(): unknown[] {
+        return this._alpha;
+    }
+
+    protected override async AdditionalLoading(): Promise<void> {
+        const rows = this.SourceRows() as Array<{ ID: string }>;
+        this.AlphaByID.clear();
+        rows.forEach(row => this.AlphaByID.set(row.ID, row));
+    }
+}
+
+/** Reads its rows through the guarded accessor instead of the raw array. */
+class GuardedDerivedLookupEngine extends DerivedLookupEngine {
+    protected override SourceRows(): unknown[] {
+        return this.GetConfigData('_alpha');
+    }
+}
+
+/** A provider whose entities return one row each, or a read denial once their name is in `denied`. */
+function makeReadableProvider(entityNames: string[], denied: Set<string>) {
+    const runView = vi.fn().mockImplementation(async (params: { EntityName: string }) => denied.has(params.EntityName)
+        ? { Success: false, Results: [], ErrorMessage: 'read denied' }
+        : { Success: true, Results: [{ ID: `${params.EntityName}-1`, Name: 'Row' }] });
+    const provider = {
+        ProviderType: ProviderType.Network,
+        CurrentUser: TEST_USER,
+        Entities: entityNames.map(name => makeEntityInfo(name)),
+        EntityByName: (name: string) => entityNames.includes(name) ? makeEntityInfo(name, { canRead: !denied.has(name) }) : undefined,
+        RunView: runView,
+        RunViews: async (params: Array<{ EntityName: string }>) => Promise.all(params.map(p => runView(p))),
+        GetRunViewsDatabaseStatus: async (params: unknown[]) => params.map(() => ({ Success: true, RowCount: 5, MaxUpdatedAt: null })),
+    } as unknown as IMetadataProvider;
+    return { provider, runView };
+}
+
+const ALPHA_CONFIG: Partial<BaseEnginePropertyConfig> = { Type: 'entity', EntityName: 'Alpha', PropertyName: '_alpha' };
+const BETA_CONFIG: Partial<BaseEnginePropertyConfig> = { Type: 'entity', EntityName: 'Beta', PropertyName: '_beta' };
+
 describe('BaseEngine constrained config and dataset state consistency', () => {
     beforeEach(() => {
         vi.useFakeTimers();
-        delete (GetGlobalObjectStore() as Record<string, unknown>)['___SINGLETON__ConsistencyTestEngine'];
+        for (const engineClass of ['ConsistencyTestEngine', 'DerivedLookupEngine', 'GuardedDerivedLookupEngine']) {
+            delete (GetGlobalObjectStore() as Record<string, unknown>)[`___SINGLETON__${engineClass}`];
+        }
     });
 
     afterEach(() => {
@@ -158,9 +202,9 @@ describe('BaseEngine constrained config and dataset state consistency', () => {
         expect(engine.IsPermissionConstrained).toBe(true);
         expect(vi.getTimerCount()).toBe(0);
 
-        await engine.RefreshItem('_alpha');
+        await engine.RefreshItem('_beta');
         expect(runViewSpy).not.toHaveBeenCalled();
-        expect(engine.EntryFor('_alpha')?.permissionDenied).toBe(true);
+        expect(engine.EntryFor('_beta')?.permissionDenied).toBe(true);
 
         // Missing optional schema skips all with readDenied=true and must also arm zero timers
         delete (GetGlobalObjectStore() as Record<string, unknown>)['___SINGLETON__ConsistencyTestEngine'];
@@ -181,9 +225,9 @@ describe('BaseEngine constrained config and dataset state consistency', () => {
 
         await missingSchemaEngine.Config(true, TEST_USER, installedOnlyProvider);
         expect(vi.getTimerCount()).toBe(0);
-        await missingSchemaEngine.RefreshItem('_alpha');
+        await missingSchemaEngine.RefreshItem('_beta');
         expect(runViewSpy).not.toHaveBeenCalled();
-        expect(missingSchemaEngine.EntryFor('_alpha')?.readDenied).toBe(true);
+        expect(missingSchemaEngine.EntryFor('_beta')?.readDenied).toBe(true);
     });
 
     it('clears previously loaded dataset properties and item mappings when dataset access is restricted', async () => {
@@ -320,7 +364,7 @@ describe('BaseEngine constrained config and dataset state consistency', () => {
         expect(engine.EntryFor('_alpha')?.readDenied).toBe(true);
     });
 
-    it('keeps IsPermissionConstrained consistent with _dataMap on failed reloads and skips AdditionalLoading when constrained', async () => {
+    it('keeps IsPermissionConstrained consistent with _dataMap on failed reloads and runs AdditionalLoading when constrained', async () => {
         const alphaInfo = makeEntityInfo('Alpha', { canRead: false });
         const provider = {
             ProviderType: ProviderType.Network,
@@ -336,7 +380,7 @@ describe('BaseEngine constrained config and dataset state consistency', () => {
 
         await engine.Config(true, TEST_USER, provider);
         expect(engine.IsPermissionConstrained).toBe(true);
-        expect(engine.AdditionalLoadingCalls).toBe(0);
+        expect(engine.AdditionalLoadingCalls).toBe(1);
         expect(() => engine.ReadConfig('_alpha')).toThrow(PermissionConstrainedError);
 
         // Next forced reload throws before CheckPermissionsOrSkipAll -> constrained state must remain intact
@@ -632,5 +676,69 @@ describe('BaseEngine constrained config and dataset state consistency', () => {
 
         // Delete happened after save, so the row must NOT be resurrected
         expect(engine._dsSingle['Items']).toHaveLength(0);
+    });
+
+    it.each([
+        ['raw arrays', DerivedLookupEngine],
+        ['GetConfigData', GuardedDerivedLookupEngine],
+    ])('empties derived lookups built from %s when a forced reload finds access revoked', async (_source, EngineClass) => {
+        const denied = new Set<string>();
+        const { provider } = makeReadableProvider(['Alpha'], denied);
+        const engine = new EngineClass();
+        engine.TestProvider = provider;
+        engine.TestConfigs = [ALPHA_CONFIG];
+        await engine.Config(true);
+        expect([...engine.AlphaByID.keys()]).toEqual(['Alpha-1']);
+
+        denied.add('Alpha');
+        await engine.Config(true);
+
+        expect(engine.IsPermissionConstrained).toBe(true);
+        expect([...engine.AlphaByID.keys()]).toEqual([]);
+        expect(() => engine.ReadConfig('_alpha')).toThrow(PermissionConstrainedError);
+    });
+
+    it.each([
+        ['RefreshAllItems', (engine: DerivedLookupEngine): Promise<unknown> => engine.RefreshAllItems()],
+        ['SweepAgainstDatabase', (engine: DerivedLookupEngine): Promise<unknown> => engine.SweepAgainstDatabase()],
+    ])('empties derived lookups when %s finds access revoked', async (_path, reload) => {
+        const denied = new Set<string>();
+        const { provider } = makeReadableProvider(['Alpha'], denied);
+        const engine = new DerivedLookupEngine();
+        engine.TestProvider = provider;
+        engine.TestConfigs = [ALPHA_CONFIG];
+        await engine.Config(true);
+        expect([...engine.AlphaByID.keys()]).toEqual(['Alpha-1']);
+
+        denied.add('Alpha');
+        await reload(engine);
+
+        expect(engine._alpha).toEqual([]);
+        expect([...engine.AlphaByID.keys()]).toEqual([]);
+    });
+
+    it.each([
+        ['is denied', ['Alpha', 'Beta']],
+        ['is not installed', ['Alpha']],
+    ])('RefreshItem loads a readable property when the entity of another property %s', async (_state, installed) => {
+        const { provider, runView } = makeReadableProvider(installed, new Set(['Beta']));
+        const engine = new GuardedDerivedLookupEngine();
+        engine.TestProvider = provider;
+        engine.TestConfigs = [{ ...ALPHA_CONFIG, Expiration: 1000 }, BETA_CONFIG];
+        await engine.Config(true);
+        const observed: number[] = [];
+        engine.ObserveProperty('_alpha').subscribe(rows => observed.push(rows.length));
+
+        await engine.RefreshItem('_beta');
+        expect(runView).not.toHaveBeenCalled();
+
+        await engine.RefreshItem('_alpha');
+        expect(engine.ReadConfig('_alpha')).toHaveLength(1);
+        expect([...engine.AlphaByID.keys()]).toEqual(['Alpha-1']);
+        expect(observed).toEqual([0, 1]);
+
+        // The refreshed property keeps its timed refresh; the denied one is never read.
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(runView.mock.calls.map(([params]) => params.EntityName)).toEqual(['Alpha', 'Alpha']);
     });
 });
