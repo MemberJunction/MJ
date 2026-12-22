@@ -10,7 +10,7 @@
  * @since 2.49.0
  */
 
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { BaseEntity, LogError, LogStatusEx, IsVerboseLoggingEnabled, LogStatus, Metadata, RunView, RunQuery, UserInfo, IMetadataProvider, DatabaseProviderBase, ProviderType } from '@memberjunction/core';
 import { MJGlobal, UUIDsEqual, NormalizeUUID, IsValidUUID, EscapeSQLString, IndexByUUID } from '@memberjunction/global';
 import { AIEngine } from '@memberjunction/aiengine';
@@ -20,6 +20,10 @@ import {
     WithAgentRunDataTrustApplied, MJAIAgentEntityExtended, MJAIAgentRunEntityExtended, MJAIAgentRunStepEntityExtended,
     AgentHandoffResult, AgentExecutionProgressCallback, AgentExecutionStreamingCallback,
     CreateWorkflowBudget, SynchronizeWorkflowBudget,
+    AIExperimentContextManager, AIExperimentInterceptorRegistry,
+    DetermineExperimentOriginExclusion, SanitizeExperimentErrorCode,
+    type AIExperimentContext, type AIExperimentExecutionOutcome,
+    type AIExperimentRoutingDecision, type IAIExperimentInterceptor,
 } from '@memberjunction/ai-core-plus';
 import { FormatUserFacingPauseMessage } from './helpers/limits/PauseMessageFormatter';
 import { ResolveConversationAgentPreset, AgentPresetSource } from '@memberjunction/ai-engine-base';
@@ -382,13 +386,11 @@ export class AgentRunner {
 
             // Execute the agent and return the result directly, threading the isolated provider.
             // Favor provider already in params (caller-supplied) over the instance-level provider.
-            try {
-                return await agentInstance.Execute({ ...runParams, provider: runParams.provider || this._provider }) as ExecuteAgentResult<R>;
-            } finally {
-                if (agentInstance.TreeBudget) {
-                    params.treeBudget = agentInstance.TreeBudget;
-                }
-            }
+            return await this.executeWithExperimentInterceptor<C, R>(
+                agentInstance,
+                params,
+                runParams,
+            );
             
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
@@ -397,6 +399,191 @@ export class AgentRunner {
             // Re-throw the error since we can't create a proper ExecuteAgentResult without an agent run
             // BaseAgent.Execute will handle creating a proper error result with an agent run
             throw error;
+        }
+    }
+
+    /**
+     * Resolves an optional root AI canary experiment, applies any variant override onto a shallow
+     * clone of `runParams`, propagates {@link AIExperimentContext} across async child calls, and
+     * records exposure/completion telemetry without ever throwing on interceptor failures.
+     */
+    private async executeWithExperimentInterceptor<C, R>(
+        agentInstance: Awaited<ReturnType<typeof CreateAgentInstance>>,
+        callerParams: ExecuteAgentParams<C>,
+        runParams: ExecuteAgentParams<C>,
+    ): Promise<ExecuteAgentResult<R>> {
+        const interceptor = AIExperimentInterceptorRegistry.Instance.Interceptor;
+        const provider = runParams.provider || this._provider;
+        if (!interceptor) {
+            return await this.invokeAgentInstance<C, R>(agentInstance, callerParams, { ...runParams, provider });
+        }
+
+        const existingContext = AIExperimentContextManager.Instance.GetContext();
+        const exclusion = DetermineExperimentOriginExclusion({
+            HasActiveExperimentContext: existingContext !== undefined,
+            TestRunId: runParams.testRunId,
+        });
+        if (exclusion !== null) {
+            return await this.invokeAgentInstance<C, R>(agentInstance, callerParams, { ...runParams, provider });
+        }
+
+        const invocationId = randomUUID();
+        const rootRunId = randomUUID();
+        const decision = await this.safeResolveExperiment(interceptor, {
+            EntryPoint: 'AgentRunner',
+            TargetType: 'Agent',
+            TargetId: runParams.agent.ID,
+            RootRunId: rootRunId,
+            InvocationId: invocationId,
+            ContextUser: runParams.contextUser,
+            Provider: provider,
+            ConversationId: runParams.conversationId,
+            CompanyId: runParams.companyId,
+        });
+
+        const effectiveParams = this.applyExperimentOverrideToAgentParams(
+            { ...runParams, provider },
+            decision,
+        );
+        const context: AIExperimentContext = {
+            EntryPoint: 'AgentRunner',
+            RootRunId: rootRunId,
+            TargetType: 'Agent',
+            TargetId: runParams.agent.ID,
+            SplitTestId: decision?.SplitTestId,
+            SplitTestAssignmentId: decision?.SplitTestAssignmentId,
+            SplitTestVariantId: decision?.SplitTestVariantId,
+            ObservationId: decision?.ObservationId,
+            InvocationId: decision?.InvocationId ?? invocationId,
+            IsControl: decision?.IsControl,
+            Enrolled: decision?.Enrolled === true,
+            OriginExcludedReason: decision?.OriginExcludedReason,
+            ConversationId: runParams.conversationId,
+            UserId: runParams.userId ?? runParams.contextUser?.ID,
+        };
+
+        const startedAtMs = Date.now();
+        return await AIExperimentContextManager.Instance.RunInContext(context, async () => {
+            if (decision?.Enrolled && decision.SplitTestId && decision.SplitTestAssignmentId && decision.SplitTestVariantId && decision.ObservationId) {
+                await this.safeConfirmExperimentExposure(interceptor, {
+                    SplitTestId: decision.SplitTestId,
+                    SplitTestAssignmentId: decision.SplitTestAssignmentId,
+                    SplitTestVariantId: decision.SplitTestVariantId,
+                    ObservationId: decision.ObservationId,
+                    InvocationId: decision.InvocationId ?? invocationId,
+                    IsControl: decision.IsControl === true,
+                    ContextUser: runParams.contextUser,
+                    Provider: provider,
+                });
+            }
+
+            try {
+                const result = await this.invokeAgentInstance<C, R>(agentInstance, callerParams, effectiveParams);
+                if (decision?.Enrolled && decision.SplitTestId && decision.ObservationId) {
+                    const outcome: AIExperimentExecutionOutcome =
+                        result.agentRun?.Status === 'Cancelled'
+                            ? 'Cancelled'
+                            : result.success
+                              ? 'Completed'
+                              : 'Failed';
+                    await this.safeCompleteExperimentObservation(interceptor, {
+                        SplitTestId: decision.SplitTestId,
+                        ObservationId: decision.ObservationId,
+                        InvocationId: decision.InvocationId ?? invocationId,
+                        Outcome: outcome,
+                        ContextUser: runParams.contextUser,
+                        Provider: provider,
+                        AgentRunId: result.agentRun?.ID,
+                        DurationMS: Math.max(0, Date.now() - startedAtMs),
+                        CostUSD: typeof result.agentRun?.TotalCost === 'number' ? result.agentRun.TotalCost : undefined,
+                        ResolvedModelId: effectiveParams.override?.modelId,
+                        ErrorCode: result.success ? undefined : SanitizeExperimentErrorCode(result.errorMessage ?? result.agentRun?.ErrorMessage),
+                    });
+                }
+                return result;
+            } catch (error) {
+                if (decision?.Enrolled && decision.SplitTestId && decision.ObservationId) {
+                    await this.safeCompleteExperimentObservation(interceptor, {
+                        SplitTestId: decision.SplitTestId,
+                        ObservationId: decision.ObservationId,
+                        InvocationId: decision.InvocationId ?? invocationId,
+                        Outcome: 'Failed',
+                        ContextUser: runParams.contextUser,
+                        Provider: provider,
+                        DurationMS: Math.max(0, Date.now() - startedAtMs),
+                        ResolvedModelId: effectiveParams.override?.modelId,
+                        ErrorCode: SanitizeExperimentErrorCode(error instanceof Error ? error : String(error)),
+                    });
+                }
+                throw error;
+            }
+        });
+    }
+
+    private async invokeAgentInstance<C, R>(
+        agentInstance: Awaited<ReturnType<typeof CreateAgentInstance>>,
+        callerParams: ExecuteAgentParams<C>,
+        effectiveParams: ExecuteAgentParams<C>,
+    ): Promise<ExecuteAgentResult<R>> {
+        try {
+            return await agentInstance.Execute(effectiveParams) as ExecuteAgentResult<R>;
+        } finally {
+            if (agentInstance.TreeBudget) {
+                callerParams.treeBudget = agentInstance.TreeBudget;
+            }
+        }
+    }
+
+    private applyExperimentOverrideToAgentParams<C>(
+        params: ExecuteAgentParams<C>,
+        decision: AIExperimentRoutingDecision | null,
+    ): ExecuteAgentParams<C> {
+        if (!decision?.Enrolled || !decision.Override) {
+            return params;
+        }
+        const ov = decision.Override;
+        const nextOverride = ov.ModelId
+            ? { ...(params.override ?? {}), modelId: ov.ModelId }
+            : params.override;
+        return {
+            ...params,
+            override: nextOverride,
+            configurationId: ov.ConfigurationId ?? params.configurationId,
+            effortLevel: ov.EffortLevel !== undefined ? ov.EffortLevel : params.effortLevel,
+        };
+    }
+
+    private async safeResolveExperiment(
+        interceptor: IAIExperimentInterceptor,
+        request: Parameters<IAIExperimentInterceptor['ResolveAndReserve']>[0],
+    ): Promise<AIExperimentRoutingDecision | null> {
+        try {
+            return await interceptor.ResolveAndReserve(request);
+        } catch (err) {
+            LogError(`AgentRunner: AI experiment ResolveAndReserve failed (continuing un-enrolled): ${err instanceof Error ? err.message : String(err)}`, undefined, err);
+            return null;
+        }
+    }
+
+    private async safeConfirmExperimentExposure(
+        interceptor: IAIExperimentInterceptor,
+        event: Parameters<IAIExperimentInterceptor['ConfirmExposure']>[0],
+    ): Promise<void> {
+        try {
+            await interceptor.ConfirmExposure(event);
+        } catch (err) {
+            LogError(`AgentRunner: AI experiment ConfirmExposure failed (continuing execution): ${err instanceof Error ? err.message : String(err)}`, undefined, err);
+        }
+    }
+
+    private async safeCompleteExperimentObservation(
+        interceptor: IAIExperimentInterceptor,
+        event: Parameters<IAIExperimentInterceptor['CompleteObservation']>[0],
+    ): Promise<void> {
+        try {
+            await interceptor.CompleteObservation(event);
+        } catch (err) {
+            LogError(`AgentRunner: AI experiment CompleteObservation failed (continuing execution): ${err instanceof Error ? err.message : String(err)}`, undefined, err);
         }
     }
 

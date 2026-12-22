@@ -1,0 +1,190 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import {
+    AIExperimentContextManager,
+    AIExperimentInterceptorRegistry,
+    StackAIExperimentContextTracker,
+    type ExecuteAgentParams,
+    type ExecuteAgentResult,
+    type IAIExperimentInterceptor,
+} from '@memberjunction/ai-core-plus';
+
+const mockExecute = vi.fn();
+vi.mock('../agent-instance', () => ({
+    CreateAgentInstance: vi.fn(async () => ({
+        Execute: mockExecute,
+        TreeBudget: undefined,
+    })),
+}));
+
+vi.mock('@memberjunction/aiengine', () => ({
+    AIEngine: {
+        get Instance() {
+            return {
+                Config: vi.fn(async () => undefined),
+                AgentTypes: [{ ID: 'type-1', Name: 'Loop' }],
+                ResolveEffectiveAgentProperties: undefined,
+            };
+        },
+    },
+}));
+
+import { AgentRunner } from '../AgentRunner';
+
+const AGENT_ID = '11111111-1111-4111-8111-111111111111';
+const CHALLENGER_MODEL_ID = '22222222-2222-4222-8222-222222222222';
+const SPLIT_TEST_ID = '33333333-3333-4333-8333-333333333333';
+const ASSIGNMENT_ID = '44444444-4444-4444-8444-444444444444';
+const VARIANT_ID = '55555555-5555-4555-8555-555555555555';
+const OBS_ID = '66666666-6666-4666-8666-666666666666';
+
+const USER = { ID: '77777777-7777-4777-8777-777777777777', Email: 'u@example.com' } as UserInfo;
+const PROVIDER = {} as IMetadataProvider;
+
+function makeParams(overrides: Partial<ExecuteAgentParams> = {}): ExecuteAgentParams {
+    return {
+        agent: { ID: AGENT_ID, Name: 'Test Agent', TypeID: 'type-1' },
+        conversationMessages: [],
+        contextUser: USER,
+        provider: PROVIDER,
+        ...overrides,
+    } as ExecuteAgentParams;
+}
+
+describe('AgentRunner.RunAgent experiment interceptor instrumentation', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        AIExperimentInterceptorRegistry.Instance.ClearInterceptor();
+        AIExperimentContextManager.Instance.SetTracker(new StackAIExperimentContextTracker());
+        mockExecute.mockResolvedValue({
+            success: true,
+            agentRun: { ID: '88888888-8888-4888-8888-888888888888', Status: 'Completed', TotalCost: 0.042 },
+        } as ExecuteAgentResult);
+    });
+
+    afterEach(() => {
+        AIExperimentInterceptorRegistry.Instance.ClearInterceptor();
+        AIExperimentContextManager.Instance.SetTracker(new StackAIExperimentContextTracker());
+    });
+
+    it('preserves normal execution completely when no interceptor is registered', async () => {
+        const runner = new AgentRunner(PROVIDER);
+        const params = makeParams();
+        const result = await runner.RunAgent(params);
+        expect(result.success).toBe(true);
+        expect(mockExecute).toHaveBeenCalledTimes(1);
+        expect(mockExecute.mock.calls[0][0].override).toBeUndefined();
+    });
+
+    it('applies variant overrides, propagates context, confirms exposure, and completes observation on enrolled root runs', async () => {
+        let contextSeenInsideAgent: boolean = false;
+        let seenSplitTestId: string | undefined;
+        mockExecute.mockImplementation(async () => {
+            const ctx = AIExperimentContextManager.Instance.GetContext();
+            contextSeenInsideAgent = ctx?.Enrolled === true;
+            seenSplitTestId = ctx?.SplitTestId;
+            return {
+                success: true,
+                agentRun: { ID: '88888888-8888-4888-8888-888888888888', Status: 'Completed', TotalCost: 0.12 },
+            } as ExecuteAgentResult;
+        });
+
+        const interceptor: IAIExperimentInterceptor = {
+            ResolveAndReserve: vi.fn(async () => ({
+                Matched: true,
+                Enrolled: true,
+                SplitTestId: SPLIT_TEST_ID,
+                SplitTestAssignmentId: ASSIGNMENT_ID,
+                SplitTestVariantId: VARIANT_ID,
+                ObservationId: OBS_ID,
+                IsControl: false,
+                Override: { ModelId: CHALLENGER_MODEL_ID, EffortLevel: 3 },
+            })),
+            ConfirmExposure: vi.fn(async () => undefined),
+            CompleteObservation: vi.fn(async () => undefined),
+        };
+        AIExperimentInterceptorRegistry.Instance.SetInterceptor(interceptor);
+
+        const runner = new AgentRunner(PROVIDER);
+        const callerParams = makeParams();
+        const result = await runner.RunAgent(callerParams);
+
+        expect(result.success).toBe(true);
+        expect(contextSeenInsideAgent).toBe(true);
+        expect(seenSplitTestId).toBe(SPLIT_TEST_ID);
+        expect(mockExecute.mock.calls[0][0].override?.modelId).toBe(CHALLENGER_MODEL_ID);
+        expect(mockExecute.mock.calls[0][0].effortLevel).toBe(3);
+        expect(callerParams.override).toBeUndefined();
+        expect(interceptor.ConfirmExposure).toHaveBeenCalledTimes(1);
+        expect(interceptor.CompleteObservation).toHaveBeenCalledWith(
+            expect.objectContaining({
+                SplitTestId: SPLIT_TEST_ID,
+                ObservationId: OBS_ID,
+                Outcome: 'Completed',
+                CostUSD: 0.12,
+                ResolvedModelId: CHALLENGER_MODEL_ID,
+            }),
+        );
+        expect(AIExperimentContextManager.Instance.GetContext()).toBeUndefined();
+    });
+
+    it('skips enrollment for test runs and nested experiment contexts', async () => {
+        const interceptor: IAIExperimentInterceptor = {
+            ResolveAndReserve: vi.fn(async () => ({ Matched: true, Enrolled: true })),
+            ConfirmExposure: vi.fn(async () => undefined),
+            CompleteObservation: vi.fn(async () => undefined),
+        };
+        AIExperimentInterceptorRegistry.Instance.SetInterceptor(interceptor);
+        const runner = new AgentRunner(PROVIDER);
+
+        await runner.RunAgent(makeParams({ testRunId: '99999999-9999-4999-8999-999999999999' }));
+        expect(interceptor.ResolveAndReserve).not.toHaveBeenCalled();
+
+        await AIExperimentContextManager.Instance.RunInContext(
+            {
+                EntryPoint: 'AgentRunner',
+                RootRunId: 'outer',
+                TargetType: 'Agent',
+                TargetId: AGENT_ID,
+                Enrolled: true,
+            },
+            async () => {
+                await runner.RunAgent(makeParams());
+            },
+        );
+        expect(interceptor.ResolveAndReserve).not.toHaveBeenCalled();
+    });
+
+    it('does not block or throw when interceptor telemetry hooks fail', async () => {
+        const interceptor: IAIExperimentInterceptor = {
+            ResolveAndReserve: vi.fn(async () => {
+                throw new Error('resolve DB outage');
+            }),
+            ConfirmExposure: vi.fn(async () => {
+                throw new Error('exposure DB outage');
+            }),
+            CompleteObservation: vi.fn(async () => {
+                throw new Error('complete DB outage');
+            }),
+        };
+        AIExperimentInterceptorRegistry.Instance.SetInterceptor(interceptor);
+
+        const runner = new AgentRunner(PROVIDER);
+        const res1 = await runner.RunAgent(makeParams());
+        expect(res1.success).toBe(true);
+
+        vi.mocked(interceptor.ResolveAndReserve).mockResolvedValue({
+            Matched: true,
+            Enrolled: true,
+            SplitTestId: SPLIT_TEST_ID,
+            SplitTestAssignmentId: ASSIGNMENT_ID,
+            SplitTestVariantId: VARIANT_ID,
+            ObservationId: OBS_ID,
+            IsControl: true,
+        });
+        const res2 = await runner.RunAgent(makeParams());
+        expect(res2.success).toBe(true);
+        expect(interceptor.ConfirmExposure).toHaveBeenCalledTimes(1);
+        expect(interceptor.CompleteObservation).toHaveBeenCalledTimes(1);
+    });
+});

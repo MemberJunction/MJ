@@ -1,0 +1,141 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import {
+    AIExperimentContextManager,
+    AIExperimentInterceptorRegistry,
+    DetermineExperimentOriginExclusion,
+    SanitizeExperimentErrorCode,
+    StackAIExperimentContextTracker,
+    type AIExperimentContext,
+    type IAIExperimentInterceptor,
+} from '../ai-experiment-interceptor';
+
+describe('ai-experiment-interceptor contracts and registries', () => {
+    beforeEach(() => {
+        AIExperimentInterceptorRegistry.Instance.ClearInterceptor();
+        AIExperimentContextManager.Instance.SetTracker(new StackAIExperimentContextTracker());
+    });
+
+    afterEach(() => {
+        AIExperimentInterceptorRegistry.Instance.ClearInterceptor();
+        AIExperimentContextManager.Instance.SetTracker(new StackAIExperimentContextTracker());
+    });
+
+    describe('AIExperimentInterceptorRegistry', () => {
+        it('defaults to null and supports registering/clearing an interceptor', () => {
+            expect(AIExperimentInterceptorRegistry.Instance.Interceptor).toBeNull();
+            const stub: IAIExperimentInterceptor = {
+                ResolveAndReserve: async () => ({ Matched: false, Enrolled: false }),
+                ConfirmExposure: async () => undefined,
+                CompleteObservation: async () => undefined,
+            };
+            AIExperimentInterceptorRegistry.Instance.SetInterceptor(stub);
+            expect(AIExperimentInterceptorRegistry.Instance.Interceptor).toBe(stub);
+            AIExperimentInterceptorRegistry.Instance.ClearInterceptor();
+            expect(AIExperimentInterceptorRegistry.Instance.Interceptor).toBeNull();
+        });
+    });
+
+    describe('StackAIExperimentContextTracker', () => {
+        const rootCtx: AIExperimentContext = {
+            EntryPoint: 'AgentRunner',
+            RootRunId: 'root-1',
+            TargetType: 'Agent',
+            TargetId: '00000000-0000-4000-8000-000000000001',
+            Enrolled: true,
+        };
+
+        const nestedCtx: AIExperimentContext = {
+            EntryPoint: 'AIPromptRunner',
+            RootRunId: 'root-2',
+            TargetType: 'Prompt',
+            TargetId: '00000000-0000-4000-8000-000000000002',
+            Enrolled: false,
+        };
+
+        it('propagates context synchronously and restores cleanly after completion', () => {
+            expect(AIExperimentContextManager.Instance.GetContext()).toBeUndefined();
+            const value = AIExperimentContextManager.Instance.RunInContext(rootCtx, () => {
+                expect(AIExperimentContextManager.Instance.IsInsideExperimentContext()).toBe(true);
+                expect(AIExperimentContextManager.Instance.GetContext()).toEqual(rootCtx);
+                return AIExperimentContextManager.Instance.RunInContext(nestedCtx, () => {
+                    expect(AIExperimentContextManager.Instance.GetContext()).toEqual(nestedCtx);
+                    return 'ok';
+                });
+            });
+            expect(value).toBe('ok');
+            expect(AIExperimentContextManager.Instance.GetContext()).toBeUndefined();
+        });
+
+        it('pops context cleanly after rejected promises', async () => {
+            await expect(
+                AIExperimentContextManager.Instance.RunInContext(rootCtx, async () => {
+                    expect(AIExperimentContextManager.Instance.GetContext()).toEqual(rootCtx);
+                    throw new Error('boom');
+                }),
+            ).rejects.toThrow('boom');
+            expect(AIExperimentContextManager.Instance.GetContext()).toBeUndefined();
+        });
+    });
+
+    describe('DetermineExperimentOriginExclusion', () => {
+        it('returns null for eligible root invocations', () => {
+            expect(
+                DetermineExperimentOriginExclusion({
+                    HasActiveExperimentContext: false,
+                    PromptRunType: 'Single',
+                }),
+            ).toBeNull();
+        });
+
+        it('excludes nested experiment contexts, test runs, sub-agents, child prompts, and parallel children', () => {
+            expect(
+                DetermineExperimentOriginExclusion({ HasActiveExperimentContext: true }),
+            ).toBe('NestedExperimentContext');
+            expect(
+                DetermineExperimentOriginExclusion({
+                    HasActiveExperimentContext: false,
+                    TestRunId: 'test-run-1',
+                }),
+            ).toBe('TestRunExecution');
+            expect(
+                DetermineExperimentOriginExclusion({
+                    HasActiveExperimentContext: false,
+                    IsSubAgentExecution: true,
+                }),
+            ).toBe('SubAgentExecution');
+            expect(
+                DetermineExperimentOriginExclusion({
+                    HasActiveExperimentContext: false,
+                    AgentId: 'agent-1',
+                }),
+            ).toBe('ChildPromptExecution');
+            expect(
+                DetermineExperimentOriginExclusion({
+                    HasActiveExperimentContext: false,
+                    ParentPromptRunId: 'parent-prompt-run-1',
+                }),
+            ).toBe('ChildPromptExecution');
+            expect(
+                DetermineExperimentOriginExclusion({
+                    HasActiveExperimentContext: false,
+                    PromptRunType: 'ParallelChild',
+                }),
+            ).toBe('ParallelChildOrSelector');
+            expect(
+                DetermineExperimentOriginExclusion({
+                    HasActiveExperimentContext: false,
+                    PromptRunType: 'ResultSelector',
+                }),
+            ).toBe('ParallelChildOrSelector');
+        });
+    });
+
+    describe('SanitizeExperimentErrorCode', () => {
+        it('sanitizes whitespace/special chars and bounds output to 100 characters', () => {
+            expect(SanitizeExperimentErrorCode(undefined)).toBe('EXECUTION_ERROR');
+            expect(SanitizeExperimentErrorCode(new TypeError('bad input'))).toBe('TypeError');
+            expect(SanitizeExperimentErrorCode('timeout error: upstream (504)!')).toBe('timeout_error:_upstream_504_');
+            expect(SanitizeExperimentErrorCode('x'.repeat(150)).length).toBe(100);
+        });
+    });
+});

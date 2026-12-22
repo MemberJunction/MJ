@@ -1,0 +1,301 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import {
+    BaseRemotableOperation,
+    RunView,
+    ServerOperationScopeManager,
+    StackServerOperationScopeTracker,
+    UserInfo,
+    type IMetadataProvider,
+    type RunViewParams,
+} from '@memberjunction/core';
+import { MJGlobal } from '@memberjunction/global';
+import {
+    LoadCanaryOperations,
+    TESTING_CONTROL_CANARY_KEY,
+    TESTING_CREATE_CANARY_DRAFT_KEY,
+    TestingControlCanaryOperation,
+    TestingCreateCanaryDraftOperation,
+    type CreateCanaryDraftInput,
+} from '../operations/CanaryOperations.js';
+import { KILL_SWITCH_ERROR_CODE } from '../experiments/AIExperimentInterceptor.js';
+
+const TARGET_ID = '11111111-1111-4111-8111-111111111111';
+const SUITE_RUN_ID = '22222222-2222-4222-8222-222222222222';
+const SPLIT_TEST_ID = '33333333-3333-4333-8333-333333333333';
+const CONTROL_ID = '44444444-4444-4444-8444-444444444444';
+const CHALLENGER_ID = '55555555-5555-4555-8555-555555555555';
+const MODEL_A_ID = '66666666-6666-4666-8666-666666666666';
+const MODEL_B_ID = '77777777-7777-4777-8777-777777777777';
+const USER_ID = '88888888-8888-4888-8888-888888888888';
+
+function makeUser(kind: 'owner' | 'admin' | 'regular' | 'magic-anon' | 'magic-scoped'): UserInfo {
+    const u = new UserInfo();
+    u.ID = USER_ID;
+    u.Email = 'operator@example.com';
+    if (kind === 'owner') {
+        u.Type = 'Owner';
+    } else {
+        u.Type = 'User';
+    }
+    if (kind === 'admin') {
+        Object.defineProperty(u, 'UserRoles', {
+            value: [{ Role: 'Agent Administrator' }],
+            configurable: true,
+        });
+    }
+    if (kind === 'magic-anon') {
+        u.IsMagicLinkAnonymous = true;
+    }
+    if (kind === 'magic-scoped') {
+        u.MagicLinkScope = { ResourceID: TARGET_ID };
+    }
+    return u;
+}
+
+describe('Testing.CreateCanaryDraft and Testing.ControlCanary', () => {
+    let runViewCalls: RunViewParams[] = [];
+    let authorityOpsSeen: Array<{ entity: string; op: string | undefined }> = [];
+
+    beforeEach(() => {
+        LoadCanaryOperations();
+        runViewCalls = [];
+        authorityOpsSeen = [];
+        ServerOperationScopeManager.Instance.SetTracker(new StackServerOperationScopeTracker());
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+        ServerOperationScopeManager.Instance.SetTracker(new StackServerOperationScopeTracker());
+    });
+
+    it('registers both operations on ClassFactory with DisallowMagicLinkScope=true', () => {
+        const createReg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseRemotableOperation, TESTING_CREATE_CANARY_DRAFT_KEY);
+        const controlReg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseRemotableOperation, TESTING_CONTROL_CANARY_KEY);
+        expect(createReg).toBeDefined();
+        expect(controlReg).toBeDefined();
+
+        const createOp = new TestingCreateCanaryDraftOperation();
+        const controlOp = new TestingControlCanaryOperation();
+        expect(createOp.DisallowMagicLinkScope).toBe(true);
+        expect(controlOp.DisallowMagicLinkScope).toBe(true);
+    });
+
+    it('fails closed in GetScopeResourceIds when target UUID is missing or invalid', () => {
+        const createOp = new TestingCreateCanaryDraftOperation();
+        const controlOp = new TestingControlCanaryOperation();
+
+        expect(createOp.GetScopeResourceIds({ TargetID: '' } as CreateCanaryDraftInput)).toEqual([]);
+        expect(createOp.GetScopeResourceIds({ TargetID: 'not-a-uuid' } as CreateCanaryDraftInput)).toEqual([]);
+        expect(createOp.GetScopeResourceIds({ TargetID: TARGET_ID } as CreateCanaryDraftInput)).toEqual([TARGET_ID]);
+
+        expect(controlOp.GetScopeResourceIds({ SplitTestID: '', Action: 'Kill' })).toEqual([]);
+        expect(controlOp.GetScopeResourceIds({ SplitTestID: 'bad', Action: 'Kill' })).toEqual([]);
+        expect(controlOp.GetScopeResourceIds({ SplitTestID: SPLIT_TEST_ID, Action: 'Kill' })).toEqual([SPLIT_TEST_ID]);
+    });
+
+    it('enforces explicit Authorize() denying unprivileged and magic-link users', async () => {
+        const createOp = new TestingCreateCanaryDraftOperation();
+        const controlOp = new TestingControlCanaryOperation();
+        const provider = { Authorizations: [] } as unknown as IMetadataProvider;
+        const draftInput: CreateCanaryDraftInput = {
+            Name: 'Prompt Canary',
+            Slug: 'prompt-canary',
+            TargetType: 'Prompt',
+            TargetID: TARGET_ID,
+            EligibilitySuiteRunID: SUITE_RUN_ID,
+            BaselineModelID: MODEL_A_ID,
+            ChallengerModelID: MODEL_B_ID,
+            ChallengerTrafficPct: 10,
+            SampleRatePct: 100,
+            StickinessScope: 'User',
+        };
+
+        for (const kind of ['regular', 'magic-anon', 'magic-scoped'] as const) {
+            const createRes = await createOp.ExecuteServer(draftInput, { provider, user: makeUser(kind) });
+            expect(createRes.Success).toBe(false);
+            expect(createRes.ResultCode).toBe('FORBIDDEN');
+
+            const controlRes = await controlOp.ExecuteServer(
+                { SplitTestID: SPLIT_TEST_ID, Action: 'Kill' },
+                { provider, user: makeUser(kind) },
+            );
+            expect(controlRes.Success).toBe(false);
+            expect(controlRes.ResultCode).toBe('FORBIDDEN');
+        }
+    });
+
+    it('creates a Draft canary inside RunWithAuthority after verifying a Completed eligibility suite run', async () => {
+        let variantCounter = 0;
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params: RunViewParams) => {
+            runViewCalls.push(params);
+            if (params.EntityName === 'MJ: Test Suite Runs') {
+                return { Success: true, Results: [{ ID: SUITE_RUN_ID, Status: 'Completed' }] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const provider = {
+            Authorizations: [],
+            RunView: vi.fn(async (params: RunViewParams, user?: UserInfo) => new RunView().RunView(params, user)),
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === 'MJ: Split Tests') {
+                    return {
+                        ID: SPLIT_TEST_ID,
+                        Slug: 'prompt-canary',
+                        Status: 'Draft',
+                        ConfigurationObject: null,
+                        Save: vi.fn(async () => {
+                            const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+                                [TESTING_CREATE_CANARY_DRAFT_KEY],
+                                'MJ: Split Tests',
+                                makeUser('owner'),
+                            );
+                            authorityOpsSeen.push({ entity: entityName, op: frame?.operationKey });
+                            return true;
+                        }),
+                    };
+                }
+                variantCounter += 1;
+                return {
+                    ID: variantCounter === 1 ? CONTROL_ID : CHALLENGER_ID,
+                    Save: vi.fn(async () => {
+                        const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+                            [TESTING_CREATE_CANARY_DRAFT_KEY],
+                            'MJ: Split Test Variants',
+                            makeUser('owner'),
+                        );
+                        authorityOpsSeen.push({ entity: entityName, op: frame?.operationKey });
+                        return true;
+                    }),
+                };
+            }),
+        } as unknown as IMetadataProvider;
+
+        const createOp = new TestingCreateCanaryDraftOperation();
+        const result = await createOp.ExecuteServer(
+            {
+                Name: 'Prompt Canary',
+                Slug: 'prompt-canary',
+                TargetType: 'Prompt',
+                TargetID: TARGET_ID,
+                EligibilitySuiteRunID: SUITE_RUN_ID,
+                BaselineModelID: MODEL_A_ID,
+                ChallengerModelID: MODEL_B_ID,
+                ChallengerTrafficPct: 20,
+                SampleRatePct: 100,
+                StickinessScope: 'User',
+            },
+            { provider, user: makeUser('owner') },
+        );
+
+        expect(result.Success).toBe(true);
+        expect(result.Output).toEqual({
+            SplitTestID: SPLIT_TEST_ID,
+            Slug: 'prompt-canary',
+            Status: 'Draft',
+            ControlVariantID: CONTROL_ID,
+            ChallengerVariantID: CHALLENGER_ID,
+        });
+        expect(runViewCalls[0]?.BypassCache).toBe(true);
+        expect(authorityOpsSeen).toEqual([
+            { entity: 'MJ: Split Tests', op: TESTING_CREATE_CANARY_DRAFT_KEY },
+            { entity: 'MJ: Split Test Variants', op: TESTING_CREATE_CANARY_DRAFT_KEY },
+            { entity: 'MJ: Split Test Variants', op: TESTING_CREATE_CANARY_DRAFT_KEY },
+        ]);
+    });
+
+    it('kills a Running canary using BypassCache: true and cancels open observations inside RunWithAuthority', async () => {
+        const aiConfigJSON = JSON.stringify({
+            schemaVersion: 1,
+            aiExperiment: {
+                targetType: 'Prompt',
+                targetId: TARGET_ID,
+                eligibilitySuiteRunId: SUITE_RUN_ID,
+                sampleRatePct: 100,
+                stickinessScope: 'User',
+                excludeSharedConversations: true,
+                authoritativeKillCheck: true,
+            },
+        });
+        const openObs = {
+            ID: '99999999-9999-4999-8999-999999999999',
+            Status: 'Exposed',
+            ErrorCode: null as string | null,
+            CompletedAt: null as Date | null,
+            Save: vi.fn(async () => {
+                const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+                    [TESTING_CONTROL_CANARY_KEY],
+                    'MJ: Split Test Run Observations',
+                    makeUser('admin'),
+                );
+                authorityOpsSeen.push({ entity: 'MJ: Split Test Run Observations', op: frame?.operationKey });
+                return true;
+            }),
+        };
+
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params: RunViewParams) => {
+            runViewCalls.push(params);
+            if (params.EntityName === 'MJ: Split Tests') {
+                return {
+                    Success: true,
+                    Results: [{ ID: SPLIT_TEST_ID, Status: 'Running', Configuration: aiConfigJSON }],
+                };
+            }
+            if (params.EntityName === 'MJ: Split Test Run Observations') {
+                return { Success: true, Results: [openObs] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const splitTestStub = {
+            ID: SPLIT_TEST_ID,
+            Status: 'Running',
+            Configuration: aiConfigJSON,
+            get ConfigurationObject() {
+                return JSON.parse(this.Configuration);
+            },
+            KillReason: null as string | null,
+            EndedAt: null as Date | null,
+            WinnerVariantID: null as string | null,
+            Load: vi.fn(async () => true),
+            Save: vi.fn(async () => {
+                const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+                    [TESTING_CONTROL_CANARY_KEY],
+                    'MJ: Split Tests',
+                    makeUser('admin'),
+                );
+                authorityOpsSeen.push({ entity: 'MJ: Split Tests', op: frame?.operationKey });
+                return true;
+            }),
+        };
+
+        const provider = {
+            Authorizations: [],
+            RunView: vi.fn(async (params: RunViewParams, user?: UserInfo) => new RunView().RunView(params, user)),
+            GetEntityObject: vi.fn(async () => splitTestStub),
+        } as unknown as IMetadataProvider;
+
+        const controlOp = new TestingControlCanaryOperation();
+        const result = await controlOp.ExecuteServer(
+            { SplitTestID: SPLIT_TEST_ID, Action: 'Kill', Reason: 'latency regression' },
+            { provider, user: makeUser('admin') },
+        );
+
+        expect(result.Success).toBe(true);
+        expect(result.Output).toEqual({
+            SplitTestID: SPLIT_TEST_ID,
+            PreviousStatus: 'Running',
+            Status: 'Killed',
+            CancelledObservationCount: 1,
+            WinnerVariantID: null,
+        });
+        expect(runViewCalls[0]?.BypassCache).toBe(true);
+        expect(splitTestStub.KillReason).toBe('latency regression');
+        expect(openObs.Status).toBe('Cancelled');
+        expect(openObs.ErrorCode).toBe(KILL_SWITCH_ERROR_CODE);
+        expect(authorityOpsSeen).toEqual([
+            { entity: 'MJ: Split Tests', op: TESTING_CONTROL_CANARY_KEY },
+            { entity: 'MJ: Split Test Run Observations', op: TESTING_CONTROL_CANARY_KEY },
+        ]);
+    });
+});

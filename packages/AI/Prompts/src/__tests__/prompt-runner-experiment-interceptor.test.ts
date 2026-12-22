@@ -1,0 +1,201 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type { UserInfo } from '@memberjunction/core';
+import {
+    AIExperimentContextManager,
+    AIExperimentInterceptorRegistry,
+    StackAIExperimentContextTracker,
+    type AIPromptParams,
+    type AIPromptRunResult,
+    type IAIExperimentInterceptor,
+    type MJAIPromptEntityExtended,
+} from '@memberjunction/ai-core-plus';
+
+vi.mock('@memberjunction/ai-engine-base', () => ({
+    AIEngineBase: {
+        get Instance() {
+            return {
+                EnsureLoaded: vi.fn(async () => undefined),
+            };
+        },
+    },
+}));
+
+import { AIPromptRunner } from '../AIPromptRunner';
+
+const PROMPT_ID = '11111111-1111-4111-8111-111111111111';
+const CHALLENGER_MODEL_ID = '22222222-2222-4222-8222-222222222222';
+const CHALLENGER_VENDOR_ID = '33333333-3333-4333-8333-333333333333';
+const SPLIT_TEST_ID = '44444444-4444-4444-8444-444444444444';
+const ASSIGNMENT_ID = '55555555-5555-4555-8555-555555555555';
+const VARIANT_ID = '66666666-6666-4666-8666-666666666666';
+const OBS_ID = '77777777-7777-4777-8777-777777777777';
+const USER = { ID: '88888888-8888-4888-8888-888888888888', Email: 'u@example.com' } as UserInfo;
+
+interface RunnerCoreSeam {
+    executePromptCore<T>(params: AIPromptParams, startTime: Date): Promise<AIPromptRunResult<T>>;
+}
+
+function makeParams(overrides: Partial<AIPromptParams> = {}): AIPromptParams {
+    return {
+        prompt: { ID: PROMPT_ID, Name: 'Test Prompt', Status: 'Active' } as MJAIPromptEntityExtended,
+        contextUser: USER,
+        ...overrides,
+    } as AIPromptParams;
+}
+
+describe('AIPromptRunner.ExecutePrompt experiment interceptor instrumentation', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        AIExperimentInterceptorRegistry.Instance.ClearInterceptor();
+        AIExperimentContextManager.Instance.SetTracker(new StackAIExperimentContextTracker());
+    });
+
+    afterEach(() => {
+        AIExperimentInterceptorRegistry.Instance.ClearInterceptor();
+        AIExperimentContextManager.Instance.SetTracker(new StackAIExperimentContextTracker());
+    });
+
+    it('preserves normal execution when no interceptor is registered', async () => {
+        const runner = new AIPromptRunner();
+        const coreSpy = vi.spyOn(runner as unknown as RunnerCoreSeam, 'executePromptCore').mockResolvedValue({
+            success: true,
+            executionTimeMS: 12,
+            chatResult: { success: true },
+            tokensUsed: 10,
+            combinedTokensUsed: 10,
+        } as AIPromptRunResult);
+
+        const res = await runner.ExecutePrompt(makeParams());
+        expect(res.success).toBe(true);
+        expect(coreSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('applies variant overrides, propagates context, confirms exposure, and completes observation on root prompt runs', async () => {
+        const runner = new AIPromptRunner();
+        let seenInsidePrompt: boolean = false;
+        const coreSpy = vi.spyOn(runner as unknown as RunnerCoreSeam, 'executePromptCore').mockImplementation(async (params) => {
+            const ctx = AIExperimentContextManager.Instance.GetContext();
+            seenInsidePrompt = ctx?.Enrolled === true && ctx.SplitTestId === SPLIT_TEST_ID;
+            return {
+                success: true,
+                executionTimeMS: 55,
+                cost: 0.008,
+                modelInfo: { modelId: params.override?.modelId ?? '', modelName: 'Model B', vendorId: params.override?.vendorId },
+                promptRun: { ID: '99999999-9999-4999-8999-999999999999' },
+                chatResult: { success: true },
+                tokensUsed: 100,
+                combinedTokensUsed: 100,
+            } as AIPromptRunResult;
+        });
+
+        const interceptor: IAIExperimentInterceptor = {
+            ResolveAndReserve: vi.fn(async () => ({
+                Matched: true,
+                Enrolled: true,
+                SplitTestId: SPLIT_TEST_ID,
+                SplitTestAssignmentId: ASSIGNMENT_ID,
+                SplitTestVariantId: VARIANT_ID,
+                ObservationId: OBS_ID,
+                IsControl: false,
+                Override: { ModelId: CHALLENGER_MODEL_ID, VendorId: CHALLENGER_VENDOR_ID },
+            })),
+            ConfirmExposure: vi.fn(async () => undefined),
+            CompleteObservation: vi.fn(async () => undefined),
+        };
+        AIExperimentInterceptorRegistry.Instance.SetInterceptor(interceptor);
+
+        const callerParams = makeParams();
+        const res = await runner.ExecutePrompt(callerParams);
+
+        expect(res.success).toBe(true);
+        expect(seenInsidePrompt).toBe(true);
+        expect(coreSpy.mock.calls[0][0].override).toEqual({
+            modelId: CHALLENGER_MODEL_ID,
+            vendorId: CHALLENGER_VENDOR_ID,
+        });
+        expect(callerParams.override).toBeUndefined();
+        expect(interceptor.ConfirmExposure).toHaveBeenCalledTimes(1);
+        expect(interceptor.CompleteObservation).toHaveBeenCalledWith(
+            expect.objectContaining({
+                SplitTestId: SPLIT_TEST_ID,
+                ObservationId: OBS_ID,
+                Outcome: 'Completed',
+                CostUSD: 0.008,
+                DurationMS: 55,
+                ResolvedModelId: CHALLENGER_MODEL_ID,
+                ResolvedVendorId: CHALLENGER_VENDOR_ID,
+            }),
+        );
+        expect(AIExperimentContextManager.Instance.GetContext()).toBeUndefined();
+    });
+
+    it('excludes child prompts inside an agent, parentPromptRunId, parallel children, and active experiment context', async () => {
+        const runner = new AIPromptRunner();
+        vi.spyOn(runner as unknown as RunnerCoreSeam, 'executePromptCore').mockResolvedValue({
+            success: true,
+            chatResult: { success: true },
+            tokensUsed: 0,
+            combinedTokensUsed: 0,
+        } as AIPromptRunResult);
+
+        const interceptor: IAIExperimentInterceptor = {
+            ResolveAndReserve: vi.fn(async () => ({ Matched: true, Enrolled: true })),
+            ConfirmExposure: vi.fn(async () => undefined),
+            CompleteObservation: vi.fn(async () => undefined),
+        };
+        AIExperimentInterceptorRegistry.Instance.SetInterceptor(interceptor);
+
+        await runner.ExecutePrompt(makeParams({ agentId: 'agent-1' }));
+        await runner.ExecutePrompt(makeParams({ parentPromptRunId: 'parent-1' }));
+        await runner.ExecutePrompt(makeParams({ RunType: 'ParallelChild' }));
+        await runner.ExecutePrompt(makeParams({ RunType: 'ResultSelector' }));
+        await AIExperimentContextManager.Instance.RunInContext(
+            {
+                EntryPoint: 'AgentRunner',
+                RootRunId: 'outer',
+                TargetType: 'Agent',
+                TargetId: PROMPT_ID,
+                Enrolled: true,
+            },
+            async () => {
+                await runner.ExecutePrompt(makeParams());
+            },
+        );
+        expect(interceptor.ResolveAndReserve).not.toHaveBeenCalled();
+    });
+
+    it('swallows interceptor errors without blocking prompt execution', async () => {
+        const runner = new AIPromptRunner();
+        vi.spyOn(runner as unknown as RunnerCoreSeam, 'executePromptCore').mockResolvedValue({
+            success: true,
+            executionTimeMS: 15,
+            chatResult: { success: true },
+            tokensUsed: 5,
+            combinedTokensUsed: 5,
+        } as AIPromptRunResult);
+
+        const interceptor: IAIExperimentInterceptor = {
+            ResolveAndReserve: vi.fn(async () => ({
+                Matched: true,
+                Enrolled: true,
+                SplitTestId: SPLIT_TEST_ID,
+                SplitTestAssignmentId: ASSIGNMENT_ID,
+                SplitTestVariantId: VARIANT_ID,
+                ObservationId: OBS_ID,
+                IsControl: true,
+            })),
+            ConfirmExposure: vi.fn(async () => {
+                throw new Error('exposure failed');
+            }),
+            CompleteObservation: vi.fn(async () => {
+                throw new Error('completion failed');
+            }),
+        };
+        AIExperimentInterceptorRegistry.Instance.SetInterceptor(interceptor);
+
+        const res = await runner.ExecutePrompt(makeParams());
+        expect(res.success).toBe(true);
+        expect(interceptor.ConfirmExposure).toHaveBeenCalledTimes(1);
+        expect(interceptor.CompleteObservation).toHaveBeenCalledTimes(1);
+    });
+});

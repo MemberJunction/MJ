@@ -2333,7 +2333,7 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (44 classes)
+// @memberjunction/server (46 classes)
 import {
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
@@ -2378,6 +2378,8 @@ import {
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
     SynthesizeArtifactFromSourcesServerOperation,
+    TestingControlCanaryOperation,
+    TestingCreateCanaryDraftOperation,
     WorkflowEnrollmentWorkHandler,
 } from '@memberjunction/server';
 
@@ -4271,6 +4273,8 @@ const CLASS_REGISTRATIONS_9: any[] = [
     RevokeGuestShareLinkServerOperation,
     SequencedRoleBucketBroadcastProvider,
     SynthesizeArtifactFromSourcesServerOperation,
+    TestingControlCanaryOperation,
+    TestingCreateCanaryDraftOperation,
     WorkflowEnrollmentWorkHandler,
     DiagnosticRetentionScheduledJobDriver,
     DiagnosticsBuildBundleServerOperation,
