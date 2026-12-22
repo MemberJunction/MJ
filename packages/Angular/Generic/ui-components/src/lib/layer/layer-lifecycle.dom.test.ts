@@ -132,7 +132,8 @@ describe('MJLayerComponent lifecycle', () => {
       expect(service.ActiveCount).toBe(0);
       expect(service.HasOpenModal).toBe(false);
       expect(document.querySelectorAll('.mj-layer-focus-guard')).toHaveLength(0);
-      expect(byId('trigger').getAttribute('aria-expanded')).toBe('false');
+      // The anchor is put back as it was before the layer opened: it declared no aria-expanded.
+      expect(byId('trigger').hasAttribute('aria-expanded')).toBe(false);
     });
 
     it('tells the component, which emits AfterClose once', async () => {
