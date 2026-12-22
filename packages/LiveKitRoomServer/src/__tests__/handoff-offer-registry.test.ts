@@ -220,5 +220,243 @@ describe('HandoffOfferRegistry', () => {
     expect(failures).toHaveLength(1);
     expect(failures[0].Reason).toBe(OFFER_UNAVAILABLE);
   });
+
+  it('prevents concurrent Close from overwriting an Accepted offer on a shared provider', async () => {
+    interface DbRow {
+      ID: string;
+      InteractionID: string;
+      TargetUserID: string;
+      Status: 'Pending' | 'Accepted' | 'Declined' | 'Expired' | 'Cancelled';
+      ExpiresAt: Date;
+      OfferedAt: Date;
+      RoomName: string;
+      Mode: 'Warm' | 'Blind';
+      RespondedAt?: Date;
+    }
+
+    const row: DbRow = {
+      ID: 'offer-close-race-1',
+      InteractionID: 'interaction-close-1',
+      TargetUserID: USER_A,
+      Status: 'Pending',
+      ExpiresAt: new Date(now + 60_000),
+      OfferedAt: new Date(now),
+      RoomName: 'call-close-race',
+      Mode: 'Warm',
+    };
+
+    let loadsSeen = 0;
+    let releaseLoads!: () => void;
+    const bothLoaded = new Promise<void>((r) => {
+      releaseLoads = r;
+    });
+
+    class MockOfferEntity {
+      public ID = '';
+      public InteractionID = '';
+      public TargetUserID = '';
+      public Status: DbRow['Status'] = 'Pending';
+      public ExpiresAt: Date = new Date();
+      public OfferedAt: Date = new Date();
+      public RoomName = '';
+      public Mode: 'Warm' | 'Blind' = 'Warm';
+      public OfferedByAgentID: string | null = null;
+      public OfferedByAgent = 'Agent';
+      public Summary = '';
+      public CallerLabel = '';
+      public RespondedAt?: Date;
+
+      async Load(id: string): Promise<boolean> {
+        if (id !== row.ID) return false;
+        this.ID = row.ID;
+        this.InteractionID = row.InteractionID;
+        this.TargetUserID = row.TargetUserID;
+        this.Status = row.Status;
+        this.ExpiresAt = row.ExpiresAt;
+        this.OfferedAt = row.OfferedAt;
+        this.RoomName = row.RoomName;
+        this.Mode = row.Mode;
+        this.RespondedAt = row.RespondedAt;
+        loadsSeen++;
+        // On a serialized shared provider, only 1 Load runs before its Save completes;
+        // on an unserialized provider, both Loads arrive concurrently and wait on each other.
+        if (loadsSeen === 1) {
+          await Promise.race([bothLoaded, new Promise<void>((r) => setTimeout(r, 25))]);
+        } else {
+          releaseLoads();
+        }
+        return true;
+      }
+
+      async Save(): Promise<boolean> {
+        // Yield slightly when saving Cancelled so Accepted commits first (reproducing TLA trace)
+        if (this.Status === 'Cancelled') {
+          await new Promise<void>((r) => setTimeout(r, 10));
+        }
+        row.Status = this.Status;
+        row.RespondedAt = this.RespondedAt;
+        return true;
+      }
+    }
+
+    const sharedProvider = {
+      GetEntityObject: async <T>(): Promise<T> => new MockOfferEntity() as T,
+    } as IMetadataProvider;
+    const testUser = { ID: USER_A, Name: 'User A', Email: 'usera@example.com' } as UserInfo;
+
+    const [resolveRes, closeRes] = await Promise.all([
+      registry.ResolveForUser(row.ID, USER_A, 'Accepted', testUser, sharedProvider),
+      registry.Close(row.ID, 'Cancelled', testUser, sharedProvider),
+    ]);
+
+    expect(resolveRes.Ok).toBe(true);
+    expect(closeRes).toBeUndefined();
+    expect(row.Status).toBe('Accepted');
+  });
+
+  it('prevents concurrent Close and Sweep on separate SQL providers from overwriting an Accepted offer', async () => {
+    interface DbRow {
+      ID: string;
+      InteractionID: string;
+      TargetUserID: string;
+      Status: 'Pending' | 'Accepted' | 'Declined' | 'Expired' | 'Cancelled';
+      ExpiresAt: Date;
+      OfferedAt: Date;
+      RoomName: string;
+      Mode: 'Warm' | 'Blind';
+      RespondedAt?: Date;
+    }
+
+    const row: DbRow = {
+      ID: 'offer-sql-race-1',
+      InteractionID: 'interaction-sql-1',
+      TargetUserID: USER_A,
+      Status: 'Pending',
+      ExpiresAt: new Date(now + 60_000),
+      OfferedAt: new Date(now),
+      RoomName: 'call-sql-race',
+      Mode: 'Warm',
+    };
+
+    let loadsSeen = 0;
+    let releaseLoads!: () => void;
+    const bothLoaded = new Promise<void>((r) => {
+      releaseLoads = r;
+    });
+
+    const createSqlProvider = (platform: 'postgresql' | 'sqlserver') => {
+      class MockSqlOfferEntity {
+        public ID = '';
+        public InteractionID = '';
+        public TargetUserID = '';
+        public Status: DbRow['Status'] = 'Pending';
+        public ExpiresAt: Date = new Date();
+        public OfferedAt: Date = new Date();
+        public RoomName = '';
+        public Mode: 'Warm' | 'Blind' = 'Warm';
+        public OfferedByAgentID: string | null = null;
+        public OfferedByAgent = 'Agent';
+        public Summary = '';
+        public CallerLabel = '';
+        public RespondedAt?: Date;
+
+        async Load(id: string): Promise<boolean> {
+          if (id !== row.ID) return false;
+          this.ID = row.ID;
+          this.InteractionID = row.InteractionID;
+          this.TargetUserID = row.TargetUserID;
+          this.Status = row.Status;
+          this.ExpiresAt = row.ExpiresAt;
+          this.OfferedAt = row.OfferedAt;
+          this.RoomName = row.RoomName;
+          this.Mode = row.Mode;
+          this.RespondedAt = row.RespondedAt;
+          loadsSeen++;
+          if (loadsSeen === 1) {
+            await bothLoaded;
+          } else {
+            releaseLoads();
+          }
+          return true;
+        }
+
+        async Save(): Promise<boolean> {
+          // Simulates unconditional entity.Save() by PK (no WHERE Status = 'Pending')
+          if (this.Status === 'Cancelled' || this.Status === 'Expired') {
+            await new Promise<void>((r) => setTimeout(r, 10));
+          }
+          row.Status = this.Status;
+          row.RespondedAt = this.RespondedAt;
+          return true;
+        }
+      }
+
+      return {
+        PlatformKey: platform,
+        ConfigData: { MJCoreSchemaName: '__mj' },
+        GetEntityObject: async <T>(): Promise<T> => new MockSqlOfferEntity() as T,
+        RunView: async () => {
+          const e = new MockSqlOfferEntity();
+          e.ID = row.ID;
+          e.InteractionID = row.InteractionID;
+          e.TargetUserID = row.TargetUserID;
+          e.Status = row.Status;
+          e.ExpiresAt = row.ExpiresAt;
+          e.OfferedAt = row.OfferedAt;
+          e.RoomName = row.RoomName;
+          e.Mode = row.Mode;
+          return { Success: true, Results: row.Status === 'Pending' ? [e] : [] };
+        },
+        ExecuteSQL: async (query: string, params: unknown[] = []) => {
+          const normalized = query.replace(/\s+/g, ' ').trim();
+          if (normalized.includes('UPDATE ') && normalized.includes('InteractionOffer')) {
+            const newStatus = String(params[0]) as DbRow['Status'];
+            const respondedAt = params[1] instanceof Date ? params[1] : new Date(String(params[1]));
+            const id = String(params[2]);
+            if (newStatus === 'Cancelled' || newStatus === 'Expired') {
+              await new Promise<void>((r) => setTimeout(r, 10));
+            }
+            if (id !== row.ID) return [];
+            if (normalized.includes("Status = 'Pending'") || normalized.includes('"Status" = \'Pending\'') || normalized.includes("[Status] = 'Pending'")) {
+              if (row.Status !== 'Pending') return [];
+            }
+            if (normalized.includes('TargetUserID') && params[3] && String(params[3]).toLowerCase() !== row.TargetUserID.toLowerCase()) {
+              return [];
+            }
+            if (normalized.includes('ExpiresAt') && normalized.includes('>')) {
+              if (row.ExpiresAt.getTime() <= respondedAt.getTime()) return [];
+            }
+            if (normalized.includes('ExpiresAt') && normalized.includes('<=')) {
+              if (row.ExpiresAt.getTime() > respondedAt.getTime()) return [];
+            }
+            row.Status = newStatus;
+            row.RespondedAt = respondedAt;
+            return [{ ID: row.ID }];
+          }
+          return [];
+        },
+      } as unknown as IMetadataProvider;
+    };
+
+    const provider1 = createSqlProvider('postgresql');
+    const provider2 = createSqlProvider('postgresql');
+    const testUser = { ID: USER_A, Name: 'User A', Email: 'usera@example.com' } as UserInfo;
+
+    const [resolveRes, closeRes] = await Promise.all([
+      registry.ResolveForUser(row.ID, USER_A, 'Accepted', testUser, provider1),
+      registry.Close(row.ID, 'Cancelled', testUser, provider2),
+    ]);
+
+    expect(resolveRes.Ok).toBe(true);
+    expect(closeRes).toBeUndefined();
+    expect(row.Status).toBe('Accepted');
+
+    // Now simulate Sweep/Get racing against an already-Accepted row when clock passes ExpiresAt
+    now += 120_000;
+    const provider3 = createSqlProvider('sqlserver');
+    const sweptCount = await registry.Sweep(testUser, provider3);
+    expect(sweptCount).toBe(0);
+    expect(row.Status).toBe('Accepted');
+  });
 });
 

@@ -39,8 +39,9 @@ const MAX_TRACKED_EGRESS_IDS = 50;
 /** Maximum SQL Server retries when two instances race on the initial INSERT into LiveKitRoomRegistry. */
 const MAX_SQLSERVER_CAS_RETRIES = 2;
 
-/** Maximum CAS retries when concurrent room state updates race on different egress IDs in TryMarkEgressProcessed. */
+/** Maximum CAS retries when concurrent room state updates race on RoomStateJSON. */
 const MAX_EGRESS_CAS_RETRIES = 3;
+const MAX_ROOM_STATE_CAS_RETRIES = 5;
 
 /** Core SQL schema fallback if the active provider does not declare ConfigData.MJCoreSchemaName. */
 const DEFAULT_CORE_SCHEMA = '__mj';
@@ -301,6 +302,26 @@ function appendEgressID(ids: string[] | undefined, egressID: string): string[] {
     return existing.slice(existing.length - MAX_TRACKED_EGRESS_IDS);
   }
   return existing;
+}
+
+function mergeRoomState(
+  currentState: LiveKitRoomStatePayload,
+  patch: Partial<LiveKitRoomStatePayload>,
+): LiveKitRoomStatePayload {
+  const merged: LiveKitRoomStatePayload = { ...currentState, ...patch };
+  if (currentState.E2EEEnabled === true && patch.E2EEEnabled !== false) {
+    merged.E2EEEnabled = true;
+  }
+  if (Array.isArray(currentState.ProcessedEgressIDs) || Array.isArray(patch.ProcessedEgressIDs)) {
+    let combined = Array.isArray(currentState.ProcessedEgressIDs) ? [...currentState.ProcessedEgressIDs] : [];
+    if (Array.isArray(patch.ProcessedEgressIDs)) {
+      for (const id of patch.ProcessedEgressIDs) {
+        combined = appendEgressID(combined, id);
+      }
+    }
+    merged.ProcessedEgressIDs = combined;
+  }
+  return merged;
 }
 
 function isUniqueConstraintErrorMessage(message: string): boolean {
@@ -567,32 +588,42 @@ export class DatabaseLiveKitRoomRegistryStore implements ILiveKitRoomRegistrySto
     }
 
     const schema = resolveSqlProviderSchema(sqlProvider);
-    const existing = await this.GetByRoomName(input.RoomName, contextUser, provider);
-    const mergedState = input.RoomStatePatch
-      ? JSON.stringify({ ...parseRoomState(existing?.RoomStateJSON ?? null), ...input.RoomStatePatch })
-      : (existing?.RoomStateJSON ?? null);
+    const patch = input.RoomStatePatch;
+    const hasPatch = patch != null && Object.keys(patch).length > 0;
 
-    if (isPostgreSQL(sqlProvider)) {
-      const rows = await sqlProvider.ExecuteSQL<RawRegistryRow>(
-        `INSERT INTO ${schema}."LiveKitRoomRegistry"
-           ("RoomName", "HostInstanceID", "OwnerUserID", "SessionBridgeCount", "RoomStateJSON", "UpdatedAt")
-         VALUES
-           ($1, $2, $3, 0, $4, NOW())
-         ON CONFLICT ("RoomName") DO UPDATE
-         SET "HostInstanceID" = COALESCE($2, ${schema}."LiveKitRoomRegistry"."HostInstanceID"),
-             "OwnerUserID" = COALESCE($3, ${schema}."LiveKitRoomRegistry"."OwnerUserID"),
-             "RoomStateJSON" = COALESCE($4, ${schema}."LiveKitRoomRegistry"."RoomStateJSON"),
-             "UpdatedAt" = NOW()
-         RETURNING "ID", "RoomName", "HostInstanceID", "OwnerUserID", "SessionBridgeCount", "SipClaimedBy", "SipClaimExpiresAt", "TurnStateJSON", "RoomStateJSON", "UpdatedAt"`,
-        [input.RoomName, input.HostInstanceID, input.OwnerUserID ?? null, mergedState],
-        { description: 'LiveKitRoomRegistry.UpsertRoomHost(pg)', ignoreLogging: true, isMutation: true },
-        contextUser,
-      );
-      return Array.isArray(rows) && rows.length > 0 ? normalizeRow(rows[0]) : null;
+    if (!hasPatch) {
+      if (isPostgreSQL(sqlProvider)) {
+        const rows = await sqlProvider.ExecuteSQL<RawRegistryRow>(
+          `INSERT INTO ${schema}."LiveKitRoomRegistry"
+             ("RoomName", "HostInstanceID", "OwnerUserID", "SessionBridgeCount", "UpdatedAt")
+           VALUES
+             ($1, $2, $3, 0, NOW())
+           ON CONFLICT ("RoomName") DO UPDATE
+           SET "HostInstanceID" = COALESCE($2, ${schema}."LiveKitRoomRegistry"."HostInstanceID"),
+               "OwnerUserID" = COALESCE($3, ${schema}."LiveKitRoomRegistry"."OwnerUserID"),
+               "UpdatedAt" = NOW()
+           RETURNING "ID", "RoomName", "HostInstanceID", "OwnerUserID", "SessionBridgeCount", "SipClaimedBy", "SipClaimExpiresAt", "TurnStateJSON", "RoomStateJSON", "UpdatedAt"`,
+          [input.RoomName, input.HostInstanceID, input.OwnerUserID ?? null],
+          { description: 'LiveKitRoomRegistry.UpsertRoomHost(pg)', ignoreLogging: true, isMutation: true },
+          contextUser,
+        );
+        return Array.isArray(rows) && rows.length > 0 ? normalizeRow(rows[0]) : null;
+      }
+
+      return this.sqlServerUpsertHostWithoutState(sqlProvider, schema, input, contextUser);
     }
 
-    const updated = await this.sqlServerUpsertHost(sqlProvider, schema, input, mergedState, contextUser);
-    return updated;
+    return this.upsertRoomStateWithCas(
+      sqlProvider,
+      schema,
+      input.RoomName,
+      input.HostInstanceID,
+      input.OwnerUserID ?? null,
+      (currentState) => mergeRoomState(currentState, patch),
+      patch.E2EEEnabled !== false,
+      contextUser,
+      provider,
+    );
   }
 
   public async AdjustSessionBridgeCount(
@@ -854,20 +885,24 @@ export class DatabaseLiveKitRoomRegistryStore implements ILiveKitRoomRegistrySto
     contextUser?: UserInfo,
     provider?: IMetadataProvider,
   ): Promise<LiveKitRoomRegistryRecord | null> {
-    const existing = await this.GetByRoomName(input.RoomName, contextUser, provider);
-    const currentState = parseRoomState(existing?.RoomStateJSON ?? null);
-    const nextState: LiveKitRoomStatePayload = {
-      ...currentState,
-      LastEgress: input.Outcome,
-      ProcessedEgressIDs: appendEgressID(currentState.ProcessedEgressIDs, input.Outcome.EgressID),
-    };
-    return this.UpsertRoomHost(
-      {
-        RoomName: input.RoomName,
-        HostInstanceID: existing?.HostInstanceID ?? null,
-        OwnerUserID: existing?.OwnerUserID ?? null,
-        RoomStatePatch: nextState,
-      },
+    const sqlProvider = resolveSqlProvider(provider);
+    if (!sqlProvider?.ExecuteSQL) {
+      return this.offlineFallback.RecordEgressOutcome(input);
+    }
+
+    const schema = resolveSqlProviderSchema(sqlProvider);
+    return this.upsertRoomStateWithCas(
+      sqlProvider,
+      schema,
+      input.RoomName,
+      null,
+      null,
+      (currentState) => ({
+        ...currentState,
+        LastEgress: input.Outcome,
+        ProcessedEgressIDs: appendEgressID(currentState.ProcessedEgressIDs, input.Outcome.EgressID),
+      }),
+      true,
       contextUser,
       provider,
     );
@@ -923,11 +958,10 @@ export class DatabaseLiveKitRoomRegistryStore implements ILiveKitRoomRegistrySto
     return Array.isArray(rows) && rows.length > 0 ? normalizeRow(rows[0]) : null;
   }
 
-  private async sqlServerUpsertHost(
+  private async sqlServerUpsertHostWithoutState(
     provider: LiveKitSqlCapableProvider,
     schema: string,
     input: UpsertRoomHostInput,
-    mergedState: string | null,
     contextUser?: UserInfo,
   ): Promise<LiveKitRoomRegistryRecord | null> {
     const updateRows = await provider.ExecuteSQL<RawRegistryRow>(
@@ -935,12 +969,11 @@ export class DatabaseLiveKitRoomRegistryStore implements ILiveKitRoomRegistrySto
        UPDATE [${schema}].[LiveKitRoomRegistry]
        SET [HostInstanceID] = COALESCE(?, [HostInstanceID]),
            [OwnerUserID] = COALESCE(?, [OwnerUserID]),
-           [RoomStateJSON] = COALESCE(?, [RoomStateJSON]),
            [UpdatedAt] = GETUTCDATE()
        OUTPUT INSERTED.[ID], INSERTED.[RoomName], INSERTED.[HostInstanceID], INSERTED.[OwnerUserID], INSERTED.[SessionBridgeCount], INSERTED.[SipClaimedBy], INSERTED.[SipClaimExpiresAt], INSERTED.[TurnStateJSON], INSERTED.[RoomStateJSON], INSERTED.[UpdatedAt] INTO @Out
        WHERE [RoomName] = ?;
        SELECT * FROM @Out;`,
-      [input.HostInstanceID, input.OwnerUserID ?? null, mergedState, input.RoomName],
+      [input.HostInstanceID, input.OwnerUserID ?? null, input.RoomName],
       { description: 'LiveKitRoomRegistry.UpsertRoomHost(mssql-update)', ignoreLogging: true, isMutation: true },
       contextUser,
     );
@@ -952,11 +985,11 @@ export class DatabaseLiveKitRoomRegistryStore implements ILiveKitRoomRegistrySto
       const insertRows = await provider.ExecuteSQL<RawRegistryRow>(
         `DECLARE @Out TABLE ([ID] UNIQUEIDENTIFIER, [RoomName] NVARCHAR(255), [HostInstanceID] NVARCHAR(255), [OwnerUserID] UNIQUEIDENTIFIER, [SessionBridgeCount] INT, [SipClaimedBy] NVARCHAR(255), [SipClaimExpiresAt] DATETIMEOFFSET, [TurnStateJSON] NVARCHAR(MAX), [RoomStateJSON] NVARCHAR(MAX), [UpdatedAt] DATETIMEOFFSET);
          INSERT INTO [${schema}].[LiveKitRoomRegistry]
-           ([RoomName], [HostInstanceID], [OwnerUserID], [SessionBridgeCount], [RoomStateJSON], [UpdatedAt])
+           ([RoomName], [HostInstanceID], [OwnerUserID], [SessionBridgeCount], [UpdatedAt])
          OUTPUT INSERTED.[ID], INSERTED.[RoomName], INSERTED.[HostInstanceID], INSERTED.[OwnerUserID], INSERTED.[SessionBridgeCount], INSERTED.[SipClaimedBy], INSERTED.[SipClaimExpiresAt], INSERTED.[TurnStateJSON], INSERTED.[RoomStateJSON], INSERTED.[UpdatedAt] INTO @Out
-         VALUES (?, ?, ?, 0, ?, GETUTCDATE());
+         VALUES (?, ?, ?, 0, GETUTCDATE());
          SELECT * FROM @Out;`,
-        [input.RoomName, input.HostInstanceID, input.OwnerUserID ?? null, mergedState],
+        [input.RoomName, input.HostInstanceID, input.OwnerUserID ?? null],
         { description: 'LiveKitRoomRegistry.UpsertRoomHost(mssql-insert)', ignoreLogging: true, isMutation: true },
         contextUser,
       );
@@ -964,10 +997,133 @@ export class DatabaseLiveKitRoomRegistryStore implements ILiveKitRoomRegistrySto
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (isUniqueConstraintErrorMessage(msg)) {
-        return this.sqlServerUpsertHost(provider, schema, input, mergedState, contextUser);
+        return this.sqlServerUpsertHostWithoutState(provider, schema, input, contextUser);
       }
       throw err;
     }
+  }
+
+  /** Updates `RoomStateJSON` using optimistic compare-and-set with optional SQL-level sticky `E2EEEnabled`. */
+  private async upsertRoomStateWithCas(
+    sqlProvider: LiveKitSqlCapableProvider,
+    schema: string,
+    roomName: string,
+    hostInstanceID: string | null,
+    ownerUserID: string | null,
+    transformState: (current: LiveKitRoomStatePayload) => LiveKitRoomStatePayload,
+    stickyE2EE: boolean,
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider,
+  ): Promise<LiveKitRoomRegistryRecord | null> {
+    for (let attempt = 0; attempt <= MAX_ROOM_STATE_CAS_RETRIES; attempt++) {
+      const existing = await this.GetByRoomName(roomName, contextUser, provider);
+      const currentState = parseRoomState(existing?.RoomStateJSON ?? null);
+      const nextState = transformState(currentState);
+      const nextJson = JSON.stringify(nextState);
+      const expectedPrevJson = existing?.RoomStateJSON ?? null;
+
+      if (isPostgreSQL(sqlProvider)) {
+        if (!existing) {
+          try {
+            const insertRows = await sqlProvider.ExecuteSQL<RawRegistryRow>(
+              `INSERT INTO ${schema}."LiveKitRoomRegistry"
+                 ("RoomName", "HostInstanceID", "OwnerUserID", "SessionBridgeCount", "RoomStateJSON", "UpdatedAt")
+               VALUES
+                 ($1, $2, $3, 0, $4, NOW())
+               RETURNING "ID", "RoomName", "HostInstanceID", "OwnerUserID", "SessionBridgeCount", "SipClaimedBy", "SipClaimExpiresAt", "TurnStateJSON", "RoomStateJSON", "UpdatedAt"`,
+              [roomName, hostInstanceID, ownerUserID, nextJson],
+              { description: 'LiveKitRoomRegistry.UpsertRoomState(pg-insert)', ignoreLogging: true, isMutation: true },
+              contextUser,
+            );
+            if (Array.isArray(insertRows) && insertRows.length > 0) {
+              return normalizeRow(insertRows[0]);
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (isUniqueConstraintErrorMessage(msg)) {
+              continue;
+            }
+            throw err;
+          }
+          continue;
+        }
+
+        const roomStateExpr = stickyE2EE
+          ? `CASE WHEN "RoomStateJSON" IS NOT NULL AND ("RoomStateJSON"::jsonb ->> 'E2EEEnabled') = 'true' THEN (($4::jsonb) || '{"E2EEEnabled":true}'::jsonb)::text ELSE $4 END`
+          : '$4';
+        const rows = await sqlProvider.ExecuteSQL<RawRegistryRow>(
+          `UPDATE ${schema}."LiveKitRoomRegistry"
+           SET "HostInstanceID" = COALESCE($2, "HostInstanceID"),
+               "OwnerUserID" = COALESCE($3, "OwnerUserID"),
+               "RoomStateJSON" = ${roomStateExpr},
+               "UpdatedAt" = NOW()
+           WHERE "RoomName" = $1 AND "RoomStateJSON" IS NOT DISTINCT FROM $5
+           RETURNING "ID", "RoomName", "HostInstanceID", "OwnerUserID", "SessionBridgeCount", "SipClaimedBy", "SipClaimExpiresAt", "TurnStateJSON", "RoomStateJSON", "UpdatedAt"`,
+          [roomName, hostInstanceID, ownerUserID, nextJson, expectedPrevJson],
+          { description: 'LiveKitRoomRegistry.UpsertRoomState(pg-cas)', ignoreLogging: true, isMutation: true },
+          contextUser,
+        );
+        if (Array.isArray(rows) && rows.length > 0) {
+          return normalizeRow(rows[0]);
+        }
+        continue;
+      }
+
+      if (!existing) {
+        try {
+          const insertRows = await sqlProvider.ExecuteSQL<RawRegistryRow>(
+            `DECLARE @Out TABLE ([ID] UNIQUEIDENTIFIER, [RoomName] NVARCHAR(255), [HostInstanceID] NVARCHAR(255), [OwnerUserID] UNIQUEIDENTIFIER, [SessionBridgeCount] INT, [SipClaimedBy] NVARCHAR(255), [SipClaimExpiresAt] DATETIMEOFFSET, [TurnStateJSON] NVARCHAR(MAX), [RoomStateJSON] NVARCHAR(MAX), [UpdatedAt] DATETIMEOFFSET);
+             INSERT INTO [${schema}].[LiveKitRoomRegistry]
+               ([RoomName], [HostInstanceID], [OwnerUserID], [SessionBridgeCount], [RoomStateJSON], [UpdatedAt])
+             OUTPUT INSERTED.[ID], INSERTED.[RoomName], INSERTED.[HostInstanceID], INSERTED.[OwnerUserID], INSERTED.[SessionBridgeCount], INSERTED.[SipClaimedBy], INSERTED.[SipClaimExpiresAt], INSERTED.[TurnStateJSON], INSERTED.[RoomStateJSON], INSERTED.[UpdatedAt] INTO @Out
+             VALUES (?, ?, ?, 0, ?, GETUTCDATE());
+             SELECT * FROM @Out;`,
+            [roomName, hostInstanceID, ownerUserID, nextJson],
+            { description: 'LiveKitRoomRegistry.UpsertRoomState(mssql-insert)', ignoreLogging: true, isMutation: true },
+            contextUser,
+          );
+          if (Array.isArray(insertRows) && insertRows.length > 0) {
+            return normalizeRow(insertRows[0]);
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (isUniqueConstraintErrorMessage(msg)) {
+            continue;
+          }
+          throw err;
+        }
+        continue;
+      }
+
+      const wherePrev = expectedPrevJson === null ? '[RoomStateJSON] IS NULL' : '[RoomStateJSON] = ?';
+      const roomStateExpr = stickyE2EE
+        ? `CASE WHEN ISJSON([RoomStateJSON]) = 1 AND JSON_VALUE([RoomStateJSON], '$.E2EEEnabled') = 'true' THEN JSON_MODIFY(?, '$.E2EEEnabled', CAST(1 AS BIT)) ELSE ? END`
+        : '?';
+      const baseParams: LiveKitSqlParam[] = stickyE2EE
+        ? [hostInstanceID, ownerUserID, nextJson, nextJson, roomName]
+        : [hostInstanceID, ownerUserID, nextJson, roomName];
+      const params: LiveKitSqlParam[] = expectedPrevJson === null ? baseParams : [...baseParams, expectedPrevJson];
+
+      const updateRows = await sqlProvider.ExecuteSQL<RawRegistryRow>(
+        `DECLARE @Out TABLE ([ID] UNIQUEIDENTIFIER, [RoomName] NVARCHAR(255), [HostInstanceID] NVARCHAR(255), [OwnerUserID] UNIQUEIDENTIFIER, [SessionBridgeCount] INT, [SipClaimedBy] NVARCHAR(255), [SipClaimExpiresAt] DATETIMEOFFSET, [TurnStateJSON] NVARCHAR(MAX), [RoomStateJSON] NVARCHAR(MAX), [UpdatedAt] DATETIMEOFFSET);
+         UPDATE [${schema}].[LiveKitRoomRegistry]
+         SET [HostInstanceID] = COALESCE(?, [HostInstanceID]),
+             [OwnerUserID] = COALESCE(?, [OwnerUserID]),
+             [RoomStateJSON] = ${roomStateExpr},
+             [UpdatedAt] = GETUTCDATE()
+         OUTPUT INSERTED.[ID], INSERTED.[RoomName], INSERTED.[HostInstanceID], INSERTED.[OwnerUserID], INSERTED.[SessionBridgeCount], INSERTED.[SipClaimedBy], INSERTED.[SipClaimExpiresAt], INSERTED.[TurnStateJSON], INSERTED.[RoomStateJSON], INSERTED.[UpdatedAt] INTO @Out
+         WHERE [RoomName] = ? AND ${wherePrev};
+         SELECT * FROM @Out;`,
+        params,
+        { description: 'LiveKitRoomRegistry.UpsertRoomState(mssql-cas)', ignoreLogging: true, isMutation: true },
+        contextUser,
+      );
+      if (Array.isArray(updateRows) && updateRows.length > 0) {
+        return normalizeRow(updateRows[0]);
+      }
+    }
+
+    return null;
   }
 }
 
@@ -1067,7 +1223,7 @@ export class InMemoryLiveKitRoomRegistryStore implements ILiveKitRoomRegistrySto
     const now = new Date();
     const existing = this.records.get(input.RoomName);
     const mergedState = input.RoomStatePatch
-      ? JSON.stringify({ ...parseRoomState(existing?.RoomStateJSON ?? null), ...input.RoomStatePatch })
+      ? JSON.stringify(mergeRoomState(parseRoomState(existing?.RoomStateJSON ?? null), input.RoomStatePatch))
       : (existing?.RoomStateJSON ?? null);
     const next: LiveKitRoomRegistryRecord = existing
       ? {
@@ -1393,12 +1549,11 @@ export class LiveKitRoomRegistryService extends BaseSingleton<LiveKitRoomRegistr
     if (!roomName?.trim()) {
       return null;
     }
-    const existing = await this.store.GetByRoomName(roomName, contextUser, provider);
     return this.store.UpsertRoomHost(
       {
         RoomName: roomName,
-        HostInstanceID: existing?.HostInstanceID ?? null,
-        OwnerUserID: existing?.OwnerUserID ?? null,
+        HostInstanceID: null,
+        OwnerUserID: null,
         RoomStatePatch: { E2EEEnabled: enabled },
       },
       contextUser,

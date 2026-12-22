@@ -21,6 +21,29 @@ const TRANSCRIPTION_RUN_ENTITY_NAME = 'MJ: Transcription Runs' as const;
 const TRANSCRIPT_SEGMENT_ENTITY_NAME = 'MJ: Transcript Segments' as const;
 /** Matches SQL column `Transcript.Title nvarchar(255)`. */
 const MAX_PERSISTED_TITLE_LENGTH = 255;
+const SAFE_SCHEMA_IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+type SqlCapableTranscriptProvider = IMetadataProvider & {
+    PlatformKey?: string;
+    ExecuteSQL<T = Record<string, unknown>>(
+        query: string,
+        parameters?: unknown[],
+        options?: { description?: string; ignoreLogging?: boolean; isMutation?: boolean },
+        contextUser?: UserInfo
+    ): Promise<T[]>;
+};
+
+function asSqlCapableProvider(provider: IMetadataProvider | undefined): SqlCapableTranscriptProvider | undefined {
+    const candidate = (provider ?? Metadata.Provider) as Partial<SqlCapableTranscriptProvider> | undefined;
+    return candidate && typeof candidate.ExecuteSQL === 'function'
+        ? (candidate as SqlCapableTranscriptProvider)
+        : undefined;
+}
+
+function resolveCoreSchema(provider: SqlCapableTranscriptProvider): string {
+    const configured = provider.ConfigData?.MJCoreSchemaName?.trim();
+    return configured && SAFE_SCHEMA_IDENTIFIER_RE.test(configured) ? configured : '__mj';
+}
 
 /**
  * Thrown fail-closed when transcript retrieval or persistence authorization checks fail
@@ -115,10 +138,32 @@ function truncateTitle(value: string | null | undefined, fallback: string): stri
  * a caller-scoped `RunView` before ever returning another owner's existing transcript row.
  */
 export class DefaultTranscriptPersistenceStore implements ITranscriptPersistenceStore {
+    private static readonly transcriptClaimQueues = new Map<string, Promise<void>>();
     private readonly metadataProvider?: IMetadataProvider;
 
     constructor(metadataProvider?: IMetadataProvider) {
         this.metadataProvider = metadataProvider;
+    }
+
+    /** Serializes in-process claim and failure transitions for the same transcript ID. */
+    private async withTranscriptClaimLock<T>(transcriptId: string, fn: () => Promise<T>): Promise<T> {
+        const key = transcriptId.trim().toLowerCase();
+        const previous = DefaultTranscriptPersistenceStore.transcriptClaimQueues.get(key) ?? Promise.resolve();
+        let release!: () => void;
+        const next = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const tail = previous.then(() => next);
+        DefaultTranscriptPersistenceStore.transcriptClaimQueues.set(key, tail);
+        await previous;
+        try {
+            return await fn();
+        } finally {
+            release();
+            if (DefaultTranscriptPersistenceStore.transcriptClaimQueues.get(key) === tail) {
+                DefaultTranscriptPersistenceStore.transcriptClaimQueues.delete(key);
+            }
+        }
     }
 
     public async FindExistingByExternalKey(
@@ -269,18 +314,10 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
 
         let nextRunNumber = 1;
         if (input.ExistingFailedTranscriptID?.trim()) {
-            const loaded = await transcript.Load(input.ExistingFailedTranscriptID.trim());
-            if (!loaded) {
-                throw new Error(
-                    `Failed to load existing MJ: Transcripts '${input.ExistingFailedTranscriptID}' for retry.`
-                );
-            }
-            if (!UUIDsEqual(transcript.OwnerUserID, input.OwnerUserID) || transcript.Status !== 'Failed') {
-                throw new Error(
-                    `Refusing to resume MJ: Transcripts '${transcript.ID}': record is not a Failed transcript owned by the caller.`
-                );
-            }
-            // Compute MAX(RunNumber) + 1 so failed prior runs remain intact non-destructively.
+            const existingId = input.ExistingFailedTranscriptID.trim();
+            await this.claimFailedTranscriptForProcessing(transcript, existingId, input, systemUser);
+
+            // Compute MAX(RunNumber) + 1 only after winning the atomic Failed -> Processing claim.
             const rv = this.createRunView();
             const priorRuns = await rv.RunView<MJTranscriptionRunEntity>(
                 {
@@ -294,12 +331,6 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
             );
             const highestRun = priorRuns.Success && priorRuns.Results.length > 0 ? priorRuns.Results[0].RunNumber : 0;
             nextRunNumber = Math.max(1, highestRun + 1);
-
-            transcript.Title = truncateTitle(input.Title, transcript.Title || 'Meeting Transcript');
-            transcript.LanguageCode = input.LanguageCode ?? transcript.LanguageCode;
-            transcript.Status = 'Processing';
-            transcript.DurationMs = input.DurationMs;
-            transcript.MetadataJSON = JSON.stringify(input.Metadata);
         } else {
             transcript.NewRecord();
             transcript.Title = truncateTitle(input.Title, 'Meeting Transcript');
@@ -319,13 +350,13 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
             transcript.SegmentCount = 0;
             transcript.WordCount = 0;
             transcript.MetadataJSON = JSON.stringify(input.Metadata);
-        }
 
-        const savedTranscript = await transcript.Save();
-        if (!savedTranscript) {
-            throw new Error(
-                `Failed to save MJ: Transcripts record: ${transcript.LatestResult?.Message ?? 'Unknown error'}`
-            );
+            const savedTranscript = await transcript.Save();
+            if (!savedTranscript) {
+                throw new Error(
+                    `Failed to save MJ: Transcripts record: ${transcript.LatestResult?.Message ?? 'Unknown error'}`
+                );
+            }
         }
 
         const run = await md.GetEntityObject<MJTranscriptionRunEntity>(
@@ -347,7 +378,7 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
 
         const savedRun = await run.Save();
         if (!savedRun) {
-            await this.markTranscriptFailed(transcript);
+            await this.markTranscriptFailed(transcript, systemUser);
             throw new Error(
                 `Failed to create MJ: Transcription Runs record: ${run.LatestResult?.Message ?? 'Unknown error'}`
             );
@@ -417,7 +448,7 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
             run.CompletedAt = new Date();
             run.ErrorMessage = msg.slice(0, 2000);
             await run.Save().catch((e) => LogError(`Failed to update TranscriptionRun error status: ${e}`));
-            await this.markTranscriptFailed(transcript);
+            await this.markTranscriptFailed(transcript, systemUser);
             throw error;
         }
     }
@@ -526,10 +557,136 @@ export class DefaultTranscriptPersistenceStore implements ITranscriptPersistence
         }
     }
 
-    private async markTranscriptFailed(transcript: MJTranscriptEntity): Promise<void> {
+    /** Atomically transitions an owner-owned `Failed` transcript to `Processing`. */
+    private async claimFailedTranscriptForProcessing(
+        transcript: MJTranscriptEntity,
+        existingId: string,
+        input: PersistTranscriptInput,
+        systemUser: UserInfo
+    ): Promise<void> {
+        await this.withTranscriptClaimLock(existingId, async () => {
+            const loaded = await transcript.Load(existingId);
+            if (!loaded) {
+                throw new Error(
+                    `Failed to load existing MJ: Transcripts '${existingId}' for retry.`
+                );
+            }
+            if (!UUIDsEqual(transcript.OwnerUserID, input.OwnerUserID) || transcript.Status !== 'Failed') {
+                throw new Error(
+                    `Refusing to resume MJ: Transcripts '${transcript.ID}': record is not a Failed transcript owned by the caller.`
+                );
+            }
+
+            const nextTitle = truncateTitle(input.Title, transcript.Title || 'Meeting Transcript');
+            const nextLanguageCode = input.LanguageCode ?? transcript.LanguageCode;
+            const nextMetadataJson = JSON.stringify(input.Metadata);
+
+            const sqlProvider = asSqlCapableProvider(this.metadataProvider);
+            if (sqlProvider) {
+                const schema = resolveCoreSchema(sqlProvider);
+                const rows = sqlProvider.PlatformKey === 'postgresql'
+                    ? await sqlProvider.ExecuteSQL<{ ID?: string }>(
+                        `UPDATE ${schema}."Transcript"
+                         SET "Title" = $1,
+                             "LanguageCode" = $2,
+                             "Status" = 'Processing',
+                             "DurationMs" = $3,
+                             "MetadataJSON" = $4
+                         WHERE "ID" = $5
+                           AND "OwnerUserID" = $6
+                           AND "Status" = 'Failed'
+                         RETURNING "ID"`,
+                        [nextTitle, nextLanguageCode, input.DurationMs, nextMetadataJson, existingId, input.OwnerUserID],
+                        { description: 'TranscriptPersistenceStore.ClaimFailed(pg)', ignoreLogging: true, isMutation: true },
+                        systemUser
+                    )
+                    : await sqlProvider.ExecuteSQL<{ ID?: string }>(
+                        `DECLARE @Out TABLE ([ID] UNIQUEIDENTIFIER);
+                         UPDATE [${schema}].[Transcript]
+                         SET [Title] = ?,
+                             [LanguageCode] = ?,
+                             [Status] = 'Processing',
+                             [DurationMs] = ?,
+                             [MetadataJSON] = ?
+                         OUTPUT INSERTED.[ID] INTO @Out
+                         WHERE [ID] = ?
+                           AND [OwnerUserID] = ?
+                           AND [Status] = 'Failed';
+                         SELECT [ID] FROM @Out;`,
+                        [nextTitle, nextLanguageCode, input.DurationMs, nextMetadataJson, existingId, input.OwnerUserID],
+                        { description: 'TranscriptPersistenceStore.ClaimFailed(mssql)', ignoreLogging: true, isMutation: true },
+                        systemUser
+                    );
+
+                if (!Array.isArray(rows) || rows.length === 0) {
+                    throw new Error(
+                        `Refusing to resume MJ: Transcripts '${existingId}': record is no longer a Failed transcript owned by the caller.`
+                    );
+                }
+
+                await transcript.Load(existingId);
+                return;
+            }
+
+            transcript.Title = nextTitle;
+            transcript.LanguageCode = nextLanguageCode;
+            transcript.Status = 'Processing';
+            transcript.DurationMs = input.DurationMs;
+            transcript.MetadataJSON = nextMetadataJson;
+            const saved = await transcript.Save();
+            if (!saved) {
+                throw new Error(
+                    `Failed to save MJ: Transcripts record: ${transcript.LatestResult?.Message ?? 'Unknown error'}`
+                );
+            }
+        });
+    }
+
+    private async markTranscriptFailed(transcript: MJTranscriptEntity, systemUser: UserInfo): Promise<void> {
         try {
-            transcript.Status = 'Failed';
-            await transcript.Save();
+            const sqlProvider = asSqlCapableProvider(this.metadataProvider);
+            if (sqlProvider) {
+                const schema = resolveCoreSchema(sqlProvider);
+                if (sqlProvider.PlatformKey === 'postgresql') {
+                    await sqlProvider.ExecuteSQL<{ ID?: string }>(
+                        `UPDATE ${schema}."Transcript"
+                         SET "Status" = 'Failed'
+                         WHERE "ID" = $1
+                           AND "Status" = 'Processing'
+                           AND "ActiveTranscriptionRunID" IS NULL
+                         RETURNING "ID"`,
+                        [transcript.ID],
+                        { description: 'TranscriptPersistenceStore.MarkFailed(pg)', ignoreLogging: true, isMutation: true },
+                        systemUser
+                    );
+                } else {
+                    await sqlProvider.ExecuteSQL<{ ID?: string }>(
+                        `DECLARE @Out TABLE ([ID] UNIQUEIDENTIFIER);
+                         UPDATE [${schema}].[Transcript]
+                         SET [Status] = 'Failed'
+                         OUTPUT INSERTED.[ID] INTO @Out
+                         WHERE [ID] = ?
+                           AND [Status] = 'Processing'
+                           AND [ActiveTranscriptionRunID] IS NULL;
+                         SELECT [ID] FROM @Out;`,
+                        [transcript.ID],
+                        { description: 'TranscriptPersistenceStore.MarkFailed(mssql)', ignoreLogging: true, isMutation: true },
+                        systemUser
+                    );
+                }
+                return;
+            }
+
+            await this.withTranscriptClaimLock(transcript.ID, async () => {
+                const md = this.metadataProvider ?? new Metadata();
+                const fresh = await md.GetEntityObject<MJTranscriptEntity>(TRANSCRIPT_ENTITY_NAME, systemUser);
+                const loaded = await fresh.Load(transcript.ID);
+                if (!loaded || fresh.Status !== 'Processing' || fresh.ActiveTranscriptionRunID) {
+                    return;
+                }
+                fresh.Status = 'Failed';
+                await fresh.Save();
+            });
         } catch (error) {
             LogError(`Failed to mark MJ: Transcripts '${transcript.ID}' as Failed: ${error}`);
         }

@@ -112,6 +112,41 @@ type TransactionCapableProvider = {
     BeginEntityTransaction?(): Promise<EntityTransactionScope>;
 };
 
+type SqlCapableOfferProvider = IMetadataProvider & {
+    PlatformKey?: string;
+    ExecuteSQL<T = Record<string, unknown>>(
+        query: string,
+        parameters?: unknown[],
+        options?: { description?: string; ignoreLogging?: boolean; isMutation?: boolean },
+        contextUser?: UserInfo
+    ): Promise<T[]>;
+};
+
+const SAFE_OFFER_SCHEMA_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function asSqlCapableProvider(provider: IMetadataProvider | null | undefined): SqlCapableOfferProvider | undefined {
+    if (!provider) return undefined;
+    const candidate = provider as Partial<SqlCapableOfferProvider>;
+    return typeof candidate.ExecuteSQL === 'function' ? (candidate as SqlCapableOfferProvider) : undefined;
+}
+
+function resolveOfferSchema(provider: SqlCapableOfferProvider): string {
+    const configured = provider.ConfigData?.MJCoreSchemaName?.trim();
+    return configured && SAFE_OFFER_SCHEMA_RE.test(configured) ? configured : '__mj';
+}
+
+function isUniqueConstraintError(err: unknown): boolean {
+    const msg = err instanceof Error ? err.message : String(err);
+    return (
+        msg.includes('UX_InteractionOffer_OneAccepted') ||
+        msg.includes('2601') ||
+        msg.includes('2627') ||
+        msg.includes('23505') ||
+        msg.toLowerCase().includes('unique constraint') ||
+        msg.toLowerCase().includes('duplicate key')
+    );
+}
+
 function asTransactionCapable(provider: IMetadataProvider | null | undefined): TransactionCapableProvider | undefined {
     if (!provider) return undefined;
     const candidate = provider as TransactionCapableProvider;
@@ -357,14 +392,17 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
                 if (loaded) {
                     const expiresAtMs = entity.ExpiresAt ? new Date(entity.ExpiresAt).getTime() : 0;
                     if (entity.Status === 'Pending' && expiresAtMs <= now) {
-                        entity.Status = 'Expired';
-                        entity.RespondedAt = new Date(now);
-                        await entity.Save();
-                        this.MarkContextResolved(entity.ID, now);
-                        const record = this.entityToRecord(entity);
-                        this.offers.Set(record.OfferID, record);
-                        this.notifyPublisher(record);
-                        return record;
+                        const transitioned = await this.withProviderResolveLock(p, () =>
+                            this.transitionPendingOffer(p, entity, 'Expired', now, user, { requireExpired: true })
+                        );
+                        if (transitioned) {
+                            this.MarkContextResolved(entity.ID, now);
+                            const record = this.entityToRecord(entity);
+                            this.offers.Set(record.OfferID, record);
+                            this.notifyPublisher(record);
+                            return record;
+                        }
+                        await entity.Load(offerID);
                     }
                     const record = this.entityToRecord(entity);
                     this.offers.Set(record.OfferID, record);
@@ -408,13 +446,15 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
                     for (const entity of result.Results) {
                         const expiresAtMs = entity.ExpiresAt ? new Date(entity.ExpiresAt).getTime() : 0;
                         if (expiresAtMs <= now) {
-                            entity.Status = 'Expired';
-                            entity.RespondedAt = new Date(now);
-                            await entity.Save();
-                            this.MarkContextResolved(entity.ID, now);
-                            const rec = this.entityToRecord(entity);
-                            this.offers.Set(rec.OfferID, rec);
-                            this.notifyPublisher(rec);
+                            const transitioned = await this.withProviderResolveLock(p, () =>
+                                this.transitionPendingOffer(p, entity, 'Expired', now, user, { requireExpired: true })
+                            );
+                            if (transitioned) {
+                                this.MarkContextResolved(entity.ID, now);
+                                const rec = this.entityToRecord(entity);
+                                this.offers.Set(rec.OfferID, rec);
+                                this.notifyPublisher(rec);
+                            }
                         } else {
                             const rec = this.entityToRecord(entity);
                             this.offers.Set(rec.OfferID, rec);
@@ -540,6 +580,117 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
         }
     }
 
+    /**
+     * Atomically transitions a `Pending` offer to `newStatus` in the backing database.
+     * Uses a conditional SQL `UPDATE ... WHERE Status = 'Pending'` when `ExecuteSQL` is available,
+     * otherwise reloads and validates `Status === 'Pending'` inside an entity transaction.
+     */
+    private async transitionPendingOffer(
+        p: IMetadataProvider,
+        entity: MJInteractionOfferEntity,
+        newStatus: Exclude<HandoffOfferStatus, 'Pending'>,
+        now: number,
+        user: UserInfo | undefined,
+        guards?: { targetUserID?: string; requireUnexpired?: boolean; requireExpired?: boolean },
+    ): Promise<boolean> {
+        const respondedAt = new Date(now);
+        const sqlProvider = asSqlCapableProvider(p);
+        if (sqlProvider) {
+            const schema = resolveOfferSchema(sqlProvider);
+            const isPg = sqlProvider.PlatformKey === 'postgresql';
+            try {
+                if (isPg) {
+                    const clauses = ['"ID" = $3', `"Status" = 'Pending'`];
+                    const params: unknown[] = [newStatus, respondedAt, entity.ID];
+                    if (guards?.targetUserID) {
+                        params.push(guards.targetUserID);
+                        clauses.push(`"TargetUserID" = $${params.length}`);
+                    }
+                    if (guards?.requireUnexpired) {
+                        clauses.push('"ExpiresAt" > $2');
+                    }
+                    if (guards?.requireExpired) {
+                        clauses.push('"ExpiresAt" <= $2');
+                    }
+                    const rows = await sqlProvider.ExecuteSQL<{ ID?: string }>(
+                        `UPDATE ${schema}."InteractionOffer"
+                         SET "Status" = $1, "RespondedAt" = $2
+                         WHERE ${clauses.join(' AND ')}
+                         RETURNING "ID"`,
+                        params,
+                        { description: `HandoffOfferRegistry.Transition(${newStatus},pg)`, ignoreLogging: true, isMutation: true },
+                        user,
+                    );
+                    if (!Array.isArray(rows) || rows.length === 0) {
+                        return false;
+                    }
+                } else {
+                    const clauses = ['[ID] = ?', `[Status] = 'Pending'`];
+                    const params: unknown[] = [newStatus, respondedAt, entity.ID];
+                    if (guards?.targetUserID) {
+                        params.push(guards.targetUserID);
+                        clauses.push('[TargetUserID] = ?');
+                    }
+                    if (guards?.requireUnexpired) {
+                        params.push(respondedAt);
+                        clauses.push('[ExpiresAt] > ?');
+                    }
+                    if (guards?.requireExpired) {
+                        params.push(respondedAt);
+                        clauses.push('[ExpiresAt] <= ?');
+                    }
+                    const rows = await sqlProvider.ExecuteSQL<{ ID?: string }>(
+                        `DECLARE @Out TABLE ([ID] UNIQUEIDENTIFIER);
+                         UPDATE [${schema}].[InteractionOffer]
+                         SET [Status] = ?, [RespondedAt] = ?
+                         OUTPUT INSERTED.[ID] INTO @Out
+                         WHERE ${clauses.join(' AND ')};
+                         SELECT [ID] FROM @Out;`,
+                        params,
+                        { description: `HandoffOfferRegistry.Transition(${newStatus},mssql)`, ignoreLogging: true, isMutation: true },
+                        user,
+                    );
+                    if (!Array.isArray(rows) || rows.length === 0) {
+                        return false;
+                    }
+                }
+                entity.Status = newStatus;
+                entity.RespondedAt = respondedAt;
+                return true;
+            } catch (err) {
+                if (isUniqueConstraintError(err)) {
+                    return false;
+                }
+                throw err;
+            }
+        }
+
+        const fresh = await p.GetEntityObject<MJInteractionOfferEntity>('MJ: Interaction Offers', user);
+        const loaded = await fresh.Load(entity.ID);
+        if (!loaded || fresh.Status !== 'Pending') {
+            return false;
+        }
+        if (guards?.targetUserID && !UUIDsEqual(fresh.TargetUserID, guards.targetUserID)) {
+            return false;
+        }
+        const freshExpiresAtMs = fresh.ExpiresAt ? new Date(fresh.ExpiresAt).getTime() : 0;
+        if (guards?.requireUnexpired && freshExpiresAtMs <= now) {
+            return false;
+        }
+        if (guards?.requireExpired && freshExpiresAtMs > now) {
+            return false;
+        }
+        fresh.Status = newStatus;
+        fresh.RespondedAt = respondedAt;
+        const saved = await fresh.Save();
+        if (!saved) {
+            throw new OfferSaveConflictError();
+        }
+        entity.Status = newStatus;
+        entity.RespondedAt = respondedAt;
+        return true;
+    }
+
     public async ResolveForUser(
         offerID: string,
         userID: string,
@@ -565,21 +716,24 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
                         const expiresAtMs = entity.ExpiresAt ? new Date(entity.ExpiresAt).getTime() : 0;
                         if (entity.Status !== 'Pending' || expiresAtMs <= now) {
                             if (entity.Status === 'Pending' && expiresAtMs <= now) {
-                                entity.Status = 'Expired';
-                                entity.RespondedAt = new Date(now);
-                                await entity.Save();
-                                this.MarkContextResolved(entity.ID, now);
-                                const rec = this.entityToRecord(entity);
-                                this.offers.Set(rec.OfferID, rec);
-                                this.notifyPublisher(rec);
+                                const expired = await this.transitionPendingOffer(p, entity, 'Expired', now, user, {
+                                    requireExpired: true,
+                                });
+                                if (expired) {
+                                    this.MarkContextResolved(entity.ID, now);
+                                    const rec = this.entityToRecord(entity);
+                                    this.offers.Set(rec.OfferID, rec);
+                                    this.notifyPublisher(rec);
+                                }
                             }
                             return { Ok: false, Reason: OFFER_UNAVAILABLE };
                         }
-                        entity.Status = status;
-                        entity.RespondedAt = new Date(now);
-                        const saved = await entity.Save();
-                        if (!saved) {
-                            throw new OfferSaveConflictError();
+                        const transitioned = await this.transitionPendingOffer(p, entity, status, now, user, {
+                            targetUserID: userID,
+                            requireUnexpired: true,
+                        });
+                        if (!transitioned) {
+                            return { Ok: false, Reason: OFFER_UNAVAILABLE };
                         }
                         this.MarkContextResolved(entity.ID, now);
                         const record = this.entityToRecord(entity);
@@ -624,30 +778,33 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
         const p = this.getProvider(provider);
         if (p && typeof p.GetEntityObject === 'function') {
             const user = this.resolveUser(contextUser);
-            try {
-                return await RunInEntityTransaction(asTransactionCapable(p), async () => {
-                    const entity = await p.GetEntityObject<MJInteractionOfferEntity>('MJ: Interaction Offers', user);
-                    const loaded = await entity.Load(offerID);
-                    if (!loaded || entity.Status !== 'Pending') {
+            return await this.withProviderResolveLock(p, async () => {
+                try {
+                    return await RunInEntityTransaction(asTransactionCapable(p), async () => {
+                        const entity = await p.GetEntityObject<MJInteractionOfferEntity>('MJ: Interaction Offers', user);
+                        const loaded = await entity.Load(offerID);
+                        if (!loaded || entity.Status !== 'Pending') {
+                            return undefined;
+                        }
+                        const now = this.now();
+                        const transitioned = await this.transitionPendingOffer(p, entity, status, now, user);
+                        if (!transitioned) {
+                            return undefined;
+                        }
+                        this.MarkContextResolved(entity.ID, now);
+                        const record = this.entityToRecord(entity);
+                        this.offers.Set(record.OfferID, record);
+                        this.notifyPublisher(record);
+                        return record;
+                    });
+                } catch (err) {
+                    if (err instanceof OfferSaveConflictError) {
                         return undefined;
                     }
-                    const now = this.now();
-                    entity.Status = status;
-                    entity.RespondedAt = new Date(now);
-                    const saved = await entity.Save();
-                    if (!saved) {
-                        return undefined;
-                    }
-                    this.MarkContextResolved(entity.ID, now);
-                    const record = this.entityToRecord(entity);
-                    this.offers.Set(record.OfferID, record);
-                    this.notifyPublisher(record);
-                    return record;
-                });
-            } catch (err) {
-                LogError(`[HandoffOfferRegistry] Close transaction failed: ${err instanceof Error ? err.message : String(err)}`);
-                return undefined;
-            }
+                    LogError(`[HandoffOfferRegistry] Close transaction failed: ${err instanceof Error ? err.message : String(err)}`);
+                    return undefined;
+                }
+            });
         }
 
         // In-memory fallback
@@ -690,10 +847,12 @@ export class HandoffOfferRegistry extends BaseSingleton<HandoffOfferRegistry> {
                 );
                 if (result.Success && result.Results) {
                     for (const entity of result.Results) {
-                        entity.Status = 'Expired';
-                        entity.RespondedAt = new Date(now);
-                        const saved = await entity.Save();
-                        if (saved) {
+                        const transitioned = await this.withProviderResolveLock(p, () =>
+                            RunInEntityTransaction(asTransactionCapable(p), () =>
+                                this.transitionPendingOffer(p, entity, 'Expired', now, user, { requireExpired: true })
+                            )
+                        );
+                        if (transitioned) {
                             this.MarkContextResolved(entity.ID, now);
                             const record = this.entityToRecord(entity);
                             this.offers.Set(record.OfferID, record);
