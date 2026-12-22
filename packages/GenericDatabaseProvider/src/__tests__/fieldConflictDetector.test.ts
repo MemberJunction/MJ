@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EntityFieldInfo, EntityFieldTSType, EntityInfo } from '@memberjunction/core';
+import { EntityField, EntityFieldInfo, EntityFieldTSType, EntityInfo } from '@memberjunction/core';
 import { ENCRYPTED_SENTINEL } from '@memberjunction/global';
 import {
     AreEntityFieldValuesDifferent,
@@ -39,30 +39,76 @@ function makeEntityInfoStub(fields: Partial<EntityFieldInfo>[]): EntityInfo {
 
 describe('fieldConflictDetector', () => {
     it('does not report a conflict when a nullable boolean is stored as NULL and the caller loaded it as null', () => {
-        // PostgreSQL stores NULL where SQL Server's column default stores 0. The client's null old value
-        // reads as false, so the stored NULL has to as well, or every edit of that field is a "conflict".
         const entityInfo = makeEntityInfoStub([
             { Name: 'ID', IsPrimaryKey: true, ReadOnly: true },
             { Name: 'IsNullable', Type: 'bit', TSType: EntityFieldTSType.Boolean, AllowsNull: true },
         ]);
         const baseline = { IsNullable: ClientOldValueToFieldValue(entityInfo.Fields[1], null) };
 
+        expect(baseline.IsNullable).toBeNull();
         const result = DetectFieldConcurrencyConflicts(entityInfo, baseline, { IsNullable: true }, { IsNullable: null });
 
         expect(result.ConflictingFields).toEqual([]);
         expect(result.DBDifferences).toEqual([]);
     });
 
-    it('reports a stored NULL boolean as a database change only when the caller loaded true', () => {
-        const entityInfo = makeEntityInfoStub([
+    it('rejects false after a concurrent clear', () => {
+        const info = makeEntityInfoStub([
+            { Name: 'Flag', Type: 'bit', TSType: EntityFieldTSType.Boolean, AllowsNull: true },
+        ]);
+        const field = new EntityField(info.Fields[0]);
+        field.Value = null;
+        field.ResetOldValue();
+        field.Value = false;
+
+        expect(field.Dirty).toBe(true);
+        const result = DetectFieldConcurrencyConflicts(
+            info,
+            { Flag: true },
+            { Flag: field.Value },
+            { Flag: field.OldValue },
+        );
+        expect(result.ConflictingFields).toEqual(['Flag']);
+        expect(result.DBDifferences).toEqual([{ FieldName: 'Flag', ClientOldValue: true, DBValue: null }]);
+    });
+
+    it('handles all 27 three-state concurrency combinations for a nullable boolean field', () => {
+        const info = makeEntityInfoStub([
             { Name: 'ID', IsPrimaryKey: true, ReadOnly: true },
             { Name: 'Flag', Type: 'bit', TSType: EntityFieldTSType.Boolean, AllowsNull: true },
         ]);
+        const flagField = info.Fields[1];
+        const states: ReadonlyArray<boolean | null> = [null, false, true];
 
-        const result = DetectFieldConcurrencyConflicts(entityInfo, { Flag: true }, { Flag: false }, { Flag: null });
+        for (const loaded of states) {
+            expect(ClientOldValueToFieldValue(flagField, loaded)).toBe(loaded);
+            for (const submitted of states) {
+                for (const db of states) {
+                    const result = DetectFieldConcurrencyConflicts(
+                        info,
+                        { Flag: loaded },
+                        { Flag: submitted },
+                        { Flag: db },
+                    );
+                    const clientModified = loaded !== submitted;
+                    const dbModified = loaded !== db;
+                    const shouldConflict = clientModified && dbModified && submitted !== db;
 
-        expect(result.ConflictingFields).toEqual([]);
-        expect(result.DBDifferences).toEqual([{ FieldName: 'Flag', ClientOldValue: true, DBValue: null }]);
+                    expect(result.ConflictingFields, `loaded=${loaded}, submitted=${submitted}, db=${db}`).toEqual(
+                        shouldConflict ? ['Flag'] : [],
+                    );
+                    expect(result.ClientDifferences, `loaded=${loaded}, submitted=${submitted}, db=${db}`).toEqual(
+                        clientModified ? [{ FieldName: 'Flag', ClientOldValue: loaded, ClientNewValue: submitted }] : [],
+                    );
+                    expect(result.DBDifferences, `loaded=${loaded}, submitted=${submitted}, db=${db}`).toEqual(
+                        dbModified ? [{ FieldName: 'Flag', ClientOldValue: loaded, DBValue: db }] : [],
+                    );
+                    expect(result.FieldsToPreserveFromDB.has('Flag'), `loaded=${loaded}, submitted=${submitted}, db=${db}`).toBe(
+                        dbModified && !clientModified,
+                    );
+                }
+            }
+        }
     });
 
     it('detects overlapping field conflict when caller and DB modified the same field to different values', () => {

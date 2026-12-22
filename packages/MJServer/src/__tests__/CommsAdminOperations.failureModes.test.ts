@@ -16,6 +16,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { WellKnownUserSource } from '@memberjunction/core';
 import type { BaseRemotableOperation, RemoteOpResult, RemoteOpServerContext, UserInfo } from '@memberjunction/core';
 import type {
   MJCommunicationEndpointEntity,
@@ -38,6 +39,9 @@ const state = vi.hoisted(() => ({
     throw new Error(`Credential not found: ${name}`);
   },
   credentialRequests: [] as Array<{ Name: string; ContextUser: object | undefined }>,
+  eraseWorkerCalls: [] as Array<{ EndpointIDOrAddress: string; ChannelID: string; User: object }>,
+  eraseWorkerResult: { Found: true, CommunicationEndpointID: 'ep-1', ScrubbedLogs: 14, ScrubbedActivities: 38, ScrubbedAuditLogs: 0 },
+  eraseWorkerError: null as Error | null,
 }));
 
 vi.mock('@memberjunction/core', async () => {
@@ -50,7 +54,7 @@ vi.mock('@memberjunction/credentials', () => ({
   CredentialEngine: {
     Instance: {
       Config: async () => undefined,
-      getCredentialById: (id: string) => state.credentials.find((c) => c.ID === id),
+      GetCredentialById: (id: string) => state.credentials.find((c) => c.ID === id),
       GetCredential: async (name: string, options?: { contextUser?: object }) => {
         state.credentialRequests.push({ Name: name, ContextUser: options?.contextUser });
         return state.resolveCredential(name);
@@ -63,6 +67,15 @@ vi.mock('@memberjunction/communication-engine', async () => {
   const actual = await vi.importActual<typeof import('@memberjunction/communication-engine')>('@memberjunction/communication-engine');
   return {
     ...actual,
+    CommsActivityWorker: class MockCommsActivityWorker {
+      public async EraseEndpointPII(endpointIdOrAddress: string, channelID: string, user: object) {
+        state.eraseWorkerCalls.push({ EndpointIDOrAddress: endpointIdOrAddress, ChannelID: channelID, User: user });
+        if (state.eraseWorkerError) {
+          throw state.eraseWorkerError;
+        }
+        return state.eraseWorkerResult;
+      }
+    },
     CommunicationEngine: {
       Instance: {
         Config: async (_force: boolean, user: object, provider: object) => {
@@ -88,10 +101,13 @@ import {
   CommsBlockEndpointServerOperation,
   CommsCreateSendingDomainServerOperation,
   CommsDeleteSendingDomainServerOperation,
+  CommsEraseEndpointPIIServerOperation,
+  CommsReinstateSendingDomainServerOperation,
   CommsRevokeSuppressionServerOperation,
   CommsSimulateComplianceGateServerOperation,
   CommsVerifySendingDomainServerOperation,
 } from '../operations/CommsAdminOperations.js';
+import { GetTrustedSendingDomainTransition, type TrustedSendingDomainTransition } from '@memberjunction/communication-engine';
 
 // ─── Users ───────────────────────────────────────────────────────────────────
 
@@ -130,6 +146,8 @@ function makeCommsProvider() {
       async (): Promise<VerifyDomainAuthResult> => ({ Success: true, Verified: true, DNSRecords: [{ ...DKIM_RECORD, Validated: true }] }),
     ),
     DeleteDomainAuthentication: vi.fn(async (): Promise<BaseMessageResult> => ({ Success: true })),
+    // Like SendGrid: it issues its own domain-authentication records.
+    SupportsOperation: vi.fn((operation: string) => operation === 'CreateDomainAuthentication'),
     RemoveSuppression: vi.fn(async (): Promise<BaseMessageResult> => ({ Success: true })),
   };
 }
@@ -155,14 +173,21 @@ function run<TInput, TOutput>(
 
 const create = (domainID: string, ...caller: Caller) => run(new CommsCreateSendingDomainServerOperation(), { DomainID: domainID }, callerOf(caller), provider);
 const verify = (domainID: string, ...caller: Caller) => run(new CommsVerifySendingDomainServerOperation(), { DomainID: domainID }, callerOf(caller), provider);
+const reinstate = (domainID: string, ...caller: Caller) => run(new CommsReinstateSendingDomainServerOperation(), { DomainID: domainID }, callerOf(caller), provider);
 const remove = (domainID: string, ...caller: Caller) => run(new CommsDeleteSendingDomainServerOperation(), { DomainID: domainID }, callerOf(caller), provider);
 const revoke = (suppressionID: string, ...caller: Caller) =>
   run(new CommsRevokeSuppressionServerOperation(), { SuppressionID: suppressionID }, callerOf(caller), provider);
 const block = (endpointID: string, ...caller: Caller) => run(new CommsBlockEndpointServerOperation(), { EndpointID: endpointID }, callerOf(caller), provider);
+const erase = (endpointID: string, dryRun?: boolean, ...caller: Caller) =>
+  run(new CommsEraseEndpointPIIServerOperation(), { EndpointID: endpointID, DryRun: dryRun }, callerOf(caller), provider);
 const simulate = (input: { SenderID: string; MessageClass: string; PrincipalID?: string; RecordID?: string }, ...caller: Caller) =>
   run(new CommsSimulateComplianceGateServerOperation(), input, callerOf(caller), provider);
 
+/** The trusted transition that was active each time a domain row was saved, in order. */
+const domainSaveTransitions: Array<TrustedSendingDomainTransition | undefined> = [];
+
 function makeDomain(overrides: Partial<DomainFields> = {}, behaviour: Partial<FakeEntityBehaviour> = {}): FakeEntity<DomainFields> {
+  domainSaveTransitions.length = 0;
   return MakeFakeEntity<DomainFields>(
     {
       ID: 'dom-1',
@@ -177,6 +202,7 @@ function makeDomain(overrides: Partial<DomainFields> = {}, behaviour: Partial<Fa
       ...overrides,
     },
     behaviour,
+    (entity) => domainSaveTransitions.push(GetTrustedSendingDomainTransition(entity as unknown as MJCommunicationSendingDomainEntity)),
   );
 }
 
@@ -202,6 +228,9 @@ beforeEach(() => {
   state.providerEntities = [{ ID: 'prov-sg', Name: 'SendGrid' }];
   state.credentials = [];
   state.credentialRequests = [];
+  state.eraseWorkerCalls = [];
+  state.eraseWorkerError = null;
+  state.eraseWorkerResult = { Found: true, CommunicationEndpointID: 'ep-1', ScrubbedLogs: 14, ScrubbedActivities: 38, ScrubbedAuditLogs: 0 };
   state.resolveCredential = (name: string) => {
     throw new Error(`Credential not found: ${name}`);
   };
@@ -216,8 +245,10 @@ describe('Communications admin operations: authorization', () => {
     ['Communications.CreateSendingDomain', (u) => create('dom-1', u)],
     ['Communications.VerifySendingDomain', (u) => verify('dom-1', u)],
     ['Communications.DeleteSendingDomain', (u) => remove('dom-1', u)],
+    ['Communications.ReinstateSendingDomain', (u) => reinstate('dom-1', u)],
     ['Communications.RevokeSuppression', (u) => revoke('supp-1', u)],
     ['Communications.BlockEndpoint', (u) => block('ep-1', u)],
+    ['Communications.EraseEndpointPII', (u) => erase('ep-1', true, u)],
   ];
 
   function expectNothingTouched(): void {
@@ -394,7 +425,35 @@ describe('Communications.CreateSendingDomain', () => {
 
     expect(res.Output?.Success).toBe(true);
     expect(state.credentialRequests).toEqual([{ Name: 'SendGrid Subaccount', ContextUser: DEVELOPER }]);
-    expect(sendGrid.CreateDomainAuthentication).toHaveBeenCalledWith({ Domain: 'mail.example.com' }, { apiKey: 'SG.subaccount-key' });
+    // A credential-linked domain never falls back to deployment-wide environment credentials.
+    expect(sendGrid.CreateDomainAuthentication).toHaveBeenCalledWith(
+      { Domain: 'mail.example.com' },
+      { apiKey: 'SG.subaccount-key', disableEnvironmentFallback: true },
+    );
+  });
+
+  it('disables environment fallback for a credential-linked domain that has no apiKey', async () => {
+    serveDomain(makeDomain({ CredentialID: 'cred-42' }));
+    state.credentials = [{ ID: 'cred-42', Name: 'Postmark Server Only' }];
+    state.resolveCredential = () => ({ values: { serverToken: 'pm-server-token' } });
+
+    await create('dom-1');
+
+    expect(sendGrid.CreateDomainAuthentication).toHaveBeenCalledWith(
+      { Domain: 'mail.example.com' },
+      { serverToken: 'pm-server-token', disableEnvironmentFallback: true },
+    );
+  });
+
+  it('passes the ProviderDomainID it already holds when registration is re-run', async () => {
+    serveDomain(makeDomain({ ProviderDomainID: 'sg-dom-42' }));
+
+    await create('dom-1');
+
+    expect(sendGrid.CreateDomainAuthentication).toHaveBeenCalledWith(
+      { Domain: 'mail.example.com', ExistingProviderDomainID: 'sg-dom-42' },
+      undefined,
+    );
   });
 
   it('reports not-found for an unknown domain without calling the provider', async () => {
@@ -509,6 +568,8 @@ describe('Communications.VerifySendingDomain', () => {
     expect(JSON.parse(res.Output?.DNSRecordsJSON ?? '[]')).toEqual([{ ...DKIM_RECORD, Validated: true }]);
     expect(sendGrid.VerifyDomainAuthentication).toHaveBeenCalledWith({ ProviderDomainID: 'sg-dom-42', Domain: 'mail.example.com' }, undefined);
     expect(domain.SaveCalls).toBe(1);
+    // The entity accepts Verified only from a save made inside the verify scope.
+    expect(domainSaveTransitions).toEqual(['Verify']);
   });
 
   it('pairs two DKIM records by host, not by position, when the provider lists them in another order', async () => {
@@ -539,7 +600,8 @@ describe('Communications.VerifySendingDomain', () => {
     const res = await verify('dom-1');
 
     expect(res.Output?.Success).toBe(false);
-    expect(res.Output?.ErrorMessage).toContain('has not been created with the provider');
+    expect(res.Output?.ErrorMessage).toContain('SendGrid issues the DNS records');
+    expect(res.Output?.ErrorMessage).toContain('Generate Provider DNS');
     expect(sendGrid.VerifyDomainAuthentication).not.toHaveBeenCalled();
     expect(domain.SaveCalls).toBe(0);
   });
@@ -597,7 +659,83 @@ describe('Communications.VerifySendingDomain', () => {
 
 // ─── Communications.DeleteSendingDomain ──────────────────────────────────────
 
+describe('Communications.ReinstateSendingDomain', () => {
+  const VALIDATED = JSON.stringify([{ ...DKIM_RECORD, Validated: true }]);
+
+  it('moves a Revoked domain to Pending and clears what the old verification left behind', async () => {
+    const domain = makeDomain({
+      Status: 'Revoked',
+      ProviderDomainID: 'sg-dom-42',
+      VerifiedAt: new Date('2026-01-01T00:00:00Z'),
+      DNSRecords: VALIDATED,
+    });
+    serveDomain(domain);
+
+    const res = await reinstate('dom-1');
+
+    expect(res.Output).toMatchObject({ Success: true, Verified: false, Status: 'Pending' });
+    expect(domain.Status).toBe('Pending');
+    expect(domain.VerifiedAt).toBeNull();
+    // Revoking deleted the registration at the provider, so its ID no longer names anything.
+    expect(domain.ProviderDomainID).toBeNull();
+    expect(JSON.parse(domain.DNSRecords ?? '[]')).toEqual([{ ...DKIM_RECORD, Validated: false }]);
+    expect(domain.SaveCalls).toBe(1);
+    expect(domainSaveTransitions).toEqual(['Reinstate']);
+  });
+
+  it('does not contact the provider: registering and verifying again are separate steps', async () => {
+    const domain = makeDomain({ Status: 'Revoked', ProviderDomainID: 'sg-dom-42' });
+    serveDomain(domain);
+
+    await reinstate('dom-1');
+
+    expect(sendGrid.CreateDomainAuthentication).not.toHaveBeenCalled();
+    expect(sendGrid.VerifyDomainAuthentication).not.toHaveBeenCalled();
+  });
+
+  it.each(['Pending', 'Verified', 'Failed'] as const)('refuses a %s domain and leaves it unsaved', async (status) => {
+    const domain = makeDomain({ Status: status, ProviderDomainID: 'sg-dom-42' });
+    serveDomain(domain);
+
+    const res = await reinstate('dom-1');
+
+    expect(res.Output?.Success).toBe(false);
+    expect(res.Output?.ErrorMessage).toContain('is not revoked');
+    expect(domain.Status).toBe(status);
+    expect(domain.ProviderDomainID).toBe('sg-dom-42');
+    expect(domain.SaveCalls).toBe(0);
+  });
+
+  it('reports not-found for an unknown domain', async () => {
+    serveDomain(makeDomain({ Status: 'Revoked' }));
+
+    const res = await reinstate('dom-missing');
+
+    expect(res.Output).toEqual({ Success: false, ErrorMessage: "Sending domain 'dom-missing' not found" });
+  });
+
+  it('returns the save error and reports the domain as still Revoked when the save is refused', async () => {
+    const domain = makeDomain({ Status: 'Revoked' }, { SaveSucceeds: false, SaveError: 'row locked' });
+    serveDomain(domain);
+
+    const res = await reinstate('dom-1');
+
+    expect(res.Output).toMatchObject({ Success: false, ErrorMessage: 'row locked', Status: 'Revoked' });
+  });
+});
+
 describe('Communications.DeleteSendingDomain', () => {
+  it('reports success for a domain that is already Revoked, without saving or calling the provider', async () => {
+    const domain = makeDomain({ ProviderDomainID: 'sg-dom-42', Status: 'Revoked' });
+    serveDomain(domain);
+
+    const res = await remove('dom-1');
+
+    expect(res.Output).toEqual({ Success: true });
+    expect(sendGrid.DeleteDomainAuthentication).not.toHaveBeenCalled();
+    expect(domain.SaveCalls).toBe(0);
+  });
+
   it('deletes the provider-side domain and marks the row Revoked', async () => {
     const domain = makeDomain({ ProviderDomainID: 'sg-dom-42', Status: 'Verified' });
     serveDomain(domain);
@@ -1172,5 +1310,156 @@ describe('Communications.SimulateComplianceGate', () => {
     expect(views.CallsFor('MJ: Communication Suppressions')).toHaveLength(1);
     expect(res.Output?.Success ?? res.Success).toBe(false);
     expect(res.Output?.Decision).toBeUndefined();
+  });
+});
+
+// ─── Communications.EraseEndpointPII ─────────────────────────────────────────
+
+describe('Communications.EraseEndpointPII', () => {
+  function seedEndpoint(overrides: Partial<EndpointFields> = {}, behaviour: Partial<FakeEntityBehaviour> = {}) {
+    const endpoint = MakeFakeEntity<EndpointFields>(
+      {
+        ID: 'ep-1',
+        NormalizedValue: 'alex.rivera@example.com',
+        Status: 'Active',
+        SoftBounceCount: 2,
+        BaseMessageTypeID: 'chan-email',
+        ...overrides,
+      },
+      behaviour,
+    );
+    provider.Provide('MJ: Communication Endpoints', () => endpoint);
+    return endpoint;
+  }
+
+  it('rejects a blank EndpointID without reading anything', async () => {
+    const res = await erase('   ', true);
+
+    expect(res.Output).toEqual({ Success: false, ErrorMessage: 'EndpointID is required' });
+    expect(state.eraseWorkerCalls).toHaveLength(0);
+  });
+
+  it('returns Found=false when the endpoint does not exist', async () => {
+    seedEndpoint({}, { LoadSucceeds: false });
+
+    const res = await erase('ep-missing', true);
+
+    expect(res.Output).toEqual({
+      Success: true,
+      Found: false,
+      DryRun: true,
+      ScrubbedLogs: 0,
+      ScrubbedActivities: 0,
+      ScrubbedAuditLogs: 0,
+    });
+    expect(state.eraseWorkerCalls).toHaveLength(0);
+  });
+
+  it('counts scrubbable logs and activities in DryRun mode without invoking the worker', async () => {
+    seedEndpoint();
+    views.Serve('MJ: Communication Logs', [{ ID: 'l-1' }, { ID: 'l-2' }]);
+    views.Serve('MJ: Communication Activities', [{ ID: 'a-1' }]);
+
+    const res = await erase('ep-1', true);
+
+    expect(res.Output).toEqual({
+      Success: true,
+      Found: true,
+      DryRun: true,
+      CommunicationEndpointID: 'ep-1',
+      ScrubbedLogs: 2,
+      ScrubbedActivities: 1,
+      ScrubbedAuditLogs: 0,
+    });
+    expect(state.eraseWorkerCalls).toHaveLength(0);
+    // The preview selects the logs the worker would scrub, each address match tied to its
+    // direction: linked to the endpoint, an outbound log addressed to it (for an older classic
+    // send, as the To value inside MessageContent), or any log the address sent.
+    const populated = 'RecipientAddress IS NOT NULL OR CorrelationData IS NOT NULL OR DeferredPayload IS NOT NULL OR MessageContent IS NOT NULL';
+    expect(views.CallsFor('MJ: Communication Logs')[0].Params).toMatchObject({
+      ResultType: 'count_only',
+      BypassCache: true,
+      ExtraFilter:
+        `(CommunicationEndpointID='ep-1' AND (${populated} OR (Direction='Receiving' AND SenderAddress IS NOT NULL)))` +
+        ` OR (Direction='Sending' AND (LOWER(RecipientAddress)='alex.rivera@example.com' OR LOWER(MessageContent) LIKE '%"to":"alex.rivera@example.com"%' ESCAPE '!') AND (${populated}))` +
+        " OR LOWER(SenderAddress)='alex.rivera@example.com'",
+    });
+  });
+
+  it('counts logs in DryRun mode as the system user the worker scrubs them as, and activities as the caller', async () => {
+    const systemUser = { ID: 'system-user', Name: 'System' } as UserInfo;
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+    seedEndpoint();
+    views.Serve('MJ: Communication Logs', [{ ID: 'l-1' }]);
+    views.Serve('MJ: Communication Activities', []);
+
+    const res = await erase('ep-1', true);
+
+    expect(res.Output).toMatchObject({ Success: true, ScrubbedLogs: 1 });
+    expect(views.CallsFor('MJ: Communication Logs')[0].User).toBe(systemUser);
+    expect(views.CallsFor('MJ: Communication Activities')[0].User).not.toBe(systemUser);
+  });
+
+  it('previews an already-erased endpoint (no address left) by endpoint link alone, escaping the address otherwise', async () => {
+    seedEndpoint({ NormalizedValue: null, Status: 'Erased' });
+    views.Serve('MJ: Communication Logs', []);
+    views.Serve('MJ: Communication Activities', []);
+    await erase('ep-1', true);
+    expect(views.CallsFor('MJ: Communication Logs')[0].Params.ExtraFilter).toBe(
+      "(CommunicationEndpointID='ep-1'" +
+        ' AND (RecipientAddress IS NOT NULL OR CorrelationData IS NOT NULL OR DeferredPayload IS NOT NULL OR MessageContent IS NOT NULL' +
+        " OR (Direction='Receiving' AND SenderAddress IS NOT NULL)))",
+    );
+
+    seedEndpoint({ NormalizedValue: " O'Brien@Example.com " });
+    views.Serve('MJ: Communication Logs', []);
+    views.Serve('MJ: Communication Activities', []);
+    await erase('ep-1', true);
+    const filters = views.CallsFor('MJ: Communication Logs').map((c) => c.Params.ExtraFilter);
+    expect(filters[filters.length - 1]).toContain("LOWER(RecipientAddress)='o''brien@example.com'");
+  });
+
+  it('returns Success=false if dry-run impact counting fails to read logs', async () => {
+    seedEndpoint();
+    views.Fail('MJ: Communication Logs', 'Read permission denied');
+
+    const res = await erase('ep-1', true);
+
+    expect(res.Output?.Success).toBe(false);
+    expect(res.Output?.ErrorMessage).toContain('Read permission denied');
+  });
+
+  it('executes CommsActivityWorker.EraseEndpointPII when DryRun is false', async () => {
+    seedEndpoint();
+
+    const res = await erase('ep-1', false);
+
+    expect(res.Output).toEqual({
+      Success: true,
+      Found: true,
+      DryRun: false,
+      CommunicationEndpointID: 'ep-1',
+      ScrubbedLogs: 14,
+      ScrubbedActivities: 38,
+      ScrubbedAuditLogs: 0,
+    });
+    expect(state.eraseWorkerCalls).toHaveLength(1);
+    expect(state.eraseWorkerCalls[0]).toEqual({
+      EndpointIDOrAddress: 'ep-1',
+      ChannelID: 'chan-email',
+      User: DEVELOPER,
+    });
+  });
+
+  it('surfaces worker errors cleanly when erasure throws', async () => {
+    seedEndpoint();
+    state.eraseWorkerError = new Error('Erasure could not update endpoint ep-1: lock timeout');
+
+    const res = await erase('ep-1', false);
+
+    expect(res.Output).toEqual({
+      Success: false,
+      ErrorMessage: 'Erasure could not update endpoint ep-1: lock timeout',
+    });
   });
 });
