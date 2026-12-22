@@ -78,7 +78,11 @@ export class HarborCommand {
 
     /**
      * Exports a Harbor bundle from an input JSON file describing an `MJ: Tests`
-     * configuration mapping and writes it safely to `outputDirectory`.
+     * configuration mapping and writes it safely to a new or empty `outputDirectory`.
+     *
+     * Note: Exporting from a mapping JSON does not carry the original bundle's files
+     * (such as verifier scripts or environment assets). Check `bundle.Warnings` for
+     * missing verifier entrypoints or digest mismatches against the source mapping.
      */
     public Export(
         inputJsonPath: string,

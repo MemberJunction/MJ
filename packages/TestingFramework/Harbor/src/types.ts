@@ -256,6 +256,8 @@ export interface HarborTaskBundle {
     Files: HarborBundleFile[];
     /** Total uncompressed size across all bundle files. */
     TotalBytes: number;
+    /** Non-fatal warnings emitted when the exported bundle is incomplete or its digest differs from the source mapping. */
+    Warnings: HarborValidationIssue[];
 }
 
 /** Options accepted by Harbor validation and import functions. */

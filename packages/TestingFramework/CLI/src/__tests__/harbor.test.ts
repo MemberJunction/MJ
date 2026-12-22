@@ -163,10 +163,47 @@ describe('HarborCommand', () => {
             TimeoutSec: 45,
             RewardPath: 'custom/reward.json',
         });
+        expect(exported.Warnings.map(w => w.Code)).toContain('MISSING_VERIFIER_ENTRYPOINT');
+        expect(exported.Warnings.map(w => w.Code)).toContain('SOURCE_DIGEST_MISMATCH');
 
         // Explicit NetworkPolicy override still takes precedence
         const exportOverrideDir = path.join(work, 'exported-override');
         const overridden = cmd.Export(mappingOut, exportOverrideDir, { NetworkPolicy: 'none' });
         expect(overridden.Manifest.Sandbox?.NetworkPolicy).toBe('none');
+    });
+
+    it('refuses to export into a non-empty directory and preserves pre-existing files (F1)', () => {
+        const work = makeTempDir('harbor-cli-nonempty-');
+        const mappingOut = path.join(work, 'mapping.json');
+        fs.writeFileSync(
+            mappingOut,
+            JSON.stringify({
+                Name: 'Harbor: Preserve Files',
+                Configuration: {
+                    schemaVersion: 1,
+                    harbor: {
+                        taskId: 'preserve-files-01',
+                        taskDigestSha256: `sha256:${'d'.repeat(64)}`,
+                    },
+                },
+            }),
+        );
+
+        const targetDir = path.join(work, 'existing');
+        fs.mkdirSync(path.join(targetDir, 'subdir'), { recursive: true });
+        fs.writeFileSync(path.join(targetDir, 'user.txt'), 'keep this');
+        fs.writeFileSync(path.join(targetDir, 'subdir', 'data.json'), '{"ok":true}');
+
+        expect(() => cmd.Export(mappingOut, targetDir)).toThrow(/non-empty/i);
+        expect(fs.readFileSync(path.join(targetDir, 'user.txt'), 'utf8')).toBe('keep this');
+        expect(fs.readFileSync(path.join(targetDir, 'subdir', 'data.json'), 'utf8')).toBe('{"ok":true}');
+        expect(fs.existsSync(path.join(targetDir, 'task.toml'))).toBe(false);
+
+        const emptyDir = path.join(work, 'empty');
+        fs.mkdirSync(emptyDir, { recursive: true });
+        const exported = cmd.Export(mappingOut, emptyDir);
+        const revalidated = cmd.Validate(emptyDir);
+        expect(revalidated.Validation.IsValid).toBe(true);
+        expect(revalidated.Validation.TaskDigestSha256).toBe(exported.TaskDigestSha256);
     });
 });

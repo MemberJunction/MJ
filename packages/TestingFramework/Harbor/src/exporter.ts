@@ -9,6 +9,7 @@ import type {
     HarborExportInput,
     HarborTaskBundle,
     HarborTaskManifest,
+    HarborValidationIssue,
     HarborVerifierSection,
 } from './types.js';
 import { ValidateHarborBundleFiles } from './validator.js';
@@ -21,6 +22,13 @@ const IMPORT_NAME_PREFIX = 'Harbor: '; // Prefix added by BuildMJTestMapping whe
 /**
  * Exports an `MJ: Tests` configuration mapping back into a deterministic,
  * canonically sorted, inert Harbor task bundle with computed `taskDigestSha256`.
+ *
+ * Note: Exporting from an imported mapping JSON reconstructs manifest and
+ * instruction metadata only — it does **not** carry the original bundle's files
+ * (such as verifier scripts, environment assets, or extra files). Warnings are
+ * emitted in `Warnings` when a declared verifier entrypoint is missing from the
+ * exported files or when the computed digest differs from
+ * `Configuration.harbor.taskDigestSha256`.
  */
 export function ExportHarborBundle(
     input: HarborExportInput,
@@ -73,21 +81,32 @@ export function ExportHarborBundle(
         );
     }
 
+    const computedDigest = report.TaskDigestSha256 ?? ComputeTaskDigestSha256(sanitized.Files);
+    const warnings = collectExportWarnings(
+        manifest,
+        sanitized.Files,
+        computedDigest,
+        harborConfig.taskDigestSha256,
+        limits,
+    );
+
     return {
         Manifest: manifest,
-        TaskDigestSha256: report.TaskDigestSha256 ?? ComputeTaskDigestSha256(sanitized.Files),
+        TaskDigestSha256: computedDigest,
         Files: sanitized.Files,
         TotalBytes: sanitized.TotalBytes,
+        Warnings: warnings,
     };
 }
 
 /**
- * Safely writes an exported {@link HarborTaskBundle} to a target directory,
- * refusing symlink directories, dangling/existing symlink targets, hardlinks,
- * path escapes, and files exceeding security limits.
+ * Safely writes an exported {@link HarborTaskBundle} to a new or empty target directory,
+ * refusing non-empty directories, symlink directories, dangling/existing symlink targets,
+ * hardlinks, path escapes, and files exceeding security limits.
  *
- * Prunes stale regular files and empty subdirectories not present in `bundle.Files`
- * so re-validating the output directory produces the exact `bundle.TaskDigestSha256`.
+ * Never deletes or modifies pre-existing files or subdirectories. Writing to a new or
+ * empty directory guarantees re-validating the output produces the exact
+ * `bundle.TaskDigestSha256`.
  */
 export function WriteHarborBundleToDirectory(
     bundle: HarborTaskBundle,
@@ -104,7 +123,8 @@ export function WriteHarborBundleToDirectory(
     ensureSafeOutputDirectory(outputDirectory);
     const canonicalRoot = fs.realpathSync(outputDirectory);
 
-    // Pre-validate every destination path before creating directories or writing files.
+    // Pre-validate every destination path before checking emptiness or creating files so
+    // symlink/hardlink attacks on target paths fail loudly with explicit reasons.
     const plannedTargets = sanitized.Files.map(file => {
         const norm = NormalizeBundlePath(file.Path, limits);
         if (!norm.Ok || !norm.NormalizedPath) {
@@ -118,74 +138,55 @@ export function WriteHarborBundleToDirectory(
         return { NormalizedPath: norm.NormalizedPath, TargetPath: targetPath, Content: file.Content };
     });
 
-    const keepFiles = new Set<string>();
-    const keepDirs = new Set<string>();
-    for (const target of plannedTargets) {
-        keepFiles.add(target.NormalizedPath);
-        const segments = target.NormalizedPath.split('/');
-        for (let i = 1; i < segments.length; i++) {
-            keepDirs.add(segments.slice(0, i).join('/'));
-        }
-    }
-
-    // Scan existing entries before writing anything so symlinks/special files fail atomically.
-    const staleFiles: string[] = [];
-    const staleDirs: string[] = [];
-    collectStaleEntries(canonicalRoot, canonicalRoot, '', keepFiles, keepDirs, staleFiles, staleDirs);
+    assertDirectoryIsEmpty(canonicalRoot, outputDirectory);
 
     for (const target of plannedTargets) {
         ensureSafeParentDirectories(canonicalRoot, target.NormalizedPath);
         writeFileSafelyNoFollow(canonicalRoot, target.TargetPath, target.NormalizedPath, target.Content);
     }
+}
 
-    for (const filePath of staleFiles) {
-        fs.unlinkSync(filePath);
-    }
-    // Remove deepest stale directories first.
-    staleDirs.sort((a, b) => b.length - a.length);
-    for (const dirPath of staleDirs) {
-        fs.rmdirSync(dirPath);
+function assertDirectoryIsEmpty(canonicalRoot: string, displayDirectory: string): void {
+    const existingEntries = fs.readdirSync(canonicalRoot);
+    if (existingEntries.length > 0) {
+        throw new Error(
+            `Refusing to export into non-empty directory "${displayDirectory}". ` +
+            `Choose a new or empty directory; no existing files were modified or deleted.`,
+        );
     }
 }
 
-function collectStaleEntries(
-    canonicalRoot: string,
-    currentDir: string,
-    relativePrefix: string,
-    keepFiles: Set<string>,
-    keepDirs: Set<string>,
-    staleFiles: string[],
-    staleDirs: string[],
-): void {
-    const entries = fs.readdirSync(currentDir).sort();
-    for (const name of entries) {
-        const relPath = relativePrefix ? `${relativePrefix}/${name}` : name;
-        const absPath = path.join(currentDir, name);
-        const stat = lstatSafe(absPath);
-        if (!stat) {
-            continue;
-        }
-        if (stat.isSymbolicLink()) {
-            throw new Error(`Refusing to export into directory containing symlink "${relPath}".`);
-        }
-        if (stat.isDirectory()) {
-            const realDir = fs.realpathSync(absPath);
-            if (!IsPathContained(canonicalRoot, realDir)) {
-                throw new Error(`Refusing to traverse directory outside target root: "${relPath}".`);
-            }
-            collectStaleEntries(canonicalRoot, absPath, relPath, keepFiles, keepDirs, staleFiles, staleDirs);
-            if (!keepDirs.has(relPath)) {
-                staleDirs.push(absPath);
-            }
-            continue;
-        }
-        if (!stat.isFile()) {
-            throw new Error(`Refusing to export into directory containing non-regular file "${relPath}".`);
-        }
-        if (!keepFiles.has(relPath)) {
-            staleFiles.push(absPath);
+function collectExportWarnings(
+    manifest: HarborTaskManifest,
+    files: HarborBundleFile[],
+    computedDigest: string,
+    sourceDigest: string | undefined,
+    limits: HarborSecurityLimits,
+): HarborValidationIssue[] {
+    const warnings: HarborValidationIssue[] = [];
+    const declaredEntrypoint = manifest.Verifier?.Entrypoint;
+    if (declaredEntrypoint) {
+        const normalized = NormalizeBundlePath(declaredEntrypoint, limits);
+        const expectedPath = normalized.Ok && normalized.NormalizedPath
+            ? normalized.NormalizedPath
+            : declaredEntrypoint;
+        if (!files.some(file => file.Path === expectedPath)) {
+            warnings.push({
+                Severity: 'warning',
+                Code: 'MISSING_VERIFIER_ENTRYPOINT',
+                Path: expectedPath,
+                Message: `Declared verifier entrypoint "${expectedPath}" is not among the exported files. Exporting from a mapping JSON does not carry the original bundle's files; provide VerifierScript or AdditionalFiles to include it.`,
+            });
         }
     }
+    if (sourceDigest && sourceDigest !== computedDigest) {
+        warnings.push({
+            Severity: 'warning',
+            Code: 'SOURCE_DIGEST_MISMATCH',
+            Message: `Exported bundle digest (${computedDigest}) does not match source taskDigestSha256 (${sourceDigest}). Exporting from a mapping JSON does not carry the original bundle's files.`,
+        });
+    }
+    return warnings;
 }
 
 function resolveExportTitle(input: HarborExportInput, taskId: string): string | undefined {
@@ -404,7 +405,7 @@ function writeFileSafelyNoFollow(
         }
     }
     const noFollowFlag = fs.constants.O_NOFOLLOW ?? 0;
-    const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | noFollowFlag;
+    const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | noFollowFlag;
     let fd: number | null = null;
     try {
         fd = fs.openSync(targetPath, flags, EXPORT_FILE_MODE);

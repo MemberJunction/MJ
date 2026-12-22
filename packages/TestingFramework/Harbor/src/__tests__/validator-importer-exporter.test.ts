@@ -434,7 +434,7 @@ describe('validator / importer / exporter', () => {
         });
     });
 
-    it('excludes host artifacts from taskDigestSha256 and prunes stale export files (F7)', () => {
+    it('excludes host artifacts from taskDigestSha256 and refuses non-empty export directories without deleting files (F1)', () => {
         const work = makeTempDir('harbor-clean-digest-');
         const srcDir = path.join(work, 'src');
         fs.mkdirSync(path.join(srcDir, '__MACOSX'), { recursive: true });
@@ -449,11 +449,11 @@ describe('validator / importer / exporter', () => {
         const dirtyImport = ImportHarborBundleFromDirectory(srcDir);
         expect(dirtyImport.Validation.TaskDigestSha256).toBe(cleanImport.Validation.TaskDigestSha256);
 
-        // Stale files in export destination are pruned so re-import digest matches exported bundle
-        const exportDir = path.join(work, 'exported');
-        fs.mkdirSync(path.join(exportDir, 'tests'), { recursive: true });
-        fs.writeFileSync(path.join(exportDir, 'stale.txt'), 'old');
-        fs.writeFileSync(path.join(exportDir, 'tests', 'old.sh'), 'old');
+        // Non-empty export destination must be refused and every unrelated file/subdir must survive
+        const nonEmptyDir = path.join(work, 'non-empty');
+        fs.mkdirSync(path.join(nonEmptyDir, 'notes'), { recursive: true });
+        fs.writeFileSync(path.join(nonEmptyDir, 'keep-me.txt'), 'precious user data');
+        fs.writeFileSync(path.join(nonEmptyDir, 'notes', 'old.md'), 'do not delete');
 
         const exported = ExportHarborBundle({
             Configuration: {
@@ -462,10 +462,71 @@ describe('validator / importer / exporter', () => {
             },
             Name: 'Harbor: digest-clean',
         });
-        WriteHarborBundleToDirectory(exported, exportDir);
-        expect(fs.existsSync(path.join(exportDir, 'stale.txt'))).toBe(false);
-        expect(fs.existsSync(path.join(exportDir, 'tests'))).toBe(false);
-        const reimported = ImportHarborBundleFromDirectory(exportDir);
+        expect(() => WriteHarborBundleToDirectory(exported, nonEmptyDir)).toThrow(/non-empty/i);
+        expect(fs.readFileSync(path.join(nonEmptyDir, 'keep-me.txt'), 'utf8')).toBe('precious user data');
+        expect(fs.readFileSync(path.join(nonEmptyDir, 'notes', 'old.md'), 'utf8')).toBe('do not delete');
+        expect(fs.existsSync(path.join(nonEmptyDir, 'task.toml'))).toBe(false);
+        expect(fs.existsSync(path.join(nonEmptyDir, 'instruction.md'))).toBe(false);
+
+        // Exporting into an existing empty directory succeeds with exact re-import digest
+        const emptyDir = path.join(work, 'empty-target');
+        fs.mkdirSync(emptyDir, { recursive: true });
+        WriteHarborBundleToDirectory(exported, emptyDir);
+        const reimported = ImportHarborBundleFromDirectory(emptyDir);
         expect(reimported.Validation.TaskDigestSha256).toBe(exported.TaskDigestSha256);
+    });
+
+    it('warns on missing verifier entrypoint and source digest mismatch when exporting a mapping (F2)', () => {
+        const incomplete = ExportHarborBundle({
+            Configuration: {
+                schemaVersion: 1,
+                harbor: {
+                    taskId: 'incomplete-export-01',
+                    taskDigestSha256: `sha256:${'f'.repeat(64)}`,
+                },
+            },
+            Name: 'Harbor: Incomplete Export',
+            Verifier: {
+                Entrypoint: 'tests/verify.sh',
+                RewardPath: 'logs/verifier/reward.json',
+            },
+        });
+        const codes = incomplete.Warnings.map(w => w.Code);
+        expect(codes).toContain('MISSING_VERIFIER_ENTRYPOINT');
+        expect(codes).toContain('SOURCE_DIGEST_MISMATCH');
+        expect(incomplete.Warnings.every(w => w.Severity === 'warning')).toBe(true);
+
+        // When verifier entrypoint is supplied and source digest matches, no warnings are emitted
+        const baseline = ExportHarborBundle({
+            Configuration: {
+                schemaVersion: 1,
+                harbor: {
+                    taskId: 'complete-export-01',
+                    taskDigestSha256: `sha256:${'0'.repeat(64)}`,
+                },
+            },
+            Name: 'Harbor: Complete Export',
+            Verifier: {
+                Entrypoint: 'tests/verify.sh',
+                RewardPath: 'logs/verifier/reward.json',
+            },
+            VerifierScript: '#!/usr/bin/env bash\necho ok\n',
+        });
+        const exactMatch = ExportHarborBundle({
+            Configuration: {
+                schemaVersion: 1,
+                harbor: {
+                    taskId: 'complete-export-01',
+                    taskDigestSha256: baseline.TaskDigestSha256,
+                },
+            },
+            Name: 'Harbor: Complete Export',
+            Verifier: {
+                Entrypoint: 'tests/verify.sh',
+                RewardPath: 'logs/verifier/reward.json',
+            },
+            VerifierScript: '#!/usr/bin/env bash\necho ok\n',
+        });
+        expect(exactMatch.Warnings).toEqual([]);
     });
 });

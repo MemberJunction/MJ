@@ -171,7 +171,7 @@ These can also be set in `mj.config.cjs` as `dbHost`, `dbPort`, `dbDatabase`, `c
 ### Open App packages and `--no-app-packages`
 
 Every heavy command (anything that is not `version`, `help`, `migrate`, `clean`, `bump`, `install`,
-`dbdoc *`, `harness *`, `diag *`, `dev *`, or `* usage`) imports, before it opens a database,
+`dbdoc *`, `harbor *`, `harness *`, `diag *`, `dev *`, or `* usage`) imports, before it opens a database,
 the host's generated packages and the installed Open Apps' server packages named in `mj.config.cjs`
 — so `mj sync push`, `mj app …`, `mj test` and `mj ai` construct an app's real entity subclasses
 rather than a generic `BaseEntity`. The command's process ID is `cli:<command>` (`cli:sync:push`),
@@ -874,7 +874,9 @@ Flags: `--dir <path>` (required), `-q, --quiet`.
 
 ### mj harbor
 
-Inertly validate, import, export, and parse rewards for Harbor task bundles (`mj harbor` prints domain help). All operations are strictly read-only/inert with zero untrusted code execution, zero shell spawning, zero container execution, and no database bootstrap required.
+Inertly validate, import, export, and parse rewards for Harbor task bundles (`mj harbor` prints domain help). Validation, import parsing, and reward parsing are read-only; `mj harbor import --out <file>` writes a mapping JSON, and `mj harbor export --out <dir>` writes to a new or empty directory (it refuses non-empty directories and never deletes pre-existing files). All operations execute zero untrusted code, spawn zero shells or containers, and require no database bootstrap.
+
+> **Note on export completeness:** Exporting from an imported mapping JSON reconstructs `task.toml` and `instruction.md` metadata only — it does **not** carry the original bundle's files (such as verifier scripts or environment assets). `mj harbor export` warns when a declared verifier entrypoint is missing from the exported files or when the exported bundle digest does not match the source `Configuration.harbor.taskDigestSha256`.
 
 #### Subcommands & examples
 

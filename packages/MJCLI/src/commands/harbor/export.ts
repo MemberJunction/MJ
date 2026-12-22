@@ -1,7 +1,7 @@
 import { Args, Command, Flags } from '@oclif/core';
 
 export default class HarborExport extends Command {
-  static description = 'Export an MJ: Tests Harbor configuration JSON into a deterministic, path-safe Harbor task bundle directory.';
+  static description = 'Export an MJ: Tests Harbor configuration JSON into a new or empty Harbor task bundle directory (does not carry original bundle files).';
 
   static examples = [
     '<%= config.bin %> <%= command.id %> ./mj-test-mapping.json --out ./exported-bundle',
@@ -18,7 +18,7 @@ export default class HarborExport extends Command {
   static flags = {
     out: Flags.string({
       char: 'o',
-      description: 'Target directory where the Harbor task bundle will be written',
+      description: 'New or empty target directory where the Harbor task bundle will be written (non-empty directories are refused; nothing is deleted)',
       required: true,
     }),
     'network-policy': Flags.string({
@@ -40,5 +40,8 @@ export default class HarborExport extends Command {
     this.log(`Exported Harbor bundle "${bundle.Manifest.Task.Id}" to ${flags.out}`);
     this.log(`  Digest: ${bundle.TaskDigestSha256}`);
     this.log(`  Files:  ${bundle.Files.length} (${bundle.TotalBytes} bytes)`);
+    for (const warning of bundle.Warnings) {
+      this.warn(`${warning.Code}: ${warning.Message}`);
+    }
   }
 }
