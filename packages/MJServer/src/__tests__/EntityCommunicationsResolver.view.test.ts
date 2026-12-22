@@ -84,7 +84,7 @@ function fakeProvider(): DatabaseProviderBase {
         GetDeniedReadFields: () => new Set<string>(),
     });
     return {
-        Entities: [entity('Customers', 'vwCustomers', true), entity('Salaries', 'vwSalaries', false)],
+        Entities: [entity('Customers', 'vwCustomers', true), entity('Salaries', 'vwSalaries', false), entity('MJ: Record Changes', 'vwRecordChanges', true)],
         GetEntityObject: async () => fakeView(),
     } as unknown as DatabaseProviderBase;
 }
@@ -98,10 +98,10 @@ function context(): AppContext {
     } as unknown as AppContext;
 }
 
-function run(extraFilter?: string, viewID: string | undefined = 'view-1') {
+function run(extraFilter?: string, viewID: string | undefined = 'view-1', entityID = 'Customers') {
     const viewInput = { ViewID: viewID, ExtraFilter: extraFilter } as RunViewByIDInput;
     const message = { MessageType: {}, From: 'a@example.com', To: '' } as unknown as CommunicationMessageInput;
-    return new ReportResolver().RunEntityCommunicationByViewID('Customers', viewInput, 'SendGrid', 'Email', message, true, true, context());
+    return new ReportResolver().RunEntityCommunicationByViewID(entityID, viewInput, 'SendGrid', 'Email', message, true, true, context());
 }
 
 describe('RunEntityCommunicationByViewID: acting user', () => {
@@ -139,6 +139,13 @@ describe('RunEntityCommunicationByViewID: client clause screen', () => {
         const result = await run('ID IN (SELECT ID FROM __mj.vwSalaries)');
         expect(result.Success).toBe(false);
         expect(result.ErrorMessage).toMatch(/ExtraFilter/);
+        expect(captured.params).toHaveLength(0);
+    });
+
+    it('refuses a filter on the change history columns of MJ: Record Changes before the engine runs', async () => {
+        const result = await run("ChangesJSON LIKE '%a%'", undefined, 'MJ: Record Changes');
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toMatch(/cannot be used in a filter or sort on entity 'MJ: Record Changes'/);
         expect(captured.params).toHaveLength(0);
     });
 
