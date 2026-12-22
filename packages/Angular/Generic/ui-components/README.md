@@ -320,6 +320,22 @@ Focus inputs, each on by default:
 </mj-dialog>
 ```
 
+### `mj-layer` — MJLayerComponent
+Overlay primitive for sheets, popovers and menus, and for overlays that open over one another. **`mj-dialog` stays the standard modal dialog**; existing dialogs do not move to `mj-layer`. Inputs: `Open`, `Kind: 'dialog'|'sheet'|'popover'|'menu'|'tooltip'|'toast'`, `Placement` (sheets: `start`, `end`, `bottom`), `Anchor` (element or selector), `Label`, `Modal` (defaults by `Kind`), `Closeable`, `Size`, `PhonePresentation: 'sheet'|'full-screen'|'anchored'`, `CloseLabel`. Outputs: `BeforeOpen` / `BeforeClose` (set `Cancel = true` to veto), `AfterOpen`, `AfterClose`. **`Open` is not two-way**: set it false in your `(AfterClose)` handler. Slots: `mjLayerHeader`, `mjLayerTitle` (names the layer), `mjLayerBody`, `mjLayerFooter`, `mjLayerClose` (your own close control).
+
+```html
+<button mjButton id="filters-btn" (click)="open = true">Filters</button>
+<mj-layer [Open]="open" Kind="sheet" Placement="end" Anchor="#filters-btn" (AfterClose)="open = false">
+  <div mjLayerHeader><h2 mjLayerTitle>Filters</h2></div>
+  <div mjLayerBody>…</div>
+</mj-layer>
+```
+
+Focus: modal layers, popovers and menus take focus when they open (`data-autofocus` picks the target); toasts and tooltips never do. Tab stays inside a modal layer. On close, focus returns to whatever had it at open, or to `Anchor`, unless the user has already moved it elsewhere.
+
+### `MJLayerService` — the shared overlay stack
+Orders open layers, sends Escape to the top one only, and holds the page scroll lock until the last modal closes. `mj-layer` uses it for you. An overlay that renders itself can join with `Register()` / `Unregister()` and keeps managing its own focus. `mj-dialog`, `mj-slide-panel` and `mj-bottom-sheet` do not join yet, so **do not open an `mj-dialog` (or `MJConfirmService`) over an `mj-layer`**: layers render in the browser's top layer, so the dialog draws underneath and Escape closes the layer first. The reverse, an `mj-layer` popover or menu inside an `mj-dialog`, works.
+
 ### `MJDialogService` — programmatic dialogs
 `Open(settings): MJDialogRef` with `{ title, content: string | Type, actions: [{ text, primary?, themeColor? }], width, … }`. `ref.Result` (Observable) emits the clicked action or `undefined` on dismiss; `ref.Content.instance` exposes a mounted content component; `ref.Close(result?)`.
 

@@ -8,6 +8,17 @@
   backdrop-filter: blur(3px);
 }
 
+/* Focusable but out of the layout: see MJLayerFocusGuards */
+.mj-layer-focus-guard {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
 /* Staging keeps projected content alive in the host while closed with zero box */
 mj-layer {
   display: contents;
@@ -25,7 +36,8 @@ mj-layer {
   font-family: var(--mj-font-family);
   color: var(--mj-text-primary);
   background: var(--mj-layer-bg, var(--mj-surface-overlay-bg));
-  border-width: var(--mj-surface-overlay-border-width, var(--mj-surface-border-width, 1px));
+  --_mj-layer-border-width: var(--mj-surface-overlay-border-width, var(--mj-surface-border-width, 1px));
+  border-width: var(--_mj-layer-border-width);
   border-style: var(--mj-surface-overlay-border-style, var(--mj-surface-border-style, solid));
   border-color: var(--mj-layer-border, var(--mj-surface-overlay-border));
   border-radius: var(--mj-layer-radius, var(--mj-radius-overlay));
@@ -52,6 +64,15 @@ mj-layer {
 @keyframes mj-layer-sheet-in-end {
   from {
     transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes mj-layer-sheet-in-start {
+  from {
+    transform: translateX(-100%);
   }
   to {
     transform: translateX(0);
@@ -104,13 +125,17 @@ mj-layer {
 
 .mj-layer-panel.mj-layer-kind-sheet {
   border-radius: 0;
-  border-top: none;
-  border-bottom: none;
-  border-right: none;
+  /* Only the edge facing the page keeps its border */
+  border-width: 0 0 0 var(--_mj-layer-border-width);
   max-height: 100vh;
   height: 100vh;
   width: min(92vw, var(--mj-layer-max-width, 420px));
   animation: mj-layer-sheet-in-end 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.mj-layer-panel.mj-layer-kind-sheet.mj-layer-placement-start {
+  border-width: 0 var(--_mj-layer-border-width) 0 0;
+  animation: mj-layer-sheet-in-start 220ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .mj-layer-panel.mj-layer-kind-popover,
@@ -126,6 +151,7 @@ mj-layer {
   width: 100vw;
   height: auto;
   max-height: 85vh;
+  border-width: var(--_mj-layer-border-width) 0 0 0;
   border-radius: var(--mj-layer-radius, var(--mj-radius-overlay)) var(--mj-layer-radius, var(--mj-radius-overlay)) 0 0;
   animation: mj-layer-sheet-in-bottom 220ms cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -168,6 +194,10 @@ mj-layer {
 /* Side sheets filling an upright phone keep sliding in from their side edge */
 .mj-layer-pane-phone-full-screen > .mj-layer-panel.mj-layer-kind-sheet {
   animation: mj-layer-sheet-in-end 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.mj-layer-pane-phone-full-screen > .mj-layer-panel.mj-layer-kind-sheet.mj-layer-placement-start {
+  animation: mj-layer-sheet-in-start 220ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .mj-layer-sheet-close {

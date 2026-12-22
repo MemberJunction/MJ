@@ -1,3 +1,5 @@
+import { PHONE_VIEWPORT_QUERY } from '../viewport/phone-viewport';
+
 /**
  * Phone presentation rules for coordinated layers (`MJLayerService` / `<mj-layer>`).
  *
@@ -12,9 +14,6 @@ export type MJPhonePresentation = 'sheet' | 'full-screen' | 'anchored';
 /** Resolved non-desktop phone presentation applied to an open overlay pane. */
 export type MJLayerPhoneMode = 'sheet' | 'full-screen';
 
-/** A phone held upright: the narrow viewport breakpoint. */
-export const MJ_NARROW_PHONE_QUERY = '(max-width: 640px)';
-
 /**
  * A phone held sideways: a short touch screen. The coarse pointer keeps a short desktop browser
  * window, used with a mouse, out of phone mode.
@@ -22,11 +21,11 @@ export const MJ_NARROW_PHONE_QUERY = '(max-width: 640px)';
 export const MJ_SHORT_PHONE_QUERY = '(max-height: 480px) and (pointer: coarse)';
 
 /**
- * Combined phone viewport breakpoint (upright narrow or sideways short touch).
+ * Combined phone viewport breakpoint: the package-wide phone width, or a phone held sideways.
  * `MJLayerService` checks this query when a layer opens and marks the overlay pane so CSS
  * rules and open-time behavior agree.
  */
-export const MJ_PHONE_VIEWPORT_QUERY = `${MJ_NARROW_PHONE_QUERY}, ${MJ_SHORT_PHONE_QUERY}`;
+export const MJ_PHONE_VIEWPORT_QUERY = `${PHONE_VIEWPORT_QUERY}, ${MJ_SHORT_PHONE_QUERY}`;
 
 const KIND_DEFAULTS: Readonly<Record<string, MJPhonePresentation>> = {
   dialog: 'sheet',

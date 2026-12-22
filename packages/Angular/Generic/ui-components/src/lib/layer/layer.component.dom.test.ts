@@ -122,7 +122,7 @@ class LayerHostComponent {
  * a sideways coarse-pointer phone (short), or a desktop viewport.
  */
 function mockViewport(viewport: 'narrow' | 'short' | 'desktop'): void {
-  const feature = { narrow: 'max-width: 640px', short: 'max-height: 480px', desktop: null }[viewport];
+  const feature = { narrow: 'max-width: 768px', short: 'max-height: 480px', desktop: null }[viewport];
   Object.defineProperty(window, 'matchMedia', {
     configurable: true,
     writable: true,

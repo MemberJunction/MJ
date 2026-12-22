@@ -79,7 +79,7 @@ export class MJLayerTitleDirective {
 })
 export class MJLayerCloseDirective {}
 
-const LAYER_CLOSE_SELECTOR = '.mj-layer-close, [mj-layer-close]';
+const LAYER_CLOSE_SELECTOR = '.mj-layer-close, [mj-layer-close], [mjlayerclose]';
 
 /** Named body slot directive for `<mj-layer>`. */
 @Directive({
@@ -102,9 +102,9 @@ export class MJLayerFooterDirective {}
  * by {@link MJLayerService} (CDK `Overlay` + `DomPortal`), with cancelable `Before*`/`After*`
  * events, phone-sheet adaptation, and LIFO topmost Escape/backdrop coordination.
  *
- * For standard modal dialogs where `mj-dialog` already covers focus trapping and restoration, keep
- * using `<mj-dialog>`; use `<mj-layer>` and {@link MJLayerService} for coordinated multi-layer
- * stacking across dialogs/drawers/popovers/menus and responsive phone presentation.
+ * `<mj-dialog>` stays the standard modal dialog. Use `<mj-layer>` for sheets, popovers and menus, and
+ * for overlays that open over one another. Do not open an `mj-dialog` over a layer yet: it is not
+ * registered with {@link MJLayerService}, so it draws underneath and Escape closes the layer first.
  */
 @Component({
   selector: 'mj-layer',
@@ -170,8 +170,10 @@ export class MJLayerComponent implements OnDestroy {
   public readonly CloseLabel = input<string>('Close');
 
   public readonly BeforeOpen = output<MJBeforeLayerOpenEventArgs>();
+  /** A user or `RequestClose` asked to close. Not raised when the parent sets `Open` to false. */
   public readonly BeforeClose = output<MJBeforeLayerCloseEventArgs>();
   public readonly AfterOpen = output<MJAfterLayerOpenEventArgs>();
+  /** The layer closed, by any route including the parent setting `Open` to false. */
   public readonly AfterClose = output<MJAfterLayerCloseEventArgs>();
 
   private readonly isOpenState = signal(false);
@@ -274,9 +276,7 @@ export class MJLayerComponent implements OnDestroy {
       if (shouldBeOpen && panelEl && !this.isCurrentlyOpen) {
         untracked(() => this.openLayer(panelEl));
       } else if (!shouldBeOpen && this.isCurrentlyOpen) {
-        this.isCurrentlyOpen = false;
-        this.layerService.Close(this.layerId);
-        this.activePhoneMode.set(null);
+        untracked(() => this.finishClose('programmatic'));
       }
     });
   }
@@ -289,17 +289,20 @@ export class MJLayerComponent implements OnDestroy {
       return;
     }
 
-    this.isCurrentlyOpen = false;
     this.isOpenState.set(false);
-    this.layerService.Close(this.layerId);
-    this.activePhoneMode.set(null);
-
-    this.AfterClose.emit(new MJAfterLayerCloseEventArgs(reason));
+    this.finishClose(reason);
   }
 
   public ngOnDestroy(): void {
     this.isCurrentlyOpen = false;
     this.layerService.Close(this.layerId);
+  }
+
+  private finishClose(reason: MJLayerCloseReason): void {
+    this.isCurrentlyOpen = false;
+    this.layerService.Close(this.layerId);
+    this.activePhoneMode.set(null);
+    this.AfterClose.emit(new MJAfterLayerCloseEventArgs(reason));
   }
 
   protected OnPanelClick(event: MouseEvent): void {

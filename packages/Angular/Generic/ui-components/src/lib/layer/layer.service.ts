@@ -8,11 +8,12 @@ import {
 } from '@angular/cdk/overlay';
 import { DomPortal } from '@angular/cdk/portal';
 import { Subscription } from 'rxjs';
+import { PHONE_VIEWPORT_QUERY } from '../viewport/phone-viewport';
 import { MJLayerCloseReason } from './layer-events';
+import { CanTakeFocus, FocusEdge, MJLayerFocusGuards, TabStopsIn } from './layer-focus';
 import {
   IsPhonePresentation,
   MJLayerPhoneMode,
-  MJ_NARROW_PHONE_QUERY,
   MJ_PHONE_VIEWPORT_QUERY,
   MJ_SHORT_PHONE_QUERY,
   ResolvePhonePresentation,
@@ -31,9 +32,15 @@ export interface MJLayerOpenRequest {
   /** Accessible name for the sheet container when a menu opens in a phone mode. */
   Title: string;
   Anchor: string | HTMLElement | null;
-  /** Move initial focus into a CDK-portaled panel when opened. Defaults to `true`. */
+  /**
+   * Move focus into the layer when it opens. Defaults to `true` for modal layers, popovers and menus,
+   * and `false` for anything else, so a toast or tooltip never interrupts what the user is doing.
+   */
   AutoFocus?: boolean;
-  /** Restore focus to the prior active element on topmost close. Defaults to `true`. */
+  /**
+   * On topmost close, return focus to the element that had it at open, or to `Anchor` when nothing
+   * did. Focus the user has already moved elsewhere is left alone. Defaults to `true`.
+   */
   RestoreFocus?: boolean;
   /** Base z-index for fallback `.cdk-overlay-container` stacking. Defaults to {@link MJLayerService.DEFAULT_BASE_Z_INDEX}. */
   BaseZIndex?: number;
@@ -65,6 +72,7 @@ interface ActiveLayerEntry {
   Portal: DomPortal<HTMLElement> | null;
   PreviousFocus: HTMLElement | null;
   RestoreFocus: boolean;
+  FocusGuards: MJLayerFocusGuards | null;
   AnchorElement: HTMLElement | null;
   Subscriptions: Subscription | null;
 }
@@ -72,8 +80,9 @@ interface ActiveLayerEntry {
 /**
  * Coordinated LIFO overlay stack manager across dialogs, drawers/sheets, popovers, and menus.
  *
- * Focus trapping remains owned by `mj-dialog` (`AutoFocus` / `TrapFocus` / `RestoreFocus`); this
- * service closes the gaps `mj-dialog` and standalone CDK overlays do not cover:
+ * Layers opened through {@link Open} get focus entry, a Tab trap while modal, and focus return.
+ * Overlays added through {@link Register} keep managing their own focus. The service also covers
+ * what `mj-dialog` and standalone CDK overlays do not:
  * 1. One shared LIFO stack ordering z-indices and CDK top-layer panes across mixed overlay types.
  * 2. Single topmost Escape, backdrop-click, and outside-pointer dismissal routing.
  * 3. Ref-counted body scroll lock across stacked modals (survives out-of-order closes).
@@ -99,6 +108,10 @@ export class MJLayerService implements OnDestroy {
   private documentKeydownAttached = false;
 
   private readonly onDocumentKeydown = (event: KeyboardEvent): void => {
+    if (event.key === 'Tab') {
+      this.recaptureLostTab(event);
+      return;
+    }
     if (event.key !== 'Escape' || event.defaultPrevented || this.handledEscapeEvents.has(event)) {
       return;
     }
@@ -129,10 +142,12 @@ export class MJLayerService implements OnDestroy {
     overlayRef.attach(portal);
     this.applyPhoneContainerSemantics(overlayRef.overlayElement, request);
 
-    if (request.AutoFocus !== false) {
-      this.focusInitial(overlayRef.overlayElement);
+    const takesFocus = request.Modal || request.Kind === 'popover' || request.Kind === 'menu';
+    if (request.AutoFocus ?? takesFocus) {
+      this.focusInitial(overlayRef.overlayElement, request.PanelElement);
     }
 
+    const focusGuards = this.createFocusGuards(overlayRef.overlayElement, request, anchorEl);
     const subscriptions = this.attachOverlaySubscriptions(overlayRef, request, anchorEl);
 
     this.stack.push({
@@ -146,6 +161,7 @@ export class MJLayerService implements OnDestroy {
       Portal: portal,
       PreviousFocus: previousFocus,
       RestoreFocus: restoreFocus,
+      FocusGuards: focusGuards,
       AnchorElement: anchorEl,
       Subscriptions: subscriptions,
     });
@@ -171,6 +187,7 @@ export class MJLayerService implements OnDestroy {
       Portal: null,
       PreviousFocus: null,
       RestoreFocus: false,
+      FocusGuards: null,
       AnchorElement: null,
       Subscriptions: null,
     });
@@ -306,6 +323,8 @@ export class MJLayerService implements OnDestroy {
     }
 
     const wasTopmost = index === this.stack.length - 1;
+    // Read before the overlay is disposed: removing the focused element drops focus to the body.
+    const layerHoldsFocus = this.holdsFocusOrNothingDoes(this.stack[index]);
     const [removed] = this.stack.splice(index, 1);
     this.syncAfterStackChange();
 
@@ -314,6 +333,7 @@ export class MJLayerService implements OnDestroy {
       removed.AnchorElement.setAttribute('aria-expanded', 'false');
       removed.AnchorElement.removeAttribute('aria-controls');
     }
+    removed.FocusGuards?.Destroy();
     if (removed.OverlayRef) {
       if (removed.OverlayRef.hasAttached()) {
         removed.OverlayRef.detach();
@@ -324,6 +344,7 @@ export class MJLayerService implements OnDestroy {
     if (
       allowFocusRestore &&
       wasTopmost &&
+      layerHoldsFocus &&
       removed.RestoreFocus &&
       removed.PreviousFocus &&
       removed.PreviousFocus.isConnected
@@ -377,7 +398,79 @@ export class MJLayerService implements OnDestroy {
   }
 
   private capturePreviousFocus(anchorEl: HTMLElement | null): HTMLElement | null {
-    return this.doc.activeElement instanceof HTMLElement ? this.doc.activeElement : anchorEl;
+    // With nothing focused (Safari does not focus a clicked button) activeElement is the body.
+    const active = this.doc.activeElement;
+    return active instanceof HTMLElement && active !== this.doc.body ? active : anchorEl;
+  }
+
+  private holdsFocusOrNothingDoes(entry: ActiveLayerEntry): boolean {
+    const active = this.doc.activeElement;
+    return !active || active === this.doc.body || entry.OverlayRef?.overlayElement.contains(active) === true;
+  }
+
+  /**
+   * Focus guards only see Tab from inside the layer. When focus was lost to the page (a click
+   * on the backdrop, a focused control that was removed), this brings the next Tab back in.
+   * An inline modal such as `mj-dialog` manages its own Tab, so this stands down while one is open.
+   */
+  private recaptureLostTab(event: KeyboardEvent): void {
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) {
+      return;
+    }
+    const modal = this.topmostModal();
+    if (!modal?.Portal || this.doc.activeElement?.closest('.cdk-overlay-container') || this.hasInlineModal()) {
+      return;
+    }
+    event.preventDefault();
+    this.focusEdgeOf(modal, event.shiftKey ? 'last' : 'first');
+  }
+
+  /**
+   * A modal layer wraps Tab at its ends. A popover, menu or toast over a modal layer hands Tab back
+   * to its anchor inside that modal, or to the modal itself. Any other layer leaves Tab alone.
+   */
+  private createFocusGuards(
+    pane: HTMLElement,
+    request: MJLayerOpenRequest,
+    anchorEl: HTMLElement | null
+  ): MJLayerFocusGuards | null {
+    if (request.Modal) {
+      const panel = request.PanelElement;
+      return new MJLayerFocusGuards(
+        pane,
+        () => FocusEdge('last', pane, panel),
+        () => FocusEdge('first', pane, panel)
+      );
+    }
+    if (!this.topmostModal()?.OverlayRef) {
+      return null;
+    }
+    const returnToModal = (edge: 'first' | 'last'): void => {
+      const modal = this.topmostModal();
+      if (anchorEl && modal?.OverlayRef?.overlayElement.contains(anchorEl)) {
+        anchorEl.focus();
+      } else if (modal) {
+        this.focusEdgeOf(modal, edge);
+      }
+    };
+    return new MJLayerFocusGuards(pane, () => returnToModal('last'), () => returnToModal('first'));
+  }
+
+  private topmostModal(): ActiveLayerEntry | undefined {
+    return this.stack.filter((entry) => entry.Modal).at(-1);
+  }
+
+  private focusEdgeOf(entry: ActiveLayerEntry, edge: 'first' | 'last'): void {
+    if (entry.OverlayRef && entry.Portal) {
+      FocusEdge(edge, entry.OverlayRef.overlayElement, entry.Portal.element);
+    }
+  }
+
+  /** An open modal outside CDK's container. A closed `mj-layer` keeps `aria-modal` on its staged panel. */
+  private hasInlineModal(): boolean {
+    return Array.from(this.doc.querySelectorAll('[aria-modal="true"]')).some(
+      (el) => !el.closest('.cdk-overlay-container, .mj-layer-staging')
+    );
   }
 
   private prepareAnchorAttributes(
@@ -454,7 +547,7 @@ export class MJLayerService implements OnDestroy {
       return true;
     }
     const isDefault = !IsPhonePresentation(requested);
-    return isDefault && !this.matchesMedia(MJ_NARROW_PHONE_QUERY);
+    return isDefault && !this.matchesMedia(PHONE_VIEWPORT_QUERY);
   }
 
   private matchesMedia(query: string): boolean {
@@ -593,32 +686,28 @@ export class MJLayerService implements OnDestroy {
     items[nextIndex]?.focus();
   }
 
-  private focusInitial(container: HTMLElement): void {
+  private focusInitial(container: HTMLElement, panel: HTMLElement): void {
     queueMicrotask(() => {
-      if (!container.isConnected) {
-        return;
+      if (container.isConnected) {
+        this.initialFocusTarget(container, panel).focus();
       }
-      const autofocus = container.querySelector<HTMLElement>('[data-autofocus]');
-      if (autofocus) {
-        autofocus.focus();
-        return;
-      }
-      const checkedMenuItem = container.querySelector<HTMLElement>(
-        '[role="menuitemradio"][aria-checked="true"]'
-      );
-      if (checkedMenuItem) {
-        checkedMenuItem.focus();
-        return;
-      }
-      const firstTabbable = container.querySelector<HTMLElement>(
-        '[role="menuitem"], [role="menuitemradio"], a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-      );
-      if (firstTabbable) {
-        firstTabbable.focus();
-        return;
-      }
-      const panel = container.querySelector<HTMLElement>('.mj-layer-panel');
-      panel?.focus();
     });
+  }
+
+  /** `data-autofocus`, then a menu's checked or first enabled item, then the first tab stop, then the panel. */
+  private initialFocusTarget(container: HTMLElement, panel: HTMLElement): HTMLElement {
+    const firstUsable = (selector: string): HTMLElement | undefined =>
+      Array.from(container.querySelectorAll<HTMLElement>(selector)).find(
+        (el) => CanTakeFocus(el) && el.getAttribute('aria-disabled') !== 'true'
+      );
+    const firstMenuItem = (): HTMLElement | undefined =>
+      firstUsable('[role="menuitemradio"][aria-checked="true"]') ??
+      firstUsable('[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]');
+    return (
+      firstUsable('[data-autofocus]') ??
+      (panel.getAttribute('role') === 'menu' ? firstMenuItem() : undefined) ??
+      TabStopsIn(container).find((el) => el.getAttribute('aria-disabled') !== 'true') ??
+      panel
+    );
   }
 }
