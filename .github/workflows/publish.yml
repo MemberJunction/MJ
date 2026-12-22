@@ -412,6 +412,8 @@ jobs:
     # validated by the line branch's own CI on the backport PRs.
     if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.line_branch == '' && github.event.inputs.seed_package == '' && github.event.inputs.confirm_branch == 'main' && github.ref_name == 'main') }}
     uses: ./.github/workflows/release-test.yml
+    with:
+      is_workflow_call: true
     # The cleanup job inside release-test.yml deletes the run-scoped turbo handoff cache.
     permissions:
       contents: read
