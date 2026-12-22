@@ -1,0 +1,47 @@
+{
+  "name": "@memberjunction/ng-pivot",
+  "version": "6.3.0-edge.6",
+  "description": "MemberJunction L1A standalone Angular pivot table wrapping @memberjunction/display-core PivotAggregatorEngine with collapsible subtotals, heatmap/databars, MJCancellableEventArgs events, and WCAG 2.1 AA accessibility.",
+  "main": "./dist/public-api.js",
+  "typings": "./dist/public-api.d.ts",
+  "files": [
+    "/dist"
+  ],
+  "scripts": {
+    "build": "pnpm run clean && ngc",
+    "clean": "rimraf dist",
+    "test": "vitest run",
+    "test:types": "tsc --noEmit -p tsconfig.spec.json",
+    "test:watch": "vitest"
+  },
+  "keywords": [
+    "MemberJunction",
+    "Angular",
+    "Pivot",
+    "CrossTab",
+    "L1A"
+  ],
+  "author": "MemberJunction.com",
+  "license": "BUSL-1.1",
+  "devDependencies": {
+    "@angular/compiler": "21.2.22",
+    "@angular/compiler-cli": "21.2.22",
+    "@memberjunction/ng-test-utils": "6.3.0-edge.6",
+    "rimraf": "^5.0.10",
+    "vitest": "^4.0.18"
+  },
+  "peerDependencies": {
+    "@angular/common": "^21.2.22",
+    "@angular/core": "^21.2.22"
+  },
+  "dependencies": {
+    "@memberjunction/display-core": "6.3.0-edge.6",
+    "tslib": "^2.8.1"
+  },
+  "sideEffects": false,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  },
+  "mjUILayer": "L1A"
+}
