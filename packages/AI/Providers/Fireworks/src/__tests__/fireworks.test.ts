@@ -38,6 +38,60 @@ describe('FireworksLLM', () => {
       expect(extras).toEqual({ top_k: 40 });
     });
 
+    it('should forward native tools, effortLevel as reasoning_effort, and normalize cached_tokens via inherited OpenAILLM path', async () => {
+      const create = vi.spyOn(fireworks.Client.chat.completions, 'create').mockResolvedValueOnce({
+        id: 'chatcmpl-fw-1',
+        object: 'chat.completion',
+        created: 1700000000,
+        model: 'accounts/fireworks/models/glm-5p3',
+        choices: [{
+          index: 0,
+          message: {
+            role: 'assistant',
+            content: null,
+            tool_calls: [{
+              id: 'call_fw_1',
+              type: 'function',
+              function: { name: 'get_weather', arguments: '{"city":"Chicago"}' }
+            }]
+          },
+          finish_reason: 'tool_calls'
+        }],
+        usage: {
+          prompt_tokens: 1000,
+          completion_tokens: 120,
+          prompt_tokens_details: { cached_tokens: 800 },
+          completion_tokens_details: { reasoning_tokens: 60 }
+        }
+      } as unknown as Awaited<ReturnType<typeof fireworks.Client.chat.completions.create>>);
+
+      const params = new ChatParams();
+      params.model = 'accounts/fireworks/models/glm-5p3';
+      params.messages = [{ role: ChatMessageRole.user, content: 'Weather in Chicago?' }];
+      params.effortLevel = '50';
+      params.topK = 40;
+      params.tools = [{
+        name: 'get_weather',
+        description: 'Get weather',
+        inputSchema: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] }
+      }];
+
+      const result = await fireworks.ChatCompletion(params);
+      expect(create).toHaveBeenCalledTimes(1);
+      const sent = create.mock.calls[0][0] as unknown as Record<string, unknown>;
+      expect(sent.reasoning_effort).toBe('medium');
+      expect(sent.top_k).toBe(40);
+      expect(sent.tools).toHaveLength(1);
+      expect(result.success).toBe(true);
+      expect(result.data.choices[0].message.toolCalls).toEqual([
+        { id: 'call_fw_1', name: 'get_weather', arguments: { city: 'Chicago' } }
+      ]);
+      expect(result.data.usage.promptTokens).toBe(200);
+      expect(result.data.usage.cacheReadTokens).toBe(800);
+      expect(result.data.usage.thinkingTokens).toBe(60);
+      expect(result.cacheInfo).toEqual({ cacheHit: true, cachedTokenCount: 800 });
+    });
+
     it('should consume AITransportManager.Instance transport via BaseModel.BuildTransportClientOptions when configured', async () => {
       const handle = AITransportManager.Instance.Configure({
         headersTimeoutMs: 60_000,
