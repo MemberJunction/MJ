@@ -8,6 +8,7 @@
 "@memberjunction/global": patch
 "@memberjunction/queue": patch
 "@memberjunction/server": patch
+"@memberjunction/sqlserver-dataprovider": patch
 "@memberjunction/metadata-sync": patch
 "@memberjunction/scheduling-engine": patch
 ---
