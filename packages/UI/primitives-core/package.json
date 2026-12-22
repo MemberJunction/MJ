@@ -49,7 +49,8 @@
     "./primitives.css": "./styles/primitives.css",
     "./styles/*": "./styles/*",
     "./components.json": "./catalog/components.json",
-    "./tokens.json": "./catalog/tokens.json"
+    "./tokens.json": "./catalog/tokens.json",
+    "./ai-declarations.d.ts": "./catalog/ai-declarations.d.ts"
   },
   "scripts": {
     "clean": "rimraf dist",

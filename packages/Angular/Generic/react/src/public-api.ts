@@ -27,3 +27,6 @@ export * from './lib/hooks/antd-dropdown-position-hook';
 
 // Opaque-Origin Sandbox Host
 export * from './lib/sandbox';
+
+// Host Primitive & Display Registries (L1R + L2R + L3R)
+export * from './lib/displays/host-registries';

@@ -41,7 +41,8 @@
     "./display-tokens.css": "./styles/display-tokens.css",
     "./styles/*": "./styles/*",
     "./displays.json": "./catalog/displays.json",
-    "./tokens.json": "./catalog/tokens.json"
+    "./tokens.json": "./catalog/tokens.json",
+    "./ai-declarations.d.ts": "./catalog/ai-declarations.d.ts"
   },
   "scripts": {
     "clean": "rimraf dist",

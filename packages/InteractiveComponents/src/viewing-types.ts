@@ -1,4 +1,5 @@
 import { CompositeFilterDescriptor, EntityFieldInfo, EntityInfo, FilterDescriptor, FilterLogic, FilterOperator, PlatformSQL, RunViewResult } from '@memberjunction/core';
+import type { SimpleDisplayConfiguration } from './querying-types';
 
 /**
  * Strongly typed record representation matching `@memberjunction/core` `RunView` simple rows.
@@ -86,6 +87,15 @@ export interface SimpleViewSelector {
     entityName?: string;
 }
 
+export interface SimpleViewSearchParams {
+    searchText?: string;
+    entityName?: string;
+    categoryId?: string;
+    viewTypeId?: string;
+    scope?: 'all' | 'mine' | 'shared';
+    maxResults?: number;
+}
+
 export interface SimpleViewColumnInfo {
     ID?: string;
     Name: string;
@@ -119,10 +129,8 @@ export interface SimpleUserViewInfo {
         columnSettings?: SimpleViewColumnInfo[];
         sortSettings?: Array<{ field: string; dir: 'asc' | 'desc' }>;
     } | null;
-    DisplayState?: {
-        defaultMode?: string;
-        enabledModes?: Readonly<Record<string, boolean>>;
-    } | null;
+    DisplayState?: SimpleDisplayConfiguration | null;
+    ViewTypeID?: string | null;
     SortState?: Array<{ field: string; direction: 'asc' | 'desc' }> | null;
     AlternateBaseView?: string | null;
 }
@@ -247,6 +255,7 @@ export interface SimpleViewingEntityFieldSummary {
 export interface SimpleViewingUtilities {
     GetView: (selector: SimpleViewSelector | string) => Promise<SimpleUserViewInfo | null>;
     ListViewsForEntity: (entityName: string) => Promise<SimpleUserViewInfo[]>;
+    SearchViews: (queryOrParams: string | SimpleViewSearchParams) => Promise<SimpleUserViewInfo[]>;
     ExecuteView: (params: SimpleExecuteViewParams) => Promise<SimpleExecuteViewResult>;
     BuildFilterPills: (
         filter: SimpleCompositeFilterDescriptor | CompositeFilterDescriptor | null | undefined,
