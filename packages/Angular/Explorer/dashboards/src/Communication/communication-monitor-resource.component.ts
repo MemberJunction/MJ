@@ -426,6 +426,7 @@ interface HourlyBucket {
         font-size: 16px; flex-shrink: 0;
     }
     .provider-logo.sendgrid { color: var(--mj-brand-primary); }
+    .provider-logo.postmark { color: var(--mj-status-warning); }
     .provider-logo.twilio { color: var(--mj-status-error); }
     .provider-logo.gmail { color: var(--mj-status-error); }
     .provider-logo.msgraph { color: var(--mj-brand-primary); }
@@ -834,7 +835,7 @@ export class CommunicationMonitorResourceComponent extends BaseResourceComponent
 
     private getProviderIconClass(name: string): string {
         const n = name.toLowerCase();
-        if (n.includes('sendgrid')) return 'fa-solid fa-envelope';
+        if (n.includes('sendgrid') || n.includes('postmark')) return 'fa-solid fa-envelope';
         if (n.includes('twilio')) return 'fa-solid fa-comment-sms';
         if (n.includes('gmail') || n.includes('google')) return 'fa-brands fa-google';
         if (n.includes('microsoft') || n.includes('graph') || n.includes('outlook')) return 'fa-brands fa-microsoft';
@@ -844,6 +845,7 @@ export class CommunicationMonitorResourceComponent extends BaseResourceComponent
     private getProviderColorClass(name: string): string {
         const n = name.toLowerCase();
         if (n.includes('sendgrid')) return 'sendgrid';
+        if (n.includes('postmark')) return 'postmark';
         if (n.includes('twilio')) return 'twilio';
         if (n.includes('gmail') || n.includes('google')) return 'gmail';
         if (n.includes('microsoft') || n.includes('graph') || n.includes('outlook')) return 'msgraph';
