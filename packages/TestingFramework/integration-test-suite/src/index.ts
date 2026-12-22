@@ -366,5 +366,6 @@ export * from './checks/ai-config-vendor-ranking.checks';
 export * from './checks/document-structure.checks';
 export * from './checks/document-structure-world';
 export * from './checks/credential-usage-stamps.checks';
+export * from './checks/record-name-templates.checks';
 // The skip allowlist registers on the same registry; a skip of any check not listed fails the run.
 export * from './skip-allowlist';

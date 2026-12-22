@@ -14,6 +14,7 @@
 "@memberjunction/feature-pipelines-engine": minor
 "@memberjunction/generic-database-provider": minor
 "@memberjunction/graphql-dataprovider": minor
+"@memberjunction/integration-test-suite": minor
 "@memberjunction/mobile-app": minor
 "@memberjunction/ng-base-forms": minor
 "@memberjunction/ng-clustering": minor
