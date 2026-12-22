@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { MJGlobal } from '@memberjunction/global';
 import { BaseEntity } from '../generic/baseEntity';
 import { CompositeKey } from '../generic/compositeKey';
-import { ClearAllDataHooks, PostSaveHook, RegisterDataHook } from '../generic/dataHooks';
+import { ClearAllDataHooks, PostSaveHook, PreSaveHook, RegisterDataHook } from '../generic/dataHooks';
 import { EntityInfo } from '../generic/entityInfo';
 import { EntitySubtypeResolver } from '../generic/entitySubtypeResolver';
 import {
@@ -31,6 +31,7 @@ const MEMBER_ENTITY_ID = 'aaaa0001-0000-4000-8000-000000000009';
 const VOLUNTEER_ENTITY_ID = 'aaaa0001-0000-4000-8000-000000000010';
 const RESOLVER_PARENT_ENTITY_ID = 'aaaa0001-0000-4000-8000-000000000011';
 const RESOLVER_CHILD_A_ENTITY_ID = 'aaaa0001-0000-4000-8000-000000000012';
+const PRODUCT_LINE_ENTITY_ID = 'aaaa0001-0000-4000-8000-000000000014';
 
 const TYPE_MEETING_ID = '10000000-0000-4000-8000-000000000001';
 const TYPE_PUBLICATION_ID = '10000000-0000-4000-8000-000000000002';
@@ -107,6 +108,25 @@ function buildMetadata(opts: {
             ],
             EntityPermissions: [
                 { EntityID: PRODUCT_ENTITY_ID, RoleID: ROLE_ID, CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: true },
+            ],
+        },
+        {
+            ID: PRODUCT_LINE_ENTITY_ID,
+            Name: 'FixProductLines',
+            SchemaName: 'dbo',
+            BaseTable: 'FixProductLine',
+            BaseView: 'vwFixProductLines',
+            IncludeInAPI: true,
+            AllowCreateAPI: true,
+            AllowUpdateAPI: true,
+            AllowDeleteAPI: true,
+            EntityFields: [
+                { ID: 'f-pl-1', EntityID: PRODUCT_LINE_ENTITY_ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1, AllowsNull: false },
+                { ID: 'f-pl-2', EntityID: PRODUCT_LINE_ENTITY_ID, Name: 'ProductID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 2, AllowsNull: false, AllowUpdateAPI: true, RelatedEntityID: PRODUCT_ENTITY_ID, RelatedEntity: 'FixProducts', RelatedEntityFieldName: 'ID' },
+                { ID: 'f-pl-3', EntityID: PRODUCT_LINE_ENTITY_ID, Name: 'Label', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 3, AllowsNull: true, AllowUpdateAPI: true },
+            ],
+            EntityPermissions: [
+                { EntityID: PRODUCT_LINE_ENTITY_ID, RoleID: ROLE_ID, CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: true },
             ],
         },
         {
@@ -363,6 +383,29 @@ function buildMetadata(opts: {
     };
 }
 
+type TestEntityClass = new (info: EntityInfo, provider: IEntityDataProvider) => BaseEntity;
+
+/** Leaf whose Save() override writes a computed value with a second super.Save(). */
+class TwoStepMeeting extends BaseEntity {
+    public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        if (!(await super.Save(options))) {
+            return false;
+        }
+        this.Set('Venue', 'computed-after-save');
+        return super.Save();
+    }
+}
+
+class ProductWithLines extends BaseEntity {
+    public readonly Lines = this.DeclareRelatedRecords<BaseEntity>({
+        Name: 'Lines',
+        RelatedEntity: 'FixProductLines',
+        RelatedEntityJoinField: 'ProductID',
+        OnRemove: 'delete',
+        Load: 'explicit',
+    });
+}
+
 class InMemoryISAProvider extends TestMetadataProvider {
     public Rows = new Map<string, Map<string, Record<string, unknown>>>();
     public SupportsTx = true;
@@ -378,6 +421,7 @@ class InMemoryISAProvider extends TestMetadataProvider {
     public OnBeforeSaveHook: ((entity: BaseEntity) => Promise<void>) | null = null;
     public OnBeforeFindChildHook: (() => Promise<void>) | null = null;
     public DisableFindISAChildEntities = false;
+    public EntityClasses = new Map<string, TestEntityClass>();
     private _txSnapshots: Array<Map<string, Map<string, Record<string, unknown>>>> = [];
 
     public get SupportsEntityTransactions(): boolean {
@@ -445,7 +489,8 @@ class InMemoryISAProvider extends TestMetadataProvider {
     ): Promise<T> {
         const info = this.EntityByName(entityName);
         if (!info) throw new Error(`Unknown entity '${entityName}'`);
-        const instance = new (BaseEntity as unknown as new (info: EntityInfo, provider: IEntityDataProvider) => BaseEntity)(
+        const entityClass = this.EntityClasses.get(info.Name) ?? (BaseEntity as unknown as TestEntityClass);
+        const instance = new entityClass(
             info,
             this as unknown as IEntityDataProvider
         ) as T;
@@ -947,5 +992,175 @@ describe('BaseEntity IS-A hierarchy fixes (PR B)', () => {
         const afterNullFk = await product.ReconcileISAChild();
         expect(afterNullFk).toBeNull();
         expect(product.ISAChild).toBeNull();
+    });
+
+    describe('saves that overlap in one IS-A family', () => {
+        const id = '99999999-9999-4999-8999-999999999991';
+
+        /** Fails a save that never settles instead of letting the test run into its own timeout. */
+        const settled = <T>(work: Promise<T>): Promise<T | 'never settled'> =>
+            Promise.race([work, new Promise<'never settled'>(r => setTimeout(() => r('never settled'), 500))]);
+
+        async function loadPersonWithBothSubtypes() {
+            const provider = await setupProvider();
+            provider.SeedRow('FixPersons', id, { ID: id, FullName: 'Sam' });
+            provider.SeedRow('FixMembers', id, { ID: id, Tier: 'Silver' });
+            provider.SeedRow('FixVolunteers', id, { ID: id, Hours: 1 });
+            const person = await provider.GetEntityObject<BaseEntity>('FixPersons', user);
+            await person.InnerLoad(CompositeKey.FromID(id));
+            const member = (await person.EnsureISAChild('FixMembers'))!;
+            const volunteer = (await person.EnsureISAChild('FixVolunteers'))!;
+            return { provider, person, member, volunteer };
+        }
+
+        async function loadMeetingProduct(provider: InMemoryISAProvider) {
+            provider.SeedRow('FixProducts', id, { ID: id, Name: 'Event', ProductTypeID: TYPE_MEETING_ID });
+            provider.SeedRow('FixMeetings', id, { ID: id, Venue: 'Hall' });
+            const product = await provider.GetEntityObject<BaseEntity>('FixProducts', user);
+            await product.InnerLoad(CompositeKey.FromID(id));
+            return { product, meeting: product.ISAChild! };
+        }
+
+        it('writes both sibling subtypes when they save at the same time', async () => {
+            const { provider, member, volunteer } = await loadPersonWithBothSubtypes();
+            member.Set('Tier', 'Gold');
+            volunteer.Set('Hours', 99);
+
+            expect(await settled(Promise.all([member.Save(), volunteer.Save()]))).toEqual([true, true]);
+            expect(provider.Rows.get('fixmembers')!.get(id)!.Tier).toBe('Gold');
+            expect(provider.Rows.get('fixvolunteers')!.get(id)!.Hours).toBe(99);
+        });
+
+        it('writes an overlapping parent saved while one of its subtypes is saving', async () => {
+            const { provider, person, member } = await loadPersonWithBothSubtypes();
+            let releaseMember!: () => void;
+            const memberGate = new Promise<void>(r => { releaseMember = r; });
+            provider.OnBeforeSaveHook = async e => { if (e === member) await memberGate; };
+            member.Set('Tier', 'Gold');
+            const memberSave = member.Save();
+            await new Promise(r => setTimeout(r, 15));
+
+            person.Set('FullName', 'Edited');
+            const personSave = person.Save();
+            releaseMember();
+
+            expect(await settled(Promise.all([memberSave, personSave]))).toEqual([true, true]);
+            expect(provider.Rows.get('fixpersons')!.get(id)!.FullName).toBe('Edited');
+        });
+
+        it('completes when a PreSave hook on one subtype saves its sibling', async () => {
+            const { provider, member, volunteer } = await loadPersonWithBothSubtypes();
+            const hook: PreSaveHook = async e => {
+                if (e === member) {
+                    volunteer.Set('Hours', 5);
+                    await volunteer.Save();
+                }
+                return true;
+            };
+            RegisterDataHook('PreSave', hook);
+            member.Set('Tier', 'Gold');
+
+            expect(await settled(member.Save())).toBe(true);
+            expect(provider.Rows.get('fixmembers')!.get(id)!.Tier).toBe('Gold');
+            expect(provider.Rows.get('fixvolunteers')!.get(id)!.Hours).toBe(5);
+        });
+
+        it('completes when a PreSave hook on a subtype saves its overlapping parent', async () => {
+            const { provider, person, member } = await loadPersonWithBothSubtypes();
+            const hook: PreSaveHook = async e => {
+                if (e === member) {
+                    person.Set('FullName', 'From hook');
+                    await person.Save();
+                }
+                return true;
+            };
+            RegisterDataHook('PreSave', hook);
+            member.Set('Tier', 'Gold');
+
+            expect(await settled(member.Save())).toBe(true);
+            expect(provider.Rows.get('fixmembers')!.get(id)!.Tier).toBe('Gold');
+            expect(provider.Rows.get('fixpersons')!.get(id)!.FullName).toBe('From hook');
+        });
+
+        it('writes both saves of a leaf override that calls super.Save() twice, started from the root', async () => {
+            const provider = await setupProvider();
+            provider.EntityClasses.set('FixMeetings', TwoStepMeeting as unknown as TestEntityClass);
+            const { product } = await loadMeetingProduct(provider);
+            product.Set('Name', 'Renamed');
+
+            expect(await settled(product.Save())).toBe(true);
+            expect(provider.Rows.get('fixproducts')!.get(id)!.Name).toBe('Renamed');
+            expect(provider.Rows.get('fixmeetings')!.get(id)!.Venue).toBe('computed-after-save');
+        });
+
+        it("writes a parent's related records when its child is already saving", async () => {
+            const provider = await setupProvider();
+            provider.EntityClasses.set('FixProducts', ProductWithLines as unknown as TestEntityClass);
+            const { product, meeting } = await loadMeetingProduct(provider);
+            let releaseMeeting!: () => void;
+            const meetingGate = new Promise<void>(r => { releaseMeeting = r; });
+            provider.OnBeforeSaveHook = async e => { if (e === meeting) await meetingGate; };
+            meeting.Set('Venue', 'Room 2');
+            const meetingSave = meeting.Save();
+            await new Promise(r => setTimeout(r, 15));
+
+            const line = await provider.GetEntityObject<BaseEntity>('FixProductLines', user);
+            line.NewRecord();
+            (product as ProductWithLines).Lines.Add(line);
+            line.Set('Label', 'Line 1');
+            const productSave = product.Save();
+            releaseMeeting();
+
+            expect(await settled(Promise.all([meetingSave, productSave]))).toEqual([true, true]);
+            expect(provider.HasRow('FixProductLines', String(line.Get('ID')))).toBe(true);
+        });
+    });
+
+    it('deletes the replaced child when a save is retried after the replacement failed to commit', async () => {
+        const provider = await setupProvider({ onSubtypeChange: 'Replace' });
+        const id = '99999999-9999-4999-8999-999999999992';
+        provider.SeedRow('FixProducts', id, { ID: id, Name: 'Event', ProductTypeID: TYPE_MEETING_ID });
+        provider.SeedRow('FixMeetings', id, { ID: id, Venue: 'Hall' });
+        const product = await provider.GetEntityObject<BaseEntity>('FixProducts', user);
+        await product.InnerLoad(CompositeKey.FromID(id));
+        const meeting = product.ISAChild!;
+
+        provider.CommitFailsAtOuter = true;
+        product.Set('ProductTypeID', TYPE_NONE_ID);
+        expect(await product.Save()).toBe(false);
+        expect(provider.HasRow('FixMeetings', id)).toBe(true);
+        expect(product.ISAChild).toBe(meeting);
+        expect(meeting.IsSaved).toBe(true);
+
+        provider.CommitFailsAtOuter = false;
+        expect(await product.Save()).toBe(true);
+        expect(provider.Rows.get('fixproducts')!.get(id)!.ProductTypeID).toBe(TYPE_NONE_ID);
+        expect(provider.HasRow('FixMeetings', id)).toBe(false);
+    });
+
+    it('saves a child attached by name to a new parent whose type is not set', async () => {
+        const provider = await setupProvider();
+        const product = await provider.GetEntityObject<BaseEntity>('FixProducts', user);
+        product.NewRecord();
+        product.Set('Name', 'Untyped');
+        const meeting = (await product.EnsureISAChild('FixMeetings'))!;
+        meeting.Set('Venue', 'Hall');
+
+        expect(await product.Save()).toBe(true);
+        expect(provider.HasRow('FixMeetings', String(product.Get('ID')))).toBe(true);
+    });
+
+    it('saves a child attached by name to a saved parent whose type was just cleared', async () => {
+        const provider = await setupProvider();
+        const id = '99999999-9999-4999-8999-999999999993';
+        provider.SeedRow('FixProducts', id, { ID: id, Name: 'Plain', ProductTypeID: TYPE_NONE_ID });
+        const product = await provider.GetEntityObject<BaseEntity>('FixProducts', user);
+        await product.InnerLoad(CompositeKey.FromID(id));
+        product.Set('ProductTypeID', null);
+        const meeting = (await product.EnsureISAChild('FixMeetings'))!;
+        meeting.Set('Venue', 'Hall');
+
+        expect(await product.Save()).toBe(true);
+        expect(provider.HasRow('FixMeetings', id)).toBe(true);
     });
 });

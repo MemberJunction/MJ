@@ -1603,17 +1603,14 @@ export abstract class BaseEntity<T = unknown> {
      */
     private _childEntities: { entityName: string }[] | null = null;
 
-    /** True when the currently attached unsaved `_childEntity` was provisioned prospectively. */
+    /**
+     * True when the attached unsaved `_childEntity` was chosen by subtype resolution, and so follows
+     * the record's type. False for a child the caller attached by name.
+     */
     private _childAttachedProspectively: boolean = false;
 
-    /** Active chain-level save observable held on the root entity of an IS-A chain. */
-    private _pendingChainSave$: Observable<boolean> | null = null;
-
-    /** Marks a leaf instance during an internal ancestor-to-leaf save delegation. */
-    private _inDelegatedLeafSave: boolean = false;
-
-    /** True on the root entity once pre-save IS-A reconciliation has completed for the active chain save. */
-    private _chainReconciledForActiveSave: boolean = false;
+    /** True while this record's save is choosing the chain's subtype, before it hands over to the leaf. */
+    private _reconcilingSubtype: boolean = false;
 
     /**
      * The unit of work this record is saved or deleted in, while it runs as part of a larger one: an
@@ -2358,7 +2355,6 @@ export abstract class BaseEntity<T = unknown> {
      * concurrent saves of other records.
      */
     private static readonly _reconciledSaveChains = new WeakMap<EntitySaveOptions, WeakSet<BaseEntity>>();
-    private static readonly _delegatedLeafSaveOptions = new WeakMap<EntitySaveOptions, WeakSet<BaseEntity>>();
 
     /** Per-instance async queue serializing `EnsureISAChild` and `ReconcileISAChild` calls. */
     private _isaChildOpQueue: Promise<unknown> = Promise.resolve();
@@ -2378,23 +2374,6 @@ export abstract class BaseEntity<T = unknown> {
 
     private static unmarkReconciledSaveChain(options: EntitySaveOptions, root: BaseEntity): void {
         BaseEntity._reconciledSaveChains.get(options)?.delete(root);
-    }
-
-    private static isDelegatedLeafSave(options: EntitySaveOptions, root: BaseEntity): boolean {
-        return BaseEntity._delegatedLeafSaveOptions.get(options)?.has(root) ?? false;
-    }
-
-    private static markDelegatedLeafSave(options: EntitySaveOptions, root: BaseEntity): void {
-        let roots = BaseEntity._delegatedLeafSaveOptions.get(options);
-        if (!roots) {
-            roots = new WeakSet<BaseEntity>();
-            BaseEntity._delegatedLeafSaveOptions.set(options, roots);
-        }
-        roots.add(root);
-    }
-
-    private static unmarkDelegatedLeafSave(options: EntitySaveOptions, root: BaseEntity): void {
-        BaseEntity._delegatedLeafSaveOptions.get(options)?.delete(root);
     }
 
     private runExclusiveISAChildOp<T>(fn: () => Promise<T>): Promise<T> {
@@ -2512,14 +2491,22 @@ export abstract class BaseEntity<T = unknown> {
      * that is the create case. Idempotent. Defaults to ResolveSubtypeEntityName()
      * when no name is passed.
      *
+     * A child attached by name is kept and saved while the record's type names no subtype. A child
+     * chosen by resolution follows the type, and is detached when the type stops naming it.
+     *
      * @param entityName Optional explicit child entity name. If omitted, resolved via ResolveSubtypeEntityName().
      * @returns The linked child BaseEntity, or null if no subtype applies.
      */
     public async EnsureISAChild(entityName?: string): Promise<BaseEntity | null> {
-        return this.runExclusiveISAChildOp(() => this.ensureISAChildInternal(entityName));
+        return this.runExclusiveISAChildOp(() => this.ensureISAChildInternal(entityName, !entityName));
     }
 
-    private async ensureISAChildInternal(entityName?: string): Promise<BaseEntity | null> {
+    /** Attaches the child entity that subtype resolution named. See {@link EnsureISAChild}. */
+    private attachResolvedISAChild(resolvedName: string): Promise<BaseEntity | null> {
+        return this.runExclusiveISAChildOp(() => this.ensureISAChildInternal(resolvedName, true));
+    }
+
+    private async ensureISAChildInternal(entityName: string | undefined, prospective: boolean): Promise<BaseEntity | null> {
         if (!entityName) {
             entityName = await this.ResolveSubtypeEntityName();
         }
@@ -2537,6 +2524,9 @@ export abstract class BaseEntity<T = unknown> {
             // Disjoint hierarchy
             if (this._childEntity) {
                 if (this._childEntity.EntityInfo.Name.trim().toLowerCase() === resolvedName.trim().toLowerCase()) {
+                    if (!prospective) {
+                        this._childAttachedProspectively = false;
+                    }
                     return this._childEntity; // Idempotent
                 }
                 throw new Error(
@@ -2552,7 +2542,7 @@ export abstract class BaseEntity<T = unknown> {
 
             this.replaceChildParentChain(childEntity);
             this._childEntity = childEntity;
-            this._childAttachedProspectively = true;
+            this._childAttachedProspectively = prospective;
 
             try {
                 const dirtySnapshots = this.captureChainDirtyState();
@@ -2845,28 +2835,24 @@ export abstract class BaseEntity<T = unknown> {
         if (!resolvedName) {
             return null;
         }
-        const ensured = await this.ensureISAChildInternal(resolvedName);
+        const ensured = await this.ensureISAChildInternal(resolvedName, true);
         if (ensured && ensured.EntityInfo.IsParentType) {
             await ensured.ReconcileISAChild();
         }
         return ensured;
     }
 
+    /**
+     * True when the attached unsaved child doesn't fit the record's type: resolution names another
+     * subtype, it chose this child and no longer names it, or the type is set to one with no subtype.
+     */
     private shouldDetachUnsavedChild(resolvedName: string | null): boolean {
         if (resolvedName !== null || this._childAttachedProspectively) {
             return true;
         }
         const selectorPath = this.EntityInfo.SubtypeSelectorConfig?.Path;
-        if (selectorPath) {
-            const firstHopVal = this.getSubtypeSelectorFirstHopValue(selectorPath);
-            if (firstHopVal !== null && firstHopVal !== undefined && firstHopVal !== '') {
-                return true;
-            }
-            if (this.isSubtypeSelectorFirstHopDirty(selectorPath)) {
-                return true;
-            }
-        }
-        return false;
+        const firstHopVal = selectorPath ? this.getSubtypeSelectorFirstHopValue(selectorPath) : undefined;
+        return firstHopVal !== null && firstHopVal !== undefined && firstHopVal !== '';
     }
 
     private detachUnsavedChildSubtree(): void {
@@ -4954,10 +4940,19 @@ export abstract class BaseEntity<T = unknown> {
     }
 
     /**
-     * Returns true if a Save operation is currently in progress. This is useful for UI components to show loading indicators or disable buttons while saving.
+     * Returns true if a Save operation is currently in progress on this record or on another level of its IS-A chain. This is useful for UI components to show loading indicators or disable buttons while saving.
      */
     get IsSaving(): boolean {
-        return this._pendingSave$ !== null || this.RootEntity._pendingChainSave$ !== null;
+        let level: BaseEntity | null = this;
+        while (level._parentEntity?._childEntity === level) {
+            level = level._parentEntity;
+        }
+        for (; level; level = level._childEntity) {
+            if (level._pendingSave$) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -6470,41 +6465,24 @@ export abstract class BaseEntity<T = unknown> {
             return this._innerSave(options);
         }
 
-        const root = this.RootEntity;
-        const isDelegatedLeaf =
-            (options != null && BaseEntity.isDelegatedLeafSave(options, root)) ||
-            (this._inDelegatedLeafSave && !this._pendingSave$);
-
-        if (isDelegatedLeaf) {
-            this._inDelegatedLeafSave = false;
-        } else {
-            if (root._pendingChainSave$) {
-                return firstValueFrom(root._pendingChainSave$);
-            }
-            if (this._pendingSave$) {
-                return firstValueFrom(this._pendingSave$);
-            }
+        if (this._pendingSave$) {
+            return firstValueFrom(this._pendingSave$);
         }
 
         const runTrackedSave = (executor: (opts?: EntitySaveOptions) => Promise<boolean>): Promise<boolean> => {
-            const pending$ = of(options).pipe(
+            this._pendingSave$ = of(options).pipe(
                 switchMap(opts => from(executor(opts))),
-                finalize(() => {
-                    if (this._pendingSave$ === pending$) {
-                        this._pendingSave$ = null;
-                    }
-                    if (!isDelegatedLeaf && root._pendingChainSave$ === pending$) {
-                        root._pendingChainSave$ = null;
-                    }
-                }),
+                finalize(() => { this._pendingSave$ = null; }),
                 shareReplay(1)
             );
-            this._pendingSave$ = pending$;
-            if (!isDelegatedLeaf) {
-                root._pendingChainSave$ = pending$;
-            }
-            return firstValueFrom(pending$);
+            return firstValueFrom(this._pendingSave$);
         };
+
+        const chainSave$ = this.findChainSaveToShare();
+        if (chainSave$ && !this._childEntity) {
+            // A parent's save that reaches this leaf by calling its Save(), companions included.
+            return firstValueFrom(chainSave$);
+        }
 
         if (this.HasCompanions) {
             const plan = this.BuildSavePlan(true, options);
@@ -6518,12 +6496,48 @@ export abstract class BaseEntity<T = unknown> {
                         `or detach it from the TransactionGroup first.`,
                     );
                 }
-                return runTrackedSave(opts => this.saveGraph(plan, opts));
+                // The chain save in flight doesn't write this level's companions, so this graph follows it.
+                return runTrackedSave(async opts => {
+                    if (chainSave$) {
+                        await firstValueFrom(chainSave$);
+                    }
+                    return this.saveGraph(plan, opts);
+                });
             }
         }
 
+        if (chainSave$) {
+            return firstValueFrom(chainSave$);
+        }
         return runTrackedSave(opts => this._innerSave(opts));
-    }    
+    }
+
+    /**
+     * Finds a save in flight on another level of this record's IS-A chain that also covers a save of
+     * this record.
+     *
+     * - A parent hands its save to its leaf, so it shares a save already running below it.
+     * - A child shares a parent's save only while that save is still choosing the subtype. After that
+     *   the parent waits for the child, so a child that waited for the parent would never finish.
+     *
+     * A parent that allows several subtypes isn't linked to them, so it and each of its subtypes
+     * save independently.
+     */
+    private findChainSaveToShare(): Observable<boolean> | null {
+        for (let below = this._childEntity; below; below = below._childEntity) {
+            if (below._pendingSave$) {
+                return below._pendingSave$;
+            }
+        }
+        let level: BaseEntity = this;
+        while (level._parentEntity?._childEntity === level) {
+            level = level._parentEntity;
+            if (level._reconcilingSubtype) {
+                return level._pendingSave$;
+            }
+        }
+        return null;
+    }
     
     /**
      * Private, internal method to handle saving the current state of the object to the database. This method is called by the public facing Save() method
@@ -6545,14 +6559,18 @@ export abstract class BaseEntity<T = unknown> {
 
             const _options: EntitySaveOptions = options ? options : new EntitySaveOptions();
 
-            const rootForReconcile = this.RootEntity;
             if (
                 !_options.IsParentEntitySave &&
                 !_options.ReplayOnly &&
-                !rootForReconcile._chainReconciledForActiveSave &&
-                !BaseEntity.hasReconciledSaveChain(_options, rootForReconcile)
+                !BaseEntity.hasReconciledSaveChain(_options, this.RootEntity)
             ) {
-                const reconcileOutcome = await this.reconcileISAChainBeforeSave(_options);
+                let reconcileOutcome: SubtypeChainReconcileOutcome;
+                this._reconcilingSubtype = true;
+                try {
+                    reconcileOutcome = await this.reconcileISAChainBeforeSave(_options);
+                } finally {
+                    this._reconcilingSubtype = false;
+                }
                 if (reconcileOutcome.kind === 'handled') {
                     return reconcileOutcome.result;
                 }
@@ -6563,16 +6581,10 @@ export abstract class BaseEntity<T = unknown> {
                 const root = this.RootEntity;
                 const delegatedOptions = Object.assign(new EntitySaveOptions(), _options);
                 BaseEntity.markReconciledSaveChain(delegatedOptions, root);
-                BaseEntity.markDelegatedLeafSave(delegatedOptions, root);
-                root._chainReconciledForActiveSave = true;
-                leaf._inDelegatedLeafSave = true;
                 let leafSaved: boolean;
                 try {
                     leafSaved = await leaf.Save(delegatedOptions);
                 } finally {
-                    leaf._inDelegatedLeafSave = false;
-                    root._chainReconciledForActiveSave = false;
-                    BaseEntity.unmarkDelegatedLeafSave(delegatedOptions, root);
                     BaseEntity.unmarkReconciledSaveChain(delegatedOptions, root);
                 }
                 if (!leafSaved && currentResultCount === this.ResultHistory.length && leaf.LatestResult) {
@@ -7051,10 +7063,10 @@ export abstract class BaseEntity<T = unknown> {
                         }
                     }
                     if (!level._childEntity && resolvedSubtype && selector.AutoEnsureOnSave) {
-                        await level.EnsureISAChild(resolvedSubtype);
+                        await level.attachResolvedISAChild(resolvedSubtype);
                     }
                 } else if (!currentChild && resolvedSubtype && selector.AutoEnsureOnSave) {
-                    await level.EnsureISAChild(resolvedSubtype);
+                    await level.attachResolvedISAChild(resolvedSubtype);
                 }
             } else {
                 const resolvedSubtype = await level.ResolveSubtypeEntityName();
@@ -7066,7 +7078,7 @@ export abstract class BaseEntity<T = unknown> {
                     }
                 }
                 if (!level._childEntity && resolvedSubtype && selector.AutoEnsureOnSave) {
-                    await level.EnsureISAChild(resolvedSubtype);
+                    await level.attachResolvedISAChild(resolvedSubtype);
                 }
             }
 
@@ -7094,6 +7106,8 @@ export abstract class BaseEntity<T = unknown> {
         let part: UnitOfWorkPart | null = null;
         let attachedNewChild: BaseEntity | null = null;
         let oldChildDeleted = false;
+        let scopeOpened = false;
+        let committed = false;
 
         const rollbackScopeSafely = async (): Promise<void> => {
             if (!scope) {
@@ -7118,8 +7132,9 @@ export abstract class BaseEntity<T = unknown> {
                 levelWithReplacement._childEntity = null;
                 levelWithReplacement._childAttachedProspectively = false;
             }
-            // Only reattach oldChild when its deletion can be rolled back or never succeeded.
-            if (scope !== null || enclosing !== null || !oldChildDeleted) {
+            // Reattach oldChild only when its row still exists: never deleted, or the delete rolls back.
+            const deleteRollsBack = (scopeOpened && !committed) || enclosing !== null;
+            if (!oldChildDeleted || deleteRollsBack) {
                 oldChild._parentEntity = levelWithReplacement;
                 levelWithReplacement._childEntity = oldChild;
                 levelWithReplacement._childAttachedProspectively = false;
@@ -7138,10 +7153,13 @@ export abstract class BaseEntity<T = unknown> {
                 scope = await provider.BeginEntityTransaction();
             }
             if (scope) {
+                scopeOpened = true;
                 part = BaseEntity.beginUnitOfWork(enclosing, BaseEntity.captureChains([root, oldChild]));
             }
             const unit = part?.unit ?? enclosing;
 
+            // From here on this save waits for other records, whose hooks may save a level of this chain.
+            this._reconcilingSubtype = false;
             levelWithReplacement._childEntity = null;
             levelWithReplacement._childAttachedProspectively = false;
             oldChild._parentEntity = null;
@@ -7168,14 +7186,14 @@ export abstract class BaseEntity<T = unknown> {
             oldChildDeleted = true;
 
             if (resolvedSubtype) {
-                attachedNewChild = await levelWithReplacement.EnsureISAChild(resolvedSubtype);
+                attachedNewChild = await levelWithReplacement.attachResolvedISAChild(resolvedSubtype);
                 let sub: BaseEntity | null = attachedNewChild;
                 while (sub) {
                     const subSelector = sub.EntityInfo?.SubtypeSelectorConfig;
                     if (sub.EntityInfo?.IsParentType && !sub.EntityInfo.AllowMultipleSubtypes && !sub._childEntity && subSelector?.AutoEnsureOnSave) {
                         const grandChildName = await sub.ResolveSubtypeEntityName();
                         if (grandChildName) {
-                            await sub.EnsureISAChild(grandChildName);
+                            await sub.attachResolvedISAChild(grandChildName);
                         }
                     }
                     sub = sub._childEntity;
@@ -7210,6 +7228,7 @@ export abstract class BaseEntity<T = unknown> {
             const scopeToCommit = scope;
             scope = null;
             await scopeToCommit?.Commit();
+            committed = true;
             await BaseEntity.settleCommit(part);
             return true;
         } catch (err) {

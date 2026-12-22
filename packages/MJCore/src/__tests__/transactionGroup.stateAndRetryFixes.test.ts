@@ -453,4 +453,38 @@ describe('TransactionGroupBase state, preprocessing, and retry fixes (PR B)', ()
         expect(tg.Events.indexOf('afterSave:201')).toBeGreaterThan(commitIdx);
         expect(tg.Events.indexOf('afterSave:202')).toBeGreaterThan(commitIdx);
     });
+
+    it('keeps a Define value the caller set before Submit(), and drops one a failed attempt produced', async () => {
+        const source = new TestTxEntity(makeEntityInfo('Source', true));
+        const target = new TestTxEntity(makeEntityInfo('Target', true));
+        for (const entity of [source, target]) {
+            entity.ContextCurrentUser = testUser;
+            entity.NewRecord();
+        }
+        const tg = provider.Group;
+        const callerSet = new TransactionVariable('callerSet', source, 'ID', 'Define');
+        callerSet.ProcessedValue = 7;
+        const produced = new TransactionVariable('produced', source, 'Name', 'Define');
+        tg.AddVariable(callerSet);
+        tg.AddVariable(produced);
+        tg.AddVariable(new TransactionVariable('callerSet', target, 'ParentID', 'Use'));
+        tg.AddTransaction(new TransactionItem(target, 'Create', 'SQL', null, {}, () => {}));
+
+        const seenAtStart: Array<{ callerSet: unknown; produced: boolean }> = [];
+        tg.HandleSubmitImpl = async () => {
+            seenAtStart.push({ callerSet: callerSet.ProcessedValue, produced: produced.IsProcessed });
+            tg.InvokeSetEntityValuesFromVariables(target);
+            tg.InvokeSetVariableValuesFromEntity(source, { ID: 500, Name: 'from attempt' });
+            const succeeds = seenAtStart.length > 1;
+            return tg['PendingTransactions'].map(t => new TransactionResult(t, { ID: 1 }, succeeds));
+        };
+
+        expect(await tg.Submit()).toBe(false);
+        expect(await tg.Submit(true)).toBe(true);
+        expect(seenAtStart).toEqual([
+            { callerSet: 7, produced: false },
+            { callerSet: 7, produced: false },
+        ]);
+        expect(target.Get('ParentID')).toBe(7);
+    });
 });

@@ -181,7 +181,7 @@ describe('MJEntityEntityServer — field-level security set through a transactio
         Object.defineProperty(entity, 'EnableFieldLevelSecurity', { value: false, configurable: true, writable: true });
         Object.defineProperty(entity, 'ContextCurrentUser', { value: { ID: 'user-1', Type: 'User' }, configurable: true });
         Object.defineProperty(entity, 'EntityInfo', { value: staleEntityInfo(), configurable: true });
-        entity.GetFieldByName = vi.fn(() => ({ Dirty: flagDirty })) as unknown as MJEntityEntityServer['GetFieldByName'];
+        entity.GetFieldByName = vi.fn((name: string) => ({ Name: name, Dirty: flagDirty, GetState: () => ({}) })) as unknown as MJEntityEntityServer['GetFieldByName'];
         entity.Set = vi.fn((_field: string, value: boolean) => {
             entity.EnableFieldLevelSecurity = value;
             flagDirty = true;

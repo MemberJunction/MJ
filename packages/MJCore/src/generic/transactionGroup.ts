@@ -117,7 +117,7 @@ export class TransactionPreprocessingItem {
     complete: boolean = false;  // case-violation-ok-legacy-back-compat: object literals are assigned to this class, so an accessor stub changes what they must supply
     completionPromise: Promise<void>;  // case-violation-ok-legacy-back-compat: object literals are assigned to this class, so an accessor stub changes what they must supply
     fail?: (error: unknown) => void;
-    cleanup?: () => void;
+    Cleanup?: () => void;
 
     constructor(entity: BaseEntity, completionPromise: Promise<void>) {
         this.entity = entity;
@@ -273,6 +273,9 @@ export abstract class TransactionGroupBase {
     private _inTransactionAfterSaveHooks = new Map<BaseEntity, Array<(result: unknown) => Promise<void>>>();
     private _variableMutationSnapshots: Array<{ entity: BaseEntity; fieldName: string; state: EntityFieldState }> = [];
 
+    /** Each variable's value as it was just before the current attempt's statements ran. */
+    private _variableStatesBeforeAttempt = new Map<TransactionVariable, { isProcessed: boolean; value: TransactionVariable['ProcessedValue'] }>();
+
     /**
      * Optional timeout in milliseconds for entity preprocessing promises.
      * When greater than 0, a preprocessing registration that does not settle within this window
@@ -327,7 +330,7 @@ export abstract class TransactionGroupBase {
             preprocessingPromise.catch(() => {});
 
             const newItem = new TransactionPreprocessingItem(entity, preprocessingPromise);
-            newItem.cleanup = cleanup;
+            newItem.Cleanup = cleanup;
             newItem.fail = (error: unknown) => {
                 if (!settled) {
                     settled = true;
@@ -397,7 +400,7 @@ export abstract class TransactionGroupBase {
         }
         catch (e) {
             for (const item of this._preprocessingItems) {
-                item.cleanup?.();
+                item.Cleanup?.();
             }
             this._preprocessingItems = [];
             const message = e instanceof Error ? e.message : String(e);
@@ -457,7 +460,7 @@ export abstract class TransactionGroupBase {
         }
 
         this._status = 'In Progress';
-        this.resetVariablesAndMutations(false);
+        this._variableStatesBeforeAttempt.clear();
         let committed = false;
         let rolledBack = false;
         const rollbackGroupOnce = async (): Promise<void> => {
@@ -471,7 +474,7 @@ export abstract class TransactionGroupBase {
                 LogError(rollbackErr);
             }
             this.revertPendingTransactions();
-            this.resetVariablesAndMutations(true);
+            this.revertVariablesAndMutations();
         };
 
         try {
@@ -488,6 +491,8 @@ export abstract class TransactionGroupBase {
                     await this.failRejectedGroup();
                     return false;
                 }
+
+                this.captureVariableStates();
 
                 // subclass handles the actual submit implementation whatever that does
                 const results: TransactionResult[] = await this.HandleSubmit();
@@ -676,19 +681,35 @@ export abstract class TransactionGroupBase {
         }
     }
 
-    private resetVariablesAndMutations(restoreEntityFields: boolean): void {
-        for (const v of this._variables) {
-            v.Reset();
+    private captureVariableStates(): void {
+        for (const variable of this._variables) {
+            this._variableStatesBeforeAttempt.set(variable, {
+                isProcessed: variable.IsProcessed,
+                value: variable.ProcessedValue,
+            });
         }
-        if (restoreEntityFields) {
-            for (let i = this._variableMutationSnapshots.length - 1; i >= 0; i--) {
-                const snap = this._variableMutationSnapshots[i];
-                try {
-                    const field = snap.entity.GetFieldByName(snap.fieldName);
-                    field?.RestoreState(snap.state);
-                } catch (err) {
-                    LogError(err);
-                }
+    }
+
+    /**
+     * After a rollback, puts back the variables and entity fields the failed attempt changed. A value
+     * the caller gave a variable before the attempt stays; a value the attempt produced is dropped.
+     */
+    private revertVariablesAndMutations(): void {
+        for (const [variable, before] of this._variableStatesBeforeAttempt) {
+            if (before.isProcessed) {
+                variable.ProcessedValue = before.value;
+            } else {
+                variable.Reset();
+            }
+        }
+        this._variableStatesBeforeAttempt.clear();
+        for (let i = this._variableMutationSnapshots.length - 1; i >= 0; i--) {
+            const snap = this._variableMutationSnapshots[i];
+            try {
+                const field = snap.entity.GetFieldByName(snap.fieldName);
+                field?.RestoreState(snap.state);
+            } catch (err) {
+                LogError(err);
             }
         }
         this._variableMutationSnapshots = [];
