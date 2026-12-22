@@ -781,6 +781,8 @@ export class RealtimeReconnectController {
     public Dispose(): void {
         this._generation++;
         this._disposed = true;
+        this._reconnecting = false;
+        this._liveOnOldConnection = false;
         this._reconnectPromise = null;
         this.clearDurationTimers();
         this.clearDeadline();
@@ -797,9 +799,7 @@ export class RealtimeReconnectController {
         this.Dispose();
         this._disposed = false;
         this._exhausted = false;
-        this._reconnecting = false;
         this._reconnectPromise = null;
-        this._liveOnOldConnection = false;
         this._oldConnectionLost = false;
         this._endingAnnounced = false;
         this._inSoftWindow = false;
@@ -850,6 +850,19 @@ export class RealtimeReconnectController {
             attempt.Abandoned = true;
             attempt.Controller.abort();
         }
+    }
+
+    /**
+     * Makes this loop the active reconnect cycle again after a failed attempt.
+     * Returns false when a newer cycle is active, which then does the reconnecting.
+     */
+    private resumeCycleOwnership(ownPromise: Promise<boolean>): boolean {
+        if (this._reconnectPromise !== null && this._reconnectPromise !== ownPromise) {
+            return false;
+        }
+        this._reconnectPromise = ownPromise;
+        this._reconnecting = true;
+        return true;
     }
 
     /**
@@ -965,6 +978,9 @@ export class RealtimeReconnectController {
                     if (loopGen === this._generation) {
                         this._reconnecting = false;
                     }
+                    return false;
+                }
+                if (!this.resumeCycleOwnership(ownPromise)) {
                     return false;
                 }
                 lastError = err instanceof Error ? err : new Error(String(err));

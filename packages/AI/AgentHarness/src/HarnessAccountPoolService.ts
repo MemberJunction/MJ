@@ -33,6 +33,18 @@ export const DEFAULT_HARNESS_BINARY_PROBE_TIMEOUT_MS = 3000;
 /** Default TTL (ms) for memoizing per-vendor CLI binary availability results (30 seconds). */
 export const DEFAULT_HARNESS_BINARY_PROBE_CACHE_TTL_MS = 30_000;
 
+/** Age at which a readable pool lock is stale. An update of pool.json takes milliseconds, so its holder is stuck. */
+const POOL_LOCK_STALE_MS = 15_000;
+
+/** Age at which an unreadable pool lock is stale. Its writer died before the content was written, which takes microseconds. */
+const POOL_LOCK_UNREADABLE_STALE_MS = 1_000;
+
+/** Longest wait for the pool lock. Longer than {@link POOL_LOCK_UNREADABLE_STALE_MS}, so one wait outlasts an unreadable lock. */
+const MAX_POOL_LOCK_WAIT_MS = 5_000;
+
+/** Pause between two tries to take the pool lock. */
+const POOL_LOCK_RETRY_MS = 10;
+
 /** Canonical list of CLI vendors supported by the multi-account pool. */
 export const HARNESS_POOL_VENDORS: readonly HarnessPoolVendor[] = ['claude', 'agy', 'codex', 'gemini'];
 
@@ -498,11 +510,9 @@ export class HarnessAccountPoolService extends BaseSingleton<HarnessAccountPoolS
 
     private readonly activePoolLockDepth = new Map<string, number>();
 
-    /** Executes a pool.json mutation under an exclusive cross-process lockfile with stale-PID recovery. */
+    /** Runs a pool.json change under the cross-process lock. Blocks the thread while another process holds the lock. */
     private withPoolLock<T>(options: HarnessAccountPoolOptions | undefined, fn: () => T): T {
-        const poolDir = this.GetPoolDir(options);
-        fs.mkdirSync(poolDir, { recursive: true });
-        const lockPath = path.join(poolDir, 'pool.json.lock');
+        const lockPath = this.preparePoolLockPath(options);
         const depth = this.activePoolLockDepth.get(lockPath) ?? 0;
         if (depth > 0) {
             this.activePoolLockDepth.set(lockPath, depth + 1);
@@ -514,52 +524,44 @@ export class HarnessAccountPoolService extends BaseSingleton<HarnessAccountPoolS
         }
 
         const isPidAlive = options?.isPidAlive ?? defaultIsPidAlive;
-        const staleThresholdMs = 15_000;
-        const maxWaitMs = 5_000;
-        const startedAt = Date.now();
         const waitBuffer = new Int32Array(new SharedArrayBuffer(4));
-        let acquired = false;
-
-        while (!acquired) {
-            try {
-                const fd = fs.openSync(
-                    lockPath,
-                    fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
-                    0o600,
-                );
-                try {
-                    const payload = JSON.stringify({
-                        pid: process.pid,
-                        acquiredAtMs: Date.now(),
-                        nonce: crypto.randomBytes(6).toString('hex'),
-                    });
-                    fs.writeFileSync(fd, payload, 'utf8');
-                } finally {
-                    fs.closeSync(fd);
-                }
-                acquired = true;
-            } catch (err) {
-                const code = err instanceof Error && 'code' in err ? String((err as NodeJS.ErrnoException).code) : '';
-                if (code !== 'EEXIST') {
-                    throw err;
-                }
-                if (isPoolLockFileStale(lockPath, isPidAlive, staleThresholdMs)) {
-                    safeUnlink(lockPath);
-                    continue;
-                }
-                if (Date.now() - startedAt >= maxWaitMs) {
-                    throw new Error(`Timed out waiting for account pool lock '${lockPath}'.`);
-                }
-                Atomics.wait(waitBuffer, 0, 0, 10);
-            }
+        const startedAt = Date.now();
+        let nonce = tryTakePoolLock(lockPath, isPidAlive);
+        while (nonce === null) {
+            assertPoolLockWaitLeft(lockPath, startedAt);
+            Atomics.wait(waitBuffer, 0, 0, POOL_LOCK_RETRY_MS);
+            nonce = tryTakePoolLock(lockPath, isPidAlive);
         }
+        return this.runWithHeldPoolLock(lockPath, nonce, fn);
+    }
 
+    /** Same as {@link withPoolLock}, but the event loop keeps running during the wait. `fn` itself is synchronous. */
+    private async withPoolLockAsync<T>(options: HarnessAccountPoolOptions | undefined, fn: () => T): Promise<T> {
+        const lockPath = this.preparePoolLockPath(options);
+        const isPidAlive = options?.isPidAlive ?? defaultIsPidAlive;
+        const startedAt = Date.now();
+        let nonce = tryTakePoolLock(lockPath, isPidAlive);
+        while (nonce === null) {
+            assertPoolLockWaitLeft(lockPath, startedAt);
+            await new Promise<void>((resolve) => setTimeout(resolve, POOL_LOCK_RETRY_MS));
+            nonce = tryTakePoolLock(lockPath, isPidAlive);
+        }
+        return this.runWithHeldPoolLock(lockPath, nonce, fn);
+    }
+
+    private preparePoolLockPath(options: HarnessAccountPoolOptions | undefined): string {
+        const poolDir = this.GetPoolDir(options);
+        fs.mkdirSync(poolDir, { recursive: true });
+        return path.join(poolDir, 'pool.json.lock');
+    }
+
+    private runWithHeldPoolLock<T>(lockPath: string, nonce: string, fn: () => T): T {
         this.activePoolLockDepth.set(lockPath, 1);
         try {
             return fn();
         } finally {
             this.activePoolLockDepth.delete(lockPath);
-            safeUnlink(lockPath);
+            releasePoolLock(lockPath, nonce);
         }
     }
 
@@ -1109,6 +1111,18 @@ export class HarnessAccountPoolService extends BaseSingleton<HarnessAccountPoolS
         });
     }
 
+    /** Same as {@link MarkSlotCooldown}, but does not block the event loop while it waits for the pool lock. */
+    public async MarkSlotCooldownAsync(
+        slotId: string,
+        reason: string,
+        cooldownUntilIso?: string,
+        options?: HarnessAccountPoolOptions,
+    ): Promise<HarnessAccountSlotRecord | null> {
+        return this.withPoolLockAsync(options, () =>
+            this.MarkSlotCooldown(slotId, reason, cooldownUntilIso, options),
+        );
+    }
+
     /** Clears active cooldown state on a slot (enrolled or `os-default-<vendor>`). */
     public ClearSlotCooldown(
         slotId: string,
@@ -1158,6 +1172,16 @@ export class HarnessAccountPoolService extends BaseSingleton<HarnessAccountPoolS
                 !slot.inCooldown &&
                 !excludeSet.has(slot.slotId),
         );
+    }
+
+    /** Same as {@link AcquireSlotLease}, but does not block the event loop while it waits for the pool lock. */
+    public async AcquireSlotLeaseAsync(
+        params: AcquireSlotLeaseParams,
+        options?: HarnessAccountPoolOptions,
+    ): Promise<HarnessAccountLease | null> {
+        // Fills the binary probe cache, so that the slow probe does not run while the lock is held.
+        this.ListSlots({ vendor: params.vendor }, options);
+        return this.withPoolLockAsync(options, () => this.AcquireSlotLease(params, options));
     }
 
     /**
@@ -1798,33 +1822,133 @@ function readLeaseFile(filePath: string): HarnessAccountLeaseRecord | null {
     }
 }
 
-function isPoolLockFileStale(
-    lockPath: string,
-    isPidAlive: (pid: number) => boolean,
-    staleThresholdMs: number,
-): boolean {
+interface PoolLockSnapshot {
+    Raw: string;
+    ModifiedAtMs: number;
+}
+
+/** Reads a lock file, or returns null when it does not exist. */
+function readPoolLock(filePath: string): PoolLockSnapshot | null {
     try {
-        const raw = fs.readFileSync(lockPath, 'utf8');
-        const parsed = JSON.parse(raw) as { pid?: unknown; acquiredAtMs?: unknown };
-        if (typeof parsed.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 0) {
-            if (!isPidAlive(parsed.pid)) {
-                return true;
-            }
+        return { Raw: fs.readFileSync(filePath, 'utf8'), ModifiedAtMs: fs.statSync(filePath).mtimeMs };
+    } catch (err) {
+        if (fileErrorCode(err) === 'ENOENT') {
+            return null;
         }
-        if (typeof parsed.acquiredAtMs === 'number' && Number.isFinite(parsed.acquiredAtMs)) {
-            if (Date.now() - parsed.acquiredAtMs > staleThresholdMs) {
-                return true;
-            }
+        throw err;
+    }
+}
+
+/** Takes the pool lock, after removal of a stale one. Returns the nonce of the lock, or null when another owner holds it. */
+function tryTakePoolLock(lockPath: string, isPidAlive: (pid: number) => boolean): string | null {
+    const nonce = createPoolLock(lockPath);
+    if (nonce !== null) {
+        return nonce;
+    }
+    return removeStalePoolLock(lockPath, isPidAlive) ? createPoolLock(lockPath) : null;
+}
+
+/** Creates the lock file and returns its nonce, or null when the file exists or was taken over during the write. */
+function createPoolLock(lockPath: string): string | null {
+    const nonce = crypto.randomBytes(6).toString('hex');
+    let fd: number;
+    try {
+        fd = fs.openSync(lockPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
+    } catch (err) {
+        if (fileErrorCode(err) === 'EEXIST') {
+            return null;
         }
+        throw err;
+    }
+    try {
+        fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, acquiredAtMs: Date.now(), nonce }), 'utf8');
+    } catch (err) {
+        safeUnlink(lockPath);
+        throw err;
+    } finally {
+        fs.closeSync(fd);
+    }
+    return ownsPoolLock(lockPath, nonce) ? nonce : null;
+}
+
+/**
+ * Removes the lock file when it is stale. The file is renamed first, so only one process can remove it, and is put
+ * back when the renamed file is not the one that was judged stale. Returns true when the lock path is free to try.
+ */
+function removeStalePoolLock(lockPath: string, isPidAlive: (pid: number) => boolean): boolean {
+    const judged = readPoolLock(lockPath);
+    if (!judged) {
+        return true;
+    }
+    if (!isPoolLockStale(judged, isPidAlive)) {
         return false;
-    } catch {
-        try {
-            const stat = fs.statSync(lockPath);
-            return Date.now() - stat.mtimeMs > staleThresholdMs;
-        } catch {
+    }
+    const claimedPath = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+    try {
+        fs.renameSync(lockPath, claimedPath);
+    } catch (err) {
+        if (fileErrorCode(err) === 'ENOENT') {
             return true;
         }
+        throw err;
     }
+    const claimed = readPoolLock(claimedPath);
+    const isJudgedFile = claimed?.Raw === judged.Raw && claimed.ModifiedAtMs === judged.ModifiedAtMs;
+    if (!isJudgedFile) {
+        restorePoolLock(claimedPath, lockPath);
+    }
+    safeUnlink(claimedPath);
+    return isJudgedFile;
+}
+
+/** Copies a lock file back to the lock path, unless a new lock is already there. */
+function restorePoolLock(claimedPath: string, lockPath: string): void {
+    try {
+        fs.copyFileSync(claimedPath, lockPath, fs.constants.COPYFILE_EXCL);
+    } catch (err) {
+        if (fileErrorCode(err) !== 'EEXIST') {
+            throw err;
+        }
+    }
+}
+
+function isPoolLockStale(lock: PoolLockSnapshot, isPidAlive: (pid: number) => boolean): boolean {
+    let record: { pid?: unknown; acquiredAtMs?: unknown };
+    try {
+        record = JSON.parse(lock.Raw) as { pid?: unknown; acquiredAtMs?: unknown };
+    } catch {
+        return Date.now() - lock.ModifiedAtMs > POOL_LOCK_UNREADABLE_STALE_MS;
+    }
+    const { pid, acquiredAtMs } = record;
+    if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0 && !isPidAlive(pid)) {
+        return true;
+    }
+    return (
+        typeof acquiredAtMs === 'number' &&
+        Number.isFinite(acquiredAtMs) &&
+        Date.now() - acquiredAtMs > POOL_LOCK_STALE_MS
+    );
+}
+
+function ownsPoolLock(lockPath: string, nonce: string): boolean {
+    return readPoolLock(lockPath)?.Raw.includes(`"nonce":"${nonce}"`) === true;
+}
+
+/** Deletes the lock file only when it holds `nonce`. */
+function releasePoolLock(lockPath: string, nonce: string): void {
+    if (ownsPoolLock(lockPath, nonce)) {
+        safeUnlink(lockPath);
+    }
+}
+
+function assertPoolLockWaitLeft(lockPath: string, startedAtMs: number): void {
+    if (Date.now() - startedAtMs >= MAX_POOL_LOCK_WAIT_MS) {
+        throw new Error(`Timed out waiting for account pool lock '${lockPath}'.`);
+    }
+}
+
+function fileErrorCode(err: unknown): string {
+    return err instanceof Error && 'code' in err ? String((err as NodeJS.ErrnoException).code) : '';
 }
 
 function safeUnlink(filePath: string): boolean {

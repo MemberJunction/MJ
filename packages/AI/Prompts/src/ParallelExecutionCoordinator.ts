@@ -1,6 +1,6 @@
 import { LogError, LogStatus, UserInfo } from '@memberjunction/core';
 import { UUIDsEqual, RegisterClass } from '@memberjunction/global';
-import { ChatResult, ChatMessageRole, ChatMessage } from '@memberjunction/ai';
+import { ChatResult, ChatMessageRole, ChatMessage, ErrorAnalyzer } from '@memberjunction/ai';
 import { MJAIPromptEntityExtended, MJAIPromptRunEntityExtended } from '@memberjunction/ai-core-plus';
 import {
   ExecutionTask,
@@ -682,8 +682,7 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
         streamCbs.OnError(error);
       }
 
-      // Check if this was a cancellation error
-      const isCancelled = error.message.includes('cancelled');
+      const isCancelled = task.cancellationToken?.aborted === true || this.IsCallerCancellation(ErrorAnalyzer.analyzeError(error));
 
       // Update child prompt run with error if it exists (honoring blind-sample redaction, Finding 947)
       if (childPromptRun) {

@@ -1845,10 +1845,11 @@ describe('Limits.* BaseRemotableOperation implementations', () => {
 
             expect(okRes1.Output?.Success).toBe(true);
             expect(okRes2.Output?.Success).toBe(true);
-            expect(saveCallsOk).toHaveLength(1);
-            expect(saveCallsOk[0].status).toBe('Running');
-            expect(saveCallsOk[0].opts?.ConcurrencyCheck).toBe('enforce');
-            expect(saveCallsOk[0].opts?.ConcurrencyBaseline?.Status).toBe('Paused');
+            expect(saveCallsOk.map((c) => c.status)).toEqual(['Paused', 'Running']);
+            for (const call of saveCallsOk) {
+                expect(call.opts?.ConcurrencyCheck).toBe('enforce');
+                expect(call.opts?.ConcurrencyBaseline?.Status).toBe('Paused');
+            }
         } finally {
             ActiveRunGovernanceRegistry.Instance.RegisterContinuationDispatcher(null);
             LoadLimitsOperations();

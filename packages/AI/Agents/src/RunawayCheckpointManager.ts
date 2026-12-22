@@ -33,12 +33,12 @@ import {
     type BudgetBreachDetail,
     type BudgetExtensionGrant,
     type BudgetPausedInterval,
-    type CheckpointMessageRecord,
     type CheckpointStepSummary,
     type CumulativeBudgetLedger,
     type FastConvergenceJudgeResult,
     type ForEachOperation,
     type HumanResumeApproval,
+    type HumanResumeClaim,
     type MJAIAgentRunEntityExtended,
     type OwnerPauseNotificationPayload,
     type PendingLoopCursorState,
@@ -46,7 +46,6 @@ import {
     type ProgressEvaluationResult,
     type RunawayCheckpointState,
     type RunawayCheckpointTrustState,
-    type RunawayJsonObject,
     type RunawayJsonValue,
     type RunawayPauseReason,
     type RunawaySerializable,
@@ -54,8 +53,14 @@ import {
     type WhileOperation,
 } from '@memberjunction/ai-core-plus';
 import type { ChatMessage } from '@memberjunction/ai';
-import { IsPlainObject, IsValidUUID } from '@memberjunction/global';
+import { IsPlainObject, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import { ApplyBudgetExtensionToBudgets, ComputeDayBoundaryWindow, ComputeTotalPausedMs } from './BudgetEnforcementGuard';
+import {
+    DecodeCheckpointMessages,
+    DecodePendingStepDecision,
+    EncodeCheckpointMessages,
+    EncodePendingStepDecision,
+} from './PendingStepDecisionCodec';
 
 /** Input parameters for {@link RunawayCheckpointManager.PauseRunWithCheckpoint}. */
 export interface PauseRunWithCheckpointInput {
@@ -120,6 +125,14 @@ export interface PrepareResumeFromCheckpointInput {
     HumanApprovalOverride?: HumanResumeApproval;
     Provider?: IMetadataProvider;
     ContextUser?: UserInfo;
+    NowMs?: number;
+}
+
+/** Input parameters for {@link RunawayCheckpointManager.CommitResumeRunningState}. */
+export interface CommitResumeRunningStateInput {
+    AgentRun: MJAIAgentRunEntityExtended;
+    Preparation: RunawayResumePreparation;
+    MarkStarted?: boolean;
     NowMs?: number;
 }
 
@@ -423,17 +436,30 @@ export class RunawayCheckpointManager {
      */
     public async ApproveCheckpoint(input: ApproveCheckpointInput): Promise<RunawayCheckpointState> {
         const agentRun = await this.resolveAgentRun(input.AgentRun, input.AgentRunID, input.Provider, input.ContextUser);
+        const observedStatus = agentRun.Status;
+        const observedData = agentRun.Data ?? null;
+        const checkpoint = this.applyApproval(agentRun, input);
+        AttachRunawayCheckpointToAgentRun(agentRun, checkpoint);
+        if (!(await this.SaveRunOnBaseline(agentRun, observedStatus, observedData))) {
+            throw new Error(`Failed to persist checkpoint approval on run ${agentRun.ID}: ${agentRun.LatestResult?.CompleteMessage ?? 'unspecified error'}`);
+        }
+        return checkpoint;
+    }
+
+    private applyApproval(
+        agentRun: MJAIAgentRunEntityExtended,
+        input: ApproveCheckpointInput,
+    ): RunawayCheckpointState {
         if (agentRun.Status !== 'Paused') {
             throw new Error(`Cannot approve checkpoint on run ${agentRun.ID}: status is '${agentRun.Status}', expected 'Paused'`);
         }
-
         const checkpoint = ExtractRunawayCheckpointFromAgentRun(agentRun);
         if (!checkpoint) {
             throw new Error(`Run ${agentRun.ID} does not have a persisted RunawayCheckpoint`);
         }
-
         const nowMs = input.NowMs ?? Date.now();
         const approvedAtISO = new Date(nowMs).toISOString();
+        const openIntervals = this.openPauseInterval(checkpoint.CumulativeLedger.PausedIntervals, checkpoint.PausedAtMs);
         checkpoint.HumanApproval = {
             ...checkpoint.HumanApproval,
             Status: 'Approved',
@@ -442,23 +468,96 @@ export class RunawayCheckpointManager {
             DecisionNotes: input.DecisionNotes ?? checkpoint.HumanApproval.DecisionNotes ?? null,
             BudgetExtension: input.BudgetExtension ?? checkpoint.HumanApproval.BudgetExtension,
         };
-        const openIntervals = this.openPauseInterval(
-            checkpoint.CumulativeLedger.PausedIntervals,
-            checkpoint.PausedAtMs,
-        );
         checkpoint.CumulativeLedger = {
             ...checkpoint.CumulativeLedger,
             PausedIntervals: openIntervals,
             PausedWallClockMs: ComputeTotalPausedMs(openIntervals, nowMs),
             AsOfISO: approvedAtISO,
         };
-
-        AttachRunawayCheckpointToAgentRun(agentRun, checkpoint);
-        const saved = await agentRun.Save({ SaveReturnMode: 'datestamps_only' });
-        if (!saved) {
-            throw new Error(`Failed to persist checkpoint approval on run ${agentRun.ID}: ${agentRun.LatestResult?.CompleteMessage ?? 'unspecified error'}`);
-        }
         return checkpoint;
+    }
+
+    /**
+     * Attaches a new `PendingDispatch` resume claim, and the approval when one is given, to the run
+     * in memory. {@link SaveRunOnBaseline} stores it. A worker that holds an earlier claim cannot start.
+     */
+    public AttachResumeClaim(
+        agentRun: MJAIAgentRunEntityExtended,
+        approval?: ApproveCheckpointInput,
+    ): RunawayCheckpointState {
+        const current = approval
+            ? this.applyApproval(agentRun, approval)
+            : ExtractRunawayCheckpointFromAgentRun(agentRun);
+        if (current?.HumanApproval.Status !== 'Approved') {
+            throw new Error(
+                `Cannot resume run ${agentRun.ID}: no approved RunawayCheckpoint is persisted on status '${agentRun.Status}'.`,
+            );
+        }
+        const checkpoint: RunawayCheckpointState = {
+            ...current,
+            HumanApproval: {
+                ...current.HumanApproval,
+                ResumeClaim: { ClaimID: randomUUID(), Status: 'PendingDispatch', ClaimedAtISO: new Date().toISOString() },
+            },
+        };
+        AttachRunawayCheckpointToAgentRun(agentRun, checkpoint);
+        return checkpoint;
+    }
+
+    /**
+     * Returns a run to `Paused` without a resume claim when the worker holding `ClaimID` stopped before it
+     * was marked `Started`. Returns false when that worker did start; a run that another resume owns is left as it is.
+     */
+    public async ReleaseUnstartedResume(input: {
+        AgentRunID: string;
+        ClaimID: string;
+        Provider: IMetadataProvider;
+        ContextUser: UserInfo;
+    }): Promise<boolean> {
+        // The resume operation can commit Running once between the read and the save, so a second attempt is enough.
+        for (let attempt = 0; attempt < 2; attempt++) {
+            const agentRun = await this.resolveAgentRun(undefined, input.AgentRunID, input.Provider, input.ContextUser);
+            const checkpoint = ExtractRunawayCheckpointFromAgentRun(agentRun);
+            const claim = checkpoint?.HumanApproval.ResumeClaim;
+            if (!checkpoint || !claim || !UUIDsEqual(claim.ClaimID, input.ClaimID)) {
+                return true;
+            }
+            if (claim.Status === 'Started') {
+                return false;
+            }
+            const observedStatus = agentRun.Status;
+            const observedData = agentRun.Data ?? null;
+            const intervals = checkpoint.CumulativeLedger.PausedIntervals;
+            AttachRunawayCheckpointToAgentRun(agentRun, {
+                ...checkpoint,
+                HumanApproval: { ...checkpoint.HumanApproval, ResumeClaim: undefined },
+                CumulativeLedger: {
+                    ...checkpoint.CumulativeLedger,
+                    PausedIntervals: intervals.map((p, i) => (i === intervals.length - 1 ? { ...p, ResumedAtMs: null } : p)),
+                },
+            });
+            if (observedStatus === 'Running') {
+                agentRun.Status = 'Paused';
+            }
+            if (await this.SaveRunOnBaseline(agentRun, observedStatus, observedData)) {
+                return true;
+            }
+        }
+        LogError(`Could not return run ${input.AgentRunID} to Paused after its resume worker failed to start.`);
+        return true;
+    }
+
+    /** Saves the run only if the row still holds the observed values. Returns false when it changed or the save failed. */
+    public async SaveRunOnBaseline(
+        agentRun: MJAIAgentRunEntityExtended,
+        observedStatus: MJAIAgentRunEntityExtended['Status'],
+        observedData: string | null,
+    ): Promise<boolean> {
+        return agentRun.Save({
+            SaveReturnMode: 'datestamps_only',
+            ConcurrencyCheck: 'enforce',
+            ConcurrencyBaseline: { Status: observedStatus, Data: observedData },
+        });
     }
 
     /**
@@ -536,7 +635,7 @@ export class RunawayCheckpointManager {
             ExtendedBudgets: extendedBudgets,
             RestoredPayload: checkpoint.InFlightPayload,
             RestoredScratchpad: this.cloneScratchpadSnapshot(checkpoint.Scratchpad),
-            RestoredMessages: this.restoreChatMessages(checkpoint.ConversationMessages),
+            RestoredMessages: DecodeCheckpointMessages(checkpoint.ConversationMessages),
             RestoredNextStep: this.RestoreNextStepFromDecision(checkpoint.PendingStepDecision),
             RestoredLoopCursor: checkpoint.LoopCursor ?? checkpoint.PendingStepDecision?.LoopCursor ?? null,
             StartingStepCount: checkpoint.CompletedStepCount,
@@ -552,14 +651,19 @@ export class RunawayCheckpointManager {
 
     /**
      * Persists `Status = 'Running'` and attaches the prepared checkpoint after the continuation
-     * dispatcher has accepted ownership (CR-14).
+     * dispatcher has accepted ownership (CR-14). Throws when the save is refused.
      */
-    public async CommitResumeRunningState(input: {
-        AgentRun: MJAIAgentRunEntityExtended;
-        Preparation: RunawayResumePreparation;
-        MarkStarted?: boolean;
-        NowMs?: number;
-    }): Promise<MJAIAgentRunEntityExtended> {
+    public async CommitResumeRunningState(input: CommitResumeRunningStateInput): Promise<MJAIAgentRunEntityExtended> {
+        if (!(await this.TryCommitResumeRunningState(input))) {
+            throw new Error(
+                `Failed to save resumed run ${input.AgentRun.ID}: ${input.AgentRun.LatestResult?.CompleteMessage ?? 'unspecified error'}`,
+            );
+        }
+        return input.AgentRun;
+    }
+
+    /** Same as {@link CommitResumeRunningState}, but returns false when the save is refused. */
+    public async TryCommitResumeRunningState(input: CommitResumeRunningStateInput): Promise<boolean> {
         const observedStatus = input.AgentRun.Status;
         const observedData = input.AgentRun.Data ?? null;
         const nowISO = new Date(input.NowMs ?? Date.now()).toISOString();
@@ -580,25 +684,13 @@ export class RunawayCheckpointManager {
         input.AgentRun.ErrorMessage = null;
         AttachRunawayCheckpointToAgentRun(input.AgentRun, input.Preparation.Checkpoint);
 
-        const saved = await input.AgentRun.Save({
-            SaveReturnMode: 'datestamps_only',
-            ConcurrencyCheck: 'enforce',
-            ConcurrencyBaseline: {
-                Status: observedStatus,
-                Data: observedData,
-            },
-        });
-        if (!saved) {
-            throw new Error(
-                `Failed to save resumed run ${input.AgentRun.ID}: ${input.AgentRun.LatestResult?.CompleteMessage ?? 'unspecified error'}`,
-            );
-        }
-        return input.AgentRun;
+        return this.SaveRunOnBaseline(input.AgentRun, observedStatus, observedData);
     }
 
     /**
      * Marks an approved checkpoint's resume claim as `Started` once the worker begins executing,
      * distinguishing in-flight execution from crash-orphaned `PendingDispatch` / `Dispatched` claims (CR-14).
+     * Throws when the row was changed by another resume, so the worker must not continue.
      */
     public async MarkResumeStarted(
         agentRun: MJAIAgentRunEntityExtended,
@@ -626,41 +718,52 @@ export class RunawayCheckpointManager {
             },
         };
         AttachRunawayCheckpointToAgentRun(agentRun, checkpoint);
-        await agentRun.Save({
-            SaveReturnMode: 'datestamps_only',
-            ConcurrencyCheck: 'enforce',
-            ConcurrencyBaseline: {
-                Status: observedStatus,
-                Data: observedData,
-            },
-        });
+        if (!(await this.SaveRunOnBaseline(agentRun, observedStatus, observedData))) {
+            throw new Error(
+                `Could not mark resumed run ${agentRun.ID} as started: ${agentRun.LatestResult?.CompleteMessage ?? 'unspecified error'}`,
+            );
+        }
     }
 
     /**
      * Validates human approval, closes any open pause interval, transitions the run back to
      * `Running`, and restores all completed work and cumulative budget accounting for resume.
+     * When `HumanApprovalOverride` carries a resume claim, the run must still hold that claim.
      */
     public async PrepareResumeFromCheckpoint(
         input: PrepareResumeFromCheckpointInput,
     ): Promise<RestoredCheckpointContext> {
-        const preparation = await this.BuildResumePreparation(input);
-        await this.CommitResumeRunningState({
-            AgentRun: preparation.AgentRun,
-            Preparation: preparation,
-            NowMs: input.NowMs,
-        });
-        return preparation;
+        const agentRun = await this.resolveAgentRun(input.AgentRun, input.AgentRunID, input.Provider, input.ContextUser);
+        const expectedClaimID = input.HumanApprovalOverride?.ResumeClaim?.ClaimID;
+        if (expectedClaimID) {
+            this.assertClaimHeld(agentRun, expectedClaimID, ['PendingDispatch', 'Dispatched']);
+        }
+        const preparation = await this.BuildResumePreparation({ ...input, AgentRun: agentRun });
+        const claimID = preparation.Checkpoint.HumanApproval.ResumeClaim?.ClaimID;
+        if (await this.TryCommitResumeRunningState({ AgentRun: agentRun, Preparation: preparation, NowMs: input.NowMs })) {
+            return preparation;
+        }
+        if (!input.Provider || !claimID) {
+            throw new Error(`Failed to save resumed run ${agentRun.ID}: ${agentRun.LatestResult?.CompleteMessage ?? 'unspecified error'}`);
+        }
+
+        // The resume operation commits Running under the same claim, so the worker continues on top of that row.
+        const current = await this.resolveAgentRun(undefined, agentRun.ID, input.Provider, input.ContextUser);
+        this.assertClaimHeld(current, claimID, ['Dispatched']);
+        const retried = await this.BuildResumePreparation({ ...input, AgentRun: current });
+        await this.CommitResumeRunningState({ AgentRun: current, Preparation: retried, NowMs: input.NowMs });
+        return retried;
     }
 
-    private toTemplateParamsRecord(raw?: RunawayJsonObject): Record<string, string> | undefined {
-        if (!raw) {
-            return undefined;
+    private assertClaimHeld(
+        agentRun: MJAIAgentRunEntityExtended,
+        claimID: string,
+        allowed: ReadonlyArray<HumanResumeClaim['Status']>,
+    ): void {
+        const claim = ExtractRunawayCheckpointFromAgentRun(agentRun)?.HumanApproval.ResumeClaim;
+        if (!claim || !UUIDsEqual(claim.ClaimID, claimID) || !allowed.includes(claim.Status)) {
+            throw new Error(`Cannot resume run ${agentRun.ID}: this worker does not hold its resume claim (run status '${agentRun.Status}').`);
         }
-        const out: Record<string, string> = {};
-        for (const [k, v] of Object.entries(raw)) {
-            out[k] = typeof v === 'string' ? v : JSON.stringify(v);
-        }
-        return out;
     }
 
     /**
@@ -668,51 +771,7 @@ export class RunawayCheckpointManager {
      * {@link BaseAgentNextStep} so resumed execution continues deterministically without re-prompting.
      */
     public RestoreNextStepFromDecision(decision?: PendingStepDecision | null): BaseAgentNextStep | null {
-        if (!decision) {
-            return null;
-        }
-        const restoredSubAgentTpl = this.toTemplateParamsRecord(decision.subAgent?.templateParameters);
-        const restored: BaseAgentNextStep = {
-            step: decision.step as BaseAgentNextStep['step'],
-            terminate: decision.terminate,
-            ...(decision.previousPayload !== undefined ? { previousPayload: decision.previousPayload } : {}),
-            ...(decision.newPayload !== undefined ? { newPayload: decision.newPayload } : {}),
-            ...(decision.message !== undefined ? { message: decision.message } : {}),
-            ...(decision.errorMessage !== undefined ? { errorMessage: decision.errorMessage } : {}),
-            ...(decision.retryReason !== undefined ? { retryReason: decision.retryReason } : {}),
-            ...(decision.retryInstructions !== undefined ? { retryInstructions: decision.retryInstructions } : {}),
-            ...(decision.reasoning !== undefined ? { reasoning: decision.reasoning } : {}),
-            ...(decision.actions ? {
-                actions: decision.actions.map((a) => ({
-                    name: a.name,
-                    params: a.params,
-                })),
-            } : {}),
-            ...(decision.subAgent ? {
-                subAgent: {
-                    name: decision.subAgent.name,
-                    message: decision.subAgent.message,
-                    ...(restoredSubAgentTpl ? { templateParameters: restoredSubAgentTpl } : {}),
-                    terminateAfter: Boolean(decision.subAgent.terminateAfter),
-                },
-            } : {}),
-            ...(decision.subAgents ? {
-                subAgents: decision.subAgents.map((s) => {
-                    const tpl = this.toTemplateParamsRecord(s.templateParameters);
-                    return {
-                        name: s.name,
-                        message: s.message,
-                        ...(tpl ? { templateParameters: tpl } : {}),
-                        terminateAfter: Boolean(s.terminateAfter),
-                    };
-                }),
-            } : {}),
-            ...(decision.forEach ? { forEach: decision.forEach } : {}),
-            ...(decision.while ? { while: decision.while } : {}),
-            ...(decision.priorStepResult !== undefined ? { priorStepResult: decision.priorStepResult } : {}),
-            ...(decision.payloadChangeRequest ? { payloadChangeRequest: decision.payloadChangeRequest as BaseAgentNextStep['payloadChangeRequest'] } : {}),
-        };
-        return restored;
+        return DecodePendingStepDecision(decision);
     }
 
     private buildCheckpointState(
@@ -752,11 +811,11 @@ export class RunawayCheckpointManager {
             CompletedStepIDs: completedStepIds,
             CompletedPromptTurns: input.CompletedPromptTurns,
             CompletedNodeIDs: input.CompletedNodeIDs ? [...input.CompletedNodeIDs] : [],
-            ConversationMessages: this.serializeMessages(input.ConversationMessages),
+            ConversationMessages: EncodeCheckpointMessages(input.ConversationMessages),
             InFlightPayload: ToRunawayJsonValue(input.InFlightPayload),
             Scratchpad: this.cloneScratchpadSnapshot(input.Scratchpad),
             NextStepSummary: input.NextStepToResume ? `${input.NextStepToResume.step}` : null,
-            PendingStepDecision: this.serializePendingStepDecision(input.NextStepToResume, input.LoopCursor),
+            PendingStepDecision: EncodePendingStepDecision(input.NextStepToResume, input.LoopCursor),
             LoopCursor: input.LoopCursor ?? null,
             Evidence: {
                 BudgetBreach: input.BudgetBreach,
@@ -773,75 +832,6 @@ export class RunawayCheckpointManager {
     private cloneScratchpadSnapshot(s: ScratchpadSnapshot): ScratchpadSnapshot {
         const data = s.data ? ToRunawayJsonValue(s.data) : undefined;
         return { notes: s.notes, tasks: s.tasks.map((t) => ({ ...t })), ...(IsPlainObject(data) ? { data } : {}) };
-    }
-
-    private serializePendingStepDecision(
-        nextStep?: BaseAgentNextStep | null,
-        loopCursor?: PendingLoopCursorState | null,
-    ): PendingStepDecision | null {
-        if (!nextStep) {
-            return null;
-        }
-        const rawPayloadChange = nextStep.payloadChangeRequest
-            ? ToRunawayJsonValue(nextStep.payloadChangeRequest as RunawaySerializable)
-            : null;
-        return {
-            step: String(nextStep.step),
-            terminate: Boolean(nextStep.terminate),
-            ...(nextStep.previousPayload !== undefined
-                ? { previousPayload: ToRunawayJsonValue(nextStep.previousPayload as RunawaySerializable) }
-                : {}),
-            ...(nextStep.newPayload !== undefined
-                ? { newPayload: ToRunawayJsonValue(nextStep.newPayload as RunawaySerializable) }
-                : {}),
-            ...(nextStep.message !== undefined ? { message: nextStep.message } : {}),
-            ...(nextStep.errorMessage !== undefined ? { errorMessage: nextStep.errorMessage } : {}),
-            ...(nextStep.retryReason !== undefined ? { retryReason: nextStep.retryReason } : {}),
-            ...(nextStep.retryInstructions !== undefined ? { retryInstructions: nextStep.retryInstructions } : {}),
-            ...(nextStep.reasoning !== undefined ? { reasoning: nextStep.reasoning } : {}),
-            ...(Array.isArray(nextStep.actions) ? {
-                actions: nextStep.actions.map((a) => {
-                    const serializedParams = ToRunawayJsonValue(a.params as RunawaySerializable);
-                    return {
-                        name: a.name,
-                        params: IsPlainObject(serializedParams) ? (serializedParams as RunawayJsonObject) : {},
-                    };
-                }),
-            } : {}),
-            ...(nextStep.subAgent ? {
-                subAgent: {
-                    name: nextStep.subAgent.name,
-                    message: nextStep.subAgent.message,
-                    ...(nextStep.subAgent.templateParameters ? {
-                        templateParameters: ((): RunawayJsonObject => {
-                            const serialized = ToRunawayJsonValue(nextStep.subAgent!.templateParameters as RunawaySerializable);
-                            return IsPlainObject(serialized) ? (serialized as RunawayJsonObject) : {};
-                        })(),
-                    } : {}),
-                    ...(nextStep.subAgent.terminateAfter !== undefined ? { terminateAfter: nextStep.subAgent.terminateAfter } : {}),
-                },
-            } : {}),
-            ...(Array.isArray(nextStep.subAgents) ? {
-                subAgents: nextStep.subAgents.map((s) => ({
-                    name: s.name,
-                    message: s.message,
-                    ...(s.templateParameters ? {
-                        templateParameters: ((): RunawayJsonObject => {
-                            const serialized = ToRunawayJsonValue(s.templateParameters as RunawaySerializable);
-                            return IsPlainObject(serialized) ? (serialized as RunawayJsonObject) : {};
-                        })(),
-                    } : {}),
-                    ...(s.terminateAfter !== undefined ? { terminateAfter: s.terminateAfter } : {}),
-                })),
-            } : {}),
-            ...(nextStep.forEach ? { forEach: nextStep.forEach } : {}),
-            ...(nextStep.while ? { while: nextStep.while } : {}),
-            ...(nextStep.priorStepResult !== undefined
-                ? { priorStepResult: ToRunawayJsonValue(nextStep.priorStepResult as RunawaySerializable) }
-                : {}),
-            ...(IsPlainObject(rawPayloadChange) ? { payloadChangeRequest: rawPayloadChange as RunawayJsonObject } : {}),
-            ...(loopCursor ? { LoopCursor: loopCursor } : {}),
-        };
     }
 
     private applyPausedStateToRun(
@@ -1027,19 +1017,5 @@ export class RunawayCheckpointManager {
                 ? { ...i, ResumedAtMs: resumedAtMs }
                 : { ...i },
         );
-    }
-
-    private serializeMessages(messages: readonly ChatMessage[]): CheckpointMessageRecord[] {
-        return messages.map((m) => ({
-            Role: m.role,
-            Content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
-        }));
-    }
-
-    private restoreChatMessages(records: readonly CheckpointMessageRecord[]): ChatMessage[] {
-        return records.map((r) => ({
-            role: r.Role,
-            content: r.Content,
-        }));
     }
 }

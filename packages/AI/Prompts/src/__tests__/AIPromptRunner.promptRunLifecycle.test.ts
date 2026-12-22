@@ -439,4 +439,19 @@ describe('AIPromptRunner — ExecutePrompt error/cancellation finalization & par
 
     expect(receivedParentId).toBeUndefined();
   });
+
+  it('reports a failure as a failure when the prompt name contains the word cancelled', async () => {
+    loadCatalog(buildRealisticCatalog(), []);
+    const result = await runner.ExecutePrompt({
+      prompt: makePrompt({ Name: 'Cancelled Order Summary' }),
+      contextUser: { ID: 'u', Name: 'T', Email: 't@example.com' } as UserInfo,
+      provider: { GetEntityObject: vi.fn(async () => new TrackingPromptRun()) },
+      conversationMessages: [{ role: 'user', content: 'hello' }],
+      templateMessageRole: 'none',
+      verbose: false,
+    } as never);
+    expect(result.success).toBe(false);
+    expect(result.errorMessage).toContain('Cancelled Order Summary');
+    expect(result.cancelled).not.toBe(true);
+  });
 });

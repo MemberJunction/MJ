@@ -1364,6 +1364,64 @@ describe('RealtimeReconnectController', () => {
             expect(h.Reconnects).toHaveLength(2);
             expect(h.Reconnected).toBe(1);
         });
+
+        it('reports no active cycle after Dispose() during a retry delay', async () => {
+            const h = new Harness([0, 1000]);
+            h.FailNext = 1;
+            const cycle = h.Resumption.TriggerReconnect('connection-lost');
+            await vi.advanceTimersByTimeAsync(100);
+
+            h.Resumption.Dispose();
+            await vi.advanceTimersByTimeAsync(2000);
+
+            expect(await cycle).toBe(false);
+            expect(h.Resumption.IsReconnectCycleActive).toBe(false);
+        });
+
+        it('hands a lost connection to the running cycle when OnReconnected throws', async () => {
+            let active = 0;
+            let maxActive = 0;
+            const h: Harness = new Harness([0, 100], {
+                Reconnect: async () => {
+                    active++;
+                    maxActive = Math.max(maxActive, active);
+                    await new Promise<void>((resolve) => setTimeout(resolve, 500));
+                    active--;
+                },
+                OnReconnected: () => {
+                    h.Reconnected++;
+                    if (h.Reconnected === 1) {
+                        throw new Error('channel is closing');
+                    }
+                },
+            });
+            const cycle = h.Resumption.TriggerReconnect('duration-expiry');
+            await vi.advanceTimersByTimeAsync(501);
+            expect(h.Reconnected).toBe(1);
+
+            const lost = h.Resumption.TriggerReconnect('connection-lost');
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(await Promise.all([cycle, lost])).toEqual([true, true]);
+            expect(maxActive).toBe(1);
+            expect(h.Reconnected).toBe(2);
+        });
+
+        it('leaves the work to a newer cycle that OnReconnected starts before it throws', async () => {
+            let second: Promise<boolean> | null = null;
+            const h: Harness = new Harness([0, 100], {
+                OnReconnected: () => {
+                    h.Reconnected++;
+                    if (h.Reconnected === 1) {
+                        second = h.Resumption.TriggerReconnect('connection-lost');
+                        throw new Error('channel is closing');
+                    }
+                },
+            });
+            const first = h.Resumption.TriggerReconnect('duration-expiry');
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(await first).toBe(false);
+            expect(await second!).toBe(true);
+            expect(h.Reconnects).toHaveLength(2);
+        });
     });
 });
-

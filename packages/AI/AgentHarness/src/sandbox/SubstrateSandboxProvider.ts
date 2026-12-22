@@ -786,7 +786,7 @@ function sanitizeSlug(raw: string, maxLen: number): string {
         .toLowerCase()
         .replace(/[^a-z0-9-]/g, '-')
         .replace(/-+/g, '-')
-        .replace(/^-+|-+$/g, '');
+        .replace(/^-|-$/g, '');
     const sliced = cleaned.slice(0, maxLen).replace(/-+$/g, '');
     return sliced.length > 0 ? sliced : 'id';
 }
@@ -796,7 +796,7 @@ function normalizeSegment(raw: string, maxLen: number): string {
     const cleaned = lowered
         .replace(/[^a-z0-9-]/g, '-')
         .replace(/-+/g, '-')
-        .replace(/^-+|-+$/g, '');
+        .replace(/^-|-$/g, '');
     const needsDisambiguation = cleaned !== lowered || cleaned.length > maxLen;
     if (!needsDisambiguation) {
         return cleaned.length > 0 ? cleaned : `default-${shortStableHash(raw)}`;

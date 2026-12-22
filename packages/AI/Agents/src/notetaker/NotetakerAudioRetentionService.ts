@@ -9,7 +9,10 @@ import {
 import { MJFileEntity, MJNotetakerRecordingShardEntity, MJNotetakerSessionEntity } from '@memberjunction/core-entities';
 import { FileStorageEngine } from '@memberjunction/storage';
 import { EscapeSQLString, UUIDMap } from '@memberjunction/global';
-import { BuildLeaseReleaseSaveOptions, ClearNotetakerLease } from './notetaker-lease';
+import {
+    BuildLeaseReleaseSaveOptions, ClaimNotetakerPurgeLease, ClearNotetakerLease,
+    IsNotetakerPurgeActive, ReadNotetakerLease,
+} from './notetaker-lease';
 import { NOTETAKER_SESSION_ENTITY, NOTETAKER_SHARD_ENTITY } from './notetaker-types';
 
 /** Default bounded batch size per retention sweep pass. */
@@ -92,6 +95,9 @@ export async function PurgeSessionRecordingShards(
     }
 
     const saveOpts = BuildLeaseReleaseSaveOptions(session.Status, session.ConfigurationJSON ?? null);
+    if (ReadNotetakerLease(session.ConfigurationJSON)?.phase === 'Purging') {
+        session.ConfigurationJSON = ClearNotetakerLease(session.ConfigurationJSON);
+    }
     session.ShardsPurgedAt = purgedAt;
     if (await session.Save(saveOpts)) {
         return { SessionID: session.ID, PurgedShardCount: purgedCount, PurgedAt: purgedAt };
@@ -234,7 +240,10 @@ export async function RunNotetakerAudioRetentionSweep(
                         },
                         systemUser
                     );
-                    const latestRecordedAt = latestShardRes.Success && latestShardRes.Results?.[0]?.RecordedAt
+                    if (!latestShardRes.Success) {
+                        throw new Error(`Could not read the newest recording shard: ${latestShardRes.ErrorMessage}`);
+                    }
+                    const latestRecordedAt = latestShardRes.Results?.[0]?.RecordedAt
                         ? new Date(latestShardRes.Results[0].RecordedAt)
                         : null;
                     if (latestRecordedAt && latestRecordedAt.getTime() > abandonedCutoffDate.getTime()) {
@@ -254,13 +263,12 @@ export async function RunNotetakerAudioRetentionSweep(
                         );
                     }
                 } else if (session.Status === 'Failed') {
-                    const observedConfigJson = session.ConfigurationJSON ?? null;
-                    const lockOpts = BuildLeaseReleaseSaveOptions('Failed', observedConfigJson);
-                    session.Status = 'Cancelled';
-                    session.ConfigurationJSON = ClearNotetakerLease(observedConfigJson);
-                    if (!(await session.Save(lockOpts))) {
+                    if (IsNotetakerPurgeActive(session.ConfigurationJSON, now)) {
+                        continue; // Another sweep is purging this session
+                    }
+                    if (!(await ClaimNotetakerPurgeLease(session, now))) {
                         throw new Error(
-                            `Concurrent status transition prevented locking expired failed session '${session.ID}' before shard purge: ${
+                            `Could not lock expired failed session '${session.ID}' before shard purge: ${
                                 session.LatestResult?.CompleteMessage || session.LatestResult?.Message || 'Save returned false'
                             }`
                         );

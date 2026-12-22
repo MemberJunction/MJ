@@ -517,7 +517,8 @@ export abstract class BaseCloudHarnessAdapter extends BaseHarnessAdapter {
                 if (pendingResume) {
                     snapshot = pendingResume;
                 } else {
-                    snapshot = await this.submitTurnRequest(input, isFirstTurn, signal);
+                    // EndSession does not abort the submission: its response has the ID needed to cancel the remote job.
+                    snapshot = await this.submitTurnRequest(input, isFirstTurn, externalSignal);
                 }
             } catch (error) {
                 if (this.sessionEnded || signal.aborted) {

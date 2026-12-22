@@ -612,7 +612,6 @@ export class HarnessAgentBase extends BaseAgent {
             RunId: this._agentRunId(),
         };
         const persistedCheckpoint = ExtractSubstrateCheckpointFromRunData(this.AgentRun?.Data);
-        const originalAgentRunData = this.AgentRun?.Data;
 
         let provisionedInThisCall = false;
         let provider = this.sandboxProvider;
@@ -658,7 +657,7 @@ export class HarnessAgentBase extends BaseAgent {
             const poolServiceOpts = this.buildPoolServiceOptions(poolOpts);
             this.activePoolServiceOptions = poolServiceOpts;
             const vendor = DriverClassToHarnessPoolVendor(harness.DriverClass);
-            const effectiveEnvironment = this.acquireInitialAccountLeaseIfApplicable(
+            const effectiveEnvironment = await this.acquireInitialAccountLeaseIfApplicable(
                 vendor,
                 baseEnvironment,
                 poolOpts,
@@ -716,6 +715,9 @@ export class HarnessAgentBase extends BaseAgent {
                 Environment: effectiveEnvironment,
             });
         } catch (err) {
+            if (this.activeAccountLease) {
+                this.triedAccountSlotIds.delete(this.activeAccountLease.slotId);
+            }
             this.releaseActiveAccountLease();
             this.adapter = null;
             this.lastSessionStartBaseConfig = null;
@@ -723,24 +725,16 @@ export class HarnessAgentBase extends BaseAgent {
             this.baseSessionEnvironment = {};
             this.activePoolVendor = null;
             this.activePoolServiceOptions = undefined;
-            if (provisionedInThisCall) {
+            // A sandbox resumed from a checkpoint stays attached: a retry reuses it, or finalizeRun finalizes it.
+            if (provisionedInThisCall && !persistedCheckpoint) {
                 this.sandboxHandle = null;
                 this.sandboxProvider = null;
-                if (persistedCheckpoint && this.AgentRun && originalAgentRunData !== undefined) {
-                    this.AgentRun.Data = originalAgentRunData;
-                }
-                if (provider && handle) {
-                    try {
-                        if (persistedCheckpoint && provider.ReleaseLease) {
-                            await provider.ReleaseLease(handle);
-                        } else {
-                            await provider.Finalize(handle, 'failure');
-                        }
-                    } catch (finalizeErr) {
-                        LogError(`Failed finalizing sandbox after startup error: ${describeError(finalizeErr)}`);
-                        if (provider.ReleaseLease) {
-                            await provider.ReleaseLease(handle);
-                        }
+                try {
+                    await provider.Finalize(handle, 'failure');
+                } catch (finalizeErr) {
+                    LogError(`Failed finalizing sandbox after startup error: ${describeError(finalizeErr)}`);
+                    if (provider.ReleaseLease) {
+                        await provider.ReleaseLease(handle);
                     }
                 }
             }
@@ -764,18 +758,18 @@ export class HarnessAgentBase extends BaseAgent {
      * Acquires an account pool lease when running in `cli-login` mode on a pooled CLI vendor and
      * merges `lease.envOverrides` into the spawn environment while preserving API-key stripping.
      */
-    private acquireInitialAccountLeaseIfApplicable(
+    private async acquireInitialAccountLeaseIfApplicable(
         vendor: HarnessPoolVendor | null,
         baseEnvironment: Record<string, string>,
         poolOpts: HarnessAccountPoolExecutionOptions | undefined,
         poolServiceOpts: HarnessAccountPoolOptions | undefined,
-    ): Record<string, string> {
+    ): Promise<Record<string, string>> {
         if (this.effectiveAuthMode !== 'cli-login' || !vendor || poolOpts?.enabled === false) {
             return { ...baseEnvironment };
         }
 
         const poolService = HarnessAccountPoolService.Instance;
-        const lease = poolService.AcquireSlotLease(
+        const lease = await poolService.AcquireSlotLeaseAsync(
             {
                 vendor,
                 strategy: poolOpts?.strategy,
@@ -840,11 +834,11 @@ export class HarnessAgentBase extends BaseAgent {
         }
 
         const poolService = HarnessAccountPoolService.Instance;
-        poolService.MarkSlotCooldown(previousLease.slotId, reason, cooldownUntilIso, poolServiceOpts);
+        await poolService.MarkSlotCooldownAsync(previousLease.slotId, reason, cooldownUntilIso, poolServiceOpts);
         poolService.ReleaseSlotLease(previousLease.leaseId, poolServiceOpts);
         this.activeAccountLease = null;
 
-        const nextLease = poolService.AcquireSlotLease(
+        const nextLease = await poolService.AcquireSlotLeaseAsync(
             {
                 vendor,
                 strategy: poolOpts?.strategy,
@@ -877,6 +871,8 @@ export class HarnessAgentBase extends BaseAgent {
             this.releaseActiveAccountLease();
             this.triedAccountSlotIds.delete(nextLease.slotId);
             this.accountSwitchesThisRun = Math.max(0, this.accountSwitchesThisRun - 1);
+            // The next session is new, so its first turn carries the system prompt.
+            this.turnIndex = 0;
             throw err;
         }
 

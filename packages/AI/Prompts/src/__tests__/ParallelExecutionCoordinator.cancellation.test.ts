@@ -136,4 +136,27 @@ describe('ParallelExecutionCoordinator cancellation draining and progress tracki
     expect(finalProgress.totalTasks).toBe(5);
     expect(finalProgress.cancelledTasks).toBe(4);
   });
+
+  it.each([
+    ['reports a failure whose message contains the word cancelled as a failure', false, 'The upstream order was cancelled'],
+    ['reports an aborted task as cancelled', true, 'socket hang up'],
+  ])('%s', async (_name, abort, message) => {
+    const coordinator = new ParallelExecutionCoordinator();
+    const controller = new AbortController();
+    vi.spyOn(
+      coordinator as unknown as { executeModel: () => Promise<never> },
+      'executeModel',
+    ).mockImplementation(async () => {
+      if (abort) controller.abort();
+      throw new Error(message);
+    });
+    const task = { ...makeTask('t0', 0), cancellationToken: controller.signal };
+    const result = await coordinator.executeTasksInParallel(
+      { prompt: task.prompt, verbose: false } as AIPromptParams,
+      [task],
+      { maxConcurrentExecutions: 1, maxRetries: 0 },
+    );
+    expect(result.taskResults[0].success).toBe(false);
+    expect(result.taskResults[0].cancelled ?? false).toBe(abort);
+  });
 });

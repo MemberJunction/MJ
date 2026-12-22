@@ -145,7 +145,11 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         // Initialize event listener maps
         const eventTypes: MCPClientEventType[] = [
             'connected', 'disconnected', 'toolCalled', 'toolCallCompleted',
-            'toolsSynced', 'connectionError', 'rateLimitExceeded'
+            'toolsSynced', 'connectionError', 'rateLimitExceeded',
+            'authorizationRequired',
+            'authorizationCompleted',
+            'tokenRefreshed',
+            'tokenRefreshFailed'
         ];
         for (const eventType of eventTypes) {
             this.eventListeners.set(eventType, new Set());
@@ -356,51 +360,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             // A failed connect would otherwise orphan the stdio child process / open SSE-HTTP stream
             await this.releaseUnregisteredTransport(connectionId, pendingClient, pendingTransport);
 
-            // Check for OAuth-specific errors and emit appropriate events
-            if (error instanceof OAuthAuthorizationRequiredError) {
-                // Emit authorizationRequired event before re-throwing
-                this.emitEvent({
-                    type: 'authorizationRequired',
-                    connectionId,
-                    timestamp: new Date(),
-                    data: {
-                        authorizationUrl: error.authorizationUrl,
-                        stateParameter: error.stateParameter,
-                        expiresAt: error.expiresAt.toISOString()
-                    }
-                });
-                // Don't update connection status to Error for auth required - it's expected flow
-                throw error;
-            }
-
-            if (error instanceof OAuthReauthorizationRequiredError) {
-                // Emit tokenRefreshFailed event when re-authorization is needed
-                this.emitEvent({
-                    type: 'tokenRefreshFailed',
-                    connectionId,
-                    timestamp: new Date(),
-                    data: {
-                        reason: error.reason,
-                        requiresReauthorization: true,
-                        authorizationUrl: error.authorizationUrl,
-                        stateParameter: error.stateParameter
-                    }
-                });
-                // Don't update connection status to Error for reauth required - it's expected flow
-                throw error;
-            }
-
-            // Update connection status to Error for other errors
-            await this.updateConnectionStatus(connectionId, 'Error', contextUser, error);
-
-            // Emit error event
-            this.emitEvent({
-                type: 'connectionError',
-                connectionId,
-                timestamp: new Date(),
-                data: { error: error instanceof Error ? error.message : String(error) }
-            });
-
+            await this.recordConnectFailure(connectionId, error, contextUser);
             throw error;
         }
     }
@@ -1575,6 +1535,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
      * Tests a connection to an MCP server.
      * Serializes against per-connection lifecycle operations; reuses an active connection without
      * disconnecting it, or probes via an isolated ephemeral client/transport when disconnected.
+     * A probe saves its outcome on the connection record, and a failed one emits the same events as a failed connect.
      *
      * @param connectionId - The connection ID to test
      * @param options - Client options
@@ -1611,6 +1572,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
                     const opened = await this.openClientConnection(connectionId, { ...options, skipAutoSync: true });
                     probeClient = opened.client;
                     probeTransport = opened.transport;
+                    await this.recordTestSuccess(connectionId, options.contextUser, options.provider);
 
                     const serverInfo = probeClient.getServerVersion();
                     return {
@@ -1620,6 +1582,9 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
                         capabilities: opened.capabilities,
                         latencyMs: Date.now() - startTime
                     };
+                } catch (error) {
+                    await this.recordConnectFailure(connectionId, error, options.contextUser, options.provider);
+                    throw error;
                 } finally {
                     await this.releaseUnregisteredTransport(connectionId, probeClient, probeTransport);
                 }
@@ -2499,6 +2464,83 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         } catch (error) {
             LogError(`[MCPClient] Permission check failed: ${error}`);
             return false;
+        }
+    }
+
+    /**
+     * Emits the event for a failed connect or test. An error that is not an OAuth authorization request is also
+     * saved on the connection record.
+     */
+    private async recordConnectFailure(
+        connectionId: string,
+        error: unknown,
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<void> {
+        const timestamp = new Date();
+        if (error instanceof OAuthAuthorizationRequiredError) {
+            this.emitEvent({
+                type: 'authorizationRequired',
+                connectionId,
+                timestamp,
+                data: {
+                    authorizationUrl: error.authorizationUrl,
+                    stateParameter: error.stateParameter,
+                    expiresAt: error.expiresAt.toISOString()
+                }
+            });
+            return;
+        }
+        if (error instanceof OAuthReauthorizationRequiredError) {
+            this.emitEvent({
+                type: 'tokenRefreshFailed',
+                connectionId,
+                timestamp,
+                data: {
+                    reason: error.reason,
+                    requiresReauthorization: true,
+                    authorizationUrl: error.authorizationUrl,
+                    stateParameter: error.stateParameter
+                }
+            });
+            return;
+        }
+        await this.updateConnectionStatus(connectionId, 'Error', contextUser, error, provider);
+        this.emitEvent({
+            type: 'connectionError',
+            connectionId,
+            timestamp: new Date(),
+            data: { error: error instanceof Error ? error.message : String(error) }
+        });
+    }
+
+    /**
+     * Saves a passed test on the connection record: the time, no error, and status Active when it was Error.
+     */
+    private async recordTestSuccess(
+        connectionId: string,
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<void> {
+        try {
+            const md = provider ?? new Metadata();
+            const entity = await md.GetEntityObject<MJMCPServerConnectionEntity>(
+                MCPClientManager.ENTITY_MCP_CONNECTIONS,
+                contextUser
+            );
+            if (!(await entity.Load(connectionId))) {
+                return;
+            }
+            if (entity.Status === 'Error') {
+                entity.Status = 'Active';
+            }
+            entity.LastConnectedAt = new Date();
+            entity.LastErrorMessage = null;
+            if (!(await entity.Save())) {
+                LogError(`[MCPClient] Failed to save test result: ${entity.LatestResult?.CompleteMessage}`);
+            }
+        } catch (e) {
+            LogError(`[MCPClient] Failed to save test result: ${e}`);
         }
     }
 

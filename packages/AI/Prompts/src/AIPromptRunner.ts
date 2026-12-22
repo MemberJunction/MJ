@@ -633,7 +633,7 @@ export class AIPromptRunner extends BaseModelRunner {
       const endTime = new Date();
       const executionTimeMS = endTime.getTime() - startTime.getTime();
       const errorMessage = error instanceof Error ? error.message : String(error);
-      const isCancelled = this.isCancellation(error, params) || errorMessage.toLowerCase().includes('cancelled');
+      const isCancelled = this.isCancellation(error, params);
 
       // Finalize the prompt run on the save queue if one was created before the failure
       if (promptRun) {

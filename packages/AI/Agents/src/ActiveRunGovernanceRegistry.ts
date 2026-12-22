@@ -351,17 +351,18 @@ export class ActiveRunGovernanceRegistry extends BaseSingleton<ActiveRunGovernan
     /**
      * Invokes the active continuation dispatcher idempotently for `(scope, AgentRunID, CheckpointID)`,
      * coalescing concurrent duplicate callers onto the in-flight dispatch promise.
-     * Returns `null` when no continuation dispatcher is available or configured.
+     * `claimRun` runs once, before the dispatcher, for the caller that starts the dispatch.
+     * Returns `null` when no continuation dispatcher is available or configured, or when `claimRun` returns false.
      */
     public async DispatchContinuation(
         input: ResumeContinuationDispatchInput,
+        claimRun?: () => Promise<boolean>,
     ): Promise<ResumeContinuationDispatchResult | null> {
         const dispatcher = this.GetContinuationDispatcher();
         if (!dispatcher) {
             return null;
         }
-        const scopeKey = this.buildScopeKey(input.Provider, input.TenantScopeKey);
-        const claimKey = `${scopeKey}::${this.normalizeId(input.AgentRunID)}:${this.normalizeId(input.CheckpointID)}`;
+        const claimKey = this.buildDispatchKey(input);
         const inFlight = this.inFlightDispatches.get(claimKey);
         if (inFlight) {
             const primaryResult = await inFlight;
@@ -383,11 +384,21 @@ export class ActiveRunGovernanceRegistry extends BaseSingleton<ActiveRunGovernan
             };
         }
         const dispatchPromise = (async (): Promise<ResumeContinuationDispatchResult | null> => {
-            const result = await dispatcher(input);
-            if (result && result.Dispatched) {
-                this.dispatchedCheckpointKeys.add(claimKey);
+            if (claimRun && !(await claimRun())) {
+                return null;
             }
-            return result;
+            // Recorded before the dispatcher runs, so a worker that fails at once can release it.
+            this.dispatchedCheckpointKeys.add(claimKey);
+            let dispatched = false;
+            try {
+                const result = await dispatcher(input);
+                dispatched = result?.Dispatched === true;
+                return result;
+            } finally {
+                if (!dispatched) {
+                    this.dispatchedCheckpointKeys.delete(claimKey);
+                }
+            }
         })();
         this.inFlightDispatches.set(claimKey, dispatchPromise);
         try {
@@ -397,6 +408,20 @@ export class ActiveRunGovernanceRegistry extends BaseSingleton<ActiveRunGovernan
                 this.inFlightDispatches.delete(claimKey);
             }
         }
+    }
+
+    /** Forgets that a checkpoint was dispatched, so a run whose worker did not start can be resumed again. */
+    public ReleaseDispatchedContinuation(
+        input: Pick<ResumeContinuationDispatchInput, 'AgentRunID' | 'CheckpointID' | 'Provider' | 'TenantScopeKey'>,
+    ): void {
+        this.dispatchedCheckpointKeys.delete(this.buildDispatchKey(input));
+    }
+
+    private buildDispatchKey(
+        input: Pick<ResumeContinuationDispatchInput, 'AgentRunID' | 'CheckpointID' | 'Provider' | 'TenantScopeKey'>,
+    ): string {
+        const scopeKey = this.buildScopeKey(input.Provider, input.TenantScopeKey);
+        return `${scopeKey}::${this.normalizeId(input.AgentRunID)}:${this.normalizeId(input.CheckpointID)}`;
     }
 
     private getProviderSeq(provider: IMetadataProvider): number {
