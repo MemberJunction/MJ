@@ -192,4 +192,28 @@ describe('ConversationLiveness', () => {
 
         expect(seen).toEqual(['tab-visible', 'socket-reconnected']);
     });
+
+    it('does not drop socket-reconnected arriving inside the throttle window after stream-reconnected', async () => {
+        const streamReconnected$ = new Subject<void>();
+        liveness.Initialize(streamReconnected$.asObservable());
+
+        // Stream re-subscribe can fire while the socket is still dead; the authoritative
+        // socket-reconnected signal arriving inside the window must still trigger a trailing pass.
+        streamReconnected$.next();
+        socketReconnected$.next();
+        await vi.advanceTimersByTimeAsync(RECONCILE_THROTTLE_MS);
+
+        expect(seen).toEqual(['stream-reconnected', 'socket-reconnected']);
+    });
+
+    it('preserves a subsequent socket-reconnected arriving inside a socket-reconnected window as one trailing pass', async () => {
+        liveness.Initialize();
+
+        socketReconnected$.next();
+        socketReconnected$.next();
+        socketReconnected$.next();
+        await vi.advanceTimersByTimeAsync(RECONCILE_THROTTLE_MS * 2);
+
+        expect(seen).toEqual(['socket-reconnected', 'socket-reconnected']);
+    });
 });
