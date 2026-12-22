@@ -819,4 +819,144 @@ describe('RunDesktopControlGoal', () => {
     expect(result.Status).toBe('stopped');
     expect(executedMutatingKinds).toEqual(['click']);
   });
+
+  it('falls back to active window center (or display center) when scroll omits x/y', async () => {
+    const executedScrolls: Array<Record<string, unknown>> = [];
+    const bridge: DesktopGoalBridge = {
+      GetState: vi.fn(async () => ({
+        ActiveLease: { Status: 'active' },
+        SharedDisplayBounds: { X: 1000, Y: 0, Width: 1440, Height: 900 },
+      })),
+      ExecuteAction: vi.fn(async (payload: Record<string, unknown>) => {
+        if (payload['Kind'] === 'snapshot') {
+          return {
+            Allowed: true,
+            Executed: true,
+            ScreenshotBase64: 'AAAA',
+            SharedDisplayBounds: { X: 1000, Y: 0, Width: 1440, Height: 900 },
+          };
+        }
+        if (payload['Kind'] === 'getActiveWindowInfo') {
+          return {
+            Allowed: true,
+            Executed: true,
+            ActiveWindow: {
+              AppName: 'System Settings',
+              WindowTitle: 'Menu Bar',
+              Bounds: { X: 1200, Y: 100, Width: 800, Height: 600 },
+            },
+          };
+        }
+        if (payload['Kind'] === 'scroll') {
+          executedScrolls.push(payload);
+        }
+        return { Allowed: true, Executed: true, AuditId: 'audit-scroll' };
+      }),
+    };
+
+    const executeGql = vi
+      .fn()
+      .mockResolvedValueOnce({
+        RunAIPrompt: {
+          success: true,
+          modelName: 'Gemini Helium',
+          parsedResult: JSON.stringify({ action: 'scroll', deltaY: -400, summary: 'Scroll down in Menu Bar pane.' }),
+        },
+      })
+      .mockResolvedValueOnce({
+        RunAIPrompt: {
+          success: true,
+          modelName: 'Gemini Helium',
+          parsedResult: JSON.stringify({ action: 'done', summary: 'Scrolled.' }),
+        },
+      });
+
+    const onStepExecuted = vi.fn();
+    const result = await RunDesktopControlGoal({
+      Goal: 'Scroll down in Menu Bar settings',
+      Bridge: bridge,
+      Provider: { ExecuteGQL: executeGql },
+      OnStepExecuted: onStepExecuted,
+    });
+
+    expect(result.Success).toBe(true);
+    expect(onStepExecuted).toHaveBeenCalledTimes(1);
+    // Window [1200..2000, 100..700] inside display starting at X=1000 -> center is (600, 400) shared-display coords
+    expect(executedScrolls[0]).toEqual({
+      Kind: 'scroll',
+      DeltaX: 0,
+      DeltaY: -400,
+      CoordinateSpace: 'shared-display',
+      X: 600,
+      Y: 400,
+    });
+    expect(result.Steps[0]).toContain('scroll(deltaY=-400, at=(600,400))');
+  });
+
+  it('adds a corrective hint and blocks immediate done after a zero-diff scroll', async () => {
+    vi.useFakeTimers();
+    try {
+      const staticLuma = new Uint8Array(128 * 128).fill(100);
+      const bridge = createBridge('active');
+      const executeGql = vi
+        .fn()
+        // Round 1: scroll produces identical frame (zero diff)
+        .mockResolvedValueOnce({
+          RunAIPrompt: {
+            success: true,
+            modelName: 'Gemini Helium',
+            parsedResult: JSON.stringify({ action: 'scroll', x: 700, y: 500, deltaY: -400, summary: 'Scroll down.' }),
+          },
+        })
+        // Round 2: planner tries to immediately declare done -> blocked by zero-diff guard!
+        .mockResolvedValueOnce({
+          RunAIPrompt: {
+            success: true,
+            modelName: 'Gemini Helium',
+            parsedResult: JSON.stringify({ action: 'done', summary: 'Already scrolled.' }),
+          },
+        })
+        // Round 3: after re-inspecting, planner confirms done
+        .mockResolvedValueOnce({
+          RunAIPrompt: {
+            success: true,
+            modelName: 'Gemini Helium',
+            parsedResult: JSON.stringify({ action: 'done', summary: 'Verified at bottom.' }),
+          },
+        });
+
+      const promise = RunDesktopControlGoal({
+        Goal: 'Scroll down',
+        Bridge: bridge,
+        Provider: { ExecuteGQL: executeGql },
+        FrameProcessor: {
+          PrepareFrame: vi.fn(async (raw: string) => ({
+            Base64: raw,
+            MimeType: 'image/png',
+            Width: 1440,
+            Height: 900,
+            NaturalWidth: 1440,
+            NaturalHeight: 900,
+            LumaSample: { Width: 128, Height: 128, Pixels: staticLuma },
+          })),
+          RenderZoomCrop: vi.fn(async () => null),
+        },
+      });
+      await vi.runAllTimersAsync();
+      const result = await promise;
+
+      expect(result.Success).toBe(true);
+      expect(executeGql).toHaveBeenCalledTimes(3);
+      const round2Messages = JSON.parse(String((executeGql.mock.calls[1][1] as Record<string, unknown>)['messages'])) as Array<{
+        content: Array<{ content: string }>;
+      }>;
+      expect(round2Messages[0].content[0].content).toContain('Scroll at (700,500) produced zero visual change');
+      const round3Messages = JSON.parse(String((executeGql.mock.calls[2][1] as Record<string, unknown>)['messages'])) as Array<{
+        content: Array<{ content: string }>;
+      }>;
+      expect(round3Messages[0].content[0].content).toContain('Cannot mark done immediately after an unverified zero-diff scroll');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

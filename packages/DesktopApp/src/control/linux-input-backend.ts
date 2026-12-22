@@ -279,10 +279,12 @@ export class LinuxDesktopInputBackend implements INativeDesktopInputBackend {
         }
         const clicks = Math.max(1, Math.min(20, Math.round(Math.abs(deltaY) / 100) || 1));
         if (tool === 'xdotool') {
-            const btn = deltaY >= 0 ? '5' : '4';
+            // X11 convention: button 5 scrolls DOWN, button 4 scrolls UP (matches negative deltaY = down).
+            const btn = deltaY < 0 ? '5' : '4';
             await this.execChecked('xdotool', ['click', '--repeat', String(clicks), btn]);
         } else {
-            const wheel = deltaY >= 0 ? `-${clicks}` : String(clicks);
+            // ydotool --wheel -y: negative scrolls DOWN, positive scrolls UP (matches negative deltaY = down).
+            const wheel = deltaY < 0 ? `-${clicks}` : String(clicks);
             await this.execChecked('ydotool', ['mousemove', '--wheel', '-y', wheel]);
         }
     }
