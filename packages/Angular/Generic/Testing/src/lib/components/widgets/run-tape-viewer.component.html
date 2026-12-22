@@ -1,0 +1,313 @@
+<div class="rtv-shell">
+  @if (IsLoading) {
+    <div class="rtv-state" role="status" aria-live="polite">
+      <i class="fa-solid fa-spinner fa-spin rtv-spinner"></i>
+      <span>Loading redacted Run Tape evidence&hellip;</span>
+    </div>
+  } @else if (ErrorMessage) {
+    <mj-alert Variant="error" Title="Unable to load Run Tape" [Message]="ErrorMessage"></mj-alert>
+  } @else if (!ActiveTape) {
+    <mj-empty-state
+      Icon="fa-solid fa-film"
+      Title="No Run Tape selected"
+      Message="Select an AI Agent Run or AI Prompt Run to inspect its redacted execution tape.">
+    </mj-empty-state>
+  } @else {
+    <div class="rtv-header">
+      <div class="rtv-heading">
+        <div class="rtv-title-row">
+          <i class="fa-solid fa-film rtv-title-icon"></i>
+          <h3 class="rtv-title">Run Tape Evidence</h3>
+          <span class="rtv-chip rtv-chip--mono" title="Canonical SHA-256 tape digest">
+            {{ ActiveTape.SourceDigestSha256 }}
+          </span>
+        </div>
+        <div class="rtv-subtitle">
+          <span>Source: <code>{{ ActiveTape.SourceEntity }}</code> / <code>{{ ActiveTape.SourceRunId }}</code></span>
+          <span class="rtv-dot">&middot;</span>
+          <span>Profile: <code>{{ ActiveTape.RedactionProfileId }}</code></span>
+          <span class="rtv-dot">&middot;</span>
+          <span class="rtv-tabular">
+            {{ ActiveTape.Steps.length }} steps
+            @if (AddedStepCount > 0) {
+              (+{{ AddedStepCount }} added)
+            }
+            &middot; {{ ActiveTape.TotalDurationMS }} ms
+          </span>
+        </div>
+      </div>
+
+      <div class="rtv-actions">
+        <button
+          mjButton
+          type="button"
+          variant="secondary"
+          size="sm"
+          class="rtv-proof-toggle"
+          (click)="ToggleProofMode()">
+          <i class="fa-solid fa-user-shield"></i>
+          @if (Prefs.ProofMode) {
+            <span>Proof Mode: ON</span>
+          } @else {
+            <span>PII Redacted ({{ ActiveTape.Redaction.Hits.Total }} hits)</span>
+          }
+        </button>
+
+        @if (ShowActions && SelectedStep) {
+          <button
+            mjButton
+            type="button"
+            variant="secondary"
+            size="sm"
+            (click)="EmitForkRequest()">
+            <i class="fa-solid fa-code-fork"></i>
+            <span>Fork From Step {{ SelectedStep.StepNumber }}</span>
+          </button>
+          <button
+            mjButton
+            type="button"
+            variant="primary"
+            size="sm"
+            (click)="EmitPromoteRequest()">
+            <i class="fa-solid fa-arrow-up-right-from-square"></i>
+            <span>Promote to MJ: Test</span>
+          </button>
+        }
+      </div>
+    </div>
+
+    <mj-alert [Variant]="FidelityAlertVariant" Size="sm" Icon="fa-solid fa-shield-halved">
+      <div class="rtv-fidelity-bar">
+        <span class="rtv-fidelity-text">{{ FidelityBannerText }}</span>
+        <span class="rtv-chip rtv-chip--mono">Tape: {{ ActiveTape.Fidelity }}</span>
+      </div>
+    </mj-alert>
+
+    @if (ShowActions) {
+      <div class="rtv-fork-mode-row">
+        <span class="rtv-muted">Next fork target mode:</span>
+        <div class="rtv-fidelity-pills" role="group" aria-label="Next fork target fidelity mode">
+          @for (mode of FidelityModes; track mode) {
+            <button
+              mjButton
+              type="button"
+              [variant]="Prefs.SelectedFidelity === mode ? 'primary' : 'outline'"
+              size="sm"
+              (click)="SetFidelity(mode)">
+              {{ mode }}
+            </button>
+          }
+        </div>
+      </div>
+    }
+
+    @if (Prefs.ProofMode) {
+      <mj-alert
+        [Variant]="ActiveTape.Redaction.VerifiedClean ? 'success' : 'warning'"
+        Size="sm"
+        Icon="fa-solid fa-lock">
+        <div class="rtv-proof-banner">
+          @if (ActiveTape.Redaction.VerifiedClean) {
+            <strong>PII Redaction Proof Verified (<code>verifiedClean: true</code>):</strong>
+          } @else {
+            <strong>PII Redaction Verification Warning (<code>verifiedClean: false</code>):</strong>
+          }
+          <span>
+            Scrubbed {{ ActiveTape.Redaction.Hits.Emails }} emails,
+            {{ ActiveTape.Redaction.Hits.Ssns }} SSNs,
+            {{ ActiveTape.Redaction.Hits.Tokens }} tokens,
+            {{ ActiveTape.Redaction.Hits.ApiKeys }} API keys,
+            {{ ActiveTape.Redaction.Hits.SecretFields }} secret fields.
+          </span>
+        </div>
+      </mj-alert>
+    }
+
+    @if (Truncated) {
+      <mj-alert
+        Variant="info"
+        Size="sm"
+        Message="Step list truncated to the configured maximum step limit.">
+      </mj-alert>
+    }
+
+    <mj-split-pane
+      class="rtv-split-pane"
+      Direction="horizontal"
+      Unit="percent"
+      PrimaryPane="first"
+      [PrimarySize]="Prefs.SplitPct"
+      [DefaultSize]="DefaultSplitPct"
+      [MinSize]="MinSplitPct"
+      [MaxSize]="MaxSplitPct"
+      [Collapsible]="false"
+      AriaLabel="Resize tape timeline pane"
+      (PrimarySizeChange)="OnSplitSizeChange($event)"
+      (ResizeEnd)="OnSplitSizeSaved($event)">
+      <div paneFirst class="rtv-card rtv-timeline-pane">
+        <div class="rtv-card-header">
+          <h4><i class="fa-solid fa-timeline"></i> Execution Tape ({{ TimelineEntries.length }})</h4>
+          @if (ForkAtStep !== null) {
+            <span class="rtv-chip rtv-chip--warning">Fork @ Step {{ ForkAtStep }}</span>
+          }
+        </div>
+        <div class="rtv-step-list" role="listbox" aria-label="Execution tape steps">
+          @for (entry of TimelineEntries; track entry.StepNumber) {
+            <button
+              type="button"
+              class="rtv-step-item"
+              role="option"
+              [attr.aria-selected]="SelectedEntry?.StepNumber === entry.StepNumber"
+              [class.rtv-step-item--active]="SelectedEntry?.StepNumber === entry.StepNumber"
+              [class.rtv-step-item--diverged]="entry.Diverged"
+              [class.rtv-step-item--added]="entry.DiffStatus === 'added'"
+              (click)="SelectTimelineEntry(entry)">
+              <span class="rtv-step-num">{{ entry.StepNumber }}</span>
+              <span class="rtv-step-body">
+                <span class="rtv-step-title">{{ entry.StepName }}</span>
+                <span class="rtv-step-meta">
+                  @if (entry.DiffStatus === 'added') {
+                    <span class="rtv-chip rtv-chip--success">Added</span>
+                  } @else if (entry.DiffStatus === 'removed') {
+                    <span class="rtv-chip rtv-chip--warning">Removed</span>
+                  } @else if (entry.DiffStatus === 'modified') {
+                    <span class="rtv-chip rtv-chip--warning">Modified</span>
+                  } @else if (entry.Diverged) {
+                    <span class="rtv-chip rtv-chip--warning">Diverged</span>
+                  } @else {
+                    <span class="rtv-chip">{{ entry.StepType }}</span>
+                  }
+                  <span class="rtv-tabular">{{ entry.DurationMS }} ms</span>
+                </span>
+              </span>
+            </button>
+          }
+        </div>
+      </div>
+
+      <div paneSecond class="rtv-card rtv-detail-pane">
+        @if (SelectedEntry) {
+          <div class="rtv-card-header">
+            <h4>
+              <i class="fa-solid fa-code-compare"></i>
+              Step {{ SelectedEntry.StepNumber }} &mdash; {{ SelectedEntry.StepName }}
+            </h4>
+            <div class="rtv-mode-switch" role="group" aria-label="Step inspection view mode">
+              <button
+                mjButton
+                type="button"
+                size="sm"
+                [variant]="Prefs.ViewMode === 'diff' ? 'primary' : 'outline'"
+                (click)="SetViewMode('diff')">
+                Diff
+              </button>
+              <button
+                mjButton
+                type="button"
+                size="sm"
+                [variant]="Prefs.ViewMode === 'raw' ? 'primary' : 'outline'"
+                (click)="SetViewMode('raw')">
+                Raw JSON
+              </button>
+            </div>
+          </div>
+
+          <div class="rtv-card-body">
+            @if (Prefs.ViewMode === 'diff') {
+              @if (HasComparisonTape) {
+                <div class="rtv-diff-grid">
+                  <div class="rtv-diff-pane">
+                    <div class="rtv-diff-head">
+                      <span><i class="fa-solid fa-circle-dot"></i> Base Tape</span>
+                      @if (ActiveBaseStep) {
+                        <span class="rtv-chip rtv-chip--mono" title="Recorded step SHA-256 digest">
+                          {{ ActiveBaseStep.StepDigestSha256 | slice:0:18 }}
+                        </span>
+                      } @else {
+                        <span class="rtv-chip rtv-chip--success">Added in comparison</span>
+                      }
+                    </div>
+                    @if (ActiveBaseStep) {
+                      <pre class="rtv-code">@for (line of BaseLines; track $index) {<span class="rtv-line" [class.rtv-line--removed]="line.Kind === 'removed'">{{ line.Text }}
+</span>}</pre>
+                    } @else {
+                      <div class="rtv-diff-empty">
+                        <span class="rtv-muted">Step {{ SelectedEntry.StepNumber }} is not present in the base tape.</span>
+                      </div>
+                    }
+                  </div>
+
+                  <div class="rtv-diff-pane">
+                    <div class="rtv-diff-head">
+                      <span><i class="fa-solid fa-code-compare"></i> Comparison / Fork</span>
+                      @if (ActiveComparisonStep) {
+                        <span
+                          class="rtv-chip"
+                          [class.rtv-chip--success]="ActiveComparisonStep.Fidelity === 'InspectOnly' || ActiveComparisonStep.Fidelity === 'RecordedReplay'">
+                          {{ ActiveComparisonStep.Fidelity }}
+                        </span>
+                      } @else {
+                        <span class="rtv-chip rtv-chip--warning">Missing in comparison</span>
+                      }
+                    </div>
+                    @if (ActiveComparisonStep) {
+                      <pre class="rtv-code">@for (line of ComparisonLines; track $index) {<span class="rtv-line" [class.rtv-line--added]="line.Kind === 'added'">{{ line.Text }}
+</span>}</pre>
+                    } @else {
+                      <div class="rtv-diff-empty">
+                        <span class="rtv-muted">Step {{ SelectedEntry.StepNumber }} is not present in the comparison tape.</span>
+                      </div>
+                    }
+                  </div>
+                </div>
+              } @else if (ActiveBaseStep) {
+                <div class="rtv-diff-pane">
+                  <div class="rtv-diff-head">
+                    <span><i class="fa-solid fa-circle-dot"></i> Recorded Step Payload</span>
+                    <span class="rtv-chip rtv-chip--mono" title="Recorded step SHA-256 digest">
+                      {{ ActiveBaseStep.StepDigestSha256 | slice:0:18 }}
+                    </span>
+                  </div>
+                  <pre class="rtv-code rtv-code--raw">{{ RawStepJson }}</pre>
+                  <div class="rtv-diff-note">
+                    <span class="rtv-muted">No comparison tape loaded &mdash; showing recorded step payload.</span>
+                  </div>
+                </div>
+              }
+            } @else {
+              <pre class="rtv-code rtv-code--raw">{{ RawStepJson }}</pre>
+            }
+          </div>
+        } @else {
+          <mj-empty-state
+            Size="compact"
+            Icon="fa-solid fa-list-check"
+            Title="No steps recorded"
+            Message="This tape contains no individual step records.">
+          </mj-empty-state>
+        }
+      </div>
+    </mj-split-pane>
+
+    <div class="rtv-footer">
+      <div class="rtv-footer-left">
+        @if (EntityFlsApplied || FlsRedactedFields.length > 0) {
+          <span class="rtv-chip rtv-chip--info">
+            <i class="fa-solid fa-filter"></i>
+            FLS Applied ({{ FlsRedactedFields.length }} fields masked)
+          </span>
+        }
+        <span class="rtv-muted">{{ PrefsStatusLabel }}</span>
+      </div>
+      <button
+        mjButton
+        type="button"
+        variant="flat"
+        size="sm"
+        (click)="ResetLayout()">
+        <i class="fa-solid fa-rotate-left"></i>
+        <span>Reset Layout</span>
+      </button>
+    </div>
+  }
+</div>

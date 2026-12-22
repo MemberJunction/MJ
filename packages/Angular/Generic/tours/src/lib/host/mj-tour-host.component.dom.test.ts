@@ -228,9 +228,26 @@ describe('MJTourHostComponent', () => {
     const store = GetGlobalObjectStore();
     expect(store).not.toBeNull();
     const bridge = store?.['___MJ_TOUR_REALTIME_BRIDGE'] as
-      | { Highlight: (k: string) => Promise<{ Success: boolean; ErrorMessage?: string }> }
+      | {
+          GetActiveStep: () => {
+            StepKey: string;
+            StepType?: string;
+            CanGoBack?: boolean;
+            IsLastStep?: boolean;
+            OutgoingSteps?: Array<{ StepKey: string; Title: string }>;
+          } | null;
+          Highlight: (k: string) => Promise<{ Success: boolean; ErrorMessage?: string }>;
+        }
       | undefined;
     expect(bridge).toBeDefined();
+    const activeStep = bridge!.GetActiveStep();
+    expect(activeStep).toMatchObject({
+      StepKey: 'welcome',
+      StepType: 'Spotlight',
+      CanGoBack: false,
+      IsLastStep: false,
+      OutgoingSteps: [{ StepKey: 'finish', Title: 'Second Step' }],
+    });
     const missingRes = await bridge!.Highlight('nonexistent.anchor');
     expect(missingRes.Success).toBe(false);
 
@@ -317,6 +334,43 @@ describe('MJTourHostComponent', () => {
     await new Promise((resolve) => setTimeout(resolve, 25));
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('.mjt-embedded-card')).not.toBeNull();
+
+    await fixture.componentInstance.Host.Stop('done');
+    fixture.destroy();
+  });
+
+  it('exposes active step AnchorKey on the TourRealtimeBridge snapshot for anchored steps', async () => {
+    const fixture = TestBed.createComponent(HostWrapperTestComponent);
+    const anchoredTour: TourDefinition = {
+      TourKey: 'core.anchored-bridge',
+      Name: 'Anchored Bridge Tour',
+      Status: 'Active',
+      PresenterClass: 'Embedded',
+      Steps: [
+        {
+          StepKey: 'spotlight-1',
+          Sequence: 10,
+          StepType: 'Spotlight',
+          Title: 'Filter Bar',
+          OnMissing: 'Center',
+          Anchor: { Strategy: 'Registered', Key: 'core.views.filter' },
+        },
+      ],
+    };
+    fixture.componentInstance.Definitions = [anchoredTour];
+    fixture.detectChanges();
+
+    await fixture.componentInstance.Host.Start('core.anchored-bridge');
+    fixture.detectChanges();
+
+    const store = GetGlobalObjectStore();
+    const bridge = store?.['___MJ_TOUR_REALTIME_BRIDGE'] as
+      | { GetActiveStep: () => { StepKey: string; AnchorKey?: string } | null }
+      | undefined;
+    expect(bridge?.GetActiveStep()).toMatchObject({
+      StepKey: 'spotlight-1',
+      AnchorKey: 'core.views.filter',
+    });
 
     await fixture.componentInstance.Host.Stop('done');
     fixture.destroy();

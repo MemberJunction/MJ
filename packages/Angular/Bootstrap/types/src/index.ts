@@ -64,9 +64,10 @@ export interface MJEnvironmentConfig {
    * `@RegisterClass(MJAuthBase, '<type>')`. Built-in providers are listed for
    * autocomplete, but any string is valid so third parties can plug in their own
    * provider without editing this union. Resolved at runtime by string key through
-   * `ClassFactory.GetRegistration(MJAuthBase, authType)`.
+   * `ClassFactory.GetRegistration(MJAuthBase, authType)`. Optional when the server's
+   * authentication provider catalog supplies the active provider.
    */
-  AUTH_TYPE: 'msal' | 'auth0' | 'okta' | 'cognito' | 'workos' | 'magic-link' | (string & {});
+  AUTH_TYPE?: 'msal' | 'auth0' | 'okta' | 'cognito' | 'workos' | 'magic-link' | (string & {});
 
   /**
    * MemberJunction core schema name in the database
