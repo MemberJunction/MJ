@@ -42,6 +42,14 @@ export interface HarborBundleFile {
     Content: Uint8Array;
 }
 
+/** JSON-serializable bundle file entry persisted in `MJ: Tests.InputDefinition`. */
+export interface HarborSerializedBundleFile {
+    /** Canonical relative POSIX path inside the bundle root. */
+    Path: string;
+    /** Base64-encoded raw file content bytes for exact digest verification. */
+    ContentBase64: string;
+}
+
 /** Archive entry metadata checked before/during extraction. */
 export interface HarborArchiveEntryMetadata {
     /** Raw archive entry path prior to normalization. */

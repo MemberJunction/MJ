@@ -3,6 +3,7 @@
  * @module @memberjunction/testing-engine
  */
 
+import { createHash } from 'node:crypto';
 import {
     BuildSubstrateActorName,
     SubstrateSandboxProvider,
@@ -17,12 +18,19 @@ import {
 import { RegisterClass } from '@memberjunction/global';
 import type { MJTestEntity, MJTestRunEntity_ITestRunConfiguration } from '@memberjunction/core-entities';
 import {
+    ComputeTaskDigestSha256,
     DEFAULT_HARBOR_MAX_TIMEOUT_SEC,
     DEFAULT_HARBOR_MIN_TIMEOUT_SEC,
+    DecodeTarSafely,
     HARBOR_SCHEMA_VERSION,
+    NormalizeBundlePath,
     ParseHarborReward,
+    ResolveHarborSecurityLimits,
+    SanitizeBundleFiles,
+    type HarborBundleFile,
     type HarborRewardResult,
     type HarborSandboxSection,
+    type HarborSerializedBundleFile,
     type HarborVerifierSection,
 } from '@memberjunction/testing-harbor';
 import { BaseTestDriver } from './BaseTestDriver';
@@ -42,19 +50,34 @@ export const DEFAULT_HARBOR_DRIVER_TIMEOUT_SEC = 300; // 5-minute fallback timeo
 /** Default maximum stdout + stderr bytes captured per sandbox phase. */
 export const DEFAULT_HARBOR_DRIVER_MAX_OUTPUT_BYTES = 1024 * 1024; // 1 MiB output ceiling per phase to bound memory
 
+/** Default maximum decoded bytes transferred from agent sandbox to verifier sandbox. */
+export const DEFAULT_HARBOR_DRIVER_MAX_ARTIFACT_BYTES = 10 * 1024 * 1024; // 10 MiB artifact transfer cap per task
+
+/** Default maximum number of files transferred from agent sandbox to verifier sandbox. */
+export const DEFAULT_HARBOR_DRIVER_MAX_ARTIFACT_FILES = 256; // 256-file transfer cap prevents inode/fan-out exhaustion
+
 /** Default reward pass threshold when `reward.json` omits explicit `passed`. */
 export const DEFAULT_HARBOR_DRIVER_PASS_THRESHOLD = 1; // Standard binary Harbor reward pass threshold
-
-/** Default maximum allowed process count inside each Harbor sandbox container. */
-export const DEFAULT_HARBOR_DRIVER_PIDS_LIMIT = 256; // 256 PIDs accommodates typical toolchains while stopping fork bombs
 
 /** Conversion factor from seconds to milliseconds. */
 const MS_PER_SECOND = 1000; // Standard SI conversion factor
 
-/** Default minimum execution timeout (seconds) enforced by the driver. */
+/** Conversion factor from CPU cores to Kubernetes/Substrate millicores. */
+const MILLICORES_PER_CPU = 1000; // Standard CPU millicore unit conversion
+
+/** Conversion factor from MiB to bytes. */
+const BYTES_PER_MIB = 1024 * 1024; // Binary mebibyte conversion for template naming and limits
+
+/** Minimum base64 expansion slack added when reading base64-encoded tar archives from stdout. */
+const BASE64_STDOUT_OVERHEAD_BYTES = 4096; // Padding and newline slack for base64-wrapped tar output
+
+/** Hex prefix length used when deriving DNS-safe Substrate template names from SHA-256 hashes. */
+const TEMPLATE_HASH_HEX_LENGTH = 32; // 128-bit collision-resistant suffix keeping template name <= 42 chars
+
+/** Minimum execution timeout (seconds) enforced by the driver. */
 const MIN_TIMEOUT_SEC = DEFAULT_HARBOR_MIN_TIMEOUT_SEC; // Matches @memberjunction/testing-harbor lower bound
 
-/** Default maximum execution timeout (seconds) enforced by the driver. */
+/** Maximum execution timeout (seconds) enforced by the driver. */
 const MAX_TIMEOUT_SEC = DEFAULT_HARBOR_MAX_TIMEOUT_SEC; // Matches @memberjunction/testing-harbor upper bound
 
 /** Required Substrate provider name reported by `SubstrateSandboxProvider`. */
@@ -63,8 +86,11 @@ const REQUIRED_PROVIDER_NAME = 'substrate';
 /** Required immutable image reference pattern (`repo@sha256:<64-lowercase-hex>`). */
 const PINNED_IMAGE_DIGEST_REGEX = /^[A-Za-z0-9][A-Za-z0-9._/:+-]*@sha256:[0-9a-f]{64}$/;
 
-/** Safe relative path pattern for Harbor verifier scripts and reward paths. */
+/** Safe relative path pattern for Harbor verifier scripts, reward paths, and output paths. */
 const SAFE_RELATIVE_PATH_REGEX = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._/-]{1,240}$/;
+
+/** Strict base64 character validation pattern (ignoring ASCII whitespace). */
+const STRICT_BASE64_REGEX = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 /** Valid POSIX environment variable name pattern. */
 const ENV_NAME_REGEX = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -72,6 +98,20 @@ const ENV_NAME_REGEX = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** Host/secret environment variable names stripped before entering any sandbox. */
 const SECRET_ENV_NAME_REGEX =
     /(?:API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_?KEY|ACCESS_?KEY|AUTH|COOKIE|JWT|BEARER|CONNECTION_?STRING|DATABASE_?URL|^DB_|^AWS_|^AZURE_|^GCP_|^GOOGLE_|^OPENAI_|^ANTHROPIC_|^GEMINI_|^OPENROUTER_|^SUBSTRATE_|^MJ_|^GH_|^GITHUB_|^NPM_|^SLACK_|^STRIPE_)/i;
+
+/** Allow-listed keys permitted inside a test record's `Configuration.substrate` object. */
+const ALLOWED_TEST_SUBSTRATE_KEYS: ReadonlySet<string> = new Set([
+    'warmIdleTtlSeconds',
+    'preferredFidelity',
+]);
+
+/** Allowed values for `preferredFidelity` when supplied in `Configuration.substrate`. */
+const ALLOWED_SNAPSHOT_FIDELITIES: ReadonlySet<string> = new Set([
+    'DISK',
+    'MEMORY',
+    'ROOTFS',
+    'VOLUMES',
+]);
 
 /** Safe minimal baseline environment variables populated inside every Harbor sandbox. */
 const SAFE_SANDBOX_BASE_ENV: Readonly<Record<string, string>> = {
@@ -85,6 +125,9 @@ const SAFE_SANDBOX_BASE_ENV: Readonly<Record<string, string>> = {
 /** Default Harbor workspace root inside Substrate workload containers. */
 const SANDBOX_WORKSPACE_PATH = '/workspace';
 
+/** Relative path where `instruction.md` is delivered inside the agent sandbox. */
+const INSTRUCTION_RELATIVE_PATH = 'instruction.md';
+
 /** Default reward artifact path inside the verifier sandbox. */
 const DEFAULT_REWARD_PATH = 'logs/verifier/reward.json';
 
@@ -93,6 +136,62 @@ const DEFAULT_AGENT_COMMAND = 'harbor-agent';
 
 /** Default verifier script path executed inside the separate clean verifier sandbox. */
 const DEFAULT_VERIFIER_ENTRYPOINT = 'tests/test.sh';
+
+/** Static POSIX script exporting regular files (no symlinks/devices) as a base64-encoded tar archive. */
+const EXPORT_ARTIFACTS_SCRIPT = [
+    'set -eu',
+    'ws="$1"; shift',
+    'max_bytes="$1"; shift',
+    'max_files="$1"; shift',
+    'cd "$ws"',
+    'list=""',
+    'count=0',
+    'total=0',
+    'add_file() {',
+    '  rel="$1"',
+    '  [ -L "$rel" ] && exit 41',
+    '  [ -f "$rel" ] || return 0',
+    '  case "$rel" in tests/*|logs/verifier/*|.git/*) return 0 ;; esac',
+    '  sz=$(wc -c < "$rel" | tr -d " ")',
+    '  total=$((total + sz))',
+    '  count=$((count + 1))',
+    '  [ "$count" -le "$max_files" ] || exit 42',
+    '  [ "$total" -le "$max_bytes" ] || exit 43',
+    '  list="$list $rel"',
+    '}',
+    'if [ "$#" -gt 0 ]; then',
+    '  for p in "$@"; do',
+    '    if [ -d "$p" ]; then',
+    '      for f in $(find "$p" -type f ! -type l | sed "s|^\\./||" | sort); do add_file "$f"; done',
+    '    else',
+    '      add_file "$p"',
+    '    fi',
+    '  done',
+    'else',
+    '  for f in $(find . -path "./.git" -prune -o -path "./tests" -prune -o -path "./logs/verifier" -prune -o -type f ! -type l -print | sed "s|^\\./||" | sort); do add_file "$f"; done',
+    'fi',
+    'if [ "$count" -eq 0 ]; then exit 0; fi',
+    'tar -cf - -- $list | base64',
+].join('\n');
+
+/** Static POSIX script writing a single base64-encoded stdin payload to a safe relative path. */
+const IMPORT_FILE_SCRIPT = [
+    'set -eu',
+    'target="$1"',
+    'mode="$2"',
+    'dir=$(dirname "$target")',
+    'mkdir -p "$dir"',
+    'base64 -d > "$target"',
+    'if [ "$mode" = "exec" ]; then chmod +x "$target"; fi',
+].join('\n');
+
+/** Static POSIX script removing any pre-existing reward file before running the verifier. */
+const PREPARE_REWARD_PATH_SCRIPT = [
+    'set -eu',
+    'target="$1"',
+    'rm -f -- "$target"',
+    'mkdir -p -- "$(dirname "$target")"',
+].join('\n');
 
 /** Explicit command tuple executed inside a Substrate sandbox (never a shell string). */
 export interface HarborSandboxCommand {
@@ -116,6 +215,7 @@ export interface HarborTaskInputDefinition {
     instructionMarkdown?: string;
     sandboxPolicy?: (HarborSandboxSection & Record<string, unknown>) | null;
     verifier?: (HarborVerifierSection & Record<string, unknown>) | null;
+    bundleFiles?: HarborSerializedBundleFile[];
     agent?: Record<string, unknown> | null;
     environment?: Record<string, unknown> | null;
     env?: Record<string, string>;
@@ -133,6 +233,9 @@ export interface HarborTaskDriverConfig {
     timeoutSec?: number;
     maxExecutionTime?: number;
     maxOutputBytes?: number;
+    maxArtifactBytes?: number;
+    maxArtifactFiles?: number;
+    outputPaths?: string[];
     passThreshold?: number;
     allowLocalFallback?: boolean;
     separateVerifier?: boolean;
@@ -170,6 +273,12 @@ export interface HarborTaskDriverConfig {
     resolvedAdditionalDirectories?: string[];
 }
 
+/** Host-trusted Substrate defaults (never sourced from test records). */
+export type HarborHostSubstrateOptions = Pick<
+    SubstrateSandboxOptions,
+    'ateApiAddress' | 'ateRouterAddress' | 'atespace' | 'actorTemplateAtespace' | 'warmIdleTtlSeconds' | 'preferredFidelity'
+>;
+
 /** Context passed to an injected Substrate provider factory. */
 export interface HarborSubstrateProviderFactoryParams {
     SubstrateOptions: SubstrateSandboxOptions;
@@ -187,6 +296,8 @@ export interface HarborTaskDriverOptions {
     SandboxProvider?: ISandboxProvider | null;
     /** Factory invoked only after all fail-closed isolation checks pass. */
     SandboxProviderFactory?: HarborSandboxProviderFactory;
+    /** Host-trusted Substrate endpoints and atespace (never taken from test records). */
+    SubstrateOptions?: HarborHostSubstrateOptions;
     /** Environment lookup source for Substrate endpoint discovery (defaults to `process.env`). */
     EnvSource?: Readonly<Record<string, string | undefined>>;
 }
@@ -196,18 +307,26 @@ interface ValidatedHarborSpec {
     TaskId: string;
     TaskDigestSha256: string;
     ImageDigest: string;
+    DerivedTemplateName: string;
+    InstructionMarkdown: string;
+    VerifierFiles: HarborBundleFile[];
+    VerifierEntrypoint: string;
     TimeoutSec: number;
+    VerifierTimeoutSec: number;
     MaxOutputBytes: number;
+    MaxArtifactBytes: number;
+    MaxArtifactFiles: number;
+    OutputPaths: string[];
     PassThreshold: number;
     RewardPath: string;
-    SourceSnapshotTag?: string;
     VerifyOnNonZeroExit: boolean;
     AgentCommand: HarborSandboxCommand;
     VerifierCommand: HarborSandboxCommand;
     Environment: Record<string, string>;
-    SubstrateOptions: SubstrateSandboxOptions;
+    AllowedTestSubstrateOptions: Pick<SubstrateSandboxOptions, 'warmIdleTtlSeconds' | 'preferredFidelity'>;
     MemoryMb?: number;
     Cpus?: number;
+    HasHarborImportOrigin: boolean;
 }
 
 /** Outcome of running a single sandboxed process with timeout and output caps. */
@@ -246,23 +365,29 @@ class HarborDriverError extends Error {
  *
  * Enforces fail-closed isolation invariants before provisioning ANY sandbox:
  * - `NetworkPolicy: 'none'` across manifest, phase overrides, and config.
- * - Immutable digest-pinned container image (`@sha256:<64-lowercase-hex>`).
- * - Separate clean verifier sandbox (never grades inside the agent's writable actor).
- * - Zero local fallback (missing/unconfigured Substrate provider returns explicit error).
- * - Zero host mounts, privileged flags, unsafe namespaces, or leaked host secrets.
- * - Guaranteed `Finalize()` cleanup in `finally` blocks, timeout & output caps, and
- *   reward parsing strictly via `@memberjunction/testing-harbor`'s `ParseHarborReward`.
+ * - Immutable digest-pinned container image (`@sha256:<64-lowercase-hex>`), template name
+ *   derived from the full image digest and CPU/memory limits (caller template names rejected).
+ * - Host-only Substrate endpoint/atespace resolution (test records cannot redirect tokens).
+ * - Digest-verified task bundle (`ComputeTaskDigestSha256 === taskDigestSha256`); instruction
+ *   delivered to agent via `/workspace/instruction.md` and stdin; `tests/` materialized only
+ *   inside the clean verifier sandbox after agent completion and output artifact transfer.
+ * - Separate clean verifier sandbox receiving bounded path-safe agent output artifacts.
+ * - Authoritative reward file parsing strictly via `@memberjunction/testing-harbor`'s
+ *   `ParseHarborReward` (zero stdout fallback, null exit codes classified as infrastructure).
+ * - Guaranteed `Finalize()` cleanup in `finally` blocks and empty `targetLogId` for `TestRun`.
  */
 @RegisterClass(BaseTestDriver, 'HarborTaskDriver')
 export class HarborTaskDriver extends BaseTestDriver {
     private sandboxProvider: ISandboxProvider | null;
     private readonly sandboxProviderFactory?: HarborSandboxProviderFactory;
+    private readonly hostSubstrateOptions?: HarborHostSubstrateOptions;
     private readonly envSource: Readonly<Record<string, string | undefined>>;
 
     public constructor(options?: HarborTaskDriverOptions) {
         super();
         this.sandboxProvider = options?.SandboxProvider ?? null;
         this.sandboxProviderFactory = options?.SandboxProviderFactory;
+        this.hostSubstrateOptions = options?.SubstrateOptions;
         this.envSource = options?.EnvSource ?? process.env;
     }
 
@@ -293,7 +418,7 @@ export class HarborTaskDriver extends BaseTestDriver {
                 category: 'configuration',
                 message: error instanceof Error ? error.message : String(error),
                 field: 'Configuration',
-                suggestion: 'Enforce networkPolicy="none", pinned @sha256 image digest, separate verifier, zero host mounts, and zero privileged flags.',
+                suggestion: 'Enforce networkPolicy="none", pinned @sha256 image digest, verified bundleFiles, separate verifier, zero host mounts, and host-only Substrate endpoints.',
             });
         }
         return { valid: errors.length === 0, errors, warnings };
@@ -308,17 +433,19 @@ export class HarborTaskDriver extends BaseTestDriver {
             const config = this.parseOptionalConfig(context.test);
             spec = ValidateHarborExecutionSpec(context.test, input, config);
         } catch (error) {
-            return this.buildErrorResult(error, '', startedAt, 'isolation-policy');
+            return this.buildErrorResult(error, startedAt, 'isolation-policy');
         }
 
         let provider: ISandboxProvider;
+        let resolvedSubstrate: SubstrateSandboxOptions;
         try {
-            provider = this.resolveSubstrateProvider(spec);
+            resolvedSubstrate = this.buildHostSubstrateOptions(spec);
+            provider = this.resolveSubstrateProvider(spec, resolvedSubstrate);
         } catch (error) {
-            return this.buildErrorResult(error, spec.TaskId, startedAt, 'infrastructure');
+            return this.buildErrorResult(error, startedAt, 'infrastructure');
         }
 
-        return this.executeInIsolatedSandboxes(context, provider, spec, startedAt);
+        return this.executeInIsolatedSandboxes(context, provider, spec, resolvedSubstrate, startedAt);
     }
 
     private parseOptionalConfig(test: MJTestEntity): HarborTaskDriverConfig {
@@ -328,10 +455,34 @@ export class HarborTaskDriver extends BaseTestDriver {
         return this.parseConfig<HarborTaskDriverConfig>(test);
     }
 
-    private resolveSubstrateProvider(spec: ValidatedHarborSpec): ISandboxProvider {
+    private buildHostSubstrateOptions(spec: ValidatedHarborSpec): SubstrateSandboxOptions {
+        const host = this.hostSubstrateOptions ?? {};
+        const atespace = host.atespace?.trim() || this.envSource.SUBSTRATE_ATESPACE?.trim() || undefined;
+        const actorTemplateAtespace = host.actorTemplateAtespace?.trim() || undefined;
+        const ateApiAddress = host.ateApiAddress?.trim() || this.envSource.SUBSTRATE_ATE_API_URL?.trim() || undefined;
+        const ateRouterAddress = host.ateRouterAddress?.trim() || this.envSource.SUBSTRATE_ATE_ROUTER_URL?.trim() || undefined;
+        const warmIdleTtlSeconds = spec.AllowedTestSubstrateOptions.warmIdleTtlSeconds ?? host.warmIdleTtlSeconds;
+        const preferredFidelity = spec.AllowedTestSubstrateOptions.preferredFidelity ?? host.preferredFidelity;
+        return {
+            ...(atespace ? { atespace } : {}),
+            ...(actorTemplateAtespace ? { actorTemplateAtespace } : {}),
+            ...(ateApiAddress ? { ateApiAddress } : {}),
+            ...(ateRouterAddress ? { ateRouterAddress } : {}),
+            ...(warmIdleTtlSeconds !== undefined ? { warmIdleTtlSeconds } : {}),
+            ...(preferredFidelity !== undefined ? { preferredFidelity } : {}),
+            // Always derive template name and pin image digest from validated task spec.
+            actorTemplateName: spec.DerivedTemplateName,
+            actorTemplateImage: spec.ImageDigest,
+        };
+    }
+
+    private resolveSubstrateProvider(
+        spec: ValidatedHarborSpec,
+        resolvedSubstrate: SubstrateSandboxOptions,
+    ): ISandboxProvider {
         if (this.sandboxProviderFactory) {
             const created = this.sandboxProviderFactory({
-                SubstrateOptions: spec.SubstrateOptions,
+                SubstrateOptions: resolvedSubstrate,
                 ImageDigest: spec.ImageDigest,
             });
             return assertSubstrateProvider(created);
@@ -339,21 +490,14 @@ export class HarborTaskDriver extends BaseTestDriver {
         if (this.sandboxProvider !== null) {
             return assertSubstrateProvider(this.sandboxProvider);
         }
-        const ateApiAddress = spec.SubstrateOptions.ateApiAddress ?? this.envSource.SUBSTRATE_ATE_API_URL;
-        const ateRouterAddress = spec.SubstrateOptions.ateRouterAddress ?? this.envSource.SUBSTRATE_ATE_ROUTER_URL;
-        if (!ateApiAddress?.trim() || !ateRouterAddress?.trim()) {
+        if (!resolvedSubstrate.ateApiAddress || !resolvedSubstrate.ateRouterAddress) {
             throw new HarborDriverError(
                 'infrastructure',
                 'SubstrateSandboxProvider is not configured (SUBSTRATE_ATE_API_URL and SUBSTRATE_ATE_ROUTER_URL are required). Local execution fallback is strictly forbidden.',
             );
         }
         return new SubstrateSandboxProvider({
-            defaults: {
-                ...spec.SubstrateOptions,
-                ateApiAddress: ateApiAddress.trim(),
-                ateRouterAddress: ateRouterAddress.trim(),
-                actorTemplateImage: spec.ImageDigest,
-            },
+            defaults: resolvedSubstrate,
         });
     }
 
@@ -361,6 +505,7 @@ export class HarborTaskDriver extends BaseTestDriver {
         context: DriverExecutionContext,
         provider: ISandboxProvider,
         spec: ValidatedHarborSpec,
+        resolvedSubstrate: SubstrateSandboxOptions,
         startedAt: number,
     ): Promise<DriverExecutionResult> {
         const runId = context.testRun?.ID || `harbor-${startedAt}`;
@@ -377,19 +522,26 @@ export class HarborTaskDriver extends BaseTestDriver {
 
         let agentActorName = '';
         let agentResult: ProcessCaptureOutcome | null = null;
+        let transferredArtifacts: HarborBundleFile[] = [];
         let agentProvenance: SandboxPhaseProvenance | null = null;
         let agentOutcome: SandboxFinalizeOutcome = 'failure';
         try {
-            agentProvenance = await provisionSubstratePhase(provider, agentKey, spec, true);
+            agentProvenance = await provisionSubstratePhase(provider, agentKey, spec, resolvedSubstrate);
             agentActorName = agentProvenance.ActorName;
             this.recordSandboxProvenance(context, agentActorName, spec);
             this.logToTestRun(context, 'info', `Provisioned Substrate agent sandbox ${agentActorName}`);
 
+            await deliverInstructionToAgent(agentProvenance.Handle, spec);
+
             agentResult = await runProcessWithLimits(
                 agentProvenance.Handle,
-                buildProcessSpec(spec.AgentCommand, spec, { HARBOR_PHASE: 'agent' }),
+                buildProcessSpec(spec.AgentCommand, spec, {
+                    HARBOR_PHASE: 'agent',
+                    HARBOR_INSTRUCTION_PATH: `${SANDBOX_WORKSPACE_PATH}/${INSTRUCTION_RELATIVE_PATH}`,
+                }),
                 spec.TimeoutSec * MS_PER_SECOND,
                 spec.MaxOutputBytes,
+                spec.InstructionMarkdown,
             );
             if (agentResult.TimedOut) {
                 agentOutcome = 'cancelled';
@@ -398,17 +550,21 @@ export class HarborTaskDriver extends BaseTestDriver {
             if (agentResult.OutputLimitExceeded) {
                 return this.buildErrorResult(
                     new HarborDriverError('output-limit', agentResult.ErrorMessage ?? 'Agent output exceeded size limit.'),
-                    spec.TaskId,
                     startedAt,
                     'output-limit',
                 );
             }
+            if (agentResult.ExitCode === null) {
+                return this.buildNullExitErrorResult('agent', agentActorName, agentResult, startedAt);
+            }
             if (agentResult.ExitCode !== 0 && !spec.VerifyOnNonZeroExit) {
                 return this.buildAgentFailedResult(spec, startedAt, agentActorName, agentResult);
             }
+
+            transferredArtifacts = await exportAgentArtifacts(agentProvenance.Handle, spec);
             agentOutcome = 'success';
         } catch (error) {
-            return this.buildErrorResult(error, spec.TaskId, startedAt, 'infrastructure');
+            return this.buildErrorResult(error, startedAt, 'infrastructure');
         } finally {
             if (agentProvenance) {
                 await safeFinalize(provider, agentProvenance.Handle, agentOutcome, msg => this.logError(msg));
@@ -417,9 +573,19 @@ export class HarborTaskDriver extends BaseTestDriver {
 
         // Agent sandbox is already torn down before the separate clean verifier sandbox is provisioned.
         try {
-            return await this.runVerifierPhase(context, provider, verifierKey, agentActorName, agentResult, spec, startedAt);
+            return await this.runVerifierPhase(
+                context,
+                provider,
+                verifierKey,
+                agentActorName,
+                agentResult,
+                transferredArtifacts,
+                spec,
+                resolvedSubstrate,
+                startedAt,
+            );
         } catch (error) {
-            return this.buildErrorResult(error, spec.TaskId, startedAt, 'infrastructure');
+            return this.buildErrorResult(error, startedAt, 'infrastructure');
         }
     }
 
@@ -429,13 +595,15 @@ export class HarborTaskDriver extends BaseTestDriver {
         verifierKey: WorkspaceKey,
         agentActorName: string,
         agentResult: ProcessCaptureOutcome,
+        transferredArtifacts: HarborBundleFile[],
         spec: ValidatedHarborSpec,
+        resolvedSubstrate: SubstrateSandboxOptions,
         startedAt: number,
     ): Promise<DriverExecutionResult> {
         let verifierProvenance: SandboxPhaseProvenance | null = null;
         let verifierOutcome: SandboxFinalizeOutcome = 'failure';
         try {
-            verifierProvenance = await provisionSubstratePhase(provider, verifierKey, spec, false);
+            verifierProvenance = await provisionSubstratePhase(provider, verifierKey, spec, resolvedSubstrate);
             if (verifierProvenance.ActorName === agentActorName) {
                 throw new HarborDriverError(
                     'verifier-isolation',
@@ -444,6 +612,25 @@ export class HarborTaskDriver extends BaseTestDriver {
             }
             this.logToTestRun(context, 'info', `Provisioned separate Substrate verifier sandbox ${verifierProvenance.ActorName}`);
 
+            // 1. Import bounded, sanitized agent output artifacts first.
+            await importFilesIntoSandbox(
+                verifierProvenance.Handle,
+                transferredArtifacts,
+                spec,
+                'verifier-artifact-import',
+                undefined,
+            );
+            // 2. Materialize digest-verified tests/ AFTER agent artifacts so tests cannot be overwritten.
+            await importFilesIntoSandbox(
+                verifierProvenance.Handle,
+                spec.VerifierFiles,
+                spec,
+                'verifier-test-import',
+                spec.VerifierEntrypoint,
+            );
+            // 3. Remove any pre-existing file at RewardPath so only this run's reward file is accepted.
+            await prepareVerifierRewardPath(verifierProvenance.Handle, spec);
+
             const verifierResult = await runProcessWithLimits(
                 verifierProvenance.Handle,
                 buildProcessSpec(spec.VerifierCommand, spec, {
@@ -451,7 +638,7 @@ export class HarborTaskDriver extends BaseTestDriver {
                     HARBOR_REWARD_PATH: spec.RewardPath,
                     HARBOR_AGENT_EXIT_CODE: String(agentResult.ExitCode ?? -1),
                 }),
-                spec.TimeoutSec * MS_PER_SECOND,
+                spec.VerifierTimeoutSec * MS_PER_SECOND,
                 spec.MaxOutputBytes,
             );
             if (verifierResult.TimedOut) {
@@ -461,15 +648,26 @@ export class HarborTaskDriver extends BaseTestDriver {
             if (verifierResult.OutputLimitExceeded) {
                 return this.buildErrorResult(
                     new HarborDriverError('output-limit', verifierResult.ErrorMessage ?? 'Verifier output exceeded size limit.'),
-                    spec.TaskId,
                     startedAt,
                     'output-limit',
                 );
             }
+            if (verifierResult.ExitCode === null) {
+                return this.buildNullExitErrorResult('verifier', verifierProvenance.ActorName, verifierResult, startedAt);
+            }
 
-            const reward = await extractAndParseReward(verifierProvenance.Handle, verifierResult, spec);
+            const reward = await readAuthoritativeRewardFile(verifierProvenance.Handle, verifierResult, spec);
             verifierOutcome = reward.Passed ? 'success' : 'failure';
-            return this.buildCompletedResult(spec, agentActorName, verifierProvenance.ActorName, agentResult, verifierResult, reward, startedAt);
+            return this.buildCompletedResult(
+                spec,
+                agentActorName,
+                verifierProvenance.ActorName,
+                agentResult,
+                verifierResult,
+                transferredArtifacts.length,
+                reward,
+                startedAt,
+            );
         } finally {
             if (verifierProvenance) {
                 await safeFinalize(provider, verifierProvenance.Handle, verifierOutcome, msg => this.logError(msg));
@@ -486,19 +684,18 @@ export class HarborTaskDriver extends BaseTestDriver {
             return;
         }
         const existing = context.testRun.ConfigurationObject;
+        const sourceAttribution = existing?.sourceAttribution
+            ?? (spec.HasHarborImportOrigin ? { origin: 'HarborImport' as const } : undefined);
         const next: MJTestRunEntity_ITestRunConfiguration = {
             ...(existing ?? { schemaVersion: HARBOR_SCHEMA_VERSION }),
             schemaVersion: existing?.schemaVersion ?? HARBOR_SCHEMA_VERSION,
             sandbox: {
                 provider: 'Substrate',
                 actorName,
-                ...(spec.SourceSnapshotTag ? { sourceSnapshotTag: spec.SourceSnapshotTag } : {}),
                 imageDigest: spec.ImageDigest,
                 networkPolicy: 'none',
             },
-            sourceAttribution: existing?.sourceAttribution ?? {
-                origin: 'HarborImport',
-            },
+            ...(sourceAttribution ? { sourceAttribution } : {}),
         };
         context.testRun.ConfigurationObject = next;
     }
@@ -509,9 +706,14 @@ export class HarborTaskDriver extends BaseTestDriver {
         verifierActorName: string,
         agentResult: ProcessCaptureOutcome,
         verifierResult: ProcessCaptureOutcome,
+        transferredArtifactCount: number,
         reward: HarborRewardResult,
         startedAt: number,
     ): DriverExecutionResult {
+        const warnings = [...reward.Warnings];
+        if (verifierResult.ExitCode !== 0 && reward.Passed) {
+            warnings.push(`Verifier exited with non-zero code ${String(verifierResult.ExitCode)} after writing reward file.`);
+        }
         const oracle: OracleResult = {
             oracleType: 'harbor-reward',
             passed: reward.Passed,
@@ -523,7 +725,8 @@ export class HarborTaskDriver extends BaseTestDriver {
                 format: reward.Format,
                 aggregate: reward.Aggregate,
                 subscores: reward.Subscores,
-                warnings: reward.Warnings,
+                verifierExitCode: verifierResult.ExitCode,
+                warnings,
             },
         };
         const rewardJson = JSON.stringify(reward);
@@ -543,6 +746,8 @@ export class HarborTaskDriver extends BaseTestDriver {
                     sandboxProvider: 'Substrate',
                     agentActorName,
                     verifierActorName,
+                    templateName: spec.DerivedTemplateName,
+                    transferredArtifactCount,
                     imageDigest: spec.ImageDigest,
                     networkPolicy: 'none',
                 },
@@ -550,7 +755,7 @@ export class HarborTaskDriver extends BaseTestDriver {
         ];
         return {
             targetType: 'HarborTask',
-            targetLogId: spec.TaskId,
+            targetLogId: '',
             status: reward.Passed ? 'Passed' : 'Failed',
             score: clampUnitScore(reward.Aggregate),
             oracleResults: [oracle],
@@ -564,10 +769,11 @@ export class HarborTaskDriver extends BaseTestDriver {
                     provider: 'Substrate',
                     agentActorName,
                     verifierActorName,
-                    sourceSnapshotTag: spec.SourceSnapshotTag,
+                    templateName: spec.DerivedTemplateName,
                     imageDigest: spec.ImageDigest,
                     networkPolicy: 'none',
                 },
+                transferredArtifactCount,
                 agentExitCode: agentResult.ExitCode,
                 verifierExitCode: verifierResult.ExitCode,
                 reward,
@@ -587,7 +793,7 @@ export class HarborTaskDriver extends BaseTestDriver {
         const message = `Agent sandbox "${agentActorName}" exited with code ${String(agentResult.ExitCode)}.`;
         return {
             targetType: 'HarborTask',
-            targetLogId: spec.TaskId,
+            targetLogId: '',
             status: 'Failed',
             score: 0,
             oracleResults: [{
@@ -612,16 +818,30 @@ export class HarborTaskDriver extends BaseTestDriver {
         };
     }
 
+    private buildNullExitErrorResult(
+        phase: 'agent' | 'verifier',
+        actorName: string,
+        outcome: ProcessCaptureOutcome,
+        startedAt: number,
+    ): DriverExecutionResult {
+        const stderrDetail = outcome.Stderr.trim();
+        const message = stderrDetail
+            ? `Harbor ${phase} sandbox "${actorName}" terminated with null exit code (transport/infrastructure error): ${stderrDetail}`
+            : `Harbor ${phase} sandbox "${actorName}" terminated with null exit code (transport/infrastructure error).`;
+        return this.buildErrorResult(new HarborDriverError('infrastructure', message), startedAt, 'infrastructure');
+    }
+
     private buildTimeoutResult(
         spec: ValidatedHarborSpec,
         startedAt: number,
         phase: 'agent' | 'verifier',
         actorName: string,
     ): DriverExecutionResult {
-        const message = `Harbor ${phase} sandbox "${actorName}" timed out after ${spec.TimeoutSec}s.`;
+        const limitSec = phase === 'verifier' ? spec.VerifierTimeoutSec : spec.TimeoutSec;
+        const message = `Harbor ${phase} sandbox "${actorName}" timed out after ${limitSec}s.`;
         return {
             targetType: 'HarborTask',
-            targetLogId: spec.TaskId,
+            targetLogId: '',
             status: 'Timeout',
             score: 0,
             oracleResults: [],
@@ -637,7 +857,6 @@ export class HarborTaskDriver extends BaseTestDriver {
 
     private buildErrorResult(
         error: unknown,
-        taskId: string,
         startedAt: number,
         defaultClass: HarborDriverError['FailureClass'],
     ): DriverExecutionResult {
@@ -645,7 +864,7 @@ export class HarborTaskDriver extends BaseTestDriver {
         const failureClass = error instanceof HarborDriverError ? error.FailureClass : defaultClass;
         return {
             targetType: 'HarborTask',
-            targetLogId: taskId,
+            targetLogId: '',
             status: 'Error',
             score: 0,
             oracleResults: [],
@@ -673,6 +892,8 @@ function ValidateHarborExecutionSpec(
     }
 
     assertSubstrateProviderPolicy(test, input, config);
+    const allowedTestSubstrateOptions = validateAndFilterTestSubstrateOptions(config.substrate);
+    assertNoSourceSnapshotTag(config);
     assertNoLocalFallbackOrSharedVerifier(input, config);
     assertAirGappedNetworkPolicy(test, input, config);
     assertNoHostMountsOrAttach(input, config);
@@ -680,33 +901,194 @@ function ValidateHarborExecutionSpec(
 
     const imageDigest = resolveAndValidatePinnedImage(test, input, config);
     const timeoutSec = resolveTimeoutSec(test, config);
+    const verifierTimeoutSec = resolveVerifierTimeoutSec(input, timeoutSec);
     const rewardPath = validateRelativePath(
         config.rewardPath ?? input.verifier?.RewardPath ?? DEFAULT_REWARD_PATH,
         'rewardPath',
     );
-    const verifierCommand = resolveVerifierCommand(input, config);
+    const verifierEntrypoint = validateRelativePath(
+        input.verifier?.Entrypoint ?? DEFAULT_VERIFIER_ENTRYPOINT,
+        'verifier.Entrypoint',
+    );
+    const { InstructionMarkdown, VerifierFiles } = validateAndVerifyTaskBundle(
+        input,
+        taskDigestSha256,
+        verifierEntrypoint,
+    );
+    const verifierCommand = resolveVerifierCommand(verifierEntrypoint, config);
     const agentCommand = validateCommand(config.agentCommand ?? { Command: DEFAULT_AGENT_COMMAND, Args: [] }, 'agentCommand');
     const maxOutputBytes = resolvePositiveInt(config.maxOutputBytes, DEFAULT_HARBOR_DRIVER_MAX_OUTPUT_BYTES, 'maxOutputBytes');
+    const maxArtifactBytes = resolvePositiveInt(config.maxArtifactBytes, DEFAULT_HARBOR_DRIVER_MAX_ARTIFACT_BYTES, 'maxArtifactBytes');
+    const maxArtifactFiles = resolvePositiveInt(config.maxArtifactFiles, DEFAULT_HARBOR_DRIVER_MAX_ARTIFACT_FILES, 'maxArtifactFiles');
+    const outputPaths = validateOutputPaths(config.outputPaths, rewardPath);
     const passThreshold = resolveFiniteNumber(config.passThreshold, DEFAULT_HARBOR_DRIVER_PASS_THRESHOLD, 'passThreshold');
     const environment = buildSanitizedEnvironment(taskId, taskDigestSha256, input.env, config.env);
+    const memoryMb = readOptionalPositiveNumber(input.sandboxPolicy?.MemoryMb);
+    const cpus = readOptionalPositiveNumber(input.sandboxPolicy?.CpuCount);
 
     return {
         TaskId: taskId,
         TaskDigestSha256: taskDigestSha256,
         ImageDigest: imageDigest,
+        DerivedTemplateName: deriveHarborTemplateName(imageDigest, cpus, memoryMb),
+        InstructionMarkdown,
+        VerifierFiles,
+        VerifierEntrypoint: verifierEntrypoint,
         TimeoutSec: timeoutSec,
+        VerifierTimeoutSec: verifierTimeoutSec,
         MaxOutputBytes: maxOutputBytes,
+        MaxArtifactBytes: maxArtifactBytes,
+        MaxArtifactFiles: maxArtifactFiles,
+        OutputPaths: outputPaths,
         PassThreshold: passThreshold,
         RewardPath: rewardPath,
-        SourceSnapshotTag: config.sourceSnapshotTag?.trim() || undefined,
         VerifyOnNonZeroExit: config.verifyOnNonZeroExit === true,
         AgentCommand: agentCommand,
         VerifierCommand: verifierCommand,
         Environment: environment,
-        SubstrateOptions: { ...(config.substrate ?? {}), actorTemplateImage: imageDigest },
-        MemoryMb: readOptionalPositiveNumber(input.sandboxPolicy?.MemoryMb),
-        Cpus: readOptionalPositiveNumber(input.sandboxPolicy?.CpuCount),
+        AllowedTestSubstrateOptions: allowedTestSubstrateOptions,
+        MemoryMb: memoryMb,
+        Cpus: cpus,
+        HasHarborImportOrigin: detectHarborImportOrigin(test),
     };
+}
+
+/** Derives a DNS-safe ActorTemplate name from the full image digest and resource limits. */
+function deriveHarborTemplateName(imageDigest: string, cpus?: number, memoryMb?: number): string {
+    const cpuKey = cpus !== undefined ? String(Math.round(cpus * MILLICORES_PER_CPU)) : 'default';
+    const memKey = memoryMb !== undefined ? String(Math.round(memoryMb * BYTES_PER_MIB)) : 'default';
+    const digest = createHash('sha256').update(`${imageDigest}|cpu=${cpuKey}|mem=${memKey}`).digest('hex');
+    return `mj-harbor-${digest.slice(0, TEMPLATE_HASH_HEX_LENGTH)}`;
+}
+
+function validateAndFilterTestSubstrateOptions(
+    raw: SubstrateSandboxOptions | undefined,
+): Pick<SubstrateSandboxOptions, 'warmIdleTtlSeconds' | 'preferredFidelity'> {
+    if (!raw || typeof raw !== 'object') {
+        return {};
+    }
+    const record = raw as Record<string, unknown>;
+    for (const key of Object.keys(record)) {
+        if (!ALLOWED_TEST_SUBSTRATE_KEYS.has(key)) {
+            throw new HarborDriverError(
+                'isolation-policy',
+                `Test Configuration.substrate.${key} is forbidden; endpoints, atespace, template names, and egress keys must come strictly from host options or environment.`,
+            );
+        }
+    }
+    const result: Pick<SubstrateSandboxOptions, 'warmIdleTtlSeconds' | 'preferredFidelity'> = {};
+    if (record.warmIdleTtlSeconds !== undefined) {
+        if (typeof record.warmIdleTtlSeconds !== 'number' || !Number.isFinite(record.warmIdleTtlSeconds) || record.warmIdleTtlSeconds < 0) {
+            throw new HarborDriverError('isolation-policy', 'Configuration.substrate.warmIdleTtlSeconds must be a finite number >= 0.');
+        }
+        result.warmIdleTtlSeconds = record.warmIdleTtlSeconds;
+    }
+    if (record.preferredFidelity !== undefined) {
+        if (typeof record.preferredFidelity !== 'string' || !ALLOWED_SNAPSHOT_FIDELITIES.has(record.preferredFidelity)) {
+            throw new HarborDriverError('isolation-policy', `Invalid Configuration.substrate.preferredFidelity "${String(record.preferredFidelity)}".`);
+        }
+        result.preferredFidelity = record.preferredFidelity as SubstrateSandboxOptions['preferredFidelity'];
+    }
+    return result;
+}
+
+function assertNoSourceSnapshotTag(config: HarborTaskDriverConfig): void {
+    if (typeof config.sourceSnapshotTag === 'string' && config.sourceSnapshotTag.trim().length > 0) {
+        throw new HarborDriverError(
+            'isolation-policy',
+            'config.sourceSnapshotTag is forbidden; Harbor tasks must boot strictly from their pinned immutable image digest.',
+        );
+    }
+}
+
+function validateAndVerifyTaskBundle(
+    input: HarborTaskInputDefinition,
+    expectedDigestSha256: string,
+    verifierEntrypoint: string,
+): { InstructionMarkdown: string; VerifierFiles: HarborBundleFile[] } {
+    if (!Array.isArray(input.bundleFiles) || input.bundleFiles.length === 0) {
+        throw new HarborDriverError(
+            'isolation-policy',
+            'Harbor task requires serialized bundleFiles so instruction.md and tests/ can be digest-verified and materialized.',
+        );
+    }
+
+    const limits = ResolveHarborSecurityLimits();
+    const decodedFiles: HarborBundleFile[] = input.bundleFiles.map((entry, idx) => {
+        if (!entry || typeof entry.Path !== 'string' || typeof entry.ContentBase64 !== 'string') {
+            throw new HarborDriverError('isolation-policy', `bundleFiles[${idx}] must contain string Path and ContentBase64.`);
+        }
+        const normalized = NormalizeBundlePath(entry.Path, limits);
+        if (!normalized.Ok || !normalized.NormalizedPath) {
+            throw new HarborDriverError(
+                'isolation-policy',
+                normalized.Issue?.Message ?? `Invalid bundleFiles[${idx}].Path "${entry.Path}".`,
+            );
+        }
+        return {
+            Path: normalized.NormalizedPath,
+            Content: decodeStrictBase64(entry.ContentBase64, `bundleFiles[${idx}].ContentBase64`),
+        };
+    });
+
+    const sanitized = SanitizeBundleFiles(decodedFiles, limits);
+    const fatalIssue = sanitized.Issues.find(i => i.Severity === 'error');
+    if (fatalIssue) {
+        throw new HarborDriverError('isolation-policy', `Invalid Harbor bundle: ${fatalIssue.Message}`);
+    }
+
+    const actualDigest = ComputeTaskDigestSha256(sanitized.Files);
+    if (actualDigest !== expectedDigestSha256) {
+        throw new HarborDriverError(
+            'isolation-policy',
+            `Harbor bundle digest mismatch: expected "${expectedDigestSha256}", computed "${actualDigest}".`,
+        );
+    }
+
+    const instructionFile = sanitized.Files.find(f => f.Path === INSTRUCTION_RELATIVE_PATH);
+    const bundleInstruction = instructionFile ? Buffer.from(instructionFile.Content).toString('utf8') : '';
+    const fieldInstruction = typeof input.instructionMarkdown === 'string' ? input.instructionMarkdown : '';
+    if (bundleInstruction && fieldInstruction && bundleInstruction !== fieldInstruction) {
+        throw new HarborDriverError(
+            'isolation-policy',
+            'input.instructionMarkdown does not match instruction.md inside verified bundleFiles.',
+        );
+    }
+    const instructionMarkdown = bundleInstruction || fieldInstruction;
+    if (!instructionMarkdown.trim()) {
+        throw new HarborDriverError('isolation-policy', 'Harbor task requires non-empty instruction.md content.');
+    }
+
+    const hasEntrypoint = sanitized.Files.some(f => f.Path === verifierEntrypoint);
+    if (!hasEntrypoint) {
+        throw new HarborDriverError(
+            'isolation-policy',
+            `Verified Harbor bundle is missing verifier entrypoint "${verifierEntrypoint}".`,
+        );
+    }
+
+    const verifierFiles = sanitized.Files.filter(f => f.Path.startsWith('tests/') || f.Path === verifierEntrypoint);
+    return { InstructionMarkdown: instructionMarkdown, VerifierFiles: verifierFiles };
+}
+
+function decodeStrictBase64(raw: string, label: string): Uint8Array {
+    const compact = raw.replace(/\s+/g, '');
+    if (compact.length > 0 && !STRICT_BASE64_REGEX.test(compact)) {
+        throw new HarborDriverError('isolation-policy', `Invalid base64 encoding in ${label}.`);
+    }
+    return new Uint8Array(Buffer.from(compact, 'base64'));
+}
+
+function detectHarborImportOrigin(test: MJTestEntity): boolean {
+    if (!test.ExpectedOutcomes || test.ExpectedOutcomes.trim() === '') {
+        return false;
+    }
+    try {
+        const parsed = JSON.parse(test.ExpectedOutcomes) as { source?: unknown };
+        return parsed?.source === 'HarborImport';
+    } catch {
+        return false;
+    }
 }
 
 function resolveTaskId(
@@ -822,16 +1204,6 @@ function assertAirGappedNetworkPolicy(
         throw new HarborDriverError(
             'isolation-policy',
             'Network egress is strictly forbidden; allow_internet=true is rejected.',
-        );
-    }
-    if (
-        hasNonEmptyValue(config.substrate?.allowedHosts)
-        || Boolean(config.substrate?.mcpServerHost?.trim())
-        || hasNonEmptyValue(config.substrate?.llmVendorHosts)
-    ) {
-        throw new HarborDriverError(
-            'isolation-policy',
-            'Network egress is strictly forbidden; substrate allowedHosts, mcpServerHost, and llmVendorHosts must be empty.',
         );
     }
 }
@@ -995,12 +1367,54 @@ function resolveTimeoutSec(test: MJTestEntity, config: HarborTaskDriverConfig): 
     return candidate;
 }
 
-function resolveVerifierCommand(input: HarborTaskInputDefinition, config: HarborTaskDriverConfig): HarborSandboxCommand {
+function resolveVerifierTimeoutSec(input: HarborTaskInputDefinition, fallbackSec: number): number {
+    const candidate = input.verifier?.TimeoutSec ?? fallbackSec;
+    if (!Number.isInteger(candidate) || candidate < MIN_TIMEOUT_SEC || candidate > MAX_TIMEOUT_SEC) {
+        throw new HarborDriverError(
+            'isolation-policy',
+            `verifier.TimeoutSec must be an integer between ${MIN_TIMEOUT_SEC} and ${MAX_TIMEOUT_SEC}; received ${String(candidate)}.`,
+        );
+    }
+    return candidate;
+}
+
+function resolveVerifierCommand(verifierEntrypoint: string, config: HarborTaskDriverConfig): HarborSandboxCommand {
     if (config.verifierCommand) {
         return validateCommand(config.verifierCommand, 'verifierCommand');
     }
-    const entrypoint = validateRelativePath(input.verifier?.Entrypoint ?? DEFAULT_VERIFIER_ENTRYPOINT, 'verifier.Entrypoint');
-    return { Command: `${SANDBOX_WORKSPACE_PATH}/${entrypoint}`, Args: [] };
+    return { Command: `${SANDBOX_WORKSPACE_PATH}/${verifierEntrypoint}`, Args: [] };
+}
+
+function validateOutputPaths(rawPaths: string[] | undefined, rewardPath: string): string[] {
+    if (rawPaths === undefined) {
+        return [];
+    }
+    if (!Array.isArray(rawPaths)) {
+        throw new HarborDriverError('isolation-policy', 'config.outputPaths must be an array of relative paths.');
+    }
+    return rawPaths.map((raw, idx) => {
+        if (typeof raw !== 'string') {
+            throw new HarborDriverError('isolation-policy', `config.outputPaths[${idx}] must be a string.`);
+        }
+        const safe = validateRelativePath(raw, `config.outputPaths[${idx}]`);
+        if (isProtectedVerifierPath(safe, rewardPath)) {
+            throw new HarborDriverError(
+                'isolation-policy',
+                `config.outputPaths[${idx}] ("${safe}") cannot target protected verifier or reward paths.`,
+            );
+        }
+        return safe;
+    });
+}
+
+function isProtectedVerifierPath(relPath: string, rewardPath: string): boolean {
+    return (
+        relPath === 'tests'
+        || relPath.startsWith('tests/')
+        || relPath === 'logs/verifier'
+        || relPath.startsWith('logs/verifier/')
+        || relPath === rewardPath
+    );
 }
 
 function validateCommand(cmd: HarborSandboxCommand, label: string): HarborSandboxCommand {
@@ -1071,20 +1485,18 @@ async function provisionSubstratePhase(
     provider: ISandboxProvider,
     key: WorkspaceKey,
     spec: ValidatedHarborSpec,
-    includeSnapshotTag: boolean,
+    resolvedSubstrate: SubstrateSandboxOptions,
 ): Promise<SandboxPhaseProvenance> {
+    // Only pass isolation/resource fields that Substrate ateapi.v1.ActorTemplate enforces on the wire
+    // (image digest, CPU millicores, memory bytes, and default-deny empty egress policy).
     const sandboxConfig: SandboxConfig = {
         provider: 'substrate',
         NetworkPolicy: 'none',
         Image: spec.ImageDigest,
         Concurrency: 'fail',
-        ReadOnlyRoot: true,
-        DropCapabilities: true,
-        PidsLimit: DEFAULT_HARBOR_DRIVER_PIDS_LIMIT,
         ...(spec.MemoryMb !== undefined ? { MemoryMb: spec.MemoryMb } : {}),
         ...(spec.Cpus !== undefined ? { Cpus: spec.Cpus } : {}),
-        ...(includeSnapshotTag && spec.SourceSnapshotTag ? { SourceSnapshotTag: spec.SourceSnapshotTag } : {}),
-        substrate: spec.SubstrateOptions,
+        substrate: resolvedSubstrate,
     };
     const handle = await provider.Provision(key, sandboxConfig);
     if (handle.Provider !== REQUIRED_PROVIDER_NAME) {
@@ -1129,11 +1541,157 @@ function buildProcessSpec(
     };
 }
 
+async function deliverInstructionToAgent(agentHandle: SandboxHandle, spec: ValidatedHarborSpec): Promise<void> {
+    await importFilesIntoSandbox(
+        agentHandle,
+        [{ Path: INSTRUCTION_RELATIVE_PATH, Content: Buffer.from(spec.InstructionMarkdown, 'utf8') }],
+        spec,
+        'agent-instruction-import',
+        undefined,
+    );
+}
+
+async function exportAgentArtifacts(
+    agentHandle: SandboxHandle,
+    spec: ValidatedHarborSpec,
+): Promise<HarborBundleFile[]> {
+    const base64MaxBytes = Math.max(
+        spec.MaxOutputBytes,
+        Math.ceil((spec.MaxArtifactBytes * 4) / 3) + BASE64_STDOUT_OVERHEAD_BYTES,
+    );
+    const result = await runProcessWithLimits(
+        agentHandle,
+        buildProcessSpec(
+            {
+                Command: 'sh',
+                Args: [
+                    '-c',
+                    EXPORT_ARTIFACTS_SCRIPT,
+                    'mj-harbor-export',
+                    SANDBOX_WORKSPACE_PATH,
+                    String(spec.MaxArtifactBytes),
+                    String(spec.MaxArtifactFiles),
+                    ...spec.OutputPaths,
+                ],
+            },
+            spec,
+            { HARBOR_PHASE: 'agent-artifact-export' },
+        ),
+        spec.TimeoutSec * MS_PER_SECOND,
+        base64MaxBytes,
+    );
+    if (result.TimedOut || result.OutputLimitExceeded) {
+        throw new HarborDriverError('output-limit', result.ErrorMessage ?? 'Agent artifact export exceeded limits.');
+    }
+    if (result.ExitCode !== 0) {
+        const stderr = result.Stderr.trim();
+        throw new HarborDriverError(
+            'infrastructure',
+            `Agent artifact export failed (exit=${String(result.ExitCode)})${stderr ? `: ${stderr}` : '.'}`,
+        );
+    }
+
+    const compactBase64 = result.Stdout.replace(/\s+/g, '');
+    if (compactBase64.length === 0) {
+        return [];
+    }
+    const tarBytes = decodeStrictBase64(compactBase64, 'agent artifact export');
+    if (tarBytes.byteLength > spec.MaxArtifactBytes) {
+        throw new HarborDriverError(
+            'output-limit',
+            `Exported agent artifacts (${tarBytes.byteLength} bytes) exceed limit of ${spec.MaxArtifactBytes} bytes.`,
+        );
+    }
+
+    const limits = ResolveHarborSecurityLimits({
+        MaxFiles: spec.MaxArtifactFiles,
+        MaxTotalBytes: spec.MaxArtifactBytes,
+        MaxFileBytes: spec.MaxArtifactBytes,
+    });
+    const decoded = DecodeTarSafely(tarBytes, limits);
+    const fatalIssue = decoded.Issues.find(i => i.Severity === 'error');
+    if (fatalIssue) {
+        throw new HarborDriverError(
+            'isolation-policy',
+            `Agent artifact export rejected by tar safety check: ${fatalIssue.Message}`,
+        );
+    }
+
+    for (const file of decoded.Files) {
+        if (isProtectedVerifierPath(file.Path, spec.RewardPath)) {
+            throw new HarborDriverError(
+                'isolation-policy',
+                `Agent attempted to export protected verifier/reward path "${file.Path}".`,
+            );
+        }
+    }
+    return decoded.Files;
+}
+
+async function importFilesIntoSandbox(
+    handle: SandboxHandle,
+    files: HarborBundleFile[],
+    spec: ValidatedHarborSpec,
+    phase: 'agent-instruction-import' | 'verifier-artifact-import' | 'verifier-test-import',
+    executablePath: string | undefined,
+): Promise<void> {
+    for (const file of files) {
+        const mode = executablePath && file.Path === executablePath ? 'exec' : 'file';
+        const payloadBase64 = Buffer.from(file.Content).toString('base64');
+        const result = await runProcessWithLimits(
+            handle,
+            buildProcessSpec(
+                { Command: 'sh', Args: ['-c', IMPORT_FILE_SCRIPT, 'mj-harbor-import', file.Path, mode] },
+                spec,
+                {
+                    HARBOR_PHASE: phase,
+                    HARBOR_FILE_PATH: file.Path,
+                    HARBOR_FILE_MODE: mode,
+                },
+            ),
+            spec.TimeoutSec * MS_PER_SECOND,
+            spec.MaxOutputBytes,
+            payloadBase64,
+        );
+        if (result.TimedOut || result.OutputLimitExceeded || result.ExitCode !== 0) {
+            const stderr = result.Stderr.trim();
+            throw new HarborDriverError(
+                'infrastructure',
+                `Failed to import "${file.Path}" during ${phase} (exit=${String(result.ExitCode)})${stderr ? `: ${stderr}` : '.'}`,
+            );
+        }
+    }
+}
+
+async function prepareVerifierRewardPath(
+    verifierHandle: SandboxHandle,
+    spec: ValidatedHarborSpec,
+): Promise<void> {
+    const result = await runProcessWithLimits(
+        verifierHandle,
+        buildProcessSpec(
+            { Command: 'sh', Args: ['-c', PREPARE_REWARD_PATH_SCRIPT, 'mj-harbor-reward-prep', spec.RewardPath] },
+            spec,
+            { HARBOR_PHASE: 'verifier-reward-prepare', HARBOR_REWARD_PATH: spec.RewardPath },
+        ),
+        spec.VerifierTimeoutSec * MS_PER_SECOND,
+        spec.MaxOutputBytes,
+    );
+    if (result.TimedOut || result.OutputLimitExceeded || result.ExitCode !== 0) {
+        const stderr = result.Stderr.trim();
+        throw new HarborDriverError(
+            'infrastructure',
+            `Failed to clear reward path "${spec.RewardPath}" before verifier run (exit=${String(result.ExitCode)})${stderr ? `: ${stderr}` : '.'}`,
+        );
+    }
+}
+
 async function runProcessWithLimits(
     handle: SandboxHandle,
     processSpec: HarnessProcessSpec,
     timeoutMs: number,
     maxOutputBytes: number,
+    stdinPayload?: string,
 ): Promise<ProcessCaptureOutcome> {
     const abortController = new AbortController();
     let timedOut = false;
@@ -1147,6 +1705,10 @@ async function runProcessWithLimits(
         ...processSpec,
         CancellationToken: abortController.signal,
     });
+    if (stdinPayload !== undefined && proc.Stdin) {
+        proc.Stdin.end(stdinPayload, 'utf8');
+    }
+
     const killOnce = (): void => {
         if (!killIssued) {
             killIssued = true;
@@ -1195,28 +1757,39 @@ async function runProcessWithLimits(
     }
 }
 
-async function extractAndParseReward(
+async function readAuthoritativeRewardFile(
     verifierHandle: SandboxHandle,
     verifierResult: ProcessCaptureOutcome,
     spec: ValidatedHarborSpec,
 ): Promise<HarborRewardResult> {
-    const stdoutPayload = verifierResult.Stdout.trim();
-    if (stdoutPayload.length > 0) {
-        const direct = ParseHarborReward(stdoutPayload, spec.RewardPath, { PassThreshold: spec.PassThreshold });
-        if (direct.Ok && direct.Reward) {
-            return direct.Reward;
-        }
-    }
     const readResult = await runProcessWithLimits(
         verifierHandle,
-        buildProcessSpec({ Command: 'cat', Args: [`${SANDBOX_WORKSPACE_PATH}/${spec.RewardPath}`] }, spec, { HARBOR_PHASE: 'verifier-reward-read' }),
-        spec.TimeoutSec * MS_PER_SECOND,
+        buildProcessSpec(
+            { Command: 'cat', Args: [`${SANDBOX_WORKSPACE_PATH}/${spec.RewardPath}`] },
+            spec,
+            { HARBOR_PHASE: 'verifier-reward-read', HARBOR_REWARD_PATH: spec.RewardPath },
+        ),
+        spec.VerifierTimeoutSec * MS_PER_SECOND,
         spec.MaxOutputBytes,
     );
-    if (readResult.TimedOut || readResult.OutputLimitExceeded || readResult.ExitCode !== 0) {
+    if (readResult.TimedOut || readResult.OutputLimitExceeded) {
+        throw new HarborDriverError(
+            'output-limit',
+            readResult.ErrorMessage ?? `Reading reward file "${spec.RewardPath}" exceeded limits.`,
+        );
+    }
+    if (readResult.ExitCode === null) {
+        const stderr = readResult.Stderr.trim();
+        throw new HarborDriverError(
+            'infrastructure',
+            `Transport failure reading reward file "${spec.RewardPath}"${stderr ? `: ${stderr}` : '.'}`,
+        );
+    }
+    if (readResult.ExitCode !== 0) {
+        const verifierStderr = verifierResult.Stderr.trim();
         throw new HarborDriverError(
             'reward-parse',
-            `Failed to read Harbor reward file "${spec.RewardPath}" from verifier sandbox (exit=${String(readResult.ExitCode)}).`,
+            `Failed to read Harbor reward file "${spec.RewardPath}" from verifier sandbox (readExit=${String(readResult.ExitCode)}, verifierExit=${String(verifierResult.ExitCode)})${verifierStderr ? `: ${verifierStderr}` : '.'}`,
         );
     }
     const parsed = ParseHarborReward(readResult.Stdout, spec.RewardPath, { PassThreshold: spec.PassThreshold });

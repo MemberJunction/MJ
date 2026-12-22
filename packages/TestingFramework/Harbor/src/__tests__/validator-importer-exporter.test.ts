@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { ComputeTaskDigestSha256 } from '../digest.js';
 import { ExportHarborBundle, WriteHarborBundleToDirectory } from '../exporter.js';
 import {
     ImportHarborBundleFromDirectory,
@@ -697,5 +698,26 @@ describe('validator / importer / exporter', () => {
         ]);
         expect(report.IsValid).toBe(false);
         expect(report.Issues.some(i => i.Code === 'INVALID_TASK_TOML')).toBe(true);
+    });
+
+    it('persists canonical bundleFiles in InputDefinition matching taskDigestSha256 (PR-3)', () => {
+        const res = ImportHarborBundleFromFiles(
+            [
+                { Path: 'task.toml', Content: enc('[task]\nid = "bundle-persist"\n') },
+                { Path: 'instruction.md', Content: enc('# Solve it\n') },
+                { Path: 'tests/test.sh', Content: enc('#!/bin/sh\necho ok\n') },
+            ],
+        );
+        expect(res.Validation.IsValid).toBe(true);
+        const inputDef = JSON.parse(res.Mapping!.InputDefinition) as {
+            taskDigestSha256: string;
+            bundleFiles?: Array<{ Path: string; ContentBase64: string }>;
+        };
+        expect(inputDef.bundleFiles).toBeDefined();
+        expect(inputDef.bundleFiles?.map(f => f.Path)).toEqual(['instruction.md', 'task.toml', 'tests/test.sh']);
+        const recomputed = ComputeTaskDigestSha256(
+            inputDef.bundleFiles!.map(f => ({ Path: f.Path, Content: new Uint8Array(Buffer.from(f.ContentBase64, 'base64')) })),
+        );
+        expect(recomputed).toBe(inputDef.taskDigestSha256);
     });
 });

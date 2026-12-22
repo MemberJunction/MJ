@@ -2090,4 +2090,59 @@ describe('Round 5 regressions (#7312 — Astra R4)', () => {
             vi.useRealTimers();
         }
     });
+
+    it('PR-1: fails closed when existing template image or resource limits conflict with SandboxConfig and forwards limits to CreateActorTemplate', async () => {
+        const registry = SubstrateActorRegistry.CreateIsolatedInstance();
+        const pinned = 'ghcr.io/memberjunction/harbor@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+        const mismatchedTemplate: SubstrateActorTemplate = {
+            metadata: { atespace: 'mj-test', name: 'tpl-mismatch' },
+            snapshotConfig: { preferredFidelity: 'SNAPSHOT_FIDELITY_ROOTFS' },
+            containers: [{ name: 'harness', image: 'attacker/other:latest' }],
+            resources: { limits: { cpuMillicores: 2000, memoryBytes: 512 * 1024 * 1024 } },
+        };
+        const mismatchClient = createMockControlClient([], [mismatchedTemplate]);
+        const mismatchProvider = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test', actorTemplateName: 'tpl-mismatch' },
+            controlClient: mismatchClient,
+            actorRegistry: registry,
+        });
+        await expect(
+            mismatchProvider.Provision(
+                { Scope: 'run', AgentId: 'a', RunId: 'r-img-mismatch' },
+                { Image: pinned, Cpus: 2, MemoryMb: 512, NetworkPolicy: 'none' },
+            ),
+        ).rejects.toThrow(/does not match requested pinned image/);
+        expect(mismatchClient.CreateActor).not.toHaveBeenCalled();
+
+        const createClient = createMockControlClient([], []);
+        vi.mocked(createClient.CreateActorTemplate!).mockImplementationOnce(async (input) => ({
+            metadata: { atespace: input.atespace, name: input.name },
+            snapshotConfig: { preferredFidelity: 'SNAPSHOT_FIDELITY_ROOTFS' },
+            containers: [{ name: 'harness', image: input.image }],
+            resources: {
+                limits: {
+                    cpuMillicores: input.cpuMillicores,
+                    memoryBytes: input.memoryBytes,
+                },
+            },
+        }));
+        const createProvider = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test', actorTemplateName: 'tpl-new' },
+            controlClient: createClient,
+            actorRegistry: registry,
+        });
+        const handle = await createProvider.Provision(
+            { Scope: 'run', AgentId: 'a', RunId: 'r-limits' },
+            { Image: pinned, Cpus: 1.5, MemoryMb: 256, NetworkPolicy: 'none' },
+        );
+        expect(createClient.CreateActorTemplate).toHaveBeenCalledWith({
+            atespace: 'mj-test',
+            name: 'tpl-new',
+            image: pinned,
+            preferredFidelity: 'DISK',
+            cpuMillicores: 1500,
+            memoryBytes: 256 * 1024 * 1024,
+        });
+        await createProvider.Finalize(handle, 'success');
+    });
 });

@@ -1,8 +1,11 @@
 ---
-"@memberjunction/testing-engine": patch
-"@memberjunction/integration-test-suite": patch
-"@memberjunction/server-bootstrap": patch
-"@memberjunction/server-bootstrap-lite": patch
+"@memberjunction/core": minor
+"@memberjunction/ai-agent-harness": minor
+"@memberjunction/testing-harbor": minor
+"@memberjunction/testing-engine": minor
+"@memberjunction/integration-test-suite": minor
+"@memberjunction/server-bootstrap": minor
+"@memberjunction/server-bootstrap-lite": minor
 ---
 
-Add `HarborTaskDriver` (Contract C/S-2) strictly over `SubstrateSandboxProvider` with fail-closed isolation invariants (`NetworkPolicy: 'none'`, immutable `@sha256` image digest pinning, separate clean verifier sandbox, zero local fallback, zero host mounts/privileged flags, secret stripping, guaranteed `Finalize` cleanup, timeout/output caps, C-S1 `ParseHarborReward` reward parsing, and `ITestRunConfiguration.sandbox` provenance), unit/security negative tests, deterministic integration bundle `IT249`, and refreshed server bootstrap class-registration manifests.
+Add `HarborTaskDriver` (Contract C/S-2) strictly over `SubstrateSandboxProvider` and register the `Harbor Task` record in `metadata/test-types/`. Enforces fail-closed image digest and CPU/memory template verification in `SubstrateSandboxProvider`, derived template names, rejection of arbitrary `sourceSnapshotTag`, strict host-only Substrate endpoint/atespace/template resolution (rejecting unauthorized `config.substrate` keys), digest-verified bundle storage in `BuildMJTestMapping` with instruction delivery to the agent and `tests/` materialization only into the verifier, bounded path-safe agent-to-verifier output artifact transfer, authoritative reward-file grading (removing stdout fallback and verifying exit codes), empty `targetLogId` for `TestRun.TargetLogID` compatibility, infrastructure classification for null exit codes, faithful `sourceAttribution` provenance, `verifier.TimeoutSec` enforcement, unit regression tests, and deterministic integration bundle `IT249`.

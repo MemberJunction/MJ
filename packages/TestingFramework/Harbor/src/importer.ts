@@ -1,12 +1,13 @@
 import type { MJTestEntity_ITestConfiguration } from '@memberjunction/core-entities';
 import { ResolveHarborSecurityLimits } from './limits.js';
-import { ReadDirectorySafely } from './path-safety.js';
+import { NormalizeBundlePath, ReadDirectorySafely } from './path-safety.js';
 import { DecodeTarGzSafely, DecodeTarSafely } from './tar-reader.js';
 import {
     HARBOR_SCHEMA_VERSION,
     type HarborBundleFile,
     type HarborImportOptions,
     type HarborImportResult,
+    type HarborSerializedBundleFile,
     type HarborSourceFormat,
     type HarborTaskManifest,
     type HarborToMJTestMapping,
@@ -26,7 +27,7 @@ export function ImportHarborBundleFromFiles(
     options?: HarborImportOptions,
 ): HarborImportResult {
     const validation = ValidateHarborBundleFiles(files, options);
-    return finalizeImport('files', files, validation);
+    return finalizeImport('files', files, validation, options);
 }
 
 /**
@@ -43,7 +44,7 @@ export function ImportHarborBundleFromDirectory(
         return failedImport('directory', readResult.Issues);
     }
     const validation = ValidateHarborBundleFiles(readResult.Files, options);
-    return finalizeImport('directory', readResult.Files, validation);
+    return finalizeImport('directory', readResult.Files, validation, options);
 }
 
 /**
@@ -59,7 +60,7 @@ export function ImportHarborBundleFromTar(
         return failedImport('tar', decoded.Issues);
     }
     const validation = ValidateHarborBundleFiles(decoded.Files, options);
-    return finalizeImport('tar', decoded.Files, validation);
+    return finalizeImport('tar', decoded.Files, validation, options);
 }
 
 /**
@@ -76,7 +77,7 @@ export function ImportHarborBundleFromTarGz(
         return failedImport('tar.gz', decoded.Issues);
     }
     const validation = ValidateHarborBundleFiles(decoded.Files, options);
-    return finalizeImport('tar.gz', decoded.Files, validation);
+    return finalizeImport('tar.gz', decoded.Files, validation, options);
 }
 
 /**
@@ -88,6 +89,8 @@ export function BuildMJTestMapping(
     taskDigestSha256: string,
     instructionMarkdown: string,
     validation: HarborValidationReport,
+    bundleFiles?: HarborBundleFile[],
+    options?: HarborImportOptions,
 ): HarborToMJTestMapping {
     const timeoutSec = manifest.Task.TimeoutSec;
     const pinnedImageDigest = validation.HasPinnedImage && manifest.Sandbox?.Image
@@ -108,6 +111,10 @@ export function BuildMJTestMapping(
         ? `${manifest.Task.Title} (Harbor task ${manifest.Task.Id})`
         : `Imported Harbor benchmark task ${manifest.Task.Id}`;
 
+    const serializedBundleFiles: HarborSerializedBundleFile[] | undefined = bundleFiles
+        ? serializeCanonicalBundleFiles(bundleFiles, validation, options)
+        : undefined;
+
     const inputDefinition = JSON.stringify(
         {
             harborTaskId: manifest.Task.Id,
@@ -116,6 +123,7 @@ export function BuildMJTestMapping(
             instructionMarkdown,
             sandboxPolicy: manifest.Sandbox ?? null,
             verifier: manifest.Verifier ?? null,
+            ...(serializedBundleFiles ? { bundleFiles: serializedBundleFiles } : {}),
         },
         null,
         2,
@@ -146,6 +154,7 @@ function finalizeImport(
     sourceFormat: HarborSourceFormat,
     files: HarborBundleFile[],
     validation: HarborValidationReport,
+    options?: HarborImportOptions,
 ): HarborImportResult {
     if (!validation.IsValid || !validation.Manifest || !validation.TaskDigestSha256) {
         return { SourceFormat: sourceFormat, Validation: validation, Mapping: null };
@@ -159,8 +168,36 @@ function finalizeImport(
         validation.TaskDigestSha256,
         instructionMarkdown,
         validation,
+        files,
+        options,
     );
     return { SourceFormat: sourceFormat, Validation: validation, Mapping: mapping };
+}
+
+function serializeCanonicalBundleFiles(
+    rawFiles: HarborBundleFile[],
+    validation: HarborValidationReport,
+    options?: HarborImportOptions,
+): HarborSerializedBundleFile[] {
+    const limits = ResolveHarborSecurityLimits(options?.Limits);
+    const acceptedPaths = new Set(validation.Files.map(entry => entry.Path));
+    const byPath = new Map<string, HarborBundleFile>();
+    for (const file of rawFiles) {
+        const normalized = NormalizeBundlePath(file.Path, limits);
+        if (!normalized.Ok || !normalized.NormalizedPath) {
+            continue;
+        }
+        const canonicalPath = normalized.NormalizedPath;
+        if (acceptedPaths.has(canonicalPath) && !byPath.has(canonicalPath)) {
+            byPath.set(canonicalPath, { Path: canonicalPath, Content: file.Content });
+        }
+    }
+    return Array.from(byPath.values())
+        .sort((a, b) => (a.Path < b.Path ? -1 : a.Path > b.Path ? 1 : 0))
+        .map(file => ({
+            Path: file.Path,
+            ContentBase64: Buffer.from(file.Content).toString('base64'),
+        }));
 }
 
 function failedImport(

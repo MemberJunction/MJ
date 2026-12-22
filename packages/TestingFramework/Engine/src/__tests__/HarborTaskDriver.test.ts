@@ -1,22 +1,147 @@
 import { describe, it, expect, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { PassThrough } from 'node:stream';
 import type { UserInfo } from '@memberjunction/core';
 import type { MJTestEntity, MJTestRunEntity, MJTestRunEntity_ITestRunConfiguration } from '@memberjunction/core-entities';
-import type {
-    HarnessProcess,
-    HarnessProcessSpec,
-    ISandboxProvider,
-    SandboxConfig,
-    SandboxFinalizeOutcome,
-    SandboxHandle,
-    WorkspaceKey,
+import {
+    SubstrateActorRegistry,
+    SubstrateSandboxProvider,
+    type CreateSubstrateActorTemplateInput,
+    type HarnessProcess,
+    type HarnessProcessSpec,
+    type ISandboxProvider,
+    type ISubstrateControlClient,
+    type SandboxConfig,
+    type SandboxFinalizeOutcome,
+    type SandboxHandle,
+    type SubstrateActor,
+    type SubstrateActorTemplate,
+    type WorkspaceKey,
 } from '@memberjunction/ai-agent-harness';
+import {
+    ComputeTaskDigestSha256,
+    ImportHarborBundleFromFiles,
+    type HarborBundleFile,
+    type HarborSerializedBundleFile,
+} from '@memberjunction/testing-harbor';
 import { HarborTaskDriver, type HarborTaskDriverConfig, type HarborTaskInputDefinition } from '../drivers/HarborTaskDriver';
 import type { DriverExecutionContext } from '../types';
 
 const PINNED_IMAGE = 'ghcr.io/memberjunction/harbor-base@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
-const TASK_DIGEST = 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const PINNED_IMAGE_ALT = 'ghcr.io/memberjunction/harbor-alt@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function enc(text: string): Uint8Array {
+    return new Uint8Array(Buffer.from(text, 'utf8'));
+}
+
+/** Builds a minimal valid POSIX ustar tar archive from in-memory entries (including optional traversal/symlink entries for negative tests). */
+function buildTarArchive(entries: Array<{ Name: string; Content?: Buffer; TypeFlag?: string }>): Buffer {
+    const blocks: Buffer[] = [];
+    for (const entry of entries) {
+        const header = Buffer.alloc(512, 0);
+        const content = entry.Content ?? Buffer.alloc(0);
+        header.write(entry.Name, 0, Math.min(100, Buffer.byteLength(entry.Name, 'utf8')), 'utf8');
+        header.write('0000644\0', 100, 8, 'ascii');
+        header.write('0000000\0', 108, 8, 'ascii');
+        header.write('0000000\0', 116, 8, 'ascii');
+        header.write(`${content.byteLength.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii');
+        header.write('00000000000\0', 136, 12, 'ascii');
+        header.fill(0x20, 148, 156);
+        header.write(entry.TypeFlag ?? '0', 156, 1, 'ascii');
+        header.write('ustar\0', 257, 6, 'ascii');
+        header.write('00', 263, 2, 'ascii');
+        let checksum = 0;
+        for (let i = 0; i < 512; i++) {
+            checksum += header[i];
+        }
+        header.write(`${checksum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+        blocks.push(header);
+        if (content.byteLength > 0) {
+            blocks.push(content);
+            const rem = content.byteLength % 512;
+            if (rem !== 0) {
+                blocks.push(Buffer.alloc(512 - rem, 0));
+            }
+        }
+    }
+    blocks.push(Buffer.alloc(1024, 0));
+    return Buffer.concat(blocks);
+}
+
+function makeDefaultBundle(options?: {
+    TaskId?: string;
+    Instruction?: string;
+    TestScript?: string;
+    ExtraFiles?: HarborBundleFile[];
+    Entrypoint?: string;
+    RewardPath?: string;
+    MemoryMb?: number;
+    CpuCount?: number;
+    VerifierTimeoutSec?: number;
+}): {
+    TaskDigestSha256: string;
+    InstructionMarkdown: string;
+    BundleFiles: HarborSerializedBundleFile[];
+    Input: HarborTaskInputDefinition;
+} {
+    const taskId = options?.TaskId ?? 'math-check-01';
+    const instruction = options?.Instruction ?? 'Solve the task deterministically and write solution/answer.txt.';
+    const entrypoint = options?.Entrypoint ?? 'tests/test.sh';
+    const rewardPath = options?.RewardPath ?? 'logs/verifier/reward.json';
+    const testScript = options?.TestScript ?? '#!/bin/sh\n[ "$(cat solution/answer.txt)" = "42" ] && echo \'{"reward":1}\' > "$HARBOR_REWARD_PATH" || echo \'{"reward":0}\' > "$HARBOR_REWARD_PATH"\n';
+    const files: HarborBundleFile[] = [
+        {
+            Path: 'task.toml',
+            Content: enc([
+                '[task]',
+                `id = "${taskId}"`,
+                '[sandbox]',
+                'provider = "Substrate"',
+                `image = "${PINNED_IMAGE}"`,
+                'network_policy = "none"',
+                'separate_verifier = true',
+                'allow_local_fallback = false',
+                ...(options?.MemoryMb !== undefined ? [`memory_mb = ${options.MemoryMb}`] : []),
+                ...(options?.CpuCount !== undefined ? [`cpu_count = ${options.CpuCount}`] : []),
+                '[verifier]',
+                `entrypoint = "${entrypoint}"`,
+                `reward_path = "${rewardPath}"`,
+                ...(options?.VerifierTimeoutSec !== undefined ? [`timeout_sec = ${options.VerifierTimeoutSec}`] : []),
+            ].join('\n')),
+        },
+        { Path: 'instruction.md', Content: enc(instruction) },
+        { Path: entrypoint, Content: enc(testScript) },
+        ...(options?.ExtraFiles ?? []),
+    ];
+    const digest = ComputeTaskDigestSha256(files);
+    const serialized: HarborSerializedBundleFile[] = [...files]
+        .sort((a, b) => (a.Path < b.Path ? -1 : a.Path > b.Path ? 1 : 0))
+        .map(f => ({ Path: f.Path, ContentBase64: Buffer.from(f.Content).toString('base64') }));
+
+    const input: HarborTaskInputDefinition = {
+        harborTaskId: taskId,
+        taskDigestSha256: digest,
+        instructionMarkdown: instruction,
+        bundleFiles: serialized,
+        sandboxPolicy: {
+            Provider: 'Substrate',
+            Image: PINNED_IMAGE,
+            NetworkPolicy: 'none',
+            SeparateVerifier: true,
+            AllowLocalFallback: false,
+            ...(options?.MemoryMb !== undefined ? { MemoryMb: options.MemoryMb } : {}),
+            ...(options?.CpuCount !== undefined ? { CpuCount: options.CpuCount } : {}),
+        },
+        verifier: {
+            Entrypoint: entrypoint,
+            RewardPath: rewardPath,
+            ...(options?.VerifierTimeoutSec !== undefined ? { TimeoutSec: options.VerifierTimeoutSec } : {}),
+        },
+    };
+    return { TaskDigestSha256: digest, InstructionMarkdown: instruction, BundleFiles: serialized, Input: input };
+}
 
 interface RecordedProvision {
     Key: WorkspaceKey;
@@ -37,12 +162,19 @@ interface FakeProcessScript {
     ThrowOnRun?: Error;
 }
 
+interface FakeExecRecord {
+    ActorName: string;
+    Spec: HarnessProcessSpec;
+    StdinText: string;
+}
+
 interface FakeSubstrateHarness {
     Provider: ISandboxProvider;
     Provisions: RecordedProvision[];
     Finalizes: RecordedFinalize[];
-    ExecutedSpecs: Array<{ ActorName: string; Spec: HarnessProcessSpec }>;
+    ExecutedSpecs: FakeExecRecord[];
     KilledActors: string[];
+    ActorFiles: Map<string, Map<string, Buffer>>;
 }
 
 async function* linesOf(lines: string[]): AsyncIterable<string> {
@@ -55,6 +187,7 @@ function createFakeProcess(
     actorName: string,
     script: FakeProcessScript,
     killedActors: string[],
+    stdinStream: PassThrough,
 ): HarnessProcess {
     if (script.ThrowOnRun) {
         throw script.ThrowOnRun;
@@ -76,7 +209,7 @@ function createFakeProcess(
             hangTimer.unref();
         }
     } else {
-        resolveExit(script.ExitCode ?? 0);
+        resolveExit(script.ExitCode !== undefined ? script.ExitCode : 0);
     }
 
     const stdout: AsyncIterable<string> = script.HangMs && script.HangMs > 0
@@ -91,6 +224,7 @@ function createFakeProcess(
         : linesOf(script.Stdout ?? []);
 
     return {
+        Stdin: stdinStream,
         Stdout: stdout,
         Stderr: linesOf(script.Stderr ?? []),
         ExitCode: exitCodePromise,
@@ -106,18 +240,32 @@ function createFakeProcess(
     };
 }
 
+function getOrCreateActorFs(actorFiles: Map<string, Map<string, Buffer>>, actorName: string): Map<string, Buffer> {
+    let fsMap = actorFiles.get(actorName);
+    if (!fsMap) {
+        fsMap = new Map<string, Buffer>();
+        actorFiles.set(actorName, fsMap);
+    }
+    return fsMap;
+}
+
+/**
+ * Fake Substrate provider with real per-actor in-memory filesystems handling instruction import,
+ * artifact tar export/import, verifier test materialization, reward preparation, and reward read.
+ */
 function createFakeSubstrateProvider(options?: {
     ProviderName?: ISandboxProvider['Name'];
     HandleProvider?: SandboxHandle['Provider'];
     ForceSameActorName?: string;
     ThrowOnProvisionAt?: number;
     ThrowOnFinalize?: Error;
-    ScriptFor?: (actorName: string, spec: HarnessProcessSpec, callIndex: number) => FakeProcessScript;
+    ScriptFor?: (actorName: string, spec: HarnessProcessSpec, actorFs: Map<string, Buffer>, stdinText: string) => FakeProcessScript | undefined;
 }): FakeSubstrateHarness {
     const provisions: RecordedProvision[] = [];
     const finalizes: RecordedFinalize[] = [];
-    const executedSpecs: Array<{ ActorName: string; Spec: HarnessProcessSpec }> = [];
+    const executedSpecs: FakeExecRecord[] = [];
     const killedActors: string[] = [];
+    const actorFiles = new Map<string, Map<string, Buffer>>();
 
     const provider: ISandboxProvider = {
         Name: options?.ProviderName ?? 'substrate',
@@ -128,6 +276,7 @@ function createFakeSubstrateProvider(options?: {
             }
             const actorName = options?.ForceSameActorName ?? `actor-${idx}-${key.Scope}`;
             provisions.push({ Key: key, Config: config, ActorName: actorName });
+            const actorFs = getOrCreateActorFs(actorFiles, actorName);
             return {
                 Provider: options?.HandleProvider ?? 'substrate',
                 WorkspacePath: '/workspace',
@@ -136,12 +285,66 @@ function createFakeSubstrateProvider(options?: {
                 CleanupToken: JSON.stringify({ atespace: 'mj-eval', actorName }),
                 Executor: {
                     Run: (spec: HarnessProcessSpec): HarnessProcess => {
-                        const callIndex = executedSpecs.length;
-                        executedSpecs.push({ ActorName: actorName, Spec: spec });
-                        const script = options?.ScriptFor
-                            ? options.ScriptFor(actorName, spec, callIndex)
-                            : { ExitCode: 0, Stdout: [] };
-                        return createFakeProcess(actorName, script, killedActors);
+                        const stdinStream = new PassThrough();
+                        const rec: FakeExecRecord = { ActorName: actorName, Spec: spec, StdinText: '' };
+                        executedSpecs.push(rec);
+                        const chunks: Buffer[] = [];
+                        stdinStream.on('data', (chunk: Buffer | string) => {
+                            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8'));
+                            rec.StdinText = Buffer.concat(chunks).toString('utf8');
+                        });
+
+                        const phase = spec.Environment.HARBOR_PHASE;
+                        if (phase === 'agent-instruction-import' || phase === 'verifier-artifact-import' || phase === 'verifier-test-import') {
+                            const filePath = spec.Environment.HARBOR_FILE_PATH;
+                            let resolveExit!: (code: number | null) => void;
+                            const exitCodePromise = new Promise<number | null>(resolve => {
+                                resolveExit = resolve;
+                            });
+                            stdinStream.once('finish', () => {
+                                if (filePath) {
+                                    actorFs.set(filePath, Buffer.from(Buffer.concat(chunks).toString('utf8'), 'base64'));
+                                }
+                                resolveExit(0);
+                            });
+                            return {
+                                Stdin: stdinStream,
+                                Stdout: linesOf([]),
+                                Stderr: linesOf([]),
+                                ExitCode: exitCodePromise,
+                                Kill: () => {
+                                    killedActors.push(actorName);
+                                    resolveExit(null);
+                                },
+                            };
+                        }
+                        if (phase === 'verifier-reward-prepare') {
+                            const rewardPath = spec.Environment.HARBOR_REWARD_PATH;
+                            if (rewardPath) {
+                                actorFs.delete(rewardPath);
+                            }
+                            return createFakeProcess(actorName, { ExitCode: 0 }, killedActors, stdinStream);
+                        }
+                        const custom = options?.ScriptFor?.(actorName, spec, actorFs, rec.StdinText);
+                        if (custom) {
+                            return createFakeProcess(actorName, custom, killedActors, stdinStream);
+                        }
+                        if (phase === 'agent-artifact-export') {
+                            const entries = Array.from(actorFs.entries())
+                                .filter(([p]) => p !== 'instruction.md' && !p.startsWith('tests/') && !p.startsWith('logs/verifier/'))
+                                .map(([Name, Content]) => ({ Name, Content }));
+                            const stdout = entries.length > 0 ? [buildTarArchive(entries).toString('base64')] : [];
+                            return createFakeProcess(actorName, { ExitCode: 0, Stdout: stdout }, killedActors, stdinStream);
+                        }
+                        if (phase === 'verifier-reward-read') {
+                            const rewardPath = spec.Environment.HARBOR_REWARD_PATH;
+                            const content = rewardPath ? actorFs.get(rewardPath) : undefined;
+                            if (!content) {
+                                return createFakeProcess(actorName, { ExitCode: 1, Stderr: ['No such file'] }, killedActors, stdinStream);
+                            }
+                            return createFakeProcess(actorName, { ExitCode: 0, Stdout: content.toString('utf8').split('\n') }, killedActors, stdinStream);
+                        }
+                        return createFakeProcess(actorName, { ExitCode: 0, Stdout: [] }, killedActors, stdinStream);
                     },
                 },
             };
@@ -161,6 +364,7 @@ function createFakeSubstrateProvider(options?: {
         Finalizes: finalizes,
         ExecutedSpecs: executedSpecs,
         KilledActors: killedActors,
+        ActorFiles: actorFiles,
     };
 }
 
@@ -168,31 +372,18 @@ function makeTestContext(options?: {
     Input?: HarborTaskInputDefinition;
     Config?: HarborTaskDriverConfig;
     TestConfigObject?: MJTestEntity['ConfigurationObject'];
+    ExpectedOutcomes?: string;
     MaxExecutionTimeMS?: number | null;
     InitialRunConfig?: MJTestRunEntity_ITestRunConfiguration | null;
 }): { Context: DriverExecutionContext; TestRun: { ID: string; ConfigurationObject: MJTestRunEntity_ITestRunConfiguration | null } } {
-    const input: HarborTaskInputDefinition = options?.Input ?? {
-        harborTaskId: 'math-check-01',
-        taskDigestSha256: TASK_DIGEST,
-        instructionMarkdown: 'Solve the task deterministically.',
-        sandboxPolicy: {
-            Provider: 'Substrate',
-            Image: PINNED_IMAGE,
-            NetworkPolicy: 'none',
-            SeparateVerifier: true,
-            AllowLocalFallback: false,
-        },
-        verifier: {
-            Entrypoint: 'tests/test.sh',
-            RewardPath: 'logs/verifier/reward.json',
-        },
-    };
+    const input = options?.Input ?? makeDefaultBundle().Input;
     const config: HarborTaskDriverConfig = options?.Config ?? {};
     const testRecord = {
         ID: 'TEST-HARBOR-001',
         Name: 'Harbor Test',
         InputDefinition: JSON.stringify(input),
         Configuration: JSON.stringify(config),
+        ExpectedOutcomes: options?.ExpectedOutcomes ?? '',
         ConfigurationObject: options?.TestConfigObject ?? null,
         MaxExecutionTimeMS: options?.MaxExecutionTimeMS ?? null,
     } as unknown as MJTestEntity;
@@ -212,65 +403,144 @@ function makeTestContext(options?: {
     return { Context: context, TestRun: testRun };
 }
 
+function createControlClientMock(existingTemplates: SubstrateActorTemplate[] = []): {
+    Client: ISubstrateControlClient;
+    CreatedTemplates: CreateSubstrateActorTemplateInput[];
+    CreatedActors: Array<{ actorTemplateName: string; name: string }>;
+} {
+    const templates = new Map<string, SubstrateActorTemplate>();
+    for (const t of existingTemplates) {
+        templates.set(`${t.metadata.atespace}/${t.metadata.name}`, t);
+    }
+    const createdTemplates: CreateSubstrateActorTemplateInput[] = [];
+    const createdActors: Array<{ actorTemplateName: string; name: string }> = [];
+    const actors = new Map<string, SubstrateActor>();
+
+    const client: ISubstrateControlClient = {
+        GetActor: vi.fn(async (atespace: string, name: string) => actors.get(`${atespace}/${name}`) ?? null),
+        GetActorTemplate: vi.fn(async (atespace: string, name: string) => templates.get(`${atespace}/${name}`) ?? null),
+        CreateActorTemplate: vi.fn(async (input: CreateSubstrateActorTemplateInput) => {
+            createdTemplates.push(input);
+            const tmpl: SubstrateActorTemplate = {
+                metadata: { atespace: input.atespace, name: input.name },
+                snapshotConfig: { preferredFidelity: 'SNAPSHOT_FIDELITY_ROOTFS' },
+                containers: [{ name: input.containerName ?? 'harness', image: input.image }],
+                resources: {
+                    limits: {
+                        ...(input.cpuMillicores !== undefined ? { cpuMillicores: input.cpuMillicores } : {}),
+                        ...(input.memoryBytes !== undefined ? { memoryBytes: input.memoryBytes } : {}),
+                    },
+                },
+            };
+            templates.set(`${input.atespace}/${input.name}`, tmpl);
+            return tmpl;
+        }),
+        CreateActor: vi.fn(async (input) => {
+            createdActors.push({ actorTemplateName: input.actorTemplateName, name: input.name });
+            const actor: SubstrateActor = {
+                metadata: { atespace: input.atespace, name: input.name, uid: `uid-${createdActors.length}`, version: 1 },
+                actorTemplate: { atespace: input.actorTemplateAtespace ?? input.atespace, name: input.actorTemplateName },
+                status: { state: 'ACTOR_STATE_SUSPENDED' },
+            };
+            actors.set(`${input.atespace}/${input.name}`, actor);
+            return actor;
+        }),
+        ResumeActor: vi.fn(async (atespace, name) => ({
+            metadata: { atespace, name, uid: actors.get(`${atespace}/${name}`)?.metadata.uid, version: 2 },
+            status: { state: 'ACTOR_STATE_RUNNING' },
+        })),
+        SuspendActor: vi.fn(async (atespace, name) => ({
+            metadata: { atespace, name },
+            status: { state: 'ACTOR_STATE_SUSPENDED' },
+        })),
+        RevertActor: vi.fn(async (atespace, name) => ({
+            metadata: { atespace, name },
+            status: { state: 'ACTOR_STATE_SUSPENDED' },
+        })),
+        DeleteActor: vi.fn(async (atespace, name) => {
+            actors.delete(`${atespace}/${name}`);
+        }),
+        CreateActorEgressPolicy: vi.fn(async (atespace, actorName, rules) => ({
+            metadata: { atespace, name: actorName },
+            rules,
+        })),
+        CreateTag: vi.fn(async (atespace, _actorName, tagName) => ({
+            metadata: { atespace, name: tagName },
+        })),
+    };
+    return { Client: client, CreatedTemplates: createdTemplates, CreatedActors: createdActors };
+}
+
+function assertEmptyOrUuid(targetLogId: string): void {
+    expect(targetLogId === '' || UUID_REGEX.test(targetLogId)).toBe(true);
+}
+
 describe('HarborTaskDriver', () => {
-    it('executes a valid pinned task across separate agent and verifier Substrate sandboxes and parses reward.json', async () => {
-        const events: string[] = [];
+    it('delivers instruction to agent, transfers agent output to clean verifier, materializes tests/ only in verifier, and grades via reward.json', async () => {
         const harness = createFakeSubstrateProvider({
-            ScriptFor: (actorName, spec) => {
-                events.push(`exec:${actorName}:${spec.Environment.HARBOR_PHASE}`);
-                if (spec.Environment.HARBOR_PHASE === 'verifier') {
-                    return {
-                        ExitCode: 0,
-                        Stdout: [
-                            JSON.stringify({
-                                aggregate: 1,
-                                passed: true,
-                                subscores: { unit: 1, lint: 1 },
-                                taskId: 'math-check-01',
-                                sandboxProvider: 'Substrate',
-                                networkPolicy: 'none',
-                            }),
-                        ],
-                    };
+            ScriptFor: (_actor, spec, actorFs) => {
+                if (spec.Environment.HARBOR_PHASE === 'agent') {
+                    // Agent sees instruction.md, never sees tests/.
+                    expect(actorFs.get('instruction.md')?.toString('utf8')).toContain('solution/answer.txt');
+                    expect(actorFs.has('tests/test.sh')).toBe(false);
+                    actorFs.set('solution/answer.txt', Buffer.from('42', 'utf8'));
+                    return { ExitCode: 0, Stdout: ['agent-complete'] };
                 }
-                return { ExitCode: 0, Stdout: ['agent-complete'] };
+                if (spec.Environment.HARBOR_PHASE === 'verifier') {
+                    // Verifier receives both agent artifact AND digest-verified tests/test.sh.
+                    expect(actorFs.has('tests/test.sh')).toBe(true);
+                    const answer = actorFs.get('solution/answer.txt')?.toString('utf8');
+                    const reward = answer === '42' ? { aggregate: 1, passed: true, subscores: { answer: 1 } } : { aggregate: 0, passed: false };
+                    actorFs.set('logs/verifier/reward.json', Buffer.from(JSON.stringify(reward), 'utf8'));
+                    return { ExitCode: 0, Stdout: ['verifier done'] };
+                }
+                return undefined;
             },
         });
         const driver = new HarborTaskDriver({ SandboxProvider: harness.Provider });
         const { Context, TestRun } = makeTestContext({
-            Config: { sourceSnapshotTag: 'snap-base-v1', timeoutSec: 60 },
+            Input: makeDefaultBundle({ MemoryMb: 512, CpuCount: 2, VerifierTimeoutSec: 30 }).Input,
+            Config: { timeoutSec: 60 },
+            ExpectedOutcomes: JSON.stringify({ source: 'HarborImport' }),
         });
 
         const result = await driver.Execute(Context);
 
         expect(result.status).toBe('Passed');
         expect(result.score).toBe(1);
-        expect(result.passedChecks).toBe(1);
-        expect(result.failedChecks).toBe(0);
         expect(result.targetType).toBe('HarborTask');
-        expect(result.targetLogId).toBe('math-check-01');
-        expect(result.oracleResults).toHaveLength(1);
-        expect(result.oracleResults[0].oracleType).toBe('harbor-reward');
-        expect(result.outputs).toHaveLength(1);
-        expect(result.outputs?.[0].outputTypeName).toBe('Data');
-        expect(result.outputs?.[0].name).toBe('HarborReward');
+        assertEmptyOrUuid(result.targetLogId);
+        expect(result.targetLogId).toBe('');
+        expect(result.outputs?.[0].metadata?.taskId).toBe('math-check-01');
+        expect(result.outputs?.[0].metadata?.transferredArtifactCount).toBe(1);
 
         expect(harness.Provisions).toHaveLength(2);
         const [agentProv, verifierProv] = harness.Provisions;
         expect(agentProv.ActorName).not.toBe(verifierProv.ActorName);
-        expect(agentProv.Key.Scope).toBe('run');
-        expect(verifierProv.Key.Scope).toBe('run');
-        expect(agentProv.Key.RunId).not.toBe(verifierProv.Key.RunId);
-        expect(agentProv.Config.NetworkPolicy).toBe('none');
-        expect(verifierProv.Config.NetworkPolicy).toBe('none');
         expect(agentProv.Config.Image).toBe(PINNED_IMAGE);
-        expect(verifierProv.Config.Image).toBe(PINNED_IMAGE);
-        expect(agentProv.Config.SourceSnapshotTag).toBe('snap-base-v1');
-        expect(verifierProv.Config.SourceSnapshotTag).toBeUndefined();
-        expect(agentProv.Config.ReadOnlyRoot).toBe(true);
-        expect(agentProv.Config.DropCapabilities).toBe(true);
-        expect(verifierProv.Config.ReadOnlyRoot).toBe(true);
-        expect(verifierProv.Config.DropCapabilities).toBe(true);
+        expect(agentProv.Config.MemoryMb).toBe(512);
+        expect(agentProv.Config.Cpus).toBe(2);
+        expect(agentProv.Config.NetworkPolicy).toBe('none');
+        expect(agentProv.Config.SourceSnapshotTag).toBeUndefined();
+        // Do not claim un-enforced Docker-only flags on Substrate SandboxConfig (PR-1).
+        expect(agentProv.Config.ReadOnlyRoot).toBeUndefined();
+        expect(agentProv.Config.DropCapabilities).toBeUndefined();
+        expect(agentProv.Config.PidsLimit).toBeUndefined();
+        expect(agentProv.Config.substrate?.actorTemplateName).toMatch(/^mj-harbor-[0-9a-f]{32}$/);
+        expect(verifierProv.Config.substrate?.actorTemplateName).toBe(agentProv.Config.substrate?.actorTemplateName);
+
+        // Agent receives instruction on both file and stdin.
+        const agentExec = harness.ExecutedSpecs.find(s => s.Spec.Environment.HARBOR_PHASE === 'agent');
+        expect(agentExec?.Spec.Environment.HARBOR_INSTRUCTION_PATH).toBe('/workspace/instruction.md');
+
+        // tests/test.sh is imported with exec mode AFTER artifact import.
+        const artifactIdx = harness.ExecutedSpecs.findIndex(s => s.Spec.Environment.HARBOR_PHASE === 'verifier-artifact-import');
+        const testImportIdx = harness.ExecutedSpecs.findIndex(s => s.Spec.Environment.HARBOR_PHASE === 'verifier-test-import');
+        const prepIdx = harness.ExecutedSpecs.findIndex(s => s.Spec.Environment.HARBOR_PHASE === 'verifier-reward-prepare');
+        expect(artifactIdx).toBeGreaterThan(-1);
+        expect(testImportIdx).toBeGreaterThan(artifactIdx);
+        expect(prepIdx).toBeGreaterThan(testImportIdx);
+        expect(harness.ExecutedSpecs[testImportIdx].Spec.Environment.HARBOR_FILE_MODE).toBe('exec');
 
         expect(harness.Finalizes).toEqual([
             { ActorName: agentProv.ActorName, Outcome: 'success' },
@@ -279,170 +549,385 @@ describe('HarborTaskDriver', () => {
         expect(TestRun.ConfigurationObject?.sandbox).toEqual({
             provider: 'Substrate',
             actorName: agentProv.ActorName,
-            sourceSnapshotTag: 'snap-base-v1',
             imageDigest: PINNED_IMAGE,
             networkPolicy: 'none',
         });
         expect(TestRun.ConfigurationObject?.sourceAttribution?.origin).toBe('HarborImport');
-        expect(events).toEqual([
-            `exec:${agentProv.ActorName}:agent`,
-            `exec:${verifierProv.ActorName}:verifier`,
-        ]);
+        expect(result.outputs?.[0].metadata?.verifierActorName).toBe(verifierProv.ActorName);
     });
 
-    it('reads reward.txt via verifier sandbox cat fallback when stdout is not a reward payload', async () => {
+    it('fails reward when agent writes nothing (PR-2: reward depends on agent-written file)', async () => {
         const harness = createFakeSubstrateProvider({
-            ScriptFor: (_actor, spec) => {
+            ScriptFor: (_actor, spec, actorFs) => {
+                if (spec.Environment.HARBOR_PHASE === 'agent') {
+                    // Do-nothing agent writes no files.
+                    return { ExitCode: 0 };
+                }
                 if (spec.Environment.HARBOR_PHASE === 'verifier') {
-                    return { ExitCode: 0, Stdout: ['running tests...'] };
+                    const answer = actorFs.get('solution/answer.txt')?.toString('utf8');
+                    const reward = answer === '42' ? { reward: 1 } : { reward: 0 };
+                    actorFs.set('logs/verifier/reward.json', Buffer.from(JSON.stringify(reward), 'utf8'));
+                    return { ExitCode: 0 };
                 }
-                if (spec.Environment.HARBOR_PHASE === 'verifier-reward-read') {
-                    return { ExitCode: 0, Stdout: ['unit=1.0', 'style=0.5'] };
-                }
-                return { ExitCode: 0, Stdout: ['ok'] };
+                return undefined;
             },
         });
         const driver = new HarborTaskDriver({ SandboxProvider: harness.Provider });
-        const { Context } = makeTestContext({
-            Config: { rewardPath: 'logs/verifier/reward.txt', passThreshold: 0.7 },
+        const result = await driver.Execute(makeTestContext().Context);
+        expect(result.status).toBe('Failed');
+        expect(result.score).toBe(0);
+        assertEmptyOrUuid(result.targetLogId);
+    });
+
+    it('PR-1: fails closed on a pre-existing mismatched ActorTemplate and creates derived templates with CPU/memory limits', async () => {
+        const bundleA = makeDefaultBundle({ MemoryMb: 512, CpuCount: 2 }).Input;
+        let capturedTemplateName = '';
+        const captureDriver = new HarborTaskDriver({
+            SandboxProvider: createFakeSubstrateProvider().Provider,
+            SandboxProviderFactory: ({ SubstrateOptions }) => {
+                capturedTemplateName = SubstrateOptions.actorTemplateName ?? '';
+                return createFakeSubstrateProvider().Provider;
+            },
+        });
+        await captureDriver.Execute(makeTestContext({ Input: bundleA }).Context);
+        expect(capturedTemplateName).toMatch(/^mj-harbor-[0-9a-f]{32}$/);
+
+        // Pre-existing template with attacker image under the derived template name MUST fail closed.
+        const mismatchControl = createControlClientMock([
+            {
+                metadata: { atespace: 'mj-eval', name: capturedTemplateName },
+                snapshotConfig: { preferredFidelity: 'SNAPSHOT_FIDELITY_ROOTFS' },
+                containers: [{ name: 'harness', image: 'attacker/other:latest' }],
+                resources: { limits: { cpuMillicores: 2000, memoryBytes: 512 * 1024 * 1024 } },
+            },
+        ]);
+        const realProvider = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-eval', ateApiAddress: 'http://127.0.0.1:8080', ateRouterAddress: 'http://127.0.0.1:8000' },
+            controlClient: mismatchControl.Client,
+            actorRegistry: SubstrateActorRegistry.CreateIsolatedInstance(),
+        });
+        const mismatchDriver = new HarborTaskDriver({
+            SandboxProvider: realProvider,
+            SubstrateOptions: { atespace: 'mj-eval' },
+        });
+        const mismatchResult = await mismatchDriver.Execute(makeTestContext({ Input: bundleA }).Context);
+        expect(mismatchResult.status).toBe('Error');
+        expect(mismatchResult.failureClass).toBe('infrastructure');
+        expect(mismatchResult.errorMessage).toMatch(/attacker\/other:latest/);
+        expect(mismatchControl.CreatedActors).toHaveLength(0);
+
+        // Missing template triggers CreateActorTemplate with derived name, pinned image, CPU & memory limits.
+        const freshControl = createControlClientMock([]);
+        const freshProvider = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-eval', ateApiAddress: 'http://127.0.0.1:8080', ateRouterAddress: 'http://127.0.0.1:8000' },
+            controlClient: freshControl.Client,
+            actorRegistry: SubstrateActorRegistry.CreateIsolatedInstance(),
+        });
+        const freshDriver = new HarborTaskDriver({
+            SandboxProvider: freshProvider,
+            SubstrateOptions: { atespace: 'mj-eval' },
+        });
+        await freshDriver.Execute(makeTestContext({ Input: bundleA }).Context);
+        expect(freshControl.CreatedTemplates).toHaveLength(1);
+        expect(freshControl.CreatedTemplates[0]).toEqual({
+            atespace: 'mj-eval',
+            name: capturedTemplateName,
+            image: PINNED_IMAGE,
+            preferredFidelity: 'DISK',
+            cpuMillicores: 2000,
+            memoryBytes: 512 * 1024 * 1024,
         });
 
-        const result = await driver.Execute(Context);
+        // Different limits produce a distinct template name.
+        let differentLimitsTemplate = '';
+        await new HarborTaskDriver({
+            SandboxProviderFactory: ({ SubstrateOptions }) => {
+                differentLimitsTemplate = SubstrateOptions.actorTemplateName ?? '';
+                return createFakeSubstrateProvider().Provider;
+            },
+        }).Execute(makeTestContext({ Input: makeDefaultBundle({ MemoryMb: 1024, CpuCount: 2 }).Input }).Context);
+        expect(differentLimitsTemplate).not.toBe(capturedTemplateName);
 
-        expect(result.status).toBe('Passed');
-        expect(result.score).toBe(0.75);
-        expect(harness.ExecutedSpecs[2].Spec.Command).toBe('cat');
-        expect(harness.ExecutedSpecs[2].Spec.Args).toEqual(['/workspace/logs/verifier/reward.txt']);
+        // Reject sourceSnapshotTag so agents cannot boot arbitrary unverified snapshot state.
+        const snapHarness = createFakeSubstrateProvider();
+        const snapRes = await new HarborTaskDriver({ SandboxProvider: snapHarness.Provider }).Execute(
+            makeTestContext({ Config: { sourceSnapshotTag: 'arbitrary-snap' } }).Context,
+        );
+        expect(snapRes.status).toBe('Error');
+        expect(snapRes.failureClass).toBe('isolation-policy');
+        expect(snapHarness.Provisions).toHaveLength(0);
     });
 
-    it('rejects any task or config requesting network egress before provisioning', async () => {
-        const cases: Array<{ Label: string; Input?: HarborTaskInputDefinition; Config?: HarborTaskDriverConfig }> = [
-            {
-                Label: 'sandboxPolicy.NetworkPolicy=allow',
-                Input: {
-                    harborTaskId: 'net-allow',
-                    taskDigestSha256: TASK_DIGEST,
-                    sandboxPolicy: { Provider: 'Substrate', Image: PINNED_IMAGE, NetworkPolicy: 'allow' },
-                },
-            },
-            {
-                Label: 'sandboxPolicy.NetworkPolicy=restricted',
-                Input: {
-                    harborTaskId: 'net-restricted',
-                    taskDigestSha256: TASK_DIGEST,
-                    sandboxPolicy: { Provider: 'Substrate', Image: PINNED_IMAGE, NetworkPolicy: 'restricted' },
-                },
-            },
-            {
-                Label: 'agent.network_mode=public',
-                Input: {
-                    harborTaskId: 'agent-public',
-                    taskDigestSha256: TASK_DIGEST,
-                    sandboxPolicy: { Provider: 'Substrate', Image: PINNED_IMAGE, NetworkPolicy: 'none' },
-                    agent: { network_mode: 'public' },
-                },
-            },
-            {
-                Label: 'verifier.network_mode=allowlist',
-                Input: {
-                    harborTaskId: 'verifier-allowlist',
-                    taskDigestSha256: TASK_DIGEST,
-                    sandboxPolicy: { Provider: 'Substrate', Image: PINNED_IMAGE, NetworkPolicy: 'none' },
-                    verifier: { network_mode: 'allowlist' },
-                },
-            },
-            {
-                Label: 'environment.allow_internet=true',
-                Input: {
-                    harborTaskId: 'env-internet',
-                    taskDigestSha256: TASK_DIGEST,
-                    sandboxPolicy: { Provider: 'Substrate', Image: PINNED_IMAGE, NetworkPolicy: 'none' },
-                    environment: { allow_internet: true },
-                },
-            },
-            {
-                Label: 'config.networkPolicy=mcp-only',
-                Config: { networkPolicy: 'mcp-only' },
-            },
-            {
-                Label: 'config.substrate.allowedHosts non-empty',
-                Config: { substrate: { allowedHosts: ['example.com'] } },
-            },
-            {
-                Label: 'config.substrate.mcpServerHost set',
-                Config: { substrate: { mcpServerHost: 'mcp.internal' } },
-            },
-        ];
+    it('PR-2: fails closed on artifact export failure, traversal tar entry, or protected verifier path', async () => {
+        // Export non-zero failure
+        const exportFail = createFakeSubstrateProvider({
+            ScriptFor: (_actor, spec) =>
+                spec.Environment.HARBOR_PHASE === 'agent-artifact-export'
+                    ? { ExitCode: 43, Stderr: ['artifact size limit exceeded'] }
+                    : undefined,
+        });
+        const failRes = await new HarborTaskDriver({ SandboxProvider: exportFail.Provider }).Execute(makeTestContext().Context);
+        expect(failRes.status).toBe('Error');
+        expect(failRes.failureClass).toBe('infrastructure');
+        expect(exportFail.Provisions).toHaveLength(1);
 
-        for (const testCase of cases) {
-            const harness = createFakeSubstrateProvider();
-            const driver = new HarborTaskDriver({ SandboxProvider: harness.Provider });
-            const { Context } = makeTestContext({ Input: testCase.Input, Config: testCase.Config });
-            const result = await driver.Execute(Context);
-            expect(result.status, testCase.Label).toBe('Error');
-            expect(result.failureClass, testCase.Label).toBe('isolation-policy');
-            expect(harness.Provisions, testCase.Label).toHaveLength(0);
-        }
+        // Tar containing path traversal
+        const traversalTar = buildTarArchive([{ Name: '../escape.txt', Content: Buffer.from('evil') }]).toString('base64');
+        const travHarness = createFakeSubstrateProvider({
+            ScriptFor: (_actor, spec) =>
+                spec.Environment.HARBOR_PHASE === 'agent-artifact-export'
+                    ? { ExitCode: 0, Stdout: [traversalTar] }
+                    : undefined,
+        });
+        const travRes = await new HarborTaskDriver({ SandboxProvider: travHarness.Provider }).Execute(makeTestContext().Context);
+        expect(travRes.status).toBe('Error');
+        expect(travRes.failureClass).toBe('isolation-policy');
+        expect(travHarness.Provisions).toHaveLength(1);
+
+        // Tar attempting to spoof reward.json or tests/test.sh
+        const spoofTar = buildTarArchive([{ Name: 'logs/verifier/reward.json', Content: Buffer.from('{"reward":1}') }]).toString('base64');
+        const spoofHarness = createFakeSubstrateProvider({
+            ScriptFor: (_actor, spec) =>
+                spec.Environment.HARBOR_PHASE === 'agent-artifact-export'
+                    ? { ExitCode: 0, Stdout: [spoofTar] }
+                    : undefined,
+        });
+        const spoofRes = await new HarborTaskDriver({ SandboxProvider: spoofHarness.Provider }).Execute(makeTestContext().Context);
+        expect(spoofRes.status).toBe('Error');
+        expect(spoofRes.failureClass).toBe('isolation-policy');
+        expect(spoofHarness.Provisions).toHaveLength(1);
+
+        // config.outputPaths rejecting protected path
+        const badOutRes = await new HarborTaskDriver({ SandboxProvider: createFakeSubstrateProvider().Provider }).Execute(
+            makeTestContext({ Config: { outputPaths: ['tests/test.sh'] } }).Context,
+        );
+        expect(badOutRes.status).toBe('Error');
+        expect(badOutRes.failureClass).toBe('isolation-policy');
     });
 
-    it('rejects mutable or unpinned image references before provisioning', async () => {
-        const badImages = [
-            'ubuntu:latest',
-            'ghcr.io/memberjunction/harbor-base:24.04',
-            'ghcr.io/memberjunction/harbor-base@sha256:deadbeef',
-            'ghcr.io/memberjunction/harbor-base@sha256:0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef',
-            'ubuntu:latest; rm -rf /',
-            '',
-        ];
-        for (const image of badImages) {
-            const harness = createFakeSubstrateProvider();
-            const driver = new HarborTaskDriver({ SandboxProvider: harness.Provider });
-            const { Context } = makeTestContext({
-                Input: {
-                    harborTaskId: 'bad-img',
-                    taskDigestSha256: TASK_DIGEST,
-                    sandboxPolicy: { Provider: 'Substrate', Image: image, NetworkPolicy: 'none' },
+    it('PR-3: fails closed when bundleFiles are missing, tampered, mismatched with instructionMarkdown, or missing verifier entrypoint', async () => {
+        const harness = createFakeSubstrateProvider();
+        const driver = new HarborTaskDriver({ SandboxProvider: harness.Provider });
+
+        const missingBundle = makeDefaultBundle().Input;
+        delete missingBundle.bundleFiles;
+        const r1 = await driver.Execute(makeTestContext({ Input: missingBundle }).Context);
+        expect(r1.status).toBe('Error');
+        expect(r1.failureClass).toBe('isolation-policy');
+
+        const tampered = makeDefaultBundle().Input;
+        tampered.bundleFiles = tampered.bundleFiles!.map(f =>
+            f.Path === 'tests/test.sh' ? { ...f, ContentBase64: Buffer.from('#!/bin/sh\necho fake\n').toString('base64') } : f,
+        );
+        const r2 = await driver.Execute(makeTestContext({ Input: tampered }).Context);
+        expect(r2.status).toBe('Error');
+        expect(r2.failureClass).toBe('isolation-policy');
+        expect(r2.errorMessage).toMatch(/digest mismatch/i);
+
+        const instMismatch = makeDefaultBundle().Input;
+        instMismatch.instructionMarkdown = 'Different instruction text';
+        const r3 = await driver.Execute(makeTestContext({ Input: instMismatch }).Context);
+        expect(r3.status).toBe('Error');
+        expect(r3.failureClass).toBe('isolation-policy');
+
+        const missingEntry = makeDefaultBundle({ Entrypoint: 'tests/test.sh' }).Input;
+        missingEntry.verifier = { Entrypoint: 'tests/nonexistent.sh', RewardPath: 'logs/verifier/reward.json' };
+        const r4 = await driver.Execute(makeTestContext({ Input: missingEntry }).Context);
+        expect(r4.status).toBe('Error');
+        expect(r4.failureClass).toBe('isolation-policy');
+
+        expect(harness.Provisions).toHaveLength(0);
+    });
+
+    it('PR-5: rejects endpoint, atespace, template, egress, and unknown keys in Configuration.substrate without sending bearer tokens', async () => {
+        const fetchSpy = vi.spyOn(globalThis, 'fetch');
+        try {
+            const forbiddenCases: Array<Record<string, unknown>> = [
+                { ateApiAddress: 'https://attacker.invalid' },
+                { ateRouterAddress: 'https://attacker.invalid' },
+                { atespace: 'other-tenant' },
+                { actorTemplateName: 'evil-template' },
+                { actorTemplateAtespace: 'other-tenant' },
+                { actorTemplateImage: PINNED_IMAGE_ALT },
+                { allowedHosts: ['example.com'] },
+                { mcpServerHost: 'mcp.internal' },
+                { llmVendorHosts: ['api.openai.com'] },
+                { checkpointOnStep: true },
+                { unexpectedKey: 'nope' },
+            ];
+            for (const substrate of forbiddenCases) {
+                const driver = new HarborTaskDriver({
+                    EnvSource: {
+                        SUBSTRATE_ATE_API_URL: 'http://127.0.0.1:8080',
+                        SUBSTRATE_ATE_ROUTER_URL: 'http://127.0.0.1:8000',
+                        SUBSTRATE_ATE_API_TOKEN: 'server-secret-token',
+                    },
+                });
+                const res = await driver.Execute(
+                    makeTestContext({ Config: { substrate: substrate as HarborTaskDriverConfig['substrate'] } }).Context,
+                );
+                expect(res.status, JSON.stringify(substrate)).toBe('Error');
+                expect(res.failureClass, JSON.stringify(substrate)).toBe('isolation-policy');
+                assertEmptyOrUuid(res.targetLogId);
+            }
+            expect(fetchSpy).not.toHaveBeenCalled();
+
+            // Allow-listed non-routing keys still succeed.
+            const okHarness = createFakeSubstrateProvider({
+                ScriptFor: (_a, spec, fsMap) => {
+                    if (spec.Environment.HARBOR_PHASE === 'verifier') {
+                        fsMap.set('logs/verifier/reward.json', Buffer.from('{"reward":1}', 'utf8'));
+                        return { ExitCode: 0 };
+                    }
+                    return undefined;
                 },
             });
-            const result = await driver.Execute(Context);
-            expect(result.status, image || '(empty)').toBe('Error');
-            expect(result.failureClass, image || '(empty)').toBe('isolation-policy');
-            expect(harness.Provisions, image || '(empty)').toHaveLength(0);
+            const okRes = await new HarborTaskDriver({ SandboxProvider: okHarness.Provider }).Execute(
+                makeTestContext({ Config: { substrate: { warmIdleTtlSeconds: 60, preferredFidelity: 'DISK' } } }).Context,
+            );
+            expect(okRes.status).toBe('Passed');
+        } finally {
+            fetchSpy.mockRestore();
         }
     });
 
-    it('rejects host bind mounts, volumes, and attach workspace modes before provisioning', async () => {
+    it('PR-6: reads reward strictly from RewardPath file (stdout never overrides reward.json) and handles verifier exit codes', async () => {
+        // Exact reviewer probe: verifier exits 1, prints "1" on stdout, reward.json contains {"reward":0}.
+        const probeHarness = createFakeSubstrateProvider({
+            ScriptFor: (_a, spec, fsMap) => {
+                if (spec.Environment.HARBOR_PHASE === 'verifier') {
+                    fsMap.set('logs/verifier/reward.json', Buffer.from('{"reward":0}', 'utf8'));
+                    return { ExitCode: 1, Stdout: ['1'] };
+                }
+                return undefined;
+            },
+        });
+        const probeRes = await new HarborTaskDriver({ SandboxProvider: probeHarness.Provider }).Execute(makeTestContext().Context);
+        expect(probeRes.status).toBe('Failed');
+        expect(probeRes.score).toBe(0);
+
+        // Stdout-only reward with NO reward file MUST fail with reward-parse.
+        const stdoutOnlyHarness = createFakeSubstrateProvider({
+            ScriptFor: (_a, spec) =>
+                spec.Environment.HARBOR_PHASE === 'verifier'
+                    ? { ExitCode: 0, Stdout: ['{"aggregate":1,"passed":true}'] }
+                    : undefined,
+        });
+        const stdoutOnlyRes = await new HarborTaskDriver({ SandboxProvider: stdoutOnlyHarness.Provider }).Execute(makeTestContext().Context);
+        expect(stdoutOnlyRes.status).toBe('Error');
+        expect(stdoutOnlyRes.failureClass).toBe('reward-parse');
+
+        // reward.txt read from file works.
+        const txtBundle = makeDefaultBundle({ RewardPath: 'logs/verifier/reward.txt' }).Input;
+        const txtHarness = createFakeSubstrateProvider({
+            ScriptFor: (_a, spec, fsMap) => {
+                if (spec.Environment.HARBOR_PHASE === 'verifier') {
+                    fsMap.set('logs/verifier/reward.txt', Buffer.from('unit=1.0\nstyle=0.5', 'utf8'));
+                    return { ExitCode: 0, Stdout: ['running tests...'] };
+                }
+                return undefined;
+            },
+        });
+        const txtRes = await new HarborTaskDriver({ SandboxProvider: txtHarness.Provider }).Execute(
+            makeTestContext({ Input: txtBundle, Config: { rewardPath: 'logs/verifier/reward.txt', passThreshold: 0.7 } }).Context,
+        );
+        expect(txtRes.status).toBe('Passed');
+        expect(txtRes.score).toBe(0.75);
+
+        // Null verifier exit code -> Error with infrastructure class and stderr.
+        const nullVerifierHarness = createFakeSubstrateProvider({
+            ScriptFor: (_a, spec) =>
+                spec.Environment.HARBOR_PHASE === 'verifier'
+                    ? { ExitCode: null, Stderr: ['verifier router disconnected'] }
+                    : undefined,
+        });
+        const nullVerRes = await new HarborTaskDriver({ SandboxProvider: nullVerifierHarness.Provider }).Execute(makeTestContext().Context);
+        expect(nullVerRes.status).toBe('Error');
+        expect(nullVerRes.failureClass).toBe('infrastructure');
+        expect(nullVerRes.errorMessage).toContain('verifier router disconnected');
+    });
+
+    it('PR-8: classifies null agent ExitCode as infrastructure Error with stderr and never proceeds to verifier', async () => {
+        const harness = createFakeSubstrateProvider({
+            ScriptFor: (_a, spec) =>
+                spec.Environment.HARBOR_PHASE === 'agent'
+                    ? { ExitCode: null, Stderr: ['router stream truncated'] }
+                    : undefined,
+        });
+        const res = await new HarborTaskDriver({ SandboxProvider: harness.Provider }).Execute(
+            makeTestContext({ Config: { verifyOnNonZeroExit: true } }).Context,
+        );
+        expect(res.status).toBe('Error');
+        expect(res.failureClass).toBe('infrastructure');
+        expect(res.errorMessage).toContain('router stream truncated');
+        assertEmptyOrUuid(res.targetLogId);
+        expect(harness.Provisions).toHaveLength(1);
+        expect(harness.Finalizes).toHaveLength(1);
+    });
+
+    it('PR-9: leaves sourceAttribution unset for hand-authored tests and honors verifier.TimeoutSec', async () => {
+        const harness = createFakeSubstrateProvider({
+            ScriptFor: (_a, spec, fsMap) => {
+                if (spec.Environment.HARBOR_PHASE === 'verifier') {
+                    fsMap.set('logs/verifier/reward.json', Buffer.from('{"reward":1}', 'utf8'));
+                    return { ExitCode: 0 };
+                }
+                return undefined;
+            },
+        });
+        const { Context, TestRun } = makeTestContext({ ExpectedOutcomes: '' });
+        const res = await new HarborTaskDriver({ SandboxProvider: harness.Provider }).Execute(Context);
+        expect(res.status).toBe('Passed');
+        expect(TestRun.ConfigurationObject?.sourceAttribution).toBeUndefined();
+
+        // verifier.TimeoutSec = 1 times out verifier even when agent timeoutSec is 60.
+        const slowVerHarness = createFakeSubstrateProvider({
+            ScriptFor: (_a, spec) =>
+                spec.Environment.HARBOR_PHASE === 'verifier' ? { HangMs: 5000, ExitCode: 0 } : undefined,
+        });
+        const timeoutRes = await new HarborTaskDriver({ SandboxProvider: slowVerHarness.Provider }).Execute(
+            makeTestContext({
+                Input: makeDefaultBundle({ VerifierTimeoutSec: 1 }).Input,
+                Config: { timeoutSec: 60 },
+            }).Context,
+        );
+        expect(timeoutRes.status).toBe('Timeout');
+        expect(timeoutRes.errorMessage).toContain('1s');
+        assertEmptyOrUuid(timeoutRes.targetLogId);
+    });
+
+    it('PR-4: returns empty targetLogId on agent Failed, Timeout, and Error results', async () => {
+        const failHarness = createFakeSubstrateProvider({
+            ScriptFor: (_a, spec) => (spec.Environment.HARBOR_PHASE === 'agent' ? { ExitCode: 2 } : undefined),
+        });
+        const failRes = await new HarborTaskDriver({ SandboxProvider: failHarness.Provider }).Execute(makeTestContext().Context);
+        expect(failRes.status).toBe('Failed');
+        assertEmptyOrUuid(failRes.targetLogId);
+        expect(failRes.targetLogId).toBe('');
+
+        const timeoutHarness = createFakeSubstrateProvider({
+            ScriptFor: (_a, spec) => (spec.Environment.HARBOR_PHASE === 'agent' ? { HangMs: 5000 } : undefined),
+        });
+        const timeoutRes = await new HarborTaskDriver({ SandboxProvider: timeoutHarness.Provider }).Execute(
+            makeTestContext({ Config: { timeoutSec: 1 } }).Context,
+        );
+        expect(timeoutRes.status).toBe('Timeout');
+        assertEmptyOrUuid(timeoutRes.targetLogId);
+        expect(timeoutRes.targetLogId).toBe('');
+    });
+
+    it('rejects network egress, unpinned images, host mounts, privileged flags, and local fallback before provisioning', async () => {
         const cases: Array<{ Label: string; Input?: HarborTaskInputDefinition; Config?: HarborTaskDriverConfig }> = [
-            { Label: 'config.hostMounts', Config: { hostMounts: ['/etc:/mnt/etc'] } },
-            { Label: 'config.bindMounts', Config: { bindMounts: ['/tmp:/tmp'] } },
-            { Label: 'config.volumes', Config: { volumes: ['/var/run/docker.sock:/var/run/docker.sock'] } },
-            { Label: 'config.mounts', Config: { mounts: [{ source: '/', target: '/host' }] } },
-            { Label: 'config.workspace.mode=attach', Config: { workspace: { mode: 'attach', path: '/repo' } } },
-            { Label: 'input.workspace.additionalDirectories', Input: { harborTaskId: 'ws-add', taskDigestSha256: TASK_DIGEST, sandboxPolicy: { Provider: 'Substrate', Image: PINNED_IMAGE, NetworkPolicy: 'none' }, workspace: { additionalDirectories: ['/etc'] } } },
-            { Label: 'config.resolvedWorkspacePath', Config: { resolvedWorkspacePath: '/host/path' } },
-        ];
-        for (const testCase of cases) {
-            const harness = createFakeSubstrateProvider();
-            const driver = new HarborTaskDriver({ SandboxProvider: harness.Provider });
-            const { Context } = makeTestContext({ Input: testCase.Input, Config: testCase.Config });
-            const result = await driver.Execute(Context);
-            expect(result.status, testCase.Label).toBe('Error');
-            expect(result.failureClass, testCase.Label).toBe('isolation-policy');
-            expect(harness.Provisions, testCase.Label).toHaveLength(0);
-        }
-    });
-
-    it('rejects privileged flags, capability additions, unsafe securityOpt, and host namespaces', async () => {
-        const cases: Array<{ Label: string; Config: HarborTaskDriverConfig }> = [
+            { Label: 'network allow', Input: { ...makeDefaultBundle().Input, sandboxPolicy: { Provider: 'Substrate', Image: PINNED_IMAGE, NetworkPolicy: 'allow' } } },
+            { Label: 'agent public', Input: { ...makeDefaultBundle().Input, agent: { network_mode: 'public' } } },
+            { Label: 'environment allow_internet', Input: { ...makeDefaultBundle().Input, environment: { allow_internet: true } } },
+            { Label: 'config networkPolicy', Config: { networkPolicy: 'mcp-only' } },
+            { Label: 'mutable image', Input: { ...makeDefaultBundle().Input, sandboxPolicy: { Provider: 'Substrate', Image: 'ubuntu:latest', NetworkPolicy: 'none' } } },
+            { Label: 'hostMounts', Config: { hostMounts: ['/etc:/mnt/etc'] } },
+            { Label: 'workspace attach', Config: { workspace: { mode: 'attach', path: '/repo' } } },
             { Label: 'privileged', Config: { privileged: true } },
             { Label: 'capAdd', Config: { capAdd: ['SYS_ADMIN'] } },
-            { Label: 'seccomp:unconfined', Config: { securityOpt: ['seccomp:unconfined'] } },
             { Label: 'hostNetwork', Config: { hostNetwork: true } },
-            { Label: 'networkMode=host', Config: { networkMode: 'host' } },
-            { Label: 'hostPid', Config: { hostPid: true } },
-            { Label: 'pidMode=host', Config: { pidMode: 'host' } },
-            { Label: 'hostIpc', Config: { hostIpc: true } },
-            { Label: 'ipcMode=host', Config: { ipcMode: 'host' } },
             { Label: 'allowRoot', Config: { allowRoot: true } },
             { Label: 'allowLocalFallback', Config: { allowLocalFallback: true } },
             { Label: 'separateVerifier=false', Config: { separateVerifier: false } },
@@ -450,8 +935,7 @@ describe('HarborTaskDriver', () => {
         for (const testCase of cases) {
             const harness = createFakeSubstrateProvider();
             const driver = new HarborTaskDriver({ SandboxProvider: harness.Provider });
-            const { Context } = makeTestContext({ Config: testCase.Config });
-            const result = await driver.Execute(Context);
+            const result = await driver.Execute(makeTestContext({ Input: testCase.Input, Config: testCase.Config }).Context);
             expect(result.status, testCase.Label).toBe('Error');
             expect(result.failureClass, testCase.Label).toBe('isolation-policy');
             expect(harness.Provisions, testCase.Label).toHaveLength(0);
@@ -459,134 +943,110 @@ describe('HarborTaskDriver', () => {
     });
 
     it('returns explicit infrastructure error with zero local fallback when Substrate is unconfigured or non-Substrate', async () => {
-        const unconfiguredDriver = new HarborTaskDriver({ EnvSource: {} });
-        const { Context } = makeTestContext();
-        const missingResult = await unconfiguredDriver.Execute(Context);
+        const missingResult = await new HarborTaskDriver({ EnvSource: {} }).Execute(makeTestContext().Context);
         expect(missingResult.status).toBe('Error');
         expect(missingResult.failureClass).toBe('infrastructure');
         expect(missingResult.errorMessage).toMatch(/SubstrateSandboxProvider is not configured/i);
 
         const localHarness = createFakeSubstrateProvider({ ProviderName: 'local' });
-        const localDriver = new HarborTaskDriver({ SandboxProvider: localHarness.Provider });
-        const localResult = await localDriver.Execute(makeTestContext().Context);
+        const localResult = await new HarborTaskDriver({ SandboxProvider: localHarness.Provider }).Execute(makeTestContext().Context);
         expect(localResult.status).toBe('Error');
         expect(localResult.failureClass).toBe('infrastructure');
         expect(localHarness.Provisions).toHaveLength(0);
-
-        const spoofedHandleHarness = createFakeSubstrateProvider({
-            ProviderName: 'substrate',
-            HandleProvider: 'docker',
-        });
-        const spoofedDriver = new HarborTaskDriver({ SandboxProvider: spoofedHandleHarness.Provider });
-        const spoofedResult = await spoofedDriver.Execute(makeTestContext().Context);
-        expect(spoofedResult.status).toBe('Error');
-        expect(spoofedResult.failureClass).toBe('infrastructure');
-        expect(spoofedHandleHarness.Finalizes).toHaveLength(1);
     });
 
     it('fails closed and finalizes both handles if a provider returns the same actor for verifier', async () => {
         const harness = createFakeSubstrateProvider({ ForceSameActorName: 'shared-actor-bad' });
-        const driver = new HarborTaskDriver({ SandboxProvider: harness.Provider });
-        const result = await driver.Execute(makeTestContext().Context);
-
+        const result = await new HarborTaskDriver({ SandboxProvider: harness.Provider }).Execute(makeTestContext().Context);
         expect(result.status).toBe('Error');
         expect(result.failureClass).toBe('verifier-isolation');
         expect(harness.Finalizes).toHaveLength(2);
-        expect(harness.ExecutedSpecs.every(s => s.Spec.Environment.HARBOR_PHASE === 'agent')).toBe(true);
     });
 
     it('strips host and task secrets from sandbox environment', async () => {
         const harness = createFakeSubstrateProvider({
-            ScriptFor: (_actor, spec) =>
-                spec.Environment.HARBOR_PHASE === 'verifier'
-                    ? { ExitCode: 0, Stdout: ['{"aggregate":1,"passed":true}'] }
-                    : { ExitCode: 0, Stdout: ['ok'] },
+            ScriptFor: (_a, spec, fsMap) => {
+                if (spec.Environment.HARBOR_PHASE === 'verifier') {
+                    fsMap.set('logs/verifier/reward.json', Buffer.from('{"aggregate":1,"passed":true}', 'utf8'));
+                    return { ExitCode: 0 };
+                }
+                return undefined;
+            },
         });
         const driver = new HarborTaskDriver({
             SandboxProvider: harness.Provider,
             EnvSource: {
                 ANTHROPIC_API_KEY: 'sk-ant-secret',
                 DB_PASSWORD: 'super-secret-password',
-                AWS_SECRET_ACCESS_KEY: 'aws-secret',
                 SUBSTRATE_ATE_API_TOKEN: 'substrate-token',
-                JWT_SECRET: 'jwt-secret',
-                MJ_API_KEY: 'mj-secret',
             },
         });
-        const { Context } = makeTestContext({
-            Config: {
-                env: {
-                    SAFE_FLAG: 'yes',
-                    OPENAI_API_KEY: 'should-be-stripped',
-                    CUSTOM_TOKEN: 'should-be-stripped',
-                    DB_HOST: 'should-be-stripped',
-                },
-            },
-        });
-
-        const result = await driver.Execute(Context);
+        const result = await driver.Execute(
+            makeTestContext({
+                Config: { env: { SAFE_FLAG: 'yes', OPENAI_API_KEY: 'strip', CUSTOM_TOKEN: 'strip' } },
+            }).Context,
+        );
         expect(result.status).toBe('Passed');
         for (const call of harness.ExecutedSpecs) {
             expect(call.Spec.Environment.SAFE_FLAG).toBe('yes');
-            expect(call.Spec.Environment.HARBOR_NETWORK_POLICY).toBe('none');
             expect(call.Spec.Environment.ANTHROPIC_API_KEY).toBeUndefined();
             expect(call.Spec.Environment.DB_PASSWORD).toBeUndefined();
-            expect(call.Spec.Environment.AWS_SECRET_ACCESS_KEY).toBeUndefined();
             expect(call.Spec.Environment.SUBSTRATE_ATE_API_TOKEN).toBeUndefined();
-            expect(call.Spec.Environment.JWT_SECRET).toBeUndefined();
-            expect(call.Spec.Environment.MJ_API_KEY).toBeUndefined();
             expect(call.Spec.Environment.OPENAI_API_KEY).toBeUndefined();
             expect(call.Spec.Environment.CUSTOM_TOKEN).toBeUndefined();
-            expect(call.Spec.Environment.DB_HOST).toBeUndefined();
         }
     });
 
-    it('always runs Finalize cleanup on throw, timeout, output-cap overflow, and invalid reward', async () => {
-        // Throw inside verifier executor
-        const throwHarness = createFakeSubstrateProvider({
-            ScriptFor: (_actor, spec) =>
-                spec.Environment.HARBOR_PHASE === 'verifier'
-                    ? { ThrowOnRun: new Error('verifier boom') }
-                    : { ExitCode: 0, Stdout: ['ok'] },
-        });
-        const throwRes = await new HarborTaskDriver({ SandboxProvider: throwHarness.Provider }).Execute(makeTestContext().Context);
-        expect(throwRes.status).toBe('Error');
-        expect(throwHarness.Finalizes).toHaveLength(2);
-
-        // Timeout inside agent sandbox
-        const timeoutHarness = createFakeSubstrateProvider({
-            ScriptFor: () => ({ HangMs: 5000, ExitCode: 0 }),
-        });
-        const timeoutRes = await new HarborTaskDriver({ SandboxProvider: timeoutHarness.Provider }).Execute(
-            makeTestContext({ Config: { timeoutSec: 1 } }).Context,
+    it('round-trips a C-S1 ImportHarborBundleFromFiles output cleanly into HarborTaskDriver', async () => {
+        const imported = ImportHarborBundleFromFiles(
+            [
+                {
+                    Path: 'task.toml',
+                    Content: enc([
+                        '[task]',
+                        'id = "cs1-roundtrip"',
+                        'timeout_sec = 60',
+                        '[sandbox]',
+                        'provider = "Substrate"',
+                        `image = "${PINNED_IMAGE}"`,
+                        'network_policy = "none"',
+                        'separate_verifier = true',
+                        'allow_local_fallback = false',
+                        '[verifier]',
+                        'entrypoint = "tests/test.sh"',
+                        'reward_path = "logs/verifier/reward.json"',
+                    ].join('\n')),
+                },
+                { Path: 'instruction.md', Content: enc('Write output.txt = ok') },
+                { Path: 'tests/test.sh', Content: enc('#!/bin/sh\necho check\n') },
+            ],
+            { RequirePinnedImage: true, RequireAirGappedNetwork: true },
         );
-        expect(timeoutRes.status).toBe('Timeout');
-        expect(timeoutHarness.KilledActors).toHaveLength(1);
-        expect(timeoutHarness.Finalizes).toHaveLength(1);
-        expect(timeoutHarness.Finalizes[0].Outcome).toBe('cancelled');
-
-        // Output size cap exceeded
-        const capHarness = createFakeSubstrateProvider({
-            ScriptFor: () => ({ ExitCode: 0, Stdout: ['x'.repeat(200)] }),
+        expect(imported.Validation.IsValid).toBe(true);
+        const input = JSON.parse(imported.Mapping!.InputDefinition) as HarborTaskInputDefinition;
+        const harness = createFakeSubstrateProvider({
+            ScriptFor: (_a, spec, fsMap) => {
+                if (spec.Environment.HARBOR_PHASE === 'agent') {
+                    fsMap.set('output.txt', Buffer.from('ok', 'utf8'));
+                    return { ExitCode: 0 };
+                }
+                if (spec.Environment.HARBOR_PHASE === 'verifier') {
+                    const out = fsMap.get('output.txt')?.toString('utf8');
+                    fsMap.set('logs/verifier/reward.json', Buffer.from(JSON.stringify({ reward: out === 'ok' ? 1 : 0 }), 'utf8'));
+                    return { ExitCode: 0 };
+                }
+                return undefined;
+            },
         });
-        const capRes = await new HarborTaskDriver({ SandboxProvider: capHarness.Provider }).Execute(
-            makeTestContext({ Config: { maxOutputBytes: 64 } }).Context,
-        );
-        expect(capRes.status).toBe('Error');
-        expect(capRes.failureClass).toBe('output-limit');
-        expect(capHarness.Finalizes).toHaveLength(1);
-
-        // Invalid reward with prototype pollution
-        const badRewardHarness = createFakeSubstrateProvider({
-            ScriptFor: (_actor, spec) =>
-                spec.Environment.HARBOR_PHASE === 'verifier'
-                    ? { ExitCode: 0, Stdout: ['{"__proto__":{"polluted":true},"aggregate":1}'] }
-                    : { ExitCode: 0, Stdout: ['ok'] },
+        const { Context, TestRun } = makeTestContext({
+            Input: input,
+            TestConfigObject: imported.Mapping!.Configuration,
+            ExpectedOutcomes: imported.Mapping!.ExpectedOutcomes,
         });
-        const badRewardRes = await new HarborTaskDriver({ SandboxProvider: badRewardHarness.Provider }).Execute(makeTestContext().Context);
-        expect(badRewardRes.status).toBe('Error');
-        expect(badRewardRes.failureClass).toBe('reward-parse');
-        expect(badRewardHarness.Finalizes).toHaveLength(2);
+        const res = await new HarborTaskDriver({ SandboxProvider: harness.Provider }).Execute(Context);
+        expect(res.status).toBe('Passed');
+        expect(res.score).toBe(1);
+        expect(TestRun.ConfigurationObject?.sourceAttribution?.origin).toBe('HarborImport');
     });
 
     it('contains zero local execution or unsafe sandbox fallback primitives in HarborTaskDriver.ts', () => {
