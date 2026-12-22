@@ -14,7 +14,8 @@
  *         wrong user, and wrong scope.
  *  - EA4: `EvalArchitectOrchestrator` synthesizes typed `EvalProposal` drafts from failing runs,
  *         `.mjdiag` bundles, `oracleDisagreement` flags, and canary losing runs with
- *         `SourceAttribution.Origin === 'EvalArchitect'`, clean PII scrubbing, and zero input mutation.
+ *         `SourceAttribution.Origin === 'CanaryLoss'` for canary drafts and `'EvalArchitect'`
+ *         for all others, clean PII scrubbing, and zero input mutation.
  *  - EA5: Pluggable LLM synthesizer outputs are re-scrubbed and held-out checked; drafts leaking
  *         held-out data are quarantined in `BlockedProposals` instead of becoming approvable.
  *  - EA6: Live `MJ: Test Suite Tests` (`ITestSuiteTestConfiguration.cohort`) and `MJ: Test Runs`
@@ -254,7 +255,10 @@ async function checkEa4EvalArchitectMultiSignalPipeline(_ctx: IntegrationCheckCo
     AssertEqual(JSON.stringify(SUITE_MEMBERS), membersBefore, 'EA4: suite members must remain unmutated');
     AssertEqual(res.Proposals.length, 4, 'EA4: expected 4 proposals across all signal types');
     for (const p of res.Proposals) {
-        AssertEqual(p.SourceAttribution.Origin, 'EvalArchitect', 'EA4: origin must be EvalArchitect');
+        const expectedOrigin = p.Evidence.some((e) => e.SourceKind === 'CanaryLoss')
+            ? 'CanaryLoss'
+            : 'EvalArchitect';
+        AssertEqual(p.SourceAttribution.Origin, expectedOrigin, `EA4: origin must be ${expectedOrigin}`);
         AssertEqual(p.RedactionProof.VerifiedClean, true, 'EA4: proposal must be PII VerifiedClean');
         AssertEqual(p.Status, 'Pending', 'EA4: proposal must never auto-apply');
     }

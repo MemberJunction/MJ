@@ -360,4 +360,75 @@ describe('InMemoryBoundApprovalStore', () => {
         expect(deniedReview.Success).toBe(false);
         expect(deniedReview.Message).toMatch(/not authorized/i);
     });
+
+    it('PR-3: blocks the proposal creator from claiming after another user approves when BlockSelfApproval is true', async () => {
+        const store = new InMemoryBoundApprovalStore();
+        const nowMs = Date.parse('2026-12-22T12:00:00.000Z');
+        const draft = makeDraftProposal();
+        draft.Id = 'prop-self-claim-1';
+        const saved = await store.SaveProposalWithApproval(draft, {
+            CreatedByUserId: 'user-creator',
+            TtlMs: 60_000,
+            NowMs: nowMs,
+            AllowedApproverUserIds: null,
+            BlockSelfApproval: true,
+        });
+
+        const approved = await store.Review({
+            ProposalId: saved.Id,
+            ReviewerUserId: 'user-reviewer',
+            Decision: 'Approve',
+            NowMs: nowMs + 100,
+        });
+        expect(approved.Success).toBe(true);
+
+        const creatorClaim = await store.AtomicClaim({
+            ApprovalRequestId: saved.ApprovalRequest!.Id,
+            PresentedProposal: {
+                Kind: saved.Kind,
+                TargetScope: saved.TargetScope,
+                Payload: saved.Payload,
+                SourceAttribution: saved.SourceAttribution,
+                VerifiedClean: true,
+            },
+            PresentedScope: saved.TargetScope,
+            ClaimingUserId: 'user-creator',
+            NowMs: nowMs + 200,
+        });
+        expect(creatorClaim.Success).toBe(false);
+        expect(creatorClaim.ErrorCode).toBe('SELF_APPROVAL_BLOCKED');
+
+        // Upper-case UUID form must also be blocked
+        const creatorUpperClaim = await store.AtomicClaim({
+            ApprovalRequestId: saved.ApprovalRequest!.Id,
+            PresentedProposal: {
+                Kind: saved.Kind,
+                TargetScope: saved.TargetScope,
+                Payload: saved.Payload,
+                SourceAttribution: saved.SourceAttribution,
+                VerifiedClean: true,
+            },
+            PresentedScope: saved.TargetScope,
+            ClaimingUserId: 'USER-CREATOR',
+            NowMs: nowMs + 200,
+        });
+        expect(creatorUpperClaim.Success).toBe(false);
+        expect(creatorUpperClaim.ErrorCode).toBe('SELF_APPROVAL_BLOCKED');
+
+        // Authorized non-creator claim still succeeds
+        const reviewerClaim = await store.AtomicClaim({
+            ApprovalRequestId: saved.ApprovalRequest!.Id,
+            PresentedProposal: {
+                Kind: saved.Kind,
+                TargetScope: saved.TargetScope,
+                Payload: saved.Payload,
+                SourceAttribution: saved.SourceAttribution,
+                VerifiedClean: true,
+            },
+            PresentedScope: saved.TargetScope,
+            ClaimingUserId: 'user-reviewer',
+            NowMs: nowMs + 300,
+        });
+        expect(reviewerClaim.Success).toBe(true);
+    });
 });

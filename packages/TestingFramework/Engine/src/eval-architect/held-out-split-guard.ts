@@ -15,6 +15,11 @@ import type {
     EvalCohort,
     EvalProposalHeldOutSafety,
 } from '@memberjunction/testing-engine-base';
+import {
+    CreateDefaultRedactionProfile,
+    PIIScrubber,
+    type RedactionProfile,
+} from '../replay/pii-scrubber';
 
 /** Minimal suite-member snapshot needed for cohort partitioning and leakage checks. */
 export interface SuiteMemberCohortSnapshot {
@@ -61,6 +66,12 @@ const LONG_TOKEN_CHUNK_LENGTH = 32; // Matches distinctive substring length for 
 const LONG_TOKEN_CHUNK_STEP = 16; // 50% overlap guarantees any 32-char copied slice contains a full window
 /** Maximum JSON recursion depth when walking decoded leaf strings in test fixtures. */
 const MAX_JSON_WALK_DEPTH = 24; // Bounds recursive parsing depth for untrusted or deeply nested fixtures
+/** Minimum non-placeholder alphanumeric characters required for a scrubbed fingerprint to be distinctive. */
+const MIN_NON_PLACEHOLDER_LENGTH = 6; // Prevents placeholder-only strings from matching unrelated redacted text
+/** Canonical token replacing any `__PREFIX_N__` placeholder so cross-instance numbering matches. */
+const CANONICAL_PII_PLACEHOLDER = '__PII__';
+const CANONICAL_PII_PLACEHOLDER_LOWER = CANONICAL_PII_PLACEHOLDER.toLowerCase();
+const PII_PLACEHOLDER_GLOBAL_REGEX = /__[A-Z_]+_\d+__/g;
 
 const GENERIC_JSON_MARKERS: ReadonlySet<string> = new Set([
     'expectedoutcomes',
@@ -254,9 +265,31 @@ function collectDecodedStringLeaves(
     }
 }
 
-function addTextFingerprints(text: string, candidates: Set<string>): void {
+function canonicalizePlaceholders(text: string): string {
+    return text.replace(PII_PLACEHOLDER_GLOBAL_REGEX, CANONICAL_PII_PLACEHOLDER);
+}
+
+function isDistinctiveRawFingerprint(normalized: string): boolean {
+    return normalized.length >= MIN_FINGERPRINT_LENGTH && !GENERIC_JSON_MARKERS.has(normalized);
+}
+
+function isDistinctiveScrubbedFingerprint(normalized: string): boolean {
+    if (!isDistinctiveRawFingerprint(normalized)) {
+        return false;
+    }
+    const withoutPlaceholders = normalized
+        .replaceAll(CANONICAL_PII_PLACEHOLDER_LOWER, '')
+        .replace(/[^a-z0-9]/g, '');
+    return withoutPlaceholders.length >= MIN_NON_PLACEHOLDER_LENGTH;
+}
+
+function addTextFingerprints(
+    text: string,
+    candidates: Set<string>,
+    isDistinctive: (normalized: string) => boolean
+): void {
     const normalizedFull = normalizeWhitespace(text);
-    if (normalizedFull.length < MIN_FINGERPRINT_LENGTH || GENERIC_JSON_MARKERS.has(normalizedFull)) {
+    if (!isDistinctive(normalizedFull)) {
         return;
     }
     if (normalizedFull.length <= MAX_WHOLE_FINGERPRINT_LENGTH) {
@@ -266,26 +299,30 @@ function addTextFingerprints(text: string, candidates: Set<string>): void {
     const segments = text.split(/[.!?;:\r\n]+/);
     for (const seg of segments) {
         const normalizedSeg = normalizeWhitespace(seg);
-        if (normalizedSeg.length < MIN_FINGERPRINT_LENGTH || GENERIC_JSON_MARKERS.has(normalizedSeg)) {
+        if (!isDistinctive(normalizedSeg)) {
             continue;
         }
         if (normalizedSeg.length <= MAX_WHOLE_FINGERPRINT_LENGTH) {
             candidates.add(normalizedSeg);
         }
-        addShinglesForSegment(normalizedSeg, candidates);
+        addShinglesForSegment(normalizedSeg, candidates, isDistinctive);
     }
 
     if (normalizedFull.length > MAX_WHOLE_FINGERPRINT_LENGTH) {
-        addShinglesForSegment(normalizedFull, candidates);
+        addShinglesForSegment(normalizedFull, candidates, isDistinctive);
     }
 }
 
-function addShinglesForSegment(normalized: string, candidates: Set<string>): void {
+function addShinglesForSegment(
+    normalized: string,
+    candidates: Set<string>,
+    isDistinctive: (normalized: string) => boolean
+): void {
     const words = normalized.split(' ').filter((w) => w.length > 0);
     if (words.length >= SHINGLE_WORD_COUNT) {
         for (let i = 0; i <= words.length - SHINGLE_WORD_COUNT; i++) {
             const shingle = words.slice(i, i + SHINGLE_WORD_COUNT).join(' ');
-            if (shingle.length >= MIN_FINGERPRINT_LENGTH && !GENERIC_JSON_MARKERS.has(shingle)) {
+            if (isDistinctive(shingle)) {
                 candidates.add(shingle);
             }
         }
@@ -296,17 +333,22 @@ function addShinglesForSegment(normalized: string, candidates: Set<string>): voi
             continue;
         }
         for (let i = 0; i <= word.length - LONG_TOKEN_CHUNK_LENGTH; i += LONG_TOKEN_CHUNK_STEP) {
-            candidates.add(word.slice(i, i + LONG_TOKEN_CHUNK_LENGTH));
+            const chunk = word.slice(i, i + LONG_TOKEN_CHUNK_LENGTH);
+            if (isDistinctive(chunk)) {
+                candidates.add(chunk);
+            }
         }
-        candidates.add(word.slice(word.length - LONG_TOKEN_CHUNK_LENGTH));
+        const tail = word.slice(word.length - LONG_TOKEN_CHUNK_LENGTH);
+        if (isDistinctive(tail)) {
+            candidates.add(tail);
+        }
     }
 }
 
-function extractFingerprintsFromText(raw: string | null | undefined): string[] {
+function extractStringLeaves(raw: string | null | undefined): string[] {
     if (!raw || typeof raw !== 'string') {
         return [];
     }
-    const candidates = new Set<string>();
     const trimmed = raw.trim();
     const leaves: string[] = [];
     if (trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed.startsWith('"')) {
@@ -319,25 +361,54 @@ function extractFingerprintsFromText(raw: string | null | undefined): string[] {
     } else {
         leaves.push(raw);
     }
+    return leaves;
+}
+
+function extractFingerprintsFromText(
+    raw: string | null | undefined,
+    scrubber?: PIIScrubber
+): { raw: string[]; scrubbed: string[] } {
+    const leaves = extractStringLeaves(raw);
+    const rawCandidates = new Set<string>();
+    const scrubbedCandidates = new Set<string>();
 
     for (const leaf of leaves) {
-        addTextFingerprints(leaf, candidates);
+        addTextFingerprints(leaf, rawCandidates, isDistinctiveRawFingerprint);
+        if (scrubber) {
+            const canonicalScrubbed = canonicalizePlaceholders(scrubber.ScrubString(leaf));
+            addTextFingerprints(canonicalScrubbed, scrubbedCandidates, isDistinctiveScrubbedFingerprint);
+        }
     }
-    return Array.from(candidates);
+    return {
+        raw: Array.from(rawCandidates),
+        scrubbed: Array.from(scrubbedCandidates),
+    };
 }
 
 /**
  * Scans a proposed payload/rationale/text against `'HeldOut'` test IDs, names, inputs,
  * and expected outcomes to prevent accidental leakage or overfitting into proposals.
+ *
+ * Compares both raw fingerprints and PII-scrubbed canonicalized fingerprints (using
+ * `redactionProfile` or the default profile) so placeholder substitutions such as
+ * `__EMAIL_1__` or `__SSN_1__` cannot bypass the held-out guard.
  */
 export function EvaluateHeldOutSafety(
     proposalCorpus: string,
     targetTestId: string | null | undefined,
-    members: readonly SuiteMemberCohortSnapshot[]
+    members: readonly SuiteMemberCohortSnapshot[],
+    redactionProfile?: RedactionProfile
 ): EvalProposalHeldOutSafety {
     const partition = PartitionSuiteTestsByCohort(members);
     const normalizedCorpus = normalizeCorpusText(proposalCorpus);
     const rawLowerCorpus = proposalCorpus.toLowerCase();
+    const canonicalCorpus = canonicalizePlaceholders(proposalCorpus);
+    const normalizedCanonicalCorpus = normalizeCorpusText(canonicalCorpus);
+    const rawLowerCanonicalCorpus = canonicalCorpus.toLowerCase();
+    const scrubber =
+        partition.HeldOut.length > 0
+            ? new PIIScrubber(redactionProfile ?? CreateDefaultRedactionProfile())
+            : undefined;
     const reasons: string[] = [];
 
     if (targetTestId && partition.HeldOut.some((m) => UUIDsEqual(m.TestId, targetTestId))) {
@@ -351,16 +422,20 @@ export function EvaluateHeldOutSafety(
                 reasons.push('Proposal references a HeldOut test identifier.');
             }
         }
-        const fingerprints = [
-            ...extractFingerprintsFromText(heldOutMember.TestName),
-            ...extractFingerprintsFromText(heldOutMember.InputDefinition),
-            ...extractFingerprintsFromText(heldOutMember.ExpectedOutcomes),
+        const extracted = [
+            extractFingerprintsFromText(heldOutMember.TestName, scrubber),
+            extractFingerprintsFromText(heldOutMember.InputDefinition, scrubber),
+            extractFingerprintsFromText(heldOutMember.ExpectedOutcomes, scrubber),
         ];
-        if (
-            fingerprints.some(
-                (fp) => normalizedCorpus.includes(fp) || rawLowerCorpus.includes(fp)
-            )
-        ) {
+        const rawFingerprints = extracted.flatMap((e) => e.raw);
+        const scrubbedFingerprints = extracted.flatMap((e) => e.scrubbed);
+        const matchesRaw = rawFingerprints.some(
+            (fp) => normalizedCorpus.includes(fp) || rawLowerCorpus.includes(fp)
+        );
+        const matchesScrubbed = scrubbedFingerprints.some(
+            (fp) => normalizedCanonicalCorpus.includes(fp) || rawLowerCanonicalCorpus.includes(fp)
+        );
+        if (matchesRaw || matchesScrubbed) {
             reasons.push('Proposal overlaps with HeldOut test input or expected outcome content.');
         }
     }

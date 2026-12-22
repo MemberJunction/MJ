@@ -14,12 +14,11 @@ import type {
     EvalProposalSourceEvidence,
     RunTapeValue,
 } from '@memberjunction/testing-engine-base';
-import type { PIIScrubber } from '../replay/pii-scrubber';
+import type { PIIScrubber, RedactionProfile } from '../replay/pii-scrubber';
 import type {
     CanaryLossSignal,
     FailingRunSignal,
     OracleDisagreementSignal,
-    SynthesizedProposalDraft,
 } from './eval-architect';
 import {
     EvaluateHeldOutSafety,
@@ -68,17 +67,52 @@ export function IsValidCohort(value: unknown): value is EvalCohort {
     return typeof value === 'string' && VALID_COHORTS.has(value as EvalCohort);
 }
 
-/** Validates untrusted enum, boolean, and weight fields on a synthesized draft. */
-export function ValidateSynthesizedDraftFields(draft: SynthesizedProposalDraft): string[] {
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+        return false;
+    }
+    const proto: unknown = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+}
+
+/** Validates untrusted shape, string, enum, array, boolean, and weight fields on a synthesized draft. */
+export function ValidateSynthesizedDraftFields(draft: unknown): string[] {
+    if (!isPlainObject(draft)) {
+        return ['Synthesized draft must be a non-null plain object.'];
+    }
     const errors: string[] = [];
     if (!IsValidProposalKind(draft.Kind)) {
         errors.push(`Invalid proposal Kind "${String(draft.Kind)}".`);
+    }
+    if (typeof draft.Title !== 'string') {
+        errors.push('Invalid proposal Title; must be a string.');
+    }
+    if (typeof draft.Summary !== 'string') {
+        errors.push('Invalid proposal Summary; must be a string.');
+    }
+    if (typeof draft.Rationale !== 'string') {
+        errors.push('Invalid proposal Rationale; must be a string.');
     }
     if (!IsValidProposalSeverity(draft.Severity)) {
         errors.push(`Invalid proposal Severity "${String(draft.Severity)}".`);
     }
     if (!IsValidCohort(draft.TargetCohort)) {
         errors.push(`Invalid proposal TargetCohort "${String(draft.TargetCohort)}".`);
+    }
+    if (draft.BeforeJson !== undefined && typeof draft.BeforeJson !== 'string') {
+        errors.push('Invalid proposal BeforeJson; must be a string when provided.');
+    }
+    if (draft.AfterJson !== undefined && typeof draft.AfterJson !== 'string') {
+        errors.push('Invalid proposal AfterJson; must be a string when provided.');
+    }
+    if (draft.ProposedFields !== undefined && !isPlainObject(draft.ProposedFields)) {
+        errors.push('Invalid proposal ProposedFields; must be a plain object when provided.');
+    }
+    if (
+        draft.Tags !== undefined &&
+        (!Array.isArray(draft.Tags) || !draft.Tags.every((t) => typeof t === 'string'))
+    ) {
+        errors.push('Invalid proposal Tags; must be an array of strings when provided.');
     }
     if (
         draft.Weight !== undefined &&
@@ -187,7 +221,8 @@ export function FilterSignalsAgainstHeldOut(
     },
     bundles: readonly AdaptedMjdiagBundle[],
     members: readonly SuiteMemberCohortSnapshot[],
-    blockedProposals: BlockedEvalProposalSummary[]
+    blockedProposals: BlockedEvalProposalSummary[],
+    redactionProfile?: RedactionProfile
 ): FilteredEvalSignals {
     const allowedFailingRuns: FailingRunSignal[] = [];
     for (const run of scrubbed.failingRuns) {
@@ -209,7 +244,7 @@ export function FilterSignalsAgainstHeldOut(
             run.ErrorMessage ?? '',
             run.InputPayload !== undefined ? JSON.stringify(run.InputPayload) : '',
         ].join('\n');
-        const safety = EvaluateHeldOutSafety(corpus, run.TestId, members);
+        const safety = EvaluateHeldOutSafety(corpus, run.TestId, members, redactionProfile);
         if (heldOutTest || safety.OverfitRiskDetected) {
             blockedProposals.push({
                 DraftTitle: 'Blocked HeldOut failing run signal',
@@ -234,7 +269,7 @@ export function FilterSignalsAgainstHeldOut(
             item.CriterionKey ?? '',
             item.Summary ?? '',
         ].join('\n');
-        const safety = EvaluateHeldOutSafety(corpus, item.TestId, members);
+        const safety = EvaluateHeldOutSafety(corpus, item.TestId, members, redactionProfile);
         if (heldOutTest || safety.OverfitRiskDetected) {
             blockedProposals.push({
                 DraftTitle: 'Blocked HeldOut oracle disagreement signal',
@@ -270,7 +305,7 @@ export function FilterSignalsAgainstHeldOut(
             loss.ExpectedBehavior ?? '',
             loss.InputPayload !== undefined ? JSON.stringify(loss.InputPayload) : '',
         ].join('\n');
-        const safety = EvaluateHeldOutSafety(corpus, loss.TestId, members);
+        const safety = EvaluateHeldOutSafety(corpus, loss.TestId, members, redactionProfile);
         if (heldOutTest || safety.OverfitRiskDetected) {
             blockedProposals.push({
                 DraftTitle: 'Blocked HeldOut canary loss signal',
@@ -287,7 +322,7 @@ export function FilterSignalsAgainstHeldOut(
 
     const allowedBundles: AdaptedMjdiagBundle[] = [];
     for (const bundle of bundles) {
-        const safety = EvaluateHeldOutSafety(buildBundleCorpus(bundle), null, members);
+        const safety = EvaluateHeldOutSafety(buildBundleCorpus(bundle), null, members, redactionProfile);
         if (safety.OverfitRiskDetected) {
             blockedProposals.push({
                 DraftTitle: 'Blocked HeldOut diagnostic bundle',

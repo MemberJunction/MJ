@@ -210,4 +210,40 @@ describe('EvalProposalReviewComponent (DOM)', () => {
     expect(localSet).not.toHaveBeenCalled();
     localSet.mockRestore();
   });
+
+  it('PR-6: re-checks CanRequestOrReject on ConfirmDecision and clears PendingDecision when ReadOnly is set', () => {
+    TestBed.configureTestingModule({ imports: [EvalProposalReviewComponent] });
+    const fixture = TestBed.createComponent(EvalProposalReviewComponent);
+    const comp = fixture.componentInstance;
+    comp.NowMs = NOW_MS;
+    comp.Proposal = makeProposal();
+    fixture.detectChanges();
+
+    const events: EvalProposalReviewActionEvent[] = [];
+    comp.ReviewAction.subscribe((e) => events.push(e));
+
+    // Expire while Reject confirmation bar is open
+    comp.BeginDecision('Reject');
+    comp.ReviewNotes = 'Reject rationale';
+    comp.NowMs = Date.parse('2026-12-30T00:00:00.000Z');
+    comp.ConfirmDecision();
+    expect(events.length).toBe(0);
+
+    // Expire while RequestChanges confirmation bar is open
+    comp.NowMs = NOW_MS;
+    comp.BeginDecision('RequestChanges');
+    comp.NowMs = Date.parse('2026-12-30T00:00:00.000Z');
+    comp.ConfirmDecision();
+    expect(events.length).toBe(0);
+
+    // Switching to ReadOnly clears PendingDecision and ReviewNotes
+    comp.NowMs = NOW_MS;
+    comp.BeginDecision('Reject');
+    comp.ReviewNotes = 'Should clear';
+    comp.ReadOnly = true;
+    expect(comp.PendingDecision).toBeNull();
+    expect(comp.ReviewNotes).toBe('');
+    comp.ConfirmDecision();
+    expect(events.length).toBe(0);
+  });
 });

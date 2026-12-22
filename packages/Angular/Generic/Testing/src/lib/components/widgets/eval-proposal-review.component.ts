@@ -77,6 +77,10 @@ export class EvalProposalReviewComponent extends BaseAngularComponent implements
   }
   public set ReadOnly(value: boolean) {
     this._readOnly = value;
+    if (value) {
+      this.PendingDecision = null;
+      this.ReviewNotes = '';
+    }
     this.cdr.markForCheck();
   }
 
@@ -190,6 +194,12 @@ export class EvalProposalReviewComponent extends BaseAngularComponent implements
       return;
     }
     if (this.PendingDecision === 'Approve' && !this.CanApprove) {
+      return;
+    }
+    if (
+      (this.PendingDecision === 'RequestChanges' || this.PendingDecision === 'Reject') &&
+      !this.CanRequestOrReject
+    ) {
       return;
     }
     const decision = this.PendingDecision;

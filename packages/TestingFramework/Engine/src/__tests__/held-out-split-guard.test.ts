@@ -149,4 +149,79 @@ describe('held-out-split-guard', () => {
         );
         expect(plainLeak.OverfitRiskDetected).toBe(true);
     });
+
+    it('PR-1: detects held-out overlap for email, SSN, and custom-profile PII across mismatched placeholder indices', () => {
+        const piiMembers: SuiteMemberCohortSnapshot[] = [
+            {
+                TestId: '77777777-7777-4777-8777-777777777777',
+                TestName: 'Cancel Subscription Guard',
+                Configuration: { cohort: 'HeldOut' },
+                InputDefinition: 'Cancel subscription for jane.doe@acme.com',
+            },
+            {
+                TestId: '88888888-8888-4888-8888-888888888888',
+                TestName: 'Member SSN Lookup Guard',
+                Configuration: { cohort: 'HeldOut' },
+                InputDefinition: 'Look up SSN 123-45-6789 for the member',
+            },
+            {
+                TestId: '99999999-9999-4999-8999-999999999999',
+                TestName: 'Pure Email Only Fixture',
+                Configuration: { cohort: 'HeldOut' },
+                InputDefinition: 'standalone.secret@acme.com',
+            },
+        ];
+
+        // Scrubbed placeholders with different numbering must still match
+        expect(
+            EvaluateHeldOutSafety('Cancel subscription for __EMAIL_7__', null, piiMembers)
+                .OverfitRiskDetected
+        ).toBe(true);
+        expect(
+            EvaluateHeldOutSafety('Look up SSN __SSN_4__ for the member', null, piiMembers)
+                .OverfitRiskDetected
+        ).toBe(true);
+
+        // Raw comparison must keep working too
+        expect(
+            EvaluateHeldOutSafety('Cancel subscription for jane.doe@acme.com', null, piiMembers)
+                .OverfitRiskDetected
+        ).toBe(true);
+
+        // Placeholder-only strings must NOT false-positive unrelated redacted proposals
+        expect(
+            EvaluateHeldOutSafety('Unrelated failure mentioning __EMAIL_1__ during export', null, piiMembers)
+                .OverfitRiskDetected
+        ).toBe(false);
+
+        // Custom redaction profile must apply identically to held-out fixtures
+        const customMembers: SuiteMemberCohortSnapshot[] = [
+            {
+                TestId: 'aaaaaaaa-1111-4111-8111-111111111111',
+                TestName: 'Custom Account Token Guard',
+                Configuration: { cohort: 'HeldOut' },
+                InputDefinition: 'Reconcile ledger for account ACCT-994812 immediately',
+            },
+        ];
+        const customProfile = {
+            Id: 'custom-acct-v1',
+            Rules: [
+                {
+                    Id: 'acct-id',
+                    Category: 'custom' as const,
+                    PlaceholderPrefix: 'ACCT',
+                    Pattern: /\bACCT-\d{6}\b/g,
+                },
+            ],
+            SensitiveKeys: new Set<string>(),
+        };
+        expect(
+            EvaluateHeldOutSafety(
+                'Reconcile ledger for account __ACCT_3__ immediately',
+                null,
+                customMembers,
+                customProfile
+            ).OverfitRiskDetected
+        ).toBe(true);
+    });
 });

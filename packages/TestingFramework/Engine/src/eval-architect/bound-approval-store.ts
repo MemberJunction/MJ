@@ -108,6 +108,12 @@ export interface AtomicClaimApprovalInput {
 /**
  * Storage contract enabling both deterministic in-memory and durable server-backed stores.
  *
+ * **Scope note (A-S4):** This slice delivers the {@link IBoundApprovalStore} contract and
+ * the process-local {@link InMemoryBoundApprovalStore} implementation only. A durable
+ * server-backed `IBoundApprovalStore` (and production/agent wiring) is delivered in a
+ * subsequent follow-up slice; until then, approvals and single-use claim state are NOT
+ * persisted across process restarts or shared across processes.
+ *
  * Every method is Promise-based so database-backed implementations can satisfy it directly.
  * Durable implementations MUST enforce single-use claiming with a single conditional
  * compare-and-set (CAS) statement (e.g., `UPDATE ... SET Status = 'Claimed', ClaimNonce = @nonce
@@ -223,9 +229,13 @@ function extractDigestableContent(proposal: EvalProposal): DigestableProposalCon
 }
 
 /**
- * Atomic in-memory {@link IBoundApprovalStore} providing compare-and-set single-use claim
- * guarantees within a single Node event loop and full fail-closed validation on expired,
- * tampered, already-claimed, rejected, wrong-user, wrong-scope, or stale approval requests.
+ * **Process-local, non-durable** in-memory {@link IBoundApprovalStore} providing compare-and-set
+ * single-use claim guarantees within a single Node event loop and full fail-closed validation on
+ * expired, tampered, already-claimed, rejected, wrong-user, wrong-scope, or stale approval requests.
+ *
+ * State is lost on process restart and is NOT shared across processes. Intended for tests and
+ * single-process evaluation until a subsequent follow-up slice wires a durable server-backed
+ * `IBoundApprovalStore` using conditional compare-and-set against the approval request entity.
  */
 export class InMemoryBoundApprovalStore implements IBoundApprovalStore {
     private readonly proposals = new Map<string, EvalProposal>();
@@ -477,13 +487,15 @@ export class InMemoryBoundApprovalStore implements IBoundApprovalStore {
         const blockSelfApproval = Boolean(approval.BlockSelfApproval || input.BlockSelfApproval);
         if (
             blockSelfApproval &&
-            approval.ApprovedByUserId &&
-            UUIDsEqual(approval.CreatedByUserId, approval.ApprovedByUserId)
+            (
+                (approval.ApprovedByUserId && UUIDsEqual(approval.CreatedByUserId, approval.ApprovedByUserId)) ||
+                UUIDsEqual(approval.CreatedByUserId, input.ClaimingUserId)
+            )
         ) {
             return {
                 Success: false,
                 ErrorCode: 'SELF_APPROVAL_BLOCKED',
-                Message: 'Self-approved requests cannot be claimed.',
+                Message: 'Proposal creator cannot self-approve or claim their own approval request.',
             };
         }
 
