@@ -1,0 +1,113 @@
+// ResolverBase transitively pulls in type-graphql decorators, which need Reflect.metadata at import time.
+import 'reflect-metadata';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { PubSubEngine } from 'type-graphql';
+
+const logError = vi.hoisted(() => vi.fn());
+vi.mock('@memberjunction/core', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@memberjunction/core')>()),
+  LogError: logError,
+}));
+
+import type { DatabaseProviderBase, EntityInfo, RunViewResult, UserInfo } from '@memberjunction/core';
+import { RunViewResolver } from '../generic/RunViewResolver.js';
+import { VIEW_QUERY_FAILED_MESSAGE } from '../generic/viewQueryFailure.js';
+import type { AppContext, UserPayload } from '../types.js';
+
+/**
+ * A view query that fails in the provider reaches the client with a fixed message;
+ * the provider's own message is written to the server log.
+ */
+
+const USER = { ID: 'user-1', Email: 'tester@example.com', Name: 'Tester' } as UserInfo;
+const PROVIDER_DETAIL = 'provider detail 7f3a';
+
+const ENTITY = {
+  ID: 'E-ITEMS',
+  Name: 'Items',
+  SchemaName: 'dbo',
+  BaseView: 'vwItems',
+  BaseTable: 'Item',
+  Fields: [{ Name: 'ID', CodeName: 'ID', NeedsQuotes: true }],
+  EncryptedFields: [],
+  PrimaryKeys: [{ Name: 'ID' }],
+  GetUserPermisions: () => ({ CanRead: true }),
+  GetEffectiveRowFilterWhereClause: () => '',
+  GetDeniedReadFields: () => new Set<string>(),
+} as unknown as EntityInfo;
+
+const FAILED: RunViewResult = {
+  Success: false,
+  Results: [],
+  RowCount: 0,
+  TotalRowCount: 0,
+  ExecutionTime: 1,
+  UserViewRunID: '',
+  ErrorMessage: PROVIDER_DETAIL,
+};
+
+type FailureMode = 'returned' | 'thrown';
+
+function makeProvider(mode: FailureMode): DatabaseProviderBase {
+  const fail = <T>(value: T): T => {
+    if (mode === 'thrown') throw new Error(PROVIDER_DETAIL);
+    return value;
+  };
+  const provider = {
+    Entities: [ENTITY],
+    EntityByName: (name: string) => (name.toLowerCase() === 'items' ? ENTITY : undefined),
+    RunView: async () => fail({ ...FAILED }),
+    RunViews: async (params: unknown[]) => fail(params.map(() => ({ ...FAILED }))),
+    RunViewsWithCacheCheck: async () => fail({
+      success: true,
+      results: [{ viewIndex: 0, status: 'error' as const, errorMessage: PROVIDER_DETAIL }],
+    }),
+  };
+  return provider as unknown as DatabaseProviderBase;
+}
+
+function makeContext(mode: FailureMode): AppContext {
+  const userPayload = { email: USER.Email, userRecord: USER } as UserPayload;
+  return { providers: [{ type: 'Read-Only', provider: makeProvider(mode) }], userPayload } as unknown as AppContext;
+}
+
+function expectDetailLoggedOnly(output: unknown, clientMessage: string | undefined | null): void {
+  expect(clientMessage).toBe(VIEW_QUERY_FAILED_MESSAGE);
+  expect(JSON.stringify(output)).not.toContain(PROVIDER_DETAIL);
+  expect(logError.mock.calls.some((call) => String(call[0]).includes(PROVIDER_DETAIL))).toBe(true);
+}
+
+describe.each<FailureMode>(['returned', 'thrown'])('RunViewResolver — failed view query message (%s by the provider)', (mode) => {
+  beforeEach(() => logError.mockClear());
+
+  it('RunDynamicView does not return the provider message and logs it', async () => {
+    const result = await new RunViewResolver().RunDynamicView(
+      { EntityName: 'Items', ExtraFilter: `ID = 'a'` } as never,
+      makeContext(mode),
+      undefined as unknown as PubSubEngine,
+    );
+    expect(result.Success).toBe(false);
+    expect(JSON.stringify(result)).not.toContain(PROVIDER_DETAIL);
+    expect(logError.mock.calls.some((call) => String(call[0]).includes(PROVIDER_DETAIL))).toBe(true);
+  });
+
+  it('RunViews does not return the provider message and logs it', async () => {
+    const results = await new RunViewResolver().RunViews(
+      [{ EntityName: 'Items', ExtraFilter: `ID = 'a'` }] as never,
+      makeContext(mode),
+      undefined as unknown as PubSubEngine,
+    );
+    expect(results[0].Success).toBe(false);
+    expect(JSON.stringify(results)).not.toContain(PROVIDER_DETAIL);
+    expect(logError.mock.calls.some((call) => String(call[0]).includes(PROVIDER_DETAIL))).toBe(true);
+  });
+
+  it('RunViewsWithCacheCheck returns the fixed message and logs the provider message', async () => {
+    const output = await new RunViewResolver().RunViewsWithCacheCheck(
+      [{ params: { EntityName: 'Items', ExtraFilter: `ID = 'a'` } }] as never,
+      makeContext(mode),
+    );
+    const message = mode === 'returned' ? output.results[0].errorMessage : output.errorMessage;
+    expectDetailLoggedOnly(output, message);
+  });
+});
