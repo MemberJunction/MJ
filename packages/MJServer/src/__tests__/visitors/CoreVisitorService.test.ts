@@ -743,7 +743,12 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
             contextUser: harness.User,
             provider: harness.Provider,
         });
-        expect(forgotten).toEqual({ notesArchived: 1, conversationsCleared: 1 });
+        expect(forgotten).toEqual({
+            notesArchived: 1,
+            conversationsCleared: 1,
+            tourRunsCleared: 0,
+            tourRunsDeleted: 0,
+        });
         expect(visitors[0].IsErased).toBe(true);
         expect(visitors[0].PrincipalRecordID).toBeNull();
         expect(notes[0].Status).toBe('Archived');
