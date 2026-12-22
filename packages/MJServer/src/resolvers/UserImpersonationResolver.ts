@@ -56,6 +56,15 @@ import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { AppContext } from '../types.js';
 import {
+    BuildImpersonationPolicyActor,
+    EvaluateImpersonationTargetPolicy,
+    FilterImpersonationCandidatesByPolicy,
+    ResolveImpersonationScopeModeByPolicy,
+    ResolveImpersonationTargetPolicy,
+    type ImpersonationPolicyTarget,
+} from '../auth/impersonationTargetPolicy.js';
+import {
+    BuildEffectiveImpersonationEntityDenyPatterns,
     ClampUserImpersonationTtlMinutes,
     IsUserImpersonationEnabled,
     IsUserImpersonationWritesEnabled,
@@ -393,6 +402,12 @@ export class MJStartUserImpersonationPayload {
     @Field(() => Boolean, { nullable: true })
     ReadOnly?: boolean;
 
+    @Field(() => String, {
+        nullable: true,
+        description: "Effective RLS scope mode for this session: 'target' (default) or 'targetWithinActor' (intersected with the operator's own RLS reach).",
+    })
+    ScopeMode?: string;
+
     @Field(() => MJImpersonatableUser, { nullable: true })
     TargetUser?: MJImpersonatableUser;
 }
@@ -687,7 +702,7 @@ export class UserImpersonationResolver extends ResolverBase {
         try {
             const normalizedSearch = (input?.Search ?? '').trim().toLowerCase();
             const limit = clampListLimit(input?.Limit);
-            const allUsers = await this.loadImpersonatableUsers(provider, auth.privilegedUser, auth.actorUser.ID);
+            const allUsers = await this.loadImpersonatableUsers(provider, auth.privilegedUser, auth.actorUser);
             const filtered = normalizedSearch
                 ? allUsers.filter((u) => matchesSearchTerm(u, normalizedSearch))
                 : allUsers;
@@ -998,6 +1013,85 @@ export class UserImpersonationResolver extends ResolverBase {
                 };
             }
 
+            // Host-registered actor -> target eligibility policy (strictly AFTER Layer 3; can only narrow).
+            const resolvedCfg = ResolveUserImpersonationConfig();
+            const policyActor = BuildImpersonationPolicyActor(actorUser);
+            const policyTarget: ImpersonationPolicyTarget = {
+                ID: targetRow.ID,
+                Email: targetRow.Email ?? null,
+                Name: targetRow.Name ?? null,
+                Type: effectiveType ?? null,
+                RoleNames: roleNames,
+                RoleIDs: roleIdSet,
+            };
+            const policyContext = { Provider: provider, PrivilegedUser: privilegedUser };
+            let targetPolicy: ReturnType<typeof ResolveImpersonationTargetPolicy>['policy'];
+            let policyDecision: Awaited<ReturnType<typeof EvaluateImpersonationTargetPolicy>>;
+            try {
+                targetPolicy = ResolveImpersonationTargetPolicy().policy;
+                policyDecision = await EvaluateImpersonationTargetPolicy(
+                    targetPolicy,
+                    policyActor,
+                    policyTarget,
+                    policyContext
+                );
+            } catch (err) {
+                LogError(
+                    `Impersonation target policy instantiation failed closed: ${err instanceof Error ? err.message : String(err)}`
+                );
+                await this.tryWriteAuditLog(provider, privilegedUser, context, {
+                    auditTypeName: USER_IMPERSONATION_AUDIT_LOG_TYPES.Denied,
+                    status: 'Failed',
+                    actorUserId: actorUser.ID,
+                    targetUserId: cleanTargetUserId,
+                    description: 'Denied MJStartUserImpersonation (POLICY_ERROR): Target eligibility policy instantiation failed.',
+                    details: {
+                        action: 'MJStartUserImpersonation',
+                        resultCode: 'POLICY_ERROR',
+                        actorUserId: actorUser.ID,
+                        targetUserId: cleanTargetUserId,
+                        targetRoles: roleNames,
+                        reason: 'Target eligibility policy instantiation failed.',
+                    },
+                });
+                return {
+                    Success: false,
+                    ResultCode: 'POLICY_ERROR',
+                    Message: 'Target eligibility policy evaluation failed.',
+                };
+            }
+            if (!policyDecision.allowed) {
+                const denialCode = policyDecision.error ? 'POLICY_ERROR' : 'FORBIDDEN_TARGET';
+                await this.tryWriteAuditLog(provider, privilegedUser, context, {
+                    auditTypeName: USER_IMPERSONATION_AUDIT_LOG_TYPES.Denied,
+                    status: 'Failed',
+                    actorUserId: actorUser.ID,
+                    targetUserId: cleanTargetUserId,
+                    description: `Denied MJStartUserImpersonation (${denialCode}): ${policyDecision.reason}`,
+                    details: {
+                        action: 'MJStartUserImpersonation',
+                        resultCode: denialCode,
+                        actorUserId: actorUser.ID,
+                        targetUserId: cleanTargetUserId,
+                        targetRoles: roleNames,
+                        reason: policyDecision.reason,
+                    },
+                });
+                return {
+                    Success: false,
+                    ResultCode: denialCode,
+                    Message: policyDecision.reason,
+                };
+            }
+
+            const effectiveScopeMode = await ResolveImpersonationScopeModeByPolicy(
+                targetPolicy,
+                policyActor,
+                policyTarget,
+                resolvedCfg.scopeMode,
+                policyContext
+            );
+
             const engine = this.getApiKeyEngine();
             await engine.Config(false, privilegedUser, provider);
 
@@ -1115,32 +1209,38 @@ export class UserImpersonationResolver extends ResolverBase {
             const denyScopePathsToAttach = effectiveReadOnly
                 ? ['view:run', 'entity:read']
                 : [...IMPERSONATION_ENTITY_DENY_SCOPE_PATHS];
+            const denyPatterns = BuildEffectiveImpersonationEntityDenyPatterns(
+                IMPERSONATION_SENSITIVE_ENTITY_DENY_PATTERN,
+                resolvedCfg
+            );
             for (const denyPath of denyScopePathsToAttach) {
                 const denyScopeId = scopeByPath.get(denyPath);
                 if (!denyScopeId) {
                     continue;
                 }
-                const denyEntity = await provider.GetEntityObject<MJAPIKeyScopeEntity>(
-                    'MJ: API Key Scopes',
-                    privilegedUser
-                );
-                denyEntity.NewRecord();
-                denyEntity.APIKeyID = created.APIKeyId;
-                denyEntity.ScopeID = denyScopeId;
-                denyEntity.ResourcePattern = IMPERSONATION_SENSITIVE_ENTITY_DENY_PATTERN;
-                denyEntity.PatternType = 'Include';
-                denyEntity.IsDeny = true;
-                denyEntity.Priority = 1000;
+                for (const denyPatternChunk of denyPatterns) {
+                    const denyEntity = await provider.GetEntityObject<MJAPIKeyScopeEntity>(
+                        'MJ: API Key Scopes',
+                        privilegedUser
+                    );
+                    denyEntity.NewRecord();
+                    denyEntity.APIKeyID = created.APIKeyId;
+                    denyEntity.ScopeID = denyScopeId;
+                    denyEntity.ResourcePattern = denyPatternChunk;
+                    denyEntity.PatternType = 'Include';
+                    denyEntity.IsDeny = true;
+                    denyEntity.Priority = 1000;
 
-                if (!(await denyEntity.Save())) {
-                    await this.revokeImpersonationKey(engine, provider, privilegedUser, created.APIKeyId, {
-                        deleteKeyRowOnRollback: true,
-                    });
-                    return {
-                        Success: false,
-                        ResultCode: 'KEY_SCOPE_FAILED',
-                        Message: 'Failed to attach sensitive-entity deny scopes to temporary impersonation key.',
-                    };
+                    if (!(await denyEntity.Save())) {
+                        await this.revokeImpersonationKey(engine, provider, privilegedUser, created.APIKeyId, {
+                            deleteKeyRowOnRollback: true,
+                        });
+                        return {
+                            Success: false,
+                            ResultCode: 'KEY_SCOPE_FAILED',
+                            Message: 'Failed to attach sensitive-entity deny scopes to temporary impersonation key.',
+                        };
+                    }
                 }
             }
 
@@ -1191,6 +1291,8 @@ export class UserImpersonationResolver extends ResolverBase {
                     apiKeyId: created.APIKeyId,
                     mode: effectiveMode,
                     readOnly: effectiveReadOnly,
+                    scopeMode: effectiveScopeMode,
+                    blockUnanchoredConversations: resolvedCfg.blockUnanchoredConversations,
                     ttlMinutes,
                     expiresAt: expiresAt.toISOString(),
                 },
@@ -1218,6 +1320,7 @@ export class UserImpersonationResolver extends ResolverBase {
                 ExpiresAt: expiresAt.toISOString(),
                 Mode: effectiveMode,
                 ReadOnly: effectiveReadOnly,
+                ScopeMode: effectiveScopeMode,
                 TargetUser: targetUser,
             };
         } catch (err) {
@@ -1462,8 +1565,9 @@ export class UserImpersonationResolver extends ResolverBase {
     private async loadImpersonatableUsers(
         provider: IMetadataProvider,
         privilegedUser: UserInfo,
-        actorUserId: string
+        actorUser: UserInfo
     ): Promise<MJImpersonatableUser[]> {
+        const actorUserId = actorUser.ID;
         const rv = RunView.FromMetadataProvider(provider);
         const [usersRes, userRolesRes, liveAuthMeta] = await Promise.all([
             rv.RunView<UserQueryRow>(
@@ -1537,7 +1641,10 @@ export class UserImpersonationResolver extends ResolverBase {
             }
         }
 
-        const results: MJImpersonatableUser[] = [];
+        const eligibleRows: Array<{
+            readonly row: UserQueryRow;
+            readonly target: ImpersonationPolicyTarget;
+        }> = [];
         for (const row of usersRes.Results ?? []) {
             if (!row.ID || !IsValidUUID(row.ID)) {
                 continue;
@@ -1567,6 +1674,38 @@ export class UserImpersonationResolver extends ResolverBase {
                 continue;
             }
 
+            eligibleRows.push({
+                row,
+                target: {
+                    ID: row.ID,
+                    Name: row.Name,
+                    Email: row.Email,
+                    Type: row.Type,
+                    RoleNames: roles,
+                    RoleIDs: roleIds,
+                },
+            });
+        }
+
+        // Apply host-registered actor -> target eligibility policy strictly AFTER Layer 3.
+        // Fails closed by propagating any policy error to MJListImpersonatableUsers.
+        const { policy: targetPolicy, isCustomPolicy } = ResolveImpersonationTargetPolicy();
+        const permittedTargets = isCustomPolicy
+            ? await FilterImpersonationCandidatesByPolicy(
+                  targetPolicy,
+                  BuildImpersonationPolicyActor(actorUser),
+                  eligibleRows.map((e) => e.target),
+                  { Provider: provider, PrivilegedUser: privilegedUser }
+              )
+            : eligibleRows.map((e) => e.target);
+        const permittedIds = new Set(permittedTargets.map((t) => NormalizeUUID(t.ID)));
+
+        const results: MJImpersonatableUser[] = [];
+        for (const entry of eligibleRows) {
+            if (!permittedIds.has(NormalizeUUID(entry.target.ID))) {
+                continue;
+            }
+            const { row, target } = entry;
             results.push({
                 UserID: row.ID,
                 Name: formatUserDisplayName(row),
@@ -1575,7 +1714,7 @@ export class UserImpersonationResolver extends ResolverBase {
                 Email: (row.Email ?? '').trim(),
                 Title: row.Title?.trim() || undefined,
                 Type: row.Type?.trim() || undefined,
-                RoleNames: roles,
+                RoleNames: [...target.RoleNames],
             });
         }
 

@@ -15,6 +15,7 @@ import {
   SpreadsheetEngine,
   type DocumentBlockSpec,
   type DocumentBlockKind,
+  type MJConversationEntity,
   type MJScheduledJobEntity,
   type ResolvedArtifactPermissions,
   type SlideDeckSpec,
@@ -154,6 +155,44 @@ const EXECUTE_ANCHORED_COMMENT_AGENT_MENTION_MUTATION = `
       UpdatedContent
       VersionID
       VersionNumber
+      ErrorMessage
+    }
+  }
+`;
+
+export const INVOKE_AGENT_IN_COMMENT_THREAD_MUTATION = `
+  mutation InvokeAgentInCommentThread(
+    $conversationId: String!
+    $commentBody: String!
+    $agentId: String
+    $agentHandle: String
+    $agentMode: String
+    $linkedEntityName: String
+    $linkedRecordId: String
+    $anchorType: String
+    $anchorKey: String
+    $quotedText: String
+    $sessionId: String
+  ) {
+    InvokeAgentInCommentThread(
+      conversationId: $conversationId
+      commentBody: $commentBody
+      agentId: $agentId
+      agentHandle: $agentHandle
+      agentMode: $agentMode
+      linkedEntityName: $linkedEntityName
+      linkedRecordId: $linkedRecordId
+      anchorType: $anchorType
+      anchorKey: $anchorKey
+      quotedText: $quotedText
+      sessionId: $sessionId
+    ) {
+      Success
+      SessionID
+      ConversationID
+      AgentID
+      AgentName
+      Status
       ErrorMessage
     }
   }
@@ -426,6 +465,262 @@ export interface ServerAnchoredCommentAgentMentionPayload {
   ErrorMessage?: string | null;
 }
 
+export type CommentAgentMode = 'suggest' | 'edit' | 'comment';
+
+export interface ServerInvokeAgentInCommentThreadPayload {
+  Success: boolean;
+  SessionID?: string | null;
+  ConversationID?: string | null;
+  AgentID?: string | null;
+  AgentName?: string | null;
+  Status: 'Started' | 'Error';
+  ErrorMessage?: string | null;
+}
+
+export interface InvokeAgentInCommentThreadRequest {
+  ConversationID: string;
+  CommentBody: string;
+  AgentID?: string;
+  AgentHandle?: string;
+  AgentMode?: CommentAgentMode;
+  LinkedEntityName?: string;
+  LinkedRecordID?: string;
+  AnchorType?: MJConversationEntity['AnchorType'];
+  AnchorKey?: string;
+  QuotedText?: string;
+  SessionID?: string;
+}
+
+export interface InvokeAgentInCommentThreadResult {
+  HandledByServer: boolean;
+  Success: boolean;
+  SessionID?: string;
+  ConversationID?: string;
+  AgentID?: string;
+  AgentName?: string;
+  Status: 'Started' | 'Error';
+  ErrorMessage?: string;
+}
+
+export interface CommentAgentProgressEvent {
+  SessionID: string;
+  AgentRunID?: string;
+  Step?: string;
+  Message?: string;
+  AgentName?: string;
+  IsStreaming: boolean;
+}
+
+export interface CommentAgentCompletionEvent {
+  SessionID: string;
+  ConversationDetailID?: string;
+  Success: boolean;
+  ErrorMessage?: string;
+  TimedOut?: boolean;
+}
+
+/** Minimal provider contract supporting `PushStatusUpdates(sessionId)` (satisfied by `GraphQLDataProvider`). */
+export interface CommentAgentStatusProviderLike {
+  PushStatusUpdates: (sessionId?: string | null) => Observable<string>;
+}
+
+export interface SubscribeCommentAgentCompletionOptions {
+  SessionID: string;
+  Provider?: IMetadataProvider | CommentAgentStatusProviderLike | null;
+  OnProgress?: (event: CommentAgentProgressEvent) => void;
+  OnComplete: (event: CommentAgentCompletionEvent) => void;
+  /** Optional explicit timeout (ms). When omitted or non-positive, no client timeout is scheduled. */
+  TimeoutMs?: number;
+  /** Optional fallback check invoked every `PollIntervalMs` when `PushStatusUpdates` is unavailable or fails. */
+  PollFallback?: () => Promise<boolean>;
+  /** Poll interval (ms) used exclusively when `PollFallback` is supplied. */
+  PollIntervalMs?: number;
+}
+
+interface ParsedStatusEnvelope {
+  resolver?: string;
+  type?: string;
+  status?: string;
+  data?: {
+    sessionId?: string;
+    agentRunId?: string;
+    type?: string;
+    conversationDetailId?: string;
+    success?: boolean;
+    errorMessage?: string;
+    progress?: {
+      currentStep?: string;
+      message?: string;
+      agentName?: string;
+    };
+    streaming?: {
+      content?: string;
+      isPartial?: boolean;
+      stepName?: string;
+      agentName?: string;
+    };
+  };
+}
+
+function isCommentAgentStatusProvider(
+  provider: IMetadataProvider | CommentAgentStatusProviderLike | null | undefined,
+): provider is CommentAgentStatusProviderLike {
+  if (!provider || typeof provider !== 'object') {
+    return false;
+  }
+  return 'PushStatusUpdates' in provider && typeof provider.PushStatusUpdates === 'function';
+}
+
+function handleStatusEnvelopeMessage(
+  rawMessage: string,
+  sessionId: string,
+  onProgress: ((event: CommentAgentProgressEvent) => void) | undefined,
+  finish: (event: CommentAgentCompletionEvent) => void,
+): void {
+  const envelope = SafeJSONParse<ParsedStatusEnvelope>(rawMessage);
+  const data = envelope?.data;
+  if (!data) {
+    return;
+  }
+  if (data.sessionId && !UUIDsEqual(data.sessionId, sessionId)) {
+    return;
+  }
+  if (data.type === 'complete') {
+    finish({
+      SessionID: sessionId,
+      ConversationDetailID: data.conversationDetailId ?? undefined,
+      Success: Boolean(data.success),
+      ErrorMessage: data.errorMessage ?? undefined,
+    });
+    return;
+  }
+  if (data.type === 'progress' && onProgress) {
+    onProgress({
+      SessionID: sessionId,
+      AgentRunID: data.agentRunId ?? undefined,
+      Step: data.progress?.currentStep ?? undefined,
+      Message: data.progress?.message ?? undefined,
+      AgentName: data.progress?.agentName ?? undefined,
+      IsStreaming: false,
+    });
+    return;
+  }
+  if (data.type === 'streaming' && onProgress) {
+    onProgress({
+      SessionID: sessionId,
+      AgentRunID: data.agentRunId ?? undefined,
+      Step: data.streaming?.stepName ?? undefined,
+      Message: data.streaming?.content ?? undefined,
+      AgentName: data.streaming?.agentName ?? undefined,
+      IsStreaming: true,
+    });
+  }
+}
+
+/**
+ * Subscribes to `PushStatusUpdates(sessionId)` for an in-flight `InvokeAgentInCommentThread` run,
+ * streaming progress callbacks for the active shimmer pill and invoking `OnComplete` exactly once
+ * when the server publishes `data.type === 'complete'`. Falls back to `PollFallback` when the
+ * provider does not expose `PushStatusUpdates` or the subscription errors.
+ *
+ * Returns an idempotent teardown callback suitable for `ngOnDestroy`.
+ */
+export function SubscribeCommentAgentCompletion(
+  options: SubscribeCommentAgentCompletionOptions,
+): () => void {
+  let settled = false;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+  let statusSubscription: { unsubscribe: () => void } | null = null;
+  let pollInFlight = false;
+
+  const cleanup = (): void => {
+    settled = true;
+    if (statusSubscription) {
+      statusSubscription.unsubscribe();
+      statusSubscription = null;
+    }
+    if (pollTimer !== null) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    if (timeoutTimer !== null) {
+      clearTimeout(timeoutTimer);
+      timeoutTimer = null;
+    }
+  };
+
+  const finish = (event: CommentAgentCompletionEvent): void => {
+    if (settled) {
+      return;
+    }
+    cleanup();
+    options.OnComplete(event);
+  };
+
+  const startPollFallback = (): void => {
+    const pollFallback = options.PollFallback;
+    if (settled || pollTimer !== null || !pollFallback) {
+      return;
+    }
+    const intervalMs =
+      options.PollIntervalMs && options.PollIntervalMs > 0
+        ? options.PollIntervalMs
+        : 2000; // 2s poll fallback when WebSocket status push is unavailable
+    pollTimer = setInterval(() => {
+      if (settled || pollInFlight) {
+        return;
+      }
+      pollInFlight = true;
+      void pollFallback()
+        .then((completed) => {
+          if (completed) {
+            finish({ SessionID: options.SessionID, Success: true });
+          }
+        })
+        .catch(() => {
+          // Transient poll failures are retried on the next tick until settled or unsubscribed.
+        })
+        .finally(() => {
+          pollInFlight = false;
+        });
+    }, intervalMs);
+  };
+
+  if (options.TimeoutMs && options.TimeoutMs > 0) {
+    timeoutTimer = setTimeout(() => {
+      finish({
+        SessionID: options.SessionID,
+        Success: false,
+        ErrorMessage: 'Timed out waiting for agent reply.',
+        TimedOut: true,
+      });
+    }, options.TimeoutMs);
+  }
+
+  const provider: IMetadataProvider | CommentAgentStatusProviderLike | null =
+    isCommentAgentStatusProvider(options.Provider)
+      ? options.Provider
+      : resolveDefaultMetadataProvider(options.Provider ?? null);
+
+  if (isCommentAgentStatusProvider(provider)) {
+    const stream = provider.PushStatusUpdates(options.SessionID);
+    statusSubscription = stream.subscribe({
+      next: (rawMessage) => {
+        handleStatusEnvelopeMessage(rawMessage, options.SessionID, options.OnProgress, finish);
+      },
+      error: () => {
+        statusSubscription = null;
+        startPollFallback();
+      },
+    });
+  } else {
+    startPollFallback();
+  }
+
+  return cleanup;
+}
+
 export interface ServerRestoreArtifactVersionPayload {
   Success: boolean;
   ErrorMessage?: string | null;
@@ -524,6 +819,7 @@ export interface CollaborationGraphQLResponseMap {
   VerifyFrozenBlockSnapshot?: ServerVerifyFrozenSnapshotPayload | null;
   CommitArtifactInlineEdit?: ServerCommitInlineEditPayload | null;
   ExecuteAnchoredCommentAgentMention?: ServerAnchoredCommentAgentMentionPayload | null;
+  InvokeAgentInCommentThread?: ServerInvokeAgentInCommentThreadPayload | null;
   RestoreArtifactVersion?: ServerRestoreArtifactVersionPayload | null;
   RefreshLivingArtifact?: ServerRefreshLivingArtifactPayload | null;
   GetArtifactLivingReportSchedule?: ServerLivingReportScheduleResultPayload | null;
@@ -4111,6 +4407,77 @@ export class DocumentCollaborationService implements OnDestroy {
       ...res,
       ReplyMessage: res.ReplyBody,
     };
+  }
+
+  /**
+   * Fires the unified server-side `InvokeAgentInCommentThread` mutation for any anchored
+   * comment thread (Documents, Spreadsheets, Slide Decks, or Entity Records).
+   *
+   * Security and authorization execute synchronously before returning `Status: 'Started'`;
+   * pair with {@link SubscribeCommentAgentCompletion} to track progress and completion over
+   * `PushStatusUpdates(SessionID)` and refresh the thread when the single final AI reply saves.
+   */
+  public async InvokeAgentInCommentThread(
+    request: InvokeAgentInCommentThreadRequest,
+    provider?: IMetadataProvider | null,
+  ): Promise<InvokeAgentInCommentThreadResult> {
+    const resolvedProvider = resolveDefaultMetadataProvider(provider);
+    if (!isGraphQLCollaborationProvider(resolvedProvider)) {
+      return {
+        HandledByServer: false,
+        Success: false,
+        ConversationID: request.ConversationID,
+        Status: 'Error',
+        ErrorMessage: 'GraphQL provider is unavailable.',
+      };
+    }
+    try {
+      const gqlRes = await resolvedProvider.ExecuteGQL(INVOKE_AGENT_IN_COMMENT_THREAD_MUTATION, {
+        conversationId: request.ConversationID,
+        commentBody: request.CommentBody,
+        agentId: request.AgentID ?? null,
+        agentHandle: request.AgentHandle ?? null,
+        agentMode: request.AgentMode ?? 'suggest',
+        linkedEntityName: request.LinkedEntityName ?? null,
+        linkedRecordId: request.LinkedRecordID ?? null,
+        anchorType: request.AnchorType ?? null,
+        anchorKey: request.AnchorKey ?? null,
+        quotedText: request.QuotedText ?? null,
+        sessionId: request.SessionID ?? null,
+      });
+      const payload = gqlRes?.InvokeAgentInCommentThread;
+      if (!payload) {
+        return {
+          HandledByServer: true,
+          Success: false,
+          ConversationID: request.ConversationID,
+          Status: 'Error',
+          ErrorMessage:
+            extractGraphQLErrorMessage(gqlRes) ||
+            'Server did not return InvokeAgentInCommentThread response.',
+        };
+      }
+      return {
+        HandledByServer: true,
+        Success: Boolean(payload.Success),
+        SessionID: payload.SessionID ?? undefined,
+        ConversationID: payload.ConversationID ?? request.ConversationID,
+        AgentID: payload.AgentID ?? undefined,
+        AgentName: payload.AgentName ?? undefined,
+        Status: payload.Status === 'Started' ? 'Started' : 'Error',
+        ErrorMessage: payload.ErrorMessage ?? undefined,
+      };
+    } catch (err) {
+      LogError(err);
+      return {
+        HandledByServer: true,
+        Success: false,
+        ConversationID: request.ConversationID,
+        Status: 'Error',
+        ErrorMessage:
+          err instanceof Error ? err.message : 'Failed to invoke agent in comment thread.',
+      };
+    }
   }
 
   /**

@@ -1,8 +1,9 @@
 // ResolverBase transitively pulls in type-graphql decorators, which need the
 // Reflect.metadata polyfill at import time.
 import 'reflect-metadata';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import type { DatabaseProviderBase, IMetadataProvider, RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
+import { StrictFragmentValidator, type StrictValidationResult } from '@memberjunction/sql-parser';
 import type { PubSubEngine } from 'type-graphql';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import type { RunDynamicViewInput } from '../generic/RunViewResolver.js';
@@ -50,6 +51,10 @@ const fakePayload = () => ({ email: 'tester@example.com', userRecord: fakeUser()
 class Probe extends ResolverBase {
     public ScreenClause(clause: string, label: string, provider: DatabaseProviderBase): void {
         this.assertClientClauseUsesEntityBaseViews(clause, label, provider as unknown as IMetadataProvider);
+    }
+
+    public ScreenFullQuery(sqlText: string, provider: DatabaseProviderBase, user: UserInfo, label = 'SQL'): void {
+        this.assertFullQueryUsesReadableEntityViews(sqlText, provider as unknown as IMetadataProvider, user, label);
     }
 
     public RunDynamic(input: RunDynamicViewInput, provider: DatabaseProviderBase) {
@@ -151,5 +156,61 @@ describe('ResolverBase boundary screen — PostgreSQL', () => {
 
     it('allows text outside ASCII inside a string literal', () => {
         expect(() => new Probe().ScreenClause("Name = 'Café'", 'ExtraFilter', pgProvider())).not.toThrow();
+    });
+});
+
+describe('ResolverBase.assertFullQueryUsesReadableEntityViews — propagates StrictValidationResult.Reason', () => {
+    const pgProvider = () => new PostgreSQLDataProviderFake() as unknown as DatabaseProviderBase;
+
+    it('surfaces Unparseable line/column and unexpected token', () => {
+        const sql = 'SELECT a,\n  b\nFROM s.v\nWHERE = 1';
+        expect(() =>
+            new Probe().ScreenFullQuery(sql, pgProvider(), fakeUser(), 'AdHocSQL')
+        ).toThrow(/Invalid AdHocSQL: not a safe read-only statement — refusing under uncertainty \(Unparseable:.*line 4.*column 7.*"="\)/);
+    });
+
+    it('surfaces NotPlainSelect reason for SELECT … INTO', () => {
+        expect(() =>
+            new Probe().ScreenFullQuery('SELECT * INTO t FROM s.v', pgProvider(), fakeUser(), 'AdHocSQL')
+        ).toThrow(/Invalid AdHocSQL: not a safe read-only statement — refusing under uncertainty \(NotPlainSelect:/);
+    });
+
+    it('preserves the dedicated NestedWrite refusal message', () => {
+        expect(() =>
+            new Probe().ScreenFullQuery(
+                'WITH x AS (INSERT INTO t (a) VALUES (1) RETURNING *) SELECT * FROM x',
+                pgProvider(),
+                fakeUser(),
+                'AdHocSQL',
+            )
+        ).toThrow('Invalid AdHocSQL: write/DDL nested in a subquery is not permitted');
+    });
+
+    it('falls back to the generic message when Reason is absent or whitespace-only', () => {
+        const spy = vi.spyOn(StrictFragmentValidator, 'ValidateReadOnlyStatement');
+        try {
+            const reasons: Array<string | null> = [null, '', '   '];
+            for (const reason of reasons) {
+                const mocked: StrictValidationResult = {
+                    IsValid: false,
+                    Refusal: 'Unparseable',
+                    Reason: reason,
+                    ParsedSQL: 'SELECT 1',
+                    Parsed: false,
+                    StatementKind: 'other',
+                    HasWriteStatement: false,
+                    ContainsNestedWrite: false,
+                    IsSingleTypedStatement: false,
+                    Reads: null,
+                    ColumnReferences: null,
+                };
+                spy.mockReturnValueOnce(mocked);
+                expect(() =>
+                    new Probe().ScreenFullQuery('SELECT 1', pgProvider(), fakeUser(), 'AdHocSQL')
+                ).toThrow('Invalid AdHocSQL: not a safe read-only statement — refusing under uncertainty');
+            }
+        } finally {
+            spy.mockRestore();
+        }
     });
 });

@@ -6,13 +6,13 @@
  * flow-shaped renderer, which is precisely the two-graph-models split this whole track exists to
  * end. The two converters are inverses or the convergence was never real.
  *
- * `exclusiveGroup` and `sequence` are deliberately NOT expected to survive: they are compiler
- * artifacts derived from the fan-out shape, reconstructed on the way back rather than stored.
+ * Legacy flows derive exclusive groups from the fan-out shape. New flows may also specify path overrides.
  */
 import { describe, it, expect } from 'vitest';
 import { CompileFlowToTaskGraph, type FlowCompilerPath, type FlowCompilerStep } from '../task-graph/flow-graph-compiler';
 import { ConvertTaskGraphToAgentSpec } from '../task-graph/task-graph-to-agent-spec';
-import { NormalizeDependency } from '../task-graph/task-graph-spec';
+import { TaskNode, NormalizeDependency } from '../task-graph/task-graph-spec';
+import { ComputeEligibleTasks, ComputeTasksToBlock, type TaskGraphNode } from '../task-graph/graph-algorithms';
 import type { AgentSpec } from '../agent-spec';
 
 const options = {
@@ -140,10 +140,7 @@ describe('Flow → TaskGraphSpec → Flow', () => {
         expect(NormalizeDependency(escalate.dependsOn[0]).pathPoints).toBe('[[1,2]]');
     });
 
-    it('RECONSTRUCTS the exclusive group rather than storing it', () => {
-        // exclusiveGroup/sequence are compiler artifacts. They must not round-trip as data, but the
-        // fan-out shape must still produce them again — otherwise a reopened workflow would lose its
-        // exclusive-choice semantics and fire every branch.
+    it('reconstructs the exclusive group when compiling legacy flows without TypeConfiguration', () => {
         const escalate = reopened.Spec!.tasks.find((t) => t.name === 'Escalate')!;
         const close = reopened.Spec!.tasks.find((t) => t.name === 'Close')!;
         const groups = [NormalizeDependency(escalate.dependsOn[0]).exclusiveGroup, NormalizeDependency(close.dependsOn[0]).exclusiveGroup];
@@ -235,5 +232,81 @@ describe('losses are reported rather than silent', () => {
         ]);
         const joinTask = reopened.Spec!.tasks.find((t) => t.name === 'Revenue Concentration Analysis')!;
         expect(joinTask.dependsOn).toHaveLength(2);
+    });
+});
+
+describe('Durable flow settings', () => {
+    it('reopens compensation, cleanup, mixed paths, sub-flow pins and graph limits', () => {
+        const { steps, paths } = flow();
+        const compensation = { compensationActionName: 'Release', compensateOnFailedStart: true };
+        const policy = { maxCostUsd: 4, retryTransientOnly: true, concurrencyGroup: { key: 'builder', maxActive: 2 } };
+        steps[1].Configuration = JSON.stringify({ compensation, policy, joinMode: 'Any' });
+        steps[2].Configuration = JSON.stringify({ subGraph: { definitionSha256: 'a'.repeat(64) } });
+        steps.push({ ...steps[1], Name: 'Teardown', ID: 'd', Configuration: '{"isFinallyStep":true}' });
+        const settings = {
+            traversalMode: 'parallel', failurePolicy: 'CompensateCompleted', failureSemantics: 'block',
+            workflowBudget: { MaxCostUsd: 20 }, dispatch: 'Queue', queueTopic: 'work',
+        } as const;
+        const first = CompileFlowToTaskGraph(steps, paths, {
+            ...options, TypeConfiguration: { ...settings, paths: { p1: { exclusiveGroup: 'gate', sequence: 4 } } },
+        });
+        expect(first.Success).toBe(true);
+        const saved = ConvertTaskGraphToAgentSpec(first.Spec!, saveOptions());
+        expect(saved.Losses).toEqual([]);
+        const reopened = asCompilerInput(saved.Spec!);
+        const second = CompileFlowToTaskGraph(reopened.steps, reopened.paths, {
+            ...options, TypeConfiguration: JSON.parse(saved.Spec!.TypeConfiguration!),
+        });
+        expect(second.Spec).toMatchObject(settings);
+        expect(second.Spec!.finallyTasks).toMatchObject([{ name: 'Teardown' }]);
+        expect(second.Spec!.tasks[1]).toMatchObject({
+            joinMode: 'Any', configuration: { compensation }, policy, dependsOn: [{ exclusiveGroup: 'gate', sequence: 4 }],
+        });
+        expect(second.Spec!.tasks[2].configuration).toMatchObject({ subGraph: { definitionSha256: 'a'.repeat(64) } });
+        expect(NormalizeDependency(second.Spec!.tasks[2].dependsOn[0]).exclusiveGroup).toBeUndefined();
+    });
+
+    it('keeps runtime arguments distinct from description and reopens inline items and loop bindings', () => {
+        const templateParameters = { note: 'payload.title' };
+        const base = { name: 'Run', description: 'description', dependsOn: [] };
+        const saved = ConvertTaskGraphToAgentSpec({ workflowName: 'Calls', tasks: [
+            TaskNode.Agent({ ...base, tempId: 'agent' }, { agentName: 'worker', message: 'message', presetName: 'cheap', templateParameters }),
+            TaskNode.Prompt({ ...base, tempId: 'prompt' }, { promptName: 'classify', templateParameters }),
+            TaskNode.ForEach({ ...base, tempId: 'each' }, { collectionPath: '', items: [1, 2], prompt: { name: 'classify', templateParameters } }),
+        ] }, saveOptions());
+        const reopened = asCompilerInput(saved.Spec!);
+        const result = CompileFlowToTaskGraph(reopened.steps, reopened.paths, options);
+        expect(result.Spec?.tasks.map(t => t.configuration)).toMatchObject([
+            { message: 'message', presetName: 'cheap', templateParameters },
+            { templateParameters },
+            { items: [1, 2], prompt: { templateParameters } },
+        ]);
+    });
+
+    it('preserves a pinned child flow in a bounded While body', () => {
+        const subGraph = { flowAgentId: 'id-child', definitionSha256: 'b'.repeat(64) };
+        const saved = ConvertTaskGraphToAgentSpec({
+            workflowName: 'parent',
+            tasks: [TaskNode.While({ tempId: 'loop', name: 'Loop', description: '', dependsOn: [] }, {
+                subAgent: { name: 'child', message: 'invoke', subGraph }, onExhausted: 'fail', maxIterations: 2, condition: 'true',
+            })],
+        }, saveOptions());
+        const reopened = asCompilerInput(saved.Spec!);
+        const result = CompileFlowToTaskGraph(reopened.steps, reopened.paths, options);
+        expect(result.Spec?.tasks[0].configuration).toMatchObject({ onExhausted: 'fail', subAgent: { subGraph, message: 'invoke' } });
+    });
+
+    it('waits for a real winner and blocks only after the last possible route fails', () => {
+        const nodes: TaskGraphNode[] = [
+            { id: 'a', status: 'Skipped' }, { id: 'b', status: 'Pending' }, { id: 'c', status: 'Pending', joinMode: 'Any' },
+        ];
+        const edges = ['a', 'b'].map((dependsOnTaskId) => ({ taskId: 'c', dependsOnTaskId }));
+        expect(ComputeEligibleTasks(nodes, edges)).toEqual([nodes[1]]);
+        nodes[0].status = 'Failed';
+        expect(ComputeTasksToBlock(nodes, edges)).toEqual([]);
+        nodes[1].status = 'Complete';
+        expect(ComputeEligibleTasks(nodes, edges)).toEqual([nodes[2]]);
+        nodes[1].status = 'Failed';
+        expect(ComputeTasksToBlock(nodes, edges)).toEqual(['c']);
     });
 });

@@ -1,3 +1,5 @@
+import { ActionProgressPolicy, StartProgressDeadline } from './ObjectiveProgressPolicy';
+import { OpenProgressWindow, CloseProgressWindow, RunWithProgress } from './ActionProgress';
 import { BaseEntitySaveQueue, LogError, LogErrorEx, LogStatus, Metadata, UserInfo, IMetadataProvider, DatabaseProviderBase } from "@memberjunction/core";
 import { MJActionEntity, MJActionExecutionLogEntity, MJActionEntity_IRuntimeActionConfiguration, MJActionCategoryEntity, MJActionFilterEntity, MJActionLibraryEntity, MJActionParamEntity, MJActionResultCodeEntity } from "@memberjunction/core-entities";
 import { BaseSingleton, MJGlobal, MJLruCache, SafeJSONParse, UUIDsEqual } from "@memberjunction/global";
@@ -295,7 +297,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
    private readonly _actionInstanceCache = new WeakMap<RunActionParams, BaseAction | null>();
 
    /**
-    * Engine-default wall-clock timeout applied to any action whose
+    * Engine-default timeout applied to any action whose
     * `MaxExecutionTimeMS` is NULL. Intentionally generous (2 hours) because
     * some integration actions do legitimately long sync work; per-action
     * overrides should be used to tighten this for anything agent-facing.
@@ -370,7 +372,8 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
    }
 
    /**
-    * Wraps `InternalRunAction()` with a universal wall-clock timeout
+    * Wraps `InternalRunAction()` with a timeout. Only a registered class reporting a new
+    * verified milestone can renew the inherited default. Explicit limits remain absolute.
     * (`Action.MaxExecutionTimeMS`, falling back to `DefaultActionTimeoutMS`)
     * and an `AbortSignal` passed to the action via `params.AbortSignal`.
     *
@@ -382,7 +385,9 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
     * abort), we chain to it so either source can trigger cancellation.
     */
    protected async RunActionWithTimeout(params: RunActionParams, inputSnapshot?: string): Promise<ActionResult> {
-      const actionTimeoutMS = params.Action.MaxExecutionTimeMS ?? this.DefaultActionTimeoutMS;
+      const inherited = params.Action.MaxExecutionTimeMS == null && params.Action.Type === 'Custom';
+      const policy = inherited ? ActionProgressPolicy(params.Action.ID) : undefined;
+      const actionTimeoutMS = params.Action.MaxExecutionTimeMS ?? policy?.InactivityTimeoutMs ?? this.DefaultActionTimeoutMS;
 
       // Chain with any upstream AbortSignal (e.g. Runtime-action bridge).
       const controller = new AbortController();
@@ -402,29 +407,30 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
 
       // Wall-clock timeout. Remembered so the result can say TIMEOUT rather than ABORTED.
       let timedOut = false;
-      const timeoutId = setTimeout(() => {
+      const onTimeout = () => {
          if (!controller.signal.aborted) {
             timedOut = true;
-            controller.abort(`Action '${params.Action.Name}' exceeded MaxExecutionTimeMS (${actionTimeoutMS}ms)`);
+            const clock = policy ? 'the verified progress inactivity window'
+               : params.Action.MaxExecutionTimeMS == null ? 'the default action timeout' : 'MaxExecutionTimeMS';
+            controller.abort(`Action '${params.Action.Name}' exceeded ${clock} (${deadline.Duration()}ms)`);
          }
-      }, actionTimeoutMS);
+      };
+      const deadline = StartProgressDeadline(actionTimeoutMS, onTimeout);
+      if (policy) OpenProgressWindow(controller.signal, params, deadline);
 
       // Assign the chained signal onto params so BaseAction subclasses can poll it.
       const previousSignal = params.AbortSignal;
       params.AbortSignal = controller.signal;
 
+      let rejectOnAbort: (() => void) | undefined;
       try {
          const timeoutPromise = new Promise<ActionResult>((_resolve, reject) => {
-            controller.signal.addEventListener(
-               'abort',
-               () => {
-                  reject(new Error(String(controller.signal.reason ?? 'aborted')));
-               },
-               { once: true }
-            );
+            rejectOnAbort = () => reject(new Error(String(controller.signal.reason ?? 'aborted')));
+            controller.signal.addEventListener('abort', rejectOnAbort, { once: true });
          });
 
          try {
+            if (controller.signal.aborted) throw new Error('Upstream abort');
             return await Promise.race([this.InternalRunAction(params, inputSnapshot), timeoutPromise]);
          } catch (err) {
             // Timeout or upstream abort. `Result` is left undefined (no action declares these codes as
@@ -452,7 +458,9 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
             throw err;
          }
       } finally {
-         clearTimeout(timeoutId);
+         if (rejectOnAbort) controller.signal.removeEventListener('abort', rejectOnAbort);
+         CloseProgressWindow(controller.signal);
+         deadline.Stop();
          if (externalSignal) {
             externalSignal.removeEventListener('abort', relayExternalAbort);
          }
@@ -688,7 +696,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
       if (!action) {
          throw new Error(`Could not find a class for action ${params.Action.Name}.`);
       }
-      return await action.Run(params);
+      return await RunWithProgress(action, params);
    }
 
    /**

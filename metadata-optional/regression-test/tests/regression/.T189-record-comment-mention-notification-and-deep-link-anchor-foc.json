@@ -1,0 +1,62 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T189 - Record Comment Mention Notification and Deep-Link Anchor Focus",
+    "Description": "Opens a seeded MJ: AI Agents record form, opens the Notes and suggestions drawer in read mode, checks @mention autocomplete displays both AI Agents and People, posts a comment with a person mention, clicks the anchor jump button, verifies the Notes and suggestions action remains accessible in Edit mode, and opens the header Notifications popover.",
+    "InputDefinition": "{\n  \"goal\": \"Start in Data Explorer on the 'MJ: AI Agents' entity grid at /app/data-explorer?entity=MJ%3A%20AI%20Agents. Use ONLY numbered extracted elements (never coordinate clicks). Wait for the grid to load, then click the first agent record row as the only action of that step to open the Record Inspector Drawer. On the next step, click the 'Open full record' button as the only action of that step to open the full record form. Wait for the record form to load. Click the 'Show form toolbar' button as the only action of that step to expand the form toolbar. On the next step, click the 'More' button as the only action of that step to open the More actions menu. On the next step, click 'Notes & suggestions' as the only action of that step to open the 'Notes and suggestions' drawer. Confirm the drawer displays the 'Open', 'Resolved', and 'All' status tabs and the unified comment composer ('Comment on this record... (@ to mention people or agents)'). Click the comment textarea as the only action of that step. On the next step, type '@' as the only action of that step and confirm the 'Mention suggestions' listbox opens displaying both the 'AI Agents' section and the 'People' section. On the next step, click the first person option inside the 'People' section as the only action of that step so the mention chip is added. On the next step, type ' please review this agent description' into the comment textarea, then click the 'Comment' button on the next step to post the comment and confirm a thread card appears with an anchor jump button. Click the anchor jump button on the thread card to verify anchor focus behavior. Next, click the 'Close notes and suggestions' button as the only action of that step to close the drawer. Click the 'Edit' button on the record form toolbar as the only action of that step to enter Edit mode, and confirm the 'Notes & suggestions' action remains accessible in Edit mode without modifying or saving any field changes. Finally, click the 'Notifications' button in the top header as the only action of that step to open the 'Notifications' dialog and confirm the 'Unread' and 'All' tabs and the 'View all notifications' button render cleanly. Pages can take 10-30s to load — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/data-explorer?entity=MJ%3A%20AI%20Agents\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t189@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 40,\n  \"judgeValidationCriteria\": [\n    \"The 'Notes and suggestions' drawer opens on a seeded MJ: AI Agents record form with 'Open', 'Resolved', and 'All' status tabs and the unified comment composer\",\n    \"Typing '@' opens the 'Mention suggestions' listbox displaying both 'AI Agents' and 'People' sections, and selecting a person inserts their mention chip\",\n    \"Posting the comment creates a thread card with an anchor jump button, and the 'Notes & suggestions' action stays accessible after switching the record form into Edit mode\",\n    \"Clicking the header 'Notifications' button opens the 'Notifications' dialog showing 'Unread' and 'All' tabs and a 'View all notifications' button\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 40,
+      "maxExecutionTime": 480000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.5,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.3,
+          "config": {
+            "maxSteps": 40
+          }
+        },
+        {
+          "type": "url-match",
+          "weight": 0.2,
+          "config": {
+            "pattern": "^http://localhost:4200(?!/login|/callback)"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.5,
+        "step-count": 0.3,
+        "url-match": 0.2
+      },
+      "ReplayScript": "@file:regression/scripts/t189-record-comment-mention-notification-and-deep-link-anchor-focus.json"
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,data-explorer,comments,mentions,notifications,deep-link,base-forms",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "7C4EC354-4838-4139-A563-4D9D135E35A6"
+  }
+}

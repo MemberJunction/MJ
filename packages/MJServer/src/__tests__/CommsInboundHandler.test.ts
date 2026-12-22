@@ -3,6 +3,7 @@ import express from 'express';
 import { describe, expect, it, vi } from 'vitest';
 import type { BaseCommunicationProvider, ParseNotificationResult } from '@memberjunction/communication-types';
 import type { CommsInboundWorkPayload } from '@memberjunction/communication-engine';
+import { PostmarkProvider } from '@memberjunction/communication-postmark';
 import {
     ComputeClientStateHash,
     CreateCommsInboundHandler,
@@ -104,6 +105,42 @@ describe('CommsInboundHandler (/comms/inbound/:providerKey/:credentialId)', () =
                 expect(enqueued).toHaveLength(1);
                 expect(enqueued[0].Channel).toBe('SMS');
                 expect(enqueued[0].ProviderKey).toBe('twilio');
+            }
+        );
+    });
+
+    it('does NOT force disableEnvironmentFallback on Twilio so TWILIO_PHONE_NUMBER env fallback still works', async () => {
+        const parseSpy = vi.fn(async () => ({
+            Success: true,
+            SignatureValid: true,
+            Notifications: [],
+        }));
+        const fakeTwilio = { ParseNotification: parseSpy } as unknown as BaseCommunicationProvider;
+
+        await withApp(
+            async (providerKey, credentialId) => ({
+                ProviderKey: providerKey,
+                CommunicationProviderID: PROVIDER_ID,
+                ProviderInstance: fakeTwilio,
+                CredentialID: credentialId,
+                Credentials: { authToken: 'secret' },
+                Subscriptions: [],
+            }),
+            async () => {},
+            async (baseUrl) => {
+                const resp = await fetch(`${baseUrl}/comms/inbound/twilio/${CRED_ID}`, {
+                    method: 'POST',
+                    headers: {
+                        'content-type': 'application/x-www-form-urlencoded',
+                        'x-twilio-signature': 'valid-sig',
+                    },
+                    body: 'From=%2B15559998888&To=%2B15550001111&Body=Hello',
+                });
+                expect(resp.status).toBe(202);
+                expect(parseSpy).toHaveBeenCalledWith(
+                    expect.anything(),
+                    { authToken: 'secret' }
+                );
             }
         );
     });
@@ -335,6 +372,140 @@ describe('CommsInboundHandler (/comms/inbound/:providerKey/:credentialId)', () =
                 expect(graphOversized.status).toBe(400);
 
                 expect(enqueued).toHaveLength(0);
+            }
+        );
+    });
+
+    it('rejects Postmark inbound when the provider reports no signature verdict (SignatureValid undefined) and no presented secret matches', async () => {
+        const enqueued: CommsInboundWorkPayload[] = [];
+        let credentials: Record<string, string> | null = { webhookSecret: 'configured-secret-1' };
+
+        await withApp(
+            async (providerKey, credentialId) => ({
+                ProviderKey: providerKey,
+                CommunicationProviderID: PROVIDER_ID,
+                // Only an explicit `SignatureValid: true` may authenticate; `undefined` must not.
+                ProviderInstance: makeFakeProvider({
+                    Success: true,
+                    SignatureValid: undefined,
+                    SuggestedResponseStatus: 200,
+                    Notifications: [
+                        {
+                            Kind: 'message',
+                            ChangeType: 'created',
+                            MessageIDs: ['pm-undef-1'],
+                            Identifier: 'support@example.com',
+                            Message: { From: 'customer@example.com', To: 'support@example.com', Body: 'Hi' },
+                        },
+                    ],
+                }),
+                CredentialID: credentialId,
+                Credentials: credentials,
+                Subscriptions: [],
+            }),
+            async (items) => {
+                enqueued.push(...items);
+            },
+            async (baseUrl) => {
+                const post = (headers: Record<string, string>): Promise<Response> =>
+                    fetch(`${baseUrl}/comms/inbound/postmark/${CRED_ID}`, {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json', ...headers },
+                        body: '{}',
+                    });
+
+                // A secret is configured but none is presented.
+                expect((await post({})).status).toBe(401);
+                // A secret is configured and a different one is presented.
+                expect(
+                    (await post({ authorization: `Basic ${Buffer.from('postmark:wrong').toString('base64')}` })).status
+                ).toBe(401);
+
+                // No secret is configured anywhere: still fail closed.
+                credentials = null;
+                expect((await post({})).status).toBe(401);
+
+                expect(enqueued).toHaveLength(0);
+            }
+        );
+    });
+
+    it('exercises real PostmarkProvider with CommsInboundHandler: accepts subscription ClientStateHash when credential holds a different secret and disables env fallback', async () => {
+        const enqueued: CommsInboundWorkPayload[] = [];
+        const subSecret = 'subscription-only-secret-99';
+        const subSecretHash = ComputeClientStateHash(subSecret);
+        const credSecret = 'credential-different-secret-42';
+        const realPostmark = new PostmarkProvider();
+        const parseSpy = vi.spyOn(realPostmark, 'ParseNotification');
+
+        const inboundPayload = JSON.stringify({
+            From: 'customer@example.com',
+            To: 'support@example.com',
+            OriginalRecipient: 'support@example.com',
+            Subject: 'Postmark Real Provider Test',
+            MessageID: 'pm-real-1',
+            TextBody: 'Hello via real PostmarkProvider',
+            Headers: [
+                {
+                    Name: 'Authentication-Results',
+                    Value: 'mx.postmarkapp.com; dmarc=pass header.from=example.com',
+                },
+            ],
+        });
+
+        await withApp(
+            async (providerKey, credentialId) => ({
+                ProviderKey: providerKey,
+                CommunicationProviderID: PROVIDER_ID,
+                ProviderInstance: realPostmark,
+                CredentialID: credentialId,
+                Credentials: { webhookSecret: credSecret },
+                Subscriptions: [
+                    {
+                        ID: SUB_ID,
+                        BaseMessageTypeID: EMAIL_TYPE_ID,
+                        ClientStateHash: subSecretHash,
+                        AddressOrMailbox: 'support@example.com',
+                        Status: 'Active',
+                    },
+                ],
+            }),
+            async (items) => {
+                enqueued.push(...items);
+            },
+            async (baseUrl) => {
+                // 1. Wrong secret -> 401
+                const unauth = await fetch(`${baseUrl}/comms/inbound/postmark/${CRED_ID}`, {
+                    method: 'POST',
+                    headers: {
+                        'content-type': 'application/json',
+                        authorization: `Basic ${Buffer.from('postmark:wrong-secret').toString('base64')}`,
+                    },
+                    body: inboundPayload,
+                });
+                expect(unauth.status).toBe(401);
+                expect(enqueued).toHaveLength(0);
+                // Verify CommsInboundHandler forced disableEnvironmentFallback: true
+                expect(parseSpy).toHaveBeenCalledWith(
+                    expect.anything(),
+                    expect.objectContaining({ disableEnvironmentFallback: true })
+                );
+
+                // 2. Subscription's ClientStateHash secret succeeds even though credential holds a different webhookSecret
+                //    and returns Postmark's SuggestedResponseStatus (200, not 202)
+                const subAuthed = await fetch(`${baseUrl}/comms/inbound/postmark/${CRED_ID}`, {
+                    method: 'POST',
+                    headers: {
+                        'content-type': 'application/json',
+                        authorization: `Basic ${Buffer.from(`postmark:${subSecret}`).toString('base64')}`,
+                    },
+                    body: inboundPayload,
+                });
+                expect(subAuthed.status).toBe(200);
+                expect(enqueued).toHaveLength(1);
+                expect(enqueued[0].Channel).toBe('Email');
+                expect(enqueued[0].ProviderKey).toBe('postmark');
+                expect((enqueued[0].Notification.RawData as Record<string, unknown>)['Authentication-Results']).toBeUndefined();
             }
         );
     });

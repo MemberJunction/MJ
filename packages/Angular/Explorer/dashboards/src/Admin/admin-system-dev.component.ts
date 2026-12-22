@@ -97,6 +97,15 @@ export class AdminSystemDevComponent extends BaseAdminContainerComponent impleme
             source: { kind: 'resource', driverClass: 'AdminLimitsResource' }
         },
         {
+            id: 'agent-egress-governance',
+            aliases: ['egress', 'egress-governance', 'agent-egress'],
+            group: 'Governance & Schema',
+            label: 'Agent Egress & Safety',
+            icon: 'fa-solid fa-shield-virus',
+            description: 'Hierarchical agent computer egress policy, upload quotas, dead-drop collusion guard & auditor',
+            source: { kind: 'resource', driverClass: 'AdminEgressGovernanceResource' }
+        },
+        {
             id: 'metadata-overrides',
             aliases: ['overrides'],
             group: 'Governance & Schema',

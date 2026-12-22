@@ -195,7 +195,8 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJPageVersions', sectionName: 'Page Versions', isExpanded: false },
             { sectionKey: 'mJTelemetryConfigs', sectionName: 'Telemetry Configs', isExpanded: false },
             { sectionKey: 'mJMessagingAppUserConversations', sectionName: 'Messaging App User Conversations', isExpanded: false },
-            { sectionKey: 'mJUserPushDevices', sectionName: 'User Push Devices', isExpanded: false }
+            { sectionKey: 'mJUserPushDevices', sectionName: 'User Push Devices', isExpanded: false },
+            { sectionKey: 'mJSplitTestRunObservations', sectionName: 'Split Test Run Observations', isExpanded: false }
         ]);
     }
 }

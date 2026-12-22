@@ -2,8 +2,8 @@
   "TestId": "1A3D1E53-364E-4ADD-943D-C8D95963B487",
   "AppBuildHash": "",
   "AppVersion": "",
-  "GoalHash": "4425936a",
-  "RecordedAt": "2026-11-13T08:57:59.828Z",
+  "GoalHash": "c856b236",
+  "RecordedAt": "2026-12-21T09:32:53.288Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,136 +14,143 @@
   ],
   "Steps": [
     {
-      "Instruction": "Click on 'Resource Access' in the navigation bar to access the Resource Access section.",
-      "UrlBefore": "http://localhost:4200/app/permissions",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "link",
-          "Name": "Resource Access",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
-          "BoundingBox": {
-            "XMin": 429,
-            "YMin": 13,
-            "XMax": 601,
-            "YMax": 46
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/permissions"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/permissions/Resource%20Access"
-      }
-    },
-    {
-      "Instruction": "We are on the Resource Access page. The first checkpoint is 'domain-switch-populates-types'. We need to open the 'Domain:' dropdown and select a different permission domain, confirming that the 'Resou",
-      "UrlBefore": "http://localhost:4200/app/permissions/Resource%20Access",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "combobox",
-          "Name": "Domain:",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-permissions-resource-access-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/select[1]",
-          "BoundingBox": {
-            "XMin": 24,
-            "YMin": 197,
-            "XMax": 1256,
-            "YMax": 235
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/permissions/Resource%20Access"
-      }
-    },
-    {
-      "Instruction": "The Domain dropdown is currently open. I will select a different permission domain, e.g., 'Entity Permissions', to confirm that the 'Resource Type:' combobox updates/clears, satisfying checkpoint (1).",
-      "UrlBefore": "http://localhost:4200/app/permissions/Resource%20Access",
-      "Action": {
-        "Method": "keypress",
-        "Key": "ArrowDown"
-      },
-      "Precondition": {
-        "WaitForTarget": false,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/permissions/Resource%20Access"
-      }
-    },
-    {
-      "Instruction": "The Domain dropdown is currently open. I will select a different permission domain, e.g., 'Entity Permissions', to confirm that the 'Resource Type:' combobox updates/clears, satisfying checkpoint (1).",
-      "UrlBefore": "http://localhost:4200/app/permissions/Resource%20Access",
-      "Action": {
-        "Method": "keypress",
-        "Key": "Enter"
-      },
-      "Precondition": {
-        "WaitForTarget": false,
-        "ReadyBeacon": false
-      }
-    },
-    {
-      "Instruction": "We changed the Domain to 'AI Agent Permissions' and the Resource Type updated automatically to 'AI Agents'. This satisfies checkpoint (1) 'domain-switch-populates-types'. Now we must proceed to checkp",
-      "UrlBefore": "http://localhost:4200/app/permissions/Resource%20Access",
+      "Instruction": "We are already in the Admin app. 'Identity & Access' is not directly visible in the top bar, so it is likely under the 'More navigation items' button [5]. Let's click it.",
+      "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Lookup",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-permissions-resource-access-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/button[1]",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
           "BoundingBox": {
-            "XMin": 24,
-            "YMin": 414,
-            "XMax": 142,
-            "YMax": 458
+            "XMin": 560,
+            "YMin": 13,
+            "XMax": 677,
+            "YMax": 47
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/permissions/Resource%20Access"
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
       }
     },
     {
-      "Instruction": "The validation error 'Resource type and resource ID are both required.' is clearly displayed after clicking Lookup while Resource ID was blank. This fulfills checkpoint (2) 'lookup-requires-type-and-i",
-      "UrlBefore": "http://localhost:4200/app/permissions/Resource%20Access",
+      "Instruction": "The More navigation items menu opened, showing 'Identity & Access' at index 6. I will click it.",
+      "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
-        "Method": "type",
-        "Text": "123e4567-e89b-12d3-a456-426614174000",
-        "PressEnter": false,
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
         "Target": {
           "Role": "textbox",
-          "Name": "Resource ID:",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-permissions-resource-access-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/input[1]",
+          "Name": "Search everything...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[1]/mj-search-composite[1]/div[1]/mj-search-input[1]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 24,
-            "YMin": 425,
-            "XMax": 1256,
-            "YMax": 464
+            "XMin": 847,
+            "YMin": 11,
+            "XMax": 1002,
+            "YMax": 49
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/permissions/Resource%20Access"
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access"
       }
     },
     {
-      "Instruction": "The validation error 'Resource type and resource ID are both required.' is clearly displayed after clicking Lookup while Resource ID was blank. This fulfills checkpoint (2) 'lookup-requires-type-and-i",
-      "UrlBefore": "http://localhost:4200/app/permissions/Resource%20Access",
+      "Instruction": "Identity & Access has loaded. Now I will click 'Resource Access' in the left navigation rail (index 19).",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Resource Access\nResource permission matrix across roles and users",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[9]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 653,
+            "XMax": 231,
+            "YMax": 720
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=resource-access"
+      }
+    },
+    {
+      "Instruction": "We are on the Resource Access page. To test (1) domain-switch-populates-types, I will select a different permission domain ('Entity Permissions') in the Permission domain dropdown [25].",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=resource-access",
+      "Action": {
+        "Method": "select",
+        "Text": "Entity Permissions",
+        "Target": {
+          "Role": "combobox",
+          "Name": "Permission domain",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-permissions-resource-access-resource[1]/div[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/span[1]/select[1]",
+          "Scope": "search:Resource access lookup",
+          "BoundingBox": {
+            "XMin": 293,
+            "YMin": 248,
+            "XMax": 488,
+            "YMax": 280
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=resource-access"
+      }
+    },
+    {
+      "Instruction": "Domain changed to 'Entity Permissions' and Resource Type cleared from 'AI Skills' to empty. I will click 'Show options' [27] on Resource Type to confirm the options updated, and signal the first check",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=resource-access",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Show options",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-permissions-resource-access-resource[1]/div[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/div[1]/div[1]/mj-combobox[1]/div[1]/button[1]",
+          "Scope": "search:Resource access lookup",
+          "BoundingBox": {
+            "XMin": 814,
+            "YMin": 257,
+            "XMax": 846,
+            "YMax": 271
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=resource-access"
+      },
+      "CheckpointsSeen": [
+        "domain-switch-populates-types"
+      ]
+    },
+    {
+      "Instruction": "Resource Type is blank and Resource ID is blank. I will click the 'Lookup' button [24] to test the required-field guard (behavior 2).",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=resource-access",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -151,26 +158,113 @@
         "Target": {
           "Role": "button",
           "Name": "Lookup",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-permissions-resource-access-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-permissions-resource-access-resource[1]/div[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/button[1]",
+          "Scope": "search:Resource access lookup",
           "BoundingBox": {
-            "XMin": 24,
-            "YMin": 476,
-            "XMax": 142,
-            "YMax": 520
+            "XMin": 1129,
+            "YMin": 186,
+            "XMax": 1227,
+            "YMax": 219
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=resource-access"
+      },
+      "CheckpointsSeen": [
+        "lookup-requires-type-and-id"
+      ]
+    },
+    {
+      "Instruction": "The validation error 'Resource type and resource ID are both required.' is visible, confirming checkpoint 'lookup-requires-type-and-id'. Now I will fill Resource Type [26] with 'Committees: Artifact T",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=resource-access",
+      "Action": {
+        "Method": "type",
+        "Text": "Committees: Artifact Types",
+        "PressEnter": false,
+        "Target": {
+          "Role": "combobox",
+          "Name": "Resource Type",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-permissions-resource-access-resource[1]/div[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/div[1]/div[1]/mj-combobox[1]/div[1]/input[1]",
+          "Scope": "search:Resource access lookup",
+          "BoundingBox": {
+            "XMin": 592,
+            "YMin": 245,
+            "XMax": 814,
+            "YMax": 283
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=resource-access"
+      }
+    },
+    {
+      "Instruction": "The validation error 'Resource type and resource ID are both required.' is visible, confirming checkpoint 'lookup-requires-type-and-id'. Now I will fill Resource Type [26] with 'Committees: Artifact T",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=resource-access",
+      "Action": {
+        "Method": "type",
+        "Text": "00000000-0000-0000-0000-000000000001",
+        "PressEnter": false,
+        "Target": {
+          "Role": "button",
+          "Name": "Show options",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-permissions-resource-access-resource[1]/div[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/div[1]/div[1]/mj-combobox[1]/div[1]/button[2]",
+          "Scope": "search:Resource access lookup",
+          "BoundingBox": {
+            "XMin": 838,
+            "YMin": 257,
+            "XMax": 870,
+            "YMax": 271
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The validation error 'Resource type and resource ID are both required.' is visible, confirming checkpoint 'lookup-requires-type-and-id'. Now I will fill Resource Type [26] with 'Committees: Artifact T",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=resource-access",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Lookup",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-permissions-resource-access-resource[1]/div[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/button[1]",
+          "Scope": "search:Resource access lookup",
+          "BoundingBox": {
+            "XMin": 1129,
+            "YMin": 186,
+            "XMax": 1227,
+            "YMax": 219
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?domain=Entity Permissions&resourceId={uuid}&resourceType=Committees: Artifact Types&section=resource-access"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/permissions/Resource%20Access",
+      "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?domain=Entity Permissions&resourceId={uuid}&resourceType=Committees: Artifact Types&section=resource-access",
       "Description": "final URL of the passing run"
     }
+  ],
+  "EndCheckpoints": [
+    "lookup-shows-grantees"
   ]
 }

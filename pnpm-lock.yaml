@@ -970,6 +970,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.6
         version: link:../../MJCoreEntities
+      '@memberjunction/credentials':
+        specifier: 6.3.0-edge.6
+        version: link:../../Credentials/Engine
       '@memberjunction/dynamic-packages':
         specifier: 6.3.0-edge.6
         version: link:../../DynamicPackages
@@ -1366,6 +1369,9 @@ importers:
       '@memberjunction/sqlserver-dataprovider':
         specifier: 6.3.0-edge.6
         version: link:../../SQLServerDataProvider
+      '@memberjunction/templates':
+        specifier: 6.3.0-edge.6
+        version: link:../../Templates/engine
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.2
         version: 1.32.2(zod@3.25.76)
@@ -4436,6 +4442,9 @@ importers:
       '@memberjunction/storage':
         specifier: 6.3.0-edge.6
         version: link:../../MJStorage
+      '@memberjunction/templates':
+        specifier: 6.3.0-edge.6
+        version: link:../../Templates/engine
       '@memberjunction/viewing-core':
         specifier: 6.3.0-edge.6
         version: link:../../UI/viewing-core
@@ -12055,6 +12064,34 @@ importers:
         specifier: ^5.9.3
         version: 5.9.3
 
+  packages/Communication/providers/postmark:
+    dependencies:
+      '@memberjunction/communication-types':
+        specifier: 6.3.0-edge.6
+        version: link:../../base-types
+      '@memberjunction/core':
+        specifier: 6.3.0-edge.6
+        version: link:../../../MJCore
+      '@memberjunction/core-entities':
+        specifier: 6.3.0-edge.6
+        version: link:../../../MJCoreEntities
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.6
+        version: link:../../../MJGlobal
+      '@memberjunction/network-utils':
+        specifier: 6.3.0-edge.6
+        version: link:../../../NetworkUtils
+      dotenv:
+        specifier: ^17.2.4
+        version: 17.2.4
+    devDependencies:
+      ts-node-dev:
+        specifier: ^2.0.0
+        version: 2.0.0(@types/node@24.10.11)(typescript@5.9.3)
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
   packages/Communication/providers/sendgrid:
     dependencies:
       '@memberjunction/communication-types':
@@ -13957,6 +13994,9 @@ importers:
       '@memberjunction/ai-bridge-livekit-native':
         specifier: 6.3.0-edge.6
         version: link:../AI/RealtimeBridge/Providers/LiveKitNative
+      '@memberjunction/communication-postmark':
+        specifier: 6.3.0-edge.6
+        version: link:../Communication/providers/postmark
       '@memberjunction/communication-sendgrid':
         specifier: 6.3.0-edge.6
         version: link:../Communication/providers/sendgrid
@@ -15202,6 +15242,9 @@ importers:
       '@memberjunction/communication-ms-graph':
         specifier: 6.3.0-edge.6
         version: link:../Communication/providers/MSGraph
+      '@memberjunction/communication-postmark':
+        specifier: 6.3.0-edge.6
+        version: link:../Communication/providers/postmark
       '@memberjunction/communication-sendgrid':
         specifier: 6.3.0-edge.6
         version: link:../Communication/providers/sendgrid
@@ -16789,6 +16832,12 @@ importers:
         specifier: 6.3.0-edge.6
         version: link:../../Templates/engine
     devDependencies:
+      '@memberjunction/sql-dialect':
+        specifier: 6.3.0-edge.6
+        version: link:../../SQLDialect
+      '@memberjunction/sql-parser':
+        specifier: 6.3.0-edge.6
+        version: link:../../SQLParser
       '@memberjunction/unit-testing':
         specifier: 6.3.0-edge.6
         version: link:../../UnitTesting
@@ -17215,6 +17264,9 @@ importers:
       '@memberjunction/ai':
         specifier: 6.3.0-edge.6
         version: link:../AI/Core
+      '@memberjunction/ai-core-plus':
+        specifier: 6.3.0-edge.6
+        version: link:../AI/CorePlus
       '@memberjunction/ai-prompts':
         specifier: 6.3.0-edge.6
         version: link:../AI/Prompts
@@ -17490,6 +17542,9 @@ importers:
       '@memberjunction/communication-ms-graph':
         specifier: 6.3.0-edge.6
         version: link:../Communication/providers/MSGraph
+      '@memberjunction/communication-postmark':
+        specifier: 6.3.0-edge.6
+        version: link:../Communication/providers/postmark
       '@memberjunction/communication-sendgrid':
         specifier: 6.3.0-edge.6
         version: link:../Communication/providers/sendgrid

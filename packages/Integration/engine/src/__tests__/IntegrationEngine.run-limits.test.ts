@@ -438,6 +438,7 @@ describe('run-limit helpers', () => {
 
     it('SubtractWatermarkSeconds reads a zoneless ISO watermark as UTC, not server-local time', () => {
         expect(SubtractWatermarkSeconds('2026-01-01T10:00:00', 300)).toBe('2026-01-01T09:55:00.000Z');
+        expect(SubtractWatermarkSeconds('2026-01-01 10:00:00', 300)).toBe('2026-01-01T09:55:00.000Z');
         expect(SubtractWatermarkSeconds('2026-01-01T10:00:00.250', 300)).toBe('2026-01-01T09:55:00.250Z');
         expect(SubtractWatermarkSeconds('2026-01-01T10:00:00-06:00', 300)).toBe('2026-01-01T15:55:00.000Z');
     });

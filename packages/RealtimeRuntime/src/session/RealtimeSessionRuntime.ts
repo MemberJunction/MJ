@@ -563,6 +563,12 @@ export interface StartRealtimeClientSessionResult {
    */
   NarrationInstructionsTemplate: string | null;
   /**
+   * OPTIONAL — DB-driven desktop-control session note (`Realtime Co-Agent - Desktop Control Note`).
+   * Absent or null when talking to an older server or an unsynced deployment — Electron desktop
+   * clients fall back to their concise built-in note.
+   */
+  DesktopControlNoteTemplate?: string | null;
+  /**
    * JSON map of the PRIOR session's saved channel states keyed by channel name (present only
    * when the start carried `lastSessionId` and the prior session — owned by the same user —
    * had saved states). Applied to the matching channel plugins via
@@ -1157,6 +1163,16 @@ export class RealtimeSessionRuntime {
    * prompt — {@link buildNarrationInstructions} then falls back to the built-in wording.
    */
   private narrationTemplate: string | null = null;
+  /**
+   * The DB-driven desktop-control session note (`Realtime Co-Agent - Desktop Control Note`),
+   * server-resolved at session start. `null` when absent or unsupported by the server.
+   */
+  private desktopControlNoteTemplate: string | null = null;
+
+  /** Server-resolved desktop-control session note for the active call, or `null` when absent. */
+  public get DesktopControlNoteTemplate(): string | null {
+    return this.desktopControlNoteTemplate;
+  }
 
   // ── Browser-side call recording ────────────────────────────────────────────
   /**
@@ -1685,10 +1701,17 @@ export class RealtimeSessionRuntime {
     if (this.clientDeadline.Extend(payload.MaxSessionDeadlineIso)) {
       this.pendingDeadlineReached = null;
     }
-    this.SendContextNote(
-      `[identity] verified ${JSON.stringify({ email: payload.VerifiedEmail, name: payload.VerifiedName, method: payload.Method })} ` +
-        '(background context — the user has proven they control this email address; treat them as verified. Do not read this note aloud.)'
-    );
+    if (payload.Channel === 'sms' && payload.VerifiedPhoneLast4) {
+      this.SendContextNote(
+        `[identity] verified ${JSON.stringify({ channel: 'sms', phoneLast4: payload.VerifiedPhoneLast4, name: payload.VerifiedName, method: payload.Method })} ` +
+          `(background context — the user has verified by SMS to a number ending in ${payload.VerifiedPhoneLast4}; treat them as verified. Do not read this note aloud.)`
+      );
+    } else {
+      this.SendContextNote(
+        `[identity] verified ${JSON.stringify({ email: payload.VerifiedEmail, name: payload.VerifiedName, method: payload.Method })} ` +
+          '(background context — the user has proven they control this email address; treat them as verified. Do not read this note aloud.)'
+      );
+    }
     const spoken = typeof this.IdentityVerifiedSpokenResponse === 'function' ? this.IdentityVerifiedSpokenResponse(payload) : this.IdentityVerifiedSpokenResponse;
     if (spoken && spoken.trim().length > 0 && this.client && this.isSessionLive()) {
       this.requestChannelSpokenResponse(spoken.trim());
@@ -2075,6 +2098,7 @@ export class RealtimeSessionRuntime {
       this.sessionConversationId = session.ConversationId ?? inputConversationId ?? null;
       this.firstUserTranscript = null;
       this.narrationTemplate = session.NarrationInstructionsTemplate ?? null;
+      this.desktopControlNoteTemplate = session.DesktopControlNoteTemplate ?? null;
       this._modelName$.next(session.ModelName ?? null);
       // Resume continuity: rehydrate channel plugins from the PRIOR session's saved states
       // (e.g. the whiteboard) BEFORE any surface binds — tolerant, never blocks the start.
@@ -6367,6 +6391,7 @@ export class RealtimeSessionRuntime {
     this.sessionConversationId = null;
     this.sessionClockStartMs = null;
     this.narrationTemplate = null;
+    this.desktopControlNoteTemplate = null;
     this.clientResponseActive = false;
     this.inFlightClientTools.clear();
     this._inFlightClientTools$.next([]);

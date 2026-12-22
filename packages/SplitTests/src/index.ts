@@ -12,4 +12,5 @@ export * from './BanditConfig';
 export * from './WeightAllocation';
 export * from './PredictiveStudioHook';
 export * from './SplitTestEngine';
+export * from './aiCanaryGuards';
 export * from './actions';

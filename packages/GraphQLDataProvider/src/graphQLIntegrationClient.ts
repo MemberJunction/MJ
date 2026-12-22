@@ -38,6 +38,67 @@ export interface SourceObjectSelectionInput {
     Fields?: string[];
 }
 
+export interface MapProgressInfo {
+    EntityMapID: string;
+    EntityName: string;
+    Processed: number;
+    Created: number;
+    Updated: number;
+    Deleted: number;
+    Skipped: number;
+    Errored: number;
+    Completed: boolean;
+}
+
+export interface OperationProgressResult {
+    Success: boolean;
+    Message: string;
+    OperationType?: string;
+    IsRunning?: boolean;
+    RunID?: string;
+    Status?: string;
+    CurrentEntity?: string;
+    EntityMapsTotal?: number;
+    EntityMapsCompleted?: number;
+    RecordsProcessed?: number;
+    RecordsCreated?: number;
+    RecordsUpdated?: number;
+    RecordsDeleted?: number;
+    RecordsErrored?: number;
+    RecordsSkipped?: number;
+    Maps?: MapProgressInfo[];
+    RSUStep?: string;
+    RSURunning?: boolean;
+    RSUStepIndex?: number;
+    RSUStepTotal?: number;
+    ElapsedMs?: number;
+    StartedAt?: string;
+}
+
+export interface ActiveOperationInfo {
+    Kind: string;
+    Scope: string;
+    Label: string;
+    RunID?: string | null;
+    StartedAt?: string | null;
+    StepLabel?: string | null;
+    StepIndex?: number | null;
+    StepTotal?: number | null;
+    RecordsCreated?: number | null;
+    RecordsUpdated?: number | null;
+    RecordsDeleted?: number | null;
+    RecordsSkipped?: number | null;
+    RecordsErrored?: number | null;
+    Cancellable: boolean;
+}
+
+export interface ActiveOperationsResult {
+    Success: boolean;
+    Message: string;
+    Operations?: ActiveOperationInfo[];
+    MaintenanceLockReason?: string | null;
+}
+
 /** Describes a field on an external object */
 export interface DiscoveredFieldResult {
     Name: string;
@@ -875,6 +936,38 @@ export class GraphQLIntegrationClient {
             }`;
             const result = await this._dataProvider.ExecuteGQL(query, { companyIntegrationID, limit });
             return result?.IntegrationGetSyncHistory ?? { Success: false, Message: 'No response' };
+        } catch (e) { return { Success: false, Message: (e as Error).message }; }
+    }
+
+    public async GetSyncProgress(companyIntegrationID: string): Promise<OperationProgressResult> {
+        try {
+            const query = gql`query IntegrationGetSyncProgress($companyIntegrationID: String!) {
+                IntegrationGetSyncProgress(companyIntegrationID: $companyIntegrationID) {
+                    Success Message OperationType IsRunning RunID Status CurrentEntity
+                    EntityMapsTotal EntityMapsCompleted
+                    RecordsProcessed RecordsCreated RecordsUpdated RecordsDeleted RecordsErrored RecordsSkipped
+                    Maps { EntityMapID EntityName Processed Created Updated Deleted Skipped Errored Completed }
+                    RSUStep RSURunning RSUStepIndex RSUStepTotal ElapsedMs StartedAt
+                }
+            }`;
+            const result = await this._dataProvider.ExecuteGQL(query, { companyIntegrationID });
+            return result?.IntegrationGetSyncProgress ?? { Success: false, Message: 'No response' };
+        } catch (e) { return { Success: false, Message: (e as Error).message }; }
+    }
+
+    public async GetActiveOperations(companyIntegrationID: string): Promise<ActiveOperationsResult> {
+        try {
+            const query = gql`query IntegrationGetActiveOperations($companyIntegrationID: String!) {
+                IntegrationGetActiveOperations(companyIntegrationID: $companyIntegrationID) {
+                    Success Message MaintenanceLockReason
+                    Operations {
+                        Kind Scope Label RunID StartedAt StepLabel StepIndex StepTotal
+                        RecordsCreated RecordsUpdated RecordsDeleted RecordsSkipped RecordsErrored Cancellable
+                    }
+                }
+            }`;
+            const result = await this._dataProvider.ExecuteGQL(query, { companyIntegrationID });
+            return result?.IntegrationGetActiveOperations ?? { Success: false, Message: 'No response' };
         } catch (e) { return { Success: false, Message: (e as Error).message }; }
     }
 
