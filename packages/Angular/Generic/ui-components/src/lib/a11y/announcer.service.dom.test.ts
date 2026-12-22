@@ -232,6 +232,19 @@ describe('MJAnnouncerService (DOM)', () => {
       expect(shown).toEqual(['Moved Alpha to position 9 of 10']);
     });
 
+    it('keeps messages with different keys, waiting or about to be written', async () => {
+      vi.useFakeTimers();
+      const service = TestBed.inject(MJAnnouncerService);
+      const shown = recordShown();
+
+      void service.AnnounceLatest('filter', '12 results');
+      void service.AnnounceLatest('reorder', 'Moved Alpha to position 2 of 3');
+      void service.AnnounceLatest('sort', 'Sorted by name');
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(shown).toEqual(['12 results', 'Moved Alpha to position 2 of 3', 'Sorted by name']);
+    });
+
     it('moves an assertive message ahead of waiting polite ones when it replaces a polite one', async () => {
       vi.useFakeTimers();
       const service = TestBed.inject(MJAnnouncerService);
@@ -310,6 +323,21 @@ describe('MJAnnouncerService (DOM)', () => {
 
       expect(shown).toEqual(['3 results']);
       await expect(Promise.all([first, repeat])).resolves.toBeDefined();
+    });
+
+    it('announces a repeat again once the first has been written, even inside its display time', async () => {
+      vi.useFakeTimers();
+      const service = TestBed.inject(MJAnnouncerService);
+      const shown = recordShown();
+
+      void service.Announce('3 results');
+      await vi.advanceTimersByTimeAsync(100);
+      expect(shown).toEqual(['3 results']);
+      await vi.advanceTimersByTimeAsync(MJAnnouncerService.MIN_DISPLAY_MS - 50);
+      void service.Announce('3 results');
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(shown).toEqual(['3 results', '3 results']);
     });
 
     it('keeps both when they ask for different durations', async () => {
