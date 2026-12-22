@@ -192,7 +192,7 @@ describe('RunDesktopControlGoal', () => {
     const firstVars = executeGql.mock.calls[0][1] as Record<string, unknown>;
     expect(firstQuery).toContain('RunAIPrompt(');
     expect(firstVars['promptId']).toBe('resolved-planner-uuid');
-    expect(firstVars['effortLevel']).toBe('low');
+    expect(firstVars['effortLevel']).toBe('minimal');
     expect(firstVars['responseFormat']).toBe('JSON');
     expect(firstVars['overrideModelId']).toBeUndefined();
 
@@ -469,6 +469,288 @@ describe('RunDesktopControlGoal', () => {
     expect(bridge.ExecuteAction).not.toHaveBeenCalled();
   });
 
+  it('runs past 16 steps when MaxSteps is omitted, keeps 12 recent history items, and finishes on done', async () => {
+    vi.useFakeTimers();
+    try {
+      const bridge = createBridge('active');
+      let callIndex = 0;
+      const executeGql = vi.fn(async (_query: string, _variables?: Record<string, unknown>) => {
+        callIndex += 1;
+        if (callIndex === 19) {
+          return {
+            RunAIPrompt: {
+              success: true,
+              modelName: 'Gemini Helium',
+              parsedResult: JSON.stringify({ action: 'done', summary: 'Completed on step 19.' }),
+            },
+          };
+        }
+        return {
+          RunAIPrompt: {
+            success: true,
+            modelName: 'Gemini Helium',
+            parsedResult: JSON.stringify({
+              action: 'click',
+              x: 100 + callIndex * 10,
+              y: 200 + callIndex * 10,
+              summary: `Navigate step ${callIndex}.`,
+            }),
+          },
+        };
+      });
+      const provider: DesktopGoalPromptProvider = {
+        ExecuteGQL: <T>(query: string, variables?: Record<string, unknown>) =>
+          executeGql(query, variables) as Promise<T>,
+      };
+
+      const promise = RunDesktopControlGoal({
+        Goal: 'Open Displays and select Larger Text',
+        Bridge: bridge,
+        Provider: provider,
+      });
+      await vi.runAllTimersAsync();
+      const result = await promise;
+
+      expect(result.Success).toBe(true);
+      expect(result.Status).toBe('done');
+      expect(result.StepsExecuted).toBe(18);
+      expect(executeGql).toHaveBeenCalledTimes(19);
+
+      // Final call sees at most the 12 most recent executed steps (Steps 7..18)
+      const lastVars = executeGql.mock.calls[18][1];
+      const lastMessages = JSON.parse(String(lastVars?.['messages'])) as Array<{
+        content: Array<{ text?: string; content: string }>;
+      }>;
+      const lastPromptText = lastMessages[0].content[0].content;
+      expect(lastPromptText).toContain('Step 18:');
+      expect(lastPromptText).toContain('Step 7:');
+      expect(lastPromptText).not.toContain('Step 6:');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('enforces explicit MaxSteps and advises re-invoking run_goal on max_steps', async () => {
+    vi.useFakeTimers();
+    try {
+      const bridge = createBridge('active');
+      let callIndex = 0;
+      const executeGql = vi.fn(async (_query: string, _variables?: Record<string, unknown>) => {
+        callIndex += 1;
+        return {
+          RunAIPrompt: {
+            success: true,
+            modelName: 'Gemini Helium',
+            parsedResult: JSON.stringify({
+              action: 'click',
+              x: 100 + callIndex * 20,
+              y: 200 + callIndex * 15,
+              summary: `Navigate step ${callIndex}.`,
+            }),
+          },
+        };
+      });
+      const provider: DesktopGoalPromptProvider = {
+        ExecuteGQL: <T>(query: string, variables?: Record<string, unknown>) =>
+          executeGql(query, variables) as Promise<T>,
+      };
+
+      const promise = RunDesktopControlGoal({
+        Goal: 'Open Displays',
+        Bridge: bridge,
+        Provider: provider,
+        MaxSteps: 3,
+      });
+      await vi.runAllTimersAsync();
+      const result = await promise;
+
+      expect(result.Success).toBe(false);
+      expect(result.Status).toBe('max_steps');
+      expect(result.StepsExecuted).toBe(3);
+      expect(result.Summary).toContain('Reached step limit (3)');
+      expect(result.Summary).toContain('run_goal again');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('executes deterministic micro-batches in one LLM call and stops immediately if lease pauses mid-batch', async () => {
+    vi.useFakeTimers();
+    try {
+      let leaseStatus: 'active' | 'paused' = 'active';
+      const executed: Array<Record<string, unknown>> = [];
+      const bridge: DesktopGoalBridge = {
+        GetState: vi.fn(async () => ({
+          ActiveLease: { Status: leaseStatus },
+          SharedDisplayBounds: { X: 0, Y: 0, Width: 1440, Height: 900 },
+        })),
+        ExecuteAction: vi.fn(async (payload: Record<string, unknown>) => {
+          if (payload['Kind'] === 'snapshot') {
+            return {
+              Allowed: true,
+              Executed: true,
+              ScreenshotBase64: 'AAAA',
+              SharedDisplayBounds: { X: 0, Y: 0, Width: 1440, Height: 900 },
+            };
+          }
+          if (payload['Kind'] === 'getActiveWindowInfo') {
+            return { Allowed: true, Executed: true, ActiveWindow: { AppName: 'Finder' } };
+          }
+          executed.push(payload);
+          return { Allowed: true, Executed: true };
+        }),
+      };
+
+      const executeGql = vi
+        .fn()
+        .mockResolvedValueOnce({
+          RunAIPrompt: {
+            success: true,
+            modelName: 'Gemini Helium',
+            output: JSON.stringify({
+              actions: [
+                { action: 'key_press', key: 'space', modifiers: ['command'] },
+                { action: 'wait', ms: 250 },
+                { action: 'type_text', text: 'System Settings' },
+                { action: 'wait', ms: 200 },
+                { action: 'key_press', key: 'Return' },
+              ],
+              summary: 'Launch System Settings via Spotlight.',
+            }),
+          },
+        })
+        .mockResolvedValueOnce({
+          RunAIPrompt: {
+            success: true,
+            modelName: 'Gemini Helium',
+            output: JSON.stringify({ action: 'done', summary: 'Launched.' }),
+          },
+        });
+
+      const batchPromise = RunDesktopControlGoal({
+        Goal: 'Open System Settings',
+        Bridge: bridge,
+        Provider: { ExecuteGQL: executeGql },
+      });
+      await vi.runAllTimersAsync();
+      const batchResult = await batchPromise;
+
+      expect(batchResult.Success).toBe(true);
+      expect(batchResult.StepsExecuted).toBe(3);
+      expect(executeGql).toHaveBeenCalledTimes(2);
+      expect(executed).toEqual([
+        { Kind: 'keyPress', Key: 'space', Modifiers: ['command'] },
+        { Kind: 'typeText', Text: 'System Settings' },
+        { Kind: 'keyPress', Key: 'Return' },
+      ]);
+
+      // Mid-batch human mouse takeover pauses lease after first action
+      executed.length = 0;
+      const pauseBridge: DesktopGoalBridge = {
+        GetState: vi.fn(async () => ({
+          ActiveLease: { Status: leaseStatus },
+          SharedDisplayBounds: { X: 0, Y: 0, Width: 1440, Height: 900 },
+        })),
+        ExecuteAction: vi.fn(async (payload: Record<string, unknown>) => {
+          if (payload['Kind'] === 'snapshot') {
+            return { Allowed: true, Executed: true, ScreenshotBase64: 'AAAA', SharedDisplayBounds: { X: 0, Y: 0, Width: 1440, Height: 900 } };
+          }
+          if (payload['Kind'] === 'getActiveWindowInfo') {
+            return { Allowed: true, Executed: true, ActiveWindow: { AppName: 'Finder' } };
+          }
+          executed.push(payload);
+          leaseStatus = 'paused';
+          return { Allowed: true, Executed: true };
+        }),
+      };
+      const pausedPromise = RunDesktopControlGoal({
+        Goal: 'Open System Settings',
+        Bridge: pauseBridge,
+        Provider: {
+          ExecuteGQL: vi.fn().mockResolvedValueOnce({
+            RunAIPrompt: {
+              success: true,
+              modelName: 'Gemini Helium',
+              output: JSON.stringify({
+                actions: [
+                  { action: 'key_press', key: 'space', modifiers: ['command'] },
+                  { action: 'type_text', text: 'System Settings' },
+                ],
+                summary: 'Spotlight launch.',
+              }),
+            },
+          }),
+        },
+      });
+      await vi.runAllTimersAsync();
+      const pausedResult = await pausedPromise;
+      expect(pausedResult.Success).toBe(false);
+      expect(pausedResult.Status).toBe('stopped');
+      expect(pausedResult.StepsExecuted).toBe(1);
+      expect(executed).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('auto-escalates near-duplicate click attempts from default model to Gemini Helium at minimal effort with a target hint', async () => {
+    vi.useFakeTimers();
+    try {
+      aiEngineState.Models = [
+        { ID: 'model-helium', Name: 'Gemini Helium', APIName: 'gemini-helium', IsActive: true },
+      ];
+      const bridge = createBridge('active');
+      const executeGql = vi
+        .fn()
+        // Round 1 (Flash-Lite default): click (720, 808)
+        .mockResolvedValueOnce({
+          RunAIPrompt: {
+            success: true,
+            modelName: 'Gemini 3.5 Flash-Lite',
+            parsedResult: JSON.stringify({ action: 'click', x: 720, y: 808, summary: 'Click Displays tile.' }),
+          },
+        })
+        // Round 2 (Flash-Lite default): tries clicking nearly the same spot (726, 812) -> escalated!
+        .mockResolvedValueOnce({
+          RunAIPrompt: {
+            success: true,
+            modelName: 'Gemini 3.5 Flash-Lite',
+            parsedResult: JSON.stringify({ action: 'click', x: 726, y: 812, summary: 'Retry Displays tile.' }),
+          },
+        })
+        // Round 3 (Gemini Helium low): inspects hint and finishes
+        .mockResolvedValueOnce({
+          RunAIPrompt: {
+            success: true,
+            modelName: 'Gemini Helium',
+            parsedResult: JSON.stringify({ action: 'done', summary: 'Selected Larger Text.' }),
+          },
+        });
+
+      const promise = RunDesktopControlGoal({
+        Goal: 'Select Larger Text',
+        Bridge: bridge,
+        Provider: { ExecuteGQL: executeGql },
+      });
+      await vi.runAllTimersAsync();
+      const result = await promise;
+
+      expect(result.Success).toBe(true);
+      expect(result.ModelName).toBe('Gemini Helium');
+      expect(executeGql).toHaveBeenCalledTimes(3);
+
+      const thirdVars = executeGql.mock.calls[2][1] as Record<string, unknown>;
+      expect(thirdVars['overrideModelId']).toBe('model-helium');
+      expect(thirdVars['effortLevel']).toBe('minimal');
+      const thirdMessages = JSON.parse(thirdVars['messages'] as string) as Array<{
+        content: Array<{ content: string }>;
+      }>;
+      expect(thirdMessages[0].content[0].content).toContain('Previous click at (720,808) had no visible effect');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('forwards optional VisualGuidance into the vision planner prompt as high-priority corrective context', async () => {
     const bridge = createBridge('active');
     const executeGql = vi.fn().mockResolvedValueOnce({
@@ -492,38 +774,43 @@ describe('RunDesktopControlGoal', () => {
     expect(messages[0].content[0].content).toContain(`Visual guidance from live observer (high priority): ${guidance}`);
   });
 
-  it('terminates promptly when Signal aborts during step execution without starting a subsequent step', async () => {
+  it('aborts promptly mid-micro-batch and during wait without executing subsequent clicks or keystrokes', async () => {
     const controller = new AbortController();
-    const mutatingKinds: string[] = [];
+    const executedMutatingKinds: string[] = [];
     const bridge = createBridge('active');
     const origExecute = bridge.ExecuteAction;
     bridge.ExecuteAction = vi.fn(async (payload: Record<string, unknown>) => {
       const kind = String(payload['Kind'] ?? '');
       if (kind !== 'snapshot' && kind !== 'getActiveWindowInfo') {
-        mutatingKinds.push(kind);
+        executedMutatingKinds.push(kind);
         controller.abort();
       }
       return origExecute(payload);
     });
-    const executeGql = vi.fn().mockResolvedValue({
+
+    const executeGql = vi.fn().mockResolvedValueOnce({
       RunAIPrompt: {
         success: true,
         modelName: 'Gemini 3.5 Flash-Lite',
-        parsedResult: JSON.stringify({ action: 'click', x: 500, y: 500, summary: 'Click target' }),
+        parsedResult: JSON.stringify({
+          summary: 'Click then type',
+          actions: [
+            { action: 'click', x: 500, y: 500, summary: 'Focus search box' },
+            { action: 'type_text', text: 'should never be typed', summary: 'Type query' },
+          ],
+        }),
       },
     });
 
     const result = await RunDesktopControlGoal({
-      Goal: 'Multi-step goal',
+      Goal: 'Search something',
       Bridge: bridge,
       Provider: { ExecuteGQL: executeGql },
       Signal: controller.signal,
-      MaxSteps: 5,
     });
 
     expect(result.Success).toBe(false);
     expect(result.Status).toBe('stopped');
-    expect(mutatingKinds).toEqual(['click']);
-    expect(executeGql).toHaveBeenCalledTimes(1);
+    expect(executedMutatingKinds).toEqual(['click']);
   });
 });
