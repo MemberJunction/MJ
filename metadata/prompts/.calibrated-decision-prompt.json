@@ -1,0 +1,51 @@
+[
+  {
+    "fields": {
+      "Name": "Calibrated Decision",
+      "Description": "The decision prompt for consumers that act on a fitted calibration: conversation routing, agent discovery, the Memory Manager note gate and duplicate detection. It binds only decision models that carry calibrations for those uses (Jev, then LLM Decision), so their thresholds have a fit to apply; if neither can answer and another model does, the consumer treats the answer as unsure. Bind a model here only after its fits for every one of those uses are in its ModelConfiguration.Decision.Calibrations. Default Decision is the prompt for everything else. Callers normally pass the state explicitly, so the template only renders a state passed as template data.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "TemplateText": "@file:templates/system/default-decision.template.md",
+      "Status": "Active",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Decision",
+      "SelectionStrategy": "Specific",
+      "PowerPreference": "Highest",
+      "ParallelizationMode": "None",
+      "ResponseFormat": "Any",
+      "OutputType": "string",
+      "ValidationBehavior": "None",
+      "MaxRetries": 0,
+      "PromptRole": "System",
+      "PromptPosition": "First",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Jev",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenRouter",
+            "Priority": 10
+          },
+          "primaryKey": {
+            "ID": "C87F9CC9-3842-4412-95E1-7640D4EB4CEB"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=LLM Decision",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=MemberJunction",
+            "Priority": 5
+          },
+          "primaryKey": {
+            "ID": "51DB7AE0-D4BF-46CF-968F-0731DAB7947C"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "2FF5F6D2-B36E-457A-8841-22DF01D552E9"
+    }
+  }
+]
