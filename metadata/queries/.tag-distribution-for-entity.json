@@ -13,7 +13,20 @@
       "Reusable": true,
       "UsesTemplate": true
     },
-    "relatedEntities": {},
+    "relatedEntities": {
+      "MJ: Query SQLs": [
+        {
+          "fields": {
+            "QueryID": "@parent:ID",
+            "SQLDialectID": "@lookup:MJ: SQL Dialects.PlatformKey=postgresql",
+            "SQL": "@file:SQL/tag-distribution-for-entity.pg.sql"
+          },
+          "primaryKey": {
+            "ID": "DA812B0E-FA8A-484B-9392-65E287D695D8"
+          }
+        }
+      ]
+    },
     "collections": {
       "Parameters": [
         {

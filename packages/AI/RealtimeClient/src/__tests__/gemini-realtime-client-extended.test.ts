@@ -1028,5 +1028,64 @@ describe('GeminiRealtimeClient (extended)', () => {
             expect(client.IsBusy).toBe(false);
         });
     });
+
+    // ── gemini-live-1 wire pact: supportsBlocking=true + toolsNonBlocking=true ───────────────────
+    describe('gemini-live-1 toolsNonBlocking pact override', () => {
+        const geminiLive1Config = () =>
+            makeGeminiConfig({
+                model: 'gemini-live-1',
+                config: {},
+                idleSignal: 'turnComplete',
+                supportsScheduling: true,
+                supportsBlocking: true,
+                toolsNonBlocking: true,
+            });
+
+        it('defaults omitted scheduling to WHEN_IDLE, sends fast tool results without waiting on IsAudioPlaying, and does not arm the 10s blocking backstop', async () => {
+            vi.useFakeTimers();
+            try {
+                await connect(client, geminiLive1Config());
+                // Simulate active audio playout when tool call arrives
+                client.Playback.IsPlaying = true;
+                beginModelTurn(client, 'On it.');
+                client.Emit({
+                    toolCall: { functionCalls: [{ id: 'call-fast', name: 'ControlDesktop', args: { operation: 'run_goal' } }] },
+                } as LiveServerMessage);
+
+                // Tool returns immediately while audio is still playing -> must NOT stall behind playback drain
+                client.SendToolResult('call-fast', JSON.stringify({ Success: true, Started: true }));
+                expect(client.Fake.ToolResponses).toHaveLength(1);
+                expect(client.Fake.ToolResponses[0].functionResponses[0].scheduling).toBe('WHEN_IDLE');
+
+                // Model finishes speaking its pre-tool turn; no 10s blocking backstop should latch busy
+                completeTurn(client);
+                expect(client.IsBusy).toBe(false);
+                await vi.advanceTimersByTimeAsync(GeminiRealtimeClient.BLOCKING_TOOL_REPLY_BACKSTOP_MS + 100);
+                expect(client.IsBusy).toBe(false);
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('commits openClientTurn immediately when a non-blocking tool result arrives while idle, but defers during active generation', async () => {
+            await connect(client, geminiLive1Config());
+            client.SendContextNote('initial desktop note');
+            expect(client.Fake.ClientContents).toHaveLength(1);
+
+            // Model calls a tool silently without starting audio generation (responseActive=false)
+            client.Emit({
+                toolCall: { functionCalls: [{ id: 'call-silent', name: 'ControlDesktop', args: { operation: 'status' } }] },
+            } as LiveServerMessage);
+            client.SendToolResult('call-silent', JSON.stringify({ Success: true }));
+
+            expect(client.Fake.ToolResponses).toHaveLength(1);
+            expect(client.Fake.ToolResponses[0].functionResponses[0].scheduling).toBe('WHEN_IDLE');
+            // Safe commit when idle unblocks Gemini without cutting off speech
+            expect(client.Fake.ClientContents).toEqual([
+                { turns: [{ role: 'user', parts: [{ text: 'initial desktop note' }] }], turnComplete: false },
+                { turnComplete: true },
+            ]);
+        });
+    });
 });
 

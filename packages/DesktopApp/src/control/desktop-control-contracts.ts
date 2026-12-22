@@ -49,7 +49,11 @@ export interface DesktopAccessibilityNode {
     readonly Role: string;
     readonly Subrole?: string;
     readonly Name?: string;
+    readonly Description?: string;
     readonly Value?: string;
+    readonly Enabled?: boolean;
+    readonly Focused?: boolean;
+    readonly Selected?: boolean;
     readonly IsPasswordField?: boolean;
     readonly Bounds?: DisplayBounds;
     readonly Children?: readonly DesktopAccessibilityNode[];
