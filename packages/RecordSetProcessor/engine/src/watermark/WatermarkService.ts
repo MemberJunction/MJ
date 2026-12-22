@@ -333,40 +333,74 @@ export class WatermarkService extends BaseSingleton<WatermarkService> {
     }
 
     /**
-     * Upserts a watermark row for a record on success.
+     * Upserts a watermark row for a record on success. On a concurrent insert collision,
+     * re-queries the winning row and retries as an update so the newer basis hash is persisted.
      */
     public async UpdateWatermark(params: UpdateWatermarkParams): Promise<void> {
         const provider = params.Provider;
         let wm = params.ExistingWatermark;
+        let isNewInsert = false;
 
         if (!wm) {
-            const rv = RunView.FromMetadataProvider(provider);
-            const filter = `RecordProcessID = '${EscapeSQLString(params.RecordProcessID)}' AND EntityID = '${EscapeSQLString(params.EntityID)}' AND RecordID = '${EscapeSQLString(params.RecordID)}'`;
-            const res = await rv.RunView<MJRecordProcessWatermarkEntity>(
-                {
-                    EntityName: 'MJ: Record Process Watermarks',
-                    ExtraFilter: filter,
-                    ResultType: 'entity_object',
-                },
-                params.ContextUser
-            );
-            if (res.Success && res.Results && res.Results.length > 0) {
-                wm = res.Results[0];
-            } else {
+            wm = await this.findExistingWatermark(params);
+            if (!wm) {
                 wm = await provider.GetEntityObject<MJRecordProcessWatermarkEntity>('MJ: Record Process Watermarks', params.ContextUser);
                 wm.NewRecord();
                 wm.RecordProcessID = params.RecordProcessID;
                 wm.EntityID = params.EntityID;
                 wm.RecordID = params.RecordID;
+                isNewInsert = true;
             }
         }
 
         wm.Hash = params.BasisHash;
         wm.LastProcessedAt = new Date();
-        const saved = await wm.Save();
+
+        let saved = false;
+        let saveError: unknown;
+        try {
+            saved = await wm.Save();
+        } catch (e) {
+            saveError = e;
+        }
+
+        if (!saved && isNewInsert) {
+            const existing = await this.findExistingWatermark(params).catch(() => undefined);
+            if (existing) {
+                existing.Hash = params.BasisHash;
+                existing.LastProcessedAt = new Date();
+                const retrySaved = await existing.Save();
+                if (!retrySaved) {
+                    LogError(`WatermarkService: failed to save watermark on retry for record '${params.RecordID}' on process '${params.RecordProcessID}': ${existing.LatestResult?.CompleteMessage || 'Save returned false'}`);
+                }
+                return;
+            }
+        }
+
+        if (saveError !== undefined) {
+            throw saveError;
+        }
         if (!saved) {
             LogError(`WatermarkService: failed to save watermark for record '${params.RecordID}' on process '${params.RecordProcessID}': ${wm.LatestResult?.CompleteMessage || 'Save returned false'}`);
         }
+    }
+
+    /** Looks up an existing watermark entity by its unique key `(RecordProcessID, EntityID, RecordID)`. */
+    private async findExistingWatermark(params: UpdateWatermarkParams): Promise<MJRecordProcessWatermarkEntity | undefined> {
+        const rv = RunView.FromMetadataProvider(params.Provider);
+        const filter = `RecordProcessID = '${EscapeSQLString(params.RecordProcessID)}' AND EntityID = '${EscapeSQLString(params.EntityID)}' AND RecordID = '${EscapeSQLString(params.RecordID)}'`;
+        const res = await rv.RunView<MJRecordProcessWatermarkEntity>(
+            {
+                EntityName: 'MJ: Record Process Watermarks',
+                ExtraFilter: filter,
+                ResultType: 'entity_object',
+            },
+            params.ContextUser
+        );
+        if (res.Success && res.Results && res.Results.length > 0) {
+            return res.Results[0];
+        }
+        return undefined;
     }
 
     private extractUpdatedAt(record: RecordRef): Date | string | undefined {

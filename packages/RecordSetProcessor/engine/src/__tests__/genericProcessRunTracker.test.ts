@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { EntityInfo, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type { MJProcessRunDetailEntity, MJProcessRunEntity } from '@memberjunction/core-entities';
 import type { RecordRef, RunHandle } from '@memberjunction/record-set-processor-base';
+import { DatabaseProviderStub } from '@memberjunction/unit-testing';
 import { GenericProcessRunTracker } from '../trackers/GenericProcessRunTracker';
 
 /** The detail fields the tracker writes, on a plain object standing in for the entity. */
@@ -142,17 +143,48 @@ describe('GenericProcessRunTracker.Checkpoint — honours a pause another writer
     }
     const counts = (n: number) => ({ Processed: n, Success: n, Error: 0, Skipped: 0 });
 
-    it('pauses at the next checkpoint when CancellationRequested was set on the row since the last one', async () => {
+    it('signals pause at the next checkpoint without prematurely setting Status=Paused before CompleteRun flushes details', async () => {
+        const order: string[] = [];
+        let releaseDetail!: () => void;
+        const detailGate = new Promise<void>((r) => { releaseDetail = r; });
+        const detail: DetailDouble = {
+            NewRecord: vi.fn(),
+            Save: vi.fn(async () => {
+                await detailGate;
+                order.push('detail-flushed');
+                return true;
+            }),
+        };
+
         const row: RunRow = { ID: 'run-1', CancellationRequested: false, Status: 'Running', ProcessedItems: 0 };
         const run = runOverRow(row);
+        const origSave = run.Save;
+        run.Save = vi.fn(async () => {
+            const ok = await origSave();
+            order.push(`run-save:${row.Status}`);
+            return ok;
+        });
         const runHandle: RunHandle = { ProcessRunID: 'run-1', run: run as unknown as MJProcessRunEntity };
         const tracker = new GenericProcessRunTracker();
 
+        await tracker.RecordResult(runHandle, record, { Status: 'Succeeded' }, user, providerFor(detail));
         expect(await tracker.Checkpoint(runHandle, { Offset: 10 }, counts(10), user)).toBe(true);
         row.CancellationRequested = true; // RecordProcess.PauseRun, through its own entity instance
 
         expect(await tracker.Checkpoint(runHandle, { Offset: 20 }, counts(20), user)).toBe(false);
-        expect(row).toMatchObject({ CancellationRequested: true, Status: 'Paused', ProcessedItems: 20 });
+        // Status stays Running and EndTime stays unset until CompleteRun flushes detailQueue
+        expect(row).toMatchObject({ CancellationRequested: true, Status: 'Running', ProcessedItems: 20 });
+        expect(run.EndTime).toBeNull();
+
+        const completing = tracker.CompleteRun(runHandle, { ...counts(20), Status: 'Paused', Total: 20 }, user);
+        await new Promise((r) => setTimeout(r, 10));
+        expect(row.Status).toBe('Running');
+
+        releaseDetail();
+        await completing;
+        expect(row.Status).toBe('Paused');
+        expect(run.EndTime).toBeInstanceOf(Date);
+        expect(order.indexOf('detail-flushed')).toBeLessThan(order.indexOf('run-save:Paused'));
     });
 
     it('keeps running and saves the counts when no pause was requested', async () => {
@@ -161,5 +193,40 @@ describe('GenericProcessRunTracker.Checkpoint — honours a pause another writer
         const runHandle: RunHandle = { ProcessRunID: 'run-1', run: run as unknown as MJProcessRunEntity };
         expect(await new GenericProcessRunTracker().Checkpoint(runHandle, { Offset: 10 }, counts(10), user)).toBe(true);
         expect(row).toMatchObject({ CancellationRequested: false, Status: 'Running', ProcessedItems: 10 });
+    });
+
+    it('preserves a concurrent PauseRun on DatabaseProviderBase by updating only progress/cursor columns', async () => {
+        const row: RunRow = { ID: 'run-1', CancellationRequested: false, Status: 'Running', ProcessedItems: 0 };
+        const run = runOverRow(row);
+        const entity = new EntityInfo({ ID: 'ENT-PR', Name: 'MJ: Process Runs', SchemaName: '__mj', BaseTable: 'ProcessRun', Fields: [] });
+
+        class CheckpointDbStub extends DatabaseProviderStub {
+            public readonly SqlCalls: Array<{ sql: string; params: unknown[] }> = [];
+            public override get MJCoreSchemaName(): string { return '__mj'; }
+            public override EntityByName(name: string): EntityInfo | undefined {
+                return name === 'MJ: Process Runs' ? entity : undefined;
+            }
+            public override BuildParameterPlaceholder(index: number): string {
+                return `@p${index}`;
+            }
+            public override async ExecuteSQL<T>(query: string, params: unknown[] = []): Promise<Array<T>> {
+                this.SqlCalls.push({ sql: query, params });
+                // Simulate PauseRun flipping CancellationRequested concurrently during checkpoint write
+                row.CancellationRequested = true;
+                row.ProcessedItems = Number(params[0]);
+                return [];
+            }
+        }
+
+        const dbProvider = new CheckpointDbStub();
+        const runHandle: RunHandle = { ProcessRunID: 'run-1', run: run as unknown as MJProcessRunEntity };
+        const shouldContinue = await new GenericProcessRunTracker().Checkpoint(runHandle, { Offset: 10 }, counts(10), user, dbProvider);
+
+        expect(shouldContinue).toBe(false);
+        expect(run.Save).not.toHaveBeenCalled();
+        expect(dbProvider.SqlCalls).toHaveLength(1);
+        expect(dbProvider.SqlCalls[0].sql).not.toContain('CancellationRequested');
+        expect(dbProvider.SqlCalls[0].sql).not.toContain('EndTime');
+        expect(row).toMatchObject({ CancellationRequested: true, Status: 'Running', ProcessedItems: 10 });
     });
 });

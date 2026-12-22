@@ -6,7 +6,7 @@
  */
 
 import { RegisterClass } from '@memberjunction/global';
-import { BaseRemotableOperation, IMetadataProvider, RemoteOpServerContext, UserInfo } from '@memberjunction/core';
+import { BaseRemotableOperation, DatabaseProviderBase, IMetadataProvider, RemoteOpServerContext, UserInfo } from '@memberjunction/core';
 import { MJProcessRunEntity } from '@memberjunction/core-entities';
 import {
     RecordProcessRunNowOperation,
@@ -69,7 +69,14 @@ export class RecordProcessRunNowServerOperation extends RecordProcessRunNowOpera
 // ProcessRunControlInput / ProcessRunControlOutput are now CodeGen-emitted into @memberjunction/core-entities
 // (generated/remote_operations.ts) from the MJ: Remote Operations rows, and imported above.
 
-/** Sets `CancellationRequested` on a run to the given value, returning the run's status. */
+const ACTIVE_CANCELLABLE_STATUSES = ['Pending', 'Running'] as const;
+const RESUMABLE_STATUSES = ['Pending', 'Running', 'Paused'] as const;
+
+/**
+ * Updates `CancellationRequested` on a non-terminal run and returns its current status.
+ * Uses a column-scoped conditional SQL UPDATE on `DatabaseProviderBase` so concurrent
+ * completion writes (`Status`, `EndTime`, counts, `ResultSummary`) are never overwritten.
+ */
 async function setCancellation(processRunID: string, value: boolean, provider: IMetadataProvider, user: UserInfo): Promise<ProcessRunControlOutput> {
     if (!processRunID) {
         throw new Error('processRunID is required');
@@ -78,6 +85,31 @@ async function setCancellation(processRunID: string, value: boolean, provider: I
     const loaded = await run.Load(processRunID);
     if (!loaded) {
         throw new Error(`Process Run '${processRunID}' not found`);
+    }
+    const allowedStatuses: readonly string[] = value ? ACTIVE_CANCELLABLE_STATUSES : RESUMABLE_STATUSES;
+    if (!allowedStatuses.includes(run.Status)) {
+        return { status: run.Status };
+    }
+
+    if (provider instanceof DatabaseProviderBase) {
+        const entity = provider.EntityByName('MJ: Process Runs');
+        const schema = entity?.SchemaName || provider.MJCoreSchemaName || '__mj';
+        const baseTable = entity?.BaseTable || 'ProcessRun';
+        const tableRef = provider.QuoteSchemaAndView(schema, baseTable);
+        const colCancel = provider.QuoteIdentifier('CancellationRequested');
+        const colId = provider.QuoteIdentifier('ID');
+        const colStatus = provider.QuoteIdentifier('Status');
+        const idPlaceholder = provider.BuildParameterPlaceholder(0);
+        const statusPlaceholders = allowedStatuses.map((_, i) => provider.BuildParameterPlaceholder(i + 1)).join(', ');
+        const boolLiteral = provider.Dialect.BooleanLiteral(value);
+        const sql = `UPDATE ${tableRef} SET ${colCancel} = ${boolLiteral} WHERE ${colId} = ${idPlaceholder} AND ${colStatus} IN (${statusPlaceholders})`;
+        await provider.ExecuteSQL(sql, [processRunID, ...allowedStatuses], undefined, user);
+        await run.Load(processRunID);
+        return { status: run.Status };
+    }
+
+    if (run.CancellationRequested === value) {
+        return { status: run.Status };
     }
     run.CancellationRequested = value;
     const saved = await run.Save();

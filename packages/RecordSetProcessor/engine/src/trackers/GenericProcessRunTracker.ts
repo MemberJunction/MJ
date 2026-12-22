@@ -5,7 +5,7 @@
  * @module @memberjunction/record-set-processor
  */
 
-import { BaseEntitySaveQueue, IMetadataProvider, LogError, Metadata, UserInfo } from '@memberjunction/core';
+import { BaseEntitySaveQueue, DatabaseProviderBase, IMetadataProvider, LogError, Metadata, UserInfo } from '@memberjunction/core';
 import { MJProcessRunDetailEntity, MJProcessRunEntity } from '@memberjunction/core-entities';
 import {
     IProcessRunTracker,
@@ -98,12 +98,31 @@ export class GenericProcessRunTracker implements IProcessRunTracker {
         }
     }
 
-    public async Checkpoint(handle: RunHandle, cursor: ProcessCursor, counts: RunCounts, _contextUser: UserInfo, _provider?: IMetadataProvider): Promise<boolean> {
+    public async Checkpoint(handle: RunHandle, cursor: ProcessCursor, counts: RunCounts, contextUser: UserInfo, provider?: IMetadataProvider): Promise<boolean> {
         const run = (handle as GenericRunHandle).run;
-        // Re-read BEFORE saving to pick up an externally-requested pause/cancel. Save() writes every field of
-        // this long-lived entity, so saving first would write its stale CancellationRequested=false over the
-        // request and the re-read would never see it. A request that lands between this Load and the Save
-        // below is still overwritten; entity saves have no conditional update to close that one round trip.
+        if (provider instanceof DatabaseProviderBase) {
+            run.ProcessedItems = counts.Processed;
+            run.SuccessCount = counts.Success;
+            run.ErrorCount = counts.Error;
+            run.SkippedCount = counts.Skipped;
+            if (cursor.Offset != null) {
+                run.LastProcessedOffset = cursor.Offset;
+            }
+            if (cursor.Key != null) {
+                run.LastProcessedKey = cursor.Key;
+            }
+            try {
+                await this.saveCheckpointColumns(provider, run.ID, cursor, counts, contextUser);
+            } catch (e) {
+                LogError(`GenericProcessRunTracker: checkpoint save failed for run '${run.ID}': ${e instanceof Error ? e.message : String(e)}`);
+            }
+            if (!(await run.Load(run.ID))) {
+                LogError(`GenericProcessRunTracker: checkpoint could not re-read run '${run.ID}' for a pause/cancel request: ${run.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            }
+            return !run.CancellationRequested;
+        }
+
+        // Re-read before saving so an externally-set CancellationRequested flag is preserved on full-entity Save().
         if (!(await run.Load(run.ID))) {
             LogError(`GenericProcessRunTracker: checkpoint could not re-read run '${run.ID}' for a pause/cancel request: ${run.LatestResult?.CompleteMessage ?? 'unknown error'}`);
         }
@@ -120,15 +139,44 @@ export class GenericProcessRunTracker implements IProcessRunTracker {
         const saved = await run.Save();
         if (!saved) {
             LogError(`GenericProcessRunTracker: checkpoint save failed for run '${run.ID}': ${run.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-            return true; // a transient checkpoint failure should not halt processing
         }
-        if (run.CancellationRequested) {
-            run.Status = 'Paused';
-            run.EndTime = new Date();
-            await run.Save();
-            return false;
+        return !run.CancellationRequested;
+    }
+
+    /** Updates only progress and cursor columns on a running Process Run without touching CancellationRequested or Status. */
+    private async saveCheckpointColumns(
+        provider: DatabaseProviderBase,
+        runID: string,
+        cursor: ProcessCursor,
+        counts: RunCounts,
+        contextUser: UserInfo,
+    ): Promise<void> {
+        const entity = provider.EntityByName('MJ: Process Runs');
+        const schema = entity?.SchemaName || provider.MJCoreSchemaName || '__mj';
+        const baseTable = entity?.BaseTable || 'ProcessRun';
+        const tableRef = provider.QuoteSchemaAndView(schema, baseTable);
+        const setClauses: string[] = [];
+        const params: unknown[] = [];
+        const addCol = (col: string, val: unknown): void => {
+            setClauses.push(`${provider.QuoteIdentifier(col)} = ${provider.BuildParameterPlaceholder(params.length)}`);
+            params.push(val);
+        };
+        addCol('ProcessedItems', counts.Processed);
+        addCol('SuccessCount', counts.Success);
+        addCol('ErrorCount', counts.Error);
+        addCol('SkippedCount', counts.Skipped);
+        if (cursor.Offset != null) {
+            addCol('LastProcessedOffset', cursor.Offset);
         }
-        return true;
+        if (cursor.Key != null) {
+            addCol('LastProcessedKey', cursor.Key);
+        }
+        const idPlaceholder = provider.BuildParameterPlaceholder(params.length);
+        params.push(runID);
+        const statusPlaceholder = provider.BuildParameterPlaceholder(params.length);
+        params.push('Running');
+        const sql = `UPDATE ${tableRef} SET ${setClauses.join(', ')} WHERE ${provider.QuoteIdentifier('ID')} = ${idPlaceholder} AND ${provider.QuoteIdentifier('Status')} = ${statusPlaceholder}`;
+        await provider.ExecuteSQL(sql, params, undefined, contextUser);
     }
 
     public async CompleteRun(handle: RunHandle, summary: ProcessRunSummary, _contextUser: UserInfo, _provider?: IMetadataProvider): Promise<void> {
