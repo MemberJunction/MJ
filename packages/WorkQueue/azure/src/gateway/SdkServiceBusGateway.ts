@@ -8,7 +8,7 @@ import type {
     ServiceBusSessionReceiver,
 } from '@azure/service-bus';
 import { BodyAsString } from '../envelope';
-import { ErrorCode, IsAbortError, IsStaleLockError, ToGatewayError } from './errors';
+import { ErrorCode, IsAbortError, IsNotFoundError, IsStaleLockError, ToGatewayError } from './errors';
 import type {
     ServiceBusDeadLetterRequest,
     ServiceBusGateway,
@@ -21,10 +21,14 @@ import type {
 } from './ServiceBusGateway';
 
 const SESSION_ACCEPT_PROBE_WAIT_MS = 250;
+const MAX_CACHED_SCHEDULED_SEQS = 1_024;
+
+type SdkSequenceNumber = Awaited<ReturnType<ServiceBusSender['scheduleMessages']>>[number];
 
 interface TrackedHandle {
     Key: string;
     Receiver: ServiceBusReceiver;
+    SessionReceiver: ServiceBusSessionReceiver | null;
     Message: ServiceBusReceivedMessage;
     SessionKey: string | null;
 }
@@ -103,6 +107,8 @@ export class SdkServiceBusGateway implements ServiceBusGateway {
     private readonly tracked = new Map<string, TrackedHandle>();
     private readonly dlqTracked = new Map<string, TrackedHandle>();
     private readonly activeSessions = new Map<string, ActiveSession>();
+    private readonly scheduledSequenceNumbers = new Map<string, SdkSequenceNumber>();
+    private readonly closedReceivers = new WeakSet<ServiceBusReceiver>();
 
     constructor(private readonly client: ServiceBusClientLike) {}
 
@@ -182,9 +188,40 @@ export class SdkServiceBusGateway implements ServiceBusGateway {
         const sender = this.getSender(request.TopicName);
         try {
             const seqs = await sender.scheduleMessages(toSdkMessage(request.Message), request.ScheduledEnqueueTimeUtc);
-            return seqs[0]?.toString() ?? '0';
+            const seq = seqs[0];
+            if (!seq) {
+                return '0';
+            }
+            const seqStr = seq.toString();
+            const cacheKey = `${request.TopicName}\0${seqStr}`;
+            this.scheduledSequenceNumbers.set(cacheKey, seq);
+            if (this.scheduledSequenceNumbers.size > MAX_CACHED_SCHEDULED_SEQS) {
+                const oldest = this.scheduledSequenceNumbers.keys().next().value;
+                if (oldest !== undefined) {
+                    this.scheduledSequenceNumbers.delete(oldest);
+                }
+            }
+            return seqStr;
         } catch (error) {
             throw ToGatewayError(error, 'ServiceBus scheduleMessages');
+        }
+    }
+
+    public async CancelScheduled(topicName: string, sequenceNumber: string): Promise<void> {
+        const cacheKey = `${topicName}\0${sequenceNumber}`;
+        const cached = this.scheduledSequenceNumbers.get(cacheKey);
+        this.scheduledSequenceNumbers.delete(cacheKey);
+        if (!cached) {
+            return;
+        }
+        const sender = this.getSender(topicName);
+        try {
+            await sender.cancelScheduledMessages(cached);
+        } catch (error) {
+            if (IsNotFoundError(error)) {
+                return;
+            }
+            throw ToGatewayError(error, 'ServiceBus cancelScheduledMessages');
         }
     }
 
@@ -202,7 +239,7 @@ export class SdkServiceBusGateway implements ServiceBusGateway {
                 maxWaitTimeInMs: Math.max(0, request.MaxWaitTimeMs),
                 abortSignal: request.Signal,
             });
-            return this.trackReceived(request.TopicName, request.SubscriptionName, receiver, messages, null);
+            return this.trackReceived(request.TopicName, request.SubscriptionName, receiver, messages, null, null);
         } catch (error) {
             if (IsAbortError(error) || request.Signal?.aborted) {
                 return [];
@@ -240,12 +277,13 @@ export class SdkServiceBusGateway implements ServiceBusGateway {
             return null;
         }
         try {
-            if (handle.SessionKey) {
+            if (handle.SessionKey && handle.SessionReceiver) {
                 const session = this.activeSessions.get(handle.SessionKey);
-                if (!session) {
+                if (!session || session.Receiver !== handle.Receiver) {
+                    this.releaseHandle(handle);
                     return null;
                 }
-                return await session.Receiver.renewSessionLock();
+                return await handle.SessionReceiver.renewSessionLock();
             }
             return await handle.Receiver.renewMessageLock(handle.Message);
         } catch (error) {
@@ -281,7 +319,7 @@ export class SdkServiceBusGateway implements ServiceBusGateway {
             return messages.map((message, index) => {
                 const record = toReceivedRecord(message, index);
                 const key = this.handleKey(topicName, subscriptionName, record.LockToken);
-                this.dlqTracked.set(key, { Key: key, Receiver: receiver, Message: message, SessionKey: null });
+                this.dlqTracked.set(key, { Key: key, Receiver: receiver, SessionReceiver: null, Message: message, SessionKey: null });
                 return record;
             });
         } catch (error) {
@@ -348,6 +386,7 @@ export class SdkServiceBusGateway implements ServiceBusGateway {
         this.tracked.clear();
         this.dlqTracked.clear();
         this.activeSessions.clear();
+        this.scheduledSequenceNumbers.clear();
         await this.client.close();
     }
 
@@ -381,8 +420,12 @@ export class SdkServiceBusGateway implements ServiceBusGateway {
                     await sessionReceiver.close().catch(() => undefined);
                     break;
                 }
+                const previous = this.activeSessions.get(sessionKey);
+                if (previous && previous.Receiver !== sessionReceiver) {
+                    this.closeReceiver(previous.Receiver);
+                }
                 this.activeSessions.set(sessionKey, { Receiver: sessionReceiver, InFlightCount: messages.length });
-                collected.push(...this.trackReceived(request.TopicName, request.SubscriptionName, sessionReceiver, messages, sessionKey));
+                collected.push(...this.trackReceived(request.TopicName, request.SubscriptionName, sessionReceiver, messages, sessionKey, sessionReceiver));
             } catch (error) {
                 await sessionReceiver.close().catch(() => undefined);
                 if (IsAbortError(error) || request.Signal?.aborted) {
@@ -400,11 +443,12 @@ export class SdkServiceBusGateway implements ServiceBusGateway {
         receiver: ServiceBusReceiver,
         messages: ServiceBusReceivedMessage[],
         sessionKey: string | null,
+        sessionReceiver: ServiceBusSessionReceiver | null,
     ): ServiceBusReceivedRecord[] {
         return messages.map((message, index) => {
             const record = toReceivedRecord(message, index);
             const key = this.handleKey(topicName, subscriptionName, record.LockToken);
-            this.tracked.set(key, { Key: key, Receiver: receiver, Message: message, SessionKey: sessionKey });
+            this.tracked.set(key, { Key: key, Receiver: receiver, SessionReceiver: sessionReceiver, Message: message, SessionKey: sessionKey });
             return record;
         });
     }
@@ -417,6 +461,10 @@ export class SdkServiceBusGateway implements ServiceBusGateway {
         const key = this.handleKey(request.TopicName, request.SubscriptionName, request.LockToken);
         const handle = this.tracked.get(key);
         if (!handle) {
+            return false;
+        }
+        if (handle.SessionKey && this.activeSessions.get(handle.SessionKey)?.Receiver !== handle.Receiver) {
+            this.releaseHandle(handle);
             return false;
         }
         try {
@@ -438,14 +486,23 @@ export class SdkServiceBusGateway implements ServiceBusGateway {
             return;
         }
         const session = this.activeSessions.get(handle.SessionKey);
-        if (!session) {
+        if (!session || session.Receiver !== handle.Receiver) {
+            this.closeReceiver(handle.Receiver);
             return;
         }
         session.InFlightCount -= 1;
         if (session.InFlightCount <= 0) {
             this.activeSessions.delete(handle.SessionKey);
-            void session.Receiver.close().catch(() => undefined);
+            this.closeReceiver(session.Receiver);
         }
+    }
+
+    private closeReceiver(receiver: ServiceBusReceiver): void {
+        if (receiver.isClosed || this.closedReceivers.has(receiver)) {
+            return;
+        }
+        this.closedReceivers.add(receiver);
+        void receiver.close().catch(() => undefined);
     }
 
     private getSender(topicName: string): ServiceBusSender {

@@ -9,6 +9,7 @@ import { RECEIVE_GUARD_MARGIN } from '../margins';
 import { PublishToDeadLetterTopic, REPLAY_ATTRIBUTE } from './deadLetter';
 
 export const PUBSUB_MAX_BATCH_PULL = 1_000;
+const TRACKED_EXPIRY_GRACE_MS = 30_000;
 
 export interface PubSubConsumerOptions {
     /** Clock, epoch ms. Defaults to Date.now. */
@@ -21,6 +22,7 @@ interface TrackedDelivery {
     Raw: PubSubReceivedRecord;
     Envelope: WorkMessage;
     ReceivedAt: number;
+    ExpiresAtMs: number;
 }
 
 export class PubSubTransportConsumer<TPayload extends WorkJson = WorkJson> implements ITransportConsumer<TPayload> {
@@ -86,9 +88,10 @@ export class PubSubTransportConsumer<TPayload extends WorkJson = WorkJson> imple
             return null;
         }
         const receivedAt = this.now();
-        const deliveryKey = `${envelope.MessageID}:${record.AckId}`;
-        this.tracked.set(deliveryKey, { Raw: record, Envelope: envelope, ReceivedAt: receivedAt });
+        this.pruneExpiredTracked(receivedAt);
         const ackExpiresMs = record.AckDeadlineExpiresAtMs ?? (receivedAt + this.binding.Policy.LeaseSeconds * 1000);
+        const deliveryKey = `${envelope.MessageID}:${record.AckId}`;
+        this.tracked.set(deliveryKey, { Raw: record, Envelope: envelope, ReceivedAt: receivedAt, ExpiresAtMs: ackExpiresMs });
         return {
             Message: envelope as WorkMessage<TPayload>,
             DeliveryID: envelope.MessageID,
@@ -101,18 +104,28 @@ export class PubSubTransportConsumer<TPayload extends WorkJson = WorkJson> imple
 
     public async ExtendLease(delivery: ReceivedDelivery<TPayload>, leaseSeconds: number, _progress?: WorkProgress): Promise<LeaseExtension> {
         const seconds = Math.max(1, Math.min(GCP_MAX_ACK_DEADLINE_SECONDS, Math.ceil(leaseSeconds)));
+        const key = this.deliveryKey(delivery);
         try {
             const held = await this.gateway.ModifyAckDeadline({
                 SubscriptionName: this.config.SubscriptionName,
                 AckIds: [delivery.LeaseToken],
                 AckDeadlineSeconds: seconds,
             });
-            return held ? 'Held' : 'Lost';
+            if (held) {
+                const entry = this.tracked.get(key);
+                if (entry) {
+                    entry.ExpiresAtMs = Math.max(entry.ExpiresAtMs, this.now() + seconds * 1000);
+                }
+                return 'Held';
+            }
+            this.tracked.delete(key);
+            return 'Lost';
         } catch (error) {
             const mapped = ToGatewayError(error, 'PubSub ModifyAckDeadline');
             if (mapped.Retryable) {
                 throw mapped;
             }
+            this.tracked.delete(key);
             return 'Lost';
         }
     }
@@ -136,7 +149,8 @@ export class PubSubTransportConsumer<TPayload extends WorkJson = WorkJson> imple
     }
 
     public async DeadLetter(delivery: ReceivedDelivery<TPayload>, reason: string, error: string | null): Promise<SettleResult> {
-        const tracked = this.tracked.get(this.deliveryKey(delivery));
+        const key = this.deliveryKey(delivery);
+        const tracked = this.tracked.get(key);
         if (!tracked) {
             return { Kind: 'Failed', DeliveryID: delivery.DeliveryID, Error: 'Delivery is not tracked by this consumer' };
         }
@@ -155,6 +169,7 @@ export class PubSubTransportConsumer<TPayload extends WorkJson = WorkJson> imple
                 new Date(this.now()),
             );
         } catch (dlqError) {
+            this.tracked.delete(key);
             return {
                 Kind: 'Failed',
                 DeliveryID: delivery.DeliveryID,
@@ -179,6 +194,7 @@ export class PubSubTransportConsumer<TPayload extends WorkJson = WorkJson> imple
 
     /** CancelInFlight is false on Google Cloud Pub/Sub. */
     public async AcknowledgeCancel(delivery: ReceivedDelivery<TPayload>): Promise<SettleResult> {
+        this.tracked.delete(this.deliveryKey(delivery));
         return { Kind: 'LeaseLost', DeliveryID: delivery.DeliveryID };
     }
 
@@ -218,19 +234,29 @@ export class PubSubTransportConsumer<TPayload extends WorkJson = WorkJson> imple
         });
     }
 
+    private pruneExpiredTracked(nowMs: number): void {
+        for (const [key, entry] of this.tracked) {
+            if (entry.ExpiresAtMs + TRACKED_EXPIRY_GRACE_MS <= nowMs) {
+                this.tracked.delete(key);
+            }
+        }
+    }
+
     private async settle(
         delivery: ReceivedDelivery<TPayload>,
         status: 'Completed' | 'Pending' | 'DeadLettered',
         write: () => Promise<boolean>,
     ): Promise<SettleResult> {
+        const key = this.deliveryKey(delivery);
         try {
             const owned = await write();
-            this.tracked.delete(this.deliveryKey(delivery));
             return owned
                 ? { Kind: 'Settled', DeliveryID: delivery.DeliveryID, Status: status }
                 : { Kind: 'LeaseLost', DeliveryID: delivery.DeliveryID };
         } catch (error) {
             return { Kind: 'Failed', DeliveryID: delivery.DeliveryID, Error: ToGatewayError(error, 'PubSub settle').message };
+        } finally {
+            this.tracked.delete(key);
         }
     }
 }

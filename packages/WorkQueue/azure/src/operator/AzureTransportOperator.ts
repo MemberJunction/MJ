@@ -89,7 +89,10 @@ export class AzureTransportOperator implements ITransportOperator {
                 ...(config.RequiresSession ? { SessionId: SessionIdFor(envelope) } : {}),
                 ...(envelope.CorrelationID ? { CorrelationId: envelope.CorrelationID } : {}),
             });
-            await this.gateway.CompleteDeadLetter(config.ServiceBusTopicName, config.SubscriptionName, Match.Raw.LockToken);
+            const completed = await this.gateway.CompleteDeadLetter(config.ServiceBusTopicName, config.SubscriptionName, Match.Raw.LockToken);
+            if (!completed) {
+                return { Supported: true, Changed: false };
+            }
             settledToken = Match.Raw.LockToken;
             return { Supported: true, Changed: true };
         } finally {
@@ -105,7 +108,10 @@ export class AzureTransportOperator implements ITransportOperator {
             if (Match === null) {
                 return { Supported: false };
             }
-            await this.gateway.CompleteDeadLetter(config.ServiceBusTopicName, config.SubscriptionName, Match.Raw.LockToken);
+            const completed = await this.gateway.CompleteDeadLetter(config.ServiceBusTopicName, config.SubscriptionName, Match.Raw.LockToken);
+            if (!completed) {
+                return { Supported: true, Changed: false };
+            }
             settledToken = Match.Raw.LockToken;
             return { Supported: true, Changed: true };
         } finally {
@@ -137,7 +143,11 @@ export class AzureTransportOperator implements ITransportOperator {
     ): Promise<void> {
         for (const item of items) {
             if (item.Raw.LockToken !== settledToken) {
-                await this.gateway.AbandonDeadLetter(topicName, subscriptionName, item.Raw.LockToken);
+                try {
+                    await this.gateway.AbandonDeadLetter(topicName, subscriptionName, item.Raw.LockToken);
+                } catch {
+                    // Best-effort cleanup so remaining unlocks run and committed results are preserved.
+                }
             }
         }
     }

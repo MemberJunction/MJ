@@ -123,4 +123,22 @@ describe('GcpTransportOperator', () => {
         expect(await operator.Discard(binding, 'missing-id', 'skip', 'user-1')).toEqual({ Supported: false });
         expect(REPLAY_ATTRIBUTE).toBe('mj_replay');
     });
+
+    it('returns Changed: false when AcknowledgeDeadLetter returns false due to expired lease in Discard and Replay', async () => {
+        await seedDeadLetter(20, { [DEAD_LETTER_ATTRIBUTES.Reason]: 'Fatal', [DEAD_LETTER_ATTRIBUTES.Attempts]: '2' }, 'subscriber-20');
+
+        const origAck = fake.AcknowledgeDeadLetter.bind(fake);
+        fake.AcknowledgeDeadLetter = async (subName, ackId) => {
+            fake.Advance(61);
+            return origAck(subName, ackId);
+        };
+
+        const discardRes = await operator.Discard(binding, TestMessage(20).MessageID, 'skip', 'user-1');
+        expect(discardRes).toEqual({ Supported: true, Changed: false });
+        expect(fake.Messages(r.DeadLetterSubscriptionName)).toHaveLength(1);
+
+        const replayRes = await operator.Replay(binding, TestMessage(20).MessageID, 'user-1', 'retry');
+        expect(replayRes).toEqual({ Supported: true, Changed: false });
+        expect(fake.Messages(r.DeadLetterSubscriptionName)).toHaveLength(1);
+    });
 });

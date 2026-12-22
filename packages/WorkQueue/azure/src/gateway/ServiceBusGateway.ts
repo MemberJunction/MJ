@@ -72,6 +72,8 @@ export interface ServiceBusGateway {
     Send(topicName: string, message: ServiceBusOutgoingMessage): Promise<string>;
     /** Schedules a message for future delivery (used for delayed retries) and returns its sequence number string. */
     Schedule(request: ServiceBusScheduleRequest): Promise<string>;
+    /** Cancels a previously scheduled message by sequence number string. */
+    CancelScheduled?(topicName: string, sequenceNumber: string): Promise<void>;
     /** Receives messages in peekLock mode. Returns [] when signal aborts or no messages are available. */
     Receive(request: ServiceBusReceiveRequest): Promise<ServiceBusReceivedRecord[]>;
     /** Completes (acks) a peek-locked message. Returns false if the lock was lost or expired. */
