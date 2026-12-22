@@ -190,6 +190,27 @@ export interface RedisProviderConfig {
      * @default false
      */
     useHashForRunViewSlots?: boolean;
+
+    /**
+     * Maximum distinct dirty keys tracked while Redis is unreachable before escalating
+     * that category to a full category clear on reconnect.
+     * @default 1000
+     */
+    maxPendingInvalidationKeys?: number;
+
+    /**
+     * Maximum distinct dirty index groups tracked while Redis is unreachable before escalating
+     * that category to a full category clear on reconnect.
+     * @default 256
+     */
+    maxPendingInvalidationGroups?: number;
+
+    /**
+     * Maximum distinct dirty categories tracked while Redis is unreachable before escalating
+     * to a full cache-namespace clear on reconnect.
+     * @default 64
+     */
+    maxPendingInvalidationCategories?: number;
 }
 
 /**
@@ -234,6 +255,29 @@ const DEFAULT_TTL_SECONDS = 3600;
 
 /** Read timeout applied when the configuration does not set `readTimeoutMs`. @internal */
 const DEFAULT_READ_TIMEOUT_MS = 2000;
+
+/** Default upper bounds for pending offline invalidation tracking. @internal */
+const DEFAULT_MAX_PENDING_INVALIDATION_KEYS = 1000;
+const DEFAULT_MAX_PENDING_INVALIDATION_GROUPS = 256;
+const DEFAULT_MAX_PENDING_INVALIDATION_CATEGORIES = 64;
+
+/** Retry delay when a reconnect invalidation replay fails while connected. @internal */
+const REPLAY_RETRY_MS = 1000;
+
+/** Snapshot of offline mutations drained for a single reconnect replay pass. @internal */
+interface PendingInvalidationBatch {
+    fullFlush: boolean;
+    categories: string[];
+    groups: Array<{ category: string; group: string }>;
+    keys: Array<{ category: string; key: string }>;
+    hadUntargetedMutation: boolean;
+}
+
+/** Peer broadcast plan produced after applying a pending batch to Redis. @internal */
+interface ReplayedBroadcastPlan {
+    clearedCategories: Set<string>;
+    removedKeys: Array<{ category: string; key: string }>;
+}
 
 /** At most one read-timeout log line per this window; the rest are counted into the next line. @internal */
 const READ_TIMEOUT_LOG_WINDOW_MS = 10000;
@@ -612,14 +656,47 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
     private _lastSeenEpoch: number = 0;
 
     /**
-     * Whether this process mutated shared state while disconnected, meaning other servers never
-     * received those invalidations. Set so {@link reconcileAfterReconnect} can bump the epoch on
-     * recovery and make them flush.
+     * Whether this process mutated shared state while disconnected, meaning Redis and peer
+     * servers may still hold pre-outage entries until reconnect replay completes.
      */
     private _mutatedWhileDisconnected: boolean = false;
 
+    /** Categories whose entire Redis keyspace must be cleared on reconnect. */
+    private readonly _pendingDirtyCategories = new Set<string>();
+
+    /** Per-category index groups whose Redis members must be deleted on reconnect. */
+    private readonly _pendingDirtyGroups = new Map<string, Set<string>>();
+
+    /** Per-category individual keys to delete from Redis on reconnect. */
+    private readonly _pendingDirtyKeys = new Map<string, Set<string>>();
+
+    /** Total count of tracked keys across `_pendingDirtyKeys`. */
+    private _pendingDirtyKeyCount: number = 0;
+
+    /** Total count of tracked groups across `_pendingDirtyGroups`. */
+    private _pendingDirtyGroupCount: number = 0;
+
+    /** True when category tracking overflowed and all cache categories under the prefix must be cleared. */
+    private _pendingFullFlush: boolean = false;
+
+    /** Batch currently being replayed to Redis; kept non-null until Redis confirms deletes and publish. */
+    private _activeReplayBatch: PendingInvalidationBatch | null = null;
+
+    /** Retry timer armed when a replay attempt fails while the client remains connected. */
+    private _replayRetryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    private _maxPendingInvalidationKeys: number;
+    private _maxPendingInvalidationGroups: number;
+    private _maxPendingInvalidationCategories: number;
+
     /** Guards against two overlapping reconciliations (client and subscriber both recover). */
     private _reconciling: boolean = false;
+
+    /** Set when another reconciliation trigger arrives while one is already running. */
+    private _reconcilePending: boolean = false;
+
+    /** Set on subscriber close and cleared once post-ready subscribe confirmation reconciles. */
+    private _subscriberNeedsReconcile: boolean = false;
 
     /**
      * Whether the loss of this connection has already been reported to consumers. Reports the loss
@@ -693,6 +770,9 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
         this._enableLogging = config.enableLogging ?? true;
         this._maxRetryDelayMs = config.maxRetryDelayMs ?? 30000;
         this._readTimeoutMs = config.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
+        this._maxPendingInvalidationKeys = config.maxPendingInvalidationKeys ?? DEFAULT_MAX_PENDING_INVALIDATION_KEYS;
+        this._maxPendingInvalidationGroups = config.maxPendingInvalidationGroups ?? DEFAULT_MAX_PENDING_INVALIDATION_GROUPS;
+        this._maxPendingInvalidationCategories = config.maxPendingInvalidationCategories ?? DEFAULT_MAX_PENDING_INVALIDATION_CATEGORIES;
         this._enablePubSub = config.enablePubSub ?? false;
         this._pubSubChannel = `${this._keyPrefix}:__pubsub__`;
 
@@ -782,6 +862,10 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             this._connectionLostEmitted = false;
             this.emitConnectionRestored();
         }
+        if (this.hasPendingDirtyInvalidations || this._reconcilePending) {
+            this._reconcilePending = false;
+            void this.reconcileAfterReconnect();
+        }
     }
 
     /**
@@ -841,6 +925,35 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
         return this._hasEverConnected && !this._connected;
     }
 
+    /** True when offline mutations or an active replay batch have not yet been confirmed by Redis. @internal */
+    private get hasPendingDirtyInvalidations(): boolean {
+        return this._activeReplayBatch !== null
+            || this._pendingFullFlush
+            || this._pendingDirtyCategories.size > 0
+            || this._pendingDirtyGroups.size > 0
+            || this._pendingDirtyKeys.size > 0
+            || this._mutatedWhileDisconnected;
+    }
+
+    /**
+     * True when reads for `category` (and optional `key`) must miss rather than consult Redis,
+     * preventing pre-outage persisted entries from being served before pending invalidations replay.
+     * @internal
+     */
+    private isReadBlocked(category: string, key?: string): boolean {
+        if (this.shouldFailFast || this._activeReplayBatch !== null || this._pendingFullFlush) {
+            return true;
+        }
+        if (this._pendingDirtyCategories.has(category) || this._pendingDirtyGroups.has(category)) {
+            return true;
+        }
+        if (key === undefined) {
+            const catKeys = this._pendingDirtyKeys.get(category);
+            return catKeys !== undefined && catKeys.size > 0;
+        }
+        return this._pendingDirtyKeys.get(category)?.has(key) === true;
+    }
+
     /**
      * Races a read command against {@link RedisProviderConfig.readTimeoutMs}. On timeout it rejects
      * with {@link RedisReadTimeoutError}; the command itself is left to finish or fail on its own.
@@ -896,65 +1009,407 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
     }
 
     /**
-     * Records that shared state changed while this process could not tell anyone.
-     *
-     * Reconciliation has to be symmetric. The obvious direction is what this process MISSED, and the
-     * epoch comparison covers that. This is the other direction: writes this process made that its
-     * siblings never heard, which leave *them* confidently stale. On recovery the epoch is bumped so
-     * they flush too.
+     * Records an untargeted mutation whose peer notification failed, ensuring reconnect
+     * reconciliation advances the epoch and notifies siblings.
      * @internal
      */
     private noteMutationWhileDisconnected(): void {
         this._mutatedWhileDisconnected = true;
     }
 
+    /** Escalates pending tracking to a full cache-namespace clear under the configured key prefix. @internal */
+    private escalateToFullFlush(): void {
+        this._mutatedWhileDisconnected = true;
+        this._pendingFullFlush = true;
+        this._pendingDirtyCategories.clear();
+        this._pendingDirtyGroups.clear();
+        this._pendingDirtyKeys.clear();
+        this._pendingDirtyKeyCount = 0;
+        this._pendingDirtyGroupCount = 0;
+    }
+
+    /** Records a category to clear in Redis upon reconnect, subsuming its tracked keys and groups. @internal */
+    private recordDirtyCategory(category: string): void {
+        const cat = category || DEFAULT_CATEGORY;
+        this._mutatedWhileDisconnected = true;
+        if (this._pendingFullFlush) {
+            return;
+        }
+        const existingKeys = this._pendingDirtyKeys.get(cat);
+        if (existingKeys) {
+            this._pendingDirtyKeyCount -= existingKeys.size;
+            this._pendingDirtyKeys.delete(cat);
+        }
+        const existingGroups = this._pendingDirtyGroups.get(cat);
+        if (existingGroups) {
+            this._pendingDirtyGroupCount -= existingGroups.size;
+            this._pendingDirtyGroups.delete(cat);
+        }
+        if (this._pendingDirtyCategories.has(cat)) {
+            return;
+        }
+        if (this._pendingDirtyCategories.size >= this._maxPendingInvalidationCategories) {
+            this.escalateToFullFlush();
+            return;
+        }
+        this._pendingDirtyCategories.add(cat);
+    }
+
+    /** Records an index group whose members must be deleted from Redis upon reconnect. @internal */
+    private recordDirtyGroup(category: string, group: string): void {
+        const cat = category || DEFAULT_CATEGORY;
+        this._mutatedWhileDisconnected = true;
+        if (this._pendingFullFlush || this._pendingDirtyCategories.has(cat)) {
+            return;
+        }
+        let groups = this._pendingDirtyGroups.get(cat);
+        if (groups?.has(group)) {
+            return;
+        }
+        if (this._pendingDirtyGroupCount >= this._maxPendingInvalidationGroups) {
+            this.recordDirtyCategory(cat);
+            return;
+        }
+        if (!groups) {
+            groups = new Set<string>();
+            this._pendingDirtyGroups.set(cat, groups);
+        }
+        groups.add(group);
+        this._pendingDirtyGroupCount++;
+    }
+
+    /** Records a specific key to delete from Redis upon reconnect. @internal */
+    private recordDirtyKey(category: string, key: string): void {
+        const cat = category || DEFAULT_CATEGORY;
+        this._mutatedWhileDisconnected = true;
+        if (this._pendingFullFlush || this._pendingDirtyCategories.has(cat)) {
+            return;
+        }
+        let keys = this._pendingDirtyKeys.get(cat);
+        if (keys?.has(key)) {
+            return;
+        }
+        if (this._pendingDirtyKeyCount >= this._maxPendingInvalidationKeys) {
+            this.recordDirtyCategory(cat);
+            return;
+        }
+        if (!keys) {
+            keys = new Set<string>();
+            this._pendingDirtyKeys.set(cat, keys);
+        }
+        keys.add(key);
+        this._pendingDirtyKeyCount++;
+    }
+
+    /** Atomically drains current pending invalidations into a replay batch. @internal */
+    private drainPendingInvalidations(): PendingInvalidationBatch {
+        const categories = [...this._pendingDirtyCategories];
+        const groups: Array<{ category: string; group: string }> = [];
+        for (const [category, groupSet] of this._pendingDirtyGroups) {
+            for (const group of groupSet) {
+                groups.push({ category, group });
+            }
+        }
+        const keys: Array<{ category: string; key: string }> = [];
+        for (const [category, keySet] of this._pendingDirtyKeys) {
+            for (const key of keySet) {
+                keys.push({ category, key });
+            }
+        }
+        const fullFlush = this._pendingFullFlush;
+        const hadUntargetedMutation = this._mutatedWhileDisconnected
+            && !fullFlush
+            && categories.length === 0
+            && groups.length === 0
+            && keys.length === 0;
+
+        this._pendingFullFlush = false;
+        this._pendingDirtyCategories.clear();
+        this._pendingDirtyGroups.clear();
+        this._pendingDirtyKeys.clear();
+        this._pendingDirtyKeyCount = 0;
+        this._pendingDirtyGroupCount = 0;
+        this._mutatedWhileDisconnected = false;
+
+        return { fullFlush, categories, groups, keys, hadUntargetedMutation };
+    }
+
+    /** Restores an unconfirmed replay batch back into the pending invalidation buffers. @internal */
+    private restorePendingBatch(batch: PendingInvalidationBatch): void {
+        if (batch.fullFlush) {
+            this.escalateToFullFlush();
+            return;
+        }
+        for (const cat of batch.categories) {
+            this.recordDirtyCategory(cat);
+        }
+        for (const { category, group } of batch.groups) {
+            this.recordDirtyGroup(category, group);
+        }
+        for (const { category, key } of batch.keys) {
+            this.recordDirtyKey(category, key);
+        }
+        if (batch.hadUntargetedMutation) {
+            this.noteMutationWhileDisconnected();
+        }
+    }
+
+    /** Clears any scheduled retry timer for failed reconnect replay. @internal */
+    private clearReplayRetryTimer(): void {
+        if (this._replayRetryTimer !== null) {
+            clearTimeout(this._replayRetryTimer);
+            this._replayRetryTimer = null;
+        }
+    }
+
+    /** Schedules a retry pass while connected after a transient replay error. @internal */
+    private scheduleReplayRetry(): void {
+        if (this._replayRetryTimer !== null) {
+            return;
+        }
+        const timer = setTimeout(() => {
+            this._replayRetryTimer = null;
+            if (this._connected && this.hasPendingDirtyInvalidations) {
+                void this.reconcileAfterReconnect();
+            }
+        }, REPLAY_RETRY_MS);
+        if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+            (timer as { unref(): void }).unref();
+        }
+        this._replayRetryTimer = timer;
+    }
+
     /**
-     * Decides whether this process's caches are still trustworthy after a reconnect, and flushes
-     * them if not.
+     * Deletes all keys, index-group sets, and legacy category sets for one category in Redis.
+     * Index groups are deleted before entry keys so racing writes cannot leave unindexed slots.
+     * @internal
+     */
+    private async clearCategoryKeysInRedis(category: string): Promise<void> {
+        const cat = category || DEFAULT_CATEGORY;
+        const prefix = escapeGlob(this._keyPrefix);
+        const escapedCat = escapeGlob(cat);
+        const groupKeys = await this.scanKeys(`${prefix}:__group__:${escapedCat}:*`);
+        await this.deleteKeys([...groupKeys, this.buildCategorySetKey(cat)]);
+        const entryKeys = await this.scanKeys(`${prefix}:${escapedCat}:*`);
+        await this.deleteKeys(entryKeys);
+    }
+
+    /**
+     * Clears every cache category and index group under this provider's key prefix while
+     * preserving internal coordination keys (`__epoch__`, `__lock__*`, `__lease__*`, streams).
+     * @internal
+     */
+    private async clearAllCacheKeysInRedis(): Promise<Set<string>> {
+        const prefix = escapeGlob(this._keyPrefix);
+        const groupKeys = await this.scanKeys(`${prefix}:__group__:*`);
+        const legacyCatKeys = await this.scanKeys(`${prefix}:__categories__:*`);
+        await this.deleteKeys([...groupKeys, ...legacyCatKeys]);
+
+        const allPrefixed = await this.scanKeys(`${prefix}:*`);
+        const keyPrefixWithColon = `${this._keyPrefix}:`;
+        const cacheKeysToDelete: string[] = [];
+        const touchedCategories = new Set<string>(RECONCILED_CATEGORIES);
+
+        for (const fullKey of allPrefixed) {
+            if (!fullKey.startsWith(keyPrefixWithColon)) {
+                continue;
+            }
+            const rest = fullKey.substring(keyPrefixWithColon.length);
+            const sep = rest.indexOf(':');
+            if (sep <= 0) {
+                continue;
+            }
+            const cat = rest.substring(0, sep);
+            if (cat.startsWith('__')) {
+                continue;
+            }
+            touchedCategories.add(cat);
+            cacheKeysToDelete.push(fullKey);
+        }
+
+        await this.deleteKeys(cacheKeysToDelete);
+        return touchedCategories;
+    }
+
+    /**
+     * Applies a drained offline invalidation batch directly to Redis and returns the peer
+     * broadcast plan to publish once the deletes have completed.
+     * @internal
+     */
+    private async applyPendingInvalidationsToRedis(batch: PendingInvalidationBatch): Promise<ReplayedBroadcastPlan> {
+        const clearedCategories = new Set<string>();
+        const removedKeys: Array<{ category: string; key: string }> = [];
+
+        if (batch.fullFlush) {
+            const touched = await this.clearAllCacheKeysInRedis();
+            for (const cat of touched) {
+                clearedCategories.add(cat);
+            }
+            return { clearedCategories, removedKeys };
+        }
+
+        const redisClearedCategories = new Set<string>();
+        for (const cat of batch.categories) {
+            await this.clearCategoryKeysInRedis(cat);
+            redisClearedCategories.add(cat);
+            clearedCategories.add(cat);
+        }
+
+        for (const { category, group } of batch.groups) {
+            if (redisClearedCategories.has(category)) {
+                continue;
+            }
+            const groupSetKey = this.buildGroupSetKey(category, group);
+            const members = await this._client.smembers(groupSetKey);
+            const keysToDelete = [groupSetKey, ...members.map(m => this.buildKey(m, category))];
+            await this.deleteKeys(keysToDelete);
+            clearedCategories.add(category);
+        }
+
+        const redisKeysToDelete = new Set<string>();
+        for (const { category, key } of batch.keys) {
+            if (redisClearedCategories.has(category)) {
+                continue;
+            }
+            redisKeysToDelete.add(this.buildKey(key, category));
+            if (!clearedCategories.has(category)) {
+                removedKeys.push({ category, key });
+            }
+        }
+        if (redisKeysToDelete.size > 0) {
+            await this.deleteKeys([...redisKeysToDelete]);
+        }
+
+        if (batch.hadUntargetedMutation) {
+            for (const cat of RECONCILED_CATEGORIES) {
+                clearedCategories.add(cat);
+            }
+        }
+
+        return { clearedCategories, removedKeys };
+    }
+
+    /**
+     * Publishes invalidations carrying the new epoch so peers that already reconnected drop
+     * any stale L1 entries they kept or loaded before this process replayed its offline writes.
+     * @internal
+     */
+    private async publishReplayedInvalidations(plan: ReplayedBroadcastPlan, epoch: number): Promise<void> {
+        const now = Date.now();
+        const sourceId = MJGlobal.Instance.ProcessUUID;
+        const events: CacheChangedEvent[] = [];
+
+        for (const category of plan.clearedCategories) {
+            events.push({
+                CacheKey: category,
+                Category: category,
+                Action: 'category_cleared',
+                Timestamp: now,
+                SourceServerId: sourceId,
+                Epoch: epoch,
+            });
+        }
+        for (const { category, key } of plan.removedKeys) {
+            if (plan.clearedCategories.has(category)) {
+                continue;
+            }
+            events.push({
+                CacheKey: key,
+                Category: category,
+                Action: 'removed',
+                Timestamp: now,
+                SourceServerId: sourceId,
+                Epoch: epoch,
+            });
+        }
+
+        const BATCH_SIZE = 100;
+        for (let i = 0; i < events.length; i += BATCH_SIZE) {
+            const slice = events.slice(i, i + BATCH_SIZE);
+            if (slice.length === 1) {
+                await this._client.publish(this._pubSubChannel, JSON.stringify(slice[0]));
+            } else {
+                await Promise.all(slice.map(event => this._client.publish(this._pubSubChannel, JSON.stringify(event))));
+            }
+        }
+    }
+
+    /**
+     * Replays all pending offline invalidations to Redis, advances the shared epoch, notifies
+     * peers over pub/sub, and drops the local cache. Preserves pending items on failure.
+     * @internal
+     */
+    private async replayPendingInvalidationsAndNotify(): Promise<void> {
+        while (this.hasPendingDirtyInvalidations) {
+            const batch = this.drainPendingInvalidations();
+            this._activeReplayBatch = batch;
+            try {
+                const broadcastPlan = await this.applyPendingInvalidationsToRedis(batch);
+
+                const prevEpoch = this._lastSeenEpoch;
+                let nextEpoch = prevEpoch;
+                if (this._enablePubSub) {
+                    nextEpoch = await this._client.incr(this.buildEpochKey());
+                    this.noteEpochSeen(nextEpoch);
+                    await this.publishReplayedInvalidations(broadcastPlan, nextEpoch);
+                }
+
+                this._activeReplayBatch = null;
+
+                LogError(
+                    `[Redis] reconciled after reconnect: epoch ${prevEpoch} → ${this._lastSeenEpoch}` +
+                    ` (this process also mutated while disconnected, replayed Redis invalidations, and notified siblings)` +
+                    ` — dropping local cache`
+                );
+                this.requestLocalFlush();
+            } catch (err) {
+                this.restorePendingBatch(batch);
+                this._activeReplayBatch = null;
+                throw err;
+            }
+        }
+    }
+
+    /**
+     * Reconciles shared Redis state and local caches after a reconnect.
      *
-     * ioredis resubscribes on its own, but pub/sub has no replay: invalidations published while this
-     * process was disconnected are gone, so the cache may hold entries other servers have already
-     * invalidated. One read of the shared epoch counter settles it:
-     *
-     * - unchanged — nothing was invalidated anywhere during the gap, so the cache is kept
-     * - advanced — something changed and this process cannot know what, so everything is dropped
-     * - this process mutated while disconnected — the epoch is bumped so siblings flush too, and
-     *   the cache is dropped here as well
-     *
-     * An epoch that cannot be read is treated as advanced: without evidence of correctness, flush.
+     * When this process recorded mutations while unreachable, it deletes those stale entries
+     * from Redis, advances the shared epoch, broadcasts invalidations to already-reconnected
+     * peers, and drops local caches. Otherwise it compares the shared epoch counter against
+     * `_lastSeenEpoch` and drops local caches on any mismatch or read failure.
      *
      * @internal
      */
     private async reconcileAfterReconnect(): Promise<void> {
-        if (!this._enablePubSub || this._reconciling) {
-            return; // no cross-server invalidation to reconcile, or already in progress
+        const hasDirty = this.hasPendingDirtyInvalidations;
+        if (!this._enablePubSub && !hasDirty) {
+            return;
         }
-        this._reconciling = true;
-        try {
-            const dirty = this._mutatedWhileDisconnected;
-            this._mutatedWhileDisconnected = false;
+        if (this._reconciling) {
+            this._reconcilePending = true;
+            return;
+        }
+        if (this.shouldFailFast) {
+            this._reconcilePending = true;
+            return;
+        }
 
-            let current: number;
-            if (dirty) {
-                // Make siblings flush: our writes never reached them.
-                current = await this._client.incr(this.buildEpochKey());
-            } else {
-                const raw = await this._client.get(this.buildEpochKey());
-                current = raw === null ? 0 : Number(raw);
-                if (!Number.isFinite(current)) {
-                    throw new Error(`epoch key held a non-numeric value: ${JSON.stringify(raw)}`);
-                }
+        this._reconciling = true;
+        this.clearReplayRetryTimer();
+        try {
+            if (hasDirty) {
+                await this.replayPendingInvalidationsAndNotify();
+                return;
             }
 
-            // Any DIFFERENCE means flush, not only an advance. A lower value is not "no change": the
-            // counter is gone — cleared, evicted under maxmemory, or a different instance — and what
-            // happened before that is unknowable. Inequality also bounds the damage a peer can do by
-            // publishing an absurd epoch, since a later real value differs from it and flushes.
-            const suspect = dirty || current !== this._lastSeenEpoch;
-            if (!suspect) {
+            const raw = await this._client.get(this.buildEpochKey());
+            const current = raw === null ? 0 : Number(raw);
+            if (!Number.isFinite(current)) {
+                throw new Error(`epoch key held a non-numeric value: ${JSON.stringify(raw)}`);
+            }
+
+            if (current === this._lastSeenEpoch) {
                 if (this._enableLogging) {
-                    // Status, not the error channel: this is the routine outcome and says nothing
-                    // happened. Only the decisions that DROP a cache are worth an operator's log.
                     LogStatus(
                         `[Redis] reconciled after reconnect: epoch unchanged at ${current} — nothing was ` +
                         `invalidated while this process was away, so the local cache is kept`
@@ -965,18 +1420,44 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
 
             LogError(
                 `[Redis] reconciled after reconnect: epoch ${this._lastSeenEpoch} → ${current}` +
-                `${dirty ? ' (this process also mutated while disconnected, so siblings were told to flush)' : ''}` +
                 ` — dropping local cache`
             );
             this._lastSeenEpoch = current;
             this.requestLocalFlush();
         } catch (err) {
-            // Could not establish correctness; flush rather than trust.
-            LogError(`[Redis] reconciliation could not read the epoch (${(err as Error).message}) — flushing local cache to be safe`);
+            LogError(`[Redis] reconciliation failed (${(err as Error).message}) — flushing local cache to be safe`);
             this.requestLocalFlush();
+            if (this.hasPendingDirtyInvalidations && this._connected) {
+                this.scheduleReplayRetry();
+            }
         } finally {
             this._reconciling = false;
+            const pending = this._reconcilePending;
+            this._reconcilePending = false;
+            const shouldRerun = this._replayRetryTimer === null
+                && (pending || (this.hasPendingDirtyInvalidations && this._connected));
+            if (shouldRerun && !this.shouldFailFast) {
+                void this.reconcileAfterReconnect();
+            }
         }
+    }
+
+    /**
+     * Confirms the pub/sub subscription is active on Redis before running reconciliation, closing
+     * any window between TCP connect and SUBSCRIBE completion.
+     * @internal
+     */
+    private async confirmSubscriptionAndReconcile(): Promise<void> {
+        const sub = this._subscriber;
+        if (!sub) {
+            return;
+        }
+        try {
+            await sub.subscribe(this._pubSubChannel);
+        } catch {
+            // Reconcile anyway; if Redis is unavailable, reconciliation flushes locally.
+        }
+        await this.reconcileAfterReconnect();
     }
 
     /**
@@ -1113,10 +1594,10 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
      * ```
      */
     public async GetItem<T = unknown>(key: string, category?: string, deadlines?: SlotDeadlines): Promise<T | null> {
-        if (this.shouldFailFast) {
-            return null; // a miss: the caller refetches from the source of truth
-        }
         const cat = category ?? DEFAULT_CATEGORY;
+        if (this.isReadBlocked(cat, key)) {
+            return null;
+        }
         try {
             if (deadlines || this.readsRunViewHashes(cat)) {
                 return (await this.readSlots<T>([key], cat, deadlines)).get(key) ?? null;
@@ -1161,37 +1642,47 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
         const out = new Map<string, T | null>();
         if (keys.length === 0) return out;
 
-        if (this.shouldFailFast) {
-            // Every key a miss — same answer MGET would give for absent keys.
-            for (const k of keys) out.set(k, null);
+        const cat = category ?? DEFAULT_CATEGORY;
+        const uniqueKeys = Array.from(new Set(keys));
+        const readableKeys: string[] = [];
+        for (const k of uniqueKeys) {
+            if (this.isReadBlocked(cat, k)) {
+                out.set(k, null);
+            } else {
+                readableKeys.push(k);
+            }
+        }
+        if (readableKeys.length === 0) {
             return out;
         }
 
         try {
-            const cat = category ?? DEFAULT_CATEGORY;
-            const uniqueKeys = Array.from(new Set(keys));
             if (deadlines || this.readsRunViewHashes(cat)) {
-                return await this.readSlots<T>(uniqueKeys, cat, deadlines);
+                const fetched = await this.readSlots<T>(readableKeys, cat, deadlines);
+                for (const k of readableKeys) {
+                    out.set(k, fetched.get(k) ?? null);
+                }
+                return out;
             }
-            const redisKeys = uniqueKeys.map(k => this.buildKey(k, cat));
+            const redisKeys = readableKeys.map(k => this.buildKey(k, cat));
 
             // MGET returns an array of strings/nulls in the same order as the inputs.
             // ioredis variadic call: pass keys as separate args.
             const raws = await this.withReadTimeout('MGET', this._client.mget(...redisKeys));
 
-            for (let i = 0; i < uniqueKeys.length; i++) {
+            for (let i = 0; i < readableKeys.length; i++) {
                 const raw = raws[i];
                 if (raw === null) {
-                    out.set(uniqueKeys[i], null);
+                    out.set(readableKeys[i], null);
                     continue;
                 }
                 try {
-                    out.set(uniqueKeys[i], JSON.parse(raw) as T);
+                    out.set(readableKeys[i], JSON.parse(raw) as T);
                 } catch {
                     if (this._enableLogging) {
                         LogError(`Redis GetItems: failed to JSON.parse value at "${redisKeys[i]}" — treating as cache miss`);
                     }
-                    out.set(uniqueKeys[i], null);
+                    out.set(readableKeys[i], null);
                 }
             }
             return out;
@@ -1241,11 +1732,11 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
      * ```
      */
     public async SetItem<T>(key: string, value: T, category?: string, options?: number | ExtendedWriteOptions): Promise<void> {
+        const cat = category ?? DEFAULT_CATEGORY;
         if (this.shouldFailFast) {
-            this.noteMutationWhileDisconnected();
+            this.recordDirtyKey(cat, key);
             return;
         }
-        const cat = category ?? DEFAULT_CATEGORY;
         if (
             this._config.useHashForRunViewSlots === true &&
             cat === 'RunViewCache' &&
@@ -1287,12 +1778,17 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
                 if (group) {
                     pipeline.eval(ADD_TO_GROUP_SCRIPT, 1, this.buildGroupSetKey(cat, group), key, ttlSeconds);
                 }
-                this.logPipelineErrors(await pipeline.exec(), `SetItem "${key}"`);
+                const results = await pipeline.exec();
+                this.logPipelineErrors(results, `SetItem "${key}"`);
+                if (results && results.some(([err]) => err !== null)) {
+                    this.recordDirtyKey(cat, key);
+                }
             }
             const pubAction: CacheChangedEvent['Action'] = rowDeltaPayload !== null ? 'row_delta' : 'set';
             const pubPayload = rowDeltaPayload ?? serialized;
             this.publishChange(key, cat, pubAction, pubPayload);
         } catch (err) {
+            this.recordDirtyKey(cat, key);
             if (this._enableLogging) {
                 LogError(`Redis SetItem failed for key "${key}": ${(err as Error).message}`);
             }
@@ -1311,19 +1807,18 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
      * ```
      */
     public async Remove(key: string, category?: string): Promise<void> {
+        const cat = category ?? DEFAULT_CATEGORY;
         if (this.shouldFailFast) {
-            this.noteMutationWhileDisconnected();
+            this.recordDirtyKey(cat, key);
             return;
         }
         try {
-            const cat = category ?? DEFAULT_CATEGORY;
-            // Index-group membership is not touched here: the caller does not say which group the
-            // key was in, and GetIndexGroupKeys drops members whose key no longer exists.
             await this._client.del(this.buildKey(key, cat));
 
             // Publish cache change event for cross-server invalidation
             this.publishChange(key, cat, 'removed');
         } catch (err) {
+            this.recordDirtyKey(cat, key);
             if (this._enableLogging) {
                 LogError(`Redis Remove failed for key "${key}": ${(err as Error).message}`);
             }
@@ -1362,30 +1857,19 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
      * @returns Ok, plus the error when it failed.
      */
     public async ClearCategoryChecked(category: string): Promise<{ Ok: boolean; Error?: string }> {
+        const cat = category || DEFAULT_CATEGORY;
         if (this.shouldFailFast) {
-            this.noteMutationWhileDisconnected();
+            this.recordDirtyCategory(cat);
             return { Ok: false, Error: 'Redis is unreachable; the clear is deferred to the reconnect flush' };
         }
         try {
-            const cat = category || DEFAULT_CATEGORY;
-            const prefix = escapeGlob(this._keyPrefix);
-            const escapedCat = escapeGlob(cat);
-            // Index groups go FIRST, entries second. A write can land between the two scans, adding
-            // its entry and indexing it in a group. Scanning both and deleting together removed that
-            // group while the new entry survived — a live slot no index lists, which a save on another
-            // server can no longer find, so it is served stale until it expires. In this order the
-            // worst a racing write leaves is a group naming an entry that was then deleted, and a read
-            // of the group prunes dead members (GetIndexGroupKeys). A missing member heals itself; a
-            // missing index does not.
-            const groupKeys = await this.scanKeys(`${prefix}:__group__:${escapedCat}:*`);
-            await this.deleteKeys([...groupKeys, this.buildCategorySetKey(cat)]);
-            const entryKeys = await this.scanKeys(`${prefix}:${escapedCat}:*`);
-            await this.deleteKeys(entryKeys);
+            await this.clearCategoryKeysInRedis(cat);
 
             // Publish category-level change event
             this.publishChange(cat, cat, 'category_cleared');
             return { Ok: true };
         } catch (err) {
+            this.recordDirtyCategory(cat);
             const message = (err as Error).message;
             if (this._enableLogging) {
                 LogError(`Redis ClearCategory failed for "${category}": ${message}`);
@@ -1411,11 +1895,11 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
      * ```
      */
     public async GetCategoryKeys(category: string): Promise<string[]> {
-        if (this.shouldFailFast) {
-            return []; // unknown rather than wrong: the caller treats it as nothing cached
+        const cat = category || DEFAULT_CATEGORY;
+        if (this.isReadBlocked(cat)) {
+            return [];
         }
         try {
-            const cat = category || DEFAULT_CATEGORY;
             const redisPrefix = this.buildKey('', cat);
             const redisKeys = await this.withReadTimeout('SCAN', this.scanKeys(`${escapeGlob(redisPrefix)}*`));
             return redisKeys.map(k => k.substring(redisPrefix.length));
@@ -1443,16 +1927,11 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
      * @returns The live keys, without the Redis prefix/category prefix
      */
     public async GetIndexGroupKeys(category: string, group: string): Promise<string[]> {
+        const cat = category || DEFAULT_CATEGORY;
         if (this.shouldFailFast) {
-            // Only the save/delete path asks this — an entity just changed and its peers' slots need
-            // maintaining, which cannot happen now. Answering "none" alone would be wrong: the caller
-            // would write nothing, so nothing would record the change, the epoch would not move, and
-            // peers would keep those slots after the reconnect. Recording it makes reconciliation bump
-            // the epoch so they flush.
-            this.noteMutationWhileDisconnected();
+            this.recordDirtyGroup(cat, group);
             return [];
         }
-        const cat = category || DEFAULT_CATEGORY;
         let command: Promise<unknown> | undefined;
         try {
             const groupSetKey = this.buildGroupSetKey(cat, group);
@@ -1461,9 +1940,6 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             return Array.isArray(alive) ? alive.map(m => String(m)) : [];
         } catch (err) {
             if (err instanceof RedisReadTimeoutError) {
-                // Only the save/delete path asks this, and peers do not clean up their own slots, so
-                // answering "none" alone would leave peer slots stale until the TTL. The caller is
-                // answered now; the slots are removed once Redis answers, and reload from the database.
                 this.noteReadTimeout(err);
                 command?.then(
                     (alive) => {
@@ -1473,10 +1949,11 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
                             }
                         }
                     },
-                    () => undefined,
+                    () => this.recordDirtyGroup(cat, group),
                 );
                 return [];
             }
+            this.recordDirtyGroup(cat, group);
             if (this._enableLogging) {
                 LogError(`Redis GetIndexGroupKeys failed for "${category}"/"${group}": ${(err as Error).message}`);
             }
@@ -1701,6 +2178,7 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
      * ```
      */
     public async Disconnect(): Promise<void> {
+        this.clearReplayRetryTimer();
         // Disconnect subscriber first if active
         if (this._subscriber) {
             try {
@@ -1753,11 +2231,12 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
      * ```
      */
     public async Exists(key: string, category?: string): Promise<boolean> {
-        if (this.shouldFailFast) {
-            return false; // nothing is reachable, so nothing is cached as far as the caller is concerned
+        const cat = category ?? DEFAULT_CATEGORY;
+        if (this.isReadBlocked(cat, key)) {
+            return false;
         }
         try {
-            const redisKey = this.buildKey(key, category ?? DEFAULT_CATEGORY);
+            const redisKey = this.buildKey(key, cat);
             const result = await this._client.exists(redisKey);
             return result === 1;
         } catch (err) {
@@ -1785,11 +2264,12 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
      * ```
      */
     public async GetTTL(key: string, category?: string): Promise<number | null> {
-        if (this.shouldFailFast) {
-            return null; // unknown, which is what the catch below reports for an unreachable server
+        const cat = category ?? DEFAULT_CATEGORY;
+        if (this.isReadBlocked(cat, key)) {
+            return null;
         }
         try {
-            const redisKey = this.buildKey(key, category ?? DEFAULT_CATEGORY);
+            const redisKey = this.buildKey(key, cat);
             return await this._client.ttl(redisKey);
         } catch (err) {
             if (this._enableLogging) {
@@ -2020,6 +2500,7 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             return false;
         }
         if (this.shouldFailFast) {
+            this.recordDirtyKey('RunViewCache', fingerprint);
             return false;
         }
 
@@ -2087,6 +2568,7 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             else this.publishChange(fingerprint, cat, 'row_delta', deltaPayloadJson);
             return true;
         } catch (err) {
+            this.recordDirtyKey('RunViewCache', fingerprint);
             if (this._enableLogging) {
                 LogError(`Redis ApplyRunViewRowDelta failed for "${fingerprint}": ${(err as Error).message}`);
             }
@@ -2193,6 +2675,7 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             const pubPayload = rowDeltaPayload ?? JSON.stringify(value);
             this.publishChange(key, cat, pubAction, pubPayload);
         } catch (err) {
+            this.recordDirtyKey('RunViewCache', key);
             if (this._enableLogging) {
                 LogError(`Redis SetItem (Hash) failed for key "${key}": ${(err as Error).message}`);
             }
@@ -2548,16 +3031,26 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             if (this._enableLogging) {
                 LogStatus('Redis pub/sub subscriber: connected');
             }
-            // Reconciliation hangs off the subscriber because that is the connection which misses
-            // invalidations. ioredis resubscribes, but cannot replay what it missed.
             if (wasDown) {
+                this._subscriberNeedsReconcile = true;
                 void this.reconcileAfterReconnect();
             }
+        });
+
+        this._subscriber.on('ready', () => {
+            if (!this._subscriberNeedsReconcile) {
+                return;
+            }
+            this._subscriberNeedsReconcile = false;
+            void this.confirmSubscriptionAndReconcile();
         });
 
         this._subscriber.on('close', () => {
             const wasUp = this._subscriberConnected;
             this._subscriberConnected = false;
+            if (this._subscriberHasEverConnected) {
+                this._subscriberNeedsReconcile = true;
+            }
             if (wasUp) {
                 LogError('[Redis] pub/sub subscriber disconnected — invalidations from other servers are not arriving');
             }

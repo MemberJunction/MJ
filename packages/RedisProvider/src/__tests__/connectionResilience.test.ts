@@ -53,12 +53,36 @@ function createMockRedis() {
         exec: vi.fn(() => Promise.resolve([])),
     };
 
+    function globToRegExp(pattern: string): RegExp {
+        let re = '^';
+        for (let i = 0; i < pattern.length; i++) {
+            const ch = pattern[i];
+            if (ch === '\\' && i + 1 < pattern.length) re += '\\' + pattern[++i];
+            else if (ch === '*') re += '.*';
+            else if (ch === '?') re += '.';
+            else if (/[.+^${}()|[\]\\]/.test(ch)) re += '\\' + ch;
+            else re += ch;
+        }
+        return new RegExp(re + '$');
+    }
+
     const instance = {
         get: vi.fn((key: string) => Promise.resolve(store.get(key) ?? null)),
         mget: vi.fn((...keys: string[]) => Promise.resolve(keys.map(k => store.get(k) ?? null))),
         set: vi.fn(() => Promise.resolve('OK')),
-        del: vi.fn(() => Promise.resolve(1)),
+        del: vi.fn((...keys: string[]) => {
+            let deleted = 0;
+            for (const k of keys) {
+                if (store.delete(k) || sets.delete(k)) deleted++;
+            }
+            return Promise.resolve(deleted);
+        }),
         smembers: vi.fn((k: string) => Promise.resolve([...(sets.get(k) ?? [])])),
+        scan: vi.fn((_cursor: string, _matchFlag?: string, pattern?: string) => {
+            const re = globToRegExp(pattern ?? '*');
+            const keys = [...new Set([...store.keys(), ...sets.keys()])].filter(k => re.test(k));
+            return Promise.resolve(['0', keys]);
+        }),
         incr: vi.fn((key: string) => {
             const next = Number(store.get(key) ?? '0') + 1;
             store.set(key, String(next));
@@ -84,6 +108,7 @@ function createMockRedis() {
             for (const h of handlers.get(event) ?? []) h(...args);
         },
         _store: store,
+        _sets: sets,
         _setEpoch(value: number): void {
             store.set(EPOCH_KEY, String(value));
         },
@@ -723,6 +748,460 @@ describe('RedisLocalStorageProvider — surviving an outage', () => {
             await settle();
 
             expect(flushed).not.toHaveBeenCalled();
+        });
+    });
+
+    // ── 5. replaying dirty invalidations to persisted Redis on reconnect ──────
+    describe('replaying dirty invalidations to persisted Redis on reconnect', () => {
+        function subscriberOf(): MockRedis {
+            return constructed[1];
+        }
+
+        async function withSubscriber(config: Record<string, unknown> = {}) {
+            const provider = newProvider(config);
+            bringUp(constructed[0]);
+            await provider.StartListening();
+            const sub = subscriberOf();
+            sub._fire('connect');
+            return { provider, sub, client: constructed[0] };
+        }
+
+        async function flushAsync(): Promise<void> {
+            for (let i = 0; i < 20; i++) await Promise.resolve();
+        }
+
+        it('deletes stale persisted key from Redis and publishes invalidation after Remove while disconnected', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            client._store.set('mj:RunViewCache:Users|All', JSON.stringify({ value: 'STALE' }));
+            client._setEpoch(1);
+
+            client._fire('close');
+            sub._fire('close');
+            await provider.Remove('Users|All', 'RunViewCache');
+
+            // Redis returns with pre-outage RDB entry still present
+            expect(client._store.has('mj:RunViewCache:Users|All')).toBe(true);
+
+            client._fire('connect');
+            client._fire('ready');
+            sub._fire('connect');
+            sub._fire('ready');
+            await flushAsync();
+
+            expect(client._store.has('mj:RunViewCache:Users|All')).toBe(false);
+            expect(await provider.GetItem('Users|All', 'RunViewCache')).toBeNull();
+            expect(provider.LastSeenEpoch).toBe(2);
+
+            const published = client.publish.mock.calls.map(c => JSON.parse(String(c[1])));
+            expect(published.some(e =>
+                e.Category === 'RunViewCache' &&
+                (e.Action === 'removed' && e.CacheKey === 'Users|All' || e.Action === 'category_cleared') &&
+                e.Epoch === 2
+            )).toBe(true);
+        });
+
+        it('deletes stale persisted key from Redis after SetItem while disconnected', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            client._store.set('mj:default:___MJCore_Metadata_Timestamps', JSON.stringify({ ts: 'OLD' }));
+            client._setEpoch(3);
+
+            client._fire('close');
+            sub._fire('close');
+            await provider.SetItem('___MJCore_Metadata_Timestamps', { ts: 'NEW' }, 'default');
+
+            client._fire('connect');
+            client._fire('ready');
+            sub._fire('connect');
+            await flushAsync();
+
+            expect(client._store.has('mj:default:___MJCore_Metadata_Timestamps')).toBe(false);
+            expect(provider.LastSeenEpoch).toBe(4);
+            const published = client.publish.mock.calls.map(c => JSON.parse(String(c[1])));
+            expect(published.some(e =>
+                e.Category === 'default' &&
+                e.CacheKey === '___MJCore_Metadata_Timestamps' &&
+                e.Action === 'removed' &&
+                e.Epoch === 4
+            )).toBe(true);
+        });
+
+        it('deletes all Redis keys belonging to a dirty index group queried via GetIndexGroupKeys while disconnected', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            client._store.set('mj:RunViewCache:Users|PeerOnlyView', JSON.stringify({ value: 'STALE' }));
+            client._store.set('mj:RunViewCache:Orders|Unrelated', JSON.stringify({ value: 'KEEP' }));
+            client._sets.set('mj:__group__:RunViewCache:Users', new Set(['Users|PeerOnlyView']));
+            client._setEpoch(5);
+
+            client._fire('close');
+            sub._fire('close');
+            expect(await provider.GetIndexGroupKeys('RunViewCache', 'Users')).toEqual([]);
+
+            client._fire('connect');
+            client._fire('ready');
+            sub._fire('connect');
+            await flushAsync();
+
+            expect(client._store.has('mj:RunViewCache:Users|PeerOnlyView')).toBe(false);
+            expect(client._sets.has('mj:__group__:RunViewCache:Users')).toBe(false);
+            expect(client._store.has('mj:RunViewCache:Orders|Unrelated')).toBe(true);
+            expect(provider.LastSeenEpoch).toBe(6);
+
+            const published = client.publish.mock.calls.map(c => JSON.parse(String(c[1])));
+            expect(published.some(e =>
+                e.Category === 'RunViewCache' &&
+                e.Action === 'category_cleared' &&
+                e.Epoch === 6
+            )).toBe(true);
+        });
+
+        it('clears the entire category in Redis on reconnect after ClearCategory while disconnected', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            client._store.set('mj:RunViewCache:A', JSON.stringify({ a: 1 }));
+            client._store.set('mj:RunViewCache:B', JSON.stringify({ b: 2 }));
+            client._sets.set('mj:__group__:RunViewCache:Users', new Set(['A', 'B']));
+            client._store.set('mj:DatasetCache:KeepMe', JSON.stringify({ ok: true }));
+            client._setEpoch(2);
+
+            client._fire('close');
+            sub._fire('close');
+            const res = await provider.ClearCategoryChecked('RunViewCache');
+            expect(res.Ok).toBe(false);
+
+            client._fire('connect');
+            client._fire('ready');
+            sub._fire('connect');
+            await flushAsync();
+
+            expect(client._store.has('mj:RunViewCache:A')).toBe(false);
+            expect(client._store.has('mj:RunViewCache:B')).toBe(false);
+            expect(client._sets.has('mj:__group__:RunViewCache:Users')).toBe(false);
+            expect(client._store.has('mj:DatasetCache:KeepMe')).toBe(true);
+        });
+
+        it('reconnect race: Peer 2 reconnects and reads before Writer Peer 1 reconnects; Peer 1 replay forces Peer 2 to drop stale entry', async () => {
+            // Wire Peer 1 and Peer 2 to a shared persisted store and pub/sub bus
+            const p1 = newProvider();
+            const p1Client = constructed[0];
+            bringUp(p1Client);
+            await p1.StartListening();
+            const p1Sub = constructed[1];
+            p1Sub._fire('connect');
+
+            const p2 = newProvider();
+            const p2Client = constructed[2];
+            bringUp(p2Client);
+            await p2.StartListening();
+            const p2Sub = constructed[3];
+            p2Sub._fire('connect');
+
+            // Shared backing store & pub/sub fan-out
+            const sharedStore = new Map<string, string>([
+                ['mj:RunViewCache:Users|1', JSON.stringify({ value: 'OLD' })],
+                [EPOCH_KEY, '10'],
+            ]);
+            for (const c of [p1Client, p2Client]) {
+                c.get.mockImplementation((k: string) => Promise.resolve(sharedStore.get(k) ?? null));
+                c.del.mockImplementation((...keys: string[]) => {
+                    let n = 0;
+                    for (const k of keys) if (sharedStore.delete(k)) n++;
+                    return Promise.resolve(n);
+                });
+                c.incr.mockImplementation((k: string) => {
+                    const next = Number(sharedStore.get(k) ?? '0') + 1;
+                    sharedStore.set(k, String(next));
+                    return Promise.resolve(next);
+                });
+                c.publish.mockImplementation((ch: string, msg: string) => {
+                    // Rewrite SourceServerId so P2 does not treat P1's message as self-originated in this single-process test
+                    const parsed = JSON.parse(msg);
+                    if (c === p1Client) {
+                        parsed.SourceServerId = 'peer-1-uuid';
+                        if (p2.IsSubscriberConnected) {
+                            p2Sub._fire('message', ch, JSON.stringify(parsed));
+                        }
+                    }
+                    return Promise.resolve(1);
+                });
+            }
+
+            // Both saw epoch 10 before outage
+            p1Sub._fire('message', 'mj:__pubsub__', JSON.stringify({
+                CacheKey: 'seed', Category: 'RunViewCache', Action: 'set',
+                Timestamp: Date.now(), SourceServerId: 'other', Epoch: 10,
+            }));
+            p2Sub._fire('message', 'mj:__pubsub__', JSON.stringify({
+                CacheKey: 'seed', Category: 'RunViewCache', Action: 'set',
+                Timestamp: Date.now(), SourceServerId: 'other', Epoch: 10,
+            }));
+
+            const p2Events: Array<{ Action: string; CacheKey: string; Category: string }> = [];
+            p2.OnCacheChanged(e => p2Events.push(e));
+
+            // Outage hits both servers; P1 writes while down
+            p1Client._fire('close');
+            p1Sub._fire('close');
+            p2Client._fire('close');
+            p2Sub._fire('close');
+
+            await p1.Remove('Users|1', 'RunViewCache');
+
+            // Peer 2 reconnects FIRST (sees epoch still 10 — unchanged!) and reads stale Redis entry
+            p2Client._fire('connect');
+            p2Client._fire('ready');
+            p2Sub._fire('connect');
+            p2Sub._fire('ready');
+            await flushAsync();
+            expect(p2.LastSeenEpoch).toBe(10);
+            expect(await p2.GetItem('Users|1', 'RunViewCache')).toEqual({ value: 'OLD' });
+
+            // Now Writer Peer 1 reconnects: deletes stale key from Redis, bumps epoch to 11, publishes invalidation
+            p1Client._fire('connect');
+            p1Client._fire('ready');
+            p1Sub._fire('connect');
+            p1Sub._fire('ready');
+            await flushAsync();
+
+            // Redis no longer holds stale entry, and Peer 2 received invalidation + advanced epoch!
+            expect(sharedStore.has('mj:RunViewCache:Users|1')).toBe(false);
+            expect(await p1.GetItem('Users|1', 'RunViewCache')).toBeNull();
+            expect(await p2.GetItem('Users|1', 'RunViewCache')).toBeNull();
+            expect(p2.LastSeenEpoch).toBe(11);
+            expect(p2Events.some(e =>
+                e.Category === 'RunViewCache' &&
+                (e.Action === 'removed' && e.CacheKey === 'Users|1' || e.Action === 'category_cleared')
+            )).toBe(true);
+        });
+
+        it('gates reads on the writer process while pending invalidations are still replaying', async () => {
+            const { provider, client } = await withSubscriber();
+            client._store.set('mj:RunViewCache:k1', JSON.stringify({ v: 'OLD' }));
+            client._setEpoch(1);
+
+            let releaseDel: () => void = () => undefined;
+            client.del.mockImplementationOnce((...keys: string[]) => new Promise<number>(resolve => {
+                releaseDel = () => {
+                    for (const k of keys) client._store.delete(k);
+                    resolve(keys.length);
+                };
+            }));
+
+            client._fire('close');
+            await provider.Remove('k1', 'RunViewCache');
+
+            // Client reconnects, starting replay, but DEL has not yet confirmed in Redis
+            client._fire('connect');
+            client._fire('ready');
+            await Promise.resolve();
+
+            // Read while replay is in flight must return null (miss), NOT the stale Redis value
+            expect(await provider.GetItem('k1', 'RunViewCache')).toBeNull();
+
+            releaseDel();
+            await flushAsync();
+            expect(client._store.has('mj:RunViewCache:k1')).toBe(false);
+        });
+
+        it('overflows bounded pending key queue into a full category clear in Redis on reconnect', async () => {
+            const { provider, sub, client } = await withSubscriber({ maxPendingInvalidationKeys: 3 });
+            client._store.set('mj:RunViewCache:k1', '"old1"');
+            client._store.set('mj:RunViewCache:k2', '"old2"');
+            client._store.set('mj:RunViewCache:k3', '"old3"');
+            client._store.set('mj:RunViewCache:k4', '"old4"');
+            client._store.set('mj:RunViewCache:unmentioned', '"old5"');
+            client._store.set('mj:DatasetCache:untouched', '"keep"');
+            client._setEpoch(1);
+
+            client._fire('close');
+            sub._fire('close');
+            // 4th distinct key overflows limit of 3 -> escalates RunViewCache to full category clear
+            await provider.Remove('k1', 'RunViewCache');
+            await provider.Remove('k2', 'RunViewCache');
+            await provider.Remove('k3', 'RunViewCache');
+            await provider.Remove('k4', 'RunViewCache');
+
+            client._fire('connect');
+            client._fire('ready');
+            sub._fire('connect');
+            await flushAsync();
+
+            expect(client._store.has('mj:RunViewCache:k1')).toBe(false);
+            expect(client._store.has('mj:RunViewCache:k4')).toBe(false);
+            expect(client._store.has('mj:RunViewCache:unmentioned')).toBe(false);
+            expect(client._store.has('mj:DatasetCache:untouched')).toBe(true);
+        });
+
+        it('preserves dirty set when replay fails on Redis error and retries successfully on next reconnect', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            client._store.set('mj:RunViewCache:retryKey', JSON.stringify({ v: 'OLD' }));
+            client._setEpoch(1);
+
+            client._fire('close');
+            sub._fire('close');
+            await provider.Remove('retryKey', 'RunViewCache');
+
+            // First reconnect fails during DEL (e.g. Redis still loading / readonly failover)
+            client.del.mockRejectedValueOnce(new Error('LOADING Redis is loading the dataset in memory'));
+            client._fire('connect');
+            client._fire('ready');
+            sub._fire('connect');
+            await flushAsync();
+
+            // Key is still in Redis AND read must still miss rather than serve stale
+            expect(client._store.has('mj:RunViewCache:retryKey')).toBe(true);
+            expect(await provider.GetItem('retryKey', 'RunViewCache')).toBeNull();
+
+            // Next reconnect succeeds and replays the preserved dirty invalidation
+            client._fire('close');
+            sub._fire('close');
+            client._fire('connect');
+            client._fire('ready');
+            sub._fire('connect');
+            await flushAsync();
+
+            expect(client._store.has('mj:RunViewCache:retryKey')).toBe(false);
+            expect(provider.LastSeenEpoch).toBe(2);
+        });
+
+        it('replays dirty key on reconnect even when pub/sub is disabled', async () => {
+            const provider = newProvider({ enablePubSub: false });
+            const client = constructed[0];
+            bringUp(client);
+            client._store.set('mj:RunViewCache:solo', JSON.stringify({ v: 'OLD' }));
+
+            client._fire('close');
+            await provider.Remove('solo', 'RunViewCache');
+
+            client._fire('connect');
+            client._fire('ready');
+            await flushAsync();
+
+            expect(client._store.has('mj:RunViewCache:solo')).toBe(false);
+            expect(await provider.GetItem('solo', 'RunViewCache')).toBeNull();
+        });
+
+        it('records mid-flight Remove failure before close and replays on reconnect', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            client._store.set('mj:RunViewCache:midflight', JSON.stringify({ v: 'OLD' }));
+            client._setEpoch(1);
+
+            client.del.mockRejectedValueOnce(new Error('Connection is closed'));
+            await provider.Remove('midflight', 'RunViewCache');
+
+            // Connection close arrives after the mid-flight failure
+            client._fire('close');
+            sub._fire('close');
+            client._fire('connect');
+            client._fire('ready');
+            sub._fire('connect');
+            await flushAsync();
+
+            expect(client._store.has('mj:RunViewCache:midflight')).toBe(false);
+            expect(provider.LastSeenEpoch).toBe(2);
+        });
+
+        it('does not lose a concurrent dirty mutation recorded while a previous replay batch is in flight', async () => {
+            const { provider, client } = await withSubscriber();
+            client._store.set('mj:RunViewCache:k1', '"old1"');
+            client._store.set('mj:RunViewCache:k2', '"old2"');
+            client._setEpoch(1);
+
+            let releaseFirstDel: () => void = () => undefined;
+            client.del.mockImplementationOnce((...keys: string[]) => new Promise<number>(resolve => {
+                releaseFirstDel = () => {
+                    for (const k of keys) client._store.delete(k);
+                    resolve(keys.length);
+                };
+            }));
+
+            client._fire('close');
+            await provider.Remove('k1', 'RunViewCache');
+
+            // Reconnect starts replaying k1
+            client._fire('connect');
+            client._fire('ready');
+            await Promise.resolve();
+
+            // While k1's DEL is still in flight, a second disconnect + Remove('k2') occurs
+            client._fire('close');
+            await provider.Remove('k2', 'RunViewCache');
+            client._fire('connect');
+            client._fire('ready');
+
+            // First DEL resolves -> replay must continue and delete k2 as well
+            releaseFirstDel();
+            await flushAsync();
+
+            expect(client._store.has('mj:RunViewCache:k1')).toBe(false);
+            expect(client._store.has('mj:RunViewCache:k2')).toBe(false);
+        });
+
+        it('overflows bounded pending groups into category clear and overflowing categories into namespace cache clear preserving coordination keys', async () => {
+            const { provider, sub, client } = await withSubscriber({
+                maxPendingInvalidationGroups: 2,
+                maxPendingInvalidationCategories: 2,
+            });
+            client._store.set('mj:Cat1:a', '"old"');
+            client._store.set('mj:Cat2:b', '"old"');
+            client._store.set('mj:Cat3:c', '"old"');
+            client._store.set('mj:Cat4:unmentioned', '"old"');
+            client._sets.set('mj:__group__:Cat4:Users', new Set(['unmentioned']));
+            client._store.set(EPOCH_KEY, '4');
+            client._store.set('mj:__lock__:RunViewCache:x', 'tok');
+            client._store.set('mj:__lease__:sweep', 'tok');
+
+            client._fire('close');
+            sub._fire('close');
+            await provider.ClearCategory('Cat1');
+            await provider.ClearCategory('Cat2');
+            // 3rd category exceeds limit of 2 -> escalates to full namespace cache clear
+            await provider.ClearCategory('Cat3');
+
+            client._fire('connect');
+            client._fire('ready');
+            sub._fire('connect');
+            await flushAsync();
+
+            expect(client._store.has('mj:Cat1:a')).toBe(false);
+            expect(client._store.has('mj:Cat2:b')).toBe(false);
+            expect(client._store.has('mj:Cat3:c')).toBe(false);
+            expect(client._store.has('mj:Cat4:unmentioned')).toBe(false);
+            expect(client._sets.has('mj:__group__:Cat4:Users')).toBe(false);
+            // Coordination keys must survive full namespace cache clear
+            expect(client._store.get(EPOCH_KEY)).toBe('5');
+            expect(client._store.get('mj:__lock__:RunViewCache:x')).toBe('tok');
+            expect(client._store.get('mj:__lease__:sweep')).toBe('tok');
+        });
+
+        it('reconciles a non-writer peer when its subscriber reconnects before its command client is ready (TLA+ counterexample)', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            const flushed = vi.fn();
+            provider.OnReconciliationRequired(flushed);
+
+            // Seed epoch 1 before outage
+            sub._fire('message', 'mj:__pubsub__', JSON.stringify({
+                CacheKey: 'seed', Category: 'RunViewCache', Action: 'set',
+                Timestamp: Date.now(), SourceServerId: 'other', Epoch: 1,
+            }));
+            expect(provider.LastSeenEpoch).toBe(1);
+
+            // Both connections drop during outage; another server advances Redis epoch to 2
+            client._fire('close');
+            sub._fire('close');
+            client._setEpoch(2);
+
+            // Subscriber recovers BEFORE command client recovers
+            sub._fire('connect');
+            sub._fire('ready');
+            await flushAsync();
+            expect(flushed).not.toHaveBeenCalled();
+
+            // Now command client recovers -> deferred epoch reconciliation must run and flush!
+            client._fire('connect');
+            client._fire('ready');
+            await flushAsync();
+
+            expect(flushed).toHaveBeenCalledTimes(1);
+            expect(provider.LastSeenEpoch).toBe(2);
         });
     });
 });
