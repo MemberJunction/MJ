@@ -32,7 +32,7 @@ import type { InstallerEventEmitter, PromptEvent } from '../events/InstallerEven
 import type { InstallConfig, PartialInstallConfig } from '../models/InstallConfig.js';
 import { InstallerError } from '../errors/InstallerError.js';
 import { FileSystemAdapter } from '../adapters/FileSystemAdapter.js';
-import { SqlServerAdapter, SqlBatchError, type SqlLoginResult } from '../adapters/SqlServerAdapter.js';
+import { SqlServerAdapter, SqlBatchError, type SqlLoginResult, type SqlLoginTarget } from '../adapters/SqlServerAdapter.js';
 import { PostgresAdapter, PgStepError, type PgSetupStep } from '../adapters/PostgresAdapter.js';
 
 /**
@@ -192,16 +192,83 @@ export function QuotePgLiteral(text: string): string {
 }
 
 /**
+ * Result of post-migrate API login grant reconciliation on SQL Server.
+ *
+ * @see DatabaseProvisionPhase.ReconcilePostMigrateApiGrants
+ */
+export interface PostMigrateGrantResult {
+  /** Whether reconciliation SQL was executed against SQL Server. */
+  Reconciled: boolean;
+  /** Role names returned by `sys.database_role_members` for the API login. */
+  VerifiedRoles: string[];
+  /** Expected `cdp_*` runtime roles missing from the API login after reconciliation. */
+  MissingRuntimeRoles: string[];
+  /** Disallowed broad/privileged roles still held by the API login after reconciliation. */
+  UnexpectedBroadRoles: string[];
+  /** Non-fatal warnings (for example when reconciliation could not connect). */
+  Warnings: string[];
+}
+
+/**
  * Runtime database roles that MJ's SQL Server migrations and CodeGen grant
- * object-level permissions to. Matches the roles assigned to `MJ_Connect` in
- * the baseline migration so the API login receives view/procedure grants
- * instead of table-level `db_datareader` / `db_datawriter` or database-wide
- * `EXECUTE`.
+ * object-level permissions to.
+ *
+ * NOTE: The v5.46 SQL Server baseline (`B202607091514__v5.46.x__Baseline.sql`,
+ * lines 169695-169723) assigns these three roles to `MJ_Connect` **and also**
+ * adds `MJ_Connect` to `db_datareader` and `db_datawriter`. Because of that,
+ * `mj-db-setup.sql` grants only these three runtime roles (plus
+ * `VIEW DEFINITION` and explicit `OBJECT_ID`-guarded grants) and drops
+ * `db_datareader`/`db_datawriter` when present. During fresh installs,
+ * {@link DatabaseProvisionPhase.ReconcilePostMigrateApiGrants} re-applies those
+ * explicit grants and removes `db_datareader`/`db_datawriter` after
+ * `mj migrate` finishes, then verifies `sys.database_role_members`.
  */
 export const SQL_SERVER_MJ_RUNTIME_ROLES: readonly string[] = Object.freeze([
   'cdp_UI',
   'cdp_Developer',
   'cdp_Integration',
+]);
+
+/**
+ * SQL Server database roles that a non-sysadmin API runtime login MUST NOT hold
+ * after provisioning and migration.
+ */
+export const SQL_SERVER_DISALLOWED_API_ROLES: readonly string[] = Object.freeze([
+  'db_datareader',
+  'db_datawriter',
+  'db_owner',
+  'mj_rls_bypass',
+]);
+
+/**
+ * Base tables in `[__mj]` read directly by shipped SQL queries under
+ * `metadata/queries/SQL/*.sql` (for example AI Usage, Rubric Drift, Predictive
+ * Studio lock/health queries, and `flyway_schema_history`). Because CodeGen and
+ * MJ migrations grant `SELECT` on views rather than base tables, a `cdp_*`-only
+ * API login without `db_datareader` needs explicit `SELECT` on these tables.
+ * SQL Server RLS policies attach directly to base tables, so these grants keep
+ * native row-level security enforcement intact.
+ */
+export const SQL_SERVER_SHIPPED_QUERY_BASE_TABLES: readonly string[] = Object.freeze([
+  'AIAgent',
+  'AIModelCost',
+  'AIModelPriceUnitType',
+  'AIUsageType',
+  'Entity',
+  'FeaturePipelineRederivationLease',
+  'FeatureValue',
+  'flyway_schema_history',
+  'MLModel',
+  'MLModelPublishRecord',
+  'MLModelScoringBinding',
+  'MLScoringRun',
+  'MLTrainingPipeline',
+  'MLTrainingRun',
+  'Rubric',
+  'RubricCriterion',
+  'RubricEvaluation',
+  'RubricEvaluationScore',
+  'RubricVersion',
 ]);
 
 /**
@@ -619,6 +686,151 @@ export class DatabaseProvisionPhase {
     );
   }
 
+  /**
+   * Re-apply least-privilege SQL Server runtime grants for the API login after
+   * `mj migrate` finishes, remove broad roles (`db_datareader`, `db_datawriter`)
+   * that the v5.46 baseline migration adds back to `MJ_Connect`, and verify
+   * actual role membership from `sys.database_role_members`.
+   *
+   * Uses `DatabaseAdminUser`/`DatabaseAdminPassword` when configured, otherwise
+   * `CodeGenUser`/`CodeGenPassword` (which holds `db_owner`). Safe to call on
+   * PostgreSQL or when `APIUser` is `sa` (returns immediately without executing SQL).
+   *
+   * @throws {InstallerError} `DB_SETUP_FAILED` if reconciliation leaves the API
+   *   login missing a required `cdp_*` role or still holding a disallowed broad role.
+   */
+  async ReconcilePostMigrateApiGrants(context: DatabaseProvisionContext): Promise<PostMigrateGrantResult> {
+    const { Config: config, Emitter: emitter } = context;
+    const platform: DatabasePlatform = config.DatabasePlatform ?? 'sqlserver';
+    const apiUser = config.APIUser ?? 'MJ_Connect';
+
+    if (platform !== 'sqlserver' || this.isBuiltInSysadmin(apiUser)) {
+      return {
+        Reconciled: false,
+        VerifiedRoles: [],
+        MissingRuntimeRoles: [],
+        UnexpectedBroadRoles: [],
+        Warnings: [],
+      };
+    }
+
+    const envValues = await this.readEnvDbTarget(context.Dir);
+    const host = envValues?.host ?? config.DatabaseHost ?? 'localhost';
+    const port = envValues?.port ?? config.DatabasePort ?? PLATFORM_LABELS.sqlserver.DefaultPort;
+    const dbName = config.DatabaseName ?? 'MemberJunction';
+    const trustCert = config.DatabaseTrustCert ?? false;
+
+    const privUser = config.DatabaseAdminUser ?? config.CodeGenUser ?? 'MJ_CodeGen';
+    const privPassword = config.DatabaseAdminUser
+      ? (config.DatabaseAdminPassword ?? '')
+      : (config.CodeGenPassword ?? '');
+
+    const target: SqlLoginTarget = {
+      Host: host,
+      Port: port,
+      Database: dbName,
+      User: privUser,
+      Password: privPassword,
+      TrustServerCertificate: trustCert,
+    };
+
+    const script = this.GeneratePostMigrateApiGrantsScript(config);
+    emitter.Emit('step:progress', {
+      Type: 'step:progress',
+      Phase: 'migrate',
+      Message: `Reconciling least-privilege runtime grants for API login "${apiUser}"...`,
+    });
+
+    try {
+      await this.sqlAdapter.ExecuteBatches(
+        target,
+        SplitSqlBatches(script),
+        (message) => emitter.Emit('log', { Type: 'log', Level: 'verbose', Message: `    ${message}` })
+      );
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      const warning =
+        `Could not reconcile post-migrate least-privilege grants for API login "${apiUser}" as "${privUser}": ${detail}. ` +
+        `Re-run mj-db-setup.sql as a SQL administrator so "${apiUser}" holds only cdp_UI/cdp_Developer/cdp_Integration ` +
+        `plus explicit runtime grants and is removed from db_datareader/db_datawriter.`;
+      emitter.Emit('warn', { Type: 'warn', Phase: 'migrate', Message: warning });
+      return {
+        Reconciled: false,
+        VerifiedRoles: [],
+        MissingRuntimeRoles: [],
+        UnexpectedBroadRoles: [],
+        Warnings: [warning],
+      };
+    }
+
+    const roles = await this.sqlAdapter.QueryRoleMemberships(target, apiUser);
+    const normalized = new Set(roles.map((r) => r.toLowerCase()));
+    const missingRuntimeRoles = SQL_SERVER_MJ_RUNTIME_ROLES.filter((role) => !normalized.has(role.toLowerCase()));
+    const unexpectedBroadRoles = SQL_SERVER_DISALLOWED_API_ROLES.filter((role) => normalized.has(role.toLowerCase()));
+
+    if (missingRuntimeRoles.length > 0 || unexpectedBroadRoles.length > 0) {
+      const issues: string[] = [];
+      if (missingRuntimeRoles.length > 0) {
+        issues.push(`missing runtime roles: ${missingRuntimeRoles.join(', ')}`);
+      }
+      if (unexpectedBroadRoles.length > 0) {
+        issues.push(`still member of disallowed roles: ${unexpectedBroadRoles.join(', ')}`);
+      }
+      throw new InstallerError(
+        'migrate',
+        'DB_SETUP_FAILED',
+        `Post-migrate role verification failed for API login "${apiUser}" (${issues.join('; ')}). Actual roles: ${roles.join(', ') || '(none)'}.`,
+        `Re-run mj-db-setup.sql as a SQL administrator against "${dbName}" and re-verify with mj-db-validate.sql.`
+      );
+    }
+
+    emitter.Emit('log', {
+      Type: 'log',
+      Level: 'info',
+      Message: `Verified post-migrate runtime roles for API login "${apiUser}": ${roles.join(', ') || '(none)'}.`,
+    });
+
+    return {
+      Reconciled: true,
+      VerifiedRoles: roles,
+      MissingRuntimeRoles: [],
+      UnexpectedBroadRoles: [],
+      Warnings: [],
+    };
+  }
+
+  /**
+   * Generate the idempotent post-migrate SQL Server script that ensures the
+   * runtime roles exist, assigns them to the API login, removes
+   * `db_datareader`/`db_datawriter` (which the v5.46 baseline migration adds to
+   * `MJ_Connect`), grants `VIEW DEFINITION ON SCHEMA::[__mj]`, and applies
+   * explicit `OBJECT_ID`-guarded grants for UEP, System-only objects, and
+   * shipped base-table queries.
+   */
+  GeneratePostMigrateApiGrantsScript(config: PartialInstallConfig): string {
+    const dbName = config.DatabaseName ?? 'MemberJunction';
+    const apiUser = config.APIUser ?? 'MJ_Connect';
+
+    return `-- MemberJunction Post-Migrate API Grant Reconciliation
+-- Ensures ${EscapeSqlString(apiUser)} holds only least-privilege runtime grants after \`mj migrate\`.
+
+USE ${QuoteSqlIdentifier(dbName)};
+GO
+
+${SQL_SERVER_MJ_RUNTIME_ROLES.map((role) => this.ensureDatabaseRoleBlock(role)).join('\n\n')}
+
+${SQL_SERVER_MJ_RUNTIME_ROLES.map((role) => this.roleGrantBlock(apiUser, role)).join('\n\n')}
+
+${this.dropBroadRoleBlock(apiUser, 'db_datareader')}
+
+${this.dropBroadRoleBlock(apiUser, 'db_datawriter')}
+
+${this.grantViewDefinitionBlock(apiUser)}
+
+${this.grantRuntimeSystemObjectsBlock(apiUser)}
+`;
+  }
+
   // ---------------------------------------------------------------------------
   // Setup check and execution
   // ---------------------------------------------------------------------------
@@ -913,13 +1125,35 @@ GO`;
   }
 
   /**
-   * Explicit `OBJECT_ID`-guarded grants on internal RLS substrate & System-only runtime objects
-   * (used by server-side `System` code and native RLS predicates; never exposes rows without a
-   * matching session context while RLS is active). Safe both before and after `mj migrate`.
+   * SQL removing a broad fixed role (`db_datareader` / `db_datawriter`) from the
+   * API runtime login if present (for example after the v5.46 baseline migration
+   * adds `MJ_Connect` to both roles), or a skip-comment for `sa`.
+   */
+  private dropBroadRoleBlock(user: string, role: 'db_datareader' | 'db_datawriter'): string {
+    if (this.isBuiltInSysadmin(user)) {
+      return `-- Skipping removal of ${role} from [${user}] — sa is sysadmin and has all permissions implicitly.
+GO`;
+    }
+    return `IF IS_ROLEMEMBER(N'${role}', N'${EscapeSqlString(user)}') = 1
+BEGIN
+    ALTER ROLE [${role}] DROP MEMBER ${QuoteSqlIdentifier(user)};
+    PRINT 'Removed ${role} from ${EscapeSqlString(user)}';
+END
+GO`;
+  }
+
+  /**
+   * Explicit `OBJECT_ID`-guarded grants on internal RLS substrate, System-only
+   * runtime objects, and base tables read directly by shipped saved queries
+   * (`metadata/queries/SQL/*.sql`). Safe both before and after `mj migrate`.
+   *
+   * Note: SQL Server Row-Level Security policies attach directly to base tables,
+   * so explicit `SELECT` grants preserve per-request RLS isolation while allowing
+   * a `cdp_*`-only API login (without `db_datareader`) to run shipped queries.
    */
   private grantRuntimeSystemObjectsBlock(user: string): string {
     if (this.isBuiltInSysadmin(user)) {
-      return `-- Skipping explicit System-only / UEP object grants for [${user}] — sa is sysadmin.
+      return `-- Skipping explicit System-only / UEP / shipped-query object grants for [${user}] — sa is sysadmin.
 GO`;
     }
     const qUser = QuoteSqlIdentifier(user);
@@ -949,6 +1183,10 @@ GO`;
       (obj) =>
         `IF OBJECT_ID(N'[__mj].[${EscapeSqlString(obj)}]') IS NOT NULL GRANT SELECT ON [__mj].${QuoteSqlIdentifier(obj)} TO ${qUser};`
     );
+    const shippedQueryTableLines = SQL_SERVER_SHIPPED_QUERY_BASE_TABLES.map(
+      (table) =>
+        `IF OBJECT_ID(N'[__mj].[${EscapeSqlString(table)}]', N'U') IS NOT NULL GRANT SELECT ON [__mj].${QuoteSqlIdentifier(table)} TO ${qUser};`
+    );
     const fnLines = [
       `IF OBJECT_ID(N'[__mj].[fn_mj_rls_user_effective_principals]', N'TF') IS NOT NULL GRANT SELECT ON [__mj].[fn_mj_rls_user_effective_principals] TO ${qUser};`,
     ];
@@ -957,9 +1195,11 @@ GO`;
         `IF OBJECT_ID(N'[__mj].[${EscapeSqlString(proc)}]', N'P') IS NOT NULL GRANT EXECUTE ON [__mj].${QuoteSqlIdentifier(proc)} TO ${qUser};`
     );
     return [
-      '-- Explicit grants for UEP / System-only server objects (safe on fresh DBs and re-runs post-migrate)',
-      '-- Note: re-run this block after `mj migrate` on a fresh database so newly created UEP / System-only objects receive explicit grants.',
+      '-- Explicit grants for UEP / System-only server objects and shipped base-table queries (safe pre- and post-migrate)',
+      '-- Note: re-run this block after `mj migrate` on a fresh database (automatic during MJ Installer runs)',
+      '-- so newly created UEP / System-only objects and shipped-query base tables receive explicit grants.',
       ...tableSelectLines,
+      ...shippedQueryTableLines,
       ...fnLines,
       ...procLines,
       'GO',
@@ -1003,8 +1243,11 @@ ELSE
 --   - CodeGen login (${EscapeSqlString(codeGenUser)}): db_owner + mj_rls_bypass (migrations, CodeGen, sync push).
 --   - API login (${EscapeSqlString(apiUser)}): MJ runtime roles (cdp_UI, cdp_Developer, cdp_Integration),
 --     VIEW DEFINITION ON SCHEMA::[__mj] (startup RLS health checks), and the explicit
---     UEP / System-only object grants below. Do NOT grant db_datareader, db_datawriter,
---     database-wide EXECUTE, db_owner, or mj_rls_bypass to the API login.
+--     UEP / System-only / shipped-query base-table grants below. Do NOT grant db_datareader,
+--     db_datawriter, database-wide EXECUTE, db_owner, or mj_rls_bypass to the API login.
+--   - Post-migrate note: the v5.46 baseline migration adds MJ_Connect to db_datareader and
+--     db_datawriter during \`mj migrate\`. Re-run this script after \`mj migrate\` when provisioning
+--     manually (MJ Installer reconciles and verifies these roles automatically after migrating).
 
 --============================================================================
 -- 1. Create database (if not exists)
@@ -1067,9 +1310,14 @@ ${this.roleGrantBlock(codeGenUser, 'mj_rls_bypass')}
 
 -- API user MUST NEVER receive db_owner or mj_rls_bypass (so native sp_rls_* predicates enforce per-request isolation).
 -- Grants MJ runtime roles (cdp_UI, cdp_Developer, cdp_Integration) instead of table-level db_datareader/db_datawriter
--- or database-wide EXECUTE, plus VIEW DEFINITION ON SCHEMA::[__mj] (for startup RLS health checks) and explicit
--- UEP / System-only object grants.
+-- or database-wide EXECUTE, removes db_datareader/db_datawriter if added (e.g. by the v5.46 baseline for MJ_Connect),
+-- and applies VIEW DEFINITION ON SCHEMA::[__mj] (for startup RLS health checks) plus explicit UEP / System-only /
+-- shipped-query base-table grants.
 ${SQL_SERVER_MJ_RUNTIME_ROLES.map((role) => this.roleGrantBlock(apiUser, role)).join('\n\n')}
+
+${this.dropBroadRoleBlock(apiUser, 'db_datareader')}
+
+${this.dropBroadRoleBlock(apiUser, 'db_datawriter')}
 
 ${this.grantViewDefinitionBlock(apiUser)}
 
@@ -1132,6 +1380,24 @@ ${
     PRINT '[PASS] API user ${EscapeSqlString(apiUser)} is neither db_owner nor mj_rls_bypass (RLS-safe)';
 ELSE
     PRINT '[FAIL] API user ${EscapeSqlString(apiUser)} MUST NOT be in db_owner or mj_rls_bypass';
+
+IF NOT EXISTS (SELECT 1 FROM sys.database_role_members rm
+    JOIN sys.database_principals rp ON rm.role_principal_id = rp.principal_id
+    JOIN sys.database_principals mp ON rm.member_principal_id = mp.principal_id
+    WHERE rp.name IN ('db_datareader', 'db_datawriter') AND mp.name = '${EscapeSqlString(apiUser)}')
+    PRINT '[PASS] API user ${EscapeSqlString(apiUser)} is neither db_datareader nor db_datawriter';
+ELSE
+    PRINT '[FAIL] API user ${EscapeSqlString(apiUser)} holds db_datareader or db_datawriter (re-run mj-db-setup.sql post-migrate)';
+
+${SQL_SERVER_MJ_RUNTIME_ROLES.map(
+  (role) => `IF EXISTS (SELECT 1 FROM sys.database_role_members rm
+    JOIN sys.database_principals rp ON rm.role_principal_id = rp.principal_id
+    JOIN sys.database_principals mp ON rm.member_principal_id = mp.principal_id
+    WHERE rp.name = '${role}' AND mp.name = '${EscapeSqlString(apiUser)}')
+    PRINT '[PASS] API user ${EscapeSqlString(apiUser)} is a member of ${role}';
+ELSE
+    PRINT '[FAIL] API user ${EscapeSqlString(apiUser)} is NOT in ${role}';`
+).join('\n\n')}
 
 IF EXISTS (
     SELECT 1 FROM sys.database_permissions p

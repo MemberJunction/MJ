@@ -38,6 +38,7 @@ vi.mock('../adapters/SqlServerAdapter.js', async (importOriginal) => {
       CheckConnectivity = mockSql.CheckConnectivity;
       TryLogin = mockSql.TryLogin;
       ExecuteBatches = mockSql.ExecuteBatches;
+      QueryRoleMemberships = mockSql.QueryRoleMemberships;
     },
   };
 });
@@ -79,6 +80,7 @@ describe('DatabaseProvisionPhase SQL Server setup script runtime roles (#4708)',
     mockSql.CheckConnectivity.mockReset().mockResolvedValue({ Reachable: true, LatencyMs: 5 });
     mockSql.TryLogin.mockReset().mockResolvedValue({ Ok: true, LoginRejected: false });
     mockSql.ExecuteBatches.mockReset().mockResolvedValue(undefined);
+    mockSql.QueryRoleMemberships.mockReset().mockResolvedValue(['cdp_Developer', 'cdp_Integration', 'cdp_UI']);
   });
 
   it('creates and grants cdp_UI, cdp_Developer, and cdp_Integration instead of db_datareader/db_datawriter or database-wide EXECUTE', async () => {
@@ -114,7 +116,7 @@ describe('DatabaseProvisionPhase SQL Server setup script runtime roles (#4708)',
     expect(setupScript).not.toMatch(/^(?!\s*--).*ALTER ROLE mj_rls_bypass ADD MEMBER \[CustomAPI\]/m);
   });
 
-  it('documents the intended grant model in mj-db-setup.sql for manual provisioning', async () => {
+  it('documents the intended grant model and v5.46 MJ_Connect baseline behavior in mj-db-setup.sql', async () => {
     const ctx = makeContext();
     ctx.Config.CodeGenUser = 'MJ_CodeGen';
     ctx.Config.APIUser = 'MJ_Connect';
@@ -124,7 +126,61 @@ describe('DatabaseProvisionPhase SQL Server setup script runtime roles (#4708)',
     const setupScript = mockFs.WriteText.mock.calls[0][1] as string;
     expect(setupScript).toContain('Intended grant model');
     expect(setupScript).toContain('cdp_UI, cdp_Developer, cdp_Integration');
-    expect(setupScript).toMatch(/Do NOT grant db_datareader, db_datawriter,\s*\n--\s*database-wide EXECUTE/);
+    expect(setupScript).toMatch(/Do NOT grant db_datareader,\s*\n--\s*db_datawriter, database-wide EXECUTE/);
+    expect(setupScript).toContain('v5.46 baseline migration adds MJ_Connect to db_datareader');
+    expect(setupScript).toContain('Re-run this script after `mj migrate`');
+    expect(setupScript).toContain('ALTER ROLE [db_datareader] DROP MEMBER [MJ_Connect]');
+    expect(setupScript).toContain('ALTER ROLE [db_datawriter] DROP MEMBER [MJ_Connect]');
+  });
+
+  it('grants OBJECT_ID-guarded SELECT on base tables read by shipped queries so a cdp-only login can execute them', async () => {
+    const ctx = makeContext();
+    ctx.Config.CodeGenUser = 'MJ_CodeGen';
+    ctx.Config.APIUser = 'CustomAPI';
+
+    await phase.Run(ctx);
+
+    const setupScript = mockFs.WriteText.mock.calls[0][1] as string;
+    const requiredBaseTables = [
+      'AIAgent',
+      'AIModelCost',
+      'AIModelPriceUnitType',
+      'AIUsageType',
+      'Entity',
+      'FeaturePipelineRederivationLease',
+      'FeatureValue',
+      'flyway_schema_history',
+      'MLModel',
+      'MLModelPublishRecord',
+      'MLModelScoringBinding',
+      'MLScoringRun',
+      'MLTrainingPipeline',
+      'MLTrainingRun',
+      'Rubric',
+      'RubricCriterion',
+      'RubricEvaluation',
+      'RubricEvaluationScore',
+      'RubricVersion',
+    ];
+    for (const table of requiredBaseTables) {
+      expect(setupScript).toContain(
+        `IF OBJECT_ID(N'[__mj].[${table}]', N'U') IS NOT NULL GRANT SELECT ON [__mj].[${table}] TO [CustomAPI];`
+      );
+    }
+  });
+
+  it('emits cdp_* membership checks and db_datareader/db_datawriter absence checks in mj-db-validate.sql', async () => {
+    const ctx = makeContext();
+    ctx.Config.CodeGenUser = 'MJ_CodeGen';
+    ctx.Config.APIUser = 'MJ_Connect';
+
+    await phase.Run(ctx);
+
+    const validateScript = mockFs.WriteText.mock.calls[1][1] as string;
+    expect(validateScript).toContain("WHERE rp.name IN ('db_datareader', 'db_datawriter') AND mp.name = 'MJ_Connect'");
+    expect(validateScript).toContain("WHERE rp.name = 'cdp_UI' AND mp.name = 'MJ_Connect'");
+    expect(validateScript).toContain("WHERE rp.name = 'cdp_Developer' AND mp.name = 'MJ_Connect'");
+    expect(validateScript).toContain("WHERE rp.name = 'cdp_Integration' AND mp.name = 'MJ_Connect'");
   });
 
   it('emits skip comments for all three cdp_* roles (and not db_datareader/db_datawriter/EXECUTE) when APIUser is sa', async () => {
@@ -174,9 +230,11 @@ describe('DatabaseProvisionPhase SQL Server setup script runtime roles (#4708)',
     expect(joined).toContain('ALTER ROLE cdp_UI ADD MEMBER [MJ_API]');
     expect(joined).toContain('ALTER ROLE cdp_Developer ADD MEMBER [MJ_API]');
     expect(joined).toContain('ALTER ROLE cdp_Integration ADD MEMBER [MJ_API]');
-    expect(joined).not.toContain('ALTER ROLE db_datareader');
-    expect(joined).not.toContain('ALTER ROLE db_datawriter');
+    expect(joined).not.toMatch(/ALTER ROLE \[?db_datareader\]? ADD MEMBER/);
+    expect(joined).not.toMatch(/ALTER ROLE \[?db_datawriter\]? ADD MEMBER/);
     expect(joined).not.toContain('GRANT EXECUTE TO [MJ_API]');
+    expect(joined).toContain('ALTER ROLE [db_datareader] DROP MEMBER [MJ_API]');
+    expect(joined).toContain('ALTER ROLE [db_datawriter] DROP MEMBER [MJ_API]');
   });
 
   it('fails clearly with DB_NOT_SET_UP in --yes mode when logins fail and no admin credentials are configured', async () => {

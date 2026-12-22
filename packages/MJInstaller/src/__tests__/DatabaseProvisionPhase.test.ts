@@ -44,6 +44,7 @@ vi.mock('../adapters/SqlServerAdapter.js', async (importOriginal) => {
       CheckConnectivity = mockSql.CheckConnectivity;
       TryLogin = mockSql.TryLogin;
       ExecuteBatches = mockSql.ExecuteBatches;
+      QueryRoleMemberships = mockSql.QueryRoleMemberships;
     },
   };
 });
@@ -111,6 +112,7 @@ describe('DatabaseProvisionPhase', () => {
     mockSql.CheckConnectivity.mockClear().mockResolvedValue({ Reachable: true, LatencyMs: 12 });
     mockSql.TryLogin.mockReset().mockResolvedValue({ Ok: true, LoginRejected: false });
     mockSql.ExecuteBatches.mockReset().mockResolvedValue(undefined);
+    mockSql.QueryRoleMemberships.mockReset().mockResolvedValue(['cdp_Developer', 'cdp_Integration', 'cdp_UI']);
     mockPg.CheckConnectivity.mockReset().mockResolvedValue({ Reachable: true, LatencyMs: 9 });
     mockPg.TryLogin.mockReset().mockResolvedValue({ Ok: true, LoginRejected: false });
     mockPg.ExecuteSteps.mockReset().mockResolvedValue(undefined);
@@ -231,6 +233,8 @@ describe('DatabaseProvisionPhase', () => {
       expect(setupScript).not.toContain('ALTER ROLE db_datareader');
       expect(setupScript).not.toContain('ALTER ROLE db_datawriter');
       expect(setupScript).not.toContain('GRANT EXECUTE TO [sa]');
+      expect(setupScript).toContain('-- Skipping removal of db_datareader from [sa]');
+      expect(setupScript).toContain('-- Skipping removal of db_datawriter from [sa]');
       expect(setupScript).toContain('-- Skipping GRANT VIEW DEFINITION ON SCHEMA::[__mj] TO [sa]');
       expect(setupScript).not.toMatch(realDdlAlterRoleSa);
       expect(setupScript).not.toMatch(realDdlGrantExecuteSa);
@@ -1113,6 +1117,102 @@ describe('DatabaseProvisionPhase', () => {
       expect(QuotePgIdentifier('MixedCase')).toBe('"MixedCase"');
       expect(QuotePgLiteral("it's")).toBe("'it''s'");
       expect(QuotePgLiteral('back\\slash')).toBe("'back\\slash'");
+    });
+  });
+
+  // -----------------------------------------------------------------------
+  // Post-migrate API grant reconciliation & role verification (#4708)
+  // -----------------------------------------------------------------------
+
+  describe('ReconcilePostMigrateApiGrants', () => {
+    it('executes post-migrate grant reconciliation using CodeGenUser and verifies actual role memberships', async () => {
+      const ctx = makeContext({ Yes: true });
+      ctx.Config.DatabasePlatform = 'sqlserver';
+      ctx.Config.APIUser = 'MJ_Connect';
+      ctx.Config.CodeGenUser = 'MJ_CodeGen';
+      ctx.Config.CodeGenPassword = 'codegen-pw';
+      mockSql.QueryRoleMemberships.mockResolvedValue(['cdp_Developer', 'cdp_Integration', 'cdp_UI']);
+
+      const result = await phase.ReconcilePostMigrateApiGrants(ctx);
+
+      expect(result.Reconciled).toBe(true);
+      expect(result.VerifiedRoles).toEqual(['cdp_Developer', 'cdp_Integration', 'cdp_UI']);
+      expect(result.MissingRuntimeRoles).toEqual([]);
+      expect(result.UnexpectedBroadRoles).toEqual([]);
+      expect(result.Warnings).toEqual([]);
+
+      const [target, batches] = mockSql.ExecuteBatches.mock.calls[0] as [SqlLoginTarget, string[]];
+      expect(target.User).toBe('MJ_CodeGen');
+      expect(target.Password).toBe('codegen-pw');
+      const joined = batches.join('\n');
+      expect(joined).toContain('ALTER ROLE cdp_UI ADD MEMBER [MJ_Connect]');
+      expect(joined).toContain('ALTER ROLE cdp_Developer ADD MEMBER [MJ_Connect]');
+      expect(joined).toContain('ALTER ROLE cdp_Integration ADD MEMBER [MJ_Connect]');
+      expect(joined).toContain('ALTER ROLE [db_datareader] DROP MEMBER [MJ_Connect]');
+      expect(joined).toContain('ALTER ROLE [db_datawriter] DROP MEMBER [MJ_Connect]');
+      expect(joined).toContain('GRANT SELECT ON [__mj].[flyway_schema_history] TO [MJ_Connect]');
+      expect(joined).toContain('GRANT SELECT ON [__mj].[AIAgent] TO [MJ_Connect]');
+      expect(joined).toContain('GRANT SELECT ON [__mj].[MLModel] TO [MJ_Connect]');
+      expect(joined).toContain('GRANT SELECT ON [__mj].[FeatureValue] TO [MJ_Connect]');
+      expect(joined).toContain('GRANT VIEW DEFINITION ON SCHEMA::[__mj] TO [MJ_Connect]');
+
+      expect(mockSql.QueryRoleMemberships).toHaveBeenCalledWith(target, 'MJ_Connect');
+    });
+
+    it('throws DB_SETUP_FAILED when db_datareader or db_datawriter remain after reconciliation', async () => {
+      const ctx = makeContext({ Yes: true });
+      ctx.Config.APIUser = 'MJ_Connect';
+      mockSql.QueryRoleMemberships.mockResolvedValue([
+        'cdp_Developer',
+        'cdp_Integration',
+        'cdp_UI',
+        'db_datareader',
+        'db_datawriter',
+      ]);
+
+      const err = await phase.ReconcilePostMigrateApiGrants(ctx).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(InstallerError);
+      expect((err as InstallerError).Code).toBe('DB_SETUP_FAILED');
+      expect((err as InstallerError).message).toContain('db_datareader, db_datawriter');
+    });
+
+    it('throws DB_SETUP_FAILED when a required cdp_* runtime role is missing after reconciliation', async () => {
+      const ctx = makeContext({ Yes: true });
+      ctx.Config.APIUser = 'MJ_Connect';
+      mockSql.QueryRoleMemberships.mockResolvedValue(['cdp_UI']);
+
+      const err = await phase.ReconcilePostMigrateApiGrants(ctx).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(InstallerError);
+      expect((err as InstallerError).Code).toBe('DB_SETUP_FAILED');
+      expect((err as InstallerError).message).toContain('cdp_Developer, cdp_Integration');
+    });
+
+    it('skips reconciliation for sa and PostgreSQL', async () => {
+      const saCtx = makeContext({ Yes: true });
+      saCtx.Config.APIUser = 'sa';
+      const saResult = await phase.ReconcilePostMigrateApiGrants(saCtx);
+      expect(saResult.Reconciled).toBe(false);
+
+      const pgCtx = makeContext({ Yes: true });
+      pgCtx.Config.DatabasePlatform = 'postgresql';
+      pgCtx.Config.APIUser = 'mj_api';
+      const pgResult = await phase.ReconcilePostMigrateApiGrants(pgCtx);
+      expect(pgResult.Reconciled).toBe(false);
+
+      expect(mockSql.ExecuteBatches).not.toHaveBeenCalled();
+      expect(mockSql.QueryRoleMemberships).not.toHaveBeenCalled();
+    });
+
+    it('returns a warning without crashing when reconciliation SQL cannot execute', async () => {
+      const ctx = makeContext({ Yes: true });
+      ctx.Config.APIUser = 'MJ_Connect';
+      mockSql.ExecuteBatches.mockRejectedValue(new Error('Permission denied'));
+
+      const result = await phase.ReconcilePostMigrateApiGrants(ctx);
+      expect(result.Reconciled).toBe(false);
+      expect(result.Warnings).toHaveLength(1);
+      expect(result.Warnings[0]).toContain('Re-run mj-db-setup.sql');
+      expect(mockSql.QueryRoleMemberships).not.toHaveBeenCalled();
     });
   });
 });

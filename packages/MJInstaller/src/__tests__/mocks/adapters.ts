@@ -70,6 +70,9 @@ export function createMockSqlAdapter() {
     ExecuteBatches: vi
       .fn<(target: SqlLoginTarget, batches: string[], onMessage: (message: string) => void) => Promise<void>>()
       .mockResolvedValue(undefined),
+    QueryRoleMemberships: vi
+      .fn<(target: SqlLoginTarget, principalName: string) => Promise<string[]>>()
+      .mockResolvedValue(['cdp_Developer', 'cdp_Integration', 'cdp_UI']),
   };
 }
 
