@@ -115,39 +115,56 @@ function instanceText(sql: string, platform: DatabasePlatform, dependencyName: s
     return found.Text;
 }
 
-describe('a composed dependency that caps its rows is MATERIALIZED on PostgreSQL', () => {
+describe('a composed dependency that caps its rows and is read more than once is MATERIALIZED on PostgreSQL', () => {
     const opener = (sql: string, name: string): string => instanceText(sql, 'postgresql', name).split('(')[0].trim();
+    const readTwice = (name: string): string => `SELECT x.a FROM {{query:"Lib/${name}"}} x WHERE x.a IN (SELECT y.a FROM {{query:"Lib/${name}"}} y)`;
 
     it('marks a dependency with a top-level LIMIT, so two references see the same tied rows', () => {
-        const out = resolve('SELECT x.a FROM {{query:"Lib/TopN"}} x WHERE x.a IN (SELECT y.a FROM {{query:"Lib/TopN"}} y)', 'postgresql');
+        const out = resolve(readTwice('TopN'), 'postgresql');
         expect(opener(out, 'TopN')).toMatch(/^"__cte_TopN_\w+" AS MATERIALIZED$/);
     });
 
     it('marks a dependency whose own CTE caps rows, and leaves that CTE as written', () => {
-        const out = resolve('SELECT x.a FROM {{query:"Lib/TopNOwnCTE"}} x', 'postgresql');
+        const out = resolve(readTwice('TopNOwnCTE'), 'postgresql');
         expect(opener(out, 'TopNOwnCTE')).toMatch(/ AS MATERIALIZED$/);
         expect(SplitLeadingCTEs(out, GetDialect('postgresql'))!.Definitions[0].Text).toBe('Best AS (SELECT a FROM t ORDER BY a DESC LIMIT 5)');
     });
 
     it('marks a dependency that caps rows in a derived table', () => {
-        const out = resolve('SELECT x.a FROM {{query:"Lib/TopNDerived"}} x', 'postgresql');
+        const out = resolve(readTwice('TopNDerived'), 'postgresql');
         expect(opener(out, 'TopNDerived')).toMatch(/ AS MATERIALIZED$/);
     });
 
-    it('marks the capped dependency, not the dependency that wraps it, and marks every instance on its own', () => {
-        const out = resolve('SELECT w.a FROM {{query:"Lib/TopNWrapper"}} w JOIN {{query:"Lib/Dep"}} d ON d.a = w.a', 'postgresql');
+    it('leaves a capped dependency read once inline, so the outer filters still reach its tables', () => {
+        const out = resolve('SELECT x.a FROM {{query:"Lib/TopN"}} x WHERE x.a = 7', 'postgresql');
+        expect(opener(out, 'TopN')).toMatch(/ AS NOT MATERIALIZED$/);
+    });
+
+    it('marks a capped dependency read once through a wrapper that is read twice, not the wrapper, and marks every instance on its own', () => {
+        const out = resolve(`${readTwice('TopNWrapper')} AND EXISTS (SELECT 1 FROM {{query:"Lib/Dep"}} d WHERE d.a = x.a)`, 'postgresql');
         expect(opener(out, 'TopN')).toMatch(/ AS MATERIALIZED$/);
         expect(opener(out, 'TopNWrapper')).toMatch(/ AS NOT MATERIALIZED$/);
         expect(opener(out, 'Dep')).toMatch(/ AS NOT MATERIALIZED$/);
     });
 
+    it('leaves a capped dependency inline when the wrapper that reads it is read once', () => {
+        const out = resolve('SELECT w.a FROM {{query:"Lib/TopNWrapper"}} w', 'postgresql');
+        expect(opener(out, 'TopN')).toMatch(/ AS NOT MATERIALIZED$/);
+        expect(opener(out, 'TopNWrapper')).toMatch(/ AS NOT MATERIALIZED$/);
+    });
+
+    it('marks a capped dependency read once in a recursive statement, where a recursive term reads it on every step', () => {
+        const out = resolve('WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT r.n + 1 FROM r JOIN {{query:"Lib/TopN"}} x ON x.a = r.n WHERE r.n < 3) SELECT n FROM r', 'postgresql');
+        expect(opener(out, 'TopN')).toMatch(/ AS MATERIALIZED$/);
+    });
+
     it('ignores LIMIT in a comment or a string literal', () => {
-        const out = resolve('SELECT x.a FROM {{query:"Lib/LimitInComment"}} x', 'postgresql');
+        const out = resolve(readTwice('LimitInComment'), 'postgresql');
         expect(opener(out, 'LimitInComment')).toMatch(/ AS NOT MATERIALIZED$/);
     });
 
     it('leaves a SQL Server TOP dependency unmarked', () => {
-        const out = resolve('SELECT x.a FROM {{query:"Lib/TopSQLServer"}} x', 'sqlserver');
+        const out = resolve(readTwice('TopSQLServer'), 'sqlserver');
         expect(out).toMatch(/^WITH \[__cte_TopSQLServer_\w+\] AS \(\nSELECT TOP 20 a FROM t ORDER BY a DESC\n\)\n/);
     });
 });
