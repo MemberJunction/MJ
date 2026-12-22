@@ -44,6 +44,7 @@ import {
     type TaskContinuationParams,
     type TaskGraphFrame,
     type TaskGraphObserver,
+    DeleteAsTaskGraph,
     SaveAsTaskGraph,
 } from '@memberjunction/task-graph';
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
@@ -1665,7 +1666,7 @@ export const TaskGraphExecutionChecks: NamedCheck[] = [
                 duplicate.Status = 'Requested';
                 duplicate.RequestedAt = new Date();
                 duplicate.Request = 'a second ask for the same step';
-                Assert(await duplicate.Save(), 'could not stage the duplicate request');
+                Assert(await SaveAsTaskGraph(duplicate), 'could not stage the duplicate request');
                 AssertEqual(await openRequestCount(ctx, task.ID), 2, 'the fixture did not stage a duplicate');
 
                 await waitFor(() => openRequestCount(ctx, task.ID), n => n === 1,
@@ -2162,16 +2163,16 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('task-graph-execution', {
                     { EntityName: 'MJ: Task Dependencies', ExtraFilter: `TaskID IN (${ids})`, ResultType: 'entity_object' }, ctx.User,
                 );
                 for (const dep of (depRes.Results ?? []) as Array<{ Delete: () => Promise<boolean> }>) {
-                    await dep.Delete();
+                    await DeleteAsTaskGraph(dep);
                 }
             }
-            for (const c of children) await c.Delete();
+            for (const c of children) await DeleteAsTaskGraph(c);
 
             const parentRes = await RunView.FromMetadataProvider(ctx.Provider).RunView<MJTaskEntity>(
                 { EntityName: 'MJ: Tasks', ExtraFilter: `ID='${parentID}'`, ResultType: 'entity_object' }, ctx.User,
             );
             const parent = parentRes.Results?.[0];
-            if (parent) await parent.Delete();
+            if (parent) await DeleteAsTaskGraph(parent);
         }
         CREATED_PARENT_IDS.length = 0;
 
