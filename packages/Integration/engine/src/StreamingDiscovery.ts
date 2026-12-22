@@ -183,6 +183,22 @@ function accumulateRecord(
     }
 }
 
+/** Field maps a connector wrote a synthetic key value into, with the column it wrote. */
+const syntheticKeyColumns = new WeakMap<Record<string, unknown>, string>();
+
+/**
+ * Records that `column` of `fields` holds a value the engine made up, not a value the source sent.
+ * Call it where the value is written. The mark belongs to this exact object: a copy does not carry it.
+ */
+export function MarkSyntheticKeyColumn(fields: Record<string, unknown>, column: string): void {
+    syntheticKeyColumns.set(fields, column);
+}
+
+/** The column {@link MarkSyntheticKeyColumn} recorded for `fields`, if any. */
+export function SyntheticKeyColumnOf(fields: Record<string, unknown>): string | undefined {
+    return syntheticKeyColumns.get(fields);
+}
+
 /** Options for the data-informed PK pick. */
 export interface PkPickOptions {
     /**
@@ -192,6 +208,18 @@ export interface PkPickOptions {
     MinRowsForSignificance?: number;
     /** A naming-rank tiebreaker, used ONLY to choose among multiple equally-unique columns. */
     NameRank?: (columnName: string) => number;
+    /**
+     * Source object name the default tie-breaker uses to recognize the object's own ID column.
+     * A path or prefix and a plural ending are ignored: `accounts`, `v2/accounts` and `crm.account`
+     * all match `accountid` and `account_id`.
+     */
+    ObjectName?: string;
+    /**
+     * Columns the engine added to the sampled records, which the source does not have (for example
+     * the content-hash identity a connector writes into an empty key column). On equal uniqueness a
+     * synthetic column ranks below every source column, whatever its name.
+     */
+    SyntheticColumns?: string[];
     /**
      * Whether the scan that produced these stats SAW THE WHOLE STREAM (#A4). Default true. When false
      * (the scan was time-budget-truncated), "non-null on every row + near-unique" was observed over only a
@@ -277,9 +305,9 @@ export function PickPrimaryKeyFromStats(
             (c.DistinctCapped || c.DistinctNonNull / c.Occurrences >= softRatio),
         );
         if (soft.length > 0) {
-            const rank = opts.NameRank ?? (() => 0);
             const card = (c: DiscoveredColumnStat) => (c.DistinctCapped ? Number.MAX_SAFE_INTEGER : c.DistinctNonNull);
-            const best = [...soft].sort((a, b) => card(b) - card(a) || rank(b.Key) - rank(a.Key) || a.Key.localeCompare(b.Key))[0];
+            const byPreference = pkCandidateOrder(opts);
+            const best = [...soft].sort((a, b) => card(b) - card(a) || byPreference(a.Key, b.Key))[0];
             const caveat = scanComplete ? '' : ' [partial scan — time-budget-truncated; re-verify on full data]';
             return { Field: best.Key, UniqueCandidates: [best.Key], AmbiguousForLLM: false, Reason: `Soft best-available key "${best.Key}" — convention-named with an identity signal (not provably unique; soft, dedup-only).${caveat}` };
         }
@@ -411,12 +439,89 @@ function subsetKeyness(rowSamples: Array<Record<string, string>>, cols: string[]
     return { Dhat, isKey: n >= minRows && Dhat > n };
 }
 
+/** Scores {@link DefaultPkNameRank} gives. Only the order matters. */
+const PK_NAME_RANK = {
+    OwnObjectID: 100,
+    CanonicalID: 80,
+    IDSuffix: 60,
+    Neutral: 0,
+    RelatedRecord: -10,
+    NotAnIdentity: -50,
+} as const;
+
+/** Lowercased column names that are the ID of the named object: `<object>id` and `<object>_id`. */
+function ownObjectIDColumns(objectName: string): Set<string> {
+    const leaf = objectName.toLowerCase().split(/[/.]/).filter(part => part.length > 0).pop() ?? '';
+    const stems = new Set<string>([leaf]);
+    if (leaf.endsWith('ies')) stems.add(`${leaf.slice(0, -3)}y`);
+    if (leaf.endsWith('es')) stems.add(leaf.slice(0, -2));
+    if (leaf.endsWith('s')) stems.add(leaf.slice(0, -1));
+    const names = new Set<string>();
+    for (const stem of stems) {
+        if (stem.length === 0) continue;
+        names.add(`${stem}id`);
+        names.add(`${stem}_id`);
+    }
+    return names;
+}
+
+/**
+ * Scores a column name for breaking ties among statistically equal primary-key candidates.
+ * Letter case never changes the score. From best to worst:
+ *
+ *  1. the object's own ID column (`<objectName>id`, `<objectName>_id`);
+ *  2. a canonical ID name: `id`, `uuid`, `guid`, `pk`;
+ *  3. any other name that ends in `id`, `uuid`, `guid` or `pk`;
+ *  4. every other name;
+ *  5. names that point at a related record (`parent…`, `owner…`, `address1_…`);
+ *  6. names that are not an identity: lookup values (`_…_value`), row versions and timestamps.
+ *
+ * This is a name heuristic. A foreign key such as `contact_id` that is unique in the sample
+ * outranks a real key that is not named like an ID (`membership_number`), and an ordinary word
+ * that ends in "id" (`paid`, `valid`) scores as an ID suffix. Connectors that know better supply
+ * {@link PkPickOptions.NameRank}.
+ */
+export function DefaultPkNameRank(columnName: string, objectName?: string): number {
+    const lower = columnName.toLowerCase();
+    if (objectName && ownObjectIDColumns(objectName).has(lower)) return PK_NAME_RANK.OwnObjectID;
+    if (/^(id|uuid|guid|pk)$/.test(lower)) return PK_NAME_RANK.CanonicalID;
+    if (/^_.*_value$/.test(lower)) return PK_NAME_RANK.NotAnIdentity;
+    if (/^(versionnumber|rowversion|etag|timestamp)$/.test(lower)) return PK_NAME_RANK.NotAnIdentity;
+    if (/^(createdon|modifiedon|createdat|updatedat|overriddencreatedon|created_at|updated_at|lastmodifieddate|systemmodstamp)$/.test(lower)) return PK_NAME_RANK.NotAnIdentity;
+    if (/^(address\d+_|parent|owner|owning|created|modified)/.test(lower)) return PK_NAME_RANK.RelatedRecord;
+    if (/(id|uuid|guid|pk)$/.test(lower)) return PK_NAME_RANK.IDSuffix;
+    return PK_NAME_RANK.Neutral;
+}
+
+/** Orders two names the same way on every host: ignoring letter case first, then by code unit. */
+function compareNames(a: string, b: string): number {
+    const lowerA = a.toLowerCase(), lowerB = b.toLowerCase();
+    if (lowerA !== lowerB) return lowerA < lowerB ? -1 : 1;
+    if (a === b) return 0;
+    return a < b ? -1 : 1;
+}
+
+/**
+ * The order of preference among equally unique key candidates: source columns before synthetic
+ * ones, then the higher name rank, then the name. The order is total, so a pick never depends on
+ * the column order of the payload.
+ */
+function pkCandidateOrder(opts: PkPickOptions): (a: string, b: string) => number {
+    const rank = opts.NameRank ?? ((name: string) => DefaultPkNameRank(name, opts.ObjectName));
+    const synthetic = new Set(opts.SyntheticColumns ?? []);
+    const syntheticLast = (name: string) => (synthetic.has(name) ? 1 : 0);
+    return (a, b) => syntheticLast(a) - syntheticLast(b) || rank(b) - rank(a) || compareNames(a, b);
+}
+
 /**
  * Provable-only key pick — single OR composite, in ONE pass. Picks the BEST contender at each subset
  * size (1, 2, 3 …), then takes the SMALLEST size whose best contender is a provable key (minimality:
  * a 1-col key beats a 2-col beats a 3-col). "Best" + "is it a key" are the same Chao1 saturation test
  * ({@link subsetKeyness}) applied to the subset's combined tuple — no arbitrary distinct-ratio. If NO
  * size yields a provable key, returns null (the object is honestly keyless — never a fabricated key).
+ *
+ * Contenders with an equal Chao1 estimate are taken in candidate order: the higher distinct count
+ * over the whole scan first, then {@link pkCandidateOrder}.
  */
 export function PickKeyFromStats(
     columns: DiscoveredColumnStat[],
@@ -426,14 +531,15 @@ export function PickKeyFromStats(
     const minRows = opts.MinRowsForSignificance ?? PK_STAT_MIN_ROWS_FOR_SIGNIFICANCE;
     const maxK = opts.MaxKeyColumns ?? 3;
     const maxCandidates = opts.MaxCandidates ?? 15;
+    const byPreference = pkCandidateOrder(opts);
     if (rowSamples.length < minRows) {
         return { Fields: null, Reason: `Insufficient sample — ${rowSamples.length} rows (< ${minRows} for significance).` };
     }
-    // A key column must be non-null on EVERY row; rank by cardinality, cap the candidate set so the
-    // per-size subset enumeration stays cheap (C(maxCandidates, k) for k ≤ maxK).
+    // A key column must be non-null on EVERY row. The candidate order decides both which columns
+    // stay inside the cap on a wide table and which contender wins a tie below.
     const candidates = columns
         .filter(c => c.TotalRows > 0 && c.Occurrences === c.TotalRows)
-        .sort((a, b) => b.DistinctNonNull - a.DistinctNonNull)
+        .sort((a, b) => b.DistinctNonNull - a.DistinctNonNull || byPreference(a.Key, b.Key))
         .slice(0, maxCandidates)
         .map(c => c.Key);
     if (candidates.length === 0) {
@@ -443,6 +549,8 @@ export function PickKeyFromStats(
         let best: { subset: string[]; Dhat: number; isKey: boolean } | null = null;
         for (const subset of combinations(candidates, k)) {
             const v = subsetKeyness(rowSamples, subset, minRows);
+            // Strictly greater: the row sample is capped, so on an equal estimate the earlier
+            // candidate, which has the higher distinct count over the whole scan, stays.
             if (!best || v.Dhat > best.Dhat) best = { subset, Dhat: v.Dhat, isKey: v.isKey };
         }
         if (best && best.isKey) {

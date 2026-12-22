@@ -1,0 +1,311 @@
+{
+  "TestId": "4661ACCE-8734-47E0-9BB7-B35581DB8214",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "b6a100a0",
+  "RecordedAt": "2026-12-21T10:00:06.505Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "The Library workspace is loaded. I will click the 'Create New' button ([14]) as the only action of this step.",
+      "UrlBefore": "http://localhost:4200/app/library/Library",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Create New",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-library-resource[1]/mj-library-workspace[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[6]",
+          "BoundingBox": {
+            "XMin": 1130,
+            "YMin": 111,
+            "XMax": 1256,
+            "YMax": 144
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/library/Library"
+      }
+    },
+    {
+      "Instruction": "The 'Create in Library' dialog is open. I will click the 'MJ Document' option ([46]) as the only action of this step.",
+      "UrlBefore": "http://localhost:4200/app/library/Library",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "MJ Document\nRich Markdown, Suggesting mode & live MJ Entity Views",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-library-resource[1]/mj-library-workspace[1]/mj-library-create-dialog[1]/mj-dialog[1]/div[1]/div[1]/div[2]/div[1]/div[2]/button[1]",
+          "Scope": "dialog:Create in Library",
+          "BoundingBox": {
+            "XMin": 320,
+            "YMin": 203,
+            "XMax": 634,
+            "YMax": 279
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/library/Library"
+      }
+    },
+    {
+      "Instruction": "MJ Document is selected in the Create in Library dialog. I will click the 'Create & Open in Studio' button ([53]) as the only action of this step.",
+      "UrlBefore": "http://localhost:4200/app/library/Library",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/mj-chat-agents-overlay[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 1200,
+            "YMin": 640,
+            "XMax": 1256,
+            "YMax": 696
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/library/Library"
+      }
+    },
+    {
+      "Instruction": "The MJ Docs editor is open and the inline redline toggle button currently reads 'Suggesting View'. I will click it ([24]) as the only action of this step to toggle to Clean Preview.",
+      "UrlBefore": "http://localhost:4200/app/library/Library?artifactId={uuid}&canvas=1&version=1",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Showing Clean Preview — click for Suggesting View",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-library-resource[1]/mj-library-workspace[1]/div[1]/div[1]/mj-artifact-viewer-panel[1]/div[1]/div[2]/div[1]/div[2]/div[1]/mj-artifact-type-plugin-viewer[1]/div[1]/mj-markdown-artifact-viewer[1]/div[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 93,
+            "YMin": 215,
+            "XMax": 205,
+            "YMax": 243
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/library/Library?artifactId={uuid}&canvas=1&version=1"
+      }
+    },
+    {
+      "Instruction": "The button label changed to 'Clean Preview'. I will click it ([24]) as the only action of this step to return to 'Suggesting View'.",
+      "UrlBefore": "http://localhost:4200/app/library/Library?artifactId={uuid}&canvas=1&version=1",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Showing inline WYSIWYG track-changes — click for Clean Preview",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-library-resource[1]/mj-library-workspace[1]/div[1]/div[1]/mj-artifact-viewer-panel[1]/div[1]/div[2]/div[1]/div[2]/div[1]/mj-artifact-type-plugin-viewer[1]/div[1]/mj-markdown-artifact-viewer[1]/div[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 93,
+            "YMin": 215,
+            "XMax": 217,
+            "YMax": 243
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/library/Library?artifactId={uuid}&canvas=1&version=1"
+      }
+    },
+    {
+      "Instruction": "The button returned to 'Suggesting View'. Now I will click the Comments toggle button ([25] 'Toggle Anchored Comments & Agent Mentions Drawer') as the only action of this step.",
+      "UrlBefore": "http://localhost:4200/app/library/Library?artifactId={uuid}&canvas=1&version=1",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Toggle Anchored Comments & Agent Mentions Drawer",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-library-resource[1]/mj-library-workspace[1]/div[1]/div[1]/mj-artifact-viewer-panel[1]/div[1]/div[2]/div[1]/div[2]/div[1]/mj-artifact-type-plugin-viewer[1]/div[1]/mj-markdown-artifact-viewer[1]/div[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 1157,
+            "YMin": 217,
+            "XMax": 1194,
+            "YMax": 241
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/library/Library?artifactId={uuid}&canvas=1&version=1"
+      }
+    },
+    {
+      "Instruction": "The 'Comments & Edits' rail is open with All, Open, and Resolved filter buttons and the comment composer. I will click the comment textarea ([34]) as the only action of this step.",
+      "UrlBefore": "http://localhost:4200/app/library/Library?artifactId={uuid}&canvas=1&version=1",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Add a comment… @ for Agent or Person",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-library-resource[1]/mj-library-workspace[1]/div[1]/div[1]/mj-artifact-viewer-panel[1]/div[1]/div[2]/div[1]/div[2]/div[1]/mj-artifact-type-plugin-viewer[1]/div[1]/mj-markdown-artifact-viewer[1]/div[1]/div[4]/aside[2]/div[2]/mj-comment-composer[1]/div[1]/div[1]/textarea[1]",
+          "BoundingBox": {
+            "XMin": 951,
+            "YMin": 393,
+            "XMax": 1254,
+            "YMax": 417
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/library/Library?artifactId={uuid}&canvas=1&version=1"
+      }
+    },
+    {
+      "Instruction": "The comment textarea is focused and expanded. I will type '@' into it ([34]) as the only action of this step to open the Mention suggestions listbox.",
+      "UrlBefore": "http://localhost:4200/app/library/Library?artifactId={uuid}&canvas=1&version=1",
+      "Action": {
+        "Method": "type",
+        "Text": "@",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Add a comment… @ for Agent or Person",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-library-resource[1]/mj-library-workspace[1]/div[1]/div[1]/mj-artifact-viewer-panel[1]/div[1]/div[2]/div[1]/div[2]/div[1]/mj-artifact-type-plugin-viewer[1]/div[1]/mj-markdown-artifact-viewer[1]/div[1]/div[4]/aside[2]/div[2]/mj-comment-composer[1]/div[1]/div[1]/textarea[1]",
+          "BoundingBox": {
+            "XMin": 951,
+            "YMin": 393,
+            "XMax": 1254,
+            "YMax": 417
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/library/Library?artifactId={uuid}&canvas=1&version=1"
+      }
+    },
+    {
+      "Instruction": "The Mention suggestions listbox is open displaying both AI Agents and People sections. Now I will press Escape as the only action of this step to close the mention listbox.",
+      "UrlBefore": "http://localhost:4200/app/library/Library?artifactId={uuid}&canvas=1&version=1",
+      "Action": {
+        "Method": "keypress",
+        "Key": "Escape"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/library/Library?artifactId={uuid}&canvas=1&version=1"
+      }
+    },
+    {
+      "Instruction": "The Mention suggestions listbox is now closed. Next, I will click the comment textarea ([34]) as the only action of this step.",
+      "UrlBefore": "http://localhost:4200/app/library/Library?artifactId={uuid}&canvas=1&version=1",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Add a comment… @ for Agent or Person",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-library-resource[1]/mj-library-workspace[1]/div[1]/div[1]/mj-artifact-viewer-panel[1]/div[1]/div[2]/div[1]/div[2]/div[1]/mj-artifact-type-plugin-viewer[1]/div[1]/mj-markdown-artifact-viewer[1]/div[1]/div[4]/aside[2]/div[2]/mj-comment-composer[1]/div[1]/div[1]/textarea[1]",
+          "BoundingBox": {
+            "XMin": 951,
+            "YMin": 393,
+            "XMax": 1254,
+            "YMax": 417
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/library/Library?artifactId={uuid}&canvas=1&version=1"
+      }
+    },
+    {
+      "Instruction": "The comment textarea ([34]) is focused. Now I will type 'Reviewing draft formatting' into it and click the 'Post' button ([35]) to post the comment.",
+      "UrlBefore": "http://localhost:4200/app/library/Library?artifactId={uuid}&canvas=1&version=1",
+      "Action": {
+        "Method": "type",
+        "Text": "Reviewing draft formatting",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Add a comment… @ for Agent or Person",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-library-resource[1]/mj-library-workspace[1]/div[1]/div[1]/mj-artifact-viewer-panel[1]/div[1]/div[2]/div[1]/div[2]/div[1]/mj-artifact-type-plugin-viewer[1]/div[1]/mj-markdown-artifact-viewer[1]/div[1]/div[4]/aside[2]/div[2]/mj-comment-composer[1]/div[1]/div[1]/textarea[1]",
+          "BoundingBox": {
+            "XMin": 951,
+            "YMin": 393,
+            "XMax": 1254,
+            "YMax": 417
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/library/Library?artifactId={uuid}&canvas=1&version=1"
+      }
+    },
+    {
+      "Instruction": "The comment textarea ([34]) is focused. Now I will type 'Reviewing draft formatting' into it and click the 'Post' button ([35]) to post the comment.",
+      "UrlBefore": "http://localhost:4200/app/library/Library?artifactId={uuid}&canvas=1&version=1",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Posting…",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-library-resource[1]/mj-library-workspace[1]/div[1]/div[1]/mj-artifact-viewer-panel[1]/div[1]/div[2]/div[1]/div[2]/div[1]/mj-artifact-type-plugin-viewer[1]/div[1]/mj-markdown-artifact-viewer[1]/div[1]/div[4]/aside[2]/div[2]/mj-comment-composer[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 951,
+            "YMin": 423,
+            "XMax": 1037,
+            "YMax": 445
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/library/Library?artifactId={uuid}&canvas=1&version=1",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

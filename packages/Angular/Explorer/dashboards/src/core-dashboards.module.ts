@@ -83,6 +83,8 @@ import {
 import { HealthObservatoryComponent } from './HealthObservatory/health-observatory.component';
 import { TelemetrySharingComponent } from './Admin/telemetry-sharing.component';
 import { AdminLimitsResourceComponent } from './AdminLimits/admin-limits-resource.component';
+import { AdminEgressGovernancePanelComponent } from './AdminEgressGovernance/admin-egress-governance-panel.component';
+import { AdminEgressGovernanceResourceComponent, LoadAdminEgressGovernanceResource } from './AdminEgressGovernance/admin-egress-governance-resource.component';
 import { AdminMetadataOverridesResourceComponent } from './AdminOverrides/admin-metadata-overrides-resource.component';
 import { ThemeStudioDashboardComponent } from './ThemeStudio/theme-studio-dashboard.component';
 import { ThemeStudioResourceComponent } from './ThemeStudio/theme-studio-resource.component';
@@ -192,6 +194,8 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     HealthObservatoryComponent,
     TelemetrySharingComponent,
     AdminLimitsResourceComponent,
+    AdminEgressGovernancePanelComponent,
+    AdminEgressGovernanceResourceComponent,
     AdminMetadataOverridesResourceComponent,
     AppStateInspectorComponent,
     LayoutInspectorComponent,
@@ -344,6 +348,8 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     HealthObservatoryComponent,
     TelemetrySharingComponent,
     AdminLimitsResourceComponent,
+    AdminEgressGovernancePanelComponent,
+    AdminEgressGovernanceResourceComponent,
     AdminMetadataOverridesResourceComponent,
     AppStateInspectorComponent,
     LayoutInspectorComponent,
@@ -400,6 +406,7 @@ export class CoreDashboardsModule {
     LoadAdminOverviewResource();
     LoadAdminAnalyticsAudit();
     LoadAdminSystemDev();
+  LoadAdminEgressGovernanceResource();
     LoadAdminAuthorizationsResource();
     LoadAdminUsageMembersResource();
     LoadAdminUsageContentResource();

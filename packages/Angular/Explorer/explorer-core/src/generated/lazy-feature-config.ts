@@ -288,6 +288,7 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseResourceComponent::AdminAuthorizationsResource': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AdminDataSchema': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AdminDeveloperTools': loadNgDashboardsCoreDashboardsModule,
+  'BaseResourceComponent::AdminEgressGovernanceResource': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AdminIdentityAccess': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AdminLimitsResource': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AdminMetadataOverridesResource': loadNgDashboardsCoreDashboardsModule,

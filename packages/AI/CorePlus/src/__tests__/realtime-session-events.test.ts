@@ -61,6 +61,62 @@ describe('IsIdentityVerifiedEventPayload', () => {
         expect(IsIdentityVerifiedEventPayload({ ...VERIFIED_PAYLOAD, Recovered: true })).toBe(true);
         expect(IsIdentityVerifiedEventPayload({ ...VERIFIED_PAYLOAD, Recovered: 'yes' })).toBe(false);
     });
+
+    it('accepts SMS payloads with masked VerifiedPhoneLast4 and empty email, and rejects unproven emails, raw phone numbers, or unknown channels', () => {
+        expect(
+            IsIdentityVerifiedEventPayload({
+                VerifiedEmail: '',
+                VerifiedName: 'Pat',
+                VerifiedAt: '2026-10-02T12:00:00.000Z',
+                Method: 'code',
+                Channel: 'sms',
+                VerifiedPhoneLast4: '4567',
+            }),
+        ).toBe(true);
+        // Reject SMS payload carrying an unproven VerifiedEmail (with or without last4)
+        expect(
+            IsIdentityVerifiedEventPayload({
+                ...VERIFIED_PAYLOAD,
+                Channel: 'sms',
+                VerifiedPhoneLast4: '4567',
+            }),
+        ).toBe(false);
+        expect(
+            IsIdentityVerifiedEventPayload({
+                ...VERIFIED_PAYLOAD,
+                Channel: 'sms',
+            }),
+        ).toBe(false);
+        // Reject raw phone numbers in VerifiedPhoneLast4 (both on SMS and even when email is present)
+        expect(
+            IsIdentityVerifiedEventPayload({
+                VerifiedEmail: '',
+                VerifiedName: 'Pat',
+                VerifiedAt: '2026-10-02T12:00:00.000Z',
+                Method: 'code',
+                Channel: 'sms',
+                VerifiedPhoneLast4: '+15551234567',
+            }),
+        ).toBe(false);
+        expect(
+            IsIdentityVerifiedEventPayload({
+                ...VERIFIED_PAYLOAD,
+                VerifiedPhoneLast4: '+15551234567',
+            }),
+        ).toBe(false);
+        // Reject SMS payload with neither email nor masked phone last4
+        expect(
+            IsIdentityVerifiedEventPayload({
+                VerifiedEmail: '',
+                VerifiedName: 'Pat',
+                VerifiedAt: '2026-10-02T12:00:00.000Z',
+                Method: 'code',
+                Channel: 'sms',
+            }),
+        ).toBe(false);
+        // Reject unknown Channel values
+        expect(IsIdentityVerifiedEventPayload({ ...VERIFIED_PAYLOAD, Channel: 'voice' })).toBe(false);
+    });
 });
 
 describe('SerializeRealtimeSessionEvent / ParseRealtimeSessionEvent', () => {

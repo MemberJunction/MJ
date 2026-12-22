@@ -7,7 +7,7 @@
 import { LogError, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     GraphEngine,
-    GraphPermissionProvider,
+    GetGraphPermissionProvider,
     PROPOSAL_LEDGER_ENTITY,
     type MJGraphScorecardRunEntity,
 } from '@memberjunction/core-entities';
@@ -318,7 +318,7 @@ export async function RunCanonWorkflowHealthCheck(
     }
 
     try {
-        const permProvider = new GraphPermissionProvider();
+        const permProvider = GetGraphPermissionProvider();
         const resources = await permProvider.GetUserResources(contextUser, 'Graphs', provider);
         const readableGraphCount = resources.filter((r) => r.Actions.includes('Read')).length;
         checks.push({
