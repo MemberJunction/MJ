@@ -152,7 +152,7 @@ export interface RealtimeCapturesOptions {
     OnFrameSkipped?: (kind: RealtimeCaptureKind) => void;
     /**
      * Desired sampling rate in frames per second for screen-share captures; still clamped by the provider's
-     * negotiated `InboundVideoRate`. Defaults to {@link DEFAULT_SCREEN_CAPTURE_RATE} (~0.33 fps, 1 frame / 3s).
+     * negotiated `InboundVideoRate`. Defaults to {@link DEFAULT_SCREEN_CAPTURE_RATE} (1 fps, deduplicated on static screens).
      */
     ScreenCaptureRate?: number;
     /**
@@ -193,8 +193,8 @@ export const REALTIME_CAPTURE_SOURCE_IDS: Readonly<Record<RealtimeCaptureKind, s
 export const DEFAULT_CAMERA_MAX_DIMENSION = 640;
 /** Default cap on a shared screen's longer side, in pixels: legible for ambient context with ~64% fewer pixels than 1280px (on-demand vision planning captures its own 1280px frame). */
 export const DEFAULT_SCREEN_MAX_DIMENSION = 768;
-/** Default screen-share sampling rate (frames/sec): 1 frame every 3s (~0.33 fps) to curb continuous token burn while clamped by provider InboundVideoRate. */
-export const DEFAULT_SCREEN_CAPTURE_RATE = 1 / 3;
+/** Default screen-share sampling rate (frames/sec): 1 fps for <= 1s responsiveness on real UI changes (static screens are deduplicated to 1 keepalive every 18s). */
+export const DEFAULT_SCREEN_CAPTURE_RATE = 1;
 /** Default keepalive interval (ms) for unchanged shared-screen frames so an idle screen re-sends at most every 18s. */
 export const DEFAULT_SCREEN_KEEPALIVE_INTERVAL_MS = 18_000;
 

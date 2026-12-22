@@ -173,7 +173,16 @@ export class FakeBrowserWindow implements ElectronBrowserWindow {
         this.LoadedUrls.push(url);
     }
 
+    public ShowCalls = 0;
+    public ShowInactiveCalls = 0;
+
     public Show(): void {
+        this.ShowCalls += 1;
+        this.Visible = true;
+    }
+
+    public ShowInactive(): void {
+        this.ShowInactiveCalls += 1;
         this.Visible = true;
     }
 
