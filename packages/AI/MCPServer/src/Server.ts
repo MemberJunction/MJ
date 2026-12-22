@@ -15,7 +15,7 @@
 
 import { EntityFieldInfo, EntityInfo, Metadata, RLSSessionContext, RunView, RunQuery, UserInfo } from "@memberjunction/core";
 import { CountByUUID, UUIDsEqual } from "@memberjunction/global";
-import { setupSQLServerClient, SQLServerProviderConfigData } from "@memberjunction/sqlserver-dataprovider";
+import { setupSQLServerClient } from "@memberjunction/sqlserver-dataprovider";
 import { UserCache } from "@memberjunction/generic-database-provider";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
@@ -29,6 +29,8 @@ import { InitConfig, ConfigInfo, MCPServerActionToolInfo, MCPServerPromptToolInf
 import { DiscoverMJConfig, LoadDynamicPackages } from '@memberjunction/dynamic-packages';
 import { LoadAgentManagementTools } from './tools/agentManagementTools.js';
 import { BuildAgentRunStepExportData } from './tools/agentRunStepExport.js';
+import { BuildProviderConfig } from './ProviderSetup.js';
+import { AddFileTools, FILE_TOOL_NAMES } from './tools/fileTools.js';
 import { AddEntityCreateTool, AddEntityDeleteTool, AddEntityGetTool, AddEntityRunViewTool, AddEntityUpdateTool } from './tools/entityTools.js';
 import { AgentRunner } from "@memberjunction/ai-agents";
 import { MJAIAgentEntityExtended, MJAIAgentRunEntityExtended, MJAIAgentRunStepEntityExtended, MJAIPromptEntityExtended } from "@memberjunction/ai-core-plus";
@@ -815,6 +817,7 @@ function computeCompiledToolCacheKey(): string {
         queryTools: _config?.mcpServerSettings?.queryTools ?? null,
         promptTools: _config?.mcpServerSettings?.promptTools ?? null,
         communicationTools: _config?.mcpServerSettings?.communicationTools ?? null,
+        fileTools: _config?.mcpServerSettings?.fileTools ?? null,
         entityCount,
         actionCount,
         actionParamCount,
@@ -901,6 +904,7 @@ export async function GetOrBuildCompiledToolConfigs(
     loadQueryTools(collectTool, fallbackSessionContext);
     await loadPromptTools(collectTool, systemUser, fallbackSessionContext);
     loadCommunicationTools(collectTool, fallbackSessionContext);
+    AddFileTools(collectTool, _config?.mcpServerSettings?.fileTools);
 
     const postLoadKey = computeCompiledToolCacheKey();
     _compiledToolConfigsCache = { key: postLoadKey, tools: compiledTools };
@@ -1083,7 +1087,7 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
         await pool.connect();
 
         // Setup SQL Server client
-        const sqlConfig = new SQLServerProviderConfigData(pool, _config.mjCoreSchema);
+        const sqlConfig = BuildProviderConfig(pool, _config.mjCoreSchema, _config.rlsEnforcement);
         await setupSQLServerClient(sqlConfig);
         console.log("Database connection setup completed.");
 
@@ -3082,7 +3086,7 @@ export async function ListAvailableTools(filterOptions: ToolFilterOptions = {}):
         await pool.connect();
 
         try {
-            const sqlConfig = new SQLServerProviderConfigData(pool, _config.mjCoreSchema);
+            const sqlConfig = BuildProviderConfig(pool, _config.mjCoreSchema, _config.rlsEnforcement);
             await setupSQLServerClient(sqlConfig);
 
             // Register all tools (they won't actually be added to server, just tracked)
@@ -3109,6 +3113,9 @@ export async function ListAvailableTools(filterOptions: ToolFilterOptions = {}):
             // Load tools to populate registeredToolNames
             await loadEntityToolsForListing(systemUser);
             await loadAgentToolsForListing(systemUser);
+            if (_config.mcpServerSettings.fileTools?.enabled) {
+                registeredToolNames.push(...FILE_TOOL_NAMES);
+            }
 
             // Apply filters to the list if specified
             let toolsToShow = registeredToolNames;
