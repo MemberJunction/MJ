@@ -16,7 +16,11 @@ export const FALLBACK_DESKTOP_CONTROL_NOTE =
   'This user is running inside the MemberJunction Desktop app, which supports opt-in OS desktop control. ' +
   'Always invoke ContextTool with action "ControlDesktop" (no target field) and params.operation: ' +
   'start with { operation: "status" }, open ScreenShare and request_accessibility if needed, ' +
-  'call request_control only if ActiveLease.Status is not already "active", then prefer { operation: "run_goal", goal: "..." }.';
+  'call request_control only if ActiveLease.Status is not already "active", then prefer { operation: "run_goal", goal: "..." }. ' +
+  'Before calling run_goal, say at most one short acknowledgment ("On it.") and do NOT narrate clicks in real time or claim success while run_goal is running or from stale video frames. ' +
+  'WAIT for run_goal to return and visually verify the screen before reporting what happened; if what you see does not yet match the goal or run_goal returns Success: false / needs_user, do NOT claim success — call run_goal again with visualGuidance describing exactly what you see on screen and what was off. ' +
+  'Call ControlDesktop { operation: "stop_screen_share" } to stop sharing when done or when the user asks. ' +
+  'When the user explicitly asks to end or hang up the audio call, invoke ContextTool with { action: "EndVoiceCall" } (no target field) and say a brief goodbye — never tell the user you cannot hang up.';
 
 const DESKTOP_CONTROL_OWNER = 'realtime.desktop-control';
 const DESKTOP_CONTROL_TOOL = 'ControlDesktop';
@@ -81,6 +85,8 @@ const TOOL_DESCRIPTION =
   'Prefer keyboard shortcuts, get_active_window, and get_accessibility_tree over blind (x, y) guesses across multi-monitor setups. ' +
   'To request control, call "request_control" with level ("ActSupervised" | "SeeOnly"), durationMinutes (1–30, default 5), and a short reason — you cannot approve it yourself; wait for the user to click Allow in the desktop consent dialog. ' +
   'Input operations (move_mouse, click, double_click, drag, scroll, type_text, key_press) require BOTH screenShareActive and an active approved lease, and are blocked on sensitive apps (password managers, OS auth prompts, keychains). ' +
+  'Before calling run_goal, say at most one short acknowledgment and WAIT for run_goal to return plus visually verify the screen before claiming anything succeeded or failed; never narrate stale frames. If the visible screen does not match the goal yet, call run_goal again with visualGuidance describing exactly what is on screen and what was off. ' +
+  'Use operation "stop_screen_share" when the user asks to stop sharing or the task is complete. ' +
   'Coordinates are logical display pixels matching the primary screen.';
 
 const TOOL_SCHEMA: JSONObject = {
@@ -105,6 +111,7 @@ const TOOL_SCHEMA: JSONObject = {
         'type_text',
         'key_press',
         'stop',
+        'stop_screen_share',
       ],
       description: 'Desktop control operation to execute.',
     },
@@ -124,6 +131,11 @@ const TOOL_SCHEMA: JSONObject = {
     goal: {
       type: 'string',
       description: 'Clear task description for operation "run_goal" (executed step-by-step by the vision planner LLM).',
+    },
+    visualGuidance: {
+      type: 'string',
+      description:
+        'Optional corrective guidance from your live screen observation for operation "run_goal" — describe what is visibly on screen and what went wrong on a prior attempt (e.g., clicks landed too far right) so the planner corrects course immediately.',
     },
     maxSteps: {
       type: 'number',
@@ -214,6 +226,9 @@ export class RealtimeDesktopControlService implements OnDestroy {
   private screenShareActive = false;
   private lastSessionId: string | null = null;
   private announcedSessionId: string | null = null;
+  private lastNotifiedApprovedLeaseId: string | null = null;
+  private lastNotifiedDeniedLeaseId: string | null = null;
+  private lastActiveLeaseId: string | null = null;
   private wasActive = false;
   private goalRunning = false;
   private activeGoalAbort: AbortController | null = null;
@@ -340,6 +355,7 @@ export class RealtimeDesktopControlService implements OnDestroy {
   }
 
   private applyBridgeSnapshot(snapshot: Record<string, unknown>): void {
+    const prevLeaseStatus = this.uiState$.value.LeaseStatus;
     const activeLease = snapshot['ActiveLease'] as Record<string, unknown> | null | undefined;
     const pendingLease = snapshot['PendingLease'] as Record<string, unknown> | null | undefined;
     const leaseStatus =
@@ -348,6 +364,9 @@ export class RealtimeDesktopControlService implements OnDestroy {
         : typeof pendingLease?.['Status'] === 'string'
           ? pendingLease['Status']
           : null;
+    const activeLeaseId = typeof activeLease?.['LeaseId'] === 'string' ? activeLease['LeaseId'] : null;
+    const pendingLeaseId = typeof pendingLease?.['LeaseId'] === 'string' ? pendingLease['LeaseId'] : null;
+    this.lastActiveLeaseId = leaseStatus === 'active' ? activeLeaseId : null;
     const accessibilityGranted =
       typeof snapshot['AccessibilityGranted'] === 'boolean'
         ? snapshot['AccessibilityGranted']
@@ -357,6 +376,70 @@ export class RealtimeDesktopControlService implements OnDestroy {
       LeaseStatus: leaseStatus,
       AccessibilityGranted: accessibilityGranted,
     });
+    this.notifyLeaseTransitionIfNeeded(prevLeaseStatus, leaseStatus, activeLeaseId ?? pendingLeaseId);
+  }
+
+  private notifyLeaseTransitionIfNeeded(
+    prevLeaseStatus: string | null,
+    leaseStatus: string | null,
+    leaseId: string | null
+  ): void {
+    if (!this.registered || prevLeaseStatus !== 'pending') {
+      return;
+    }
+    if (this.screenShareActive && leaseStatus === 'active') {
+      const leaseKey = leaseId ?? '__active__';
+      if (this.lastNotifiedApprovedLeaseId === leaseKey) {
+        return;
+      }
+      this.lastNotifiedApprovedLeaseId = leaseKey;
+      this.notifyLiveSession(
+        'The user approved desktop control (status is now active). Proceed immediately with the requested desktop task using ContextTool action "ControlDesktop" and operation "run_goal".',
+        'desktop-control-consent'
+      );
+      return;
+    }
+    if (leaseStatus === 'denied') {
+      const leaseKey = leaseId ?? '__denied__';
+      if (this.lastNotifiedDeniedLeaseId === leaseKey) {
+        return;
+      }
+      this.lastNotifiedDeniedLeaseId = leaseKey;
+      this.notifyLiveSession(
+        'The user declined desktop control. Acknowledge briefly and offer alternative guidance without attempting mouse or keyboard actions.',
+        'desktop-control-consent'
+      );
+    }
+  }
+
+  private async handleScreenShareStarted(): Promise<void> {
+    const prevApprovedId = this.lastNotifiedApprovedLeaseId;
+    await this.refreshBridgeState();
+    if (!this.registered || !this.screenShareActive) {
+      return;
+    }
+    // If refreshBridgeState() already triggered an approval wakeup for this transition, avoid double-firing.
+    if (this.lastNotifiedApprovedLeaseId !== prevApprovedId) {
+      return;
+    }
+    if (this.uiState$.value.LeaseStatus === 'active') {
+      const leaseKey = this.lastActiveLeaseId ?? '__active__';
+      if (this.lastNotifiedApprovedLeaseId === leaseKey) {
+        return;
+      }
+      this.lastNotifiedApprovedLeaseId = leaseKey;
+    }
+    this.notifyLiveSession(
+      'Screen sharing is now active and you can see the user\'s screen. Check ControlDesktop status and proceed immediately with the user\'s request (request control if needed, or run_goal directly if the lease is already active).',
+      'desktop-control-share'
+    );
+  }
+
+  private notifyLiveSession(instructions: string, stateKey: string): void {
+    if (typeof this.session.RequestSpokenOpening === 'function' && this.session.RequestSpokenOpening(instructions)) {
+      return;
+    }
+    this.session.SendContextNote(instructions, { StateKey: stateKey });
   }
 
   private announceIfNeeded(): void {
@@ -382,6 +465,9 @@ export class RealtimeDesktopControlService implements OnDestroy {
     if (this.wasActive && (!active || (this.lastSessionId && sessionId !== this.lastSessionId))) {
       this.cancelActiveGoal();
       this.screenShareActive = false;
+      this.lastNotifiedApprovedLeaseId = null;
+      this.lastNotifiedDeniedLeaseId = null;
+      this.lastActiveLeaseId = null;
       void bridge.SetScreenShareState(false).catch(() => {});
       void bridge.Stop('session-ended').catch(() => {});
     }
@@ -390,13 +476,7 @@ export class RealtimeDesktopControlService implements OnDestroy {
       this.screenShareActive = effectiveScreenOn;
       void bridge.SetScreenShareState(effectiveScreenOn).catch(() => {});
       if (effectiveScreenOn) {
-        void this.refreshBridgeState();
-        if (this.registered) {
-          this.session.SendContextNote(
-            'Screen sharing is now active. You may use ContextTool action "ControlDesktop" to check status, request control consent, and perform approved desktop actions.',
-            { StateKey: 'desktop-control-share' }
-          );
-        }
+        void this.handleScreenShareStarted();
       }
     }
     if (active && !this.registered) {
@@ -407,6 +487,9 @@ export class RealtimeDesktopControlService implements OnDestroy {
     } else if (!active && this.registered) {
       this.isListening = false;
       this.announcedSessionId = null;
+      this.lastNotifiedApprovedLeaseId = null;
+      this.lastNotifiedDeniedLeaseId = null;
+      this.lastActiveLeaseId = null;
       this.unregister();
     }
     this.wasActive = active;
@@ -496,6 +579,9 @@ export class RealtimeDesktopControlService implements OnDestroy {
           RequestedDurationMs: durationMs,
           Reason: reason,
         });
+        if (typeof lease['Status'] === 'string') {
+          this.uiState$.next({ ...this.uiState$.value, LeaseStatus: lease['Status'] });
+        }
         return {
           Success: true,
           Lease: lease,
@@ -534,6 +620,7 @@ export class RealtimeDesktopControlService implements OnDestroy {
         if (!goal) {
           return { Success: false, ErrorMessage: 'goal is required for operation "run_goal".' };
         }
+        const visualGuidance = typeof params['visualGuidance'] === 'string' ? params['visualGuidance'].trim() : undefined;
         const rawProvider = this.session.Provider;
         if (!IsDesktopGoalPromptProvider(rawProvider)) {
           return { Success: false, ErrorMessage: 'GraphQL AI provider is unavailable for desktop control planning.' };
@@ -549,6 +636,7 @@ export class RealtimeDesktopControlService implements OnDestroy {
         try {
           const goalResult = await RunDesktopControlGoal({
             Goal: goal,
+            ...(visualGuidance ? { VisualGuidance: visualGuidance } : {}),
             Bridge: bridge,
             Provider: rawProvider,
             MaxSteps: rawMaxSteps,
@@ -579,6 +667,20 @@ export class RealtimeDesktopControlService implements OnDestroy {
         this.cancelActiveGoal();
         const state = await bridge.Stop('user-stop');
         return { Success: true, State: state };
+      }
+
+      if (op === 'stop_screen_share') {
+        this.cancelActiveGoal();
+        this.screenShareActive = false;
+        await bridge.Stop('screen-share-stopped').catch(() => {});
+        if (typeof this.session.StopScreenShare === 'function') {
+          this.session.StopScreenShare();
+        }
+        return {
+          Success: true,
+          ScreenShareActive: false,
+          Message: 'Stopped screen sharing and revoked desktop control.',
+        };
       }
 
       if (INPUT_OPERATIONS.has(op) && !this.screenShareActive) {
