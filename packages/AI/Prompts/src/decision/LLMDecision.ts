@@ -77,6 +77,12 @@ export class LLMDecision extends BaseDecision {
      */
     public static readonly RequiresAPIKey: boolean = false;
 
+    /**
+     * Signals that `LLMDecision`'s billed cost is recorded and rolled up from its child chat prompt
+     * run rather than priced on a dedicated `MJ: AI Model Costs` row.
+     */
+    public static readonly RollsUpCostFromChildRuns: boolean = true;
+
     private _promptID: string;
     private _contextUser: UserInfo;
     private _promptRunner: AIPromptRunner;

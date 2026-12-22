@@ -231,8 +231,8 @@ export class AgentStepValidationHelper {
                 promptResult.errorMessage.includes('No suitable model found') ||
                 promptResult.errorMessage.includes('No credentials found') ||
                 promptResult.errorMessage.includes('No valid API credentials') ||
-                promptResult.errorMessage.includes('Missing LLM provider registration') ||
-                /(?:is not a function|is not a constructor)/i.test(promptResult.errorMessage)
+                promptResult.errorMessage.includes('No BaseLLM providers are registered in this process') ||
+                promptResult.errorMessage.includes('nonStreamingChatCompletion is not a function')
             ) {
                 return true;
             }

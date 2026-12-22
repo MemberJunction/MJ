@@ -414,15 +414,17 @@ export class LoopAgentType extends BaseAgentType {
                 });
             }
 
-            // Implicit control flow: plain Markdown/text with no tool call and no JSON envelope prefix
-            // IS the valid terminal form. Check it before parseJSONResponse so normal prose completions
-            // never emit noisy "Failed to parse JSON response in LoopAgentType" errors.
+            // Implicit control flow: pure Markdown/text with no tool call and no JSON delimiters or code
+            // fences IS the valid terminal form. Check it before parseJSONResponse so normal prose completions
+            // never emit noisy "Failed to parse JSON response in LoopAgentType" errors, while prose-wrapped
+            // JSON fences (e.g. ```json {...} ```) still flow through parseJSONResponse so payloads are never dropped.
             const isImplicitMode = TurnToolCallingMode(promptResult) === 'NativeImplicit';
             const implicitText = isImplicitMode
                 ? (typeof promptResult.result === 'string' ? promptResult.result.trim()
                     : typeof promptResult.rawResult === 'string' ? promptResult.rawResult.trim() : '')
                 : '';
-            if (isImplicitMode && implicitText.length > 0 && !LooksLikeEnvelopeAttempt(implicitText)) {
+            const hasPotentialJSON = implicitText.includes('{') || implicitText.includes('[') || implicitText.includes('```');
+            if (isImplicitMode && implicitText.length > 0 && !hasPotentialJSON) {
                 LogStatusEx({ message: '✅ Loop Agent (implicit): plain-text completion. ' + implicitText.slice(0, 120), verboseOnly: true });
                 return this.createSuccessStep({ message: implicitText });
             }
@@ -430,10 +432,17 @@ export class LoopAgentType extends BaseAgentType {
             // Parse the response using the base class utility
             const response = this.parseJSONResponse<LoopAgentResponse>(promptResult);
             if (!response) {
-                // Under implicit control flow, text reaching here looked like an attempted JSON envelope
-                // that failed to parse — guide the model back onto the declared tool/text contract.
-                if (isImplicitMode && LooksLikeEnvelopeAttempt(implicitText)) {
-                    return this.createRetryStep(EnvelopeAttemptInstructions(nativeToolBindings?.has(COMPLETE_TASK_TOOL) === true, true));
+                // Under implicit control flow, text reaching here contained `{`, `[`, or a code fence:
+                // malformed envelope attempts retry, while prose/SQL fences that merely included delimiters
+                // still complete cleanly as plain-text responses.
+                if (isImplicitMode) {
+                    if (LooksLikeEnvelopeAttempt(implicitText)) {
+                        return this.createRetryStep(EnvelopeAttemptInstructions(nativeToolBindings?.has(COMPLETE_TASK_TOOL) === true, true));
+                    }
+                    if (implicitText.length > 0) {
+                        LogStatusEx({ message: '✅ Loop Agent (implicit): plain-text completion. ' + implicitText.slice(0, 120), verboseOnly: true });
+                        return this.createSuccessStep({ message: implicitText });
+                    }
                 }
                 // Strong, specific corrective directive. The common failure mode here is the model
                 // drifting into conversational prose (e.g. "I'm executing the X action with

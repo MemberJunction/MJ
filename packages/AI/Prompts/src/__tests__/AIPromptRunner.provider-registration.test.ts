@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { BaseLLM } from '@memberjunction/ai';
+import { CreateRegisteredLLMInstance } from '@memberjunction/aiengine';
 import { MJGlobal } from '@memberjunction/global';
 import { AIPromptRunner } from '../AIPromptRunner';
 
-describe('AIPromptRunner provider registration & prose JSON detection', () => {
+describe('CreateRegisteredLLMInstance & AIPromptRunner prose JSON detection', () => {
     afterEach(() => {
         vi.restoreAllMocks();
     });
@@ -13,29 +14,26 @@ describe('AIPromptRunner provider registration & prose JSON detection', () => {
         vi.spyOn(factory, 'CreateInstance').mockReturnValue(null);
         vi.spyOn(factory, 'GetAllRegistrations').mockReturnValue([]);
 
-        const runner = new AIPromptRunner();
-        const createLLMInstance = (runner as unknown as {
-            createLLMInstance: (driver: string, key: string | undefined, cfg: unknown) => BaseLLM;
-        }).createLLMInstance.bind(runner);
-
         let caught: (Error & { errorInfo?: { errorType: string; severity: string; canFailover: boolean } }) | undefined;
         try {
-            createLLMInstance('OpenAILLM', 'sk-test', undefined);
+            CreateRegisteredLLMInstance('OpenAILLM', 'sk-test');
         } catch (err) {
             caught = err as Error & { errorInfo?: { errorType: string; severity: string; canFailover: boolean } };
         }
 
         expect(caught).toBeInstanceOf(Error);
         expect(caught?.message).toContain("Missing LLM provider registration for driver class 'OpenAILLM'");
+        expect(caught?.message).toContain('No BaseLLM providers are registered in this process');
         expect(caught?.message).toContain('@memberjunction/server-bootstrap');
         expect(caught?.errorInfo).toMatchObject({
             errorType: 'InvalidRequest',
             severity: 'Fatal',
             canFailover: false,
         });
+        expect(() => JSON.stringify(caught?.errorInfo)).not.toThrow();
     });
 
-    it('throws Missing LLM provider registration when a single driver is unregistered even if others exist', () => {
+    it('marks a single missing driver as Retriable failover-eligible when other BaseLLM drivers are registered', () => {
         const factory = MJGlobal.Instance.ClassFactory;
         // Simulate ClassFactory fallback returning an abstract BaseLLM instance
         vi.spyOn(factory, 'CreateInstance').mockReturnValue(Object.create(BaseLLM.prototype) as BaseLLM);
@@ -43,14 +41,25 @@ describe('AIPromptRunner provider registration & prose JSON detection', () => {
             { BaseClass: BaseLLM, SubClass: class DummyLLM {}, Key: 'OpenAILLM' } as never,
         ]);
 
-        const runner = new AIPromptRunner();
-        const createLLMInstance = (runner as unknown as {
-            createLLMInstance: (driver: string, key: string | undefined, cfg: unknown) => BaseLLM;
-        }).createLLMInstance.bind(runner);
+        let caught: (Error & { errorInfo?: { errorType: string; severity: string; canFailover: boolean; context?: Record<string, unknown> } }) | undefined;
+        try {
+            CreateRegisteredLLMInstance('MissingDriverLLM', 'sk-test');
+        } catch (err) {
+            caught = err as Error & { errorInfo?: { errorType: string; severity: string; canFailover: boolean; context?: Record<string, unknown> } };
+        }
 
-        expect(() => createLLMInstance('MissingDriverLLM', 'sk-test', undefined)).toThrow(
-            /Missing LLM provider registration for driver class 'MissingDriverLLM'/
-        );
+        expect(caught).toBeInstanceOf(Error);
+        expect(caught?.message).toContain("Missing LLM provider registration for driver class 'MissingDriverLLM'");
+        expect(caught?.errorInfo).toMatchObject({
+            errorType: 'ModelError',
+            severity: 'Retriable',
+            canFailover: true,
+            context: {
+                provider: 'MissingDriverLLM',
+                skipVendorInFailover: true,
+                immediateFailover: true,
+            },
+        });
     });
 
     it('parsesAsJSON returns false for plain Markdown prose without emitting CleanJSON warnings', () => {

@@ -45,6 +45,7 @@ import { AIEngine } from '@memberjunction/aiengine';
 import type { EntitySearchResult, IRunViewProvider, UserInfo } from '@memberjunction/core';
 import type { MJAIAgentEntity } from '@memberjunction/core-entities';
 import { IsPlainObject, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS } from './agent-types/loop-agent-prompt-params';
 
 /**
  * The most options the Choice ever offers. It always applies: the limit is this, or the decision
@@ -145,7 +146,7 @@ function findDiscoveryCalibration(answeredBy: DecisionAnsweringModel): { Confide
  * to `LLM Decision`) routinely takes several seconds and was being cancelled mid-flight.
  * Override per agent via `decisionDiscoveryTimeoutMS` in agent-type prompt params.
  */
-export const DECISION_DISCOVERY_TIMEOUT_MS = 10000; // 10s fallback so live Calibrated Decision / LLM Decision calls complete without mid-flight cancellation
+export const DECISION_DISCOVERY_TIMEOUT_MS = DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS; // Re-exported single source of truth from loop-agent-prompt-params.ts
 
 /**
  * Resolves the effective decision discovery timeout from agent-type prompt params, falling back

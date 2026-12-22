@@ -1,7 +1,7 @@
 import { PermissionConstrainedError } from '@memberjunction/core';
 import { BaseEngine, BaseEnginePropertyConfig, BaseEntity, BaseEntityEvent, CompositeFilterDescriptor, IMetadataProvider, LogError, LogStatus, Metadata, RunView, UserInfo } from "@memberjunction/core";
 import { IsBrowser, UUIDsEqual, NormalizeUUID, MJGlobal, IndexByUUID, UUIDSet } from "@memberjunction/global";
-import { AIModelConfiguration, ApplyPlattCalibration, DecisionCalibrationEntry, ModelUsage, PlattCalibration, ModelUsageUnitKind, ParseModelConfiguration, ParseVendorConfiguration, ResolveEffectiveModelConfiguration } from "@memberjunction/ai";
+import { AIModelConfiguration, ApplyPlattCalibration, BaseDecision, BaseReranker, DecisionCalibrationEntry, ModelUsage, PlattCalibration, ModelUsageUnitKind, ParseModelConfiguration, ParseVendorConfiguration, ResolveEffectiveModelConfiguration } from "@memberjunction/ai";
 import { MJAIActionEntity, MJAIAgentActionEntity, MJAIAgentNoteEntity, MJAIAgentNoteTypeEntity, MJScopedPromptPartEntity, MJScopedPromptConfigEntity,
          MJAIModelActionEntity,
          MJAIPromptModelEntity, MJAIPromptTypeEntity, MJAIResultCacheEntity, MJAIVendorTypeDefinitionEntity,
@@ -1463,6 +1463,41 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     }
 
     /**
+     * Fallback set of internal virtual/composite driver classes whose billed cost rolls up from child
+     * prompt runs when the driver class itself is not yet loaded in the current process to declare
+     * `static readonly RollsUpCostFromChildRuns = true`.
+     */
+    private static readonly VIRTUAL_COMPOSITE_DRIVER_CLASSES: ReadonlySet<string> = new Set([
+        'LLMDecision',
+        'DecisionReranker',
+    ]);
+
+    /**
+     * Returns `true` when the `(modelID, vendorID)` inference binding uses an internal virtual
+     * composite driver (such as `LLMDecision` or `DecisionReranker`) whose actual cost is
+     * recorded and rolled up from child prompt runs rather than priced on its own cost row.
+     * Prefers the driver class's own `static readonly RollsUpCostFromChildRuns = true` flag when
+     * loaded in `ClassFactory`, falling back to {@link VIRTUAL_COMPOSITE_DRIVER_CLASSES}.
+     */
+    public IsVirtualCompositeModelVendor(modelID: string, vendorID: string): boolean {
+        const rows = this.ModelVendorsByModelID.get(NormalizeUUID(modelID)) ?? [];
+        const match = rows.find(row => UUIDsEqual(row.VendorID, vendorID) && this.IsInferenceProvider(row))
+            ?? rows.find(row => UUIDsEqual(row.VendorID, vendorID));
+        const driverClass = match?.DriverClass;
+        if (!driverClass) {
+            return false;
+        }
+        const factory = MJGlobal.Instance.ClassFactory;
+        const reg = factory.GetRegistration(BaseDecision, driverClass)
+            ?? factory.GetRegistration(BaseReranker, driverClass);
+        const flag = (reg?.SubClass as { RollsUpCostFromChildRuns?: boolean } | undefined)?.RollsUpCostFromChildRuns;
+        if (typeof flag === 'boolean') {
+            return flag;
+        }
+        return AIEngineBase.VIRTUAL_COMPOSITE_DRIVER_CLASSES.has(driverClass);
+    }
+
+    /**
      * Gets the active cost configuration for a specific model and vendor combination.
      *
      * ## Why `usageKind` matters
@@ -1489,24 +1524,6 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
      *                    measure-blind behaviour.
      * @returns The active MJAIModelCostEntity or null if none found
      */
-    /** Driver classes that represent internal virtual/composite models whose billed cost rolls up from child prompt runs. */
-    private static readonly VIRTUAL_COMPOSITE_DRIVER_CLASSES: ReadonlySet<string> = new Set([
-        'LLMDecision',
-        'DecisionReranker',
-    ]);
-
-    /**
-     * Returns `true` when the `(modelID, vendorID)` inference binding uses an internal virtual
-     * composite driver (such as `LLMDecision` or `DecisionReranker`) whose actual cost is
-     * recorded and rolled up from child prompt runs rather than priced on its own cost row.
-     */
-    public IsVirtualCompositeModelVendor(modelID: string, vendorID: string): boolean {
-        const rows = this.ModelVendorsByModelID.get(NormalizeUUID(modelID)) ?? [];
-        const match = rows.find(row => UUIDsEqual(row.VendorID, vendorID) && this.IsInferenceProvider(row))
-            ?? rows.find(row => UUIDsEqual(row.VendorID, vendorID));
-        return Boolean(match?.DriverClass && AIEngineBase.VIRTUAL_COMPOSITE_DRIVER_CLASSES.has(match.DriverClass));
-    }
-
     public GetActiveModelCost(
         modelID: string,
         vendorID: string,

@@ -290,16 +290,6 @@ export class ErrorAnalyzer {
             return 'VendorValidationError';
         }
 
-        // Check for missing provider registration or callable/constructor TypeErrors (config/registration bug).
-        // Retrying or failing over across 300+ candidates will never fix a missing driver registration
-        // or a synchronous TypeError such as "this.nonStreamingChatCompletion is not a function".
-        if (errorString.includes('missing llm provider registration') ||
-            (!this.isTransportFailure(error) &&
-             (errorString.includes('is not a function') ||
-              errorString.includes('is not a constructor')))) {
-            return 'InvalidRequest';
-        }
-
         // Check for structural invalid request patterns (truly malformed requests)
         if (errorString.includes('malformed json') ||
             errorString.includes('invalid json') ||

@@ -1,4 +1,4 @@
-import { BaseLLM, BaseModel, BaseResult, ChatParams, ChatMessage, ChatMessageRole,
+import { AIErrorInfo, BaseLLM, BaseModel, BaseResult, ChatParams, ChatMessage, ChatMessageRole,
          ParallelChatCompletionsCallbacks, GetAIAPIKey,
          EmbedTextResult,
          EmbedTextParams,
@@ -82,6 +82,63 @@ export class EntityAIActionParams extends AIActionParams {
  *
  * @description ONLY USE ON SERVER-SIDE. For metadata only, use the AIEngineBase class which can be used anywhere.
  */
+/**
+ * Resolves a registered `BaseLLM` subclass for `driverClass` via `ClassFactory.CreateInstance`
+ * (preserving compatibility with test harnesses such as `TestLLM` that intercept `CreateInstance`)
+ * and fails fast with an actionable configuration error when the factory returns `null` or falls
+ * back to abstract `BaseLLM` (which otherwise crashes later with
+ * `this.nonStreamingChatCompletion is not a function`).
+ *
+ * - When **zero** `BaseLLM` drivers are registered process-wide (e.g. missing bootstrap), the error
+ *   carries `Fatal` / `canFailover: false` so failover stops immediately instead of walking
+ *   hundreds of candidates.
+ * - When **other** `BaseLLM` drivers are registered, the error carries `Retriable` /
+ *   `canFailover: true` with `skipVendorInFailover` and `immediateFailover` so failover skips this
+ *   unregistered driver and proceeds to the next registered provider.
+ */
+export function CreateRegisteredLLMInstance(
+    driverClass: string,
+    apiKey: string | undefined,
+    openAICompatibleConfig?: unknown
+): BaseLLM {
+    const instance = openAICompatibleConfig
+        ? MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, apiKey, openAICompatibleConfig)
+        : MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, apiKey);
+
+    if (instance && instance.constructor !== BaseLLM) {
+        return instance;
+    }
+
+    const totalRegistrations = MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseLLM).length;
+    const hint = totalRegistrations === 0
+        ? ' No BaseLLM providers are registered in this process — ensure @memberjunction/server-bootstrap (or @memberjunction/mj-class-registrations and the required provider packages) is imported before running prompts.'
+        : ` Ensure the provider package for '${driverClass}' is installed and imported.`;
+    const error: Error & { errorInfo?: AIErrorInfo } = new Error(
+        `Missing LLM provider registration for driver class '${driverClass}'.${hint}`
+    );
+    // Omit `error` self-reference on `errorInfo` to avoid circular JSON serialization in prompt-run logging.
+    error.errorInfo = totalRegistrations === 0
+        ? {
+              errorType: 'InvalidRequest',
+              severity: 'Fatal',
+              canFailover: false,
+              context: { provider: driverClass, errorName: error.name, errorConstructor: error.constructor.name },
+          }
+        : {
+              errorType: 'ModelError',
+              severity: 'Retriable',
+              canFailover: true,
+              context: {
+                  provider: driverClass,
+                  errorName: error.name,
+                  errorConstructor: error.constructor.name,
+                  skipVendorInFailover: true,
+                  immediateFailover: true,
+              },
+          };
+    throw error;
+}
+
 @RegisterForStartup({
     deferred: true,
     deferredDelay: 15000,
@@ -1111,15 +1168,7 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
             ? apiKey
             : await this.ResolveModelAPIKey(modelToUse, contextUser, modelVendor, openAICompatibleConfig?.APIKeyEnvSuffix);
 
-        const modelInstance = openAICompatibleConfig
-            ? MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, modelToUse.DriverClass, apiKeyToUse, openAICompatibleConfig)
-            : MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, modelToUse.DriverClass, apiKeyToUse);
-        if (!modelInstance || modelInstance.constructor === BaseLLM) {
-            throw new Error(
-                `Missing LLM provider registration for driver class '${modelToUse.DriverClass}'. ` +
-                `Ensure @memberjunction/server-bootstrap (or the provider package) is imported before calling GetHighestPowerLLM/ExecuteModel.`
-            );
-        }
+        const modelInstance = CreateRegisteredLLMInstance(modelToUse.DriverClass, apiKeyToUse, openAICompatibleConfig);
 
         return { modelInstance, modelToUse };
     }

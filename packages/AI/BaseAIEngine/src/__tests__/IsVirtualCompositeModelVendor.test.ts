@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { BaseDecision } from '@memberjunction/ai';
 import * as core from '@memberjunction/core';
+import { MJGlobal } from '@memberjunction/global';
 import { AIEngineBase } from '../BaseAIEngine';
 
 describe('AIEngineBase.IsVirtualCompositeModelVendor', () => {
@@ -7,19 +9,29 @@ describe('AIEngineBase.IsVirtualCompositeModelVendor', () => {
         vi.restoreAllMocks();
     });
 
-    it('identifies internal virtual composite drivers (LLMDecision, DecisionReranker) and excludes external drivers (BettyLLM, OpenAILLM)', () => {
+    it('identifies internal virtual composite drivers (via static flag or fallback set) and excludes external drivers', () => {
         const engine = AIEngineBase.Instance;
         const modelVendors = new Map([
             ['model-llm-decision', [{ VendorID: 'vendor-mj', DriverClass: 'LLMDecision', Status: 'Active', TypeID: 'type-inf' }]],
             ['model-decision-reranker', [{ VendorID: 'vendor-mj', DriverClass: 'DecisionReranker', Status: 'Active', TypeID: 'type-inf' }]],
+            ['model-custom-composite', [{ VendorID: 'vendor-mj', DriverClass: 'CustomCompositeDecision', Status: 'Active', TypeID: 'type-inf' }]],
             ['model-betty', [{ VendorID: 'vendor-mj', DriverClass: 'BettyLLM', Status: 'Active', TypeID: 'type-inf' }]],
             ['model-openai', [{ VendorID: 'vendor-openai', DriverClass: 'OpenAILLM', Status: 'Active', TypeID: 'type-inf' }]],
         ]);
         vi.spyOn(engine, 'ModelVendorsByModelID', 'get').mockReturnValue(modelVendors as never);
         vi.spyOn(engine, 'IsInferenceProvider').mockReturnValue(true);
 
+        const origGetReg = MJGlobal.Instance.ClassFactory.GetRegistration.bind(MJGlobal.Instance.ClassFactory);
+        vi.spyOn(MJGlobal.Instance.ClassFactory, 'GetRegistration').mockImplementation((base, key) => {
+            if (base === BaseDecision && key === 'CustomCompositeDecision') {
+                return { BaseClass: BaseDecision, SubClass: { RollsUpCostFromChildRuns: true }, Key: key } as never;
+            }
+            return origGetReg(base, key);
+        });
+
         expect(engine.IsVirtualCompositeModelVendor('MODEL-LLM-DECISION', 'VENDOR-MJ')).toBe(true);
         expect(engine.IsVirtualCompositeModelVendor('model-decision-reranker', 'vendor-mj')).toBe(true);
+        expect(engine.IsVirtualCompositeModelVendor('model-custom-composite', 'vendor-mj')).toBe(true);
         expect(engine.IsVirtualCompositeModelVendor('model-betty', 'vendor-mj')).toBe(false);
         expect(engine.IsVirtualCompositeModelVendor('model-openai', 'vendor-openai')).toBe(false);
         expect(engine.IsVirtualCompositeModelVendor('unknown-model', 'vendor-mj')).toBe(false);

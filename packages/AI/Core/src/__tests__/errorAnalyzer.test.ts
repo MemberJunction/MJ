@@ -477,37 +477,29 @@ describe('ErrorAnalyzer', () => {
             expect(analyzedQuota.providerErrorCode).toBe('cli_quota_exhausted');
         });
 
-        it('classifies missing LLM provider registration and non-transport TypeErrors as Fatal non-failover InvalidRequest', () => {
-            const missingReg = ErrorAnalyzer.AnalyzeError(
-                new Error("Missing LLM provider registration for driver class 'OpenAILLM'."),
-                'OpenAILLM'
+        it('preserves carried errorInfo for missing LLM provider registration errors (single-driver failover vs process-wide Fatal)', () => {
+            const processWide = Object.assign(
+                new Error("Missing LLM provider registration for driver class 'OpenAILLM'. No BaseLLM providers are registered in this process."),
+                { errorInfo: { errorType: 'InvalidRequest' as const, severity: 'Fatal' as const, canFailover: false } }
             );
-            expect(missingReg.errorType).toBe('InvalidRequest');
-            expect(missingReg.severity).toBe('Fatal');
-            expect(missingReg.canFailover).toBe(false);
+            const analyzedFatal = ErrorAnalyzer.AnalyzeError(processWide, 'OpenAILLM');
+            expect(analyzedFatal.errorType).toBe('InvalidRequest');
+            expect(analyzedFatal.severity).toBe('Fatal');
+            expect(analyzedFatal.canFailover).toBe(false);
 
-            const notAFunction = ErrorAnalyzer.AnalyzeError(
-                new TypeError('this.nonStreamingChatCompletion is not a function'),
-                'AnthropicLLM'
+            const singleDriver = Object.assign(
+                new Error("Missing LLM provider registration for driver class 'GroqLLM'."),
+                { errorInfo: { errorType: 'ModelError' as const, severity: 'Retriable' as const, canFailover: true, context: { skipVendorInFailover: true, immediateFailover: true } } }
             );
-            expect(notAFunction.errorType).toBe('InvalidRequest');
-            expect(notAFunction.severity).toBe('Fatal');
-            expect(notAFunction.canFailover).toBe(false);
+            const analyzedRetriable = ErrorAnalyzer.AnalyzeError(singleDriver, 'GroqLLM');
+            expect(analyzedRetriable.errorType).toBe('ModelError');
+            expect(analyzedRetriable.severity).toBe('Retriable');
+            expect(analyzedRetriable.canFailover).toBe(true);
+            expect(analyzedRetriable.context?.skipVendorInFailover).toBe(true);
 
-            const notAConstructor = ErrorAnalyzer.AnalyzeError(
-                new TypeError('DriverClass is not a constructor'),
-                'OpenAILLM'
-            );
-            expect(notAConstructor.errorType).toBe('InvalidRequest');
-            expect(notAConstructor.severity).toBe('Fatal');
-            expect(notAConstructor.canFailover).toBe(false);
-
-            // Transport TypeError must stay NetworkError/Retriable
-            const fetchFailed = new TypeError('fetch failed', { cause: Object.assign(new Error('socket reset'), { code: 'ECONNRESET' }) });
-            const analyzedFetch = ErrorAnalyzer.AnalyzeError(fetchFailed, 'OpenAILLM');
-            expect(analyzedFetch.errorType).toBe('NetworkError');
-            expect(analyzedFetch.severity).toBe('Retriable');
-            expect(analyzedFetch.canFailover).toBe(true);
+            // Generic driver bugs ("is not a function") stay failover-eligible so switching vendors can recover
+            const perDriverBug = ErrorAnalyzer.AnalyzeError(new TypeError('response.foo is not a function'), 'SomeVendorLLM');
+            expect(perDriverBug.canFailover).toBe(true);
         });
     });
 });

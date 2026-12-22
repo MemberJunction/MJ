@@ -740,6 +740,8 @@ export function ResolveFinishIfMode(value: unknown): FinishIfMode {
  * Section flags default to true (include) and the prompt-content limits to -1 (include all); the
  * TSDoc on each property gives its own default.
  */
+export const DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS = 10000; // 10s fallback so live Calibrated Decision / LLM Decision calls complete without mid-flight cancellation
+
 export const DEFAULT_LOOP_AGENT_PROMPT_PARAMS: Required<LoopAgentTypePromptParams> = {
     includeResponseTypeDefinition: { ...DEFAULT_RESPONSE_TYPE_INCLUSION_RULES },
     includeForEachDocs: true,
@@ -780,7 +782,7 @@ export const DEFAULT_LOOP_AGENT_PROMPT_PARAMS: Required<LoopAgentTypePromptParam
     maxSkillDecisionCandidates: CODE_FALLBACK_LIMITS.Tuning.MaxSkillDecisionCandidates,
     clientToolResultMaxChars: -1,
     decisionDiscovery: false,
-    decisionDiscoveryTimeoutMS: 10000, // 10s fallback matching DECISION_DISCOVERY_TIMEOUT_MS in decision-discovery.ts
+    decisionDiscoveryTimeoutMS: DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS,
     untrustedActionNames: [],
     trustedActionNames: [],
     actionTrustLevels: {}
