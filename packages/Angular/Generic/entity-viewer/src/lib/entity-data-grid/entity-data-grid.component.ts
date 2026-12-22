@@ -2298,6 +2298,11 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
   }
   totalRowCount: number = 0;  // case-violation-ok-legacy-back-compat: the PascalCase name is already taken in this scope
   private _loadDataPromise: Promise<void> | null = null;
+  private _paramsVersion: number = 0;
+  private _inFlightParamsVersion: number = -1;
+  private _loadSequence: number = 0;
+  private _pendingReload: boolean = false;
+  private _pendingReloadIsAutoRefresh: boolean = false;
 
   // Cleanup
   private destroy$ = new Subject<void>();
@@ -2758,6 +2763,9 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
    * and triggering data load if allowed.
    */
   private async onParamsChanged(): Promise<void> {
+    const paramsVersion = ++this._paramsVersion;
+    this._loadSequence++;
+
     if (!this._params) {
       // Params cleared - reset view entity
       this._viewEntity = null;
@@ -2804,7 +2812,11 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
           this._viewEntity = cachedView;
         } else {
           // View not in cache - use ViewInfo (which also uses engine)
-          this._viewEntity = await ViewInfo.GetViewEntity(this._params.ViewID);
+          const loadedView = await ViewInfo.GetViewEntity(this._params.ViewID);
+          if (paramsVersion !== this._paramsVersion) {
+            return;
+          }
+          this._viewEntity = loadedView;
         }
         this._entityInfo = this.getEntityInfoFromViewEntity(this._viewEntity);
         this.restoreHostGridAndAggregateInputs(previousEntityName);
@@ -2816,7 +2828,11 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
           this._viewEntity = cachedView;
         } else {
           // View not in cache - use ViewInfo (which also uses engine)
-          this._viewEntity = await ViewInfo.GetViewEntityByName(this._params.ViewName);
+          const loadedView = await ViewInfo.GetViewEntityByName(this._params.ViewName);
+          if (paramsVersion !== this._paramsVersion) {
+            return;
+          }
+          this._viewEntity = loadedView;
         }
         this._entityInfo = this.getEntityInfoFromViewEntity(this._viewEntity);
         this.restoreHostGridAndAggregateInputs(previousEntityName);
@@ -2886,6 +2902,9 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       // reflects the final AllowLoad value.
       if (this._autoRefreshOnParamsChange) {
         await Promise.resolve();
+        if (paramsVersion !== this._paramsVersion) {
+          return;
+        }
         if (this._allowLoad) {
           await this.loadData(false);
         } else if (this.effectiveAggregatesConfig?.expressions?.length) {
@@ -2896,15 +2915,20 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         }
       }
     } catch (error) {
+      if (paramsVersion !== this._paramsVersion) {
+        return;
+      }
       this.errorMessage = error instanceof Error ? error.message : 'Failed to load view';
       this.cdr.detectChanges();
     } finally {
-      // Re-enable persistence now that the new view is fully loaded
-      this._suppressPersist = false;
-      // Entity is resolved by now — self-load its actions if auto-load is enabled.
-      void this.maybeAutoLoadEntityActions();
-      void this.resolveCommunicationSupport();
-      void this.resolveExcelAddinAvailability();
+      if (paramsVersion === this._paramsVersion) {
+        // Re-enable persistence now that the new view is fully loaded
+        this._suppressPersist = false;
+        // Entity is resolved by now — self-load its actions if auto-load is enabled.
+        void this.maybeAutoLoadEntityActions();
+        void this.resolveCommunicationSupport();
+        void this.resolveExcelAddinAvailability();
+      }
     }
   }
 
@@ -4240,27 +4264,40 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       return;
     }
 
-    // If a load is already in progress, return the existing promise
-    // This prevents redundant API calls when loadData is called multiple times
+    // If a load is already in progress, deduplicate when Params has not changed;
+    // otherwise invalidate the stale in-flight query and schedule a follow-up reload.
     if (this._loadDataPromise) {
+      if (this._paramsVersion !== this._inFlightParamsVersion) {
+        this._loadSequence++;
+        this._pendingReload = true;
+        this._pendingReloadIsAutoRefresh = isAutoRefresh;
+      }
       return this._loadDataPromise;
     }
 
-    // Wrap the actual loading logic in a promise we can track
-    this._loadDataPromise = this.executeLoadData(isAutoRefresh);
+    const loadId = ++this._loadSequence;
+    this._inFlightParamsVersion = this._paramsVersion;
+    this._loadDataPromise = this.executeLoadData(isAutoRefresh, loadId);
 
     try {
       await this._loadDataPromise;
     } finally {
       this._loadDataPromise = null;
+      this._inFlightParamsVersion = -1;
+      if (this._pendingReload) {
+        const nextIsAutoRefresh = this._pendingReloadIsAutoRefresh;
+        this._pendingReload = false;
+        this._pendingReloadIsAutoRefresh = false;
+        void this.loadData(nextIsAutoRefresh);
+      }
     }
   }
 
   /**
    * Internal method that performs the actual data loading.
-   * Called by loadData() which handles promise deduplication.
+   * Called by loadData() which handles promise deduplication and stale-load tracking.
    */
-  private async executeLoadData(isAutoRefresh: boolean): Promise<void> {
+  private async executeLoadData(isAutoRefresh: boolean, loadId: number): Promise<void> {
     // Client-side mode - load all data upfront
     const beforeRefreshEvent = new BeforeDataRefreshEventArgs(this, isAutoRefresh);
     this.BeforeDataRefresh.emit(beforeRefreshEvent);
@@ -4335,6 +4372,10 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         Aggregates: aggregateExpressions
       });
 
+      if (loadId !== this._loadSequence) {
+        return;
+      }
+
       const loadTimeMs = performance.now() - startTime;
 
       if (result.Success) {
@@ -4387,6 +4428,9 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         this.AfterDataLoad.emit(afterLoadEvent);
       }
     } catch (error) {
+      if (loadId !== this._loadSequence) {
+        return;
+      }
       const loadTimeMs = performance.now() - startTime;
       this.errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
 
