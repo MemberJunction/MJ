@@ -2310,10 +2310,16 @@ shared-cache mutation, carried on every `CacheChangedEvent` as `Epoch`, and comp
 | On reconnect | What happens |
 |---|---|
 | Epoch unchanged | **The local cache is KEPT.** Nothing was invalidated anywhere while this process was away, so what it holds is still valid. |
-| Epoch unchanged, but a refused replay already flushed during this outage | **Flush again.** This process's own writes may have moved the epoch it remembers, so a match proves nothing. |
-| Epoch advanced | **Everything local is dropped** and re-warmed — this process cannot know *what* it missed. |
+| Epoch unchanged, but a refused replay already flushed during this outage | **Flush again.** Entries cached between that flush and the reconnect are not trusted. |
+| Epoch moved only by this process's own writes | **The local cache is KEPT.** |
+| Epoch advanced otherwise | **Everything local is dropped** and re-warmed — this process cannot know *what* it missed. |
 | This process mutated while disconnected | The epoch is bumped so **siblings** flush too, and this process flushes as well. |
 | The epoch cannot be read | **Flush.** If correctness cannot be established, the safe answer is the expensive one. |
+
+A process compares Redis against the epoch it is **caught up to**, not the highest one it has seen. An
+event received on a live subscription moves that point; its own write moves it only when the write is
+the very next epoch. Otherwise a write made while just the subscription was down would hide a sibling's
+change that never arrived.
 
 The first row is the reason the counter exists. A blind flush-on-every-reconnect is also correct, but
 it throws away a valid cache every time a connection blips.
