@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { ExpectNoAxeViolations } from '@memberjunction/ng-test-utils';
 import { MJWordCloudComponent } from './word-cloud.component';
 import { WordCloudItem, WordCloudItemEvent } from './word-cloud.types';
 
@@ -228,6 +229,33 @@ describe('MJWordCloudComponent (DOM)', () => {
       expect(fixture.componentInstance.ActiveCategoryFilter).toBeNull();
       expect(fixture.componentInstance.LayoutItems).toHaveLength(2);
       expect(fixture.componentInstance.ExportCsv()).toContain('Text,Weight,Category');
+    });
+
+    it('uses role="group" when interactive, role="img" when static or empty, and passes axe checks', async () => {
+      const interactive = renderWordCloud((f) => {
+        f.componentRef.setInput('Items', SAMPLE_ITEMS);
+        f.componentRef.setInput('Interactive', true);
+      });
+      const svg = interactive.nativeElement.querySelector('svg.mj-word-cloud') as SVGSVGElement;
+      expect(svg.getAttribute('role')).toBe('group');
+      expect(svg.getAttribute('aria-label')).toBeTruthy();
+      await ExpectNoAxeViolations(interactive);
+
+      const nonInteractive = renderWordCloud((f) => {
+        f.componentRef.setInput('Items', SAMPLE_ITEMS);
+        f.componentRef.setInput('Interactive', false);
+      });
+      const staticSvg = nonInteractive.nativeElement.querySelector('svg.mj-word-cloud') as SVGSVGElement;
+      expect(staticSvg.getAttribute('role')).toBe('img');
+      await ExpectNoAxeViolations(nonInteractive);
+
+      const empty = renderWordCloud((f) => {
+        f.componentRef.setInput('Items', []);
+        f.componentRef.setInput('Interactive', true);
+      });
+      const emptySvg = empty.nativeElement.querySelector('svg.mj-word-cloud') as SVGSVGElement;
+      expect(emptySvg.getAttribute('role')).toBe('img');
+      await ExpectNoAxeViolations(empty);
     });
   });
 });

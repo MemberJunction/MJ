@@ -271,7 +271,10 @@ interface SwimlaneCards<T> {
                         }
                     </div>
 
-                    <div class="column-body" role="list" [attr.aria-label]="col.Label + ' cards'">
+                    <div
+                        class="column-body"
+                        [attr.role]="colCards.length > 0 ? 'list' : null"
+                        [attr.aria-label]="colCards.length > 0 ? col.Label + ' cards' : null">
                         @for (card of colCards; track card.ID) {
                             @let cardSelected = selection && card.ID != null ? selection.Has(card.ID) : IsCardSelected(card.ID);
                             <div
@@ -280,9 +283,7 @@ interface SwimlaneCards<T> {
                                 [class.is-selected]="cardSelected"
                                 [attr.data-card-id]="card.ID"
                                 [attr.role]="'listitem'"
-                                [attr.aria-selected]="EnableSelection ? cardSelected : null"
-                                [attr.aria-grabbed]="IsDragging(card.ID)"
-                                [attr.aria-label]="card.Title + ' in ' + col.Label"
+                                [attr.aria-label]="card.Title + ' in ' + col.Label + (EnableSelection && cardSelected ? ', selected' : '')"
                                 [draggable]="!ReadOnly"
                                 tabindex="0"
                                 (dragstart)="OnDragStart($event, card, col.Key, lane?.Key)"

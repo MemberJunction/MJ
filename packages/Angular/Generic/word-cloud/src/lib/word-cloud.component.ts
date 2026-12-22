@@ -62,7 +62,7 @@ const CATEGORICAL_PALETTE: string[] = [
       <svg
         [attr.viewBox]="ViewBox"
         class="mj-word-cloud"
-        role="img"
+        [attr.role]="Interactive && LayoutItems.length > 0 ? 'group' : 'img'"
         [attr.aria-label]="AriaLabel + ' with ' + LayoutItems.length + ' terms'"
         [class.mj-word-cloud-animated]="Animate"
         preserveAspectRatio="xMidYMid meet">

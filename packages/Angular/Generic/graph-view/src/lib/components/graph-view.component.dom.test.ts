@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ChangeDetectorRef } from '@angular/core';
 import { MJCancellableEventArgs, MJEventArgs } from '@memberjunction/display-core';
-import { QueryAll, RenderComponentFixture } from '@memberjunction/ng-test-utils';
+import { ExpectNoAxeViolations, QueryAll, RenderComponentFixture } from '@memberjunction/ng-test-utils';
 import type { GraphEdge, GraphNode } from '../models/graph-models';
 import { GraphViewComponent } from './graph-view.component';
 import {
@@ -222,5 +222,76 @@ describe('GraphViewComponent pure L1A engine, events & WCAG 2.1 AA', () => {
         const json = JSON.parse(chart.view.Export('json')) as { Nodes: unknown[]; Edges: unknown[] };
         expect(json.Nodes).toHaveLength(2);
         expect(json.Edges).toHaveLength(1);
+    });
+
+    it('uses role="group" for interactive SVGs, role="img" when empty, and passes axe checks', async () => {
+        const nodes = [node('n1', 'person', 'Alice'), node('n2', 'group', 'Core')];
+        const edges = [edge('e1', 'n1', 'n2', 'MemberOf')];
+        const interactive = graph(nodes, edges);
+        const svg = interactive.fixture.nativeElement.querySelector('svg.mj-graph-svg-canvas') as SVGSVGElement;
+        expect(svg.getAttribute('role')).toBe('group');
+        expect(svg.getAttribute('aria-label')).toBeTruthy();
+        await ExpectNoAxeViolations(interactive.fixture);
+
+        const empty = graph([], []);
+        const emptySvg = empty.fixture.nativeElement.querySelector('svg.mj-graph-svg-canvas') as SVGSVGElement;
+        expect(emptySvg.getAttribute('role')).toBe('img');
+        await ExpectNoAxeViolations(empty.fixture);
+    });
+
+    it('tiers hierarchy layout by ParentID, HopDistance, and keeps real-edge stats clean', () => {
+        const parentOnly: GraphNode[] = [
+            { ID: 'root', Label: 'Root', Category: 'Domain' },
+            { ID: 'child', Label: 'Child', Category: 'Policy', ParentID: 'ROOT' },
+            { ID: 'grandchild', Label: 'Grandchild', Category: 'Metric', ParentID: 'child' },
+        ];
+        const chart = graph(parentOnly, []);
+        chart.view.SetLayoutMode('hierarchy');
+
+        expect(parentOnly[0].Y).toBeLessThan(parentOnly[1].Y!);
+        expect(parentOnly[1].Y).toBeLessThan(parentOnly[2].Y!);
+        expect(parentOnly[1].Y! - parentOnly[0].Y!).toBeGreaterThanOrEqual(140);
+        expect(parentOnly[2].Y! - parentOnly[1].Y!).toBeGreaterThanOrEqual(140);
+        // Synthetic layout-only parent edges must not distort real graph metrics.
+        expect(chart.view.ConnectedComponentCount).toBe(3);
+        expect(chart.view.HasCycles).toBe(false);
+
+        // Shortcut edge must not collapse ParentID depth.
+        const shortcut = graph(parentOnly, [edge('shortcut', 'root', 'grandchild')]);
+        shortcut.view.SetLayoutMode('hierarchy');
+        expect(parentOnly[1].Y!).toBeGreaterThan(parentOnly[0].Y!);
+        expect(parentOnly[2].Y!).toBeGreaterThan(parentOnly[1].Y!);
+
+        // Explicit HopDistance tiers nodes with no edges or ParentID.
+        const hopNodes: GraphNode[] = [
+            { ID: 'h0', Label: 'H0', Category: 'person', HopDistance: 0 },
+            { ID: 'h1', Label: 'H1', Category: 'person', HopDistance: 1 },
+            { ID: 'h2', Label: 'H2', Category: 'person', HopDistance: 2 },
+        ];
+        const hopChart = graph(hopNodes, []);
+        hopChart.view.SetLayoutMode('hierarchy');
+        expect(hopNodes[0].Y).toBeLessThan(hopNodes[1].Y!);
+        expect(hopNodes[1].Y).toBeLessThan(hopNodes[2].Y!);
+
+        // ParentID cycles terminate cleanly.
+        const cyclic: GraphNode[] = [
+            { ID: 'c1', Label: 'C1', Category: 'person', ParentID: 'c2' },
+            { ID: 'c2', Label: 'C2', Category: 'person', ParentID: 'c1' },
+        ];
+        const cyclicChart = graph(cyclic, []);
+        cyclicChart.view.SetLayoutMode('hierarchy');
+        expect(cyclic.every((n) => Number.isFinite(n.X) && Number.isFinite(n.Y))).toBe(true);
+    });
+
+    it('keeps non-overlapping minimum cell spacing in grid layout for 100 nodes', () => {
+        const nodes = Array.from({ length: 100 }, (_, i) => node(`n${i}`, 'person', `Node ${i}`));
+        const chart = graph(nodes, []);
+        chart.view.SetLayoutMode('grid');
+        const xs = Array.from(new Set(nodes.map((n) => n.X!))).sort((a, b) => a - b);
+        const ys = Array.from(new Set(nodes.map((n) => n.Y!))).sort((a, b) => a - b);
+        expect(xs.length).toBe(10);
+        expect(ys.length).toBe(10);
+        expect(xs[1] - xs[0]).toBeGreaterThanOrEqual(160);
+        expect(ys[1] - ys[0]).toBeGreaterThanOrEqual(130);
     });
 });

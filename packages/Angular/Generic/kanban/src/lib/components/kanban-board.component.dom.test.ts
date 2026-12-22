@@ -1,7 +1,7 @@
 import { Component } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { describe, it, expect } from 'vitest';
-import { renderComponentFixture, query, queryAll, capture } from '@memberjunction/ng-test-utils';
+import { renderComponentFixture, query, queryAll, capture, ExpectNoAxeViolations } from '@memberjunction/ng-test-utils';
 import { MjKanbanBoardComponent } from './kanban-board.component';
 import {
     ComputeKanbanSelection,
@@ -531,5 +531,26 @@ describe('MjKanbanBoardComponent (DOM)', () => {
         const shell = query(f, '.mj-kanban-shell') as HTMLElement;
         expect(shell.getAttribute('aria-describedby')).toBe(f.componentInstance.KeyboardHelpId);
         expect(query(f, '[aria-live="polite"]')).not.toBeNull();
+    });
+
+    it('uses valid list/listitem ARIA with selection enabled and an empty column, passing axe checks', async () => {
+        const f = render({
+            Columns: COLUMNS,
+            Cards: CARDS,
+            EnableSelection: true,
+            SelectedIDs: ['c1'],
+            EnableQuickAdd: true,
+        });
+        const bodies = queryAll(f, '.column-body');
+        expect(bodies[0].getAttribute('role')).toBe('list');
+        expect(bodies[1].getAttribute('role')).toBeNull();
+
+        const cards = queryAll(f, '.mj-kanban-card');
+        expect(cards[0].getAttribute('aria-selected')).toBeNull();
+        expect(cards[0].getAttribute('aria-grabbed')).toBeNull();
+        expect(cards[0].getAttribute('aria-label')).toContain('selected');
+        expect(cards[1].getAttribute('aria-label')).not.toContain('selected');
+
+        await ExpectNoAxeViolations(f);
     });
 });

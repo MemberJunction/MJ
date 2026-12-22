@@ -621,6 +621,7 @@ const GRAPH_VIEW_CSS = `
                             <i class="fa-solid fa-magnifying-glass" style="position: absolute; left: 8px; top: 50%; transform: translateY(-50%); font-size: 10px; color: var(--mj-text-muted);"></i>
                             <input
                                 class="mj-graph-search-input"
+                                aria-label="Search graph nodes"
                                 [(ngModel)]="SearchQuery"
                                 (ngModelChange)="SearchNodes($event)"
                                 placeholder="Search graph nodes..." />
@@ -842,7 +843,7 @@ const GRAPH_VIEW_CSS = `
             <svg
                 #svgCanvas
                 class="mj-graph-svg-canvas"
-                role="img"
+                [attr.role]="(FilteredNodes.length > 0 || VisibleEdges.length > 0) ? 'group' : 'img'"
                 [attr.aria-label]="AriaLabel || (Title + ' graph with ' + FilteredNodes.length + ' nodes and ' + VisibleEdges.length + ' edges')"
                 [class.is-panning]="IsPanning"
                 (mousedown)="OnCanvasMouseDown($event)"
@@ -1141,6 +1142,19 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
     }
 
     // ── Positioning & L0 GraphLayoutEngine + D3 Drag Physics ────────────
+    private static readonly LAYOUT_PADDING = 56; // Outer margin around laid-out nodes matching the badge/label halo clearance
+    private static readonly GRID_CELL_WIDTH = 160; // Minimum horizontal spacing per grid cell (matches pre-L0 non-overlapping layout)
+    private static readonly GRID_CELL_HEIGHT = 130; // Minimum vertical spacing per grid cell (matches pre-L0 non-overlapping layout)
+    private static readonly HIERARCHY_COL_SPACING = 140; // Minimum horizontal spacing between sibling nodes in a hierarchy tier
+    private static readonly HIERARCHY_ROW_SPACING = 140; // Minimum vertical spacing between hierarchy tiers
+    private static readonly DEFAULT_CANVAS_WIDTH = 800; // Fallback viewport width when container dimensions are unavailable (e.g. SSR/jsdom)
+    private static readonly DEFAULT_CANVAS_HEIGHT = 420; // Fallback viewport height when container dimensions are unavailable (e.g. SSR/jsdom)
+    private static readonly DEFAULT_REPULSION = 420; // Default Coulomb repulsion constant for GraphLayoutEngine force simulation
+    private static readonly DEFAULT_LINK_DISTANCE = 120; // Default ideal edge length for GraphLayoutEngine force simulation
+    private static readonly DEFAULT_GRAVITY = 0.04; // Default centering gravity keeping disconnected components inside the viewport
+    private static readonly DEFAULT_DAMPING = 0.85; // Default velocity damping factor for deterministic force convergence
+    private static readonly DEFAULT_ITERATIONS = 160; // Default deterministic settling steps for GraphLayoutEngine force layout
+
     private toLayoutInputs(): { Nodes: GraphNodeInput[]; Edges: GraphEdgeInput[] } {
         const nodes: GraphNodeInput[] = this.Nodes.map((n) => ({
             ID: n.ID,
@@ -1160,23 +1174,102 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
         return { Nodes: nodes, Edges: edges };
     }
 
+    private buildHierarchyLayoutEdges(realEdges: GraphEdgeInput[]): GraphEdgeInput[] {
+        const canonicalIdByNorm = new GraphIdMap<string>();
+        for (const n of this.Nodes) {
+            const norm = NormalizeGraphId(n.ID);
+            if (norm && !canonicalIdByNorm.Has(norm)) {
+                canonicalIdByNorm.Set(norm, n.ID);
+            }
+        }
+        const existingPairs = new Set<string>();
+        for (const e of realEdges) {
+            existingPairs.add(`${NormalizeGraphId(e.SourceID)}->${NormalizeGraphId(e.TargetID)}`);
+        }
+        const merged: GraphEdgeInput[] = [...realEdges];
+        for (const n of this.Nodes) {
+            if (!n.ParentID) continue;
+            const parentCanonicalId = canonicalIdByNorm.Get(n.ParentID);
+            const nodeCanonicalId = canonicalIdByNorm.Get(n.ID);
+            if (!parentCanonicalId || !nodeCanonicalId) continue;
+            if (GraphIdsEqual(parentCanonicalId, nodeCanonicalId)) continue;
+            const pairKey = `${NormalizeGraphId(parentCanonicalId)}->${NormalizeGraphId(nodeCanonicalId)}`;
+            if (existingPairs.has(pairKey)) continue;
+            existingPairs.add(pairKey);
+            merged.push({
+                ID: `__layout-parent__:${parentCanonicalId}->${nodeCanonicalId}`,
+                SourceID: parentCanonicalId,
+                TargetID: nodeCanonicalId,
+                Directed: true,
+            });
+        }
+        return merged;
+    }
+
+    private computeParentDepth(
+        node: GraphNode,
+        nodeById: GraphIdMap<GraphNode>,
+    ): number {
+        let depth = 0;
+        let curr: GraphNode | undefined = node;
+        const visited = new Set<string>();
+        const startNorm = NormalizeGraphId(node.ID);
+        if (startNorm) visited.add(startNorm);
+        while (curr?.ParentID) {
+            const pidNorm = NormalizeGraphId(curr.ParentID);
+            if (!pidNorm || visited.has(pidNorm)) break;
+            const parent = nodeById.Get(pidNorm);
+            if (!parent) break;
+            visited.add(pidNorm);
+            depth++;
+            curr = parent;
+        }
+        return depth;
+    }
+
     private applyDeterministicLayout(mode: GraphLayoutMode): void {
-        const width = this.getContainerWidth() || 800;
-        const height = this.getContainerHeight() || 420;
+        const width = this.getContainerWidth() || GraphViewComponent.DEFAULT_CANVAS_WIDTH;
+        const height = this.getContainerHeight() || GraphViewComponent.DEFAULT_CANVAS_HEIGHT;
+        const padding = GraphViewComponent.LAYOUT_PADDING;
         const { Nodes: nodeInputs, Edges: edgeInputs } = this.toLayoutInputs();
-        const result = GraphLayoutEngine.ComputeLayout(nodeInputs, edgeInputs, {
+
+        let layoutWidth = width;
+        let layoutHeight = height;
+        let layoutEdges = edgeInputs;
+
+        if (mode === 'grid' && this.Nodes.length > 0) {
+            const cols = Math.max(1, Math.ceil(Math.sqrt(this.Nodes.length)));
+            const rows = Math.max(1, Math.ceil(this.Nodes.length / cols));
+            const maxDiameter = this.Nodes.reduce((max, n) => Math.max(max, (n.Radius || 26) * 2), 0);
+            const cellW = Math.max(GraphViewComponent.GRID_CELL_WIDTH, maxDiameter + 40);
+            const cellH = Math.max(GraphViewComponent.GRID_CELL_HEIGHT, maxDiameter + 40);
+            layoutWidth = Math.max(width, padding * 2 + Math.max(0, cols - 1) * cellW);
+            layoutHeight = Math.max(height, padding * 2 + Math.max(0, rows - 1) * cellH);
+        } else if (mode === 'hierarchy' && this.Nodes.length > 0) {
+            layoutEdges = this.buildHierarchyLayoutEdges(edgeInputs);
+        }
+
+        const result = GraphLayoutEngine.ComputeLayout(nodeInputs, layoutEdges, {
             Mode: mode,
-            Width: width,
-            Height: height,
-            Padding: 56,
-            Repulsion: Math.abs(this.Physics.Repulsion || 420),
-            LinkDistance: this.Physics.LinkDistance || 120,
-            Gravity: this.Physics.Gravity || 0.04,
-            Damping: this.Physics.Damping || 0.85,
-            Iterations: this.Physics.MaxIterations || 160,
+            Width: layoutWidth,
+            Height: layoutHeight,
+            Padding: padding,
+            Repulsion: Math.abs(this.Physics.Repulsion || GraphViewComponent.DEFAULT_REPULSION),
+            LinkDistance: this.Physics.LinkDistance || GraphViewComponent.DEFAULT_LINK_DISTANCE,
+            Gravity: this.Physics.Gravity || GraphViewComponent.DEFAULT_GRAVITY,
+            Damping: this.Physics.Damping || GraphViewComponent.DEFAULT_DAMPING,
+            Iterations: this.Physics.MaxIterations || GraphViewComponent.DEFAULT_ITERATIONS,
         });
-        this.ConnectedComponentCount = result.ConnectedComponents.length;
-        this.HasCycles = result.HasCycles;
+
+        // Compute connected components and cycle stats from real edges only
+        // so synthetic layout-only parent edges never distort graph metrics.
+        if (layoutEdges === edgeInputs) {
+            this.ConnectedComponentCount = result.ConnectedComponents.length;
+            this.HasCycles = result.HasCycles;
+        } else {
+            this.ConnectedComponentCount = GraphLayoutEngine.FindConnectedComponents(nodeInputs, edgeInputs).length;
+            this.HasCycles = GraphLayoutEngine.DetectCycle(nodeInputs, edgeInputs);
+        }
 
         const coordMap = new GraphIdMap<{ X: number; Y: number }>();
         for (const p of result.Nodes) {
@@ -1195,6 +1288,94 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
                 node.VY = 0;
             }
         }
+
+        if (mode === 'hierarchy' && this.Nodes.length > 0) {
+            this.applyHierarchyTieringAndSpacing(width, padding, layoutEdges);
+        }
+    }
+
+    /**
+     * Ensures hierarchy mode honours explicit `HopDistance`, `ParentID` depth chains
+     * (even when shortcut edges exist), and KnowledgeHub category tiers for isolated
+     * mixed-category nodes, while enforcing minimum node spacing so `AutoFitToView`
+     * handles zoom cleanly without overlapping nodes.
+     */
+    private applyHierarchyTieringAndSpacing(
+        width: number,
+        padding: number,
+        layoutEdges: GraphEdgeInput[],
+    ): void {
+        const nodeById = new GraphIdMap<GraphNode>();
+        const connectedIds = new Set<string>();
+        for (const n of this.Nodes) {
+            const norm = NormalizeGraphId(n.ID);
+            if (norm && !nodeById.Has(norm)) nodeById.Set(norm, n);
+        }
+        for (const e of layoutEdges) {
+            connectedIds.add(NormalizeGraphId(e.SourceID));
+            connectedIds.add(NormalizeGraphId(e.TargetID));
+        }
+
+        // Preserve L0 BFS vertical ordering as the baseline for edge-driven nodes.
+        const distinctYs = Array.from(new Set(this.Nodes.map((n) => Math.round((n.Y ?? 0) * 100) / 100)))
+            .sort((a, b) => a - b);
+        const yToRank = new Map<number, number>();
+        distinctYs.forEach((y, idx) => yToRank.set(y, idx));
+
+        const hasMixedCategoryHints = this.Nodes.some(
+            (n) => n.Category === 'Domain' || n.Category === 'grounding' || n.Category === 'chunk',
+        );
+
+        const tiers = new Map<number, GraphNode[]>();
+        for (const n of this.Nodes) {
+            const normId = NormalizeGraphId(n.ID);
+            let depth: number;
+            if (typeof n.HopDistance === 'number' && Number.isFinite(n.HopDistance) && n.HopDistance >= 0) {
+                depth = Math.floor(n.HopDistance);
+            } else if (n.ParentID && nodeById.Has(n.ParentID) && !GraphIdsEqual(n.ParentID, n.ID)) {
+                depth = this.computeParentDepth(n, nodeById);
+            } else if (connectedIds.has(normId)) {
+                const roundedY = Math.round((n.Y ?? 0) * 100) / 100;
+                depth = yToRank.get(roundedY) ?? 0;
+            } else if (hasMixedCategoryHints) {
+                if (n.Category === 'Domain') {
+                    depth = 0;
+                } else if (n.Category === 'grounding' || n.Category === 'chunk') {
+                    depth = 2;
+                } else {
+                    depth = 1;
+                }
+            } else {
+                const roundedY = Math.round((n.Y ?? 0) * 100) / 100;
+                depth = yToRank.get(roundedY) ?? 0;
+            }
+            const bucket = tiers.get(depth) ?? [];
+            bucket.push(n);
+            tiers.set(depth, bucket);
+        }
+
+        const sortedDepths = Array.from(tiers.keys()).sort((a, b) => a - b);
+        const maxDiameter = this.Nodes.reduce((max, n) => Math.max(max, (n.Radius || 26) * 2), 0);
+        const colSpacing = Math.max(GraphViewComponent.HIERARCHY_COL_SPACING, maxDiameter + 36);
+        const rowSpacing = Math.max(GraphViewComponent.HIERARCHY_ROW_SPACING, maxDiameter + 48);
+
+        sortedDepths.forEach((depth, rowIdx) => {
+            const row = tiers.get(depth) ?? [];
+            row.sort((a, b) => (a.X ?? 0) - (b.X ?? 0) || a.ID.localeCompare(b.ID));
+            const minSpan = Math.max(0, row.length - 1) * colSpacing;
+            const rowWidth = Math.max(width - padding * 2, minSpan);
+            const startX = (width - rowWidth) / 2;
+            const y = padding + rowIdx * rowSpacing;
+            row.forEach((node, colIdx) => {
+                const x = row.length === 1
+                    ? width / 2
+                    : startX + (colIdx / (row.length - 1)) * rowWidth;
+                node.x = Number(x.toFixed(2));
+                node.y = Number(y.toFixed(2));
+                node.X = node.x;
+                node.Y = node.y;
+            });
+        });
     }
 
     private initializePositions(): void {
