@@ -1,6 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import * as publicApi from '../public-api';
-import { MJAccordionModule, MJDialogComponent, MJDialogService } from '../public-api';
+import {
+  MJAccordionModule,
+  MJDialogComponent,
+  MJDialogService,
+  MJLayerComponent,
+  MJLayerService,
+  ResolvePhonePresentation,
+} from '../public-api';
 
 /**
  * Entry-point smoke test: importing the public entry must succeed (catches
@@ -16,5 +23,8 @@ describe('@memberjunction/ng-ui-components', () => {
     expect(MJAccordionModule).toBeTypeOf('function');
     expect(MJDialogComponent).toBeTypeOf('function');
     expect(MJDialogService).toBeTypeOf('function');
+    expect(MJLayerComponent).toBeTypeOf('function');
+    expect(MJLayerService).toBeTypeOf('function');
+    expect(ResolvePhonePresentation).toBeTypeOf('function');
   });
 });
