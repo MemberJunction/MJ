@@ -1,16 +1,20 @@
-import { LogError, LogStatus } from '@memberjunction/core';
+import { LogError, LogStatusEx, LogWarning, SeverityType } from '@memberjunction/core';
 import type { WorkJson, WorkLogger } from '@memberjunction/work-queue-core';
 
-/** WorkLogger backed by MJ's LogStatus / LogError. */
+/** WorkLogger backed by MJ's structured logging, visible in production. */
 export class MJWorkLogger implements WorkLogger {
     constructor(private readonly prefix = '[WorkQueue]') {}
 
     public Info(message: string, data?: Record<string, WorkJson>): void {
-        LogStatus(this.format(message, data));
+        LogStatusEx({
+            message: this.format(message, data),
+            severity: SeverityType.Info,
+            includeInProduction: true,
+        });
     }
 
     public Warn(message: string, data?: Record<string, WorkJson>): void {
-        LogStatus(this.format(`WARNING: ${message}`, data));
+        LogWarning(this.format(message, data));
     }
 
     public Error(message: string, error?: Error, data?: Record<string, WorkJson>): void {

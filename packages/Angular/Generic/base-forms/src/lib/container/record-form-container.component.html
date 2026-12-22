@@ -247,6 +247,7 @@
          [class.mj-forms-layout--more]="IsChromeMoreActive">
       @if (ShowChromeRail) {
         <nav class="mj-forms-chrome-rail"
+             data-mj-tour-anchor="core.record.rail"
              [class.is-collapsed]="!IsPhoneRail && ChromeRailCollapsed"
              [class.is-resizing]="RailResizing"
              [style.width.px]="IsPhoneRail || ChromeRailCollapsed ? null : ChromeRailWidthPx"
@@ -651,6 +652,7 @@
               <button type="button"
                       class="mj-forms-section-sheet-item"
                       role="listitem"
+                      [attr.data-rail-key]="group.Key"
                       [title]="SheetRowTitle(group)"
                       [class.is-active]="ChromeActiveGroupKey === group.Key"
                       [class.is-empty]="IsSheetRowEmpty(group)"
