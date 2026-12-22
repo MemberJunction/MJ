@@ -101,3 +101,50 @@ describe('InferProcessor context document: field-level security on the record\'s
         expect(processor.RenderedFrom).toEqual({ ID: 'e1' });
     });
 });
+
+describe('InferProcessor context document: withheld record-name template columns', () => {
+    const TEMPLATE_ENTITY_ID = 'E-EntityActions';
+    /**
+     * A template entity with no field security of its own: its `RecordName` column is withheld from
+     * the run user, as a real template entity reports it for a user denied a value the template
+     * reaches. Only the effective denied set names the column.
+     */
+    function entityActions(withhold: boolean): EntityInfo {
+        const info = new EntityInfo({
+            ID: TEMPLATE_ENTITY_ID, Name: 'Entity Actions', SchemaName: '__mj', BaseTable: 'EntityAction', BaseView: 'vwEntityActions',
+            Fields: ['ID', 'Label', 'RecordName'].map((name, i) => ({
+                ID: `FT-${name}`, EntityID: TEMPLATE_ENTITY_ID, Sequence: i + 1, Name: name, Entity: 'Entity Actions', Type: 'nvarchar',
+                IsPrimaryKey: name === 'ID', IsVirtual: name === 'RecordName',
+            })),
+        });
+        if (withhold) {
+            Object.defineProperty(info, 'HasRecordNameWithheldFieldsSurface', { get: () => true, configurable: true });
+            info.GetRecordNameWithheldFields = () => new Set(['recordname']);
+        }
+        return info;
+    }
+    const spec = { Context: { EntityDocumentID: 'doc-1', Fields: ['Label', 'RecordName'] } } as DataFeatureSpec;
+    const templateRecord: RecordRef = { EntityID: TEMPLATE_ENTITY_ID, RecordID: 'ea1', Record: { ID: 'ea1', Label: 'shown', RecordName: 'Secret Action Name' } };
+    const runUser = { ID: 'run-user' } as unknown as RecordProcessorContext['ContextUser'];
+
+    async function renderedFrom(info: EntityInfo): Promise<Record<string, unknown> | null> {
+        vi.spyOn(EntityDocumentCache.Instance, 'Refresh').mockResolvedValue(undefined);
+        vi.spyOn(EntityDocumentCache.Instance, 'GetDocument').mockReturnValue({ ID: 'doc-1' } as unknown as MJEntityDocumentEntity);
+        const templateProvider = { EntityByID: (id: string) => (id === TEMPLATE_ENTITY_ID ? info : null) } as Pick<IMetadataProvider, 'EntityByID'>;
+        const ctx = { Provider: templateProvider, EntityID: TEMPLATE_ENTITY_ID, ContextUser: runUser } as unknown as RecordProcessorContext;
+        const processor = new ContextDocumentProbe('prompt-1', undefined, spec, null);
+        await processor.PromptData(templateRecord, ctx);
+        return processor.RenderedFrom;
+    }
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('renders the document without a template column withheld from the run user, even when Context.Fields names it', async () => {
+        const withheld = entityActions(true);
+        expect(withheld.FieldLevelSecurityApplies).toBe(false);
+        expect(await renderedFrom(withheld)).not.toHaveProperty('RecordName');
+        expect(await renderedFrom(entityActions(false))).toHaveProperty('RecordName', 'Secret Action Name');
+    });
+});

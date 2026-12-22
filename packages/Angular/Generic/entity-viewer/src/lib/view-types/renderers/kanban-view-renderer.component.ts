@@ -1470,7 +1470,7 @@ export class KanbanViewRendererComponent
             return this._config.subtitleField || undefined;
         }
         const user = this.currentUser;
-        const denied = user ? entity.GetDeniedReadFields(user) : new Set<string>();
+        const denied = user ? entity.GetEffectiveDeniedReadFields(user) : new Set<string>();
         const excluded = new Set([titleField.toLowerCase(), this.EffectiveGroupByField.toLowerCase()]);
         const readableStrings = entity.Fields.filter(
             (f) => f.TSType === 'string' && !excluded.has(f.Name.toLowerCase()) && this.isReadableNonGuidField(f, denied),
@@ -1493,7 +1493,7 @@ export class KanbanViewRendererComponent
             return this._config.badgeField || undefined;
         }
         const user = this.currentUser;
-        const denied = user ? entity.GetDeniedReadFields(user) : new Set<string>();
+        const denied = user ? entity.GetEffectiveDeniedReadFields(user) : new Set<string>();
         const excluded = new Set(
             [titleField, subtitleField, this.EffectiveGroupByField]
                 .filter((v): v is string => Boolean(v))
@@ -1515,7 +1515,7 @@ export class KanbanViewRendererComponent
             return this._config.dueDateField || undefined;
         }
         const user = this.currentUser;
-        const denied = user ? entity.GetDeniedReadFields(user) : new Set<string>();
+        const denied = user ? entity.GetEffectiveDeniedReadFields(user) : new Set<string>();
         const dateFields = entity.Fields.filter(
             (f) => f.TSType === 'Date' && this.isReadableNonGuidField(f, denied),
         );
@@ -1536,7 +1536,7 @@ export class KanbanViewRendererComponent
             return this._config.avatarField || undefined;
         }
         const user = this.currentUser;
-        const denied = user ? entity.GetDeniedReadFields(user) : new Set<string>();
+        const denied = user ? entity.GetEffectiveDeniedReadFields(user) : new Set<string>();
         const excluded = new Set(
             [titleField, subtitleField, this.EffectiveGroupByField]
                 .filter((v): v is string => Boolean(v))

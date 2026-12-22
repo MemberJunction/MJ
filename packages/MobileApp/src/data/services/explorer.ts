@@ -181,7 +181,7 @@ export async function LoadEntityRecords(
         ...secondary.map((f) => f.Name),
     ].filter((x): x is string => !!x)));
 
-    const flsUser = typeof entity.GetDeniedReadFields === 'function' ? currentUser : undefined;
+    const flsUser = typeof entity.GetEffectiveDeniedReadFields === 'function' ? currentUser : undefined;
     const plan = ViewerQueryPlanner.Plan({
         EntityInfo: entity,
         User: flsUser,

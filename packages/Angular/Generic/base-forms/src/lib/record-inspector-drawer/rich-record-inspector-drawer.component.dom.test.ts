@@ -37,14 +37,14 @@ const HR_ROLE_ID = 'G1111111-1111-1111-1111-111111111111';
 const STAFF_ROLE_ID = 'G2222222-2222-2222-2222-222222222222';
 const ENTITY_ID = 'E9999999-0000-0000-0000-000000000001';
 
-function makeEntity(): EntityInfo {
+function makeEntity(enableFieldLevelSecurity = true): EntityInfo {
   return new EntityInfo({
     ID: ENTITY_ID,
     Name: 'Contacts',
     DisplayName: 'Contacts',
     TrackRecordChanges: false,
     AllowUpdateAPI: true,
-    EnableFieldLevelSecurity: true,
+    EnableFieldLevelSecurity: enableFieldLevelSecurity,
     Permissions: [
       { EntityID: ENTITY_ID, RoleID: HR_ROLE_ID, CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: true },
       { EntityID: ENTITY_ID, RoleID: STAFF_ROLE_ID, CanCreate: false, CanRead: true, CanUpdate: true, CanDelete: false },
@@ -261,6 +261,44 @@ describe('RichRecordInspectorDrawerComponent (DOM)', () => {
     fixture.detectChanges();
     expect(query(fixture, '[data-embedded-tags="true"]')).not.toBeNull();
     expect(query(fixture, 'mj-slide-panel')).toBeNull();
+  });
+
+  it('leaves a record-name template column withheld from the user (D-11) out of the Summary fields, with field security off', async () => {
+    const entity = makeEntity(false);
+    Object.defineProperty(entity, 'HasRecordNameWithheldFieldsSurface', { get: () => true, configurable: true });
+    vi.spyOn(entity, 'GetRecordNameWithheldFields').mockReturnValue(new Set(['compensationband']));
+    const rec1 = { ID: 'C-1', FullName: 'Alice Ng', Email: 'alice@example.com', CompensationBand: 'L6' };
+    const provider = makeFakeProvider(entity, new Map([['C-1', makeFakeHydratedEntity(entity, rec1)]]));
+
+    const fixture = renderComponentFixture(RichRecordInspectorDrawerComponent, {
+      imports: [
+        CommonModule,
+        FormsModule,
+        MJButtonDirective,
+        RecordChangesModule,
+        RecordTagsModule,
+        SharedGenericModule,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
+      ],
+      declarations: [
+        RichRecordInspectorDrawerComponent,
+        MjFormFieldComponent,
+        MjFieldOverrideBadgeComponent,
+        MjRecordLinkDirective,
+        MjRecordCommentsComponent,
+        MjCommentCardDriverHostComponent,
+        FieldSuggestionCardComponent,
+      ],
+      providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: () => {} } }],
+      inputs: { Provider: provider, Entity: entity, Record: rec1, Records: [rec1] },
+    });
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    const names = fixture.componentInstance.SummaryFields.map((f) => f.Name);
+    expect(names).toContain('FullName');
+    expect(names).not.toContain('CompensationBand');
   });
 
   it('supports Prev/Next button stepping and j/k keyboard navigation while ignoring j/k inside inputs', async () => {

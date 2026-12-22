@@ -17,7 +17,14 @@ import {
 } from './viewing-utilities';
 import { SimpleUserViewInfo } from '@memberjunction/interactive-component-types';
 
-function createMockEntityWithFls(deniedFieldName: string = 'Salary'): {
+/**
+ * How the restricted user is denied `deniedFieldName`: by field-level security, or (D-11) as a
+ * record-name template column withheld from them on an entity with no field security of its own,
+ * which only the effective denied set (`GetEffectiveDeniedReadFields`) names.
+ */
+type DenialKind = 'field-security' | 'record-name-template';
+
+function createMockEntityWithFls(deniedFieldName: string = 'Salary', kind: DenialKind = 'field-security'): {
   entity: EntityInfo;
   restrictedUser: UserInfo;
   unrestrictedUser: UserInfo;
@@ -45,6 +52,7 @@ function createMockEntityWithFls(deniedFieldName: string = 'Salary'): {
     BaseView: 'vwDeals',
     BaseTable: 'Deal',
     SchemaName: 'crm',
+    EnableFieldLevelSecurity: kind === 'field-security',
     Fields: [
       {
         ID: 'dddddddd-0000-0000-0000-000000000001',
@@ -106,9 +114,14 @@ function createMockEntityWithFls(deniedFieldName: string = 'Salary'): {
     ],
   });
 
-  entity.GetDeniedReadFields = vi.fn((user: UserInfo) =>
-    UUIDsEqual(user.ID, restrictedUser.ID) ? new Set([deniedFieldName.toLowerCase()]) : new Set<string>(),
-  );
+  const deniedFor = (user: UserInfo) =>
+    UUIDsEqual(user.ID, restrictedUser.ID) ? new Set([deniedFieldName.toLowerCase()]) : new Set<string>();
+  if (kind === 'field-security') {
+    entity.GetDeniedReadFields = vi.fn(deniedFor);
+  } else {
+    Object.defineProperty(entity, 'HasRecordNameWithheldFieldsSurface', { get: () => true, configurable: true });
+    entity.GetRecordNameWithheldFields = vi.fn(deniedFor);
+  }
 
   return { entity, restrictedUser, unrestrictedUser };
 }
@@ -331,8 +344,9 @@ describe('viewing-utilities (@memberjunction/react-runtime)', () => {
     expect(execResult.RunViewResult.Results).toHaveLength(1);
   });
 
-  it('CreateInRealmViewingTransport enforces UserCanView, Entity CanRead, and FLS field omission on rows', async () => {
-    const { entity, restrictedUser } = createMockEntityWithFls('SecretMargin');
+  it.each<DenialKind>(['field-security', 'record-name-template'])('CreateInRealmViewingTransport enforces UserCanView, Entity CanRead, and read-denied field omission on rows (%s)', async (kind) => {
+    const { entity, restrictedUser } = createMockEntityWithFls('SecretMargin', kind);
+    expect(entity.FieldLevelSecurityApplies).toBe(kind === 'field-security');
 
     const createViewStub = (opts: {
       id: string;
@@ -428,6 +442,7 @@ describe('viewing-utilities (@memberjunction/react-runtime)', () => {
       const listed = await transport.ListViewsForEntity('Deals');
       expect(listed).toHaveLength(1);
       expect(listed[0].ID).toBe(visibleView.ID);
+      expect(listed[0].GridState?.columnSettings?.map((c) => c.Name)).toEqual(['Name']);
 
       // ExecuteView ANDs extraFilter with view.WhereClause (F3) and strips SecretMargin from rows
       const executed = await transport.ExecuteView({
@@ -442,6 +457,7 @@ describe('viewing-utilities (@memberjunction/react-runtime)', () => {
         { ID: '1', Name: 'Acme Deal', Stage: 'Qualified', Amount: 9000 },
       ]);
       expect('SecretMargin' in executed.RunViewResult.Results[0]).toBe(false);
+      expect(executed.View?.GridState?.columnSettings?.map((c) => c.Name)).toEqual(['Name']);
 
       // Executing private view fails closed without querying RunView
       const deniedExec = await transport.ExecuteView({ viewId: privateView.ID, entityName: 'Deals' });

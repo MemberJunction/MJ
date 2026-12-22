@@ -831,28 +831,31 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
     this.cdr.detectChanges();
   }
 
-  /** True when field-level security applies to `entity` (or the current user has denied read fields). */
+  /**
+   * True when field-level security or a withheld record-name template column applies to `entity`
+   * (or the current user has denied read fields).
+   */
   private entityHasFieldLevelSecurity(entity: EntityInfo | null | undefined): boolean {
     if (!entity) {
       return false;
     }
-    if (entity.FieldLevelSecurityApplies === true) {
+    if (entity.EffectiveReadFieldSecurityApplies === true) {
       return true;
     }
     return this.getDeniedReadFieldSet(entity).size > 0;
   }
 
-  /** Normalized lowercase set of read-denied field names for the active provider user. */
+  /** Normalized lowercase set of read-denied field names (withheld record-name template columns included) for the active provider user. */
   private getDeniedReadFieldSet(entity: EntityInfo | null | undefined): ReadonlySet<string> {
     if (!entity) {
       return new Set<string>();
     }
     const user = this.ProviderToUse?.CurrentUser;
-    if (!user || typeof entity.GetDeniedReadFields !== 'function') {
+    if (!user || typeof entity.GetEffectiveDeniedReadFields !== 'function') {
       return new Set<string>();
     }
     return new Set(
-      Array.from(entity.GetDeniedReadFields(user)).map((fieldName) => fieldName.trim().toLowerCase())
+      Array.from(entity.GetEffectiveDeniedReadFields(user)).map((fieldName) => fieldName.trim().toLowerCase())
     );
   }
 

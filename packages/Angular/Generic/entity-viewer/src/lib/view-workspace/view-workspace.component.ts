@@ -1082,7 +1082,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       return onScreen;
     }
     const user = this.ProviderToUse?.CurrentUser;
-    const denied = user ? entity.GetDeniedReadFields(user) : new Set<string>();
+    const denied = user ? entity.GetEffectiveDeniedReadFields(user) : new Set<string>();
     const readable = (f: EntityFieldInfo) => !denied.has(f.Name.trim().toLowerCase());
 
     const gridCols = this.CurrentGridState?.columnSettings;
@@ -2312,7 +2312,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       return onScreen.map((c) => c.name);
     }
     const user = this.ProviderToUse?.CurrentUser;
-    const denied = user ? entity.GetDeniedReadFields(user) : new Set<string>();
+    const denied = user ? entity.GetEffectiveDeniedReadFields(user) : new Set<string>();
     const readable = (f: EntityFieldInfo) => !denied.has(f.Name.trim().toLowerCase());
     let defaultFields = entity.Fields.filter((f) => ColumnLayoutCore.ShouldShowField(f) && readable(f));
     if (defaultFields.length === 0) {

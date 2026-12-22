@@ -1298,7 +1298,7 @@ export class TimelineViewRendererComponent
     if (!this._entity || !user) {
       return new Set<string>();
     }
-    return new Set(Array.from(this._entity.GetDeniedReadFields(user)).map((f) => f.trim().toLowerCase()));
+    return new Set(Array.from(this._entity.GetEffectiveDeniedReadFields(user)).map((f) => f.trim().toLowerCase()));
   }
 
   private findTitleField(): string {

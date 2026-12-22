@@ -3355,11 +3355,12 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
   }
 
   /**
-   * Field names field-level security denies the current user READ on, lowercased — empty when
-   * there is no entity or no resolved user, when the entity has field security switched off,
-   * or when nothing is denied, so callers can treat it as "nothing to filter".
+   * Field names field-level security denies the current user READ on, lowercased, together with any
+   * record-name template column withheld from them — empty when there is no entity or no resolved
+   * user, when neither field security nor a record-name template applies to the entity, or when
+   * nothing is denied, so callers can treat it as "nothing to filter".
    *
-   * Deliberately the BULK primitive: `EntityInfo.GetDeniedReadFields` documents that the
+   * Deliberately the BULK primitive: `EntityInfo.GetEffectiveDeniedReadFields` documents that the
    * per-field form costs `fields x rows` aggregations when called inside a loop, and every
    * caller here is a loop over fields or saved settings.
    */
@@ -3368,7 +3369,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     if (!entity || !user) {
       return new Set<string>();
     }
-    return entity.GetDeniedReadFields(user);
+    return entity.GetEffectiveDeniedReadFields(user);
   }
 
   /**

@@ -41,7 +41,7 @@ function reviewField(name: string, hrOnly: boolean): Record<string, unknown> {
  * The related entity "Reviews": the `hrOnly` fields are readable by HR only. `deniedForUser` is what
  * the render user is denied, standing in for `GetDeniedReadFields`.
  */
-function reviewsEntity(deniedForUser: string[], hrOnly: string[]): Record<string, unknown> {
+function reviewsEntity(deniedForUser: string[], hrOnly: string[], recordNameDerived: string[]): Record<string, unknown> {
   return {
     ID: CHILD_ENTITY_ID,
     Name: 'Reviews',
@@ -54,8 +54,9 @@ function reviewsEntity(deniedForUser: string[], hrOnly: string[]): Record<string
       { RoleID: HR_ROLE, CanRead: true, IsDeny: false },
       { RoleID: STAFF_ROLE, CanRead: true, IsDeny: false },
     ],
-    Fields: ['ID', 'EmployeeID', 'Title', 'ManagerNotes'].map((name) => reviewField(name, hrOnly.includes(name))),
+    Fields: ['ID', 'EmployeeID', 'Title', 'ManagerNotes', 'RecordName'].map((name) => reviewField(name, hrOnly.includes(name))),
     GetDeniedReadFields: () => new Set(deniedForUser.map((n) => n.toLowerCase())),
+    GetRecordNameDerivedFieldNames: () => new Set(recordNameDerived.map((n) => n.toLowerCase())),
   };
 }
 
@@ -63,6 +64,8 @@ class RestrictedRelationshipParser extends EntityDocumentTemplateParser {
   public RelatedRows: Array<Record<string, unknown>> = [];
   public DeniedForUser: string[] = [];
   public HrOnlyFields: string[] = ['ManagerNotes'];
+  /** Record-name template columns on Reviews (D-11), standing in for `GetRecordNameDerivedFieldNames`. */
+  public RecordNameDerivedFields: string[] = [];
   public ChildDocumentText = '';
 
   protected override get ProviderToUse(): IMetadataProvider {
@@ -75,7 +78,7 @@ class RestrictedRelationshipParser extends EntityDocumentTemplateParser {
           PrimaryKeys: [{ Name: 'ID' }],
           RelatedEntities: [{ RelatedEntity: 'Reviews', RelatedEntityID: CHILD_ENTITY_ID, RelatedEntityJoinField: 'EmployeeID' }],
         },
-        reviewsEntity(self.DeniedForUser, self.HrOnlyFields),
+        reviewsEntity(self.DeniedForUser, self.HrOnlyFields, self.RecordNameDerivedFields),
       ],
       GetEntityObject: async () => ({
         InnerLoad: async () => true,
@@ -152,6 +155,18 @@ describe('Relationship() keeps restricted related fields out of the document', (
 
     expect(rendered).toContain('Review Q3 For emp-1 Notes ');
     expect(rendered).not.toContain('PIP-CONFIDENTIAL');
+  });
+
+  it('drops a record-name template column for every render user, whatever the user may read', async () => {
+    const parser = new RestrictedRelationshipParser();
+    parser.RelatedRows = [{ ...REVIEW_ROW, RecordName: 'SECRET-TEMPLATE-NAME' }];
+    parser.HrOnlyFields = [];
+    parser.RecordNameDerivedFields = ['RecordName'];
+
+    const rendered = await parser.Rel({ ID: 'hr-admin' } as UserInfo, '');
+
+    expect(rendered).toContain('Q3');
+    expect(rendered).not.toContain('SECRET-TEMPLATE-NAME');
   });
 
   it('never modifies the rows the provider returned', async () => {

@@ -1531,8 +1531,8 @@ function resolveDeniedFieldSet(
   if (userOrDenied instanceof Set) {
     return new Set(Array.from(userOrDenied).map((s) => s.trim().toLowerCase()));
   }
-  if (entityInfo && typeof entityInfo.GetDeniedReadFields === 'function') {
-    return new Set(Array.from(entityInfo.GetDeniedReadFields(userOrDenied as UserInfo)).map((s) => s.trim().toLowerCase()));
+  if (entityInfo && typeof entityInfo.GetEffectiveDeniedReadFields === 'function') {
+    return new Set(Array.from(entityInfo.GetEffectiveDeniedReadFields(userOrDenied as UserInfo)).map((s) => s.trim().toLowerCase()));
   }
   return new Set<string>();
 }

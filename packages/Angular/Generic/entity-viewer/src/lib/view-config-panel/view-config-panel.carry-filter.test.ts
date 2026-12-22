@@ -24,7 +24,7 @@ function makeEntity(): EntityInfo {
     ID: 'entity-1',
     Name: 'Accounts',
     DisplayNameOrName: 'Accounts',
-    GetDeniedReadFields: () => new Set<string>(),
+    GetEffectiveDeniedReadFields: () => new Set<string>(),
     Fields: [
       { ID: 'f1', Name: 'AccountName', DisplayNameOrName: 'Account Name', Description: 'Primary legal name of the account', DefaultInView: true, DefaultColumnWidth: 200, Type: 'nvarchar', NeedsQuotes: true, EntityFieldValues: [] },
       { ID: 'f2', Name: 'Status', DisplayNameOrName: 'Status', Description: 'Lifecycle status of the account', DefaultInView: true, DefaultColumnWidth: 120, Type: 'nvarchar', NeedsQuotes: true, EntityFieldValues: [] },

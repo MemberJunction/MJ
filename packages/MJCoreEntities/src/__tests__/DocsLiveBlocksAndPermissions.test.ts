@@ -505,6 +505,52 @@ describe('DocumentLiveBlockEngine — RLS/FLS, IsServerSet Stripping, Freeze War
     vi.restoreAllMocks();
   });
 
+  it('removes a record-name template column (D-11) withheld from the viewer from SavedQuery block rows', async () => {
+    // Entity Actions has no field security of its own: only its effective denied set names RecordName.
+    const entityActions = new EntityInfo({
+      ID: 'a1a1a1a1-0000-4000-8000-000000000001',
+      Name: 'Entity Actions',
+      Fields: [
+        { ID: 'f-ea-1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+        { ID: 'f-ea-2', Name: 'Status', Type: 'nvarchar', Sequence: 2 },
+        { ID: 'f-ea-3', Name: 'RecordName', Type: 'nvarchar', IsVirtual: true, Sequence: 3 },
+      ],
+    });
+    Object.defineProperty(entityActions, 'HasRecordNameWithheldFieldsSurface', { get: () => true, configurable: true });
+    entityActions.GetRecordNameWithheldFields = () => new Set(['recordname']);
+    expect(entityActions.FieldLevelSecurityApplies).toBe(false);
+
+    bindQueryEngine([
+      {
+        ID: '77777777-7777-7777-7777-777777777777',
+        Name: 'Entity Action Names',
+        UserCanRun: vi.fn().mockReturnValue({ canRun: true, deniedEntities: [] }),
+        QueryParameters: [],
+        QueryEntities: [{ EntityID: entityActions.ID, Entity: entityActions.Name }],
+      },
+    ]);
+    const provider = {
+      Queries: [],
+      Entities: [entityActions],
+      EntityByName: (name: string) => (name.trim().toLowerCase() === 'entity actions' ? entityActions : undefined),
+      RunQuery: vi.fn().mockResolvedValue({
+        Success: true,
+        Results: [{ ID: 'ea-1', Status: 'Active', RecordName: 'Secret Action Name' }],
+        RowCount: 1,
+      }),
+    } as unknown as IMetadataProvider;
+
+    const result = await DocumentLiveBlockEngine.Instance.ExecuteBlock(
+      { BlockID: 'blk-q-rn', Kind: 'SavedQuery', Mode: 'Live', QueryID: '77777777-7777-7777-7777-777777777777' },
+      viewerUser,
+      provider,
+    );
+    expect(result.Success).toBe(true);
+    expect(result.Rows[0]).toMatchObject({ ID: 'ea-1', Status: 'Active' });
+    expect(JSON.stringify(result)).not.toContain('Secret Action Name');
+    vi.restoreAllMocks();
+  });
+
   it('refuses a SavedQuery block the viewer cannot run, from the query its provider\'s QueryEngine holds', async () => {
     bindQueryEngine([
       {

@@ -158,6 +158,7 @@ interface MockEntity {
     PrimaryKeys: Array<{ Name: string }>;
     GetUserPermisions: (u: UserInfo) => { CanRead: boolean } | null;
     GetDeniedReadFields: (u: UserInfo) => Set<string>;
+    GetEffectiveDeniedReadFields: (u: UserInfo) => Set<string>;
     UserExemptFromRowLevelSecurity: (u: UserInfo, _t: number) => boolean;
     GetEffectiveRowFilterWhereClause: (u: UserInfo, _t: number, _prefix: string) => string;
 }
@@ -171,6 +172,8 @@ function makeEntity(opts: {
     PrimaryKeyNames?: string[];
     /** Lowercased fields the given user may not read (field-level security); none by default. */
     DeniedReadFields?: (u: UserInfo) => Set<string>;
+    /** Lowercased record-name template columns (D-11) withheld from the given user; none by default. */
+    WithheldReadFields?: (u: UserInfo) => Set<string>;
 }): MockEntity {
     const keys = (opts.PrimaryKeyNames ?? ['ID']).map((Name) => ({ Name }));
     return {
@@ -179,6 +182,9 @@ function makeEntity(opts: {
         PrimaryKeys: keys,
         GetUserPermisions: () => ({ CanRead: opts.CanRead }),
         GetDeniedReadFields: (u: UserInfo) => opts.DeniedReadFields?.(u) ?? new Set<string>(),
+        // As the real EntityInfo: field-security denials together with withheld record-name template columns.
+        GetEffectiveDeniedReadFields: (u: UserInfo) =>
+            new Set([...(opts.DeniedReadFields?.(u) ?? []), ...(opts.WithheldReadFields?.(u) ?? [])]),
         UserExemptFromRowLevelSecurity: () => opts.Exempt,
         GetEffectiveRowFilterWhereClause: () => opts.RlsClause,
     };
@@ -239,6 +245,23 @@ describe('SearchEngine.filterByPermissions (safety net)', () => {
             expect(out.Title).toBe('Ada Lovelace');
             expect(JSON.stringify(out)).not.toContain('250000');
             expect(JSON.stringify(out)).not.toContain('confidential');
+        });
+
+        it('strips a record-name template column withheld from the reader from RawMetadata', async () => {
+            // Employees has no field-security denial here: only the effective denied set names RecordName.
+            mockEntityByName.mockReturnValue(makeEntity({
+                Name: 'Employees', CanRead: true, Exempt: true, RlsClause: '',
+                WithheldReadFields: (u) => (u.ID === restricted.ID ? new Set(['recordname']) : new Set<string>()),
+            }) as unknown as EntityInfo);
+            const meta = { Entity: 'Employees', RecordID: 'aaa', Name: 'Ada Lovelace', RecordName: 'Secret Template Name' };
+            const hit = vectorHit({ Snippet: '', RawMetadata: JSON.stringify(meta) });
+
+            const [out] = await engine.TestFilterByPermissions([hit], restricted);
+            expect(JSON.parse(out.RawMetadata ?? '{}')).toEqual({ Entity: 'Employees', RecordID: 'aaa', Name: 'Ada Lovelace' });
+            expect(JSON.stringify(out)).not.toContain('Secret Template Name');
+
+            const [unrestrictedOut] = await engine.TestFilterByPermissions([hit], unrestricted);
+            expect(unrestrictedOut.RawMetadata).toContain('Secret Template Name');
         });
 
         it('leaves results untouched for a reader denied nothing', async () => {

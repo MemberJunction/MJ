@@ -181,7 +181,7 @@ export class PivotAggregatorEngine {
     user?: UserInfo | null
   ): PivotTableProjection {
     const blankLabel = config.BlankLabel ?? '(Blank)';
-    const denied = entityInfo && user ? entityInfo.GetDeniedReadFields(user) : new Set<string>();
+    const denied = entityInfo && user ? entityInfo.GetEffectiveDeniedReadFields(user) : new Set<string>();
     const omittedFlsFields: string[] = [];
 
     const rowFields = this.filterPermittedFields(config.RowFields, denied, omittedFlsFields);

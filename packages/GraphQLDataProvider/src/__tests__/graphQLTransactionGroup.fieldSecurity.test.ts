@@ -44,9 +44,29 @@ function user(roleId: string): UserInfo {
     return u;
 }
 
+/**
+ * Employees with NO field security and a record-name template column (D-11) withheld from every
+ * user: only its effective denied set names `RecordName`.
+ */
+function employeesWithWithheldRecordName(): EntityInfo {
+    const field = (ID: string, Sequence: number, Name: string, extra: Record<string, unknown> = {}) => ({
+        ID, EntityID: 'e', Sequence, Name, Entity: 'Employees', Type: 'nvarchar', ...extra,
+    });
+    const info = new EntityInfo({
+        ID: 'e', Name: 'Employees', SchemaName: 'dbo', BaseTable: 'Employee', BaseView: 'vwEmployees',
+        Fields: [
+            field('f-id', 1, 'ID', { IsPrimaryKey: true, Type: 'uniqueidentifier' }),
+            field('f-name', 2, 'Name'),
+            field('f-rn', 3, 'RecordName', { IsVirtual: true }),
+        ],
+    });
+    Object.defineProperty(info, 'HasRecordNameWithheldFieldsSurface', { get: () => true, configurable: true });
+    info.GetRecordNameWithheldFields = () => new Set(['recordname']);
+    return info;
+}
+
 /** A new record as the client holds it: every field present, the salary at its default. */
-function newRecord(entityInfo: EntityInfo) {
-    const values: Record<string, unknown> = { ID: 'emp-1', Name: 'Ada', Salary: null };
+function newRecord(entityInfo: EntityInfo, values: Record<string, unknown> = { ID: 'emp-1', Name: 'Ada', Salary: null }) {
     return {
         EntityInfo: entityInfo,
         Fields: entityInfo.Fields.map(f => ({ Name: f.Name, IsPrimaryKey: f.IsPrimaryKey, ReadOnly: false, NotLoaded: false, Dirty: true })),
@@ -79,6 +99,13 @@ async function sentPayload(roleId: string, record: object = newRecord(employees(
 describe('GraphQLTransactionGroup: payloads omit the fields their user may not read', () => {
     it('REGRESSION: a restricted user\'s create does not name the denied field', async () => {
         const payload = await sentPayload(INTERN);
+        expect(payload).toEqual({ ID: 'emp-1', Name: 'Ada' });
+    });
+
+    it('a create does not name a record-name template column withheld from its user', async () => {
+        const entityInfo = employeesWithWithheldRecordName();
+        expect(entityInfo.FieldLevelSecurityApplies).toBe(false);
+        const payload = await sentPayload(INTERN, newRecord(entityInfo, { ID: 'emp-1', Name: 'Ada', RecordName: null }));
         expect(payload).toEqual({ ID: 'emp-1', Name: 'Ada' });
     });
 

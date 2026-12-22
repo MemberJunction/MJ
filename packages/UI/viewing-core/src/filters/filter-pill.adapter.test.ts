@@ -30,6 +30,7 @@ function makeEntity(deniedReadFields: string[] = []): EntityInfo {
   });
   Object.defineProperty(entity, 'Fields', { value: fields, configurable: true });
   const deniedSet = new Set(deniedReadFields.map((f) => f.toLowerCase()));
+  entity.EnableFieldLevelSecurity = true;
   entity.GetDeniedReadFields = vi.fn(() => deniedSet);
   return entity;
 }

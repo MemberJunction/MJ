@@ -189,13 +189,14 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
     }
 
     /**
-     * Returns copies of `rows` without any field `contextUser` may not read on `entityInfo`, so a
-     * template that references a denied field renders it empty.
+     * Returns copies of `rows` without any field `contextUser` may not read on `entityInfo` (a
+     * withheld record-name template column included), so a template that references a denied
+     * field renders it empty.
      */
     protected StripDeniedReadFields(entityInfo: EntityInfo, rows: EntityCommunicationRecord[], contextUser: UserInfo): EntityCommunicationRecord[] {
-        if (!entityInfo.FieldLevelSecurityApplies)
+        if (!entityInfo.EffectiveReadFieldSecurityApplies)
             return rows;
-        const denied = entityInfo.GetDeniedReadFields(contextUser);
+        const denied = entityInfo.GetEffectiveDeniedReadFields(contextUser);
         if (denied.size === 0)
             return rows;
         return rows.map(row => Object.fromEntries(Object.entries(row).filter(([key]) => !denied.has(key.trim().toLowerCase()))));
@@ -238,7 +239,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
             });
         });
 
-        const deniedRead = contextUser && entityInfo.FieldLevelSecurityApplies ? entityInfo.GetDeniedReadFields(contextUser) : new Set<string>();
+        const deniedRead = contextUser && entityInfo.EffectiveReadFieldSecurityApplies ? entityInfo.GetEffectiveDeniedReadFields(contextUser) : new Set<string>();
         const recipients: EntityCommunicationRecipient[] = [];
         for (const r of records) {
             // the address field is the record level preferred field if the entity has one, otherwise the entity level preferred field
@@ -425,7 +426,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
     ): Promise<EntityCommunicationResult> {
         const recordLevelPref = (entityInfo.PreferredCommunicationField?.length ?? 0) > 0;
         const entityLevelPrefField = [...entityMessageType.CommunicationFields].sort((a, b) => a.Priority - b.Priority)[0];
-        const deniedRead = entityInfo.FieldLevelSecurityApplies ? entityInfo.GetDeniedReadFields(contextUser) : new Set<string>();
+        const deniedRead = entityInfo.EffectiveReadFieldSecurityApplies ? entityInfo.GetEffectiveDeniedReadFields(contextUser) : new Set<string>();
         const pkFieldName = entityInfo.FirstPrimaryKey.Name; // first-pk-ok: recipient key is single-column PK
 
         const skippedUnreadable: EntityCommunicationResultItem[] = [];

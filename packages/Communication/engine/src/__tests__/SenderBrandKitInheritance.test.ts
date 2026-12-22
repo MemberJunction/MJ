@@ -499,6 +499,8 @@ describe('CommunicationSender BrandKit inheritance', () => {
         GetUserPermisions: (u: { ID: string }) => ({
           CanRead: u.ID === users.SystemUser.ID || !denyReadForCaller.has(name),
         }),
+        get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
+        get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
         GetDeniedReadFields: (u: { ID: string }) =>
           u.ID === users.CallerUser.ID && name === 'MJ: Brand Kit Versions'
             ? deniedBrandKitFields
@@ -571,7 +573,7 @@ describe('CommunicationSender BrandKit inheritance', () => {
 
   it('omits live configuration tokens when Configuration is denied', async () => {
     SeedSender(db, { ID: IDS.Sender, BrandKitID: CHILD_BRAND_KIT_ID });
-    Object.assign(CommunicationEngineBase.Instance.ProviderToUse, { EntityByName: (Name: string) => ({ Name, ID: Name, GetUserPermisions: () => ({ CanRead: true }), FieldLevelSecurityApplies: Name === 'MJ: Brand Kits', GetDeniedReadFields: () => new Set(['configuration']) }) });
+    Object.assign(CommunicationEngineBase.Instance.ProviderToUse, { EntityByName: (Name: string) => ({ Name, ID: Name, GetUserPermisions: () => ({ CanRead: true }), FieldLevelSecurityApplies: Name === 'MJ: Brand Kits', get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; }, get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; }, GetDeniedReadFields: () => new Set(['configuration']) }) });
     vi.spyOn(BrandKitEngine.Instance, 'BrandKits', 'get').mockReturnValue([{ ID: CHILD_BRAND_KIT_ID, CurrentPublishedVersionID: null, Configuration: JSON.stringify({ WebTokens: { BorderRadiusPx: 10 } }) } as never]);
     const result = await service.ResolveSenderTemplateContext(IDS.Sender, users.CallerUser);
     expect(result).not.toHaveProperty('WebTokens');
@@ -739,6 +741,8 @@ describe('CommunicationSender BrandKit inheritance', () => {
       Name: name,
       FieldLevelSecurityApplies: name in deniedByEntity,
       GetUserPermisions: () => ({ CanRead: true }),
+      get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
+      get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
       GetDeniedReadFields: (u: { ID: string }) =>
         u.ID === users.CallerUser.ID ? (deniedByEntity[name] ?? new Set<string>()) : new Set<string>(),
       UserExemptFromRowLevelSecurity: (u: { ID: string }) =>
@@ -788,7 +792,7 @@ describe('CommunicationSender BrandKit inheritance', () => {
     SeedSender(db, { ID: IDS.Sender, BrandKitID: CHILD_BRAND_KIT_ID });
     db.Seed('MJ: Brand Kits', { ID: CHILD_BRAND_KIT_ID, Name: 'Kit', CurrentPublishedVersionID: null, Configuration: JSON.stringify({ WebTokens: { BorderRadiusPx: 10 } }) });
     const denied = new Set<string>();
-    Object.assign(CommunicationEngineBase.Instance.ProviderToUse, { EntityByName: (Name: string) => ({ ID: Name, Name, GetUserPermisions: () => ({ CanRead: true }), FieldLevelSecurityApplies: Name === 'MJ: Brand Kits', GetDeniedReadFields: () => denied }) });
+    Object.assign(CommunicationEngineBase.Instance.ProviderToUse, { EntityByName: (Name: string) => ({ ID: Name, Name, GetUserPermisions: () => ({ CanRead: true }), FieldLevelSecurityApplies: Name === 'MJ: Brand Kits', get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; }, get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; }, GetDeniedReadFields: () => denied }) });
     const read = () => service.ResolveSenderTemplateContext(IDS.Sender, users.CallerUser);
     expect(await read()).toHaveProperty('WebTokens.BorderRadiusPx', 10);
     denied.add('configuration');
@@ -831,6 +835,8 @@ describe('CommunicationSender BrandKit inheritance', () => {
       Name: name,
       FieldLevelSecurityApplies: false,
       GetUserPermisions: () => ({ CanRead: true }),
+      get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies; },
+      get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
       GetDeniedReadFields: () => new Set<string>(),
       UserExemptFromRowLevelSecurity: () => name !== 'MJ: Brand Kit Versions',
     });

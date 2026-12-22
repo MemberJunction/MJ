@@ -60,6 +60,10 @@ const state: {
   sendFailReason?: string;
   /** When true, every send outcome is a DryRun. */
   dryRun?: boolean;
+  /** Lowercased Orders record-name template columns (D-11) withheld from the acting user. */
+  ordersWithheld: string[];
+  /** Lowercased Customers record-name template columns (D-11) withheld from the acting user. */
+  customersWithheld: string[];
 } = {
   eligibilityResult: { Sendable: [], Blocked: [] },
   templates: {},
@@ -67,6 +71,8 @@ const state: {
   recipientRows: [{ ID: 'cust-1', Email: 'alice@example.com', FirstName: 'Alice' }],
   relatedRows: [{ ID: 'ord-1', CustomerID: 'cust-1', Total: 99 }],
   relatedFails: false,
+  ordersWithheld: [],
+  customersWithheld: [],
 };
 
 vi.mock('@memberjunction/global', () => ({
@@ -90,6 +96,9 @@ vi.mock('@memberjunction/core', () => {
       Fields: [{ Name: 'ID' }, { Name: 'Email' }, { Name: 'FirstName' }],
       FirstPrimaryKey: { Name: 'ID', NeedsQuotes: true },
       PreferredCommunicationField: '',
+      // As the real EntityInfo: field security, or a record-name template column that can be withheld.
+      get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies || state.customersWithheld.length > 0; },
+      GetEffectiveDeniedReadFields(): Set<string> { return new Set([...this.GetDeniedReadFields(), ...state.customersWithheld]); },
       GetDeniedReadFields: () => new Set<string>(),
     },
     {
@@ -97,9 +106,12 @@ vi.mock('@memberjunction/core', () => {
       Name: 'Orders',
       EnableFieldLevelSecurity: false,
       FieldLevelSecurityApplies: false,
-      Fields: [{ Name: 'ID' }, { Name: 'CustomerID' }, { Name: 'Total' }],
+      Fields: [{ Name: 'ID' }, { Name: 'CustomerID' }, { Name: 'Total' }, { Name: 'Customer' }],
       FirstPrimaryKey: { Name: 'ID', NeedsQuotes: true },
       PreferredCommunicationField: '',
+      // As the real EntityInfo: field security, or a record-name template column that can be withheld.
+      get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies || state.ordersWithheld.length > 0; },
+      GetEffectiveDeniedReadFields(): Set<string> { return new Set([...this.GetDeniedReadFields(), ...state.ordersWithheld]); },
       GetDeniedReadFields: () => new Set<string>(),
     },
   ];
@@ -325,6 +337,8 @@ describe('TemplatedCommunicationService', () => {
     state.sendFailFor = undefined;
     state.sendFailReason = undefined;
     state.dryRun = false;
+    state.ordersWithheld = [];
+    state.relatedRows = [{ ID: 'ord-1', CustomerID: 'cust-1', Total: 99 }];
 
     service = TemplatedCommunicationService.Instance;
     service.Configure({ BatchSize: 500, EnqueueWork: undefined });
@@ -452,6 +466,27 @@ describe('TemplatedCommunicationService', () => {
     expect(sentOverride?.HTMLBody).toContain('data-mj-compliance-footer="true"');
     expect(sentOverride?.HTMLBody).toContain('https://example.com/unsub/1');
     expect(sentOverride?.Body).toContain('123 Main St');
+  });
+
+  it('strips a record-name template column withheld from the acting user from related rows before rendering', async () => {
+    // Orders' FK name column `Customer` reads a template on Customers (D-11). Orders has no field
+    // security of its own, so only the effective denied set names the column.
+    state.relatedRows = [{ ID: 'ord-1', CustomerID: 'cust-1', Total: 99, Customer: 'SECRET-CUSTOMER-NAME' }];
+    state.ordersWithheld = ['customer'];
+
+    const result = await service.RenderAndSend(
+      {
+        Envelope: { MessageClass: 'Marketing', ChannelID: 'chan-email' },
+        EntityID: 'ent-customers',
+        Recipients: [{ Principal: { EntityID: 'ent-customers', RecordID: 'cust-1', RecordData: { FirstName: 'Alice' } } }],
+        Templates: { BodyTemplateID: 'tpl-body' },
+        RenderMode: 'Inline',
+      },
+      MOCK_USER,
+    );
+
+    expect(result.Success).toBe(true);
+    expect(capturedRenderContexts[0]['orders']).toEqual([{ ID: 'ord-1', CustomerID: 'cust-1', Total: 99 }]);
   });
 
   it('REGRESSION: renders and sends in process when no work queue is configured', async () => {
@@ -814,6 +849,7 @@ describe('EntityCommunicationsEngine — Compliance Pipeline Routing', () => {
     state.sendFailFor = undefined;
     state.sendFailReason = undefined;
     state.dryRun = false;
+    state.customersWithheld = [];
 
     TemplatedCommunicationService.Instance.Configure({ BatchSize: 500, EnqueueWork: undefined });
     state.templates = {
@@ -882,6 +918,28 @@ describe('EntityCommunicationsEngine — Compliance Pipeline Routing', () => {
     expect(envelope.PreferenceID).toBeUndefined();
     expect(envelope.MessageClass).toBe('Operational');
     expect(capturedSendCalls[0].Recipients[0].PayloadOverride?.HTMLBody).toContain('data-mj-compliance-footer="true"');
+  });
+
+  it('skips a recipient whose address field is withheld from the sender as a record-name template column', async () => {
+    // The address field is withheld through the effective denied set only (D-11): Customers has
+    // no field security of its own.
+    state.customersWithheld = ['email'];
+    const engine = new EntityCommunicationsEngine();
+    const result = await engine.RunEntityCommunication({
+      EntityID: 'ent-customers',
+      RunViewParams: { ViewID: 'view-1' },
+      ProviderName: 'SendGrid',
+      ProviderMessageTypeName: 'Email',
+      Message: { BodyTemplate: state.templates['tpl-body'], HTMLBodyTemplate: null, SubjectTemplate: null, ContextData: {} },
+      PreviewOnly: false,
+      IncludeProcessedMessages: true,
+      UseCompliancePipeline: true,
+      ContextUser: MOCK_USER,
+    } as unknown as EntityCommunicationParams);
+
+    expect(result.Success).toBe(false);
+    expect(result.ErrorMessage).toContain('the sender cannot read the address field');
+    expect(capturedSendCalls).toHaveLength(0);
   });
 
   it('forwards literal Subject/Body/HTMLBody and DryRun for non-templated RunEntityCommunication calls', async () => {

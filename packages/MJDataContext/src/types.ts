@@ -334,7 +334,8 @@ export class DataContextItem {
      * True when the rows saved in the item record's `DataJSON` may be handed to `user` in place of
      * re-running the item. Saved rows were captured under the permissions of whoever saved them, not
      * of the reader, so they are served only when the reader's own run could not be narrower: the item
-     * reads one entity, neither it nor an IS-A ancestor has field-level security, and the reader may read it with no
+     * reads one entity, neither it nor an IS-A ancestor has field-level security, no record-name template
+     * column on it can be withheld from a reader, and the reader may read it with no
      * row-level filter. Query and SQL items can read any number of entities, so their saved rows are
      * never served. When this returns false the item stays unloaded, and `LoadData` re-runs it for
      * the reader.
@@ -344,7 +345,7 @@ export class DataContextItem {
         if (this.Type === 'query' || this.Type === 'sql') {
             return false;
         }
-        if (!user || !this.Entity || this.Entity.FieldLevelSecurityApplies) {
+        if (!user || !this.Entity || this.Entity.EffectiveReadFieldSecurityApplies) {
             return false;
         }
         if (!this.Entity.GetUserPermisions(user)?.CanRead) {

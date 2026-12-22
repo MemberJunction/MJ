@@ -28,7 +28,9 @@ function makeEntityInfo(deniedFields: string[] = []): EntityInfo {
         Name: 'Contacts',
         DisplayNameOrName: 'Contacts',
         FieldLevelSecurityApplies: deniedSet.size > 0,
+        EffectiveReadFieldSecurityApplies: deniedSet.size > 0,
         GetDeniedReadFields: vi.fn().mockReturnValue(deniedSet),
+        GetEffectiveDeniedReadFields: vi.fn().mockReturnValue(deniedSet),
         IsFieldReadableByUser: vi.fn((fieldName: string) => !deniedSet.has(fieldName.toLowerCase())),
         Fields: [
             { Name: 'ID', IsPrimaryKey: true, DisplayNameOrName: 'ID' },

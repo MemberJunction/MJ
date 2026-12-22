@@ -1072,7 +1072,18 @@ describe('GetStepFunnelCounts — O(1) grouped counts, governed like a RunView r
 
         world.Permissions.DeniedReadFields = ['status'];
         await expect(WorkflowEnrollmentService.Instance.GetStepFunnelCounts(AGENT_ID, sqlProvider([], {}), TEST_USER)).rejects.toThrow(/cannot read .*Status/);
-        expect(ResolveFunnelFieldAccess({ GetDeniedReadFields: () => new Set(['currentstepid']) }, TEST_USER)).toEqual({ StepID: false, StepName: true });
+        expect(ResolveFunnelFieldAccess({ GetEffectiveDeniedReadFields: () => new Set(['currentstepid']) }, TEST_USER)).toEqual({ StepID: false, StepName: true });
+    });
+
+    it('H9: a withheld record-name template column (D-11) is not grouped on, as a field-security denial is not', () => {
+        // CurrentStepName is the FK name column of CurrentStepID; when the step entity has a record-name
+        // template the reader may not see, it is withheld. The entity has no field security of its own,
+        // so only the effective denied set names it.
+        const entity = new EntityInfo({ ID: randomUUID(), Name: 'MJ: Workflow Enrollments', SchemaName: '__mj', BaseView: 'vwWorkflowEnrollments' });
+        Object.defineProperty(entity, 'HasRecordNameWithheldFieldsSurface', { get: () => true, configurable: true });
+        entity.GetRecordNameWithheldFields = () => new Set(['currentstepname']);
+        expect(entity.FieldLevelSecurityApplies).toBe(false);
+        expect(ResolveFunnelFieldAccess(entity, TEST_USER)).toEqual({ StepID: true, StepName: false });
     });
 
     it('N3: step ID hidden by FLS, step name readable — steps A and B stay in SEPARATE buckets (review repro)', async () => {

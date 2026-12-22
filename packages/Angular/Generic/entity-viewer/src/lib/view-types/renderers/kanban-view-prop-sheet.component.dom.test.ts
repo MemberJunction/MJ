@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { EntityInfo } from '@memberjunction/core';
+import { describe, expect, it, vi } from 'vitest';
+import { EntityInfo, UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import { capture, query, renderComponentFixture } from '@memberjunction/ng-test-utils';
 import { EntityViewerModule } from '../../../module';
 import { KanbanViewConfig, KanbanViewPropSheetComponent } from './kanban-view-prop-sheet.component';
@@ -114,4 +114,32 @@ describe('KanbanViewPropSheetComponent (DOM)', () => {
         const dateVals = fixture.componentInstance.DateFieldOptions.map((o) => o.Value);
         expect(dateVals).toContain('DueDate');
     });
+
+    it.each<'field-security' | 'record-name-template'>(['field-security', 'record-name-template'])(
+        'leaves a %s-withheld column out of the card display fields',
+        (kind) => {
+            const entity = makeKanbanEntity();
+            if (kind === 'field-security') {
+                entity.EnableFieldLevelSecurity = true;
+                vi.spyOn(entity, 'GetDeniedReadFields').mockReturnValue(new Set(['ownername']));
+            } else {
+                Object.defineProperty(entity, 'HasRecordNameWithheldFieldsSurface', { get: () => true, configurable: true });
+                vi.spyOn(entity, 'GetRecordNameWithheldFields').mockReturnValue(new Set(['ownername']));
+            }
+            const user = new UserInfo(undefined, { ID: 'user-knb-1', Name: 'Board Reader' });
+            const provider: Partial<IMetadataProvider> = { CurrentUser: user };
+            const fixture = renderComponentFixture(KanbanViewPropSheetComponent, {
+                imports: [EntityViewerModule],
+                setup: (c) => {
+                    c.Provider = provider as IMetadataProvider;
+                    c.entity = entity;
+                    c.config = { groupByField: 'Status' };
+                },
+            });
+
+            const displayNames = fixture.componentInstance.DisplayFields.map((f) => f.Name);
+            expect(displayNames).toContain('Title');
+            expect(displayNames).not.toContain('OwnerName');
+        },
+    );
 });

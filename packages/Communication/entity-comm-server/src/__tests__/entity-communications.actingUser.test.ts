@@ -19,14 +19,26 @@ const captured: { runViews: CapturedRunView[]; sendUser: { ID: string } | undefi
 const CUSTOMERS: Row[] = [{ ID: 'c1', Email: 'c1@example.com', Salary: '250000' }];
 const ORDERS: Row[] = [{ ID: 'o1', CustomerID: 'c1', Discount: '40%' }];
 const DENIED_FOR_SENDER: Record<string, string[]> = { Customers: ['salary'], Orders: ['discount'] };
-const state = { narrowAtSource: true };
+/**
+ * Record-name template columns (D-11): Customers' own `RecordName` and Orders' FK name column
+ * `Customer`, withheld from the sender when `state.templateColumns` is on. Neither entity then has
+ * field security of its own, so only the effective denied set names them.
+ */
+const TEMPLATE_COLUMNS: Record<string, Row> = { Customers: { RecordName: 'SECRET-CUSTOMER-NAME' }, Orders: { Customer: 'SECRET-CUSTOMER-NAME' } };
+const state = { narrowAtSource: true, templateColumns: false };
 
 function denied(entityName: string, user: { ID: string } | undefined): Set<string> {
+    if (state.templateColumns) return new Set<string>();
     return new Set(user?.ID === SENDER.ID ? DENIED_FOR_SENDER[entityName] ?? [] : []);
 }
 
+function withheld(entityName: string, user: { ID: string } | undefined): Set<string> {
+    if (!state.templateColumns || user?.ID !== SENDER.ID) return new Set<string>();
+    return new Set(Object.keys(TEMPLATE_COLUMNS[entityName] ?? {}).map(k => k.toLowerCase()));
+}
+
 function narrow(rows: Row[], entityName: string, user: { ID: string } | undefined): Row[] {
-    if (!state.narrowAtSource) return rows.map(r => ({ ...r }));
+    if (!state.narrowAtSource) return rows.map(r => ({ ...r, ...(state.templateColumns ? TEMPLATE_COLUMNS[entityName] : {}) }));
     const d = denied(entityName, user);
     return rows.map(r => Object.fromEntries(Object.entries(r).filter(([k]) => !d.has(k.toLowerCase()))));
 }
@@ -36,10 +48,13 @@ function fakeEntity(name: string, fieldNames: string[]) {
         ID: name === 'Customers' ? 'customers-id' : 'orders-id',
         Name: name,
         EnableFieldLevelSecurity: true,
-        FieldLevelSecurityApplies: true,
+        get FieldLevelSecurityApplies() { return !state.templateColumns; },
         Fields: fieldNames.map(n => ({ Name: n })),
         FirstPrimaryKey: { Name: 'ID', NeedsQuotes: true },
         PreferredCommunicationField: '',
+        // As the real EntityInfo: field security, or a record-name template column that can be withheld.
+        get EffectiveReadFieldSecurityApplies() { return this.FieldLevelSecurityApplies || state.templateColumns; },
+        GetEffectiveDeniedReadFields: (user: { ID: string }) => new Set([...denied(name, user), ...withheld(name, user)]),
         GetDeniedReadFields: (user: { ID: string }) => denied(name, user),
     };
 }
@@ -135,6 +150,7 @@ describe('EntityCommunicationsEngine — runs as the acting user', () => {
         captured.runViewProviders = [];
         captured.metadataBuilt = 0;
         state.narrowAtSource = true;
+        state.templateColumns = false;
     });
 
     it('fetches recipient and related rows as the passed user, not the engine context user', async () => {
@@ -166,6 +182,16 @@ describe('EntityCommunicationsEngine — runs as the acting user', () => {
         const serialized = JSON.stringify(result.Results);
         expect(serialized).not.toContain('250000');
         expect(serialized).not.toContain('40%');
+    });
+
+    it('strips record-name template columns withheld from the sender from recipient and related rows', async () => {
+        state.narrowAtSource = false;
+        state.templateColumns = true;
+        const result = await new EntityCommunicationsEngine().RunEntityCommunication(params(SENDER));
+        expect(result.Success).toBe(true);
+        const serialized = JSON.stringify(result.Results);
+        expect(serialized).toContain('c1@example.com');
+        expect(serialized).not.toContain('SECRET-CUSTOMER-NAME');
     });
 
     it("REGRESSION: reads and looks up metadata through the request's provider when one is passed", async () => {
