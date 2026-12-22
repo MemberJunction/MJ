@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { LogError, LogStatus } from '@memberjunction/core';
 import { BaseSingleton } from '@memberjunction/global';
 import { SubstrateSandboxOptions } from '../types.js';
+import { CompileHierarchicalEgressRules } from '../egress/CompileHierarchicalEgressRules.js';
 import {
     CompileSubstrateEgressRules,
     HttpSubstrateControlClient,
@@ -1359,13 +1360,21 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                 actorUid = createdUid;
                 actorVersion = createdVersion;
 
-                const rules = CompileSubstrateEgressRules({
-                    networkPolicy: config.NetworkPolicy ?? 'mcp-only',
-                    llmVendorHosts: merged.llmVendorHosts,
-                    mcpServerHost: merged.mcpServerHost,
-                    allowedHosts: [...(merged.allowedHosts ?? []), ...(config.AllowedHosts ?? [])],
-                    credentialInjectionRules: config.CredentialInjectionRules,
-                });
+                const rules = config.EgressGovernance
+                    ? CompileHierarchicalEgressRules({
+                          Policy: config.EgressGovernance,
+                          LlmVendorHosts: merged.llmVendorHosts,
+                          McpServerHost: merged.mcpServerHost,
+                          AdditionalAllowedHosts: [...(merged.allowedHosts ?? []), ...(config.AllowedHosts ?? [])],
+                          CredentialInjectionRules: config.CredentialInjectionRules,
+                      }).SubstrateRules
+                    : CompileSubstrateEgressRules({
+                          networkPolicy: config.NetworkPolicy ?? 'mcp-only',
+                          llmVendorHosts: merged.llmVendorHosts,
+                          mcpServerHost: merged.mcpServerHost,
+                          allowedHosts: [...(merged.allowedHosts ?? []), ...(config.AllowedHosts ?? [])],
+                          credentialInjectionRules: config.CredentialInjectionRules,
+                      });
                 await client.CreateActorEgressPolicy(atespace, actorName, rules);
                 coldStartMs = Date.now() - startMs;
             } else {
@@ -1393,13 +1402,21 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
                     actorUid = createdUid;
                     actorVersion = createdVersion;
 
-                    const rules = CompileSubstrateEgressRules({
-                        networkPolicy: config.NetworkPolicy ?? 'mcp-only',
-                        llmVendorHosts: merged.llmVendorHosts,
-                        mcpServerHost: merged.mcpServerHost,
-                        allowedHosts: [...(merged.allowedHosts ?? []), ...(config.AllowedHosts ?? [])],
-                        credentialInjectionRules: config.CredentialInjectionRules,
-                    });
+                    const rules = config.EgressGovernance
+                        ? CompileHierarchicalEgressRules({
+                              Policy: config.EgressGovernance,
+                              LlmVendorHosts: merged.llmVendorHosts,
+                              McpServerHost: merged.mcpServerHost,
+                              AdditionalAllowedHosts: [...(merged.allowedHosts ?? []), ...(config.AllowedHosts ?? [])],
+                              CredentialInjectionRules: config.CredentialInjectionRules,
+                          }).SubstrateRules
+                        : CompileSubstrateEgressRules({
+                              networkPolicy: config.NetworkPolicy ?? 'mcp-only',
+                              llmVendorHosts: merged.llmVendorHosts,
+                              mcpServerHost: merged.mcpServerHost,
+                              allowedHosts: [...(merged.allowedHosts ?? []), ...(config.AllowedHosts ?? [])],
+                              credentialInjectionRules: config.CredentialInjectionRules,
+                          });
                     await client.CreateActorEgressPolicy(atespace, actorName, rules);
                     coldStartMs = Date.now() - startMs;
                 } else {

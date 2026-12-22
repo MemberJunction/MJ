@@ -942,7 +942,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (170 classes)
+// @memberjunction/ng-dashboards (171 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -958,6 +958,7 @@ import {
     AdminAuthorizationsResourceComponent,
     AdminDataSchemaComponent,
     AdminDevToolsResourceComponent,
+    AdminEgressGovernanceResourceComponent,
     AdminIdentityAccessComponent,
     AdminLimitsResourceComponent,
     AdminMemberAdoptionWidgetComponent,
@@ -2010,6 +2011,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AdminAuthorizationsResourceComponent,
     AdminDataSchemaComponent,
     AdminDevToolsResourceComponent,
+    AdminEgressGovernanceResourceComponent,
     AdminIdentityAccessComponent,
     AdminLimitsResourceComponent,
     AdminMemberAdoptionWidgetComponent,
@@ -2156,11 +2158,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     VideoStudioArchetypesResourceComponent,
     VideoStudioBrandKitsResourceComponent,
     VideoStudioProductionsResourceComponent,
-    VisitorsResourceComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    VisitorsResourceComponent,
     VisualizeResourceComponent,
     WebStudioBrandKitsWidgetComponent,
     WebStudioPagesWidgetComponent,
@@ -2198,7 +2200,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1021;
+export const CLASS_REGISTRATIONS_COUNT = 1022;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
