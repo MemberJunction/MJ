@@ -68,6 +68,10 @@ import {
 import { ApplyPredictiveScoreToVariant } from './PredictiveStudioHook';
 import { PlanDropWeights, PlanRestoreWeights } from './WeightAllocation';
 import {
+  AssertCanComputeSplitTestSnapshots,
+  AssertCanCreateSplitTestConfiguration,
+} from './aiCanaryGuards';
+import {
   ComputeGoalStatistics,
   ComputeGoalStatisticsDetailed,
   type ComputeGoalStatisticsOptions,
@@ -454,6 +458,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     options: SplitTestExecutionOptions,
   ): Promise<CreateAndPartitionResult> {
     this.validateCreateInput(input);
+    AssertCanCreateSplitTestConfiguration(input, options.ContextUser);
     const md = this.resolveProvider(options);
     const now = options.Now ?? new Date();
     const requestedStatus: MJSplitTestEntity['Status'] = input.Status ?? 'Running';
@@ -732,7 +737,9 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     const now = options.Now ?? new Date();
 
     const splitTest = await this.loadSplitTest(rv, input.SplitTestID, input.Slug, options);
+    const config = this.parseSplitTestConfig(splitTest);
     const batch = await this.loadSnapshotBatchInputs(rv, splitTest.ID, options);
+    AssertCanComputeSplitTestSnapshots(config, batch.Goals, input.ManualGoalMetrics, options.ContextUser, batch.Variants);
     const comms = batch.Goals.some((g) => g.GoalKind === 'Comms Activity')
       ? await this.loadHumanCommsActivities(md, rv, splitTest, batch.Variants, batch.Goals, batch.Assignments, now, options)
       : { activities: [], logsById: new UUIDMap<CommsLogProjection>(), excludedMachineCount: 0 };
@@ -751,7 +758,6 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       options,
     );
 
-    const config = this.parseSplitTestConfig(splitTest);
     const isRunning = splitTest.Status === 'Running';
     const guardrailOutcome = await this.applyRunningGuardrailKillSwitch(
       rv,
