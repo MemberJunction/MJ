@@ -3185,7 +3185,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // screens block. Auto-generated clauses (FilterState / SmartFilter / nested
                 // {%UserView%} templates) are written against entity base views, which the screens
                 // permit when the running user reads each of those entities unscoped.
-                this.ScreenStoredViewWhereClause(viewEntity, renderedWhere, user);
+                this.ScreenStoredViewWhereClause(viewEntity, renderedWhere, user, entityInfo);
                 // Field-level security covers CustomWhereClause views too: their clause is
                 // admin-written, but it still runs as the acting user and could read a column
                 // that user is denied.
@@ -3349,7 +3349,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 this.AssertClauseFragmentIsSingleStatement(orderBy, 'OrderBy');
                 this.AssertSortRespectsFieldSecurityForEntity(entityInfo, [orderBy], user);
                 // No caller OrderBy means the sort came from the saved view's stored sort state.
-                if (!params.OrderBy && viewEntity) this.ScreenStoredViewOrderBy(orderBy, user);
+                if (!params.OrderBy && viewEntity) this.ScreenStoredViewOrderBy(orderBy, user, entityInfo);
             }
 
             // View run logging (SQL Server-specific, others return null)
@@ -4239,13 +4239,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * SECURITY — the full client-clause screen ({@link ClientClauseScreen.AssertClauseUsesEntityBaseViews})
      * against this provider's entities and dialect, with `contextUser` as the acting user. With
      * `entityInfo`, the clause is screened in the form this provider runs a client clause for that
-     * entity ({@link TransformExternalSQLClause}). Server code that hands client SQL text to RunView
-     * outside the API entry points calls this: ad-hoc list sources (`ListOperations`) and the
-     * saved-view save gate (`MJUserViewEntityServer`).
+     * entity ({@link TransformExternalSQLClause}) and checked against that entity's restricted
+     * columns ({@link ClientClauseScreen.AssertNoRestrictedColumns}). Server code that hands client
+     * SQL text to RunView outside the API entry points calls this: ad-hoc list sources
+     * (`ListOperations`) and the saved-view save gate (`MJUserViewEntityServer`).
      */
     public ScreenClientClause(clause: string | null | undefined, label: string, contextUser?: UserInfo, entityInfo?: EntityInfo): void {
         const text = clause && entityInfo ? this.TransformExternalSQLClause(clause, entityInfo) : clause;
-        ClientClauseScreen.AssertClauseUsesEntityBaseViews(text, label, this.Entities, this.Dialect, contextUser);
+        ClientClauseScreen.AssertClauseUsesEntityBaseViews(text, label, this.Entities, this.Dialect, contextUser, { TargetEntity: entityInfo });
     }
 
     /**
@@ -4289,18 +4290,18 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * request body, is not trusted. The exemption tests `instanceof BaseEntity`, so a second copy of
      * `@memberjunction/core` in the process makes loaded custom views fail closed, not open.
      */
-    protected ScreenStoredViewWhereClause(viewEntity: MJUserViewEntityExtended, renderedWhere: string, user: UserInfo): void {
+    protected ScreenStoredViewWhereClause(viewEntity: MJUserViewEntityExtended, renderedWhere: string, user: UserInfo, entityInfo: EntityInfo): void {
         if (viewEntity instanceof BaseEntity && !!viewEntity.CustomWhereClause) return; // truthy — the DB may hand back true or 1
         this.AssertClauseFragmentIsSingleStatement(renderedWhere, 'view WhereClause');
-        this.ScreenClientClause(renderedWhere, 'view WhereClause', user);
+        ClientClauseScreen.AssertClauseUsesEntityBaseViews(renderedWhere, 'view WhereClause', this.Entities, this.Dialect, user, { TargetEntity: entityInfo });
     }
 
     /**
      * SECURITY — screens the ORDER BY a saved view builds from its stored SortState / GridState with
      * the full client-clause screen. Any user who can save a view can write those.
      */
-    protected ScreenStoredViewOrderBy(orderBy: string, user: UserInfo): void {
-        this.ScreenClientClause(orderBy, 'OrderBy', user);
+    protected ScreenStoredViewOrderBy(orderBy: string, user: UserInfo, entityInfo: EntityInfo): void {
+        ClientClauseScreen.AssertClauseUsesEntityBaseViews(orderBy, 'OrderBy', this.Entities, this.Dialect, user, { TargetEntity: entityInfo });
     }
 
     /**************************************************************************/
@@ -7685,9 +7686,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     /**
      * A primary key value as a SQL literal: quoted with embedded quotes escaped, or a plain number
      * for a key that takes no quotes. These statements are built as text, and a key value can come
-     * from the client, so an unquoted value that isn't a number throws.
+     * from the client, so an unquoted value that isn't a number throws, and a value for a UUID key
+     * that isn't a well-formed UUID throws.
      */
     protected RenderPrimaryKeyLiteral(field: EntityFieldInfo | undefined, value: unknown, entityName: string): string {
+        if (field?.IsUniqueIdentifier) {
+            return `'${this.ValidatedUUIDKeyValue(value, field.Name, entityName)}'`;
+        }
         if (field?.NeedsQuotes) {
             return `'${String(value).replace(/'/g, "''")}'`;
         }
@@ -7696,6 +7701,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             throw new Error(`Invalid non-numeric value provided for numeric key field ${field?.Name} on entity ${entityName}`);
         }
         return raw;
+    }
+
+    /**
+     * The UUID text of a UUID key value, trimmed and without surrounding braces. Throws when the
+     * value is not a well-formed UUID, so no SQL is built from it.
+     */
+    protected ValidatedUUIDKeyValue(value: unknown, fieldName: string, entityName: string): string {
+        const text = typeof value === 'string' ? value.trim() : '';
+        const unbraced = text.startsWith('{') && text.endsWith('}') ? text.slice(1, -1) : text;
+        if (!IsValidUUID(unbraced) || unbraced !== unbraced.trim()) {
+            throw new Error(`Invalid UUID value provided for key field ${fieldName} on entity ${entityName}`);
+        }
+        return unbraced;
     }
 
     /**

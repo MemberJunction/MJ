@@ -387,6 +387,7 @@ export class EntityOperations {
                 this.provider.Entities,
                 ClientClauseScreen.DialectFor(this.provider),
                 contextUser,
+                entity,
             );
             const rv = new RunView();
             // Plain rows, never entity objects: what goes on the wire is the row, projected below.
