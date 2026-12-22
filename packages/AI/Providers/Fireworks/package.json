@@ -23,6 +23,7 @@
   },
   "dependencies": {
     "@memberjunction/ai": "6.2.7",
+    "@memberjunction/ai-openai": "6.2.7",
     "@memberjunction/global": "6.2.7",
     "openai": "6.18.0"
   },
