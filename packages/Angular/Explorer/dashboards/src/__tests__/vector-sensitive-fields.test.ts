@@ -400,9 +400,12 @@ describe('calibration against MJ core entity field names', () => {
         //
         // Raised to 92 for `MJ: Messaging Apps.RoutingMode` (matches `routing`); not a secret,
         // counted here rather than exempted.
+        //
+        // Raised to 94 for `MJ: Split Test Run Observations.ConfigurationHash` and
+        // `MJ: Split Test Run Scores.ScorerHash` (both matching `hash`).
         const refused = FIELDS.filter((f) => IsSensitiveFieldName(f));
         expect(refused.length).toBeGreaterThanOrEqual(30);
-        expect(refused.length).toBeLessThanOrEqual(92);
+        expect(refused.length).toBeLessThanOrEqual(94);
         // And as a rate, so the bracket keeps its meaning if the fixture doubles in size.
         // 40/2111 is 1.9%; 3% leaves room for real additions and none for a broad one.
         expect(refused.length / FIELDS.length).toBeLessThan(0.03);

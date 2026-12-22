@@ -68,7 +68,7 @@ export function ClientOldValueToFieldValue(
         val = field.DefaultValue;
     }
     if (val === undefined) val = null;
-    if (field?.TSType === EntityFieldTSType.Boolean && val === null) return false;
+    if (field?.TSType === EntityFieldTSType.Boolean && !field.AllowsNull && val === null) return false;
     if (val === null) return null;
     if (!field) {
         return typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean' || val instanceof Date
@@ -246,13 +246,12 @@ export function RedactEncryptedConflictValues<TValue>(
 
 /**
  * The stored value as {@link ClientOldValueToFieldValue} would read it, so the two sides of the
- * "did the database change since the caller loaded it" comparison agree. A boolean column that
- * holds NULL reads as `false` on the client side; without the same rule here, any edit to a record
- * whose nullable boolean is NULL (PostgreSQL stores NULL where SQL Server's default stores 0) is
- * reported as a concurrent modification of that field.
+ * "did the database change since the caller loaded it" comparison agree. A non-nullable boolean
+ * column that holds NULL/undefined reads as `false` on the client side; nullable boolean columns
+ * preserve `null` so three-state concurrency checks distinguish `null` from `false`.
  */
 export function StoredValueForComparison<T>(field: EntityFieldInfo | undefined, stored: T): T | boolean {
-    if (field?.TSType === EntityFieldTSType.Boolean && (stored === null || stored === undefined)) {
+    if (field?.TSType === EntityFieldTSType.Boolean && !field.AllowsNull && (stored === null || stored === undefined)) {
         return false;
     }
     return stored;

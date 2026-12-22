@@ -376,6 +376,10 @@ interface ProviderCardData {
         background: color-mix(in srgb, var(--mj-brand-primary) 15%, var(--mj-bg-surface));
         color: var(--mj-brand-primary);
     }
+    .provider-card-logo.postmark {
+        background: color-mix(in srgb, var(--mj-status-warning) 15%, var(--mj-bg-surface));
+        color: var(--mj-status-warning);
+    }
     .provider-card-logo.twilio {
         background: color-mix(in srgb, var(--mj-status-error) 15%, var(--mj-bg-surface));
         color: var(--mj-status-error);
@@ -964,7 +968,7 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
 
     private getProviderIcon(name: string): string {
         const n = name.toLowerCase();
-        if (n.includes('sendgrid')) return 'fa-solid fa-envelope';
+        if (n.includes('sendgrid') || n.includes('postmark')) return 'fa-solid fa-envelope';
         if (n.includes('twilio')) return 'fa-solid fa-comment-sms';
         if (n.includes('gmail') || n.includes('google')) return 'fa-brands fa-google';
         if (n.includes('microsoft') || n.includes('graph') || n.includes('outlook')) return 'fa-brands fa-microsoft';
@@ -976,6 +980,7 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
     private getProviderLogoClass(name: string): string {
         const n = name.toLowerCase();
         if (n.includes('sendgrid')) return 'sendgrid';
+        if (n.includes('postmark')) return 'postmark';
         if (n.includes('twilio')) return 'twilio';
         if (n.includes('gmail') || n.includes('google')) return 'gmail';
         if (n.includes('microsoft') || n.includes('graph') || n.includes('outlook')) return 'msgraph';

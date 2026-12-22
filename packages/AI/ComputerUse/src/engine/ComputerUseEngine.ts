@@ -34,6 +34,18 @@ import { ToolProvider } from '../tools/ToolProvider.js';
 import { ResponseParser } from './ResponseParser.js';
 import { RunContext } from './RunContext.js';
 import { ComputePerceptualHash, HashesSimilar } from '../utils/perceptual-hash.js';
+import type {
+    AdapterOwnershipMode,
+    CompletionEvidence,
+    ObservationPolicyMode,
+    TrajectoryEvent,
+} from '../contracts/index.js';
+import {
+    BuildSafeComputerUseProjection,
+    EvaluateCompletionEvidence,
+    ProjectSafeTrajectoryEvent,
+    SanitizeSafeSummaryText,
+} from '../controls/index.js';
 import type { ReplayFrame } from './verdict.js';
 
 import { RunComputerUseParams, ModelConfig, RunCheckpoint, ReplayHealPolicy } from '../types/params.js';
@@ -164,6 +176,10 @@ export class ComputerUseEngine {
 
     /** Whether this engine owns its browser adapter lifecycle (Launch/Close) */
     private _ownsAdapter: boolean = true;
+    private adapterOwnership: AdapterOwnershipMode = 'owned';
+    private pixelFramesCaptured: number = 0;
+    private trajectorySeq: number = 0;
+    private mutatingActionsIssued: number = 0;
 
     constructor() {
         // Components are initialized lazily in Run() based on params.
@@ -191,6 +207,12 @@ export class ComputerUseEngine {
         this.cancelled = false;
         this.abortController = new AbortController();
         this.activeParams = params;
+        this.pixelFramesCaptured = 0;
+        this.trajectorySeq = 0;
+        this.mutatingActionsIssued = 0;
+        if (params.ObservationMode === 'structured_only' || params.ObservationMode === 'structured_first') {
+            params.ElementGrounding = true;
+        }
         const context = new RunContext(params);
 
         this.log(`Run starting — Goal: "${params.Goal}"`);
@@ -267,9 +289,10 @@ export class ComputerUseEngine {
      * When set, the engine skips Launch()/Close() — the caller owns the lifecycle.
      * Used by parallel test execution to share browser contexts across tests.
      */
-    public SetBrowserAdapter(adapter: BaseBrowserAdapter): void {
+    public SetBrowserAdapter(adapter: BaseBrowserAdapter, ownership: AdapterOwnershipMode = 'pooled'): void {
         this.browserAdapter = adapter;
-        this._ownsAdapter = false;
+        this.adapterOwnership = ownership;
+        this._ownsAdapter = ownership === 'owned';
     }
 
     /**
@@ -510,8 +533,16 @@ export class ComputerUseEngine {
         const config = params.BrowserConfig ?? new BrowserConfig();
         config.Headless = params.Headless;
 
+        if (this.adapterOwnership === 'borrowed') {
+            // G17: borrowed watched session already owns its page, context, and browser across goals.
+            if (!this.browserAdapter.IsOpen) {
+                await this.browserAdapter.Launch(config);
+            }
+            return;
+        }
+
         if (!this._ownsAdapter) {
-            // Shared adapter: Launch() creates a new page in the shared context
+            // Pooled shared adapter: Launch() creates a new page in the shared context
             await this.browserAdapter.Launch(config);
             return;
         }
@@ -588,6 +619,10 @@ export class ComputerUseEngine {
     }
 
     private async closeBrowser(): Promise<void> {
+        if (this.adapterOwnership === 'borrowed') {
+            // G17: borrowed watched session keeps its page, state, and view alive across goals and human takeover.
+            return;
+        }
         if (!this._ownsAdapter) {
             // Shared adapter: the BrowserContext lives on between tests, so scrub
             // per-session state (IndexedDB, sessionStorage, non-auth localStorage,
@@ -2383,13 +2418,22 @@ export class ComputerUseEngine {
             step.Url = step.UrlBefore;
             step.UrlAfter = step.UrlBefore;
 
-            // 2. Capture screenshot + perceptual hash
-            const screenshotStart = performance.now();
-            const screenshot = await this.captureScreenshot(context);
-            step.Screenshot = screenshot;
-            step.ScreenshotHash = ComputePerceptualHash(screenshot);
-            step.ScreenshotMs = performance.now() - screenshotStart;
-            this.log(`Step ${stepNumber} — screenshot captured (${Math.round(screenshot.length / 1024)}KB base64)`);
+            // 2. Capture screenshot + perceptual hash (skipped in structured_only mode — G19)
+            if (context.Params.ObservationMode === 'structured_only') {
+                step.Screenshot = '';
+                step.ScreenshotHash = '';
+                step.ScreenshotMs = 0;
+                // No screenshot added to ring buffer in structured_only mode
+            } else {
+                const screenshotStart = performance.now();
+                const screenshot = await this.captureScreenshot(context);
+                this.pixelFramesCaptured += 1;
+                step.Screenshot = screenshot;
+                step.ScreenshotHash = ComputePerceptualHash(screenshot);
+                step.ScreenshotMs = performance.now() - screenshotStart;
+                this.log(`Step ${stepNumber} — screenshot captured (${Math.round(screenshot.length / 1024)}KB base64)`);
+            }
+            this.emitGuardedEvent(context, 'observe', `obs-${stepNumber}-pre`, undefined, 'ok');
 
             // 2b. Element-grounded perception: extract the interactive
             //     elements, record them on the step (raw material for replayable
@@ -2446,11 +2490,42 @@ export class ComputerUseEngine {
             // call, don't execute its (now-stale, possibly empty) actions.
             this.ensureNotCancelled();
 
+            // Strict policy: reject mixed tool-call + browser-action responses before executing anything (Plan §2)
+            if (context.Params.StrictControlPolicy && response.ToolCalls.length > 0 && response.Actions.length > 0) {
+                this.emitGuardedEvent(context, 'preflight', `obs-${stepNumber}-pre`, `eff-${stepNumber}`, 'mixed_tool_and_action_rejected');
+                context.Params.GuardedStepObserver?.OnAdmission?.({
+                    EffectID: `eff-${stepNumber}`,
+                    ObservationID: `obs-${stepNumber}-pre`,
+                    Allowed: false,
+                    Reason: 'invalid_input',
+                });
+                throw new ComputerUseError('LLMParseError', 'Rejected mixed tool-call and browser-action controller response under strict control policy.');
+            }
+
             // 4. Execute tool calls + browser actions (timed); record post-action URL
             const actionStart = performance.now();
+            if (response.Actions.length > 0) {
+                context.Params.GuardedStepObserver?.OnAdmission?.({
+                    EffectID: `eff-${stepNumber}`,
+                    ObservationID: `obs-${stepNumber}-pre`,
+                    Allowed: true,
+                });
+            }
             await this.executeStepActions(response, context, step, stepNumber);
             step.ActionMs = performance.now() - actionStart;
             step.UrlAfter = this.browserAdapter.CurrentUrl;
+            context.CurrentUrl = step.UrlAfter;
+
+            if (step.ActionResults.length > 0) {
+                this.mutatingActionsIssued += step.ActionResults.length;
+                context.Params.GuardedStepObserver?.OnReceipt?.({
+                    EffectID: `eff-${stepNumber}`,
+                    Receipt: { Kind: 'issued', EffectID: `eff-${stepNumber}` },
+                });
+                this.emitGuardedEvent(context, 'dispatch', `obs-${stepNumber}-pre`, `eff-${stepNumber}`, 'issued');
+                // G3: ALWAYS capture a fresh post-action observation BEFORE judge and result construction!
+                await this.capturePostActionObservation(context, step, stepNumber);
+            }
 
             // 4b. Drain this step's browser diagnostics. GetDiagnostics()
             //     clears the buffer, so each step gets exactly its own events.
@@ -2656,6 +2731,10 @@ export class ComputerUseEngine {
      * when the run is stopped mid-settle, which unwinds to Cancelled.
      */
     private async settleBeforePerception(context: RunContext): Promise<{ ms: number; reason: SettleReason }> {
+        if (context.Params.ObservationMode === 'structured_only') {
+            // G19: state-only observation skips screenshot-hash stability polling (zero pixel captures).
+            return { ms: 0, reason: 'none' };
+        }
         const start = performance.now();
         if (!this.browserAdapter?.IsOpen) {
             return { ms: 0, reason: 'none' };
@@ -3656,7 +3735,135 @@ export class ComputerUseEngine {
                 result.FailureMemo = memo;
             }
         }
+        this.attachCompletionEvidence(context, result, status, success, lastVerdict);
         return result;
+    }
+
+    private async capturePostActionObservation(
+        context: RunContext,
+        step: StepRecord,
+        stepNumber: number
+    ): Promise<void> {
+        this.ensureNotCancelled();
+        step.UrlAfter = this.browserAdapter.CurrentUrl;
+        context.CurrentUrl = step.UrlAfter;
+        if (context.Params.ObservationMode !== 'structured_only') {
+            try {
+                const postScreenshot = await this.captureScreenshot(context);
+                this.pixelFramesCaptured += 1;
+                step.Screenshot = postScreenshot;
+                step.ScreenshotHash = ComputePerceptualHash(postScreenshot);
+                // captureScreenshot already pushed postScreenshot into context.AddScreenshot
+            } catch {
+                // Best-effort if page closed mid-step; retain prior frame.
+            }
+        }
+        if (context.Params.ElementGrounding) {
+            try {
+                step.InteractiveElements = await this.browserAdapter.ExtractInteractiveElements();
+            } catch {
+                // Best-effort structured refresh.
+            }
+        }
+        this.emitGuardedEvent(context, 'observe', `obs-${stepNumber}-post`, undefined, 'post_action');
+    }
+
+    private emitGuardedEvent(
+        context: RunContext,
+        kind: TrajectoryEvent['Kind'],
+        observationId: string,
+        effectId?: string,
+        reason?: string
+    ): void {
+        if (!context.Params.GuardedStepObserver?.OnEvent && !context.Params.TrajectoryWriter) {
+            return;
+        }
+        this.trajectorySeq += 1;
+        const event = ProjectSafeTrajectoryEvent({
+            SchemaVersion: 1,
+            RunID: `cu-${context.StartTime}`,
+            Seq: this.trajectorySeq,
+            Kind: kind,
+            ObservationID: observationId,
+            TargetKind: 'browser',
+            ...(effectId ? { EffectID: effectId } : {}),
+            ...(reason ? { Reason: reason } : {}),
+            DurationMs: Math.max(0, Math.round(context.ElapsedMs)),
+        });
+        try {
+            context.Params.GuardedStepObserver?.OnEvent?.(event);
+        } catch {
+            // Optional observer errors must never break or repeat execution.
+        }
+        context.Params.TrajectoryWriter?.Write(event);
+    }
+
+    private attachCompletionEvidence(
+        context: RunContext,
+        result: ComputerUseResult,
+        status: ComputerUseResult['Status'],
+        success: boolean,
+        lastVerdict?: JudgeVerdict
+    ): void {
+        const obsMode: ObservationPolicyMode = context.Params.ObservationMode ?? 'vision_allowed';
+        const goalId = `goal-${context.StartTime}`;
+        const finalObsId = `obs-${Math.max(1, result.TotalSteps)}-post`;
+        const requirements = context.Params.Requirements && context.Params.Requirements.length > 0
+            ? context.Params.Requirements
+            : [{ RequirementID: 'req-goal', Kind: 'ensure_state' as const }];
+
+        const safeReason = lastVerdict?.Reason ? SanitizeSafeSummaryText(lastVerdict.Reason) : undefined;
+        let completion: CompletionEvidence;
+        if (success && status === 'Completed') {
+            const evidence = requirements.map((req, idx) => ({
+                EvidenceID: `ev-${result.TotalSteps}-${idx + 1}`,
+                RequirementID: req.RequirementID,
+                ObservationID: finalObsId,
+                Kind: (obsMode === 'structured_only' ? 'dom' : 'visual') as 'dom' | 'visual',
+                Passed: true,
+            }));
+            completion = EvaluateCompletionEvidence({
+                GoalID: goalId,
+                CurrentObservationID: finalObsId,
+                Requirements: requirements,
+                Evidence: evidence,
+                EffectState: this.mutatingActionsIssued > 0 ? 'confirmed' : 'none',
+                MutatingActionsIssued: this.mutatingActionsIssued,
+                SafeSummary: safeReason,
+            });
+        } else {
+            const mappedStatus =
+                status === 'Cancelled'
+                    ? 'stopped'
+                    : status === 'MaxStepsReached' || status === 'TimeBudgetExceeded'
+                      ? 'limit'
+                      : status === 'Impossible'
+                        ? 'blocked'
+                        : 'failed';
+            completion = {
+                GoalID: goalId,
+                Status: mappedStatus,
+                Success: false,
+                EffectState: 'none',
+                EvidenceIDs: [],
+                NextStep: mappedStatus === 'stopped' ? 'stop' : 'ask_user',
+                Summary: safeReason ?? `Run ended with status ${status}.`,
+            };
+        }
+
+        result.CompletionEvidence = completion;
+        result.SafeProjection = BuildSafeComputerUseProjection({
+            Completion: completion,
+            StepsExecuted: result.TotalSteps,
+            ObservationMode: obsMode,
+            PixelFramesCaptured: this.pixelFramesCaptured,
+        });
+        try {
+            context.Params.GuardedStepObserver?.OnAssess?.({ Completion: completion });
+        } catch {
+            // Optional observer errors must never break result construction.
+        }
+        this.emitGuardedEvent(context, 'end', finalObsId, undefined, completion.Status);
     }
 
     /**

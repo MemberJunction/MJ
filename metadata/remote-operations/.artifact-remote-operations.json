@@ -133,5 +133,113 @@
       "lastModified": "2026-11-18T00:24:52.306Z",
       "checksum": "2f1d5f27ac963cb7c6a4fedb909cb0192ac834ba9c5e5e3d545415d1a43d3fb5"
     }
+  },
+  {
+    "fields": {
+      "Name": "Import Document Into Artifact",
+      "OperationKey": "Artifact.ImportDocument",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Artifacts",
+      "Description": "Imports an Office OpenXML (.docx, .xlsx, .pptx), OpenDocument (.odt, .ods, .odp), Markdown (.md), or CSV (.csv) file into a governed MJ Artifact, preserving the source binary archive for lossless round-trip export and importing native comments and tracked changes. Implemented by ArtifactImportDocumentServerOperation in @memberjunction/server.",
+      "InputTypeName": "ArtifactImportDocumentInput",
+      "InputTypeDefinition": "@file:types/artifact-import-document.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "ArtifactImportDocumentOutput",
+      "OutputTypeDefinition": "@file:types/artifact-import-document.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "artifact:edit",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "3828DA20-5348-45E1-89F2-EBF9430BC6D9"
+    },
+    "sync": {
+      "lastModified": "2026-12-20T17:10:23.124Z",
+      "checksum": "5860157a30508fe55bf6789c938e9030deb8b0d8a888a8eca877e5daa9acd78f"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Export Artifact Document",
+      "OperationKey": "Artifact.ExportDocument",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Artifacts",
+      "Description": "Exports an authorized MJ Artifact to Office OpenXML (.docx, .xlsx, .pptx), OpenDocument (.odt, .ods, .odp), Markdown (.md), or CSV (.csv), using lossless surgical Patch*Bytes when a matching preserved source archive exists and emitting native comments/tracked changes in markup mode. Implemented by ArtifactExportDocumentServerOperation in @memberjunction/server.",
+      "InputTypeName": "ArtifactExportDocumentInput",
+      "InputTypeDefinition": "@file:types/artifact-export-document.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "ArtifactExportDocumentOutput",
+      "OutputTypeDefinition": "@file:types/artifact-export-document.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "artifact:read",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "DF18CCE8-12C8-4CC7-B721-772F1B5E5388"
+    },
+    "sync": {
+      "lastModified": "2026-12-20T17:10:23.147Z",
+      "checksum": "b2abedc5ed093887311c8ba3994482c05205f144f087a922bfae5aaf6e0d7984"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Export Library Collection Archive",
+      "OperationKey": "Library.ExportCollection",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Artifacts",
+      "Description": "Recursively exports a Library or nested MJ Collection tree (or explicit artifact list) into a single ZIP archive preserving folder hierarchy, lossless Patch*Bytes round-trip fidelity, permission filtering, and .mj-library-manifest.json with live progress updates. Implemented by LibraryExportCollectionServerOperation in @memberjunction/server.",
+      "InputTypeName": "LibraryExportCollectionInput",
+      "InputTypeDefinition": "@file:types/library-export-collection.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "LibraryExportCollectionOutput",
+      "OutputTypeDefinition": "@file:types/library-export-collection.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "LongRunning",
+      "RequiredScope": "artifact:read",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "F12016BC-EB79-4A2B-A76B-7F89A23D3D15"
+    },
+    "sync": {
+      "lastModified": "2026-12-20T17:10:23.164Z",
+      "checksum": "ecc838aeced14b4481485059adbef91c8ca1a0a18a317e745a2ee66bd102edaa"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Import Folder Into Library",
+      "OperationKey": "Library.ImportFolder",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Artifacts",
+      "Description": "Recursively imports a folder tree of files or a ZIP archive into nested MJ Collections with conflict handling (Skip, NewVersion, Rename), lossless source archive preservation, native comments/tracked changes import, and live progress updates. Implemented by LibraryImportFolderServerOperation in @memberjunction/server.",
+      "InputTypeName": "LibraryImportFolderInput",
+      "InputTypeDefinition": "@file:types/library-import-folder.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "LibraryImportFolderOutput",
+      "OutputTypeDefinition": "@file:types/library-import-folder.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "LongRunning",
+      "RequiredScope": "artifact:edit",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "08A00C86-8A5E-4C8D-8270-055BCFBCD7B1"
+    },
+    "sync": {
+      "lastModified": "2026-12-20T17:10:23.184Z",
+      "checksum": "00ee566c93b73167aa480017e39ea55e2b50037725f2c57e71fc4b321a9277c1"
+    }
   }
 ]

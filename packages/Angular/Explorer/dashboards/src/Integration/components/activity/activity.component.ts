@@ -161,7 +161,11 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
                'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser'],
       ResultType: 'simple'
     });
-    return result.Results;
+    const runs = await this.dataService.EnrichInProgressRuns(result.Results, provider);
+    return runs.map(r => ({
+      ...r,
+      TotalRecords: this.dataService.ResolveEffectiveTotalRecords(r),
+    }));
   }
 
   private buildIntegrationOptions(summaries: IntegrationSummary[]): IntegrationOption[] {

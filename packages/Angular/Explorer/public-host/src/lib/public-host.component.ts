@@ -4,7 +4,7 @@ import { bootstrapApplication } from '@angular/platform-browser';
 import { SanitizePublicLoginScreen, type PublicLoginScreen } from '@memberjunction/theme-engine';
 import { PublicPageContext, type PublicPageError } from './public-page-context';
 import {
-  BuildLoginScreenURL, BuildSignInURL, FindPublicErrorPage, LoadPublicPageComponent, ParsePublicPagePath, ResolvePublicMJAPIURL, ResolvePublicPage,
+  BuildLoginScreenURL, BuildSignInURL, FindPublicErrorPage, IsHostnameRoutedToPublicPage, LoadPublicPageComponent, ParsePublicPagePath, ResolvePublicMJAPIURL, ResolvePublicPage,
   type PublicHostConfig, type PublicHostEnvironment,
 } from './public-pages';
 
@@ -82,7 +82,8 @@ export class PublicHostComponent implements OnInit {
 
   public readonly State = signal<PublicHostState>('loading');
   public readonly PageComponent = signal<Type<unknown> | null>(null);
-  public readonly SignInURL = BuildSignInURL();
+  /** On a hostname whose root is routed to a public page, a plain `/` would come straight back here. */
+  public readonly SignInURL = BuildSignInURL({ ForceSignIn: IsHostnameRoutedToPublicPage(this.config, window.location.hostname) });
 
   private readonly path = ParsePublicPagePath(window.location.pathname);
 
@@ -163,6 +164,7 @@ export function StartPublicHost(config: PublicHostConfig): Promise<ApplicationRe
     Pathname: window.location.pathname,
     MJAPIURL: ResolvePublicMJAPIURL(config.Environment),
     Navigate: (url: string) => window.location.assign(url),
+    ForceSignIn: IsHostnameRoutedToPublicPage(config, window.location.hostname),
   });
 
   return bootstrapApplication(PublicHostComponent, {

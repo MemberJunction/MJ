@@ -1,0 +1,24 @@
+[
+  {
+    "fields": {
+      "Name": "UI: Split Test Run Observations - Readable Rows",
+      "Description": "Restricts MJ: Split Test Run Observations reads to the observation's own UserID or Owner/administrative roles.",
+      "FilterText": "([UserID] = '{{UserID}}' OR EXISTS (SELECT 1 FROM [__mj].[User] [u] LEFT JOIN [__mj].[UserRole] [ur] ON [ur].[UserID] = [u].[ID] LEFT JOIN [__mj].[Role] [r] ON [r].[ID] = [ur].[RoleID] WHERE [u].[ID] = '{{UserID}}' AND (LTRIM(RTRIM([u].[Type])) = 'Owner' OR [r].[Name] IN ('System Administrator', 'Administrator', 'Admin', 'Administration', 'Agent Administrator'))))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"UserID\\\" = '{{UserID}}' OR EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"User\\\" u LEFT JOIN \\\"__mj\\\".\\\"UserRole\\\" ur ON ur.\\\"UserID\\\" = u.\\\"ID\\\" LEFT JOIN \\\"__mj\\\".\\\"Role\\\" r ON r.\\\"ID\\\" = ur.\\\"RoleID\\\" WHERE u.\\\"ID\\\" = '{{UserID}}' AND (BTRIM(u.\\\"Type\\\") = 'Owner' OR r.\\\"Name\\\" IN ('System Administrator', 'Administrator', 'Admin', 'Administration', 'Agent Administrator'))))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "1FF89F51-BE5E-4B77-87B1-45BEB983E2A2"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Split Test Run Scores - Readable Rows",
+      "Description": "Restricts MJ: Split Test Run Scores reads to scores linked to the caller's own observation or Owner/administrative roles.",
+      "FilterText": "([ObservationID] IN (SELECT [o].[ID] FROM [__mj].[SplitTestRunObservation] [o] WHERE [o].[UserID] = '{{UserID}}') OR EXISTS (SELECT 1 FROM [__mj].[User] [u] LEFT JOIN [__mj].[UserRole] [ur] ON [ur].[UserID] = [u].[ID] LEFT JOIN [__mj].[Role] [r] ON [r].[ID] = [ur].[RoleID] WHERE [u].[ID] = '{{UserID}}' AND (LTRIM(RTRIM([u].[Type])) = 'Owner' OR [r].[Name] IN ('System Administrator', 'Administrator', 'Admin', 'Administration', 'Agent Administrator'))))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"ObservationID\\\" IN (SELECT o.\\\"ID\\\" FROM \\\"__mj\\\".\\\"SplitTestRunObservation\\\" o WHERE o.\\\"UserID\\\" = '{{UserID}}') OR EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"User\\\" u LEFT JOIN \\\"__mj\\\".\\\"UserRole\\\" ur ON ur.\\\"UserID\\\" = u.\\\"ID\\\" LEFT JOIN \\\"__mj\\\".\\\"Role\\\" r ON r.\\\"ID\\\" = ur.\\\"RoleID\\\" WHERE u.\\\"ID\\\" = '{{UserID}}' AND (BTRIM(u.\\\"Type\\\") = 'Owner' OR r.\\\"Name\\\" IN ('System Administrator', 'Administrator', 'Admin', 'Administration', 'Agent Administrator'))))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "F9EB471D-2B45-4B18-8EC8-DCD5A38017B7"
+    }
+  }
+]

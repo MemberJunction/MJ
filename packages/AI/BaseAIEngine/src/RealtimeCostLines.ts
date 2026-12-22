@@ -38,6 +38,153 @@ export const AVATAR_VIDEO_COST_LINE_MODALITY = 'Video';
 /** The {@link PromptRunCostLine.Modality} of a line that prices audio tokens, one line per direction. */
 export const AUDIO_COST_LINE_MODALITY = 'Audio';
 
+/** The {@link PromptRunCostLine.Modality} of a line that prices inbound live video sharing surcharge. */
+export const INBOUND_VIDEO_COST_LINE_MODALITY = 'VideoInput';
+
+/** The {@link PromptRunCostLine.Modality} of a line that prices WebRTC standby duration. */
+export const STANDBY_COST_LINE_MODALITY = 'Standby';
+
+/** Duration-pricing units for live video surcharge and standby rates (per minute only). */
+const PER_MINUTE_SECONDS = 60; // 60 seconds per billed minute
+const LIVE_DURATION_PRICE_UNITS: ReadonlyMap<string, number> = new Map([['Per Minute', PER_MINUTE_SECONDS]]);
+
+/** Breakdown of a live duration-billed session into active audio, active video, and standby seconds. */
+export interface LiveDurationBreakdown {
+    /** Total session duration in seconds (`active + standby`). */
+    TotalSeconds: number;
+    /** Active seconds without video sharing (billed at the active audio-only rate). */
+    ActiveAudioOnlySeconds: number;
+    /** Active seconds with video/screen sharing (billed at active audio rate + video surcharge). */
+    ActiveVideoSeconds: number;
+    /** Seconds spent in WebRTC standby mode (billed at standby rate instead of active rate). */
+    StandbySeconds: number;
+}
+
+/** Priced cost lines and total for a duration-billed live session with optional video surcharge and standby. */
+export interface PricedLiveDuration {
+    Breakdown: LiveDurationBreakdown;
+    /** Cost of all active seconds (`ActiveAudioOnlySeconds + ActiveVideoSeconds`) at the active audio rate. */
+    ActiveAudioCost: number;
+    /** Surcharge cost for `ActiveVideoSeconds` at `Realtime.Pricing.VideoInput` (0 when absent/unused). */
+    VideoSurchargeCost: number;
+    /** Cost for `StandbySeconds` at `Realtime.Pricing.Standby` (0 when absent/unused). */
+    StandbyCost: number;
+    /** Sum of all lines, rounded to 8 decimals. */
+    TotalCost: number;
+    /** Cost lines ready to persist under `ModelSpecificResponseDetails.CostLines`. */
+    Lines: PromptRunCostLine[];
+}
+
+/**
+ * Normalizes total, active-video, and standby seconds into non-overlapping billing segments.
+ * Standby is bounded by total duration, and active video is bounded by remaining active duration.
+ */
+export function NormalizeLiveDurationBreakdown(
+    totalSeconds: number,
+    activeVideoSeconds = 0,
+    standbySeconds = 0
+): LiveDurationBreakdown {
+    const safeTotal = Number.isFinite(totalSeconds) && totalSeconds > 0 ? totalSeconds : 0;
+    const safeStandby = Number.isFinite(standbySeconds) && standbySeconds > 0 ? Math.min(safeTotal, standbySeconds) : 0;
+    const activeSeconds = Math.max(0, safeTotal - safeStandby);
+    const safeVideo = Number.isFinite(activeVideoSeconds) && activeVideoSeconds > 0 ? Math.min(activeSeconds, activeVideoSeconds) : 0;
+    const activeAudioOnly = Math.max(0, activeSeconds - safeVideo);
+    return {
+        TotalSeconds: roundDurationSeconds(safeTotal),
+        ActiveAudioOnlySeconds: roundDurationSeconds(activeAudioOnly),
+        ActiveVideoSeconds: roundDurationSeconds(safeVideo),
+        StandbySeconds: roundDurationSeconds(safeStandby),
+    };
+}
+
+/**
+ * Prices a duration-billed live session with separate active audio (`costRow` per-minute rate),
+ * optional inbound video surcharge (`Realtime.Pricing.VideoInput`), and optional standby rate
+ * (`Realtime.Pricing.Standby`). Returns `null` when the record holds no `ActiveVideoSeconds` or
+ * `StandbySeconds` (letting the caller preserve the standard single-line duration calculation).
+ */
+export function PriceLiveDurationBreakdown(
+    costRowId: string,
+    totalSeconds: number,
+    activeRatePerMinute: number,
+    record: RealtimeUsageRecord | null,
+    configuration: AIModelConfiguration | null,
+    rowCurrency: string
+): PricedLiveDuration | null {
+    const rawVideo = record?.ActiveVideoSeconds ?? 0;
+    const rawStandby = record?.StandbySeconds ?? 0;
+    if (rawVideo <= 0 && rawStandby <= 0) {
+        return null;
+    }
+
+    const pricing = configuration?.Realtime?.Pricing;
+    const videoPrice = readConfiguredPrice(pricing?.VideoInput ?? null, rowCurrency, LIVE_DURATION_PRICE_UNITS);
+    const standbyPrice = readConfiguredPrice(pricing?.Standby ?? null, rowCurrency, LIVE_DURATION_PRICE_UNITS);
+
+    const hasStandbyRate = typeof standbyPrice !== 'string';
+    const hasVideoRate = typeof videoPrice !== 'string';
+
+    // Only split standby off the default active line when a usable standby rate is configured;
+    // otherwise standby seconds stay billed on the default line so revenue/cost is never dropped.
+    const effectiveStandbySeconds = hasStandbyRate ? rawStandby : 0;
+    const breakdown = NormalizeLiveDurationBreakdown(totalSeconds, rawVideo, effectiveStandbySeconds);
+    const activeSeconds = roundDurationSeconds(breakdown.ActiveAudioOnlySeconds + breakdown.ActiveVideoSeconds);
+
+    const activeAudioCost = RoundCost((activeSeconds / PER_MINUTE_SECONDS) * activeRatePerMinute);
+    const videoSurchargeCost =
+        hasVideoRate && breakdown.ActiveVideoSeconds > 0
+            ? RoundCost((breakdown.ActiveVideoSeconds / videoPrice.Unit) * videoPrice.Price)
+            : 0;
+    const standbyCost =
+        hasStandbyRate && breakdown.StandbySeconds > 0
+            ? RoundCost((breakdown.StandbySeconds / standbyPrice.Unit) * standbyPrice.Price)
+            : 0;
+
+    const lines: PromptRunCostLine[] = [
+        {
+            Modality: null,
+            CostRowID: costRowId,
+            Measure: 'Seconds',
+            Input: activeSeconds,
+            Output: 0,
+            Cost: activeAudioCost,
+        },
+    ];
+    if (hasVideoRate && breakdown.ActiveVideoSeconds > 0) {
+        lines.push({
+            Modality: INBOUND_VIDEO_COST_LINE_MODALITY,
+            CostRowID: null,
+            Measure: 'Seconds',
+            Input: breakdown.ActiveVideoSeconds,
+            Output: 0,
+            Cost: videoSurchargeCost,
+        });
+    }
+    if (hasStandbyRate && breakdown.StandbySeconds > 0) {
+        lines.push({
+            Modality: STANDBY_COST_LINE_MODALITY,
+            CostRowID: null,
+            Measure: 'Seconds',
+            Input: breakdown.StandbySeconds,
+            Output: 0,
+            Cost: standbyCost,
+        });
+    }
+
+    return {
+        Breakdown: breakdown,
+        ActiveAudioCost: activeAudioCost,
+        VideoSurchargeCost: videoSurchargeCost,
+        StandbyCost: standbyCost,
+        TotalCost: RoundCost(activeAudioCost + videoSurchargeCost + standbyCost),
+        Lines: lines,
+    };
+}
+
+function roundDurationSeconds(seconds: number): number {
+    return Math.round(seconds * 1000) / 1000;
+}
+
 /** One line of a prompt run's cost. The lines add up to the run's `Cost`, in its `CostCurrency`. */
 export interface PromptRunCostLine {
     /**

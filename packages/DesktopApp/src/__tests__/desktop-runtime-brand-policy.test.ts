@@ -187,8 +187,8 @@ describe('DesktopApp runtime brand hydration & version policy', () => {
         // Bonus polish #2: non-truncating local dev email placeholder
         expect(connectSource).toContain('Optional dev email (alex@example.com)');
 
-        // Bonus polish #3: high-contrast light/white text on red CTA buttons
-        expect(consentSource).toContain('var(--mj-text-inverse, #ffffff)');
+        // Bonus polish #3: high-contrast semantic text pairing on Allow and Stop CTAs
+        expect(consentSource).toContain('var(--mj-brand-on-primary)');
         expect(hudSource).toContain('var(--mj-text-inverse, #ffffff)');
 
         // desktopControlEnabled capability gate in MiniBar
