@@ -6,6 +6,7 @@ import {
   CompositeKey,
   DatabaseProviderBase,
   EntityFieldTSType,
+  EntityFieldInfo,
   EntityInfo,
   EntityPermissionType,
   EntitySaveOptions,
@@ -16,6 +17,7 @@ import {
   LogError,
   LogStatus,
   Metadata,
+  ProjectEntityValuesForUser,
   ReadableFieldsTransportKey,
   RecordChangeFieldSecurityProjector,
   RecordChangePayloadFields,
@@ -76,6 +78,9 @@ import { Subscription } from 'rxjs';
  *
  * `mj: user routines` is refused a save by anyone but an Owner-type user unless both the stored and the new
  * `UserID` are the caller, a rule that reads the stored owner, so the baseline must be the stored row.
+ *
+ * `mj: conversation details`: its write check decides from the stored row (who wrote a person's message, its role,
+ * the owner's rating), so the baseline must be the stored row, not a client-supplied one.
  */
 const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: data context items',
@@ -88,6 +93,7 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: tasks',
   'mj: resource permissions',
   'mj: user routines',
+  'mj: conversation details',
 ]);
 
 export class ResolverBase {
@@ -256,11 +262,35 @@ export class ResolverBase {
               dataObject[fieldName] = ENCRYPTED_SENTINEL;
             }
             // else: AllowDecryptInAPI=false and SendEncryptedValue=true - keep encrypted value as-is
+          } else {
+            // A value not in the encrypted format gets the same rule as FilterEncryptedFieldsForAPI
+            dataObject[fieldName] = await this.apiValueForClearEncryptedField(field, value, fieldName, contextUser);
           }
         }
       }
     }
     return dataObject;
+  }
+
+  /**
+   * The value an API caller gets for an encrypted field whose value is not in the encrypted
+   * format: the value itself when the field allows decryption in the API, its ciphertext when the
+   * field sends encrypted values, else the sentinel. Encryption failure gives the sentinel.
+   */
+  private async apiValueForClearEncryptedField(
+    field: EntityFieldInfo,
+    value: unknown,
+    fieldName: string,
+    contextUser?: UserInfo
+  ): Promise<unknown> {
+    if (field.AllowDecryptInAPI) return value;
+    if (!field.SendEncryptedValue || typeof value !== 'string' || !field.EncryptionKeyID) return ENCRYPTED_SENTINEL;
+    try {
+      return await EncryptionEngine.Instance.Encrypt(value, field.EncryptionKeyID, contextUser);
+    } catch (err) {
+      LogError(`Failed to re-encrypt field ${fieldName} for API response: ${err}`);
+      return ENCRYPTED_SENTINEL;
+    }
   }
 
   /**
@@ -946,7 +976,7 @@ export class ResolverBase {
     label: string,
     provider?: IMetadataProvider,
     user?: UserInfo,
-    options?: { LeaveUnparseableToProvider?: boolean },
+    options?: { LeaveUnparseableToProvider?: boolean; TargetEntity?: EntityInfo | null },
   ): void {
     if (!clause?.trim()) return;
 
@@ -1047,6 +1077,9 @@ export class ResolverBase {
    * goes on to the provider, which refuses it per aggregate. The provider never runs the caller's
    * aggregate text: it runs the SQL that `CheckAggregateExpression` rebuilds from a single
    * aggregate call over the entity's columns, and refuses everything else per aggregate.
+   *
+   * `entityName` is the entity the view runs on. Its restricted columns are checked against the
+   * filter and sort clauses ({@link ClientClauseScreen.AssertNoRestrictedColumns}).
    */
   protected screenClientViewClauses(
     clauses: {
@@ -1056,12 +1089,15 @@ export class ResolverBase {
       overrideExcludeFilter?: string | null;
       aggregates?: AggregateExpression[] | null;
     },
-    provider?: IMetadataProvider,
-    user?: UserInfo,
+    provider: IMetadataProvider | undefined,
+    user: UserInfo | undefined,
+    entityName: string | null | undefined,
   ): void {
-    this.assertClientClauseUsesEntityBaseViews(clauses.extraFilter, 'ExtraFilter', provider, user);
-    this.assertClientClauseUsesEntityBaseViews(clauses.orderBy, 'OrderBy', provider, user);
-    this.assertClientClauseUsesEntityBaseViews(clauses.overrideExcludeFilter, 'OverrideExcludeFilter', provider, user);
+    const key = entityName?.trim().toLowerCase();
+    const target = { TargetEntity: key ? provider?.Entities?.find((e) => e.Name.trim().toLowerCase() === key) : undefined };
+    this.assertClientClauseUsesEntityBaseViews(clauses.extraFilter, 'ExtraFilter', provider, user, target);
+    this.assertClientClauseUsesEntityBaseViews(clauses.orderBy, 'OrderBy', provider, user, target);
+    this.assertClientClauseUsesEntityBaseViews(clauses.overrideExcludeFilter, 'OverrideExcludeFilter', provider, user, target);
     for (const aggregate of clauses.aggregates ?? []) {
       this.assertClientClauseUsesEntityBaseViews(aggregate?.expression, 'Aggregate', provider, user, { LeaveUnparseableToProvider: true });
     }
@@ -1135,6 +1171,7 @@ export class ResolverBase {
         { extraFilter, orderBy, userSearchString, overrideExcludeFilter, aggregates },
         provider as unknown as IMetadataProvider,
         user,
+        viewInfo.Entity,
       );
 
       // Check API key scope authorization for view operations
@@ -1302,6 +1339,7 @@ export class ResolverBase {
           },
           md,
           contextUser ?? undefined,
+          param.viewInfo?.Entity,
         );
 
         if (param.viewInfo) {
@@ -2217,7 +2255,9 @@ export class ResolverBase {
           extensions: { code: 'LOAD_ENTITY_ERROR', entityName },
         });
       }
-      const returnValue = entityObject.GetAll(); // grab the values before we delete so we can return last state before delete if we are successful.
+      // Grab the values before we delete so we can return the last state if the delete succeeds,
+      // projected for the caller.
+      const returnValue = ProjectEntityValuesForUser(provider, entityObject.EntityInfo, entityObject.GetAll(), this.GetUserFromPayload(userPayload));
 
       this.ListenForEntityMessages(entityObject, pubSub, userPayload);
       

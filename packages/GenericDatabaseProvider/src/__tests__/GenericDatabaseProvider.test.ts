@@ -45,6 +45,7 @@ import type { MJEntityAIActionEntity } from '@memberjunction/core-entities';
 import { EntityActionDispatchGuard, EntityActionEngineServer } from '@memberjunction/actions';
 import { AIEngine } from '@memberjunction/aiengine';
 import { TransactionFrameTracker } from '../TransactionFrameTracker';
+import { SystemUserID } from '../systemUser';
 import type { ExecuteSQLBatchOptions } from '../GenericDatabaseProvider';
 import type { SaveCoercedValue, SaveCallBinding, SaveSQLFragment } from '../saveTypes.js';
 
@@ -151,9 +152,10 @@ class TestGenericProvider extends GenericDatabaseProvider {
     public async testEncryptFieldValuesForSave(
         entity: BaseEntity,
         fieldValues: Map<EntityFieldInfo, unknown>,
-        contextUser?: UserInfo
+        contextUser?: UserInfo,
+        isNew?: boolean
     ): Promise<void> {
-        return this.EncryptFieldValuesForSave(entity, fieldValues, contextUser);
+        return this.EncryptFieldValuesForSave(entity, fieldValues, contextUser, isNew);
     }
 
     // Track ExecuteSQL calls for Load testing
@@ -1296,6 +1298,46 @@ describe('GenericDatabaseProvider', () => {
         });
     });
 
+    describe('EncryptFieldValuesForSave - masked placeholder values', () => {
+        const maskedField = {
+            Name: 'ClientSecret',
+            Encrypt: true,
+            EncryptionKeyID: 'key-id',
+        } as unknown as EntityFieldInfo;
+        const entity = { EntityInfo: { Name: 'Registrations' } } as unknown as BaseEntity;
+
+        beforeEach(() => {
+            mockEncryptionEngine.Encrypt.mockReset();
+            mockEncryptionEngine.Encrypt.mockResolvedValue('$ENC$ciphertext');
+            mockEncryptionEngine.GetKeyByID.mockReturnValue({ Marker: '$ENC$' });
+            mockEncryptionEngine.IsEncrypted.mockImplementation(
+                (value: unknown, marker?: string) =>
+                    typeof value === 'string' && (value === '[!ENCRYPTED$]' || value.startsWith(marker ?? '$ENC$'))
+            );
+        });
+
+        afterEach(() => {
+            mockEncryptionEngine.IsEncrypted.mockReset();
+            mockEncryptionEngine.IsEncrypted.mockReturnValue(false);
+        });
+
+        it('leaves the stored value in place when an update carries the masked placeholder', async () => {
+            const fieldValues = new Map<EntityFieldInfo, unknown>([[maskedField, '[!ENCRYPTED$]']]);
+
+            await provider.testEncryptFieldValuesForSave(entity, fieldValues, mockUser, false);
+
+            expect(fieldValues.has(maskedField)).toBe(false);
+        });
+
+        it('stores null when a create carries the masked placeholder', async () => {
+            const fieldValues = new Map<EntityFieldInfo, unknown>([[maskedField, '[!ENCRYPTED$]']]);
+
+            await provider.testEncryptFieldValuesForSave(entity, fieldValues, mockUser, true);
+
+            expect(fieldValues.get(maskedField)).toBeNull();
+        });
+    });
+
     describe('EncryptFieldValuesForSave - error sanitization (security)', () => {
         it('should NOT leak detailed encryption error messages to caller', async () => {
             // Simulate an encryption failure with infrastructure details
@@ -1720,6 +1762,9 @@ describe('SqlLoggingSessionImpl', () => {
 
 describe('RenderedSQL in ExecuteQueryFromSpec', () => {
     let provider: TestGenericProvider;
+    // These tests cover rendering, over views that are not seeded entities, so they run as the
+    // system user; what a caller may read through this path is covered in adhocSQL.readCheck.test.ts.
+    const specRunner = { ...mockUser, ID: SystemUserID } as UserInfo;
 
     beforeEach(() => {
         provider = new TestGenericProvider();
@@ -1737,7 +1782,7 @@ describe('RenderedSQL in ExecuteQueryFromSpec', () => {
             SQL: 'SELECT ID FROM [dbo].[vwMembers]',
             MaxRows: 10,
         };
-        const result = await provider.ExecuteQueryFromSpec(spec, mockUser);
+        const result = await provider.ExecuteQueryFromSpec(spec, specRunner);
 
         expect(result.Success).toBe(true);
         expect(result.RenderedSQL).toBeDefined();
@@ -1754,7 +1799,7 @@ describe('RenderedSQL in ExecuteQueryFromSpec', () => {
             Parameters: { Status: 'Active' },
             MaxRows: 10,
         };
-        const result = await provider.ExecuteQueryFromSpec(spec, mockUser);
+        const result = await provider.ExecuteQueryFromSpec(spec, specRunner);
 
         expect(result.Success).toBe(true);
         expect(result.RenderedSQL).toBeDefined();
@@ -1777,7 +1822,7 @@ describe('RenderedSQL in ExecuteQueryFromSpec', () => {
             Parameters: { Status: 'Active' },
             MaxRows: 10,
         };
-        const result = await provider.ExecuteQueryFromSpec(spec, mockUser);
+        const result = await provider.ExecuteQueryFromSpec(spec, specRunner);
 
         expect(result.Success).toBe(false);
         expect(result.ErrorMessage).toContain('ORDER BY');
@@ -1807,7 +1852,7 @@ ORDER BY Cnt DESC`,
             Parameters: { StartDate: '2024-01-01' },
             MaxRows: 10,
         };
-        const result = await provider.ExecuteQueryFromSpec(spec, mockUser);
+        const result = await provider.ExecuteQueryFromSpec(spec, specRunner);
 
         expect(result.Success).toBe(false);
         // RenderedSQL reveals the cap transformation that the error message alone cannot
@@ -1829,7 +1874,7 @@ ORDER BY Cnt DESC`,
             SQL: `SELECT * FROM {{query:"NonExistent/Query"}}`,
             MaxRows: 10,
         };
-        const result = await provider.ExecuteQueryFromSpec(spec, mockUser);
+        const result = await provider.ExecuteQueryFromSpec(spec, specRunner);
 
         expect(result.Success).toBe(false);
         expect(result.ErrorMessage).toBeTruthy();

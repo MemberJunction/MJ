@@ -1,5 +1,60 @@
 # Change Log - @memberjunction/ng-core-entity-forms
 
+## 6.1.13
+
+### Patch Changes
+
+- 949dc8c: Security fix in template parameter display.
+- Updated dependencies [7f658bc]
+- Updated dependencies [1a1be62]
+- Updated dependencies [656c48c]
+- Updated dependencies [ce4ac8b]
+- Updated dependencies [3504ef6]
+- Updated dependencies [c7fed43]
+- Updated dependencies [939948a]
+- Updated dependencies [8e2aa00]
+- Updated dependencies [fd24b36]
+- Updated dependencies [15a657f]
+  - @memberjunction/core-entities@6.1.13
+  - @memberjunction/actions-base@6.1.13
+  - @memberjunction/core@6.1.13
+  - @memberjunction/ng-entity-viewer@6.1.13
+  - @memberjunction/ng-code-editor@6.1.13
+  - @memberjunction/ng-markdown@6.1.13
+  - @memberjunction/ai-engine-base@6.1.13
+  - @memberjunction/ai-core-plus@6.1.13
+  - @memberjunction/ng-base-application@6.1.13
+  - @memberjunction/ng-shared@6.1.13
+  - @memberjunction/ng-testing@6.1.13
+  - @memberjunction/ng-action-gallery@6.1.13
+  - @memberjunction/ng-actions@6.1.13
+  - @memberjunction/ng-agents@6.1.13
+  - @memberjunction/ng-ai-test-harness@6.1.13
+  - @memberjunction/ng-base-forms@6.1.13
+  - @memberjunction/ng-base-types@6.1.13
+  - @memberjunction/ng-flow-editor@6.1.13
+  - @memberjunction/ng-hierarchy-tree@6.1.13
+  - @memberjunction/ng-join-grid@6.1.13
+  - @memberjunction/ng-list-management@6.1.13
+  - @memberjunction/ng-notifications@6.1.13
+  - @memberjunction/ng-record-process-studio@6.1.13
+  - @memberjunction/ng-resource-permissions@6.1.13
+  - @memberjunction/ng-search@6.1.13
+  - @memberjunction/ng-shared-generic@6.1.13
+  - @memberjunction/ng-task-graph-editor@6.1.13
+  - @memberjunction/ng-trees@6.1.13
+  - @memberjunction/ng-versions@6.1.13
+  - @memberjunction/graphql-dataprovider@6.1.13
+  - @memberjunction/templates-base-types@6.1.13
+  - @memberjunction/ng-link-directives@6.1.13
+  - @memberjunction/ng-deep-diff@6.1.13
+  - @memberjunction/ng-entity-relationship-diagram@6.1.13
+  - @memberjunction/ng-timeline@6.1.13
+  - @memberjunction/ng-tabstrip@6.1.13
+  - @memberjunction/ng-ui-components@6.1.13
+  - @memberjunction/ai@6.1.13
+  - @memberjunction/global@6.1.13
+
 ## 6.1.12
 
 ### Patch Changes

@@ -1,5 +1,5 @@
-import { BaseEntity, EntityInfo, IMetadataProvider, LoadRecordPassingReadHooks, LogError, Metadata, RunView, RunQuery, UserInfo, CompositeKey} from "@memberjunction/core";
-import { UserCache } from "@memberjunction/generic-database-provider";
+import { BaseEntity, EntityInfo, IMetadataProvider, LoadRecordPassingReadHooks, LogError, Metadata, ProjectEntityValueRowsForUser, ProjectEntityValuesForUser, RunView, RunQuery, UserInfo, CompositeKey} from "@memberjunction/core";
+import { ClientClauseScreen, UserCache } from "@memberjunction/generic-database-provider";
 import { a2aServerSettings } from './config.js';
 
 export interface OperationResult {
@@ -57,12 +57,13 @@ export class EntityOperations {
     }
 
     /**
-     * Converts an entity object to JSON
+     * Converts an entity object to JSON, projected for the user this instance runs as the way the
+     * GraphQL resolvers project it (encrypted-field rule and Record Changes payload masking).
      * @param record The entity record to convert
      * @returns JSON representation of the entity
      */
     public async convertEntityObjectToJSON(record: BaseEntity): Promise<any> {
-        const output = await record.GetDataObjectJSON({
+        const values: Record<string, unknown> = await record.GetDataObject({
             includeRelatedEntityData: false,
             oldValues: false,
             omitEmptyStrings: false,
@@ -70,7 +71,7 @@ export class EntityOperations {
             excludeFields: [],
             relatedEntityList: [],
         });
-        return output;
+        return JSON.stringify(ProjectEntityValuesForUser(this.provider, record.EntityInfo, values, this.contextUser) ?? values);
     }
 
     /**
@@ -264,6 +265,14 @@ export class EntityOperations {
                 };
             }
 
+            // Screened as the GraphQL and REST view routes screen them. Throws on refusal.
+            ClientClauseScreen.ScreenViewClauses(
+                { ExtraFilter: parameters.extraFilter, OrderBy: parameters.orderBy },
+                this.provider.Entities,
+                ClientClauseScreen.DialectFor(this.provider),
+                this.contextUser,
+                entity,
+            );
             const rv = new RunView();
             const queryResult = await rv.RunView({
                 EntityName: entity.Name,
@@ -271,8 +280,9 @@ export class EntityOperations {
                 OrderBy: parameters.orderBy,
                 Fields: parameters.fields,
             }, this.contextUser);
+            const rows = ProjectEntityValueRowsForUser(this.provider, entity, queryResult.Results, this.contextUser) ?? queryResult.Results;
             
-            return { success: true, result: queryResult };
+            return { success: true, result: rows === queryResult.Results ? queryResult : { ...queryResult, Results: rows } };
         } catch (error) {
             return { 
                 success: false, 

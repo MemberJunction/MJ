@@ -1,5 +1,28 @@
 # Change Log - @memberjunction/actions
 
+## 6.1.13
+
+### Patch Changes
+
+- Updated dependencies [7f658bc]
+- Updated dependencies [1a1be62]
+- Updated dependencies [a632e2d]
+- Updated dependencies [656c48c]
+- Updated dependencies [ce4ac8b]
+- Updated dependencies [3504ef6]
+- Updated dependencies [c7fed43]
+- Updated dependencies [8e2aa00]
+- Updated dependencies [fd24b36]
+- Updated dependencies [15a657f]
+  - @memberjunction/core-entities@6.1.13
+  - @memberjunction/actions-base@6.1.13
+  - @memberjunction/doc-utils@6.1.13
+  - @memberjunction/core@6.1.13
+  - @memberjunction/action-runtime@6.1.13
+  - @memberjunction/code-execution@6.1.13
+  - @memberjunction/ai@6.1.13
+  - @memberjunction/global@6.1.13
+
 ## 6.1.12
 
 ### Patch Changes

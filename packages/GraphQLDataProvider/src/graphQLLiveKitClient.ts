@@ -333,6 +333,36 @@ export class GraphQLLiveKitClient {
     );
   }
 
+  /**
+   * Reads the file id of a room's registered meeting recording, for a user with access to the room. Never throws;
+   * resolves `null` when the room has no recording or the read fails.
+   *
+   * @param roomName The LiveKit room.
+   */
+  public async GetRoomRecordingFileID(roomName: string): Promise<string | null> {
+    try {
+      const query = gql`
+        query GetLiveKitRoomRecording($roomName: String!) {
+          GetLiveKitRoomRecording(roomName: $roomName) {
+            Success
+            ErrorMessage
+            RecordingFileID
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(query, { roomName });
+      const raw: { Success: boolean; ErrorMessage?: string; RecordingFileID?: string | null } | undefined = result?.GetLiveKitRoomRecording;
+      if (!raw?.Success) {
+        LogError(`GraphQLLiveKitClient.GetRoomRecordingFileID: ${raw?.ErrorMessage ?? 'Invalid response from server'}`);
+        return null;
+      }
+      return raw.RecordingFileID ?? null;
+    } catch (error: unknown) {
+      LogError('GraphQLLiveKitClient.GetRoomRecordingFileID failed', undefined, error);
+      return null;
+    }
+  }
+
   /** Runs a recording mutation and normalizes the result/error shape. */
   private async runRecordingMutation(mutation: string, variables: Record<string, unknown>, field: string, egressID: string): Promise<LiveKitRecordingResult> {
     try {

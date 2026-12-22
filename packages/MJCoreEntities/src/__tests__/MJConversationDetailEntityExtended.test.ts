@@ -18,7 +18,11 @@ const mocks = vi.hoisted(() => ({
     engineConfig: vi.fn(),
     loadAs: vi.fn(),
     getSystemUser: vi.fn(),
+    systemUserID: 'server-1',
 }));
+
+/** `MJ: Resource Types.ID` for Conversations; grants under any other type must not count. */
+const CONVERSATIONS_RESOURCE_TYPE_ID = '81D4BC3D-9FEB-EF11-B01A-286B35C04427';
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/global')>();
@@ -41,7 +45,12 @@ vi.mock('@memberjunction/core', () => {
         BaseEntity: class {},
         BaseEntityResult,
         LogError: mocks.logError,
-        WellKnownUserSource: { Instance: { GetSystemUser: mocks.getSystemUser } },
+        WellKnownUserSource: {
+            Instance: {
+                GetSystemUser: mocks.getSystemUser,
+                IsSystemUser: (user: { ID: string } | null | undefined) => !!user && user.ID === mocks.systemUserID,
+            },
+        },
     };
 });
 
@@ -56,6 +65,8 @@ type MockResultEntry = {
 vi.mock('../generated/entity_subclasses', () => ({
     MJConversationDetailEntity: class {
         public ConversationID = 'conv-1';
+        public Role: string | null = null;
+        public UserID: string | null = null;
         public IsSaved = false;
         public ContextCurrentUser: { ID: string } | null = { ID: 'system-1' };
         public ProviderToUse: unknown = {
@@ -65,7 +76,7 @@ vi.mock('../generated/entity_subclasses', () => ({
                 Load: async () => mocks.loadAs(user.ID),
             }),
         };
-        public Fields: { Name: string; Dirty: boolean }[] = [];
+        public Fields: { Name: string; Dirty: boolean; OldValue?: unknown }[] = [];
         public TransactionGroup: unknown = null;
         public GetFieldByName(name: string) {
             return this.Fields.find((f) => f.Name.toLowerCase() === name.trim().toLowerCase()) ?? null;
@@ -101,9 +112,11 @@ vi.mock('../custom/ResourcePermissions/ResourcePermissionEngine', () => ({
 
 type Harness = {
     ConversationID: string;
+    Role: string | null;
+    UserID: string | null;
     IsSaved: boolean;
     ContextCurrentUser: { ID: string } | null;
-    Fields: { Name: string; Dirty: boolean }[];
+    Fields: { Name: string; Dirty: boolean; OldValue?: unknown }[];
     TransactionGroup: unknown;
     ResultHistory: MockResultEntry[];
     LatestResult: MockResultEntry | null;
@@ -125,6 +138,7 @@ async function makeEntity(): Promise<Harness> {
 describe('MJConversationDetailEntityExtended owner gate', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        mocks.systemUserID = 'server-1';
         mocks.superSave.mockResolvedValue(true);
         mocks.superDelete.mockResolvedValue(true);
         mocks.engineConfig.mockResolvedValue(undefined);
@@ -284,10 +298,10 @@ describe('MJConversationDetailEntityExtended owner gate', () => {
     it('allows a transaction variable on other fields or other items', async () => {
         const entity = await makeEntity();
         entity.ContextCurrentUser = { ID: 'anon-1' };
-        entity.Fields = [{ Name: 'Message', Dirty: false }, { Name: 'ConversationID', Dirty: false }];
+        entity.Fields = [{ Name: 'HiddenToUser', Dirty: false }, { Name: 'ConversationID', Dirty: false }];
         entity.TransactionGroup = {
             Variables: [
-                { EntityObject: entity, Type: 'Use', FieldName: 'Message' },
+                { EntityObject: entity, Type: 'Use', FieldName: 'HiddenToUser' },
                 { EntityObject: entity, Type: 'Define', FieldName: 'ConversationID' },
                 { EntityObject: {}, Type: 'Use', FieldName: 'ConversationID' },
             ],
@@ -333,5 +347,233 @@ describe('MJConversationDetailEntityExtended owner gate', () => {
 
             expect(await entity.CurrentUserMayWrite()).toBe(false);
         });
+    });
+});
+
+describe("MJConversationDetailEntityExtended: who a person's message is from", () => {
+    const OWNER = 'anon-1';
+    const GRANTEE = 'grantee-1';
+    const SYSTEM = 'system-lookup';
+
+    /** An Edit grant on `recordID`, answered only for the Conversations resource type, as the engine does. */
+    function grantOn(recordID: string): void {
+        mocks.getUserAvailableResources.mockImplementation((_user: unknown, resourceTypeID: string) =>
+            resourceTypeID === CONVERSATIONS_RESOURCE_TYPE_ID ? [{ ResourceRecordID: recordID, PermissionLevel: 'Edit' }] : []
+        );
+    }
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mocks.superSave.mockResolvedValue(true);
+        mocks.superDelete.mockResolvedValue(true);
+        mocks.engineConfig.mockResolvedValue(undefined);
+        grantOn('conv-1');
+        mocks.loadAs.mockReturnValue(true);
+        mocks.systemUserID = SYSTEM;
+        mocks.getSystemUser.mockResolvedValue({ ID: SYSTEM });
+    });
+
+    /** A person's message saved or deleted by `by`; saved ones carry `author` as the stored UserID. */
+    async function message(by: string, opts: { saved?: boolean; author?: string | null; role?: string } = {}): Promise<Harness> {
+        const entity = await makeEntity();
+        entity.ContextCurrentUser = { ID: by };
+        entity.Role = opts.role ?? 'User';
+        entity.IsSaved = opts.saved ?? false;
+        entity.UserID = opts.author ?? null;
+        entity.Fields = [
+            { Name: 'UserID', Dirty: false, OldValue: opts.saved ? opts.author ?? null : null },
+            { Name: 'Role', Dirty: false, OldValue: opts.saved ? entity.Role : null },
+            { Name: 'Message', Dirty: false, OldValue: 'before' },
+        ];
+        return entity;
+    }
+    const dirty = (entity: Harness, name: string) => {
+        const field = entity.Fields.find((f) => f.Name === name);
+        if (!field) throw new Error(`no field ${name}`);
+        field.Dirty = true;
+    };
+
+    it('refuses a new message that names another person as its author', async () => {
+        const entity = await message(GRANTEE, { author: OWNER });
+
+        expect(await entity.Save()).toBe(false);
+        expect(entity.LatestResult?.CompleteMessage).toBe('You can post a message only as yourself.');
+        expect(mocks.superSave).not.toHaveBeenCalled();
+    });
+
+    it("fills in a grantee's own ID on a new message with no author", async () => {
+        const entity = await message(GRANTEE);
+
+        expect(await entity.Save()).toBe(true);
+        expect(entity.UserID).toBe(GRANTEE);
+    });
+
+    it("leaves the owner's new message with no author", async () => {
+        const entity = await message(OWNER);
+
+        expect(await entity.Save()).toBe(true);
+        expect(entity.UserID).toBeNull();
+    });
+
+    it('applies the same rules to a role spelled in another case or with spaces', async () => {
+        const entity = await message(GRANTEE, { author: OWNER, role: ' user ' });
+
+        expect(await entity.Save()).toBe(false);
+    });
+
+    it("puts back the caller's UserID when the save itself fails", async () => {
+        mocks.superSave.mockResolvedValue(false);
+        const entity = await message(GRANTEE);
+
+        expect(await entity.Save()).toBe(false);
+        expect(entity.UserID).toBeNull();
+    });
+
+    it("refuses a grantee changing the owner's message", async () => {
+        const entity = await message(GRANTEE, { saved: true, author: null });
+        dirty(entity, 'Message');
+
+        expect(await entity.Save()).toBe(false);
+        expect(entity.LatestResult?.CompleteMessage).toBe('Only the person who wrote this message can change it.');
+    });
+
+    it("refuses the owner changing a grantee's message", async () => {
+        const entity = await message(OWNER, { saved: true, author: GRANTEE });
+        dirty(entity, 'Message');
+
+        expect(await entity.Save()).toBe(false);
+        expect(entity.LatestResult?.CompleteMessage).toBe('Only the person who wrote this message can change it.');
+    });
+
+    it('lets the author change their own message, and the owner one with no author', async () => {
+        const grantee = await message(GRANTEE, { saved: true, author: GRANTEE });
+        dirty(grantee, 'Message');
+        expect(await grantee.Save()).toBe(true);
+
+        const owner = await message(OWNER, { saved: true, author: null });
+        dirty(owner, 'Message');
+        expect(await owner.Save()).toBe(true);
+    });
+
+    it('refuses the author handing their message to someone else', async () => {
+        const entity = await message(GRANTEE, { saved: true, author: GRANTEE });
+        entity.UserID = OWNER;
+        dirty(entity, 'UserID');
+
+        expect(await entity.Save()).toBe(false);
+        expect(entity.LatestResult?.CompleteMessage).toBe('You can post a message only as yourself.');
+    });
+
+    it("refuses a role change to or from User, even by the owner", async () => {
+        const fromUser = await message(OWNER, { saved: true, author: null });
+        fromUser.Role = 'AI';
+        dirty(fromUser, 'Role');
+        expect(await fromUser.Save()).toBe(false);
+        expect(fromUser.LatestResult?.CompleteMessage).toBe("A message's role cannot be changed.");
+
+        const toUser = await message(OWNER, { saved: true, role: 'AI' });
+        toUser.Role = 'User';
+        dirty(toUser, 'Role');
+        expect(await toUser.Save()).toBe(false);
+    });
+
+    it("leaves fields outside the authored ones, and agent replies, to the conversation rules", async () => {
+        const reply = await message(GRANTEE, { saved: true, role: 'AI' });
+        dirty(reply, 'Message');
+        expect(await reply.Save()).toBe(true);
+
+        const hidden = await message(GRANTEE, { saved: true, author: null });
+        hidden.Fields.push({ Name: 'HiddenToUser', Dirty: true });
+        expect(await hidden.Save()).toBe(true);
+    });
+
+    it("lets only the author or the conversation's owner delete a person's message", async () => {
+        expect(await (await message(GRANTEE, { saved: true, author: null })).Delete()).toBe(false);
+        expect(await (await message(GRANTEE, { saved: true, author: GRANTEE })).Delete()).toBe(true);
+        expect(await (await message(OWNER, { saved: true, author: GRANTEE })).Delete()).toBe(true);
+    });
+
+    it('refuses a transaction variable on an authored field for a person, but not for the system user', async () => {
+        const person = await message(GRANTEE);
+        person.TransactionGroup = { Variables: [{ EntityObject: person, Type: 'Use', FieldName: 'Message' }] };
+        expect(await person.Save()).toBe(false);
+        expect(person.LatestResult?.CompleteMessage).toBe(
+            'A conversation message cannot take its values from a transaction variable.'
+        );
+
+        const system = await message(SYSTEM);
+        system.TransactionGroup = { Variables: [{ EntityObject: system, Type: 'Use', FieldName: 'Message' }] };
+        expect(await system.Save()).toBe(true);
+    });
+
+    it('lets the system user write on behalf of a person, given access to the conversation', async () => {
+        const entity = await message(SYSTEM, { author: OWNER });
+
+        expect(await entity.Save()).toBe(true);
+        expect(entity.UserID).toBe(OWNER);
+    });
+
+    it('still needs the system user to have access to the conversation', async () => {
+        mocks.getUserAvailableResources.mockReturnValue([]);
+        const entity = await message(SYSTEM, { author: OWNER });
+
+        expect(await entity.Save()).toBe(false);
+        expect(entity.LatestResult?.CompleteMessage).toBe('You do not have access to this conversation.');
+    });
+
+    it('counts only a grant on this conversation', async () => {
+        grantOn('conv-2');
+        const entity = await message(GRANTEE);
+
+        expect(await entity.Save()).toBe(false);
+        expect(entity.LatestResult?.CompleteMessage).toBe('You do not have access to this conversation.');
+    });
+
+    it('lets the owner post naming themself, as the chat input does', async () => {
+        const entity = await message(OWNER, { author: OWNER.toUpperCase() });
+
+        expect(await entity.Save()).toBe(true);
+        expect(entity.UserID).toBe(OWNER.toUpperCase());
+    });
+
+    it("refuses the owner handing a message with no author to someone else", async () => {
+        const entity = await message(OWNER, { saved: true, author: null });
+        entity.UserID = GRANTEE;
+        dirty(entity, 'UserID');
+
+        expect(await entity.Save()).toBe(false);
+        expect(entity.LatestResult?.CompleteMessage).toBe('You can post a message only as yourself.');
+    });
+
+    it('refuses the author clearing who wrote their message', async () => {
+        const entity = await message(GRANTEE, { saved: true, author: GRANTEE });
+        entity.UserID = null;
+        dirty(entity, 'UserID');
+
+        expect(await entity.Save()).toBe(false);
+        expect(entity.LatestResult?.CompleteMessage).toBe('You can post a message only as yourself.');
+    });
+
+    it.each(['ArtifactID', 'ArtifactVersionID', 'MediaType', 'ParentID'])(
+        "refuses a grantee changing %s on the owner's message",
+        async (fieldName) => {
+            const entity = await message(GRANTEE, { saved: true, author: null });
+            entity.Fields.push({ Name: fieldName, Dirty: true });
+
+            expect(await entity.Save()).toBe(false);
+            expect(entity.LatestResult?.CompleteMessage).toBe('Only the person who wrote this message can change it.');
+        }
+    );
+
+    it('applies the same rules when the conversation does not load and does not exist', async () => {
+        mocks.loadAs.mockReturnValue(false);
+
+        const named = await message(GRANTEE, { author: OWNER });
+        expect(await named.Save()).toBe(false);
+        expect(named.LatestResult?.CompleteMessage).toBe('You can post a message only as yourself.');
+
+        const unnamed = await message(GRANTEE);
+        expect(await unnamed.Save()).toBe(true);
+        expect(unnamed.UserID).toBe(GRANTEE);
     });
 });

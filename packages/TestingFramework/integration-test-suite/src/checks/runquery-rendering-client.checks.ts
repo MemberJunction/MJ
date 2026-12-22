@@ -222,7 +222,7 @@ export const RunQueryRenderingClientChecks: NamedCheck[] = [
                 console.warn('  ⚠ runquery-rendering-client.RRC6 SKIPPED — the server has no read-only connection configured.');
                 return;
             }
-            Assert(change.Success, `set_config call failed: ${change.ErrorMessage}`);
+            Assert(!change.Success, `caller SQL set_config must be refused by TestQuerySQL on PostgreSQL`);
             const failures: string[] = [];
             for (let i = 0; i < 20; i++) {
                 const read = await runTestQuerySQL(wire, "SELECT current_setting('statement_timeout') AS StatementTimeout", 1);

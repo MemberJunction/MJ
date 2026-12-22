@@ -208,7 +208,7 @@ describe('SQLServerDataProvider save path (real Save() → GenerateSaveSQL → m
 
     // PK is tail-appended by RenderSaveCallBinding from entity.PrimaryKey.KeyValuePairs
     expect(sql).toContain(`@ID${sfx} UNIQUEIDENTIFIER`);
-    expect(sql).toContain(`SET @ID${sfx} = 'w-0001'`);
+    expect(sql).toContain(`SET @ID${sfx} = 'b0000000-0000-4000-8000-000000000001'`);
     expect(sql).toContain(`@ID=@ID${sfx}`);
 
     // Nullable field that is null on update still gets its _Clear companion
@@ -336,27 +336,27 @@ describe('SQLServerDataProvider delete path (real Delete() → GenerateDeleteSQL
   it('emits the bare EXEC spDeleteWidget call with quoted PK when record changes are off', async () => {
     const provider = makeProvider();
     const entity = makeSavedWidgetEntity(makeWidgetEntityInfo(), TEST_USER);
-    mssqlState.QueueResult({ rows: [{ ID: 'w-0001' }] });
+    mssqlState.QueueResult({ rows: [{ ID: 'b0000000-0000-4000-8000-000000000001' }] });
 
     const deleted = await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER);
 
     expect(deleted).toBe(true);
     expect(mssqlState.Queries).toHaveLength(1);
-    expect(mssqlState.Queries[0].sql).toBe(`EXEC [dbo].[spDeleteWidget] @ID='w-0001'`);
+    expect(mssqlState.Queries[0].sql).toBe(`EXEC [dbo].[spDeleteWidget] @ID='b0000000-0000-4000-8000-000000000001'`);
   });
 
   it('with TrackRecordChanges: wraps the delete in @ResultTable capture + Delete record-change EXEC', async () => {
     const provider = makeProvider();
     provider.SetTestEntities([makeRecordChangesEntityInfo()]);
     const entity = makeSavedWidgetEntity(makeWidgetEntityInfo({ trackRecordChanges: true }), TEST_USER);
-    mssqlState.QueueResult({ rows: [{ ID: 'w-0001' }] });
+    mssqlState.QueueResult({ rows: [{ ID: 'b0000000-0000-4000-8000-000000000001' }] });
 
     const deleted = await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER);
 
     expect(deleted).toBe(true);
     const sql = mssqlState.Queries[0].sql;
     expect(sql).toContain('DECLARE @ResultTable TABLE');
-    expect(sql).toContain(`EXEC [dbo].[spDeleteWidget] @ID='w-0001'`);
+    expect(sql).toContain(`EXEC [dbo].[spDeleteWidget] @ID='b0000000-0000-4000-8000-000000000001'`);
     expect(sql).toContain('spCreateRecordChange_Internal');
     expect(sql).toContain(`@Type='Delete'`);
     expect(sql).toContain(`@EntityName='Widgets'`);
@@ -371,7 +371,7 @@ describe('SQLServerDataProvider delete path (real Delete() → GenerateDeleteSQL
     const deleted = await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER);
 
     expect(deleted).toBe(false);
-    expect(entity.LatestResult?.Message).toContain('ID=w-0001 not found');
+    expect(entity.LatestResult?.Message).toContain('ID=b0000000-0000-4000-8000-000000000001 not found');
   });
 
   it('returns false when the proc returns no rows', async () => {
@@ -415,7 +415,7 @@ describe('SQLServerDataProvider delete path (real Delete() → GenerateDeleteSQL
     const entity = makeSavedWidgetEntity(makeWidgetEntityInfo(), TEST_USER);
     // First result set: cascade-deleted children; last result set: the record itself
     mssqlState.QueueResult({
-      recordsets: [[{ ChildID: 'c-1' }, { ChildID: 'c-2' }], [{ ID: 'w-0001' }]],
+      recordsets: [[{ ChildID: 'c-1' }, { ChildID: 'c-2' }], [{ ID: 'b0000000-0000-4000-8000-000000000001' }]],
     });
 
     const deleted = await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER);
@@ -445,7 +445,7 @@ describe('SQLServerDataProvider save-call variable suffix (loom #12 WP3)', () =>
     expect(sfxA).toBe(sfxB);
     expect(sfxA).toMatch(/^_[0-9a-f]{12}$/);
     expect(sfxA).toBe(
-      '_' + GenericDatabaseProvider.SaveCallVariableHash('dbo', 'Widget', ['w-0001']),
+      '_' + GenericDatabaseProvider.SaveCallVariableHash('dbo', 'Widget', ['b0000000-0000-4000-8000-000000000001']),
     );
   });
 
@@ -503,7 +503,7 @@ describe('SQLServerDataProvider save-call variable suffix (loom #12 WP3)', () =>
 
       expect(mssqlState.EventKinds()).toEqual(['begin', 'query', 'query', 'commit']);
       const first = extractSuffix(mssqlState.Queries[0].sql, 'Name');
-      expect(first).toBe('_' + GenericDatabaseProvider.SaveCallVariableHash('dbo', 'Widget', ['w-0001']));
+      expect(first).toBe('_' + GenericDatabaseProvider.SaveCallVariableHash('dbo', 'Widget', ['b0000000-0000-4000-8000-000000000001']));
       expect(extractSuffix(mssqlState.Queries[1].sql, 'Name')).toBe(`${first}_2`);
     });
 
@@ -540,11 +540,73 @@ describe('SQLServerDataProvider save-call variable suffix (loom #12 WP3)', () =>
       expect(names.length).toBeGreaterThan(3);
       expect(new Set(names).size).toBe(names.length);
       // The allocator's ordinal keeps the two same-record items apart …
-      const hash = GenericDatabaseProvider.SaveCallVariableHash('dbo', 'Widget', ['w-0001']);
+      const hash = GenericDatabaseProvider.SaveCallVariableHash('dbo', 'Widget', ['b0000000-0000-4000-8000-000000000001']);
       expect(names).toContain(`Name_${hash}_mjb0`);
       expect(names).toContain(`Name_${hash}_2_mjb1`);
       // … and scopeItemVariables scopes EVERY declared local of every item, not just the first.
       expect(names.every((n) => /_mjb[0-2]$/.test(n))).toBe(true);
     });
+  });
+});
+
+describe('SQLServerDataProvider update of an encrypted field that holds the masked placeholder', () => {
+  beforeEach(() => {
+    mssqlState.Reset();
+  });
+
+  it('passes the primary key to spUpdate when the only update parameter holds the masked placeholder', async () => {
+    const provider = makeProvider();
+    const entityInfo = makeWidgetEntityInfo();
+    const descField = entityInfo.Fields.find((f) => f.Name === 'Description')!;
+    Object.defineProperty(descField, 'Encrypt', { value: true, configurable: true });
+    Object.defineProperty(descField, 'EncryptionKeyID', { value: 'K0000000-0000-0000-0000-000000000001', configurable: true });
+    for (const f of entityInfo.Fields) {
+      if (!f.IsPrimaryKey && f !== descField) Object.defineProperty(f, 'AllowUpdateAPI', { value: false, configurable: true });
+    }
+
+    const entity = makeSavedWidgetEntity(entityInfo, TEST_USER);
+    entity.Set('Description', '[!ENCRYPTED$]');
+    mssqlState.QueueResult({ rows: [savedWidgetRow()] });
+
+    await provider.Save(entity, TEST_USER, new EntitySaveOptions());
+
+    expect(mssqlState.Queries).toHaveLength(1);
+    const sql = mssqlState.Queries[0].sql;
+    expect(sql).toMatch(/EXEC \[dbo\]\.spUpdateWidget\s+@ID=@ID/);
+    expect(sql).not.toContain('[!ENCRYPTED$]');
+    expect(sql).not.toContain('@Description=');
+  });
+});
+
+describe('SQLServerDataProvider delete Record Change of an entity with an encrypted field', () => {
+  beforeEach(() => {
+    mssqlState.Reset();
+  });
+
+  it('holds the encrypted form of the value in the snapshot, so a restore gives the value back', async () => {
+    const provider = makeProvider();
+    provider.SetTestEntities([makeRecordChangesEntityInfo()]);
+    const entityInfo = makeWidgetEntityInfo({ trackRecordChanges: true });
+    const descField = entityInfo.Fields.find((f) => f.Name === 'Description')!;
+    Object.defineProperty(descField, 'Encrypt', { value: true, configurable: true });
+    Object.defineProperty(descField, 'EncryptionKeyID', { value: 'key-1', configurable: true });
+    (entityInfo as unknown as { _encryptedFieldsCache: null })._encryptedFieldsCache = null;
+    const entity = makeSavedWidgetEntity(entityInfo, TEST_USER);
+    entity.SetMany({ ...savedWidgetRow(), Description: 'description-marker' }, false, true, true);
+    // Stands in for the encryption engine: encrypts as a save would.
+    const host = provider as unknown as {
+      EncryptFieldValuesForSave: (e: BaseEntity, m: Map<{ EncryptionKeyID: string }, unknown>) => Promise<void>;
+    };
+    host.EncryptFieldValuesForSave = async (_e, m) => {
+      for (const [f, v] of m) m.set(f, `$ENC$${f.EncryptionKeyID}$${String(v)}`);
+    };
+    mssqlState.QueueResult({ rows: [{ ID: 'b0000000-0000-4000-8000-000000000001' }] });
+
+    const deleted = await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER);
+
+    expect(deleted).toBe(true);
+    const sql = mssqlState.Queries[0].sql;
+    expect(sql).toContain('$ENC$key-1$description-marker');
+    expect(sql.split('description-marker').length - 1).toBe(sql.split('$ENC$key-1$description-marker').length - 1);
   });
 });

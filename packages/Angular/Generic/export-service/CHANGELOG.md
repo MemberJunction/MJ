@@ -1,5 +1,11 @@
 # @memberjunction/ng-export-service
 
+## 6.1.13
+
+### Patch Changes
+
+- @memberjunction/export-engine@6.1.13
+
 ## 6.1.12
 
 ### Patch Changes
