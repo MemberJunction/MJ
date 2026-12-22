@@ -145,7 +145,10 @@ export class ChartSeriesEngine {
     let truncatedCount = 0;
     const maxCats = config.MaxCategories;
     if (typeof maxCats === 'number' && maxCats > 0 && orderedCategories.length > maxCats) {
-      const overflowLabel = config.GroupOverflowLabel?.trim() || 'Other';
+      const overflowLabel =
+        typeof config.GroupOverflowLabel === 'string' && config.GroupOverflowLabel.trim()
+          ? config.GroupOverflowLabel.trim()
+          : 'Other';
       const kept = orderedCategories.slice(0, maxCats);
       const dropped = orderedCategories.slice(maxCats);
       truncatedCount = dropped.length;
@@ -189,7 +192,9 @@ export class ChartSeriesEngine {
       }));
 
     if (isCombo) {
-      const secLabel = config.SecondarySeriesLabel?.trim() || (config.SecondaryValueField ? `${secondaryOp.toUpperCase()}(${config.SecondaryValueField})` : 'Count (Line)');
+      const secLabel =
+        (typeof config.SecondarySeriesLabel === 'string' && config.SecondarySeriesLabel.trim()) ||
+        (config.SecondaryValueField ? `${secondaryOp.toUpperCase()}(${config.SecondaryValueField})` : 'Count (Line)');
       allSeries.push({
         Name: secLabel,
         SeriesRenderType: 'line',
@@ -202,7 +207,11 @@ export class ChartSeriesEngine {
     }
 
     const allSeriesNames = allSeries.map((s) => s.Name);
-    const hidden = new Set((config.HiddenSeries ?? []).map((s) => s.trim().toLowerCase()).filter(Boolean));
+    const hidden = new Set(
+      Array.isArray(config.HiddenSeries)
+        ? config.HiddenSeries.filter((s): s is string => typeof s === 'string').map((s) => s.trim().toLowerCase()).filter(Boolean)
+        : [],
+    );
     const visibleSeries = hidden.size > 0 ? allSeries.filter((s) => !hidden.has(s.Name.toLowerCase())) : allSeries;
     let grandTotal = 0;
     for (const s of visibleSeries) {
@@ -236,7 +245,11 @@ export class ChartSeriesEngine {
       allPoints.push({ X: x, Y: y, Series: series, Record: rec });
     }
     const allSeriesNames = Array.from(names).sort((a, b) => a.localeCompare(b));
-    const hidden = new Set((config.HiddenSeries ?? []).map((s) => s.trim().toLowerCase()).filter(Boolean));
+    const hidden = new Set(
+      Array.isArray(config.HiddenSeries)
+        ? config.HiddenSeries.filter((s): s is string => typeof s === 'string').map((s) => s.trim().toLowerCase()).filter(Boolean)
+        : [],
+    );
     const visible = hidden.size > 0 ? allPoints.filter((p) => !hidden.has(p.Series.toLowerCase())) : allPoints;
     const trendline = config.ComputeTrendline ? this.computeTrendline(visible) : null;
     return {

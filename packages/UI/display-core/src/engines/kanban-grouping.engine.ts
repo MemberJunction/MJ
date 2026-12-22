@@ -78,7 +78,10 @@ export class KanbanGroupingEngine {
       if (f.IsKey || f.Name.startsWith('__mj_') || denied.has(f.Name.toLowerCase())) return false;
       if (f.AllowedValues && f.AllowedValues.length > 0) return true;
       if (f.DataType === 'boolean') return true;
-      return f.DataType === 'string' && keywords.some((kw) => f.Name.toLowerCase().includes(kw));
+      return (
+        (f.DataType === 'string' || f.DataType === 'uuid') &&
+        keywords.some((kw) => f.Name.toLowerCase().includes(kw))
+      );
     });
   }
 

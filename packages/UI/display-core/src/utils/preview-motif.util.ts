@@ -165,11 +165,20 @@ function stripBlock(input: string, start: string, end: string): string {
 function tokenizeTags(input: string): Array<{ IsClosing: boolean; TagName: string; RawAttrs: string; IsSelfClosing: boolean }> {
   const tokens: Array<{ IsClosing: boolean; TagName: string; RawAttrs: string; IsSelfClosing: boolean }> = [];
   let cursor = 0;
+  let cachedGt = -1;
   while (cursor < input.length) {
     const lt = input.indexOf('<', cursor);
     if (lt === -1) break;
-    const gt = input.indexOf('>', lt + 1);
-    if (gt === -1) break;
+    if (cachedGt <= lt) {
+      cachedGt = input.indexOf('>', lt + 1);
+      if (cachedGt === -1) break;
+    }
+    const nextLt = input.indexOf('<', lt + 1);
+    if (nextLt !== -1 && nextLt < cachedGt) {
+      cursor = nextLt;
+      continue;
+    }
+    const gt = cachedGt;
     cursor = gt + 1;
     const inner = input.slice(lt + 1, gt).trim();
     if (!inner) continue;

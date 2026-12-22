@@ -69,6 +69,18 @@ describe('Remaining Pure Projection Engines', () => {
     );
     expect(snap.NextRecords[0]?.['Status']).toBe('Done');
     expect(KanbanBoardStateMachine.RevertOptimisticMove(snap)[0]?.['Status']).toBe('Doing');
+
+    // UUID FK fields matching Kanban keywords remain groupable while primary keys stay excluded
+    const groupable = KanbanGroupingEngine.ResolveGroupableFields({
+      Name: 'Tickets',
+      Fields: [
+        { Name: 'CategoryID', DisplayName: 'Category ID', DataType: 'uuid', IsKey: true },
+        { Name: 'TypeID', DisplayName: 'Type ID', DataType: 'uuid', IsKey: false },
+        { Name: 'StatusID', DisplayName: 'Status ID', DataType: 'uuid', IsKey: false },
+        { Name: 'OwnerID', DisplayName: 'Owner ID', DataType: 'uuid', IsKey: false },
+      ],
+    });
+    expect(groupable.map((f) => f.Name)).toEqual(['TypeID', 'StatusID']);
   });
 
   it('ChartSeriesEngine isolates synthetic overflow bucket from real "Other" category and builds combo + trendline', () => {
