@@ -1970,7 +1970,7 @@ import {
  * enough to trip TS2590; the exported array is their concatenation.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_1: any[] = [
+const CLASS_REGISTRATIONS_0: any[] = [
     AnthropicLLM,
     AzureEmbedding,
     AzureLLM,
@@ -2174,7 +2174,7 @@ const CLASS_REGISTRATIONS_1: any[] = [
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_2: any[] = [
+const CLASS_REGISTRATIONS_1: any[] = [
     MJAPIApplicationEntity,
     MJAPIApplicationScopeEntity,
     MJAPIKeyApplicationEntity,
@@ -2378,7 +2378,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_3: any[] = [
+const CLASS_REGISTRATIONS_2: any[] = [
     MJErrorLogEntity,
     MJExperimentEntity,
     MJExperimentSessionEntity,
@@ -2582,7 +2582,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
+const CLASS_REGISTRATIONS_3: any[] = [
     MJSearchScopeExternalIndexEntity,
     MJSearchScopeGraphEntity,
     MJSearchScopePermissionEntity,
@@ -2786,7 +2786,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
+const CLASS_REGISTRATIONS_4: any[] = [
     GetQuizResultsAction,
     GetUserEnrollmentsAction,
     OnboardLearnerAction,
@@ -2990,7 +2990,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
+const CLASS_REGISTRATIONS_5: any[] = [
     ArtifactWorkspaceChannelServer,
     CSVToolLibrary,
     CardsChannelServer,
@@ -3194,7 +3194,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
+const CLASS_REGISTRATIONS_6: any[] = [
     MJGraphContradictionSweepVerdictEntityServer,
     MJGraphDecisionClassEntityServer,
     MJGraphEdgeEntityServer,
@@ -3398,7 +3398,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
+const CLASS_REGISTRATIONS_7: any[] = [
     GitHubGetRepositoryContextAction,
     GitHubGetWorkflowRunAndLogsAction,
     GitHubListRepositoryTreeAction,
@@ -3594,6 +3594,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const CLASS_REGISTRATIONS: any[] = [
+    ...CLASS_REGISTRATIONS_0,
     ...CLASS_REGISTRATIONS_1,
     ...CLASS_REGISTRATIONS_2,
     ...CLASS_REGISTRATIONS_3,
@@ -3601,7 +3602,6 @@ export const CLASS_REGISTRATIONS: any[] = [
     ...CLASS_REGISTRATIONS_5,
     ...CLASS_REGISTRATIONS_6,
     ...CLASS_REGISTRATIONS_7,
-    ...CLASS_REGISTRATIONS_8,
 ];
 
 /** Marker constant indicating the manifest has been loaded. */

@@ -38,7 +38,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (642 classes)
+// @memberjunction/core-entities (644 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -1746,12 +1746,12 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTranscriptSegmentEntity,
     MJTranscriptionRunEntity,
     MJUserApplicationEntity,
-    MJUserApplicationEntityEntity,
-    MJUserConnectedAccountBindingEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJUserApplicationEntityEntity,
+    MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
     MJUserConnectedAccountTypeEntity,
@@ -1950,12 +1950,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJRubricCriterionFormComponentExtended,
     MJRubricEvaluationFormComponentExtended,
     MJRubricEvaluationScoreFormComponentExtended,
-    MJRubricFormComponentExtended,
-    MJRubricScaleFormComponentExtended,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    MJRubricFormComponentExtended,
+    MJRubricScaleFormComponentExtended,
     MJRubricScaleLevelFormComponentExtended,
     MJRubricVersionFormComponentExtended,
     MJSplitTestFormComponentExtended,
@@ -2154,12 +2154,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     VisualizeResourceComponent,
     WebStudioBrandKitsWidgetComponent,
     WebStudioPagesWidgetComponent,
-    WebStudioSplitTestsWidgetComponent,
-    WebStudioVisitorsWidgetComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    WebStudioSplitTestsWidgetComponent,
+    WebStudioVisitorsWidgetComponent,
     WorkQueueDashboardComponent,
     WorkflowRunsResourceComponent,
     WorkflowsDashboardComponent,
