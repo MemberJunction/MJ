@@ -289,6 +289,13 @@ export interface RawElectronScreen {
     getDisplayMatching(rect: { x: number; y: number; width: number; height: number }): RawElectronDisplay;
     // case-violation-ok-legacy-back-compat: mirrors Electron screen API
     getCursorScreenPoint?(): { x: number; y: number };
+    // case-violation-ok-legacy-back-compat: mirrors Electron screen API
+    on?(event: 'display-metrics-changed' | 'display-added' | 'display-removed', listener: (...args: RuntimeValue[]) => void): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron screen API
+    removeListener?(
+        event: 'display-metrics-changed' | 'display-added' | 'display-removed',
+        listener: (...args: RuntimeValue[]) => void
+    ): void;
 }
 
 /** Minimal raw Electron `protocol` surface. */
@@ -809,6 +816,21 @@ export function CreateElectronScreenHost(rawScreen: RawElectronScreen): Electron
             const pt = rawScreen.getCursorScreenPoint?.();
             return pt ? { X: pt.x, Y: pt.y } : undefined;
         },
+        OnDisplayMetricsChanged: rawScreen.on
+            ? (listener: (display: ElectronDisplay, changedMetrics: readonly string[]) => void): (() => void) => {
+                  const wrapped = (_event: RuntimeValue, rawDisplay: RuntimeValue, rawMetrics: RuntimeValue): void => {
+                      if (!isRawElectronDisplay(rawDisplay)) {
+                          return;
+                      }
+                      const metrics = Array.isArray(rawMetrics)
+                          ? rawMetrics.filter((m): m is string => typeof m === 'string')
+                          : [];
+                      listener(mapRawDisplay(rawDisplay), metrics);
+                  };
+                  rawScreen.on!('display-metrics-changed', wrapped);
+                  return () => rawScreen.removeListener?.('display-metrics-changed', wrapped);
+              }
+            : undefined,
     };
 }
 
@@ -2036,6 +2058,17 @@ function wireDesktopShell(
         OnAuditEntry: (entry) => routerRef?.EmitControlAuditEntry(entry),
     });
     controlManagerRef = controlManager;
+    const unsubscribeDisplayMetrics = adapters.ScreenHost.OnDisplayMetricsChanged?.((display) => {
+        const currentBounds = controlManager.GetStateSnapshot().SharedDisplayBounds;
+        if (!currentBounds) {
+            return;
+        }
+        if (currentBounds.DisplayId !== undefined && String(currentBounds.DisplayId) === String(display.Id)) {
+            controlManager.SetSharedDisplayBounds(display.Bounds);
+        } else {
+            controlManager.RefreshSharedDisplayBounds();
+        }
+    });
     const controlBackend = new DesktopHostControlBackend({
         ControlManager: controlManager,
         ScreenHost: adapters.ScreenHost,
@@ -2279,6 +2312,7 @@ function wireDesktopShell(
         GetStandaloneScreenPickerWindowId: () =>
             standalonePickerWindow && !standalonePickerWindow.IsDestroyed() ? standalonePickerWindow.Id : null,
         DisposeDisplayPicker: () => {
+            unsubscribeDisplayMetrics?.();
             controlConsentBinding.Dispose();
             displayPickerBinding.Dispose();
         },
@@ -2760,6 +2794,22 @@ async function handleAuthCallbackDeepLink(
             Error: message,
         });
     }
+}
+
+function isRawElectronDisplay(value: RuntimeValue): value is RawElectronDisplay {
+    if (typeof value !== 'object' || value === null) {
+        return false;
+    }
+    const id = Reflect.get(value, 'id');
+    const bounds = Reflect.get(value, 'bounds');
+    const workArea = Reflect.get(value, 'workArea');
+    const scaleFactor = Reflect.get(value, 'scaleFactor');
+    return (
+        typeof id === 'number' &&
+        typeof scaleFactor === 'number' &&
+        extractDisplayBounds(bounds) !== undefined &&
+        extractDisplayBounds(workArea) !== undefined
+    );
 }
 
 function mapRawDisplay(display: RawElectronDisplay): ElectronDisplay {
