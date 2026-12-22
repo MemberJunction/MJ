@@ -1946,7 +1946,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
 
             this.CheckUserReadPermissions(entityInfo.Name, user);
-            const aggregateRefusal = this.recordChangesAggregateRefusal(params, entityInfo, user);
+            const aggregateRefusal = this.recordChangesAggregateRefusal(params, entityInfo, user) ?? this.protectedAggregateRefusal(params, entityInfo, user);
             if (aggregateRefusal) throw new Error(aggregateRefusal);
 
             // ── External data source dispatch ──
@@ -2370,6 +2370,28 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 ErrorMessage: e instanceof Error ? e.message : String(e),
             } as RunViewResult<T>;
         }
+    }
+
+    /**
+     * The refusal for an aggregate run on a PostRunView-protected entity by anyone but the system
+     * user, or null. The hook filters rows, and an aggregate's value is computed in SQL from rows it
+     * never sees.
+     */
+    protected protectedAggregateRefusal(params: RunViewParams, entityInfo: EntityInfo, user: UserInfo | undefined): string | null {
+        if (!params.Aggregates?.length || !IsPostRunViewProtectedEntity(entityInfo.Name) || IsSystemUser(user)) {
+            return null;
+        }
+        return `Access denied: aggregates are not available on entity '${entityInfo.Name}', whose row-level access is enforced by a server RunView hook.`;
+    }
+
+    /**
+     * A PostRunView-protected entity's results depend on the caller and on other tables, so they are
+     * never kept in the server cache.
+     */
+    protected override IsServerCacheAllowedForEntity(params: RunViewParams): boolean {
+        const entity = this.ResolveRunViewEntitySync(params);
+        if (entity && IsPostRunViewProtectedEntity(entity.Name)) return false;
+        return super.IsServerCacheAllowedForEntity(params);
     }
 
     protected override async InternalRunViews<T = unknown>(params: RunViewParams[], contextUser?: UserInfo): Promise<RunViewResult<T>[]> {
@@ -3010,6 +3032,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     gateRejectedByIndex.set(i, gateError instanceof Error ? gateError.message : String(gateError));
                     continue;
                 }
+                // Refused here, before any cached or database leg runs.
+                const gateEntity = this.ResolveRunViewEntitySync(p);
+                const aggregateRefusal = gateEntity ? this.protectedAggregateRefusal(p, gateEntity, user) : null;
+                if (aggregateRefusal) {
+                    gateRejectedByIndex.set(i, aggregateRefusal);
+                    continue;
+                }
                 const widenEntity = p.EntityName ? this.EntityByName(p.EntityName) : null;
                 if (widenEntity && this.runViewCacheEligible(p)) {
                     const requested = p.Fields && p.Fields.length > 0
@@ -3266,15 +3295,21 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     continue;
                 }
                 if (Array.isArray(rowBearing.results)) {
-                    rowBearing.results = await this.rowsPassingPostRunViewHooks(viewParams, rowBearing.results, rowBearing.rowCount, user);
+                    const hooked = await this.rowsPassingPostRunViewHooks(viewParams, rowBearing.results, rowBearing.rowCount, user);
+                    rowBearing.results = hooked.rows;
+                    rowBearing.rowCount = hooked.totalRowCount;
+                    if (hooked.error !== null) {
+                        Object.assign(item, { status: 'error', errorMessage: hooked.error, results: undefined, rowCount: undefined, aggregateResults: undefined });
+                        continue;
+                    }
                 }
                 if (Array.isArray(rowBearing.differentialData?.updatedRows)) {
-                    rowBearing.differentialData.updatedRows = await this.rowsPassingPostRunViewHooks(
+                    rowBearing.differentialData.updatedRows = (await this.rowsPassingPostRunViewHooks(
                         viewParams,
                         rowBearing.differentialData.updatedRows,
                         undefined,
                         user,
-                    );
+                    )).rows;
                 }
             }
 
@@ -3396,19 +3431,24 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return { viewIndex, status: 'stale', results: result.Results, maxUpdatedAt, rowCount: result.TotalRowCount, aggregateResults: result.AggregateResults };
     }
 
-    /** Runs the PostRunView hooks over `rows` for `viewParams` and returns the rows they keep. */
+    /** Runs the PostRunView hooks over `rows` for `viewParams` and returns the rows they keep, their total count, and the hooks' error message (null when they succeed). */
     private async rowsPassingPostRunViewHooks<R>(
         viewParams: RunViewParams,
         rows: R[],
         totalRowCount: number | undefined,
         user: UserInfo | undefined,
-    ): Promise<R[]> {
+    ): Promise<{ rows: R[]; totalRowCount: number; error: string | null }> {
         const hooked = await this.RunPostRunViewHooks(
             viewParams,
             { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: totalRowCount ?? rows.length } as unknown as RunViewResult<R>,
             user,
         );
-        return hooked && Array.isArray(hooked.Results) ? (hooked.Results as R[]) : rows;
+        if (!hooked || !Array.isArray(hooked.Results)) {
+            return { rows, totalRowCount: totalRowCount ?? rows.length, error: null };
+        }
+        const kept = hooked.Results as R[];
+        const error = hooked.Success === false ? hooked.ErrorMessage || 'the read hooks failed' : null;
+        return { rows: kept, totalRowCount: typeof hooked.TotalRowCount === 'number' ? hooked.TotalRowCount : kept.length, error };
     }
 
     /**
