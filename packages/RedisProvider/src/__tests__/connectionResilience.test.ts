@@ -708,6 +708,267 @@ describe('RedisLocalStorageProvider — surviving an outage', () => {
             expect(flushed).toHaveBeenCalledTimes(1);
         });
 
+        /** A peer's change: it moves the shared counter, and this process hears of it only if `deliver` is set. */
+        function peerChange(sub: MockRedis, client: MockRedis, deliver: boolean): void {
+            const epoch = Number(client._store.get(EPOCH_KEY) ?? '0') + 1;
+            client._setEpoch(epoch);
+            if (deliver) {
+                deliverPeerEvent(sub, epoch);
+            }
+        }
+
+        function deliverPeerEvent(sub: MockRedis, epoch: number): void {
+            sub._fire('message', 'mj:__pubsub__', JSON.stringify({
+                CacheKey: 'x', Category: 'RunViewCache', Action: 'removed',
+                Timestamp: Date.now(), SourceServerId: 'another-server', Epoch: epoch,
+            }));
+        }
+
+        async function returnSubscription(sub: MockRedis): Promise<void> {
+            sub._fire('connect');
+            sub._fire('ready');
+            for (let i = 0; i < 5; i++) await settle();
+        }
+
+        /** Only the subscriber drops, so this process can still write and move the counter itself. */
+        it('flushes when its own write follows a change it missed', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            peerChange(sub, client, true);
+            const flushed = vi.fn();
+            provider.OnReconciliationRequired(flushed);
+
+            sub._fire('close');
+            peerChange(sub, client, false);
+            await provider.SetItem('k', 'v', 'RunViewCache');
+            await settle();
+            expect(provider.LastSeenEpoch).toBe(3); // level with Redis, although change 2 never arrived
+            await returnSubscription(sub);
+
+            expect(flushed).toHaveBeenCalledTimes(1);
+        });
+
+        it('flushes when the change was missed before the lost connection was noticed', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            peerChange(sub, client, true);
+            const flushed = vi.fn();
+            provider.OnReconciliationRequired(flushed);
+
+            peerChange(sub, client, false);
+            await provider.SetItem('k', 'v', 'RunViewCache');
+            await settle();
+            sub._fire('close');
+            await returnSubscription(sub);
+
+            expect(flushed).toHaveBeenCalledTimes(1);
+        });
+
+        it('flushes when a new event arrives before the gap is reconciled', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            peerChange(sub, client, true);
+            const flushed = vi.fn();
+            provider.OnReconciliationRequired(flushed);
+
+            // The epoch read reaches Redis only after the new event has been delivered.
+            let sendEpochRead: () => void = () => undefined;
+            client.get.mockImplementationOnce((key: string) => new Promise(resolve => {
+                sendEpochRead = () => resolve(client._store.get(key) ?? null);
+            }));
+            sub._fire('close');
+            peerChange(sub, client, false);
+            await returnSubscription(sub);
+            peerChange(sub, client, true);
+            sendEpochRead();
+            for (let i = 0; i < 5; i++) await settle();
+
+            expect(flushed).toHaveBeenCalled();
+        });
+
+        it('keeps the local cache when only its own writes moved the epoch during the gap', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            peerChange(sub, client, true);
+            const flushed = vi.fn();
+            provider.OnReconciliationRequired(flushed);
+
+            sub._fire('close');
+            await provider.SetItem('a', 'v', 'RunViewCache');
+            await provider.SetItem('b', 'v', 'RunViewCache');
+            await settle();
+            await returnSubscription(sub);
+
+            expect(flushed).not.toHaveBeenCalled();
+        });
+
+        /** Epochs are taken before events are published, so an own write can overtake a peer's event. */
+        it('keeps the local cache when a peer event it overtook arrives before the gap', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            peerChange(sub, client, true);
+            const flushed = vi.fn();
+            provider.OnReconciliationRequired(flushed);
+
+            client._setEpoch(2);
+            await provider.SetItem('k', 'v', 'RunViewCache');
+            await settle();
+            deliverPeerEvent(sub, 2);
+            sub._fire('message', 'mj:__pubsub__', client.publish.mock.calls.at(-1)?.[1]); // its own event comes back
+            sub._fire('close');
+            await returnSubscription(sub);
+
+            expect(flushed).not.toHaveBeenCalled();
+        });
+
+        it('trusts received events again once the gap is reconciled', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            client._setEpoch(5);
+            sub._fire('close');
+            await returnSubscription(sub);
+            const flushed = vi.fn();
+            provider.OnReconciliationRequired(flushed);
+
+            deliverPeerEvent(sub, 7); // events can arrive out of order
+            deliverPeerEvent(sub, 6);
+            client._setEpoch(7);
+            sub._fire('close');
+            await returnSubscription(sub);
+
+            expect(flushed).not.toHaveBeenCalled();
+        });
+
+        it('flushes when a failed write is replayed before the gap is reconciled', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            peerChange(sub, client, true);
+            const flushed = vi.fn();
+            provider.OnReconciliationRequired(flushed);
+
+            sub._fire('close');
+            let answerEpochRead: () => void = () => undefined;
+            client.get.mockImplementationOnce(() => new Promise(resolve => {
+                answerEpochRead = () => resolve('1'); // read before the peer's change
+            }));
+            sub._fire('connect');
+            await settle();
+            peerChange(sub, client, false);
+            sub._fire('ready');
+            await settle();
+            client.del.mockRejectedValueOnce(new Error('LOADING Redis is loading the dataset in memory'));
+            await provider.Remove('k', 'RunViewCache');
+            answerEpochRead();
+            for (let i = 0; i < 10; i++) await settle();
+
+            expect(flushed).toHaveBeenCalled();
+        });
+
+        it('flushes when that replay is refused, without waiting for a retry to succeed', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            peerChange(sub, client, true);
+            const flushed = vi.fn();
+            provider.OnReconciliationRequired(flushed);
+
+            sub._fire('close');
+            let answerEpochRead: () => void = () => undefined;
+            client.get.mockImplementationOnce(() => new Promise(resolve => {
+                answerEpochRead = () => resolve('1'); // read before the peer's change
+            }));
+            sub._fire('connect');
+            await settle();
+            peerChange(sub, client, false);
+            sub._fire('ready');
+            await settle();
+            client.del.mockRejectedValue(new Error('READONLY You can\'t write against a read only replica.'));
+            await provider.Remove('k', 'RunViewCache');
+            answerEpochRead();
+            for (let i = 0; i < 10; i++) await settle();
+
+            expect(client.incr).not.toHaveBeenCalled(); // nothing was replayed
+            expect(flushed).toHaveBeenCalledTimes(1);
+
+            // That flush settled the gap. A later write leaves nothing to replay, and events count again.
+            client.del.mockResolvedValue(1);
+            await provider.SetItem('k', { v: 1 }, 'RunViewCache');
+            await settle();
+            peerChange(sub, client, true);
+            sub._fire('close');
+            await returnSubscription(sub);
+            expect(flushed).toHaveBeenCalledTimes(1);
+        });
+
+        it('stays down when the subscription closes again before it is confirmed', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            peerChange(sub, client, true);
+            const flushed = vi.fn();
+            provider.OnReconciliationRequired(flushed);
+
+            let confirmSubscribe: () => void = () => undefined;
+            sub.subscribe.mockImplementationOnce(() => new Promise(resolve => { confirmSubscribe = () => resolve('OK'); }));
+            sub._fire('close');
+            await returnSubscription(sub);
+            sub._fire('close');
+            confirmSubscribe();
+            for (let i = 0; i < 5; i++) await settle();
+
+            // A change is missed while it is down. ioredis resubscribes by itself, so a newer event can
+            // arrive before this provider's own SUBSCRIBE is answered.
+            peerChange(sub, client, false);
+            let sendEpochRead: () => void = () => undefined;
+            client.get.mockImplementationOnce((key: string) => new Promise(resolve => {
+                sendEpochRead = () => resolve(client._store.get(key) ?? null);
+            }));
+            sub.subscribe.mockImplementationOnce(() => new Promise(resolve => { confirmSubscribe = () => resolve('OK'); }));
+            await returnSubscription(sub);
+            peerChange(sub, client, true);
+            confirmSubscribe();
+            sendEpochRead();
+            for (let i = 0; i < 5; i++) await settle();
+
+            expect(flushed).toHaveBeenCalled();
+        });
+
+        /**
+         * Loses both connections with a delete pending, then recovers, which replays the delete. The
+         * command client returns last, so no epoch comparison follows the replay.
+         */
+        async function outageWithReplay(provider: { Remove(key: string, category: string): Promise<void> }, sub: MockRedis, client: MockRedis): Promise<void> {
+            client._fire('close');
+            sub._fire('close');
+            await provider.Remove('k', 'RunViewCache');
+            await returnSubscription(sub);
+            client._fire('connect');
+            client._fire('ready');
+            for (let i = 0; i < 10; i++) await settle();
+        }
+
+        it('keeps the local cache after a later blip when a peer event arrived during a replay', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            peerChange(sub, client, true);
+            client.publish.mockImplementationOnce(async () => {
+                peerChange(sub, client, true);
+                return 1;
+            });
+            await outageWithReplay(provider, sub, client);
+            expect(provider.LastSeenEpoch).toBe(3);
+            const flushed = vi.fn();
+            provider.OnReconciliationRequired(flushed);
+
+            sub._fire('close');
+            await returnSubscription(sub);
+
+            expect(flushed).not.toHaveBeenCalled();
+        });
+
+        it('keeps the local cache after a later blip when Redis restarted with an empty counter', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            client._setEpoch(499);
+            peerChange(sub, client, true);
+            client._store.delete(EPOCH_KEY);
+            await outageWithReplay(provider, sub, client);
+            const flushed = vi.fn();
+            provider.OnReconciliationRequired(flushed);
+
+            sub._fire('close');
+            await returnSubscription(sub);
+
+            expect(flushed).not.toHaveBeenCalled();
+        });
+
         /** If correctness cannot be established, the safe answer is the expensive one. */
         it('flushes when the epoch cannot be read', async () => {
             const { provider, sub, client } = await withSubscriber();
