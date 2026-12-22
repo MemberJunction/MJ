@@ -1,6 +1,6 @@
 /**
- * Unit tests for `MJTaskTypeEntityServer`: the task graph's workflow type row is renamed or deleted only by the
- * system user. The generated base is mocked to a settable stub whose `Save()` runs `Validate()` except for a
+ * Unit tests for `MJTaskTypeEntityServer`: the task graph's workflow type row is renamed or deleted, and another row
+ * renamed to its name, only by the system user. The generated base is mocked to a settable stub whose `Save()` runs `Validate()` except for a
  * `ReplayOnly` save, as `BaseEntity.Save()` does.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -87,6 +87,27 @@ describe('MJTaskTypeEntityServer', () => {
         const row = taskType('AI Workflow');
         row.TransactionGroup = { Variables: [{ EntityObject: row, Type: 'Use', FieldName: 'Name', Name: 'n' }] };
         expect(row.Validate().Success).toBe(false);
+    });
+
+    it('refuses renaming another saved type to the workflow type name, in any case or spacing', async () => {
+        for (const name of ['AI Workflow', 'ai workflow', '  AI WORKFLOW ']) {
+            const row = taskType('Personal', name);
+            expect(await row.Save()).toBe(false);
+            expect(row.Written).toBe(false);
+        }
+    });
+
+    it('refuses renaming another saved type to the workflow type name through a transaction variable', async () => {
+        const row = taskType('Personal');
+        row.TransactionGroup = { Variables: [{ EntityObject: row, Type: 'Use', FieldName: 'Name', Name: 'n' }] };
+        // As the transaction group sets the value at submit, then re-runs the sync check.
+        row.Fields.set('Name', { Dirty: true, OldValue: 'Personal', Value: 'AI Workflow' });
+        expect(row.Validate().Success).toBe(false);
+    });
+
+    it('lets the system user rename another type to the workflow type name', async () => {
+        systemCaller = true;
+        expect(await taskType('Personal', 'AI Workflow').Save()).toBe(true);
     });
 
     it('refuses deleting the workflow type', async () => {

@@ -131,6 +131,12 @@ describe('MJTaskDependencyEntityServer', () => {
         expect(row.Deleted).toBe(false);
     });
 
+    it('reads the stored TaskID when deleting an edge', async () => {
+        const row = edge(STEP, TODO);
+        expect(await row.Delete()).toBe(false);
+        expect(row.Deleted).toBe(false);
+    });
+
     it('lets the task graph create, change and delete those edges', async () => {
         expect(await asTaskGraph(() => edge(null, STEP).Save())).toBe(true);
         expect(await asTaskGraph(() => edge(STEP, TODO).Save())).toBe(true);

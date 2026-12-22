@@ -22,7 +22,8 @@ export function IsWorkflowTaskTypeName(name: unknown): boolean {
 
 /**
  * Server-side `MJ: Task Types` entity. The task graph finds its workflows by the task type named
- * {@link TASK_GRAPH_WORKFLOW_TYPE_NAME}, so only the system user may rename or delete that row. Creating it (as
+ * {@link TASK_GRAPH_WORKFLOW_TYPE_NAME}, so only the system user may rename or delete that row, or rename another
+ * row to that name. Creating it (as
  * `TaskGraphService` does on first use) and every other task type are unaffected.
  */
 @RegisterClass(BaseEntity, 'MJ: Task Types')
@@ -55,10 +56,14 @@ export class MJTaskTypeEntityServer extends MJTaskTypeEntity {
         return super.Delete(options);
     }
 
-    /** Whether this save changes the stored workflow type's name, and the caller is not the system user. */
+    /**
+     * Whether this save renames a saved row from or to the workflow type's name, and the caller is not the system
+     * user. Creating a new row with that name is not a rename.
+     */
     private renamesWorkflowType(): boolean {
         const renames = this.GetFieldByName('Name')?.Dirty === true || IsSetByTransactionVariable(this, ['Name']);
-        return renames && this.isStoredWorkflowType() && !this.bySystemUser();
+        const toWorkflowType = this.IsSaved && IsWorkflowTaskTypeName(this.Name);
+        return renames && (this.isStoredWorkflowType() || toWorkflowType) && !this.bySystemUser();
     }
 
     private isStoredWorkflowType(): boolean {
