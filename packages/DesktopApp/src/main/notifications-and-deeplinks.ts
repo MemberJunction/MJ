@@ -15,6 +15,9 @@ import type {
 export const MJ_DEEP_LINK_SCHEME = 'mj' as const;
 
 const VALID_PROTOCOL_SCHEME_REGEX = /^[a-z][a-z0-9+.-]{1,63}$/;
+const DEEP_LINK_CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/;
+const DANGEROUS_OPEN_SCHEME_PATTERN = /(?:javascript|vbscript|data|file):/i;
+const OPEN_PATH_VALIDATION_ORIGIN = 'https://mj-open-origin.invalid';
 
 function stripTrailingColons(value: string): string {
     let end = value.length;
@@ -44,7 +47,7 @@ function resolveAllowedSchemes(allowedSchemes?: readonly string[]): readonly str
 }
 
 /** Supported `mj://` deep-link route targets. */
-export type MjDeepLinkKind = 'chat' | 'dashboard' | 'record' | 'app' | 'approval' | 'notetaker' | 'auth';
+export type MjDeepLinkKind = 'chat' | 'dashboard' | 'record' | 'app' | 'approval' | 'notetaker' | 'auth' | 'open';
 
 /** Parsed `mj://chat/:id` route. */
 export interface MjChatDeepLink {
@@ -100,6 +103,13 @@ export interface MjAuthCallbackDeepLink {
     readonly ErrorDescription?: string;
 }
 
+/** Parsed `mj://open/<webPath>` pass-through route targeting an MJ Explorer relative path. */
+export interface MjOpenPathDeepLink {
+    readonly Kind: 'open';
+    readonly RawUrl: string;
+    readonly WebPath: string;
+}
+
 /** Discriminated union of all valid `mj://` deep-link routes. */
 export type ParsedMjDeepLink =
     | MjChatDeepLink
@@ -108,7 +118,8 @@ export type ParsedMjDeepLink =
     | MjAppDeepLink
     | MjApprovalDeepLink
     | MjNotetakerDeepLink
-    | MjAuthCallbackDeepLink;
+    | MjAuthCallbackDeepLink
+    | MjOpenPathDeepLink;
 
 /** Action button declaration attached to a desktop OS notification. */
 export interface DesktopNotificationActionItem {
@@ -257,15 +268,15 @@ export class DesktopNotificationManager {
 
 /**
  * Strictly parses a desktop deep-link URL (`chat`, `dashboard`, `record`, `app`, `approval`,
- * `notetaker`, `auth`) for the allowed custom scheme(s) (default `mj://`), rejecting foreign
- * schemes, path traversal (`..`, `\`, `%2e`), and empty segments.
+ * `notetaker`, `auth`, `open`) for the allowed custom scheme(s) (default `mj://`), rejecting
+ * foreign schemes, control characters, path traversal (`..`, `\`, `%2e`), and empty segments.
  */
 export function ParseMjDeepLink(rawUrl: string, allowedSchemes?: readonly string[]): ParsedMjDeepLink | null {
-    if (typeof rawUrl !== 'string') {
+    if (typeof rawUrl !== 'string' || DEEP_LINK_CONTROL_CHAR_PATTERN.test(rawUrl)) {
         return null;
     }
     const trimmed = rawUrl.trim();
-    if (!trimmed || trimmed.includes('\\') || trimmed.includes('\0') || trimmed.includes('..') || /%2e/i.test(trimmed)) {
+    if (!trimmed || trimmed.includes('\\') || trimmed.includes('..') || /%2e/i.test(trimmed)) {
         return null;
     }
 
@@ -350,8 +361,149 @@ export function ParseMjDeepLink(rawUrl: string, allowedSchemes?: readonly string
             };
         case 'auth':
             return parseAuthCallbackDeepLink(trimmed, rawSegments, parsed.searchParams);
+        case 'open':
+            return parseOpenPathDeepLink(trimmed, parsed);
         default:
             return null;
+    }
+}
+
+function parseOpenPathDeepLink(rawUrl: string, parsed: URL): MjOpenPathDeepLink | null {
+    const rawPathname = extractRawOpenPathname(rawUrl);
+    if (!rawPathname || rawPathname === '/' || rawPathname.startsWith('//') || rawPathname.includes('//')) {
+        return null;
+    }
+    if (rawPathname.includes('://') || DANGEROUS_OPEN_SCHEME_PATTERN.test(rawPathname)) {
+        return null;
+    }
+
+    const decodedSegments = extractValidatedOpenPathSegments(rawPathname);
+    if (!decodedSegments || decodedSegments.length === 0) {
+        return null;
+    }
+
+    const normalizedPath = `/${decodedSegments.join('/')}`;
+    if (isForbiddenOpenPath(normalizedPath)) {
+        return null;
+    }
+
+    const validatedSearch = validateOpenQueryString(parsed.search);
+    if (validatedSearch === null) {
+        return null;
+    }
+
+    const webPath = `${normalizedPath}${validatedSearch}`;
+    if (!isSameOriginRelativeWebPath(webPath)) {
+        return null;
+    }
+
+    return {
+        Kind: 'open',
+        RawUrl: rawUrl,
+        WebPath: webPath,
+    };
+}
+
+function extractRawOpenPathname(rawUrl: string): string | null {
+    const schemeIndex = rawUrl.indexOf('://');
+    if (schemeIndex === -1) {
+        return null;
+    }
+    const afterScheme = rawUrl.slice(schemeIndex + 3);
+    const queryOrHashIndex = afterScheme.search(/[?#]/);
+    const authorityAndPath = queryOrHashIndex === -1 ? afterScheme : afterScheme.slice(0, queryOrHashIndex);
+    const firstSlash = authorityAndPath.indexOf('/');
+    if (firstSlash === -1) {
+        return null;
+    }
+    return authorityAndPath.slice(firstSlash);
+}
+
+function extractValidatedOpenPathSegments(pathname: string): string[] | null {
+    const withoutLeadingSlash = pathname.slice(1);
+    const trimmedTrailing =
+        withoutLeadingSlash.endsWith('/') ? withoutLeadingSlash.slice(0, -1) : withoutLeadingSlash;
+    if (!trimmedTrailing) {
+        return null;
+    }
+
+    const rawParts = trimmedTrailing.split('/');
+    const decodedSegments: string[] = [];
+    for (const part of rawParts) {
+        const decoded = decodeSegmentSafe(part);
+        if (decoded === null || decoded.length === 0 || isUnsafeOpenPathSegment(decoded)) {
+            return null;
+        }
+        decodedSegments.push(decoded);
+    }
+    return decodedSegments;
+}
+
+function isUnsafeOpenPathSegment(decoded: string): boolean {
+    return (
+        DEEP_LINK_CONTROL_CHAR_PATTERN.test(decoded) ||
+        decoded === '.' ||
+        decoded.includes('..') ||
+        decoded.includes('/') ||
+        decoded.includes('\\') ||
+        /%2e/i.test(decoded) ||
+        decoded.includes('://') ||
+        DANGEROUS_OPEN_SCHEME_PATTERN.test(decoded)
+    );
+}
+
+function isForbiddenOpenPath(normalizedPath: string): boolean {
+    if (!normalizedPath.startsWith('/') || normalizedPath.startsWith('//')) {
+        return true;
+    }
+    const lower = normalizedPath.toLowerCase();
+    if (lower === '/auth/callback' || lower.startsWith('/auth/callback/') || lower.includes('/auth/callback')) {
+        return true;
+    }
+    return normalizedPath.includes('://') || DANGEROUS_OPEN_SCHEME_PATTERN.test(normalizedPath);
+}
+
+function validateOpenQueryString(rawSearch: string): string | null {
+    if (!rawSearch || rawSearch === '?') {
+        return '';
+    }
+    if (
+        DEEP_LINK_CONTROL_CHAR_PATTERN.test(rawSearch) ||
+        rawSearch.includes('\\') ||
+        rawSearch.includes('..') ||
+        /%2e/i.test(rawSearch) ||
+        rawSearch.includes('://') ||
+        DANGEROUS_OPEN_SCHEME_PATTERN.test(rawSearch)
+    ) {
+        return null;
+    }
+    try {
+        const decoded = decodeURIComponent(rawSearch);
+        if (
+            DEEP_LINK_CONTROL_CHAR_PATTERN.test(decoded) ||
+            decoded.includes('\\') ||
+            decoded.includes('..') ||
+            /%2e/i.test(decoded) ||
+            decoded.includes('://') ||
+            DANGEROUS_OPEN_SCHEME_PATTERN.test(decoded)
+        ) {
+            return null;
+        }
+    } catch {
+        return null;
+    }
+    return rawSearch;
+}
+
+function isSameOriginRelativeWebPath(webPath: string): boolean {
+    if (!webPath.startsWith('/') || webPath.startsWith('//')) {
+        return false;
+    }
+    try {
+        const validated = new URL(webPath, OPEN_PATH_VALIDATION_ORIGIN);
+        return validated.origin === OPEN_PATH_VALIDATION_ORIGIN;
+    } catch {
+        return false;
     }
 }
 

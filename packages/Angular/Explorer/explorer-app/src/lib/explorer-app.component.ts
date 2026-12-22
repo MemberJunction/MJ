@@ -22,6 +22,7 @@ import {
   AuthProviderCatalog,
   LoginScreenLoader,
   MJ_AUTH_PROVIDER_RESOLUTION,
+  DesktopBridgeService,
   type AuthProviderResolution
 } from '@memberjunction/ng-auth-services';
 import { LoginDesignTokens, LoginThemeTokens, type LoginBlock, type LoginDesign, type LoginRegion, type PublicLoginScreen, type ThemeLogos } from '@memberjunction/theme-engine';
@@ -367,8 +368,11 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
     return this.shellRef()?.ChromeFlags.chatOverlay ?? this.chromeFlags.chatOverlay;
   }
 
-  /** Instance Config gate for the service-worker update toast. */
+  /** Instance Config gate for the service-worker update toast (suppressed in Electron, where ShellComponent renders the native update pill). */
   public get ShowUpdateNotifications(): boolean {
+    if (this.desktopBridge?.IsElectron) {
+      return false;
+    }
     return this.chromeFlags.updateNotifications;
   }
 
@@ -424,6 +428,7 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
   private destroy$ = new Subject<void>();
   private readonly sharedService = inject(SharedService, { optional: true });
   private readonly componentDirectory = inject(AgentComponentDirectory);
+  private readonly desktopBridge = inject(DesktopBridgeService, { optional: true });
 
   constructor(
     private router: Router,

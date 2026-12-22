@@ -40,15 +40,13 @@ import {
   type DesktopBridgePrimaryRoute,
   type DesktopBridgeUpdateSnapshot,
   type DesktopShellNavigateEvent,
+  type DesktopWorkspaceSummary,
 } from '@memberjunction/ng-auth-services';
-import {
-  DesktopShellIntegrationService,
-  type ParsedExplorerDesktopDeepLink,
-} from '@memberjunction/ng-explorer-core';
 import { ReleaseRecordingShardsAtLogout } from '@memberjunction/realtime-runtime';
 import type { PublicLoginScreen, ThemeLogos, ThemeSeeds } from '@memberjunction/theme-engine';
 import type { DesktopSafeRuntimeBrandConfig } from '../../src/main/desktop-brand-config';
 import type { CompanionRecentItem } from '../../src/main/desktop-companion-windows';
+import { ParseMjDeepLink, type ParsedMjDeepLink } from '../../src/main/notifications-and-deeplinks';
 import {
   BuildDesktopOverlayThemeCss,
   FetchDesktopClientVersionPolicy,
@@ -81,6 +79,8 @@ export interface DesktopShellViewState {
   readonly IsMaximized: boolean;
   readonly IsTearOffWindow: boolean;
   readonly TearOffDashboardId: string | null;
+  readonly IsWorkspacePickerMode: boolean;
+  readonly IsConnectingWorkspace: boolean;
   readonly ServerUrl: string;
   readonly ConnectionStatus: DesktopConnectionStatus;
   readonly StatusMessage: string | null;
@@ -122,6 +122,7 @@ export interface DesktopShellViewState {
   readonly PendingComposerDraft: string | null;
   readonly PendingComposerAgentMention: string | null;
   readonly UpdateSnapshot: DesktopBridgeUpdateSnapshot | null;
+  readonly SavedWorkspaces: readonly DesktopWorkspaceSummary[];
 }
 
 const DEFAULT_API_URL = 'http://localhost:4000/graphql';
@@ -145,7 +146,6 @@ const MAX_COMPANION_NOTIFICATIONS = 10; // Compact recent notification slice mir
 })
 export class DesktopShellStateService implements OnDestroy {
   private readonly bridge = inject(DesktopBridgeService);
-  private readonly desktopIntegration = inject(DesktopShellIntegrationService);
   private readonly subscriptions = new Subscription();
 
   private readonly stateSubject: BehaviorSubject<DesktopShellViewState>;
@@ -160,9 +160,9 @@ export class DesktopShellStateService implements OnDestroy {
 
   constructor() {
     const initialPlatform: DesktopBridgePlatform = this.bridge.Platform ?? detectBrowserPlatform();
-    const tearOffId = parseTearOffDashboardIdFromHash(
-      typeof window !== 'undefined' ? window.location.hash : ''
-    );
+    const initialHash = typeof window !== 'undefined' ? window.location.hash : '';
+    const tearOffId = parseTearOffDashboardIdFromHash(initialHash);
+    const initialWorkspacePickerMode = isWorkspacePickerHash(initialHash);
     const initialTheme: DesktopThemeMode = detectInitialTheme();
 
     this.stateSubject = new BehaviorSubject<DesktopShellViewState>({
@@ -173,6 +173,8 @@ export class DesktopShellStateService implements OnDestroy {
       IsMaximized: false,
       IsTearOffWindow: tearOffId !== null,
       TearOffDashboardId: tearOffId,
+      IsWorkspacePickerMode: initialWorkspacePickerMode,
+      IsConnectingWorkspace: false,
       ServerUrl: DEFAULT_API_URL,
       ConnectionStatus: 'disconnected',
       StatusMessage: null,
@@ -214,6 +216,7 @@ export class DesktopShellStateService implements OnDestroy {
       PendingComposerDraft: null,
       PendingComposerAgentMention: null,
       UpdateSnapshot: null,
+      SavedWorkspaces: [],
     });
     applyDocumentThemeAttribute(initialTheme);
   }
@@ -258,7 +261,7 @@ export class DesktopShellStateService implements OnDestroy {
         ConnectionStatus: 'disconnected',
         StatusMessage: brandName && brandName !== 'MemberJunction Desktop'
           ? `Sign in to ${brandName} using your configured API workspace.`
-          : 'Enter your MJAPI server URL and click Discover or Local Dev Sign In.',
+          : 'Enter your Workspace or MJAPI server URL and click Connect Workspace or Discover.',
       });
     }
   }
@@ -792,9 +795,144 @@ export class DesktopShellStateService implements OnDestroy {
     });
   }
 
-  /** Spawns a secondary Electron window rendering the specified dashboard (`app://mj-shell/#/tearoff/dashboard/:id`). */
+  /** Spawns a secondary Electron window rendering the specified dashboard. */
   public async TearOffDashboard(dashboardId: string): Promise<boolean> {
-    return this.desktopIntegration.TearOffDashboard(dashboardId);
+    return this.bridge.TearOffDashboard(dashboardId);
+  }
+
+  /** Refreshes the list of saved workspaces from Electron's WorkspaceRegistry. */
+  public async RefreshWorkspaces(): Promise<readonly DesktopWorkspaceSummary[]> {
+    if (!this.bridge.IsElectron || typeof this.bridge.ListWorkspaces !== 'function') {
+      return this.Snapshot.SavedWorkspaces;
+    }
+    try {
+      const workspaces = await this.bridge.ListWorkspaces();
+      this.patchState({ SavedWorkspaces: workspaces });
+      return workspaces;
+    } catch {
+      return this.Snapshot.SavedWorkspaces;
+    }
+  }
+
+  /** Switches the active desktop window to a saved workspace (or opens the workspace picker when omitted). */
+  public async SwitchWorkspace(workspaceId?: string): Promise<boolean> {
+    if (!this.bridge.IsElectron || typeof this.bridge.SwitchWorkspace !== 'function') {
+      return false;
+    }
+    try {
+      return await this.bridge.SwitchWorkspace(workspaceId);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Routes the local shell directly into workspace picker mode (`#/workspaces`) and refreshes saved workspaces. */
+  public OpenWorkspacePicker(): void {
+    this.patchState({
+      IsWorkspacePickerMode: true,
+      ErrorMessage: null,
+    });
+    if (typeof window !== 'undefined' && window.location && !isWorkspacePickerHash(window.location.hash || '')) {
+      window.location.hash = '#/workspaces';
+    }
+    void this.RefreshWorkspaces();
+  }
+
+  /**
+   * Connects and persists a workspace from an Explorer URL (e.g. `https://app.acme.com`) or
+   * MJAPI URL (e.g. `https://api.acme.com`) via the Electron desktop bridge.
+   */
+  public async ConnectWorkspace(rawUrl: string): Promise<{ Success: boolean; Error?: string }> {
+    const check = this.resolveConnectWorkspaceCall(rawUrl);
+    if (!check.Ready) {
+      this.patchState({ StatusMessage: null, ErrorMessage: check.Error });
+      return { Success: false, Error: check.Error };
+    }
+
+    const prevStatus = this.Snapshot.ConnectionStatus;
+    const restoredStatus: DesktopConnectionStatus = prevStatus === 'connected' ? 'connected' : 'disconnected';
+    this.patchState({
+      ServerUrl: check.Url,
+      IsConnectingWorkspace: true,
+      StatusMessage: 'Connecting workspace...',
+      ErrorMessage: null,
+      ...(prevStatus !== 'connected' ? { ConnectionStatus: 'connecting' } : {}),
+    });
+
+    try {
+      const result = await check.Connect(check.Url);
+      if (!result || result.Success !== true) {
+        const error = result?.Error?.trim() || `Could not connect workspace at ${check.Url}.`;
+        this.patchState({
+          IsConnectingWorkspace: false,
+          ConnectionStatus: restoredStatus,
+          StatusMessage: null,
+          ErrorMessage: error,
+        });
+        return { Success: false, Error: error };
+      }
+      await this.RefreshWorkspaces();
+      const workspaceName = result.Workspace?.Name?.trim() || check.Url;
+      this.patchState({
+        IsConnectingWorkspace: false,
+        ConnectionStatus: restoredStatus,
+        StatusMessage: `Connected workspace "${workspaceName}". Opening Explorer...`,
+        ErrorMessage: null,
+      });
+      return { Success: true };
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      const error = `Could not connect workspace: ${message}`;
+      this.patchState({
+        IsConnectingWorkspace: false,
+        ConnectionStatus: restoredStatus,
+        StatusMessage: null,
+        ErrorMessage: error,
+      });
+      return { Success: false, Error: error };
+    }
+  }
+
+  private resolveConnectWorkspaceCall(
+    rawUrl: string
+  ):
+    | { readonly Ready: true; readonly Url: string; readonly Connect: ConnectWorkspaceFn }
+    | { readonly Ready: false; readonly Error: string } {
+    const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+    if (!trimmed) {
+      return { Ready: false, Error: 'Enter a workspace or MJAPI server URL to connect.' };
+    }
+    if (!this.bridge.IsElectron) {
+      return {
+        Ready: false,
+        Error: 'Direct workspace connection requires MemberJunction Desktop (unavailable in browser preview mode).',
+      };
+    }
+    const connectFn = resolveConnectWorkspaceFn(this.bridge);
+    if (!connectFn) {
+      return {
+        Ready: false,
+        Error:
+          'This MemberJunction Desktop host does not support direct workspace connection. Update the desktop app or use Discover.',
+      };
+    }
+    return { Ready: true, Url: trimmed, Connect: connectFn };
+  }
+
+  /** Removes a saved workspace from Electron's WorkspaceRegistry and refreshes the workspace list. */
+  public async RemoveWorkspace(workspaceId: string): Promise<boolean> {
+    if (!this.bridge.IsElectron || typeof this.bridge.RemoveWorkspace !== 'function') {
+      return false;
+    }
+    try {
+      const removed = await this.bridge.RemoveWorkspace(workspaceId);
+      if (removed) {
+        await this.RefreshWorkspaces();
+      }
+      return removed;
+    } catch {
+      return false;
+    }
   }
 
   /** Opens the bundled `app://mj-shell/offline.html` fallback page explicitly. */
@@ -839,7 +977,15 @@ export class DesktopShellStateService implements OnDestroy {
     if (!isSafeExternalBrowserUrl(url)) {
       return false;
     }
-    return this.desktopIntegration.OpenExternalUrl(url.trim());
+    const trimmed = url.trim();
+    if (this.bridge.IsElectron) {
+      return this.bridge.OpenExternalUrl(trimmed);
+    }
+    if (typeof window !== 'undefined' && typeof window.open === 'function') {
+      window.open(trimmed, '_blank', 'noopener,noreferrer');
+      return true;
+    }
+    return false;
   }
 
   public ngOnDestroy(): void {
@@ -1086,13 +1232,15 @@ export class DesktopShellStateService implements OnDestroy {
 
   private async refreshElectronBridgeState(): Promise<void> {
     try {
-      const [updateSnapshot, winState] = await Promise.all([
+      const [updateSnapshot, winState, savedWorkspaces] = await Promise.all([
         this.bridge.GetUpdateSnapshot(),
         this.bridge.GetWindowState(),
+        typeof this.bridge.ListWorkspaces === 'function' ? this.bridge.ListWorkspaces() : Promise.resolve([]),
       ]);
       this.patchState({
         UpdateSnapshot: updateSnapshot,
         IsMaximized: winState?.IsMaximized ?? false,
+        SavedWorkspaces: savedWorkspaces,
       });
     } catch {
       // Non-fatal startup probe
@@ -1116,16 +1264,25 @@ export class DesktopShellStateService implements OnDestroy {
         void this.handleAuthSessionChanged(event);
       })
     );
-    this.subscriptions.add(
-      this.desktopIntegration.DeepLinkIntent$.subscribe((intent) => {
-        this.applyDeepLinkIntent(intent);
-      })
-    );
-    this.subscriptions.add(
-      this.desktopIntegration.MainNavigate$.subscribe((nav) => {
-        this.applyMainNavigateEvent(nav);
-      })
-    );
+    if (this.bridge.DeepLink$) {
+      this.subscriptions.add(
+        this.bridge.DeepLink$.subscribe((rawUrl) => {
+          const customScheme = this.Snapshot.BrandConfig?.identity?.urlScheme;
+          const allowedSchemes = customScheme ? ['mj', customScheme] : undefined;
+          const intent = ParseMjDeepLink(rawUrl, allowedSchemes);
+          if (intent && intent.Kind !== 'auth') {
+            this.applyDeepLinkIntent(intent);
+          }
+        })
+      );
+    }
+    if (this.bridge.Navigate$) {
+      this.subscriptions.add(
+        this.bridge.Navigate$.subscribe((nav) => {
+          this.applyMainNavigateEvent(nav);
+        })
+      );
+    }
   }
 
   private applyMainNavigateEvent(nav: DesktopShellNavigateEvent): void {
@@ -1227,7 +1384,7 @@ export class DesktopShellStateService implements OnDestroy {
     await this.connectRestoredSession(session, event.ServerUrl);
   }
 
-  private applyDeepLinkIntent(intent: ParsedExplorerDesktopDeepLink): void {
+  private applyDeepLinkIntent(intent: ParsedMjDeepLink): void {
     const prevSuppress = this.suppressMainRouteSync;
     this.suppressMainRouteSync = true;
     try {
@@ -1251,6 +1408,8 @@ export class DesktopShellStateService implements OnDestroy {
         case 'approval':
           this.SelectEntity('MJ: Approvals', intent.ApprovalId);
           return;
+        default:
+          return;
       }
     } finally {
       this.suppressMainRouteSync = prevSuppress;
@@ -1263,7 +1422,7 @@ export class DesktopShellStateService implements OnDestroy {
     }
     const { Route, Params } = buildMainRouteSyncDescriptor(this.Snapshot);
     try {
-      await this.desktopIntegration.NotifyRouteChanged(Route, Params);
+      await this.bridge.NavigateMain(Route, Params);
     } catch {
       // Non-fatal: never block user navigation or update application if IPC sync fails.
     }
@@ -1320,9 +1479,23 @@ export class DesktopShellStateService implements OnDestroy {
   private applyHashRoute(rawHash: string): void {
     const cleaned = rawHash.replace(/^#\/?/, '').trim();
     if (!cleaned) {
+      if (this.Snapshot.IsWorkspacePickerMode) {
+        this.patchState({ IsWorkspacePickerMode: false });
+      }
       return;
     }
-    const parts = cleaned.split('/').map((part) => decodeURIComponent(part));
+    const parts = cleaned.split('?')[0].split('/').map((part) => decodeURIComponent(part));
+    const routeHead = (parts[0] ?? '').toLowerCase();
+    if (routeHead === 'workspaces' || routeHead === 'connect') {
+      if (!this.Snapshot.IsWorkspacePickerMode) {
+        this.patchState({ IsWorkspacePickerMode: true });
+      }
+      void this.RefreshWorkspaces();
+      return;
+    }
+    if (this.Snapshot.IsWorkspacePickerMode) {
+      this.patchState({ IsWorkspacePickerMode: false });
+    }
     if (parts[0] === 'tearoff' && parts[1] === 'dashboard' && parts[2]) {
       this.patchState({
         IsTearOffWindow: true,
@@ -1394,6 +1567,46 @@ function applyDocumentThemeAttribute(theme: DesktopThemeMode): void {
 function parseTearOffDashboardIdFromHash(hash: string): string | null {
   const match = /^#\/?tearoff\/dashboard\/([^/?#]+)/i.exec(hash.trim());
   return match ? decodeURIComponent(match[1]) : null;
+}
+
+function isWorkspacePickerHash(rawHash: string): boolean {
+  const cleaned = rawHash.replace(/^#\/?/, '').trim();
+  if (!cleaned) {
+    return false;
+  }
+  const routeHead = cleaned.split('?')[0].split('/')[0]?.toLowerCase() ?? '';
+  return routeHead === 'workspaces' || routeHead === 'connect';
+}
+
+interface ConnectWorkspaceBridgeResult {
+  readonly Success: boolean;
+  readonly Error?: string;
+  readonly Workspace?: {
+    readonly Id?: string;
+    readonly Name?: string;
+    readonly ExplorerUrl?: string;
+  };
+}
+
+type ConnectWorkspaceFn = (url: string) => Promise<ConnectWorkspaceBridgeResult>;
+
+type DesktopBridgeWithConnect = DesktopBridgeService & {
+  readonly ConnectWorkspace?: ConnectWorkspaceFn;
+};
+
+type DesktopShellWithConnect = NonNullable<DesktopBridgeService['Bridge']>['Shell'] & {
+  readonly ConnectWorkspace?: ConnectWorkspaceFn;
+};
+
+function resolveConnectWorkspaceFn(bridge: DesktopBridgeWithConnect): ConnectWorkspaceFn | null {
+  if (typeof bridge.ConnectWorkspace === 'function') {
+    return (url: string) => bridge.ConnectWorkspace!(url);
+  }
+  const shell: DesktopShellWithConnect | undefined = bridge.Bridge?.Shell;
+  if (shell && typeof shell.ConnectWorkspace === 'function') {
+    return (url: string) => shell.ConnectWorkspace!(url);
+  }
+  return null;
 }
 
 function normalizeGraphqlEndpoint(rawUrl: string): string {

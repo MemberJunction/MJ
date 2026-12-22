@@ -22,6 +22,7 @@
       },
       {
         "Label": "Activity",
+        "Description": "Sync run history, HTTP telemetry, P95 latency, failure causes, schema drift, and live tail",
         "Icon": "fa-solid fa-clock-rotate-left",
         "ResourceType": "Custom",
         "DriverClass": "IntegrationActivity"
@@ -31,13 +32,6 @@
         "Icon": "fa-solid fa-calendar-check",
         "ResourceType": "Custom",
         "DriverClass": "IntegrationSchedules"
-      },
-      {
-        "Label": "Connector analytics",
-        "Description": "What each connector did in its sync runs: HTTP calls, objects, failure causes and undeclared fields",
-        "Icon": "fa-solid fa-chart-column",
-        "ResourceType": "Custom",
-        "DriverClass": "IntegrationConnectorAnalytics"
       }
     ]
   },
@@ -221,6 +215,296 @@
         "sync": {
           "lastModified": "2026-03-05T15:36:07.145Z",
           "checksum": "f2f344b6985382e0b2be5975a7f7832ddaad6a9fe5cae0c55cc3d6a0bd81e017"
+        }
+      }
+    ],
+    "MJ: Components": [
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "IntegrationKpiSummaryWidget",
+          "Namespace": "MJ/Integrations",
+          "Version": "1.0.0",
+          "Title": "Sync KPI Summary",
+          "Description": "Active connections, windowed records synced, sync success rate, in-flight runs, and average duration.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "IntegrationKpiSummaryWidget",
+          "Icon": "fa-solid fa-gauge-high",
+          "Category": "Integrations",
+          "SupportedSurfaces": "home,dashboard",
+          "Specification": {
+            "name": "IntegrationKpiSummaryWidget",
+            "namespace": "MJ/Integrations",
+            "version": "1.0.0",
+            "title": "Sync KPI Summary",
+            "description": "Active connections, windowed records synced, sync success rate, in-flight runs, and average duration.",
+            "type": "widget",
+            "driverClass": "IntegrationKpiSummaryWidget",
+            "defaultColSpan": 12,
+            "supportedSurfaces": [
+              "home",
+              "dashboard"
+            ],
+            "selfHeaded": false
+          }
+        },
+        "primaryKey": {
+          "ID": "AE05A87A-C593-4B12-A479-E4AF3F67B3D7"
+        }
+      },
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "IntegrationHealthGridWidget",
+          "Namespace": "MJ/Integrations",
+          "Version": "1.0.0",
+          "Title": "Connection Health",
+          "Description": "Status, multi-instance storage badges, 5-run sparklines, and quick sync triggers per connection.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "IntegrationHealthGridWidget",
+          "Icon": "fa-solid fa-plug-circle-check",
+          "Category": "Integrations",
+          "SupportedSurfaces": "home,dashboard",
+          "Specification": {
+            "name": "IntegrationHealthGridWidget",
+            "namespace": "MJ/Integrations",
+            "version": "1.0.0",
+            "title": "Connection Health",
+            "description": "Status, multi-instance storage badges, 5-run sparklines, and quick sync triggers per connection.",
+            "type": "widget",
+            "driverClass": "IntegrationHealthGridWidget",
+            "defaultColSpan": 8,
+            "supportedSurfaces": [
+              "home",
+              "dashboard"
+            ],
+            "selfHeaded": false
+          }
+        },
+        "primaryKey": {
+          "ID": "9933281D-8A1C-466C-8928-5AE48A4221D9"
+        }
+      },
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "IntegrationRecentActivityWidget",
+          "Namespace": "MJ/Integrations",
+          "Version": "1.0.0",
+          "Title": "Recent Sync Activity",
+          "Description": "Latest integration sync runs with status badges and one-click drill-down into Activity.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "IntegrationRecentActivityWidget",
+          "Icon": "fa-solid fa-clock-rotate-left",
+          "Category": "Integrations",
+          "SupportedSurfaces": "home,dashboard",
+          "Specification": {
+            "name": "IntegrationRecentActivityWidget",
+            "namespace": "MJ/Integrations",
+            "version": "1.0.0",
+            "title": "Recent Sync Activity",
+            "description": "Latest integration sync runs with status badges and one-click drill-down into Activity.",
+            "type": "widget",
+            "driverClass": "IntegrationRecentActivityWidget",
+            "defaultColSpan": 4,
+            "supportedSurfaces": [
+              "home",
+              "dashboard"
+            ],
+            "selfHeaded": false
+          }
+        },
+        "primaryKey": {
+          "ID": "9C30BB83-C306-49EA-903A-18A6B065B593"
+        }
+      },
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "IntegrationSyncVolumeWidget",
+          "Namespace": "MJ/Integrations",
+          "Version": "1.0.0",
+          "Title": "Records Synced Volume",
+          "Description": "Daily records synced vs failed bar chart synced to the active lookback window.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "IntegrationSyncVolumeWidget",
+          "Icon": "fa-solid fa-chart-column",
+          "Category": "Integrations",
+          "SupportedSurfaces": "home,dashboard",
+          "Specification": {
+            "name": "IntegrationSyncVolumeWidget",
+            "namespace": "MJ/Integrations",
+            "version": "1.0.0",
+            "title": "Records Synced Volume",
+            "description": "Daily records synced vs failed bar chart synced to the active lookback window.",
+            "type": "widget",
+            "driverClass": "IntegrationSyncVolumeWidget",
+            "defaultColSpan": 7,
+            "supportedSurfaces": [
+              "home",
+              "dashboard"
+            ],
+            "selfHeaded": false
+          }
+        },
+        "primaryKey": {
+          "ID": "0A38F699-E0B2-479E-B85B-F084CD09F16F"
+        }
+      },
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "IntegrationScheduleTimelineWidget",
+          "Namespace": "MJ/Integrations",
+          "Version": "1.0.0",
+          "Title": "Upcoming Schedules (24h)",
+          "Description": "Fleet-wide 24-hour Sync and Discovery schedule timeline with accurate current-time marker.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "IntegrationScheduleTimelineWidget",
+          "Icon": "fa-solid fa-calendar-day",
+          "Category": "Integrations",
+          "SupportedSurfaces": "home,dashboard",
+          "Specification": {
+            "name": "IntegrationScheduleTimelineWidget",
+            "namespace": "MJ/Integrations",
+            "version": "1.0.0",
+            "title": "Upcoming Schedules (24h)",
+            "description": "Fleet-wide 24-hour Sync and Discovery schedule timeline with accurate current-time marker.",
+            "type": "widget",
+            "driverClass": "IntegrationScheduleTimelineWidget",
+            "defaultColSpan": 5,
+            "supportedSurfaces": [
+              "home",
+              "dashboard"
+            ],
+            "selfHeaded": false
+          }
+        },
+        "primaryKey": {
+          "ID": "FDDF2115-0CD9-4D19-8806-B912AD9D45F4"
+        }
+      },
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "IntegrationDriftAlertsWidget",
+          "Namespace": "MJ/Integrations",
+          "Version": "1.0.0",
+          "Title": "Schema Drift & Failure Watchlist",
+          "Description": "Surfaces undeclared fields/objects from run analytics and connections needing immediate attention.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "IntegrationDriftAlertsWidget",
+          "Icon": "fa-solid fa-triangle-exclamation",
+          "Category": "Integrations",
+          "SupportedSurfaces": "home,dashboard",
+          "Specification": {
+            "name": "IntegrationDriftAlertsWidget",
+            "namespace": "MJ/Integrations",
+            "version": "1.0.0",
+            "title": "Schema Drift & Failure Watchlist",
+            "description": "Surfaces undeclared fields/objects from run analytics and connections needing immediate attention.",
+            "type": "widget",
+            "driverClass": "IntegrationDriftAlertsWidget",
+            "defaultColSpan": 6,
+            "supportedSurfaces": [
+              "home",
+              "dashboard"
+            ],
+            "selfHeaded": false
+          }
+        },
+        "primaryKey": {
+          "ID": "B8911BF0-FB2D-4E04-9380-8372124DD145"
+        }
+      },
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "IntegrationConnectorHealthWidget",
+          "Namespace": "MJ/Integrations",
+          "Version": "1.0.0",
+          "Title": "Connector HTTP & Rate Limits",
+          "Description": "HTTP volume, P95 latency, 429 rate-limit hits, and top failure cause from run analytics.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "IntegrationConnectorHealthWidget",
+          "Icon": "fa-solid fa-wave-square",
+          "Category": "Integrations",
+          "SupportedSurfaces": "home,dashboard",
+          "Specification": {
+            "name": "IntegrationConnectorHealthWidget",
+            "namespace": "MJ/Integrations",
+            "version": "1.0.0",
+            "title": "Connector HTTP & Rate Limits",
+            "description": "HTTP volume, P95 latency, 429 rate-limit hits, and top failure cause from run analytics.",
+            "type": "widget",
+            "driverClass": "IntegrationConnectorHealthWidget",
+            "defaultColSpan": 6,
+            "supportedSurfaces": [
+              "home",
+              "dashboard"
+            ],
+            "selfHeaded": false
+          }
+        },
+        "primaryKey": {
+          "ID": "DB46A5BE-D87D-4023-A9B6-641ADA0D8FB2"
+        }
+      },
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "IntegrationActiveOpsWidget",
+          "Namespace": "MJ/Integrations",
+          "Version": "1.0.0",
+          "Title": "Live Active Operations",
+          "Description": "In-flight and queued integration sync runs with direct cross-process cancellation.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "IntegrationActiveOpsWidget",
+          "Icon": "fa-solid fa-bolt",
+          "Category": "Integrations",
+          "SupportedSurfaces": "home,dashboard",
+          "Specification": {
+            "name": "IntegrationActiveOpsWidget",
+            "namespace": "MJ/Integrations",
+            "version": "1.0.0",
+            "title": "Live Active Operations",
+            "description": "In-flight and queued integration sync runs with direct cross-process cancellation.",
+            "type": "widget",
+            "driverClass": "IntegrationActiveOpsWidget",
+            "defaultColSpan": 6,
+            "supportedSurfaces": [
+              "home",
+              "dashboard"
+            ],
+            "selfHeaded": false
+          }
+        },
+        "primaryKey": {
+          "ID": "772754BC-7544-4998-84CE-354E1160657D"
         }
       }
     ]

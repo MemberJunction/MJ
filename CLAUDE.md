@@ -61,7 +61,7 @@ pnpm mj test run "IT30 - Conversation Compaction (assembly layer)"   # single bu
 ```
 Unit tests passing is **not sufficient** — integration tests catch package seams that unit tests mock away. Run after migrations + CodeGen. Details: [`guides/INTEGRATION_TESTING_QUICKSTART.md`](guides/INTEGRATION_TESTING_QUICKSTART.md).
 
-**Repo-wide gates**: `check:guards` (required) and `check:standards` (not required, so a red one merges and breaks `next`) must pass. A hook runs both before `git push` / `gh pr create`.
+**Repo-wide gates**: `check:guards` (required) and `check:standards` (not required, so a red one merges and breaks `next`) must pass. A hook runs both before `git push` / `gh pr create`. Touched a `@RegisterClass` or merged `next`: build, `mj:manifest`, commit.
 
 ---
 

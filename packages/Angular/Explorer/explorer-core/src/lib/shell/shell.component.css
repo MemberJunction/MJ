@@ -163,8 +163,8 @@ mj-tab-container ::ng-deep :is(.gl-container, .records-gl-container) .lm_stack:n
   align-items: center;
   padding-top: env(safe-area-inset-top, 0px);
   padding-bottom: 0;
-  padding-left: max(var(--mj-space-4), env(safe-area-inset-left, 0px));
-  padding-right: max(var(--mj-space-4), env(safe-area-inset-right, 0px));
+  padding-left: calc(max(var(--mj-space-4), env(safe-area-inset-left, 0px)) + var(--mj-desktop-titlebar-inset-left, 0px));
+  padding-right: calc(max(var(--mj-space-4), env(safe-area-inset-right, 0px)) + var(--mj-desktop-titlebar-inset-right, 0px));
   box-sizing: border-box;
   gap: var(--mj-space-4);
   box-shadow: var(--mj-shadow-sm);
@@ -950,8 +950,8 @@ mj-tab-container ::ng-deep :is(.gl-container, .records-gl-container) .lm_stack:n
   }
 
   .shell-header {
-    padding-left: max(var(--mj-space-2), env(safe-area-inset-left, 0px));
-    padding-right: max(var(--mj-space-2), env(safe-area-inset-right, 0px));
+    padding-left: calc(max(var(--mj-space-2), env(safe-area-inset-left, 0px)) + var(--mj-desktop-titlebar-inset-left, 0px));
+    padding-right: calc(max(var(--mj-space-2), env(safe-area-inset-right, 0px)) + var(--mj-desktop-titlebar-inset-right, 0px));
     gap: var(--mj-space-0-5);
   }
 
@@ -1744,3 +1744,103 @@ mj-tab-container ::ng-deep :is(.gl-container, .records-gl-container) .lm_stack:n
     color: var(--mj-brand-primary);
 }
 
+/* ============================================================
+   Desktop Host Unified Native Chrome (Electron)
+   ============================================================ */
+.mj-desktop-drag-region,
+.shell-container[data-desktop-host="true"] > .shell-header,
+.shell-container[data-desktop-host="true"] > .shell-region-top {
+  -webkit-app-region: drag;
+}
+
+.shell-container[data-desktop-host="true"] > .shell-region-top {
+  padding-left: calc(max(var(--mj-space-4), env(safe-area-inset-left, 0px)) + var(--mj-desktop-titlebar-inset-left, 0px));
+  padding-right: calc(max(var(--mj-space-4), env(safe-area-inset-right, 0px)) + var(--mj-desktop-titlebar-inset-right, 0px));
+  box-sizing: border-box;
+}
+
+.shell-container[data-desktop-host="true"] .shell-header button,
+.shell-container[data-desktop-host="true"] .shell-header a,
+.shell-container[data-desktop-host="true"] .shell-header input,
+.shell-container[data-desktop-host="true"] .shell-header select,
+.shell-container[data-desktop-host="true"] .shell-header textarea,
+.shell-container[data-desktop-host="true"] .shell-header [role="button"],
+.shell-container[data-desktop-host="true"] .shell-header mj-app-switcher,
+.shell-container[data-desktop-host="true"] .shell-header mj-app-nav,
+.shell-container[data-desktop-host="true"] .shell-header mj-records-hub-pill,
+.shell-container[data-desktop-host="true"] .shell-header .header-actions,
+.shell-container[data-desktop-host="true"] .shell-header .shell-search-bar,
+.shell-container[data-desktop-host="true"] .shell-header .nav-bar-apps,
+.shell-container[data-desktop-host="true"] .shell-region-top button,
+.shell-container[data-desktop-host="true"] .shell-region-top a,
+.shell-container[data-desktop-host="true"] .shell-region-top input,
+.shell-container[data-desktop-host="true"] .shell-region-top select,
+.shell-container[data-desktop-host="true"] .shell-region-top textarea,
+.shell-container[data-desktop-host="true"] .shell-region-top [role="button"] {
+  -webkit-app-region: no-drag;
+}
+
+.desktop-update-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mj-space-1-5);
+  height: 30px;
+  padding: 0 var(--mj-space-3);
+  border-radius: var(--mj-radius-full);
+  border: 1px solid var(--mj-status-success-border);
+  background: var(--mj-status-success-bg);
+  color: var(--mj-status-success-text);
+  font-size: var(--mj-text-xs);
+  font-weight: var(--mj-font-semibold);
+  font-family: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: var(--mj-transition-colors);
+  flex-shrink: 0;
+}
+
+.desktop-update-pill:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--mj-status-success) 18%, var(--mj-bg-surface));
+  border-color: var(--mj-status-success);
+}
+
+.desktop-update-pill:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 2px;
+}
+
+.desktop-update-pill:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+/* Tear-off desktop window mode (?mjWindowMode=tearoff): slim draggable chrome
+   so the focused single tab fills the window while keeping native OS controls clear. */
+.shell-container--tearoff > .shell-header {
+  height: calc(40px + env(safe-area-inset-top, 0px));
+  box-shadow: none;
+  gap: var(--mj-space-2);
+}
+
+.shell-container--tearoff > .shell-header mj-app-switcher,
+.shell-container--tearoff > .shell-header mj-app-nav,
+.shell-container--tearoff > .shell-header mj-records-hub-pill,
+.shell-container--tearoff > .shell-header .nav-bar-apps,
+.shell-container--tearoff > .shell-header .hamburger-btn,
+.shell-container--tearoff > .shell-header .search-btn,
+.shell-container--tearoff > .shell-header .shell-search-bar,
+.shell-container--tearoff > .shell-header .activity-wrap,
+.shell-container--tearoff > .shell-header .notification-wrap,
+.shell-container--tearoff > .shell-header .user-menu {
+  display: none;
+}
+
+.shell-container--tearoff mj-tab-container ::ng-deep .main-region .lm_header {
+  display: none;
+}
+
+.shell-container--tearoff mj-tab-container ::ng-deep .main-region .lm_content,
+.shell-container--tearoff mj-tab-container ::ng-deep .main-region .gl-container .lm_stack:not(.lm_content .lm_stack) > .lm_items,
+.shell-container--tearoff mj-tab-container ::ng-deep .main-region .gl-container .lm_stack:not(.lm_content .lm_stack) > .lm_items > div {
+  height: 100% !important;
+}

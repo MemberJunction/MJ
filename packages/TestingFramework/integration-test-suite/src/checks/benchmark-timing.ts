@@ -321,6 +321,113 @@ export function ClassifyCalibratedRatioStatus(input: CalibratedRatioEvaluationIn
     return 'PASS';
 }
 
+export interface CalibratedMetricBaseline {
+    /** Stored `metric_ms / calibration_ms` ratio. */
+    Ratio: number;
+    /** Calibration time stored with that ratio. */
+    CalibrationMs: number;
+    /**
+     * Share (0..1) of the metric's baseline time that does not change with runner speed, such as fixed
+     * network-timer waits. 0 means the whole metric speeds up and slows down with the calibration.
+     */
+    RunnerIndependentShare: number;
+}
+
+/**
+ * Returns the baseline ratio to expect on a runner whose calibration took `currentCalibrationMs`.
+ * Dividing a fixed wait by a faster runner's smaller calibration inflates the ratio although nothing
+ * got slower, so the fixed share is held constant in ms and only the rest scales with the runner.
+ * Fails closed (`NaN`) on invalid input.
+ */
+export function AdjustBaselineRatioForRunnerSpeed(baseline: CalibratedMetricBaseline, currentCalibrationMs: number): number {
+    const share = baseline.RunnerIndependentShare;
+    const inputs = [baseline.Ratio, baseline.CalibrationMs, currentCalibrationMs];
+    if (inputs.some((v) => !Number.isFinite(v) || v <= 0) || !(share >= 0 && share <= 1)) {
+        return Number.NaN;
+    }
+    return Number((baseline.Ratio * (1 - share + (share * baseline.CalibrationMs) / currentCalibrationMs)).toFixed(2));
+}
+
+export interface CalibratedTimingSample {
+    SuiteMs: number | undefined;
+    CalibrationSamplesMs: readonly number[];
+}
+
+export interface SettleCalibratedMetricOptions {
+    First: CalibratedTimingSample;
+    Baseline: CalibratedMetricBaseline;
+    WarnMultiplier: number;
+    FailMultiplier: number;
+    /** A re-measurement clears the metric only at or under this multiple of the baseline. */
+    ClearMultiplier: number;
+    StrictTiming: boolean;
+    /** Measures the metric again with its own fresh calibration samples. */
+    Remeasure: () => Promise<CalibratedTimingSample>;
+}
+
+export interface SettledCalibratedMetric {
+    /** The measurement the gate should judge: the first one, or the re-measurement that cleared it. */
+    SuiteMs: number | undefined;
+    CurrentRatio: number;
+    /** Baseline ratio adjusted to the runner speed seen by that measurement. */
+    BaselineRatio: number;
+    /** Slowness factor (current / baseline) of every measurement taken, in order. */
+    SlownessFactors: number[];
+    /** True when a re-measurement cleared the metric, so the values above are not the first measurement's. */
+    ClearedByRepeat: boolean;
+}
+
+/** Re-measurements taken before a metric over its limit is reported as a regression. */
+const MAX_REMEASUREMENTS = 2;
+
+/**
+ * Confirms an over-limit metric before the gate fails on it. A stall hits one measurement; a real
+ * regression hits all of them. The metric is cleared only when a re-measurement lands inside the stricter
+ * `ClearMultiplier`: a repeat runs with warm caches, so merely dropping under the fail limit proves little.
+ * A metric within its limit is never re-measured, and an invalid measurement is never retried away.
+ */
+export async function SettleCalibratedMetric(options: SettleCalibratedMetricOptions): Promise<SettledCalibratedMetric> {
+    const { Baseline, WarnMultiplier, FailMultiplier, ClearMultiplier, StrictTiming } = options;
+    const evaluate = (sample: CalibratedTimingSample): SettledCalibratedMetric => {
+        const currentRatio = ComputeCalibratedRatio(sample.SuiteMs, sample.CalibrationSamplesMs);
+        const baselineRatio = Number.isFinite(currentRatio)
+            ? AdjustBaselineRatioForRunnerSpeed(Baseline, ComputeMedian(sample.CalibrationSamplesMs))
+            : Number.NaN;
+        return {
+            SuiteMs: sample.SuiteMs,
+            CurrentRatio: currentRatio,
+            BaselineRatio: baselineRatio,
+            SlownessFactors: [Number((currentRatio / baselineRatio).toFixed(2))],
+            ClearedByRepeat: false,
+        };
+    };
+
+    const first = evaluate(options.First);
+    const status = ClassifyCalibratedRatioStatus({ ...first, WarnMultiplier, FailMultiplier, StrictTiming });
+    if (status !== 'FAIL' || !Number.isFinite(first.SlownessFactors[0])) {
+        return first;
+    }
+
+    const factors = [...first.SlownessFactors];
+    for (let i = 0; i < MAX_REMEASUREMENTS; i++) {
+        const sample = await options.Remeasure();
+        // Same runner, so pool the calibration: a slow moment spanning a repeat's few samples would otherwise
+        // shrink its ratio and clear a real regression.
+        const repeat = evaluate({
+            SuiteMs: sample.SuiteMs,
+            CalibrationSamplesMs: [...options.First.CalibrationSamplesMs, ...sample.CalibrationSamplesMs],
+        });
+        factors.push(repeat.SlownessFactors[0]);
+        if (!Number.isFinite(repeat.SlownessFactors[0])) {
+            return { ...repeat, SlownessFactors: factors };
+        }
+        if (repeat.CurrentRatio <= repeat.BaselineRatio * ClearMultiplier) {
+            return { ...repeat, SlownessFactors: factors, ClearedByRepeat: true };
+        }
+    }
+    return { ...first, SlownessFactors: factors };
+}
+
 /**
  * Classifies an individual primitive microbenchmark timing row (PB1–PB6, PB13, PB15–PB17).
  * Preserves local/dedicated hard `FAIL` above `MaxTimingRegressionMultiplierFail` (2.0x) while
