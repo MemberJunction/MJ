@@ -17,7 +17,11 @@ import type {
 import { BaseTestDriver } from './BaseTestDriver';
 import type { DriverExecutionContext, DriverExecutionResult, OracleInput } from '../types';
 import { LoadAndBuildRunTape } from '../replay/run-tape-builder';
-import { ReplayInterpreter, type ReplayInterpreterResult } from '../replay/replay-interpreter';
+import {
+    ReplayInterpreter,
+    VerifyRunTapeClean,
+    type ReplayInterpreterResult,
+} from '../replay/replay-interpreter';
 import type { PromptEvalActualOutput } from '../oracles/AgentDecisionOracle';
 import type { RawTurn } from '../eval/decision';
 
@@ -204,7 +208,9 @@ export class RecordedReplayDriver extends BaseTestDriver {
             RequireVerifiedClean: true,
         });
 
-        const oracleResults = await this.evaluateOracles(config, tape, replayResult, expected, context);
+        const oracleResults = replayResult.RedactionVerifiedClean
+            ? await this.evaluateOracles(config, tape, replayResult, expected, context)
+            : [this.buildIntegrityOracle(replayResult)];
         const passedChecks = oracleResults.filter((r) => r.passed).length;
         const gatingOracles = oracleResults.filter((r) => !r.advisory);
         const status = replayResult.Success && this.determineStatus(gatingOracles.length > 0 ? gatingOracles : oracleResults) === 'Passed'
@@ -212,7 +218,7 @@ export class RecordedReplayDriver extends BaseTestDriver {
             : 'Failed';
         const score = this.calculateScore(oracleResults, config.scoringWeights);
         const targetEntityInfo = this.Provider.EntityByName(tape.SourceEntity);
-        const outputs = this.buildOutputs(tape, replayResult);
+        const outputs = replayResult.RedactionVerifiedClean ? this.buildOutputs(tape, replayResult) : [];
 
         return {
             targetType: 'RecordedReplay',
@@ -224,7 +230,7 @@ export class RecordedReplayDriver extends BaseTestDriver {
             passedChecks,
             failedChecks: oracleResults.length - passedChecks,
             totalChecks: oracleResults.length,
-            inputData: tape.InputSummary,
+            inputData: replayResult.RedactionVerifiedClean ? tape.InputSummary : undefined,
             expectedOutput: expected,
             actualOutput: {
                 finalOutput: replayResult.FinalOutput,
@@ -332,6 +338,12 @@ export class RecordedReplayDriver extends BaseTestDriver {
                     message: 'Inline tape must be verified clean by the PII scrubber (VerifiedClean: true)',
                     field: 'Configuration.tape.Redaction.VerifiedClean',
                 });
+            } else if (!VerifyRunTapeClean(config.tape)) {
+                errors.push({
+                    category: 'configuration',
+                    message: 'Inline tape failed independent PII verification despite claiming VerifiedClean: true',
+                    field: 'Configuration.tape.Redaction.VerifiedClean',
+                });
             }
             return;
         }
@@ -395,14 +407,8 @@ export class RecordedReplayDriver extends BaseTestDriver {
         }
     }
 
-    private async evaluateOracles(
-        config: RecordedReplayConfig,
-        tape: RunTape,
-        replayResult: ReplayInterpreterResult,
-        expected: Record<string, unknown> | undefined,
-        context: DriverExecutionContext,
-    ): Promise<OracleResult[]> {
-        const integrityOracle: OracleResult = {
+    private buildIntegrityOracle(replayResult: ReplayInterpreterResult): OracleResult {
+        return {
             oracleType: 'tape-integrity',
             passed: replayResult.Success,
             score: replayResult.Success ? 1 : 0,
@@ -419,8 +425,16 @@ export class RecordedReplayDriver extends BaseTestDriver {
                 divergedSteps: replayResult.DivergedSteps,
             },
         };
+    }
 
-        const results: OracleResult[] = [integrityOracle];
+    private async evaluateOracles(
+        config: RecordedReplayConfig,
+        tape: RunTape,
+        replayResult: ReplayInterpreterResult,
+        expected: Record<string, unknown> | undefined,
+        context: DriverExecutionContext,
+    ): Promise<OracleResult[]> {
+        const results: OracleResult[] = [this.buildIntegrityOracle(replayResult)];
         if (!config.oracles?.length) {
             return results;
         }
@@ -498,7 +512,7 @@ export class RecordedReplayDriver extends BaseTestDriver {
                     artifactKind: 'Tape',
                     sourceDigestSha256: tape.SourceDigestSha256,
                     redactionProfileId: tape.RedactionProfileId,
-                    verifiedClean: tape.Redaction.VerifiedClean,
+                    verifiedClean: replayResult.RedactionVerifiedClean,
                     externalSideEffectsCount: 0,
                 },
             },

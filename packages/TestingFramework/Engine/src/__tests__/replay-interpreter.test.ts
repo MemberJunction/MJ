@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { BuildAgentRunTape } from '../replay/run-tape-builder';
-import { ReplayInterpreter } from '../replay/replay-interpreter';
+import { BuildAgentRunTape, ComputeTapeDigest } from '../replay/run-tape-builder';
+import { ReplayInterpreter, VerifyRunTapeClean } from '../replay/replay-interpreter';
 
 const RUN_ID = '11111111-1111-4111-8111-111111111111';
 
@@ -125,6 +125,34 @@ describe('ReplayInterpreter', () => {
         const result = interpreter.Replay(tape);
         expect(result.Success).toBe(false);
         expect(result.ErrorMessage).toMatch(/VerifiedClean=false/);
+    });
+
+    it('re-verifies content and rejects tapes claiming VerifiedClean=true when PII remains (MR-3)', () => {
+        const tape = sampleTape();
+        tape.Metadata = { ...tape.Metadata, debugNote: 'leaked@example.com' };
+        tape.Redaction.VerifiedClean = true;
+        expect(VerifyRunTapeClean(tape)).toBe(false);
+
+        const metadataResult = interpreter.Replay(tape);
+        expect(metadataResult.Success).toBe(false);
+        expect(metadataResult.RedactionVerifiedClean).toBe(false);
+        expect(metadataResult.ErrorMessage).toMatch(/independent post-hoc PII verification/i);
+
+        const forgedOutputTape = sampleTape();
+        forgedOutputTape.OutputSummary = { note: '4111 1111 1111 1111 12/27' };
+        forgedOutputTape.Redaction.VerifiedClean = true;
+        forgedOutputTape.SourceDigestSha256 = ComputeTapeDigest(
+            forgedOutputTape.SourceEntity,
+            forgedOutputTape.SourceRunId,
+            forgedOutputTape.RedactionProfileId,
+            forgedOutputTape.InputSummary,
+            forgedOutputTape.OutputSummary,
+            forgedOutputTape.Steps,
+        );
+        const outputResult = interpreter.Replay(forgedOutputTape);
+        expect(outputResult.Success).toBe(false);
+        expect(outputResult.RedactionVerifiedClean).toBe(false);
+        expect(outputResult.FinalOutput).toBeNull();
     });
 
     it('compares base and candidate tapes step by step', () => {

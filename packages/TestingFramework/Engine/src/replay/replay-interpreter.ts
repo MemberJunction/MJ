@@ -16,6 +16,41 @@ import {
     ComputeTapeDigest,
     ComputeTapeDigestWithStepDigests,
 } from './run-tape-builder';
+import {
+    CreateDefaultRedactionProfile,
+    DEFAULT_REDACTION_PROFILE_ID,
+    PIIScrubber,
+} from './pii-scrubber';
+
+/**
+ * Independently scans a {@link RunTape}'s content fields (`InputSummary`, `OutputSummary`,
+ * `Metadata`, and all step payloads/names/errors) with {@link PIIScrubber.VerifyClean} so
+ * callers never trust an inline tape's `Redaction.VerifiedClean` flag blindly.
+ */
+export function VerifyRunTapeClean(tape: RunTape, scrubber?: PIIScrubber): boolean {
+    const verifier = scrubber ?? new PIIScrubber(
+        CreateDefaultRedactionProfile(tape.RedactionProfileId || DEFAULT_REDACTION_PROFILE_ID),
+    );
+    if (!verifier.VerifyClean(tape.InputSummary) || !verifier.VerifyClean(tape.OutputSummary)) {
+        return false;
+    }
+    if (tape.Metadata && !verifier.VerifyClean(tape.Metadata as RunTapeValue)) {
+        return false;
+    }
+    for (const step of tape.Steps) {
+        if (
+            !verifier.VerifyClean(step.StepName)
+            || !verifier.VerifyClean(step.Input)
+            || !verifier.VerifyClean(step.Output)
+            || !verifier.VerifyClean(step.PayloadAtStart)
+            || !verifier.VerifyClean(step.PayloadAtEnd)
+            || !verifier.VerifyClean(step.ErrorMessage)
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
 
 /** Options controlling {@link ReplayInterpreter.Replay}. */
 export interface ReplayOptions {
@@ -166,9 +201,13 @@ export class ReplayInterpreter {
      */
     public Replay(tape: RunTape, options?: ReplayOptions): ReplayInterpreterResult {
         const requireClean = options?.RequireVerifiedClean !== false;
-        const redactionClean = tape.Redaction?.VerifiedClean === true;
+        const declaredClean = tape.Redaction?.VerifiedClean === true;
+        const redactionClean = declaredClean && VerifyRunTapeClean(tape);
         if (requireClean && !redactionClean) {
-            return this.buildFailure(tape, false, redactionClean, 'Tape failed redaction cleanliness check (VerifiedClean=false)');
+            const reason = !declaredClean
+                ? 'Tape failed redaction cleanliness check (VerifiedClean=false)'
+                : 'Tape failed independent post-hoc PII verification despite VerifiedClean=true';
+            return this.buildFailure(tape, false, false, reason);
         }
         if (options?.ExpectedSourceDigestSha256 && tape.SourceDigestSha256 !== options.ExpectedSourceDigestSha256) {
             return this.buildFailure(

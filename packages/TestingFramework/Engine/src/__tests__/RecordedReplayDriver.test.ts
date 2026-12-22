@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { MJTestEntity, MJTestRunEntity } from '@memberjunction/core-entities';
 import { RecordedReplayDriver } from '../drivers/RecordedReplayDriver';
-import { BuildAgentRunTape, BuildPromptRunTape } from '../replay/run-tape-builder';
+import { BuildAgentRunTape, BuildPromptRunTape, ComputeStepDigest, ComputeTapeDigest } from '../replay/run-tape-builder';
 import { AgentDecisionOracle, ResponseWellFormedOracle } from '../oracles/AgentDecisionOracle';
 import { ExactMatchOracle } from '../oracles/ExactMatchOracle';
 import { SchemaValidatorOracle } from '../oracles/SchemaValidatorOracle';
@@ -431,5 +431,80 @@ describe('RecordedReplayDriver', () => {
         );
         expect(messageOnlyResult.status).toBe('Passed');
         expect(messageOnlyResult.oracleResults.find((r) => r.oracleType === 'exact-match')?.passed).toBe(true);
+    });
+
+    it('rejects inline tapes that claim VerifiedClean=true but still contain unredacted PII (MR-3)', async () => {
+        const baseTape = BuildAgentRunTape({
+            Run: {
+                ID: RUN_ID,
+                Status: 'Completed',
+                Success: true,
+                StartingPayload: JSON.stringify({ note: 'clean' }),
+                FinalPayload: JSON.stringify({ status: 'ok' }),
+            },
+            Steps: [
+                {
+                    ID: '22222222-2222-4222-8222-222222222221',
+                    StepNumber: 1,
+                    StepName: 'Step 1',
+                    StepType: 'Actions',
+                    Status: 'Completed',
+                    Success: true,
+                    OutputData: JSON.stringify({ ok: true }),
+                },
+            ],
+        });
+
+        // Forge a dirty inline tape with matching SHA-256 digests and VerifiedClean: true
+        const leakedEmail = 'victim@example.com';
+        const dirtyStep = {
+            ...baseTape.Steps[0],
+            Output: { note: `contact ${leakedEmail}` },
+        };
+        dirtyStep.StepDigestSha256 = ComputeStepDigest(dirtyStep);
+        const forgedInput = { password: 'leaked-inline-password' };
+        const forgedTape = {
+            ...baseTape,
+            InputSummary: forgedInput,
+            Steps: [dirtyStep],
+            Redaction: { ...baseTape.Redaction, VerifiedClean: true },
+        };
+        forgedTape.SourceDigestSha256 = ComputeTapeDigest(
+            forgedTape.SourceEntity,
+            forgedTape.SourceRunId,
+            forgedTape.RedactionProfileId,
+            forgedTape.InputSummary,
+            forgedTape.OutputSummary,
+            forgedTape.Steps,
+        );
+
+        const driver = new RecordedReplayDriver();
+        driver.Provider = { EntityByName: () => undefined } as unknown as IMetadataProvider;
+
+        const validation = await driver.Validate({
+            InputDefinition: '{}',
+            ExpectedOutcomes: '{}',
+            Configuration: JSON.stringify({ tape: forgedTape }),
+        } as MJTestEntity);
+        expect(validation.valid).toBe(false);
+        expect(validation.errors.some((e) => e.field === 'Configuration.tape.Redaction.VerifiedClean')).toBe(true);
+
+        const oracleSpy = vi.fn();
+        const registry = new Map<string, IOracle>([
+            ['exact-match', { type: 'exact-match', evaluate: oracleSpy } as IOracle],
+        ]);
+        const result = await driver.Execute(
+            buildContext({ tape: forgedTape, oracles: [{ type: 'exact-match' }] }, registry),
+        );
+
+        expect(result.status).toBe('Failed');
+        expect(result.errorMessage).toMatch(/VerifiedClean=true/i);
+        expect(result.actualOutput).toMatchObject({ redactionVerifiedClean: false });
+        expect(result.outputs).toEqual([]);
+        expect(result.inputData).toBeUndefined();
+        expect(oracleSpy).not.toHaveBeenCalled();
+        const serializedResult = JSON.stringify(result);
+        expect(serializedResult).not.toContain(leakedEmail);
+        expect(serializedResult).not.toContain('leaked-inline-password');
     });
 });

@@ -36,6 +36,12 @@ export interface RedactionRule {
      * while preserving surrounding text.
      */
     FindSpans?: (match: string) => Array<{ Start: number; End: number; Raw: string }>;
+    /**
+     * Optional linear-time full-text scanner used instead of {@link Pattern} by
+     * {@link PIIScrubber} when a rule cannot be expressed cleanly without regex backtracking
+     * risk while preserving exact boundary semantics.
+     */
+    ScanText?: (text: string) => Array<{ Start: number; End: number; Raw: string }>;
 }
 
 /** Named redaction profile containing regex rules and sensitive object key names. */
@@ -464,6 +470,80 @@ interface DigitGroup {
 const CREDIT_CARD_MIN_DIGITS = 13; // Shortest valid PAN length (Visa/Maestro)
 const CREDIT_CARD_MAX_DIGITS = 19; // Longest valid PAN length (ISO/IEC 7812)
 const CARD_IIN_FIRST_DIGITS: ReadonlySet<string> = new Set(['2', '3', '4', '5', '6']);
+const JWT_PREFIX = 'eyJ';
+const JWT_MIN_PREFIXED_SEGMENT_LEN = 11; // 'eyJ' (3 chars) + minimum 8-char base64url segment body
+const JWT_MIN_SIGNATURE_LEN = 8; // Minimum base64url signature length matching legacy jwt rule
+
+function isWordCharCode(code: number): boolean {
+    return (code >= 48 && code <= 57)
+        || (code >= 65 && code <= 90)
+        || (code >= 97 && code <= 122)
+        || code === 95;
+}
+
+function isJwtBase64UrlCharCode(code: number): boolean {
+    return isWordCharCode(code) || code === 45;
+}
+
+function scanJwtSegmentEnd(text: string, start: number): number {
+    let idx = start;
+    while (idx < text.length && isJwtBase64UrlCharCode(text.charCodeAt(idx))) {
+        idx++;
+    }
+    return idx;
+}
+
+function hasJwtPrefixAt(text: string, index: number): boolean {
+    return index + 3 <= text.length
+        && text.charCodeAt(index) === 101
+        && text.charCodeAt(index + 1) === 121
+        && text.charCodeAt(index + 2) === 74;
+}
+
+/**
+ * Strictly linear O(n) JWT span scanner matching `\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`
+ * without regex backtracking when `-` appears repeatedly inside base64url-like runs.
+ */
+function findJwtSpans(text: string): Array<{ Start: number; End: number; Raw: string }> {
+    const spans: Array<{ Start: number; End: number; Raw: string }> = [];
+    const len = text.length;
+    let cursor = 0;
+
+    while (cursor < len) {
+        const eyjIdx = text.indexOf(JWT_PREFIX, cursor);
+        if (eyjIdx === -1) {
+            break;
+        }
+        if (eyjIdx > 0 && isWordCharCode(text.charCodeAt(eyjIdx - 1))) {
+            cursor = eyjIdx + JWT_PREFIX.length;
+            continue;
+        }
+        const seg1End = scanJwtSegmentEnd(text, eyjIdx);
+        if (seg1End - eyjIdx < JWT_MIN_PREFIXED_SEGMENT_LEN || seg1End >= len || text.charCodeAt(seg1End) !== 46) {
+            cursor = seg1End;
+            continue;
+        }
+        const seg2Start = seg1End + 1;
+        if (!hasJwtPrefixAt(text, seg2Start)) {
+            cursor = seg2Start;
+            continue;
+        }
+        const seg2End = scanJwtSegmentEnd(text, seg2Start);
+        if (seg2End - seg2Start < JWT_MIN_PREFIXED_SEGMENT_LEN || seg2End >= len || text.charCodeAt(seg2End) !== 46) {
+            cursor = seg2Start;
+            continue;
+        }
+        const seg3Start = seg2End + 1;
+        const seg3End = scanJwtSegmentEnd(text, seg3Start);
+        if (seg3End - seg3Start < JWT_MIN_SIGNATURE_LEN) {
+            cursor = seg2Start;
+            continue;
+        }
+        spans.push({ Start: eyjIdx, End: seg3End, Raw: text.slice(eyjIdx, seg3End) });
+        cursor = seg3End;
+    }
+    return spans;
+}
 
 function passesCreditCardDigits(digits: string): boolean {
     if (digits.length < CREDIT_CARD_MIN_DIGITS || digits.length > CREDIT_CARD_MAX_DIGITS) {
@@ -612,7 +692,9 @@ export function CreateDefaultRedactionRules(): RedactionRule[] {
             Id: 'jwt',
             Category: 'token',
             PlaceholderPrefix: 'TOKEN',
-            Pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/g,
+            // Non-backtracking pattern for direct rule inspection; PIIScrubber uses ScanText for O(n) \beyJ parity.
+            Pattern: /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/g,
+            ScanText: findJwtSpans,
         },
         {
             Id: 'mj-api-key',
@@ -630,7 +712,7 @@ export function CreateDefaultRedactionRules(): RedactionRule[] {
             Id: 'http-auth-header',
             Category: 'secret_field',
             PlaceholderPrefix: 'SECRET',
-            Pattern: /\b((?:proxy-)?authorization|x-api-key|x-api-token|x-auth-token|x-access-token|x-webhook-secret|x-secret|x-hub-signature(?:-256)?|x-goog-api-key|ocp-apim-subscription-key|private-token|set-cookie|cookie)\s*:\s*([^\r\n,}"']+)/gi,
+            Pattern: /(?<![A-Za-z0-9_-])((?:\\?["'])?(?:(?:proxy-)?authorization(?:[_-]?header)?|auth[_-]?header|x-api-key|x-api-token|x-auth-token|x-access-token|x-webhook-secret|x-secret|x-hub-signature(?:-256)?|x-goog-api-key|ocp-apim-subscription-key|private-token|set-cookie|cookie)(?:\\?["'])?\s*:\s*)(\\"(?:[^"\\\r\n]|\\[^"\r\n])+\\"|\\'(?:[^'\\\r\n]|\\[^'\r\n])+\\'|"[^"\r\n]+"|'[^'\r\n]+'|[^\r\n,}"'\\]+)/gi,
             ValueGroup: 2,
             ValidateMatch: (_match, groups) => !isSkippableInlineValue(groups[1] ?? ''),
         },
@@ -638,7 +720,7 @@ export function CreateDefaultRedactionRules(): RedactionRule[] {
             Id: 'query-param-secret',
             Category: 'secret_field',
             PlaceholderPrefix: 'SECRET',
-            Pattern: /([?&](?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|token|client[_-]?secret|webhook[_-]?secret|secret|password|passwd|sig|signature|x-amz-signature|x-amz-security-token)=)([^&\s'"#<>]+)/gi,
+            Pattern: /([?&](?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|token|client[_-]?secret|webhook[_-]?secret|secret|password|passwd|passphrase|pwd|authorization|cookie|sig|signature|x-amz-signature|x-amz-security-token)=)([^&\s'"#<>]+)/gi,
             ValueGroup: 2,
             ValidateMatch: (_match, groups) => !isSkippableInlineValue(groups[1] ?? ''),
         },
@@ -646,7 +728,7 @@ export function CreateDefaultRedactionRules(): RedactionRule[] {
             Id: 'inline-secret-assignment',
             Category: 'secret_field',
             PlaceholderPrefix: 'SECRET',
-            Pattern: /((?:(?:\\?["'])token(?:\\?["'])|(?:\\?["'])?(?:api[_-]?key|apikey|api[_-]?secret|client[_-]?secret|webhook[_-]?secret|signing[_-]?secret|access[_-]?token|refresh[_-]?token|session[_-]?token|auth[_-]?token|id[_-]?token|bearer[_-]?token|password|passwd|passphrase|pwd|private[_-]?key|secret[_-]?access[_-]?key|shared[_-]?access[_-]?key|account[_-]?key|secret[_-]?key|secret|connection[_-]?string|database[_-]?url)(?:\\?["'])?)\s*[:=]\s*)(\\"(?:[^"\\\r\n]|\\[^"\r\n])+\\"|\\'(?:[^'\\\r\n]|\\[^'\r\n])+\\'|"[^"\r\n]+"|'[^'\r\n]+'|[^\s,;}\]"'&\\]+)/gi,
+            Pattern: /((?:(?:\\?["'])token(?:\\?["'])|(?:\\?["'])?(?:(?:proxy[_-])?authorization(?:[_-]?header)?|auth[_-]?header|x[_-]api[_-](?:key|token)|x[_-]auth[_-]token|x[_-]access[_-]token|x[_-]webhook[_-]secret|x[_-]goog[_-]api[_-]key|ocp[_-]apim[_-]subscription[_-]key|private[_-]token|set[_-]cookie|cookie|api[_-]?key|apikey|api[_-]?secret|client[_-]?secret|webhook[_-]?secret|signing[_-]?secret|access[_-]?token|refresh[_-]?token|session[_-]?token|auth[_-]?token|id[_-]?token|bearer[_-]?token|password|passwd|passphrase|pwd|private[_-]?key|secret[_-]?access[_-]?key|shared[_-]?access[_-]?key|account[_-]?key|secret[_-]?key|secret|connection[_-]?string|database[_-]?url)(?:\\?["'])?)\s*[:=]\s*)(\\"(?:[^"\\\r\n]|\\[^"\r\n])+\\"|\\'(?:[^'\\\r\n]|\\[^'\r\n])+\\'|"[^"\r\n]+"|'[^'\r\n]+'|[^\s,;}\]"'&\\]+)/gi,
             ValueGroup: 2,
             ValidateMatch: (_match, groups) => !isSkippableInlineValue(groups[1] ?? ''),
         },
@@ -825,6 +907,9 @@ export class PIIScrubber {
     }
 
     private applyRule(text: string, rule: RedactionRule, path: string): string {
+        if (rule.ScanText) {
+            return this.applyScannedSpans(text, rule.ScanText(text), rule, path);
+        }
         const regex = cloneGlobalRegex(rule.Pattern);
         return text.replace(regex, (...args: unknown[]) => {
             const match = args[0] as string;
@@ -859,19 +944,32 @@ export class PIIScrubber {
 
     private applySpanMatches(match: string, rule: RedactionRule, path: string): string {
         const spans = rule.FindSpans ? rule.FindSpans(match) : [];
+        return this.applyScannedSpans(match, spans, rule, path);
+    }
+
+    private applyScannedSpans(
+        text: string,
+        spans: Array<{ Start: number; End: number; Raw: string }>,
+        rule: RedactionRule,
+        path: string,
+    ): string {
         if (spans.length === 0) {
-            return match;
+            return text;
         }
         let rebuilt = '';
         let cursor = 0;
         for (const span of spans) {
-            rebuilt += match.slice(cursor, span.Start);
-            rebuilt += this.getOrCreatePlaceholder(rule.PlaceholderPrefix, span.Raw);
-            incrementHit(this.hits, rule.Category);
-            this.redactedPaths.add(path);
+            rebuilt += text.slice(cursor, span.Start);
+            if (PLACEHOLDER_REGEX.test(span.Raw)) {
+                rebuilt += span.Raw;
+            } else {
+                rebuilt += this.getOrCreatePlaceholder(rule.PlaceholderPrefix, span.Raw);
+                incrementHit(this.hits, rule.Category);
+                this.redactedPaths.add(path);
+            }
             cursor = span.End;
         }
-        rebuilt += match.slice(cursor);
+        rebuilt += text.slice(cursor);
         return rebuilt;
     }
 
@@ -1098,6 +1196,12 @@ export class PIIScrubber {
             return true;
         }
         for (const rule of this.profile.Rules) {
+            if (rule.ScanText) {
+                if (rule.ScanText(text).some((span) => !PLACEHOLDER_REGEX.test(span.Raw))) {
+                    return false;
+                }
+                continue;
+            }
             const regex = cloneGlobalRegex(rule.Pattern);
             let match: RegExpExecArray | null = regex.exec(text);
             while (match !== null) {

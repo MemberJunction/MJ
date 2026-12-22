@@ -603,4 +603,81 @@ describe('PIIScrubber', () => {
         expect(output).not.toContain('secret-value');
         expect(output.replace(/\D/g, '')).not.toContain('4111111111111111');
     });
+
+    it('scans 400 KB adversarial JWT-like strings in linear O(n) time under 50 ms', () => {
+        const adversarial: Array<{ label: string; value: string }> = [
+            { label: '400KB eyJ- repeat', value: 'eyJ-'.repeat(100_000) },
+            { label: '400KB -eyJaaaaaaaa repeat', value: '-eyJaaaaaaaa'.repeat(33_333) },
+            { label: '400KB eyJ.eyJ.x repeat', value: 'eyJaaaaaaaa.eyJaaaaaaaa.x'.repeat(16_000) },
+            { label: '400KB eyJ followed by a', value: `eyJ${'a'.repeat(400_000)}` },
+        ];
+
+        for (const sample of adversarial) {
+            const scrubber = new PIIScrubber();
+            const start = performance.now();
+            const result = scrubber.ScrubValue(sample.value);
+            const elapsedMs = performance.now() - start;
+
+            expect(result.VerifiedClean, `${sample.label} should verify clean`).toBe(true);
+            expect(elapsedMs, `${sample.label} took ${elapsedMs.toFixed(1)}ms`).toBeLessThan(50);
+        }
+
+        // Valid JWTs (including after '-') are still caught and redacted; short non-JWTs remain intact
+        const jwt = buildFakeJwt();
+        const raw = `hdr=${jwt}; dashed=foo-${jwt}; short=eyJ123.eyJ456.sig`;
+        const scrubber = new PIIScrubber();
+        expect(scrubber.VerifyClean(raw)).toBe(false);
+        const result = scrubber.ScrubValue(raw);
+        expect(result.VerifiedClean).toBe(true);
+        expect(result.Hits.Tokens).toBe(2);
+        const out = String(result.Value);
+        expect(out).not.toContain(jwt);
+        expect(out).toContain('foo-__TOKEN_1__');
+        expect(out).toContain('short=eyJ123.eyJ456.sig');
+    });
+
+    it('redacts passwords and auth headers/values across common log formats (MR-2)', () => {
+        const samples: Array<{ raw: string; leaked: string[]; preserved?: string[] }> = [
+            { raw: 'Authorization: Token opaque-token-value-99', leaked: ['opaque-token-value-99'] },
+            { raw: 'Authorization: "opaque-quoted-auth-77"', leaked: ['opaque-quoted-auth-77'] },
+            { raw: 'Tool returned: {"Authorization":"json-auth-header-55"} ok', leaked: ['json-auth-header-55'] },
+            { raw: 'Error: {\\"Authorization\\":\\"escaped-auth-header-44\\"}', leaked: ['escaped-auth-header-44'] },
+            { raw: 'Tool returned: {"x-api-key":"json-x-api-key-33"} ok', leaked: ['json-x-api-key-33'] },
+            { raw: 'Error: {\\"x-api-key\\":\\"escaped-x-api-key-22\\"}', leaked: ['escaped-x-api-key-22'] },
+            { raw: 'x-api-key=log-kv-key-11; status=200', leaked: ['log-kv-key-11'], preserved: ['status=200'] },
+            { raw: 'authorization=log-auth-kv-12; next=ok', leaked: ['log-auth-kv-12'], preserved: ['next=ok'] },
+            { raw: 'cookie=sid=abc123session; path=/', leaked: ['abc123session'] },
+            { raw: 'Set-Cookie: sid=xyz789session; HttpOnly; Secure', leaked: ['xyz789session'] },
+            { raw: 'GET https://api.example.com/hook?pwd=qpass1&cookie=qcook2&authorization=qauth3', leaked: ['qpass1', 'qcook2', 'qauth3'] },
+            { raw: 'db_password: "my secret pass 1" auth_header=hdrtok99 passphrase=\'correct horse\'', leaked: ['my secret pass 1', 'hdrtok99', 'correct horse'] },
+        ];
+
+        for (const sample of samples) {
+            const scrubber = new PIIScrubber();
+            expect(scrubber.VerifyClean(sample.raw), `expected VerifyClean=false for ${sample.raw}`).toBe(false);
+            const result = scrubber.ScrubValue(sample.raw);
+            const output = String(result.Value);
+            expect(result.VerifiedClean, `expected VerifiedClean=true for ${sample.raw}`).toBe(true);
+            for (const secret of sample.leaked) {
+                expect(output, `expected ${secret} removed from ${output}`).not.toContain(secret);
+            }
+            for (const kept of sample.preserved ?? []) {
+                expect(output, `expected ${kept} preserved in ${output}`).toContain(kept);
+            }
+        }
+
+        // Benign/already-redacted strings remain untouched
+        const benign = [
+            'Authorization: __SECRET_1__',
+            'x-api-key: __SECRET_1__',
+            'cookie: ""',
+            'Tool returned: {"tokenCount":42} ok',
+        ];
+        for (const raw of benign) {
+            const scrubber = new PIIScrubber();
+            const result = scrubber.ScrubValue(raw);
+            expect(result.VerifiedClean).toBe(true);
+            expect(result.Value).toBe(raw);
+        }
+    });
 });
