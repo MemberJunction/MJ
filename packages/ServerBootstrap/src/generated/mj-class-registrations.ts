@@ -4135,12 +4135,12 @@ const CLASS_REGISTRATIONS_7: any[] = [
     PerplexityWebSearchProvider,
     TavilyWebSearchProvider,
     WebSearchQueryServerOperation,
-    APIRateLimiterAction,
-    AcceptFieldSuggestionAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    APIRateLimiterAction,
+    AcceptFieldSuggestionAction,
     AcceptSuggestionGroupAction,
     ActionSmithAgent,
     ActivateFormContributionVersionAction,
@@ -4339,12 +4339,12 @@ const CLASS_REGISTRATIONS_8: any[] = [
     ScheduleNextAgentWakeAction,
     ScheduledGeocodingAction,
     ScopedSearchAction,
-    SearchAction,
-    SearchEntityAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    SearchAction,
+    SearchEntityAction,
     SearchQueryCatalogAction,
     SearchStorageFilesAction,
     SendDocumentForSignatureAction,

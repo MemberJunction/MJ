@@ -3690,12 +3690,12 @@ const CLASS_REGISTRATIONS_7: any[] = [
     TestingInspectEvidenceServerOperation,
     DecisionFeaturePipelineDriver,
     FeaturePipelineGoldenSetDriver,
-    LLMFeaturePipelineDriver,
-    StewardFeaturePipelineVersionAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    LLMFeaturePipelineDriver,
+    StewardFeaturePipelineVersionAction,
     DraftEvaluationProtocolAction,
     DraftPredictionUnitAction,
     MLModelInferenceProcessor,
