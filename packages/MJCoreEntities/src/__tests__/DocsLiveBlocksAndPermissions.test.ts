@@ -380,6 +380,8 @@ describe('DocumentLiveBlockEngine — RLS/FLS, IsServerSet Stripping, Freeze War
         { Name: 'Salary', DisplayNameOrName: 'Salary', IsPrimaryKey: false, DefaultInView: true, TSType: EntityFieldTSType.Number },
       ] as unknown as EntityFieldInfo[],
       FieldLevelSecurityApplies: true,
+      EffectiveReadFieldSecurityApplies: true,
+      get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
       GetUserPermisions: vi.fn().mockReturnValue({ CanRead: true }),
       GetDeniedReadFields: vi.fn().mockReturnValue(new Set(['salary'])),
     } as unknown as EntityInfo;
@@ -573,6 +575,8 @@ describe('DocumentLiveBlockEngine — RLS/FLS, IsServerSet Stripping, Freeze War
         { Name: 'Name', DisplayNameOrName: 'Name', IsPrimaryKey: false, DefaultInView: true, TSType: EntityFieldTSType.String },
       ] as unknown as EntityFieldInfo[],
       FieldLevelSecurityApplies: false,
+      EffectiveReadFieldSecurityApplies: false,
+      get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
       GetUserPermisions: vi.fn().mockReturnValue({ CanRead: true }),
       GetDeniedReadFields: vi.fn().mockReturnValue(new Set()),
     } as unknown as EntityInfo;
@@ -776,6 +780,8 @@ describe('DocumentLiveBlockEngine — RLS/FLS, IsServerSet Stripping, Freeze War
         { Name: 'SecretRevenue', DisplayNameOrName: 'SecretRevenue', IsPrimaryKey: false, DefaultInView: false, TSType: EntityFieldTSType.Number },
       ] as unknown as EntityFieldInfo[],
       FieldLevelSecurityApplies: true,
+      EffectiveReadFieldSecurityApplies: true,
+      get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
       GetUserPermisions: vi.fn().mockReturnValue({ CanRead: true }),
       GetDeniedReadFields: vi.fn().mockReturnValue(new Set(['SecretRevenue'])),
     } as unknown as EntityInfo;
@@ -1146,6 +1152,8 @@ describe('Security & Hardening Regression Coverage (SavedQuery, Component, Artif
       ID: 'ent-target',
       Name: 'Employees',
       FieldLevelSecurityApplies: (options.deniedFieldNames ?? []).length > 0,
+      EffectiveReadFieldSecurityApplies: (options.deniedFieldNames ?? []).length > 0,
+      get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
       GetDeniedReadFields: () => options.deniedFieldNames ?? [],
       Fields: [
         { Name: 'Name', Type: 'nvarchar', UserPermissions: { CanRead: true } },
@@ -1524,6 +1532,8 @@ describe('Security & Hardening Regression Coverage (SavedQuery, Component, Artif
         { Name: 'Name', DisplayNameOrName: 'Name', IsPrimaryKey: false, DefaultInView: true, TSType: EntityFieldTSType.String, IsBinaryFieldType: false },
       ] as unknown as EntityFieldInfo[],
       FieldLevelSecurityApplies: false,
+      EffectiveReadFieldSecurityApplies: false,
+      get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
       GetUserPermisions: vi.fn().mockReturnValue({ CanRead: true }),
       GetDeniedReadFields: vi.fn().mockReturnValue(new Set<string>()),
     } as unknown as EntityInfo;

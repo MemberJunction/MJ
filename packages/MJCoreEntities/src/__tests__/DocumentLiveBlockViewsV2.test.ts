@@ -60,6 +60,8 @@ function makeOrderEntityInfo(deniedFieldsByUserId: Record<string, string[]>): En
     PrimaryKeys: [fields[0]],
     FirstPrimaryKey: fields[0],
     FieldLevelSecurityApplies: true,
+    EffectiveReadFieldSecurityApplies: true,
+    get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
     GetUserPermisions: () => ({ CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }),
     GetDeniedReadFields: (u: UserInfo) => new Set((deniedFieldsByUserId[u.ID] ?? []).map((f) => f.trim().toLowerCase())),
   };
@@ -465,6 +467,8 @@ describe('DocumentLiveBlockEngine — Phase 3 Views v2 Visual Metadata & FLS Scr
       PrimaryKeys: [empFields[0]],
       FirstPrimaryKey: empFields[0],
       FieldLevelSecurityApplies: true,
+      EffectiveReadFieldSecurityApplies: true,
+      get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
       GetUserPermisions: () => ({ CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }),
       GetDeniedReadFields: (u: UserInfo) =>
         UUIDsEqual(u.ID, restrictedUser.ID) ? new Set(['salary']) : new Set<string>(),
@@ -818,6 +822,8 @@ describe('DocumentLiveBlockEngine — Phase 3 Views v2 Visual Metadata & FLS Scr
       Name: 'Employees',
       DisplayNameOrName: 'Employees',
       FieldLevelSecurityApplies: true,
+      EffectiveReadFieldSecurityApplies: true,
+      get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
       GetUserPermisions: () => ({ CanRead: true }),
       GetDeniedReadFields: (user: UserInfo) =>
         UUIDsEqual(user.ID, restrictedUser.ID) ? new Set(['salary']) : new Set<string>(),
@@ -990,6 +996,8 @@ describe('DocumentLiveBlockEngine — Phase 3 Views v2 Visual Metadata & FLS Scr
       Name: 'Employees',
       DisplayNameOrName: 'Employees',
       FieldLevelSecurityApplies: true,
+      EffectiveReadFieldSecurityApplies: true,
+      get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
       GetUserPermisions: () => ({ CanRead: true }),
       GetDeniedReadFields: (user: UserInfo) =>
         UUIDsEqual(user.ID, restrictedUser.ID) ? new Set(['salary']) : new Set<string>(),
