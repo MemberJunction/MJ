@@ -70,4 +70,28 @@ describe('Promotion and Fork Remote Operation contracts', () => {
             }),
         ).toEqual([VALID_RUN_ID]);
     });
+
+    it('fails closed when SourceRunId and Tape.SourceRunId disagree (PR-5)', () => {
+        const tapeForOtherRun = { SourceRunId: VALID_SUITE_ID } as unknown as NonNullable<
+            Parameters<typeof previewOp.GetScopeResourceIds>[0]['Tape']
+        >;
+
+        expect(previewOp.GetScopeResourceIds({ SourceRunId: VALID_RUN_ID, Tape: tapeForOtherRun })).toEqual([]);
+        expect(applyOp.GetScopeResourceIds({ SourceRunId: VALID_RUN_ID, Tape: tapeForOtherRun })).toEqual([]);
+        expect(
+            forkOp.GetScopeResourceIds({
+                SourceRunId: VALID_RUN_ID,
+                Tape: tapeForOtherRun,
+                ForkedFromStep: 1,
+                SwappedOverrides: { modelId: 'm1' },
+            }),
+        ).toEqual([]);
+
+        const matchingTape = { SourceRunId: VALID_RUN_ID.toUpperCase() } as unknown as NonNullable<
+            Parameters<typeof previewOp.GetScopeResourceIds>[0]['Tape']
+        >;
+        expect(previewOp.GetScopeResourceIds({ SourceRunId: VALID_RUN_ID.toLowerCase(), Tape: matchingTape })).toEqual([
+            VALID_RUN_ID.toLowerCase(),
+        ]);
+    });
 });

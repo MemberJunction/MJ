@@ -21,7 +21,7 @@ import {
     type RemoteOpServerContext,
     type UserInfo,
 } from '@memberjunction/core';
-import { IsValidUUID, RegisterClass } from '@memberjunction/global';
+import { IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
     ExtractDecisionForkScopeResourceIds,
     TESTING_FORK_DECISION_OPERATION_KEY,
@@ -32,6 +32,7 @@ import {
 } from '@memberjunction/testing-engine-base';
 import { RescrubRunTape } from '../promotion/test-promotion-validator';
 import { DecisionForkRunner } from '../replay/decision-fork-runner';
+import { ReplayInterpreter } from '../replay/replay-interpreter';
 import { LoadAndBuildRunTape } from '../replay/run-tape-builder';
 
 const INSPECTABLE_ENTITIES: ReadonlySet<string> = new Set([
@@ -90,6 +91,31 @@ export class TestingForkDecisionServerOperation extends TestingForkDecisionOpera
             const tapeRunId = typeof input.Tape.SourceRunId === 'string' ? input.Tape.SourceRunId.trim() : '';
             if (!tapeRunId || !IsValidUUID(tapeRunId)) {
                 throw new RemoteOperationError('INVALID_INPUT', 'Tape.SourceRunId must be a valid UUID.');
+            }
+            const requestRunId = typeof input.SourceRunId === 'string' ? input.SourceRunId.trim() : '';
+            if (requestRunId && (!IsValidUUID(requestRunId) || !UUIDsEqual(requestRunId, tapeRunId))) {
+                throw new RemoteOperationError('INVALID_INPUT', 'SourceRunId must match Tape.SourceRunId.');
+            }
+            if (input.SourceEntity && input.SourceEntity !== input.Tape.SourceEntity) {
+                throw new RemoteOperationError('INVALID_INPUT', 'SourceEntity must match Tape.SourceEntity.');
+            }
+            if (isInspectableEntity(input.Tape.SourceEntity)) {
+                const sourceInfo = provider.EntityByName(input.Tape.SourceEntity);
+                if (!sourceInfo || !sourceInfo.GetUserPermisions(user).CanRead) {
+                    throw new RemoteOperationError(
+                        'FORBIDDEN',
+                        `User lacks read permission on '${input.Tape.SourceEntity}'.`,
+                    );
+                }
+                if (input.Tape.SourceEntity === 'MJ: AI Agent Runs') {
+                    const stepInfo = provider.EntityByName('MJ: AI Agent Run Steps');
+                    if (!stepInfo || !stepInfo.GetUserPermisions(user).CanRead) {
+                        throw new RemoteOperationError(
+                            'FORBIDDEN',
+                            "User lacks read permission on 'MJ: AI Agent Run Steps'.",
+                        );
+                    }
+                }
             }
             return true;
         }
@@ -150,6 +176,47 @@ export class TestingForkDecisionServerOperation extends TestingForkDecisionOpera
             }
             baseTape = loaded.Tape;
         } else {
+            const interpreter = new ReplayInterpreter();
+            if (!interpreter.VerifyTapeDigest(baseTape)) {
+                throw new RemoteOperationError(
+                    'FORK_FAILED',
+                    'Supplied Run Tape failed SHA-256 digest verification.',
+                );
+            }
+            if (isInspectableEntity(baseTape.SourceEntity)) {
+                const loaded = await LoadAndBuildRunTape({
+                    SourceEntity: baseTape.SourceEntity,
+                    SourceRunId: baseTape.SourceRunId.trim(),
+                    Provider: provider,
+                    ContextUser: user,
+                    RedactionProfileId: input.RedactionProfileId,
+                    IncludeSteps: true,
+                });
+                if (!loaded) {
+                    throw new RemoteOperationError(
+                        'NOT_FOUND',
+                        `Execution record '${baseTape.SourceEntity}/${baseTape.SourceRunId}' was not found or is not accessible.`,
+                    );
+                }
+                if (baseTape.Fidelity === 'DecisionFork') {
+                    const baseDigest = typeof baseTape.Metadata?.baseDigestSha256 === 'string'
+                        ? baseTape.Metadata.baseDigestSha256
+                        : '';
+                    if (!baseDigest || baseDigest !== loaded.Tape.SourceDigestSha256) {
+                        throw new RemoteOperationError(
+                            'FORK_FAILED',
+                            'Forked tape baseDigestSha256 does not match the authoritative server-built run tape.',
+                        );
+                    }
+                } else if (baseTape.SourceDigestSha256 !== loaded.Tape.SourceDigestSha256) {
+                    throw new RemoteOperationError(
+                        'FORK_FAILED',
+                        'Supplied live-run tape does not match the authoritative server-built run tape.',
+                    );
+                } else {
+                    baseTape = loaded.Tape;
+                }
+            }
             // Re-scrub incoming tape before forking so client payloads never bypass redaction.
             const rescrubbed = RescrubRunTape(baseTape, input.RedactionProfileId);
             if (!rescrubbed.VerifiedClean) {

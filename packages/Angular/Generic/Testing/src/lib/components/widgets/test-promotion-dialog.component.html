@@ -57,7 +57,12 @@
       @if (Preview.IsDuplicate) {
         <mj-alert variant="warning" data-testid="duplicate-alert">
           Duplicate detected: existing test <strong>{{ Preview.ExistingTestId }}</strong> already matches this
-          source digest / idempotency key. Confirming returns the existing record safely without creating a duplicate.
+          source digest / idempotency key.
+          @if (SelectedSuiteId && !Preview.ExistingSuiteTestId) {
+            Confirming attaches the existing test to the selected suite without creating a duplicate test.
+          } @else {
+            Confirming returns the existing record without creating a duplicate.
+          }
         </mj-alert>
       }
 
@@ -189,7 +194,6 @@
     }
 
     <footer class="tpd-footer">
-      <button mjButton variant="outline" (click)="Cancel()" data-testid="cancel-btn">Cancel</button>
       <button
         mjButton
         variant="primary"
@@ -205,6 +209,7 @@
           Confirm Promote
         }
       </button>
+      <button mjButton variant="outline" (click)="Cancel()" data-testid="cancel-btn">Cancel</button>
     </footer>
   </section>
 }

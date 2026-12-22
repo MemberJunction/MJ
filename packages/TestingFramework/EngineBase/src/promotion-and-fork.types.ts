@@ -227,7 +227,8 @@ export type DecisionForkEventKind =
     | 'overridden'
     | 'blocked_side_effect'
     | 'diverged'
-    | 'downstream_impacted';
+    | 'downstream_impacted'
+    | 'not_evaluated';
 
 /** How a forked step was produced inside the non-destructive fork runner. */
 export type DecisionForkExecutionMode =
@@ -275,6 +276,8 @@ export interface DecisionForkDiffEvent {
     StepName: string;
     /** Classification of the difference at this step. */
     EventKind: DecisionForkEventKind;
+    /** Non-destructive execution mode used to produce this step. */
+    ExecutionMode?: DecisionForkExecutionMode;
     /** Changed field names reported by `ReplayInterpreter.CompareTapes`. */
     ChangedFields: RunTapeStepDiff['ChangedFields'];
     /** Original recorded status. */

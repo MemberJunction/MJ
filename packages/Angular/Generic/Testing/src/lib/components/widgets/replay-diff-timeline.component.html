@@ -12,7 +12,12 @@
         }
       </div>
       <p class="rdt-subtitle">
-        Non-destructive step-K fork compares original vs overridden outcomes while blocking mutating actions.
+        Non-destructive step-K fork blocks mutating actions and reports step status.
+        @if (IsSimulatedOnly) {
+          No evaluator ran — override targets are marked Not evaluated.
+        } @else {
+          Compares original vs evaluated outcomes.
+        }
         @if (PrefsStatusLabel) {
           <span class="rdt-prefs-note">{{ PrefsStatusLabel }}</span>
         }
@@ -77,6 +82,12 @@
     <mj-alert variant="error">{{ ErrorMessage }}</mj-alert>
   }
 
+  @if (ForkResult && IsSimulatedOnly) {
+    <mj-alert variant="info" data-testid="simulated-only-alert">
+      Not evaluated: no model or prompt evaluator ran on this server fork. Override target steps show the original recorded output and are not classified as diverged.
+    </mj-alert>
+  }
+
   @if (!ForkResult) {
     <mj-empty-state
       icon="fa-solid fa-code-compare"
@@ -119,6 +130,7 @@
             [class.rdt-step-selected]="SelectedStepNumber === event.StepNumber"
             [class.rdt-kind-blocked]="event.EventKind === 'blocked_side_effect'"
             [class.rdt-kind-overridden]="event.EventKind === 'overridden'"
+            [class.rdt-kind-not-evaluated]="event.EventKind === 'not_evaluated'"
             [class.rdt-kind-diverged]="event.EventKind === 'diverged' || event.EventKind === 'downstream_impacted'"
             (click)="SelectEvent(event)"
             [attr.data-testid]="'diff-step-' + event.StepNumber"

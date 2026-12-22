@@ -23,6 +23,7 @@ import { EscapeSQLString } from '@memberjunction/global';
 import {
     BuildAgentRunTape,
     ComputePromotionIdempotencyKey,
+    ComputeTapeDigest,
     EmptyRedactionHits,
     LoadTestingApplyProposalOperation,
     LoadTestingForkDecisionOperation,
@@ -47,7 +48,7 @@ LoadTestingForkDecisionOperation();
 const BUNDLE = 'eval-promotion-fork';
 
 function makeFixtureTape(runId: string): RunTape {
-    return BuildAgentRunTape({
+    const built = BuildAgentRunTape({
         Run: {
             ID: runId,
             AgentID: randomUUID(),
@@ -81,6 +82,20 @@ function makeFixtureTape(runId: string): RunTape {
             },
         ],
     });
+    // Mark synthetic fixture tape explicitly as 'Import' so it does not claim a nonexistent DB run.
+    const digest = ComputeTapeDigest(
+        'Import',
+        built.SourceRunId,
+        built.RedactionProfileId,
+        built.InputSummary,
+        built.OutputSummary,
+        built.Steps,
+    );
+    return {
+        ...built,
+        SourceEntity: 'Import',
+        SourceDigestSha256: digest,
+    };
 }
 
 async function deleteEntityById(
@@ -201,7 +216,7 @@ export const EvalPromotionForkChecks: NamedCheck[] = [
     {
         Id: `${BUNDLE}.EPF3`,
         Name: 'Testing.ApplyProposal persists draft test + HeldOut suite link with idempotency',
-        RequiresMutation: false,
+        RequiresMutation: true,
         Fn: async (ctx: IntegrationCheckContext) => {
             const suffix = randomUUID().slice(0, 8);
             const runId = randomUUID();
@@ -283,7 +298,7 @@ export const EvalPromotionForkChecks: NamedCheck[] = [
             AssertEqual(res.Output!.LiveMutatingActionsInvoked, 0, 'Must invoke zero live mutating actions');
             AssertEqual(res.Output!.ExternalSideEffectsCount, 0, 'Must cause zero external side effects');
             AssertEqual(res.Output!.BlockedMutatingActionsCount, 1, 'Expected RefundCustomerOrder to be blocked');
-            Assert(res.Output!.DiffEvents.some((e) => e.EventKind === 'overridden' && e.StepNumber === 1), 'Expected overridden step 1 event');
+            Assert(res.Output!.DiffEvents.some((e) => e.EventKind === 'not_evaluated' && e.StepNumber === 1), 'Expected not_evaluated step 1 event when no evaluator runs');
             Assert(res.Output!.DiffEvents.some((e) => e.EventKind === 'blocked_side_effect' && e.StepNumber === 2), 'Expected blocked_side_effect step 2 event');
             Assert(new ReplayInterpreter().VerifyTapeDigest(res.Output!.ForkedTape), 'Forked tape SHA-256 digest must verify');
         },

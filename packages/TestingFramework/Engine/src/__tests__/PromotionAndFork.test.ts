@@ -1,65 +1,115 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import type { RunTape } from '@memberjunction/testing-engine-base';
-import { BuildAgentRunTape } from '../replay/run-tape-builder';
+import type { MJTestEntity } from '@memberjunction/core-entities';
+import type { RunTape, RunTapeStep } from '@memberjunction/testing-engine-base';
+import { BuildAgentRunTape, ComputeTapeDigest } from '../replay/run-tape-builder';
 import { DecisionForkRunner, DetectMutatingActionStep } from '../replay/decision-fork-runner';
 import { ReplayInterpreter } from '../replay/replay-interpreter';
+import { RecordedReplayDriver } from '../drivers/RecordedReplayDriver';
 import { TestPromotionService } from '../promotion/test-promotion-service';
 import {
     ComputePromotionIdempotencyKey,
+    DeriveDeterministicPromotionTestId,
+    RescrubRunTape,
     ValidatePromotionDraft,
 } from '../promotion/test-promotion-validator';
 import { EmptyRedactionHits } from '../replay/pii-scrubber';
+import type { DriverExecutionContext } from '../types';
 
 const RUN_ID = '11111111-1111-4111-8111-111111111111';
 const SUITE_ID = '22222222-2222-4222-8222-222222222222';
 const USER_ID = '33333333-3333-4333-8333-333333333333';
 const TEST_TYPE_ID = '44444444-4444-4444-8444-444444444444';
 
+const AGENT_RUN_ROW = {
+    ID: RUN_ID,
+    AgentID: '55555555-5555-4555-8555-555555555555',
+    Status: 'Failed' as const,
+    Success: false,
+    Message: 'Contact alice@example.com with key sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456',
+    FinalPayload: JSON.stringify({ status: 'failed' }),
+    TotalCost: 0.04,
+    TotalTokensUsed: 500,
+};
+
+const AGENT_STEP_ROWS = [
+    {
+        ID: '66666666-6666-4666-8666-666666666661',
+        AgentRunID: RUN_ID,
+        StepNumber: 1,
+        StepType: 'Prompt' as const,
+        StepName: 'Classify Ticket',
+        Status: 'Completed' as const,
+        Success: true,
+        InputData: JSON.stringify({ email: 'alice@example.com' }),
+        OutputData: JSON.stringify({ category: 'refund' }),
+    },
+    {
+        ID: '66666666-6666-4666-8666-666666666662',
+        AgentRunID: RUN_ID,
+        StepNumber: 2,
+        StepType: 'Actions' as const,
+        StepName: 'ReadCustomerAccount',
+        Status: 'Completed' as const,
+        Success: true,
+        InputData: JSON.stringify({ method: 'GET', id: 'acct-1' }),
+        OutputData: JSON.stringify({ tier: 'gold' }),
+    },
+    {
+        ID: '66666666-6666-4666-8666-666666666663',
+        AgentRunID: RUN_ID,
+        StepNumber: 3,
+        StepType: 'Actions' as const,
+        StepName: 'RefundCustomerOrder',
+        Status: 'Completed' as const,
+        Success: true,
+        InputData: JSON.stringify({ orderId: 'ord-9' }),
+        OutputData: JSON.stringify({ refunded: true }),
+    },
+];
+
 function makeAgentTape(): RunTape {
     return BuildAgentRunTape({
-        Run: {
-            ID: RUN_ID,
-            AgentID: '55555555-5555-4555-8555-555555555555',
-            Status: 'Failed',
-            Success: false,
-            Message: 'Contact alice@example.com with key sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456',
-            FinalPayload: JSON.stringify({ status: 'failed' }),
-            TotalCost: 0.04,
-            TotalTokensUsed: 500,
-        },
-        Steps: [
-            {
-                ID: '66666666-6666-4666-8666-666666666661',
-                StepNumber: 1,
-                StepType: 'Prompt',
-                StepName: 'Classify Ticket',
-                Status: 'Completed',
-                Success: true,
-                InputData: JSON.stringify({ email: 'alice@example.com' }),
-                OutputData: JSON.stringify({ category: 'refund' }),
-            },
-            {
-                ID: '66666666-6666-4666-8666-666666666662',
-                StepNumber: 2,
-                StepType: 'Actions',
-                StepName: 'ReadCustomerAccount',
-                Status: 'Completed',
-                Success: true,
-                InputData: JSON.stringify({ method: 'GET', id: 'acct-1' }),
-                OutputData: JSON.stringify({ tier: 'gold' }),
-            },
-            {
-                ID: '66666666-6666-4666-8666-666666666663',
-                StepNumber: 3,
-                StepType: 'Actions',
-                StepName: 'RefundCustomerOrder',
-                Status: 'Completed',
-                Success: true,
-                InputData: JSON.stringify({ orderId: 'ord-9' }),
-                OutputData: JSON.stringify({ refunded: true }),
-            },
-        ],
+        Run: AGENT_RUN_ROW,
+        Steps: AGENT_STEP_ROWS,
+    });
+}
+
+function makeImportTape(): RunTape {
+    const built = makeAgentTape();
+    const digest = ComputeTapeDigest(
+        'Import',
+        built.SourceRunId,
+        built.RedactionProfileId,
+        built.InputSummary,
+        built.OutputSummary,
+        built.Steps,
+    );
+    return {
+        ...built,
+        SourceEntity: 'Import',
+        SourceDigestSha256: digest,
+    };
+}
+
+function makeSourceBackedRunView(extraHandler?: (params: { EntityName: string; ExtraFilter?: string }) => { Success: boolean; Results: unknown[] } | undefined) {
+    return vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
+        if (extraHandler) {
+            const custom = extraHandler(params);
+            if (custom) {
+                return custom;
+            }
+        }
+        if (params.EntityName === 'MJ: AI Agent Runs') {
+            return { Success: true, Results: [AGENT_RUN_ROW] };
+        }
+        if (params.EntityName === 'MJ: AI Agent Run Steps') {
+            return { Success: true, Results: AGENT_STEP_ROWS };
+        }
+        if (params.EntityName === 'MJ: Test Types') {
+            return { Success: true, Results: [{ ID: TEST_TYPE_ID, Name: 'Recorded Replay' }] };
+        }
+        return { Success: true, Results: [] };
     });
 }
 
@@ -71,7 +121,44 @@ describe('DecisionForkRunner', () => {
         expect(DetectMutatingActionStep(tape.Steps[2]).IsMutating).toBe(true);
     });
 
-    it('forks at step 1 with swappedOverrides, blocks mutating actions, and recomputes digests', async () => {
+    it('fails closed for unclassified Actions, Tool, ClientTool, and Sub-Agent steps (PR-7)', () => {
+        const baseStep = makeAgentTape().Steps[1];
+        const mk = (StepType: RunTapeStep['StepType'], StepName: string, Input: RunTapeStep['Input'] = {}): RunTapeStep => ({
+            ...baseStep,
+            StepType,
+            StepName,
+            Input,
+        });
+
+        expect(DetectMutatingActionStep(mk('Actions', 'Add Contact')).IsMutating).toBe(true);
+        expect(DetectMutatingActionStep(mk('Actions', 'Upload File')).IsMutating).toBe(true);
+        expect(DetectMutatingActionStep(mk('Actions', 'Cancel Order')).IsMutating).toBe(true);
+        expect(DetectMutatingActionStep(mk('Actions', 'Set Permissions')).IsMutating).toBe(true);
+        expect(DetectMutatingActionStep(mk('Actions', 'Updates CRM')).IsMutating).toBe(true);
+        expect(DetectMutatingActionStep(mk('Actions', 'MysteryCustomAction')).IsMutating).toBe(true);
+        expect(DetectMutatingActionStep(mk('Tool', 'DeleteRecord')).IsMutating).toBe(true);
+        expect(DetectMutatingActionStep(mk('Tool', 'UnclassifiedTool')).IsMutating).toBe(true);
+        expect(DetectMutatingActionStep(mk('Sub-Agent', 'Send Email Agent')).IsMutating).toBe(true);
+        expect(DetectMutatingActionStep(mk('Sub-Agent', 'Get Summary Agent')).IsMutating).toBe(true);
+        expect(DetectMutatingActionStep(mk('ClientTool' as RunTapeStep['StepType'], 'OpenSettings')).IsMutating).toBe(true);
+
+        // Positively identified read-only steps remain allowed.
+        expect(DetectMutatingActionStep(mk('Actions', 'ReadCustomerAccount', { method: 'GET' })).IsMutating).toBe(false);
+        expect(DetectMutatingActionStep(mk('Tool', 'LookupCustomer', { readOnly: true })).IsMutating).toBe(false);
+        expect(DetectMutatingActionStep(mk('Sub-Agent', 'ReadOnlyResearchAgent', { readOnly: true })).IsMutating).toBe(false);
+    });
+
+    it('never passes mutating/unclassified steps to Evaluator (PR-7)', async () => {
+        const tape = makeAgentTape();
+        const evaluator = vi.fn(() => ({ Output: { ok: true }, Success: true }));
+        const runner = new DecisionForkRunner();
+        const result = await runner.Fork(tape, 3, { modelId: 'model-b' }, { Evaluator: evaluator });
+        expect(result.Success).toBe(true);
+        expect(evaluator).not.toHaveBeenCalled();
+        expect(result.BlockedSteps).toEqual([3]);
+    });
+
+    it('forks at step 1 without evaluator, marks override as not_evaluated without fake divergence, and blocks mutating actions (PR-9)', async () => {
         const tape = makeAgentTape();
         const runner = new DecisionForkRunner();
         const result = await runner.Fork(tape, 1, {
@@ -88,13 +175,17 @@ describe('DecisionForkRunner', () => {
         expect(result.BlockedMutatingActionsCount).toBe(1);
         expect(result.ForkedTape.Fidelity).toBe('DecisionFork');
         expect(result.ForkedTape.ModelId).toBe('model-b');
+        expect(result.ForkedTape.Metadata.simulatedOnly).toBe(true);
 
         const interpreter = new ReplayInterpreter();
         expect(interpreter.VerifyTapeDigest(result.ForkedTape)).toBe(true);
 
         const step1Event = result.DiffEvents.find((e) => e.StepNumber === 1);
         const step3Event = result.DiffEvents.find((e) => e.StepNumber === 3);
-        expect(step1Event?.EventKind).toBe('overridden');
+        expect(step1Event?.EventKind).toBe('not_evaluated');
+        expect(step1Event?.ChangedFields).toEqual([]);
+        expect(step1Event?.ForkedOutput).toEqual(tape.Steps[0].Output);
+        expect(result.ForkedTape.Steps[0].Diverged).toBe(false);
         expect(step3Event?.EventKind).toBe('blocked_side_effect');
         expect(step3Event?.BlockedReason).toContain('RefundCustomerOrder');
     });
@@ -138,6 +229,8 @@ describe('DecisionForkRunner', () => {
             },
         );
         expect(result.Success).toBe(true);
+        expect(result.ForkedTape.Metadata.simulatedOnly).toBe(false);
+        expect(result.DiffEvents[0].EventKind).toBe('overridden');
         expect(JSON.stringify(result.ForkedTape.Steps[0].Output)).not.toContain('bob@example.com');
     });
 });
@@ -219,7 +312,8 @@ describe('TestPromotionValidator & TestPromotionService', () => {
         const getEntityObject = vi.fn();
         const provider = {
             GetEntityObject: getEntityObject,
-            RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+            EntityByName: vi.fn(() => undefined),
+            RunView: makeSourceBackedRunView(),
         } as unknown as IMetadataProvider;
 
         const service = new TestPromotionService();
@@ -257,14 +351,21 @@ describe('TestPromotionValidator & TestPromotionService', () => {
         const getEntityObject = vi.fn();
         const provider = {
             GetEntityObject: getEntityObject,
-            RunView: vi.fn().mockResolvedValue({
-                Success: true,
-                Results: [
-                    {
-                        ID: TEST_TYPE_ID,
-                        Configuration: JSON.stringify({ idempotencyKey }),
-                    },
-                ],
+            EntityByName: vi.fn(() => undefined),
+            RunView: makeSourceBackedRunView((params) => {
+                if (params.EntityName === 'MJ: Tests') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: TEST_TYPE_ID,
+                                Status: 'Active',
+                                Configuration: JSON.stringify({ idempotencyKey }),
+                            },
+                        ],
+                    };
+                }
+                return undefined;
             }),
         } as unknown as IMetadataProvider;
 
@@ -277,6 +378,411 @@ describe('TestPromotionValidator & TestPromotionService', () => {
         expect(applied.Applied).toBe(true);
         expect(applied.IsDuplicate).toBe(true);
         expect(applied.TestId).toBe(TEST_TYPE_ID);
+        expect(applied.Status).toBe('Active');
+        expect(applied.Cohort).toBeNull();
         expect(getEntityObject).not.toHaveBeenCalled();
+    });
+
+    it('rejects disallowed Configuration keys, unscrubbed Configuration PII, and non-UUID ApprovalRequestId (PR-1)', async () => {
+        const tape = makeImportTape();
+        const provider = {
+            GetEntityObject: vi.fn(),
+            EntityByName: vi.fn(() => undefined),
+            RunView: makeSourceBackedRunView(),
+        } as unknown as IMetadataProvider;
+
+        const service = new TestPromotionService();
+        const badConfigRes = await service.ApplyProposal(
+            {
+                Tape: tape,
+                Configuration: {
+                    apiKey: 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456',
+                    tape: { note: 'bob@example.com' },
+                    oracles: [{ type: 'llm-judge' }],
+                    ReplayScript: {},
+                } as Record<string, unknown>,
+                ApprovalRequestId: 'not-a-uuid',
+            },
+            { Provider: provider, ContextUser: user },
+        );
+        expect(badConfigRes.Applied).toBe(false);
+        const codes = new Set(badConfigRes.Issues.map((i) => i.Code));
+        expect(codes.has('DISALLOWED_CONFIGURATION_KEY')).toBe(true);
+        expect(codes.has('INVALID_APPROVAL_REQUEST_ID')).toBe(true);
+
+        // ValidatePromotionDraft itself also rejects residual PII placed directly in Configuration.
+        const dirtyConfigIssues = ValidatePromotionDraft({
+            Name: 'Clean test',
+            Description: 'Clean desc',
+            Status: 'Pending',
+            TypeName: 'Recorded Replay',
+            Tags: ['clean'],
+            InputDefinition: {},
+            ExpectedOutcomes: {},
+            Configuration: {
+                schemaVersion: 1,
+                replay: {
+                    mode: 'RecordedReplay',
+                    sourceEntity: 'Import',
+                    sourceRunId: RUN_ID,
+                    sourceDigestSha256: tape.SourceDigestSha256,
+                },
+                sourceAttribution: { origin: 'Manual' },
+                trials: { count: 1, maxConcurrency: 1, note: 'bob@example.com' },
+            },
+            Origin: 'Manual',
+            TargetSuiteId: null,
+            Cohort: null,
+            Weight: null,
+            IdempotencyKey: ComputePromotionIdempotencyKey({
+                SourceEntity: 'Import',
+                SourceRunId: RUN_ID,
+                SourceDigestSha256: tape.SourceDigestSha256,
+                Origin: 'Manual',
+            }),
+            SourceDigestSha256: tape.SourceDigestSha256,
+            Redaction: {
+                ProfileId: 'mj-pii-strict-v2',
+                Hits: EmptyRedactionHits(),
+                VerifiedClean: true,
+                FlsRedactedFields: [],
+                RedactedPaths: [],
+            },
+        });
+        expect(dirtyConfigIssues.some((i) => i.Code === 'PII_RESIDUAL_DETECTED' && i.Field === 'Configuration')).toBe(true);
+    });
+
+    it('rejects tampered live-run tapes and forged provenance (PR-2)', async () => {
+        const tape = makeAgentTape();
+        const provider = {
+            GetEntityObject: vi.fn(),
+            EntityByName: vi.fn(() => undefined),
+            RunView: makeSourceBackedRunView(),
+        } as unknown as IMetadataProvider;
+        const service = new TestPromotionService();
+
+        // 1) Invalid digest (mutated output without updating digest) -> blocking error
+        const tampered = structuredClone(tape);
+        tampered.Steps[0].Output = { category: 'forged' };
+        const badDigestPreview = await service.PreviewPromotion(
+            { Tape: tampered },
+            { Provider: provider, ContextUser: user },
+        );
+        expect(badDigestPreview.Valid).toBe(false);
+        expect(badDigestPreview.Issues.some((i) => i.Code === 'TAPE_DIGEST_INVALID' && i.Severity === 'error')).toBe(true);
+
+        // 2) Recomputed digest over forged input -> rejected against authoritative DB run
+        const forgedTape: RunTape = {
+            ...tape,
+            InputSummary: { forged: true },
+            SourceDigestSha256: ComputeTapeDigest(
+                tape.SourceEntity,
+                tape.SourceRunId,
+                tape.RedactionProfileId,
+                { forged: true },
+                tape.OutputSummary,
+                tape.Steps,
+            ),
+        };
+        expect(forgedTape.SourceDigestSha256).not.toBe(tape.SourceDigestSha256);
+        const forgedPreview = await service.PreviewPromotion(
+            { Tape: forgedTape },
+            { Provider: provider, ContextUser: user },
+        );
+        expect(forgedPreview.Valid).toBe(false);
+        expect(forgedPreview.Issues.some((i) => i.Code === 'TAPE_PROVENANCE_MISMATCH' && i.Severity === 'error')).toBe(true);
+
+        // 3) Live-run tape referencing nonexistent/inaccessible DB run -> rejected
+        const missingProvider = {
+            GetEntityObject: vi.fn(),
+            EntityByName: vi.fn(() => undefined),
+            RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
+        } as unknown as IMetadataProvider;
+        const missingPreview = await service.PreviewPromotion(
+            { Tape: tape },
+            { Provider: missingProvider, ContextUser: user },
+        );
+        expect(missingPreview.Valid).toBe(false);
+        expect(missingPreview.Issues.some((i) => i.Code === 'SOURCE_NOT_FOUND' && i.Severity === 'error')).toBe(true);
+    });
+
+    it('links an existing duplicate test to a newly requested suite and returns persisted Cohort/Status (PR-3)', async () => {
+        const tape = makeAgentTape();
+        const savedLinks: Array<Record<string, unknown>> = [];
+        const suiteTestId = '77777777-7777-4777-8777-777777777777';
+        const getEntityObject = vi.fn().mockImplementation(async (entityName: string) => {
+            expect(entityName).toBe('MJ: Test Suite Tests');
+            const obj: Record<string, unknown> = {
+                ID: suiteTestId,
+                NewRecord: () => undefined,
+                Save: async () => {
+                    savedLinks.push({ ...obj });
+                    return true;
+                },
+            };
+            return obj;
+        });
+        const provider = {
+            GetEntityObject: getEntityObject,
+            EntityByName: vi.fn(() => undefined),
+            RunView: makeSourceBackedRunView((params) => {
+                if (params.EntityName === 'MJ: Tests') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: TEST_TYPE_ID,
+                                Status: 'Pending',
+                                Configuration: JSON.stringify({
+                                    replay: { sourceDigestSha256: tape.SourceDigestSha256 },
+                                }),
+                            },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: Test Suite Tests') {
+                    return { Success: true, Results: [] };
+                }
+                return undefined;
+            }),
+        } as unknown as IMetadataProvider;
+
+        const service = new TestPromotionService();
+        const result = await service.ApplyProposal(
+            {
+                Tape: tape,
+                Origin: 'Manual',
+                Status: 'Active',
+                TargetSuiteId: SUITE_ID,
+                Cohort: 'HeldOut',
+            },
+            { Provider: provider, ContextUser: user },
+        );
+
+        expect(result.Applied).toBe(true);
+        expect(result.IsDuplicate).toBe(true);
+        expect(result.TestId).toBe(TEST_TYPE_ID);
+        expect(result.SuiteTestId).toBe(suiteTestId);
+        expect(result.Cohort).toBe('HeldOut');
+        expect(result.Status).toBe('Pending'); // real persisted test status, not requested 'Active'
+        expect(savedLinks).toHaveLength(1);
+        expect(savedLinks[0].TestID).toBe(TEST_TYPE_ID);
+        expect(savedLinks[0].SuiteID).toBe(SUITE_ID);
+    });
+
+    it('rejects ForkAtStep without a forked tape and round-trips promoted fork tape through RecordedReplayDriver (PR-4)', async () => {
+        const tape = makeAgentTape();
+        const savedTests: Array<{ ID: string; Configuration: string; InputDefinition: string; ExpectedOutcomes: string; Status: string }> = [];
+
+        const provider = {
+            GetEntityObject: vi.fn().mockImplementation(async (entityName: string) => {
+                if (entityName === 'MJ: Tests') {
+                    const obj: Record<string, unknown> = {
+                        ID: '',
+                        Configuration: '',
+                        InputDefinition: '',
+                        ExpectedOutcomes: '',
+                        Status: '',
+                        NewRecord: () => undefined,
+                        Save: async () => {
+                            savedTests.push({
+                                ID: String(obj.ID),
+                                Configuration: String(obj.Configuration),
+                                InputDefinition: String(obj.InputDefinition),
+                                ExpectedOutcomes: String(obj.ExpectedOutcomes),
+                                Status: String(obj.Status),
+                            });
+                            return true;
+                        },
+                    };
+                    return obj;
+                }
+                throw new Error(`Unexpected entity ${entityName}`);
+            }),
+            EntityByName: vi.fn(() => undefined),
+            RunView: makeSourceBackedRunView(),
+        } as unknown as IMetadataProvider;
+
+        const service = new TestPromotionService();
+
+        // ForkAtStep on a non-fork promotion must be rejected rather than emitting 'DecisionFork'.
+        const rejectedForkStep = await service.PreviewPromotion(
+            { SourceEntity: 'MJ: AI Agent Runs', SourceRunId: RUN_ID, ForkAtStep: 2 },
+            { Provider: provider, ContextUser: user },
+        );
+        expect(rejectedForkStep.Valid).toBe(false);
+        expect(rejectedForkStep.Issues.some((i) => i.Code === 'FORK_MODE_UNSUPPORTED')).toBe(true);
+
+        // Produce a fork tape and promote it end-to-end.
+        const forkResult = await new DecisionForkRunner().Fork(tape, 1, { modelId: 'candidate-model' });
+        expect(forkResult.Success).toBe(true);
+
+        const promoted = await service.ApplyProposal(
+            { Tape: forkResult.ForkedTape, Origin: 'Manual' },
+            { Provider: provider, ContextUser: user },
+        );
+        expect(promoted.Applied).toBe(true);
+        expect(savedTests).toHaveLength(1);
+
+        const persistedConfig = JSON.parse(savedTests[0].Configuration) as Record<string, unknown>;
+        expect((persistedConfig.replay as { mode: string; sourceEntity: string }).mode).toBe('RecordedReplay');
+        expect((persistedConfig.replay as { mode: string; sourceEntity: string }).sourceEntity).toBe('Import');
+        expect(persistedConfig.tape).toBeDefined();
+
+        // Round-trip the persisted test straight through RecordedReplayDriver.
+        const driver = new RecordedReplayDriver();
+        driver.Provider = provider;
+        const mockTest = {
+            ID: savedTests[0].ID,
+            Name: 'Promoted Fork Round-Trip',
+            Configuration: savedTests[0].Configuration,
+            InputDefinition: savedTests[0].InputDefinition,
+            ExpectedOutcomes: savedTests[0].ExpectedOutcomes,
+            Status: savedTests[0].Status,
+        } as unknown as MJTestEntity;
+
+        const validation = await driver.Validate(mockTest);
+        expect(validation.valid).toBe(true);
+
+        const execResult = await driver.Execute({
+            test: mockTest,
+            testRun: { ID: '88888888-8888-4888-8888-888888888888' },
+            contextUser: user,
+            oracleRegistry: new Map(),
+            options: {},
+        } as unknown as DriverExecutionContext);
+
+        expect(execResult.status).toBe('Passed');
+        expect((execResult.actualOutput as { digestVerified: boolean; externalSideEffectsCount: number }).digestVerified).toBe(true);
+        expect((execResult.actualOutput as { digestVerified: boolean; externalSideEffectsCount: number }).externalSideEffectsCount).toBe(0);
+    });
+
+    it('reports exact non-inflated redaction hit counts for a single email (PR-6)', async () => {
+        const cleanImportTape = BuildAgentRunTape({
+            Run: {
+                ID: RUN_ID,
+                Status: 'Completed',
+                Success: true,
+                Message: 'clean',
+                FinalPayload: JSON.stringify({ ok: true }),
+            },
+            Steps: [
+                {
+                    ID: '66666666-6666-4666-8666-666666666669',
+                    StepNumber: 1,
+                    StepType: 'Prompt',
+                    StepName: 'Clean Step',
+                    Status: 'Completed',
+                    Success: true,
+                    InputData: JSON.stringify({ text: 'hello' }),
+                    OutputData: JSON.stringify({ text: 'world' }),
+                },
+            ],
+        });
+        const importTape: RunTape = {
+            ...cleanImportTape,
+            SourceEntity: 'Import',
+            SourceDigestSha256: ComputeTapeDigest(
+                'Import',
+                cleanImportTape.SourceRunId,
+                cleanImportTape.RedactionProfileId,
+                cleanImportTape.InputSummary,
+                cleanImportTape.OutputSummary,
+                cleanImportTape.Steps,
+            ),
+        };
+        const provider = {
+            GetEntityObject: vi.fn(),
+            EntityByName: vi.fn(() => undefined),
+            RunView: makeSourceBackedRunView(),
+        } as unknown as IMetadataProvider;
+
+        const service = new TestPromotionService();
+        const preview = await service.PreviewPromotion(
+            {
+                Tape: importTape,
+                Name: 'Only one bob@example.com email here',
+                Description: 'Clean description',
+                Tags: ['exact-count'],
+                InputDefinition: { note: 'no pii' },
+                ExpectedOutcomes: { ok: true },
+            },
+            { Provider: provider, ContextUser: user },
+        );
+        expect(preview.RedactionSummary?.Hits.Emails).toBe(1);
+        expect(preview.RedactionSummary?.Hits.Total).toBe(1);
+
+        // Also check RescrubRunTape directly on a tape with one new email in one step.
+        const dirtyTape: RunTape = {
+            ...importTape,
+            Steps: [
+                {
+                    ...importTape.Steps[0],
+                    Input: { contact: 'carol@example.com' },
+                },
+            ],
+        };
+        const rescrubbed = RescrubRunTape(dirtyTape);
+        expect(rescrubbed.Hits.Emails).toBe(1);
+        expect(rescrubbed.Hits.Total).toBe(1);
+    });
+
+    it('serializes concurrent ApplyProposal calls with deterministic test ID (PR-8)', async () => {
+        const tape = makeImportTape();
+        const storedTests = new Map<string, { ID: string; Status: string; Configuration: string }>();
+        const expectedId = DeriveDeterministicPromotionTestId(
+            ComputePromotionIdempotencyKey({
+                SourceEntity: tape.SourceEntity,
+                SourceRunId: tape.SourceRunId,
+                SourceDigestSha256: tape.SourceDigestSha256,
+                Origin: 'Manual',
+                TargetSuiteId: null,
+            }),
+        );
+
+        const provider = {
+            GetEntityObject: vi.fn().mockImplementation(async (entityName: string) => {
+                expect(entityName).toBe('MJ: Tests');
+                const obj: Record<string, unknown> = {
+                    ID: '',
+                    Status: '',
+                    Configuration: '',
+                    NewRecord: () => undefined,
+                    Save: async () => {
+                        await new Promise((r) => setTimeout(r, 10));
+                        const id = String(obj.ID);
+                        if (storedTests.has(id)) {
+                            return false;
+                        }
+                        storedTests.set(id, {
+                            ID: id,
+                            Status: String(obj.Status),
+                            Configuration: String(obj.Configuration),
+                        });
+                        return true;
+                    },
+                };
+                return obj;
+            }),
+            EntityByName: vi.fn(() => undefined),
+            RunView: makeSourceBackedRunView((params) => {
+                if (params.EntityName === 'MJ: Tests') {
+                    return { Success: true, Results: Array.from(storedTests.values()) };
+                }
+                return undefined;
+            }),
+        } as unknown as IMetadataProvider;
+
+        const service = new TestPromotionService();
+        const [first, second] = await Promise.all([
+            service.ApplyProposal({ Tape: tape, Origin: 'Manual' }, { Provider: provider, ContextUser: user }),
+            service.ApplyProposal({ Tape: tape, Origin: 'Manual' }, { Provider: provider, ContextUser: user }),
+        ]);
+
+        expect(storedTests.size).toBe(1);
+        expect(storedTests.has(expectedId)).toBe(true);
+        expect(first.TestId).toBe(expectedId);
+        expect(second.TestId).toBe(expectedId);
+        expect([first.IsDuplicate, second.IsDuplicate].sort()).toEqual([false, true]);
     });
 });

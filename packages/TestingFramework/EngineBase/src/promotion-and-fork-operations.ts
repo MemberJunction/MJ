@@ -12,7 +12,7 @@
  */
 
 import { BaseRemotableOperation } from '@memberjunction/core';
-import { IsValidUUID } from '@memberjunction/global';
+import { IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import type {
     DecisionForkRequest,
     DecisionForkResult,
@@ -54,16 +54,35 @@ export type TestingForkDecisionInput = DecisionForkRequest;
 /** Output payload for `Testing.ForkDecision`. */
 export type TestingForkDecisionOutput = DecisionForkResult;
 
+function resolveConsistentSourceRunId(
+    sourceRunIdInput: unknown,
+    tapeRunIdInput: unknown,
+): string | null {
+    const sourceRunId = typeof sourceRunIdInput === 'string' ? sourceRunIdInput.trim() : '';
+    const tapeRunId = typeof tapeRunIdInput === 'string' ? tapeRunIdInput.trim() : '';
+
+    if (sourceRunId && !IsValidUUID(sourceRunId)) {
+        return null;
+    }
+    if (tapeRunId && !IsValidUUID(tapeRunId)) {
+        return null;
+    }
+    if (sourceRunId && tapeRunId && !UUIDsEqual(sourceRunId, tapeRunId)) {
+        return null;
+    }
+    const resolved = sourceRunId || tapeRunId;
+    return resolved || null;
+}
+
 /**
  * Extracts fail-closed scope resource IDs from a promotion request.
  * Returns `[]` unless every referenced ID (`SourceRunId` or `Tape.SourceRunId`, and optional
- * `TargetSuiteId`) is a valid UUID.
+ * `TargetSuiteId`) is a valid UUID. When both `SourceRunId` and `Tape.SourceRunId` are supplied,
+ * they must match (`UUIDsEqual`) or scope extraction fails closed (`[]`).
  */
 export function ExtractPromotionScopeResourceIds(input: PromotionRequest): string[] {
-    const rawRunId = typeof input?.SourceRunId === 'string' && input.SourceRunId.trim().length > 0
-        ? input.SourceRunId.trim()
-        : (typeof input?.Tape?.SourceRunId === 'string' ? input.Tape.SourceRunId.trim() : '');
-    if (!rawRunId || !IsValidUUID(rawRunId)) {
+    const rawRunId = resolveConsistentSourceRunId(input?.SourceRunId, input?.Tape?.SourceRunId);
+    if (!rawRunId) {
         return [];
     }
     const ids: string[] = [rawRunId];
@@ -80,12 +99,12 @@ export function ExtractPromotionScopeResourceIds(input: PromotionRequest): strin
 /**
  * Extracts fail-closed scope resource IDs from a decision fork request.
  * Returns `[]` unless the source run ID (`SourceRunId` or `Tape.SourceRunId`) is a valid UUID.
+ * When both `SourceRunId` and `Tape.SourceRunId` are supplied, they must match (`UUIDsEqual`)
+ * or scope extraction fails closed (`[]`).
  */
 export function ExtractDecisionForkScopeResourceIds(input: DecisionForkRequest): string[] {
-    const rawRunId = typeof input?.SourceRunId === 'string' && input.SourceRunId.trim().length > 0
-        ? input.SourceRunId.trim()
-        : (typeof input?.Tape?.SourceRunId === 'string' ? input.Tape.SourceRunId.trim() : '');
-    if (!rawRunId || !IsValidUUID(rawRunId)) {
+    const rawRunId = resolveConsistentSourceRunId(input?.SourceRunId, input?.Tape?.SourceRunId);
+    if (!rawRunId) {
         return [];
     }
     return [rawRunId];

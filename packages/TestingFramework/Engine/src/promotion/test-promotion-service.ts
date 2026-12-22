@@ -29,8 +29,9 @@ import type {
     MJTestSuiteTestEntity_ITestSuiteTestConfiguration,
     MJTestTypeEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, IsValidUUID } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import type {
+    InspectableRunEntity,
     PromotionApplyResult,
     PromotionAuditMetadata,
     PromotionCohort,
@@ -47,14 +48,17 @@ import type {
 import { DEFAULT_REDACTION_PROFILE_ID, EmptyRedactionHits } from '../replay/pii-scrubber';
 import { ReplayInterpreter } from '../replay/replay-interpreter';
 import { LoadAndBuildRunTape } from '../replay/run-tape-builder';
+import { ComputeTapeDigest } from '../replay/run-tape-builder';
 import {
     ComputePromotionIdempotencyKey,
     CreatePromotionScrubber,
+    DeriveDeterministicPromotionTestId,
     MergeRedactionHits,
     RescrubRunTape,
     ScrubPromotionObject,
     ScrubPromotionText,
     ToRunTapeValue,
+    ValidateCallerConfigurationOverride,
     ValidatePromotionDraft,
 } from './test-promotion-validator';
 
@@ -66,9 +70,105 @@ const PROMOTION_SCHEMA_VERSION = 1; // Initial schemaVersion written to promoted
 const DEFAULT_SUITE_SEQUENCE = 100; // Default sequence assigned when appending a promoted test to a suite
 const MAX_DUPLICATE_SCAN_ROWS = 50; // Bounded duplicate check query limit for matching source digest/idempotency key
 
+const SHA256_DIGEST_REGEX = /^sha256:[0-9a-f]{64}$/;
+const LIVE_SOURCE_ENTITIES: ReadonlySet<string> = new Set([
+    'MJ: AI Agent Runs',
+    'MJ: AI Prompt Runs',
+]);
+
+function isLiveSourceEntity(entity: RunTape['SourceEntity']): entity is InspectableRunEntity {
+    return LIVE_SOURCE_ENTITIES.has(entity);
+}
+const ALLOWED_COHORTS: ReadonlySet<PromotionCohort> = new Set([
+    'Active',
+    'HeldOut',
+    'Calibration',
+]);
+
 interface DuplicateMatch {
     ExistingTestId: string | null;
+    ExistingTestStatus: PromotionTestStatus | null;
     ExistingSuiteTestId: string | null;
+    ExistingSuiteTestCohort: PromotionCohort | null;
+}
+
+interface ResolvedTapeResult {
+    Tape: RunTape | null;
+    FlsRedactedFields: string[];
+    Issues: PromotionSchemaValidationIssue[];
+    EmbedTape: boolean;
+}
+
+/** Per-process serialization map keyed by idempotency key; entries deleted in finally. */
+const inFlightPromotionLocks = new Map<string, Promise<void>>();
+
+async function withPromotionKeyLock<T>(key: string, work: () => Promise<T>): Promise<T> {
+    if (!key) {
+        return work();
+    }
+    const previous = inFlightPromotionLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    const chained = previous.then(() => current, () => current);
+    inFlightPromotionLocks.set(key, chained);
+    await previous.catch(() => undefined);
+    try {
+        return await work();
+    } finally {
+        release();
+        if (inFlightPromotionLocks.get(key) === chained) {
+            inFlightPromotionLocks.delete(key);
+        }
+    }
+}
+
+function parseSuiteCohort(rawConfig: string | null | undefined): PromotionCohort | null {
+    if (!rawConfig) {
+        return null;
+    }
+    try {
+        const parsed = JSON.parse(rawConfig) as MJTestSuiteTestEntity_ITestSuiteTestConfiguration;
+        if (parsed.cohort && ALLOWED_COHORTS.has(parsed.cohort)) {
+            return parsed.cohort;
+        }
+    } catch {
+        // Ignore malformed historical Configuration JSON.
+    }
+    return null;
+}
+
+function snapshotAsEmbeddedReplayTape(tape: RunTape, originalEntity: RunTape['SourceEntity'], originalRunId: string): RunTape {
+    const divergedSteps = tape.Steps.filter((s) => s.Diverged).map((s) => s.StepNumber);
+    const snapshotSteps = tape.Steps.map((step) => ({
+        ...step,
+        Fidelity: 'RecordedReplay' as const,
+        Diverged: false,
+    }));
+    const metadata: Record<string, RunTapeValue> = {
+        ...tape.Metadata,
+        provenance: tape.Fidelity === 'DecisionFork' ? 'DecisionFork' : 'Import',
+        ...(originalEntity !== 'Import' ? { baseSourceEntity: originalEntity, baseSourceRunId: originalRunId } : {}),
+        ...(tape.Fidelity === 'DecisionFork' ? { derivedFromFork: true } : {}),
+        ...(divergedSteps.length > 0 ? { forkedDivergedSteps: divergedSteps } : {}),
+    };
+    const digest = ComputeTapeDigest(
+        'Import',
+        tape.SourceRunId,
+        tape.RedactionProfileId,
+        tape.InputSummary,
+        tape.OutputSummary,
+        snapshotSteps,
+    );
+    return {
+        ...tape,
+        SourceEntity: 'Import',
+        SourceDigestSha256: digest,
+        Fidelity: 'RecordedReplay',
+        Steps: snapshotSteps,
+        Metadata: metadata,
+    };
 }
 
 function asTransactionalProvider(
@@ -160,11 +260,12 @@ export class TestPromotionService {
         request: PromotionRequest,
         context: PromotionExecutionContext,
     ): Promise<PromotionPreviewResult> {
+        const preflightIssues = this.validateRequestOverrides(request);
         const loaded = await this.resolveAndScrubTape(request, context);
         if (!loaded.Tape) {
             return {
                 Valid: false,
-                Issues: loaded.Issues,
+                Issues: [...preflightIssues, ...loaded.Issues],
                 Draft: null,
                 IsDuplicate: false,
                 ExistingTestId: null,
@@ -174,8 +275,9 @@ export class TestPromotionService {
             };
         }
 
-        const draft = this.buildScrubbedDraft(request, loaded.Tape, loaded.FlsRedactedFields);
+        const draft = this.buildScrubbedDraft(request, loaded.Tape, loaded.FlsRedactedFields, loaded.EmbedTape);
         const issues = [
+            ...preflightIssues,
             ...loaded.Issues,
             ...ValidatePromotionDraft(
                 { ...draft, Origin: draft.SourceAttribution.origin },
@@ -228,151 +330,234 @@ export class TestPromotionService {
 
         const draft = preview.Draft;
         const allowDuplicate = request.AllowDuplicate === true;
-        if (preview.IsDuplicate && !allowDuplicate && preview.ExistingTestId) {
-            return {
-                Applied: true,
-                TestId: preview.ExistingTestId,
-                SuiteTestId: preview.ExistingSuiteTestId,
-                IsDuplicate: true,
-                IdempotencyKey: draft.IdempotencyKey,
-                Status: draft.Status,
-                Cohort: draft.Cohort,
+
+        return withPromotionKeyLock(allowDuplicate ? '' : draft.IdempotencyKey, async () => {
+            const typeId = await this.resolveTestTypeId(draft.TypeName, context);
+            const audit: PromotionAuditMetadata = {
+                PromotedByUserId: context.ContextUser.ID,
+                PromotedAt: new Date().toISOString(),
+                Origin: draft.SourceAttribution.origin,
+                SourceRunId: draft.SourceAttribution.sourceRunId ?? null,
                 SourceDigestSha256: draft.SourceDigestSha256,
-                AuditMetadata: null,
-                Issues: [
-                    ...preview.Issues,
-                    {
-                        Code: 'DUPLICATE_PROMOTION_SKIPPED',
-                        Field: 'IdempotencyKey',
-                        Severity: 'warning',
-                        Message: `Existing test '${preview.ExistingTestId}' already matches this promotion key/digest.`,
-                    },
-                ],
-            };
-        }
-
-        const typeId = await this.resolveTestTypeId(draft.TypeName, context);
-        if (!typeId) {
-            return {
-                Applied: false,
-                TestId: null,
-                SuiteTestId: null,
-                IsDuplicate: false,
+                RedactionProfileId: draft.Redaction.ProfileId,
                 IdempotencyKey: draft.IdempotencyKey,
-                Status: null,
-                Cohort: null,
-                SourceDigestSha256: draft.SourceDigestSha256,
-                AuditMetadata: null,
-                Issues: [
-                    ...preview.Issues,
-                    {
-                        Code: 'TEST_TYPE_NOT_FOUND',
-                        Field: 'TypeName',
-                        Severity: 'error',
-                        Message: `MJ: Test Types record '${draft.TypeName}' was not found.`,
-                    },
-                ],
+                ApprovalRequestId: draft.SourceAttribution.approvalRequestId ?? null,
             };
-        }
 
-        const audit: PromotionAuditMetadata = {
-            PromotedByUserId: context.ContextUser.ID,
-            PromotedAt: new Date().toISOString(),
-            Origin: draft.SourceAttribution.origin,
-            SourceRunId: draft.SourceAttribution.sourceRunId ?? null,
-            SourceDigestSha256: draft.SourceDigestSha256,
-            RedactionProfileId: draft.Redaction.ProfileId,
-            IdempotencyKey: draft.IdempotencyKey,
-            ApprovalRequestId: draft.SourceAttribution.approvalRequestId ?? null,
-        };
-
-        const persisted = await RunInEntityTransaction(asTransactionalProvider(context.Provider), async () => {
-            const testEntity = await context.Provider.GetEntityObject<MJTestEntity>('MJ: Tests', context.ContextUser);
-            testEntity.NewRecord();
-            testEntity.TypeID = typeId;
-            testEntity.Name = draft.Name;
-            testEntity.Description = draft.Description;
-            testEntity.Status = draft.Status;
-            testEntity.InputDefinition = JSON.stringify(draft.InputDefinition);
-            testEntity.ExpectedOutcomes = JSON.stringify(draft.ExpectedOutcomes);
-            testEntity.Tags = JSON.stringify(draft.Tags);
-            const configWithAudit: MJTestEntity_ITestConfiguration = {
-                ...draft.Configuration,
-                promotionAudit: audit,
-            };
-            testEntity.Configuration = JSON.stringify(configWithAudit);
-
-            const savedTest = await testEntity.Save();
-            if (!savedTest) {
-                throw new Error(`Failed to save promoted MJ: Tests record: ${testEntity.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-            }
-
-            let suiteTestId: string | null = null;
-            if (draft.TargetSuiteId) {
-                const suiteTest = await context.Provider.GetEntityObject<MJTestSuiteTestEntity>(
-                    'MJ: Test Suite Tests',
-                    context.ContextUser,
-                );
-                suiteTest.NewRecord();
-                suiteTest.SuiteID = draft.TargetSuiteId;
-                suiteTest.TestID = testEntity.ID;
-                suiteTest.Sequence = await this.resolveNextSuiteSequence(draft.TargetSuiteId, context);
-                suiteTest.Status = draft.Status === 'Disabled' ? 'Disabled' : 'Active';
-                const suiteTestConfig: MJTestSuiteTestEntity_ITestSuiteTestConfiguration = {
-                    schemaVersion: PROMOTION_SCHEMA_VERSION,
-                    cohort: draft.Cohort ?? DEFAULT_PROMOTION_COHORT,
-                    weight: draft.Weight ?? 1,
-                    isGate: draft.IsGate,
-                    isAdvisory: draft.IsAdvisory,
-                    tags: draft.Tags,
-                };
-                suiteTest.Configuration = JSON.stringify(suiteTestConfig);
-
-                const savedLink = await suiteTest.Save();
-                if (!savedLink) {
-                    throw new Error(`Failed to save MJ: Test Suite Tests link: ${suiteTest.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            const outcome = await RunInEntityTransaction(asTransactionalProvider(context.Provider), async () => {
+                if (!allowDuplicate) {
+                    const existing = await this.findExistingDuplicate(
+                        draft.IdempotencyKey,
+                        draft.SourceDigestSha256,
+                        draft.TargetSuiteId,
+                        context,
+                    );
+                    if (existing.ExistingTestId) {
+                        return this.handleExistingDuplicate(existing, draft, preview.Issues, context);
+                    }
                 }
-                suiteTestId = suiteTest.ID;
-            }
 
-            return { testId: testEntity.ID, suiteTestId };
+                if (!typeId) {
+                    return {
+                        Applied: false,
+                        TestId: null,
+                        SuiteTestId: null,
+                        IsDuplicate: false,
+                        IdempotencyKey: draft.IdempotencyKey,
+                        Status: null,
+                        Cohort: null,
+                        SourceDigestSha256: draft.SourceDigestSha256,
+                        AuditMetadata: null,
+                        Issues: [
+                            ...preview.Issues,
+                            {
+                                Code: 'TEST_TYPE_NOT_FOUND',
+                                Field: 'TypeName',
+                                Severity: 'error',
+                                Message: `MJ: Test Types record '${draft.TypeName}' was not found.`,
+                            },
+                        ],
+                    } satisfies PromotionApplyResult;
+                }
+
+                const testEntity = await context.Provider.GetEntityObject<MJTestEntity>('MJ: Tests', context.ContextUser);
+                testEntity.NewRecord();
+                if (!allowDuplicate) {
+                    testEntity.ID = DeriveDeterministicPromotionTestId(draft.IdempotencyKey);
+                }
+                testEntity.TypeID = typeId;
+                testEntity.Name = draft.Name;
+                testEntity.Description = draft.Description;
+                testEntity.Status = draft.Status;
+                testEntity.InputDefinition = JSON.stringify(draft.InputDefinition);
+                testEntity.ExpectedOutcomes = JSON.stringify(draft.ExpectedOutcomes);
+                testEntity.Tags = JSON.stringify(draft.Tags);
+                const configWithAudit: MJTestEntity_ITestConfiguration = {
+                    ...draft.Configuration,
+                    promotionAudit: audit,
+                };
+                testEntity.Configuration = JSON.stringify(configWithAudit);
+
+                const savedTest = await testEntity.Save();
+                if (!savedTest) {
+                    if (!allowDuplicate) {
+                        const raced = await this.findExistingDuplicate(
+                            draft.IdempotencyKey,
+                            draft.SourceDigestSha256,
+                            draft.TargetSuiteId,
+                            context,
+                        );
+                        if (raced.ExistingTestId) {
+                            return this.handleExistingDuplicate(raced, draft, preview.Issues, context);
+                        }
+                    }
+                    throw new Error(`Failed to save promoted MJ: Tests record: ${testEntity.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                }
+
+                let suiteTestId: string | null = null;
+                let persistedCohort: PromotionCohort | null = null;
+                if (draft.TargetSuiteId) {
+                    const link = await this.createSuiteMembershipLink(draft.TargetSuiteId, testEntity.ID, draft, context);
+                    suiteTestId = link.SuiteTestId;
+                    persistedCohort = link.Cohort;
+                }
+
+                return {
+                    Applied: true,
+                    TestId: testEntity.ID,
+                    SuiteTestId: suiteTestId,
+                    IsDuplicate: false,
+                    IdempotencyKey: draft.IdempotencyKey,
+                    Status: draft.Status,
+                    Cohort: persistedCohort,
+                    SourceDigestSha256: draft.SourceDigestSha256,
+                    AuditMetadata: audit,
+                    Issues: preview.Issues,
+                } satisfies PromotionApplyResult;
+            });
+
+            return outcome;
         });
+    }
+
+    private async handleExistingDuplicate(
+        existing: DuplicateMatch,
+        draft: PromotionProposalDraft,
+        baseIssues: PromotionSchemaValidationIssue[],
+        context: PromotionExecutionContext,
+    ): Promise<PromotionApplyResult> {
+        const existingTestId = existing.ExistingTestId!;
+        let suiteTestId = existing.ExistingSuiteTestId;
+        let persistedCohort = draft.TargetSuiteId ? existing.ExistingSuiteTestCohort : null;
+        let linkedNow = false;
+
+        if (draft.TargetSuiteId && !suiteTestId) {
+            const link = await this.createSuiteMembershipLink(draft.TargetSuiteId, existingTestId, draft, context);
+            suiteTestId = link.SuiteTestId;
+            persistedCohort = link.Cohort;
+            linkedNow = true;
+        }
+
+        const issueMessage = linkedNow
+            ? `Existing test '${existingTestId}' matched this promotion key/digest and was linked to suite '${draft.TargetSuiteId}' in cohort '${persistedCohort}'.`
+            : `Existing test '${existingTestId}' already matches this promotion key/digest.`;
 
         return {
             Applied: true,
-            TestId: persisted.testId,
-            SuiteTestId: persisted.suiteTestId,
-            IsDuplicate: false,
+            TestId: existingTestId,
+            SuiteTestId: suiteTestId,
+            IsDuplicate: true,
             IdempotencyKey: draft.IdempotencyKey,
-            Status: draft.Status,
-            Cohort: draft.TargetSuiteId ? (draft.Cohort ?? DEFAULT_PROMOTION_COHORT) : null,
+            Status: existing.ExistingTestStatus ?? draft.Status,
+            Cohort: persistedCohort,
             SourceDigestSha256: draft.SourceDigestSha256,
-            AuditMetadata: audit,
-            Issues: preview.Issues,
+            AuditMetadata: null,
+            Issues: [
+                ...baseIssues,
+                {
+                    Code: linkedNow ? 'DUPLICATE_LINKED_TO_SUITE' : 'DUPLICATE_PROMOTION_SKIPPED',
+                    Field: 'IdempotencyKey',
+                    Severity: 'warning',
+                    Message: issueMessage,
+                },
+            ],
         };
+    }
+
+    private async createSuiteMembershipLink(
+        suiteId: string,
+        testId: string,
+        draft: PromotionProposalDraft,
+        context: PromotionExecutionContext,
+    ): Promise<{ SuiteTestId: string; Cohort: PromotionCohort }> {
+        const requestedCohort = draft.Cohort ?? DEFAULT_PROMOTION_COHORT;
+        const suiteTest = await context.Provider.GetEntityObject<MJTestSuiteTestEntity>(
+            'MJ: Test Suite Tests',
+            context.ContextUser,
+        );
+        suiteTest.NewRecord();
+        suiteTest.SuiteID = suiteId;
+        suiteTest.TestID = testId;
+        suiteTest.Sequence = await this.resolveNextSuiteSequence(suiteId, context);
+        suiteTest.Status = draft.Status === 'Disabled' ? 'Disabled' : 'Active';
+        const suiteTestConfig: MJTestSuiteTestEntity_ITestSuiteTestConfiguration = {
+            schemaVersion: PROMOTION_SCHEMA_VERSION,
+            cohort: requestedCohort,
+            weight: draft.Weight ?? 1,
+            isGate: draft.IsGate,
+            isAdvisory: draft.IsAdvisory,
+            tags: draft.Tags,
+        };
+        suiteTest.Configuration = JSON.stringify(suiteTestConfig);
+
+        const savedLink = await suiteTest.Save();
+        if (!savedLink) {
+            // Handle concurrent UQ_TestSuiteTest_Suite_Test conflict by returning the persisted link.
+            const existingLink = await this.findExistingSuiteLink(suiteId, testId, context);
+            if (existingLink.SuiteTestId) {
+                return {
+                    SuiteTestId: existingLink.SuiteTestId,
+                    Cohort: existingLink.Cohort ?? requestedCohort,
+                };
+            }
+            throw new Error(`Failed to save MJ: Test Suite Tests link: ${suiteTest.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+        }
+        return {
+            SuiteTestId: suiteTest.ID,
+            Cohort: parseSuiteCohort(suiteTest.Configuration) ?? requestedCohort,
+        };
+    }
+
+    private validateRequestOverrides(request: PromotionRequest): PromotionSchemaValidationIssue[] {
+        const issues: PromotionSchemaValidationIssue[] = ValidateCallerConfigurationOverride(request.Configuration);
+        if (request.ApprovalRequestId !== undefined && request.ApprovalRequestId !== null && request.ApprovalRequestId !== '') {
+            if (typeof request.ApprovalRequestId !== 'string' || !IsValidUUID(request.ApprovalRequestId.trim())) {
+                issues.push({
+                    Code: 'INVALID_APPROVAL_REQUEST_ID',
+                    Field: 'ApprovalRequestId',
+                    Severity: 'error',
+                    Message: 'ApprovalRequestId must be a valid UUID.',
+                });
+            }
+        }
+        if (request.ForkAtStep !== undefined && request.ForkAtStep !== null) {
+            issues.push({
+                Code: 'FORK_MODE_UNSUPPORTED',
+                Field: 'ForkAtStep',
+                Severity: 'error',
+                Message: 'DecisionFork replay mode is not executable by a test driver yet. Promote a forked tape or omit ForkAtStep.',
+            });
+        }
+        return issues;
     }
 
     private async resolveAndScrubTape(
         request: PromotionRequest,
         context: PromotionExecutionContext,
-    ): Promise<{ Tape: RunTape | null; FlsRedactedFields: string[]; Issues: PromotionSchemaValidationIssue[] }> {
+    ): Promise<ResolvedTapeResult> {
         const issues: PromotionSchemaValidationIssue[] = [];
         if (request.Tape) {
-            const rescrubbed = RescrubRunTape(request.Tape, request.RedactionProfileId);
-            const digestOk = this.interpreter.VerifyTapeDigest(request.Tape) || this.interpreter.VerifyTapeDigest(rescrubbed.Tape);
-            if (!digestOk) {
-                issues.push({
-                    Code: 'TAPE_DIGEST_INVALID',
-                    Field: 'Tape.SourceDigestSha256',
-                    Severity: 'warning',
-                    Message: 'Supplied tape digest did not match un-rescrubbed bytes; verify provenance before activating.',
-                });
-            }
-            return {
-                Tape: rescrubbed.Tape,
-                FlsRedactedFields: rescrubbed.Tape.Redaction.FlsRedactedFields,
-                Issues: issues,
-            };
+            return this.resolveClientTape(request, context, issues);
         }
 
         if (!request.SourceEntity || !request.SourceRunId || !IsValidUUID(request.SourceRunId)) {
@@ -382,7 +567,7 @@ export class TestPromotionService {
                 Severity: 'error',
                 Message: 'Either a valid SourceEntity + SourceRunId UUID or a Run Tape is required.',
             });
-            return { Tape: null, FlsRedactedFields: [], Issues: issues };
+            return { Tape: null, FlsRedactedFields: [], Issues: issues, EmbedTape: false };
         }
 
         const loaded = await LoadAndBuildRunTape({
@@ -400,12 +585,130 @@ export class TestPromotionService {
                 Severity: 'error',
                 Message: `Source run '${request.SourceEntity}/${request.SourceRunId}' was not found or is not accessible.`,
             });
-            return { Tape: null, FlsRedactedFields: [], Issues: issues };
+            return { Tape: null, FlsRedactedFields: [], Issues: issues, EmbedTape: false };
         }
         return {
             Tape: loaded.Tape,
             FlsRedactedFields: loaded.RedactedFieldNames,
             Issues: issues,
+            EmbedTape: false,
+        };
+    }
+
+    private async resolveClientTape(
+        request: PromotionRequest,
+        context: PromotionExecutionContext,
+        issues: PromotionSchemaValidationIssue[],
+    ): Promise<ResolvedTapeResult> {
+        const tape = request.Tape!;
+        if (request.SourceRunId && (!IsValidUUID(request.SourceRunId) || !UUIDsEqual(request.SourceRunId, tape.SourceRunId))) {
+            issues.push({
+                Code: 'SOURCE_RUN_MISMATCH',
+                Field: 'SourceRunId',
+                Severity: 'error',
+                Message: 'SourceRunId must match Tape.SourceRunId.',
+            });
+            return { Tape: null, FlsRedactedFields: [], Issues: issues, EmbedTape: false };
+        }
+        if (request.SourceEntity && request.SourceEntity !== tape.SourceEntity) {
+            issues.push({
+                Code: 'SOURCE_ENTITY_MISMATCH',
+                Field: 'SourceEntity',
+                Severity: 'error',
+                Message: 'SourceEntity must match Tape.SourceEntity.',
+            });
+            return { Tape: null, FlsRedactedFields: [], Issues: issues, EmbedTape: false };
+        }
+        if (!IsValidUUID(tape.SourceRunId)) {
+            issues.push({
+                Code: 'INVALID_SOURCE_RUN_ID',
+                Field: 'Tape.SourceRunId',
+                Severity: 'error',
+                Message: 'Tape.SourceRunId must be a valid UUID.',
+            });
+            return { Tape: null, FlsRedactedFields: [], Issues: issues, EmbedTape: false };
+        }
+
+        if (!this.interpreter.VerifyTapeDigest(tape)) {
+            issues.push({
+                Code: 'TAPE_DIGEST_INVALID',
+                Field: 'Tape.SourceDigestSha256',
+                Severity: 'error',
+                Message: 'Supplied tape digest does not match tape contents.',
+            });
+            return { Tape: null, FlsRedactedFields: [], Issues: issues, EmbedTape: false };
+        }
+
+        if (!isLiveSourceEntity(tape.SourceEntity)) {
+            const rescrubbed = RescrubRunTape(tape, request.RedactionProfileId);
+            const snapshot = snapshotAsEmbeddedReplayTape(rescrubbed.Tape, tape.SourceEntity, tape.SourceRunId);
+            return {
+                Tape: snapshot,
+                FlsRedactedFields: snapshot.Redaction.FlsRedactedFields,
+                Issues: issues,
+                EmbedTape: true,
+            };
+        }
+
+        const loaded = await LoadAndBuildRunTape({
+            SourceEntity: tape.SourceEntity,
+            SourceRunId: tape.SourceRunId.trim(),
+            Provider: context.Provider,
+            ContextUser: context.ContextUser,
+            RedactionProfileId: request.RedactionProfileId,
+            IncludeSteps: true,
+        });
+        if (!loaded) {
+            issues.push({
+                Code: 'SOURCE_NOT_FOUND',
+                Field: 'Tape.SourceRunId',
+                Severity: 'error',
+                Message: `Source run '${tape.SourceEntity}/${tape.SourceRunId}' was not found or is not accessible.`,
+            });
+            return { Tape: null, FlsRedactedFields: [], Issues: issues, EmbedTape: false };
+        }
+
+        if (tape.Fidelity === 'DecisionFork') {
+            const baseDigest = typeof tape.Metadata?.baseDigestSha256 === 'string'
+                ? tape.Metadata.baseDigestSha256
+                : '';
+            if (!SHA256_DIGEST_REGEX.test(baseDigest) || baseDigest !== loaded.Tape.SourceDigestSha256) {
+                issues.push({
+                    Code: 'TAPE_PROVENANCE_MISMATCH',
+                    Field: 'Tape.Metadata.baseDigestSha256',
+                    Severity: 'error',
+                    Message: 'Forked tape baseDigestSha256 does not match the authoritative server-built source run.',
+                });
+                return { Tape: null, FlsRedactedFields: [], Issues: issues, EmbedTape: false };
+            }
+            const rescrubbed = RescrubRunTape(tape, request.RedactionProfileId);
+            const snapshot = snapshotAsEmbeddedReplayTape(rescrubbed.Tape, tape.SourceEntity, tape.SourceRunId);
+            return {
+                Tape: snapshot,
+                FlsRedactedFields: Array.from(new Set([
+                    ...loaded.RedactedFieldNames,
+                    ...snapshot.Redaction.FlsRedactedFields,
+                ])),
+                Issues: issues,
+                EmbedTape: true,
+            };
+        }
+
+        if (loaded.Tape.SourceDigestSha256 !== tape.SourceDigestSha256) {
+            issues.push({
+                Code: 'TAPE_PROVENANCE_MISMATCH',
+                Field: 'Tape.SourceDigestSha256',
+                Severity: 'error',
+                Message: 'Supplied live-run tape does not match the authoritative server-built run tape.',
+            });
+            return { Tape: null, FlsRedactedFields: [], Issues: issues, EmbedTape: false };
+        }
+
+        return {
+            Tape: loaded.Tape,
+            FlsRedactedFields: loaded.RedactedFieldNames,
+            Issues: issues,
+            EmbedTape: false,
         };
     }
 
@@ -413,6 +716,7 @@ export class TestPromotionService {
         request: PromotionRequest,
         tape: RunTape,
         flsRedactedFields: string[],
+        embedTape: boolean,
     ): PromotionProposalDraft {
         const origin: PromotionOrigin = request.Origin ?? DEFAULT_PROMOTION_ORIGIN;
         const status: PromotionTestStatus = request.Status ?? DEFAULT_PROMOTION_STATUS;
@@ -466,24 +770,41 @@ export class TestPromotionService {
             ForkAtStep: request.ForkAtStep,
         });
 
+        const trimmedApprovalId = typeof request.ApprovalRequestId === 'string' && IsValidUUID(request.ApprovalRequestId.trim())
+            ? request.ApprovalRequestId.trim()
+            : undefined;
         const sourceAttribution: NonNullable<MJTestSuiteTestEntity_ITestRunConfiguration['sourceAttribution']> = {
             origin,
             sourceRunId: tape.SourceRunId,
-            ...(request.ApprovalRequestId ? { approvalRequestId: request.ApprovalRequestId } : {}),
+            ...(trimmedApprovalId ? { approvalRequestId: trimmedApprovalId } : {}),
         };
 
         const profileId = request.RedactionProfileId?.trim() || tape.RedactionProfileId || DEFAULT_REDACTION_PROFILE_ID;
+        const callerConfig = request.Configuration && typeof request.Configuration === 'object' && !Array.isArray(request.Configuration)
+            ? request.Configuration
+            : undefined;
+        const scrubbedTrials = callerConfig?.trials !== undefined
+            ? ScrubPromotionObject(
+                scrubber,
+                ToRunTapeValue(callerConfig.trials) as Record<string, RunTapeValue>,
+                'draft.configuration.trials',
+                acc,
+            )
+            : undefined;
+
         const baseConfig: MJTestEntity_ITestConfiguration = {
-            ...(request.Configuration ?? {}),
-            schemaVersion: request.Configuration?.schemaVersion ?? PROMOTION_SCHEMA_VERSION,
+            schemaVersion: typeof callerConfig?.schemaVersion === 'number'
+                ? callerConfig.schemaVersion
+                : PROMOTION_SCHEMA_VERSION,
+            ...(scrubbedTrials !== undefined ? { trials: scrubbedTrials as MJTestEntity_ITestConfiguration['trials'] } : {}),
             replay: {
-                mode: request.ForkAtStep ? 'DecisionFork' : 'RecordedReplay',
+                mode: 'RecordedReplay',
                 sourceEntity: tape.SourceEntity,
                 sourceRunId: tape.SourceRunId,
                 sourceDigestSha256: tape.SourceDigestSha256,
                 redactionProfileId: profileId,
-                ...(request.ForkAtStep ? { forkAtStep: request.ForkAtStep } : {}),
             },
+            ...(embedTape ? { tape } : {}),
             sourceAttribution,
             idempotencyKey,
         };
@@ -517,6 +838,26 @@ export class TestPromotionService {
         };
     }
 
+    private async findExistingSuiteLink(
+        suiteId: string,
+        testId: string,
+        context: PromotionExecutionContext,
+    ): Promise<{ SuiteTestId: string | null; Cohort: PromotionCohort | null }> {
+        const rv = RunView.FromMetadataProvider(context.Provider);
+        const linkRes = await rv.RunView<{ ID: string; Configuration?: string | null }>({
+            EntityName: 'MJ: Test Suite Tests',
+            Fields: ['ID', 'Configuration'],
+            ExtraFilter: `SuiteID='${EscapeSQLString(suiteId)}' AND TestID='${EscapeSQLString(testId)}'`,
+            MaxRows: 1,
+            ResultType: 'simple',
+        }, context.ContextUser);
+        const row = linkRes.Success ? linkRes.Results?.[0] : undefined;
+        return {
+            SuiteTestId: row?.ID ?? null,
+            Cohort: parseSuiteCohort(row?.Configuration),
+        };
+    }
+
     private async findExistingDuplicate(
         idempotencyKey: string,
         sourceDigestSha256: string,
@@ -524,22 +865,35 @@ export class TestPromotionService {
         context: PromotionExecutionContext,
     ): Promise<DuplicateMatch> {
         const rv = RunView.FromMetadataProvider(context.Provider);
+        const deterministicId = DeriveDeterministicPromotionTestId(idempotencyKey);
+        const safeId = EscapeSQLString(deterministicId);
         const safeKey = EscapeSQLString(idempotencyKey);
         const safeDigest = EscapeSQLString(sourceDigestSha256);
-        const res = await rv.RunView<{ ID: string; Configuration: string | null }>({
+        const res = await rv.RunView<{ ID: string; Status?: PromotionTestStatus; Configuration: string | null }>({
             EntityName: 'MJ: Tests',
-            Fields: ['ID', 'Configuration'],
-            ExtraFilter: `Configuration LIKE '%${safeKey}%' OR Configuration LIKE '%${safeDigest}%'`,
+            Fields: ['ID', 'Status', 'Configuration'],
+            ExtraFilter: `ID='${safeId}' OR Configuration LIKE '%${safeKey}%' OR Configuration LIKE '%${safeDigest}%'`,
             MaxRows: MAX_DUPLICATE_SCAN_ROWS,
             ResultType: 'simple',
         }, context.ContextUser);
 
         if (!res.Success || !res.Results || res.Results.length === 0) {
-            return { ExistingTestId: null, ExistingSuiteTestId: null };
+            return {
+                ExistingTestId: null,
+                ExistingTestStatus: null,
+                ExistingSuiteTestId: null,
+                ExistingSuiteTestCohort: null,
+            };
         }
 
         let matchedTestId: string | null = null;
+        let matchedTestStatus: PromotionTestStatus | null = null;
         for (const row of res.Results) {
+            if (UUIDsEqual(row.ID, deterministicId)) {
+                matchedTestId = row.ID;
+                matchedTestStatus = row.Status ?? null;
+                break;
+            }
             if (!row.Configuration) {
                 continue;
             }
@@ -547,6 +901,7 @@ export class TestPromotionService {
                 const parsed = JSON.parse(row.Configuration) as MJTestEntity_ITestConfiguration;
                 if (parsed.idempotencyKey === idempotencyKey || parsed.replay?.sourceDigestSha256 === sourceDigestSha256) {
                     matchedTestId = row.ID;
+                    matchedTestStatus = row.Status ?? null;
                     break;
                 }
             } catch {
@@ -555,19 +910,20 @@ export class TestPromotionService {
         }
 
         if (!matchedTestId || !targetSuiteId || !IsValidUUID(targetSuiteId)) {
-            return { ExistingTestId: matchedTestId, ExistingSuiteTestId: null };
+            return {
+                ExistingTestId: matchedTestId,
+                ExistingTestStatus: matchedTestStatus,
+                ExistingSuiteTestId: null,
+                ExistingSuiteTestCohort: null,
+            };
         }
 
-        const linkRes = await rv.RunView<{ ID: string }>({
-            EntityName: 'MJ: Test Suite Tests',
-            Fields: ['ID'],
-            ExtraFilter: `SuiteID='${EscapeSQLString(targetSuiteId)}' AND TestID='${EscapeSQLString(matchedTestId)}'`,
-            MaxRows: 1,
-            ResultType: 'simple',
-        }, context.ContextUser);
+        const link = await this.findExistingSuiteLink(targetSuiteId, matchedTestId, context);
         return {
             ExistingTestId: matchedTestId,
-            ExistingSuiteTestId: linkRes.Success && linkRes.Results?.[0] ? linkRes.Results[0].ID : null,
+            ExistingTestStatus: matchedTestStatus,
+            ExistingSuiteTestId: link.SuiteTestId,
+            ExistingSuiteTestCohort: link.Cohort,
         };
     }
 

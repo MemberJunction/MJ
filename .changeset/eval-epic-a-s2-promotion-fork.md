@@ -1,5 +1,4 @@
 ---
-"@memberjunction/core": minor
 "@memberjunction/testing-engine-base": minor
 "@memberjunction/testing-engine": minor
 "@memberjunction/server-bootstrap": minor

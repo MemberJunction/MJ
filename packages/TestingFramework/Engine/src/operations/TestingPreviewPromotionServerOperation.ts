@@ -16,7 +16,7 @@ import {
     type RemoteOpServerContext,
     type UserInfo,
 } from '@memberjunction/core';
-import { IsValidUUID, RegisterClass } from '@memberjunction/global';
+import { IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
     ExtractPromotionScopeResourceIds,
     TESTING_PREVIEW_PROMOTION_OPERATION_KEY,
@@ -60,6 +60,31 @@ export function AuthorizePromotionPreview(
         const tapeRunId = typeof input.Tape.SourceRunId === 'string' ? input.Tape.SourceRunId.trim() : '';
         if (!tapeRunId || !IsValidUUID(tapeRunId)) {
             throw new RemoteOperationError('INVALID_INPUT', 'Tape.SourceRunId must be a valid UUID.');
+        }
+        const requestRunId = typeof input.SourceRunId === 'string' ? input.SourceRunId.trim() : '';
+        if (requestRunId && (!IsValidUUID(requestRunId) || !UUIDsEqual(requestRunId, tapeRunId))) {
+            throw new RemoteOperationError('INVALID_INPUT', 'SourceRunId must match Tape.SourceRunId.');
+        }
+        if (input.SourceEntity && input.SourceEntity !== input.Tape.SourceEntity) {
+            throw new RemoteOperationError('INVALID_INPUT', 'SourceEntity must match Tape.SourceEntity.');
+        }
+        if (isInspectableEntity(input.Tape.SourceEntity)) {
+            const sourceEntityInfo = provider.EntityByName(input.Tape.SourceEntity);
+            if (!sourceEntityInfo || !sourceEntityInfo.GetUserPermisions(user).CanRead) {
+                throw new RemoteOperationError(
+                    'FORBIDDEN',
+                    `User lacks read permission on '${input.Tape.SourceEntity}'.`,
+                );
+            }
+            if (input.Tape.SourceEntity === 'MJ: AI Agent Runs') {
+                const stepEntityInfo = provider.EntityByName('MJ: AI Agent Run Steps');
+                if (!stepEntityInfo || !stepEntityInfo.GetUserPermisions(user).CanRead) {
+                    throw new RemoteOperationError(
+                        'FORBIDDEN',
+                        "User lacks read permission on 'MJ: AI Agent Run Steps'.",
+                    );
+                }
+            }
         }
     } else {
         if (!isInspectableEntity(input?.SourceEntity)) {

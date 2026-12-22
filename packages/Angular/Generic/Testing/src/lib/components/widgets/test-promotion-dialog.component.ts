@@ -91,9 +91,39 @@ const STATUS_OPTIONS: readonly PromotionTestStatus[] = ['Pending', 'Active', 'Di
 export class TestPromotionDialogComponent extends BaseAngularComponent implements OnInit {
   private readonly cdr = inject(ChangeDetectorRef);
 
-  @Input() SourceEntity: InspectableRunEntity | null = null;
-  @Input() SourceRunId: string | null = null;
-  @Input() Tape: RunTape | null = null;
+  @Input() set SourceEntity(value: InspectableRunEntity | null) {
+    if (this._sourceEntity === value) {
+      return;
+    }
+    this._sourceEntity = value;
+    this.onSourceChanged();
+  }
+  get SourceEntity(): InspectableRunEntity | null {
+    return this._sourceEntity;
+  }
+
+  @Input() set SourceRunId(value: string | null) {
+    if (this._sourceRunId === value) {
+      return;
+    }
+    this._sourceRunId = value;
+    this.onSourceChanged();
+  }
+  get SourceRunId(): string | null {
+    return this._sourceRunId;
+  }
+
+  @Input() set Tape(value: RunTape | null) {
+    if (this._tape === value) {
+      return;
+    }
+    this._tape = value;
+    this.onSourceChanged();
+  }
+  get Tape(): RunTape | null {
+    return this._tape;
+  }
+
   @Input() Origin: PromotionOrigin = 'Manual';
   @Input() Suites: PromotionSuiteOption[] = [];
   @Input() ForkAtStep: number | null = null;
@@ -128,7 +158,14 @@ export class TestPromotionDialogComponent extends BaseAngularComponent implement
   public SelectedIsGate = DEFAULT_PREFS.DefaultIsGate;
   public SelectedIsAdvisory = false;
 
+  private _sourceEntity: InspectableRunEntity | null = null;
+  private _sourceRunId: string | null = null;
+  private _tape: RunTape | null = null;
+  private initialized = false;
+  private reloadScheduled = false;
+
   public ngOnInit(): void {
+    this.initialized = true;
     this.loadPreferences();
     if (!this.Preview && (this.Tape || (this.SourceEntity && this.SourceRunId))) {
       void this.LoadPreview();
@@ -259,6 +296,29 @@ export class TestPromotionDialogComponent extends BaseAngularComponent implement
     };
   }
 
+  private onSourceChanged(): void {
+    if (!this.initialized) {
+      return;
+    }
+    this.Preview = null;
+    this.ErrorMessage = null;
+    this.DraftName = '';
+    this.DraftDescription = '';
+    this.DraftTagsText = '';
+    this.cdr.markForCheck();
+
+    if (this.reloadScheduled || !(this.Tape || (this.SourceEntity && this.SourceRunId))) {
+      return;
+    }
+    this.reloadScheduled = true;
+    queueMicrotask(() => {
+      this.reloadScheduled = false;
+      if (this.Tape || (this.SourceEntity && this.SourceRunId)) {
+        void this.LoadPreview();
+      }
+    });
+  }
+
   private applyPreviewState(preview: PromotionPreviewResult): void {
     this.Preview = preview;
     if (preview.Draft) {
@@ -268,15 +328,15 @@ export class TestPromotionDialogComponent extends BaseAngularComponent implement
       this.SelectedStatus = preview.Draft.Status;
       if (preview.Draft.TargetSuiteId) {
         this.SelectedSuiteId = preview.Draft.TargetSuiteId;
+        if (preview.Draft.Cohort) {
+          this.SelectedCohort = preview.Draft.Cohort;
+        }
+        if (preview.Draft.Weight !== null) {
+          this.SelectedWeight = preview.Draft.Weight;
+        }
+        this.SelectedIsGate = preview.Draft.IsGate;
+        this.SelectedIsAdvisory = preview.Draft.IsAdvisory;
       }
-      if (preview.Draft.Cohort) {
-        this.SelectedCohort = preview.Draft.Cohort;
-      }
-      if (preview.Draft.Weight !== null) {
-        this.SelectedWeight = preview.Draft.Weight;
-      }
-      this.SelectedIsGate = preview.Draft.IsGate;
-      this.SelectedIsAdvisory = preview.Draft.IsAdvisory;
     }
     this.cdr.markForCheck();
   }

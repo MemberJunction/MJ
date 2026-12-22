@@ -26,7 +26,11 @@ import {
     EmptyRedactionHits,
     PIIScrubber,
 } from '../replay/pii-scrubber';
-import { ComputeSha256Digest } from '../replay/run-tape-builder';
+import {
+    ComputeSha256Digest,
+    ComputeStepDigest,
+    ComputeTapeDigest,
+} from '../replay/run-tape-builder';
 import { VerifyRunTapeClean } from '../replay/replay-interpreter';
 
 const SHA256_DIGEST_REGEX = /^sha256:[0-9a-f]{64}$/;
@@ -85,6 +89,17 @@ export interface PromotionDraftValidationInput {
     Redaction: PromotionRedactionSummary;
 }
 
+/**
+ * Explicit allow-list of caller-supplied `request.Configuration` keys permitted during manual
+ * test promotion. Driver/execution override keys (`tape`, `oracles`, `ReplayScript`,
+ * `PendingReplayScript`, `stopAtStep`, etc.) and provenance keys (`replay`, `sourceAttribution`,
+ * `idempotencyKey`, `promotionAudit`) are rejected.
+ */
+export const ALLOWED_CALLER_CONFIGURATION_KEYS: ReadonlySet<string> = new Set([
+    'schemaVersion',
+    'trials',
+]);
+
 /** Merge two redaction hit summaries without mutating either input. */
 export function MergeRedactionHits(a: RedactionHitsSummary, b: RedactionHitsSummary): RedactionHitsSummary {
     return {
@@ -98,6 +113,65 @@ export function MergeRedactionHits(a: RedactionHitsSummary, b: RedactionHitsSumm
         Custom: a.Custom + b.Custom,
         Total: a.Total + b.Total,
     };
+}
+
+/** Computes non-negative per-category delta between two cumulative hit snapshots (`after - before`). */
+export function SubtractRedactionHits(after: RedactionHitsSummary, before: RedactionHitsSummary): RedactionHitsSummary {
+    return {
+        Emails: Math.max(0, after.Emails - before.Emails),
+        Ssns: Math.max(0, after.Ssns - before.Ssns),
+        Tokens: Math.max(0, after.Tokens - before.Tokens),
+        ApiKeys: Math.max(0, after.ApiKeys - before.ApiKeys),
+        Phones: Math.max(0, after.Phones - before.Phones),
+        CreditCards: Math.max(0, after.CreditCards - before.CreditCards),
+        SecretFields: Math.max(0, after.SecretFields - before.SecretFields),
+        Custom: Math.max(0, after.Custom - before.Custom),
+        Total: Math.max(0, after.Total - before.Total),
+    };
+}
+
+/**
+ * Derives a deterministic RFC 4122 v5 UUID from a canonical promotion idempotency key so
+ * concurrent `ApplyProposal` calls serialize on the `MJ: Tests` primary key constraint.
+ */
+export function DeriveDeterministicPromotionTestId(idempotencyKey: string): string {
+    const digest = ComputeSha256Digest({
+        kind: 'mj-test-promotion-id-v1',
+        idempotencyKey,
+    });
+    const hex = digest.slice('sha256:'.length, 'sha256:'.length + 32);
+    const variantNibble = ((Number.parseInt(hex[16], 16) & 0x3) | 0x8).toString(16);
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${variantNibble}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+/**
+ * Validates caller-supplied `request.Configuration` against the explicit allow-list.
+ * Returns blocking validation errors for non-objects or any disallowed/unknown key.
+ */
+export function ValidateCallerConfigurationOverride(rawConfig: unknown): PromotionSchemaValidationIssue[] {
+    if (rawConfig === undefined || rawConfig === null) {
+        return [];
+    }
+    if (!isPlainObject(rawConfig)) {
+        return [{
+            Code: 'INVALID_CONFIGURATION',
+            Field: 'Configuration',
+            Severity: 'error',
+            Message: 'Configuration must be a plain JSON object.',
+        }];
+    }
+    const issues: PromotionSchemaValidationIssue[] = [];
+    for (const key of Object.keys(rawConfig)) {
+        if (!ALLOWED_CALLER_CONFIGURATION_KEYS.has(key)) {
+            issues.push({
+                Code: 'DISALLOWED_CONFIGURATION_KEY',
+                Field: `Configuration.${key}`,
+                Severity: 'error',
+                Message: `Configuration key '${key}' is not permitted in promotion requests. Allowed keys: ${Array.from(ALLOWED_CALLER_CONFIGURATION_KEYS).join(', ')}.`,
+            });
+        }
+    }
+    return issues;
 }
 
 /** Creates a fresh {@link PIIScrubber} for the requested (or default strict) profile. */
@@ -159,7 +233,7 @@ export function ToRunTapeValue(value: unknown): RunTapeValue {
 }
 
 /**
- * Deterministically scrubs a caller-supplied text value and aggregates hits/paths.
+ * Deterministically scrubs a caller-supplied text value and aggregates delta hits/paths.
  */
 export function ScrubPromotionText(
     scrubber: PIIScrubber,
@@ -167,9 +241,14 @@ export function ScrubPromotionText(
     pathLabel: string,
     hitsAcc: { hits: RedactionHitsSummary; paths: string[]; verifiedClean: boolean },
 ): string {
+    const beforeHits = scrubber.GetHits();
     const result = scrubber.ScrubValue(value, pathLabel);
-    hitsAcc.hits = MergeRedactionHits(hitsAcc.hits, result.Hits);
-    hitsAcc.paths.push(...result.RedactedPaths);
+    hitsAcc.hits = MergeRedactionHits(hitsAcc.hits, SubtractRedactionHits(result.Hits, beforeHits));
+    for (const p of result.RedactedPaths) {
+        if (!hitsAcc.paths.includes(p)) {
+            hitsAcc.paths.push(p);
+        }
+    }
     if (!result.VerifiedClean) {
         hitsAcc.verifiedClean = false;
     }
@@ -177,7 +256,7 @@ export function ScrubPromotionText(
 }
 
 /**
- * Deterministically scrubs a JSON object payload and aggregates hits/paths.
+ * Deterministically scrubs a JSON object payload and aggregates delta hits/paths.
  */
 export function ScrubPromotionObject(
     scrubber: PIIScrubber,
@@ -185,9 +264,14 @@ export function ScrubPromotionObject(
     pathLabel: string,
     hitsAcc: { hits: RedactionHitsSummary; paths: string[]; verifiedClean: boolean },
 ): Record<string, RunTapeValue> {
+    const beforeHits = scrubber.GetHits();
     const result = scrubber.ScrubValue(value, pathLabel);
-    hitsAcc.hits = MergeRedactionHits(hitsAcc.hits, result.Hits);
-    hitsAcc.paths.push(...result.RedactedPaths);
+    hitsAcc.hits = MergeRedactionHits(hitsAcc.hits, SubtractRedactionHits(result.Hits, beforeHits));
+    for (const p of result.RedactedPaths) {
+        if (!hitsAcc.paths.includes(p)) {
+            hitsAcc.paths.push(p);
+        }
+    }
     if (!result.VerifiedClean) {
         hitsAcc.verifiedClean = false;
     }
@@ -196,80 +280,102 @@ export function ScrubPromotionObject(
 
 /**
  * Re-scrubs an incoming {@link RunTape} (used when a caller submits a pre-built tape) and
- * returns a clean copy plus updated redaction verification status.
+ * returns a clean copy plus updated redaction verification status and exact hit counts.
+ * When rescrubbing modifies any content, step and tape digests are recomputed deterministically.
  */
 export function RescrubRunTape(
     tape: RunTape,
     profileId?: string,
-): { Tape: RunTape; Hits: RedactionHitsSummary; RedactedPaths: string[]; VerifiedClean: boolean } {
+): { Tape: RunTape; Hits: RedactionHitsSummary; RedactedPaths: string[]; VerifiedClean: boolean; Modified: boolean } {
     const scrubber = CreatePromotionScrubber(profileId ?? tape.RedactionProfileId);
-    const acc = {
-        hits: EmptyRedactionHits(),
-        paths: [] as string[],
-        verifiedClean: true,
-    };
+    let verifiedClean = true;
 
     const inputSummary = scrubber.ScrubValue(ToRunTapeValue(tape.InputSummary), 'tape.inputSummary');
     const outputSummary = scrubber.ScrubValue(ToRunTapeValue(tape.OutputSummary), 'tape.outputSummary');
     const metadataRes = scrubber.ScrubValue(ToRunTapeValue(tape.Metadata ?? {}), 'tape.metadata');
-    acc.hits = MergeRedactionHits(acc.hits, inputSummary.Hits);
-    acc.hits = MergeRedactionHits(acc.hits, outputSummary.Hits);
-    acc.hits = MergeRedactionHits(acc.hits, metadataRes.Hits);
-    acc.paths.push(...inputSummary.RedactedPaths, ...outputSummary.RedactedPaths, ...metadataRes.RedactedPaths);
     if (!inputSummary.VerifiedClean || !outputSummary.VerifiedClean || !metadataRes.VerifiedClean) {
-        acc.verifiedClean = false;
+        verifiedClean = false;
     }
 
+    let stepModified = false;
     const scrubbedSteps = tape.Steps.map((step, idx) => {
         const prefix = `tape.steps[${idx}]`;
-        const name = ScrubPromotionText(scrubber, step.StepName, `${prefix}.stepName`, acc);
+        const hitsBeforeStep = scrubber.GetHits().Total;
+        const nameRes = scrubber.ScrubValue(step.StepName, `${prefix}.stepName`);
         const input = scrubber.ScrubValue(ToRunTapeValue(step.Input), `${prefix}.input`);
         const output = scrubber.ScrubValue(ToRunTapeValue(step.Output), `${prefix}.output`);
         const start = scrubber.ScrubValue(ToRunTapeValue(step.PayloadAtStart), `${prefix}.payloadAtStart`);
         const end = scrubber.ScrubValue(ToRunTapeValue(step.PayloadAtEnd), `${prefix}.payloadAtEnd`);
-        const err = step.ErrorMessage !== null
-            ? ScrubPromotionText(scrubber, step.ErrorMessage, `${prefix}.errorMessage`, acc)
+        const errRes = step.ErrorMessage !== null
+            ? scrubber.ScrubValue(step.ErrorMessage, `${prefix}.errorMessage`)
             : null;
-        acc.hits = MergeRedactionHits(acc.hits, input.Hits);
-        acc.hits = MergeRedactionHits(acc.hits, output.Hits);
-        acc.hits = MergeRedactionHits(acc.hits, start.Hits);
-        acc.hits = MergeRedactionHits(acc.hits, end.Hits);
-        acc.paths.push(...input.RedactedPaths, ...output.RedactedPaths, ...start.RedactedPaths, ...end.RedactedPaths);
-        if (!input.VerifiedClean || !output.VerifiedClean || !start.VerifiedClean || !end.VerifiedClean) {
-            acc.verifiedClean = false;
+        if (
+            !nameRes.VerifiedClean
+            || !input.VerifiedClean
+            || !output.VerifiedClean
+            || !start.VerifiedClean
+            || !end.VerifiedClean
+            || (errRes !== null && !errRes.VerifiedClean)
+        ) {
+            verifiedClean = false;
         }
-        return {
+        const hitsAfterStep = scrubber.GetHits().Total;
+        const thisStepChanged = hitsAfterStep > hitsBeforeStep;
+        if (thisStepChanged) {
+            stepModified = true;
+        }
+        const updatedBase = {
             ...step,
-            StepName: name,
+            StepName: typeof nameRes.Value === 'string' ? nameRes.Value : step.StepName,
             Input: input.Value,
             Output: output.Value,
             PayloadAtStart: start.Value,
             PayloadAtEnd: end.Value,
-            ErrorMessage: err,
+            ErrorMessage: errRes === null ? null : (typeof errRes.Value === 'string' ? errRes.Value : step.ErrorMessage),
+        };
+        return {
+            ...updatedBase,
+            StepDigestSha256: thisStepChanged ? ComputeStepDigest(updatedBase) : step.StepDigestSha256,
         };
     });
 
+    const newHits = scrubber.GetHits();
+    const modified = newHits.Total > 0 || stepModified;
+    const resolvedProfileId = tape.Redaction?.ProfileId || profileId || DEFAULT_REDACTION_PROFILE_ID;
+    const recomputedDigest = modified
+        ? ComputeTapeDigest(
+            tape.SourceEntity,
+            tape.SourceRunId,
+            resolvedProfileId,
+            inputSummary.Value,
+            outputSummary.Value,
+            scrubbedSteps,
+        )
+        : tape.SourceDigestSha256;
+
     const scrubbedTape: RunTape = {
         ...tape,
+        SourceDigestSha256: recomputedDigest,
         InputSummary: inputSummary.Value,
         OutputSummary: outputSummary.Value,
         Metadata: isPlainObject(metadataRes.Value) ? (metadataRes.Value as Record<string, RunTapeValue>) : {},
         Steps: scrubbedSteps,
         Redaction: {
             ...tape.Redaction,
-            ProfileId: tape.Redaction?.ProfileId || profileId || DEFAULT_REDACTION_PROFILE_ID,
-            Hits: MergeRedactionHits(tape.Redaction?.Hits ?? EmptyRedactionHits(), acc.hits),
-            RedactedPaths: Array.from(new Set([...(tape.Redaction?.RedactedPaths ?? []), ...acc.paths])),
-            VerifiedClean: acc.verifiedClean,
+            ProfileId: resolvedProfileId,
+            Hits: MergeRedactionHits(tape.Redaction?.Hits ?? EmptyRedactionHits(), newHits),
+            RedactedPaths: Array.from(new Set([...(tape.Redaction?.RedactedPaths ?? []), ...scrubber.GetRedactedPaths()])),
+            VerifiedClean: verifiedClean,
         },
     };
     const independentClean = VerifyRunTapeClean(scrubbedTape, scrubber);
-    scrubbedTape.Redaction.VerifiedClean = acc.verifiedClean && independentClean;
+    scrubbedTape.Redaction.VerifiedClean = verifiedClean && independentClean;
     return {
         Tape: scrubbedTape,
         Hits: scrubbedTape.Redaction.Hits,
         RedactedPaths: scrubbedTape.Redaction.RedactedPaths,
         VerifiedClean: scrubbedTape.Redaction.VerifiedClean,
+        Modified: modified,
     };
 }
 
@@ -433,6 +539,17 @@ function validateConfigurationObject(
             Severity: 'error',
             Message: 'Configuration.sourceAttribution.origin must be Manual, EvalArchitect, CanaryLoss, or HarborImport.',
         });
+    } else if (
+        attribution.approvalRequestId !== undefined
+        && attribution.approvalRequestId !== null
+        && (typeof attribution.approvalRequestId !== 'string' || !IsValidUUID(attribution.approvalRequestId))
+    ) {
+        issues.push({
+            Code: 'INVALID_APPROVAL_REQUEST_ID',
+            Field: 'ApprovalRequestId',
+            Severity: 'error',
+            Message: 'ApprovalRequestId must be a valid UUID.',
+        });
     }
 
     const trials = config.trials;
@@ -507,6 +624,7 @@ function validatePayloadsAndPii(
         ['Tags', input.Tags],
         ['InputDefinition', input.InputDefinition],
         ['ExpectedOutcomes', input.ExpectedOutcomes],
+        ['Configuration', input.Configuration],
     ];
     for (const [field, value] of cleanChecks) {
         if (!scrubber.VerifyClean(ToRunTapeValue(value))) {

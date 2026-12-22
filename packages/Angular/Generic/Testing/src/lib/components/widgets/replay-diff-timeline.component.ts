@@ -56,6 +56,7 @@ const DEFAULT_PREFS: ReplayDiffTimelinePreferences = {
 const EVENT_FILTERS: ReadonlyArray<ReplayDiffTimelinePreferences['EventFilter']> = [
   'all',
   'overridden',
+  'not_evaluated',
   'blocked_side_effect',
   'diverged',
   'downstream_impacted',
@@ -262,11 +263,18 @@ export class ReplayDiffTimelineComponent extends BaseAngularComponent implements
     return formatPreviewJson(value);
   }
 
+  /** `true` when the fork ran without an evaluator so override steps are not evaluated. */
+  public get IsSimulatedOnly(): boolean {
+    return this._forkResult?.ForkedTape?.Metadata?.simulatedOnly === true;
+  }
+
   /** Human-readable label for a diff event classification badge. */
   public EventKindLabel(kind: DecisionForkEventKind): string {
     switch (kind) {
       case 'overridden':
         return 'Overridden';
+      case 'not_evaluated':
+        return 'Not evaluated';
       case 'blocked_side_effect':
         return 'Blocked Side Effect';
       case 'diverged':

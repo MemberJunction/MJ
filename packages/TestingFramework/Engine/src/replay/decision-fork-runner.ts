@@ -31,7 +31,28 @@ import { ComputeStepDigest, ComputeTapeDigest } from './run-tape-builder';
 
 /** Mutating verb markers indicating an action/tool step could cause external side effects. */
 const MUTATING_ACTION_PATTERN =
-    /\b(create|update|delete|remove|insert|upsert|drop|truncate|alter|save|write|send|email|notify|post|put|patch|publish|deploy|execute|run\s?sql|apply|mutate|refund|charge|pay|grant|revoke|kill|pause|resume|promote|archive|purge|transfer|submit)\b/i;
+    /\b(create|add|update|updates|modify|edit|delete|remove|insert|upsert|drop|truncate|alter|save|write|upload|send|email|notify|post|put|patch|publish|deploy|execute|run\s?sql|apply|mutate|refund|charge|pay|grant|revoke|set|cancel|kill|pause|resume|promote|archive|purge|transfer|submit)\b/i;
+
+/** Strict read-only verb prefix allow-list for Actions/Tool steps lacking explicit readOnly metadata. */
+const READ_ONLY_PREFIX_PATTERN =
+    /^(get|read|fetch|list|find|search|lookup|query|inspect|describe|load|check|verify|validate|count|preview|view|show|resolve)\b/i;
+
+/** Step types capable of executing external tools, actions, or sub-agents (fail closed). */
+const SIDE_EFFECT_CAPABLE_STEP_TYPES: ReadonlySet<string> = new Set([
+    'Actions',
+    'Tool',
+    'ClientTool',
+    'Sub-Agent',
+]);
+
+/** Step types whose opaque execution requires an explicit `readOnly: true` flag. */
+const EXPLICIT_READ_ONLY_REQUIRED_TYPES: ReadonlySet<string> = new Set([
+    'Sub-Agent',
+    'ClientTool',
+]);
+
+/** Safe read-only HTTP methods allowed on read-only action/tool steps. */
+const READ_ONLY_HTTP_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 /** Optional pure in-memory evaluator invoked only for non-mutating steps at/after the fork. */
 export type ForkStepEvaluator = (
@@ -64,9 +85,25 @@ function hasMutatingFlag(value: RunTapeValue): boolean {
         || value.destructive === true;
 }
 
+function hasReadOnlyFlag(value: RunTapeValue): boolean {
+    return isPlainRecord(value) && value.readOnly === true;
+}
+
+function tokenizeStepName(name: string): string {
+    return name
+        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+        .replace(/[_\-./]+/g, ' ')
+        .trim();
+}
+
 /**
  * Classifies whether a recorded tape step represents a potentially mutating/side-effecting
  * action that must be blocked during a restricted decision fork.
+ *
+ * Fails closed: `Actions`, `Tool`, `ClientTool`, and `Sub-Agent` steps are ALWAYS blocked
+ * unless positively identified as read-only (explicit `readOnly: true` metadata, or for
+ * `Actions`/`Tool` a safe HTTP method / read-only verb prefix with zero mutating indicators).
  */
 export function DetectMutatingActionStep(
     step: RunTapeStep,
@@ -85,28 +122,47 @@ export function DetectMutatingActionStep(
             Reason: `Blocked mutating step '${step.StepName}' (input declares side-effecting/mutating flag).`,
         };
     }
-    if (step.StepType === 'Actions') {
-        const tokenizedName = step.StepName
-            .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-            .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
-            .replace(/[_\-./]+/g, ' ');
-        if (MUTATING_ACTION_PATTERN.test(tokenizedName)) {
+    if (!SIDE_EFFECT_CAPABLE_STEP_TYPES.has(step.StepType)) {
+        return { IsMutating: false, Reason: null };
+    }
+
+    const explicitReadOnly = hasReadOnlyFlag(step.Input) || hasReadOnlyFlag(step.PayloadAtStart);
+    if (EXPLICIT_READ_ONLY_REQUIRED_TYPES.has(step.StepType)) {
+        if (explicitReadOnly) {
+            return { IsMutating: false, Reason: null };
+        }
+        return {
+            IsMutating: true,
+            Reason: `Blocked ${step.StepType} step '${step.StepName}' during read-only decision fork (fail-closed unless explicitly marked readOnly: true).`,
+        };
+    }
+
+    const tokenizedName = tokenizeStepName(step.StepName);
+    if (MUTATING_ACTION_PATTERN.test(tokenizedName)) {
+        return {
+            IsMutating: true,
+            Reason: `Blocked mutating ${step.StepType} step '${step.StepName}' during read-only decision fork (zero live side effects allowed).`,
+        };
+    }
+    if (isPlainRecord(step.Input) && typeof step.Input.method === 'string') {
+        const method = step.Input.method.trim().toUpperCase();
+        if (method && !READ_ONLY_HTTP_METHODS.has(method)) {
             return {
                 IsMutating: true,
-                Reason: `Blocked mutating action '${step.StepName}' during read-only decision fork (zero live side effects allowed).`,
+                Reason: `Blocked HTTP ${method} ${step.StepType} step '${step.StepName}' during read-only decision fork.`,
             };
         }
-        if (isPlainRecord(step.Input)) {
-            const method = typeof step.Input.method === 'string' ? step.Input.method.toUpperCase() : '';
-            if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
-                return {
-                    IsMutating: true,
-                    Reason: `Blocked HTTP ${method} action '${step.StepName}' during read-only decision fork.`,
-                };
-            }
+        if (method && READ_ONLY_HTTP_METHODS.has(method)) {
+            return { IsMutating: false, Reason: null };
         }
     }
-    return { IsMutating: false, Reason: null };
+    if (explicitReadOnly || READ_ONLY_PREFIX_PATTERN.test(tokenizedName)) {
+        return { IsMutating: false, Reason: null };
+    }
+    return {
+        IsMutating: true,
+        Reason: `Blocked unclassified ${step.StepType} step '${step.StepName}' during read-only decision fork (fail-closed: not positively identified as read-only).`,
+    };
 }
 
 function hasAnyOverride(overrides: DecisionForkSwappedOverrides): boolean {
@@ -138,22 +194,6 @@ function normalizeOverrides(overrides: DecisionForkSwappedOverrides): DecisionFo
     return normalized;
 }
 
-function buildSimulatedOverrideOutput(
-    step: RunTapeStep,
-    overrides: DecisionForkSwappedOverrides,
-): RunTapeValue {
-    return {
-        forkSimulated: true,
-        appliedOverrides: {
-            ...(overrides.modelId ? { modelId: overrides.modelId } : {}),
-            ...(overrides.promptId ? { promptId: overrides.promptId } : {}),
-            ...(overrides.policyId ? { policyId: overrides.policyId } : {}),
-            ...(overrides.skillIds ? { skillIds: [...overrides.skillIds] } : {}),
-        },
-        originalOutput: step.Output,
-    };
-}
-
 function classifyEventKind(
     outcome: DecisionForkStepOutcome,
     diff: RunTapeStepDiff | undefined,
@@ -162,11 +202,14 @@ function classifyEventKind(
     if (outcome.BlockedSideEffect) {
         return 'blocked_side_effect';
     }
+    if (outcome.ExecutionMode === 'SimulatedOverride') {
+        return 'not_evaluated';
+    }
     if (outcome.StepNumber === forkedFromStep) {
         return diff && diff.Status !== 'match' ? 'overridden' : 'unchanged';
     }
     if (outcome.StepNumber > forkedFromStep) {
-        if (outcome.ExecutionMode === 'EvaluatedOverride' || outcome.ExecutionMode === 'SimulatedOverride') {
+        if (outcome.ExecutionMode === 'EvaluatedOverride') {
             return diff && diff.Status !== 'match' ? 'diverged' : 'unchanged';
         }
         return diff && diff.Status !== 'match' ? 'downstream_impacted' : 'unchanged';
@@ -348,9 +391,11 @@ export class DecisionForkRunner {
                 executionMode = 'EvaluatedOverride';
                 diverged = true;
             } else if (isOverrideTarget) {
-                forkedOutput = buildSimulatedOverrideOutput(step, normalizedOverrides);
+                // No evaluator ran — preserve original output and mark as not evaluated
+                // instead of emitting a wrapper object that looks like output divergence.
+                forkedOutput = step.Output;
                 executionMode = 'SimulatedOverride';
-                diverged = true;
+                diverged = false;
             }
 
             const forkedStep = cloneStepWithDigest(
@@ -403,6 +448,7 @@ export class DecisionForkRunner {
                 ...baseTape.Metadata,
                 forkedFromStep,
                 baseDigestSha256: baseTape.SourceDigestSha256,
+                simulatedOnly: !options?.Evaluator,
                 blockedMutatingActionsCount: blockedSteps.length,
                 liveMutatingActionsInvoked: 0,
             },
@@ -425,6 +471,7 @@ export class DecisionForkRunner {
                 StepNumber: outcome.StepNumber,
                 StepName: outcome.StepName,
                 EventKind: eventKind,
+                ExecutionMode: outcome.ExecutionMode,
                 ChangedFields: diff?.ChangedFields ?? [],
                 OriginalStatus: outcome.OriginalStatus,
                 ForkedStatus: outcome.ForkedStatus,

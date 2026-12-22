@@ -183,6 +183,10 @@
   border-left: 3px solid var(--mj-status-info);
 }
 
+.rdt-kind-not-evaluated {
+  border-left: 3px solid var(--mj-border-strong);
+}
+
 .rdt-step-main {
   display: flex;
   align-items: center;

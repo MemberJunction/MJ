@@ -213,4 +213,61 @@ describe('TestPromotionDialogComponent (DOM)', () => {
     const alert = fixture.nativeElement.querySelector('[data-testid="duplicate-alert"]') as HTMLElement | null;
     expect(alert?.textContent).toContain('44444444-4444-4444-8444-444444444444');
   });
+
+  it('preserves saved DefaultIsGate preference when preview has no TargetSuiteId (PR-10)', async () => {
+    getSettingSpy.mockReturnValue(JSON.stringify({
+      DefaultCohort: 'HeldOut',
+      DefaultStatus: 'Active',
+      DefaultIsGate: true,
+      DefaultWeight: 2,
+    }));
+    vi.spyOn(TestingPreviewPromotionOperation.prototype, 'Execute').mockResolvedValue({
+      Success: true,
+      Output: makePreview(),
+    });
+
+    const fixture = TestBed.createComponent(TestPromotionDialogComponent);
+    const comp = fixture.componentInstance;
+    comp.SourceEntity = 'MJ: AI Agent Runs';
+    comp.SourceRunId = '11111111-1111-4111-8111-111111111111';
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(comp.SelectedIsGate).toBe(true);
+    expect(comp.SelectedCohort).toBe('HeldOut');
+    expect(comp.SelectedWeight).toBe(2);
+  });
+
+  it('resets and reloads preview when SourceRunId changes (PR-10)', async () => {
+    const previewSpy = vi.spyOn(TestingPreviewPromotionOperation.prototype, 'Execute').mockResolvedValue({
+      Success: true,
+      Output: makePreview(),
+    });
+
+    const fixture = TestBed.createComponent(TestPromotionDialogComponent);
+    const comp = fixture.componentInstance;
+    comp.SourceEntity = 'MJ: AI Agent Runs';
+    comp.SourceRunId = '11111111-1111-4111-8111-111111111111';
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(previewSpy).toHaveBeenCalledTimes(1);
+
+    comp.SourceRunId = '99999999-9999-4999-8999-999999999999';
+    expect(comp.Preview).toBeNull();
+    await Promise.resolve();
+    await fixture.whenStable();
+    expect(previewSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('places Confirm Promote button to the left of Cancel button (PR-11)', () => {
+    const fixture = TestBed.createComponent(TestPromotionDialogComponent);
+    fixture.detectChanges();
+
+    const footerButtons = Array.from(
+      fixture.nativeElement.querySelectorAll('.tpd-footer button') as NodeListOf<HTMLButtonElement>,
+    );
+    expect(footerButtons).toHaveLength(2);
+    expect(footerButtons[0].getAttribute('data-testid')).toBe('confirm-promote-btn');
+    expect(footerButtons[1].getAttribute('data-testid')).toBe('cancel-btn');
+  });
 });

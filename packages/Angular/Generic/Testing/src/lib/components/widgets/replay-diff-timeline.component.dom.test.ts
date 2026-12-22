@@ -208,4 +208,27 @@ describe('ReplayDiffTimelineComponent (DOM)', () => {
       expect.stringContaining('"EventFilter":"blocked_side_effect"'),
     );
   });
+
+  it('surfaces Not evaluated label and banner when fork ran without an evaluator (PR-9)', () => {
+    const simulated = makeForkResult();
+    simulated.ForkedTape = { ...simulated.ForkedTape, Metadata: { simulatedOnly: true } };
+    simulated.DiffEvents = [
+      {
+        ...simulated.DiffEvents[0],
+        EventKind: 'not_evaluated',
+        ExecutionMode: 'SimulatedOverride',
+        ChangedFields: [],
+        ForkedOutput: { intent: 'refund' },
+      },
+      simulated.DiffEvents[1],
+    ];
+
+    const fixture = TestBed.createComponent(ReplayDiffTimelineComponent);
+    fixture.componentInstance.ForkResult = simulated;
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-testid="simulated-only-alert"]')?.textContent).toContain('Not evaluated');
+    expect(el.querySelector('[data-testid="diff-step-1"]')?.textContent).toContain('Not evaluated');
+  });
 });
