@@ -13,6 +13,7 @@ import { MemoryStorageAccount, ProviderRow, RegisterMemoryStorage, ServeStorageP
 import type { GateContext } from '../../registry/gate-context';
 import { GateContexts } from '../../registry/gate-seams';
 import { LifecycleGate } from '../../registry/lifecycle-gate';
+import { PublishRecords } from '../../registry/publish-records';
 import { PreGateModelMigration } from '../../migration/pre-gate-model-migration';
 import { StorageProviderArtifactLoader } from '../../scoring/storage-provider-artifact-loader';
 import { SnapshotHash } from '../../snapshot/snapshot-hash';
@@ -252,6 +253,81 @@ describe('PredictiveStudioRegistryCheckJobDriver', () => {
     now = new Date(Date.now() + 5 * 86_400_000);
     await Run();
     expect(store.Status(waiting.ID)).toBe('Validated');
+  });
+
+  it('CloseSignOffWaits does not archive a model concurrently approved and published after the unlocked scan', async () => {
+    const incumbent = await Published();
+    const waiting = world.Model('Validated', 'model', { IncumbentID: incumbent.ID });
+    world.PinProtocol(waiting.ID, { requiresHumanSignOff: true });
+    await gate.Publish({ modelId: waiting.ID, purpose: 'publish', initiator: registryJob, signOffId: null, reason: null }, ctx);
+    now = new Date(Date.now() + 31 * 86_400_000);
+
+    // Simulate a human approving sign-off and publishing `waiting` right after CloseSignOffWaits scans it
+    // and right before Gate.Archive runs.
+    const evidence = await ctx.EvidenceBuilder.Build(waiting.ID, ctx);
+    const evidenceHash = PublishRecords.EvidenceSha256(evidence);
+    let publishedConcurrently = false;
+    const racingGate: Pick<LifecycleGate, 'Publish' | 'Archive'> = {
+      Publish: (...args) => gate.Publish(...args),
+      Archive: async (...args) => {
+        const [modelId, , , gateCtx] = args;
+        if (modelId === waiting.ID && !publishedConcurrently) {
+          publishedConcurrently = true;
+          const signOffId = store.SignOff(waiting.ID, 'approve', evidenceHash);
+          const pub = await gate.Publish(
+            { modelId: waiting.ID, purpose: 'publish', initiator: { kind: 'human', userId: GateWorld.User.ID }, signOffId, reason: null },
+            gateCtx,
+          );
+          expect(pub).toMatchObject({ Kind: 'published', ModelID: waiting.ID, Replaces: incumbent.ID });
+        }
+        return gate.Archive(...args);
+      },
+    };
+    const racingDriver = new PredictiveStudioRegistryCheckJobDriver({
+      Gate: racingGate, Publisher: trainer, ArtifactLoader: new StorageProviderArtifactLoader(),
+      ScoringActions: actions, Notifier: notifier, Clock: { Now: () => now },
+    });
+    const findings = await racingDriver.RunChecks(PredictiveStudioRegistryCheckJobDriver.ReadConfiguration(null), registryJob, ctx);
+
+    expect(findings.filter((f) => f.StepFailed)).toEqual([]);
+    expect(publishedConcurrently).toBe(true);
+    expect(store.Status(waiting.ID)).toBe('Published');
+    expect(store.Status(incumbent.ID)).toBe('Archived');
+    expect(store.ScheduledJobs(waiting.ID)).toEqual([expect.objectContaining({ Status: 'Active' })]);
+    expect(store.PublishRecords(waiting.ID).filter((r) => String(r['Refusal']).includes('sign-off-wait-closed'))).toHaveLength(0);
+  });
+
+  it('RollBackPipeline does not evict a model concurrently published before the recovery rollback acquires the lock', async () => {
+    const m0 = await Published();
+    await gate.Archive(m0.ID, 'retired', agent, ctx);
+    const intruder = world.Model('Validated', 'model');
+    store.SetStatus(intruder.ID, 'Published');
+    const m2 = world.Model('Validated', 'model');
+
+    // Simulate m2 being published through the gate right after RollBackPipeline chooses candidate m0
+    // and right before the recovery rollback Publish runs.
+    const racingGate: Pick<LifecycleGate, 'Publish' | 'Archive'> = {
+      Archive: (...args) => gate.Archive(...args),
+      Publish: async (req, gateCtx) => {
+        if (req.purpose === 'rollback' && req.modelId === m0.ID) {
+          const pub = await gate.Publish(
+            { modelId: m2.ID, purpose: 'publish', initiator: { kind: 'human', userId: GateWorld.User.ID }, signOffId: null, reason: null },
+            gateCtx,
+          );
+          expect(pub).toMatchObject({ Kind: 'published', ModelID: m2.ID });
+        }
+        return gate.Publish(req, gateCtx);
+      },
+    };
+    const racingDriver = new PredictiveStudioRegistryCheckJobDriver({
+      Gate: racingGate, Publisher: trainer, ArtifactLoader: new StorageProviderArtifactLoader(),
+      ScoringActions: actions, Notifier: notifier, Clock: { Now: () => now },
+    });
+    await racingDriver.RunChecks(PredictiveStudioRegistryCheckJobDriver.ReadConfiguration(null), registryJob, ctx);
+
+    expect(store.Status(intruder.ID)).toBe('Archived');
+    expect(store.Status(m2.ID)).toBe('Published');
+    expect(store.Status(m0.ID)).toBe('Archived');
   });
 
   it('re-attaches the view gate to a read permission without it', async () => {

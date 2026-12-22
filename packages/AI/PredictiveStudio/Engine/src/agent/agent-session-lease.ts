@@ -53,7 +53,19 @@ export class AgentSessionLockTimeoutError extends Error {
 }
 
 /** A sibling run row the lock reads. */
-type SiblingRow = Pick<MJAIAgentRunEntity, 'ID' | 'Status' | 'StartedAt' | 'LastHeartbeatAt'>;
+export type SiblingRow = Pick<MJAIAgentRunEntity, 'ID' | 'Status' | 'StartedAt' | 'LastHeartbeatAt'>;
+
+/** Persisted monotonic lease record stored on the session run's `Data` JSON under {@link AgentSessionLease.LEASE_DATA_KEY}. */
+export interface PersistedSessionLease {
+  readonly Epoch: number;
+  readonly HolderRunID: string;
+  readonly FencedRunIDs: readonly string[];
+}
+
+/** Pure lease evaluation outcome under the session lock. */
+export type LeaseDecision =
+  | { readonly Granted: false; readonly HolderRunID: string }
+  | { readonly Granted: true; readonly NextLease: PersistedSessionLease; readonly Changed: boolean };
 
 /** Session liveness and the session lock. */
 export class AgentSessionLease {
@@ -61,6 +73,8 @@ export class AgentSessionLease {
   public static readonly STALE_AFTER_MINUTES = 10;
   /** The stored Query that takes the session lock and returns the database clock. */
   public static readonly LOCK_QUERY = 'Predictive Studio: Lock Agent Session';
+  /** JSON property on the session run's `Data` column holding the persisted {@link PersistedSessionLease}. */
+  public static readonly LEASE_DATA_KEY = '__psSessionLease';
 
   /** True when `run` is `Running` and heard from within {@link STALE_AFTER_MINUTES} of `dbNow` (the database clock). */
   public static IsLive(run: LivenessRun, dbNow: Date): boolean {
@@ -71,7 +85,81 @@ export class AgentSessionLease {
   }
 
   /**
-   * Runs `work` under the session lock, unless a live sibling run of the session that started first holds the session.
+   * Evaluates whether `currentRunId` may hold the session lease given the running siblings and persisted lease state.
+   * Rejects fenced runs, rejects stale runs when a live sibling or another lease holder exists, preserves an active
+   * live lease holder against earlier-started predecessors whose heartbeat resumed, and advances the epoch on takeover.
+   */
+  public static EvaluateLease(
+    currentRunId: string,
+    siblings: readonly SiblingRow[],
+    dbNow: Date,
+    existingLease: PersistedSessionLease | null,
+  ): LeaseDecision {
+    const fencedSet = new UUIDSet(existingLease?.FencedRunIDs ?? []);
+    if (existingLease !== null && fencedSet.Has(currentRunId)) {
+      return { Granted: false, HolderRunID: existingLease.HolderRunID };
+    }
+
+    const me = siblings.find((r) => UUIDsEqual(r.ID, currentRunId));
+    const meIsLive = me !== undefined && AgentSessionLease.IsLive(me, dbNow);
+    const otherSiblings = siblings.filter((r) => !UUIDsEqual(r.ID, currentRunId));
+    const liveSiblings = otherSiblings
+      .filter((r) => !fencedSet.Has(r.ID) && AgentSessionLease.IsLive(r, dbNow))
+      .sort(AgentSessionLease.compareByStartAndId);
+    const staleSiblings = otherSiblings.filter((r) => !AgentSessionLease.IsLive(r, dbNow));
+
+    if (existingLease !== null && !UUIDsEqual(existingLease.HolderRunID, currentRunId)) {
+      const liveHolder = liveSiblings.find((r) => UUIDsEqual(r.ID, existingLease.HolderRunID));
+      if (liveHolder !== undefined) {
+        return { Granted: false, HolderRunID: liveHolder.ID };
+      }
+      if (!meIsLive) {
+        return { Granted: false, HolderRunID: liveSiblings[0]?.ID ?? existingLease.HolderRunID };
+      }
+    }
+
+    if (!meIsLive && liveSiblings.length > 0) {
+      return { Granted: false, HolderRunID: liveSiblings[0].ID };
+    }
+
+    const holdsLiveLease = existingLease !== null && UUIDsEqual(existingLease.HolderRunID, currentRunId) && meIsLive;
+    if (!holdsLiveLease) {
+      const myStart = me ? new Date(me.StartedAt).getTime() : Number.POSITIVE_INFINITY;
+      const earlier = liveSiblings.filter((r) => {
+        const start = new Date(r.StartedAt).getTime();
+        return start < myStart || (start === myStart && r.ID.toUpperCase() < currentRunId.toUpperCase());
+      });
+      if (earlier.length > 0) {
+        return { Granted: false, HolderRunID: earlier[0].ID };
+      }
+    }
+
+    const fenced = [...(existingLease?.FencedRunIDs ?? [])];
+    const fence = (id: string): void => {
+      if (!UUIDsEqual(id, currentRunId) && !fencedSet.Has(id)) {
+        fencedSet.Add(id);
+        fenced.push(id);
+      }
+    };
+    if (existingLease !== null && !UUIDsEqual(existingLease.HolderRunID, currentRunId)) {
+      fence(existingLease.HolderRunID);
+    }
+    for (const stale of staleSiblings) {
+      fence(stale.ID);
+    }
+
+    const holderChanged = existingLease === null || !UUIDsEqual(existingLease.HolderRunID, currentRunId);
+    const fencedChanged = fenced.length !== (existingLease?.FencedRunIDs.length ?? 0);
+    const nextLease: PersistedSessionLease = {
+      Epoch: holderChanged ? (existingLease?.Epoch ?? 0) + 1 : existingLease.Epoch,
+      HolderRunID: currentRunId,
+      FencedRunIDs: fenced,
+    };
+    return { Granted: true, NextLease: nextLease, Changed: holderChanged || fencedChanged };
+  }
+
+  /**
+   * Runs `work` under the session lock, unless another live run or newer lease epoch holds the session.
    * `work` receives the database clock read under the lock.
    *
    * @throws AgentSessionLockTimeoutError when the lock is not acquired within the lock wait
@@ -79,8 +167,16 @@ export class AgentSessionLease {
   public static async WithSessionLock<T>(sessionRunId: string, work: (dbNow: Date) => Promise<T>, ctx: RegistryContext, options: SessionLockOptions): Promise<T | SessionBusy> {
     return ProviderTransactions.Run(ctx, `the turn lock of agent session ${sessionRunId}`, async () => {
       const dbNow = await AgentSessionLease.lock(sessionRunId, ctx, options.Clock ?? SYSTEM_CLOCK);
-      const holder = await AgentSessionLease.liveHolder(options, dbNow, ctx);
-      if (holder !== null) return { kind: 'session-busy', liveRunId: holder } as const;
+      const sessionRun = await AgentSessionLease.loadSessionRun(sessionRunId, ctx);
+      const existingLease = sessionRun ? AgentSessionLease.parseLease(sessionRun.Data) : null;
+      const siblings = await AgentSessionLease.runningSiblings(options, ctx);
+      const decision = AgentSessionLease.EvaluateLease(options.CurrentRunID, siblings, dbNow, existingLease);
+      if (decision.Granted === false) {
+        return { kind: 'session-busy', liveRunId: decision.HolderRunID } as const;
+      }
+      if (sessionRun && decision.Changed) {
+        await AgentSessionLease.persistLease(sessionRun, decision.NextLease);
+      }
       return work(dbNow);
     });
   }
@@ -94,19 +190,54 @@ export class AgentSessionLease {
     return new Date(dbNow);
   }
 
-  /** The live sibling that started before the current run (the session's holder), or null. */
-  private static async liveHolder(options: SessionLockOptions, dbNow: Date, ctx: RegistryContext): Promise<string | null> {
-    const current = await AgentSessionLease.runningSiblings(options, ctx);
-    const me = current.find((r) => UUIDsEqual(r.ID, options.CurrentRunID));
-    const myStart = me ? new Date(me.StartedAt).getTime() : Number.POSITIVE_INFINITY;
-    const earlier = current
-      .filter((r) => !UUIDsEqual(r.ID, options.CurrentRunID) && AgentSessionLease.IsLive(r, dbNow))
-      .filter((r) => {
-        const start = new Date(r.StartedAt).getTime();
-        return start < myStart || (start === myStart && r.ID.toUpperCase() < options.CurrentRunID.toUpperCase());
-      })
-      .sort((a, b) => new Date(a.StartedAt).getTime() - new Date(b.StartedAt).getTime());
-    return earlier[0]?.ID ?? null;
+  private static compareByStartAndId(a: SiblingRow, b: SiblingRow): number {
+    const diff = new Date(a.StartedAt).getTime() - new Date(b.StartedAt).getTime();
+    if (diff !== 0) return diff;
+    return a.ID.toUpperCase().localeCompare(b.ID.toUpperCase());
+  }
+
+  /** Loads the session run entity when the provider supports `GetEntityObject`. */
+  private static async loadSessionRun(sessionRunId: string, ctx: RegistryContext): Promise<MJAIAgentRunEntity | null> {
+    if (typeof ctx.Provider.GetEntityObject !== 'function') return null;
+    const entity = await ctx.Provider.GetEntityObject<MJAIAgentRunEntity>('MJ: AI Agent Runs', ctx.ContextUser);
+    const loaded = await entity.Load(sessionRunId);
+    return loaded ? entity : null;
+  }
+
+  /** Parses the persisted session lease from `AIAgentRun.Data` JSON, or null when absent or invalid. */
+  private static parseLease(data: string | null): PersistedSessionLease | null {
+    const root = AgentSessionLease.parseDataObject(data);
+    const raw = root[AgentSessionLease.LEASE_DATA_KEY];
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+    const record = raw as Record<string, unknown>;
+    if (typeof record['Epoch'] !== 'number' || !Number.isInteger(record['Epoch']) || record['Epoch'] < 1) return null;
+    if (typeof record['HolderRunID'] !== 'string' || record['HolderRunID'].length === 0) return null;
+    const fenced = Array.isArray(record['FencedRunIDs'])
+      ? record['FencedRunIDs'].filter((x): x is string => typeof x === 'string' && x.length > 0)
+      : [];
+    return { Epoch: record['Epoch'], HolderRunID: record['HolderRunID'], FencedRunIDs: fenced };
+  }
+
+  /** Merges `lease` into `sessionRun.Data` under {@link LEASE_DATA_KEY} and saves it inside the active transaction. */
+  private static async persistLease(sessionRun: MJAIAgentRunEntity, lease: PersistedSessionLease): Promise<void> {
+    const root = AgentSessionLease.parseDataObject(sessionRun.Data);
+    root[AgentSessionLease.LEASE_DATA_KEY] = lease;
+    sessionRun.Data = JSON.stringify(root);
+    if (!(await sessionRun.Save())) {
+      throw new Error(`Predictive Studio: persisting the session lease failed: ${sessionRun.LatestResult?.CompleteMessage || 'unknown error'}`);
+    }
+  }
+
+  private static parseDataObject(data: string | null): Record<string, unknown> {
+    if (!data || data.trim().length === 0) return {};
+    try {
+      const parsed: unknown = JSON.parse(data);
+      return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+        ? { ...(parsed as Record<string, unknown>) }
+        : {};
+    } catch {
+      return {};
+    }
   }
 
   /**

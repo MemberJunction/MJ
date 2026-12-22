@@ -133,6 +133,16 @@ export class PublishLocks {
   }
 
   /**
+   * Runs one savepoint-guarded lock-acquisition attempt without retrying. Inside an ambient transaction, a failed
+   * attempt rolls back its savepoint so the outer transaction remains usable.
+   *
+   * @throws whatever `RunQuery` throws (a connection error is not a lock conflict)
+   */
+  public static async TryAcquireOnce(queryName: string, parameters: Readonly<Record<string, string>>, ctx: RegistryContext): Promise<RunQueryResult> {
+    return PublishLocks.runLockAttempt(queryName, parameters, ctx);
+  }
+
+  /**
    * Runs a lock Query until it succeeds or {@link LOCK_WAIT_MS} has passed since the first attempt, sleeping
    * {@link FIRST_BACKOFF_MS} doubling to {@link MAX_BACKOFF_MS} between attempts (never past the deadline). Every failed
    * result is a lock not yet acquired (see the module comment for why the error number cannot be read).

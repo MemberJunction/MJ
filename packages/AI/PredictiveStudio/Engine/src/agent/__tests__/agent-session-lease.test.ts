@@ -111,6 +111,93 @@ describe('attack 22: two live runs of one session', () => {
     expect(queries[0]).toMatchObject({ QueryName: AgentSessionLease.LOCK_QUERY, Parameters: { SessionRunID: SESSION } });
     expect(seen).toEqual(DB_NOW);
   });
+
+  it('rejects a stale zombie run that started earlier when a newer live sibling holds the session', async () => {
+    runs = [
+      { ID: DASHBOARD_RUN, Status: 'Running', StartedAt: minutesBefore(40), LastHeartbeatAt: minutesBefore(12), LastRunID: SESSION },
+      { ID: CHAT_RUN, Status: 'Running', StartedAt: minutesBefore(1), LastHeartbeatAt: minutesBefore(0), LastRunID: SESSION },
+    ];
+    const work = vi.fn(async () => 'zombie-mutated');
+    expect(await AgentSessionLease.WithSessionLock(SESSION, work, ctx, options(DASHBOARD_RUN))).toEqual({
+      kind: 'session-busy',
+      liveRunId: CHAT_RUN,
+    });
+    expect(work).not.toHaveBeenCalled();
+  });
+
+  it('fences a superseded run on takeover so a resumed heartbeat cannot reclaim the session or evict the successor', async () => {
+    let currentDbNow = DB_NOW;
+    let sessionRunData: string | null = JSON.stringify({ existingKey: 'preserve-me' });
+    const THIRD_RUN = 'R3000000-0000-4000-8000-000000000003';
+
+    const persistentProvider = {
+      SupportsEntityTransactions: true,
+      BeginEntityTransaction: vi.fn(async () => ({ Commit: vi.fn(async () => undefined), Rollback: vi.fn(async () => undefined) })),
+      RunQuery: vi.fn(async () => ({ Success: true, Results: [{ ID: SESSION, DbNow: currentDbNow.toISOString() }] })),
+      GetEntityObject: vi.fn(async () => {
+        let loaded = false;
+        let data = sessionRunData;
+        return {
+          Load: async (id: string) => {
+            if (id !== SESSION) return false;
+            loaded = true;
+            data = sessionRunData;
+            return true;
+          },
+          get Data() { return data; },
+          set Data(v: string | null) { data = v; },
+          Save: async () => {
+            if (!loaded) return false;
+            sessionRunData = data;
+            return true;
+          },
+          LatestResult: { CompleteMessage: '' },
+        };
+      }),
+    } as unknown as IMetadataProvider;
+    const persistentCtx: RegistryContext = { ContextUser: { ID: 'U1' } as unknown as UserInfo, Provider: persistentProvider };
+
+    // t=0: Run A starts and acquires the session.
+    runs = [
+      { ID: DASHBOARD_RUN, Status: 'Running', StartedAt: DB_NOW, LastHeartbeatAt: DB_NOW, LastRunID: SESSION },
+    ];
+    expect(await AgentSessionLease.WithSessionLock(SESSION, async () => 'a-acquired', persistentCtx, options(DASHBOARD_RUN))).toBe('a-acquired');
+
+    // t=+12m: Run A goes stale; Run B starts and takes over the session.
+    currentDbNow = new Date(DB_NOW.getTime() + 12 * 60_000);
+    runs = [
+      { ID: DASHBOARD_RUN, Status: 'Running', StartedAt: DB_NOW, LastHeartbeatAt: DB_NOW, LastRunID: SESSION },
+      { ID: CHAT_RUN, Status: 'Running', StartedAt: currentDbNow, LastHeartbeatAt: currentDbNow, LastRunID: SESSION },
+    ];
+    expect(await AgentSessionLease.WithSessionLock(SESSION, async () => 'b-took-over', persistentCtx, options(CHAT_RUN))).toBe('b-took-over');
+    expect(JSON.parse(sessionRunData ?? '{}')).toMatchObject({ existingKey: 'preserve-me' });
+
+    // t=+13m: Run A's heartbeat resumes (now IsLive(A) === true with earlier StartedAt).
+    currentDbNow = new Date(DB_NOW.getTime() + 13 * 60_000);
+    runs = [
+      { ID: DASHBOARD_RUN, Status: 'Running', StartedAt: DB_NOW, LastHeartbeatAt: currentDbNow, LastRunID: SESSION },
+      { ID: CHAT_RUN, Status: 'Running', StartedAt: new Date(DB_NOW.getTime() + 12 * 60_000), LastHeartbeatAt: currentDbNow, LastRunID: SESSION },
+    ];
+    // Run A must NOT reclaim the session, and Run B must NOT be evicted.
+    expect(await AgentSessionLease.WithSessionLock(SESSION, async () => 'a-stole', persistentCtx, options(DASHBOARD_RUN))).toEqual({
+      kind: 'session-busy',
+      liveRunId: CHAT_RUN,
+    });
+    expect(await AgentSessionLease.WithSessionLock(SESSION, async () => 'b-continues', persistentCtx, options(CHAT_RUN))).toBe('b-continues');
+
+    // t=+14m: Run B completes; Run A still cannot re-enter, while a fresh Run C can acquire.
+    currentDbNow = new Date(DB_NOW.getTime() + 14 * 60_000);
+    runs = [
+      { ID: DASHBOARD_RUN, Status: 'Running', StartedAt: DB_NOW, LastHeartbeatAt: currentDbNow, LastRunID: SESSION },
+      { ID: CHAT_RUN, Status: 'Completed', StartedAt: new Date(DB_NOW.getTime() + 12 * 60_000), LastHeartbeatAt: new Date(DB_NOW.getTime() + 13 * 60_000), LastRunID: SESSION },
+      { ID: THIRD_RUN, Status: 'Running', StartedAt: currentDbNow, LastHeartbeatAt: currentDbNow, LastRunID: SESSION },
+    ];
+    expect(await AgentSessionLease.WithSessionLock(SESSION, async () => 'a-reentered', persistentCtx, options(DASHBOARD_RUN))).toEqual({
+      kind: 'session-busy',
+      liveRunId: CHAT_RUN,
+    });
+    expect(await AgentSessionLease.WithSessionLock(SESSION, async () => 'c-acquired', persistentCtx, options(THIRD_RUN))).toBe('c-acquired');
+  });
 });
 
 describe('PR 6: a chat turn has no LastRunID — the agent\'s running runs in the conversation are siblings (F-002)', () => {
