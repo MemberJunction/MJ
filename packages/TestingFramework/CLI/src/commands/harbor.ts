@@ -186,6 +186,9 @@ function parseExportInput(raw: string, networkPolicyOverride?: HarborNetworkPoli
     if (!config || typeof config !== 'object' || !config.harbor?.taskId) {
         throw new Error('Export input JSON requires "Configuration.harbor.taskId".');
     }
+    const inputDef = parseInputDefinitionRecord(data.InputDefinition);
+    const instructionMarkdown = extractInstructionMarkdown(data, inputDef);
+    const networkPolicy = networkPolicyOverride ?? extractNetworkPolicy(inputDef);
     const tags = Array.isArray(data.Tags)
         ? data.Tags.filter((tag): tag is string => typeof tag === 'string')
         : typeof data.Tags === 'string'
@@ -196,15 +199,57 @@ function parseExportInput(raw: string, networkPolicyOverride?: HarborNetworkPoli
         Configuration: config,
         Name: name,
         Description: typeof data.Description === 'string' ? data.Description : undefined,
-        InstructionMarkdown: typeof data.InstructionMarkdown === 'string' ? data.InstructionMarkdown : undefined,
+        InstructionMarkdown: instructionMarkdown,
         Version: typeof data.Version === 'string' ? data.Version : undefined,
         Difficulty: typeof data.Difficulty === 'string' ? data.Difficulty : undefined,
         Category: typeof data.Category === 'string' ? data.Category : undefined,
         Tags: tags,
         VerifierScript: typeof data.VerifierScript === 'string' ? data.VerifierScript : undefined,
-        NetworkPolicy: networkPolicyOverride,
+        NetworkPolicy: networkPolicy,
         MaxExecutionTimeMS: typeof data.MaxExecutionTimeMS === 'number' ? data.MaxExecutionTimeMS : null,
     };
+}
+
+function parseInputDefinitionRecord(raw: unknown): Record<string, unknown> | null {
+    if (typeof raw === 'string') {
+        try {
+            const parsed = JSON.parse(raw) as unknown;
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+                ? parsed as Record<string, unknown>
+                : null;
+        } catch {
+            return null;
+        }
+    }
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        return raw as Record<string, unknown>;
+    }
+    return null;
+}
+
+function extractInstructionMarkdown(
+    data: Record<string, unknown>,
+    inputDef: Record<string, unknown> | null,
+): string | undefined {
+    if (typeof data.InstructionMarkdown === 'string' && data.InstructionMarkdown.trim().length > 0) {
+        return data.InstructionMarkdown;
+    }
+    if (inputDef && typeof inputDef.instructionMarkdown === 'string' && inputDef.instructionMarkdown.trim().length > 0) {
+        return inputDef.instructionMarkdown;
+    }
+    return undefined;
+}
+
+function extractNetworkPolicy(inputDef: Record<string, unknown> | null): HarborNetworkPolicy | undefined {
+    const sandbox = inputDef?.sandboxPolicy;
+    if (!sandbox || typeof sandbox !== 'object' || Array.isArray(sandbox)) {
+        return undefined;
+    }
+    const candidate = (sandbox as Record<string, unknown>).NetworkPolicy;
+    if (candidate === 'none' || candidate === 'restricted' || candidate === 'allow') {
+        return candidate;
+    }
+    return undefined;
 }
 
 function parseStringTags(tagsJson: string): string[] | undefined {

@@ -72,4 +72,35 @@ describe('toml-parser', () => {
             tags: ['a', 'b'],
         });
     });
+
+    it('round-trips backslash sequences without corrupting literal \\n, \\t, \\r, or \\" (F6)', () => {
+        const cases = [
+            'C:\\new\\test\\raw',
+            'trailing\\',
+            'double\\\\slash',
+            'quote\\"and\\\\"end',
+            'literal\\n\\t\\r\\b\\f',
+            'actual\nline\ttab\rcr',
+        ];
+        for (const title of cases) {
+            const serialized = SerializeTomlSafe({ task: { id: 'bs-test', title } });
+            const parsed = ParseTomlSafe(serialized, limits);
+            expect(parsed.Ok, `failed for ${JSON.stringify(title)}: ${parsed.Error}`).toBe(true);
+            expect((parsed.Data?.task as { title: string }).title).toBe(title);
+        }
+
+        // Inline comment after escaped trailing backslash
+        const withComment = ParseTomlSafe('[task]\nid = "c1"\ntitle = "foo\\\\" # trailing comment\n', limits);
+        expect(withComment.Ok).toBe(true);
+        expect((withComment.Data?.task as { title: string }).title).toBe('foo\\');
+
+        // Unicode escapes
+        const uni = ParseTomlSafe('[task]\nid = "u1"\ntitle = "\\u0041\\U0001F600"\n', limits);
+        expect(uni.Ok).toBe(true);
+        expect((uni.Data?.task as { title: string }).title).toBe('A😀');
+
+        // Reject invalid escape sequences and adjacent quoted strings
+        expect(ParseTomlSafe('[task]\nid = "bad"\ntitle = "\\q"\n', limits).Ok).toBe(false);
+        expect(ParseTomlSafe('[task]\nid = "bad"\ntitle = "a" "b"\n', limits).Ok).toBe(false);
+    });
 });

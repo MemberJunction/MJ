@@ -70,7 +70,8 @@ describe('HarborCommand', () => {
                 '',
             ].join('\n'),
         );
-        fs.writeFileSync(path.join(srcDir, 'instruction.md'), '# CLI Task\nVerify output.\n');
+        const originalInstruction = '# CLI Task\nVerify exact multi-line output.\n\n- Check line 2\n';
+        fs.writeFileSync(path.join(srcDir, 'instruction.md'), originalInstruction);
 
         const mappingOut = path.join(work, 'mapping.json');
         const imported = cmd.Import(srcDir, { OutputPath: mappingOut, IncludePreviews: true });
@@ -83,8 +84,9 @@ describe('HarborCommand', () => {
         expect(formatted).toContain('cli-roundtrip-01');
 
         const exportDir = path.join(work, 'exported');
-        const exported = cmd.Export(mappingOut, exportDir, { NetworkPolicy: 'none' });
+        const exported = cmd.Export(mappingOut, exportDir);
         expect(exported.Manifest.Task.Id).toBe('cli-roundtrip-01');
+        expect(fs.readFileSync(path.join(exportDir, 'instruction.md'), 'utf8')).toBe(originalInstruction);
 
         const revalidated = cmd.Validate(exportDir, {
             RequirePinnedImage: true,

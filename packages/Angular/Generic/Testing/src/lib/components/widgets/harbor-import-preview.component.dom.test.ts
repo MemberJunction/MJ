@@ -8,6 +8,10 @@ import {
     text,
 } from '@memberjunction/ng-test-utils';
 import {
+    AdaptHarborImportResultToPreview,
+    type HarborImportResultPayload,
+} from './harbor-import-preview.adapter';
+import {
     HarborImportPreviewComponent,
     type HarborImportPreviewData,
 } from './harbor-import-preview.component';
@@ -172,5 +176,58 @@ describe('HarborImportPreviewComponent (DOM)', () => {
             inputs: { Preview: buildValidPreview() },
         });
         await ExpectNoAxeViolations(fixture);
+    });
+
+    it('adapts serialized mj harbor import --json payloads into preview view models (F9)', () => {
+        expect(AdaptHarborImportResultToPreview(null)).toBeNull();
+
+        const payload: HarborImportResultPayload = {
+            SourceFormat: 'tar.gz',
+            Validation: {
+                IsValid: true,
+                TaskDigestSha256: `sha256:${'c'.repeat(64)}`,
+                Manifest: {
+                    Task: { Id: 'adapted-task', Title: 'Adapted Preview', TimeoutSec: 90 },
+                    Sandbox: { Image: 'ubuntu:latest', NetworkPolicy: 'none' },
+                },
+                HasPinnedImage: false,
+                TotalBytes: 120,
+                FileCount: 2,
+                Issues: [{ Severity: 'warning', Code: 'IMAGE_NOT_DIGEST_PINNED', Message: 'Unpinned image.' }],
+                Files: [
+                    { Path: 'task.toml', Role: 'manifest', ByteSize: 80, Sha256: `sha256:${'1'.repeat(64)}`, TextPreview: '[task]' },
+                    { Path: 'instruction.md', Role: 'instruction', ByteSize: 40, Sha256: `sha256:${'2'.repeat(64)}`, TextPreview: '# Hi' },
+                ],
+                Reward: null,
+            },
+            Mapping: {
+                Name: 'Harbor: Adapted Preview',
+                Description: 'Adapted Preview (Harbor task adapted-task)',
+                MaxExecutionTimeMS: 90_000,
+                Tags: '["Harbor","Eval"]',
+                Configuration: {
+                    schemaVersion: 1,
+                    harbor: {
+                        taskId: 'adapted-task',
+                        taskDigestSha256: `sha256:${'c'.repeat(64)}`,
+                        timeoutSec: 90,
+                    },
+                },
+            },
+        };
+
+        const adapted = AdaptHarborImportResultToPreview(payload);
+        expect(adapted).not.toBeNull();
+        expect(adapted?.ImageDigest).toBe('ubuntu:latest');
+        expect(adapted?.HasPinnedImage).toBe(false);
+        expect(adapted?.TargetMapping?.ImageDigest).toBeUndefined();
+        expect(adapted?.TargetMapping?.Tags).toEqual(['Harbor', 'Eval']);
+
+        const fixture = renderComponentFixture(HarborImportPreviewComponent, {
+            imports: [HarborImportPreviewComponent],
+            inputs: { Preview: adapted },
+        });
+        expect(text(fixture, '.hip-title')).toContain('Adapted Preview');
+        expect(text(fixture, '.hip-image-row')).toContain('Unpinned');
     });
 });

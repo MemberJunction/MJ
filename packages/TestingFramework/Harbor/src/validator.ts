@@ -26,6 +26,12 @@ const SAFE_TASK_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
  * checks path traversal, duplicate names, file/size caps, `task.toml` schema,
  * `instruction.md` presence, pinned image digest, network isolation policy,
  * optional `reward.json`/`reward.txt`, and computes deterministic `taskDigestSha256`.
+ *
+ * Schema contract: accepts the MJ Contract C/S-1 manifest (`[task]`, `[sandbox]`,
+ * `[verifier]`) and also maps common upstream Harbor `task.toml` sections
+ * (`[metadata]`, `[agent].timeout_sec`, `[environment].docker_image`,
+ * `[environment].network_mode`, `[environment].memory_mb`, `[environment].cpus`)
+ * when Contract C `[sandbox]` / `[task]` fields are omitted.
  */
 export function ValidateHarborBundleFiles(
     files: HarborBundleFile[],
@@ -118,20 +124,25 @@ function extractManifest(
         return null;
     }
 
-    const task = extractTaskSection(rawTask, limits, issues);
+    const rawMetadata = getTable(doc, 'metadata');
+    const rawAgent = getTable(doc, 'agent');
+    const task = extractTaskSection(doc, rawTask, rawMetadata, rawAgent, limits, issues);
     if (!task) {
         return null;
     }
 
-    const sandbox = extractSandboxSection(getTable(doc, 'sandbox'), issues, options);
+    const sandbox = extractSandboxSection(getTable(doc, 'sandbox'), getTable(doc, 'environment'), issues, options);
     const verifier = extractVerifierSection(getTable(doc, 'verifier'), limits, issues);
-    const metadata = extractMetadataSection(getTable(doc, 'metadata'));
+    const metadata = extractMetadataSection(rawMetadata);
 
     return { Task: task, Sandbox: sandbox, Verifier: verifier, Metadata: metadata };
 }
 
 function extractTaskSection(
+    doc: TomlTable,
     raw: TomlTable,
+    rawMetadata: TomlTable | undefined,
+    rawAgent: TomlTable | undefined,
     limits: HarborSecurityLimits,
     issues: HarborValidationIssue[],
 ): HarborTaskSection | null {
@@ -146,32 +157,33 @@ function extractTaskSection(
         return null;
     }
 
-    const timeoutSec = getNumber(raw, 'timeout_sec');
+    const timeoutSec = getNumber(raw, 'timeout_sec') ?? getNumber(rawAgent, 'timeout_sec');
     if (timeoutSec !== undefined) {
         validateTimeout(timeoutSec, 'timeout_sec', limits, issues);
     }
 
     return {
         Id: id,
-        Title: getString(raw, 'title'),
-        Version: getString(raw, 'version'),
-        Difficulty: getString(raw, 'difficulty'),
-        Category: getString(raw, 'category'),
+        Title: getString(raw, 'title') ?? getString(rawMetadata, 'title'),
+        Version: getString(raw, 'version') ?? getString(doc, 'version') ?? getString(doc, 'schema_version'),
+        Difficulty: getString(raw, 'difficulty') ?? getString(rawMetadata, 'difficulty'),
+        Category: getString(raw, 'category') ?? getString(rawMetadata, 'category'),
         TimeoutSec: timeoutSec,
-        Tags: getStringArray(raw, 'tags'),
+        Tags: getStringArray(raw, 'tags') ?? getStringArray(rawMetadata, 'tags'),
     };
 }
 
 function extractSandboxSection(
     raw: TomlTable | undefined,
+    rawEnvironment: TomlTable | undefined,
     issues: HarborValidationIssue[],
     options?: HarborImportOptions,
 ): HarborSandboxSection | undefined {
-    if (!raw) {
+    if (!raw && !rawEnvironment) {
         return undefined;
     }
 
-    const image = getString(raw, 'image');
+    const image = getString(raw, 'image') ?? getString(rawEnvironment, 'docker_image');
     if (image && !PINNED_IMAGE_DIGEST_REGEX.test(image)) {
         issues.push({
             Severity: options?.RequirePinnedImage ? 'error' : 'warning',
@@ -181,29 +193,7 @@ function extractSandboxSection(
         });
     }
 
-    const rawPolicy = getString(raw, 'network_policy');
-    let networkPolicy: HarborNetworkPolicy | undefined;
-    if (rawPolicy !== undefined) {
-        if (rawPolicy === 'none' || rawPolicy === 'restricted' || rawPolicy === 'allow') {
-            networkPolicy = rawPolicy;
-            if (rawPolicy !== 'none') {
-                issues.push({
-                    Severity: options?.RequireAirGappedNetwork ? 'error' : 'warning',
-                    Code: 'NETWORK_NOT_AIR_GAPPED',
-                    Message: `Sandbox network_policy is "${rawPolicy}"; Contract C recommends "none".`,
-                    Path: 'task.toml',
-                });
-            }
-        } else {
-            issues.push({
-                Severity: 'error',
-                Code: 'INVALID_NETWORK_POLICY',
-                Message: `Invalid sandbox network_policy "${rawPolicy}". Expected "none", "restricted", or "allow".`,
-                Path: 'task.toml',
-            });
-        }
-    }
-
+    const networkPolicy = resolveNetworkPolicy(raw, rawEnvironment, issues, options);
     const allowLocalFallback = getBoolean(raw, 'allow_local_fallback');
     if (allowLocalFallback === true) {
         issues.push({
@@ -220,9 +210,64 @@ function extractSandboxSection(
         NetworkPolicy: networkPolicy,
         SeparateVerifier: getBoolean(raw, 'separate_verifier'),
         AllowLocalFallback: allowLocalFallback,
-        MemoryMb: getNumber(raw, 'memory_mb'),
-        CpuCount: getNumber(raw, 'cpu_count'),
+        MemoryMb: getNumber(raw, 'memory_mb') ?? getNumber(rawEnvironment, 'memory_mb'),
+        CpuCount: getNumber(raw, 'cpu_count') ?? getNumber(rawEnvironment, 'cpus'),
     };
+}
+
+function resolveNetworkPolicy(
+    rawSandbox: TomlTable | undefined,
+    rawEnvironment: TomlTable | undefined,
+    issues: HarborValidationIssue[],
+    options?: HarborImportOptions,
+): HarborNetworkPolicy | undefined {
+    const rawPolicy = getString(rawSandbox, 'network_policy');
+    if (rawPolicy !== undefined) {
+        return validateNetworkPolicyValue(rawPolicy, issues, options);
+    }
+    const rawMode = getString(rawEnvironment, 'network_mode');
+    if (rawMode === undefined) {
+        return undefined;
+    }
+    if (rawMode === 'none') return 'none';
+    if (rawMode === 'allowlist') {
+        return validateNetworkPolicyValue('restricted', issues, options);
+    }
+    if (rawMode === 'public') {
+        return validateNetworkPolicyValue('allow', issues, options);
+    }
+    issues.push({
+        Severity: 'error',
+        Code: 'INVALID_NETWORK_POLICY',
+        Message: `Invalid environment network_mode "${rawMode}". Expected "none", "allowlist", or "public".`,
+        Path: 'task.toml',
+    });
+    return undefined;
+}
+
+function validateNetworkPolicyValue(
+    rawPolicy: string,
+    issues: HarborValidationIssue[],
+    options?: HarborImportOptions,
+): HarborNetworkPolicy | undefined {
+    if (rawPolicy === 'none' || rawPolicy === 'restricted' || rawPolicy === 'allow') {
+        if (rawPolicy !== 'none') {
+            issues.push({
+                Severity: options?.RequireAirGappedNetwork ? 'error' : 'warning',
+                Code: 'NETWORK_NOT_AIR_GAPPED',
+                Message: `Sandbox network_policy is "${rawPolicy}"; Contract C recommends "none".`,
+                Path: 'task.toml',
+            });
+        }
+        return rawPolicy;
+    }
+    issues.push({
+        Severity: 'error',
+        Code: 'INVALID_NETWORK_POLICY',
+        Message: `Invalid sandbox network_policy "${rawPolicy}". Expected "none", "restricted", or "allow".`,
+        Path: 'task.toml',
+    });
+    return undefined;
 }
 
 function extractVerifierSection(
@@ -368,22 +413,26 @@ function getTable(table: TomlTable, key: string): TomlTable | undefined {
     return typeof val === 'object' && val !== null && !Array.isArray(val) ? val : undefined;
 }
 
-function getString(table: TomlTable, key: string): string | undefined {
+function getString(table: TomlTable | undefined, key: string): string | undefined {
+    if (!table) return undefined;
     const val = table[key] as TomlValue | undefined;
     return typeof val === 'string' ? val : undefined;
 }
 
-function getNumber(table: TomlTable, key: string): number | undefined {
+function getNumber(table: TomlTable | undefined, key: string): number | undefined {
+    if (!table) return undefined;
     const val = table[key] as TomlValue | undefined;
     return typeof val === 'number' && Number.isFinite(val) ? val : undefined;
 }
 
-function getBoolean(table: TomlTable, key: string): boolean | undefined {
+function getBoolean(table: TomlTable | undefined, key: string): boolean | undefined {
+    if (!table) return undefined;
     const val = table[key] as TomlValue | undefined;
     return typeof val === 'boolean' ? val : undefined;
 }
 
-function getStringArray(table: TomlTable, key: string): string[] | undefined {
+function getStringArray(table: TomlTable | undefined, key: string): string[] | undefined {
+    if (!table) return undefined;
     const val = table[key] as TomlValue | undefined;
     if (!Array.isArray(val)) return undefined;
     return val.filter((item): item is string => typeof item === 'string');

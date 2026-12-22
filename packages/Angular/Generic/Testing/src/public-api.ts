@@ -23,6 +23,7 @@ export * from './lib/components/widgets/review-status-indicator.component';
 export * from './lib/components/widgets/execution-context.component';
 export * from './lib/components/testing-rubric-result.component';
 export * from './lib/components/widgets/harbor-import-preview.component';
+export * from './lib/components/widgets/harbor-import-preview.adapter';
 
 // Services
 export * from './lib/services/testing-dialog.service';

@@ -90,12 +90,15 @@ export function BuildMJTestMapping(
     validation: HarborValidationReport,
 ): HarborToMJTestMapping {
     const timeoutSec = manifest.Task.TimeoutSec;
+    const pinnedImageDigest = validation.HasPinnedImage && manifest.Sandbox?.Image
+        ? manifest.Sandbox.Image
+        : undefined;
     const configuration: MJTestEntity_ITestConfiguration = {
         schemaVersion: HARBOR_SCHEMA_VERSION,
         harbor: {
             taskId: manifest.Task.Id,
             taskDigestSha256,
-            ...(manifest.Sandbox?.Image ? { imageDigest: manifest.Sandbox.Image } : {}),
+            ...(pinnedImageDigest ? { imageDigest: pinnedImageDigest } : {}),
             ...(timeoutSec !== undefined ? { timeoutSec } : {}),
         },
     };

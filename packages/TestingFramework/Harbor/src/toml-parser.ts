@@ -156,7 +156,11 @@ function parseMultilineBasicString(
     const afterOpen = rawStart.slice(3);
     const sameLineClose = afterOpen.indexOf('"""');
     if (sameLineClose >= 0) {
-        table[key] = unescapeBasicString(afterOpen.slice(0, sameLineClose));
+        const unescaped = unescapeBasicString(afterOpen.slice(0, sameLineClose), lineNumber);
+        if (!unescaped.Ok || unescaped.Value === undefined) {
+            return { Ok: false, NextIndex: startIndex, Error: unescaped.Error };
+        }
+        table[key] = unescaped.Value;
         return { Ok: true, NextIndex: startIndex };
     }
     const chunks: string[] = afterOpen.length > 0 ? [afterOpen] : [];
@@ -165,7 +169,11 @@ function parseMultilineBasicString(
         const closePos = line.indexOf('"""');
         if (closePos >= 0) {
             chunks.push(line.slice(0, closePos));
-            table[key] = unescapeBasicString(chunks.join('\n'));
+            const unescaped = unescapeBasicString(chunks.join('\n'), lineNumber);
+            if (!unescaped.Ok || unescaped.Value === undefined) {
+                return { Ok: false, NextIndex: startIndex, Error: unescaped.Error };
+            }
+            table[key] = unescaped.Value;
             return { Ok: true, NextIndex: next };
         }
         chunks.push(line);
@@ -180,10 +188,14 @@ function parseTomlValue(
     if (raw === 'true') return { Ok: true, Value: true };
     if (raw === 'false') return { Ok: true, Value: false };
     if (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) {
-        return { Ok: true, Value: unescapeBasicString(raw.slice(1, -1)) };
+        return parseBasicStringLiteral(raw.slice(1, -1), lineNumber);
     }
     if (raw.startsWith("'") && raw.endsWith("'") && raw.length >= 2) {
-        return { Ok: true, Value: raw.slice(1, -1) };
+        const inner = raw.slice(1, -1);
+        if (inner.includes("'")) {
+            return { Ok: false, Error: `Unexpected single quote in literal string on line ${lineNumber}.` };
+        }
+        return { Ok: true, Value: inner };
     }
     if (raw.startsWith('[') && raw.endsWith(']')) {
         return parseScalarArray(raw.slice(1, -1), lineNumber);
@@ -203,6 +215,35 @@ function parseTomlValue(
         return { Ok: true, Value: num };
     }
     return { Ok: false, Error: `Invalid TOML value "${raw}" on line ${lineNumber}.` };
+}
+
+function parseBasicStringLiteral(
+    inner: string,
+    lineNumber: number,
+): { Ok: boolean; Value?: string; Error?: string } {
+    if (hasUnescapedQuote(inner)) {
+        return { Ok: false, Error: `Unexpected unescaped quote in basic string on line ${lineNumber}.` };
+    }
+    return unescapeBasicString(inner, lineNumber);
+}
+
+function hasUnescapedQuote(inner: string): boolean {
+    let escaped = false;
+    for (let i = 0; i < inner.length; i++) {
+        const ch = inner[i];
+        if (escaped) {
+            escaped = false;
+            continue;
+        }
+        if (ch === '\\') {
+            escaped = true;
+            continue;
+        }
+        if (ch === '"') {
+            return true;
+        }
+    }
+    return false;
 }
 
 function parseScalarArray(
@@ -294,8 +335,17 @@ function stripTomlComment(line: string): string {
 
 function findEqualsOutsideQuotes(line: string): number {
     let quote: '"' | "'" | null = null;
+    let escaped = false;
     for (let i = 0; i < line.length; i++) {
         const ch = line[i];
+        if (escaped) {
+            escaped = false;
+            continue;
+        }
+        if (ch === '\\' && quote === '"') {
+            escaped = true;
+            continue;
+        }
         if ((ch === '"' || ch === "'") && quote === null) {
             quote = ch;
         } else if (ch === quote) {
@@ -307,19 +357,54 @@ function findEqualsOutsideQuotes(line: string): number {
     return -1;
 }
 
-function unescapeBasicString(value: string): string {
-    return value
-        .replace(/\\n/g, '\n')
-        .replace(/\\r/g, '\r')
-        .replace(/\\t/g, '\t')
-        .replace(/\\"/g, '"')
-        .replace(/\\\\/g, '\\');
+function unescapeBasicString(
+    value: string,
+    lineNumber: number,
+): { Ok: boolean; Value?: string; Error?: string } {
+    let output = '';
+    for (let i = 0; i < value.length; i++) {
+        const ch = value[i];
+        if (ch !== '\\') {
+            output += ch;
+            continue;
+        }
+        if (i + 1 >= value.length) {
+            return { Ok: false, Error: `Unterminated escape sequence in TOML string on line ${lineNumber}.` };
+        }
+        const next = value[i + 1];
+        i += 1;
+        if (next === 'n') output += '\n';
+        else if (next === 'r') output += '\r';
+        else if (next === 't') output += '\t';
+        else if (next === 'b') output += '\b';
+        else if (next === 'f') output += '\f';
+        else if (next === '"') output += '"';
+        else if (next === '\\') output += '\\';
+        else if (next === 'u' || next === 'U') {
+            const hexLen = next === 'u' ? 4 : 8;
+            const hex = value.slice(i + 1, i + 1 + hexLen);
+            if (!new RegExp(`^[0-9A-Fa-f]{${hexLen}}$`).test(hex)) {
+                return { Ok: false, Error: `Invalid unicode escape "\\${next}${hex}" on line ${lineNumber}.` };
+            }
+            const codePoint = parseInt(hex, 16);
+            if (codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff)) {
+                return { Ok: false, Error: `Invalid unicode scalar "\\${next}${hex}" on line ${lineNumber}.` };
+            }
+            output += String.fromCodePoint(codePoint);
+            i += hexLen;
+        } else {
+            return { Ok: false, Error: `Invalid escape sequence "\\${next}" on line ${lineNumber}.` };
+        }
+    }
+    return { Ok: true, Value: output };
 }
 
 function escapeBasicString(value: string): string {
     return value
         .replace(/\\/g, '\\\\')
         .replace(/"/g, '\\"')
+        .replace(/\x08/g, '\\b')
+        .replace(/\f/g, '\\f')
         .replace(/\n/g, '\\n')
         .replace(/\r/g, '\\r')
         .replace(/\t/g, '\\t');

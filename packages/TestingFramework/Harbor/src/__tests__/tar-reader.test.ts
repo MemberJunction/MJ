@@ -81,4 +81,129 @@ describe('tar-reader', () => {
         const bombRes = DecodeTarGzSafely(bombGz, tight);
         expect(bombRes.Issues.some(i => i.Code === 'ARCHIVE_BOMB_RATIO')).toBe(true);
     });
+
+    it('rejects negative and malformed tar size fields without looping or OOM (F1)', () => {
+        const negativeSizes = ['-1', '-1000', '-777', '00001abc', '+000001'];
+        for (const rawSize of negativeSizes) {
+            const header = Buffer.alloc(512, 0);
+            header.write('evil.txt', 0, 8, 'utf8');
+            header.write('0000644\0', 100, 8, 'ascii');
+            header.write('0000000\0', 108, 8, 'ascii');
+            header.write('0000000\0', 116, 8, 'ascii');
+            header.write(`${rawSize}\0`, 124, Math.min(rawSize.length + 1, 12), 'ascii');
+            header.write('00000000000\0', 136, 12, 'ascii');
+            header.write('        ', 148, 8, 'ascii');
+            header.write('0', 156, 1, 'ascii');
+            header.write('ustar\0', 257, 6, 'ascii');
+            header.write('00', 263, 2, 'ascii');
+            let sum = 0;
+            for (let i = 0; i < 512; i++) sum += header[i];
+            header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+            const archive = new Uint8Array(Buffer.concat([header, Buffer.alloc(1024, 0)]));
+            const res = DecodeTarSafely(archive, limits);
+            expect(res.Files).toEqual([]);
+            expect(res.Issues.some(i => i.Code === 'ARCHIVE_INVALID_SIZE')).toBe(true);
+        }
+
+        // Negative GNU base-256 size (0x80 | 0x40 set)
+        const b256Header = Buffer.alloc(512, 0);
+        b256Header.write('neg-b256.txt', 0, 12, 'utf8');
+        b256Header[124] = 0xff;
+        b256Header.fill(0xff, 125, 136);
+        b256Header.write('        ', 148, 8, 'ascii');
+        b256Header.write('0', 156, 1, 'ascii');
+        b256Header.write('ustar\0', 257, 6, 'ascii');
+        b256Header.write('00', 263, 2, 'ascii');
+        let sum = 0;
+        for (let i = 0; i < 512; i++) sum += b256Header[i];
+        b256Header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+        const b256Res = DecodeTarSafely(new Uint8Array(Buffer.concat([b256Header, Buffer.alloc(1024, 0)])), limits);
+        expect(b256Res.Issues.some(i => i.Code === 'ARCHIVE_INVALID_SIZE')).toBe(true);
+    });
+
+    it('rejects negative PAX size headers (F1)', () => {
+        const paxBody = formatPaxRecord('size', '-512');
+        const paxHeader = buildRawTarHeader('PaxHeader/evil', Buffer.from(paxBody, 'utf8'), 'x', 'ustar\0');
+        const fileHeader = buildRawTarHeader('evil.txt', Buffer.alloc(0), '0', 'ustar\0');
+        const archive = new Uint8Array(Buffer.concat([...paxHeader, ...fileHeader, Buffer.alloc(1024, 0)]));
+        const res = DecodeTarSafely(archive, limits);
+        expect(res.Issues.some(i => i.Code === 'ARCHIVE_INVALID_SIZE')).toBe(true);
+    });
+
+    it('accepts common tar tool outputs: ./ prefixes, PAX x/g headers, GNU LongName, and GNU magic (F4)', () => {
+        const paxRec = formatPaxRecord('path', 'tests/verify.sh');
+        const globalRec = formatPaxRecord('comment', 'ignored');
+        const longName = 'instruction.md';
+
+        const blocks: Buffer[] = [
+            ...buildRawTarHeader('./', Buffer.alloc(0), '5', 'ustar\0'),
+            ...buildRawTarHeader('pax_global_header', Buffer.from(globalRec, 'utf8'), 'g', 'ustar\0'),
+            ...buildRawTarHeader('./task.toml', Buffer.from('[task]\nid = "bsd-gnu"\n', 'utf8'), '0', 'ustar  '),
+            ...buildRawTarHeader('././tests/', Buffer.alloc(0), '5', 'ustar\0'),
+            ...buildRawTarHeader('PaxHeader/short', Buffer.from(paxRec, 'utf8'), 'x', 'ustar\0'),
+            ...buildRawTarHeader('truncated', Buffer.from('#!/bin/sh\necho ok\n', 'utf8'), '0', 'ustar\0'),
+            ...buildRawTarHeader('././@LongLink', Buffer.from(`${longName}\0`, 'utf8'), 'L', 'ustar  '),
+            ...buildRawTarHeader('placeholder', Buffer.from('# Instruction\n', 'utf8'), '0', 'ustar  '),
+            Buffer.alloc(1024, 0),
+        ];
+
+        const res = DecodeTarSafely(new Uint8Array(Buffer.concat(blocks)), limits);
+        expect(res.Issues).toEqual([]);
+        expect(res.Files.map(f => f.Path)).toEqual(['instruction.md', 'task.toml', 'tests/verify.sh']);
+    });
+
+    it('still blocks duplicate collisions after stripping leading ./ and rejects ../ traversal (F4)', () => {
+        const dup = createTarArchive([
+            { name: './task.toml', content: 'a' },
+            { name: 'task.toml', content: 'b' },
+        ]);
+        expect(DecodeTarSafely(dup, limits).Issues.some(i => i.Code === 'PATH_DUPLICATE')).toBe(true);
+
+        const trav = createTarArchive([
+            { name: './../escape.txt', content: 'boom' },
+        ]);
+        expect(DecodeTarSafely(trav, limits).Issues.some(i => i.Code === 'PATH_TRAVERSAL')).toBe(true);
+    });
 });
+
+function formatPaxRecord(key: string, value: string): string {
+    const body = ` ${key}=${value}\n`;
+    let len = body.length + String(body.length).length;
+    while (`${len}${body}`.length !== len) {
+        len = `${len}${body}`.length;
+    }
+    return `${len}${body}`;
+}
+
+function buildRawTarHeader(
+    name: string,
+    content: Buffer,
+    typeFlag: string,
+    magic: string,
+): Buffer[] {
+    const header = Buffer.alloc(512, 0);
+    header.write(name, 0, Math.min(name.length, 100), 'utf8');
+    header.write('0000644\0', 100, 8, 'ascii');
+    header.write('0000000\0', 108, 8, 'ascii');
+    header.write('0000000\0', 116, 8, 'ascii');
+    header.write(`${content.byteLength.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii');
+    header.write('00000000000\0', 136, 12, 'ascii');
+    header.write('        ', 148, 8, 'ascii');
+    header.write(typeFlag, 156, 1, 'ascii');
+    header.write(magic, 257, Math.min(magic.length, 8), 'ascii');
+    if (magic === 'ustar\0') {
+        header.write('00', 263, 2, 'ascii');
+    }
+    let sum = 0;
+    for (let i = 0; i < 512; i++) sum += header[i];
+    header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+
+    const result = [header];
+    if (content.byteLength > 0) {
+        const padSize = Math.ceil(content.byteLength / 512) * 512;
+        const dataBlock = Buffer.alloc(padSize, 0);
+        content.copy(dataBlock);
+        result.push(dataBlock);
+    }
+    return result;
+}

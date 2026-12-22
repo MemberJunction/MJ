@@ -5,9 +5,11 @@ import { ResolveHarborSecurityLimits, type HarborSecurityLimits } from './limits
 import { IsPathContained, NormalizeBundlePath, SanitizeBundleFiles } from './path-safety.js';
 import { SerializeTomlSafe, type TomlTable } from './toml-parser.js';
 import type { HarborBundleFile, HarborExportInput, HarborTaskBundle, HarborTaskManifest } from './types.js';
+import { ValidateHarborBundleFiles } from './validator.js';
 
 const MS_PER_SECOND = 1000; // Conversion factor from milliseconds to seconds
 const DEFAULT_EXPORT_VERSION = '1.0.0'; // Default Harbor manifest version emitted when unset
+const EXPORT_FILE_MODE = 0o644; // Non-executable owner-writable regular file permissions for exported files
 
 /**
  * Exports an `MJ: Tests` configuration mapping back into a deterministic,
@@ -50,14 +52,25 @@ export function ExportHarborBundle(
 
     const rawFiles = assembleExportFiles(input, manifest);
     const sanitized = SanitizeBundleFiles(rawFiles, limits);
-    const errors = sanitized.Issues.filter(i => i.Severity === 'error');
-    if (errors.length > 0) {
-        throw new Error(`Exported Harbor bundle failed validation: ${errors[0].Message}`);
+    const sanitizeErrors = sanitized.Issues.filter(i => i.Severity === 'error');
+    if (sanitizeErrors.length > 0) {
+        throw new Error(`Exported Harbor bundle failed validation (${sanitizeErrors[0].Code}): ${sanitizeErrors[0].Message}`);
+    }
+
+    const report = ValidateHarborBundleFiles(sanitized.Files, { Limits: limits });
+    const validationErrors = report.Issues.filter(i => i.Severity === 'error');
+    if (!report.IsValid || validationErrors.length > 0) {
+        const first = validationErrors[0];
+        throw new Error(
+            first
+                ? `Exported Harbor bundle failed validation (${first.Code}): ${first.Message}`
+                : 'Exported Harbor bundle failed validation.',
+        );
     }
 
     return {
         Manifest: manifest,
-        TaskDigestSha256: ComputeTaskDigestSha256(sanitized.Files),
+        TaskDigestSha256: report.TaskDigestSha256 ?? ComputeTaskDigestSha256(sanitized.Files),
         Files: sanitized.Files,
         TotalBytes: sanitized.TotalBytes,
     };
@@ -65,7 +78,8 @@ export function ExportHarborBundle(
 
 /**
  * Safely writes an exported {@link HarborTaskBundle} to a target directory,
- * refusing symlink targets, path escapes, and files exceeding security limits.
+ * refusing symlink directories, dangling/existing symlink targets, hardlinks,
+ * path escapes, and files exceeding security limits.
  */
 export function WriteHarborBundleToDirectory(
     bundle: HarborTaskBundle,
@@ -82,7 +96,8 @@ export function WriteHarborBundleToDirectory(
     ensureSafeOutputDirectory(outputDirectory);
     const canonicalRoot = fs.realpathSync(outputDirectory);
 
-    for (const file of sanitized.Files) {
+    // Pre-validate every destination path before creating directories or writing files.
+    const plannedTargets = sanitized.Files.map(file => {
         const norm = NormalizeBundlePath(file.Path, limits);
         if (!norm.Ok || !norm.NormalizedPath) {
             throw new Error(norm.Issue?.Message ?? `Invalid bundle path "${file.Path}".`);
@@ -91,10 +106,13 @@ export function WriteHarborBundleToDirectory(
         if (!IsPathContained(canonicalRoot, targetPath)) {
             throw new Error(`Refusing to write outside target directory: "${norm.NormalizedPath}".`);
         }
-        const parentDir = path.dirname(targetPath);
-        fs.mkdirSync(parentDir, { recursive: true });
-        assertNoSymlinkAtPath(targetPath, norm.NormalizedPath);
-        fs.writeFileSync(targetPath, file.Content);
+        assertSafeTargetChain(canonicalRoot, norm.NormalizedPath, targetPath);
+        return { NormalizedPath: norm.NormalizedPath, TargetPath: targetPath, Content: file.Content };
+    });
+
+    for (const target of plannedTargets) {
+        ensureSafeParentDirectories(canonicalRoot, target.NormalizedPath);
+        writeFileSafelyNoFollow(canonicalRoot, target.TargetPath, target.NormalizedPath, target.Content);
     }
 }
 
@@ -187,8 +205,8 @@ function buildInstructionMarkdown(input: HarborExportInput, manifest: HarborTask
 }
 
 function ensureSafeOutputDirectory(outputDirectory: string): void {
-    if (fs.existsSync(outputDirectory)) {
-        const stat = fs.lstatSync(outputDirectory);
+    const stat = lstatSafe(outputDirectory);
+    if (stat) {
         if (stat.isSymbolicLink()) {
             throw new Error(`Refusing to export into symlink directory "${outputDirectory}".`);
         }
@@ -200,12 +218,104 @@ function ensureSafeOutputDirectory(outputDirectory: string): void {
     fs.mkdirSync(outputDirectory, { recursive: true });
 }
 
-function assertNoSymlinkAtPath(targetPath: string, relativePath: string): void {
-    if (!fs.existsSync(targetPath)) {
-        return;
+function assertSafeTargetChain(canonicalRoot: string, normalizedPath: string, targetPath: string): void {
+    const segments = normalizedPath.split('/');
+    let currentPath = canonicalRoot;
+    for (let i = 0; i < segments.length - 1; i++) {
+        const partialRel = segments.slice(0, i + 1).join('/');
+        currentPath = path.join(currentPath, segments[i]);
+        const stat = lstatSafe(currentPath);
+        if (!stat) {
+            break;
+        }
+        if (stat.isSymbolicLink()) {
+            throw new Error(`Refusing to traverse symlink directory "${partialRel}".`);
+        }
+        if (!stat.isDirectory()) {
+            throw new Error(`Refusing to write through non-directory "${partialRel}".`);
+        }
+        const realCurrent = fs.realpathSync(currentPath);
+        if (!IsPathContained(canonicalRoot, realCurrent)) {
+            throw new Error(`Refusing to write outside target directory via "${partialRel}".`);
+        }
     }
-    const stat = fs.lstatSync(targetPath);
-    if (stat.isSymbolicLink()) {
-        throw new Error(`Refusing to overwrite symlink at "${relativePath}".`);
+    const existing = lstatSafe(targetPath);
+    if (existing) {
+        if (existing.isSymbolicLink()) {
+            throw new Error(`Refusing to overwrite symlink at "${normalizedPath}".`);
+        }
+        if (!existing.isFile()) {
+            throw new Error(`Refusing to overwrite non-regular file at "${normalizedPath}".`);
+        }
+        if (existing.nlink > 1) {
+            throw new Error(`Refusing to overwrite hard-linked file at "${normalizedPath}".`);
+        }
+    }
+}
+
+function ensureSafeParentDirectories(canonicalRoot: string, normalizedPath: string): void {
+    const segments = normalizedPath.split('/');
+    let currentPath = canonicalRoot;
+    for (let i = 0; i < segments.length - 1; i++) {
+        const partialRel = segments.slice(0, i + 1).join('/');
+        currentPath = path.join(currentPath, segments[i]);
+        const stat = lstatSafe(currentPath);
+        if (!stat) {
+            fs.mkdirSync(currentPath);
+        } else if (stat.isSymbolicLink()) {
+            throw new Error(`Refusing to traverse symlink directory "${partialRel}".`);
+        } else if (!stat.isDirectory()) {
+            throw new Error(`Refusing to write through non-directory "${partialRel}".`);
+        }
+        const realCurrent = fs.realpathSync(currentPath);
+        if (!IsPathContained(canonicalRoot, realCurrent)) {
+            throw new Error(`Refusing to write outside target directory via "${partialRel}".`);
+        }
+    }
+}
+
+function writeFileSafelyNoFollow(
+    canonicalRoot: string,
+    targetPath: string,
+    relativePath: string,
+    content: Uint8Array,
+): void {
+    const parentReal = fs.realpathSync(path.dirname(targetPath));
+    if (parentReal !== canonicalRoot && !IsPathContained(canonicalRoot, parentReal)) {
+        throw new Error(`Refusing to write outside target directory: "${relativePath}".`);
+    }
+    const existing = lstatSafe(targetPath);
+    if (existing) {
+        if (existing.isSymbolicLink()) {
+            throw new Error(`Refusing to overwrite symlink at "${relativePath}".`);
+        }
+        if (!existing.isFile()) {
+            throw new Error(`Refusing to overwrite non-regular file at "${relativePath}".`);
+        }
+        if (existing.nlink > 1) {
+            throw new Error(`Refusing to overwrite hard-linked file at "${relativePath}".`);
+        }
+    }
+    const noFollowFlag = fs.constants.O_NOFOLLOW ?? 0;
+    const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | noFollowFlag;
+    let fd: number | null = null;
+    try {
+        fd = fs.openSync(targetPath, flags, EXPORT_FILE_MODE);
+        fs.writeFileSync(fd, content);
+    } finally {
+        if (fd !== null) {
+            fs.closeSync(fd);
+        }
+    }
+}
+
+function lstatSafe(filePath: string): fs.Stats | null {
+    try {
+        return fs.lstatSync(filePath);
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+            return null;
+        }
+        throw error;
     }
 }
