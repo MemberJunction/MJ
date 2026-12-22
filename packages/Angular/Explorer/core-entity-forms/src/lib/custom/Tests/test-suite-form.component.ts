@@ -17,11 +17,18 @@ import {
   TestRunComparison,
   EvaluationPreferencesService,
   EvaluationPreferences,
-  RubricPickerOptions
+  RubricPickerOptions,
+  type HarborImportPreviewData,
 } from '@memberjunction/ng-testing';
+import type { RubricVersionCard } from '@memberjunction/ng-rubrics';
+import type { RubricVersionSnapshot } from '@memberjunction/rubrics-base';
 
 /** Settings key for keyboard shortcuts visibility */
 const SHORTCUTS_SETTINGS_KEY = '__mj.Testing.ShowKeyboardShortcuts';
+/** `MJ: User Settings` key for revised `MJ: Test Suites` form preferences (`PARITY_AUDIT.md` §5). */
+export const TEST_SUITE_FORM_PREFS_KEY = 'mj.testing.suiteForm.prefs.v1' as const;
+
+export type SuiteCohortFilter = 'All' | 'Active' | 'HeldOut' | 'Calibration';
 
 @RegisterClass(BaseFormComponent, 'MJ: Test Suites')
 @Component({
@@ -432,6 +439,20 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
     return this.StatusOptions;
   }
 
+  // Suite Rubric defaults, Cohorts, Retry/Budget & Harbor hooks (v5)
+  public CohortFilter: SuiteCohortFilter = 'All';
+  public readonly CohortFilterOptions: readonly SuiteCohortFilter[] = ['All', 'Active', 'HeldOut', 'Calibration'];
+  public SuiteRubricVersionCards: RubricVersionCard[] = [];
+  public SuitePublishedRubricVersion: RubricVersionSnapshot | null = null;
+  public SuiteDraftRubricVersion: RubricVersionSnapshot | null = null;
+  public ShowSuiteRubricDiff = false;
+  public ShowHarborPanel = false;
+  public HarborPreview: HarborImportPreviewData | null = null;
+  public ExecutionDefaultTrials = 3;
+  public ExecutionMaxConcurrency = 4;
+  public ExecutionBudgetCapUSD: number | null = null;
+  public ExecutionMaxRetries = 1;
+
   // Add Tests picker state
   ShowAddTestsDialog = false;
 
@@ -626,10 +647,11 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
     if (!event.metaKey && !event.ctrlKey && !event.altKey && !this.isTextInputFocused()) {
       switch (event.key) {
         case '1': this.ChangeTab('overview'); break;
-        case '2': this.ChangeTab('tests'); break;
-        case '3': this.ChangeTab('runs'); break;
-        case '4': this.ChangeTab('analytics'); break;
-        case '5': this.ChangeTab('compare'); break;
+        case '2': this.ChangeTab('rubric'); break;
+        case '3': this.ChangeTab('tests'); break;
+        case '4': this.ChangeTab('runs'); break;
+        case '5': this.ChangeTab('analytics'); break;
+        case '6': this.ChangeTab('compare'); break;
       }
     }
   }
@@ -654,6 +676,7 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
   get SectionPickerItems(): SectionPickerItem[] {
     return [
       { Key: 'overview', Title: 'Overview', Icon: 'fas fa-th-large' },
+      { Key: 'rubric', Title: 'Suite Rubric', Icon: 'fas fa-scale-balanced' },
       { Key: 'tests', Title: 'Tests', Icon: 'fas fa-flask', Count: this.TestsLoaded ? this.SuiteTests.length : null },
       { Key: 'runs', Title: 'Runs', Icon: 'fas fa-history', Count: this.RunsLoaded ? this.SuiteRuns.length : null },
       { Key: 'analytics', Title: 'Analytics', Icon: 'fas fa-chart-line' },
@@ -671,7 +694,61 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
     if (tab === 'tests' && !this.TestsLoaded) this.loadTests();
     if (tab === 'runs' && !this.RunsLoaded) this.loadRuns();
     if (tab === 'analytics' && !this.AnalyticsLoaded) this.loadAnalytics();
+    this.persistSuiteFormPrefs();
     this.cdr.markForCheck();
+  }
+
+  public OnSetCohortFilter(cohort: SuiteCohortFilter): void {
+    this.CohortFilter = cohort;
+    this.persistSuiteFormPrefs();
+    this.cdr.markForCheck();
+  }
+
+  public OnSuiteRubricOpenVersion(versionId: string): void {
+    this.ShowSuiteRubricDiff = Boolean(versionId);
+    this.cdr.markForCheck();
+  }
+
+  public OnToggleHarborPanel(): void {
+    this.ShowHarborPanel = !this.ShowHarborPanel;
+    this.cdr.markForCheck();
+  }
+
+  public GetMemberCohort(row: MJTestSuiteTestEntity): 'Active' | 'HeldOut' | 'Calibration' {
+    try {
+      const cfg = row.Configuration ? JSON.parse(row.Configuration) as { cohort?: string } : null;
+      if (cfg?.cohort === 'HeldOut' || cfg?.cohort === 'Calibration') {
+        return cfg.cohort;
+      }
+    } catch {
+      // Fallback cleanly to Active
+    }
+    return 'Active';
+  }
+
+  public OnSetMemberCohort(row: MJTestSuiteTestEntity, cohort: 'Active' | 'HeldOut' | 'Calibration'): void {
+    try {
+      const existing = row.Configuration ? JSON.parse(row.Configuration) as Record<string, unknown> : {};
+      row.Configuration = JSON.stringify({ ...existing, cohort });
+    } catch {
+      row.Configuration = JSON.stringify({ schemaVersion: 1, cohort });
+    }
+    this.cdr.markForCheck();
+  }
+
+  private persistSuiteFormPrefs(): void {
+    try {
+      UserInfoEngine.Instance.SetSettingDebounced(
+        TEST_SUITE_FORM_PREFS_KEY,
+        JSON.stringify({
+          activeTab: this.ActiveTab,
+          cohortFilter: this.CohortFilter,
+          showShortcuts: this.ShowShortcuts,
+        })
+      );
+    } catch {
+      // Non-fatal in headless specs without initialized UserInfoEngine
+    }
   }
 
   /** @deprecated Use {@link ChangeTab}. */

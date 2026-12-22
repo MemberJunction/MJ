@@ -2047,8 +2047,7 @@ import {
     UpdateScheduledJobAction,
 } from '@memberjunction/scheduling-actions';
 
-// @memberjunction/testing-engine (9 classes)
-// @memberjunction/testing-engine (5 classes)
+// @memberjunction/testing-engine (10 classes)
 import {
     AgentEvalDriver,
     DecisionEvalDriver,
@@ -4144,11 +4143,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     VideoStudioSetupHealthServerOperation,
     BraveWebSearchProvider,
     DuckDuckGoWebSearchProvider,
-    GoogleCustomSearchWebSearchProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GoogleCustomSearchWebSearchProvider,
     PerplexityWebSearchProvider,
     TavilyWebSearchProvider,
     WebSearchQueryServerOperation,
@@ -4232,10 +4231,6 @@ const CLASS_REGISTRATIONS_8: any[] = [
     GenerateImageAction,
     GenerateIntegrationActionAction,
     GenerateVideoAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     GeocodeAddressAction,
     GetActiveFormForEntityAction,
     GetAgentChannelAction,
@@ -4352,11 +4347,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     RunClusterAnalysisAction,
     RunDecisionAction,
     RunRecordProcessAction,
-    RunStoredQueryAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    RunStoredQueryAction,
     ScheduleNextAgentWakeAction,
     ScheduledGeocodingAction,
     ScopedSearchAction,
@@ -4441,10 +4436,6 @@ const CLASS_REGISTRATIONS_9: any[] = [
     CommsVerifySendingDomainServerOperation,
     CommunicationSubscriptionRenewalDriver,
     CreateGuestShareLinkServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     CreatePageFromBriefAction,
     EngagementIngestWorkHandler,
     GCPPubSubBroadcastProvider,

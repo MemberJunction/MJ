@@ -4,7 +4,33 @@ import { RegisterClass } from '@memberjunction/global';
 import { Subject, firstValueFrom } from 'rxjs';
 import { debounceTime, takeUntil } from 'rxjs/operators';
 import { ResourceData } from '@memberjunction/core-entities';
-import { TestingDialogService, TestingExecutionService, ActiveRun } from '@memberjunction/ng-testing';
+import {
+  TestingDialogService,
+  TestingExecutionService,
+  ActiveRun,
+  type CanaryDenominatorPolicy,
+  type CanaryReportDTO,
+  type CalibrationQueueItem,
+  type EvalFlywheelMetrics,
+  type EvalFlywheelStageKey,
+  type HarborImportPreviewData,
+  type ParetoWidgetCandidate,
+  type TestResultsMatrixData,
+} from '@memberjunction/ng-testing';
+import type { MatrixColumn, RubricVersionCard } from '@memberjunction/ng-rubrics';
+import type { EvalProposal } from '@memberjunction/testing-engine-base';
+import {
+  ClampCopilotWidth,
+  ClampSplitterPct,
+  CreateDefaultWorkbenchFilters,
+  CreateDefaultWorkbenchPrefs,
+  LoadTestingWorkbenchFilters,
+  LoadTestingWorkbenchPrefs,
+  SaveTestingWorkbenchFilters,
+  SaveTestingWorkbenchPrefs,
+  type TestingWorkbenchFilters,
+  type TestingWorkbenchPrefs,
+} from './testing-workbench-prefs';
 import { TabConfig } from '@memberjunction/ng-ui-components';
 import { TestingInstrumentationService, TestingDashboardKPIs } from './services/testing-instrumentation.service';
 import {
@@ -136,7 +162,7 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
   private visitedTabs = new Set<string>();
 
   // Navigation items
-  public NavigationItems: string[] = ['dashboard', 'runs', 'analytics', 'review'];
+  public NavigationItems: string[] = ['dashboard', 'runs', 'analytics', 'matrix', 'canaries', 'review', 'harbor'];
 
   /** @deprecated Use {@link NavigationItems}. */
   public get navigationItems(): string[] {
@@ -148,11 +174,52 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
   }
 
   public NavigationConfig = [
-    { text: 'Dashboard', icon: 'fa-solid fa-gauge-high', selected: false },
-    { text: 'Runs', icon: 'fa-solid fa-play-circle', selected: false },
+    { text: 'Overview', icon: 'fa-solid fa-gauge-high', selected: false },
+    { text: 'Runs & Evidence', icon: 'fa-solid fa-play-circle', selected: false },
     { text: 'Analytics', icon: 'fa-solid fa-chart-bar', selected: false },
-    { text: 'Review', icon: 'fa-solid fa-clipboard-check', selected: false }
+    { text: 'Matrix', icon: 'fa-solid fa-table-cells', selected: false },
+    { text: 'Live Canaries', icon: 'fa-solid fa-heart-pulse', selected: false },
+    { text: 'Judges & Calibration', icon: 'fa-solid fa-scale-balanced', selected: false },
+    { text: 'Harbor', icon: 'fa-solid fa-box-archive', selected: false }
   ];
+
+  // Unified workbench persisted preferences & filters (strictly UserInfoEngine.Instance)
+  public WorkbenchPrefs: TestingWorkbenchPrefs = CreateDefaultWorkbenchPrefs();
+  public WorkbenchFilters: TestingWorkbenchFilters = CreateDefaultWorkbenchFilters();
+  public PrefsSyncLabel = 'Saved via UserInfoEngine';
+
+  // Worksurface state
+  public EvidenceView: 'tape' | 'diff' | 'promote' = 'tape';
+  public ParetoCandidates: readonly ParetoWidgetCandidate[] = [];
+  public MatrixData: TestResultsMatrixData | null = null;
+  public ActiveCanaryReport: CanaryReportDTO | null = null;
+  public CalibrationSamples: readonly CalibrationQueueItem[] = [];
+  public ComparisonKeys: string[] = [];
+  public ComparisonColumns: MatrixColumn[] = [];
+  public RubricVersionCards: RubricVersionCard[] = [];
+  public ArchitectProposals: readonly EvalProposal[] = [];
+  public SelectedProposalId: string | null = null;
+  public SelectedProposal: EvalProposal | null = null;
+  public HarborPreview: HarborImportPreviewData | null = null;
+
+  public get FlywheelMetrics(): EvalFlywheelMetrics {
+    const k = this.latestKPIs;
+    return {
+      TotalRuns: k?.TotalTestRuns ?? 0,
+      FailedRuns: k?.FailedTests ?? 0,
+      PendingProposals: this.ArchitectProposals.filter(p => p.Status === 'Pending').length,
+      TestCount: this.computeActiveTestCount(k),
+      PassRatePct: k ? k.PassRateThisMonth : null,
+      TrialsCount: this.WorkbenchFilters.Matrix.Trials,
+      EnabledModelCount: this.ParetoCandidates.length > 0 ? this.ParetoCandidates.length : null,
+      OpenConflicts: this.CalibrationSamples.filter(s => s.Status !== 'Resolved').length,
+      CanaryName: this.ActiveCanaryReport?.Name ?? null,
+      CanaryStatus: this.ActiveCanaryReport?.Status ?? null,
+      CanarySrmTriggered: this.ActiveCanaryReport?.SRM?.AlertTriggered ?? false,
+      CanarySrmPValue: this.ActiveCanaryReport?.SRM?.PValue ?? null,
+      LosingRunCount: this.ActiveCanaryReport?.LosingRuns?.length ?? 0,
+    };
+  }
 
   /** @deprecated Use {@link NavigationConfig}. */
   public get navigationConfig() {
@@ -165,16 +232,19 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
 
   public get Tabs(): TabConfig[] {
     return [
-      { key: 'dashboard', label: 'Dashboard', icon: 'fa-solid fa-gauge-high' },
+      { key: 'dashboard', label: 'Overview', icon: 'fa-solid fa-gauge-high' },
       {
         key: 'runs',
-        label: 'Runs',
+        label: 'Runs & Evidence',
         icon: 'fa-solid fa-play-circle',
         badge: this.ActiveRuns.length > 0 ? this.ActiveRuns.length : null,
         badgeVariant: this.ActiveRuns.length > 0 ? 'warning' : 'default'
       },
       { key: 'analytics', label: 'Analytics', icon: 'fa-solid fa-chart-bar' },
-      { key: 'review',    label: 'Review',    icon: 'fa-solid fa-clipboard-check' }
+      { key: 'matrix', label: 'Matrix', icon: 'fa-solid fa-table-cells' },
+      { key: 'canaries', label: 'Live Canaries', icon: 'fa-solid fa-heart-pulse' },
+      { key: 'review', label: 'Judges & Calibration', icon: 'fa-solid fa-scale-balanced' },
+      { key: 'harbor', label: 'Harbor', icon: 'fa-solid fa-box-archive' }
     ];
   }
 
@@ -248,15 +318,153 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
   }
 
   public OnTabChange(tabId: string): void {
-    this.ActiveTab = tabId;
-    const index = this.NavigationItems.indexOf(tabId);
+    const resolvedTab = IsValidTestingTab(tabId) ? tabId : 'dashboard';
+    this.ActiveTab = resolvedTab;
+    const index = this.NavigationItems.indexOf(resolvedTab);
     this.SelectedIndex = index >= 0 ? index : 0;
+    this.visitedTabs.add(resolvedTab);
+    this.WorkbenchPrefs.ActiveView = resolvedTab;
+    this.persistWorkbenchPrefs();
+    this.UpdateQueryParams({ tab: resolvedTab });
     this.updateNavigationSelection();
-    this.visitedTabs.add(tabId);
     this.emitStateChange();
     this.emitAgentContext();
     this.syncAgentToolsForMode();
     this.cdr.markForCheck();
+  }
+
+  public OnFlywheelStageSelected(stage: EvalFlywheelStageKey): void {
+    switch (stage) {
+      case 'observe':
+        this.EvidenceView = 'tape';
+        this.OnTabChange('runs');
+        break;
+      case 'synthesize':
+        this.WorkbenchPrefs.CopilotOpen = true;
+        this.persistWorkbenchPrefs();
+        this.cdr.markForCheck();
+        break;
+      case 'benchmark':
+        this.OnTabChange('matrix');
+        break;
+      case 'calibrate':
+        this.OnTabChange('review');
+        break;
+      case 'deploy':
+        this.OnTabChange('canaries');
+        break;
+    }
+  }
+
+  public OnToggleCopilot(): void {
+    this.WorkbenchPrefs.CopilotOpen = !this.WorkbenchPrefs.CopilotOpen;
+    this.persistWorkbenchPrefs();
+    this.cdr.markForCheck();
+  }
+
+  public OnTopologyExpandedChange(expanded: boolean): void {
+    this.WorkbenchPrefs.TopologyExpanded = expanded;
+    this.persistWorkbenchPrefs();
+  }
+
+  public OnResetLayout(): void {
+    this.WorkbenchPrefs = CreateDefaultWorkbenchPrefs();
+    this.WorkbenchFilters = CreateDefaultWorkbenchFilters();
+    this.persistWorkbenchPrefs();
+    SaveTestingWorkbenchFilters(this.WorkbenchFilters);
+    this.OnTabChange('dashboard');
+    this.PrefsSyncLabel = 'Layout reset · UserInfoEngine';
+    this.cdr.markForCheck();
+  }
+
+  public OnParetoPointSelected(modelId: string): void {
+    this.WorkbenchFilters.Matrix.SelectedModelId = modelId;
+    SaveTestingWorkbenchFilters(this.WorkbenchFilters);
+    this.OnTabChange('matrix');
+  }
+
+  public OnMatrixPassKChange(passK: number): void {
+    this.WorkbenchFilters.Matrix.PassK = passK;
+    SaveTestingWorkbenchFilters(this.WorkbenchFilters);
+    this.cdr.markForCheck();
+  }
+
+  public OnCanaryDenominatorChange(policy: CanaryDenominatorPolicy): void {
+    this.WorkbenchFilters.Canary.DenominatorMode = policy;
+    SaveTestingWorkbenchFilters(this.WorkbenchFilters);
+    this.cdr.markForCheck();
+  }
+
+  public OnPromoteCanaryRun(): void {
+    this.EvidenceView = 'promote';
+    this.OnTabChange('runs');
+  }
+
+  public OnCalibrationThresholdChange(_threshold: number): void {
+    this.PrefsSyncLabel = 'Saved via UserInfoEngine';
+    this.cdr.markForCheck();
+  }
+
+  public OnOpenProposal(proposalId: string): void {
+    this.SelectedProposalId = proposalId;
+    this.SelectedProposal = this.ArchitectProposals.find(p => p.Id === proposalId) ?? null;
+    this.WorkbenchPrefs.CopilotOpen = true;
+    this.persistWorkbenchPrefs();
+    this.cdr.markForCheck();
+  }
+
+  public OnProposalSelected(proposal: EvalProposal | null): void {
+    this.SelectedProposal = proposal;
+    this.SelectedProposalId = proposal?.Id ?? null;
+    this.cdr.markForCheck();
+  }
+
+  public OnStartSplitterDrag(event: PointerEvent, key: 'TapeLeftPct' | 'CalibrationLeftPct'): void {
+    const handle = event.currentTarget as HTMLElement | null;
+    const container = handle?.parentElement;
+    if (!container) {
+      return;
+    }
+    event.preventDefault();
+    const rect = container.getBoundingClientRect();
+    const onMove = (moveEvent: PointerEvent): void => {
+      if (rect.width <= 0) {
+        return;
+      }
+      const pct = ((moveEvent.clientX - rect.left) / rect.width) * 100;
+      this.WorkbenchPrefs.Splitters[key] = ClampSplitterPct(pct, 30, 72);
+      this.cdr.markForCheck();
+    };
+    const onUp = (): void => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      this.persistWorkbenchPrefs();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }
+
+  public OnStartCopilotResize(event: PointerEvent): void {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = this.WorkbenchPrefs.CopilotWidthPx;
+    const onMove = (moveEvent: PointerEvent): void => {
+      const delta = startX - moveEvent.clientX;
+      this.WorkbenchPrefs.CopilotWidthPx = ClampCopilotWidth(startWidth + delta);
+      this.cdr.markForCheck();
+    };
+    const onUp = (): void => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      this.persistWorkbenchPrefs();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }
+
+  private persistWorkbenchPrefs(): void {
+    SaveTestingWorkbenchPrefs(this.WorkbenchPrefs);
+    this.PrefsSyncLabel = 'Saved via UserInfoEngine';
   }
 
   /** @deprecated Use {@link OnTabChange}. */
@@ -364,11 +572,34 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
     try {
       this.isLoading = true;
       this.instrumentationService.Provider = this.ProviderToUse;
+      this.WorkbenchPrefs = LoadTestingWorkbenchPrefs();
+      this.WorkbenchFilters = LoadTestingWorkbenchFilters();
+      const params = this.GetQueryParams();
+      const paramTab = params['tab'];
+      const initialTab = IsValidTestingTab(paramTab)
+        ? paramTab
+        : (IsValidTestingTab(this.WorkbenchPrefs.ActiveView) ? this.WorkbenchPrefs.ActiveView : 'dashboard');
+      this.ActiveTab = initialTab;
+      this.visitedTabs.add(initialTab);
+      this.updateNavigationSelection();
     } catch (error) {
       console.error('Error initializing Testing dashboard:', error);
       this.Error.emit(new Error('Failed to initialize Testing dashboard. Please try again.'));
     } finally {
       this.isLoading = false;
+    }
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    const paramTab = params['tab'];
+    if (IsValidTestingTab(paramTab) && paramTab !== this.ActiveTab) {
+      this.ActiveTab = paramTab;
+      this.visitedTabs.add(paramTab);
+      this.WorkbenchPrefs.ActiveView = paramTab;
+      this.updateNavigationSelection();
+      this.emitAgentContext();
+      this.syncAgentToolsForMode();
+      this.cdr.markForCheck();
     }
   }
 

@@ -1,0 +1,100 @@
+<section class="fw-bar" aria-label="Closed-loop evaluation flywheel">
+  <div class="fw-pills-row">
+    @for (stage of ResolvedStages; track TrackStage($index, stage); let last = $last) {
+      <button
+        type="button"
+        mjButton
+        size="sm"
+        variant="outline"
+        class="fw-pill"
+        [class.fw-pill--ok]="stage.Health === 'ok'"
+        [class.fw-pill--warn]="stage.Health === 'warn'"
+        [class.fw-pill--err]="stage.Health === 'err'"
+        [class.fw-pill--active]="ActiveStage === stage.Key"
+        [attr.title]="stage.Tooltip"
+        [attr.aria-pressed]="ActiveStage === stage.Key"
+        [attr.data-stage-key]="stage.Key"
+        (click)="OnSelectStage(stage.Key)">
+        <span class="fw-dot" aria-hidden="true"></span>
+        <i [class]="stage.Icon" class="fw-icon" aria-hidden="true"></i>
+        <span class="fw-title">{{ stage.Title }}</span>
+        <span class="fw-stat">{{ stage.StatLabel }}</span>
+      </button>
+      @if (!last) {
+        <i class="fa-solid fa-chevron-right fw-arrow" aria-hidden="true"></i>
+      }
+    }
+
+    @if (ShowToggleButton) {
+      <button
+        type="button"
+        mjButton
+        size="sm"
+        variant="flat"
+        class="fw-toggle-btn"
+        [attr.aria-expanded]="TopologyExpanded"
+        (click)="OnToggleTopology()">
+        <i
+          class="fa-solid"
+          [class.fa-chevron-up]="TopologyExpanded"
+          [class.fa-diagram-project]="!TopologyExpanded"
+          aria-hidden="true"></i>
+        <span>
+          @if (TopologyExpanded) {
+            Hide Topology
+          } @else {
+            Executive Loop View ({{ ComputedIntegrity }}%)
+          }
+        </span>
+      </button>
+    }
+  </div>
+
+  @if (TopologyExpanded || Mode === 'topology') {
+    <div class="fw-topology" data-testid="eval-flywheel-topology">
+      <div class="fw-topology-header">
+        <p class="fw-narrative">
+          <strong>Closed-Loop Executive Narrative:</strong>
+          {{ ExecutiveNarrative }}
+        </p>
+        <span
+          class="fw-integrity-badge"
+          [class.fw-integrity-badge--ok]="ComputedIntegrity >= 85"
+          [class.fw-integrity-badge--warn]="ComputedIntegrity >= 60 && ComputedIntegrity < 85"
+          [class.fw-integrity-badge--err]="ComputedIntegrity < 60">
+          Loop Integrity: {{ ComputedIntegrity }}%
+        </span>
+      </div>
+
+      <div class="fw-topology-grid">
+        @for (stage of ResolvedStages; track TrackStage($index, stage)) {
+          <button
+            type="button"
+            class="fw-node"
+            [class.fw-node--warn]="stage.Health === 'warn'"
+            [class.fw-node--err]="stage.Health === 'err'"
+            [class.fw-node--active]="ActiveStage === stage.Key"
+            [attr.data-node-key]="stage.Key"
+            (click)="OnSelectStage(stage.Key)">
+            <div class="fw-node-step">
+              <span>{{ stage.StepLabel }}</span>
+              <span
+                class="fw-node-badge"
+                [class.fw-node-badge--ok]="stage.Health === 'ok'"
+                [class.fw-node-badge--warn]="stage.Health === 'warn'"
+                [class.fw-node-badge--err]="stage.Health === 'err'">
+                {{ stage.BadgeText }}
+              </span>
+            </div>
+            <div class="fw-node-title">
+              <i [class]="stage.Icon" aria-hidden="true"></i>
+              <span>{{ stage.Title }}</span>
+            </div>
+            <div class="fw-node-kpi">{{ stage.KpiValue }}</div>
+            <div class="fw-node-foot">{{ stage.FootText }}</div>
+          </button>
+        }
+      </div>
+    </div>
+  }
+</section>

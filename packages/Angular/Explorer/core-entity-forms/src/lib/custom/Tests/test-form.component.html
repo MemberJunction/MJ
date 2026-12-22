@@ -119,6 +119,14 @@
         <span>Configuration</span>
       </button>
       <button class="tab"
+        [class.active]="activeTab === 'rubrics'"
+        (click)="changeTab('rubrics')"
+        role="tab"
+        [attr.aria-selected]="activeTab === 'rubrics'">
+        <i class="fas fa-scale-balanced"></i>
+        <span>Rubrics &amp; Judges</span>
+      </button>
+      <button class="tab"
         [class.active]="activeTab === 'runs'"
         (click)="changeTab('runs')"
         role="tab"
@@ -148,11 +156,144 @@
         <i class="fas fa-chart-line"></i>
         <span>Analytics</span>
       </button>
+      <button class="tab"
+        [class.active]="activeTab === 'config-json'"
+        (click)="changeTab('config-json')"
+        role="tab"
+        [attr.aria-selected]="activeTab === 'config-json'">
+        <i class="fas fa-code"></i>
+        <span>Config JSON</span>
+      </button>
     </div>
   </div>
 
   <!-- Tab Content -->
   <div class="tab-content" [class.has-savebar]="isDirty">
+    <!-- Rubrics & Judges Tab (real @memberjunction/ng-rubrics widgets + Replay/Promotion hooks) -->
+    @if (activeTab === 'rubrics') {
+      <div class="rubrics-tab" data-testid="test-form-rubrics-tab">
+        <div class="rubrics-toolbar">
+          <div class="rubrics-toolbar-meta">
+            <span class="rubrics-pin-badge">
+              <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
+              Rubric ID: {{ record.RubricID || 'Not pinned (inherits suite default)' }}
+            </span>
+          </div>
+          <div class="rubrics-toolbar-actions">
+            <button type="button" mjButton size="sm" variant="outline" (click)="ShowRubricDiffModal = !ShowRubricDiffModal">
+              <i class="fa-solid fa-code-compare" aria-hidden="true"></i> Version Diff
+            </button>
+            <button type="button" mjButton size="sm" variant="primary" (click)="ShowRubricPublishDialog = !ShowRubricPublishDialog">
+              <i class="fa-solid fa-rocket" aria-hidden="true"></i> Quick Publish
+            </button>
+            <button type="button" mjButton size="sm" variant="outline" (click)="OnToggleReplayHooks()">
+              <i class="fa-solid fa-film" aria-hidden="true"></i> Replay &amp; Promotion
+            </button>
+          </div>
+        </div>
+
+        <section class="rubric-card">
+          <h3><i class="fa-solid fa-code-branch" aria-hidden="true"></i> Rubric Version Pin Picker</h3>
+          <mj-rubric-version-board
+            [Cards]="RubricVersionCards"
+            (Open)="OnRubricOpenVersion($event)">
+          </mj-rubric-version-board>
+        </section>
+
+        @if (ShowRubricDiffModal) {
+          <section class="rubric-card" data-testid="test-form-rubric-diff">
+            <h3><i class="fa-solid fa-code-compare" aria-hidden="true"></i> Version Diff (Published vs Draft)</h3>
+            <mj-rubric-version-diff
+              [Base]="RubricPublishedVersion"
+              [Draft]="RubricDraftVersion">
+            </mj-rubric-version-diff>
+          </section>
+        }
+
+        @if (ShowRubricPublishDialog) {
+          <section class="rubric-card" data-testid="test-form-rubric-publish">
+            <h3><i class="fa-solid fa-rocket" aria-hidden="true"></i> Quick Publish Rubric</h3>
+            <mj-rubric-publish-dialog
+              [Base]="RubricPublishedVersion"
+              [Draft]="RubricDraftVersion"
+              [RequestedBump]="RubricPublishBump"
+              [Summary]="RubricPublishSummary"
+              (RequestedBumpChange)="RubricPublishBump = $event"
+              (SummaryChange)="RubricPublishSummary = $event"
+              (Confirm)="OnRubricPublishConfirm($event)">
+            </mj-rubric-publish-dialog>
+          </section>
+        }
+
+        <section class="rubric-card">
+          <h3><i class="fa-solid fa-sliders" aria-hidden="true"></i> Rubric Builder</h3>
+          <mj-rubric-builder
+            [Nodes]="RubricNodes"
+            [Scales]="RubricScales"
+            [Bands]="RubricBands"
+            [BaseBands]="RubricBaseBands"
+            [Version]="RubricViewMode === 'published' ? RubricPublishedVersion : RubricDraftVersion"
+            [SampleAnswers]="RubricSampleAnswers"
+            [Viewing]="RubricViewMode"
+            [ReadOnly]="true"
+            (ViewingChange)="OnRubricViewingChange($event)">
+          </mj-rubric-builder>
+        </section>
+
+        <div class="rubric-split-grid">
+          <section class="rubric-card">
+            <h3><i class="fa-solid fa-clipboard-check" aria-hidden="true"></i> Human Scoring Preview</h3>
+            <mj-rubric-scoring-form
+              [Version]="RubricPublishedVersion"
+              [Answers]="RubricSampleAnswers"
+              (AnswersChange)="RubricSampleAnswers = $event">
+            </mj-rubric-scoring-form>
+          </section>
+
+          <section class="rubric-card">
+            <h3><i class="fa-solid fa-square-poll-vertical" aria-hidden="true"></i> Rubric Result Preview</h3>
+            <mj-rubric-result
+              [Version]="RubricPublishedVersion"
+              [Result]="RubricScoreResult"
+              [Answers]="RubricSampleAnswers">
+            </mj-rubric-result>
+          </section>
+        </div>
+
+        <section class="rubric-card">
+          <h3><i class="fa-solid fa-table-columns" aria-hidden="true"></i> DecisionJudge ↔ LLMJudge ↔ Human Matrix</h3>
+          <mj-rubric-comparison-matrix
+            [Keys]="RubricComparisonKeys"
+            [Columns]="RubricComparisonColumns"
+            [Provider]="ProviderToUse">
+          </mj-rubric-comparison-matrix>
+        </section>
+
+        @if (ShowReplayHooks) {
+          <div class="rubric-split-grid" data-testid="test-form-replay-hooks">
+            <section class="rubric-card">
+              <h3><i class="fa-solid fa-film" aria-hidden="true"></i> Run Tape Viewer</h3>
+              <mj-run-tape-viewer [Provider]="ProviderToUse"></mj-run-tape-viewer>
+            </section>
+            <section class="rubric-card">
+              <h3><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> Promote Run to Test</h3>
+              <mj-test-promotion-dialog [Provider]="ProviderToUse" [Open]="true"></mj-test-promotion-dialog>
+            </section>
+          </div>
+        }
+      </div>
+    }
+
+    <!-- Config JSON Tab -->
+    @if (activeTab === 'config-json') {
+      <div class="rubrics-tab" data-testid="test-form-config-json-tab">
+        <section class="rubric-card">
+          <h3><i class="fa-solid fa-code" aria-hidden="true"></i> Typed Configuration JSON</h3>
+          <pre class="config-json-pre">{{ record.Configuration || '{}' }}</pre>
+        </section>
+      </div>
+    }
+
     <!-- Overview Tab -->
     @if (activeTab === 'overview') {
       <div class="overview-tab">
@@ -928,7 +1069,7 @@
         </div>
         <div class="shortcut-item">
           <span>Switch Tabs</span>
-          <span class="shortcut-keys"><kbd>1</kbd>-<kbd>5</kbd></span>
+          <span class="shortcut-keys"><kbd>1</kbd>-<kbd>7</kbd></span>
         </div>
       </div>
     </div>

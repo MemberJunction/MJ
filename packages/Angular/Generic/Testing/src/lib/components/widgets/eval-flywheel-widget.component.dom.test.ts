@@ -1,0 +1,127 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TestBed } from '@angular/core/testing';
+import { UserInfoEngine } from '@memberjunction/core-entities';
+import {
+  EVAL_FLYWHEEL_PREFS_KEY,
+  EvalFlywheelWidgetComponent,
+  type EvalFlywheelMetrics,
+  type EvalFlywheelStageKey,
+} from './eval-flywheel-widget.component';
+
+function makeMetrics(overrides: Partial<EvalFlywheelMetrics> = {}): EvalFlywheelMetrics {
+  return {
+    TotalRuns: 1420,
+    FailedRuns: 64,
+    DiagnosticBundles: 2,
+    PendingProposals: 3,
+    TestCount: 38,
+    PassRatePct: 91.2,
+    TrialsCount: 5,
+    EnabledModelCount: 4,
+    OpenConflicts: 2,
+    JudgeKappa: 0.78,
+    CanaryName: 'agent-canary-v2',
+    CanaryStatus: 'Running',
+    CanaryProbBeatsPct: 94.3,
+    CanarySrmTriggered: false,
+    LosingRunCount: 1,
+    ...overrides,
+  };
+}
+
+describe('EvalFlywheelWidgetComponent (DOM)', () => {
+  const getSettingSpy = vi.fn<() => string | undefined>(() => undefined);
+  const setSettingDebouncedSpy = vi.fn();
+
+  beforeEach(() => {
+    getSettingSpy.mockReset().mockReturnValue(undefined);
+    setSettingDebouncedSpy.mockReset();
+    Object.defineProperty(UserInfoEngine, 'Instance', {
+      configurable: true,
+      get: () => ({
+        GetSetting: getSettingSpy,
+        SetSettingDebounced: setSettingDebouncedSpy,
+      }),
+    });
+  });
+
+  it('renders the 5 closed-loop stage pills and emits StageSelected on click', () => {
+    TestBed.configureTestingModule({
+      imports: [EvalFlywheelWidgetComponent],
+    });
+    const fixture = TestBed.createComponent(EvalFlywheelWidgetComponent);
+    const comp = fixture.componentInstance;
+    comp.Metrics = makeMetrics();
+    const selected: EvalFlywheelStageKey[] = [];
+    comp.StageSelected.subscribe((key) => selected.push(key));
+    fixture.detectChanges();
+
+    const pills = fixture.nativeElement.querySelectorAll('.fw-pill');
+    expect(pills.length).toBe(5);
+    expect(fixture.nativeElement.textContent).toContain('Prod Runs');
+    expect(fixture.nativeElement.textContent).toContain('Eval Architect');
+    expect(fixture.nativeElement.textContent).toContain('Offline Matrix');
+    expect(fixture.nativeElement.textContent).toContain('Judges & Calibration');
+    expect(fixture.nativeElement.textContent).toContain('Live Canary');
+
+    const calibrateBtn = fixture.nativeElement.querySelector('[data-stage-key="calibrate"]') as HTMLButtonElement;
+    calibrateBtn.click();
+    fixture.detectChanges();
+    expect(selected).toEqual(['calibrate']);
+    expect(comp.ActiveStage).toBe('calibrate');
+  });
+
+  it('expands Executive Topology, computes Loop Integrity, and persists via UserInfoEngine', () => {
+    TestBed.configureTestingModule({
+      imports: [EvalFlywheelWidgetComponent],
+    });
+    const fixture = TestBed.createComponent(EvalFlywheelWidgetComponent);
+    const comp = fixture.componentInstance;
+    comp.Metrics = makeMetrics({ CanarySrmTriggered: true, CanarySrmPValue: 0.012 });
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('[data-testid="eval-flywheel-topology"]')).toBeNull();
+    // 3 warn stages (synthesize, calibrate, deploy SRM) -> 100 - 3*12 = 64%
+    expect(comp.ComputedIntegrity).toBe(64);
+
+    const toggle = fixture.nativeElement.querySelector('.fw-toggle-btn') as HTMLButtonElement;
+    toggle.click();
+    fixture.detectChanges();
+
+    const topology = fixture.nativeElement.querySelector('[data-testid="eval-flywheel-topology"]');
+    expect(topology).not.toBeNull();
+    expect(topology.textContent).toContain('Loop Integrity: 64%');
+    expect(topology.textContent).toContain('SRM');
+    expect(fixture.nativeElement.querySelectorAll('.fw-node').length).toBe(5);
+    expect(setSettingDebouncedSpy).toHaveBeenCalledWith(
+      EVAL_FLYWHEEL_PREFS_KEY,
+      JSON.stringify({ TopologyExpanded: true })
+    );
+  });
+
+  it('restores TopologyExpanded from UserInfoEngine and honors Mode="topology"', () => {
+    getSettingSpy.mockReturnValue(JSON.stringify({ TopologyExpanded: true }));
+    TestBed.configureTestingModule({
+      imports: [EvalFlywheelWidgetComponent],
+    });
+    const fixture = TestBed.createComponent(EvalFlywheelWidgetComponent);
+    fixture.componentInstance.Metrics = makeMetrics();
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('[data-testid="eval-flywheel-topology"]')).not.toBeNull();
+  });
+
+  it('handles Paused canary as error tone and reduces integrity accordingly', () => {
+    TestBed.configureTestingModule({
+      imports: [EvalFlywheelWidgetComponent],
+    });
+    const fixture = TestBed.createComponent(EvalFlywheelWidgetComponent);
+    const comp = fixture.componentInstance;
+    comp.Mode = 'topology';
+    comp.Metrics = makeMetrics({ PendingProposals: 0, OpenConflicts: 0, CanaryStatus: 'Paused' });
+    fixture.detectChanges();
+
+    expect(comp.ComputedIntegrity).toBe(75);
+    expect(fixture.nativeElement.textContent).toContain('PAUSED 100% A');
+  });
+});

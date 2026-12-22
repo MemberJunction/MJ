@@ -86,6 +86,13 @@
         <i class="fas fa-th-large"></i> Overview
       </button>
       <button class="tab"
+        [class.active]="activeTab === 'rubric'"
+        (click)="changeTab('rubric')"
+        role="tab"
+        [attr.aria-selected]="activeTab === 'rubric'">
+        <i class="fas fa-scale-balanced"></i> Suite Rubric
+      </button>
+      <button class="tab"
         [class.active]="activeTab === 'tests'"
         (click)="changeTab('tests')"
         role="tab"
@@ -124,6 +131,120 @@
 
   <!-- Tab Content -->
   <div class="tab-content" [class.has-savebar]="isDirty">
+    <!-- Suite Rubric & Defaults Tab (real @memberjunction/ng-rubrics widgets + inheritance indicators) -->
+    @if (activeTab === 'rubric') {
+      <div class="suite-v5-tab" data-testid="suite-form-rubric-tab">
+        <div class="suite-v5-toolbar">
+          <div class="suite-v5-badge">
+            <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
+            <span>Suite Default Rubric: {{ record.RubricID || 'Not pinned yet' }}</span>
+          </div>
+          <div class="suite-v5-actions">
+            <button type="button" mjButton size="sm" variant="outline" (click)="ShowSuiteRubricDiff = !ShowSuiteRubricDiff">
+              <i class="fa-solid fa-code-compare" aria-hidden="true"></i> Version Diff
+            </button>
+            <button type="button" mjButton size="sm" variant="outline" (click)="OnToggleHarborPanel()">
+              <i class="fa-solid fa-box-archive" aria-hidden="true"></i> Harbor Import/Export
+            </button>
+          </div>
+        </div>
+
+        <section class="suite-v5-card">
+          <h3><i class="fa-solid fa-code-branch" aria-hidden="true"></i> Suite Default Rubric Version Board</h3>
+          <mj-rubric-version-board
+            [Cards]="SuiteRubricVersionCards"
+            (Open)="OnSuiteRubricOpenVersion($event)">
+          </mj-rubric-version-board>
+        </section>
+
+        @if (ShowSuiteRubricDiff) {
+          <section class="suite-v5-card" data-testid="suite-form-rubric-diff">
+            <h3><i class="fa-solid fa-code-compare" aria-hidden="true"></i> Rubric Version Diff</h3>
+            <mj-rubric-version-diff
+              [Base]="SuitePublishedRubricVersion"
+              [Draft]="SuiteDraftRubricVersion">
+            </mj-rubric-version-diff>
+          </section>
+        }
+
+        <section class="suite-v5-card">
+          <h3><i class="fa-solid fa-sliders" aria-hidden="true"></i> Execution Policy, Retry &amp; Budget Controls</h3>
+          <div class="suite-policy-grid">
+            <label class="suite-policy-field">
+              <span>Default Trials</span>
+              <input type="number" min="1" class="config-input" [(ngModel)]="ExecutionDefaultTrials" />
+            </label>
+            <label class="suite-policy-field">
+              <span>Max Concurrency</span>
+              <input type="number" min="1" class="config-input" [(ngModel)]="ExecutionMaxConcurrency" />
+            </label>
+            <label class="suite-policy-field">
+              <span>Budget Cap (USD)</span>
+              <input type="number" min="0" step="0.01" class="config-input" [(ngModel)]="ExecutionBudgetCapUSD" placeholder="Unlimited" />
+            </label>
+            <label class="suite-policy-field">
+              <span>Max Retries</span>
+              <input type="number" min="0" class="config-input" [(ngModel)]="ExecutionMaxRetries" />
+            </label>
+          </div>
+        </section>
+
+        <section class="suite-v5-card">
+          <div class="suite-v5-card-header">
+            <h3><i class="fa-solid fa-layer-group" aria-hidden="true"></i> Cohort &amp; Rubric Inheritance</h3>
+            <div class="suite-cohort-pills" role="group" aria-label="Filter member tests by cohort">
+              @for (cohort of CohortFilterOptions; track cohort) {
+                <button
+                  type="button"
+                  mjButton
+                  size="sm"
+                  [variant]="CohortFilter === cohort ? 'primary' : 'outline'"
+                  (click)="OnSetCohortFilter(cohort)">
+                  {{ cohort }}
+                </button>
+              }
+            </div>
+          </div>
+          @if (suiteTests.length === 0) {
+            <p class="suite-v5-muted">Load or add tests in the Tests tab to review cohort assignments and rubric inheritance.</p>
+          } @else {
+            <div class="suite-inherit-list">
+              @for (row of suiteTests; track row.ID) {
+                @if (CohortFilter === 'All' || GetMemberCohort(row) === CohortFilter) {
+                  <div class="suite-inherit-row">
+                    <span class="suite-inherit-name">{{ row.Test || row.TestID }}</span>
+                    <span class="suite-inherit-badge">
+                      <i class="fa-solid fa-link" aria-hidden="true"></i>
+                      Inherits Suite Default
+                    </span>
+                    <select
+                      class="config-input suite-cohort-select"
+                      [attr.aria-label]="'Cohort for ' + (row.Test || row.TestID)"
+                      [ngModel]="GetMemberCohort(row)"
+                      (ngModelChange)="OnSetMemberCohort(row, $event)">
+                      <option value="Active">Active</option>
+                      <option value="HeldOut">HeldOut</option>
+                      <option value="Calibration">Calibration</option>
+                    </select>
+                  </div>
+                }
+              }
+            </div>
+          }
+        </section>
+
+        @if (ShowHarborPanel) {
+          <section class="suite-v5-card" data-testid="suite-form-harbor-panel">
+            <h3><i class="fa-solid fa-box-archive" aria-hidden="true"></i> Harbor Import / Export Preview</h3>
+            <mj-harbor-import-preview
+              [Preview]="HarborPreview"
+              [ShowActions]="true">
+            </mj-harbor-import-preview>
+          </section>
+        }
+      </div>
+    }
+
     <!-- Overview Tab -->
     @if (activeTab === 'overview') {
       <div class="overview-tab">

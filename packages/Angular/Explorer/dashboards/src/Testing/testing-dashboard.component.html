@@ -2,9 +2,9 @@
   <mj-page-header
     Title="Testing"
     Icon="fa-solid fa-vial-circle-check"
-    Subtitle="Evaluate AI agents, workflows, and system components"
+    Subtitle="Unified Workbench — closed-loop flywheel, matrix, replay, calibration, live canaries, and Harbor"
     data-mj-tour-anchor="testing.header">
-    <div meta>
+    <div meta class="workbench-meta">
       @if (ActiveRuns.length > 0) {
         <mj-stat-badge
           Icon="fa-solid fa-spinner fa-spin"
@@ -13,15 +13,40 @@
           Variant="running">
         </mj-stat-badge>
       }
+      <span class="uie-sync-pill" data-testid="uie-sync-pill" title="All layout, splitter, drawer, and filter preferences persist via UserInfoEngine.Instance">
+        <i class="fa-solid fa-cloud-arrow-up" aria-hidden="true"></i>
+        <span>{{ PrefsSyncLabel }}</span>
+      </span>
     </div>
-    <div actions data-mj-tour-anchor="testing.eval-mode">
+    <div actions class="workbench-actions" data-mj-tour-anchor="testing.eval-mode">
       <app-evaluation-mode-toggle></app-evaluation-mode-toggle>
+      <button
+        type="button"
+        mjButton
+        size="sm"
+        [variant]="WorkbenchPrefs.CopilotOpen ? 'primary' : 'outline'"
+        data-testid="toggle-eval-architect-btn"
+        (click)="OnToggleCopilot()">
+        <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+        <span>Eval Architect</span>
+      </button>
+      <button
+        type="button"
+        mjButton
+        size="sm"
+        variant="flat"
+        data-testid="reset-layout-btn"
+        title="Restore default workbench layout, splitters, and drawer width"
+        (click)="OnResetLayout()">
+        <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
+        <span>Reset Layout</span>
+      </button>
     </div>
     <div toolbar data-mj-tour-anchor="testing.tabs">
       <mj-tab-nav
         [Tabs]="Tabs"
         [ActiveKey]="activeTab"
-        (TabChange)="onTabChange($any($event))">
+        (TabChange)="OnTabChange($event)">
       </mj-tab-nav>
     </div>
   </mj-page-header>
@@ -40,41 +65,236 @@
         <i class="fa-solid fa-spinner fa-spin"></i>
         <span class="active-runs-count">{{ ActiveRuns.length }} test{{ ActiveRuns.length === 1 ? '' : 's' }} running</span>
         <span class="active-runs-detail">{{ ActiveRuns[0].TestName }} &mdash; {{ ActiveRuns[0].Progress }}%</span>
-        <button class="active-runs-view-btn" (click)="OnViewActiveRun(ActiveRuns[0])">View</button>
+        <button type="button" mjButton variant="outline" size="sm" (click)="OnViewActiveRun(ActiveRuns[0])">View</button>
       </div>
     }
 
-    <div class="dashboard-content" data-mj-tour-anchor="testing.workspace">
-      @if (activeTab === 'dashboard' && hasVisited('dashboard')) {
-        <app-testing-dashboard-tab
-          [initialState]="dashboardState"
-          [HideToolbar]="true"
-          (stateChange)="onDashboardStateChange($event)"
-        ></app-testing-dashboard-tab>
-      }
+    <div class="workbench-shell" [class.workbench-shell--copilot-open]="WorkbenchPrefs.CopilotOpen">
+      <div class="dashboard-content" data-mj-tour-anchor="testing.workspace">
+        @if (activeTab === 'dashboard' && hasVisited('dashboard')) {
+          <app-testing-dashboard-tab
+            [initialState]="dashboardState"
+            [HideToolbar]="true"
+            [FlywheelMetrics]="FlywheelMetrics"
+            [TopologyExpanded]="WorkbenchPrefs.TopologyExpanded"
+            [ParetoCandidates]="ParetoCandidates"
+            [ActiveCanaryReport]="ActiveCanaryReport"
+            [CalibrationSamples]="CalibrationSamples"
+            [ArchitectProposals]="ArchitectProposals"
+            (StageSelected)="OnFlywheelStageSelected($event)"
+            (TopologyExpandedChange)="OnTopologyExpandedChange($event)"
+            (ParetoPointSelected)="OnParetoPointSelected($event)"
+            (ProposalOpened)="OnOpenProposal($event)"
+            (stateChange)="onDashboardStateChange($event)">
+          </app-testing-dashboard-tab>
+        }
 
-      @if (activeTab === 'runs' && hasVisited('runs')) {
-        <app-testing-runs
-          [initialState]="runsState"
-          [HideToolbar]="true"
-          (stateChange)="onRunsStateChange($event)"
-        ></app-testing-runs>
-      }
+        @if (activeTab === 'runs' && hasVisited('runs')) {
+          <div class="split-worksurface" data-testid="runs-evidence-split">
+            <div class="split-pane split-pane--primary" [style.flexBasis.%]="WorkbenchPrefs.Splitters.TapeLeftPct">
+              <app-testing-runs
+                [initialState]="runsState"
+                [HideToolbar]="true"
+                (stateChange)="onRunsStateChange($event)">
+              </app-testing-runs>
+            </div>
+            <div
+              class="split-handle"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize Runs and Evidence panels"
+              tabindex="0"
+              (pointerdown)="OnStartSplitterDrag($event, 'TapeLeftPct')">
+            </div>
+            <div class="split-pane split-pane--secondary evidence-pane">
+              <div class="evidence-subnav">
+                <button type="button" mjButton size="sm" [variant]="EvidenceView === 'tape' ? 'primary' : 'outline'" (click)="EvidenceView = 'tape'">
+                  <i class="fa-solid fa-film" aria-hidden="true"></i> Run Tape
+                </button>
+                <button type="button" mjButton size="sm" [variant]="EvidenceView === 'diff' ? 'primary' : 'outline'" (click)="EvidenceView = 'diff'">
+                  <i class="fa-solid fa-code-compare" aria-hidden="true"></i> Replay Diff
+                </button>
+                <button type="button" mjButton size="sm" [variant]="EvidenceView === 'promote' ? 'primary' : 'outline'" (click)="EvidenceView = 'promote'">
+                  <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> Promote
+                </button>
+              </div>
+              <div class="evidence-body">
+                @if (EvidenceView === 'tape') {
+                  <mj-run-tape-viewer
+                    [Provider]="ProviderToUse"
+                    (ForkRequested)="EvidenceView = 'diff'"
+                    (PromoteRequested)="EvidenceView = 'promote'">
+                  </mj-run-tape-viewer>
+                } @else if (EvidenceView === 'diff') {
+                  <mj-replay-diff-timeline
+                    [Provider]="ProviderToUse"
+                    (PromoteRequested)="EvidenceView = 'promote'">
+                  </mj-replay-diff-timeline>
+                } @else {
+                  <mj-test-promotion-dialog
+                    [Provider]="ProviderToUse"
+                    [Open]="true"
+                    (Cancelled)="EvidenceView = 'tape'">
+                  </mj-test-promotion-dialog>
+                }
+              </div>
+            </div>
+          </div>
+        }
 
-      @if (activeTab === 'analytics' && hasVisited('analytics')) {
-        <app-testing-analytics
-          [initialState]="analyticsState"
-          [HideToolbar]="true"
-          (stateChange)="onAnalyticsStateChange($event)"
-        ></app-testing-analytics>
-      }
+        @if (activeTab === 'analytics' && hasVisited('analytics')) {
+          <app-testing-analytics
+            [initialState]="analyticsState"
+            [HideToolbar]="true"
+            (stateChange)="onAnalyticsStateChange($event)">
+          </app-testing-analytics>
+        }
 
-      @if (activeTab === 'review' && hasVisited('review')) {
-        <app-testing-review
-          [initialState]="reviewState"
-          [HideToolbar]="true"
-          (stateChange)="onReviewStateChange($event)"
-        ></app-testing-review>
+        @if (activeTab === 'matrix' && hasVisited('matrix')) {
+          <div class="worksurface-scroll" data-testid="matrix-worksurface">
+            <section class="worksurface-card">
+              <mj-pareto-frontier-widget
+                [Candidates]="ParetoCandidates"
+                [TrialsCount]="WorkbenchFilters.Matrix.Trials"
+                [SelectedPassK]="WorkbenchFilters.Matrix.PassK"
+                [SelectedId]="WorkbenchFilters.Matrix.SelectedModelId"
+                (PointSelected)="OnParetoPointSelected($event.Candidate.Id)"
+                (PassKChange)="OnMatrixPassKChange($event)">
+              </mj-pareto-frontier-widget>
+            </section>
+            <section class="worksurface-card">
+              <mj-test-results-matrix
+                [Data]="MatrixData"
+                [ShowTrialMetrics]="true"
+                [SelectedPassK]="WorkbenchFilters.Matrix.PassK"
+                EmptyTitle="No Suite Matrix Runs Yet"
+                EmptyMessage="Execute repeated trials on a suite to populate pass@k, cost, and latency comparisons.">
+              </mj-test-results-matrix>
+            </section>
+          </div>
+        }
+
+        @if (activeTab === 'canaries' && hasVisited('canaries')) {
+          <div class="worksurface-scroll" data-testid="canaries-worksurface">
+            <div class="canary-summary-row">
+              <mj-canary-health-widget
+                [Report]="ActiveCanaryReport"
+                [DenominatorPolicy]="WorkbenchFilters.Canary.DenominatorMode"
+                (OpenDiagnostics)="OnTabChange('canaries')">
+              </mj-canary-health-widget>
+            </div>
+            <section class="worksurface-card">
+              <mj-ai-canary-panel
+                [Report]="ActiveCanaryReport"
+                [DenominatorPolicy]="WorkbenchFilters.Canary.DenominatorMode"
+                (DenominatorPolicyChange)="OnCanaryDenominatorChange($event)"
+                (PromoteRun)="OnPromoteCanaryRun()">
+              </mj-ai-canary-panel>
+            </section>
+          </div>
+        }
+
+        @if (activeTab === 'review' && hasVisited('review')) {
+          <div class="split-worksurface" data-testid="calibration-worksurface">
+            <div class="split-pane split-pane--primary" [style.flexBasis.%]="WorkbenchPrefs.Splitters.CalibrationLeftPct">
+              <app-testing-review
+                [initialState]="reviewState"
+                [HideToolbar]="true"
+                (stateChange)="onReviewStateChange($event)">
+              </app-testing-review>
+            </div>
+            <div
+              class="split-handle"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize Review and Judge Calibration panels"
+              tabindex="0"
+              (pointerdown)="OnStartSplitterDrag($event, 'CalibrationLeftPct')">
+            </div>
+            <div class="split-pane split-pane--secondary calibration-pane">
+              <section class="worksurface-card">
+                <mj-judge-calibration-widget
+                  [Samples]="CalibrationSamples"
+                  (ThresholdChange)="OnCalibrationThresholdChange($event)">
+                </mj-judge-calibration-widget>
+              </section>
+              <section class="worksurface-card">
+                <div class="card-heading">
+                  <i class="fa-solid fa-table-columns" aria-hidden="true"></i>
+                  <h3>Rubric Comparison Matrix</h3>
+                </div>
+                <mj-rubric-comparison-matrix
+                  [Keys]="ComparisonKeys"
+                  [Columns]="ComparisonColumns"
+                  [Provider]="ProviderToUse">
+                </mj-rubric-comparison-matrix>
+              </section>
+              <section class="worksurface-card">
+                <div class="card-heading">
+                  <i class="fa-solid fa-code-branch" aria-hidden="true"></i>
+                  <h3>Rubric Version Board</h3>
+                </div>
+                <mj-rubric-version-board
+                  [Cards]="RubricVersionCards">
+                </mj-rubric-version-board>
+              </section>
+            </div>
+          </div>
+        }
+
+        @if (activeTab === 'harbor' && hasVisited('harbor')) {
+          <div class="worksurface-scroll" data-testid="harbor-worksurface">
+            <section class="worksurface-card">
+              <mj-harbor-import-preview
+                [Preview]="HarborPreview"
+                [ShowActions]="true">
+              </mj-harbor-import-preview>
+            </section>
+          </div>
+        }
+      </div>
+
+      @if (WorkbenchPrefs.CopilotOpen) {
+        <div
+          class="split-handle"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize Eval Architect Copilot drawer"
+          tabindex="0"
+          (pointerdown)="OnStartCopilotResize($event)">
+        </div>
+        <aside
+          class="copilot-drawer"
+          data-testid="eval-architect-drawer"
+          [style.width.px]="WorkbenchPrefs.CopilotWidthPx"
+          aria-label="Eval Architect Copilot">
+          <div class="copilot-header">
+            <div class="copilot-title">
+              <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+              <h3>Eval Architect</h3>
+            </div>
+            <button
+              type="button"
+              mjButton
+              size="sm"
+              variant="flat"
+              aria-label="Close Eval Architect drawer"
+              (click)="OnToggleCopilot()">
+              <i class="fa-solid fa-times" aria-hidden="true"></i>
+            </button>
+          </div>
+          <div class="copilot-body">
+            <mj-eval-architect-queue-widget
+              [Proposals]="ArchitectProposals"
+              [SelectedProposalId]="SelectedProposalId"
+              (OpenProposal)="OnOpenProposal($event)"
+              (ProposalSelected)="OnProposalSelected($event)">
+            </mj-eval-architect-queue-widget>
+            <mj-eval-proposal-review
+              [Proposal]="SelectedProposal">
+            </mj-eval-proposal-review>
+          </div>
+        </aside>
       }
     </div>
   }

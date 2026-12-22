@@ -1,0 +1,53 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T192 - Testing Workbench Matrix Canaries Calibration and Harbor",
+    "Description": "Open the Testing app. Pages can take 10-30s to load — wait, do not navigate away. Click the Runs and Evidence tab as the only action of that step and confirm both the Runs list and the Run Tape Viewer panel are visible, along with Replay Diff and Promote buttons. Click the Matrix tab as the only action of that step and confirm the Pareto Frontier widget and Test Results Matrix section are visible. Click the Live Canaries tab as the only action of that step and confirm the Canary Health card and AI Canary Panel section render. Click the Judges and Calibration tab as the only action of that step and confirm the Judge Calibration widget, Rubric Comparison Matrix heading, and Rubric Version Board heading are visible. Click the Harbor tab as the only action of that step and confirm the Harbor Import Preview section renders cleanly.",
+    "InputDefinition": "{\n  \"goal\": \"Open the Testing app. Pages can take 10-30s to load — wait, do not navigate away. Click the Runs and Evidence tab as the only action of that step and confirm both the Runs list and the Run Tape Viewer panel are visible, along with Replay Diff and Promote buttons. Click the Matrix tab as the only action of that step and confirm the Pareto Frontier widget and Test Results Matrix section are visible. Click the Live Canaries tab as the only action of that step and confirm the Canary Health card and AI Canary Panel section render. Click the Judges and Calibration tab as the only action of that step and confirm the Judge Calibration widget, Rubric Comparison Matrix heading, and Rubric Version Board heading are visible. Click the Harbor tab as the only action of that step and confirm the Harbor Import Preview section renders cleanly.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t192@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"Runs and Evidence displays the Run Tape Viewer with Replay Diff and Promote switcher buttons\",\n    \"Matrix displays the Pareto Frontier widget and Test Results Matrix; Live Canaries displays the Canary Health card and panel\",\n    \"Judges and Calibration displays Judge Calibration, Rubric Comparison Matrix, and Rubric Version Board; Harbor displays the import preview\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 35,
+      "maxExecutionTime": 420000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.6,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.4,
+          "config": {
+            "maxSteps": 35
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.6,
+        "step-count": 0.4
+      }
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,testing,workbench,matrix,canaries,harbor",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "64073E28-0ACA-4410-BEA5-27426FC99B34"
+  }
+}

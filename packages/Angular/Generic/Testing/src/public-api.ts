@@ -19,6 +19,7 @@ export * from './lib/components/widgets/score-indicator.component';
 export * from './lib/components/widgets/cost-display.component';
 export * from './lib/components/widgets/test-results-matrix.component';
 export * from './lib/components/widgets/pareto-frontier-widget.component';
+export * from './lib/components/widgets/eval-flywheel-widget.component';
 export * from './lib/components/widgets/judge-calibration-widget.component';
 export * from './lib/components/widgets/eval-proposal-review.component';
 export * from './lib/components/widgets/eval-architect-queue-widget.component';

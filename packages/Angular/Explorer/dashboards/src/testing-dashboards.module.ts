@@ -35,6 +35,7 @@ import {
 } from '@memberjunction/ui-primitives-core/angular';
 import { ContainerDirectivesModule } from '@memberjunction/ng-container-directives';
 import { TestingModule } from '@memberjunction/ng-testing';
+import { RubricsModule } from '@memberjunction/ng-rubrics';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { SharedDashboardWidgetsModule } from './shared/shared-dashboard-widgets.module';
 import { SharedPipesModule } from './shared/shared-pipes.module';
@@ -99,6 +100,7 @@ import { TestingInstrumentationService } from './Testing/services/testing-instru
     MJLeftNavContentComponent,
     ContainerDirectivesModule,
     TestingModule,
+    RubricsModule,
     MjSlidePanelComponent,
     MJEmptyStateComponent,
     MJAlertComponent,

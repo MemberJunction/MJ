@@ -15,11 +15,25 @@ import {
   EvaluationPreferences,
   RubricPickerOptions
 } from '@memberjunction/ng-testing';
+import type {
+  MatrixColumn,
+  RubricFormAnswer,
+  RubricVersionCard,
+} from '@memberjunction/ng-rubrics';
+import type {
+  RubricBandSnapshot,
+  RubricNodeSnapshot,
+  RubricScaleSnapshot,
+  RubricScoreResult,
+  RubricVersionSnapshot,
+} from '@memberjunction/rubrics-base';
 import { createCopyOnlyToolbar, ToolbarConfig } from '@memberjunction/ng-code-editor';
 import { MJConfirmService, SectionPickerItem } from '@memberjunction/ng-ui-components';
 
 /** Settings key for keyboard shortcuts visibility */
 const SHORTCUTS_SETTINGS_KEY = '__mj.Testing.ShowKeyboardShortcuts';
+/** `MJ: User Settings` key for revised `MJ: Tests` form preferences (`PARITY_AUDIT.md` §5). */
+export const TEST_FORM_PREFS_KEY = 'mj.testing.testForm.prefs.v1' as const;
 
 interface HistoryDataPoint {
   date: Date;
@@ -307,6 +321,25 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
     this.EvalPreferences = value;
   }
 
+  // Rubrics & Judges tab state (real @memberjunction/ng-rubrics widgets)
+  public RubricViewMode: 'published' | 'draft' = 'published';
+  public ShowRubricDiffModal = false;
+  public ShowRubricPublishDialog = false;
+  public ShowReplayHooks = false;
+  public RubricNodes: RubricNodeSnapshot[] = [];
+  public RubricScales: RubricScaleSnapshot[] = [];
+  public RubricBands: RubricBandSnapshot[] = [];
+  public RubricBaseBands: RubricBandSnapshot[] = [];
+  public RubricPublishedVersion: RubricVersionSnapshot | null = null;
+  public RubricDraftVersion: RubricVersionSnapshot | null = null;
+  public RubricSampleAnswers: RubricFormAnswer[] = [];
+  public RubricScoreResult: RubricScoreResult | null = null;
+  public RubricVersionCards: RubricVersionCard[] = [];
+  public RubricComparisonKeys: string[] = [];
+  public RubricComparisonColumns: MatrixColumn[] = [];
+  public RubricPublishBump: 'Major' | 'Minor' | 'Patch' | null = null;
+  public RubricPublishSummary = '';
+
   // Service injections
   private navigationService = inject(NavigationService);
   public TestingDialogService = inject(TestingDialogService);
@@ -429,9 +462,11 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
       switch (event.key) {
         case '1': this.ChangeTab('overview'); break;
         case '2': this.ChangeTab('config'); break;
-        case '3': this.ChangeTab('runs'); break;
-        case '4': this.ChangeTab('suites'); break;
-        case '5': this.ChangeTab('analytics'); break;
+        case '3': this.ChangeTab('rubrics'); break;
+        case '4': this.ChangeTab('runs'); break;
+        case '5': this.ChangeTab('suites'); break;
+        case '6': this.ChangeTab('analytics'); break;
+        case '7': this.ChangeTab('config-json'); break;
       }
     }
   }
@@ -620,9 +655,11 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
     return [
       { Key: 'overview', Title: 'Overview', Icon: 'fas fa-th-large' },
       { Key: 'config', Title: 'Configuration', Icon: 'fas fa-sliders-h' },
+      { Key: 'rubrics', Title: 'Rubrics & Judges', Icon: 'fas fa-scale-balanced' },
       { Key: 'runs', Title: 'Runs', Icon: 'fas fa-history', Count: this.TestRunsLoaded ? this.TestRuns.length : null },
       { Key: 'suites', Title: 'Test Suites', Icon: 'fas fa-layer-group', Count: this.SuiteTestsLoaded ? this.SuiteTests.length : null },
       { Key: 'analytics', Title: 'Analytics', Icon: 'fas fa-chart-line' },
+      { Key: 'config-json', Title: 'Config JSON', Icon: 'fas fa-code' },
     ];
   }
 
@@ -647,7 +684,46 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
       this.LoadHistory();
     }
 
+    this.persistFormPrefs();
     this.cdr.markForCheck();
+  }
+
+  public OnRubricViewingChange(mode: 'draft' | 'published'): void {
+    this.RubricViewMode = mode;
+    this.persistFormPrefs();
+    this.cdr.markForCheck();
+  }
+
+  public OnRubricOpenVersion(versionId: string): void {
+    this.ShowRubricDiffModal = Boolean(versionId);
+    this.cdr.markForCheck();
+  }
+
+  public OnRubricPublishConfirm(_payload: { bump: string | null; summary: string }): void {
+    this.ShowRubricPublishDialog = false;
+    this.cdr.markForCheck();
+  }
+
+  public OnToggleReplayHooks(): void {
+    this.ShowReplayHooks = !this.ShowReplayHooks;
+    this.cdr.markForCheck();
+  }
+
+  private persistFormPrefs(): void {
+    try {
+      UserInfoEngine.Instance.SetSettingDebounced(
+        TEST_FORM_PREFS_KEY,
+        JSON.stringify({
+          activeTab: this.ActiveTab,
+          activeJsonView: this.ActiveJsonView,
+          historyTimeRange: this.HistoryTimeRange,
+          rubricViewMode: this.RubricViewMode,
+          showShortcuts: this.ShowShortcuts,
+        })
+      );
+    } catch {
+      // Non-fatal in headless specs without initialized UserInfoEngine
+    }
   }
 
   /** @deprecated Use {@link ChangeTab}. */

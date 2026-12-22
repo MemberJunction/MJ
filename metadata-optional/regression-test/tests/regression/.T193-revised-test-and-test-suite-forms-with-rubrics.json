@@ -1,0 +1,53 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T193 - Revised Test and Test Suite Forms with Rubrics",
+    "Description": "You start on the Data Explorer grid for MJ: Tests. Pages can take 10-30s to load — wait, do not navigate away. Open an existing Test record from the grid list as the only action of that step. On the Test form, confirm Overview, Configuration, Rubrics and Judges, Runs, Test Suites, Analytics, and Config JSON tabs are all visible. Click the Rubrics and Judges tab as the only action of that step and confirm the Rubric Version Pin Picker, Rubric Builder, Human Scoring Preview, Rubric Result Preview, and DecisionJudge comparison matrix sections are visible. Click Version Diff as the only action of that step and confirm the diff section opens. Next navigate to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Test%20Suites and open an existing Test Suite record as the only action of that step. Click the Suite Rubric tab as the only action of that step and confirm the Suite Default Rubric Version Board, Execution Policy Retry and Budget Controls, and Cohort filter buttons Active, HeldOut, and Calibration are visible.",
+    "InputDefinition": "{\n  \"goal\": \"You start on the Data Explorer grid for MJ: Tests. Pages can take 10-30s to load — wait, do not navigate away. Open an existing Test record from the grid list as the only action of that step. On the Test form, confirm Overview, Configuration, Rubrics and Judges, Runs, Test Suites, Analytics, and Config JSON tabs are all visible. Click the Rubrics and Judges tab as the only action of that step and confirm the Rubric Version Pin Picker, Rubric Builder, Human Scoring Preview, Rubric Result Preview, and DecisionJudge comparison matrix sections are visible. Click Version Diff as the only action of that step and confirm the diff section opens. Next navigate to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Test%20Suites and open an existing Test Suite record as the only action of that step. Click the Suite Rubric tab as the only action of that step and confirm the Suite Default Rubric Version Board, Execution Policy Retry and Budget Controls, and Cohort filter buttons Active, HeldOut, and Calibration are visible.\",\n  \"startUrl\": \"http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Tests\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t193@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200/app/data-explorer/Data\\\\?entity=MJ:%20Tests\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"The MJ: Tests form preserves all existing tabs and renders the Rubrics and Judges tab with Rubric Version Board, Rubric Builder, Scoring Form, Result, and Comparison Matrix\",\n    \"Clicking Version Diff on the Test form reveals the Version Diff panel\",\n    \"The MJ: Test Suites form renders the Suite Rubric tab with Version Board, Retry and Budget controls, and Active, HeldOut, and Calibration cohort buttons\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 35,
+      "maxExecutionTime": 420000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.6,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.4,
+          "config": {
+            "maxSteps": 35
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.6,
+        "step-count": 0.4
+      }
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,testing,forms,rubrics",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "99E5246A-0430-4E3B-86CA-8114C79CDEC6"
+  }
+}

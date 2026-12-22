@@ -16,6 +16,10 @@ import { EvalArchitectQueueWidgetComponent } from './components/widgets/eval-arc
 import { CanaryHealthWidgetComponent } from './components/widgets/canary-health-widget.component';
 import { AICanaryPanelComponent } from './components/widgets/ai-canary-panel.component';
 import { HarborImportPreviewComponent } from './components/widgets/harbor-import-preview.component';
+import { EvalFlywheelWidgetComponent } from './components/widgets/eval-flywheel-widget.component';
+import { RunTapeViewerComponent } from './components/widgets/run-tape-viewer.component';
+import { TestPromotionDialogComponent } from './components/widgets/test-promotion-dialog.component';
+import { ReplayDiffTimelineComponent } from './components/widgets/replay-diff-timeline.component';
 
 // Components
 import { TestFeedbackDialogComponent } from './components/test-feedback-dialog.component';
@@ -59,7 +63,11 @@ import { ExecutionContextComponent } from './components/widgets/execution-contex
     EvalArchitectQueueWidgetComponent,
     CanaryHealthWidgetComponent,
     AICanaryPanelComponent,
-    HarborImportPreviewComponent
+    HarborImportPreviewComponent,
+    EvalFlywheelWidgetComponent,
+    RunTapeViewerComponent,
+    TestPromotionDialogComponent,
+    ReplayDiffTimelineComponent
   ],
   exports: [
     TestFeedbackDialogComponent,
@@ -79,7 +87,11 @@ import { ExecutionContextComponent } from './components/widgets/execution-contex
     EvalArchitectQueueWidgetComponent,
     CanaryHealthWidgetComponent,
     AICanaryPanelComponent,
-    HarborImportPreviewComponent
+    HarborImportPreviewComponent,
+    EvalFlywheelWidgetComponent,
+    RunTapeViewerComponent,
+    TestPromotionDialogComponent,
+    ReplayDiffTimelineComponent
   ],
   providers: [
     // TestingDialogService, TestingExecutionService, and EvaluationPreferencesService
