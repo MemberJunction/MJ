@@ -856,7 +856,7 @@ export class TaskGraphService {
             for (const request of open.Results ?? []) {
                 request.Status = 'Canceled';
                 request.Comments = 'The workflow that asked this was cancelled.';
-                if (!(await request.Save())) {
+                if (!(await SaveAsTaskGraph(request))) {
                     LogError(
                         `[TaskGraphService] Could not withdraw request ${request.ID}: ` +
                         `${request.LatestResult?.CompleteMessage ?? 'unknown error'}. It will keep showing ` +
@@ -1659,7 +1659,7 @@ export class TaskGraphService {
                 dep.ExclusiveGroup = edge.exclusiveGroup ?? null;
                 dep.Priority = edge.priority ?? 0;
                 dep.Sequence = edge.sequence ?? 0;
-                if (!(await dep.Save())) {
+                if (!(await SaveAsTaskGraph(dep))) {
                     throw new Error(
                         `Could not create dependency ${node.tempId} -> ${edge.tempId}: ${dep.LatestResult?.CompleteMessage ?? 'unknown error'}`,
                     );
