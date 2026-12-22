@@ -53,7 +53,7 @@ import {
   ViewingRecord,
   type GridDensityMode,
 } from '@memberjunction/viewing-core';
-import { LogError, LogStatus, RunView, RunViewParams, Metadata, EntityInfo, EntityFieldInfo, AggregateResult, AggregateValue, AggregateExpression, CoerceImageSrc, ParseCssHexColor, CompositeKey, IsDateOnlySQLType, FormatDateOnly, EntityFieldTSType, BaseEntity, BaseEntityEvent, UserViewRequiresRuntimeFilterCompilation } from '@memberjunction/core';
+import { LogError, LogStatus, RunView, RunViewParams, Metadata, EntityInfo, EntityFieldInfo, AggregateResult, AggregateValue, AggregateExpression, CoerceImageSrc, ParseCssHexColor, CompositeKey, IsDateOnlySQLType, FormatDateOnly, EntityFieldTSType, BaseEntity, BaseEntityEvent, UserViewRequiresRuntimeFilterCompilation, ResolvePlatformKey } from '@memberjunction/core';
 import { UUIDsEqual, MJGlobal, MJEvent } from '@memberjunction/global';
 import { EntityActionEngineBase } from '@memberjunction/actions-base';
 import { CommunicationEngineBase } from '@memberjunction/communication-types';
@@ -3148,8 +3148,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     // Only apply sort state if:
     // 1. No explicit OrderBy in Params
     // 2. No sort already set via gridState (either prop or from view)
-    const orderByValue = this._params?.OrderBy;
-    const hasExplicitOrderBy = orderByValue != null && (typeof orderByValue === 'string' ? orderByValue.trim().length > 0 : !!orderByValue.default);
+    const hasExplicitOrderBy = this.resolveOrderByParam(this._params?.OrderBy).trim().length > 0;
     const hasSortFromGridState = this._gridState?.sortSettings && this._gridState.sortSettings.length > 0;
 
     if (!hasExplicitOrderBy && !hasSortFromGridState && this._sortState.length === 0) {
@@ -4450,7 +4449,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     const gridParams: GridRunViewParams = {
       entityName: runViewParams.EntityName || this._entityInfo?.Name || '',
       extraFilter: (typeof runViewParams.ExtraFilter === 'string' ? runViewParams.ExtraFilter : runViewParams.ExtraFilter?.default) || '',
-      orderBy: (typeof runViewParams.OrderBy === 'string' ? runViewParams.OrderBy : runViewParams.OrderBy?.default) || '',
+      orderBy: this.resolveOrderByParam(runViewParams.OrderBy),
       maxRows: runViewParams.MaxRows || 0,
       fields: runViewParams.Fields,
       searchString: runViewParams.UserSearchString || ''
@@ -4614,9 +4613,23 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         .join(', ');
     }
     // Fall back to OrderBy from Params if set
-    const orderByParam = this._params?.OrderBy;
-    if (!orderByParam) return '';
-    return typeof orderByParam === 'string' ? orderByParam : orderByParam.default;
+    return this.resolveOrderByParam(this._params?.OrderBy);
+  }
+
+  /**
+   * Resolves a string or per-platform OrderBy value for the active provider's
+   * database platform, falling back to `default` when no variant is provided.
+   */
+  private resolveOrderByParam(orderByParam: RunViewParams['OrderBy']): string {
+    if (!orderByParam) {
+      return '';
+    }
+    if (typeof orderByParam === 'string') {
+      return orderByParam;
+    }
+    const platform = ResolvePlatformKey(this.ProviderToUse);
+    const variant = orderByParam[platform];
+    return variant != null && variant.trim().length > 0 ? variant : orderByParam.default;
   }
 
   // ========================================
@@ -5609,16 +5622,12 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         return;
       }
       // Explicitly empty sortSettings clears prior sort unless Params.OrderBy overrides
-      const orderByRaw = typeof this._params?.OrderBy === 'string'
-        ? this._params.OrderBy
-        : this._params?.OrderBy?.default ?? '';
+      const orderByRaw = this.resolveOrderByParam(this._params?.OrderBy);
       this._sortState = orderByRaw.trim() ? this.parseOrderByToSortState(orderByRaw) : [];
       return;
     }
 
-    const orderByRaw = typeof this._params?.OrderBy === 'string'
-      ? this._params.OrderBy
-      : this._params?.OrderBy?.default ?? '';
+    const orderByRaw = this.resolveOrderByParam(this._params?.OrderBy);
     if (orderByRaw.trim().length > 0) {
       this._sortState = this.parseOrderByToSortState(orderByRaw);
     }

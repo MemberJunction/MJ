@@ -109,10 +109,9 @@ function relatedPanelProps(record: BaseEntity, relatedEntity: string, joinField:
  * Flatten a `string | PlatformSQL` fragment to the string the panel receives.
  *
  * A plain string passes through. For a `PlatformSQL` value the `sqlserver` variant is taken when
- * present, else `default`: the same choice a browser-side provider makes, since it does not know
- * the server's platform and `ProviderBase.PlatformKey` defaults to SQL Server. On a PostgreSQL
- * server a fragment with a different `postgresql` variant would therefore be the wrong one. The
- * relationship filters built here are plain strings.
+ * present, else `default` (note that `GraphQLDataProvider.PlatformKey` now reports the server's
+ * real platform, so callers that need dialect-aware flattening should read `ResolvePlatformKey`
+ * from the active provider instead). The relationship filters built here are plain strings.
  */
 function plainSQL(value: string | PlatformSQL | undefined): string | undefined {
     if (value === undefined || value === null) return undefined;
