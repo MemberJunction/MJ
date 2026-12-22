@@ -114,9 +114,10 @@ export async function RunUnderEnrollmentLock<T>(
 async function acquireTransactionLock(db: DatabaseProviderBase, resource: string, contextUser: UserInfo): Promise<void> {
     const p0 = db.BuildParameterPlaceholder(0);
     if (db.PlatformKey === 'postgresql') {
-        // `SET LOCAL` scopes the timeout to this transaction, so the shared pool connection is not
-        // left with a changed session setting; advisory-lock waits honour `lock_timeout`.
-        await db.ExecuteSQL(`SET LOCAL lock_timeout = '${ENROLLMENT_LOCK_TIMEOUT_MS}ms'`, [], { isMutation: false, ignoreLogging: true }, contextUser);
+        // The `true` scopes the timeout to this transaction, so the shared pool connection is not
+        // left with a changed session setting; advisory-lock waits honour `lock_timeout`. This is
+        // `SET LOCAL` as a function call: the provider quotes a bare `LOCAL` as an identifier.
+        await db.ExecuteSQL(`SELECT set_config('lock_timeout', ${p0}, true)`, [`${ENROLLMENT_LOCK_TIMEOUT_MS}ms`], { isMutation: false, ignoreLogging: true }, contextUser);
         try {
             await db.ExecuteSQL(`SELECT pg_advisory_xact_lock(hashtextextended(${p0}, 0))`, [resource], { isMutation: false, ignoreLogging: true }, contextUser);
         } catch (e) {
