@@ -1452,7 +1452,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (166 classes)
+// @memberjunction/core-entities-server (168 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1512,6 +1512,7 @@ import {
     MJCommunicationEndpointEntityServer,
     MJCommunicationEndpointPrincipalEntityServer,
     MJCommunicationLogEntityServer,
+    MJCommunicationSendingDomainEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
     MJContentSourceEntityServer,
@@ -1552,6 +1553,7 @@ import {
     MJGraphScorecardMeasureEntityServer,
     MJGraphScorecardRunEntityServer,
     MJInteractionEventEntityServer,
+    MJJurisdictionMemberEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
     MJMLEvaluationProtocolEntityServer,
@@ -3166,6 +3168,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJCommunicationEndpointEntityServer,
     MJCommunicationEndpointPrincipalEntityServer,
     MJCommunicationLogEntityServer,
+    MJCommunicationSendingDomainEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
     MJContentSourceEntityServer,
@@ -3190,11 +3193,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJEntityFormOverrideEntityServer,
     MJFieldSuggestionEntityServer,
     MJFileEntityServer,
-    MJGraphConceptEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJGraphConceptEntityServer,
     MJGraphContradictionSweepVerdictEntityServer,
     MJGraphDecisionClassEntityServer,
     MJGraphEdgeEntityServer,
@@ -3210,6 +3213,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJGraphScorecardMeasureEntityServer,
     MJGraphScorecardRunEntityServer,
     MJInteractionEventEntityServer,
+    MJJurisdictionMemberEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
     MJMLEvaluationProtocolEntityServer,
@@ -3393,12 +3397,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     GitHubCommitFilesAndCreatePRAction,
     GitHubCommitFilesToBranchAction,
     GitHubCreateOrUpdateIssueAction,
-    GitHubCreatePullRequestAction,
-    GitHubGetPullRequestContextAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    GitHubCreatePullRequestAction,
+    GitHubGetPullRequestContextAction,
     GitHubGetRepositoryContextAction,
     GitHubGetWorkflowRunAndLogsAction,
     GitHubListRepositoryTreeAction,
@@ -3608,7 +3612,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1591;
+export const CLASS_REGISTRATIONS_COUNT = 1593;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

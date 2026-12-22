@@ -596,6 +596,9 @@ describe('RunDesktopControlGoal', () => {
           if (payload['Kind'] === 'getActiveWindowInfo') {
             return { Allowed: true, Executed: true, ActiveWindow: { AppName: 'Finder' } };
           }
+          if (payload['Kind'] === 'getAccessibilityTree') {
+            return { Allowed: true, Executed: true, AccessibilityTree: null };
+          }
           executed.push(payload);
           return { Allowed: true, Executed: true };
         }),
@@ -657,6 +660,9 @@ describe('RunDesktopControlGoal', () => {
           }
           if (payload['Kind'] === 'getActiveWindowInfo') {
             return { Allowed: true, Executed: true, ActiveWindow: { AppName: 'Finder' } };
+          }
+          if (payload['Kind'] === 'getAccessibilityTree') {
+            return { Allowed: true, Executed: true, AccessibilityTree: null };
           }
           executed.push(payload);
           leaseStatus = 'paused';
@@ -781,7 +787,7 @@ describe('RunDesktopControlGoal', () => {
     const origExecute = bridge.ExecuteAction;
     bridge.ExecuteAction = vi.fn(async (payload: Record<string, unknown>) => {
       const kind = String(payload['Kind'] ?? '');
-      if (kind !== 'snapshot' && kind !== 'getActiveWindowInfo') {
+      if (kind !== 'snapshot' && kind !== 'getActiveWindowInfo' && kind !== 'getAccessibilityTree') {
         executedMutatingKinds.push(kind);
         controller.abort();
       }
