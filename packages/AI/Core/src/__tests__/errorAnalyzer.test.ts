@@ -476,5 +476,38 @@ describe('ErrorAnalyzer', () => {
             expect(analyzedQuota.httpStatusCode).toBe(429);
             expect(analyzedQuota.providerErrorCode).toBe('cli_quota_exhausted');
         });
+
+        it('classifies missing LLM provider registration and non-transport TypeErrors as Fatal non-failover InvalidRequest', () => {
+            const missingReg = ErrorAnalyzer.AnalyzeError(
+                new Error("Missing LLM provider registration for driver class 'OpenAILLM'."),
+                'OpenAILLM'
+            );
+            expect(missingReg.errorType).toBe('InvalidRequest');
+            expect(missingReg.severity).toBe('Fatal');
+            expect(missingReg.canFailover).toBe(false);
+
+            const notAFunction = ErrorAnalyzer.AnalyzeError(
+                new TypeError('this.nonStreamingChatCompletion is not a function'),
+                'AnthropicLLM'
+            );
+            expect(notAFunction.errorType).toBe('InvalidRequest');
+            expect(notAFunction.severity).toBe('Fatal');
+            expect(notAFunction.canFailover).toBe(false);
+
+            const notAConstructor = ErrorAnalyzer.AnalyzeError(
+                new TypeError('DriverClass is not a constructor'),
+                'OpenAILLM'
+            );
+            expect(notAConstructor.errorType).toBe('InvalidRequest');
+            expect(notAConstructor.severity).toBe('Fatal');
+            expect(notAConstructor.canFailover).toBe(false);
+
+            // Transport TypeError must stay NetworkError/Retriable
+            const fetchFailed = new TypeError('fetch failed', { cause: Object.assign(new Error('socket reset'), { code: 'ECONNRESET' }) });
+            const analyzedFetch = ErrorAnalyzer.AnalyzeError(fetchFailed, 'OpenAILLM');
+            expect(analyzedFetch.errorType).toBe('NetworkError');
+            expect(analyzedFetch.severity).toBe('Retriable');
+            expect(analyzedFetch.canFailover).toBe(true);
+        });
     });
 });

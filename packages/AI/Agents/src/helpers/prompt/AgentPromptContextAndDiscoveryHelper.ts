@@ -42,6 +42,7 @@ import {
     DECISION_DISCOVERY_MIN_CONFIDENCE,
     DECISION_DISCOVERY_MIN_OPTIONS,
     DECISION_DISCOVERY_TIMEOUT_MS,
+    ResolveDecisionDiscoveryTimeoutMS,
     DecisionDiscoveryAgentSearch,
     DecisionDiscoveryCatalog,
     DecisionDiscoveryFromResult,
@@ -431,12 +432,14 @@ export class AgentPromptContextAndDiscoveryHelper {
             typeof promptParams.calibratedDecisionPromptName === 'string' && promptParams.calibratedDecisionPromptName.trim().length > 0
                 ? promptParams.calibratedDecisionPromptName
                 : CALIBRATED_DECISION_PROMPT_NAME;
-        const step = await this.StartDecisionDiscoveryStep(ctx, contextUser, promptName);
+        const timeoutMS = ResolveDecisionDiscoveryTimeoutMS(promptParams);
+        const step = await this.StartDecisionDiscoveryStep(ctx, contextUser, promptName, timeoutMS);
         const outcome = await this.BoundDecisionDiscovery(
             ctx,
             promptHelper,
             (signal) => this.DiscoverAgent(ctx, agent, contextUser, promptName, hostAllowedIDs, rawEdgeHint, signal),
-            step
+            step,
+            timeoutMS
         );
         await this.FinishDecisionDiscoveryStep(ctx, step, outcome);
         if (!outcome.Succeeded) {
@@ -469,7 +472,8 @@ export class AgentPromptContextAndDiscoveryHelper {
         ctx: AgentRunContext,
         promptHelper: BaseAgentPromptHelper,
         discover: (signal: AbortSignal) => Promise<DecisionDiscoveryOutcome>,
-        step?: MJAIAgentRunStepEntityExtended
+        step?: MJAIAgentRunStepEntityExtended,
+        timeoutMS: number = DECISION_DISCOVERY_TIMEOUT_MS
     ): Promise<DecisionDiscoveryOutcome> {
         const controller = new AbortController();
         let stoppedOutcome: DecisionDiscoveryOutcome | undefined;
@@ -490,8 +494,8 @@ export class AgentPromptContextAndDiscoveryHelper {
         } else {
             runToken?.addEventListener('abort', relayRunAbort, { once: true });
         }
-        const timeoutMS = DECISION_DISCOVERY_TIMEOUT_MS;
-        const timer = setTimeout(() => controller.abort(`the decision timed out after ${timeoutMS}ms`), timeoutMS);
+        const effectiveTimeoutMS = Number.isFinite(timeoutMS) && timeoutMS > 0 ? Math.floor(timeoutMS) : DECISION_DISCOVERY_TIMEOUT_MS;
+        const timer = setTimeout(() => controller.abort(`the decision timed out after ${effectiveTimeoutMS}ms`), effectiveTimeoutMS);
         try {
             const discovering = discover(controller.signal);
             const outcome = await Promise.race([discovering, stopped]);
@@ -634,7 +638,8 @@ export class AgentPromptContextAndDiscoveryHelper {
     public async StartDecisionDiscoveryStep(
         ctx: AgentRunContext,
         contextUser: UserInfo,
-        promptName: string
+        promptName: string,
+        timeoutMS: number = DECISION_DISCOVERY_TIMEOUT_MS
     ): Promise<MJAIAgentRunStepEntityExtended | undefined> {
         if (!ctx.AgentRun) {
             return undefined;
@@ -648,7 +653,7 @@ export class AgentPromptContextAndDiscoveryHelper {
                     request: ctx.OpeningRequest,
                     promptName,
                     minConfidence: DECISION_DISCOVERY_MIN_CONFIDENCE,
-                    timeoutMS: DECISION_DISCOVERY_TIMEOUT_MS,
+                    timeoutMS: Number.isFinite(timeoutMS) && timeoutMS > 0 ? Math.floor(timeoutMS) : DECISION_DISCOVERY_TIMEOUT_MS,
                 },
             });
         } catch (error) {

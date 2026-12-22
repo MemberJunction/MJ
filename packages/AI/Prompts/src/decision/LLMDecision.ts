@@ -70,6 +70,13 @@ const DISTRIBUTION_PLACEHOLDER = '<probability>';
  */
 @RegisterClass(BaseDecision, 'LLMDecision')
 export class LLMDecision extends BaseDecision {
+    /**
+     * LLMDecision is an internal virtual driver that delegates to an MJ chat prompt via
+     * AIPromptRunner; it requires no vendor API key of its own (credentials are resolved
+     * per candidate by the inner chat prompt run).
+     */
+    public static readonly RequiresAPIKey: boolean = false;
+
     private _promptID: string;
     private _contextUser: UserInfo;
     private _promptRunner: AIPromptRunner;

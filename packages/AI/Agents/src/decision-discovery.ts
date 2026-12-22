@@ -140,8 +140,21 @@ function findDiscoveryCalibration(answeredBy: DecisionAnsweringModel): { Confide
 /**
  * The longest decision discovery may delay the run's first prompt. Past it the run moves on, the
  * decision call is aborted, and nothing is injected.
+ *
+ * Raised from 1500ms after live evals showed `Calibrated Decision` (especially when falling back
+ * to `LLM Decision`) routinely takes several seconds and was being cancelled mid-flight.
+ * Override per agent via `decisionDiscoveryTimeoutMS` in agent-type prompt params.
  */
-export const DECISION_DISCOVERY_TIMEOUT_MS = 1500;
+export const DECISION_DISCOVERY_TIMEOUT_MS = 10000; // 10s fallback so live Calibrated Decision / LLM Decision calls complete without mid-flight cancellation
+
+/**
+ * Resolves the effective decision discovery timeout from agent-type prompt params, falling back
+ * to {@link DECISION_DISCOVERY_TIMEOUT_MS} when unset or not a positive finite number.
+ */
+export function ResolveDecisionDiscoveryTimeoutMS(promptParams?: Record<string, unknown>): number {
+    const raw = promptParams?.decisionDiscoveryTimeoutMS;
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : DECISION_DISCOVERY_TIMEOUT_MS;
+}
 
 /**
  * The fewest options discovery asks about. Below it nothing is asked and nothing is suggested.

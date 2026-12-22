@@ -1114,6 +1114,12 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
         const modelInstance = openAICompatibleConfig
             ? MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, modelToUse.DriverClass, apiKeyToUse, openAICompatibleConfig)
             : MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, modelToUse.DriverClass, apiKeyToUse);
+        if (!modelInstance || modelInstance.constructor === BaseLLM) {
+            throw new Error(
+                `Missing LLM provider registration for driver class '${modelToUse.DriverClass}'. ` +
+                `Ensure @memberjunction/server-bootstrap (or the provider package) is imported before calling GetHighestPowerLLM/ExecuteModel.`
+            );
+        }
 
         return { modelInstance, modelToUse };
     }

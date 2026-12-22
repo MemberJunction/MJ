@@ -2874,12 +2874,10 @@ export class AIPromptRunner extends BaseModelRunner {
         );
       }
 
-      // Create LLM instance with vendor-specific driver class
+      // Create LLM instance with vendor-specific driver class (fail fast if provider registration is missing)
       const effectiveApiKey = !driverCapabilities.RequiresAPIKey ? (apiKey ?? '') : apiKey;
       const openAICompatibleConfig = this.ResolveOpenAICompatibleConfig(model.ID, vendorId ?? undefined);
-      llm = openAICompatibleConfig
-        ? MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, effectiveApiKey, openAICompatibleConfig)
-        : MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, effectiveApiKey);
+      llm = this.createLLMInstance(driverClass, effectiveApiKey, openAICompatibleConfig);
 
       // Prepare chat parameters
       chatParams = new ChatParams();
@@ -4331,6 +4329,49 @@ export class AIPromptRunner extends BaseModelRunner {
    * Whether `text` parses as JSON once CleanJSON has stripped fences and prose around it — the test
    * for "is this an envelope or plain prose?" under implicit control flow. Never throws.
    */
+  /**
+   * Resolves a registered `BaseLLM` subclass for `driverClass` via `ClassFactory.CreateInstance`
+   * (preserving compatibility with test harnesses such as `TestLLM` that intercept `CreateInstance`)
+   * and fails fast with an actionable configuration error when the factory returns `null` or falls
+   * back to abstract `BaseLLM` (which otherwise crashes later with
+   * `this.nonStreamingChatCompletion is not a function`).
+   *
+   * When zero `BaseLLM` drivers are registered process-wide (e.g. missing class-registration
+   * bootstrap), the error is marked `Fatal` / non-failover so `ExecuteWithFailover` stops
+   * immediately instead of burning through hundreds of failover candidates.
+   */
+  private createLLMInstance(
+    driverClass: string,
+    apiKey: string | undefined,
+    openAICompatibleConfig: ReturnType<AIPromptRunner['ResolveOpenAICompatibleConfig']>
+  ): BaseLLM {
+    const instance = openAICompatibleConfig
+      ? MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, apiKey, openAICompatibleConfig)
+      : MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, apiKey);
+
+    if (instance && instance.constructor !== BaseLLM) {
+      return instance;
+    }
+
+    const totalRegistrations = MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseLLM).length;
+    const hint = totalRegistrations === 0
+      ? ' No BaseLLM providers are registered in this process — ensure @memberjunction/server-bootstrap (or @memberjunction/mj-class-registrations and the required provider packages) is imported before running prompts.'
+      : ` Ensure the provider package for '${driverClass}' is installed and imported.`;
+    const error: Error & { errorInfo?: AIErrorInfo } = new Error(
+      `Missing LLM provider registration for driver class '${driverClass}'.${hint}`
+    );
+    if (totalRegistrations === 0) {
+      // Omit `error` self-reference on `errorInfo` to avoid circular JSON serialization in prompt-run logging.
+      error.errorInfo = {
+        errorType: 'InvalidRequest',
+        severity: 'Fatal',
+        canFailover: false,
+        context: { provider: driverClass, errorName: error.name, errorConstructor: error.constructor.name },
+      };
+    }
+    throw error;
+  }
+
   private parsesAsJSON(text: string): boolean {
     const trimmed = text.trimStart();
     if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
@@ -4340,6 +4381,11 @@ export class AIPromptRunner extends BaseModelRunner {
       } catch {
         // Fall through to CleanJSON extraction
       }
+    }
+    // Plain prose with no JSON delimiters or code fences cannot parse as JSON; avoid invoking
+    // CleanJSON here so normal Markdown replies do not emit noisy "No JSON found in the input." warnings.
+    if (!trimmed.includes('{') && !trimmed.includes('[') && !trimmed.includes('```')) {
+      return false;
     }
     try {
       JSON.parse(CleanJSON(text) ?? text);

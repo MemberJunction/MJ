@@ -282,10 +282,12 @@ export class AgentPromptCatalogAndNarrowingHelper {
 
             const result: AgentContextData & Record<string, unknown> = {
                 ...contextData,
+                // Always supply agentBaseAgentName (empty string when running the base agent itself) so templates
+                // referencing `{{ agentBaseAgentName | default('...') }}` inside conditionals never emit missing-parameter warnings.
+                agentBaseAgentName,
                 ...(agentIsDerivedInstance
                     ? {
                           agentIsDerivedInstance: true,
-                          agentBaseAgentName,
                           agentInstanceID: agent.ID,
                       }
                     : {}),

@@ -414,25 +414,26 @@ export class LoopAgentType extends BaseAgentType {
                 });
             }
 
+            // Implicit control flow: plain Markdown/text with no tool call and no JSON envelope prefix
+            // IS the valid terminal form. Check it before parseJSONResponse so normal prose completions
+            // never emit noisy "Failed to parse JSON response in LoopAgentType" errors.
+            const isImplicitMode = TurnToolCallingMode(promptResult) === 'NativeImplicit';
+            const implicitText = isImplicitMode
+                ? (typeof promptResult.result === 'string' ? promptResult.result.trim()
+                    : typeof promptResult.rawResult === 'string' ? promptResult.rawResult.trim() : '')
+                : '';
+            if (isImplicitMode && implicitText.length > 0 && !LooksLikeEnvelopeAttempt(implicitText)) {
+                LogStatusEx({ message: '✅ Loop Agent (implicit): plain-text completion. ' + implicitText.slice(0, 120), verboseOnly: true });
+                return this.createSuccessStep({ message: implicitText });
+            }
+
             // Parse the response using the base class utility
             const response = this.parseJSONResponse<LoopAgentResponse>(promptResult);
             if (!response) {
-                // Implicit control flow: plain text with no tool call IS the terminal
-                // form. Only a turn the runner recorded as NativeImplicit reads this way — under the
-                // hybrid and the envelope, prose is still the JSON-only Retry below.
-                if (TurnToolCallingMode(promptResult) === 'NativeImplicit') {
-                    const text = typeof promptResult.result === 'string' ? promptResult.result.trim()
-                        : typeof promptResult.rawResult === 'string' ? promptResult.rawResult.trim() : '';
-                    if (LooksLikeEnvelopeAttempt(text)) {
-                        // JSON the envelope parser could not read is an attempted structured answer, not
-                        // prose. Accepting it as the final answer would end the run with any payload it
-                        // carried silently dropped.
-                        return this.createRetryStep(EnvelopeAttemptInstructions(nativeToolBindings?.has(COMPLETE_TASK_TOOL) === true, true));
-                    }
-                    if (text.length > 0) {
-                        LogStatusEx({ message: '✅ Loop Agent (implicit): plain-text completion. ' + text.slice(0, 120), verboseOnly: true });
-                        return this.createSuccessStep({ message: text });
-                    }
+                // Under implicit control flow, text reaching here looked like an attempted JSON envelope
+                // that failed to parse — guide the model back onto the declared tool/text contract.
+                if (isImplicitMode && LooksLikeEnvelopeAttempt(implicitText)) {
+                    return this.createRetryStep(EnvelopeAttemptInstructions(nativeToolBindings?.has(COMPLETE_TASK_TOOL) === true, true));
                 }
                 // Strong, specific corrective directive. The common failure mode here is the model
                 // drifting into conversational prose (e.g. "I'm executing the X action with

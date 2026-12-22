@@ -230,7 +230,9 @@ export class AgentStepValidationHelper {
             if (
                 promptResult.errorMessage.includes('No suitable model found') ||
                 promptResult.errorMessage.includes('No credentials found') ||
-                promptResult.errorMessage.includes('No valid API credentials')
+                promptResult.errorMessage.includes('No valid API credentials') ||
+                promptResult.errorMessage.includes('Missing LLM provider registration') ||
+                /(?:is not a function|is not a constructor)/i.test(promptResult.errorMessage)
             ) {
                 return true;
             }

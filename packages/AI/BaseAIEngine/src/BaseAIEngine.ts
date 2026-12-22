@@ -1489,6 +1489,24 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
      *                    measure-blind behaviour.
      * @returns The active MJAIModelCostEntity or null if none found
      */
+    /** Driver classes that represent internal virtual/composite models whose billed cost rolls up from child prompt runs. */
+    private static readonly VIRTUAL_COMPOSITE_DRIVER_CLASSES: ReadonlySet<string> = new Set([
+        'LLMDecision',
+        'DecisionReranker',
+    ]);
+
+    /**
+     * Returns `true` when the `(modelID, vendorID)` inference binding uses an internal virtual
+     * composite driver (such as `LLMDecision` or `DecisionReranker`) whose actual cost is
+     * recorded and rolled up from child prompt runs rather than priced on its own cost row.
+     */
+    public IsVirtualCompositeModelVendor(modelID: string, vendorID: string): boolean {
+        const rows = this.ModelVendorsByModelID.get(NormalizeUUID(modelID)) ?? [];
+        const match = rows.find(row => UUIDsEqual(row.VendorID, vendorID) && this.IsInferenceProvider(row))
+            ?? rows.find(row => UUIDsEqual(row.VendorID, vendorID));
+        return Boolean(match?.DriverClass && AIEngineBase.VIRTUAL_COMPOSITE_DRIVER_CLASSES.has(match.DriverClass));
+    }
+
     public GetActiveModelCost(
         modelID: string,
         vendorID: string,
@@ -1587,10 +1605,12 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
 
         const activeCost = this.GetActiveModelCost(modelID, vendorID, processingType, usageKind);
         if (!activeCost) {
-            LogError(
-                `No active ${processingType} cost configuration priced in ${usageKind} for Model: ${modelID}, ` +
-                `Vendor: ${vendorID}`
-            );
+            if (!this.IsVirtualCompositeModelVendor(modelID, vendorID)) {
+                LogError(
+                    `No active ${processingType} cost configuration priced in ${usageKind} for Model: ${modelID}, ` +
+                    `Vendor: ${vendorID}`
+                );
+            }
             return null;
         }
 

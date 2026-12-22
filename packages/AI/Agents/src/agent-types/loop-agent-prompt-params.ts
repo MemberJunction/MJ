@@ -672,6 +672,12 @@ export interface LoopAgentTypePromptParams {
     decisionDiscovery?: boolean;
 
     /**
+     * Optional timeout in milliseconds for pre-execution decision discovery. Falls back to
+     * `DECISION_DISCOVERY_TIMEOUT_MS` (10000ms) when unset or not a positive finite number.
+     */
+    decisionDiscoveryTimeoutMS?: number;
+
+    /**
      * Action names whose outputs should be classified as `'Untrusted'` for this agent, overriding
      * the action's `Action.Config_Object.outputTrustLevel` metadata catalog setting. Untrusted action
      * outputs are wrapped in `<untrusted_external_data>`, have `AIDirectives` stripped, and mark the
@@ -774,6 +780,7 @@ export const DEFAULT_LOOP_AGENT_PROMPT_PARAMS: Required<LoopAgentTypePromptParam
     maxSkillDecisionCandidates: CODE_FALLBACK_LIMITS.Tuning.MaxSkillDecisionCandidates,
     clientToolResultMaxChars: -1,
     decisionDiscovery: false,
+    decisionDiscoveryTimeoutMS: 10000, // 10s fallback matching DECISION_DISCOVERY_TIMEOUT_MS in decision-discovery.ts
     untrustedActionNames: [],
     trustedActionNames: [],
     actionTrustLevels: {}
