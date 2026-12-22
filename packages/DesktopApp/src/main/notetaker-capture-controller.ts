@@ -243,7 +243,7 @@ export class DesktopNotetakerController {
         try {
             perms = await this.audioHost.CheckPermissions();
         } catch (err) {
-            if (this.sessionGeneration === generation) {
+            if (this.sessionGeneration === generation && this.status === 'starting') {
                 this.status = 'idle';
             }
             throw err;
@@ -315,7 +315,7 @@ export class DesktopNotetakerController {
         try {
             await startPromise;
         } catch (err) {
-            if (this.sessionGeneration === generation) {
+            if (this.sessionGeneration === generation && this.status === 'starting') {
                 this.resetSessionState();
             }
             throw err;
@@ -372,7 +372,10 @@ export class DesktopNotetakerController {
         return this.GetState();
     }
 
-    /** Stops capture cleanly and returns the tray indicator to idle. */
+    /**
+     * Stops capture cleanly and returns the tray indicator to idle. Shards that the audio host seals while it stops
+     * are still uploaded; the session accepts no more of them once the host has stopped or failed to stop.
+     */
     public async StopCapture(): Promise<DesktopNotetakerStateSnapshot> {
         if (this.pendingStop) {
             return this.pendingStop;
@@ -380,26 +383,23 @@ export class DesktopNotetakerController {
         if (this.status === 'idle') {
             return this.GetState();
         }
-        const stopGeneration = ++this.sessionGeneration;
         const stopOp = (async (): Promise<DesktopNotetakerStateSnapshot> => {
             this.status = 'stopping';
             this.emitState();
-            const inFlightStart = this.pendingAudioStart;
-            if (inFlightStart) {
-                await inFlightStart.catch(() => undefined);
+            await this.pendingAudioStart?.catch(() => undefined);
+            try {
+                await this.audioHost.StopCapture();
+            } finally {
+                this.sessionGeneration += 1;
             }
-            await this.audioHost.StopCapture();
-
-            if (this.sessionGeneration === stopGeneration) {
-                this.status = 'idle';
-                this.micLevel = 0;
-                this.systemLevel = 0;
-                this.startedAtMs = null;
-                this.pausedAtMs = null;
-                this.accumulatedPauseMs = 0;
-                this.syncTrayIndicator();
-                this.emitState();
-            }
+            this.status = 'idle';
+            this.micLevel = 0;
+            this.systemLevel = 0;
+            this.startedAtMs = null;
+            this.pausedAtMs = null;
+            this.accumulatedPauseMs = 0;
+            this.syncTrayIndicator();
+            this.emitState();
             return this.GetState();
         })();
         this.pendingStop = stopOp;

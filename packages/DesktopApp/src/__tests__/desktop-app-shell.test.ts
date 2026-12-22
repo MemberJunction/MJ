@@ -851,4 +851,73 @@ describe('DesktopAppShell windows whose page is still loading', () => {
         expect(await opened).toBe(false);
         expect(load.Window.IsVisible()).toBe(false);
     });
+
+    it('does not register shortcuts after the shell was disposed', async () => {
+        const factory = new ControlledLoadWindowFactory();
+        const register = vi.fn();
+        const shell = new DesktopAppShell({
+            AppHost: new FakeElectronAppHost('darwin', '6.3.0'),
+            WindowFactory: factory,
+            ScreenHost: new FakeScreenHost(),
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+            ShortcutManager: { Register: register, Dispose: vi.fn() } as Partial<DesktopShortcutManager> as DesktopShortcutManager,
+        });
+        const start = shell.Start().catch(() => undefined);
+        const load = await factory.WaitForLoad(1);
+        shell.Dispose();
+        load.Resolve();
+        await start;
+        expect(register).not.toHaveBeenCalled();
+    });
+
+    /** A shell without a workspace: its main window loads the bundled page. */
+    function createBundledShell(): { Shell: DesktopAppShell; Factory: ControlledLoadWindowFactory } {
+        const factory = new ControlledLoadWindowFactory();
+        const shell = new DesktopAppShell({
+            AppHost: new FakeElectronAppHost('darwin', '6.3.0'),
+            WindowFactory: factory,
+            ScreenHost: new FakeScreenHost(),
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+        });
+        return { Shell: shell, Factory: factory };
+    }
+
+    it('keeps the main window and reports the failure when its bundled page does not load', async () => {
+        const { Shell: shell, Factory: factory } = createBundledShell();
+        const opened = shell.EnsureMainWindow();
+        (await factory.WaitForLoad(1)).Reject(new Error("ERR_FILE_NOT_FOUND (-6) loading 'app://mj-shell/index.html'"));
+
+        await expect(opened).rejects.toThrow('ERR_FILE_NOT_FOUND');
+        expect(factory.Loads[0]!.Window.IsDestroyed()).toBe(false);
+        expect(shell.MainWindow).toBe(factory.Loads[0]!.Window);
+        shell.Dispose();
+    });
+
+    it('does not treat a load that another navigation replaced as a failure', async () => {
+        const { Shell: shell, Factory: factory } = createBundledShell();
+        const aborted = Object.assign(new Error("ERR_ABORTED (-3) loading 'app://mj-shell/index.html'"), { code: 'ERR_ABORTED', errno: -3 });
+        const opened = shell.EnsureMainWindow();
+        (await factory.WaitForLoad(1)).Reject(aborted);
+        expect(await opened).toBe(factory.Loads[0]!.Window);
+
+        const additional = shell.OpenAdditionalWindow();
+        (await factory.WaitForLoad(2)).Reject(aborted);
+        expect(await additional).toBe(factory.Loads[1]!.Window);
+        expect(factory.Loads[1]!.Window.IsDestroyed()).toBe(false);
+        shell.Dispose();
+    });
+
+    it('keeps an additional window and reports the failure when its bundled page does not load', async () => {
+        const { Shell: shell, Factory: factory } = createBundledShell();
+        const additional = shell.OpenAdditionalWindow();
+        (await factory.WaitForLoad(1)).Reject(new Error("ERR_FILE_NOT_FOUND (-6) loading 'app://mj-shell/index.html'"));
+
+        await expect(additional).rejects.toThrow('ERR_FILE_NOT_FOUND');
+        expect(factory.Loads[0]!.Window.IsDestroyed()).toBe(false);
+        expect(shell.SecondaryWindows.size).toBe(1);
+        shell.Dispose();
+        expect(factory.Loads[0]!.Window.IsDestroyed()).toBe(true);
+    });
 });

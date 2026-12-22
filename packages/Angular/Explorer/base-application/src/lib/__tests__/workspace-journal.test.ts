@@ -397,6 +397,39 @@ describe('WorkspaceStateManager — refresh inside the save window', () => {
     }
   });
 
+  it('keeps the journal small while saves keep failing, and still recognises an earlier save that landed', async () => {
+    const storage = new MemoryStorage();
+    const ws1 = new FakeWorkspace();
+    ws1.Configuration = JSON.stringify(config(['a', 'b', 'c'], 'a'));
+    engineState.workspaces = [ws1];
+    const written: string[] = [];
+    ws1.Save.mockImplementation(async () => {
+      written.push(ws1.Configuration);
+      throw new Error('offline');
+    });
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const first = managerWith(storage);
+      await first.Initialize('user-1');
+      for (let i = 0; i < 50; i++) {
+        first.UpdateTabTitle('a', `title-${i}`);
+        await first.FlushPendingSave();
+      }
+      const journal = storage.data.get(WorkspaceJournal.KeyFor('user-1'))!;
+      expect(journal.length).toBeLessThan(5 * written[0].length);
+
+      const ws2 = new FakeWorkspace();
+      ws2.Configuration = written[3];
+      ws2.__mj_UpdatedAt = new Date('2026-10-01T10:01:00.000Z');
+      engineState.workspaces = [ws2];
+      const second = managerWith(storage);
+      await second.Initialize('user-1');
+      expect(second.GetConfiguration()?.tabs[0].title).toBe('title-49');
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
   it('flushes on pagehide', async () => {
     const listeners = new Map<string, () => void>();
     vi.stubGlobal('window', { addEventListener: (name: string, fn: () => void) => listeners.set(name, fn) });

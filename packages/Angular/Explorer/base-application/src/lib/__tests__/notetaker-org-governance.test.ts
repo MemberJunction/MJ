@@ -210,6 +210,24 @@ describe('ApplicationManager — Notetaker org governance (Notetaker.Enabled)', 
     expect(manager.GetActiveApp()?.ID).toBe(homeApp.ID);
   });
 
+  it('selecting the active app again cancels a pending switch and activates that app again', async () => {
+    const manager = createManager();
+    await (manager as unknown as InternalAppManager).loadApplications();
+    const home = manager.GetAppById('11111111-1111-4111-8111-111111111111')!;
+    const other = manager.GetAppById(NOTETAKER_APPLICATION_ID)!;
+    await manager.SetActiveApp(home.ID);
+    let finish!: () => void;
+    vi.spyOn(other, 'OnActivate').mockImplementationOnce(() => new Promise<void>(r => { finish = r; }));
+    const slow = manager.SetActiveApp(other.ID);
+    await Promise.resolve(); await Promise.resolve();
+    const reactivated = vi.spyOn(home, 'OnActivate');
+    await manager.SetActiveApp(home.ID);
+    expect(reactivated).toHaveBeenCalledTimes(1);
+    finish();
+    await slow;
+    expect(manager.GetActiveApp()?.ID).toBe(home.ID);
+  });
+
   it('persists adopted org-enabled session apps across ApplyInstanceConfiguration and syncFromEngine', async () => {
     const scopedAppId = '22222222-2222-4222-8222-222222222222';
     const manager = new ApplicationManager();

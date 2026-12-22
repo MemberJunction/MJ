@@ -2469,6 +2469,9 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.clearJustAskUpdatingState();
     this.recordDraftEdit();
     this.ViewModified = this.HasAnyDraftChanges;
+    if (this.ViewModified) {
+      this.schedulePersonalAutoSave('immediate');
+    }
     this.cdr.detectChanges();
   }
 

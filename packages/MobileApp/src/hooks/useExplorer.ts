@@ -96,7 +96,7 @@ export class EntityRecordsRequestGuard {
         return this.epoch;
     }
 
-    /** Epoch of the last committed page-1 refresh, or `null` before any refresh commits. */
+    /** Epoch that the rows on screen belong to, or `null` before any refresh commits. */
     public get CommittedEpoch(): number | null {
         return this.committedEpoch;
     }
@@ -111,7 +111,7 @@ export class EntityRecordsRequestGuard {
         return token === this.epoch;
     }
 
-    /** Marks the given refresh epoch as committed if it still matches the active epoch. */
+    /** Records that the rows on screen belong to the given refresh epoch, if it still matches the active epoch. */
     public CommitRefresh(token: number): boolean {
         if (token !== this.epoch) {
             return false;
@@ -205,6 +205,11 @@ export function UseEntityRecords(entityName: string | undefined, searchString?: 
             setDataState({ data: firstPage, epoch });
         } catch (e) {
             if (!guard.IsCurrent(epoch)) return;
+            // The rows on screen still belong to this query, so paging continues from them.
+            if (dataQueryKeyRef.current === activeQueryKey && guard.CommitRefresh(epoch)) {
+                dataEpochRef.current = epoch;
+                setDataState((prev) => ({ ...prev, epoch }));
+            }
             setError(e instanceof Error ? e : new Error(String(e)));
         } finally {
             guard.FinishRefresh(epoch);

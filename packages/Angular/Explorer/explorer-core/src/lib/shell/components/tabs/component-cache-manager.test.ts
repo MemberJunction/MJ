@@ -201,12 +201,13 @@ describe('ComponentCacheManager — destruction and overwrite cleanup', () => {
     expect(ref1.destroy).toHaveBeenCalledTimes(1);
   });
 
-  it('RekeyComponent destroys and forgets any pre-existing displaced component at the target key', () => {
+  it('RekeyComponent destroys and forgets a displaced detached component at the target key', () => {
     const { m, appRef, navigationService } = createManagedCache();
     const existingTargetRef = makeRef('existing-target');
     const newRecordRef = makeRef('new-record');
 
     m.CacheComponent(existingTargetRef, {} as HTMLElement, makeResourceData('pk-1'), 'tab-old');
+    m.FindAndDetachByTabId('tab-old');
     m.CacheComponent(newRecordRef, {} as HTMLElement, makeResourceData(''), 'tab-new');
 
     const rekeyed = m.RekeyComponent(RECORD_DRIVER, '', 'pk-1', APP, 'MJ: Companies');
@@ -219,17 +220,84 @@ describe('ComponentCacheManager — destruction and overwrite cleanup', () => {
     expect(m.GetComponentByTabId('tab-new')?.componentRef).toBe(newRecordRef);
   });
 
-  it('CacheComponent destroys and forgets a displaced component when overwriting an existing key', () => {
+  it('CacheComponent destroys and forgets a displaced detached component when overwriting an existing key', () => {
     const { m, appRef, navigationService } = createManagedCache();
     const oldRef = makeRef('old');
     const replacementRef = makeRef('replacement');
 
     m.CacheComponent(oldRef, {} as HTMLElement, makeResourceData('pk-1'), 'tab-1');
+    m.FindAndDetachByTabId('tab-1');
     m.CacheComponent(replacementRef, {} as HTMLElement, makeResourceData('pk-1'), 'tab-2');
 
     expect(navigationService.ForgetResource).toHaveBeenCalledWith(oldRef.instance);
     expect(appRef.detachView).toHaveBeenCalledWith(oldRef.hostView);
     expect(oldRef.destroy).toHaveBeenCalledTimes(1);
     expect(replacementRef.destroy).not.toHaveBeenCalled();
+  });
+
+  /** Two tabs showing the same record: the second one owns the cache key, the first one stays attached. */
+  function cacheInTwoTabs() {
+    const managed = createManagedCache();
+    const first = makeRef('first');
+    const second = makeRef('second');
+    managed.m.CacheComponent(first, {} as HTMLElement, makeResourceData('pk-1'), 'tab-1');
+    managed.m.CacheComponent(second, {} as HTMLElement, makeResourceData('pk-1'), 'tab-2');
+    return { ...managed, first, second };
+  }
+
+  it('CacheComponent keeps a component that another tab still shows', () => {
+    const { m, first } = cacheInTwoTabs();
+    expect(first.destroy).not.toHaveBeenCalled();
+    expect(m.GetComponentByTabId('tab-1')?.componentRef).toBe(first);
+  });
+
+  it('RekeyComponent keeps a component that another tab still shows', () => {
+    const { m } = createManagedCache();
+    const saved = makeRef('saved');
+    const created = makeRef('created');
+    m.CacheComponent(saved, {} as HTMLElement, makeResourceData('pk-1'), 'tab-1');
+    m.CacheComponent(created, {} as HTMLElement, makeResourceData(''), 'tab-2');
+    m.RekeyComponent(RECORD_DRIVER, '', 'pk-1', APP, 'MJ: Companies');
+    expect(saved.destroy).not.toHaveBeenCalled();
+    expect(m.GetComponentByTabId('tab-1')?.componentRef).toBe(saved);
+  });
+
+  it('destroys a displaced component once, when its own tab detaches', () => {
+    const { m, first, second, navigationService } = cacheInTwoTabs();
+    expect(m.FindAndDetachByTabId('tab-1')?.componentRef).toBe(first);
+    expect(first.destroy).toHaveBeenCalledTimes(1);
+    expect(navigationService.ForgetResource).toHaveBeenCalledWith(first.instance);
+    expect(m.GetComponentByTabId('tab-1')).toBeNull();
+    expect(second.destroy).not.toHaveBeenCalled();
+    expect(m.GetComponentByTabId('tab-2')?.isAttached).toBe(true);
+  });
+
+  it('MarkAsDetached and DestroyComponent act on the component of the given tab', () => {
+    const detached = cacheInTwoTabs();
+    detached.m.MarkAsDetached(RECORD_DRIVER, 'pk-1', APP, 'MJ: Companies', 'tab-1');
+    expect(detached.first.destroy).toHaveBeenCalledTimes(1);
+    expect(detached.m.GetComponentByTabId('tab-2')?.isAttached).toBe(true);
+
+    const destroyed = cacheInTwoTabs();
+    destroyed.m.DestroyComponent(RECORD_DRIVER, 'pk-1', APP, 'MJ: Companies', 'tab-1');
+    expect(destroyed.first.destroy).toHaveBeenCalledTimes(1);
+    expect(destroyed.second.destroy).not.toHaveBeenCalled();
+  });
+
+  it('DestroyComponentByTabId, ClearCache and ClearCacheByPredicate reach a displaced component', () => {
+    const byTab = cacheInTwoTabs();
+    byTab.m.DestroyComponentByTabId('tab-1');
+    expect(byTab.first.destroy).toHaveBeenCalledTimes(1);
+    expect(byTab.second.destroy).not.toHaveBeenCalled();
+
+    const cleared = cacheInTwoTabs();
+    cleared.m.ClearCache();
+    expect(cleared.first.destroy).toHaveBeenCalledTimes(1);
+    expect(cleared.second.destroy).toHaveBeenCalledTimes(1);
+
+    const filtered = cacheInTwoTabs();
+    expect(filtered.m.ClearCacheByPredicate((info) => info.attachedToTabId === 'tab-1')).toBe(1);
+    expect(filtered.first.destroy).toHaveBeenCalledTimes(1);
+    expect(filtered.second.destroy).not.toHaveBeenCalled();
   });
 });

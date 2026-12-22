@@ -41,6 +41,8 @@ export class ApplicationManager {
   private rawActiveApplications: BaseApplication[] = [];
   private adoptedSessionAppIds = new UUIDSet();
   private activeAppSwitchToken = 0;
+  /** Token of the app switch that has not finished yet, or null. */
+  private pendingAppSwitchToken: number | null = null;
   private userAppConfigs$ = new BehaviorSubject<UserAppConfig[]>([]);
   private activeApp$ = new BehaviorSubject<BaseApplication | null>(null);
   private loading$ = new BehaviorSubject<boolean>(false);
@@ -590,7 +592,8 @@ export class ApplicationManager {
   }
 
   /**
-   * Set the active application by ID
+   * Set the active application by ID. Choosing the app that is already active cancels a switch
+   * that has not finished, and activates that app again because the switch deactivated it.
    */
   async SetActiveApp(appId: string): Promise<void> {
     const currentApp = this.activeApp$.value;
@@ -600,12 +603,34 @@ export class ApplicationManager {
       return;
     }
 
-    if (UUIDsEqual(currentApp?.ID, appId)) {
-      return; // Already active
+    if (currentApp && UUIDsEqual(currentApp.ID, appId)) {
+      await this.cancelPendingAppSwitch(currentApp);
+      return;
     }
 
     const switchToken = ++this.activeAppSwitchToken;
+    this.pendingAppSwitchToken = switchToken;
+    try {
+      await this.runAppSwitch(currentApp, newApp, switchToken);
+    } finally {
+      if (this.pendingAppSwitchToken === switchToken) {
+        this.pendingAppSwitchToken = null;
+      }
+    }
+  }
 
+  /** Cancels an unfinished switch away from `currentApp`; does nothing when no switch is pending. */
+  private async cancelPendingAppSwitch(currentApp: BaseApplication): Promise<void> {
+    if (this.pendingAppSwitchToken === null) {
+      return;
+    }
+    this.activeAppSwitchToken++;
+    this.pendingAppSwitchToken = null;
+    await currentApp.OnActivate();
+  }
+
+  /** Deactivates the current app and activates the new one, unless `switchToken` is superseded meanwhile. */
+  private async runAppSwitch(currentApp: BaseApplication | null, newApp: BaseApplication, switchToken: number): Promise<void> {
     // Deactivate current app
     if (currentApp) {
       await currentApp.OnDeactivate();

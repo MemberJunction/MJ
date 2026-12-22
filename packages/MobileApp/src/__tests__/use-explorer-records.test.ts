@@ -381,6 +381,40 @@ describe('P1-5 EntityRecordsRequestGuard async race & cross-query loadMore prote
         hook.unmount();
     });
 
+    it('loads more rows after a failed pull-to-refresh of the same query', async () => {
+        const page1 = createDeferred<EntityRecordsLoad>();
+        const refreshPage1 = createDeferred<EntityRecordsLoad>();
+
+        mockLoadEntityRecords
+            .mockImplementationOnce(() => page1.promise)
+            .mockImplementationOnce(() => refreshPage1.promise);
+
+        const hook = renderRecordsHook('Accounts', '');
+        page1.resolve(
+            makePage('Accounts', ['acc-1'], {
+                hasMore: true,
+                nextStartRow: 50,
+                fingerprint: 'fp-accounts',
+                totalRowCount: 100,
+            })
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        hook.sync();
+
+        const refreshPromise = hook.result.refresh();
+        refreshPage1.reject(new Error('network error'));
+        await refreshPromise;
+        hook.sync();
+        expect(hook.result.loading).toBe(false);
+        expect(hook.result.data?.Rows.map((r) => r.id)).toEqual(['acc-1']);
+        mockLoadEntityRecords.mockImplementationOnce(async () => makePage('Accounts', ['acc-2'], { hasMore: false, nextStartRow: 100, fingerprint: 'fp-accounts', totalRowCount: 100 }));
+        await hook.result.loadMore();
+        hook.sync();
+        expect(hook.result.data?.Rows.map((r) => r.id)).toEqual(['acc-1', 'acc-2']);
+        hook.unmount();
+    });
+
     it('disables the Load More button in EntityRecordsScreen while loading is true', () => {
         const screenPath = resolve(
             dirname(fileURLToPath(import.meta.url)),

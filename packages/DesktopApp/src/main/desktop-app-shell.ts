@@ -469,6 +469,9 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         if (!restored) {
             await this.EnsureMainWindow();
         }
+        if (this.disposed) {
+            return;
+        }
 
         this.shortcutManager?.Register();
         this.deepLinkRouter?.Register();
@@ -720,15 +723,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             this.handshakeReceived = false;
             this.handshakeFallbackActive = false;
         }
-        let loaded: ElectronBrowserWindow;
-        try {
-            loaded = await this.loadMainWindow(win, loadUrl, target.IsConnectedExplorer);
-        } catch (err) {
-            if (!win.IsDestroyed()) {
-                win.Destroy();
-            }
-            throw err;
-        }
+        const loaded = await this.loadMainWindow(win, loadUrl, target.IsConnectedExplorer);
         if (loaded === win && resolvedBounds.IsMaximized && !win.IsDestroyed()) {
             win.Maximize?.();
         }
@@ -739,7 +734,8 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
      * Loads `url` into the primary window and shares the load through {@link mainWindowPending}. A load that a newer
      * one replaced resolves with the window that is current then, and one whose window closed resolves with that closed
      * window. A connected Explorer page that fails to load keeps its window, where the window factory shows the offline
-     * page; a bundled page that fails rejects.
+     * page; a bundled page that fails keeps its window too and rejects. A load that another navigation of the same
+     * page replaced (ERR_ABORTED) is not a failure.
      */
     private async loadMainWindow(
         win: ElectronBrowserWindow,
@@ -766,7 +762,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         try {
             await win.LoadURL(url);
         } catch (err) {
-            if (!isConnectedExplorer && loadId === this.mainWindowLoadId && !win.IsDestroyed()) {
+            if (!isConnectedExplorer && loadId === this.mainWindowLoadId && !win.IsDestroyed() && !isAbortedLoad(err instanceof Error ? err : null)) {
                 throw err;
             }
         }
@@ -779,14 +775,14 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     /**
      * Loads `url` into a secondary or torn-off window and shows it, unless the window closed meanwhile. A connected
      * Explorer page that fails to load keeps its window, where the window factory shows the offline page; a bundled page
-     * that fails closes it and rejects.
+     * that fails keeps its window too and rejects. A load that another navigation of the same page replaced
+     * (ERR_ABORTED) is not a failure.
      */
     private async loadAuxiliaryWindow(win: ElectronBrowserWindow, url: string, isConnectedExplorer: boolean): Promise<void> {
         try {
             await win.LoadURL(url);
         } catch (err) {
-            if (!isConnectedExplorer && !win.IsDestroyed()) {
-                win.Destroy();
+            if (!isConnectedExplorer && !win.IsDestroyed() && !isAbortedLoad(err instanceof Error ? err : null)) {
                 throw err;
             }
         }
@@ -1794,6 +1790,11 @@ function formatRecordKey(primaryKey: WidgetOpenRecordRequest['primaryKey']): str
     return Object.entries(primaryKey)
         .map(([field, val]) => `${field}|${String(val)}`)
         .join('||');
+}
+
+/** Whether a page load ended because a reload or another navigation replaced it. */
+function isAbortedLoad(err: Error | null): boolean {
+    return err !== null && 'code' in err && err.code === 'ERR_ABORTED';
 }
 
 /** Shows and focuses a window that is still open, and returns it. */

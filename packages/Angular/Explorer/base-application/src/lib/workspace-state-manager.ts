@@ -12,6 +12,7 @@ import { TabRequest } from './interfaces/tab-request.interface';
 import {
   BrowserWorkspaceJournalStorage,
   ShouldUseWorkspaceJournal,
+  WorkspaceConfigurationHash,
   WorkspaceJournal
 } from './workspace-journal';
 
@@ -65,7 +66,8 @@ export class WorkspaceStateManager {
 
   /** The serialized configuration the in-flight save is writing (journaled — see WorkspaceJournalEntry.InFlightConfiguration). */
   private inFlightConfiguration: string | null = null;
-  private unconfirmedConfigurations: string[] = [];
+  /** Hashes of the configurations sent for save without a confirmed success (journaled — see WorkspaceJournalEntry.UnconfirmedHashes). */
+  private readonly unconfirmedHashes = new Set<string>();
 
   /**
    * Synchronous browser-local snapshot of the newest configuration — see {@link WorkspaceJournal}.
@@ -386,9 +388,7 @@ export class WorkspaceStateManager {
       // Journal what this save writes BEFORE it is sent: if the page unloads while it is in flight
       // and the write still lands, the next load recognises the newer row as this browser's own.
       this.inFlightConfiguration = json;
-      if (!this.unconfirmedConfigurations.includes(json)) {
-        this.unconfirmedConfigurations.push(json);
-      }
+      this.unconfirmedHashes.add(WorkspaceConfigurationHash(json));
       this.writeJournal();
       let saved = false;
       try {
@@ -407,7 +407,7 @@ export class WorkspaceStateManager {
       } finally {
         if (saved) {
           this.inFlightConfiguration = null;
-          this.unconfirmedConfigurations = [];
+          this.unconfirmedHashes.clear();
         }
         // Re-base the journal on the stamp this save produced. When the save fails or throws,
         // retain unconfirmed configurations so a reload still recognizes a server-committed write.
@@ -480,7 +480,7 @@ export class WorkspaceStateManager {
       WorkspaceID: workspace?.ID ?? null,
       BaseUpdatedAt: base instanceof Date ? base.toISOString() : (base ?? null),
       InFlightConfiguration: this.inFlightConfiguration,
-      UnconfirmedConfigurations: this.unconfirmedConfigurations.length > 0 ? [...this.unconfirmedConfigurations] : undefined,
+      UnconfirmedHashes: this.unconfirmedHashes.size > 0 ? [...this.unconfirmedHashes] : undefined,
       Configuration: config
     });
   }

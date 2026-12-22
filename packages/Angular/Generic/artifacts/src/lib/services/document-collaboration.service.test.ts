@@ -2396,6 +2396,92 @@ describe('DocumentCollaborationService — Wave 2C-Core Comment Agent Thread API
     }
   });
 
+  it('preserves offline edits in PendingResetConflictDraft when room-reset follows syncStep2', async () => {
+    class MockWsReconnect {
+      public static readonly OPEN = 1;
+      public static readonly CLOSED = 3;
+      public static instances: MockWsReconnect[] = [];
+      public readyState = 0;
+      public binaryType = 'arraybuffer';
+      public onopen: (() => void) | null = null;
+      public onmessage: ((ev: MessageEvent) => void) | null = null;
+      public onclose: ((ev: CloseEvent) => void) | null = null;
+      public onerror: (() => void) | null = null;
+      constructor(public url: string) {
+        MockWsReconnect.instances.push(this);
+      }
+      send(): void {}
+      close(): void {
+        this.readyState = MockWsReconnect.CLOSED;
+      }
+    }
+    const origWs = globalThis.WebSocket;
+    vi.stubGlobal('WebSocket', MockWsReconnect);
+    const customService = new DocumentCollaborationService();
+    const session = customService.CreateSession(
+      'art-reconnect-reset',
+      'v0',
+      { id: 'u1', name: 'Alice' },
+      true,
+      true,
+    );
+    try {
+      await session.Connect('wss://example.com/collaboration/yjs?artifactId=art-reconnect-reset');
+      const ws1 = MockWsReconnect.instances[0];
+      ws1.readyState = MockWsReconnect.OPEN;
+      ws1.onopen?.();
+
+      // Complete initial sync with server baseline 'v0'
+      const serverDoc = new Y.Doc();
+      serverDoc.getText('content').insert(0, 'v0');
+      const sync2Encoder = encoding.createEncoder();
+      encoding.writeVarUint(sync2Encoder, 0); // MSG_SYNC
+      encoding.writeVarUint(sync2Encoder, 1); // messageYjsSyncStep2
+      encoding.writeVarUint8Array(sync2Encoder, Y.encodeStateAsUpdate(serverDoc));
+      session.ApplyBinaryFrame(encoding.toUint8Array(sync2Encoder));
+      expect(session.HasCompletedInitialSync).toBe(true);
+      expect(session.GetContent()).toBe('v0');
+
+      // Disconnect and edit offline
+      ws1.readyState = MockWsReconnect.CLOSED;
+      ws1.onclose?.({ code: 1006 } as CloseEvent);
+      session.SetContent('v1-offline');
+      expect(session.GetContent()).toBe('v1-offline');
+
+      // Reconnect opens socket (sends syncStep1), but server has NOT sent syncStep2 yet
+      await session.Connect('wss://example.com/collaboration/yjs?artifactId=art-reconnect-reset');
+      const ws2 = MockWsReconnect.instances[1];
+      ws2.readyState = MockWsReconnect.OPEN;
+      ws2.onopen?.();
+
+      // The server sends syncStep2 when the connection opens and again as the reply to the client's
+      // syncStep1. A room-reset is a reply to a client write, so it comes after them.
+      session.ApplyBinaryFrame(encoding.toUint8Array(sync2Encoder));
+      session.ApplyBinaryFrame(encoding.toUint8Array(sync2Encoder));
+
+      // Server sends room-reset before offline edits are reconciled
+      const resetDoc = new Y.Doc();
+      resetDoc.getText('content').insert(0, 'v3-server-reset');
+      const resetBytes = Y.encodeStateAsUpdate(resetDoc);
+      let bin = '';
+      for (let i = 0; i < resetBytes.length; i++) {
+        bin += String.fromCharCode(resetBytes[i]);
+      }
+      session.ApplyRoomReset(btoa(bin));
+
+      expect(session.GetContent()).toBe('v3-server-reset');
+      expect(session.PendingResetConflictDraft).not.toBeNull();
+      expect(session.PendingResetConflictDraft?.LocalDraft).toBe('v1-offline');
+      expect(session.PendingResetConflictDraft?.ResetBaseline).toBe('v3-server-reset');
+    } finally {
+      session.Destroy();
+      vi.unstubAllGlobals();
+      if (origWs !== undefined) {
+        globalThis.WebSocket = origWs;
+      }
+    }
+  });
+
   it('preserves offline edits in PendingResetConflictDraft when local edit happens after ws.onopen before reconnect syncStep2 and room-reset arrives', async () => {
     class MockWsReconnect {
       public static readonly OPEN = 1;

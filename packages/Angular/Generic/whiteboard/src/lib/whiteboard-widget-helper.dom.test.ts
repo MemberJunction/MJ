@@ -933,6 +933,17 @@ describe('D5/D13: automatic form state', () => {
     expect(states(frame).pop()).toEqual({ declared: { keep: true }, fields: null, answered: null });
   });
 
+  it('does not send a user submit caused by restoring a field', async () => {
+    const frame = makeFrame('<input name="name" value="">');
+    frame.Doc.querySelector('input')!.addEventListener('change', async () => {
+      await Promise.resolve();
+      frame.Win.MJWhiteboard.submit({ from: 'restore' });
+    });
+    send(frame, 'restoreState', { state: JSON.stringify({ declared: null, fields: { name: 'Ada' }, answered: null }) });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(submits(frame)).toEqual([]);
+  });
+
   it('does not leak restore silence into an immediately queued operate field edit (auto-state capture fires)', async () => {
     const frame = makeFrame(`
       <input name="name" value="">

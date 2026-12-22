@@ -1792,10 +1792,6 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
 
       this.ViewRunError = !result.Success && planned.DataParams.ViewID ? result.ErrorMessage || 'The view could not be run.' : null;
       if (result.Success) {
-
-        // Always replace records (page-based navigation, not accumulation)
-        this.InternalRecords = result.Results;
-
         const total = countResult?.Success && countResult.TotalRowCount != null
           ? countResult.TotalRowCount
           : planned.Plan.ReusedCachedCount && this.queryCursorState.CachedTotalRowCount != null
@@ -1807,9 +1803,15 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
           OrderBy: orderBy,
           PageIndex: this.Pagination.currentPage,
           LoadAll: effectiveLoadAll,
-          Records: this.InternalRecords,
+          Records: result.Results,
           TotalRowCount: total,
         });
+        if (!effectiveLoadAll && this.queueLastPageIfPastEnd(total)) {
+          return;
+        }
+
+        // Always replace records (page-based navigation, not accumulation)
+        this.InternalRecords = result.Results;
         this.TotalRecordCount = total;
         this.FilteredRecordCount = this.InternalRecords.length;
 
@@ -1871,6 +1873,25 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         this.LoadData();
       }
     }
+  }
+
+  /**
+   * When the current page is past the end of a non-empty result, moves to the last page and queues its load.
+   * Returns true when a load was queued.
+   */
+  private queueLastPageIfPastEnd(total: number): boolean {
+    const pageSize = this.Pagination.pageSize;
+    if (total <= 0 || pageSize <= 0) {
+      return false;
+    }
+    const lastPage = Math.ceil(total / pageSize) - 1;
+    if (this.Pagination.currentPage <= lastPage) {
+      return false;
+    }
+    this.Pagination.currentPage = lastPage;
+    this._pendingReload = true;
+    this._pendingReloadKeepsPage = true;
+    return true;
   }
 
   /**

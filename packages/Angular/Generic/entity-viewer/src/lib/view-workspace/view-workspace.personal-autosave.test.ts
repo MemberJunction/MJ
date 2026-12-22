@@ -315,4 +315,21 @@ describe('ViewWorkspaceComponent — personal auto-save concurrent edit preserva
     expect(component.ViewModified).toBe(true);
     expect(component.PersonalAutoSaveStatus).toBe('idle');
   });
+
+  it('saves again when the Just Ask preview is cleared while an auto-save is in flight', async () => {
+    const save = createDeferred<boolean>();
+    const view = makePersonalView(() => save.promise);
+    component.CurrentViewEntity = view;
+    component.SelectedViewId = view.ID;
+    component.OnFilterPillChanged({ logic: 'and', filters: [{ field: 'Status', operator: 'eq', value: 'Active' }] });
+    await flushMicrotasks();
+
+    component.OnAiFilterPreviewCleared();
+    save.resolve(true);
+    await flushMicrotasks(60);
+
+    expect(view.Save).toHaveBeenCalledTimes(2);
+    expect(component.HasAnyDraftChanges).toBe(false);
+    expect(component.HasPendingViewChanges).toBe(false);
+  });
 });

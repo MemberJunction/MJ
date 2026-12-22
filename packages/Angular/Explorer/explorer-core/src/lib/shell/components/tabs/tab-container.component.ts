@@ -2191,7 +2191,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
         const { driverClass, recordId, appId, tabId, discriminator } = this.singleResourceCacheIdentity;
         this.DeactivateTabView(tabId);
         // Mark as DETACHED by resource identity — the ONE consistent key used everywhere.
-        this.cacheManager.markAsDetached(driverClass, recordId, appId, discriminator);
+        this.cacheManager.MarkAsDetached(driverClass, recordId, appId, discriminator, tabId);
       } else {
         try {
           this.singleResourceComponentRef.changeDetectorRef.detach();
@@ -2372,7 +2372,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       // to destroy it (markAsDetached would clear attachedToTabId and break a
       // subsequent destroyComponentByTabId lookup).
       const { driverClass, recordId, appId, discriminator } = this.singleResourceCacheIdentity;
-      this.cacheManager.destroyComponent(driverClass, recordId, appId, discriminator);
+      this.cacheManager.DestroyComponent(driverClass, recordId, appId, discriminator, tabId);
       this.singleResourceComponentRef = null;
       this.singleResourceCacheIdentity = null;
       // Clear the host container's DOM so the user isn't briefly looking at the

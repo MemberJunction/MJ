@@ -30,10 +30,11 @@ export interface WorkspaceJournalEntry {
      */
     InFlightConfiguration?: string | null;
     /**
-     * Serialized configurations started for save since {@link BaseUpdatedAt} without a confirmed
-     * success response, so a retry save does not erase proof of an earlier committed write.
+     * {@link WorkspaceConfigurationHash} of every configuration started for save since
+     * {@link BaseUpdatedAt} without a confirmed success response, so a retry save does not erase
+     * proof of an earlier committed write. Absent in entries written without it.
      */
-    UnconfirmedConfigurations?: string[];
+    UnconfirmedHashes?: string[];
     /** The configuration itself. */
     Configuration: WorkspaceConfiguration;
 }
@@ -43,6 +44,21 @@ export interface WorkspaceJournalStorage {
     getItem(key: string): string | null;
     setItem(key: string, value: string): void;
     removeItem(key: string): void;
+}
+
+/** A short fingerprint of a serialized configuration (its length and a 53-bit hash), used only to compare for equality. */
+export function WorkspaceConfigurationHash(serialized: string): string {
+    let h1 = 0xdeadbeef;
+    let h2 = 0x41c6ce57;
+    for (let i = 0; i < serialized.length; i++) {
+        const code = serialized.charCodeAt(i);
+        h1 = Math.imul(h1 ^ code, 2654435761);
+        h2 = Math.imul(h2 ^ code, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    const hash = 4294967296 * (2097151 & h2) + (h1 >>> 0);
+    return `${serialized.length}:${hash.toString(36)}`;
 }
 
 /** Reads a server timestamp that may arrive as a Date or an ISO string; null when absent or unparseable. */
@@ -66,7 +82,8 @@ export function WorkspaceStampToEpoch(value: Date | string | null | undefined): 
  *
  * One exception to "later row wins": the row is this browser's OWN save that landed after the
  * page unloaded (its stamp moved past the base, but the browser never saw the response). The row's
- * configuration then equals the snapshot's {@link WorkspaceJournalEntry.InFlightConfiguration},
+ * configuration then equals the snapshot's {@link WorkspaceJournalEntry.InFlightConfiguration} or
+ * matches one of its {@link WorkspaceJournalEntry.UnconfirmedHashes},
  * and the snapshot, which holds every change made after that save started, still wins.
  *
  * @param entry the journal snapshot, if any.
@@ -107,8 +124,9 @@ export function ShouldUseWorkspaceJournal(
     if (inFlight != null && serverConfiguration != null && inFlight === serverConfiguration) {
         return true;
     }
-    const unconfirmed = entry.UnconfirmedConfigurations;
-    return Array.isArray(unconfirmed) && serverConfiguration != null && unconfirmed.includes(serverConfiguration);
+    const unconfirmed = entry.UnconfirmedHashes;
+    return Array.isArray(unconfirmed) && serverConfiguration != null
+        && unconfirmed.includes(WorkspaceConfigurationHash(serverConfiguration));
 }
 
 /**

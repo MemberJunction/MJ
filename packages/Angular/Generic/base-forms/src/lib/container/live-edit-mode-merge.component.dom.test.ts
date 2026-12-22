@@ -4,6 +4,8 @@ import { BaseEntity, EntityInfo, RunView } from '@memberjunction/core';
 import { MJEventType, MJGlobal } from '@memberjunction/global';
 import { MJRecordChangeEntity } from '@memberjunction/core-entities';
 import { renderComponentFixture, query } from '@memberjunction/ng-test-utils';
+import { type RestoreVersionEvent } from '@memberjunction/ng-record-changes';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { MjRecordFormContainerComponent } from './record-form-container.component';
 import { MjFormToolbarComponent } from '../toolbar/form-toolbar.component';
 import {
@@ -663,6 +665,172 @@ describe('PerformLiveEditModeMerge & Toolbar Conflict/Links Integration', () => 
         expect(dealNameField.OldValue).toBe('Local Saved Deal v2');
         expect(dealNameField.Dirty).toBe(false);
 
+        fixture.destroy();
+    });
+});
+
+type MergeResult = { Success: boolean; Results: Record<string, unknown>[]; RowCount: number; TotalRowCount: number; ExecutionTime: number; ErrorMessage: string };
+
+function deferMergeQuery(row: Record<string, unknown>): () => void {
+    let resolveRunView: ((res: MergeResult) => void) | undefined;
+    vi.spyOn(RunView.prototype, 'RunView').mockImplementation(
+        (() => new Promise<MergeResult>((resolve) => { resolveRunView = resolve; })) as unknown as typeof RunView.prototype.RunView
+    );
+    return () => resolveRunView?.({ Success: true, Results: [row], RowCount: 1, TotalRowCount: 1, ExecutionTime: 1, ErrorMessage: '' });
+}
+
+const REMOTE_ROW = {
+    ID: '99999999-2222-3333-4444-555555555555',
+    DealName: 'Remote Name',
+    Stage: 'Discovery',
+    Amount: 60000,
+    __mj_UpdatedAt: '2026-04-20T10:30:00.000Z'
+};
+
+const HIST_CHANGE = {
+    ID: 'chg-1', Type: 'Update', Source: 'Internal', User: 'A', ChangedAt: new Date('2026-04-01T12:00:00Z'),
+    FullRecordJSON: JSON.stringify({ DealName: 'Historical v0' }), ChangesJSON: '{}'
+} as unknown as MJRecordChangeEntity;
+
+async function flush(): Promise<void> {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+}
+
+function attachForm(container: MjRecordFormContainerComponent, record: BaseEntity, save: () => Promise<boolean>): () => Promise<boolean> {
+    const form = { record, EditMode: true, SaveRecord: save };
+    Object.defineProperty(container, 'Fc', { configurable: true, get: () => form });
+    return () => (container as unknown as { executeRecordSave(): Promise<boolean> }).executeRecordSave();
+}
+
+function render(record: BaseEntity, editMode: boolean) {
+    return renderComponentFixture(MjRecordFormContainerComponent, {
+        imports: CONTAINER_CHILD_STUBS,
+        declarations: [MjRecordFormContainerComponent],
+        inputs: { Record: record, EntityInfo: record.EntityInfo, EditMode: editMode }
+    });
+}
+
+function raiseRemote(): void {
+    MJGlobal.Instance.RaiseEvent({
+        component: {}, event: MJEventType.ComponentEvent, eventCode: BaseEntity.BaseEventCode,
+        args: { type: 'remote-invalidate', entityName: 'Deals', payload: { action: 'save', entityName: 'Deals',
+            primaryKeyValues: JSON.stringify([{ FieldName: 'ID', Value: '99999999-2222-3333-4444-555555555555' }]) } }
+    });
+}
+
+describe('Deferred and overlapping remote updates', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('merges a deferred remote update into the edit form when the user leaves the preview with Edit', async () => {
+        const record = makeDealRecord();
+        const refresh = vi.spyOn(record, 'Refresh').mockResolvedValue(true);
+        const finishQuery = deferMergeQuery(REMOTE_ROW);
+        const fixture = render(record, false);
+        const container = fixture.componentInstance;
+        container.OnPreviewVersionSelected({ Change: HIST_CHANGE, Index: 1, TotalCount: 2 });
+        raiseRemote();
+        container.OnEditModeChange(true);
+        expect(refresh).not.toHaveBeenCalled();
+        fixture.componentRef.setInput('EditMode', true);
+        fixture.detectChanges();
+        record.Set('Amount', 75000);
+        finishQuery();
+        await flush();
+        expect(record.Get('Amount')).toBe(75000);
+        expect(record.Get('DealName')).toBe('Remote Name');
+        expect(container.ConflictCount).toBe(1);
+        fixture.destroy();
+    });
+
+    it('still raises the conflict when a save that failed validation overlapped the merge query', async () => {
+        const record = makeDealRecord();
+        const fixture = render(record, true);
+        const container = fixture.componentInstance;
+        record.Set('Amount', 75000);
+        const finishQuery = deferMergeQuery(REMOTE_ROW);
+        const merge = container.PerformLiveEditModeMerge(record);
+        await attachForm(container, record, async () => false)();
+        finishQuery();
+        await merge;
+        expect(record.Get('DealName')).toBe('Remote Name');
+        expect(record.Fields.find((f) => f.Name === 'Amount')!.OldValue).toBe(60000);
+        expect(container.ConflictCount).toBe(1);
+        fixture.destroy();
+    });
+
+    it('still shows the remote values when the user cancels editing while the merge query runs', async () => {
+        const record = makeDealRecord();
+        const fixture = render(record, true);
+        const container = fixture.componentInstance;
+        const finishQuery = deferMergeQuery(REMOTE_ROW);
+        const merge = container.PerformLiveEditModeMerge(record);
+        fixture.componentRef.setInput('EditMode', false);
+        fixture.detectChanges();
+        finishQuery();
+        await merge;
+        expect(record.Get('DealName')).toBe('Remote Name');
+        fixture.destroy();
+    });
+
+    it('repeats the merge after a failed save when the merge query returned during that save', async () => {
+        const record = makeDealRecord();
+        const fixture = render(record, true);
+        const container = fixture.componentInstance;
+        record.Set('Amount', 75000);
+        const finishFirstQuery = deferMergeQuery(REMOTE_ROW);
+        const merge = container.PerformLiveEditModeMerge(record);
+        let finishSave!: (saved: boolean) => void;
+        const save = attachForm(container, record, () => new Promise<boolean>((resolve) => { finishSave = resolve; }))();
+        finishFirstQuery();
+        await merge;
+        const finishSecondQuery = deferMergeQuery(REMOTE_ROW);
+        finishSave(false);
+        await save;
+        finishSecondQuery();
+        await flush();
+        expect(record.Get('DealName')).toBe('Remote Name');
+        expect(container.ConflictCount).toBe(1);
+        fixture.destroy();
+    });
+
+    it('applies the deferred remote update when the restore save fails', async () => {
+        const record = makeDealRecord();
+        vi.spyOn(record, 'Save').mockResolvedValue(false);
+        const fixture = render(record, false);
+        const container = fixture.componentInstance;
+        vi.spyOn(
+            (container as unknown as { notificationService: MJNotificationService }).notificationService,
+            'CreateSimpleNotification'
+        ).mockReturnValue(undefined);
+        container.OnPreviewVersionSelected({ Change: HIST_CHANGE, Index: 1, TotalCount: 2 });
+        raiseRemote();
+        const finishQuery = deferMergeQuery(REMOTE_ROW);
+        const restore: RestoreVersionEvent = {
+            SourceChangeID: 'chg-1',
+            ChangedAt: new Date('2026-04-01T12:00:00Z'),
+            ChangedByUser: 'A',
+            Reason: null,
+            FieldValues: [{ FieldName: 'DealName', Value: 'Historical v0' }]
+        };
+        await container.OnRestoreRequested(restore);
+        finishQuery();
+        await flush();
+        expect(record.Get('Amount')).toBe(60000);
+        expect(record.Get('DealName')).toBe('Historical v0');
+        expect(record.Fields.find((f) => f.Name === 'DealName')!.OldValue).toBe('Remote Name');
+        fixture.destroy();
+    });
+
+    it('loads metadata overrides after a save when the earlier load failed', async () => {
+        const record = makeDealRecord();
+        const fixture = render(record, true);
+        const container = fixture.componentInstance;
+        const load = vi.spyOn(container.MetadataOverridesCoordinator, 'LoadForRecord').mockResolvedValue(undefined);
+        expect(container.MetadataOverridesCoordinator.IsLoaded).toBe(false);
+        await attachForm(container, record, async () => true)();
+        expect(load).toHaveBeenCalledWith(record, container.ProviderToUse, true);
         fixture.destroy();
     });
 });

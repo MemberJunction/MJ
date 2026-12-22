@@ -80,7 +80,10 @@ export class ServerConnectivityService implements OnDestroy {
     this.healthCheckUrl = null;
   }
 
-  /** Force an immediate health check and return the result */
+  /**
+   * Returns whether the server is reachable. Runs a health check at once while the connection is
+   * degraded or lost; while it is healthy, returns true without a request.
+   */
   public async CheckNow(): Promise<boolean> {
     if (!this.healthCheckUrl) {
       return this.isConnected.value;

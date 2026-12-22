@@ -374,4 +374,48 @@ describe('DesktopNotetakerController & mj://notetaker deep links (Wave 7 §8)', 
         expect(h.controller.GetState().Status).toBe('idle');
         h.controller.Dispose();
     });
+
+    it('uploads the shard that the audio host seals while it stops', async () => {
+        const h = createHarness();
+        await h.controller.StartCapture({
+            SessionId: 'sess-1',
+            Title: 'Sync',
+            Disclosure: {
+                DisclosureMethod: 'Posted To Meeting',
+                DisclosureNoticeText: 'Recording notes.',
+                DisclosurePostedAt: new Date('2026-12-05T14:00:00Z'),
+            },
+        });
+        const opts = h.getActiveCaptureOpts()!;
+        vi.mocked(h.audioHost.StopCapture).mockImplementationOnce(async () => {
+            await opts.OnShard({ SessionId: opts.SessionId, Track: 'Mic', ShardIndex: 7, StartSample: 0, SampleCount: 480, ShardBytes: new Uint8Array([1]), RecordedAt: new Date('2027-01-01T00:00:00.000Z') });
+        });
+        await h.controller.StopCapture();
+        expect(h.uploadedShards.map((s) => s.ShardIndex)).toEqual([7]);
+    });
+
+    it('ignores shards of a session whose stop failed', async () => {
+        const h = createHarness();
+        await h.controller.StartCapture({
+            SessionId: 'sess-1',
+            Title: 'Sync',
+            Disclosure: {
+                DisclosureMethod: 'Posted To Meeting',
+                DisclosureNoticeText: 'Recording notes.',
+                DisclosurePostedAt: new Date('2026-12-05T14:00:00Z'),
+            },
+        });
+        const opts = h.getActiveCaptureOpts()!;
+        const shard = (index: number): DesktopAudioShardEvent => ({
+            SessionId: opts.SessionId, Track: 'Mic', ShardIndex: index, StartSample: 0, SampleCount: 480,
+            ShardBytes: new Uint8Array([1]), RecordedAt: new Date('2027-01-01T00:00:00.000Z'),
+        });
+        vi.mocked(h.audioHost.StopCapture).mockImplementationOnce(async () => {
+            await opts.OnShard(shard(1));
+            throw new Error('device lost');
+        });
+        await expect(h.controller.StopCapture()).rejects.toThrow('device lost');
+        await opts.OnShard(shard(2));
+        expect(h.uploadedShards.map((s) => s.ShardIndex)).toEqual([1]);
+    });
 });

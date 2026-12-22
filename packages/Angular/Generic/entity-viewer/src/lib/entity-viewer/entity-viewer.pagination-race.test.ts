@@ -197,4 +197,36 @@ describe('EntityViewerComponent — page navigation during in-flight LoadData()'
     await flushMicrotasks();
     expect(viewer.Pagination.currentPage).toBe(0);
   });
+
+  it('loads the last page when the requested page is past the end of a narrower filter result', async () => {
+    const pending: Array<Deferred<RunViewResult[]>> = [];
+    const { viewer, calls } = setupViewer(() => {
+      const load = createDeferred<RunViewResult[]>();
+      pending.push(load);
+      return load.promise;
+    });
+    const page = (ids: string[], total: number): RunViewResult[] =>
+      [{ Success: true, Results: ids.map((ID) => ({ ID, Name: ID })), RowCount: ids.length, TotalRowCount: total } as unknown as RunViewResult];
+    viewer.ngOnInit();
+    await flushMicrotasks();
+    pending[0].resolve(page(['first'], 500));
+    await flushMicrotasks();
+
+    viewer.FilterText = 'narrow';
+    await flushMicrotasks();
+    viewer.OnPageChange({ PageNumber: 3, PageSize: 100 } as PageChangeEvent);
+    pending[1].resolve(page(['match'], 110));
+    await flushMicrotasks();
+    pending[2].resolve(page([], 110));
+    await flushMicrotasks();
+
+    expect(calls).toHaveLength(4);
+    expect(calls[3][0].StartRow).toBe(100);
+    pending[3].resolve(page(['match'], 110));
+    await flushMicrotasks();
+    expect(calls).toHaveLength(4);
+    expect(viewer.Pagination.currentPage).toBe(1);
+    expect(viewer.InternalRecords).toEqual([{ ID: 'match', Name: 'match' }]);
+    expect(viewer.IsLoading).toBe(false);
+  });
 });
