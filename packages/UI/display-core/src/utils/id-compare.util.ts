@@ -16,6 +16,11 @@ export function IdsEqual(a: string | null | undefined, b: string | null | undefi
   return false;
 }
 
+/** Returns a canonical Map/Set lookup key (lowercased for UUIDs, exact for other strings). */
+export function NormalizeIdKey(id: string): string {
+  return UUID_PATTERN.test(id) ? id.toLowerCase() : id;
+}
+
 /** Returns `true` when `list` already contains an identifier matching `target`. */
 export function HasId(list: readonly string[], target: string): boolean {
   return list.some((entry) => IdsEqual(entry, target));

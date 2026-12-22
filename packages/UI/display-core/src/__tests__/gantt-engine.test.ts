@@ -183,9 +183,51 @@ describe('Gantt WBS Rollups, Variance, Resource Load & Export', () => {
 
     const csv = GanttWbsEngine.ExportToCsv(nodes);
     expect(csv).toContain('ID,Name,ParentID');
-    expect(csv).toContain('+3d slip');
+    expect(csv).toContain("'+3d slip");
     const json = JSON.parse(GanttWbsEngine.ExportToJson(nodes)) as Array<{ ID: string }>;
     expect(json).toHaveLength(4);
+  });
+
+  it('neutralizes CSV formula triggers on string cells while leaving numeric cells alone', () => {
+    const nodes = GanttWbsEngine.ComputeRollups([
+      {
+        ID: 'H1',
+        Name: '=HYPERLINK("http://x","open")',
+        StartDate: d('2026-06-01'),
+        EndDate: d('2026-06-04'),
+        BaselineStartDate: d('2026-06-01'),
+        BaselineEndDate: d('2026-06-01'),
+        ProgressPct: 50,
+        EffortHours: 12,
+        Assignee: '@attacker',
+      },
+      {
+        ID: 'H2',
+        Name: '-cmd|\'/C calc\'!A0',
+        StartDate: d('2026-06-01'),
+        EndDate: d('2026-06-02'),
+        Assignee: '\t=SUM(A1:A2)',
+      },
+      {
+        ID: 'H3',
+        Name: '\r=1+1',
+        StartDate: d('2026-06-01'),
+        EndDate: d('2026-06-02'),
+        Assignee: '+admin',
+      },
+    ]);
+
+    const csv = GanttWbsEngine.ExportToCsv(nodes);
+    // String formula triggers are prefixed with a single quote before RFC-4180 quoting
+    expect(csv).toContain('"\'=HYPERLINK(""http://x"",""open"")"');
+    expect(csv).toContain("'@attacker");
+    expect(csv).toContain("'+3d slip");
+    expect(csv).toContain("'-cmd|'/C calc'!A0");
+    expect(csv).toContain("'\t=SUM(A1:A2)");
+    expect(csv).toContain('"\'\r=1+1"');
+    expect(csv).toContain("'+admin");
+    // Numeric cells remain unquoted raw numbers
+    expect(csv).toContain(',0,2026-06-01,2026-06-04,3,50,12,');
   });
 
   it('falls back to simple average progress when child durations sum to 0', () => {
@@ -221,5 +263,94 @@ describe('Gantt WBS Rollups, Variance, Resource Load & Export', () => {
     });
     expect(scale.TodayMarkerX).not.toBeNull();
     expect(scale.TotalWidthPx).toBeGreaterThanOrEqual(999);
+  });
+
+  it('allocates resource effort across working days only, skipping weekends and holidays', () => {
+    // Fri 2026-06-05 to Tue 2026-06-09 (exclusive) has 4 calendar days but only 2 working days (Fri, Mon)
+    const twoOverWeekend = GanttWbsEngine.ComputeResourceLoad(
+      [
+        { ID: 'T1', Name: 'Task 1', StartDate: d('2026-06-05'), EndDate: d('2026-06-09'), EffortHours: 16, Assignee: 'Alice' },
+        { ID: 'T2', Name: 'Task 2', StartDate: d('2026-06-05'), EndDate: d('2026-06-09'), EffortHours: 16, Assignee: 'Alice' },
+      ],
+      8,
+    );
+    expect(twoOverWeekend.map((b) => b.DateIso)).toEqual(['2026-06-05', '2026-06-08']);
+    expect(twoOverWeekend[0]!.AllocatedHours).toBe(16);
+    expect(twoOverWeekend[0]!.IsOverAllocated).toBe(true);
+    expect(twoOverWeekend[1]!.AllocatedHours).toBe(16);
+    expect(twoOverWeekend[1]!.IsOverAllocated).toBe(true);
+
+    // With Monday 2026-06-08 marked as a holiday, all 16h of each task falls on Friday 2026-06-05
+    const withHoliday = GanttWbsEngine.ComputeResourceLoad(
+      [
+        { ID: 'T1', Name: 'Task 1', StartDate: d('2026-06-05'), EndDate: d('2026-06-09'), EffortHours: 16, Assignee: 'Alice' },
+        { ID: 'T2', Name: 'Task 2', StartDate: d('2026-06-05'), EndDate: d('2026-06-09'), EffortHours: 16, Assignee: 'Alice' },
+      ],
+      8,
+      { WorkingDays: [1, 2, 3, 4, 5], Holidays: ['2026-06-08'] },
+    );
+    expect(withHoliday.map((b) => b.DateIso)).toEqual(['2026-06-05']);
+    expect(withHoliday[0]!.AllocatedHours).toBe(32);
+    expect(withHoliday[0]!.IsOverAllocated).toBe(true);
+  });
+
+  it('skips summary parent tasks and zero-duration milestones without explicit effort in resource load', () => {
+    const load = GanttWbsEngine.ComputeResourceLoad(
+      [
+        {
+          ID: 'PARENT',
+          Name: 'Summary Phase',
+          StartDate: d('2026-06-01'),
+          EndDate: d('2026-06-03'),
+          EffortHours: 16,
+          Assignee: 'Alice',
+        },
+        {
+          ID: 'CHILD',
+          Name: 'Leaf Task',
+          ParentID: 'PARENT',
+          StartDate: d('2026-06-01'),
+          EndDate: d('2026-06-03'),
+          EffortHours: 8,
+          Assignee: 'Alice',
+        },
+        {
+          ID: 'MS-NONE',
+          Name: 'Sign-off Milestone',
+          StartDate: d('2026-06-01'),
+          EndDate: d('2026-06-01'),
+          Assignee: 'Alice',
+        },
+        {
+          ID: 'MS-EFFORT',
+          Name: 'Cutover Milestone',
+          StartDate: d('2026-06-02'),
+          EndDate: d('2026-06-02'),
+          EffortHours: 2,
+          Assignee: 'Alice',
+        },
+        {
+          ID: 'MS-DAILY',
+          Name: 'Verify Milestone',
+          StartDate: d('2026-06-03'),
+          EndDate: d('2026-06-03'),
+          DailyHours: 1,
+          Assignee: 'Alice',
+        },
+      ],
+      8,
+    );
+
+    const byDate = new Map(load.map((b) => [b.DateIso, b]));
+    // Mon 2026-06-01: only CHILD (4h) — PARENT and MS-NONE skipped
+    expect(byDate.get('2026-06-01')?.AllocatedHours).toBe(4);
+    expect(byDate.get('2026-06-01')?.TaskIds).toEqual(['CHILD']);
+    expect(byDate.get('2026-06-01')?.IsOverAllocated).toBe(false);
+    // Tue 2026-06-02: CHILD (4h) + MS-EFFORT (2h) = 6h
+    expect(byDate.get('2026-06-02')?.AllocatedHours).toBe(6);
+    expect(byDate.get('2026-06-02')?.TaskIds).toEqual(['CHILD', 'MS-EFFORT']);
+    // Wed 2026-06-03: MS-DAILY (1h)
+    expect(byDate.get('2026-06-03')?.AllocatedHours).toBe(1);
+    expect(byDate.get('2026-06-03')?.TaskIds).toEqual(['MS-DAILY']);
   });
 });

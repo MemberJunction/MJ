@@ -12,7 +12,8 @@ import {
   MS_PER_DAY,
   StartOfDay,
 } from '../utils/date-utils.js';
-import { HasId, IdsEqual } from '../utils/id-compare.util.js';
+import { HasId, IdsEqual, NormalizeIdKey } from '../utils/id-compare.util.js';
+import { IsWorkingDay, type GanttWorkingCalendar } from './gantt-calendar.engine.js';
 
 /** Raw WBS task input supporting multi-level parent/child hierarchy, baselines, and effort. */
 export interface GanttWbsTaskInput {
@@ -79,7 +80,16 @@ export interface GanttViewportScale {
   TodayMarkerX: number | null;
 }
 
+/** Internal accumulator for per-assignee daily workload aggregation. */
+interface ResourceLoadAccumulator {
+  Assignee: string;
+  DateIso: string;
+  Hours: number;
+  TaskIds: string[];
+}
+
 const DEFAULT_DAILY_CAPACITY_HOURS = 8; // Standard 8-hour workday capacity threshold
+const FORMULA_TRIGGER_PATTERN = /^[=+\-@\t\r]/; // OWASP CSV formula-injection leading characters
 const PX_PER_DAY_BY_ZOOM: Readonly<Record<Exclude<GanttZoomLevel, 'fit_all'>, number>> = {
   hour: 288, // 12px/hour * 24h
   day: 44, // Readable single-day column
@@ -200,34 +210,29 @@ export class GanttWbsEngine {
     return { StartVarianceDays: startVar, EndVarianceDays: endVar, Label: label };
   }
 
-  /** Aggregates daily per-assignee workload and flags days exceeding `dailyCapacityHours`. */
+  /**
+   * Aggregates daily per-assignee workload over working days and flags days exceeding
+   * `dailyCapacityHours`. Summary (parent) tasks and zero-duration milestones without
+   * explicit `EffortHours` or `DailyHours` are skipped.
+   */
   public static ComputeResourceLoad(
     tasks: readonly GanttWbsTaskInput[],
     dailyCapacityHours: number = DEFAULT_DAILY_CAPACITY_HOURS,
+    calendar?: GanttWorkingCalendar | null,
   ): GanttResourceLoadBucket[] {
-    const map = new Map<string, { Assignee: string; DateIso: string; Hours: number; TaskIds: string[] }>();
+    const parentKeys = this.collectParentKeys(tasks);
+    const map = new Map<string, ResourceLoadAccumulator>();
 
-    for (const t of tasks) {
-      const assignee = t.Assignee?.trim();
+    for (const task of tasks) {
+      if (parentKeys.has(NormalizeIdKey(task.ID))) continue;
+      const assignee = task.Assignee?.trim();
       if (!assignee) continue;
-      const start = StartOfDay(t.StartDate);
-      const end = StartOfDay(t.EndDate);
-      const spanDays = Math.max(1, CalendarDayDelta(start, end));
-      const perDay = t.DailyHours ?? (t.EffortHours !== undefined ? t.EffortHours / spanDays : dailyCapacityHours);
-      if (perDay <= 0) continue;
 
-      let cursor = start;
-      for (let i = 0; i < spanDays; i++) {
-        const dateIso = FormatIsoDateLocal(cursor);
-        const key = `${assignee.toLowerCase()}|${dateIso}`;
-        let bucket = map.get(key);
-        if (!bucket) {
-          bucket = { Assignee: assignee, DateIso: dateIso, Hours: 0, TaskIds: [] };
-          map.set(key, bucket);
-        }
-        bucket.Hours = Number((bucket.Hours + perDay).toFixed(2));
-        if (!HasId(bucket.TaskIds, t.ID)) bucket.TaskIds.push(t.ID);
-        cursor = AddDays(cursor, 1);
+      const allocation = this.resolveTaskAllocation(task, dailyCapacityHours, calendar);
+      if (!allocation) continue;
+
+      for (const day of allocation.WorkingDays) {
+        this.addAllocationBucket(map, assignee, day, allocation.HoursPerDay, task.ID);
       }
     }
 
@@ -241,6 +246,68 @@ export class GanttWbsEngine {
         TaskIds: b.TaskIds,
       }))
       .sort((a, b) => a.Assignee.localeCompare(b.Assignee) || a.DateIso.localeCompare(b.DateIso));
+  }
+
+  /** Collects normalized keys of tasks referenced as `ParentID` by another distinct task. */
+  private static collectParentKeys(tasks: readonly GanttWbsTaskInput[]): Set<string> {
+    const taskKeys = new Set(tasks.map((t) => NormalizeIdKey(t.ID)));
+    const parentKeys = new Set<string>();
+    for (const t of tasks) {
+      if (!t.ParentID || IdsEqual(t.ParentID, t.ID)) continue;
+      const parentKey = NormalizeIdKey(t.ParentID);
+      if (taskKeys.has(parentKey)) parentKeys.add(parentKey);
+    }
+    return parentKeys;
+  }
+
+  /** Resolves working-day allocation dates and per-day hours for a single leaf task. */
+  private static resolveTaskAllocation(
+    task: GanttWbsTaskInput,
+    dailyCapacityHours: number,
+    calendar?: GanttWorkingCalendar | null,
+  ): { WorkingDays: Date[]; HoursPerDay: number } | null {
+    const start = StartOfDay(task.StartDate);
+    const end = StartOfDay(task.EndDate);
+    const spanDays = Math.max(0, CalendarDayDelta(start, end));
+
+    if (spanDays === 0) {
+      if (task.EffortHours === undefined && task.DailyHours === undefined) return null;
+      const hoursPerDay = task.DailyHours ?? task.EffortHours ?? 0;
+      if (hoursPerDay <= 0 || !IsWorkingDay(start, calendar)) return null;
+      return { WorkingDays: [start], HoursPerDay: hoursPerDay };
+    }
+
+    const workingDays: Date[] = [];
+    let cursor = start;
+    for (let i = 0; i < spanDays; i++) {
+      if (IsWorkingDay(cursor, calendar)) workingDays.push(cursor);
+      cursor = AddDays(cursor, 1);
+    }
+    if (workingDays.length === 0) return null;
+
+    const hoursPerDay =
+      task.DailyHours ?? (task.EffortHours !== undefined ? task.EffortHours / workingDays.length : dailyCapacityHours);
+    if (hoursPerDay <= 0) return null;
+    return { WorkingDays: workingDays, HoursPerDay: hoursPerDay };
+  }
+
+  /** Adds a task's daily hours to the assignee/date bucket map. */
+  private static addAllocationBucket(
+    map: Map<string, ResourceLoadAccumulator>,
+    assignee: string,
+    day: Date,
+    hoursPerDay: number,
+    taskId: string,
+  ): void {
+    const dateIso = FormatIsoDateLocal(day);
+    const key = `${assignee.toLowerCase()}|${dateIso}`;
+    let bucket = map.get(key);
+    if (!bucket) {
+      bucket = { Assignee: assignee, DateIso: dateIso, Hours: 0, TaskIds: [] };
+      map.set(key, bucket);
+    }
+    bucket.Hours = Number((bucket.Hours + hoursPerDay).toFixed(2));
+    if (!HasId(bucket.TaskIds, taskId)) bucket.TaskIds.push(taskId);
   }
 
   /** Computes viewport scale mapping dates -> X pixels for any zoom level including `fit_all`. */
@@ -278,10 +345,11 @@ export class GanttWbsEngine {
     };
   }
 
-  /** Serializes rolled-up WBS nodes into RFC-4180 CSV text. */
+  /** Serializes rolled-up WBS nodes into RFC-4180 CSV text with spreadsheet formula neutralization. */
   public static ExportToCsv(nodes: readonly GanttWbsNode[]): string {
     const esc = (v: string | number | boolean | null): string => {
-      const s = v === null ? '' : String(v);
+      if (v === null) return '';
+      const s = typeof v === 'string' && FORMULA_TRIGGER_PATTERN.test(v) ? `'${v}` : String(v);
       return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     const header = ['ID', 'Name', 'ParentID', 'Depth', 'StartDate', 'EndDate', 'DurationDays', 'ProgressPct', 'EffortHours', 'Assignee', 'IsCritical', 'Variance'];
