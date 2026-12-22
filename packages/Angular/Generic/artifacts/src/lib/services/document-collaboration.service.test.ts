@@ -1506,11 +1506,12 @@ describe('DocumentCollaborationService — Round 2 Review (Blocker 1, Blocker 3,
       expect(MockWs4401.instances[1].url).toContain('ticket=fresh-tkt-2');
       expect(session.LiveSyncUnavailable).toBe(false);
 
-      // Second consecutive 4401 stops retrying and exposes clean local fallback instead of looping
+      // Second consecutive 4401 stops retrying and moves to non-recoverable readonly mode
       MockWs4401.instances[1].onclose?.({ code: 4401 } as CloseEvent);
       expect(ticketCalls).toBe(2);
       expect(session.LiveSyncUnavailable).toBe(true);
-      expect(session.Status).toBe('local');
+      expect(session.Recoverable).toBe(false);
+      expect(session.Status).toBe('readonly');
     } finally {
       session.Destroy();
       vi.unstubAllGlobals();
@@ -2254,6 +2255,229 @@ describe('DocumentCollaborationService — Wave 2C-Core Comment Agent Thread API
       unsubscribe();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('keeps revoked status and non-recoverable state without reconnecting when WebSocket closes after permission-revoked control frame', async () => {
+    class MockWsRevoke {
+      public static readonly OPEN = 1;
+      public static readonly CLOSED = 3;
+      public static instances: MockWsRevoke[] = [];
+      public readyState = 0;
+      public binaryType = 'arraybuffer';
+      public closeCalls = 0;
+      public onopen: (() => void) | null = null;
+      public onmessage: ((ev: MessageEvent) => void) | null = null;
+      public onclose: ((ev: CloseEvent) => void) | null = null;
+      public onerror: (() => void) | null = null;
+      constructor(public url: string) {
+        MockWsRevoke.instances.push(this);
+      }
+      send(): void {}
+      close(): void {
+        this.closeCalls++;
+        this.readyState = MockWsRevoke.CLOSED;
+      }
+    }
+    const origWs = globalThis.WebSocket;
+    vi.stubGlobal('WebSocket', MockWsRevoke);
+    const customService = new DocumentCollaborationService();
+    const session = customService.CreateSession(
+      'art-revoke-close',
+      'seed',
+      { id: 'u1', name: 'Alice' },
+      true,
+      true,
+    );
+    try {
+      await session.Connect('wss://example.com/collaboration/yjs?artifactId=art-revoke-close');
+      const ws = MockWsRevoke.instances[0];
+      ws.readyState = MockWsRevoke.OPEN;
+      ws.onopen?.();
+      expect(session.Status).toBe('connected');
+
+      const savedOnClose = ws.onclose;
+      ws.onmessage?.({ data: JSON.stringify({ action: 'permission-revoked', canRead: false }) } as MessageEvent);
+
+      expect(session.Status).toBe('revoked');
+      expect(session.Recoverable).toBe(false);
+      expect(ws.closeCalls).toBe(1);
+      expect(ws.onclose).toBeNull();
+
+      // Even if a queued normal close callback fires after revocation, status must remain revoked
+      savedOnClose?.({ code: 1000 } as CloseEvent);
+      expect(session.Status).toBe('revoked');
+      expect(session.Recoverable).toBe(false);
+      expect(session.HasPendingReconnect).toBe(false);
+      expect(session.ReconnectAttempts).toBe(0);
+    } finally {
+      session.Destroy();
+      vi.unstubAllGlobals();
+      if (origWs !== undefined) {
+        globalThis.WebSocket = origWs;
+      }
+    }
+  });
+
+  it('closes active socket when Connect resolves mode revoked', async () => {
+    class MockWsConnectRevoke {
+      public static readonly OPEN = 1;
+      public static readonly CLOSED = 3;
+      public static instances: MockWsConnectRevoke[] = [];
+      public readyState = 0;
+      public binaryType = 'arraybuffer';
+      public closeCalls = 0;
+      public onopen: (() => void) | null = null;
+      public onmessage: ((ev: MessageEvent) => void) | null = null;
+      public onclose: ((ev: CloseEvent) => void) | null = null;
+      public onerror: (() => void) | null = null;
+      constructor(public url: string) {
+        MockWsConnectRevoke.instances.push(this);
+      }
+      send(): void {}
+      close(): void {
+        this.closeCalls++;
+        this.readyState = MockWsConnectRevoke.CLOSED;
+      }
+    }
+    const origWs = globalThis.WebSocket;
+    vi.stubGlobal('WebSocket', MockWsConnectRevoke);
+    let callCount = 0;
+    const provider = Object.assign(Object.create(null) as IMetadataProvider, {
+      ConfigData: { URL: 'https://example.com/graphql' },
+      ExecuteGQL: async () => {
+        callCount++;
+        if (callCount === 1) {
+          return {
+            MintArtifactCollaborationTicket: {
+              Success: true,
+              Ticket: 'tkt-initial',
+              WsPath: '/collaboration/yjs',
+              CanRead: true,
+              CanEdit: true,
+            },
+          };
+        }
+        return {
+          MintArtifactCollaborationTicket: {
+            Success: false,
+            CanRead: false,
+            CanEdit: false,
+            ErrorMessage: 'Access revoked',
+          },
+        };
+      },
+    });
+    const customService = new DocumentCollaborationService();
+    const session = customService.CreateSession(
+      'art-connect-revoke',
+      'seed',
+      { id: 'u1', name: 'Alice' },
+      true,
+      true,
+    );
+    try {
+      await session.Connect(null, provider);
+      const ws = MockWsConnectRevoke.instances[0];
+      ws.readyState = MockWsConnectRevoke.OPEN;
+      ws.onopen?.();
+      expect(session.Status).toBe('connected');
+
+      await session.Connect(null, provider);
+      expect(session.Status).toBe('revoked');
+      expect(session.Recoverable).toBe(false);
+      expect(ws.closeCalls).toBe(1);
+    } finally {
+      session.Destroy();
+      vi.unstubAllGlobals();
+      if (origWs !== undefined) {
+        globalThis.WebSocket = origWs;
+      }
+    }
+  });
+
+  it('preserves offline edits in PendingResetConflictDraft when local edit happens after ws.onopen before reconnect syncStep2 and room-reset arrives', async () => {
+    class MockWsReconnect {
+      public static readonly OPEN = 1;
+      public static readonly CLOSED = 3;
+      public static instances: MockWsReconnect[] = [];
+      public readyState = 0;
+      public binaryType = 'arraybuffer';
+      public onopen: (() => void) | null = null;
+      public onmessage: ((ev: MessageEvent) => void) | null = null;
+      public onclose: ((ev: CloseEvent) => void) | null = null;
+      public onerror: (() => void) | null = null;
+      constructor(public url: string) {
+        MockWsReconnect.instances.push(this);
+      }
+      send(): void {}
+      close(): void {
+        this.readyState = MockWsReconnect.CLOSED;
+      }
+    }
+    const origWs = globalThis.WebSocket;
+    vi.stubGlobal('WebSocket', MockWsReconnect);
+    const customService = new DocumentCollaborationService();
+    const session = customService.CreateSession(
+      'art-reconnect-reset',
+      'v0',
+      { id: 'u1', name: 'Alice' },
+      true,
+      true,
+    );
+    try {
+      await session.Connect('wss://example.com/collaboration/yjs?artifactId=art-reconnect-reset');
+      const ws1 = MockWsReconnect.instances[0];
+      ws1.readyState = MockWsReconnect.OPEN;
+      ws1.onopen?.();
+
+      // Complete initial sync with server baseline 'v0'
+      const serverDoc = new Y.Doc();
+      serverDoc.getText('content').insert(0, 'v0');
+      const sync2Encoder = encoding.createEncoder();
+      encoding.writeVarUint(sync2Encoder, 0); // MSG_SYNC
+      encoding.writeVarUint(sync2Encoder, 1); // messageYjsSyncStep2
+      encoding.writeVarUint8Array(sync2Encoder, Y.encodeStateAsUpdate(serverDoc));
+      session.ApplyBinaryFrame(encoding.toUint8Array(sync2Encoder));
+      expect(session.HasCompletedInitialSync).toBe(true);
+      expect(session.GetContent()).toBe('v0');
+
+      // Disconnect and edit offline
+      ws1.readyState = MockWsReconnect.CLOSED;
+      ws1.onclose?.({ code: 1006 } as CloseEvent);
+      session.SetContent('v1-offline');
+      expect(session.GetContent()).toBe('v1-offline');
+
+      // Reconnect opens socket (sends syncStep1), but server has NOT sent syncStep2 yet
+      await session.Connect('wss://example.com/collaboration/yjs?artifactId=art-reconnect-reset');
+      const ws2 = MockWsReconnect.instances[1];
+      ws2.readyState = MockWsReconnect.OPEN;
+      ws2.onopen?.();
+
+      // Local edit occurs while socket is open before sync handshake completes
+      session.SetContent('v2-after-open');
+      expect(session.GetContent()).toBe('v2-after-open');
+
+      // Server sends room-reset before offline edits are reconciled
+      const resetDoc = new Y.Doc();
+      resetDoc.getText('content').insert(0, 'v3-server-reset');
+      const resetBytes = Y.encodeStateAsUpdate(resetDoc);
+      let bin = '';
+      for (let i = 0; i < resetBytes.length; i++) {
+        bin += String.fromCharCode(resetBytes[i]);
+      }
+      session.ApplyRoomReset(btoa(bin));
+
+      expect(session.GetContent()).toBe('v3-server-reset');
+      expect(session.PendingResetConflictDraft).not.toBeNull();
+      expect(session.PendingResetConflictDraft?.LocalDraft).toBe('v2-after-open');
+      expect(session.PendingResetConflictDraft?.ResetBaseline).toBe('v3-server-reset');
+    } finally {
+      session.Destroy();
+      vi.unstubAllGlobals();
+      if (origWs !== undefined) {
+        globalThis.WebSocket = origWs;
+      }
     }
   });
 });

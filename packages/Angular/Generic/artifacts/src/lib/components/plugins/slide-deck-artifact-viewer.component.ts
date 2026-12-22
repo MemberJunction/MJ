@@ -9205,15 +9205,17 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public async OnSaveVersionCheckpoint(): Promise<void> {
-    if (!this.IsEditable || this.IsSavingVersion) {
+    if (this.isComponentDestroyed || !this.IsEditable || this.IsSavingVersion) {
       return;
     }
     this.flushPendingEdits();
     if (!this.HasUnsavedChanges) {
       return;
     }
+    const generation = this.sessionInitGeneration;
     this.IsSavingVersion = true;
     this.cdr.markForCheck();
+    let awaitingWsAck = false;
     try {
       const { Policy, CapturedThumbnailDataUrl } = await CaptureThumbnailForDriverIfAllowed(
         'SlideDeckArtifactViewerPlugin',
@@ -9221,14 +9223,18 @@ export class SlideDeckArtifactViewerComponent
         null,
         this.Provider,
       );
+      if (this.isComponentDestroyed || generation !== this.sessionInitGeneration || !this.IsEditable) {
+        return;
+      }
       const sentOverWs = this.session?.RequestSaveVersion(CapturedThumbnailDataUrl) ?? false;
       if (sentOverWs) {
+        awaitingWsAck = true;
         if (this.pendingVersionSaveTimer) {
           clearTimeout(this.pendingVersionSaveTimer);
         }
         this.pendingVersionSaveTimer = setTimeout(() => {
           this.pendingVersionSaveTimer = null;
-          if (this.IsSavingVersion) {
+          if (!this.isComponentDestroyed && generation === this.sessionInitGeneration && this.IsSavingVersion) {
             this.IsSavingVersion = false;
             this.StatusBannerMessage = 'Save checkpoint timed out waiting for server acknowledgment.';
             this.cdr.markForCheck();
@@ -9236,12 +9242,16 @@ export class SlideDeckArtifactViewerComponent
         }, 15000);
         return;
       }
-      await this.saveArtifactVersionViaProvider(CapturedThumbnailDataUrl, Policy);
-      this.IsSavingVersion = false;
-      this.cdr.markForCheck();
+      await this.saveArtifactVersionViaProvider(CapturedThumbnailDataUrl, Policy, generation);
     } catch (err) {
-      this.IsSavingVersion = false;
-      this.notifyError(err instanceof Error ? err.message : 'Failed to save presentation version.');
+      if (!this.isComponentDestroyed && generation === this.sessionInitGeneration) {
+        this.notifyError(err instanceof Error ? err.message : 'Failed to save presentation version.');
+      }
+    } finally {
+      if (!awaitingWsAck && !this.isComponentDestroyed && generation === this.sessionInitGeneration) {
+        this.IsSavingVersion = false;
+        this.cdr.markForCheck();
+      }
     }
   }
 
@@ -11246,6 +11256,20 @@ export class SlideDeckArtifactViewerComponent
       }),
       this.session.StatusChanged$.subscribe((status) => {
         this.ConnectionStatus = status;
+        if (
+          status === 'revoked' ||
+          status === 'readonly' ||
+          status === 'error' ||
+          status === 'disconnected'
+        ) {
+          if (this.pendingVersionSaveTimer) {
+            clearTimeout(this.pendingVersionSaveTimer);
+            this.pendingVersionSaveTimer = null;
+          }
+          if (this.IsSavingVersion) {
+            this.IsSavingVersion = false;
+          }
+        }
         if (!this.isComponentDestroyed) {
           this.cdr.detectChanges();
         }
@@ -12033,7 +12057,11 @@ export class SlideDeckArtifactViewerComponent
   private async saveArtifactVersionViaProvider(
     capturedThumbnailDataUrl?: string | null,
     policy?: ArtifactTypeThumbnailPolicy,
+    generation = this.sessionInitGeneration,
   ): Promise<void> {
+    if (this.isComponentDestroyed || generation !== this.sessionInitGeneration || !this.IsEditable) {
+      return;
+    }
     const serializedContent = SlideDeckEngine.Instance.SerializeDeckSpec(this.Deck);
     const artifactId = this.artifactVersion?.ArtifactID;
     if (!artifactId) {
@@ -12063,6 +12091,9 @@ export class SlideDeckArtifactViewerComponent
       provider,
       capturedThumbnailDataUrl,
     );
+    if (this.isComponentDestroyed || generation !== this.sessionInitGeneration) {
+      return;
+    }
     if (serverCommit.HandledByServer) {
       if (!serverCommit.Success) {
         this.notifyError(serverCommit.ErrorMessage || 'Failed to save presentation version on server.');
@@ -12094,10 +12125,16 @@ export class SlideDeckArtifactViewerComponent
         },
         user,
       );
+      if (this.isComponentDestroyed || generation !== this.sessionInitGeneration || !this.IsEditable) {
+        return;
+      }
       const dbMax = maxRes.Success && maxRes.Results?.[0]?.VersionNumber ? maxRes.Results[0].VersionNumber : 0;
       const nextVerNum = Math.max(dbMax, this.CurrentVersionNumber, this.LastSavedVersionNumber) + 1;
 
       const ver = await provider.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions', user);
+      if (this.isComponentDestroyed || generation !== this.sessionInitGeneration || !this.IsEditable) {
+        return;
+      }
       ver.NewRecord();
       ver.UserID = user.ID;
       ver.ArtifactID = artifactId;
@@ -12118,6 +12155,9 @@ export class SlideDeckArtifactViewerComponent
         ver.Configuration = deckConfig;
       }
       const saved = await ver.Save();
+      if (this.isComponentDestroyed || generation !== this.sessionInitGeneration) {
+        return;
+      }
       if (!saved) {
         const msg = ver.LatestResult?.Message || 'Failed to save presentation version.';
         LogError(msg);
@@ -12132,7 +12172,9 @@ export class SlideDeckArtifactViewerComponent
       this.cdr.markForCheck();
     } catch (err) {
       LogError(err);
-      this.notifyError(err instanceof Error ? err.message : 'Failed to save presentation version.');
+      if (!this.isComponentDestroyed && generation === this.sessionInitGeneration) {
+        this.notifyError(err instanceof Error ? err.message : 'Failed to save presentation version.');
+      }
     }
   }
 

@@ -29,6 +29,11 @@ export interface WorkspaceJournalEntry {
      * row as its OWN write (which the snapshot already supersedes) rather than another device's.
      */
     InFlightConfiguration?: string | null;
+    /**
+     * Serialized configurations started for save since {@link BaseUpdatedAt} without a confirmed
+     * success response, so a retry save does not erase proof of an earlier committed write.
+     */
+    UnconfirmedConfigurations?: string[];
     /** The configuration itself. */
     Configuration: WorkspaceConfiguration;
 }
@@ -97,9 +102,13 @@ export function ShouldUseWorkspaceJournal(
         return true;
     }
     // The row is newer than the base (or there is no base): the snapshot still wins when that row
-    // is exactly the save this browser had in flight — its own write, already superseded.
+    // matches an unconfirmed save started by this browser since the base stamp.
     const inFlight = entry.InFlightConfiguration;
-    return inFlight != null && serverConfiguration != null && inFlight === serverConfiguration;
+    if (inFlight != null && serverConfiguration != null && inFlight === serverConfiguration) {
+        return true;
+    }
+    const unconfirmed = entry.UnconfirmedConfigurations;
+    return Array.isArray(unconfirmed) && serverConfiguration != null && unconfirmed.includes(serverConfiguration);
 }
 
 /**

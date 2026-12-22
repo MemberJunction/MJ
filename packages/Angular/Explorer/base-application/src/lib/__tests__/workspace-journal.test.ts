@@ -273,6 +273,130 @@ describe('WorkspaceStateManager — refresh inside the save window', () => {
     expect(ws.saves.map(c => JSON.parse(c).activeTabId)).toEqual(['b', 'c']);
   });
 
+  it('retains inFlightConfiguration when save throws after server commits, preserving newer local edits on reload', async () => {
+    const storage = new MemoryStorage();
+    const ws1 = new FakeWorkspace();
+    ws1.Configuration = JSON.stringify(config(['a', 'b', 'c'], 'a'));
+    engineState.workspaces = [ws1];
+    let dropResponse: () => void = () => undefined;
+    let committedOnServer = '';
+    ws1.Save.mockImplementationOnce(() => new Promise<boolean>((_resolve, reject) => {
+      committedOnServer = ws1.Configuration;
+      dropResponse = () => reject(new Error('Network response dropped after commit'));
+    }));
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const first = managerWith(storage);
+      await first.Initialize('user-1');
+
+      first.SetActiveTab('b');
+      const saving = first.FlushPendingSave();
+      first.SetActiveTab('c');
+      dropResponse();
+      await saving;
+
+      expect(first.Journal.Read('user-1')?.InFlightConfiguration).toBe(committedOnServer);
+
+      const ws2 = new FakeWorkspace();
+      ws2.Configuration = committedOnServer;
+      ws2.__mj_UpdatedAt = new Date('2026-10-01T10:01:00.000Z');
+      engineState.workspaces = [ws2];
+      const second = managerWith(storage);
+      await second.Initialize('user-1');
+
+      expect(second.GetConfiguration()?.activeTabId).toBe('c');
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it('retains inFlightConfiguration when save returns false and clears it once a subsequent save succeeds', async () => {
+    const storage = new MemoryStorage();
+    const ws1 = new FakeWorkspace();
+    ws1.Configuration = JSON.stringify(config(['a', 'b', 'c'], 'a'));
+    engineState.workspaces = [ws1];
+    let resolveFalse: () => void = () => undefined;
+    let committedOnServer = '';
+    ws1.Save.mockImplementationOnce(() => new Promise<boolean>(resolve => {
+      committedOnServer = ws1.Configuration;
+      resolveFalse = () => resolve(false);
+    }));
+
+    const first = managerWith(storage);
+    await first.Initialize('user-1');
+
+    first.SetActiveTab('b');
+    const saving = first.FlushPendingSave();
+    first.SetActiveTab('c');
+    resolveFalse();
+    await saving;
+
+    expect(first.Journal.Read('user-1')?.InFlightConfiguration).toBe(committedOnServer);
+
+    const ws2 = new FakeWorkspace();
+    ws2.Configuration = committedOnServer;
+    ws2.__mj_UpdatedAt = new Date('2026-10-01T10:01:00.000Z');
+    engineState.workspaces = [ws2];
+    const second = managerWith(storage);
+    await second.Initialize('user-1');
+    expect(second.GetConfiguration()?.activeTabId).toBe('c');
+
+    await second.FlushPendingSave();
+    expect(second.Journal.Read('user-1')?.InFlightConfiguration).toBeNull();
+    expect(second.Journal.Read('user-1')?.BaseUpdatedAt).toBe(ws2.__mj_UpdatedAt.toISOString());
+  });
+
+  it('preserves newer local edit on reload when save 1 commits with dropped response and retry save 2 is still in flight', async () => {
+    const storage = new MemoryStorage();
+    const ws1 = new FakeWorkspace();
+    ws1.Configuration = JSON.stringify(config(['a', 'b', 'c'], 'a'));
+    engineState.workspaces = [ws1];
+
+    let committedSave1 = '';
+    let dropSave1: () => void = () => undefined;
+    let holdSave2: () => void = () => undefined;
+    ws1.Save
+      .mockImplementationOnce(() => new Promise<boolean>((_resolve, reject) => {
+        committedSave1 = ws1.Configuration;
+        dropSave1 = () => reject(new Error('Dropped response after commit'));
+      }))
+      .mockImplementationOnce(() => new Promise<boolean>(resolve => {
+        holdSave2 = () => resolve(true);
+      }));
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const first = managerWith(storage);
+      await first.Initialize('user-1');
+
+      first.SetActiveTab('b');
+      const save1 = first.FlushPendingSave();
+      first.SetActiveTab('c');
+      dropSave1();
+      await save1;
+
+      // Retry save 2 starts for 'c' before save 2 reaches the server
+      const save2 = first.FlushPendingSave();
+      const unloadSnapshot = new Map(storage.data);
+      holdSave2();
+      await save2;
+
+      // Page reloads seeing save 1 committed on the server (stamp advanced, config === 'b')
+      const ws2 = new FakeWorkspace();
+      ws2.Configuration = committedSave1;
+      ws2.__mj_UpdatedAt = new Date('2026-10-01T10:01:00.000Z');
+      engineState.workspaces = [ws2];
+      const reloadedStorage = new MemoryStorage();
+      reloadedStorage.data = unloadSnapshot;
+      const second = managerWith(reloadedStorage);
+      await second.Initialize('user-1');
+
+      expect(second.GetConfiguration()?.activeTabId).toBe('c');
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
   it('flushes on pagehide', async () => {
     const listeners = new Map<string, () => void>();
     vi.stubGlobal('window', { addEventListener: (name: string, fn: () => void) => listeners.set(name, fn) });

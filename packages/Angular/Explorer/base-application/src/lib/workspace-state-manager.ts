@@ -65,6 +65,7 @@ export class WorkspaceStateManager {
 
   /** The serialized configuration the in-flight save is writing (journaled — see WorkspaceJournalEntry.InFlightConfiguration). */
   private inFlightConfiguration: string | null = null;
+  private unconfirmedConfigurations: string[] = [];
 
   /**
    * Synchronous browser-local snapshot of the newest configuration — see {@link WorkspaceJournal}.
@@ -385,7 +386,11 @@ export class WorkspaceStateManager {
       // Journal what this save writes BEFORE it is sent: if the page unloads while it is in flight
       // and the write still lands, the next load recognises the newer row as this browser's own.
       this.inFlightConfiguration = json;
+      if (!this.unconfirmedConfigurations.includes(json)) {
+        this.unconfirmedConfigurations.push(json);
+      }
       this.writeJournal();
+      let saved = false;
       try {
         // No concurrency check: this is the user's own layout row, so the last layout saved wins. With
         // the check, a row changed after this tab read it (another tab or device, or our own save that
@@ -395,14 +400,17 @@ export class WorkspaceStateManager {
         // layout saved elsewhere, as before MJ 6.2.
         const options = new EntitySaveOptions();
         options.SkipOldValuesCheck = true;
-        if (!(await workspace.Save(options))) {
+        saved = await workspace.Save(options);
+        if (!saved) {
           LogError(`[WorkspaceStateManager] Workspace save failed: ${workspace.LatestResult?.CompleteMessage ?? 'unknown error'}`);
         }
       } finally {
-        this.inFlightConfiguration = null;
-        // Re-base the journal on the stamp this save produced (a failed save leaves the stamp, and
-        // so the base, unchanged). The CURRENT configuration is written, not the one just saved:
-        // any change made while the save was in flight is newer still, and must keep winning.
+        if (saved) {
+          this.inFlightConfiguration = null;
+          this.unconfirmedConfigurations = [];
+        }
+        // Re-base the journal on the stamp this save produced. When the save fails or throws,
+        // retain unconfirmed configurations so a reload still recognizes a server-committed write.
         this.writeJournal();
       }
     }
@@ -472,6 +480,7 @@ export class WorkspaceStateManager {
       WorkspaceID: workspace?.ID ?? null,
       BaseUpdatedAt: base instanceof Date ? base.toISOString() : (base ?? null),
       InFlightConfiguration: this.inFlightConfiguration,
+      UnconfirmedConfigurations: this.unconfirmedConfigurations.length > 0 ? [...this.unconfirmedConfigurations] : undefined,
       Configuration: config
     });
   }

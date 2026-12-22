@@ -39,6 +39,8 @@ export class ApplicationManager {
   private applications$ = new BehaviorSubject<BaseApplication[]>([]);
   private allApplications$ = new BehaviorSubject<BaseApplication[]>([]);
   private rawActiveApplications: BaseApplication[] = [];
+  private adoptedSessionAppIds = new Set<string>();
+  private activeAppSwitchToken = 0;
   private userAppConfigs$ = new BehaviorSubject<UserAppConfig[]>([]);
   private activeApp$ = new BehaviorSubject<BaseApplication | null>(null);
   private loading$ = new BehaviorSubject<boolean>(false);
@@ -212,12 +214,16 @@ export class ApplicationManager {
 
     const active = this.activeApp$.value;
     if (active && !this.isApplicationEnabledByOrg(active.ID)) {
+      this.activeAppSwitchToken++;
       this.activeApp$.next(null);
     }
 
     const engine = UserInfoEngine.Instance;
     if (engine.IsPermissionConstrained) {
-      const sessionApps = this.permissionConstrainedSessionApps(filteredAllApps);
+      const sessionApps = this.appendAdoptedSessionApps(
+        this.permissionConstrainedSessionApps(filteredAllApps),
+        filteredAllApps
+      );
       this.userAppConfigs$.next([]);
       this.applications$.next(sessionApps);
       return;
@@ -291,7 +297,7 @@ export class ApplicationManager {
     }
 
     this.userAppConfigs$.next(userAppConfigs);
-    this.applications$.next(activeApps);
+    this.applications$.next(this.appendAdoptedSessionApps(activeApps, allApps));
   }
 
   /**
@@ -427,18 +433,16 @@ export class ApplicationManager {
    */
   private async loadUserApplicationConfig(): Promise<void> {
     const md = this.Provider;
-    const allApps = this.allApplications$.value;
-
-    // Build a map for quick lookup (UUID case-insensitive)
-    const appMap = IndexByUUID(allApps);
-
-    // Load user's UserApplication records using UserInfoEngine for caching
     const engine = UserInfoEngine.Instance;
 
     // If the engine can't read user application data, skip the self-healing path —
     // a permission-denied user is NOT the same as a new user with no records.
     if (engine.IsPermissionConstrained) {
-      const sessionApps = this.permissionConstrainedSessionApps(allApps);
+      const allApps = this.allApplications$.value;
+      const sessionApps = this.appendAdoptedSessionApps(
+        this.permissionConstrainedSessionApps(allApps),
+        allApps
+      );
       LogStatus(`${this.constructor.name}: UserInfoEngine is permission-constrained, skipping application config load; ${sessionApps.length} default app(s) offered for this session`);
       this.userAppConfigs$.next([]);
       this.applications$.next(sessionApps);
@@ -453,13 +457,22 @@ export class ApplicationManager {
       userApps = await this.createDefaultUserApplications();
     }
 
+    // Re-read current org-filtered applications after any await
+    const allApps = this.allApplications$.value;
+    const appMap = IndexByUUID(allApps);
+
     // Build user's filtered and ordered app list
     const userAppConfigs: UserAppConfig[] = [];
     const activeApps: BaseApplication[] = [];
 
     for (const userApp of userApps) {
       const app = appMap.Get(userApp.ApplicationID);
-      if (app && userApp.IsActive && engine.UserHasApplicationAccess(userApp.ApplicationID)) {
+      if (
+        app &&
+        userApp.IsActive &&
+        this.isApplicationEnabledByOrg(app.ID) &&
+        engine.UserHasApplicationAccess(userApp.ApplicationID)
+      ) {
         userAppConfigs.push({
           app,
           userAppId: userApp.ID,
@@ -471,7 +484,7 @@ export class ApplicationManager {
     }
 
     this.userAppConfigs$.next(userAppConfigs);
-    this.applications$.next(activeApps);
+    this.applications$.next(this.appendAdoptedSessionApps(activeApps, allApps));
   }
 
   /**
@@ -515,8 +528,33 @@ export class ApplicationManager {
     if (!app) {
       return false;
     }
+    this.adoptedSessionAppIds.add(app.ID.trim().toLowerCase());
     this.applications$.next([...this.applications$.value, app]);
     return true;
+  }
+
+  private appendAdoptedSessionApps(
+    activeApps: BaseApplication[],
+    allApps: readonly BaseApplication[]
+  ): BaseApplication[] {
+    if (this.adoptedSessionAppIds.size === 0) {
+      return activeApps;
+    }
+    const result = [...activeApps];
+    const allAppsById = IndexByUUID(allApps);
+    for (const adoptedId of this.adoptedSessionAppIds) {
+      if (!this.isApplicationEnabledByOrg(adoptedId)) {
+        continue;
+      }
+      if (result.some(a => UUIDsEqual(a.ID, adoptedId))) {
+        continue;
+      }
+      const adoptedApp = allAppsById.Get(adoptedId);
+      if (adoptedApp) {
+        result.push(adoptedApp);
+      }
+    }
+    return result;
   }
 
   /**
@@ -560,7 +598,7 @@ export class ApplicationManager {
     const currentApp = this.activeApp$.value;
     const newApp = this.applications$.value.find(a => UUIDsEqual(a.ID, appId));
 
-    if (!newApp) {
+    if (!newApp || !this.isApplicationEnabledByOrg(newApp.ID)) {
       return;
     }
 
@@ -568,13 +606,25 @@ export class ApplicationManager {
       return; // Already active
     }
 
+    const switchToken = ++this.activeAppSwitchToken;
+
     // Deactivate current app
     if (currentApp) {
       await currentApp.OnDeactivate();
     }
 
+    if (switchToken !== this.activeAppSwitchToken || !this.isApplicationEnabledByOrg(newApp.ID)) {
+      return;
+    }
+
     // Activate new app
     await newApp.OnActivate();
+
+    if (switchToken !== this.activeAppSwitchToken || !this.isApplicationEnabledByOrg(newApp.ID)) {
+      await newApp.OnDeactivate();
+      return;
+    }
+
     this.activeApp$.next(newApp);
   }
 

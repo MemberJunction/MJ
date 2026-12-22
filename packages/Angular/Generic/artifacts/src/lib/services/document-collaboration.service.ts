@@ -1186,6 +1186,7 @@ export class DocumentCollaborationSession {
   private liveSyncErrorReason = '';
   private lastSyncedRemoteContent = '';
   private hasUnsentLocalEdits = false;
+  private awaitingReconnectSync = false;
   private hasRetried4401Ticket = false;
   private retrying4401 = false;
   private pendingResetConflictDraft: CollaborationResetConflictDraft | null = null;
@@ -1734,7 +1735,11 @@ export class DocumentCollaborationSession {
     if (this.destroyed) {
       return;
     }
-    const unsentLocalSnapshot = this.hasUnsentLocalEdits ? this.GetContent() : null;
+    const currentContent = this.GetContent();
+    const hasUnreconciledLocalEdits =
+      this.hasUnsentLocalEdits ||
+      (this.awaitingReconnectSync && currentContent !== this.lastSyncedRemoteContent);
+    const unsentLocalSnapshot = hasUnreconciledLocalEdits ? currentContent : null;
     const baseBeforeReset = this.lastSyncedRemoteContent;
 
     const previousDoc = this.Doc;
@@ -1789,6 +1794,7 @@ export class DocumentCollaborationSession {
       this.status = 'local';
     }
     this.hasUnsentLocalEdits = false;
+    this.awaitingReconnectSync = false;
     const resetBaseline = this.GetContent();
     this.lastSyncedRemoteContent = resetBaseline;
 
@@ -1842,6 +1848,7 @@ export class DocumentCollaborationSession {
     this.overrideSeedContent = committedContent;
     this.lastSyncedRemoteContent = committedContent;
     this.hasUnsentLocalEdits = false;
+    this.awaitingReconnectSync = false;
     this.hasCompletedInitialSync = false;
     this.bindDocObservers(nextDoc);
     this.initUndoManager(nextDoc);
@@ -1887,6 +1894,7 @@ export class DocumentCollaborationSession {
           this.canEdit = false;
           this.recoverable = false;
           this.clearReconnectTimer();
+          this.closeActiveSocketWithoutReconnect();
           this.setStatus('revoked');
           return;
         }
@@ -1950,6 +1958,7 @@ export class DocumentCollaborationSession {
           return;
         }
         this.recoverable = true;
+        this.awaitingReconnectSync = true;
         this.setLiveSyncUnavailable(false);
         this.clearReconnectTimer();
         this.setStatus(this.canEdit ? 'connected' : 'readonly');
@@ -1995,7 +2004,7 @@ export class DocumentCollaborationSession {
         if (this.socket === ws) {
           this.socket = null;
         }
-        if (this.destroyed) {
+        if (this.destroyed || this.status === 'revoked' || !this.recoverable) {
           return;
         }
         if (event.code === 4403) {
@@ -2016,7 +2025,8 @@ export class DocumentCollaborationSession {
             return;
           }
           this.setLiveSyncUnavailable(true, 'Collaboration ticket expired. Please refresh to reconnect.');
-          this.setStatus(this.canEdit ? 'local' : 'readonly');
+          this.recoverable = false;
+          this.setStatus('readonly');
           return;
         }
         this.setStatus(this.canEdit ? 'local' : 'readonly');
@@ -2555,6 +2565,8 @@ export class DocumentCollaborationSession {
       }
       if (syncMsgType === syncProtocol.messageYjsSyncStep2) {
         this.hasCompletedInitialSync = true;
+        this.awaitingReconnectSync = false;
+        this.hasUnsentLocalEdits = false;
         this.hasRetried4401Ticket = false;
         this.reconnectAttempts = 0;
         this.setLiveSyncUnavailable(false);
@@ -2641,6 +2653,7 @@ export class DocumentCollaborationSession {
       this.canEdit = false;
       this.recoverable = false;
       this.clearReconnectTimer();
+      this.closeActiveSocketWithoutReconnect();
       this.setStatus('revoked');
     } else if (parsed.canEdit === false) {
       this.canEdit = false;
@@ -2685,7 +2698,7 @@ export class DocumentCollaborationSession {
   }
 
   private scheduleReconnect(): void {
-    if (this.destroyed || this.liveSyncUnavailable) {
+    if (this.destroyed || this.liveSyncUnavailable || this.status === 'revoked' || !this.recoverable) {
       return;
     }
     this.clearReconnectTimer();
@@ -3115,7 +3128,6 @@ export class DocumentCollaborationSession {
     encoding.writeVarUint(encoder, MSG_SYNC);
     syncProtocol.writeUpdate(encoder, update);
     this.socket.send(encoding.toUint8Array(encoder));
-    this.hasUnsentLocalEdits = false;
     return true;
   }
 
