@@ -135,12 +135,13 @@ export class TagCloudEngine {
       const w = options?.WeightField ? this.toNum(rec[options.WeightField]) : (typeof link.Weight === 'number' && Number.isFinite(link.Weight) ? link.Weight : null);
       if (w !== null) { acc.NumericCount++; acc.Sum += w; }
     }
-    return this.finalize('__tagged_items__', options?.WeightField, weightOp, accMap, distinctRecords.size, options?.MinFrequency ?? 1, options?.MaxTags ?? DEFAULT_MAX_TAGS);
+    return this.finalize('__tagged_items__', options?.WeightField, weightOp, accMap, distinctRecords.size, options?.MinFrequency ?? 1, options?.MaxTags ?? DEFAULT_MAX_TAGS, true);
   }
 
   private static finalize(
     fieldName: string, weightField: string | undefined, weightOp: TagCloudWeightOp,
     accMap: ReadonlyMap<string, TagAccumulator>, totalRecords: number, minFreq: number, maxTags: number,
+    allowLinkWeights: boolean = false,
   ): TagCloudProjection {
     const safeMin = Math.max(1, minFreq);
     const safeMax = Math.max(1, maxTags);
@@ -148,7 +149,16 @@ export class TagCloudEngine {
       .filter((a) => a.Count >= safeMin)
       .map((a) => ({
         Acc: a,
-        Weight: !weightField || weightOp === 'count' ? a.Count : a.NumericCount === 0 ? 0 : weightOp === 'avg' ? a.Sum / a.NumericCount : a.Sum,
+        Weight:
+          weightOp === 'count'
+            ? a.Count
+            : !weightField && !(allowLinkWeights && a.NumericCount > 0)
+              ? a.Count
+              : a.NumericCount === 0
+                ? 0
+                : weightOp === 'avg'
+                  ? a.Sum / a.NumericCount
+                  : a.Sum,
       }))
       .filter((e) => e.Weight > 0)
       .sort((a, b) => b.Weight - a.Weight || a.Acc.Label.localeCompare(b.Acc.Label));

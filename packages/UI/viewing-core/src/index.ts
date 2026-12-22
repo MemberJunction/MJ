@@ -1,8 +1,13 @@
-// Types, Schemas & Contracts
+// Types, Schemas & Contracts (L2 MJ-aware generic viewing core)
+// Note: For L3 source-bound data sources (EntityViewDataSource, SavedQueryDataSource, RuntimeDataSource),
+// import from '@memberjunction/viewing-core/datasources'.
 export * from './types/view-metadata.types.js';
 export * from './types/view-config-schemas.js';
 
-// View-Type Registry Core
+// IMJDatasetSchema & 3 Canonical Schema Adapters (Entity, Query, Runtime) + FLS-safe Smart Defaults
+export * from './schema/index.js';
+
+// View-Type Registry Core (13-modality schema-driven evaluation)
 export * from './registry/view-type-registry.core.js';
 
 // Filter Pill Adapter & PR #7481 AST Shapes

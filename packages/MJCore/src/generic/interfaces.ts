@@ -1894,6 +1894,35 @@ export type RunViewsWithCacheCheckResponse<T = unknown> = {
 }
 
 /**
+ * Optional column metadata attached to a {@link RunQueryResult} when inferred
+ * server-side or hydrated from `MJ: Query Fields`.
+ */
+export interface RunQueryResultFieldMetadata {
+    /** Column name as returned in each row of {@link RunQueryResult.Results}. */
+    Name: string;
+    /** Base SQL type without parameters (e.g., `'nvarchar'`, `'decimal'`, `'date'`). */
+    SQLBaseType?: string | null;
+    /** Full SQL type including length/precision/scale (e.g., `'nvarchar(100)'`, `'decimal(18,2)'`). */
+    SQLFullType?: string | null;
+    /** Foreign key to the source entity this column originates from, when known. */
+    SourceEntityID?: string | null;
+    /** Name of the source entity this column originates from, when known. */
+    SourceEntity?: string | null;
+    /** Name of the field in the source entity this column maps to, when known. */
+    SourceFieldName?: string | null;
+    /** Whether this column is computed rather than directly selected from a source table. */
+    IsComputed?: boolean | null;
+    /** Whether this column represents a summary/aggregate expression (SUM, COUNT, AVG, etc.). */
+    IsSummary?: boolean | null;
+    /** Optional human-readable description of the column. */
+    Description?: string | null;
+    /** Optional 1-based display ordering of the column in query results. */
+    Sequence?: number | null;
+    /** Optional nullability flag inferred from the database result metadata. */
+    Nullable?: boolean | null;
+}
+
+/**
  * Result of executing a saved query.
  * Contains the query results and execution metadata.
  */
@@ -1920,6 +1949,11 @@ export type RunQueryResult = {
     PageSize?: number;
     ExecutionTime: number;
     ErrorMessage: string;
+    /**
+     * Optional field metadata inferred server-side or derived from `MJ: Query Fields`.
+     * Enables display layers to resolve types, formatting, and lineage without a separate fetch.
+     */
+    Fields?: RunQueryResultFieldMetadata[];
     /**
      * Parameters that were applied to the query, including defaults
      */

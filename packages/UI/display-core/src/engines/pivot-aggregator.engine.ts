@@ -89,6 +89,42 @@ const KEY_SEPARATOR = '\u001f';
 
 /** Pure L0 Pivot cross-tabulation engine. */
 export class PivotAggregatorEngine {
+  private static readonly formatters = new WeakMap<
+    PivotValueConfig,
+    {
+      Format: PivotValueConfig['Format'];
+      Decimals: PivotValueConfig['Decimals'];
+      CurrencyCode: PivotValueConfig['CurrencyCode'];
+      Formatter: Intl.NumberFormat;
+    }
+  >();
+
+  private static getOrCreateFormatter(
+    metric: PivotValueConfig,
+    format: PivotValueConfig['Format'],
+    decimals: number,
+    currencyCode: string | undefined,
+    buildOptions: () => Intl.NumberFormatOptions,
+  ): Intl.NumberFormat {
+    const cached = this.formatters.get(metric);
+    if (
+      cached &&
+      cached.Format === format &&
+      cached.Decimals === decimals &&
+      cached.CurrencyCode === currencyCode
+    ) {
+      return cached.Formatter;
+    }
+    const formatter = new Intl.NumberFormat('en-US', buildOptions());
+    this.formatters.set(metric, {
+      Format: format,
+      Decimals: decimals,
+      CurrencyCode: currencyCode,
+      Formatter: formatter,
+    });
+    return formatter;
+  }
+
   /** Builds a {@link PivotTableProjection} over `records`. */
   public static Build(
     records: readonly DisplayRecord[],
@@ -234,11 +270,27 @@ export class PivotAggregatorEngine {
     }
     if (metric?.Format === 'integer') return Math.round(value).toLocaleString('en-US');
     if (metric?.Format === 'currency') {
-      const fmt = CreateCurrencyFormatter(metric.CurrencyCode, 'en-US', metric.Decimals ?? 0);
-      return fmt ? fmt(value) : value.toLocaleString('en-US');
+      const code = metric.CurrencyCode?.trim().toUpperCase();
+      const validCode = code && /^[A-Z]{3}$/.test(code) ? code : 'USD';
+      const decimals = metric.Decimals ?? 2;
+      try {
+        return this.getOrCreateFormatter(metric, 'currency', decimals, code, () => ({
+          style: 'currency',
+          currency: validCode,
+          minimumFractionDigits: decimals,
+          maximumFractionDigits: decimals,
+        })).format(value);
+      } catch {
+        const fallback = CreateCurrencyFormatter(metric.CurrencyCode, 'en-US', decimals);
+        return fallback ? fallback(value) : value.toLocaleString('en-US');
+      }
     }
     if (metric?.Format === 'compact') {
-      return new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: metric.Decimals ?? 1 }).format(value);
+      const decimals = metric.Decimals ?? 1;
+      return this.getOrCreateFormatter(metric, 'compact', decimals, metric.CurrencyCode, () => ({
+        notation: 'compact',
+        maximumFractionDigits: decimals,
+      })).format(value);
     }
     return value.toLocaleString('en-US', { maximumFractionDigits: metric?.Decimals ?? 2 });
   }
