@@ -1,5 +1,6 @@
 import {
     AddDays,
+    AddWorkingDays,
     CountWorkingDays,
     GanttCpmEngine,
     GanttWbsEngine,
@@ -89,6 +90,24 @@ export function ComputeCpmDurationWorkingDays(
 }
 
 /**
+ * Computes the exclusive end date for a scheduled CPM task.
+ * Milestones return `earlyStart`; non-milestone tasks end the calendar day after their final working day
+ * (`AddDays(AddWorkingDays(earlyStart, Math.max(1, durationDays) - 1, calendar), 1)`), keeping
+ * Friday-ending tasks at Saturday `00:00` instead of skipping across the weekend to Monday.
+ */
+export function ComputeExclusiveTaskEndDate(
+    earlyStart: Date,
+    durationDays: number,
+    isMilestone: boolean,
+    calendar?: GanttWorkingCalendar | null,
+): Date {
+    if (isMilestone) {
+        return earlyStart;
+    }
+    return AddDays(AddWorkingDays(earlyStart, Math.max(1, durationDays) - 1, calendar), 1);
+}
+
+/**
  * Pure projection pipeline combining L0 `GanttCpmEngine` and `GanttWbsEngine`
  * to compute critical paths, float, WBS summary rollups, baseline variances,
  * resource load buckets, virtualizable visible rows, and curved Bezier link paths.
@@ -139,7 +158,9 @@ export function BuildGanttViewModel(params: GanttViewModelParams): GanttViewMode
         const cpmTask = cpmByKey.get(GanttNormalizeIdKey(item.ID));
         const useScheduled = params.AutoSchedule && !cpm.HasCycle && cpmTask !== undefined;
         const startDate = useScheduled ? cpmTask.EarlyStart : dates.StartDate;
-        const endDate = useScheduled ? cpmTask.EarlyFinish : dates.EndDate;
+        const endDate = useScheduled
+            ? ComputeExclusiveTaskEndDate(cpmTask.EarlyStart, cpmTask.DurationDays, cpmTask.IsMilestone, params.Calendar)
+            : dates.EndDate;
         return {
             ID: item.ID,
             Name: item.Name,

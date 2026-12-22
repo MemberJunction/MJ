@@ -932,4 +932,33 @@ describe('TimelineViewRendererComponent (DOM)', () => {
     expect(comp.records[0]['PercentComplete']).toBe(40);
     expect(query(fixture, '[data-testid="mj-gantt-live-region"]')?.textContent).toContain('Progress editing is not enabled');
   });
+
+  it('S7A N-4: cancels BeforeLinkCreate so users cannot create unsaved dependency links in the renderer', () => {
+    const fixture = renderComponentFixture(TimelineViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.entity = makeGanttEntity();
+        c.records = [
+          { ID: 'P1', Title: 'Design', StartDate: '2026-06-01', EndDate: '2026-06-05' },
+          { ID: 'P2', Title: 'Build', StartDate: '2026-06-08', EndDate: '2026-06-12' },
+        ];
+        c.config = {
+          layoutMode: 'gantt',
+          dateFieldName: 'StartDate',
+          endDateFieldName: 'EndDate',
+          swimlaneField: '',
+          zoomLevel: 'week',
+        };
+      },
+    });
+    fixture.detectChanges();
+
+    const chart = fixture.debugElement.query(By.directive(MjGanttChartComponent)).componentInstance as MjGanttChartComponent;
+    const afterLinkCreate = capture(chart.AfterLinkCreate);
+    const created = chart.CreateLink('P1', 'P2', 'FS', 0, 'pointer');
+    expect(created).toBeNull();
+    expect(chart.Links).toHaveLength(0);
+    expect(afterLinkCreate).toHaveLength(0);
+    expect(chart.LiveAnnouncement).toContain('Dependency link creation is not enabled');
+  });
 });

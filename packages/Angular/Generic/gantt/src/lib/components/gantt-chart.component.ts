@@ -15,11 +15,11 @@ import {
 import { CommonModule } from '@angular/common';
 import {
     AddDays,
-    AddWorkingDays,
     CalendarDayDelta,
     FormatIsoDateLocal,
     GanttCpmEngine,
     GanttWbsEngine,
+    NextWorkingDay,
     PreviousWorkingDay,
     StartOfDay,
     type GanttDependencyType,
@@ -72,6 +72,7 @@ import { BuildGanttTaskTooltipHtml } from '../models/gantt-tooltip';
 import {
     BuildGanttViewModel,
     ComputeCpmDurationWorkingDays,
+    ComputeExclusiveTaskEndDate,
     ResolveItemDates,
 } from '../models/gantt-view-model.helper';
 import {
@@ -1382,10 +1383,18 @@ export class MjGanttChartComponent implements AfterViewInit, OnDestroy {
         let nextStart = row.StartDate;
         let nextEnd = row.EndDate;
         if (edge === 'start') {
-            nextStart = AddDays(row.StartDate, deltaDays);
+            const rawNextStart = AddDays(row.StartDate, deltaDays);
+            nextStart =
+                this._autoSchedule && deltaDays < 0
+                    ? PreviousWorkingDay(rawNextStart, this._calendar)
+                    : rawNextStart;
             if (nextStart >= nextEnd) nextStart = AddDays(nextEnd, -1);
         } else {
-            nextEnd = AddDays(row.EndDate, deltaDays);
+            const rawNextEnd = AddDays(row.EndDate, deltaDays);
+            nextEnd =
+                this._autoSchedule && deltaDays > 0
+                    ? AddDays(NextWorkingDay(AddDays(rawNextEnd, -1), this._calendar), 1)
+                    : rawNextEnd;
             if (nextEnd <= nextStart) nextEnd = AddDays(nextStart, 1);
         }
         const newDuration = Math.max(1, ComputeGanttDisplayDurationDays(nextStart, nextEnd));
@@ -1468,6 +1477,12 @@ export class MjGanttChartComponent implements AfterViewInit, OnDestroy {
                 }
             }
             const previousNodeByKey = new Map(this.allNodes.map((n) => [GanttNormalizeIdKey(n.ID), n]));
+            const targetPrevNode = previousNodeByKey.get(GanttNormalizeIdKey(targetItem.ID));
+            const targetPrevStart = targetPrevNode ? targetPrevNode.StartDate : ResolveItemDates(targetItem).StartDate;
+            const effectiveNextStart =
+                nextStart.getTime() < targetPrevStart.getTime()
+                    ? PreviousWorkingDay(nextStart, this._calendar)
+                    : nextStart;
             const cpmInputs = this._items
                 .filter((it) => !childKeySet.has(GanttNormalizeIdKey(it.ID)) && it.Type !== 'project')
                 .map((it) => {
@@ -1475,7 +1490,7 @@ export class MjGanttChartComponent implements AfterViewInit, OnDestroy {
                     const isTarget = GanttIdsEqual(it.ID, targetItem.ID);
                     const dur =
                         isTarget && !preserveDuration
-                            ? ComputeCpmDurationWorkingDays(nextStart, nextEnd, dates.IsMilestone, this._calendar)
+                            ? ComputeCpmDurationWorkingDays(effectiveNextStart, nextEnd, dates.IsMilestone, this._calendar)
                             : ComputeCpmDurationWorkingDays(dates.StartDate, dates.EndDate, dates.IsMilestone, this._calendar);
                     return {
                         ID: it.ID,
@@ -1485,12 +1500,6 @@ export class MjGanttChartComponent implements AfterViewInit, OnDestroy {
                         ConstraintMinStart: it.ConstraintMinStart ?? null,
                     };
                 });
-            const targetPrevNode = previousNodeByKey.get(GanttNormalizeIdKey(targetItem.ID));
-            const targetPrevStart = targetPrevNode ? targetPrevNode.StartDate : ResolveItemDates(targetItem).StartDate;
-            const effectiveNextStart =
-                nextStart.getTime() < targetPrevStart.getTime()
-                    ? PreviousWorkingDay(nextStart, this._calendar)
-                    : nextStart;
             const cascaded = GanttCpmEngine.CascadeReschedule(
                 cpmInputs,
                 this._links.map((l) => ({
@@ -1516,12 +1525,12 @@ export class MjGanttChartComponent implements AfterViewInit, OnDestroy {
                     const prevDates = prevNode
                         ? { StartDate: prevNode.StartDate, EndDate: prevNode.EndDate }
                         : ResolveItemDates(item);
-                    const appliedEnd = scheduled.IsMilestone
-                        ? scheduled.EarlyStart
-                        : AddDays(
-                              AddWorkingDays(scheduled.EarlyStart, Math.max(1, scheduled.DurationDays) - 1, this._calendar),
-                              1,
-                          );
+                    const appliedEnd = ComputeExclusiveTaskEndDate(
+                        scheduled.EarlyStart,
+                        scheduled.DurationDays,
+                        scheduled.IsMilestone,
+                        this._calendar,
+                    );
                     const appliedDuration = scheduled.IsMilestone
                         ? 0
                         : Math.max(1, ComputeGanttDisplayDurationDays(scheduled.EarlyStart, appliedEnd));

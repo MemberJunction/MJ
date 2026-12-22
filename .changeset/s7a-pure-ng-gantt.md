@@ -1,5 +1,6 @@
 ---
 "@memberjunction/ng-gantt": patch
+"@memberjunction/ng-entity-viewer": patch
 "@memberjunction/ng-tasks": patch
 "@memberjunction/ng-explorer-app": patch
 "mj_explorer": patch

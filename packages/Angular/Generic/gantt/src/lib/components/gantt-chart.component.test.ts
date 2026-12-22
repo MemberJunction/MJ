@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { MJCancellableEventArgs } from '@memberjunction/display-core';
+import { CountWorkingDays, MJCancellableEventArgs } from '@memberjunction/display-core';
 import { capture, renderComponentFixture } from '@memberjunction/ng-test-utils';
 import { MjGanttChartComponent } from './gantt-chart.component';
 import {
@@ -349,7 +349,7 @@ describe('MjGanttChartComponent (Pure L1A Engine)', () => {
         expect(rowE.IsCritical).toBe(true);
         expect(rowE.TotalFloat).toBe(0);
 
-        // AutoSchedule ON: Jun 1 (Mon) -> Jun 8 (Mon) stays 7 calendar days (5 working days) before edits and across 3 successive +7d cascades
+        // AutoSchedule ON: Jun 1 (Mon) -> Jun 8 (Mon) normalizes to exclusive Sat Jun 6 (5 calendar / 5 working days) before edits and across 3 successive +7d cascades
         const onFixture = renderComponentFixture(MjGanttChartComponent, {
             inputs: {
                 AutoSchedule: true,
@@ -366,9 +366,9 @@ describe('MjGanttChartComponent (Pure L1A Engine)', () => {
             const row = comp.VisibleRows.find((r) => r.ID === id)!;
             return Math.round((row.EndDate.getTime() - row.StartDate.getTime()) / 86_400_000);
         };
-        expect(calSpan('A')).toBe(7);
-        expect(comp.VisibleRows.find((r) => r.ID === 'A')!.EndDate).toEqual(new Date(2026, 5, 8));
-        expect(calSpan('B')).toBe(7);
+        expect(calSpan('A')).toBe(5);
+        expect(comp.VisibleRows.find((r) => r.ID === 'A')!.EndDate).toEqual(new Date(2026, 5, 6));
+        expect(calSpan('B')).toBe(5);
 
         for (let step = 1; step <= 3; step++) {
             const rowA = comp.VisibleRows.find((r) => r.ID === 'A')!;
@@ -377,8 +377,8 @@ describe('MjGanttChartComponent (Pure L1A Engine)', () => {
             (comp as unknown as {
                 rescheduleTaskByDays: (row: typeof rowA, delta: number, method: 'keyboard') => void;
             }).rescheduleTaskByDays(rowA, 7, 'keyboard');
-            expect(calSpan('A')).toBe(7);
-            expect(calSpan('B')).toBe(7);
+            expect(calSpan('A')).toBe(5);
+            expect(calSpan('B')).toBe(5);
             expect(comp.VisibleRows.find((r) => r.ID === 'A')!.StartDate).toEqual(nextStart);
             expect(comp.VisibleRows.find((r) => r.ID === 'A')!.EndDate).toEqual(nextEnd);
         }
@@ -506,13 +506,14 @@ describe('MjGanttChartComponent (Pure L1A Engine)', () => {
             resizeTaskEdgeByDays: (row: typeof sprintRow, edge: 'start' | 'end', delta: number, method: 'keyboard') => void;
         }).resizeTaskEdgeByDays(sprintRow, 'end', -1, 'keyboard');
 
-        // Exclusive end after Fri Jun 5 is Sat Jun 6 (NOT Mon Jun 8)
+        // Initial normalized exclusive end after Fri Jun 5 is Sat Jun 6 (5 working days); resize -1 shrinks to Fri Jun 5 (4 working days)
+        expect(sprintRow.EndDate).toEqual(new Date(2026, 5, 6));
         expect(afterResize).toHaveLength(1);
-        expect(afterResize[0].NewEndDate).toEqual(new Date(2026, 5, 6));
+        expect(afterResize[0].NewEndDate).toEqual(new Date(2026, 5, 5));
         expect(resizeItemChanged).toHaveLength(1);
         expect(resizeItemChanged[0].NewStartDate).toEqual(new Date(2026, 5, 1));
-        expect(resizeItemChanged[0].NewEndDate).toEqual(new Date(2026, 5, 6));
-        expect(resizeComp.Items[0].EndDate).toEqual(new Date(2026, 5, 6));
+        expect(resizeItemChanged[0].NewEndDate).toEqual(new Date(2026, 5, 5));
+        expect(resizeComp.Items[0].EndDate).toEqual(new Date(2026, 5, 5));
 
         // 2. Monday move -1 snaps backward to Friday Jun 5 (NOT forward back to Monday Jun 8) and cascades successor
         const moveFixture = renderComponentFixture(MjGanttChartComponent, {
@@ -539,12 +540,116 @@ describe('MjGanttChartComponent (Pure L1A Engine)', () => {
         expect(afterReschedule[0].NewEndDate).toEqual(new Date(2026, 5, 10));
         expect(afterReschedule[0].DeltaDays).toBe(-3);
 
-        const changedA = moveItemChanged.find((e) => e.Item.ID === 'A')!;
-        const changedB = moveItemChanged.find((e) => e.Item.ID === 'B')!;
+        expect(moveItemChanged).toHaveLength(1);
+        const changedA = moveItemChanged[0];
+        expect(changedA.Item.ID).toBe('A');
         expect(changedA.NewStartDate).toEqual(new Date(2026, 5, 5));
         expect(changedA.NewEndDate).toEqual(new Date(2026, 5, 10));
-        // Successor B keeps its start constraint (Thu Jun 11) and reports exclusive end Sat Jun 13 (after Fri Jun 12)
-        expect(changedB.NewStartDate).toEqual(new Date(2026, 5, 11));
-        expect(changedB.NewEndDate).toEqual(new Date(2026, 5, 13));
+        // Untouched Friday-ending successor B already has exclusive end Sat Jun 13 from BuildGanttViewModel -> zero spurious ItemChanged
+        expect(moveItemChanged.find((e) => e.Item.ID === 'B')).toBeUndefined();
+    });
+
+    it('N-3: emits zero spurious ItemChanged for untouched Friday-ending tasks when another task updates', () => {
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: {
+                AutoSchedule: true,
+                ReadOnly: false,
+                Items: [
+                    { ID: 'A', Name: 'Active Task', StartDate: new Date(2026, 5, 1), EndDate: new Date(2026, 5, 4) },
+                    { ID: 'F', Name: 'Friday Task', StartDate: new Date(2026, 5, 8), EndDate: new Date(2026, 5, 15) },
+                ],
+            },
+        });
+        const comp = fixture.componentInstance;
+        const friRowBefore = comp.VisibleRows.find((r) => r.ID === 'F')!;
+        expect(friRowBefore.EndDate).toEqual(new Date(2026, 5, 13));
+
+        const itemChanged = capture(comp.ItemChanged);
+        const rowA = comp.VisibleRows.find((r) => r.ID === 'A')!;
+        (comp as unknown as {
+            rescheduleTaskByDays: (row: typeof rowA, delta: number, method: 'keyboard') => void;
+        }).rescheduleTaskByDays(rowA, 1, 'keyboard');
+
+        expect(itemChanged).toHaveLength(1);
+        expect(itemChanged[0].Item.ID).toBe('A');
+        expect(itemChanged.find((e) => e.Item.ID === 'F')).toBeUndefined();
+        expect(comp.VisibleRows.find((r) => r.ID === 'F')!.EndDate).toEqual(new Date(2026, 5, 13));
+    });
+
+    it('N-2/N-3: steps resize-end -1, -1, +1, +1, +1 cleanly across Friday/Saturday exclusive boundary', () => {
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: {
+                AutoSchedule: true,
+                ReadOnly: false,
+                Items: [
+                    { ID: 'A', Name: 'Sprint', StartDate: new Date(2026, 5, 1), EndDate: new Date(2026, 5, 8) },
+                ],
+            },
+        });
+        const comp = fixture.componentInstance;
+        const resize = (delta: number): void => {
+            const row = comp.VisibleRows.find((r) => r.ID === 'A')!;
+            (comp as unknown as {
+                resizeTaskEdgeByDays: (r: typeof row, edge: 'start' | 'end', d: number, method: 'keyboard') => void;
+            }).resizeTaskEdgeByDays(row, 'end', delta, 'keyboard');
+        };
+        const current = () => {
+            const row = comp.VisibleRows.find((r) => r.ID === 'A')!;
+            return {
+                end: row.EndDate,
+                workingDays: CountWorkingDays(row.StartDate, row.EndDate),
+            };
+        };
+
+        // Initial: Mon Jun 1 -> Sat Jun 6 (5 working days: Mon–Fri)
+        expect(current()).toEqual({ end: new Date(2026, 5, 6), workingDays: 5 });
+
+        resize(-1);
+        expect(current()).toEqual({ end: new Date(2026, 5, 5), workingDays: 4 });
+
+        resize(-1);
+        expect(current()).toEqual({ end: new Date(2026, 5, 4), workingDays: 3 });
+
+        resize(1);
+        expect(current()).toEqual({ end: new Date(2026, 5, 5), workingDays: 4 });
+
+        resize(1);
+        expect(current()).toEqual({ end: new Date(2026, 5, 6), workingDays: 5 });
+
+        // +1 from Saturday exclusive end must advance across the weekend to Tue Jun 9 (6 working days)
+        resize(1);
+        expect(current()).toEqual({ end: new Date(2026, 5, 9), workingDays: 6 });
+    });
+
+    it('N-2/N-3: Monday resize-start -1 snaps start to Friday and computes duration from snapped start', () => {
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: {
+                AutoSchedule: true,
+                ReadOnly: false,
+                Items: [
+                    { ID: 'A', Name: 'Monday Task', StartDate: new Date(2026, 5, 8), EndDate: new Date(2026, 5, 11) },
+                ],
+            },
+        });
+        const comp = fixture.componentInstance;
+        const itemChanged = capture(comp.ItemChanged);
+        const afterResize = capture(comp.AfterTaskResize);
+        const rowA = comp.VisibleRows.find((r) => r.ID === 'A')!;
+        expect(CountWorkingDays(rowA.StartDate, rowA.EndDate)).toBe(3);
+
+        (comp as unknown as {
+            resizeTaskEdgeByDays: (r: typeof rowA, edge: 'start' | 'end', d: number, method: 'keyboard') => void;
+        }).resizeTaskEdgeByDays(rowA, 'start', -1, 'keyboard');
+
+        const updated = comp.VisibleRows.find((r) => r.ID === 'A')!;
+        expect(updated.StartDate).toEqual(new Date(2026, 5, 5));
+        expect(updated.EndDate).toEqual(new Date(2026, 5, 11));
+        expect(CountWorkingDays(updated.StartDate, updated.EndDate)).toBe(4);
+        expect(afterResize).toHaveLength(1);
+        expect(afterResize[0].NewStartDate).toEqual(new Date(2026, 5, 5));
+        expect(afterResize[0].NewEndDate).toEqual(new Date(2026, 5, 11));
+        expect(itemChanged).toHaveLength(1);
+        expect(itemChanged[0].NewStartDate).toEqual(new Date(2026, 5, 5));
+        expect(itemChanged[0].NewEndDate).toEqual(new Date(2026, 5, 11));
     });
 });
