@@ -48,6 +48,15 @@ export class AuthServerDiscovery {
     /** In-memory cache for faster repeated access */
     private readonly memoryCache: Map<string, CachedAuthServerMetadata> = new Map();
 
+    /** Monotonic per-issuer invalidation generation counter */
+    private readonly invalidationGenerations: Map<string, number> = new Map();
+
+    /** Count of active invalidation operations per issuer */
+    private readonly activeInvalidations: Map<string, number> = new Map();
+
+    /** In-flight database cache save promises per issuer */
+    private readonly pendingDbSaves: Map<string, Set<Promise<void>>> = new Map();
+
     /**
      * Gets authorization server metadata for an issuer URL.
      *
@@ -70,20 +79,29 @@ export class AuthServerDiscovery {
         // Normalize issuer URL (remove trailing slash)
         const normalizedIssuer = issuerUrl.replace(/\/$/, '');
 
+        // Capture invalidation state before checking caches or fetching
+        const startGeneration = this.getInvalidationGeneration(normalizedIssuer);
+        const invalidationActiveAtStart = this.isInvalidationActive(normalizedIssuer);
+
         // Check in-memory cache first
-        const memoryCached = this.memoryCache.get(normalizedIssuer);
-        if (memoryCached && new Date() < memoryCached.expiresAt) {
-            LogStatus(`[OAuth] Using in-memory cached metadata for ${normalizedIssuer}`);
-            return memoryCached.metadata;
+        if (!invalidationActiveAtStart) {
+            const memoryCached = this.memoryCache.get(normalizedIssuer);
+            if (memoryCached && new Date() < memoryCached.expiresAt) {
+                LogStatus(`[OAuth] Using in-memory cached metadata for ${normalizedIssuer}`);
+                return memoryCached.metadata;
+            }
         }
 
         // Check database cache
-        const dbCached = await this.loadFromDatabase(normalizedIssuer, contextUser);
-        if (dbCached && new Date() < dbCached.expiresAt) {
-            // Update in-memory cache
-            this.memoryCache.set(normalizedIssuer, dbCached);
-            LogStatus(`[OAuth] Using database cached metadata for ${normalizedIssuer}`);
-            return dbCached.metadata;
+        if (!invalidationActiveAtStart && this.canPopulateCache(normalizedIssuer, startGeneration)) {
+            const dbCached = await this.loadFromDatabase(normalizedIssuer, contextUser);
+            if (dbCached && new Date() < dbCached.expiresAt) {
+                if (this.canPopulateCache(normalizedIssuer, startGeneration)) {
+                    this.memoryCache.set(normalizedIssuer, dbCached);
+                }
+                LogStatus(`[OAuth] Using database cached metadata for ${normalizedIssuer}`);
+                return dbCached.metadata;
+            }
         }
 
         // Fetch fresh metadata
@@ -93,16 +111,19 @@ export class AuthServerDiscovery {
         const now = new Date();
         const expiresAt = new Date(now.getTime() + cacheTTLMinutes * 60 * 1000);
 
-        // Save to database cache
-        await this.saveToDatabase(normalizedIssuer, metadata, now, expiresAt, contextUser);
+        // Persist to database and memory cache only if no invalidation occurred since this lookup started
+        if (this.canPopulateCache(normalizedIssuer, startGeneration)) {
+            await this.saveToDatabase(normalizedIssuer, metadata, now, expiresAt, contextUser, undefined, startGeneration);
 
-        // Update in-memory cache
-        const cached: CachedAuthServerMetadata = {
-            metadata,
-            cachedAt: now,
-            expiresAt
-        };
-        this.memoryCache.set(normalizedIssuer, cached);
+            if (this.canPopulateCache(normalizedIssuer, startGeneration)) {
+                const cached: CachedAuthServerMetadata = {
+                    metadata,
+                    cachedAt: now,
+                    expiresAt
+                };
+                this.memoryCache.set(normalizedIssuer, cached);
+            }
+        }
 
         LogStatus(`[OAuth] Fetched and cached metadata for ${normalizedIssuer}`);
         return metadata;
@@ -129,11 +150,30 @@ export class AuthServerDiscovery {
     public async InvalidateCache(issuerUrl: string, contextUser: UserInfo): Promise<void> {
         const normalizedIssuer = issuerUrl.replace(/\/$/, '');
 
-        // Remove from in-memory cache
-        this.memoryCache.delete(normalizedIssuer);
+        this.bumpInvalidationGeneration(normalizedIssuer);
+        this.activeInvalidations.set(normalizedIssuer, (this.activeInvalidations.get(normalizedIssuer) ?? 0) + 1);
 
-        // Delete from database
-        await this.deleteFromDatabase(normalizedIssuer, contextUser);
+        try {
+            // Wait for any in-flight DB cache writes to complete before deleting the DB row
+            const inFlightSaves = this.pendingDbSaves.get(normalizedIssuer);
+            if (inFlightSaves && inFlightSaves.size > 0) {
+                await Promise.allSettled([...inFlightSaves]);
+            }
+
+            // Delete from database before clearing memoryCache
+            await this.deleteFromDatabase(normalizedIssuer, contextUser);
+        } finally {
+            // Clear memoryCache after DB deletion and advance generation to block late cache writes
+            this.memoryCache.delete(normalizedIssuer);
+            this.bumpInvalidationGeneration(normalizedIssuer);
+
+            const remaining = (this.activeInvalidations.get(normalizedIssuer) ?? 1) - 1;
+            if (remaining <= 0) {
+                this.activeInvalidations.delete(normalizedIssuer);
+            } else {
+                this.activeInvalidations.set(normalizedIssuer, remaining);
+            }
+        }
 
         LogStatus(`[OAuth] Invalidated cached metadata for ${normalizedIssuer}`);
     }
@@ -352,57 +392,110 @@ export class AuthServerDiscovery {
         cachedAt: Date,
         expiresAt: Date,
         contextUser: UserInfo,
-        provider?: IMetadataProvider
+        provider?: IMetadataProvider,
+        expectedGeneration?: number
     ): Promise<void> {
-        try {
-            const md = provider ?? (new Metadata() as unknown as IMetadataProvider);
-            const rv = RunView.FromMetadataProvider(md);
+        const writeTask = (async () => {
+            try {
+                if (expectedGeneration !== undefined && !this.canPopulateCache(issuerUrl, expectedGeneration)) {
+                    return;
+                }
 
-            // Check if record exists
-            const existing = await rv.RunView<{ ID: string }>({
-                EntityName: ENTITY_OAUTH_METADATA_CACHE,
-                ExtraFilter: `IssuerURL='${issuerUrl.replace(/'/g, "''")}'`,
-                Fields: ['ID'],
-                ResultType: 'simple'
-            }, contextUser);
+                const md = provider ?? (new Metadata() as unknown as IMetadataProvider);
+                const rv = RunView.FromMetadataProvider(md);
 
-            // Use dynamic entity to work with new entities that might not have generated classes yet
-            const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_METADATA_CACHE, contextUser);
+                // Check if record exists
+                const existing = await rv.RunView<{ ID: string }>({
+                    EntityName: ENTITY_OAUTH_METADATA_CACHE,
+                    ExtraFilter: `IssuerURL='${issuerUrl.replace(/'/g, "''")}'`,
+                    Fields: ['ID'],
+                    ResultType: 'simple'
+                }, contextUser);
 
-            if (existing.Success && existing.Results && existing.Results.length > 0) {
-                // Update existing record
-                const compositeKey = CompositeKey.FromID(existing.Results[0].ID); // first-pk-ok: ENTITY_OAUTH_METADATA_CACHE is the ID-keyed MJ core entity MJ: O Auth Auth Server Metadata Cache
-                await entity.InnerLoad(compositeKey);
-            } else {
-                // Create new record
-                entity.NewRecord();
-                entity.Set('IssuerURL', issuerUrl);
+                if (expectedGeneration !== undefined && !this.canPopulateCache(issuerUrl, expectedGeneration)) {
+                    return;
+                }
+
+                // Use dynamic entity to work with new entities that might not have generated classes yet
+                const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_METADATA_CACHE, contextUser);
+
+                if (existing.Success && existing.Results && existing.Results.length > 0) {
+                    // Update existing record
+                    const compositeKey = CompositeKey.FromID(existing.Results[0].ID); // first-pk-ok: ENTITY_OAUTH_METADATA_CACHE is the ID-keyed MJ core entity MJ: O Auth Auth Server Metadata Cache
+                    await entity.InnerLoad(compositeKey);
+                } else {
+                    // Create new record
+                    entity.NewRecord();
+                    entity.Set('IssuerURL', issuerUrl);
+                }
+
+                if (expectedGeneration !== undefined && !this.canPopulateCache(issuerUrl, expectedGeneration)) {
+                    return;
+                }
+
+                // Set fields using BaseEntity.Set() method
+                entity.Set('AuthorizationEndpoint', metadata.authorization_endpoint);
+                entity.Set('TokenEndpoint', metadata.token_endpoint);
+                entity.Set('RegistrationEndpoint', metadata.registration_endpoint ?? null);
+                entity.Set('RevocationEndpoint', metadata.revocation_endpoint ?? null);
+                entity.Set('JwksURI', metadata.jwks_uri ?? null);
+                entity.Set('ScopesSupported', metadata.scopes_supported ? JSON.stringify(metadata.scopes_supported) : null);
+                entity.Set('ResponseTypesSupported', JSON.stringify(metadata.response_types_supported));
+                entity.Set('GrantTypesSupported', metadata.grant_types_supported ? JSON.stringify(metadata.grant_types_supported) : null);
+                entity.Set('TokenEndpointAuthMethods', metadata.token_endpoint_auth_methods_supported
+                    ? JSON.stringify(metadata.token_endpoint_auth_methods_supported)
+                    : null);
+                entity.Set('CodeChallengeMethodsSupported', metadata.code_challenge_methods_supported
+                    ? JSON.stringify(metadata.code_challenge_methods_supported)
+                    : null);
+                entity.Set('MetadataJSON', JSON.stringify(metadata));
+                entity.Set('CachedAt', cachedAt);
+                entity.Set('ExpiresAt', expiresAt);
+
+                await entity.Save();
+            } catch (error) {
+                // Log but don't throw - caching failure shouldn't break the flow
+                LogError(`[OAuth] Failed to cache metadata: ${error}`);
             }
+        })();
 
-            // Set fields using BaseEntity.Set() method
-            entity.Set('AuthorizationEndpoint', metadata.authorization_endpoint);
-            entity.Set('TokenEndpoint', metadata.token_endpoint);
-            entity.Set('RegistrationEndpoint', metadata.registration_endpoint ?? null);
-            entity.Set('RevocationEndpoint', metadata.revocation_endpoint ?? null);
-            entity.Set('JwksURI', metadata.jwks_uri ?? null);
-            entity.Set('ScopesSupported', metadata.scopes_supported ? JSON.stringify(metadata.scopes_supported) : null);
-            entity.Set('ResponseTypesSupported', JSON.stringify(metadata.response_types_supported));
-            entity.Set('GrantTypesSupported', metadata.grant_types_supported ? JSON.stringify(metadata.grant_types_supported) : null);
-            entity.Set('TokenEndpointAuthMethods', metadata.token_endpoint_auth_methods_supported
-                ? JSON.stringify(metadata.token_endpoint_auth_methods_supported)
-                : null);
-            entity.Set('CodeChallengeMethodsSupported', metadata.code_challenge_methods_supported
-                ? JSON.stringify(metadata.code_challenge_methods_supported)
-                : null);
-            entity.Set('MetadataJSON', JSON.stringify(metadata));
-            entity.Set('CachedAt', cachedAt);
-            entity.Set('ExpiresAt', expiresAt);
-
-            await entity.Save();
-        } catch (error) {
-            // Log but don't throw - caching failure shouldn't break the flow
-            LogError(`[OAuth] Failed to cache metadata: ${error}`);
+        let saves = this.pendingDbSaves.get(issuerUrl);
+        if (!saves) {
+            saves = new Set();
+            this.pendingDbSaves.set(issuerUrl, saves);
         }
+        saves.add(writeTask);
+
+        try {
+            await writeTask;
+        } finally {
+            saves.delete(writeTask);
+            if (saves.size === 0) {
+                this.pendingDbSaves.delete(issuerUrl);
+            }
+        }
+    }
+
+    /** Returns the current invalidation generation for a normalized issuer URL. */
+    private getInvalidationGeneration(normalizedIssuer: string): number {
+        return this.invalidationGenerations.get(normalizedIssuer) ?? 0;
+    }
+
+    /** Advances and returns the invalidation generation for a normalized issuer URL. */
+    private bumpInvalidationGeneration(normalizedIssuer: string): number {
+        const next = this.getInvalidationGeneration(normalizedIssuer) + 1;
+        this.invalidationGenerations.set(normalizedIssuer, next);
+        return next;
+    }
+
+    /** Returns true while an invalidation is in progress for a normalized issuer URL. */
+    private isInvalidationActive(normalizedIssuer: string): boolean {
+        return (this.activeInvalidations.get(normalizedIssuer) ?? 0) > 0;
+    }
+
+    /** Returns true when no invalidation is active and the generation matches `expectedGeneration`. */
+    private canPopulateCache(normalizedIssuer: string, expectedGeneration: number): boolean {
+        return !this.isInvalidationActive(normalizedIssuer) && this.getInvalidationGeneration(normalizedIssuer) === expectedGeneration;
     }
 
     /**
