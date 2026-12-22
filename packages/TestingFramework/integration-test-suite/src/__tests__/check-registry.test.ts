@@ -77,6 +77,7 @@ import { MaterializedEntityReadChecks } from '../checks/materialized-entity-read
 import { FormContributionsChecks } from '../checks/form-contributions.checks';
 import { ScopedAnonElevationChecks } from '../checks/scoped-anon-elevation.checks';
 import { WidgetGuestIsolationChecks } from '../checks/widget-guest-isolation.checks';
+import { GuidedToursChecks } from '../checks/guided-tours.checks';
 import { EntityGraphChecks } from '../checks/entity-graph.checks';
 import { EntityEmbeddedChecks } from '../checks/entity-embedded.checks';
 import { EntityGraphClientChecks } from '../checks/entity-graph-client.checks';
@@ -319,6 +320,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['form-contributions', FormContributionsChecks, 17], // FC1-FC17 metadata form contributions: schema, actions, clamp, kill switch, scoping, section claims, component guard (IT104)
         ['scoped-anon-elevation', ScopedAnonElevationChecks, 7], // SA1-SA6 scoped-anonymous elevation permission contract + SA7 magic-link single-use consume (IT68)
         ['widget-guest-isolation', WidgetGuestIsolationChecks, 6], // WG1-WG6 widget guests read and update only their own session's rows (IT156)
+        ['guided-tours', GuidedToursChecks, 6], // GT1-GT6 Guided Tours seeded metadata, SHA-256 versioning, immutability, UI-role RecordEvents, auto-snapshot, ClaimGuestRuns (IT244)
         ['entity-graph', EntityGraphChecks, 11], // EG1-EG8 related-record collection graph saves (IT72)
         ['entity-embedded', EntityEmbeddedChecks, 6], // EE1-EE6 owner-held embedded records
         ['entity-graph-client', EntityGraphClientChecks, 9], // EGC1-EGC9 graph saves over the GraphQL wire (IT73)
@@ -612,6 +614,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'fp-live-jobtitle': 1,
         'gemini-decisions': 8,
         'graph-runtime': 9,
+        'guided-tours': 6,
         'integration-schema-pipeline': 5,
         'jsontype-live-sync': 9,
         'jsontype-live-sync-client': 9,
@@ -786,12 +789,12 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'runquery-catalog': 6,
         'runquery-features': 17,
         'runquery-params': 10,
-        'runquery-rendering': 13,
+        'runquery-rendering': 14,
         'runquery-rendering-client': 10,
         'runview-features': 12,
         'runview-matrix': 19,
         'scheduled-jobs': 2,
-        'scheduling-concurrency': 3,
+        'scheduling-concurrency': 5,
         'scope-enforcement': 6,
         'scoped-anon-elevation': 7,
         'search': 8,
@@ -860,7 +863,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(354);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(355);
     });
 });
 
