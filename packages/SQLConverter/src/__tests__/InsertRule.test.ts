@@ -443,3 +443,37 @@ describe('InsertRule — V202611271804 JSON_MODIFY / JSON_QUERY / ISJSON backfil
     expect(out).not.toContain('FROM __mj."AIAgent"');
   });
 });
+
+describe('InsertRule — mixed-case Open App schema registration folding (#5567 item 6)', () => {
+  it('folds mixed-case Open App schema literals in Entity.SchemaName to lowercase', () => {
+    const sql =
+      "INSERT INTO [__mj].[Entity] ([ID], [Name], [SchemaName], [BaseTable]) VALUES ('1111', 'Common: People', '__mj_BizAppsCommon', 'Person'), ('2222', 'Common: Orgs', 'BizAppsCommon', 'Organization');";
+    const out = convert(sql);
+    expect(out).toContain("'__mj_bizappscommon'");
+    expect(out).toContain("'bizappscommon'");
+    expect(out).toContain("'Common: People'"); // Name column untouched
+    expect(out).toContain("'Person'"); // BaseTable column untouched
+  });
+
+  it('folds mixed-case Open App schema literals in SchemaInfo.Name to lowercase', () => {
+    const sql =
+      "INSERT INTO [__mj].[SchemaInfo] ([ID], [Name], [EntityNamePrefix]) VALUES ('1111', '__mj_BizAppsCommon', 'Common: ');";
+    const out = convert(sql);
+    expect(out).toContain("'__mj_bizappscommon'");
+    expect(out).toContain("'Common: '");
+  });
+
+  it('preserves __mj, __mj_UDT, and Flyway placeholders untouched', () => {
+    const sql = [
+      "INSERT INTO [__mj].[Entity] ([ID], [Name], [SchemaName]) VALUES ('1', 'Core', '__mj');",
+      "INSERT INTO [__mj].[Entity] ([ID], [Name], [SchemaName]) VALUES ('2', 'UDT', '__mj_UDT');",
+      "INSERT INTO [${mjSchema}].[Entity] ([ID], [Name], [SchemaName]) VALUES ('3', 'Placeholder', '${flyway:defaultSchema}');",
+      "INSERT INTO [${mjSchema}].[SchemaInfo] ([ID], [Name]) VALUES ('4', '${mjSchema}');",
+    ].join('\n');
+    const out = convert(sql);
+    expect(out).toContain("'__mj'");
+    expect(out).toContain("'__mj_UDT'");
+    expect(out).toContain("'${flyway:defaultSchema}'");
+    expect(out).toContain("'${mjSchema}'");
+  });
+});

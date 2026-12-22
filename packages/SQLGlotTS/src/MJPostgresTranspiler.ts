@@ -42,7 +42,11 @@ export interface MJPostgresTranspilerOptions {
    * tables get their 1/0 values coerced to TRUE/FALSE.
    */
   extraBitColumns?: readonly BitColumnRef[];
-  /** Per-invocation timeout in ms (default 120000 — baselines are large). */
+  /**
+   * Per-invocation timeout in ms. Resolution order:
+   * this option → `MJ_SQLGLOT_TIMEOUT_MS` env var → `120000` (baselines are large).
+   * Must be a positive finite integer.
+   */
   timeoutMs?: number;
 }
 
@@ -56,6 +60,45 @@ export interface MJPostgresTranspilerOptions {
  * silently matched nothing.
  */
 export type BitColumnRef = readonly [table: string, column: string];
+
+/**
+ * Default per-invocation Python sqlglot timeout (2 minutes): sufficient for standard migration files
+ * while bounding hung subprocesses; overridable via `options.timeoutMs`, `--transpile-timeout`, or
+ * `MJ_SQLGLOT_TIMEOUT_MS` for large Open App migrations (#5363).
+ */
+const DEFAULT_TIMEOUT_MS = 120_000;
+
+/**
+ * Resolve and validate the per-invocation timeout in milliseconds (#5363).
+ * Precedence: `optionTimeoutMs` → `process.env.MJ_SQLGLOT_TIMEOUT_MS` → `120_000`.
+ * Rejects non-positive, non-integer, NaN, or infinite values with a clear error naming the source.
+ */
+function resolveTimeoutMs(optionTimeoutMs: number | undefined): number {
+  if (optionTimeoutMs !== undefined) {
+    if (typeof optionTimeoutMs !== 'number' || !Number.isFinite(optionTimeoutMs) || !Number.isInteger(optionTimeoutMs) || optionTimeoutMs <= 0) {
+      throw new Error(
+        `MJPostgresTranspiler: invalid options.timeoutMs (${String(optionTimeoutMs)}). ` +
+          'Must be a positive finite integer in milliseconds.',
+      );
+    }
+    return optionTimeoutMs;
+  }
+
+  const rawEnv = process.env.MJ_SQLGLOT_TIMEOUT_MS;
+  if (rawEnv !== undefined && rawEnv.trim() !== '') {
+    const trimmed = rawEnv.trim();
+    const parsed = /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN;
+    if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+      throw new Error(
+        `MJPostgresTranspiler: invalid MJ_SQLGLOT_TIMEOUT_MS (${JSON.stringify(rawEnv)}). ` +
+          'Must be a positive finite integer in milliseconds.',
+      );
+    }
+    return parsed;
+  }
+
+  return DEFAULT_TIMEOUT_MS;
+}
 
 /** Runtime narrow for a registry entry parsed from the dialect's JSON output. */
 function isBitColumnRef(v: unknown): v is BitColumnRef {
@@ -107,7 +150,12 @@ export class MJPostgresTranspiler {
     this.pythonPath = options?.pythonPath ?? process.env.MJ_SQLGLOT_PYTHON ?? 'python3';
     this.dialectPath = resolveDialectPath();
     this.extraBitColumns = [...(options?.extraBitColumns ?? [])];
-    this.timeoutMs = options?.timeoutMs ?? 120_000;
+    this.timeoutMs = resolveTimeoutMs(options?.timeoutMs);
+  }
+
+  /** Effective per-invocation timeout in milliseconds. */
+  public get TimeoutMs(): number {
+    return this.timeoutMs;
   }
 
   /**
@@ -236,7 +284,12 @@ export class MJPostgresTranspiler {
         if (!settled) {
           settled = true;
           proc.kill('SIGKILL');
-          reject(new Error(`MJPostgresTranspiler: dialect invocation timed out after ${this.timeoutMs}ms`));
+          reject(
+            new Error(
+              `MJPostgresTranspiler: dialect invocation timed out after ${this.timeoutMs}ms. ` +
+                'Increase it via --transpile-timeout <ms> or MJ_SQLGLOT_TIMEOUT_MS.',
+            ),
+          );
         }
       }, this.timeoutMs);
 

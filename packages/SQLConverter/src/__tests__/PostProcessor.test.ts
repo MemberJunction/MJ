@@ -764,3 +764,90 @@ describe('PostProcess — long index names in DROP INDEX (issue #5955)', () => {
     expect(dropped).toBe(created);
   });
 });
+
+// Issue #6252 item 5: ALTER TABLE statements ending in bare types or defaults (or separated by
+// comments after `*/;` cleanup) must always terminate cleanly with `;`, without breaking
+// comma-separated multi-action ALTERs, string literals, or dollar-quoted DO blocks.
+describe('PostProcess — ALTER TABLE semicolon termination (issue #6252 item 5)', () => {
+  it('terminates single-line ALTER TABLE statements ending in bare types and defaults', () => {
+    const lines = [
+      'ALTER TABLE __mj."T" ADD COLUMN "A" BOOLEAN',
+      'ALTER TABLE __mj."T" ADD COLUMN "B" INTEGER',
+      'ALTER TABLE __mj."T" ADD COLUMN "C" BIGINT',
+      'ALTER TABLE __mj."T" ADD COLUMN "D" SMALLINT',
+      'ALTER TABLE __mj."T" ADD COLUMN "E" TEXT',
+      'ALTER TABLE __mj."T" ADD COLUMN "F" UUID',
+      'ALTER TABLE __mj."T" ADD COLUMN "G" NUMERIC',
+      'ALTER TABLE __mj."T" ADD COLUMN "H" TIMESTAMPTZ',
+      'ALTER TABLE __mj."T" ADD COLUMN "I" TIMESTAMP',
+      'ALTER TABLE __mj."T" ADD COLUMN "J" DATE',
+      'ALTER TABLE __mj."T" ADD COLUMN "K" BYTEA',
+      'ALTER TABLE __mj."T" ADD COLUMN "L" REAL',
+      'ALTER TABLE __mj."T" ADD COLUMN "M" DOUBLE PRECISION',
+      'ALTER TABLE __mj."T" ADD COLUMN "N" VARCHAR(500)',
+      'ALTER TABLE __mj."T" ADD COLUMN "O" INTEGER DEFAULT 0',
+      'ALTER TABLE __mj."T" ADD COLUMN "P" BOOLEAN NOT NULL DEFAULT FALSE',
+      'ALTER TABLE __mj."T" ADD COLUMN "Q" BOOLEAN NOT NULL DEFAULT TRUE',
+      "ALTER TABLE __mj.\"T\" ADD COLUMN \"R\" TEXT DEFAULT ''",
+      'ALTER TABLE __mj."T" ADD COLUMN "S" TIMESTAMPTZ DEFAULT NOW()',
+    ];
+    const out = PostProcess(lines.join('\n'));
+    const outLines = out.trim().split('\n');
+    expect(outLines).toHaveLength(lines.length);
+    for (const l of outLines) {
+      expect(l.endsWith(';')).toBe(true);
+      expect(l.endsWith(';;')).toBe(false);
+    }
+  });
+
+  it('reproduces V202610291200 adjacent multi-line ALTER TABLE ... ADD + comment block pattern', () => {
+    const input = [
+      'ALTER TABLE __mj."QueryField"',
+      '  ADD COLUMN "SourceEntityFieldID" UUID NULL CONSTRAINT "FK_QueryField_SourceEntityField" REFERENCES __mj."EntityField" (',
+      '    "ID"',
+      '  ) ON DELETE SET NULL,',
+      '  ADD COLUMN "IsNullable" BOOLEAN NULL,',
+      '  ADD COLUMN "SourceObjectName" VARCHAR(500) NULL',
+      ' /* ------------------------------------------------------------------------------------- */;',
+      '',
+      'ALTER TABLE __mj."QueryField"',
+      'DROP CONSTRAINT "CK_QueryField_DetectionMethod";',
+      '',
+      'ALTER TABLE __mj."Query"',
+      '  ADD COLUMN "ExtractedSQLHash" VARCHAR(64) NULL,',
+      '  ADD COLUMN "ExtractionMessage" TEXT',
+      'ALTER TABLE __mj."Query" ADD COLUMN "RetryCount" INTEGER DEFAULT 0',
+    ].join('\n');
+    const out = PostProcess(input);
+    // Semicolon placed after SourceObjectName (not orphaned after */)
+    expect(out).toContain('ADD COLUMN "SourceObjectName" VARCHAR(500) NULL;');
+    expect(out).not.toContain('*/;');
+    // No spurious semicolons on comma-separated lines
+    expect(out).not.toContain('ON DELETE SET NULL,;');
+    expect(out).not.toContain('BOOLEAN NULL,;');
+    expect(out).not.toContain('VARCHAR(64) NULL,;');
+    // Adjacent multi-line ALTER ending in bare TEXT gets terminated before next ALTER TABLE
+    expect(out).toContain('ADD COLUMN "ExtractionMessage" TEXT;');
+    expect(out).toContain('ADD COLUMN "RetryCount" INTEGER DEFAULT 0;');
+  });
+
+  it('does NOT inject semicolons inside comma-separated multi-action ALTERs, string literals, or DO $$ blocks', () => {
+    const input = [
+      'ALTER TABLE __mj."Foo"',
+      '  ADD COLUMN "ColA" INTEGER,',
+      '  ADD COLUMN "ColB" BOOLEAN DEFAULT FALSE;',
+      '',
+      "INSERT INTO __mj.\"Query\" (\"SQL\") VALUES ('ALTER TABLE x ADD COLUMN y BOOLEAN\nALTER TABLE x ADD COLUMN z TEXT');",
+      '',
+      'DO $$',
+      'BEGIN',
+      '  -- inside dollar block must not be modified',
+      '  PERFORM 1;',
+      'END $$;',
+    ].join('\n');
+    const out = PostProcess(input);
+    expect(out).toContain('ADD COLUMN "ColA" INTEGER,\n  ADD COLUMN "ColB" BOOLEAN DEFAULT FALSE;');
+    expect(out).toContain("'ALTER TABLE x ADD COLUMN y BOOLEAN\nALTER TABLE x ADD COLUMN z TEXT'");
+    expect(out).not.toContain('BOOLEAN;');
+  });
+});

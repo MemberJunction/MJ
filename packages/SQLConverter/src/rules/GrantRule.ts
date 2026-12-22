@@ -146,19 +146,24 @@ export class GrantRule implements IConversionRule {
       return `-- SKIPPED (INTENTIONAL): GRANT CONNECT TO ${connectGrant[1].trim()} — SQL Server login connect grant has no PostgreSQL equivalent\n`;
     }
 
-    // Convert GRANT/REVOKE ... ON SCHEMA::schema_name TO role
+    // Convert GRANT/REVOKE ... ON SCHEMA::schema_name TO|FROM role
     // SQL Server: GRANT SELECT ON SCHEMA::myschema TO myrole
     // PostgreSQL:  GRANT SELECT ON ALL TABLES IN SCHEMA myschema TO myrole
     const schemaMatch = result.match(
-      /\b(GRANT|REVOKE)\s+(SELECT|INSERT|UPDATE|DELETE|ALL(?:\s+PRIVILEGES)?)\s+ON\s+SCHEMA\s*::\s*("?\w+"?)\s+TO\s+(.+)/i
+      /\b(GRANT|REVOKE)\s+(SELECT|INSERT|UPDATE|DELETE|ALL(?:\s+PRIVILEGES)?)\s+ON\s+SCHEMA\s*::\s*((?:\$\{[\w:.-]+\}|[\w"])+)\s+(TO|FROM)\s+(.+)/i
     );
     if (schemaMatch) {
-      const [, verb, perm, schema, role] = schemaMatch;
-      let out = `${verb} ${perm} ON ALL TABLES IN SCHEMA ${schema} TO ${role.trim()}`;
+      const [, verb, perm, schema, prep, role] = schemaMatch;
+      let out = `${verb} ${perm} ON ALL TABLES IN SCHEMA ${schema} ${prep.toUpperCase()} ${role.trim()}`;
       out = out.replace(/;?\s*$/, '');
       if (!out.endsWith(';')) out += ';';
       return out + '\n';
     }
+
+    // Normalize T-SQL shorthand `GRANT/REVOKE EXEC ON` to `GRANT/REVOKE EXECUTE ON`
+    // and strip optional SQL Server `OBJECT::` class qualifier.
+    result = result.replace(/\b(GRANT|REVOKE)\s+EXEC\s+ON\b/gi, '$1 EXECUTE ON');
+    result = result.replace(/\b(ON\s+)OBJECT\s*::\s*/gi, '$1');
 
     // Check if this is a GRANT/REVOKE EXECUTE (function/procedure)
     const isExecuteGrant = /\b(?:GRANT|REVOKE)\s+EXECUTE\b/i.test(result);
@@ -182,17 +187,17 @@ export class GrantRule implements IConversionRule {
       );
     }
 
-    // Quote mixed-case object names in GRANT/REVOKE ... ON schema.NAME ... TO ...
+    // Quote mixed-case object names in GRANT/REVOKE ... ON [FUNCTION] schema.NAME ... TO|FROM ...
     // T-SQL is case-insensitive, so CodeGen often emits unquoted mixed-case names
-    // like `__mj.vwFlywayVersionHistoryParsed`. PG folds unquoted identifiers to
-    // lowercase, then fails to find the real mixed-case relation. Quote the name
-    // part when it contains uppercase and isn't already quoted.
+    // like `__mj.vwFlywayVersionHistoryParsed` or `${flyway:defaultSchema}.spCreateList`.
+    // PG folds unquoted identifiers to lowercase, then fails to find the real mixed-case
+    // relation or function. Quote the name part when it contains uppercase and isn't already quoted.
     result = result.replace(
-      /\b(GRANT|REVOKE)\s+([A-Za-z ,]+?)\s+ON\s+(FUNCTION\s+)?([\w"]+)\.([A-Za-z_]\w*)(\s+TO)/gi,
-      (_match, verb, perms, fnKw, schema, name, to) => {
+      /\b(GRANT|REVOKE)\s+([A-Za-z ,]+?)\s+ON\s+(FUNCTION\s+)?((?:\$\{[\w:.-]+\}|[\w"])+)\.([A-Za-z_]\w*)(\s*(?:\([^)]*\))?\s+(?:TO|FROM)\b)/gi,
+      (_match, verb: string, perms: string, fnKw: string | undefined, schema: string, name: string, tail: string) => {
         const needsQuoting = /[A-Z]/.test(name) && !name.startsWith('"');
         const quotedName = needsQuoting ? `"${name}"` : name;
-        return `${verb} ${perms} ON ${fnKw ?? ''}${schema}.${quotedName}${to}`;
+        return `${verb} ${perms} ON ${fnKw ?? ''}${schema}.${quotedName}${tail}`;
       }
     );
 

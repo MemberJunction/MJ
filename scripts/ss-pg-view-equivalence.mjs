@@ -3,7 +3,7 @@
  *
  * Verifies that the views a PostgreSQL MJ database actually serves are
  * semantically equivalent to the SQL Server CodeGen-emitted definitions
- * committed in migrations/v5. This catches the class of bug that name-level
+ * committed in migrations/v*. This catches the class of bug that name-level
  * parity checks cannot: a view that EXISTS on both platforms but behaves
  * differently (e.g. INNER vs LEFT JOIN dropping rows, DESC vs DESC NULLS LAST
  * selecting a different "latest" row).
@@ -34,7 +34,7 @@
  *   PG_CONTAINER   docker container name   (default: postgres-claude)
  *   PG_USER        psql user               (default: mj_admin)
  *   PG_PASSWORD    psql password           (default: Claude2Pg99)
- *   SQLGLOT_PYTHON python with sqlglot     (default: /tmp/sqlglot-venv/bin/python3)
+ *   SQLGLOT_PYTHON python with sqlglot     (fallback: MJ_SQLGLOT_PYTHON, default: /tmp/sqlglot-venv/bin/python3)
  *
  * Output: summary JSON to stdout; full report (incl. each diff's two
  * definitions) to <tmpdir>/ss-pg-view-equiv-XXXXXX/report.json (path printed as fullReport).
@@ -45,8 +45,8 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 const REPO = process.cwd();
-const MIG = join(REPO, 'migrations/v5');
-const PY = process.env.SQLGLOT_PYTHON || '/tmp/sqlglot-venv/bin/python3';
+const MIG_ROOT = join(REPO, 'migrations');
+const PY = process.env.SQLGLOT_PYTHON || process.env.MJ_SQLGLOT_PYTHON || '/tmp/sqlglot-venv/bin/python3';
 const DIALECT = join(REPO, 'packages/SQLGlotTS/src/python/mj_postgres.py');
 const DB = process.env.EQUIV_DB;
 const CONTAINER = process.env.PG_CONTAINER || 'postgres-claude';
@@ -68,14 +68,32 @@ function psql(sql) {
 
 // ── Stage 1: harvest + transpile ────────────────────────────────────────────
 
-const files = readdirSync(MIG).filter(f => f.endsWith('.sql')).sort();
-const baselines = files.filter(f => /^B\d/.test(f));
+const eraDirs = readdirSync(MIG_ROOT, { withFileTypes: true })
+  .filter(entry => entry.isDirectory() && /^v(\d+)$/.test(entry.name))
+  .sort((a, b) => Number(a.name.slice(1)) - Number(b.name.slice(1)))
+  .map(entry => entry.name);
+
+const allFiles = [];
+for (const dir of eraDirs) {
+  const dirPath = join(MIG_ROOT, dir);
+  for (const file of readdirSync(dirPath)) {
+    if (!file.endsWith('.sql') || file.endsWith('.pg.sql') || file.endsWith('.pg-only.sql')) continue;
+    allFiles.push({ dir, file, fullPath: join(dirPath, file) });
+  }
+}
+
+const baselines = allFiles
+  .filter(entry => /^B\d/.test(entry.file))
+  .sort((a, b) => a.file.localeCompare(b.file));
 const baseline = baselines[baselines.length - 1];
 if (!baseline) {
-  console.error('no T-SQL baseline found in migrations/v5');
+  console.error(`no T-SQL baseline found across ${MIG_ROOT} (${eraDirs.join(', ') || 'no v* directories'})`);
   process.exit(2);
 }
-const vFilesAfterBaseline = files.filter(f => f.startsWith('V') && f > baseline.replace(/^B/, 'V'));
+const baselineFloorKey = baseline.file.split('__')[0].replace(/^B/, 'V');
+const vFilesAfterBaseline = allFiles
+  .filter(entry => entry.file.startsWith('V') && entry.file.split('__')[0] > baselineFloorKey)
+  .sort((a, b) => a.file.localeCompare(b.file));
 
 const defs = new Map(); // view name -> latest T-SQL definition
 
@@ -91,9 +109,13 @@ function harvest(text, source) {
   }
 }
 
-harvest(readFileSync(join(MIG, baseline), 'utf8'), baseline);
-for (const f of vFilesAfterBaseline) harvest(readFileSync(join(MIG, f), 'utf8'), f);
-console.error(`harvested ${defs.size} SS view definitions (${baseline} + ${vFilesAfterBaseline.length} V-files)`);
+harvest(readFileSync(baseline.fullPath, 'utf8'), `${baseline.dir}/${baseline.file}`);
+for (const entry of vFilesAfterBaseline) {
+  harvest(readFileSync(entry.fullPath, 'utf8'), `${entry.dir}/${entry.file}`);
+}
+console.error(
+  `harvested ${defs.size} SS view definitions (${baseline.dir}/${baseline.file} + ${vFilesAfterBaseline.length} V-files across ${eraDirs.join(', ')})`,
+);
 
 const names = [...defs.keys()].sort();
 const transpiled = [];

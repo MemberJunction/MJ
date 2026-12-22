@@ -163,4 +163,21 @@ describe('resolveType', () => {
       expect(ResolveType('datetime')).toBe('TIMESTAMPTZ');
     });
   });
+
+  describe('ReDoS resistance (#6479)', () => {
+    it('handles 60 KB crafted non-matching inputs in under 50ms', () => {
+      const inputs = [
+        `NVARCHAR(${' '.repeat(60000)}!`,
+        `DECIMAL(${' '.repeat(60000)}18,2`,
+        `NVARCHAR(${'a '.repeat(30000)}`,
+        `${'A'.repeat(60000)}(10`,
+      ];
+      const start = performance.now();
+      for (const input of inputs) {
+        ParseTypeString(input);
+      }
+      const elapsed = performance.now() - start;
+      expect(elapsed).toBeLessThan(50);
+    });
+  });
 });

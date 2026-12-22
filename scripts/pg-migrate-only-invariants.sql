@@ -98,7 +98,33 @@ BEGIN
   END IF;
 END $$;
 
--- 5. The field sync has nothing left to do right after a migrate (rolled back either way).
+-- 5. Every non-virtual EntityField present on an entity's BaseTable is exposed by its BaseView (#3869).
+DO $$
+DECLARE v_detail TEXT;
+BEGIN
+  SELECT string_agg(e."Name" || '.' || ef."Name" || ' (view ' || e."BaseView" || ')', ', ' ORDER BY e."Name", ef."Name")
+    INTO v_detail
+  FROM __mj."EntityField" ef
+  JOIN __mj."Entity" e ON e."ID" = ef."EntityID"
+  WHERE ef."IsVirtual" = FALSE
+    AND e."VirtualEntity" = FALSE
+    AND e."BaseView" IS NOT NULL
+    AND EXISTS (
+      SELECT 1 FROM information_schema.columns tc
+      WHERE tc.table_schema = e."SchemaName"
+        AND tc.table_name = e."BaseTable"
+        AND tc.column_name = ef."Name")
+    AND NOT EXISTS (
+      SELECT 1 FROM information_schema.columns vc
+      WHERE vc.table_schema = e."SchemaName"
+        AND vc.table_name = e."BaseView"
+        AND vc.column_name = ef."Name");
+  IF v_detail IS NOT NULL THEN
+    RAISE EXCEPTION 'Non-virtual EntityField columns missing from BaseView (#3869): %', left(v_detail, 2000);
+  END IF;
+END $$;
+
+-- 6. The field sync has nothing left to do right after a migrate (rolled back either way).
 BEGIN;
 -- The columns below are every column spUpdateExistingEntityFieldsFromSchema writes. The DO block
 -- after the sync is the assertion; the row count it returns is not, because it also lists

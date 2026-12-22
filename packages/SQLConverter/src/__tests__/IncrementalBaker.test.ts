@@ -281,17 +281,66 @@ describe('IncrementalBaker', () => {
       const db = new FakeDB(capturedFor);
       const baker = new IncrementalBaker({ transpiler: echoTranspiler, db });
       const sql = ssMigration('ALTER TABLE [${flyway:defaultSchema}].[AIAgentRun] ADD LastHeartbeatAt DATETIMEOFFSET NULL;', ['MJ: AI Agent Runs']);
-      const committed = '-- committed pg.sql for V1\nCREATE OR REPLACE VIEW __mj."vwAIAgentRuns" AS SELECT 1;';
+      const committed =
+        '-- MemberJunction PostgreSQL Migration\n' +
+        '-- Converted from SQL Server using TypeScript conversion pipeline\n' +
+        'CREATE OR REPLACE VIEW __mj."vwAIAgentRuns" AS SELECT 1;';
 
       const r = await baker.bakeMigration(sql, 'V1__Heartbeat.sql', committed);
 
       expect(r.mode).toBe('baked');
       // working DB advanced via the COMMITTED file, not the transpiled hand body
       expect(db.applied).toContain(committed);
-      expect(db.applied.some((s) => s.includes('LastHeartbeatAt') && !s.includes('committed pg.sql'))).toBe(false);
+      expect(db.applied.some((s) => s.includes('LastHeartbeatAt') && !s.includes('MemberJunction PostgreSQL Migration'))).toBe(false);
       // captured native codegen still assembled into the output
       expect(r.pgSQL).toContain('CodeGen (native PG, baked)');
       expect(db.calls.filter((c) => c.startsWith('capture:'))).toEqual(['capture:MJ: AI Agent Runs']);
+    });
+
+    it('preserves a 100% hand-authored .pg.sql untouched even when fresh transpile has zero gaps (#3345 item 4)', async () => {
+      const db = new FakeDB(capturedFor);
+      const baker = new IncrementalBaker({ transpiler: echoTranspiler, db });
+      const sql = ssMigration('ALTER TABLE [${flyway:defaultSchema}].[AIAgentRun] ADD LastHeartbeatAt DATETIMEOFFSET NULL;', ['MJ: AI Agent Runs']);
+      const handAuthored = '-- Custom hand-authored PostgreSQL migration\nALTER TABLE __mj."AIAgentRun" ADD COLUMN IF NOT EXISTS "LastHeartbeatAt" TIMESTAMPTZ NULL;';
+
+      const r = await baker.BakeMigration(sql, 'V1__Heartbeat.sql', handAuthored);
+
+      expect(r.mode).toBe('preserved');
+      expect(r.pgSQL).toBe(handAuthored);
+      expect(db.applied).toContain(handAuthored);
+      expect(db.calls.some((c) => c.startsWith('capture:'))).toBe(false);
+    });
+
+    it('skips empty captureEntity outputs so no blank CodeGen block is added (#6252 item 3)', async () => {
+      const db = new FakeDB((name) =>
+        name === 'MJ: AI Agents'
+          ? { sql: '-- Generated at: 2026-06-18T18:30:28.355Z\n   ', permissionsSQL: '' }
+          : capturedFor(name)
+      );
+      const baker = new IncrementalBaker({ transpiler: echoTranspiler, db });
+      const sql = ssMigration('ALTER TABLE [${flyway:defaultSchema}].[AIPromptRun] ADD CacheHit BIT NULL;', [
+        'MJ: AI Agents',
+        'MJ: AI Prompt Runs',
+      ]);
+
+      const r = await baker.BakeMigration(sql, 'V2__Cache.sql');
+
+      expect(r.mode).toBe('baked');
+      expect(r.pgSQL).toContain('vwMJAIPromptRunss');
+      // Only one non-empty CodeGen block should follow the CodeGen header (no leading blank block)
+      const afterHeader = r.pgSQL.split('-- ===================== CodeGen (native PG, baked) =====================')[1];
+      expect(afterHeader).toMatch(/^\n\n-- =+/);
+    });
+
+    it('omits the CodeGen section header completely when every entity capture is empty', async () => {
+      const db = new FakeDB(() => ({ sql: '', permissionsSQL: '' }));
+      const baker = new IncrementalBaker({ transpiler: echoTranspiler, db });
+      const sql = ssMigration('ALTER TABLE [${flyway:defaultSchema}].[AIPromptRun] ADD CacheHit BIT NULL;', ['MJ: AI Agents']);
+
+      const r = await baker.BakeMigration(sql, 'V2__EmptyCapture.sql');
+
+      expect(r.mode).toBe('baked');
+      expect(r.pgSQL).not.toContain('CodeGen (native PG, baked)');
     });
 
     it('preserves the committed file (mode=preserved) when the migration has transpile gaps', async () => {
@@ -467,5 +516,83 @@ describe('IncrementalBaker.assemble — schema sentinel safety nets (issue #7618
     expect(r.pgSQL).toContain('CREATE OR REPLACE VIEW __mj_bizappsmarketing."vwSocialPostPublishAttempts"');
     expect(r.pgSQL).toContain('FROM __mj_bizappsmarketing."SocialPostPublishAttempt" a');
     expect(r.pgSQL).toContain('LEFT JOIN __mj."User" u');
+  });
+});
+
+describe('IncrementalBaker — missing-entity gap surfacing', () => {
+  it('surfaces Missing: true from captureEntity in MissingEntities, unhandled, and pgSQL comments (forward mode)', async () => {
+    const db = new FakeDB((name) =>
+      name === 'MJ: Deferred Entity'
+        ? { sql: '', permissionsSQL: '', Missing: true }
+        : capturedFor(name),
+    );
+    const baker = new IncrementalBaker({ transpiler: echoTranspiler, db });
+    const sql = ssMigration(
+      'ALTER TABLE [${flyway:defaultSchema}].[AIPromptRun] ADD CacheHit BIT NULL;',
+      ['MJ: Deferred Entity', 'MJ: AI Prompt Runs'],
+    );
+
+    const r = await baker.BakeMigration(sql, 'V4__MissingEntity.sql');
+
+    expect(r.mode).toBe('baked');
+    expect(r.MissingEntities).toEqual(['MJ: Deferred Entity']);
+    expect(r.unhandled).toContainEqual({
+      kind: 'BAKE-ENTITY-NOT-FOUND',
+      snippet: 'Entity "MJ: Deferred Entity" not found in working-DB metadata after refresh',
+    });
+    expect(r.pgSQL).toContain(
+      '-- UNHANDLED (BAKE-ENTITY-NOT-FOUND): Entity "MJ: Deferred Entity" not found in working-DB metadata after refresh',
+    );
+    // Present entity is still baked cleanly
+    expect(r.pgSQL).toContain('vwMJAIPromptRunss');
+  });
+
+  it('surfaces Missing: true in re-bake mode when refreshing a baker-written file', async () => {
+    const db = new FakeDB(() => ({ sql: '', permissionsSQL: '', Missing: true }));
+    const baker = new IncrementalBaker({ transpiler: echoTranspiler, db });
+    const sql = ssMigration(
+      'ALTER TABLE [${flyway:defaultSchema}].[Widget] ADD [Code] NVARCHAR(50) NULL;',
+      ['MJ: Orphan Entity'],
+    );
+    const committedBaked = [
+      '-- ============================================================================',
+      '-- MemberJunction PostgreSQL Migration — V5__Orphan.sql',
+      '-- Split-and-regenerate with INLINE NATIVE CodeGen baking',
+      '-- ============================================================================',
+      'ALTER TABLE __mj."Widget" ADD COLUMN "Code" VARCHAR(50) NULL;',
+      '',
+      '-- ===================== CodeGen (native PG, baked) =====================',
+      'CREATE OR REPLACE VIEW __mj."vwOrphan" AS SELECT 1;',
+    ].join('\n');
+
+    const r = await baker.BakeMigration(sql, 'V5__Orphan.sql', committedBaked);
+
+    expect(r.mode).toBe('baked');
+    expect(r.MissingEntities).toEqual(['MJ: Orphan Entity']);
+    expect(r.unhandled).toEqual([
+      {
+        kind: 'BAKE-ENTITY-NOT-FOUND',
+        snippet: 'Entity "MJ: Orphan Entity" not found in working-DB metadata after refresh',
+      },
+    ]);
+    expect(r.pgSQL).toContain(
+      '-- UNHANDLED (BAKE-ENTITY-NOT-FOUND): Entity "MJ: Orphan Entity" not found in working-DB metadata after refresh',
+    );
+  });
+
+  it('omits MissingEntities and BAKE-ENTITY-NOT-FOUND when all entities are found', async () => {
+    const db = new FakeDB(capturedFor);
+    const baker = new IncrementalBaker({ transpiler: echoTranspiler, db });
+    const sql = ssMigration(
+      'ALTER TABLE [${flyway:defaultSchema}].[AIAgentRun] ADD X INT NULL;',
+      ['MJ: AI Agent Runs'],
+    );
+
+    const r = await baker.BakeMigration(sql, 'V6__AllFound.sql');
+
+    expect(r.mode).toBe('baked');
+    expect(r.MissingEntities).toBeUndefined();
+    expect(r.unhandled).toEqual([]);
+    expect(r.pgSQL).not.toContain('BAKE-ENTITY-NOT-FOUND');
   });
 });

@@ -84,6 +84,26 @@ export class CreateIndexRule implements IConversionRule {
         `${prefix}${cols.split(',').map(QuoteIndexColumn).join(',')}${suffix}`
     );
 
+    // Extract target table name so filtered index WHERE clauses can coerce BIT/BOOLEAN column
+    // comparisons (`WHERE "IsActive" = 1` → `WHERE "IsActive" = TRUE`) using known table columns.
+    const onTableMatch = result.match(/\bON\s+(?:(?:"[^"]+"|[\w${}:]+)\.)?(?:"([^"]+)"|([A-Za-z_]\w*))/i);
+    const targetTable = onTableMatch ? (onTableMatch[1] ?? onTableMatch[2]) : undefined;
+    const boolCols = new Set<string>();
+    if (targetTable) {
+      const colMap =
+        _context.TableColumns.get(targetTable) ??
+        Array.from(_context.TableColumns.entries()).find(
+          ([t]) => t.toLowerCase() === targetTable.toLowerCase()
+        )?.[1];
+      if (colMap) {
+        for (const [colName, colType] of colMap.entries()) {
+          if (/^(?:BOOLEAN|BOOL|BIT)$/i.test(colType.trim())) {
+            boolCols.add(colName.toLowerCase());
+          }
+        }
+      }
+    }
+
     // Quote PascalCase identifiers in WHERE clause of filtered indexes
     // Must avoid quoting words inside single-quoted string literals
     result = result.replace(
@@ -96,11 +116,32 @@ export class CreateIndexRule implements IConversionRule {
           // Odd-indexed parts are inside single quotes — leave them alone
           if (i % 2 === 1) return part;
           // Even-indexed parts are outside quotes — quote PascalCase identifiers
-          return part.replace(/(?<!")(?<!\w)([A-Z][a-zA-Z_]\w*)(?!")(?!\w)/g, (m, word: string) => {
+          let segment = part.replace(/(?<!")(?<!\w)([A-Z][a-zA-Z_]\w*)(?!")(?!\w)/g, (m, word: string) => {
             const upper = word.toUpperCase();
             if (['IS', 'NOT', 'NULL', 'AND', 'OR', 'TRUE', 'FALSE', 'IN', 'BETWEEN', 'LIKE'].includes(upper)) return m;
             return `"${word}"`;
           });
+          // Coerce `col = 1/0` (and `<>`/`!=`) on known BOOLEAN/BIT columns (#5194)
+          if (boolCols.size > 0) {
+            segment = segment.replace(
+              /(?:"([^"]+)"|\b([A-Za-z_]\w*)\b)(\s*(?:=|<>|!=)\s*)(?:\(\s*([01])\s*\)|([01])(?!\d))/g,
+              (
+                m,
+                quoted: string | undefined,
+                bare: string | undefined,
+                op: string,
+                parenDigit: string | undefined,
+                bareDigit: string | undefined,
+              ) => {
+                const col = quoted ?? bare ?? '';
+                if (!boolCols.has(col.toLowerCase())) return m;
+                const digit = parenDigit ?? bareDigit ?? '';
+                const colRef = quoted ? `"${quoted}"` : bare!;
+                return `${colRef}${op}${digit === '1' ? 'TRUE' : 'FALSE'}`;
+              }
+            );
+          }
+          return segment;
         }).join('');
         return `${whereKw}${quotedClause}`;
       }

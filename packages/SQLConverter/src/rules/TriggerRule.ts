@@ -1,5 +1,5 @@
 import type { IConversionRule, ConversionContext, StatementType } from './types.js';
-import { ConvertIdentifiers, ConvertInRoutineSchema, NeedsHandAuthoring, RoutineSchema } from './ExpressionHelpers.js';
+import { ConvertIdentifiers, ConvertInRoutineSchema, NeedsHandAuthoring, RemoveNPrefix, RoutineSchema, TransformCodeOnly } from './ExpressionHelpers.js';
 
 /**
  * Hand-written PG equivalents for complex triggers that use SQL Server-specific
@@ -85,43 +85,74 @@ export class TriggerRule implements IConversionRule {
     return this.convertCoreSchemaTrigger(normalized);
   }
 
+  /**
+   * Linear-time parser for `CREATE TRIGGER [__mj].[name] ON [__mj].[table] AFTER <events> AS <body>`
+   * avoiding polynomial backtracking on long whitespace or unmatched BEGIN/END runs (issue #6479).
+   */
+  private parseCoreTrigger(sql: string): { triggerName: string; tableName: string; eventRaw: string; body: string } | null {
+    const head = /CREATE\s+TRIGGER\s+\[?__mj\]?\.\[?(\w+)\]?\s+ON\s+\[?__mj\]?\.\[?(\w+)\]?\s+AFTER\s+/i.exec(sql);
+    if (!head) return null;
+
+    const afterStart = head.index + head[0].length;
+    // Strictly non-overlapping comma-separated event list (e.g. "INSERT, UPDATE")
+    const eventsMatch = /^(\w+(?:\s*,\s*\w+)*)\s+AS\b/i.exec(sql.slice(afterStart));
+    if (!eventsMatch) return null;
+
+    const bodyStart = afterStart + eventsMatch[0].length;
+    let body = sql.slice(bodyStart).trim();
+
+    // Strip outer BEGIN ... END in linear time if present
+    if (/^BEGIN\b/i.test(body)) {
+      body = body.replace(/^BEGIN\b\s*/i, '');
+      body = this.stripTrailingEnd(body);
+    }
+
+    return {
+      triggerName: head[1],
+      tableName: head[2],
+      eventRaw: eventsMatch[1].trim().toUpperCase(),
+      body: body.trim(),
+    };
+  }
+
+  /** Strip a trailing `END` (with optional trailing `;` and whitespace) in linear time. */
+  private stripTrailingEnd(text: string): string {
+    let trimmed = text.trimEnd();
+    if (trimmed.endsWith(';')) {
+      trimmed = trimmed.slice(0, -1).trimEnd();
+    }
+    if (trimmed.length >= 3 && trimmed.slice(-3).toUpperCase() === 'END') {
+      const beforeEnd = trimmed.length === 3 ? '' : trimmed[trimmed.length - 4];
+      if (!beforeEnd || !/\w/.test(beforeEnd)) {
+        return trimmed.slice(0, -3).trimEnd();
+      }
+    }
+    return text;
+  }
+
   /** Convert a trigger created in MJ core's `__mj` schema (the shape every pattern below assumes). */
   private convertCoreSchemaTrigger(sql: string): string {
-    // Extract trigger components with regex
-    // Pattern: CREATE TRIGGER [schema].[name] ON [schema].[table] AFTER event(s) AS BEGIN body END
-    let m = sql.match(
-      /CREATE\s+TRIGGER\s+\[?__mj\]?\.\[?(\w+)\]?\s+ON\s+\[?__mj\]?\.\[?(\w+)\]?\s+AFTER\s+([\w,\s]+?)\s+AS\s+BEGIN\s+(.*)\s*END\s*;?\s*$/is
-    );
-    if (!m) {
-      // Simpler pattern without explicit BEGIN...END
-      m = sql.match(
-        /CREATE\s+TRIGGER\s+\[?__mj\]?\.\[?(\w+)\]?\s+ON\s+\[?__mj\]?\.\[?(\w+)\]?\s+AFTER\s+([\w,\s]+?)\s+AS\s+(.*)/is
-      );
-    }
-    if (!m) {
+    const parsed = this.parseCoreTrigger(sql);
+    if (!parsed) {
       // Every line commented: a multi-line slice with only its first line prefixed left the rest
       // of the trigger as live T-SQL in the PostgreSQL output (issue #5364 item 7).
       return `-- SKIPPED: trigger (auto-conversion not supported)\n-- ${sql.slice(0, 200).replace(/\n/g, '\n-- ')}\n`;
     }
 
-    const triggerName = m[1];
-    const tableName = m[2];
-    const eventRaw = m[3].trim().toUpperCase();
-    let body = m[4].trim();
+    const { triggerName, tableName, eventRaw } = parsed;
+    let body = parsed.body;
 
     // Convert comma-separated events: "INSERT, UPDATE" → "INSERT OR UPDATE"
     const event = eventRaw.split(',').map(e => e.trim()).join(' OR ');
 
-    // Remove SET NOCOUNT ON
-    body = body.replace(/\bSET\s+NOCOUNT\s+ON\s*;?/gi, '').trim();
+    // Remove SET NOCOUNT ON (code only)
+    body = TransformCodeOnly(body, (code) => code.replace(/\bSET\s+NOCOUNT\s+ON\s*;?/gi, '')).trim();
 
-    // Remove outer BEGIN/END
-    if (body.toUpperCase().startsWith('BEGIN')) {
-      body = body.replace(/^BEGIN\s*/i, '');
+    // Remove any remaining outer BEGIN/END in linear time
+    if (/^BEGIN\b/i.test(body)) {
+      body = body.replace(/^BEGIN\b\s*/i, '');
     }
-    if (/END\s*;?\s*$/i.test(body)) {
-      body = body.replace(/\s*END\s*;?\s*$/i, '');
-    }
+    body = this.stripTrailingEnd(body);
 
     // UpdatedAt trigger: use standard PG pattern
     if (body.includes('UpdatedAt') || body.includes('__mj_UpdatedAt')) {
@@ -146,15 +177,17 @@ export class TriggerRule implements IConversionRule {
     return this.buildTriggerSQL(triggerName, tableName, timing, event, body);
   }
 
-  /** Convert basic T-SQL trigger body expressions to PG */
+  /** Convert basic T-SQL trigger body expressions to PG (code only, #5567) */
   private convertBasicBody(body: string): string {
     body = ConvertIdentifiers(body);
-    body = body.replace(/(?<![a-zA-Z])N'/g, "'");
-    body = body.replace(/\bINSERTED\b/gi, 'NEW');
-    body = body.replace(/\bDELETED\b/gi, 'OLD');
-    body = body.replace(/\bISNULL\s*\(/gi, 'COALESCE(');
-    body = body.replace(/\bGETUTCDATE\s*\(\s*\)/gi, 'NOW()');
-    return body;
+    body = RemoveNPrefix(body);
+    return TransformCodeOnly(body, (code) => {
+      code = code.replace(/\bINSERTED\b/gi, 'NEW');
+      code = code.replace(/\bDELETED\b/gi, 'OLD');
+      code = code.replace(/\bISNULL\s*\(/gi, 'COALESCE(');
+      code = code.replace(/\bGETUTCDATE\s*\(\s*\)/gi, 'NOW()');
+      return code;
+    });
   }
 
   /** Build standard UpdatedAt trigger (BEFORE UPDATE) */
@@ -182,32 +215,36 @@ CREATE TRIGGER "${triggerName}"
   private convertAdvancedTrigger(
     triggerName: string, tableName: string, event: string, body: string,
   ): string {
-    // Convert identifier brackets: [col] → "col"
+    // Convert identifier brackets: [col] → "col" and strip N' prefix safely
     body = ConvertIdentifiers(body);
+    body = RemoveNPrefix(body);
 
-    // TRIGGER_NESTLEVEL() → pg_trigger_depth()
-    body = body.replace(/\bTRIGGER_NESTLEVEL\s*\(\s*\)/gi, 'pg_trigger_depth()');
+    // Code-only replacements so string literals containing T-SQL tokens survive intact (#5567)
+    body = TransformCodeOnly(body, (code) => {
+      // TRIGGER_NESTLEVEL() → pg_trigger_depth()
+      code = code.replace(/\bTRIGGER_NESTLEVEL\s*\(\s*\)/gi, 'pg_trigger_depth()');
 
-    // NOT EXISTS (SELECT 1 FROM deleted) → TG_OP = 'INSERT'
-    body = body.replace(
-      /NOT\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+(?:"?deleted"?|OLD)\s*\)/gi,
-      "TG_OP = 'INSERT'"
-    );
+      // NOT EXISTS (SELECT 1 FROM deleted) → TG_OP = 'INSERT'
+      code = code.replace(
+        /NOT\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+(?:"?deleted"?|OLD)\s*\)/gi,
+        "TG_OP = 'INSERT'"
+      );
 
-    // UPDATE(ColName) → (TG_OP = 'UPDATE' AND NEW."ColName" IS DISTINCT FROM OLD."ColName")
-    body = body.replace(
-      /\bUPDATE\s*\(\s*"?(\w+)"?\s*\)/gi,
-      (_match, col: string) =>
-        `(TG_OP = 'UPDATE' AND NEW."${col}" IS DISTINCT FROM OLD."${col}")`
-    );
+      // UPDATE(ColName) → (TG_OP = 'UPDATE' AND NEW."ColName" IS DISTINCT FROM OLD."ColName")
+      code = code.replace(
+        /\bUPDATE\s*\(\s*"?(\w+)"?\s*\)/gi,
+        (_match, col: string) =>
+          `(TG_OP = 'UPDATE' AND NEW."${col}" IS DISTINCT FROM OLD."${col}")`
+      );
 
-    // Basic expression conversions
-    body = body.replace(/(?<![a-zA-Z])N'/g, "'");
-    body = body.replace(/\bINSERTED\b/gi, 'NEW');
-    body = body.replace(/\bDELETED\b/gi, 'OLD');
-    body = body.replace(/\bISNULL\s*\(/gi, 'COALESCE(');
-    body = body.replace(/\bGETUTCDATE\s*\(\s*\)/gi, 'NOW()');
-    body = body.replace(/\bNVARCHAR\s*\(/gi, 'VARCHAR(');
+      // Basic expression conversions
+      code = code.replace(/\bINSERTED\b/gi, 'NEW');
+      code = code.replace(/\bDELETED\b/gi, 'OLD');
+      code = code.replace(/\bISNULL\s*\(/gi, 'COALESCE(');
+      code = code.replace(/\bGETUTCDATE\s*\(\s*\)/gi, 'NOW()');
+      code = code.replace(/\bNVARCHAR\s*\(/gi, 'VARCHAR(');
+      return code;
+    });
 
     const indentedBody = body
       .split('\n')
