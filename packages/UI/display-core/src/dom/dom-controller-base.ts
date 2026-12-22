@@ -14,7 +14,7 @@
  */
 
 import type { MJEventArgs, MJCancellableEventArgs } from '../events/index.js';
-import type { DisplayRecord, IDatasetSchema, IDataFieldSchema } from '../types/dataset-schema.js';
+import type { DisplayFieldValue, DisplayRecord, IDatasetSchema, IDataFieldSchema } from '../types/dataset-schema.js';
 import { GridFormattingEngine } from '../engines/grid-formatting.engine.js';
 import { IdsEqual, NormalizeIdKey } from '../utils/id-compare.util.js';
 import {
@@ -83,6 +83,29 @@ interface RegisteredDomListener {
   Options?: AddEventListenerOptions;
 }
 
+/** Captured focus target restored after `Refresh()` rebuilds `contentElement`. */
+interface FocusSnapshot {
+  ItemKey: string | null;
+  SubControlAttr: string | null;
+  SubControlValue: string | null;
+  SecondaryAttr: string | null;
+  SecondaryValue: string | null;
+}
+
+const FOCUS_SUBCONTROL_ATTRS: readonly string[] = [
+  'data-mj-gantt-toggle',
+  'data-mj-expand-btn',
+  'data-mj-column-toggle',
+  'data-mj-cell-key',
+  'data-mj-sort-header',
+  'data-date',
+  'data-series-toggle',
+  'data-category-toggle',
+  'data-pin-key',
+  'data-point-id',
+  'data-tag',
+];
+
 /** Optional minimum zoom floor. */
 const MIN_ZOOM_FACTOR = 0.25; // Readability floor preventing invisible zoomed-out canvases
 /** Optional maximum zoom ceiling. */
@@ -123,6 +146,7 @@ export abstract class BaseDisplayController<
   private readonly itemElements = new Map<string, HTMLElement>();
   private mediaQueryList: MediaQueryList | null = null;
   private mediaQueryListener: ((e: MediaQueryListEvent) => void) | null = null;
+  private pendingFocusSnapshot: FocusSnapshot | null = null;
 
   constructor(defaultConfig: TConfig, options: BaseDisplayControllerOptions<TConfig> = {}) {
     this.records = options.Records ? [...options.Records] : [];
@@ -178,6 +202,7 @@ export abstract class BaseDisplayController<
 
   public set Config(value: TConfig) {
     this.config = { ...value };
+    this.OnConfigChange();
     if (this.IsMounted) this.Refresh();
   }
 
@@ -355,12 +380,16 @@ export abstract class BaseDisplayController<
     this.Refresh();
   }
 
-  /** Re-renders the widget inside its mounted container. */
+  /** Re-renders the widget inside its mounted container, restoring focus and roving tabindex. */
   public Refresh(): void {
     if (this.destroyed || !this.contentElement || !this.rootElement) return;
     const before = new BeforeRefreshEventArgs(this);
     if (!this.EmitBefore('BeforeRefresh', before as TEventMap['BeforeRefresh'])) return;
 
+    const focusSnapshot = this.pendingFocusSnapshot ?? this.captureFocusSnapshot();
+    this.pendingFocusSnapshot = null;
+
+    this.CleanupBeforeRender();
     this.clearRenderListenersAndItems();
     this.contentElement.textContent = '';
     this.rootElement.setAttribute('data-reduced-motion', String(this.reducedMotion));
@@ -374,6 +403,7 @@ export abstract class BaseDisplayController<
       this.RenderContent(doc, this.contentElement, visibleRecords);
     }
 
+    this.restoreFocus(focusSnapshot);
     this.EmitAfter('AfterRefresh', new AfterRefreshEventArgs(this, visibleRecords.length) as TEventMap['AfterRefresh']);
   }
 
@@ -506,7 +536,9 @@ export abstract class BaseDisplayController<
     }
     if (state.config) {
       this.config = { ...this.config, ...state.config };
+      this.OnConfigChange();
     }
+    this.OnStateApply(state);
     if (this.IsMounted) this.Refresh();
     this.EmitAfter('AfterStateApply', new AfterStateApplyEventArgs<TState>(this, this.GetState()) as TEventMap['AfterStateApply']);
     return true;
@@ -516,6 +548,7 @@ export abstract class BaseDisplayController<
   public Destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.CleanupBeforeRender();
     this.detachDomListeners();
     if (this.mediaQueryList && this.mediaQueryListener) {
       this.mediaQueryList.removeEventListener('change', this.mediaQueryListener);
@@ -546,6 +579,82 @@ export abstract class BaseDisplayController<
   /** Override when a controller can render from explicit external collections without `Records`. */
   protected HasExternalData(): boolean {
     return false;
+  }
+
+  /**
+   * Extension hook invoked when `Config` is replaced or updated via `ApplyState`.
+   * Subclasses should resynchronize any private mirror fields from `this.config`.
+   */
+  protected OnConfigChange(): void {
+    // Optional subclass hook
+  }
+
+  /**
+   * Extension hook invoked by `ApplyState` AFTER `BeforeStateApply` veto check succeeds
+   * and BEFORE `Refresh()`. Subclasses must assign private state here instead of overriding
+   * `ApplyState` before calling `super.ApplyState`.
+   */
+  protected OnStateApply(_state: Partial<TState>): void {
+    // Optional subclass hook
+  }
+
+  /** Optional cleanup hook invoked before every re-render and on `Destroy()`. */
+  protected CleanupBeforeRender(): void {
+    // Optional subclass hook
+  }
+
+  /** Requests that the next `Refresh()` restore focus to the specified item key (and optional sub-control). */
+  protected RequestFocusKey(
+    itemKey: string,
+    subControlAttr: string | null = null,
+    subControlValue: string | null = null,
+  ): void {
+    this.pendingFocusSnapshot = {
+      ItemKey: itemKey,
+      SubControlAttr: subControlAttr,
+      SubControlValue: subControlValue,
+      SecondaryAttr: null,
+      SecondaryValue: null,
+    };
+  }
+
+  /** Returns `true` when `fieldName` is denied by Field-Level Security (case-insensitive). */
+  protected IsFieldDenied(fieldName: string | null | undefined): boolean {
+    if (!fieldName) return false;
+    return this.deniedFields.has(fieldName.trim().toLowerCase());
+  }
+
+  /** Reads a field value from `record`, returning `undefined` when the field is FLS-denied. */
+  protected GetAllowedFieldValue(
+    record: DisplayRecord,
+    fieldName: string | null | undefined,
+  ): DisplayFieldValue {
+    if (!fieldName || this.IsFieldDenied(fieldName)) return undefined;
+    return record[fieldName];
+  }
+
+  /** Reads a field value as plain display text, returning `fallback` when missing or FLS-denied. */
+  protected GetAllowedFieldText(
+    record: DisplayRecord,
+    fieldName: string | null | undefined,
+    fallback: string = '',
+  ): string {
+    const value = this.GetAllowedFieldValue(record, fieldName);
+    if (value === null || value === undefined) return fallback;
+    const text = FormatPlainValue(value);
+    return text.length > 0 ? text : fallback;
+  }
+
+  /** Returns a shallow copy of `record` with all FLS-denied keys removed. */
+  protected StripDeniedFields(record: DisplayRecord): DisplayRecord {
+    if (this.deniedFields.size === 0) return { ...record };
+    const clean: DisplayRecord = {};
+    for (const [key, value] of Object.entries(record)) {
+      if (!this.deniedFields.has(key.toLowerCase())) {
+        clean[key] = value;
+      }
+    }
+    return clean;
   }
 
   /** Returns filtered records after applying the active client-side filter predicate. */
@@ -698,6 +807,115 @@ export abstract class BaseDisplayController<
       const entry = this.domListeners.pop()!;
       entry.Target.removeEventListener(entry.Type, entry.Listener, entry.Options);
     }
+  }
+
+  private captureFocusSnapshot(): FocusSnapshot | null {
+    if (!this.contentElement) return null;
+    const active = this.contentElement.ownerDocument.activeElement;
+    if (!active || typeof active.getAttribute !== 'function') {
+      return null;
+    }
+    if (!this.contentElement.contains(active)) return null;
+
+    const itemAncestor = this.findClosestItemAncestor(active);
+    const itemKey = itemAncestor?.getAttribute('data-mj-item-key') ?? null;
+    if (active === itemAncestor && itemKey) {
+      return { ItemKey: itemKey, SubControlAttr: null, SubControlValue: null, SecondaryAttr: null, SecondaryValue: null };
+    }
+
+    for (const attr of FOCUS_SUBCONTROL_ATTRS) {
+      const val = active.getAttribute(attr);
+      if (val !== null) {
+        return { ItemKey: itemKey, SubControlAttr: attr, SubControlValue: val, SecondaryAttr: null, SecondaryValue: null };
+      }
+    }
+
+    const colKey = active.getAttribute('data-col-key');
+    if (colKey !== null) {
+      return {
+        ItemKey: itemKey,
+        SubControlAttr: 'data-col-key',
+        SubControlValue: colKey,
+        SecondaryAttr: 'data-metric-idx',
+        SecondaryValue: active.getAttribute('data-metric-idx'),
+      };
+    }
+
+    const cat = active.getAttribute('data-category');
+    if (cat !== null) {
+      return {
+        ItemKey: itemKey,
+        SubControlAttr: 'data-category',
+        SubControlValue: cat,
+        SecondaryAttr: 'data-series',
+        SecondaryValue: active.getAttribute('data-series'),
+      };
+    }
+
+    return itemKey ? { ItemKey: itemKey, SubControlAttr: null, SubControlValue: null, SecondaryAttr: null, SecondaryValue: null } : null;
+  }
+
+  private findClosestItemAncestor(el: Element): Element | null {
+    let cursor: Element | null = el;
+    while (cursor && cursor !== this.contentElement) {
+      if (cursor.hasAttribute('data-mj-item-key')) return cursor;
+      cursor = cursor.parentElement;
+    }
+    return null;
+  }
+
+  private restoreFocus(snapshot: FocusSnapshot | null): void {
+    if (!snapshot || !this.contentElement) return;
+    const itemEl = snapshot.ItemKey ? this.findItemElement(snapshot.ItemKey) : null;
+    let targetEl: HTMLElement | null = null;
+
+    if (snapshot.SubControlAttr && snapshot.SubControlValue !== null) {
+      const scope: Element = itemEl ?? this.contentElement;
+      targetEl = this.findMatchingSubControl(scope, snapshot);
+      if (!targetEl && scope !== this.contentElement) {
+        targetEl = this.findMatchingSubControl(this.contentElement, snapshot);
+      }
+    }
+
+    if (!targetEl) {
+      targetEl = itemEl;
+    }
+    if (!targetEl) return;
+
+    if (itemEl) {
+      for (const candidate of this.itemElements.values()) {
+        if (candidate.getAttribute('tabindex') === '0') {
+          candidate.setAttribute('tabindex', '-1');
+        }
+      }
+      itemEl.setAttribute('tabindex', targetEl === itemEl ? '0' : '-1');
+    }
+
+    if (targetEl !== itemEl) {
+      const group = targetEl.getAttribute('data-mj-roving-group');
+      if (group) {
+        const siblings = this.contentElement.querySelectorAll(`[data-mj-roving-group="${this.escapeSelectorValue(group)}"]`);
+        siblings.forEach((sib) => sib.setAttribute('tabindex', '-1'));
+      }
+      targetEl.setAttribute('tabindex', '0');
+    }
+
+    if (typeof targetEl.focus === 'function') {
+      targetEl.focus();
+    }
+  }
+
+  private findMatchingSubControl(scope: Element, snapshot: FocusSnapshot): HTMLElement | null {
+    if (!snapshot.SubControlAttr || snapshot.SubControlValue === null) return null;
+    let selector = `[${snapshot.SubControlAttr}="${this.escapeSelectorValue(snapshot.SubControlValue)}"]`;
+    if (snapshot.SecondaryAttr && snapshot.SecondaryValue !== null) {
+      selector += `[${snapshot.SecondaryAttr}="${this.escapeSelectorValue(snapshot.SecondaryValue)}"]`;
+    }
+    return scope.querySelector(selector) as HTMLElement | null;
+  }
+
+  private escapeSelectorValue(value: string): string {
+    return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
   }
 
   private observeReducedMotion(win: Window | null): void {

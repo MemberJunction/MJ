@@ -8,7 +8,13 @@ import { CardTemplateEngine, type CardTemplate } from '../engines/card-template.
 import type { DisplayRecord } from '../types/dataset-schema.js';
 import type { CardsViewConfigSpec } from '../types/display-config.js';
 import { FieldFormatterEngine } from '../utils/field-formatter.engine.js';
-import { CreateHtmlElement, MoveRovingFocus, ResolveRecordKey, SetRovingTabIndex } from './dom-a11y.js';
+import {
+  CreateHtmlElement,
+  MoveRovingFocus,
+  ResolveRecordKey,
+  SetRovingTabIndex,
+  ShouldIgnoreItemKeydown,
+} from './dom-a11y.js';
 import {
   BaseDisplayController,
   type BaseDisplayControllerOptions,
@@ -119,9 +125,7 @@ export class MJCardGalleryController extends BaseDisplayController<
   ): HTMLElement {
     const isSelected = this.IsKeySelected(cardKey);
     const titleField = template?.TitleFields[0];
-    const title = (titleField && rec[titleField] !== undefined && rec[titleField] !== null)
-      ? String(rec[titleField])
-      : cardKey;
+    const title = this.GetAllowedFieldText(rec, titleField, cardKey);
 
     const card = CreateHtmlElement(doc, 'article', {
       role: 'option',
@@ -133,24 +137,29 @@ export class MJCardGalleryController extends BaseDisplayController<
     this.RegisterItemElement(cardKey, card);
 
     if (this.cardSlots.RenderCardBody) {
-      this.cardSlots.RenderCardBody(card, rec, template);
+      this.cardSlots.RenderCardBody(card, this.StripDeniedFields(rec), template);
     } else {
       card.appendChild(CreateHtmlElement(doc, 'span', { 'data-mj-card-initials': 'true', 'aria-hidden': 'true' }, CardTemplateEngine.GetInitials(title)));
       card.appendChild(CreateHtmlElement(doc, 'h4', { 'data-mj-card-title': 'true' }, title));
       const subtitleField = template?.SubtitleField;
-      if (subtitleField && !this.GetDeniedFieldSet().has(subtitleField.toLowerCase()) && rec[subtitleField] != null) {
-        card.appendChild(CreateHtmlElement(doc, 'p', { 'data-mj-card-subtitle': 'true' }, String(rec[subtitleField])));
+      const subtitleVal = this.GetAllowedFieldValue(rec, subtitleField);
+      if (subtitleField && subtitleVal != null) {
+        card.appendChild(CreateHtmlElement(doc, 'p', { 'data-mj-card-subtitle': 'true' }, String(subtitleVal)));
       }
       const descField = template?.DescriptionField;
-      if (descField && !this.GetDeniedFieldSet().has(descField.toLowerCase()) && rec[descField] != null) {
-        card.appendChild(CreateHtmlElement(doc, 'p', { 'data-mj-card-description': 'true' }, String(rec[descField])));
+      const descVal = this.GetAllowedFieldValue(rec, descField);
+      if (descField && descVal != null) {
+        card.appendChild(CreateHtmlElement(doc, 'p', { 'data-mj-card-description': 'true' }, String(descVal)));
       }
       if (template && template.DisplayFields.length > 0) {
         const meta = CreateHtmlElement(doc, 'dl', { 'data-mj-card-fields': 'true' });
         for (const df of template.DisplayFields) {
-          if (this.GetDeniedFieldSet().has(df.Name.toLowerCase())) continue;
+          if (this.IsFieldDenied(df.Name)) continue;
           meta.appendChild(CreateHtmlElement(doc, 'dt', undefined, df.Label));
-          const val = FieldFormatterEngine.FormatDisplayValue(rec[df.Name], { Name: df.Name, DataType: df.Type === 'number' ? 'number' : 'string' });
+          const val = FieldFormatterEngine.FormatDisplayValue(
+            this.GetAllowedFieldValue(rec, df.Name),
+            { Name: df.Name, DataType: df.Type === 'number' ? 'number' : 'string' },
+          );
           meta.appendChild(CreateHtmlElement(doc, 'dd', undefined, val));
         }
         card.appendChild(meta);
@@ -159,7 +168,8 @@ export class MJCardGalleryController extends BaseDisplayController<
 
     if (this.cardSlots.RenderCardActions) {
       const actions = CreateHtmlElement(doc, 'div', { 'data-mj-slot': 'card-actions' });
-      this.cardSlots.RenderCardActions(actions, rec, cardKey);
+      this.Listen(actions, 'click', (e) => e.stopPropagation());
+      this.cardSlots.RenderCardActions(actions, this.StripDeniedFields(rec), cardKey);
       card.appendChild(actions);
     }
 
@@ -183,7 +193,7 @@ export class MJCardGalleryController extends BaseDisplayController<
     cardElements: HTMLElement[],
     card: HTMLElement,
   ): void {
-    if (!this.keyboardNavigation) return;
+    if (!this.keyboardNavigation || ShouldIgnoreItemKeydown(ev)) return;
     const idx = cardElements.indexOf(card);
     if (ev.key === 'ArrowRight' || ev.key === 'ArrowDown') {
       ev.preventDefault();

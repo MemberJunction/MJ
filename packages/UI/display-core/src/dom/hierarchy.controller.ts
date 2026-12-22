@@ -29,6 +29,8 @@ import {
   MoveRovingFocus,
   ResolveRecordKey,
   SetRovingTabIndex,
+  ShouldIgnoreItemKeydown,
+  WouldCreateParentCycle,
 } from './dom-a11y.js';
 import {
   BaseDisplayController,
@@ -97,6 +99,7 @@ export class MJHierarchyController extends BaseDisplayController<
   private focusRecordId: string | null;
   private searchQuery: string = '';
   private lastLayout: HierarchyLayoutResult | null = null;
+  private draggingNodeId: string | null = null;
 
   constructor(options: MJHierarchyControllerOptions = {}) {
     super(DEFAULT_HIERARCHY_CONFIG, options);
@@ -168,7 +171,7 @@ export class MJHierarchyController extends BaseDisplayController<
     const parentField = this.config.parentField ?? 'ParentID';
     const idx = this.records.findIndex((r, i) => IdsEqual(ResolveRecordKey(r, this.keyField, i), nodeId));
     if (idx < 0) return false;
-    if (newParentId !== null && this.wouldCreateCycle(nodeId, newParentId, parentField)) {
+    if (newParentId !== null && WouldCreateParentCycle(this.records, this.keyField, parentField, nodeId, newParentId)) {
       this.Announce(`Cannot move ${nodeId} under its own descendant ${newParentId}.`);
       return false;
     }
@@ -215,12 +218,17 @@ export class MJHierarchyController extends BaseDisplayController<
     };
   }
 
-  public override ApplyState(state: Partial<HierarchyControllerState>): boolean {
+  protected override OnConfigChange(): void {
+    this.orientation = this.config.orientation ?? 'top-to-bottom';
+    this.collapsedNodeIds = new Set(this.config.collapsedNodeIds ?? []);
+    this.focusRecordId = this.config.focusRecordId ?? null;
+  }
+
+  protected override OnStateApply(state: Partial<HierarchyControllerState>): void {
     if (state.orientation) this.orientation = state.orientation;
     if (state.collapsedNodeIds) this.collapsedNodeIds = new Set(state.collapsedNodeIds);
     if (state.focusRecordId !== undefined) this.focusRecordId = state.focusRecordId;
     if (state.searchQuery !== undefined) this.searchQuery = state.searchQuery;
-    return super.ApplyState(state);
   }
 
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
@@ -273,6 +281,7 @@ export class MJHierarchyController extends BaseDisplayController<
         'aria-selected': String(this.IsKeySelected(node.ID)),
         'data-node-id': node.ID,
         'data-matched': String(node.IsMatched),
+        ...(this.config.allowDragDropReparent ? { draggable: 'true' } : {}),
       });
       this.RegisterItemElement(node.ID, li);
 
@@ -280,6 +289,29 @@ export class MJHierarchyController extends BaseDisplayController<
         this.hierarchySlots.RenderHierarchyNode(li, node);
       } else {
         li.textContent = node.Name;
+      }
+
+      if (this.config.allowDragDropReparent) {
+        this.Listen(li, 'dragstart', (ev) => {
+          this.draggingNodeId = node.ID;
+          const de = ev as DragEvent;
+          de.dataTransfer?.setData('text/plain', node.ID);
+        });
+        this.Listen(li, 'dragover', (ev) => {
+          ev.preventDefault();
+        });
+        this.Listen(li, 'drop', (ev) => {
+          ev.preventDefault();
+          const de = ev as DragEvent;
+          const draggedId = this.draggingNodeId ?? de.dataTransfer?.getData('text/plain') ?? '';
+          this.draggingNodeId = null;
+          if (draggedId && !IdsEqual(draggedId, node.ID)) {
+            this.ReparentNode(draggedId, node.ID);
+          }
+        });
+        this.Listen(li, 'dragend', () => {
+          this.draggingNodeId = null;
+        });
       }
 
       this.Listen(li, 'click', () => this.SelectNode(node.ID));
@@ -308,7 +340,7 @@ export class MJHierarchyController extends BaseDisplayController<
     nodeEls: HTMLElement[],
     idx: number,
   ): void {
-    if (!this.keyboardNavigation) return;
+    if (!this.keyboardNavigation || ShouldIgnoreItemKeydown(ev)) return;
     if (ev.altKey && ev.key === 'ArrowUp') {
       ev.preventDefault();
       if (node.ParentKey) {
@@ -346,30 +378,14 @@ export class MJHierarchyController extends BaseDisplayController<
     const subtitleField = this.config.subtitleField;
     return records.map((rec, i) => {
       const id = ResolveRecordKey(rec, this.keyField, i);
-      const rawParent = rec[parentField];
+      const rawParent = this.GetAllowedFieldValue(rec, parentField);
+      const subtitleVal = subtitleField ? this.GetAllowedFieldValue(rec, subtitleField) : undefined;
       return {
         ID: id,
-        Name: String(rec[nameField] ?? id),
+        Name: this.GetAllowedFieldText(rec, nameField, id),
         ParentID: rawParent != null && String(rawParent).trim() ? String(rawParent) : null,
-        Subtitle: subtitleField && rec[subtitleField] != null ? String(rec[subtitleField]) : undefined,
+        Subtitle: subtitleVal != null ? String(subtitleVal) : undefined,
       };
     });
-  }
-
-  private wouldCreateCycle(nodeId: string, candidateParentId: string, parentField: string): boolean {
-    const parentLookup = new Map<string, string | null>();
-    this.records.forEach((rec, i) => {
-      const id = ResolveRecordKey(rec, this.keyField, i);
-      const rawP = rec[parentField];
-      parentLookup.set(id, rawP != null && String(rawP).trim() ? String(rawP) : null);
-    });
-    let cursor: string | null = candidateParentId;
-    const visited = new Set<string>();
-    while (cursor && !visited.has(cursor)) {
-      if (IdsEqual(cursor, nodeId)) return true;
-      visited.add(cursor);
-      cursor = parentLookup.get(cursor) ?? null;
-    }
-    return false;
   }
 }

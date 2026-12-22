@@ -19,7 +19,13 @@ import {
 import type { DisplayRecord } from '../types/dataset-schema.js';
 import type { KanbanViewConfigSpec } from '../types/display-config.js';
 import { IdsEqual } from '../utils/id-compare.util.js';
-import { CreateHtmlElement, MoveRovingFocus, ResolveRecordKey, SetRovingTabIndex } from './dom-a11y.js';
+import {
+  CreateHtmlElement,
+  MoveRovingFocus,
+  ResolveRecordKey,
+  SetRovingTabIndex,
+  ShouldIgnoreItemKeydown,
+} from './dom-a11y.js';
 import {
   BaseDisplayController,
   type BaseDisplayControllerOptions,
@@ -76,6 +82,7 @@ export class MJKanbanController extends BaseDisplayController<
   private readonly kanbanSlots: Partial<KanbanSlotHooks>;
   private lastProjection: KanbanBoardProjection | null = null;
   private collapsedColumns: string[];
+  private draggingCardId: string | null = null;
 
   constructor(options: MJKanbanControllerOptions = {}) {
     super(DEFAULT_KANBAN_CONFIG, options);
@@ -192,6 +199,10 @@ export class MJKanbanController extends BaseDisplayController<
     super.CollapseAll();
   }
 
+  protected override OnConfigChange(): void {
+    this.collapsedColumns = [...(this.config.collapsedColumns ?? [])];
+  }
+
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
     const projection = KanbanGroupingEngine.Group(
       records,
@@ -277,6 +288,21 @@ export class MJKanbanController extends BaseDisplayController<
     this.Listen(headerBtn, 'click', () => this.ToggleColumn(col.Key));
     colEl.appendChild(headerBtn);
 
+    if (this.config.allowCardDrag !== false) {
+      this.Listen(colEl, 'dragover', (ev) => {
+        ev.preventDefault();
+      });
+      this.Listen(colEl, 'drop', (ev) => {
+        ev.preventDefault();
+        const de = ev as DragEvent;
+        const cardId = this.draggingCardId ?? de.dataTransfer?.getData('text/plain') ?? '';
+        this.draggingCardId = null;
+        if (cardId) {
+          this.MoveCard(cardId, col.Key, swimlaneKey);
+        }
+      });
+    }
+
     if (col.IsOverWipLimit) {
       colEl.appendChild(CreateHtmlElement(doc, 'span', { role: 'alert', 'data-mj-wip-alert': 'true' }, 'WIP limit exceeded'));
     }
@@ -305,7 +331,7 @@ export class MJKanbanController extends BaseDisplayController<
     allCards: HTMLElement[],
   ): HTMLElement {
     const titleField = this.config.titleField ?? 'Name';
-    const title = rec[titleField] !== undefined && rec[titleField] !== null ? String(rec[titleField]) : cardId;
+    const title = this.GetAllowedFieldText(rec, titleField, cardId);
     const isSelected = this.IsKeySelected(cardId);
     const card = CreateHtmlElement(doc, 'article', {
       role: 'listitem',
@@ -314,13 +340,25 @@ export class MJKanbanController extends BaseDisplayController<
       'data-card-id': cardId,
       'data-column-key': columnKey,
       'data-selected': String(isSelected),
+      ...(this.config.allowCardDrag !== false ? { draggable: 'true' } : {}),
     });
     this.RegisterItemElement(cardId, card);
 
     if (this.kanbanSlots.RenderKanbanCard) {
-      this.kanbanSlots.RenderKanbanCard(card, rec, cardId);
+      this.kanbanSlots.RenderKanbanCard(card, this.StripDeniedFields(rec), cardId);
     } else {
       card.appendChild(CreateHtmlElement(doc, 'div', { 'data-mj-kanban-card-title': 'true' }, title));
+    }
+
+    if (this.config.allowCardDrag !== false) {
+      this.Listen(card, 'dragstart', (ev) => {
+        this.draggingCardId = cardId;
+        const de = ev as DragEvent;
+        de.dataTransfer?.setData('text/plain', cardId);
+      });
+      this.Listen(card, 'dragend', () => {
+        this.draggingCardId = null;
+      });
     }
 
     this.Listen(card, 'click', () => this.SelectItems([cardId]));
@@ -340,7 +378,7 @@ export class MJKanbanController extends BaseDisplayController<
     allCards: HTMLElement[],
     card: HTMLElement,
   ): void {
-    if (!this.keyboardNavigation) return;
+    if (!this.keyboardNavigation || ShouldIgnoreItemKeydown(ev)) return;
     if (ev.altKey && (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft')) {
       ev.preventDefault();
       const idx = columnKeys.findIndex((k) => IdsEqual(k, columnKey));

@@ -9,7 +9,13 @@ import { PivotAggregatorEngine, type PivotTableProjection } from '../engines/piv
 import type { DisplayRecord } from '../types/dataset-schema.js';
 import type { PivotViewConfigSpec } from '../types/display-config.js';
 import { NormalizePivotCellVisualization } from '../types/view-type-config-schemas.js';
-import { CreateHtmlElement, EscapeCsvCell, MoveRovingFocus, SetRovingTabIndex } from './dom-a11y.js';
+import {
+  CreateHtmlElement,
+  EscapeCsvCell,
+  MoveRovingFocus,
+  SetRovingTabIndex,
+  ShouldIgnoreItemKeydown,
+} from './dom-a11y.js';
 import {
   BaseDisplayController,
   type BaseDisplayControllerOptions,
@@ -113,11 +119,14 @@ export class MJPivotController extends BaseDisplayController<
     };
   }
 
-  public override ApplyState(state: Partial<PivotControllerState>): boolean {
+  protected override OnConfigChange(): void {
+    this.collapsedRowKeys = new Set(this.config.collapsedRowKeys ?? []);
+  }
+
+  protected override OnStateApply(state: Partial<PivotControllerState>): void {
     if (state.collapsedRowKeys) {
       this.collapsedRowKeys = new Set(state.collapsedRowKeys);
     }
-    return super.ApplyState(state);
   }
 
   protected override SerializeExport(format: DisplayExportFormat, records: readonly DisplayRecord[]): string {
@@ -149,6 +158,7 @@ export class MJPivotController extends BaseDisplayController<
     table.appendChild(this.renderHead(doc, projection));
     const tbody = doc.createElement('tbody');
     const rowElements: HTMLElement[] = [];
+    const dataCells: HTMLElement[] = [];
 
     for (const row of projection.Rows) {
       const tr = CreateHtmlElement(doc, 'tr', {
@@ -183,20 +193,39 @@ export class MJPivotController extends BaseDisplayController<
             role: 'gridcell',
             'data-col-key': colKey,
             'data-metric-idx': String(mIdx),
+            'data-mj-roving-group': 'pivot-cells',
           }, val === null ? '—' : String(val));
           this.Listen(td, 'click', () => this.SelectCell(row.Key, colKey, mIdx, val));
+          this.Listen(td, 'keydown', (ev) => {
+            if (!this.keyboardNavigation) return;
+            const ke = ev as KeyboardEvent;
+            const cIdx = dataCells.indexOf(td);
+            if (ke.key === 'Enter' || ke.key === ' ') {
+              ke.preventDefault();
+              this.SelectCell(row.Key, colKey, mIdx, val);
+            } else if (ke.key === 'ArrowRight') {
+              ke.preventDefault();
+              MoveRovingFocus(dataCells, cIdx, 1);
+            } else if (ke.key === 'ArrowLeft') {
+              ke.preventDefault();
+              MoveRovingFocus(dataCells, cIdx, -1);
+            }
+          });
+          dataCells.push(td);
           tr.appendChild(td);
         });
       }
 
       this.Listen(tr, 'keydown', (ev) => {
         if (!this.keyboardNavigation) return;
-        const key = (ev as KeyboardEvent).key;
+        const ke = ev as KeyboardEvent;
+        if (ShouldIgnoreItemKeydown(ke)) return;
+        const key = ke.key;
         const idx = rowElements.indexOf(tr);
-        if (key === 'ArrowDown') { ev.preventDefault(); MoveRovingFocus(rowElements, idx, 1); }
-        else if (key === 'ArrowUp') { ev.preventDefault(); MoveRovingFocus(rowElements, idx, -1); }
-        else if (key === 'ArrowRight' && row.HasChildren && row.IsCollapsed) { ev.preventDefault(); this.ToggleRow(row.Key); }
-        else if (key === 'ArrowLeft' && row.HasChildren && !row.IsCollapsed) { ev.preventDefault(); this.ToggleRow(row.Key); }
+        if (key === 'ArrowDown') { ke.preventDefault(); MoveRovingFocus(rowElements, idx, 1); }
+        else if (key === 'ArrowUp') { ke.preventDefault(); MoveRovingFocus(rowElements, idx, -1); }
+        else if (key === 'ArrowRight' && row.HasChildren && row.IsCollapsed) { ke.preventDefault(); this.ToggleRow(row.Key); }
+        else if (key === 'ArrowLeft' && row.HasChildren && !row.IsCollapsed) { ke.preventDefault(); this.ToggleRow(row.Key); }
       });
 
       rowElements.push(tr);
@@ -204,6 +233,7 @@ export class MJPivotController extends BaseDisplayController<
     }
 
     SetRovingTabIndex(rowElements, 0);
+    SetRovingTabIndex(dataCells, 0);
     table.appendChild(tbody);
     content.appendChild(table);
   }

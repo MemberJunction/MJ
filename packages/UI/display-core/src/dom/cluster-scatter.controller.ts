@@ -125,9 +125,8 @@ export class MJClusterScatterController extends BaseDisplayController<
     };
   }
 
-  public override ApplyState(state: Partial<ClusterScatterControllerState>): boolean {
+  protected override OnStateApply(state: Partial<ClusterScatterControllerState>): void {
     if (state.selectedClusterId !== undefined) this.selectedClusterId = state.selectedClusterId;
-    return super.ApplyState(state);
   }
 
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {

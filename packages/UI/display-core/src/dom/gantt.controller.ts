@@ -53,6 +53,7 @@ import {
   MoveRovingFocus,
   ResolveRecordKey,
   SetRovingTabIndex,
+  ShouldIgnoreItemKeydown,
 } from './dom-a11y.js';
 import {
   BaseDisplayController,
@@ -124,6 +125,9 @@ const BAR_HEIGHT_PX = 20; // Primary task bar height within row
 const BASELINE_BAR_HEIGHT_PX = 6; // Baseline ghost bar height
 const MIN_BAR_WIDTH_PX = 6; // Minimum interactive bar width in pixels
 const MILESTONE_DIAMOND_HALF_PX = 7; // Half-diagonal of milestone diamond polygon
+const RESIZE_HANDLE_WIDTH_PX = 8; // Hit area width for right-edge duration resize handle
+const PROGRESS_HANDLE_SIZE_PX = 8; // Hit area width/height for progress drag handle
+const LINK_HANDLE_RADIUS_PX = 5; // Radius of right-edge dependency drag-to-link handle
 
 const DEFAULT_GANTT_CONFIG: GanttViewConfigSpec = {
   startDateField: 'StartDate',
@@ -175,6 +179,8 @@ export class MJGanttController extends BaseDisplayController<
   private lastScale: GanttViewportScale | null = null;
   private lastResourceLoad: GanttResourceLoadBucket[] = [];
   private lastVisibleWindow: GanttVisibleWindow = { StartIndex: 0, EndIndex: 0, TotalRows: 0 };
+  private viewportElement: HTMLElement | null = null;
+  private activeDragCleanup: (() => void) | null = null;
 
   constructor(options: MJGanttControllerOptions = {}) {
     super(DEFAULT_GANTT_CONFIG, options);
@@ -237,7 +243,11 @@ export class MJGanttController extends BaseDisplayController<
   /** Sets virtual scroll offset in pixels and re-renders the visible row window. */
   public SetScrollTop(scrollTopPx: number): void {
     if (this.destroyed) return;
-    this.scrollTopPx = Math.max(0, scrollTopPx);
+    const clamped = this.clampScrollTop(scrollTopPx);
+    this.scrollTopPx = clamped;
+    if (this.viewportElement) {
+      this.viewportElement.scrollTop = clamped;
+    }
     if (this.IsMounted) this.Refresh();
   }
 
@@ -430,11 +440,24 @@ export class MJGanttController extends BaseDisplayController<
     };
   }
 
-  public override ApplyState(state: Partial<GanttControllerState>): boolean {
+  protected override OnConfigChange(): void {
+    this.zoomLevel = this.config.zoomLevel ?? 'week';
+    this.collapsedTaskIds = new Set(this.config.collapsedTaskIds ?? []);
+    this.splitPaneWidthPx = this.config.splitPaneWidthPx ?? DEFAULT_SPLIT_WIDTH_PX;
+  }
+
+  protected override OnStateApply(state: Partial<GanttControllerState>): void {
     if (state.zoomLevel) this.zoomLevel = state.zoomLevel;
     if (state.collapsedTaskIds) this.collapsedTaskIds = new Set(state.collapsedTaskIds);
     if (typeof state.splitPaneWidthPx === 'number') this.splitPaneWidthPx = state.splitPaneWidthPx;
-    return super.ApplyState(state);
+  }
+
+  protected override CleanupBeforeRender(): void {
+    if (this.activeDragCleanup) {
+      this.activeDragCleanup();
+      this.activeDragCleanup = null;
+    }
+    this.viewportElement = null;
   }
 
   protected override SerializeExport(format: DisplayExportFormat, records: readonly DisplayRecord[]): string {
@@ -457,51 +480,73 @@ export class MJGanttController extends BaseDisplayController<
     });
 
     const totalRows = this.lastVisibleNodes.length;
-    const startIdx = Math.max(0, Math.floor(this.scrollTopPx / this.rowHeightPx) - this.overscanRows);
-    const visibleCount = Math.ceil(this.viewportHeightPx / this.rowHeightPx) + this.overscanRows * 2;
-    const endIdx = Math.min(totalRows, startIdx + visibleCount);
+    this.scrollTopPx = this.clampScrollTop(this.scrollTopPx);
+    const { startIdx, endIdx } = this.computeVisibleWindow(this.scrollTopPx, totalRows);
     this.lastVisibleWindow = { StartIndex: startIdx, EndIndex: endIdx, TotalRows: totalRows };
+
+    const viewport = CreateHtmlElement(doc, 'div', {
+      'data-mj-gantt-viewport': 'true',
+      style: `overflow-y:auto;height:${this.viewportHeightPx}px;position:relative;`,
+    });
+    this.viewportElement = viewport;
 
     const container = CreateHtmlElement(doc, 'div', {
       'data-mj-gantt': 'true',
       'data-zoom-level': this.zoomLevel,
       'data-has-cycle': String(model.Cpm.HasCycle),
       'aria-label': this.ariaLabel,
-      style: `display:grid;grid-template-columns:${this.splitPaneWidthPx}px 1fr;`,
+      style: `display:grid;grid-template-columns:${this.splitPaneWidthPx}px 1fr;align-items:start;`,
     });
 
     if (model.Cpm.HasCycle) {
-      container.appendChild(CreateHtmlElement(doc, 'div', { role: 'alert', 'data-mj-gantt-cycle-alert': 'true' }, model.Cpm.Error ?? 'Dependency cycle detected.'));
+      viewport.appendChild(CreateHtmlElement(doc, 'div', { role: 'alert', 'data-mj-gantt-cycle-alert': 'true' }, model.Cpm.Error ?? 'Dependency cycle detected.'));
     }
 
     const windowed = this.lastVisibleNodes.slice(startIdx, endIdx);
     const rowElements: HTMLElement[] = [];
-    container.appendChild(this.renderWbsPane(doc, windowed, startIdx, rowElements));
+    container.appendChild(this.renderWbsPane(doc, windowed, startIdx, endIdx, totalRows, rowElements));
     container.appendChild(this.renderSvgTimelinePane(doc, windowed, startIdx, totalRows, model.Cpm, model.WbsNodes, this.lastScale));
+    viewport.appendChild(container);
 
     if (this.config.showResourceLoad && model.ResourceLoad.length > 0) {
-      container.appendChild(this.renderResourceLoadStrip(doc, model.ResourceLoad));
+      content.appendChild(this.renderResourceLoadStrip(doc, model.ResourceLoad));
     }
 
-    container.appendChild(this.renderAccessibleTable(doc, model.WbsNodes));
+    content.appendChild(viewport);
+    viewport.scrollTop = this.scrollTopPx;
+    this.Listen(viewport, 'scroll', () => {
+      const nextTop = this.clampScrollTop(viewport.scrollTop);
+      this.scrollTopPx = nextTop;
+      const nextWin = this.computeVisibleWindow(nextTop, this.lastVisibleNodes.length);
+      if (nextWin.startIdx !== this.lastVisibleWindow.StartIndex || nextWin.endIdx !== this.lastVisibleWindow.EndIndex) {
+        this.Refresh();
+      }
+    });
+
+    content.appendChild(this.renderAccessibleTable(doc, model.WbsNodes));
     SetRovingTabIndex(rowElements, 0);
-    content.appendChild(container);
   }
 
   private renderWbsPane(
     doc: Document,
     windowed: readonly GanttWbsNode[],
     startIdx: number,
+    endIdx: number,
+    totalRows: number,
     rowElements: HTMLElement[],
   ): HTMLElement {
     const table = CreateHtmlElement(doc, 'table', {
       role: 'treegrid',
       'aria-label': `${this.ariaLabel} task list`,
-      'aria-rowcount': String(this.lastVisibleNodes.length),
+      'aria-rowcount': String(totalRows),
       'data-mj-gantt-wbs': 'true',
+      style: 'border-collapse:collapse;width:100%;table-layout:fixed;',
     });
     const thead = doc.createElement('thead');
-    const hRow = CreateHtmlElement(doc, 'tr', { role: 'row' });
+    const hRow = CreateHtmlElement(doc, 'tr', {
+      role: 'row',
+      style: `height:${this.rowHeightPx}px;`,
+    });
     for (const h of ['Task', 'Dur', '%', 'Assignee', 'Variance']) {
       hRow.appendChild(CreateHtmlElement(doc, 'th', { role: 'columnheader', scope: 'col' }, h));
     }
@@ -509,6 +554,11 @@ export class MJGanttController extends BaseDisplayController<
     table.appendChild(thead);
 
     const tbody = doc.createElement('tbody');
+    const topSpacerPx = startIdx * this.rowHeightPx;
+    if (topSpacerPx > 0) {
+      tbody.appendChild(this.createSpacerRow(doc, 'top', topSpacerPx));
+    }
+
     windowed.forEach((node, offset) => {
       const isCollapsed = this.collapsedTaskIds.has(node.ID);
       const tr = CreateHtmlElement(doc, 'tr', {
@@ -520,6 +570,7 @@ export class MJGanttController extends BaseDisplayController<
         'data-task-id': node.ID,
         'data-critical': String(node.IsCritical),
         'data-summary': String(node.IsSummary),
+        style: `height:${this.rowHeightPx}px;`,
       });
       this.RegisterItemElement(node.ID, tr);
 
@@ -550,8 +601,27 @@ export class MJGanttController extends BaseDisplayController<
       rowElements.push(tr);
       tbody.appendChild(tr);
     });
+
+    const bottomSpacerPx = Math.max(0, totalRows - endIdx) * this.rowHeightPx;
+    if (bottomSpacerPx > 0) {
+      tbody.appendChild(this.createSpacerRow(doc, 'bottom', bottomSpacerPx));
+    }
+
     table.appendChild(tbody);
     return table;
+  }
+
+  private createSpacerRow(doc: Document, position: 'top' | 'bottom', heightPx: number): HTMLTableRowElement {
+    const tr = CreateHtmlElement(doc, 'tr', {
+      'aria-hidden': 'true',
+      'data-mj-gantt-spacer': position,
+      style: `height:${heightPx}px;`,
+    });
+    tr.appendChild(CreateHtmlElement(doc, 'td', {
+      colspan: '5',
+      style: `padding:0;border:0;height:${heightPx}px;`,
+    }));
+    return tr;
   }
 
   private renderSvgTimelinePane(
@@ -563,10 +633,15 @@ export class MJGanttController extends BaseDisplayController<
     allNodes: readonly GanttWbsNode[],
     scale: GanttViewportScale,
   ): HTMLElement {
-    const wrap = CreateHtmlElement(doc, 'div', { 'data-mj-gantt-timeline': 'true' });
+    const wrap = CreateHtmlElement(doc, 'div', {
+      'data-mj-gantt-timeline': 'true',
+      style: `padding-top:${this.rowHeightPx}px;overflow-x:auto;`,
+    });
     const totalHeight = Math.max(this.rowHeightPx, totalRows * this.rowHeightPx);
     const svg = CreateSvgElement(doc, 'svg', {
       viewBox: `0 0 ${scale.TotalWidthPx} ${totalHeight}`,
+      width: String(scale.TotalWidthPx),
+      height: String(totalHeight),
       role: 'img',
       'aria-label': `${this.ariaLabel} Gantt schedule bars`,
       'data-mj-gantt-svg': 'true',
@@ -645,6 +720,14 @@ export class MJGanttController extends BaseDisplayController<
           'aria-label': `${node.Name}: ${FormatIsoDateLocal(node.StartDate)} to ${FormatIsoDateLocal(node.EndDate)}, ${node.ProgressPct}% complete`,
         });
         this.Listen(bar, 'click', () => this.SelectItems([node.ID]));
+        if (this.config.allowDragReschedule) {
+          this.attachHorizontalDrag(doc, bar, (deltaPx) => {
+            const deltaDays = Math.round(deltaPx / Math.max(1e-6, scale.PixelsPerDay));
+            if (deltaDays !== 0) {
+              this.RescheduleTask(node.ID, AddDays(node.StartDate, deltaDays));
+            }
+          });
+        }
         svg.appendChild(bar);
 
         if (node.ProgressPct > 0) {
@@ -657,6 +740,55 @@ export class MJGanttController extends BaseDisplayController<
             fill: 'var(--mj-display-gantt-bar-progress-bg)',
             'data-progress-for': node.ID,
           }));
+        }
+
+        const progressX = xStart + (width * node.ProgressPct) / 100;
+        const progressHandle = CreateSvgElement(doc, 'rect', {
+          x: String(Number((progressX - PROGRESS_HANDLE_SIZE_PX / 2).toFixed(2))),
+          y: String(Number((yCenter + BAR_HEIGHT_PX / 2 - PROGRESS_HANDLE_SIZE_PX / 2).toFixed(2))),
+          width: String(PROGRESS_HANDLE_SIZE_PX),
+          height: String(PROGRESS_HANDLE_SIZE_PX),
+          fill: 'var(--mj-display-gantt-bar-progress-bg)',
+          'data-gantt-progress-handle': node.ID,
+          'aria-label': `Adjust progress for ${node.Name}`,
+        });
+        this.attachHorizontalDrag(doc, progressHandle, (deltaPx) => {
+          if (deltaPx === 0) return;
+          const nextPct = Math.round(((progressX + deltaPx - xStart) / Math.max(1, width)) * 100);
+          this.SetTaskProgress(node.ID, Math.max(0, Math.min(100, nextPct)));
+        });
+        svg.appendChild(progressHandle);
+
+        if (this.config.allowDragResize) {
+          const resizeHandle = CreateSvgElement(doc, 'rect', {
+            x: String(Number((xStart + width - RESIZE_HANDLE_WIDTH_PX / 2).toFixed(2))),
+            y: String(Number((yCenter - BAR_HEIGHT_PX / 2).toFixed(2))),
+            width: String(RESIZE_HANDLE_WIDTH_PX),
+            height: String(BAR_HEIGHT_PX),
+            fill: 'transparent',
+            'data-gantt-resize-handle': node.ID,
+            'aria-label': `Resize duration for ${node.Name}`,
+          });
+          this.attachHorizontalDrag(doc, resizeHandle, (deltaPx) => {
+            const deltaDays = Math.round(deltaPx / Math.max(1e-6, scale.PixelsPerDay));
+            if (deltaDays !== 0) {
+              this.ResizeTask(node.ID, AddDays(node.EndDate, deltaDays));
+            }
+          });
+          svg.appendChild(resizeHandle);
+        }
+
+        if (this.config.allowLinkEditing) {
+          const linkHandle = CreateSvgElement(doc, 'circle', {
+            cx: String(Number((xStart + width + LINK_HANDLE_RADIUS_PX + 2).toFixed(2))),
+            cy: String(Number(yCenter.toFixed(2))),
+            r: String(LINK_HANDLE_RADIUS_PX),
+            fill: 'var(--mj-display-graph-edge)',
+            'data-gantt-link-handle': node.ID,
+            'aria-label': `Drag to link from ${node.Name}`,
+          });
+          this.attachLinkDrag(doc, linkHandle, node.ID);
+          svg.appendChild(linkHandle);
         }
       }
     });
@@ -756,7 +888,7 @@ export class MJGanttController extends BaseDisplayController<
     rowElements: HTMLElement[],
     tr: HTMLElement,
   ): void {
-    if (!this.keyboardNavigation) return;
+    if (!this.keyboardNavigation || ShouldIgnoreItemKeydown(ev)) return;
     const calendar = this.getCalendar();
     if (ev.altKey && (ev.key === 'l' || ev.key === 'L')) {
       ev.preventDefault();
@@ -785,12 +917,12 @@ export class MJGanttController extends BaseDisplayController<
       this.ResizeTask(node.ID, AddWorkingDays(node.EndDate, step, calendar));
       return;
     }
-    const idx = rowElements.indexOf(tr);
-    if (ev.key === 'ArrowDown') { ev.preventDefault(); MoveRovingFocus(rowElements, idx, 1); }
-    else if (ev.key === 'ArrowUp') { ev.preventDefault(); MoveRovingFocus(rowElements, idx, -1); }
-    else if (ev.key === 'Home') { ev.preventDefault(); SetRovingTabIndex(rowElements, 0); rowElements[0]?.focus(); }
-    else if (ev.key === 'End') { ev.preventDefault(); SetRovingTabIndex(rowElements, rowElements.length - 1); rowElements[rowElements.length - 1]?.focus(); }
-    else if (ev.key === 'ArrowRight' && node.IsSummary && this.collapsedTaskIds.has(node.ID)) {
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp' || ev.key === 'Home' || ev.key === 'End') {
+      ev.preventDefault();
+      this.navigateGlobalRow(ev.key, node.ID, rowElements, tr);
+      return;
+    }
+    if (ev.key === 'ArrowRight' && node.IsSummary && this.collapsedTaskIds.has(node.ID)) {
       ev.preventDefault();
       this.ToggleTaskCollapse(node.ID);
     } else if (ev.key === 'ArrowLeft' && node.IsSummary && !this.collapsedTaskIds.has(node.ID)) {
@@ -800,6 +932,124 @@ export class MJGanttController extends BaseDisplayController<
       ev.preventDefault();
       this.SelectItems([node.ID]);
     }
+  }
+
+  private navigateGlobalRow(
+    key: 'ArrowDown' | 'ArrowUp' | 'Home' | 'End',
+    currentTaskId: string,
+    rowElements: HTMLElement[],
+    currentRow: HTMLElement,
+  ): void {
+    const total = this.lastVisibleNodes.length;
+    if (total === 0) return;
+    const globalIdx = this.lastVisibleNodes.findIndex((n) => IdsEqual(n.ID, currentTaskId));
+    const currentIdx = globalIdx >= 0 ? globalIdx : 0;
+    let targetIdx = currentIdx;
+    if (key === 'ArrowDown') targetIdx = Math.min(total - 1, currentIdx + 1);
+    else if (key === 'ArrowUp') targetIdx = Math.max(0, currentIdx - 1);
+    else if (key === 'Home') targetIdx = 0;
+    else if (key === 'End') targetIdx = total - 1;
+
+    const targetNode = this.lastVisibleNodes[targetIdx];
+    if (!targetNode) return;
+
+    const targetTop = targetIdx * this.rowHeightPx;
+    const targetBottom = targetTop + this.rowHeightPx;
+    let nextScroll = this.scrollTopPx;
+    if (targetTop < nextScroll) {
+      nextScroll = targetTop;
+    } else if (targetBottom > nextScroll + this.viewportHeightPx) {
+      nextScroll = targetBottom - this.viewportHeightPx;
+    }
+    nextScroll = this.clampScrollTop(nextScroll);
+    const nextWin = this.computeVisibleWindow(nextScroll, total);
+    const windowChanged =
+      nextWin.startIdx !== this.lastVisibleWindow.StartIndex ||
+      nextWin.endIdx !== this.lastVisibleWindow.EndIndex ||
+      targetIdx < this.lastVisibleWindow.StartIndex ||
+      targetIdx >= this.lastVisibleWindow.EndIndex;
+
+    if (windowChanged) {
+      this.scrollTopPx = nextScroll;
+      this.RequestFocusKey(targetNode.ID);
+      this.Refresh();
+      return;
+    }
+
+    const domIdx = rowElements.indexOf(currentRow);
+    const delta = targetIdx - currentIdx;
+    const targetDomIdx = domIdx + delta;
+    if (targetDomIdx >= 0 && targetDomIdx < rowElements.length) {
+      SetRovingTabIndex(rowElements, targetDomIdx);
+      rowElements[targetDomIdx]?.focus();
+    } else {
+      MoveRovingFocus(rowElements, domIdx, delta);
+    }
+  }
+
+  private attachHorizontalDrag(
+    doc: Document,
+    target: SVGElement,
+    onCommit: (deltaPx: number) => void,
+  ): void {
+    this.Listen(target, 'pointerdown', (ev) => {
+      ev.stopPropagation();
+      const startX = (ev as MouseEvent).clientX;
+      const cleanup = (): void => {
+        doc.removeEventListener('pointerup', onUp);
+        doc.removeEventListener('pointercancel', cleanup);
+        if (this.activeDragCleanup === cleanup) this.activeDragCleanup = null;
+      };
+      const onUp = (upEv: Event): void => {
+        const endX = (upEv as MouseEvent).clientX;
+        cleanup();
+        onCommit(endX - startX);
+      };
+      this.activeDragCleanup?.();
+      this.activeDragCleanup = cleanup;
+      doc.addEventListener('pointerup', onUp);
+      doc.addEventListener('pointercancel', cleanup);
+    });
+  }
+
+  private attachLinkDrag(doc: Document, handle: SVGElement, sourceTaskId: string): void {
+    this.Listen(handle, 'pointerdown', (ev) => {
+      ev.stopPropagation();
+      const cleanup = (): void => {
+        doc.removeEventListener('pointerup', onUp);
+        doc.removeEventListener('pointercancel', cleanup);
+        if (this.activeDragCleanup === cleanup) this.activeDragCleanup = null;
+      };
+      const onUp = (upEv: Event): void => {
+        cleanup();
+        const dropTarget = upEv.target as Element | null;
+        const targetId =
+          dropTarget?.getAttribute?.('data-gantt-bar-id') ??
+          dropTarget?.getAttribute?.('data-gantt-link-handle') ??
+          dropTarget?.getAttribute?.('data-task-id') ??
+          null;
+        if (targetId && !IdsEqual(sourceTaskId, targetId)) {
+          this.CreateLink(sourceTaskId, targetId, 'FS', 0);
+        }
+      };
+      this.activeDragCleanup?.();
+      this.activeDragCleanup = cleanup;
+      doc.addEventListener('pointerup', onUp);
+      doc.addEventListener('pointercancel', cleanup);
+    });
+  }
+
+  private computeVisibleWindow(scrollTopPx: number, totalRows: number): { startIdx: number; endIdx: number } {
+    const startIdx = Math.max(0, Math.floor(scrollTopPx / this.rowHeightPx) - this.overscanRows);
+    const visibleCount = Math.ceil(this.viewportHeightPx / this.rowHeightPx) + this.overscanRows * 2;
+    const endIdx = Math.min(totalRows, startIdx + visibleCount);
+    return { startIdx, endIdx };
+  }
+
+  private clampScrollTop(scrollTopPx: number): number {
+    const totalHeight = this.lastVisibleNodes.length * this.rowHeightPx;
+    const maxScroll = Math.max(0, totalHeight - this.viewportHeightPx);
+    return Math.max(0, Math.min(maxScroll, scrollTopPx));
   }
 
   private computeProjectModel(records: readonly DisplayRecord[]): {
@@ -832,7 +1082,7 @@ export class MJGanttController extends BaseDisplayController<
       const workingDur = rawSpan <= 0 ? 0 : Math.max(1, CountWorkingDays(start, end, calendar));
       return {
         ID: id,
-        Name: String(rec[titleField] ?? id),
+        Name: this.GetAllowedFieldText(rec, titleField, id),
         StartDate: start,
         DurationDays: workingDur,
       };
@@ -854,18 +1104,23 @@ export class MJGanttController extends BaseDisplayController<
       const id = ResolveRecordKey(rec, this.keyField, i);
       const start = ParseGanttDate(rec[startField] as Date | string) ?? this.today;
       const end = ParseGanttDate(rec[endField] as Date | string) ?? start;
-      const parentVal = parentField ? rec[parentField] : null;
+      const parentVal = parentField ? this.GetAllowedFieldValue(rec, parentField) : null;
+      const baseStartVal = baseStartField ? this.GetAllowedFieldValue(rec, baseStartField) : null;
+      const baseEndVal = baseEndField ? this.GetAllowedFieldValue(rec, baseEndField) : null;
+      const progressVal = progressField ? this.GetAllowedFieldValue(rec, progressField) : null;
+      const effortVal = effortField ? this.GetAllowedFieldValue(rec, effortField) : null;
+      const assigneeVal = assigneeField ? this.GetAllowedFieldValue(rec, assigneeField) : null;
       return {
         ID: id,
-        Name: String(rec[titleField] ?? id),
+        Name: this.GetAllowedFieldText(rec, titleField, id),
         ParentID: parentVal !== null && parentVal !== undefined && String(parentVal).trim() ? String(parentVal) : null,
         StartDate: start,
         EndDate: end < start ? start : end,
-        BaselineStartDate: baseStartField ? ParseGanttDate(rec[baseStartField] as Date | string) : null,
-        BaselineEndDate: baseEndField ? ParseGanttDate(rec[baseEndField] as Date | string) : null,
-        ProgressPct: progressField && rec[progressField] != null ? Number(rec[progressField]) : 0,
-        EffortHours: effortField && rec[effortField] != null ? Number(rec[effortField]) : 0,
-        Assignee: assigneeField && rec[assigneeField] != null ? String(rec[assigneeField]) : null,
+        BaselineStartDate: ParseGanttDate(baseStartVal as Date | string),
+        BaselineEndDate: ParseGanttDate(baseEndVal as Date | string),
+        ProgressPct: progressVal != null ? Number(progressVal) : 0,
+        EffortHours: effortVal != null ? Number(effortVal) : 0,
+        Assignee: assigneeVal != null && String(assigneeVal).trim() ? String(assigneeVal) : null,
       };
     });
   }

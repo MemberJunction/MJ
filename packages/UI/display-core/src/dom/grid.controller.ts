@@ -16,7 +16,13 @@ import type { GridViewConfigSpec } from '../types/display-config.js';
 import { ColumnLayoutEngine } from '../utils/column-layout.engine.js';
 import { FieldFormatterEngine } from '../utils/field-formatter.engine.js';
 import { IdsEqual } from '../utils/id-compare.util.js';
-import { CreateHtmlElement, MoveRovingFocus, ResolveRecordKey, SetRovingTabIndex } from './dom-a11y.js';
+import {
+  CreateHtmlElement,
+  MoveRovingFocus,
+  ResolveRecordKey,
+  SetRovingTabIndex,
+  ShouldIgnoreItemKeydown,
+} from './dom-a11y.js';
 import {
   BaseDisplayController,
   type BaseDisplayControllerOptions,
@@ -165,7 +171,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
 
     return {
       columnDefs,
-      rowData: this.buildSortedRecords(this.GetFilteredRecords()),
+      rowData: this.buildSortedRecords(this.GetFilteredRecords()).map((rec) => this.StripDeniedFields(rec)),
       rowHeight: baseRowHeight,
       isFullWidthRow: (params) => Boolean(params.rowNode.data?.__mjDetailForKey),
       getRowHeight: (params) => (params.data?.__mjDetailForKey ? detailHeight : baseRowHeight),
@@ -254,10 +260,9 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     };
   }
 
-  public override ApplyState(state: Partial<GridControllerState>): boolean {
+  protected override OnStateApply(state: Partial<GridControllerState>): void {
     if (state.sortField !== undefined) this.sortField = state.sortField;
     if (state.sortDirection !== undefined) this.sortDirection = state.sortDirection;
-    return super.ApplyState(state);
   }
 
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
@@ -307,22 +312,45 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     if (this.rowExpandable) {
       tr.appendChild(CreateHtmlElement(doc, 'th', { role: 'columnheader', scope: 'col', 'aria-label': 'Expand row' }));
     }
+    const headerEls: HTMLElement[] = [];
     for (const field of fields) {
       const isSorted = this.sortField !== null && this.sortField.toLowerCase() === field.Name.toLowerCase();
       const ariaSort = isSorted ? (this.sortDirection === 'asc' ? 'ascending' : 'descending') : 'none';
+      const sortable = field.Capabilities?.Sortable !== false;
       const th = CreateHtmlElement(doc, 'th', {
         role: 'columnheader',
         scope: 'col',
         'aria-sort': ariaSort,
         'data-field': field.Name,
+        ...(sortable ? { 'data-mj-sort-header': field.Name, 'data-mj-roving-group': 'grid-headers' } : {}),
         title: ColumnLayoutEngine.BuildHeaderTooltip(field),
       }, field.DisplayName);
-      this.Listen(th, 'click', () => {
-        const nextDir: SortDirection = !isSorted ? 'asc' : this.sortDirection === 'asc' ? 'desc' : null;
-        this.SetSort(nextDir ? field.Name : null, nextDir);
-      });
+      if (sortable) {
+        const cycleSort = (): void => {
+          const nextDir: SortDirection = !isSorted ? 'asc' : this.sortDirection === 'asc' ? 'desc' : null;
+          this.SetSort(nextDir ? field.Name : null, nextDir);
+        };
+        this.Listen(th, 'click', cycleSort);
+        this.Listen(th, 'keydown', (ev) => {
+          if (!this.keyboardNavigation) return;
+          const ke = ev as KeyboardEvent;
+          const pos = headerEls.indexOf(th);
+          if (ke.key === 'Enter' || ke.key === ' ') {
+            ke.preventDefault();
+            cycleSort();
+          } else if (ke.key === 'ArrowRight') {
+            ke.preventDefault();
+            MoveRovingFocus(headerEls, pos, 1);
+          } else if (ke.key === 'ArrowLeft') {
+            ke.preventDefault();
+            MoveRovingFocus(headerEls, pos, -1);
+          }
+        });
+        headerEls.push(th);
+      }
       tr.appendChild(th);
     }
+    SetRovingTabIndex(headerEls, 0);
     thead.appendChild(tr);
     return thead;
   }
@@ -366,8 +394,14 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     }
 
     for (const field of fields) {
-      const val = rec[field.Name];
-      const td = CreateHtmlElement(doc, 'td', { role: 'gridcell', 'data-field': field.Name });
+      const val = this.GetAllowedFieldValue(rec, field.Name);
+      const editable = Boolean(this.config.enableInlineEdit && field.IsEditable !== false && !this.IsFieldDenied(field.Name));
+      const cellKey = `${rowKey}:${field.Name}`;
+      const td = CreateHtmlElement(doc, 'td', {
+        role: 'gridcell',
+        'data-field': field.Name,
+        ...(editable ? { 'data-editable': 'true', 'data-mj-cell-key': cellKey, tabindex: '-1' } : {}),
+      });
       if (rules.length > 0) {
         const evalResult = GridFormattingEngine.EvaluateCell(field.Name, val, rules, bounds);
         if (evalResult.Matched && evalResult.Style) {
@@ -375,17 +409,85 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
           td.setAttribute('data-mj-tone', evalResult.Tone ?? 'info');
         }
       }
+      const displayVal = FieldFormatterEngine.FormatDisplayValue(val, field);
       if (this.gridSlots.RenderCell) {
-        this.gridSlots.RenderCell(td, val, field, rec);
+        this.gridSlots.RenderCell(td, val, field, this.StripDeniedFields(rec));
       } else {
-        td.textContent = FieldFormatterEngine.FormatDisplayValue(val, field);
+        td.textContent = displayVal;
+      }
+      if (editable) {
+        this.Listen(td, 'dblclick', (e) => {
+          e.stopPropagation();
+          this.openInlineEditor(doc, td, rowKey, field, val, displayVal);
+        });
+        this.Listen(td, 'keydown', (ev) => {
+          if (!this.keyboardNavigation) return;
+          const ke = ev as KeyboardEvent;
+          if (ke.target !== ke.currentTarget) return;
+          if (ke.key === 'F2' || ke.key === 'Enter') {
+            ke.preventDefault();
+            ke.stopPropagation();
+            this.openInlineEditor(doc, td, rowKey, field, val, displayVal);
+          }
+        });
       }
       tr.appendChild(td);
     }
 
     this.Listen(tr, 'click', () => this.selectRowWithBefore(rowKey, rec));
-    this.Listen(tr, 'keydown', (ev) => this.handleRowKeydown(ev as KeyboardEvent, rowKey, rec, rowElements, tr));
+    this.Listen(tr, 'keydown', (ev) => this.handleRowKeydown(ev as KeyboardEvent, rowKey, rec, fields, rowElements, tr));
     return tr;
+  }
+
+  private openInlineEditor(
+    doc: Document,
+    td: HTMLTableCellElement,
+    rowKey: string,
+    field: IDataFieldSchema,
+    currentValue: DisplayFieldValue,
+    fallbackText: string,
+  ): void {
+    if (td.querySelector('[data-mj-inline-editor="true"]')) return;
+    const cellKey = `${rowKey}:${field.Name}`;
+    const input = CreateHtmlElement(doc, 'input', {
+      type: field.DataType === 'number' ? 'number' : 'text',
+      'data-mj-inline-editor': 'true',
+      'aria-label': `Edit ${field.DisplayName}`,
+    });
+    input.value = currentValue === null || currentValue === undefined ? '' : String(currentValue);
+    td.textContent = '';
+    td.appendChild(input);
+    input.focus();
+
+    let closed = false;
+    const restore = (): void => {
+      if (closed) return;
+      closed = true;
+      td.textContent = fallbackText;
+      td.focus();
+    };
+
+    this.Listen(input, 'click', (e) => e.stopPropagation());
+    this.Listen(input, 'keydown', (ev) => {
+      const ke = ev as KeyboardEvent;
+      ke.stopPropagation();
+      if (ke.key === 'Escape') {
+        ke.preventDefault();
+        restore();
+      } else if (ke.key === 'Enter') {
+        ke.preventDefault();
+        closed = true;
+        const parsed: DisplayFieldValue = field.DataType === 'number'
+          ? (input.value.trim() === '' ? null : Number(input.value))
+          : input.value;
+        this.RequestFocusKey(rowKey, 'data-mj-cell-key', cellKey);
+        const applied = this.EditCell(rowKey, field.Name, parsed);
+        if (!applied) {
+          td.textContent = fallbackText;
+          td.focus();
+        }
+      }
+    });
   }
 
   private renderDetailExpansionRow(
@@ -442,12 +544,33 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     ev: KeyboardEvent,
     rowKey: string,
     rec: DisplayRecord,
+    fields: readonly IDataFieldSchema[],
     rowElements: HTMLTableRowElement[],
     currentRow: HTMLTableRowElement,
   ): void {
-    if (!this.keyboardNavigation) return;
+    if (!this.keyboardNavigation || ShouldIgnoreItemKeydown(ev)) return;
     const idx = rowElements.indexOf(currentRow);
     switch (ev.key) {
+      case 'F2':
+        if (this.config.enableInlineEdit) {
+          const firstEditable = fields.find((f) => f.IsEditable !== false && !this.IsFieldDenied(f.Name));
+          const cell = firstEditable
+            ? (currentRow.querySelector(`td[data-field="${firstEditable.Name}"]`) as HTMLTableCellElement | null)
+            : null;
+          if (firstEditable && cell) {
+            ev.preventDefault();
+            const rawVal = this.GetAllowedFieldValue(rec, firstEditable.Name);
+            this.openInlineEditor(
+              currentRow.ownerDocument,
+              cell,
+              rowKey,
+              firstEditable,
+              rawVal,
+              FieldFormatterEngine.FormatDisplayValue(rawVal, firstEditable),
+            );
+          }
+        }
+        return;
       case 'ArrowDown':
         ev.preventDefault();
         MoveRovingFocus(rowElements, idx, 1);

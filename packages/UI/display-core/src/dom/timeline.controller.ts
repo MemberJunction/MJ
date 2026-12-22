@@ -12,7 +12,13 @@ import type { DisplayRecord } from '../types/dataset-schema.js';
 import type { TimelineViewConfigSpec, TimelineZoomLevel } from '../types/display-config.js';
 import { AddDays, BARE_DATE_PATTERN, FormatIsoDateLocal, ToCalendarDate } from '../utils/date-utils.js';
 import { IdsEqual } from '../utils/id-compare.util.js';
-import { CreateHtmlElement, MoveRovingFocus, ResolveRecordKey, SetRovingTabIndex } from './dom-a11y.js';
+import {
+  CreateHtmlElement,
+  MoveRovingFocus,
+  ResolveRecordKey,
+  SetRovingTabIndex,
+  ShouldIgnoreItemKeydown,
+} from './dom-a11y.js';
 import {
   BaseDisplayController,
   type BaseDisplayControllerOptions,
@@ -124,9 +130,12 @@ export class MJTimelineController extends BaseDisplayController<
     };
   }
 
-  public override ApplyState(state: Partial<TimelineControllerState>): boolean {
+  protected override OnConfigChange(): void {
+    this.zoomLevel = this.config.zoomLevel ?? 'month';
+  }
+
+  protected override OnStateApply(state: Partial<TimelineControllerState>): void {
     if (state.zoomLevel) this.zoomLevel = state.zoomLevel;
-    return super.ApplyState(state);
   }
 
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
@@ -177,6 +186,7 @@ export class MJTimelineController extends BaseDisplayController<
         this.Listen(li, 'keydown', (ev) => {
           if (!this.keyboardNavigation) return;
           const ke = ev as KeyboardEvent;
+          if (ShouldIgnoreItemKeydown(ke)) return;
           const pos = itemEls.indexOf(li);
           if (ke.altKey && ke.key === 'ArrowRight') { ke.preventDefault(); this.RescheduleItem(key, 1); }
           else if (ke.altKey && ke.key === 'ArrowLeft') { ke.preventDefault(); this.RescheduleItem(key, -1); }

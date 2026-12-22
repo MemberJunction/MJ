@@ -4,8 +4,12 @@
  * Zero MJ runtime, zero frameworks, zero raw color literals.
  */
 
+import type { DisplayRecord } from '../types/dataset-schema.js';
+import { IdsEqual, NormalizeIdKey } from '../utils/id-compare.util.js';
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const FORMULA_TRIGGER_RE = /^[=+\-@\t\r]/; // OWASP CSV formula-injection leading characters
+const INTERACTIVE_TAGS = new Set(['BUTTON', 'INPUT', 'TEXTAREA', 'SELECT', 'A']);
 
 /** Applies visually-hidden styles while keeping the element accessible to screen readers. */
 export function ApplySrOnlyStyles(el: HTMLElement): void {
@@ -180,4 +184,53 @@ export function ResolveRecordKey(
     }
   }
   return `row-${fallbackIndex}`;
+}
+
+/**
+ * Returns `true` when an item-level `keydown` handler should ignore `ev` because the event
+ * originated from a nested control or an editable/interactive element.
+ */
+export function ShouldIgnoreItemKeydown(ev: KeyboardEvent): boolean {
+  const target = ev.target;
+  const current = ev.currentTarget;
+  if (current && target && target !== current) {
+    return true;
+  }
+  if (target && typeof (target as HTMLElement).tagName === 'string') {
+    const el = target as HTMLElement;
+    if (el.isContentEditable) return true;
+    if (INTERACTIVE_TAGS.has(el.tagName.toUpperCase())) return true;
+  }
+  return false;
+}
+
+/**
+ * Case-insensitive (UUID-safe) cycle guard checking whether reparenting `nodeId`
+ * under `candidateParentId` would introduce a self-loop or ancestor-descendant cycle.
+ */
+export function WouldCreateParentCycle(
+  records: readonly DisplayRecord[],
+  keyField: string,
+  parentField: string,
+  nodeId: string,
+  candidateParentId: string,
+): boolean {
+  if (IdsEqual(nodeId, candidateParentId)) return true;
+  const parentLookup = new Map<string, string | null>();
+  records.forEach((rec, i) => {
+    const id = NormalizeIdKey(ResolveRecordKey(rec, keyField, i));
+    const rawParent = rec[parentField];
+    const parentVal = rawParent != null && String(rawParent).trim() ? NormalizeIdKey(String(rawParent)) : null;
+    parentLookup.set(id, parentVal);
+  });
+
+  const targetNodeKey = NormalizeIdKey(nodeId);
+  let cursor: string | null = NormalizeIdKey(candidateParentId);
+  const visited = new Set<string>();
+  while (cursor && !visited.has(cursor)) {
+    if (cursor === targetNodeKey) return true;
+    visited.add(cursor);
+    cursor = parentLookup.get(cursor) ?? null;
+  }
+  return false;
 }

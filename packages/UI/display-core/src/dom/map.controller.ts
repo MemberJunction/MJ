@@ -110,9 +110,12 @@ export class MJMapController extends BaseDisplayController<
     };
   }
 
-  public override ApplyState(state: Partial<MapControllerState>): boolean {
+  protected override OnConfigChange(): void {
+    this.boundsFilter = this.config.spatialBoundsFilter ?? null;
+  }
+
+  protected override OnStateApply(state: Partial<MapControllerState>): void {
     if (state.spatialBoundsFilter !== undefined) this.boundsFilter = state.spatialBoundsFilter;
-    return super.ApplyState(state);
   }
 
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
@@ -200,7 +203,7 @@ export class MJMapController extends BaseDisplayController<
         return;
       }
       const key = ResolveRecordKey(rec, this.keyField, i);
-      pins.push({ Key: key, Label: String(rec[labelField] ?? key), Lat: lat, Lng: lng, Record: rec });
+      pins.push({ Key: key, Label: this.GetAllowedFieldText(rec, labelField, key), Lat: lat, Lng: lng, Record: rec });
     });
     return pins;
   }

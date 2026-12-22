@@ -150,14 +150,18 @@ export class MJChartController extends BaseDisplayController<
     };
   }
 
-  public override ApplyState(state: Partial<ChartControllerState>): boolean {
+  protected override OnConfigChange(): void {
+    this.chartVariant = this.deriveVariantFromConfig(this.config);
+    this.hiddenSeries = new Set(this.config.hiddenSeries ?? []);
+  }
+
+  protected override OnStateApply(state: Partial<ChartControllerState>): void {
     if (state.chartVariant) {
       this.chartVariant = state.chartVariant;
     }
     if (state.config?.hiddenSeries) {
       this.hiddenSeries = new Set(state.config.hiddenSeries);
     }
-    return super.ApplyState(state);
   }
 
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
@@ -204,8 +208,9 @@ export class MJChartController extends BaseDisplayController<
     svg.appendChild(CreateSvgElement(doc, 'title', undefined, `${this.ariaLabel} (${this.chartVariant})`));
     svg.appendChild(CreateSvgElement(doc, 'desc', undefined, `${projection.TotalRecords} records across ${projection.Categories.length} categories.`));
 
-    const focusMarks: HTMLElement[] = [];
+    const focusMarks: Array<HTMLElement | SVGElement> = [];
     this.drawChartVariant(doc, svg, projection, focusMarks);
+    SetRovingTabIndex(focusMarks, 0);
     wrap.appendChild(svg);
 
     if (projection.AllSeriesNames.length > 0 && this.config.legendPosition !== 'hidden') {
@@ -220,37 +225,78 @@ export class MJChartController extends BaseDisplayController<
     doc: Document,
     svg: SVGSVGElement,
     projection: ChartProjection,
-    focusMarks: HTMLElement[],
+    focusMarks: Array<HTMLElement | SVGElement>,
   ): void {
     switch (this.chartVariant) {
       case 'pie':
       case 'donut':
-        this.drawPieOrDonut(doc, svg, projection, this.chartVariant === 'donut');
+        this.drawPieOrDonut(doc, svg, projection, this.chartVariant === 'donut', focusMarks);
         return;
       case 'scatter':
-        this.drawScatter(doc, svg, projection);
+        this.drawScatter(doc, svg, projection, focusMarks);
         return;
       case 'line':
       case 'area':
-        this.drawLineOrArea(doc, svg, projection, this.chartVariant === 'area');
+        this.drawLineOrArea(doc, svg, projection, this.chartVariant === 'area', false, focusMarks);
         return;
       case 'horizontal-bar':
         this.drawHorizontalBars(doc, svg, projection, focusMarks);
         return;
       case 'stacked-bar':
-        this.drawBars(doc, svg, projection, true);
+        this.drawBars(doc, svg, projection, true, focusMarks);
         return;
       case 'combo':
-        this.drawBars(doc, svg, projection, false);
-        this.drawLineOrArea(doc, svg, projection, false, true);
+        this.drawBars(doc, svg, projection, false, focusMarks);
+        this.drawLineOrArea(doc, svg, projection, false, true, focusMarks);
         return;
       case 'bar':
-        this.drawBars(doc, svg, projection, false);
+        this.drawBars(doc, svg, projection, false, focusMarks);
         return;
     }
   }
 
-  private drawBars(doc: Document, svg: SVGSVGElement, projection: ChartProjection, stacked: boolean): void {
+  private bindInteractiveMark(
+    mark: SVGElement,
+    focusMarks: Array<HTMLElement | SVGElement>,
+    category: string,
+    seriesName: string,
+    value: number | null,
+  ): void {
+    mark.setAttribute('data-mj-roving-group', 'chart-marks');
+    this.Listen(mark, 'click', () => this.SelectPoint(category, seriesName, value));
+    this.Listen(mark, 'keydown', (ev) => {
+      if (!this.keyboardNavigation) return;
+      const ke = ev as KeyboardEvent;
+      const pos = focusMarks.indexOf(mark);
+      if (ke.key === 'Enter' || ke.key === ' ') {
+        ke.preventDefault();
+        this.SelectPoint(category, seriesName, value);
+      } else if (ke.key === 'ArrowRight' || ke.key === 'ArrowDown') {
+        ke.preventDefault();
+        MoveRovingFocus(focusMarks, pos, 1);
+      } else if (ke.key === 'ArrowLeft' || ke.key === 'ArrowUp') {
+        ke.preventDefault();
+        MoveRovingFocus(focusMarks, pos, -1);
+      } else if (ke.key === 'Home') {
+        ke.preventDefault();
+        SetRovingTabIndex(focusMarks, 0);
+        (focusMarks[0] as HTMLElement | undefined)?.focus?.();
+      } else if (ke.key === 'End') {
+        ke.preventDefault();
+        SetRovingTabIndex(focusMarks, focusMarks.length - 1);
+        (focusMarks[focusMarks.length - 1] as HTMLElement | undefined)?.focus?.();
+      }
+    });
+    focusMarks.push(mark);
+  }
+
+  private drawBars(
+    doc: Document,
+    svg: SVGSVGElement,
+    projection: ChartProjection,
+    stacked: boolean,
+    focusMarks: Array<HTMLElement | SVGElement>,
+  ): void {
     const plotW = CHART_VIEWPORT_WIDTH - CHART_PAD_LEFT - CHART_PAD_RIGHT;
     const plotH = CHART_VIEWPORT_HEIGHT - CHART_PAD_TOP - CHART_PAD_BOTTOM;
     const catCount = Math.max(1, projection.Categories.length);
@@ -277,11 +323,10 @@ export class MJChartController extends BaseDisplayController<
           fill: DEFAULT_SERIES_TOKENS[sIdx % DEFAULT_SERIES_TOKENS.length]!,
           'data-category': cat,
           'data-series': series.Name,
-          tabindex: cIdx === 0 && sIdx === 0 ? '0' : '-1',
           role: 'button',
           'aria-label': `${series.Name}, ${cat}: ${val}`,
         });
-        this.Listen(rect, 'click', () => this.SelectPoint(cat, series.Name, val));
+        this.bindInteractiveMark(rect, focusMarks, cat, series.Name, val);
         svg.appendChild(rect);
       });
     });
@@ -291,7 +336,7 @@ export class MJChartController extends BaseDisplayController<
     doc: Document,
     svg: SVGSVGElement,
     projection: ChartProjection,
-    _focusMarks: HTMLElement[],
+    focusMarks: Array<HTMLElement | SVGElement>,
   ): void {
     const plotW = CHART_VIEWPORT_WIDTH - CHART_PAD_LEFT - CHART_PAD_RIGHT;
     const plotH = CHART_VIEWPORT_HEIGHT - CHART_PAD_TOP - CHART_PAD_BOTTOM;
@@ -302,6 +347,7 @@ export class MJChartController extends BaseDisplayController<
       const s = projection.Series[0];
       const val = s?.Data[cIdx] ?? 0;
       const w = (Math.max(0, val) / maxVal) * plotW;
+      const seriesName = s?.Name ?? 'Value';
       const rect = CreateSvgElement(doc, 'rect', {
         x: String(CHART_PAD_LEFT),
         y: String(Number((CHART_PAD_TOP + cIdx * slotH + slotH * 0.2).toFixed(2))),
@@ -309,11 +355,11 @@ export class MJChartController extends BaseDisplayController<
         height: String(Number(Math.max(2, slotH * 0.6).toFixed(2))),
         fill: DEFAULT_SERIES_TOKENS[0]!,
         'data-category': cat,
-        'data-series': s?.Name ?? 'Value',
+        'data-series': seriesName,
         role: 'button',
         'aria-label': `${cat}: ${val}`,
       });
-      this.Listen(rect, 'click', () => this.SelectPoint(cat, s?.Name ?? 'Value', val));
+      this.bindInteractiveMark(rect, focusMarks, cat, seriesName, val);
       svg.appendChild(rect);
     });
   }
@@ -323,7 +369,8 @@ export class MJChartController extends BaseDisplayController<
     svg: SVGSVGElement,
     projection: ChartProjection,
     isArea: boolean,
-    secondaryOnly: boolean = false,
+    secondaryOnly: boolean,
+    focusMarks: Array<HTMLElement | SVGElement>,
   ): void {
     const plotW = CHART_VIEWPORT_WIDTH - CHART_PAD_LEFT - CHART_PAD_RIGHT;
     const plotH = CHART_VIEWPORT_HEIGHT - CHART_PAD_TOP - CHART_PAD_BOTTOM;
@@ -334,40 +381,65 @@ export class MJChartController extends BaseDisplayController<
     const stepX = projection.Categories.length > 1 ? plotW / (projection.Categories.length - 1) : 0;
 
     list.forEach((series, sIdx) => {
-      const pts = projection.Categories.map((_, idx) => {
+      const color = DEFAULT_SERIES_TOKENS[sIdx % DEFAULT_SERIES_TOKENS.length]!;
+      const coords = projection.Categories.map((cat, idx) => {
         const val = series.Data[idx] ?? 0;
         const x = CHART_PAD_LEFT + idx * stepX;
         const y = CHART_VIEWPORT_HEIGHT - CHART_PAD_BOTTOM - (Math.max(0, val) / maxVal) * plotH;
-        return `${Number(x.toFixed(2))},${Number(y.toFixed(2))}`;
+        return { cat, val, x: Number(x.toFixed(2)), y: Number(y.toFixed(2)) };
       });
+      const pts = coords.map((c) => `${c.x},${c.y}`);
       if (isArea && pts.length > 0) {
         const baseY = CHART_VIEWPORT_HEIGHT - CHART_PAD_BOTTOM;
         const firstX = CHART_PAD_LEFT;
         const lastX = CHART_PAD_LEFT + Math.max(0, projection.Categories.length - 1) * stepX;
         svg.appendChild(CreateSvgElement(doc, 'polygon', {
           points: `${firstX},${baseY} ${pts.join(' ')} ${lastX},${baseY}`,
-          fill: DEFAULT_SERIES_TOKENS[sIdx % DEFAULT_SERIES_TOKENS.length]!,
+          fill: color,
           'fill-opacity': '0.2',
         }));
       }
       svg.appendChild(CreateSvgElement(doc, 'polyline', {
         points: pts.join(' '),
         fill: 'none',
-        stroke: DEFAULT_SERIES_TOKENS[sIdx % DEFAULT_SERIES_TOKENS.length]!,
+        stroke: color,
         'stroke-width': '2',
         'data-series': series.Name,
       }));
+      coords.forEach((c) => {
+        const dot = CreateSvgElement(doc, 'circle', {
+          cx: String(c.x),
+          cy: String(c.y),
+          r: '4',
+          fill: color,
+          'data-point-mark': 'true',
+          'data-category': c.cat,
+          'data-series': series.Name,
+          role: 'button',
+          'aria-label': `${series.Name}, ${c.cat}: ${c.val}`,
+        });
+        this.bindInteractiveMark(dot, focusMarks, c.cat, series.Name, c.val);
+        svg.appendChild(dot);
+      });
     });
   }
 
-  private drawPieOrDonut(doc: Document, svg: SVGSVGElement, projection: ChartProjection, isDonut: boolean): void {
+  private drawPieOrDonut(
+    doc: Document,
+    svg: SVGSVGElement,
+    projection: ChartProjection,
+    isDonut: boolean,
+    focusMarks: Array<HTMLElement | SVGElement>,
+  ): void {
     const cx = CHART_VIEWPORT_WIDTH / 2;
     const cy = CHART_VIEWPORT_HEIGHT / 2;
     const values = projection.Categories.map((_, i) => Math.max(0, projection.Series[0]?.Data[i] ?? 0));
     const total = Math.max(1e-9, values.reduce((a, b) => a + b, 0));
+    const seriesName = projection.Series[0]?.Name ?? 'Value';
     let startAngle = -Math.PI / 2;
 
     values.forEach((val, idx) => {
+      const cat = projection.Categories[idx] ?? '';
       const angle = (val / total) * Math.PI * 2;
       const endAngle = startAngle + angle;
       const x1 = cx + PIE_RADIUS * Math.cos(startAngle);
@@ -381,17 +453,23 @@ export class MJChartController extends BaseDisplayController<
       const path = CreateSvgElement(doc, 'path', {
         d,
         fill: DEFAULT_SERIES_TOKENS[idx % DEFAULT_SERIES_TOKENS.length]!,
-        'data-category': projection.Categories[idx] ?? '',
+        'data-category': cat,
+        'data-series': seriesName,
         role: 'button',
-        'aria-label': `${projection.Categories[idx] ?? ''}: ${val}`,
+        'aria-label': `${cat}: ${val}`,
       });
-      this.Listen(path, 'click', () => this.SelectPoint(projection.Categories[idx] ?? '', projection.Series[0]?.Name ?? 'Value', val));
+      this.bindInteractiveMark(path, focusMarks, cat, seriesName, val);
       svg.appendChild(path);
       startAngle = endAngle;
     });
   }
 
-  private drawScatter(doc: Document, svg: SVGSVGElement, projection: ChartProjection): void {
+  private drawScatter(
+    doc: Document,
+    svg: SVGSVGElement,
+    projection: ChartProjection,
+    focusMarks: Array<HTMLElement | SVGElement>,
+  ): void {
     const pts = projection.ScatterPoints ?? [];
     if (pts.length === 0) return;
     const plotW = CHART_VIEWPORT_WIDTH - CHART_PAD_LEFT - CHART_PAD_RIGHT;
@@ -404,14 +482,20 @@ export class MJChartController extends BaseDisplayController<
     const mapY = (y: number) => CHART_VIEWPORT_HEIGHT - CHART_PAD_BOTTOM - ((y - minY) / Math.max(1e-9, maxY - minY)) * plotH;
 
     pts.forEach((p, idx) => {
-      svg.appendChild(CreateSvgElement(doc, 'circle', {
+      const cat = String(p.X);
+      const circle = CreateSvgElement(doc, 'circle', {
         cx: String(Number(mapX(p.X).toFixed(2))),
         cy: String(Number(mapY(p.Y).toFixed(2))),
         r: '5',
         fill: DEFAULT_SERIES_TOKENS[idx % DEFAULT_SERIES_TOKENS.length]!,
         'data-scatter-point': String(idx),
+        'data-category': cat,
+        'data-series': p.Series,
+        role: 'button',
         'aria-label': `${p.Series}: (${p.X}, ${p.Y})`,
-      }));
+      });
+      this.bindInteractiveMark(circle, focusMarks, cat, p.Series, p.Y);
+      svg.appendChild(circle);
     });
     if (projection.Trendline) {
       const t = projection.Trendline;

@@ -167,12 +167,18 @@ export class MJGraphController extends BaseDisplayController<
     };
   }
 
-  public override ApplyState(state: Partial<GraphControllerState>): boolean {
+  protected override OnConfigChange(): void {
+    this.layoutMode = this.config.layoutMode ?? 'force';
+    this.focusNodeId = this.config.focusNodeId ?? null;
+    this.maxHops = this.config.maxHops ?? 2;
+    this.hiddenCategories = new Set(this.config.hiddenCategories ?? []);
+  }
+
+  protected override OnStateApply(state: Partial<GraphControllerState>): void {
     if (state.layoutMode) this.layoutMode = state.layoutMode;
     if (state.focusNodeId !== undefined) this.focusNodeId = state.focusNodeId;
     if (typeof state.maxHops === 'number') this.maxHops = state.maxHops;
     if (state.hiddenCategories) this.hiddenCategories = new Set(state.hiddenCategories);
-    return super.ApplyState(state);
   }
 
   protected override HasExternalData(): boolean {
@@ -180,6 +186,15 @@ export class MJGraphController extends BaseDisplayController<
   }
 
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
+    const sourceField = this.config.sourceField ?? 'SourceID';
+    const targetField = this.config.targetField ?? 'TargetID';
+    if (!this.explicitNodes && (this.IsFieldDenied(sourceField) || this.IsFieldDenied(targetField))) {
+      const restricted = CreateHtmlElement(doc, 'div', { 'data-mj-graph': 'true' });
+      restricted.appendChild(CreateHtmlElement(doc, 'div', { role: 'alert' }, 'Graph relationship fields are restricted.'));
+      content.appendChild(restricted);
+      return;
+    }
+
     const rawGraph = this.extractGraph(records);
     const categories = Array.from(new Set(rawGraph.Nodes.map((n) => n.Category).filter((c): c is string => Boolean(c))));
     const visibleNodes = rawGraph.Nodes.filter((n) => !n.Category || !this.hiddenCategories.has(n.Category));
@@ -288,20 +303,26 @@ export class MJGraphController extends BaseDisplayController<
     const sourceField = this.config.sourceField ?? 'SourceID';
     const targetField = this.config.targetField ?? 'TargetID';
     const labelField = this.config.edgeLabelField ?? 'Label';
+    if (this.IsFieldDenied(sourceField) || this.IsFieldDenied(targetField)) {
+      return { Nodes: [], Edges: [] };
+    }
     const nodeMap = new Map<string, GraphNodeInput>();
     const edges: GraphEdgeInput[] = [];
 
     records.forEach((rec, i) => {
-      const src = rec[sourceField] != null ? String(rec[sourceField]) : '';
-      const tgt = rec[targetField] != null ? String(rec[targetField]) : '';
+      const srcVal = this.GetAllowedFieldValue(rec, sourceField);
+      const tgtVal = this.GetAllowedFieldValue(rec, targetField);
+      const src = srcVal != null ? String(srcVal) : '';
+      const tgt = tgtVal != null ? String(tgtVal) : '';
       if (!src || !tgt) return;
       if (!nodeMap.has(src)) nodeMap.set(src, { ID: src, Label: src });
       if (!nodeMap.has(tgt)) nodeMap.set(tgt, { ID: tgt, Label: tgt });
+      const edgeLabelVal = labelField ? this.GetAllowedFieldValue(rec, labelField) : undefined;
       edges.push({
         ID: ResolveRecordKey(rec, this.keyField, i),
         SourceID: src,
         TargetID: tgt,
-        Label: labelField && rec[labelField] != null ? String(rec[labelField]) : undefined,
+        Label: edgeLabelVal != null ? String(edgeLabelVal) : undefined,
         Directed: this.config.directedEdges !== false,
       });
     });

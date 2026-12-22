@@ -100,9 +100,8 @@ export class MJWordCloudController extends BaseDisplayController<
     };
   }
 
-  public override ApplyState(state: Partial<WordCloudControllerState>): boolean {
+  protected override OnStateApply(state: Partial<WordCloudControllerState>): void {
     if (state.selectedTag !== undefined) this.selectedTag = state.selectedTag;
-    return super.ApplyState(state);
   }
 
   protected override HasExternalData(): boolean {

@@ -10,7 +10,14 @@ import { HierarchyLayoutEngine, type PositionedHierarchyNode } from '../engines/
 import type { DisplayRecord } from '../types/dataset-schema.js';
 import type { HierarchyViewConfigSpec } from '../types/display-config.js';
 import { IdsEqual } from '../utils/id-compare.util.js';
-import { CreateHtmlElement, MoveRovingFocus, ResolveRecordKey, SetRovingTabIndex } from './dom-a11y.js';
+import {
+  CreateHtmlElement,
+  MoveRovingFocus,
+  ResolveRecordKey,
+  SetRovingTabIndex,
+  ShouldIgnoreItemKeydown,
+  WouldCreateParentCycle,
+} from './dom-a11y.js';
 import {
   BaseDisplayController,
   type BaseDisplayControllerOptions,
@@ -106,6 +113,10 @@ export class MJTreeController extends BaseDisplayController<
     const parentField = this.config.parentField ?? 'ParentID';
     const idx = this.records.findIndex((r, i) => IdsEqual(ResolveRecordKey(r, this.keyField, i), nodeId));
     if (idx < 0) return false;
+    if (newParentId !== null && WouldCreateParentCycle(this.records, this.keyField, parentField, nodeId, newParentId)) {
+      this.Announce(`Cannot move ${nodeId} under its own descendant ${newParentId}.`);
+      return false;
+    }
     const rec = this.records[idx]!;
     const rawPrev = rec[parentField];
     const prevParentId = rawPrev != null && String(rawPrev).trim() ? String(rawPrev) : null;
@@ -139,10 +150,13 @@ export class MJTreeController extends BaseDisplayController<
     };
   }
 
-  public override ApplyState(state: Partial<TreeControllerState>): boolean {
+  protected override OnConfigChange(): void {
+    this.collapsedNodeIds = new Set(this.config.collapsedNodeIds ?? []);
+  }
+
+  protected override OnStateApply(state: Partial<TreeControllerState>): void {
     if (state.collapsedNodeIds) this.collapsedNodeIds = new Set(state.collapsedNodeIds);
     if (state.searchQuery !== undefined) this.searchQuery = state.searchQuery;
-    return super.ApplyState(state);
   }
 
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
@@ -151,10 +165,10 @@ export class MJTreeController extends BaseDisplayController<
     const layout = HierarchyLayoutEngine.BuildLayout(
       records.map((rec, i) => {
         const id = ResolveRecordKey(rec, this.keyField, i);
-        const rawP = rec[parentField];
+        const rawP = this.GetAllowedFieldValue(rec, parentField);
         return {
           ID: id,
-          Name: String(rec[nameField] ?? id),
+          Name: this.GetAllowedFieldText(rec, nameField, id),
           ParentID: rawP != null && String(rawP).trim() ? String(rawP) : null,
         };
       }),
@@ -189,6 +203,7 @@ export class MJTreeController extends BaseDisplayController<
       this.Listen(li, 'keydown', (ev) => {
         if (!this.keyboardNavigation) return;
         const ke = ev as KeyboardEvent;
+        if (ShouldIgnoreItemKeydown(ke)) return;
         if (ke.altKey && ke.key === 'ArrowUp' && node.ParentKey) {
           ke.preventDefault();
           const parent = layout.Nodes.find((n) => IdsEqual(n.ID, node.ParentKey));

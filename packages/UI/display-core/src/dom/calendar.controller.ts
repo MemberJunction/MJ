@@ -11,9 +11,14 @@ import {
 } from '../engines/calendar-placement.engine.js';
 import type { DisplayRecord } from '../types/dataset-schema.js';
 import type { CalendarMode, CalendarViewConfigSpec } from '../types/display-config.js';
-import { AddDays, FormatIsoDateLocal, StartOfDay } from '../utils/date-utils.js';
+import { AddDays, CalendarDayDelta, FormatIsoDateLocal, StartOfDay } from '../utils/date-utils.js';
 import { IdsEqual } from '../utils/id-compare.util.js';
-import { CreateHtmlElement, MoveRovingFocus, ResolveRecordKey, SetRovingTabIndex } from './dom-a11y.js';
+import {
+  CreateHtmlElement,
+  MoveRovingFocus,
+  ResolveRecordKey,
+  SetRovingTabIndex,
+} from './dom-a11y.js';
 import {
   BaseDisplayController,
   type BaseDisplayControllerOptions,
@@ -67,6 +72,7 @@ export class MJCalendarController extends BaseDisplayController<
   public readonly Modality = 'Calendar';
   private mode: CalendarMode;
   private anchorDate: Date;
+  private draggingEvent: { Key: string; FirstDay: Date } | null = null;
 
   constructor(options: MJCalendarControllerOptions = {}) {
     super(DEFAULT_CALENDAR_CONFIG, options);
@@ -159,13 +165,16 @@ export class MJCalendarController extends BaseDisplayController<
     };
   }
 
-  public override ApplyState(state: Partial<CalendarControllerState>): boolean {
+  protected override OnConfigChange(): void {
+    this.mode = this.config.mode ?? 'month';
+  }
+
+  protected override OnStateApply(state: Partial<CalendarControllerState>): void {
     if (state.mode) this.mode = state.mode;
     if (state.anchorDate) {
       const parsed = new Date(`${state.anchorDate}T00:00:00`);
       if (!Number.isNaN(parsed.getTime())) this.anchorDate = StartOfDay(parsed);
     }
-    return super.ApplyState(state);
   }
 
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
@@ -182,21 +191,28 @@ export class MJCalendarController extends BaseDisplayController<
     if (this.mode === 'agenda') {
       this.renderAgenda(doc, root, items);
     } else {
-      this.renderMonthGrid(doc, root, items);
+      this.renderPeriodGrid(doc, root, items);
     }
     content.appendChild(root);
   }
 
-  private renderMonthGrid(
+  private renderPeriodGrid(
     doc: Document,
     root: HTMLElement,
     items: ReturnType<typeof CalendarPlacementEngine.BuildItems>,
   ): void {
-    const weeks = CalendarPlacementEngine.GetMonthWeeks(this.anchorDate);
+    const visibleDays = CalendarPlacementEngine.GetVisibleDays(this.mode, this.anchorDate);
+    const weeks = this.mode === 'month'
+      ? CalendarPlacementEngine.GetMonthWeeks(this.anchorDate)
+      : [visibleDays];
+    const headers = this.mode === 'day' && visibleDays[0]
+      ? [CALENDAR_WEEK_DAYS[(visibleDays[0].getDay() + 6) % 7] ?? 'Day']
+      : CALENDAR_WEEK_DAYS;
+
     const table = CreateHtmlElement(doc, 'table', { role: 'grid', 'aria-label': `${this.ariaLabel} (${this.mode})` });
     const thead = doc.createElement('thead');
     const hRow = CreateHtmlElement(doc, 'tr', { role: 'row' });
-    for (const dayName of CALENDAR_WEEK_DAYS) {
+    for (const dayName of headers) {
       hRow.appendChild(CreateHtmlElement(doc, 'th', { role: 'columnheader', scope: 'col' }, dayName));
     }
     thead.appendChild(hRow);
@@ -204,6 +220,7 @@ export class MJCalendarController extends BaseDisplayController<
 
     const tbody = doc.createElement('tbody');
     const eventEls: HTMLElement[] = [];
+    const dayCellEls: HTMLElement[] = [];
 
     for (const week of weeks) {
       const tr = CreateHtmlElement(doc, 'tr', { role: 'row' });
@@ -213,25 +230,40 @@ export class MJCalendarController extends BaseDisplayController<
         this.config.maxEventsPerDayCell ?? 3,
       );
       week.forEach((day, dIdx) => {
+        const dayIso = FormatIsoDateLocal(day);
         const td = CreateHtmlElement(doc, 'td', {
           role: 'gridcell',
-          'aria-label': FormatIsoDateLocal(day),
-          'data-date': FormatIsoDateLocal(day),
+          'aria-label': this.config.enableQuickCreate
+            ? `${dayIso}. Press Enter or double-click to create an event.`
+            : dayIso,
+          'data-date': dayIso,
+          'data-mj-roving-group': 'calendar-days',
         });
         td.appendChild(CreateHtmlElement(doc, 'span', { 'data-mj-day-num': 'true' }, String(day.getDate())));
 
         for (const seg of packed.VisibleSegments.filter((s) => s.StartCol === dIdx)) {
           const evKey = ResolveRecordKey(seg.Item.Record, this.keyField, eventEls.length);
           const titleField = this.config.titleField ?? 'Name';
-          const title = String(seg.Item.Record[titleField] ?? evKey);
+          const title = this.GetAllowedFieldText(seg.Item.Record, titleField, evKey);
           const pill = CreateHtmlElement(doc, 'button', {
             type: 'button',
             'data-event-key': evKey,
             'data-span-cols': String(seg.SpanCols),
             'aria-selected': String(this.IsKeySelected(evKey)),
             'aria-label': `${title} on ${FormatIsoDateLocal(seg.Item.Start)}. Use Alt+Arrow keys to reschedule.`,
+            ...(this.config.allowDragReschedule ? { draggable: 'true' } : {}),
           }, title);
           this.RegisterItemElement(evKey, pill);
+          if (this.config.allowDragReschedule) {
+            this.Listen(pill, 'dragstart', (ev) => {
+              this.draggingEvent = { Key: evKey, FirstDay: seg.Item.FirstDay };
+              const de = ev as DragEvent;
+              de.dataTransfer?.setData('text/plain', evKey);
+            });
+            this.Listen(pill, 'dragend', () => {
+              this.draggingEvent = null;
+            });
+          }
           this.Listen(pill, 'click', (e) => { e.stopPropagation(); this.SelectItems([evKey]); });
           this.Listen(pill, 'keydown', (ev) => this.handleEventKeydown(ev as KeyboardEvent, evKey, eventEls, pill));
           eventEls.push(pill);
@@ -243,12 +275,50 @@ export class MJCalendarController extends BaseDisplayController<
           td.appendChild(CreateHtmlElement(doc, 'span', { 'data-mj-cal-overflow': 'true' }, `+${overflow.length} more`));
         }
 
+        if (this.config.allowDragReschedule) {
+          this.Listen(td, 'dragover', (ev) => { ev.preventDefault(); });
+          this.Listen(td, 'drop', (ev) => {
+            ev.preventDefault();
+            const drag = this.draggingEvent;
+            this.draggingEvent = null;
+            if (!drag) return;
+            const deltaDays = CalendarDayDelta(drag.FirstDay, StartOfDay(day));
+            if (deltaDays !== 0) {
+              this.MoveEvent(drag.Key, deltaDays);
+            }
+          });
+        }
+
         this.Listen(td, 'dblclick', () => this.QuickCreate(day));
+        this.Listen(td, 'keydown', (ev) => {
+          if (!this.keyboardNavigation) return;
+          const ke = ev as KeyboardEvent;
+          if (ke.target !== ke.currentTarget) return;
+          const pos = dayCellEls.indexOf(td);
+          if (ke.key === 'Enter' || ke.key === ' ') {
+            ke.preventDefault();
+            this.QuickCreate(day);
+          } else if (ke.key === 'ArrowRight') {
+            ke.preventDefault();
+            MoveRovingFocus(dayCellEls, pos, 1);
+          } else if (ke.key === 'ArrowLeft') {
+            ke.preventDefault();
+            MoveRovingFocus(dayCellEls, pos, -1);
+          } else if (ke.key === 'ArrowDown' && this.mode !== 'day') {
+            ke.preventDefault();
+            MoveRovingFocus(dayCellEls, pos, 7);
+          } else if (ke.key === 'ArrowUp' && this.mode !== 'day') {
+            ke.preventDefault();
+            MoveRovingFocus(dayCellEls, pos, -7);
+          }
+        });
+        dayCellEls.push(td);
         tr.appendChild(td);
       });
       tbody.appendChild(tr);
     }
 
+    SetRovingTabIndex(dayCellEls, 0);
     SetRovingTabIndex(eventEls, 0);
     table.appendChild(tbody);
     root.appendChild(table);
@@ -273,7 +343,7 @@ export class MJCalendarController extends BaseDisplayController<
           type: 'button',
           role: 'listitem',
           'data-event-key': key,
-        }, String(item.Record[titleField] ?? key));
+        }, this.GetAllowedFieldText(item.Record, titleField, key));
         this.RegisterItemElement(key, btn);
         this.Listen(btn, 'click', () => this.SelectItems([key]));
         this.Listen(btn, 'keydown', (ev) => this.handleEventKeydown(ev as KeyboardEvent, key, eventEls, btn));
@@ -288,6 +358,7 @@ export class MJCalendarController extends BaseDisplayController<
 
   private handleEventKeydown(ev: KeyboardEvent, evKey: string, eventEls: HTMLElement[], pill: HTMLElement): void {
     if (!this.keyboardNavigation) return;
+    if (ev.currentTarget && ev.target && ev.target !== ev.currentTarget) return;
     if (ev.altKey) {
       if (ev.key === 'ArrowRight') { ev.preventDefault(); this.MoveEvent(evKey, 1); return; }
       if (ev.key === 'ArrowLeft') { ev.preventDefault(); this.MoveEvent(evKey, -1); return; }
