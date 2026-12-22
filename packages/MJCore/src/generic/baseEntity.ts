@@ -1278,6 +1278,12 @@ function sameEntityName(a: string, b: string): boolean {
 }
 
 /**
+ * What each field held when the provider write in flight started, or when a load last replaced it. A
+ * field that differs from it when the write returns was edited by the user during the save.
+ */
+type InFlightSaveBaseline = Map<EntityField, { value: unknown; notLoaded: boolean }>;
+
+/**
  * One record as it was before a unit of work: whether it was saved and loaded, its result history,
  * and each field with its value and dirty-tracking state. Captured so a unit of work that rolls back
  * can put the record back.
@@ -1289,6 +1295,7 @@ type RecordSnapshot = {
     finalizeGeneration: number;
     resultHistory: BaseEntityResult[];
     fields: { field: EntityField; state: EntityFieldState }[];
+    inFlightSaveBaseline: InFlightSaveBaseline | null;
 };
 
 /**
@@ -1475,6 +1482,7 @@ export abstract class BaseEntity<T = unknown> {
     private _mutationEpoch: number = 0;
     private _applyingSaveResult: boolean = false;
     private _lifecycleEpoch: number = 0;
+    private _inFlightSaveBaseline: InFlightSaveBaseline | null = null;
 
     /**
      * Lazy `Map<fieldName, EntityField>` cache for O(1) `GetFieldByName()` lookups. Populated
@@ -3466,6 +3474,7 @@ export abstract class BaseEntity<T = unknown> {
             data as Record<string, string | number | boolean | Date | object | null | undefined>,
             false
         );
+        this.rebaselineInFlightSave(this._fields);
     }
 
     /**
@@ -3477,7 +3486,7 @@ export abstract class BaseEntity<T = unknown> {
         fieldData: Record<string, string | number | boolean | Date | object | null | undefined>,
         syncParentChain: boolean = true,
         preserveResultHistory: boolean = false,
-        preSaveFieldSnapshot: Map<EntityField, { value: unknown; notLoaded: boolean }> | null = null
+        preSaveFieldSnapshot: InFlightSaveBaseline | null = null
     ): void {
         this._finalizeGeneration++;
         this._compositeKey = null;
@@ -3563,6 +3572,16 @@ export abstract class BaseEntity<T = unknown> {
         }
 
         this.updateSavedStateFromPrimaryKeys();
+    }
+
+    /**
+     * Records that a load, not the user, put the current value in the given fields, so a save in
+     * flight does not keep them as edits.
+     */
+    private rebaselineInFlightSave(fields: EntityField[]): void {
+        for (const field of fields) {
+            this._inFlightSaveBaseline?.set(field, { value: field.Value, notLoaded: field.NotLoaded });
+        }
     }
 
     private static valuesEqualForConcurrentSave(a: unknown, b: unknown): boolean {
@@ -4492,6 +4511,7 @@ export abstract class BaseEntity<T = unknown> {
                     finalizeGeneration: level._finalizeGeneration,
                     resultHistory: [...level._resultHistory],
                     fields: level.Fields.map(field => ({ field, state: field.GetState() })),
+                    inFlightSaveBaseline: level._inFlightSaveBaseline && new Map(level._inFlightSaveBaseline),
                 });
             }
         }
@@ -4536,6 +4556,9 @@ export abstract class BaseEntity<T = unknown> {
         this._recordLoaded = snapshot.wasLoaded;
         this._resultHistory = snapshot.resultHistory;
         this._compositeKey = null; // cached from the finalized key; rebuilt on the next read
+        if (this._inFlightSaveBaseline) {
+            snapshot.inFlightSaveBaseline?.forEach((held, field) => this._inFlightSaveBaseline?.set(field, held));
+        }
         for (const { field: capturedField, state } of snapshot.fields) {
             const field = this.GetFieldByName(capturedField.Name);
             if (!field) {
@@ -5390,6 +5413,7 @@ export abstract class BaseEntity<T = unknown> {
                 this.setFieldValue(field, object[key]);
                 if (replaceOldValues) {
                     field.ResetOldValue();
+                    this.rebaselineInFlightSave([field]);
                     if (field.IsPrimaryKey && object[key] !== null && object[key] !== undefined) {
                         (suppliedPkNames ??= new Set<string>()).add(field.Name);
                     }
@@ -5407,6 +5431,7 @@ export abstract class BaseEntity<T = unknown> {
                     this.setFieldValue(field, object[key]);
                     if (replaceOldValues) {
                         field.ResetOldValue();
+                        this.rebaselineInFlightSave([field]);
                         if (field.IsPrimaryKey && object[key] !== null && object[key] !== undefined) {
                             (suppliedPkNames ??= new Set<string>()).add(field.Name);
                         }
@@ -6737,7 +6762,8 @@ export abstract class BaseEntity<T = unknown> {
                             },
                             this.ActiveUser?.ID
                         );
-                        const preSaveSnapshot = !this.TransactionGroup ? this.capturePreSaveSnapshot() : undefined;
+                        const preSaveSnapshot = !this.TransactionGroup ? this.captureFieldsBeforeProviderSave() : undefined;
+                        this._inFlightSaveBaseline = preSaveSnapshot?.fields ?? null;
                         let data: Record<string, unknown> | null;
                         try {
                             data = await this.ProviderToUse.Save(this, this.ActiveUser, _options) as Record<string, unknown> | null;
@@ -6748,6 +6774,10 @@ export abstract class BaseEntity<T = unknown> {
                                 error: saveErr instanceof Error ? saveErr.message : String(saveErr),
                             });
                             throw saveErr;
+                        } finally {
+                            if (this._inFlightSaveBaseline === preSaveSnapshot?.fields) {
+                                this._inFlightSaveBaseline = null;
+                            }
                         }
                         const wasNewBeforeFinalize = !this.IsSaved;
                         if (!this.TransactionGroup) {
@@ -7301,14 +7331,13 @@ export abstract class BaseEntity<T = unknown> {
         return remainingChildren.length === 0;
     }
 
-
-    private capturePreSaveSnapshot(): {
+    private captureFieldsBeforeProviderSave(): {
         changedFieldNames: string[];
         allValues: Record<string, unknown>;
-        fields: Map<EntityField, { value: unknown; notLoaded: boolean }>;
+        fields: InFlightSaveBaseline;
         mutationEpoch: number;
     } {
-        const fields = new Map<EntityField, { value: unknown; notLoaded: boolean }>();
+        const fields: InFlightSaveBaseline = new Map();
         for (const f of this.Fields) {
             fields.set(f, { value: f.Value, notLoaded: f.NotLoaded });
         }
@@ -7327,7 +7356,7 @@ export abstract class BaseEntity<T = unknown> {
         preSaveSnapshot?: {
             changedFieldNames: string[];
             allValues: Record<string, unknown>;
-            fields: Map<EntityField, { value: unknown; notLoaded: boolean }>;
+            fields: InFlightSaveBaseline;
             mutationEpoch: number;
         },
     ): boolean {
@@ -7870,6 +7899,12 @@ export abstract class BaseEntity<T = unknown> {
         if (expectedEpoch !== undefined && this._lifecycleEpoch !== expectedEpoch) {
             return false;
         }
+        const beforeLoad = {
+            chain: BaseEntity.captureChains([this]),
+            childEntity: this._childEntity,
+            childEntities: this._childEntities,
+            childDiscoveryDone: this._childEntityDiscoveryDone,
+        };
         this.clearProvenanceContexts();
 
         // Field security: denied values never enter this object, even from a provider that
@@ -7926,12 +7961,11 @@ export abstract class BaseEntity<T = unknown> {
             }
         } catch (err) {
             if (expectedEpoch === undefined || this._lifecycleEpoch === expectedEpoch) {
-                this._recordLoaded = false;
-                this._everSaved = false;
-                this._compositeKey = null;
-                this._childEntity = null;
-                this._childEntities = null;
-                this._childEntityDiscoveryDone = false;
+                this._finalizeGeneration++; // restoreChains skips a record whose generation is unchanged
+                BaseEntity.restoreChains(beforeLoad.chain);
+                this._childEntity = beforeLoad.childEntity;
+                this._childEntities = beforeLoad.childEntities;
+                this._childEntityDiscoveryDone = beforeLoad.childDiscoveryDone;
             }
             throw err;
         }
@@ -8034,11 +8068,12 @@ export abstract class BaseEntity<T = unknown> {
      * 
      * @param data - A simple object that has properties that match the field names of the entity object
      * @param replaceOldValues - If true, the old values of the fields will be set to the values provided 
-     *                           in the data parameter; if false, they will be left alone
+     *                           in the data parameter; if false, they will be left alone, unless the data
+     *                           is a different record's: the old values then belong to the previous record
+     *                           and are always replaced
      * @returns Promise<boolean> - Returns true if the load was successful
      */
-    public async LoadFromData(data: any, _replaceOldValues?: boolean): Promise<boolean> {
-        const replaceOldValues = _replaceOldValues ?? (this._recordLoaded || this._everSaved);
+    public async LoadFromData(data: any, _replaceOldValues: boolean = false): Promise<boolean> {
         this._lifecycleEpoch++;
         this.clearProvenanceContexts();
         this.discardJSONFieldObjects(); // the record's data is being replaced: parsed JSON objects are stale
@@ -8126,18 +8161,25 @@ export abstract class BaseEntity<T = unknown> {
         // ── Slow / correct path ────────────────────────────────────────────────
         // Hits when: subsequent LoadFromData call on an already-loaded instance, IS-A entity
         // (parent or child), or non-plain-object input.
+        const previousKey = this.IsSaved ? this.PrimaryKeys.map(pk => pk.Value) : null;
         this._compositeKey = null;
         for (const f of this.Fields) {
-            if (f.NotLoaded) {
+            // A read-only field accepts one write per load
+            if (f.ReadOnly) {
                 f.ResetForInPlaceHydration();
-            } else if (replaceOldValues || f.ReadOnly) {
-                f.ResetNeverSetFlag();
             }
         }
-        this.SetMany(data, true, replaceOldValues, true); // ignore non-existent fields, replace old values based on param
+        this.SetMany(data, true, _replaceOldValues, true); // ignore non-existent fields, replace old values based on param
         if (isPlainObject) {
             // LoadFromData is a hydration entry point: keys the source omitted are not-loaded.
             this.markFieldsOmittedBySourceAsNotLoaded(data as Record<string, unknown>);
+        }
+        const isAnotherRecord = previousKey !== null && this.PrimaryKeys.some(
+            (pk, i) => !pk.NotLoaded && !BaseEntity.sameKeyValue(pk.Value, previousKey[i])
+        );
+        if (isAnotherRecord) {
+            this.Fields.forEach(f => f.ResetOldValue());
+            this.rebaselineInFlightSave(this.Fields);
         }
         // now, check to see if we have the primary key set, if so, we should consider ourselves
         // loaded from the database and set the _recordLoaded flag to true along with the _everSaved flag
@@ -8173,6 +8215,13 @@ export abstract class BaseEntity<T = unknown> {
         await this.deserializeCompanionsFromData(data);
 
         return true;
+    }
+
+    /** Whether two primary key values name the same record; UUID casing differs between databases. */
+    private static sameKeyValue(a: unknown, b: unknown): boolean {
+        return typeof a === 'string' && typeof b === 'string'
+            ? UUIDsEqual(a, b)
+            : BaseEntity.valuesEqualForConcurrentSave(a, b);
     }
 
     /**

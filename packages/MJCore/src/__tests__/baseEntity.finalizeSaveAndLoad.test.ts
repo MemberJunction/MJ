@@ -21,6 +21,10 @@ const TEST_USER = {
     UserRoles: [{ RoleID: MOCK_ROLE_ID, Role: 'Admin' }],
 } as unknown as UserInfo;
 
+const RECORD_ID = '11111111-1111-1111-1111-111111111111';
+/** The row as it was before the save under test wrote 'v2'. */
+const STALE_ROW = { ID: RECORD_ID, Name: 'v1', Price: 10 };
+
 function deferred<T>() {
     let resolve!: (value: T) => void;
     let reject!: (reason?: unknown) => void;
@@ -278,6 +282,130 @@ describe('BaseEntity finalizeSave concurrent edits, load epoch fencing, and Resu
 
         expect(entity.RecordLoaded).toBe(false);
         expect(entity.IsSaved).toBe(false);
+    });
+
+    it('a failed Refresh() leaves the record as it was, so its pending edit is saved as an UPDATE', async () => {
+        let failDiscovery = false;
+        class FlakyChildInitEntity extends TestEntity {
+            protected override async InitializeChildEntity(): Promise<void> {
+                if (failDiscovery) {
+                    throw new Error('child discovery transient network error');
+                }
+            }
+        }
+
+        const writes: Array<{ saved: boolean; name: unknown }> = [];
+        const provider = {
+            CurrentUser: TEST_USER,
+            Load: async () => ({ ID: RECORD_ID, Name: 'v1', Price: 10 }),
+            Save: async (e: BaseEntity) => {
+                writes.push({ saved: e.IsSaved, name: e.Get('Name') });
+                return e.GetAll();
+            },
+        } as unknown as IEntityDataProvider;
+
+        const entity = new FlakyChildInitEntity(productInfo, provider);
+        expect(await entity.InnerLoad(CompositeKey.FromID(RECORD_ID))).toBe(true);
+        entity.Set('Name', 'v2');
+
+        failDiscovery = true;
+        await expect(entity.Refresh()).rejects.toThrow('child discovery transient network error');
+
+        expect(entity.IsSaved).toBe(true);
+        expect(entity.RecordLoaded).toBe(true);
+        expect(entity.Dirty).toBe(true);
+        expect(await entity.Save()).toBe(true);
+        expect(writes).toEqual([{ saved: true, name: 'v2' }]);
+    });
+
+    it('a failed first load leaves no row values behind on the empty record', async () => {
+        class FailingChildInitEntity extends TestEntity {
+            protected override async InitializeChildEntity(): Promise<void> {
+                throw new Error('child discovery transient network error');
+            }
+        }
+        const provider = {
+            CurrentUser: TEST_USER,
+            Load: async () => ({ ID: RECORD_ID, Name: 'Parent' }),
+        } as unknown as IEntityDataProvider;
+
+        const entity = new FailingChildInitEntity(productInfo, provider);
+        await expect(entity.InnerLoad(CompositeKey.FromID(RECORD_ID))).rejects.toThrow();
+
+        expect(entity.Get('ID')).toBeNull();
+        expect(entity.Get('Name')).toBeNull();
+    });
+
+    describe('values that land while a save is in flight', () => {
+        /** Saves Name 'v2' over 'v1', runs `duringSave` while the write is pending, and saves again. */
+        async function saveWith(duringSave: (entity: TestEntity, finishLoad: () => void) => Promise<void>) {
+            const saveEntered = deferred<void>();
+            const saveGate = deferred<void>();
+            const loadGate = deferred<Record<string, unknown>>();
+            const writes: unknown[] = [];
+            const provider = {
+                CurrentUser: TEST_USER,
+                Load: () => loadGate.promise,
+                Save: async (e: BaseEntity) => {
+                    const row = { ID: RECORD_ID, Name: e.Get('Name'), Price: e.Get('Price') };
+                    writes.push(row.Name);
+                    if (writes.length === 1) {
+                        saveEntered.resolve();
+                        await saveGate.promise;
+                    }
+                    return row;
+                },
+            } as unknown as IEntityDataProvider;
+
+            const entity = new TestEntity(productInfo, provider);
+            await entity.LoadFromData(STALE_ROW, true);
+            entity.Set('Name', 'v2');
+            const firstSave = entity.Save();
+            await saveEntered.promise;
+            await duringSave(entity, () => loadGate.resolve(STALE_ROW));
+            saveGate.resolve();
+            expect(await firstSave).toBe(true);
+
+            const afterSave = { name: entity.Get('Name'), dirty: entity.Dirty };
+            expect(await entity.Save()).toBe(true);
+            return { afterSave, writes };
+        }
+
+        const landings: Array<[string, (entity: TestEntity, finishLoad: () => void) => Promise<void>]> = [
+            ['Refresh()', async (entity, finishLoad) => {
+                const refresh = entity.Refresh();
+                finishLoad();
+                await refresh;
+            }],
+            ['LoadFromData(row, true)', async (entity) => { await entity.LoadFromData(STALE_ROW, true); }],
+            ['SetMany(row, ..., replaceOldValues)', async (entity) => { entity.SetMany(STALE_ROW, true, true); }],
+        ];
+
+        it.each(landings)('%s neither replaces the saved value nor is written by the next save', async (_name, land) => {
+            const { afterSave, writes } = await saveWith(land);
+
+            expect(afterSave).toEqual({ name: 'v2', dirty: false });
+            expect(writes).toEqual(['v2']);
+        });
+
+        it('LoadFromData(values) without replaceOldValues is an edit, so the next save writes it', async () => {
+            const { afterSave, writes } = await saveWith(async (entity) => {
+                await entity.LoadFromData({ ...STALE_ROW, Name: 'v3' });
+            });
+
+            expect(afterSave).toEqual({ name: 'v3', dirty: true });
+            expect(writes).toEqual(['v2', 'v3']);
+        });
+
+        it('Hydrate(row) followed by an edit keeps only the edit', async () => {
+            const { afterSave, writes } = await saveWith(async (entity) => {
+                entity.Hydrate(STALE_ROW);
+                entity.Set('Price', 99);
+            });
+
+            expect(afterSave).toEqual({ name: 'v2', dirty: true });
+            expect(writes).toEqual(['v2', 'v2']);
+        });
     });
 
     it('At MAX_RESULT_HISTORY capacity, provider-recorded failure details are not overwritten by catch-block fallback', async () => {

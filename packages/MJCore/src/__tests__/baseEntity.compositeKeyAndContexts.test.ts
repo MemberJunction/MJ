@@ -117,6 +117,37 @@ describe('BaseEntity PrimaryKey cache, LoadFromData slow path, provenance contex
         expect(entity.Dirty).toBe(false);
     });
 
+    it('LoadFromData with new values for the same record leaves them dirty, so the next save writes them', async () => {
+        const writes: Array<Record<string, unknown>> = [];
+        const provider = {
+            CurrentUser: TEST_USER,
+            Save: async (e: BaseEntity) => {
+                writes.push({ Name: e.Get('Name'), Price: e.Get('Price') });
+                return e.GetAll();
+            },
+        } as unknown as IEntityDataProvider;
+        const id = 'abcdef11-1111-1111-1111-111111111111';
+
+        const loaded = new TestEntity(productInfo, provider);
+        await loaded.LoadFromData({ ID: id, Name: 'v1', Price: 10 });
+        await loaded.LoadFromData({ ID: id.toUpperCase(), Name: 'v2', Price: 10 });
+        expect(loaded.Dirty).toBe(true);
+        expect(loaded.GetFieldByName('Name')!.OldValue).toBe('v1');
+        expect(await loaded.Save()).toBe(true);
+
+        // Price was never loaded, so there is no stored value to compare the new one with
+        const partial = new TestEntity(productInfo, provider);
+        await partial.LoadFromData({ ID: id, Name: 'v1' });
+        await partial.LoadFromData({ ID: id, Name: 'v1', Price: 42 });
+        expect(partial.Dirty).toBe(true);
+        expect(await partial.Save()).toBe(true);
+
+        expect(writes).toEqual([
+            { Name: 'v2', Price: 10 },
+            { Name: 'v1', Price: 42 },
+        ]);
+    });
+
     it('provenance contexts clear across record resets, enforce mutual exclusion, and propagate across IS-A chains', async () => {
         const provider = {
             CurrentUser: TEST_USER,
