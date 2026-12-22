@@ -88,6 +88,19 @@ describe('MCP Run View tool: caller filter and sort are screened like the GraphQ
         expect(state.runViewParams[0].OrderBy).toBe('Body DESC');
     });
 
+    it('refuses a filter or sort on the change history columns of MJ: Record Changes', async () => {
+        state.entity = new EntityInfo({ ID: 'B0000000-0000-4000-8000-000000000006', Name: 'MJ: Record Changes', ClassName: 'MJRecordChanges', SchemaName: '__mj', BaseTable: 'RecordChange', BaseView: 'vwRecordChanges', IncludeInAPI: true });
+
+        const filtered = await runView({ extraFilter: "ChangesJSON LIKE '%a%'" });
+        const sorted = await runView({ orderBy: 'FullRecordJSON' });
+
+        expect(filtered.Success).toBe(false);
+        expect(filtered.ErrorMessage).toMatch(/Invalid ExtraFilter: .* cannot be used in a filter or sort on entity 'MJ: Record Changes'/);
+        expect(sorted.Success).toBe(false);
+        expect(sorted.ErrorMessage).toMatch(/Invalid OrderBy: .* cannot be used in a filter or sort on entity 'MJ: Record Changes'/);
+        expect(state.runViewParams).toHaveLength(0);
+    });
+
     it('runs the view when no filter or sort is given', async () => {
         const out = await runView({});
 
