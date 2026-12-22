@@ -9,6 +9,14 @@
     </div>
   } @else {
     <div class="mj-comms-pc__card">
+      @if (PreviewMode) {
+        <div class="mj-comms-pc__preview-banner" role="note">
+          <strong>Test Send Preview</strong>
+          <span>
+            Actions on this page are simulated. Saving preferences or unsubscribing will not modify any recipient consent or suppression records.
+          </span>
+        </div>
+      }
       <header class="mj-comms-pc__header">
         @if (LogoUrl) {
           <img class="mj-comms-pc__logo" [src]="LogoUrl" [alt]="BrandName" />

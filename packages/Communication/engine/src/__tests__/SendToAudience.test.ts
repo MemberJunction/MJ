@@ -82,6 +82,12 @@ vi.mock('@memberjunction/communication-types', () => ({
   // needs these named exports to satisfy the import statement.
 }));
 
+// Templated sends are covered unmocked in SendToAudience.Template.test.ts; the real renderer pulls
+// in the template engine, which cannot load against this file's cut-down @memberjunction/core.
+vi.mock('../PayloadTemplateRenderer', () => ({
+  ResolveMessageTemplate: vi.fn(),
+}));
+
 vi.mock('../Engine', () => ({
   CommunicationEngine: {
     Instance: {
