@@ -4,8 +4,9 @@
  * `electron-builder` inside the pnpm monorepo:
  *  - Bundles `src/main/electron-main.ts` via esbuild (inlining pure-TS L0 workspace deps
  *    while keeping `electron` and `electron-updater` external)
- *  - Copies `dist/preload/electron-preload.cjs`, compiled Angular `dist/renderer/`, `assets/`,
- *    and fallback HTML/JS shells (`offline.html`, `desktop-preview.html`)
+ *  - Copies `dist/preload/electron-preload.cjs` and `dist/preload/screen-picker-preload.cjs`,
+ *    compiled Angular `dist/renderer/`, `assets/`, and fallback/standalone HTML/JS shells
+ *    (`offline.{html,js}`, `desktop-preview.{html,js}`, `screen-picker.{html,js}`)
  *  - Stages `@memberjunction/ui-primitives-core` CSS tokens + `electron-updater`'s minimal
  *    runtime dependency closure with dereferenced files (zero pnpm symlink breaks, zero
  *    unused Angular build-time packages inside `app.asar`)
@@ -156,15 +157,50 @@ function resolveEsbuildBinary() {
     throw new Error('Could not locate esbuild binary. Run `pnpm install` at the workspace root first.');
 }
 
+/**
+ * Resolves the renderer directory to stage into `.package-stage/dist/renderer`.
+ *
+ * When `MJ_DESKTOP_BUNDLED_EXPLORER_DIR` is set, validates that the directory exists and
+ * contains `index.html` (failing fast if invalid) and returns it so air-gapped or single-binary
+ * white-label builds can embed a full compiled MJ Explorer SPA instead of the lean local shell.
+ */
+export function ResolveRendererSourceDir(root, env = process.env) {
+    const rawOverride = typeof env?.MJ_DESKTOP_BUNDLED_EXPLORER_DIR === 'string'
+        ? env.MJ_DESKTOP_BUNDLED_EXPLORER_DIR.trim()
+        : '';
+    if (rawOverride) {
+        const resolvedOverride = isAbsolute(rawOverride) ? rawOverride : resolve(root, rawOverride);
+        const overrideIndexPath = join(resolvedOverride, 'index.html');
+        if (!existsSync(resolvedOverride) || !existsSync(overrideIndexPath)) {
+            throw new Error(
+                `Invalid MJ_DESKTOP_BUNDLED_EXPLORER_DIR="${rawOverride}": directory must exist and contain index.html (checked ${overrideIndexPath}).`
+            );
+        }
+        return {
+            rendererSourceDir: resolvedOverride,
+            rendererIndexPath: overrideIndexPath,
+            isBundledExplorer: true,
+        };
+    }
+    const defaultDir = join(root, 'dist', 'renderer');
+    return {
+        rendererSourceDir: defaultDir,
+        rendererIndexPath: join(defaultDir, 'index.html'),
+        isBundledExplorer: false,
+    };
+}
+
 export function PrepareDesktopPackageStage(options = {}) {
     const root = options.pkgRoot ?? pkgRoot;
     const outDir = options.stageDir ?? stageDir;
+    const env = options.env ?? process.env;
 
     const preloadPath = join(root, 'dist', 'preload', 'electron-preload.cjs');
-    const rendererIndexPath = join(root, 'dist', 'renderer', 'index.html');
-    if (!existsSync(preloadPath) || !existsSync(rendererIndexPath)) {
+    const screenPickerPreloadPath = join(root, 'dist', 'preload', 'screen-picker-preload.cjs');
+    const { rendererSourceDir, rendererIndexPath, isBundledExplorer } = ResolveRendererSourceDir(root, env);
+    if (!existsSync(preloadPath) || !existsSync(screenPickerPreloadPath) || !existsSync(rendererIndexPath)) {
         throw new Error(
-            `Missing built DesktopApp artifacts (${preloadPath} or ${rendererIndexPath}). Run \`pnpm run build\` first.`
+            `Missing built DesktopApp artifacts (${preloadPath}, ${screenPickerPreloadPath}, or ${rendererIndexPath}). Run \`pnpm run build\` first.`
         );
     }
 
@@ -199,12 +235,18 @@ export function PrepareDesktopPackageStage(options = {}) {
         }
     );
 
-    // 2. Copy preload CJS bundle, compiled Angular renderer, tray assets, and fallback shells
+    // 2. Copy preload CJS bundles, compiled Angular renderer (or optional bundled Explorer SPA), tray assets, and fallback shells
     cpSync(preloadPath, join(outDir, 'dist', 'preload', 'electron-preload.cjs'));
-    cpSync(join(root, 'dist', 'renderer'), join(outDir, 'dist', 'renderer'), {
+    cpSync(screenPickerPreloadPath, join(outDir, 'dist', 'preload', 'screen-picker-preload.cjs'));
+    cpSync(rendererSourceDir, join(outDir, 'dist', 'renderer'), {
         recursive: true,
         dereference: true,
     });
+    if (isBundledExplorer) {
+        console.log(
+            `Bundled Explorer mode active (MJ_DESKTOP_BUNDLED_EXPLORER_DIR): staged ${rendererSourceDir} into ${join(outDir, 'dist', 'renderer')}.`
+        );
+    }
     if (existsSync(join(root, 'assets'))) {
         cpSync(join(root, 'assets'), join(outDir, 'assets'), {
             recursive: true,
@@ -213,7 +255,6 @@ export function PrepareDesktopPackageStage(options = {}) {
     }
 
     // 2b. Overlay stamped brand runtime fallback (`brand-config.json`), OpenApps manifest, and tray icons
-    const env = options.env ?? process.env;
     const loadedBrand = LoadDesktopBrandConfig(env, options.brandConfigPath);
     const safeBrandRuntime = BuildSafeDesktopBrandRuntimeConfig(loadedBrand);
     mkdirSync(join(outDir, 'assets'), { recursive: true });
@@ -255,7 +296,14 @@ export function PrepareDesktopPackageStage(options = {}) {
             }
         }
     }
-    for (const fileName of ['offline.html', 'offline.js', 'desktop-preview.html', 'desktop-preview.js']) {
+    for (const fileName of [
+        'offline.html',
+        'offline.js',
+        'desktop-preview.html',
+        'desktop-preview.js',
+        'screen-picker.html',
+        'screen-picker.js',
+    ]) {
         const srcFile = join(root, 'src', 'renderer', fileName);
         if (existsSync(srcFile)) {
             cpSync(srcFile, join(outDir, 'src', 'renderer', fileName));

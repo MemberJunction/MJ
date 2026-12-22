@@ -30,3 +30,4 @@ export * from './lib/magic-link-session';
 // Native Electron desktop bridge detection and safeStorage auth delegation
 export * from './lib/desktop-bridge.types';
 export * from './lib/desktop-bridge.service';
+export * from './lib/desktop-keychain-auth';

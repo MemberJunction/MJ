@@ -1022,6 +1022,7 @@ back the Communications admin dashboard:
 | `Communications.CreateSendingDomain` | `CommsSendingDomainInput` | `CommsSendingDomainAuthOutput` (`DNSRecordsJSON`) |
 | `Communications.VerifySendingDomain` | `CommsSendingDomainInput` | `CommsSendingDomainAuthOutput` |
 | `Communications.DeleteSendingDomain` | `CommsSendingDomainInput` | `CommsAdminMutationOutput` |
+| `Communications.ReinstateSendingDomain` | `CommsSendingDomainInput` | `CommsSendingDomainAuthOutput` |
 | `Communications.RevokeSuppression` | `CommsRevokeSuppressionInput` | `CommsAdminMutationOutput` (`WarningMessage` when the provider-side suppression could not be cleared) |
 | `Communications.BlockEndpoint` | `CommsBlockEndpointInput` | `CommsBlockEndpointOutput` |
 
@@ -1566,6 +1567,7 @@ Unhandled promise rejections are caught and logged without crashing the server.
 | [@memberjunction/notifications](../Communication/notifications/README.md) | Notification system |
 | [@memberjunction/storage](../MJStorage/readme.md) | File storage |
 | [@memberjunction/communication-ms-graph](../Communication/providers/MSGraph/README.md) | MS Graph communications |
+| [@memberjunction/communication-postmark](../Communication/providers/postmark/README.md) | Postmark communications |
 | [@memberjunction/communication-sendgrid](../Communication/providers/sendgrid/README.md) | SendGrid communications |
 
 ### Third-Party Dependencies

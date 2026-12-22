@@ -16,6 +16,8 @@ import {
     ParsePreloadAllowedOrigins,
     RegisterDesktopPreloadBridge,
     ValidateIpcChannel,
+    ValidateTearOffRelativePath,
+    type DesktopShellMenuAction,
 } from '../preload/desktop-preload-bridge.js';
 import { FakeContextBridgeHost, FakeIpcRendererHost } from './test-fakes.js';
 
@@ -289,5 +291,167 @@ describe('DesktopPreloadBridge & #5257 Opaque-Origin Sandbox Isolation (Security
             currentVersion: '6.3.0-edge.5',
         }));
         await expect(api.Updates.GetSnapshot()).rejects.toThrow(DesktopSecurityError);
+    });
+
+    it('validates tear-off relative paths fail-closed against traversal, schemes, backslashes, and control chars', () => {
+        expect(ValidateTearOffRelativePath('/app/home')).toBe('/app/home');
+        expect(ValidateTearOffRelativePath('  /resource/record/Users/123?mode=edit#details  ')).toBe(
+            '/resource/record/Users/123?mode=edit#details'
+        );
+        expect(ValidateTearOffRelativePath('/')).toBe('/');
+
+        const rejectedPaths = [
+            '',
+            '   ',
+            'app/home',
+            '//evil.example.com/app',
+            '/\\evil.example.com/app',
+            '/app\\sub',
+            '/app/../admin',
+            '/..',
+            '/app/%2e%2e/admin',
+            '/app/%2E/admin',
+            'javascript:alert(1)',
+            '/app?next=javascript:alert(1)',
+            'http://localhost:4201/app',
+            'https://evil.example.com/app',
+            '/app?redirect=https://evil.example.com',
+            '/app?redirect=http://127.0.0.1:4201',
+            'mj://record/Users/1',
+            '/app?url=mj://record/Users/1',
+            'data:text/html,<h1>x</h1>',
+            'ftp://example.com/file',
+            'custom+scheme:foo/bar',
+            '/app/foo\nbar',
+            '/app/foo\rbar',
+            '/app/foo\tbar',
+            '/app/foo\u0000bar',
+            '/app/foo\u007fbar',
+        ];
+        for (const badPath of rejectedPaths) {
+            expect(() => ValidateTearOffRelativePath(badPath), `Expected "${badPath}" to be rejected`).toThrow(
+                DesktopSecurityError
+            );
+        }
+    });
+
+    it('exposes unified Phase 1-4 Shell IPC channels and frozen methods with strict validation', async () => {
+        const contextBridge = new FakeContextBridgeHost();
+        const ipcRenderer = new FakeIpcRendererHost();
+
+        ipcRenderer.SetHandler(DESKTOP_IPC_CHANNELS.ShellHandshake, () => ({
+            Accepted: true,
+            DesktopVersion: '6.3.0-edge.6',
+            Platform: 'darwin',
+            SupportsTearOffUrl: true,
+        }));
+        ipcRenderer.SetHandler(DESKTOP_IPC_CHANNELS.ShellTearOffUrl, () => true);
+        ipcRenderer.SetHandler(DESKTOP_IPC_CHANNELS.ShellSetTitleBarOverlayTheme, () => true);
+        ipcRenderer.SetHandler(DESKTOP_IPC_CHANNELS.ShellSwitchWorkspace, () => true);
+        ipcRenderer.SetHandler(DESKTOP_IPC_CHANNELS.ShellConnectWorkspace, () => ({
+            Success: true,
+            Workspace: { Id: 'ws-1', Name: 'Production', ExplorerUrl: 'https://app.northstar.example' },
+        }));
+        ipcRenderer.SetHandler(DESKTOP_IPC_CHANNELS.ShellManageWorkspaces, () => true);
+        ipcRenderer.SetHandler(DESKTOP_IPC_CHANNELS.ShellListWorkspaces, () => [
+            { Id: 'ws-1', Name: 'Production', ExplorerUrl: 'https://app.northstar.example' },
+            'not-an-object',
+        ]);
+        ipcRenderer.SetHandler(DESKTOP_IPC_CHANNELS.ShellRemoveWorkspace, () => true);
+
+        const api = RegisterDesktopPreloadBridge({
+            ContextBridge: contextBridge,
+            IpcRenderer: ipcRenderer,
+            Platform: 'darwin',
+            FrameContext: { Origin: 'app://mj-shell', IsTopFrame: true, Href: 'app://mj-shell/index.html' },
+        });
+
+        expect(Object.isFrozen(api.Shell)).toBe(true);
+        const expectedChannels = [
+            DESKTOP_IPC_CHANNELS.ShellHandshake,
+            DESKTOP_IPC_CHANNELS.ShellTearOffUrl,
+            DESKTOP_IPC_CHANNELS.ShellSetTitleBarOverlayTheme,
+            DESKTOP_IPC_CHANNELS.ShellSwitchWorkspace,
+            DESKTOP_IPC_CHANNELS.ShellConnectWorkspace,
+            DESKTOP_IPC_CHANNELS.ShellManageWorkspaces,
+            DESKTOP_IPC_CHANNELS.ShellListWorkspaces,
+            DESKTOP_IPC_CHANNELS.ShellRemoveWorkspace,
+            DESKTOP_IPC_CHANNELS.ShellMenuAction,
+        ];
+        for (const ch of expectedChannels) {
+            expect(api.AllowedChannels).toContain(ch);
+            expect(ValidateIpcChannel(ch)).toBe(ch);
+        }
+
+        const handshake = await api.Shell.Handshake({ ExplorerVersion: '6.3.0' });
+        expect(handshake).toMatchObject({ Accepted: true, DesktopVersion: '6.3.0-edge.6' });
+
+        // TearOffUrl rejects unsafe paths before touching IPC
+        const invocationsBefore = ipcRenderer.Invocations.length;
+        await expect(api.Shell.TearOffUrl('//evil.example.com/steal')).rejects.toThrow(DesktopSecurityError);
+        expect(ipcRenderer.Invocations.length).toBe(invocationsBefore);
+
+        expect(await api.Shell.TearOffUrl(' /resource/dashboard/dash-42 ', 'Pipeline')).toBe(true);
+        expect(ipcRenderer.Invocations.at(-1)).toEqual({
+            Channel: DESKTOP_IPC_CHANNELS.ShellTearOffUrl,
+            Payload: { RelativePath: '/resource/dashboard/dash-42', Title: 'Pipeline' },
+        });
+
+        expect(
+            await api.Shell.SetTitleBarOverlayTheme({ Color: '#10141c', SymbolColor: '#ffffff', Height: 60 })
+        ).toBe(true);
+        expect(ipcRenderer.Invocations.at(-1)).toEqual({
+            Channel: DESKTOP_IPC_CHANNELS.ShellSetTitleBarOverlayTheme,
+            Payload: { Color: '#10141c', SymbolColor: '#ffffff', Height: 60 },
+        });
+
+        expect(await api.Shell.SwitchWorkspace(' ws-1 ')).toBe(true);
+        expect(ipcRenderer.Invocations.at(-1)).toEqual({
+            Channel: DESKTOP_IPC_CHANNELS.ShellSwitchWorkspace,
+            Payload: { WorkspaceId: 'ws-1' },
+        });
+
+        expect(await api.Shell.SwitchWorkspace()).toBe(true);
+        expect(ipcRenderer.Invocations.at(-1)).toEqual({
+            Channel: DESKTOP_IPC_CHANNELS.ShellSwitchWorkspace,
+            Payload: {},
+        });
+
+        const connectInvocationsBefore = ipcRenderer.Invocations.length;
+        expect(await api.Shell.ConnectWorkspace('   ')).toMatchObject({ Success: false });
+        expect(ipcRenderer.Invocations.length).toBe(connectInvocationsBefore);
+
+        expect(await api.Shell.ConnectWorkspace(' https://app.northstar.example ')).toMatchObject({
+            Success: true,
+            Workspace: { Id: 'ws-1', Name: 'Production', ExplorerUrl: 'https://app.northstar.example' },
+        });
+        expect(ipcRenderer.Invocations.at(-1)).toEqual({
+            Channel: DESKTOP_IPC_CHANNELS.ShellConnectWorkspace,
+            Payload: { Url: 'https://app.northstar.example' },
+        });
+
+        expect(await api.Shell.ManageWorkspaces()).toBe(true);
+        expect(await api.Shell.ListWorkspaces()).toEqual([
+            { Id: 'ws-1', Name: 'Production', ExplorerUrl: 'https://app.northstar.example' },
+        ]);
+
+        expect(await api.Shell.RemoveWorkspace('   ')).toBe(false);
+        expect(await api.Shell.RemoveWorkspace(' ws-1 ')).toBe(true);
+        expect(ipcRenderer.Invocations.at(-1)).toEqual({
+            Channel: DESKTOP_IPC_CHANNELS.ShellRemoveWorkspace,
+            Payload: { WorkspaceId: 'ws-1' },
+        });
+
+        const receivedActions: DesktopShellMenuAction[] = [];
+        const unsub = api.Shell.OnMenuAction((action) => receivedActions.push(action));
+        ipcRenderer.Emit(DESKTOP_IPC_CHANNELS.ShellMenuAction, 'close-tab');
+        ipcRenderer.Emit(DESKTOP_IPC_CHANNELS.ShellMenuAction, { Action: 'tear-off-active-tab' });
+        ipcRenderer.Emit(DESKTOP_IPC_CHANNELS.ShellMenuAction, 'not-a-real-action');
+        ipcRenderer.Emit(DESKTOP_IPC_CHANNELS.ShellMenuAction, 123);
+        expect(receivedActions).toEqual(['close-tab', 'tear-off-active-tab']);
+
+        unsub();
+        ipcRenderer.Emit(DESKTOP_IPC_CHANNELS.ShellMenuAction, 'omnibar');
+        expect(receivedActions).toEqual(['close-tab', 'tear-off-active-tab']);
     });
 });

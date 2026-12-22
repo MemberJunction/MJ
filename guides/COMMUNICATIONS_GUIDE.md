@@ -13,6 +13,7 @@ The Communication framework provides a compliance-gated send pipeline (`Send`, `
 | [`@memberjunction/communication-engine`](../packages/Communication/engine/README.md) | `CommunicationEngine.Send()` / `EvaluateEligibility()`, the compliance gate, built-in rule drivers, the activity worker |
 | [`@memberjunction/entity-communications-server`](../packages/Communication/entity-comm-server/README.md) | `TemplatedCommunicationService` (templated sends), opt-in compliance routing for `RunEntityCommunication()` |
 | [`@memberjunction/communication-sendgrid`](../packages/Communication/providers/sendgrid/README.md) | Event Webhook parsing, sending-domain authentication, suppression removal |
+| [`@memberjunction/communication-postmark`](../packages/Communication/providers/postmark/README.md) | Outbound sending, Event & Inbound Webhook parsing, sending-domain authentication, suppression removal |
 | [`@memberjunction/server`](../packages/MJServer/README.md) | Public `/comms` routes, work-queue handlers, admin Remote Operations |
 | [`@memberjunction/ng-communications`](../packages/Angular/Generic/communications/README.md) | `<mj-comms-preference-center>` component and custom element |
 | [`@memberjunction/ng-dashboards`](../packages/Angular/Explorer/dashboards/README.md) | "Compliance & Admin" tab of the Communication application |
@@ -597,6 +598,11 @@ Each message is written to a JSON file per mailbox in that folder.
 | `MJ_COMMS_COMPLIANCE_GATE` | `CommunicationEngine.SendSingleMessage` | No | off | Set to `true` to check every direct send against endpoint status and active suppressions (section 10). Unset: direct sends are not checked unless the message sets `CheckComplianceGate`. |
 | `COMMS_ELEMENT_SOURCEMAP` | `@memberjunction/ng-communications` build (`scripts/build-element.mjs`) | No | off | Set to `1` to emit a source map for the element bundle. Build-time only; leave it off for published builds. |
 | `COMMUNICATION_VENDOR_API_KEY__SENDGRID` | `@memberjunction/communication-sendgrid` | When the sender has no credential | none | SendGrid API key. Used for sends and for sending-domain operations when no `MJ: Credentials` row is linked. **Secret.** A sender with a `CredentialID` never falls back to it. |
+| `COMMUNICATION_VENDOR_API_KEY__POSTMARK` | `@memberjunction/communication-postmark` | When the sender has no credential | none | Postmark Server API token (`X-Postmark-Server-Token`). Used for sends, inbound webhook setup, and suppression removal when no `MJ: Credentials` row is linked. **Secret.** |
+| `COMMUNICATION_VENDOR_SERVER_TOKEN__POSTMARK` | `@memberjunction/communication-postmark` | No | none | Alias for `COMMUNICATION_VENDOR_API_KEY__POSTMARK`, read only when that variable is unset. **Secret.** |
+| `COMMUNICATION_VENDOR_ACCOUNT_TOKEN__POSTMARK` | `@memberjunction/communication-postmark` | For Postmark sending-domain operations without a credential | none | Postmark Account API token (`X-Postmark-Account-Token`) for `/domains` create/verify/delete. **Secret.** |
+| `COMMUNICATION_VENDOR_MESSAGE_STREAM__POSTMARK` | `@memberjunction/communication-postmark` | No | `outbound` | Default Postmark Message Stream ID used when the credential does not set `messageStream`. |
+| `COMMUNICATION_VENDOR_WEBHOOK_SECRET__POSTMARK` | `@memberjunction/communication-postmark` | For global Postmark Event Webhooks without a `:credentialId` | none | Shared secret verified via constant-time comparison on Postmark Event Webhooks. **Secret.** |
 | `MJAPI_PUBLIC_URL`, `MJAPI_BASE_PATH` | MJAPI | For any real deployment | derived from host and port | Base of every link placed in a message. See [`packages/MJAPI/CLAUDE.md`](../packages/MJAPI/CLAUDE.md). |
 | `MJ_SERVER_ROLE` | MJAPI | No | `all` | `all` and `worker` instances run the work-queue host and so the `comms.*` handlers; `api` instances do not. |
 

@@ -1,0 +1,111 @@
+{
+  "TestId": "0F5DD4C0-1A0C-44D0-B2B8-FE34F3E4632C",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "1dd4cff1",
+  "RecordedAt": "2026-12-21T09:53:52.813Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "The round floating chat button is visible in the bottom-right corner of the Home page. I will hover over it (element [35]) to reveal its X (Hide chat overlay) button.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "hover",
+        "Target": {
+          "Role": "button",
+          "Name": "Hide chat overlay",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/mj-chat-agents-overlay[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1178,
+            "YMin": 658,
+            "XMax": 1199,
+            "YMax": 678
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "Hovering over the floating chat button revealed the 'Hide chat overlay' (X) button, which is element [35]. I will click it as the only action of this step.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Open chat",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/mj-chat-agents-overlay[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1272,
+            "YMin": 650,
+            "XMax": 1274,
+            "YMax": 662
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The round floating chat button is now replaced by the thin 'Open chat' tab at the right edge (element [35]). I will click 'Open chat' as the only action of this step.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "New conversation",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/mj-chat-agents-overlay[1]/div[1]/div[4]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 1144,
+            "YMin": 129,
+            "XMax": 1171,
+            "YMax": 155
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The chat panel is now open and its Minimize button (element [37]) is visible. I will click Minimize as the only action of this step.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/home/Home",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

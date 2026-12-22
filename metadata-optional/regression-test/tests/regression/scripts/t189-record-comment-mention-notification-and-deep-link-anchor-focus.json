@@ -1,0 +1,322 @@
+{
+  "TestId": "7C4EC354-4838-4139-A563-4D9D135E35A6",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "8b40ff17",
+  "RecordedAt": "2026-12-21T09:49:01.678Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "The MJ: AI Agents grid is loaded. I will click the first agent record row ([69] Infographic Agent) as the only action of this step to open the Record Inspector Drawer.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "row",
+          "Name": "Name\nDescription\nLogo URL\nExecution Order\nExecution Mode\nStatus",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[1]/div[2]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 288,
+            "YMin": 283,
+            "XMax": 2068,
+            "YMax": 331
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents"
+      }
+    },
+    {
+      "Instruction": "The Record Inspector Drawer is open for 'Infographic Agent'. I will click the 'Open full record' button ([97]) as the only action of this step to open the full record form.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents&record=ID|{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: AI Agents&record=ID|{uuid}"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agents/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The full record form for Infographic Agent has loaded and the form toolbar is already visible. I will click the 'More actions' button ([22]) as the only action of this step to open the More actions me",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agents/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More actions",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-ai-agent-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 378,
+            "YMin": 193,
+            "XMax": 466,
+            "YMax": 226
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agents/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The More actions menu is open. I will click 'Notes & suggestions' ([33]) as the only action of this step to open the 'Notes and suggestions' drawer.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agents/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Invocations & Rubrics\n2",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-ai-agent-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/nav[1]/div[3]/div[6]",
+          "Scope": "navigation:Form sections",
+          "BoundingBox": {
+            "XMin": 25,
+            "YMin": 519,
+            "XMax": 215,
+            "YMax": 557
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agents/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The Notes & suggestions drawer is open, displaying the 'Open', 'Resolved', and 'All' status tabs and the unified comment composer. I will click the comment textarea ([59]) as the only action of this s",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agents/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Comment on this record... (@ to mention people or agents)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-ai-agent-form[1]/mj-record-form-container[1]/mj-record-comments[1]/aside[1]/div[3]/mj-comment-composer[1]/div[1]/div[1]/textarea[1]",
+          "Scope": "complementary:Notes and suggestions",
+          "BoundingBox": {
+            "XMin": 908,
+            "YMin": 159,
+            "XMax": 1253,
+            "YMax": 201
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agents/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The comment textarea is focused. I will type '@' as the only action of this step to trigger the Mention suggestions listbox.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agents/ID%7C{uuid}",
+      "Action": {
+        "Method": "type",
+        "Text": "@",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Comment on this record... (@ to mention people or agents)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-ai-agent-form[1]/mj-record-form-container[1]/mj-record-comments[1]/aside[1]/div[3]/mj-comment-composer[1]/div[1]/div[1]/textarea[1]",
+          "Scope": "complementary:Notes and suggestions",
+          "BoundingBox": {
+            "XMin": 908,
+            "YMin": 159,
+            "XMax": 1253,
+            "YMax": 201
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agents/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The Mention suggestions listbox is open displaying both 'AI AGENTS' and 'PEOPLE' sections. I will click the first person option inside the 'People' section ([65] Anonymous) as the only action of this ",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agents/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agents/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The '@Anonymous' mention chip is added and the comment textarea is focused. I will type ' please review this agent description' into the comment textarea.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agents/ID%7C{uuid}",
+      "Action": {
+        "Method": "type",
+        "Text": " please review this agent description"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agents/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The comment text '@Anonymous  please review this agent description' is entered in the textarea. I will now click the 'Comment' button ([61]) to post the comment.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agents/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Posting...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-ai-agent-form[1]/mj-record-form-container[1]/mj-record-comments[1]/aside[1]/div[3]/mj-comment-composer[1]/div[1]/div[3]/div[1]/button[1]",
+          "Scope": "complementary:Notes and suggestions",
+          "BoundingBox": {
+            "XMin": 908,
+            "YMin": 238,
+            "XMax": 1004,
+            "YMax": 263
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agents/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The comment has posted and the thread card is visible with the anchor jump button ('Jump to AI Agents on form', [61]). I will click [61] to verify anchor focus behavior.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agents/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Jump to AI Agents on form",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-ai-agent-form[1]/mj-record-form-container[1]/mj-record-comments[1]/aside[1]/div[4]/section[1]/article[1]/div[1]/button[1]",
+          "Scope": "complementary:Notes and suggestions",
+          "BoundingBox": {
+            "XMin": 910,
+            "YMin": 342,
+            "XMax": 1011,
+            "YMax": 362
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agents/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The anchor jump button was clicked. Now I will click the 'Close notes and suggestions' button ([52]) as the only action of this step to close the drawer.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agents/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/mj-chat-agents-overlay[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 1200,
+            "YMin": 640,
+            "XMax": 1256,
+            "YMax": 696
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agents/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The Notes and suggestions drawer is closed. I will now click the 'Edit this Record' button ([17]) on the record form toolbar as the only action of this step to enter Edit mode.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agents/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Save Changes",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-ai-agent-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 942,
+            "YMin": 187,
+            "XMax": 1091,
+            "YMax": 220
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agents/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The form is now in Edit mode ('Editing: Infographic Agent') and the 'View notes and field suggestions on this record' button ([19]) is visible and accessible in the edit toolbar. Now I will click the ",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agents/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Notifications",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 1080,
+            "YMin": 10,
+            "XMax": 1120,
+            "YMax": 50
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agents/ID%7C{uuid}"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20AI%20Agents/ID%7C{uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

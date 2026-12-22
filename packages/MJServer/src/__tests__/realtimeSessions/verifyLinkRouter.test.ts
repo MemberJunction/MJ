@@ -498,6 +498,273 @@ describe('CreateVerifyLinkRouter', () => {
         }
     });
 
+    it('answers 500 with error page, headers, and a log line when middleware passes an explicit 5xx status error', async () => {
+        const redeem = vi.fn<(_token: string, _ip?: string) => Promise<VerifyLinkRedeemResult>>();
+        const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => undefined);
+        try {
+            const router = CreateVerifyLinkRouter({ RedeemLink: redeem, ActionPath: '/custom/verify' });
+            const faultRouter = express.Router();
+            faultRouter.use((req, _res, next) => {
+                if (req.path === '/trigger-500-status') {
+                    const err = new Error('explicit internal error') as Error & { status?: number };
+                    err.status = 500;
+                    next(err);
+                    return;
+                }
+                if (req.path === '/trigger-503') {
+                    const err = new Error('upstream unavailable') as Error & { status?: number };
+                    err.status = 503;
+                    next(err);
+                    return;
+                }
+                if (req.path === '/trigger-502') {
+                    const err = new Error('bad gateway') as Error & { statusCode?: number };
+                    err.statusCode = 502;
+                    next(err);
+                    return;
+                }
+                next();
+            });
+            const routerStack = (router as unknown as { stack: unknown[] }).stack;
+            const faultLayer = (faultRouter as unknown as { stack: unknown[] }).stack[0];
+            routerStack.unshift(faultLayer);
+
+            const srv = await startRouterServer('/custom/verify', router);
+            servers.push(srv);
+
+            for (const p of ['/trigger-500-status', '/trigger-503', '/trigger-502']) {
+                const res = await fetch(`${srv.BaseUrl}/custom/verify${p}`);
+                expect(res.status).toBe(500);
+                assertSecurityHeaders(res.headers);
+                expect(await res.text()).toBe(BuildVerifyErrorHtml());
+            }
+            expect(logErrorSpy).toHaveBeenCalledTimes(3);
+        } finally {
+            logErrorSpy.mockRestore();
+        }
+    });
+
+    it('falls back to BuildVerifyFailureHtml with headers on 4xx middleware errors when custom BuildFailureHtml throws', async () => {
+        const redeem = vi.fn<(_token: string, _ip?: string) => Promise<VerifyLinkRedeemResult>>();
+        const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => undefined);
+        try {
+            const srv = await startRouterServer(
+                '/custom/verify',
+                CreateVerifyLinkRouter({
+                    RedeemLink: redeem,
+                    ActionPath: '/custom/verify',
+                    Pages: {
+                        BuildFailureHtml: () => {
+                            throw new Error('custom failure builder boom');
+                        },
+                    },
+                }),
+            );
+            servers.push(srv);
+
+            const badCharset = await fetch(`${srv.BaseUrl}/custom/verify`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=klingon' },
+                body: 'token=abc',
+            });
+            expect(badCharset.status).toBe(415);
+            assertSecurityHeaders(badCharset.headers);
+            expect(await badCharset.text()).toBe(BuildVerifyFailureHtml());
+
+            const badPercent = await fetch(`${srv.BaseUrl}/custom/verify/%E0%A4%A`);
+            expect(badPercent.status).toBe(400);
+            assertSecurityHeaders(badPercent.headers);
+            expect(await badPercent.text()).toBe(BuildVerifyFailureHtml());
+
+            const oversized = await fetch(`${srv.BaseUrl}/custom/verify`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: `token=${'x'.repeat(5_000)}`,
+            });
+            expect(oversized.status).toBe(413);
+            assertSecurityHeaders(oversized.headers);
+            expect(await oversized.text()).toBe(BuildVerifyFailureHtml());
+
+            expect(logErrorSpy).toHaveBeenCalledTimes(1);
+            const logged = logErrorSpy.mock.calls.flat().map(String).join('\n');
+            expect(logged.toUpperCase()).not.toContain('KLINGON');
+            expect(logged).not.toContain('%E0%A4%A');
+        } finally {
+            logErrorSpy.mockRestore();
+        }
+    });
+
+    it('logs custom page-builder failures once per router instance across repeated requests', async () => {
+        const redeem = vi.fn(async (token: string): Promise<VerifyLinkRedeemResult> => {
+            if (token === 'ok') return { Success: true };
+            if (token === 'fault') return { Success: false, ErrorCode: 'persist_failed' };
+            return { Success: false, ErrorCode: 'invalid_link' };
+        });
+        const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => undefined);
+        try {
+            // 100 requests hitting a throwing BuildFailureHtml (including 410 refusals and 429 throttled hits) -> 1 log line
+            const srvFailure = await startRouterServer(
+                '/once-fail',
+                CreateVerifyLinkRouter({
+                    RedeemLink: redeem,
+                    ActionPath: '/once-fail',
+                    RateLimitWindowMs: 60_000,
+                    RateLimitMaxRequests: 10,
+                    Pages: {
+                        BuildFailureHtml: () => {
+                            throw new Error('failure builder fault');
+                        },
+                    },
+                }),
+            );
+            servers.push(srvFailure);
+
+            for (let i = 0; i < 100; i++) {
+                const res = await fetch(`${srvFailure.BaseUrl}/once-fail`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: 'token=bad',
+                });
+                expect(res.status).toBe(i < 10 ? 410 : 429);
+                assertSecurityHeaders(res.headers);
+                expect(await res.text()).toBe(BuildVerifyFailureHtml());
+            }
+            expect(logErrorSpy).toHaveBeenCalledTimes(1);
+
+            // Separate router instance throwing from all four builders logs once per distinct builder kind within a window
+            logErrorSpy.mockClear();
+            const srvAllFour = await startRouterServer(
+                '/once-all',
+                CreateVerifyLinkRouter({
+                    RedeemLink: redeem,
+                    ActionPath: '/once-all',
+                    RateLimitWindowMs: 60_000,
+                    RateLimitMaxRequests: 50,
+                    Pages: {
+                        BuildConfirmHtml: () => {
+                            throw new Error('confirm builder fault');
+                        },
+                        BuildSuccessHtml: () => {
+                            throw new Error('success builder fault');
+                        },
+                        BuildFailureHtml: () => {
+                            throw new Error('failure builder fault');
+                        },
+                        BuildErrorHtml: () => {
+                            throw new Error('error builder fault');
+                        },
+                    },
+                }),
+            );
+            servers.push(srvAllFour);
+
+            for (let i = 0; i < 4; i++) {
+                const rFail = await fetch(`${srvAllFour.BaseUrl}/once-all`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: 'token=bad',
+                });
+                expect(rFail.status).toBe(410);
+                expect(await rFail.text()).toBe(BuildVerifyFailureHtml());
+
+                const rErr = await fetch(`${srvAllFour.BaseUrl}/once-all`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: 'token=fault',
+                });
+                expect(rErr.status).toBe(500);
+                expect(await rErr.text()).toBe(BuildVerifyErrorHtml());
+
+                const rOk = await fetch(`${srvAllFour.BaseUrl}/once-all`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: 'token=ok',
+                });
+                expect(rOk.status).toBe(200);
+                expect(await rOk.text()).toBe(BuildVerifySuccessHtml());
+
+                const rGet = await fetch(`${srvAllFour.BaseUrl}/once-all/tok_${i}`);
+                expect(rGet.status).toBe(500);
+                expect(await rGet.text()).toBe(BuildVerifyErrorHtml());
+            }
+            // Exactly 4 log lines: one each for failure, error, success, and confirm builders across 16 failing renders.
+            expect(logErrorSpy).toHaveBeenCalledTimes(4);
+            const allFourLogs = logErrorSpy.mock.calls.map((c) => String(c[0]));
+            expect(allFourLogs.filter((m) => m.includes('failure builder fault'))).toHaveLength(1);
+            expect(allFourLogs.filter((m) => m.includes('error builder fault'))).toHaveLength(1);
+            expect(allFourLogs.filter((m) => m.includes('success builder fault'))).toHaveLength(1);
+            expect(allFourLogs.filter((m) => m.includes('confirm builder fault'))).toHaveLength(1);
+        } finally {
+            logErrorSpy.mockRestore();
+        }
+    });
+
+    it('re-logs custom page-builder failures in the next rate-limit window with the suppressed count so ongoing outages remain visible', async () => {
+        const redeem = vi.fn<(_token: string, _ip?: string) => Promise<VerifyLinkRedeemResult>>();
+        const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => undefined);
+        let nowMs = 1_700_000_000_000;
+        const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+        let confirmCalls = 0;
+        try {
+            const windowMs = 60_000;
+            const srv = await startRouterServer(
+                '/windowed-confirm',
+                CreateVerifyLinkRouter({
+                    RedeemLink: redeem,
+                    ActionPath: '/windowed-confirm',
+                    RateLimitWindowMs: windowMs,
+                    RateLimitMaxRequests: 100,
+                    Pages: {
+                        BuildConfirmHtml: () => {
+                            confirmCalls += 1;
+                            if (confirmCalls === 1) {
+                                throw new Error('unrelated first token error');
+                            }
+                            if (confirmCalls <= 7) {
+                                throw new Error('ongoing confirm template outage');
+                            }
+                            throw new Error('still unavailable in third window');
+                        },
+                    },
+                }),
+            );
+            servers.push(srv);
+
+            // First window: 1 unrelated failure + 5 outage failures at the same mocked clock -> only 1 log line emitted
+            for (let i = 0; i < 6; i++) {
+                const res = await fetch(`${srv.BaseUrl}/windowed-confirm/tok_${i}`);
+                expect(res.status).toBe(500);
+                assertSecurityHeaders(res.headers);
+                expect(await res.text()).toBe(BuildVerifyErrorHtml());
+            }
+            expect(logErrorSpy).toHaveBeenCalledTimes(1);
+            expect(String(logErrorSpy.mock.calls[0][0])).toContain('unrelated first token error');
+
+            // Step past the rate-limit window; the ongoing outage now logs with the 5 suppressed failures
+            nowMs += windowMs;
+            const nextWinRes = await fetch(`${srv.BaseUrl}/windowed-confirm/tok_outage`);
+            expect(nextWinRes.status).toBe(500);
+            assertSecurityHeaders(nextWinRes.headers);
+            expect(await nextWinRes.text()).toBe(BuildVerifyErrorHtml());
+            expect(logErrorSpy).toHaveBeenCalledTimes(2);
+            const secondLog = String(logErrorSpy.mock.calls[1][0]);
+            expect(secondLog).toContain('ongoing confirm template outage');
+            expect(secondLog).toContain('5 additional failures suppressed since last log');
+
+            // Third window with zero suppressed failures between logs omits the suppressed suffix
+            nowMs += windowMs;
+            const thirdWinRes = await fetch(`${srv.BaseUrl}/windowed-confirm/tok_third`);
+            expect(thirdWinRes.status).toBe(500);
+            expect(logErrorSpy).toHaveBeenCalledTimes(3);
+            const thirdLog = String(logErrorSpy.mock.calls[2][0]);
+            expect(thirdLog).toContain('still unavailable in third window');
+            expect(thirdLog).not.toContain('suppressed');
+        } finally {
+            dateNowSpy.mockRestore();
+            logErrorSpy.mockRestore();
+        }
+    });
+
     it('throttles unmatched methods under the mount using the same per-IP limiter', async () => {
         const redeem = vi.fn<(_token: string, _ip?: string) => Promise<VerifyLinkRedeemResult>>();
         const srv = await startRouterServer(

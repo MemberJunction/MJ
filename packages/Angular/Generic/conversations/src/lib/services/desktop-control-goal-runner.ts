@@ -4,14 +4,30 @@
  * Keeps the single-realtime-model architecture intact: any realtime agent can call
  * `ControlDesktop { operation: "run_goal", goal: "..." }` alongside its normal tools.
  * On each step this runner captures ONE fresh screenshot of the shared monitor (never
- * forwarded over WebRTC), runs the metadata-driven `Desktop Control - Vision Planner`
- * `MJ: AI Prompts` record via MJAPI's `RunAIPrompt` (bound in metadata to `Gemini Helium` →
- * `Gemini 3.5 Flash-Lite` → `Gemini 4 Hydrogen` at low effort) for ONE structured JSON action,
- * executes it through the ADR-6-guarded Electron bridge, and repeats until done,
+ * forwarded over WebRTC) alongside an optional OS Accessibility Tree grounding catalog,
+ * runs the metadata-driven `Desktop Control - Vision Planner` `MJ: AI Prompts` record via
+ * MJAPI's `RunAIPrompt` for ONE structured JSON action (or short micro-batch), executes it
+ * through the ADR-6-guarded Electron bridge with post-click frame-stability settling and
+ * automatic 1:1 native zoom-crop fallback on missed small targets, and repeats until done,
  * needs_user, stopped/paused, or step cap — returning one truthful outcome to narrate.
  */
 
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
+import {
+  ComputeLumaDiff,
+  ComputeZoomCropRect,
+  CreateDefaultFrameProcessor,
+  FormatAccessibilityCatalog,
+  INITIAL_CLICK_SETTLE_MS,
+  MapNormalizedToLogical,
+  MapZoomCropToNormalized,
+  WaitForPostClickSettle,
+  type AccessibilityTreeNodeLike,
+  type DesktopGoalFrameProcessor,
+  type PreparedDesktopFrame,
+  type RenderedZoomCrop,
+  type SharedDisplayRect,
+} from './desktop-control-precision-helpers';
 
 /** Seeded `MJ: AI Prompts.Name` for the vision-based desktop computer-use planner. */
 export const DESKTOP_CONTROL_VISION_PLANNER_PROMPT_NAME = 'Desktop Control - Vision Planner';
@@ -19,17 +35,19 @@ export const DESKTOP_CONTROL_VISION_PLANNER_PROMPT_NAME = 'Desktop Control - Vis
 /** Deterministic primary key of `Desktop Control - Vision Planner` in `metadata/prompts/.realtime-prompts.json`. */
 export const DESKTOP_CONTROL_VISION_PLANNER_PROMPT_ID = '0979949B-3043-4E77-B918-61F5586E4588';
 
-const DEFAULT_EFFORT_LEVEL = 'low'; // Fast thinking level for responsive step-by-step computer use
-const DEFAULT_MAX_STEPS = 8; // Bounded autonomous step budget per voice-delegated goal for responsive voice turn-around
-const HARD_MAX_STEPS = 25; // Upper safety cap on steps per single run_goal call
-const MAX_HISTORY_ITEMS = 8; // Keep prompt compact with most recent executed steps
+const DEFAULT_EFFORT_LEVEL = 'minimal'; // Minimal thinking for ~1s responsive step-by-step computer use
+const ESCALATION_MODEL_NAME = 'Gemini Helium'; // Higher spatial precision fallback when default clicks miss a target
+const ESCALATION_EFFORT_LEVEL = 'minimal'; // Minimal thinking keeps Gemini Helium escalation responsive (~3.3s vs ~27s at low)
+const NEAR_CLICK_DISTANCE_UNITS = 25; // Treat repeat clicks within ~25 normalized units (0..1000) as targeting the same control
+const ESCALATION_REGION_BUCKET_UNITS = 50; // Quantize target coordinates into 50-unit buckets for per-target escalation tracking
+const MAX_ESCALATIONS_PER_TARGET = 2; // Cap zoom/model escalations per screen region so a single stuck target cannot loop
+const MAX_ESCALATIONS_PER_GOAL = 6; // Cap total zoom/model escalations across a multi-step goal
+const AX_TREE_MAX_DEPTH = 10; // Deep enough for macOS SwiftUI System Settings radio groups/swatches, bounded by host budget
+const MAX_HISTORY_ITEMS = 12; // Keep prompt compact while preserving recent multi-pane navigation context
 const MAX_CONSECUTIVE_IDENTICAL_ACTIONS = 2; // Stop looping if the planner repeats the exact same target consecutively
 const MAX_TOTAL_IDENTICAL_ACTIONS = 3; // Stop looping if the planner repeats the exact same target across a goal
-const MAX_SCREENSHOT_DIMENSION = 1280; // Logical width/height cap for fast, cheap vision inference
-const DEFAULT_FALLBACK_HEIGHT = 720; // Fallback logical height when Image dimensions cannot be decoded
-const JPEG_QUALITY = 0.72; // Balanced compression for crisp UI text in planner screenshots
-const STEP_SETTLE_DELAY_MS = 450; // Brief settle wait after UI action before re-capturing screen
-const IMAGE_DECODE_TIMEOUT_MS = 1500; // Prevent stalling if a host image decoder never fires onload/onerror
+const MICRO_BATCH_STEP_DELAY_MS = 150; // Brief inter-action delay within deterministic micro-batches
+const MAX_WAIT_ACTION_MS = 2000; // Upper bound on a single explicit planner wait action
 
 const RUN_AI_PROMPT_MUTATION = `
   mutation RunDesktopControlVisionPlanner(
@@ -90,7 +108,19 @@ export interface DesktopGoalBridge {
 
 /** Structured action returned by the vision planner model (matches wire JSON schema). */
 interface DesktopPlannerAction {
-  action: 'click' | 'double_click' | 'move_mouse' | 'drag' | 'type_text' | 'key_press' | 'scroll' | 'wait' | 'done' | 'needs_user';
+  action:
+    | 'click'
+    | 'double_click'
+    | 'zoom_click'
+    | 'zoom'
+    | 'move_mouse'
+    | 'drag'
+    | 'type_text'
+    | 'key_press'
+    | 'scroll'
+    | 'wait'
+    | 'done'
+    | 'needs_user';
   x?: number;
   y?: number;
   endX?: number;
@@ -100,6 +130,7 @@ interface DesktopPlannerAction {
   key?: string;
   modifiers?: string[];
   deltaY?: number;
+  ms?: number;
   summary: string;
 }
 
@@ -121,6 +152,8 @@ export function IsDesktopGoalPromptProvider(candidate: object | null | undefined
 /** Options controlling a single `run_goal` execution. */
 export interface RunDesktopControlGoalOptions {
   readonly Goal: string;
+  /** Optional corrective context from the live realtime observer describing what is visibly on screen or off-target. */
+  readonly VisualGuidance?: string;
   readonly Bridge: DesktopGoalBridge;
   readonly Provider: DesktopGoalPromptProvider;
   /** Optional explicit `MJ: AI Prompts.ID` override; defaults to resolving `Desktop Control - Vision Planner` from metadata. */
@@ -129,6 +162,10 @@ export interface RunDesktopControlGoalOptions {
   readonly EffortLevel?: string;
   readonly MaxSteps?: number;
   readonly Signal?: AbortSignal;
+  /** Optional callback fired after each executed round settles so live voice hosts can push an immediate screen frame. */
+  readonly OnStepExecuted?: () => void;
+  /** Optional image preparation and 1:1 zoom-crop processor override (defaults to DOM canvas). */
+  readonly FrameProcessor?: DesktopGoalFrameProcessor;
   /** Optional egress and retention policy gating visual planner calls (G18). */
   readonly EgressPolicy?: {
     readonly AllowVisualEgress: boolean;
@@ -161,234 +198,804 @@ interface RunAIPromptGqlResponse {
   RunAIPrompt?: RunAIPromptGqlPayload | null;
 }
 
-/** Executes the bounded single-screenshot observe -> plan -> act -> verify loop. */
+interface CapturedRoundObservation {
+  readonly Snapshot: Record<string, unknown>;
+  readonly ActiveWindowRes: Record<string, unknown>;
+  readonly AccessibilityTreeRes: Record<string, unknown> | null;
+  readonly PreparedFrame: PreparedDesktopFrame | null;
+}
+
+interface PendingZoomRequest {
+  readonly CenterX: number;
+  readonly CenterY: number;
+  readonly MissedClick: boolean;
+  readonly ReuseObservation?: CapturedRoundObservation;
+}
+
+interface GoalLoopState {
+  readonly History: string[];
+  readonly ActionCounts: Map<string, number>;
+  readonly EscalationsByRegion: Map<string, number>;
+  TotalEscalations: number;
+  LastActionKey: string | null;
+  LastClickCoords: { x: number; y: number } | null;
+  PendingScrollVerificationHint: string | null;
+  EscalateNextRound: boolean;
+  PendingZoom: PendingZoomRequest | null;
+  CarriedObservation: CapturedRoundObservation | null;
+  ConsecutiveSameAction: number;
+  LastModelName: string | null;
+  LastActiveWindow: Record<string, unknown> | undefined;
+  StepsExecuted: number;
+}
+
+/** Executes the observe -> plan -> act -> verify loop (unbounded by default; guarded by lease TTL, mouse takeover, AbortSignal, and repeat detection). */
 export async function RunDesktopControlGoal(
   options: RunDesktopControlGoalOptions
 ): Promise<DesktopControlGoalResult> {
   if (options.EgressPolicy && !options.EgressPolicy.AllowVisualEgress) {
-    return {
-      Success: false,
-      Status: 'stopped',
-      StepsExecuted: 0,
-      ModelName: null,
-      Summary: 'Visual desktop planning is disabled by egress policy.',
-      Steps: [],
-    };
+    return buildGoalResult(false, 'stopped', 0, null, 'Visual desktop planning is disabled by egress policy.', undefined, []);
   }
   const goal = options.Goal.trim();
   if (!goal) {
-    return { Success: false, Status: 'error', StepsExecuted: 0, ModelName: null, Summary: 'goal is required.', Steps: [] };
+    return buildGoalResult(false, 'error', 0, null, 'goal is required.', undefined, []);
   }
-  const requestedSteps =
-    typeof options.MaxSteps === 'number' && Number.isFinite(options.MaxSteps) ? Math.floor(options.MaxSteps) : DEFAULT_MAX_STEPS;
-  const maxSteps = Math.max(1, Math.min(HARD_MAX_STEPS, requestedSteps));
+  const maxSteps = parseOptionalMaxSteps(options.MaxSteps);
   const effortLevel = options.EffortLevel?.trim() || DEFAULT_EFFORT_LEVEL;
+  const visualGuidance = options.VisualGuidance?.trim() || undefined;
   const promptId = await ResolveDesktopVisionPlannerPromptId(options.PromptId);
   const overrideModelId = resolveOverrideModelId(options.PreferredModels);
+  const frameProcessor = options.FrameProcessor ?? CreateDefaultFrameProcessor();
+  const loopState = createInitialLoopState();
 
-  const history: string[] = [];
-  const actionCounts = new Map<string, number>();
-  let lastActionKey: string | null = null;
-  let consecutiveSameAction = 0;
-  let lastModelName: string | null = null;
-  let lastActiveWindow: Record<string, unknown> | undefined;
+  for (let round = 1; maxSteps === null || loopState.StepsExecuted < maxSteps; round += 1) {
+    const preCheckStop = await checkLeaseAndAbort(options, loopState);
+    if (preCheckStop) {
+      return preCheckStop;
+    }
 
-  for (let step = 1; step <= maxSteps; step += 1) {
+    const activeZoomRequest = loopState.PendingZoom;
+    loopState.PendingZoom = null;
+
+    const obs = await acquireRoundObservation(options, loopState, activeZoomRequest);
     if (options.Signal?.aborted) {
-      return {
-        Success: false,
-        Status: 'stopped',
-        StepsExecuted: step - 1,
-        ModelName: lastModelName,
-        Summary: 'Desktop control goal cancelled.',
-        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
-        Steps: history,
-      };
+      return buildAbortedResult(loopState);
     }
+    if (obs.ActiveWindowRes['ActiveWindow'] && typeof obs.ActiveWindowRes['ActiveWindow'] === 'object') {
+      loopState.LastActiveWindow = obs.ActiveWindowRes['ActiveWindow'] as Record<string, unknown>;
+    }
+    const rawScreenshot = obs.Snapshot['ScreenshotBase64'];
+    if (obs.Snapshot['Allowed'] !== true || obs.Snapshot['Executed'] !== true || typeof rawScreenshot !== 'string') {
+      return buildGoalResult(
+        false,
+        'stopped',
+        loopState.StepsExecuted,
+        loopState.LastModelName,
+        typeof obs.Snapshot['Reason'] === 'string' ? obs.Snapshot['Reason'] : 'Failed to capture screen snapshot.',
+        loopState.LastActiveWindow,
+        loopState.History
+      );
+    }
+
     const state = await options.Bridge.GetState();
-    const activeLease = state['ActiveLease'] as Record<string, unknown> | null | undefined;
-    const leaseStatus = typeof activeLease?.['Status'] === 'string' ? activeLease['Status'] : null;
-    if (leaseStatus !== 'active') {
-      const reason =
-        leaseStatus === 'paused'
-          ? 'Desktop control was paused (for example, by mouse movement). Ask the user to resume before continuing.'
-          : 'Desktop control lease is no longer active. Request consent before continuing.';
-      return {
-        Success: false,
-        Status: 'stopped',
-        StepsExecuted: step - 1,
-        ModelName: lastModelName,
-        Summary: reason,
-        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
-        Steps: history,
-      };
+    if (options.Signal?.aborted) {
+      return buildAbortedResult(loopState);
+    }
+    const prepared = obs.PreparedFrame ?? (await frameProcessor.PrepareFrame(rawScreenshot));
+    if (options.Signal?.aborted) {
+      return buildAbortedResult(loopState);
+    }
+    const displayRect = resolveSharedDisplayRect(obs.Snapshot['SharedDisplayBounds'] ?? state['SharedDisplayBounds'], prepared);
+    const renderedZoom = await renderPendingZoomCrop(activeZoomRequest, rawScreenshot, prepared, displayRect, frameProcessor);
+    if (options.Signal?.aborted) {
+      return buildAbortedResult(loopState);
     }
 
-    const snap = await options.Bridge.ExecuteAction({ Kind: 'snapshot' });
-    if (snap['Allowed'] !== true || snap['Executed'] !== true || typeof snap['ScreenshotBase64'] !== 'string') {
-      return {
-        Success: false,
-        Status: 'stopped',
-        StepsExecuted: step - 1,
-        ModelName: lastModelName,
-        Summary: typeof snap['Reason'] === 'string' ? snap['Reason'] : 'Failed to capture screen snapshot.',
-        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
-        Steps: history,
-      };
-    }
+    const axCatalog = renderedZoom
+      ? ''
+      : buildAccessibilityCatalogFromResponse(obs.AccessibilityTreeRes, displayRect);
+    const roundOverrideModelId = loopState.EscalateNextRound
+      ? resolveOverrideModelId([ESCALATION_MODEL_NAME])
+      : overrideModelId;
+    const roundEffortLevel = loopState.EscalateNextRound ? ESCALATION_EFFORT_LEVEL : effortLevel;
+    loopState.EscalateNextRound = false;
 
-    const activeWinRes = await options.Bridge.ExecuteAction({ Kind: 'getActiveWindowInfo' });
-    if (activeWinRes['ActiveWindow'] && typeof activeWinRes['ActiveWindow'] === 'object') {
-      lastActiveWindow = activeWinRes['ActiveWindow'] as Record<string, unknown>;
-    }
-
-    const bounds = (snap['SharedDisplayBounds'] ?? state['SharedDisplayBounds']) as
-      | { Width?: number; Height?: number }
-      | null
-      | undefined;
-    const resized = await preparePlannerScreenshot(snap['ScreenshotBase64']);
-    const logicalWidth = typeof bounds?.Width === 'number' && bounds.Width > 0 ? bounds.Width : resized.Width;
-    const logicalHeight = typeof bounds?.Height === 'number' && bounds.Height > 0 ? bounds.Height : resized.Height;
-
-    const planned = await requestNextAction({
+    const planned = await requestNextActions({
       provider: options.Provider,
       promptId,
-      overrideModelId,
-      effortLevel,
+      overrideModelId: roundOverrideModelId,
+      effortLevel: roundEffortLevel,
       goal,
-      step,
+      visualGuidance,
+      round,
+      stepsExecuted: loopState.StepsExecuted,
       maxSteps,
-      logicalWidth,
-      logicalHeight,
-      activeWindow: lastActiveWindow,
-      history: history.slice(-MAX_HISTORY_ITEMS),
-      imageBase64: resized.Base64,
-      mimeType: resized.MimeType,
+      logicalWidth: displayRect.Width,
+      logicalHeight: displayRect.Height,
+      activeWindow: loopState.LastActiveWindow,
+      accessibilityCatalog: axCatalog,
+      history: loopState.History.slice(-MAX_HISTORY_ITEMS),
+      imageBase64: renderedZoom ? renderedZoom.Base64 : prepared.Base64,
+      mimeType: renderedZoom ? renderedZoom.MimeType : prepared.MimeType,
+      zoomContext: renderedZoom
+        ? { MissedClick: activeZoomRequest?.MissedClick === true, Crop: renderedZoom.Crop }
+        : undefined,
     });
     if (options.Signal?.aborted) {
-      return {
-        Success: false,
-        Status: 'stopped',
-        StepsExecuted: step - 1,
-        ModelName: planned.ModelName ?? lastModelName,
-        Summary: 'Desktop control goal cancelled.',
-        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
-        Steps: history,
-      };
+      return buildAbortedResult(loopState);
     }
     if (planned.ModelName) {
-      lastModelName = planned.ModelName;
+      loopState.LastModelName = planned.ModelName;
     }
-    if (!planned.Action) {
-      return {
-        Success: false,
-        Status: 'error',
-        StepsExecuted: step - 1,
-        ModelName: lastModelName,
-        Summary: planned.Error ?? 'Planner did not return a valid action.',
-        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
-        Steps: history,
-      };
-    }
-
-    const action = planned.Action;
-    if (action.action === 'done') {
-      history.push(`Step ${step}: done`);
-      return {
-        Success: true,
-        Status: 'done',
-        StepsExecuted: step - 1,
-        ModelName: lastModelName,
-        Summary: 'Desktop control goal completed.',
-        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
-        Steps: history,
-      };
-    }
-    if (action.action === 'needs_user') {
-      history.push(`Step ${step}: needs_user`);
-      return {
-        Success: false,
-        Status: 'needs_user',
-        StepsExecuted: step - 1,
-        ModelName: lastModelName,
-        Summary: 'User confirmation or manual intervention is required to continue.',
-        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
-        Steps: history,
-      };
+    if (!planned.Actions || planned.Actions.length === 0) {
+      return buildGoalResult(
+        false,
+        'error',
+        loopState.StepsExecuted,
+        loopState.LastModelName,
+        planned.Error ?? 'Planner did not return a valid action.',
+        loopState.LastActiveWindow,
+        loopState.History
+      );
     }
 
-    if (action.action === 'wait') {
-      history.push(`Step ${step}: wait`);
-      await delay(STEP_SETTLE_DELAY_MS);
+    const stepsBeforeRound = loopState.StepsExecuted;
+    const batchOutcome = await executePlannedActionBatch({
+      options,
+      loopState,
+      round,
+      maxSteps,
+      actions: planned.Actions,
+      displayRect,
+      renderedZoom,
+      currentObs: { ...obs, PreparedFrame: prepared },
+    });
+    if (batchOutcome.TerminalResult) {
+      if (loopState.StepsExecuted > stepsBeforeRound) {
+        options.OnStepExecuted?.();
+      }
+      return batchOutcome.TerminalResult;
+    }
+    if (batchOutcome.SkipPostRoundSettle) {
       continue;
+    }
+
+    if (maxSteps === null || loopState.StepsExecuted < maxSteps) {
+      const settleStop = await runPostRoundSettleAndMissCheck({
+        options,
+        loopState,
+        frameProcessor,
+        previousBounds: displayRect,
+        previousFrame: prepared,
+        executedWait: batchOutcome.ExecutedWait,
+        executedClickCoords: batchOutcome.ExecutedClickCoords,
+        executedScrollCoords: batchOutcome.ExecutedScrollCoords,
+        wasZoomRound: renderedZoom !== null,
+      });
+      if (settleStop) {
+        return settleStop;
+      }
+    }
+    if (loopState.StepsExecuted > stepsBeforeRound) {
+      options.OnStepExecuted?.();
+    }
+  }
+
+  return buildGoalResult(
+    false,
+    'max_steps',
+    maxSteps ?? loopState.StepsExecuted,
+    loopState.LastModelName,
+    `Reached step limit (${maxSteps ?? loopState.StepsExecuted}) before confirming completion. You can invoke run_goal again to continue from the current screen.`,
+    loopState.LastActiveWindow,
+    loopState.History
+  );
+}
+
+// ─── Round Observation, Batch Execution & Post-Click Verification ────────────
+
+function createInitialLoopState(): GoalLoopState {
+  return {
+    History: [],
+    ActionCounts: new Map<string, number>(),
+    EscalationsByRegion: new Map<string, number>(),
+    TotalEscalations: 0,
+    LastActionKey: null,
+    LastClickCoords: null,
+    PendingScrollVerificationHint: null,
+    EscalateNextRound: false,
+    PendingZoom: null,
+    CarriedObservation: null,
+    ConsecutiveSameAction: 0,
+    LastModelName: null,
+    LastActiveWindow: undefined,
+    StepsExecuted: 0,
+  };
+}
+
+function parseOptionalMaxSteps(raw: number | undefined): number | null {
+  return typeof raw === 'number' && Number.isFinite(raw) && Math.floor(raw) > 0 ? Math.floor(raw) : null;
+}
+
+async function acquireRoundObservation(
+  options: RunDesktopControlGoalOptions,
+  loopState: GoalLoopState,
+  activeZoom: PendingZoomRequest | null
+): Promise<CapturedRoundObservation> {
+  if (activeZoom?.ReuseObservation) {
+    return activeZoom.ReuseObservation;
+  }
+  const carried = loopState.CarriedObservation;
+  loopState.CarriedObservation = null;
+  if (carried) {
+    const axTreeRes = await fetchAccessibilityTreeOptional(options.Bridge);
+    return {
+      Snapshot: carried.Snapshot,
+      ActiveWindowRes: carried.ActiveWindowRes,
+      AccessibilityTreeRes: axTreeRes,
+      PreparedFrame: carried.PreparedFrame,
+    };
+  }
+  const [snap, activeWinRes, axTreeRes] = await Promise.all([
+    options.Bridge.ExecuteAction({ Kind: 'snapshot' }),
+    options.Bridge.ExecuteAction({ Kind: 'getActiveWindowInfo' }),
+    fetchAccessibilityTreeOptional(options.Bridge),
+  ]);
+  return {
+    Snapshot: snap,
+    ActiveWindowRes: activeWinRes,
+    AccessibilityTreeRes: axTreeRes,
+    PreparedFrame: null,
+  };
+}
+
+async function fetchAccessibilityTreeOptional(bridge: DesktopGoalBridge): Promise<Record<string, unknown> | null> {
+  try {
+    const res = await bridge.ExecuteAction({ Kind: 'getAccessibilityTree', MaxDepth: AX_TREE_MAX_DEPTH });
+    return res && typeof res === 'object' ? res : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveSharedDisplayRect(rawBounds: unknown, prepared: PreparedDesktopFrame): SharedDisplayRect {
+  const rec = rawBounds && typeof rawBounds === 'object' ? (rawBounds as Record<string, unknown>) : null;
+  const width = typeof rec?.['Width'] === 'number' && rec['Width'] > 0 ? rec['Width'] : prepared.Width;
+  const height = typeof rec?.['Height'] === 'number' && rec['Height'] > 0 ? rec['Height'] : prepared.Height;
+  const x = typeof rec?.['X'] === 'number' && Number.isFinite(rec['X']) ? rec['X'] : 0;
+  const y = typeof rec?.['Y'] === 'number' && Number.isFinite(rec['Y']) ? rec['Y'] : 0;
+  return { X: x, Y: y, Width: width, Height: height };
+}
+
+async function renderPendingZoomCrop(
+  pendingZoom: PendingZoomRequest | null,
+  rawScreenshot: string,
+  prepared: PreparedDesktopFrame,
+  displayRect: SharedDisplayRect,
+  frameProcessor: DesktopGoalFrameProcessor
+): Promise<RenderedZoomCrop | null> {
+  if (!pendingZoom) {
+    return null;
+  }
+  const cropRect = ComputeZoomCropRect({
+    CenterNormX: pendingZoom.CenterX,
+    CenterNormY: pendingZoom.CenterY,
+    LogicalWidth: displayRect.Width,
+    LogicalHeight: displayRect.Height,
+    RawImageWidth: prepared.NaturalWidth,
+    RawImageHeight: prepared.NaturalHeight,
+  });
+  return frameProcessor.RenderZoomCrop(
+    rawScreenshot,
+    cropRect,
+    pendingZoom.MissedClick ? { X: pendingZoom.CenterX, Y: pendingZoom.CenterY } : undefined
+  );
+}
+
+function buildAccessibilityCatalogFromResponse(
+  axTreeRes: Record<string, unknown> | null,
+  displayRect: SharedDisplayRect
+): string {
+  if (!axTreeRes || axTreeRes['Allowed'] !== true || axTreeRes['Executed'] !== true) {
+    return '';
+  }
+  const tree = axTreeRes['AccessibilityTree'];
+  if (!tree || typeof tree !== 'object') {
+    return '';
+  }
+  return FormatAccessibilityCatalog(tree as AccessibilityTreeNodeLike, displayRect);
+}
+
+interface BatchExecutionOutcome {
+  readonly TerminalResult?: DesktopControlGoalResult;
+  readonly ExecutedWait: boolean;
+  readonly ExecutedClickCoords: { readonly x: number; readonly y: number } | null;
+  readonly ExecutedScrollCoords: { readonly x: number; readonly y: number } | null;
+  readonly SkipPostRoundSettle: boolean;
+}
+
+async function executePlannedActionBatch(params: {
+  readonly options: RunDesktopControlGoalOptions;
+  readonly loopState: GoalLoopState;
+  readonly round: number;
+  readonly maxSteps: number | null;
+  readonly actions: readonly DesktopPlannerAction[];
+  readonly displayRect: SharedDisplayRect;
+  readonly renderedZoom: RenderedZoomCrop | null;
+  readonly currentObs: CapturedRoundObservation;
+}): Promise<BatchExecutionOutcome> {
+  const { options, loopState, round, maxSteps, actions, displayRect, renderedZoom, currentObs } = params;
+  let executedWait = false;
+  let executedClickCoords: { readonly x: number; readonly y: number } | null = null;
+  let executedScrollCoords: { readonly x: number; readonly y: number } | null = null;
+
+  for (let i = 0; i < actions.length; i += 1) {
+    if (options.Signal?.aborted) {
+      return { TerminalResult: buildAbortedResult(loopState), ExecutedWait: false, ExecutedClickCoords: null, ExecutedScrollCoords: null, SkipPostRoundSettle: false };
+    }
+    if (maxSteps !== null && loopState.StepsExecuted >= maxSteps) {
+      break;
+    }
+    if (i > 0) {
+      const midBatchStop = await checkLeaseAndAbort(options, loopState);
+      if (midBatchStop) {
+        return { TerminalResult: midBatchStop, ExecutedWait: false, ExecutedClickCoords: null, ExecutedScrollCoords: null, SkipPostRoundSettle: false };
+      }
+    }
+
+    const action = remapActionFromZoomCrop(actions[i], renderedZoom);
+    const controlOutcome = await handleNonMutatingControlAction(action, options, loopState, renderedZoom !== null, currentObs);
+    if (controlOutcome) {
+      if (controlOutcome.ContinueLoop) {
+        executedWait = controlOutcome.ExecutedWait;
+        continue;
+      }
+      return controlOutcome.Outcome;
     }
 
     const blockedReason = getBlockedWindowHideShortcutReason(action);
     if (blockedReason) {
-      console.warn(`[ControlDesktop:run_goal] step ${step}/${maxSteps} blocked: ${blockedReason}`);
-      history.push(`Step ${step}: blocked (${formatActionSpec(action, null)}) — ${blockedReason}`);
-      continue;
+      console.warn(`[ControlDesktop:run_goal] round ${round} blocked: ${blockedReason}`);
+      loopState.History.push(`Step ${loopState.StepsExecuted + 1}: blocked (${formatActionSpec(action, null)}) — ${blockedReason}`);
+      break;
     }
 
-    const payload = buildBridgePayload(action, logicalWidth, logicalHeight);
+    const payload = buildBridgePayload(action, displayRect, loopState.LastActiveWindow);
     if (!payload) {
-      history.push(`Step ${step}: skipped invalid ${action.action}`);
-      continue;
+      loopState.History.push(`Step ${loopState.StepsExecuted + 1}: skipped invalid ${action.action}`);
+      break;
     }
+
+    const clickCoords = extractClickCoordinates(action);
+    if (maybeEscalateNearRepeatClick(clickCoords, options, loopState, round, currentObs, renderedZoom !== null)) {
+      return { ExecutedWait: false, ExecutedClickCoords: null, ExecutedScrollCoords: null, SkipPostRoundSettle: true };
+    }
+
     const spec = formatActionSpec(action, payload);
     const repeatKey = formatActionSpec(action, null);
-    consecutiveSameAction = repeatKey === lastActionKey ? consecutiveSameAction + 1 : 1;
-    lastActionKey = repeatKey;
-    const totalRepeats = (actionCounts.get(repeatKey) ?? 0) + 1;
-    actionCounts.set(repeatKey, totalRepeats);
-
-    // G3: summary-based early completion removed; actions must execute and be verified.
-    if (consecutiveSameAction > MAX_CONSECUTIVE_IDENTICAL_ACTIONS || totalRepeats > MAX_TOTAL_IDENTICAL_ACTIONS) {
-      history.push(`Step ${step}: stopped repeating ${spec}`);
-      return {
-        Success: false,
-        Status: 'needs_user',
-        StepsExecuted: step - 1,
-        ModelName: lastModelName,
-        Summary: `Stopped after repeating ${repeatKey} without visible progress.`,
-        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
-        Steps: history,
-      };
+    const repeatStop = recordAndCheckActionRepeats(loopState, repeatKey, spec, clickCoords);
+    if (repeatStop) {
+      return { TerminalResult: repeatStop, ExecutedWait: false, ExecutedClickCoords: null, ExecutedScrollCoords: null, SkipPostRoundSettle: false };
     }
 
+    if (options.Signal?.aborted) {
+      return { TerminalResult: buildAbortedResult(loopState), ExecutedWait: false, ExecutedClickCoords: null, ExecutedScrollCoords: null, SkipPostRoundSettle: false };
+    }
     const outcome = await options.Bridge.ExecuteAction(payload);
+    loopState.StepsExecuted += 1;
     const ok = outcome['Allowed'] === true && outcome['Executed'] === true;
     const detail = ok ? 'ok' : String(outcome['Reason'] ?? outcome['ErrorCode'] ?? 'blocked');
-    console.warn(`[ControlDesktop:run_goal] step ${step}/${maxSteps} ${spec} (${detail})`);
-    history.push(`Step ${step}: ${spec} (${detail})`);
-    if (!ok && (outcome['ErrorCode'] === 'lease_paused' || outcome['ErrorCode'] === 'mouse_takeover_paused')) {
-      return {
-        Success: false,
-        Status: 'stopped',
-        StepsExecuted: step,
-        ModelName: lastModelName,
-        Summary: String(outcome['Reason'] ?? 'Desktop control paused.'),
-        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
-        Steps: history,
-      };
+    console.warn(`[ControlDesktop:run_goal] round ${round} step ${loopState.StepsExecuted}${maxSteps !== null ? `/${maxSteps}` : ''} ${spec} (${detail})`);
+    loopState.History.push(`Step ${loopState.StepsExecuted}: ${spec} (${detail})`);
+    if (options.Signal?.aborted) {
+      return { TerminalResult: buildAbortedResult(loopState), ExecutedWait: false, ExecutedClickCoords: null, ExecutedScrollCoords: null, SkipPostRoundSettle: false };
     }
-    await delay(STEP_SETTLE_DELAY_MS);
+    if (!ok) {
+      if (
+        outcome['Allowed'] === false ||
+        outcome['ErrorCode'] === 'lease_paused' ||
+        outcome['ErrorCode'] === 'mouse_takeover_paused'
+      ) {
+        return {
+          TerminalResult: buildGoalResult(
+            false,
+            'stopped',
+            loopState.StepsExecuted,
+            loopState.LastModelName,
+            String(outcome['Reason'] ?? 'Desktop control paused.'),
+            loopState.LastActiveWindow,
+            loopState.History
+          ),
+          ExecutedWait: false,
+          ExecutedClickCoords: null,
+          ExecutedScrollCoords: null,
+          SkipPostRoundSettle: false,
+        };
+      }
+      break;
+    }
+
+    if (action.action !== 'scroll') {
+      loopState.PendingScrollVerificationHint = null;
+    }
+    if (clickCoords) {
+      executedClickCoords = clickCoords;
+    }
+    if (action.action === 'scroll') {
+      executedScrollCoords = extractNormalizedScrollPoint(action, payload, displayRect);
+    }
+    executedWait = false;
+    const nextAction = actions[i + 1];
+    if (nextAction && isExecutableMutatingKind(nextAction.action)) {
+      await delay(MICRO_BATCH_STEP_DELAY_MS, options.Signal);
+      if (options.Signal?.aborted) {
+        return { TerminalResult: buildAbortedResult(loopState), ExecutedWait: false, ExecutedClickCoords: null, ExecutedScrollCoords: null, SkipPostRoundSettle: false };
+      }
+    }
   }
 
+  return { ExecutedWait: executedWait, ExecutedClickCoords: executedClickCoords, ExecutedScrollCoords: executedScrollCoords, SkipPostRoundSettle: false };
+}
+
+function remapActionFromZoomCrop(action: DesktopPlannerAction, renderedZoom: RenderedZoomCrop | null): DesktopPlannerAction {
+  if (!renderedZoom) {
+    return action;
+  }
+  const hasPoint = typeof action.x === 'number' && typeof action.y === 'number';
+  const mappedStart = hasPoint ? MapZoomCropToNormalized(renderedZoom.Crop, action.x!, action.y!) : null;
+  const hasEnd = typeof action.endX === 'number' && typeof action.endY === 'number';
+  const mappedEnd = hasEnd ? MapZoomCropToNormalized(renderedZoom.Crop, action.endX!, action.endY!) : null;
+  if (!mappedStart && !mappedEnd) {
+    return action;
+  }
   return {
-    Success: false,
-    Status: 'max_steps',
-    StepsExecuted: maxSteps,
-    ModelName: lastModelName,
-    Summary: `Reached step limit (${maxSteps}) before confirming completion.`,
-    ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
-    Steps: history,
+    ...action,
+    ...(mappedStart ? { x: mappedStart.X, y: mappedStart.Y } : {}),
+    ...(mappedEnd ? { endX: mappedEnd.X, endY: mappedEnd.Y } : {}),
   };
 }
 
+async function handleNonMutatingControlAction(
+  action: DesktopPlannerAction,
+  options: RunDesktopControlGoalOptions,
+  loopState: GoalLoopState,
+  inZoomMode: boolean,
+  currentObs: CapturedRoundObservation
+): Promise<
+  | { readonly ContinueLoop: true; readonly ExecutedWait: boolean }
+  | { readonly ContinueLoop: false; readonly Outcome: BatchExecutionOutcome }
+  | null
+> {
+  if (action.action === 'done') {
+    if (loopState.PendingScrollVerificationHint) {
+      const hint = loopState.PendingScrollVerificationHint;
+      loopState.PendingScrollVerificationHint = null;
+      loopState.History.push(
+        `Hint: Cannot mark done immediately after an unverified zero-diff scroll. ${hint}`
+      );
+      return {
+        ContinueLoop: false,
+        Outcome: { ExecutedWait: false, ExecutedClickCoords: null, ExecutedScrollCoords: null, SkipPostRoundSettle: true },
+      };
+    }
+    loopState.History.push(`Step ${loopState.StepsExecuted + 1}: done`);
+    return {
+      ContinueLoop: false,
+      Outcome: {
+        TerminalResult: buildGoalResult(
+          true,
+          'done',
+          loopState.StepsExecuted,
+          loopState.LastModelName,
+          'Desktop control goal completed.',
+          loopState.LastActiveWindow,
+          loopState.History
+        ),
+        ExecutedWait: false,
+        ExecutedClickCoords: null,
+        ExecutedScrollCoords: null,
+        SkipPostRoundSettle: false,
+      },
+    };
+  }
+  if (action.action === 'needs_user') {
+    loopState.History.push(`Step ${loopState.StepsExecuted + 1}: needs_user`);
+    return {
+      ContinueLoop: false,
+      Outcome: {
+        TerminalResult: buildGoalResult(
+          false,
+          'needs_user',
+          loopState.StepsExecuted,
+          loopState.LastModelName,
+          'User confirmation or manual intervention is required to continue.',
+          loopState.LastActiveWindow,
+          loopState.History
+        ),
+        ExecutedWait: false,
+        ExecutedClickCoords: null,
+        ExecutedScrollCoords: null,
+        SkipPostRoundSettle: false,
+      },
+    };
+  }
+  if (action.action === 'wait') {
+    const waitMs = clampWaitDurationMs(action.ms);
+    loopState.History.push(`Step ${loopState.StepsExecuted + 1}: wait(${waitMs}ms)`);
+    await delay(waitMs, options.Signal);
+    if (options.Signal?.aborted) {
+      return {
+        ContinueLoop: false,
+        Outcome: { TerminalResult: buildAbortedResult(loopState), ExecutedWait: true, ExecutedClickCoords: null, ExecutedScrollCoords: null, SkipPostRoundSettle: false },
+      };
+    }
+    return { ContinueLoop: true, ExecutedWait: true };
+  }
+  if (action.action === 'zoom_click' || action.action === 'zoom') {
+    if (!inZoomMode && typeof action.x === 'number' && typeof action.y === 'number') {
+      loopState.PendingZoom = {
+        CenterX: action.x,
+        CenterY: action.y,
+        MissedClick: false,
+        ReuseObservation: currentObs,
+      };
+      loopState.History.push(`Zoom requested at (${Math.round(action.x)},${Math.round(action.y)})`);
+    }
+    return {
+      ContinueLoop: false,
+      Outcome: { ExecutedWait: false, ExecutedClickCoords: null, ExecutedScrollCoords: null, SkipPostRoundSettle: true },
+    };
+  }
+  return null;
+}
 
+function extractClickCoordinates(action: DesktopPlannerAction): { x: number; y: number } | null {
+  if ((action.action === 'click' || action.action === 'double_click') && typeof action.x === 'number' && typeof action.y === 'number') {
+    return { x: action.x, y: action.y };
+  }
+  return null;
+}
 
-const NORMALIZED_COORD_SCALE = 1000; // Vision planner coordinate space (0..1000 independent of screenshot resize or monitor DPI)
+function getTargetRegionKey(x: number, y: number): string {
+  return `${Math.round(x / ESCALATION_REGION_BUCKET_UNITS)}:${Math.round(y / ESCALATION_REGION_BUCKET_UNITS)}`;
+}
+
+function consumeEscalationBudget(loopState: GoalLoopState, x: number, y: number): boolean {
+  if (loopState.TotalEscalations >= MAX_ESCALATIONS_PER_GOAL) {
+    return false;
+  }
+  const key = getTargetRegionKey(x, y);
+  const used = loopState.EscalationsByRegion.get(key) ?? 0;
+  if (used >= MAX_ESCALATIONS_PER_TARGET) {
+    return false;
+  }
+  loopState.EscalationsByRegion.set(key, used + 1);
+  loopState.TotalEscalations += 1;
+  return true;
+}
+
+function maybeEscalateNearRepeatClick(
+  clickCoords: { x: number; y: number } | null,
+  options: RunDesktopControlGoalOptions,
+  loopState: GoalLoopState,
+  round: number,
+  currentObs: CapturedRoundObservation,
+  inZoomMode: boolean
+): boolean {
+  if (inZoomMode) {
+    return false;
+  }
+  const isNearRepeatClick =
+    clickCoords !== null &&
+    loopState.LastClickCoords !== null &&
+    Math.hypot(clickCoords.x - loopState.LastClickCoords.x, clickCoords.y - loopState.LastClickCoords.y) <=
+      NEAR_CLICK_DISTANCE_UNITS;
+  if (!isNearRepeatClick || !loopState.LastClickCoords || !clickCoords || options.PreferredModels?.length) {
+    return false;
+  }
+  const escalationModelId = resolveOverrideModelId([ESCALATION_MODEL_NAME]);
+  if (!escalationModelId || !consumeEscalationBudget(loopState, clickCoords.x, clickCoords.y)) {
+    return false;
+  }
+  loopState.EscalateNextRound = true;
+  loopState.PendingZoom = {
+    CenterX: clickCoords.x,
+    CenterY: clickCoords.y,
+    MissedClick: true,
+    ReuseObservation: currentObs,
+  };
+  loopState.History.push(
+    `Hint: Previous click at (${Math.round(loopState.LastClickCoords.x)},${Math.round(loopState.LastClickCoords.y)}) had no visible effect — inspect the exact clickable element bounds carefully or try an alternative interaction like keyboard navigation / different coordinates.`
+  );
+  console.warn(
+    `[ControlDesktop:run_goal] round ${round} escalating near-duplicate click (${Math.round(clickCoords.x)},${Math.round(clickCoords.y)}) to ${ESCALATION_MODEL_NAME} (${ESCALATION_EFFORT_LEVEL})`
+  );
+  return true;
+}
+
+function recordAndCheckActionRepeats(
+  loopState: GoalLoopState,
+  repeatKey: string,
+  spec: string,
+  clickCoords: { x: number; y: number } | null
+): DesktopControlGoalResult | null {
+  loopState.ConsecutiveSameAction = repeatKey === loopState.LastActionKey ? loopState.ConsecutiveSameAction + 1 : 1;
+  loopState.LastActionKey = repeatKey;
+  loopState.LastClickCoords = clickCoords;
+  const totalRepeats = (loopState.ActionCounts.get(repeatKey) ?? 0) + 1;
+  loopState.ActionCounts.set(repeatKey, totalRepeats);
+
+  // G3: summary-based early completion removed; actions must execute and be verified.
+  if (loopState.ConsecutiveSameAction > MAX_CONSECUTIVE_IDENTICAL_ACTIONS || totalRepeats > MAX_TOTAL_IDENTICAL_ACTIONS) {
+    loopState.History.push(`Step ${loopState.StepsExecuted + 1}: stopped repeating ${spec}`);
+    return buildGoalResult(
+      false,
+      'needs_user',
+      loopState.StepsExecuted,
+      loopState.LastModelName,
+      `Stopped after repeating ${repeatKey} without visible progress.`,
+      loopState.LastActiveWindow,
+      loopState.History
+    );
+  }
+  return null;
+}
+
+async function runPostRoundSettleAndMissCheck(params: {
+  readonly options: RunDesktopControlGoalOptions;
+  readonly loopState: GoalLoopState;
+  readonly frameProcessor: DesktopGoalFrameProcessor;
+  readonly previousBounds: SharedDisplayRect;
+  readonly previousFrame: PreparedDesktopFrame;
+  readonly executedWait: boolean;
+  readonly executedClickCoords: { readonly x: number; readonly y: number } | null;
+  readonly executedScrollCoords: { readonly x: number; readonly y: number } | null;
+  readonly wasZoomRound: boolean;
+}): Promise<DesktopControlGoalResult | null> {
+  const {
+    options,
+    loopState,
+    frameProcessor,
+    previousBounds,
+    previousFrame,
+    executedWait,
+    executedClickCoords,
+    executedScrollCoords,
+    wasZoomRound,
+  } = params;
+  if (executedWait) {
+    return null;
+  }
+  if (!executedClickCoords && !executedScrollCoords) {
+    await delay(INITIAL_CLICK_SETTLE_MS, options.Signal);
+    return options.Signal?.aborted ? buildAbortedResult(loopState) : null;
+  }
+
+  const settled = await WaitForPostClickSettle({
+    CaptureObservation: async () => {
+      const [snap, activeWinRes] = await Promise.all([
+        options.Bridge.ExecuteAction({ Kind: 'snapshot' }),
+        options.Bridge.ExecuteAction({ Kind: 'getActiveWindowInfo' }),
+      ]);
+      return { Snapshot: snap, ActiveWindowRes: activeWinRes };
+    },
+    PrepareFrame: (raw) => frameProcessor.PrepareFrame(raw),
+    PreviousBounds: previousBounds,
+    PreviousActiveWindow: loopState.LastActiveWindow,
+    PreviousFrame: previousFrame,
+    Delay: delay,
+    Signal: options.Signal,
+  });
+  if (settled.Aborted || options.Signal?.aborted) {
+    return buildAbortedResult(loopState);
+  }
+
+  loopState.CarriedObservation = {
+    Snapshot: settled.Snapshot,
+    ActiveWindowRes: settled.ActiveWindowRes,
+    AccessibilityTreeRes: null,
+    PreparedFrame: settled.PreparedFrame,
+  };
+
+  if (!wasZoomRound && settled.PreparedFrame && executedClickCoords) {
+    const diff = ComputeLumaDiff(previousFrame.LumaSample, settled.PreparedFrame.LumaSample, {
+      X: executedClickCoords.x,
+      Y: executedClickCoords.y,
+    });
+    if (diff && !diff.HasVisualChange && consumeEscalationBudget(loopState, executedClickCoords.x, executedClickCoords.y)) {
+      if (!options.PreferredModels?.length && resolveOverrideModelId([ESCALATION_MODEL_NAME])) {
+        loopState.EscalateNextRound = true;
+      }
+      loopState.PendingZoom = {
+        CenterX: executedClickCoords.x,
+        CenterY: executedClickCoords.y,
+        MissedClick: true,
+      };
+      loopState.History.push(
+        `Hint: Previous click at (${Math.round(executedClickCoords.x)},${Math.round(executedClickCoords.y)}) produced near-zero visual change — inspect the zoomed 1:1 crop carefully to hit the exact target.`
+      );
+    }
+  } else if (settled.PreparedFrame && executedScrollCoords) {
+    const scrollDiff = ComputeLumaDiff(previousFrame.LumaSample, settled.PreparedFrame.LumaSample, {
+      X: executedScrollCoords.x,
+      Y: executedScrollCoords.y,
+    });
+    if (scrollDiff && !scrollDiff.HasVisualChange) {
+      const hint = `Hint: Scroll at (${Math.round(executedScrollCoords.x)},${Math.round(executedScrollCoords.y)}) produced zero visual change — verify cursor (x,y) is centered inside the target scrollable pane (not sidebar/margin), check direction, or confirm if already at top/bottom.`;
+      loopState.PendingScrollVerificationHint = hint;
+      loopState.History.push(hint);
+    } else if (scrollDiff?.HasVisualChange) {
+      loopState.PendingScrollVerificationHint = null;
+    }
+  }
+  return null;
+}
+
+function isExecutableMutatingKind(kind: DesktopPlannerAction['action']): boolean {
+  return kind !== 'wait' && kind !== 'done' && kind !== 'needs_user' && kind !== 'zoom_click' && kind !== 'zoom';
+}
+
+function buildAbortedResult(loopState: GoalLoopState): DesktopControlGoalResult {
+  return buildGoalResult(
+    false,
+    'stopped',
+    loopState.StepsExecuted,
+    loopState.LastModelName,
+    'Desktop control goal cancelled.',
+    loopState.LastActiveWindow,
+    loopState.History
+  );
+}
+
+function buildGoalResult(
+  success: boolean,
+  status: DesktopControlGoalResult['Status'],
+  stepsExecuted: number,
+  modelName: string | null,
+  summary: string,
+  lastActiveWindow: Record<string, unknown> | undefined,
+  steps: readonly string[]
+): DesktopControlGoalResult {
+  return {
+    Success: success,
+    Status: status,
+    StepsExecuted: stepsExecuted,
+    ModelName: modelName,
+    Summary: summary,
+    ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
+    Steps: steps,
+  };
+}
+
+async function checkLeaseAndAbort(
+  options: RunDesktopControlGoalOptions,
+  loopState: GoalLoopState
+): Promise<DesktopControlGoalResult | null> {
+  if (options.Signal?.aborted) {
+    return buildAbortedResult(loopState);
+  }
+  const state = await options.Bridge.GetState();
+  if (options.Signal?.aborted) {
+    return buildAbortedResult(loopState);
+  }
+  const activeLease = state['ActiveLease'] as Record<string, unknown> | null | undefined;
+  const leaseStatus = typeof activeLease?.['Status'] === 'string' ? activeLease['Status'] : null;
+  if (leaseStatus !== 'active') {
+    const reason =
+      leaseStatus === 'paused'
+        ? 'Desktop control was paused (for example, by mouse movement). Ask the user to resume before continuing.'
+        : 'Desktop control lease is no longer active. Request consent before continuing.';
+    return buildGoalResult(false, 'stopped', loopState.StepsExecuted, loopState.LastModelName, reason, loopState.LastActiveWindow, loopState.History);
+  }
+  return null;
+}
+
+function clampWaitDurationMs(rawMs: number | undefined): number {
+  if (typeof rawMs !== 'number' || !Number.isFinite(rawMs)) {
+    return INITIAL_CLICK_SETTLE_MS;
+  }
+  return Math.max(0, Math.min(MAX_WAIT_ACTION_MS, Math.round(rawMs)));
+}
 
 function getBlockedWindowHideShortcutReason(action: DesktopPlannerAction): string | null {
   if (action.action !== 'key_press' || typeof action.key !== 'string') {
@@ -436,64 +1043,124 @@ function formatActionSpec(action: DesktopPlannerAction, payload: Record<string, 
     }
     case 'type_text':
       return `type_text([REDACTED, ${(action.text ?? '').length} chars])`;
-    case 'scroll':
-      return `scroll(deltaY=${action.deltaY ?? 0})`;
+    case 'scroll': {
+      const coord =
+        payload && typeof payload['X'] === 'number' && typeof payload['Y'] === 'number'
+          ? `, at=(${payload['X']},${payload['Y']})`
+          : '';
+      return `scroll(deltaY=${action.deltaY ?? 0}${coord})`;
+    }
     default:
       return action.action;
   }
 }
 
+function resolveScrollFallbackLogicalPoint(
+  displayRect: SharedDisplayRect,
+  activeWindow?: Record<string, unknown>
+): { readonly X: number; readonly Y: number } {
+  const rawBounds = activeWindow?.['Bounds'];
+  const rec = rawBounds && typeof rawBounds === 'object' ? (rawBounds as Record<string, unknown>) : null;
+  const bx = rec?.['X'];
+  const by = rec?.['Y'];
+  const bw = rec?.['Width'];
+  const bh = rec?.['Height'];
+  if (
+    typeof bx === 'number' &&
+    Number.isFinite(bx) &&
+    typeof by === 'number' &&
+    Number.isFinite(by) &&
+    typeof bw === 'number' &&
+    Number.isFinite(bw) &&
+    bw > 0 &&
+    typeof bh === 'number' &&
+    Number.isFinite(bh) &&
+    bh > 0
+  ) {
+    const left = Math.max(displayRect.X, bx);
+    const top = Math.max(displayRect.Y, by);
+    const right = Math.min(displayRect.X + displayRect.Width, bx + bw);
+    const bottom = Math.min(displayRect.Y + displayRect.Height, by + bh);
+    if (right > left && bottom > top) {
+      return {
+        X: Math.round((left + right) / 2 - displayRect.X),
+        Y: Math.round((top + bottom) / 2 - displayRect.Y),
+      };
+    }
+  }
+  return MapNormalizedToLogical(500, 500, displayRect.Width, displayRect.Height);
+}
+
+function extractNormalizedScrollPoint(
+  action: DesktopPlannerAction,
+  payload: Record<string, unknown>,
+  displayRect: SharedDisplayRect
+): { readonly x: number; readonly y: number } {
+  if (typeof action.x === 'number' && typeof action.y === 'number') {
+    return { x: action.x, y: action.y };
+  }
+  const px = typeof payload['X'] === 'number' ? payload['X'] : displayRect.Width / 2;
+  const py = typeof payload['Y'] === 'number' ? payload['Y'] : displayRect.Height / 2;
+  return {
+    x: displayRect.Width > 0 ? Math.max(0, Math.min(1000, Math.round((px / displayRect.Width) * 1000))) : 500,
+    y: displayRect.Height > 0 ? Math.max(0, Math.min(1000, Math.round((py / displayRect.Height) * 1000))) : 500,
+  };
+}
+
 function buildBridgePayload(
   action: DesktopPlannerAction,
-  logicalWidth: number,
-  logicalHeight: number
+  displayRect: SharedDisplayRect,
+  activeWindow?: Record<string, unknown>
 ): Record<string, unknown> | null {
-  // Scale planner's normalized 0..1000 coordinates deterministically into the shared monitor's logical pixel space.
-  const mapX = (raw: number): number =>
-    Math.max(0, Math.min(Math.max(0, logicalWidth - 1), Math.round((raw / NORMALIZED_COORD_SCALE) * logicalWidth)));
-  const mapY = (raw: number): number =>
-    Math.max(0, Math.min(Math.max(0, logicalHeight - 1), Math.round((raw / NORMALIZED_COORD_SCALE) * logicalHeight)));
-
+  const logicalWidth = displayRect.Width;
+  const logicalHeight = displayRect.Height;
   switch (action.action) {
     case 'move_mouse':
-      return typeof action.x === 'number' && typeof action.y === 'number'
-        ? { Kind: 'moveMouse', X: mapX(action.x), Y: mapY(action.y), CoordinateSpace: 'shared-display' }
-        : null;
+      if (typeof action.x !== 'number' || typeof action.y !== 'number') {
+        return null;
+      }
+      return { Kind: 'moveMouse', ...MapNormalizedToLogical(action.x, action.y, logicalWidth, logicalHeight), CoordinateSpace: 'shared-display' };
     case 'click':
     case 'double_click':
-      return typeof action.x === 'number' && typeof action.y === 'number'
-        ? {
-            Kind: action.action === 'click' ? 'click' : 'doubleClick',
-            X: mapX(action.x),
-            Y: mapY(action.y),
-            CoordinateSpace: 'shared-display',
-            ...(action.button ? { Button: action.button } : {}),
-          }
-        : null;
-    case 'drag':
-      return typeof action.x === 'number' &&
-        typeof action.y === 'number' &&
-        typeof action.endX === 'number' &&
-        typeof action.endY === 'number'
-        ? {
-            Kind: 'drag',
-            FromX: mapX(action.x),
-            FromY: mapY(action.y),
-            ToX: mapX(action.endX),
-            ToY: mapY(action.endY),
-            CoordinateSpace: 'shared-display',
-          }
-        : null;
-    case 'scroll':
-      return typeof action.deltaY === 'number'
-        ? {
-            Kind: 'scroll',
-            DeltaX: 0,
-            DeltaY: action.deltaY,
-            CoordinateSpace: 'shared-display',
-            ...(typeof action.x === 'number' && typeof action.y === 'number' ? { X: mapX(action.x), Y: mapY(action.y) } : {}),
-          }
-        : null;
+      if (typeof action.x !== 'number' || typeof action.y !== 'number') {
+        return null;
+      }
+      return {
+        Kind: action.action === 'click' ? 'click' : 'doubleClick',
+        ...MapNormalizedToLogical(action.x, action.y, logicalWidth, logicalHeight),
+        CoordinateSpace: 'shared-display',
+        ...(action.button ? { Button: action.button } : {}),
+      };
+    case 'drag': {
+      if (
+        typeof action.x !== 'number' ||
+        typeof action.y !== 'number' ||
+        typeof action.endX !== 'number' ||
+        typeof action.endY !== 'number'
+      ) {
+        return null;
+      }
+      const from = MapNormalizedToLogical(action.x, action.y, logicalWidth, logicalHeight);
+      const to = MapNormalizedToLogical(action.endX, action.endY, logicalWidth, logicalHeight);
+      return { Kind: 'drag', FromX: from.X, FromY: from.Y, ToX: to.X, ToY: to.Y, CoordinateSpace: 'shared-display' };
+    }
+    case 'scroll': {
+      if (typeof action.deltaY !== 'number') {
+        return null;
+      }
+      const pt =
+        typeof action.x === 'number' && typeof action.y === 'number'
+          ? MapNormalizedToLogical(action.x, action.y, logicalWidth, logicalHeight)
+          : resolveScrollFallbackLogicalPoint(displayRect, activeWindow);
+      return {
+        Kind: 'scroll',
+        DeltaX: 0,
+        DeltaY: action.deltaY,
+        CoordinateSpace: 'shared-display',
+        X: pt.X,
+        Y: pt.Y,
+      };
+    }
     case 'type_text':
       return typeof action.text === 'string' && action.text.length > 0 ? { Kind: 'typeText', Text: action.text } : null;
     case 'key_press':
@@ -610,28 +1277,43 @@ async function executeVisionPlannerPrompt(
   }
 }
 
-async function requestNextAction(params: {
+async function requestNextActions(params: {
   provider: DesktopGoalPromptProvider;
   promptId: string;
   overrideModelId?: string;
   effortLevel: string;
   goal: string;
-  step: number;
-  maxSteps: number;
+  visualGuidance?: string;
+  round: number;
+  stepsExecuted: number;
+  maxSteps: number | null;
   logicalWidth: number;
   logicalHeight: number;
   activeWindow?: Record<string, unknown>;
+  accessibilityCatalog?: string;
   history: string[];
   imageBase64: string;
   mimeType: string;
-}): Promise<{ Action: DesktopPlannerAction | null; ModelName: string | null; Error?: string }> {
+  zoomContext?: { readonly MissedClick: boolean; readonly Crop: { readonly LogicalWidth: number; readonly LogicalHeight: number } };
+}): Promise<{ Actions: DesktopPlannerAction[] | null; ModelName: string | null; Error?: string }> {
+  const stepLine =
+    params.maxSteps !== null
+      ? `Turn: ${params.round} (steps executed: ${params.stepsExecuted} of ${params.maxSteps})`
+      : `Turn: ${params.round} (steps executed: ${params.stepsExecuted})`;
+  const coordLine = params.zoomContext
+    ? `ZOOMED 1:1 DETAIL VIEW (${params.zoomContext.Crop.LogicalWidth}x${params.zoomContext.Crop.LogicalHeight} logical px crop${params.zoomContext.MissedClick ? '; red X marks your previous missed click' : ''}): return NORMALIZED 0..1000 x/y coordinates matching the printed cyan 200/400/600/800 grid on THIS zoomed image. Return {"action":"wait","ms":0} if the target is outside this crop.`
+    : 'Coordinate space: return NORMALIZED 0..1000 x/y coordinates for the attached screenshot (0,0 top-left, 500,500 center, 1000,1000 bottom-right). Do NOT return raw monitor pixels.';
   const promptText = [
     `Goal: ${params.goal}`,
-    `Step: ${params.step} of ${params.maxSteps}`,
-    'Coordinate space: return NORMALIZED 0..1000 x/y coordinates for the attached screenshot (0,0 top-left, 500,500 center, 1000,1000 bottom-right). Do NOT return raw monitor pixels.',
+    ...(params.visualGuidance ? [`Visual guidance from live observer (high priority): ${params.visualGuidance}`] : []),
+    stepLine,
+    coordLine,
     `Active window: ${params.activeWindow ? JSON.stringify(params.activeWindow) : 'unknown'}`,
+    ...(params.accessibilityCatalog
+      ? [`Interactive UI elements (exact OS accessibility coordinates, normalized 0..1000 — prefer exact center=(x,y) when a target matches):\n${params.accessibilityCatalog}`]
+      : []),
     params.history.length > 0 ? `Recent steps:\n${params.history.join('\n')}` : 'Recent steps: none yet',
-    'Inspect the attached screenshot and return the single next JSON action.',
+    'Inspect the attached screenshot and return either a single JSON action or a short deterministic "actions" micro-batch.',
   ].join('\n\n');
 
   const messages = [
@@ -655,97 +1337,95 @@ async function requestNextAction(params: {
   const payload = response?.RunAIPrompt;
   const modelName = extractModelNameFromPayload(payload);
   if (!payload?.success) {
-    return { Action: null, ModelName: modelName, Error: payload?.error ?? 'RunAIPrompt failed.' };
+    return { Actions: null, ModelName: modelName, Error: payload?.error ?? 'RunAIPrompt failed.' };
   }
   const raw = payload.parsedResult ?? payload.output ?? payload.rawResult ?? '';
-  const parsed = parsePlannerAction(raw);
+  const parsed = parsePlannerActions(raw);
   if (!parsed) {
-    return { Action: null, ModelName: modelName, Error: 'Unparseable planner output.' };
+    return { Actions: null, ModelName: modelName, Error: 'Unparseable planner output.' };
   }
-  return { Action: parsed, ModelName: modelName };
+  return { Actions: parsed, ModelName: modelName };
 }
 
-function parsePlannerAction(raw: string): DesktopPlannerAction | null {
+function parsePlannerActions(raw: string): DesktopPlannerAction[] | null {
   try {
     const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
     const obj = JSON.parse(cleaned) as Record<string, unknown>;
-    const action = obj['action'];
-    const summary = typeof obj['summary'] === 'string' && obj['summary'].trim() ? obj['summary'].trim() : 'Action selected.';
-    if (
-      action !== 'click' &&
-      action !== 'double_click' &&
-      action !== 'move_mouse' &&
-      action !== 'drag' &&
-      action !== 'type_text' &&
-      action !== 'key_press' &&
-      action !== 'scroll' &&
-      action !== 'wait' &&
-      action !== 'done' &&
-      action !== 'needs_user'
-    ) {
-      return null;
+    const outerSummary = typeof obj['summary'] === 'string' && obj['summary'].trim() ? obj['summary'].trim() : 'Action selected.';
+    if (Array.isArray(obj['actions'])) {
+      if (obj['actions'].length === 0) {
+        return null;
+      }
+      const actions: DesktopPlannerAction[] = [];
+      for (const entry of obj['actions']) {
+        if (!entry || typeof entry !== 'object') {
+          return null;
+        }
+        const parsed = parseSinglePlannerAction(entry as Record<string, unknown>, outerSummary);
+        if (!parsed) {
+          return null;
+        }
+        actions.push(parsed);
+      }
+      return actions;
     }
-    return {
-      action,
-      ...(typeof obj['x'] === 'number' && Number.isFinite(obj['x']) ? { x: obj['x'] } : {}),
-      ...(typeof obj['y'] === 'number' && Number.isFinite(obj['y']) ? { y: obj['y'] } : {}),
-      ...(typeof obj['endX'] === 'number' && Number.isFinite(obj['endX']) ? { endX: obj['endX'] } : {}),
-      ...(typeof obj['endY'] === 'number' && Number.isFinite(obj['endY']) ? { endY: obj['endY'] } : {}),
-      ...(obj['button'] === 'left' || obj['button'] === 'right' || obj['button'] === 'middle' ? { button: obj['button'] } : {}),
-      ...(typeof obj['text'] === 'string' ? { text: obj['text'] } : {}),
-      ...(typeof obj['key'] === 'string' ? { key: obj['key'] } : {}),
-      ...(Array.isArray(obj['modifiers'])
-        ? { modifiers: obj['modifiers'].filter((m): m is string => typeof m === 'string' && m.trim().length > 0) }
-        : {}),
-      ...(typeof obj['deltaY'] === 'number' && Number.isFinite(obj['deltaY']) ? { deltaY: obj['deltaY'] } : {}),
-      summary,
-    };
+    const single = parseSinglePlannerAction(obj, outerSummary);
+    return single ? [single] : null;
   } catch {
     return null;
   }
 }
 
-async function preparePlannerScreenshot(pngOrJpegBase64: string): Promise<{ Base64: string; MimeType: string; Width: number; Height: number }> {
-  if (typeof document === 'undefined' || typeof Image === 'undefined') {
-    return { Base64: pngOrJpegBase64, MimeType: 'image/png', Width: MAX_SCREENSHOT_DIMENSION, Height: DEFAULT_FALLBACK_HEIGHT };
+function parseSinglePlannerAction(obj: Record<string, unknown>, fallbackSummary: string): DesktopPlannerAction | null {
+  const action = obj['action'];
+  const summary = typeof obj['summary'] === 'string' && obj['summary'].trim() ? obj['summary'].trim() : fallbackSummary;
+  if (
+    action !== 'click' &&
+    action !== 'double_click' &&
+    action !== 'zoom_click' &&
+    action !== 'zoom' &&
+    action !== 'move_mouse' &&
+    action !== 'drag' &&
+    action !== 'type_text' &&
+    action !== 'key_press' &&
+    action !== 'scroll' &&
+    action !== 'wait' &&
+    action !== 'done' &&
+    action !== 'needs_user'
+  ) {
+    return null;
   }
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (result: { Base64: string; MimeType: string; Width: number; Height: number }): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      clearTimeout(timer);
-      resolve(result);
-    };
-    const fallback = (): void => {
-      finish({ Base64: pngOrJpegBase64, MimeType: 'image/png', Width: MAX_SCREENSHOT_DIMENSION, Height: DEFAULT_FALLBACK_HEIGHT });
-    };
-    const timer = setTimeout(fallback, IMAGE_DECODE_TIMEOUT_MS);
-    const img = new Image();
-    img.onload = () => {
-      const scale = Math.min(1, MAX_SCREENSHOT_DIMENSION / Math.max(img.width, img.height, 1));
-      const width = Math.max(1, Math.round(img.width * scale));
-      const height = Math.max(1, Math.round(img.height * scale));
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        finish({ Base64: pngOrJpegBase64, MimeType: 'image/png', Width: img.width, Height: img.height });
-        return;
-      }
-      ctx.drawImage(img, 0, 0, width, height);
-      const dataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
-      const base64 = dataUrl.split(',')[1] ?? pngOrJpegBase64;
-      finish({ Base64: base64, MimeType: 'image/jpeg', Width: width, Height: height });
-    };
-    img.onerror = fallback;
-    img.src = `data:image/png;base64,${pngOrJpegBase64}`;
-  });
+  return {
+    action,
+    ...(typeof obj['x'] === 'number' && Number.isFinite(obj['x']) ? { x: obj['x'] } : {}),
+    ...(typeof obj['y'] === 'number' && Number.isFinite(obj['y']) ? { y: obj['y'] } : {}),
+    ...(typeof obj['endX'] === 'number' && Number.isFinite(obj['endX']) ? { endX: obj['endX'] } : {}),
+    ...(typeof obj['endY'] === 'number' && Number.isFinite(obj['endY']) ? { endY: obj['endY'] } : {}),
+    ...(obj['button'] === 'left' || obj['button'] === 'right' || obj['button'] === 'middle' ? { button: obj['button'] } : {}),
+    ...(typeof obj['text'] === 'string' ? { text: obj['text'] } : {}),
+    ...(typeof obj['key'] === 'string' ? { key: obj['key'] } : {}),
+    ...(Array.isArray(obj['modifiers'])
+      ? { modifiers: obj['modifiers'].filter((m): m is string => typeof m === 'string' && m.trim().length > 0) }
+      : {}),
+    ...(typeof obj['deltaY'] === 'number' && Number.isFinite(obj['deltaY']) ? { deltaY: obj['deltaY'] } : {}),
+    ...(typeof obj['ms'] === 'number' && Number.isFinite(obj['ms']) ? { ms: obj['ms'] } : {}),
+    summary,
+  };
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted || ms <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }

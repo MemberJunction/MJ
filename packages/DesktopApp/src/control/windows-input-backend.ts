@@ -556,19 +556,29 @@ if ($root -eq $null) {
   try { $root = [System.Windows.Automation.AutomationElement]::FocusedElement } catch {}
 }
 if ($root -eq $null) { Write-Output 'null'; exit 0 }
-function Walk-UiaNode($el, $depth) {
-  $role = ''; $name = ''; $isPwd = $false;
+function Walk-UiaNode($el, $depth, $budget) {
+  $role = ''; $name = ''; $isPwd = $false; $enabled = $true; $focused = $false; $bounds = $null;
   try { $role = [string]$el.Current.ControlType.ProgrammaticName } catch {}
   try { $name = [string]$el.Current.Name } catch {}
   try { $isPwd = [bool]$el.Current.IsPassword } catch {}
-  $node = @{ Role = $(if ($role) { $role } else { 'ControlType.Custom' }); Name = $name; IsPasswordField = $isPwd };
-  if ($depth -lt $maxDepth) {
+  try { $enabled = [bool]$el.Current.IsEnabled } catch {}
+  try { $focused = [bool]$el.Current.HasKeyboardFocus } catch {}
+  try {
+    $rect = $el.Current.BoundingRectangle;
+    if ($rect -ne $null -and -not $rect.IsEmpty -and $rect.Width -gt 0 -and $rect.Height -gt 0) {
+      $bounds = @{ X=[int][Math]::Round($rect.X); Y=[int][Math]::Round($rect.Y); Width=[int][Math]::Round($rect.Width); Height=[int][Math]::Round($rect.Height) };
+    }
+  } catch {}
+  $node = @{ Role = $(if ($role) { $role } else { 'ControlType.Custom' }); Name = $name; IsPasswordField = $isPwd; Enabled = $enabled; Focused = $focused };
+  if ($bounds -ne $null) { $node.Bounds = $bounds }
+  if ($depth -lt $maxDepth -and $budget.Value -gt 0) {
     $children = @();
     $child = $null;
     try { $child = $walker.GetFirstChild($el) } catch {}
     $count = 0;
-    while ($child -ne $null -and $count -lt 32) {
-      $children += (Walk-UiaNode $child ($depth + 1));
+    while ($child -ne $null -and $count -lt 48 -and $budget.Value -gt 0) {
+      $budget.Value--;
+      $children += (Walk-UiaNode $child ($depth + 1) $budget);
       $count++;
       try { $child = $walker.GetNextSibling($child) } catch { $child = $null }
     }
@@ -576,7 +586,8 @@ function Walk-UiaNode($el, $depth) {
   }
   return $node;
 }
-Walk-UiaNode $root 0 | ConvertTo-Json -Depth 12 -Compress
+$nodeBudget = [ref]240;
+Walk-UiaNode $root 0 $nodeBudget | ConvertTo-Json -Depth 14 -Compress
 `.trim();
 
 const WINDOWS_CAPTURE_SCREEN_PS = `
@@ -643,7 +654,7 @@ elseif ($act -like 'drag:*') {
 }
 elseif ($act -eq 'scroll') {
   if ([int]$c[2] -ge 0 -and [int]$c[3] -ge 0) { [MjSendMouse]::SetCursorPos([int]$c[2], [int]$c[3]) | Out-Null }
-  if ([int]$c[1] -ne 0) { [MjSendMouse]::SendMouseEvent(0x0800, -[int]$c[1]) }
+  if ([int]$c[1] -ne 0) { [MjSendMouse]::SendMouseEvent(0x0800, [int]$c[1]) }
   if ([int]$c[0] -ne 0) { [MjSendMouse]::SendMouseEvent(0x1000, [int]$c[0]) }
 }
 `.trim();

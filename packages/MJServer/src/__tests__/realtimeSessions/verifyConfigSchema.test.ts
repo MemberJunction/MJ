@@ -116,4 +116,32 @@ describe('IdentityVerificationConfigSchema rateLimits.redeem* validation', () =>
             warnSpy.mockRestore();
         }
     });
+
+    it('allows non-loopback http publicBaseUrl to parse at config load when verification is disabled (validated at runtime when enabled)', () => {
+        const parsed = IdentityVerificationConfigSchema.safeParse({
+            enabled: false,
+            publicBaseUrl: 'http://mjapi.internal:4000',
+        });
+        expect(parsed.success).toBe(true);
+        if (parsed.success) {
+            expect(parsed.data.enabled).toBe(false);
+            expect(parsed.data.publicBaseUrl).toBe('http://mjapi.internal:4000');
+        }
+
+        mockConfigRef.current = {
+            dbUsername: 'test-user',
+            dbPassword: 'test-password',
+            dbDatabase: 'test-db',
+            realtime: {
+                identityVerification: {
+                    enabled: false,
+                    publicBaseUrl: 'http://mjapi.internal:4000',
+                    rateLimits: { redeemPerIp: 30, redeemWindowMs: 60_000 },
+                },
+            },
+        };
+        const loaded = LoadConfig();
+        expect(loaded.realtime.identityVerification.enabled).toBe(false);
+        expect(loaded.realtime.identityVerification.publicBaseUrl).toBe('http://mjapi.internal:4000');
+    });
 });

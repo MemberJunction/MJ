@@ -33,7 +33,9 @@ import {
     BuildVerifyErrorHtml,
     BuildVerifyFailureHtml,
     BuildVerifySuccessHtml,
+    type VerifyPageChannel,
 } from './verificationPages.js';
+import { IsWellFormedOpaqueVerificationToken } from './verificationCore.js';
 import type { VerificationOperationResult } from './verificationWorkflow.js';
 
 /** Default per-IP rate-limit window (1 minute) matching `realtime.identityVerification.rateLimits.redeemWindowMs`. */
@@ -67,10 +69,10 @@ export interface VerifyLinkRouterPages {
      * unescaped strings. Custom implementations MUST HTML-escape both values before interpolating
      * them into HTML (for example with `EscapeHtml` from `@memberjunction/server/realtime-sessions`).
      */
-    BuildConfirmHtml?: (token: string, actionPath: string) => string;
+    BuildConfirmHtml?: (token: string, actionPath: string, channel?: VerifyPageChannel) => string;
     BuildSuccessHtml?: () => string;
     BuildFailureHtml?: () => string;
-    BuildErrorHtml?: () => string;
+    BuildErrorHtml?: (channel?: VerifyPageChannel) => string;
 }
 
 /** Options for {@link CreateVerifyLinkRouter}. */
@@ -147,6 +149,13 @@ function getMiddlewareErrorInfo(error: unknown): { status?: number; type?: strin
     return { status, type };
 }
 
+type PageBuilderKind = 'confirm' | 'success' | 'failure' | 'error';
+
+interface PageBuilderLogState {
+    LastLoggedAtMs: number;
+    SuppressedCount: number;
+}
+
 /**
  * Builds a config-free public verify-link Express router (`GET /:token` confirm + `POST /` redeem).
  *
@@ -181,25 +190,40 @@ export function CreateVerifyLinkRouter(options: VerifyLinkRouterOptions): Router
     const buildErrorHtml = options.Pages?.BuildErrorHtml ?? BuildVerifyErrorHtml;
     const logPrefix = options.LogPrefix ?? 'VerifyLinkRouter';
 
+    // Log each custom page-builder failure at most once per rate-limit window per router instance,
+    // reporting how many failures were suppressed since the previous log line so ongoing outages stay visible.
+    const pageBuilderLogStates = new Map<PageBuilderKind, PageBuilderLogState>();
+    const logPageBuilderFailure = (kind: PageBuilderKind, label: string, error: unknown): void => {
+        const nowMs = Date.now();
+        const existing = pageBuilderLogStates.get(kind);
+        if (existing && nowMs - existing.LastLoggedAtMs < windowMs) {
+            existing.SuppressedCount += 1;
+            return;
+        }
+        const suppressed = existing?.SuppressedCount ?? 0;
+        pageBuilderLogStates.set(kind, { LastLoggedAtMs: nowMs, SuppressedCount: 0 });
+        const suppressedNote =
+            suppressed > 0
+                ? ` (${suppressed} additional failure${suppressed === 1 ? '' : 's'} suppressed since last log)`
+                : '';
+        LogError(`${logPrefix}: ${label}: ${error instanceof Error ? error.message : String(error)}${suppressedNote}`);
+    };
+
     const safeBuildSuccessHtml = (): string => {
         try {
             return buildSuccessHtml();
         } catch (fallbackError) {
-            LogError(
-                `${logPrefix}: custom success page builder threw: ${fallbackError instanceof Error ? fallbackError.message : String(fallbackError)}`,
-            );
+            logPageBuilderFailure('success', 'custom success page builder threw', fallbackError);
             return BuildVerifySuccessHtml();
         }
     };
 
-    const safeBuildErrorHtml = (): string => {
+    const safeBuildErrorHtml = (channel: VerifyPageChannel = 'email'): string => {
         try {
-            return buildErrorHtml();
+            return buildErrorHtml(channel);
         } catch (fallbackError) {
-            LogError(
-                `${logPrefix}: custom error page builder threw: ${fallbackError instanceof Error ? fallbackError.message : String(fallbackError)}`,
-            );
-            return BuildVerifyErrorHtml();
+            logPageBuilderFailure('error', 'custom error page builder threw', fallbackError);
+            return BuildVerifyErrorHtml(channel);
         }
     };
 
@@ -207,9 +231,7 @@ export function CreateVerifyLinkRouter(options: VerifyLinkRouterOptions): Router
         try {
             return buildFailureHtml();
         } catch (fallbackError) {
-            LogError(
-                `${logPrefix}: custom failure page builder threw: ${fallbackError instanceof Error ? fallbackError.message : String(fallbackError)}`,
-            );
+            logPageBuilderFailure('failure', 'custom failure page builder threw', fallbackError);
             return BuildVerifyFailureHtml();
         }
     };
@@ -230,13 +252,12 @@ export function CreateVerifyLinkRouter(options: VerifyLinkRouterOptions): Router
     // SAFE: renders the confirmation button. Never consumes the token (see the module header).
     router.get('/:token', limiter, (req: Request, res: Response) => {
         const token = typeof req.params.token === 'string' ? req.params.token : '';
+        const channel: VerifyPageChannel = IsWellFormedOpaqueVerificationToken(token) ? 'neutral' : 'email';
         try {
-            sendPage(res, HTTP_STATUS_OK, buildConfirmHtml(token, options.ActionPath));
+            sendPage(res, HTTP_STATUS_OK, buildConfirmHtml(token, options.ActionPath, channel));
         } catch (error) {
-            LogError(
-                `${logPrefix}: confirm page render failed: ${error instanceof Error ? error.message : String(error)}`,
-            );
-            sendPage(res, HTTP_STATUS_INTERNAL_SERVER_ERROR, safeBuildErrorHtml());
+            logPageBuilderFailure('confirm', 'confirm page render failed', error);
+            sendPage(res, HTTP_STATUS_INTERNAL_SERVER_ERROR, safeBuildErrorHtml(channel));
         }
     });
 
@@ -244,13 +265,14 @@ export function CreateVerifyLinkRouter(options: VerifyLinkRouterOptions): Router
     router.post('/', limiter, urlencoded({ extended: false, limit: '4kb' }), async (req: Request, res: Response) => {
         const body = (req.body ?? {}) as { token?: unknown };
         const token = typeof body.token === 'string' ? body.token : '';
+        const channel: VerifyPageChannel = IsWellFormedOpaqueVerificationToken(token) ? 'neutral' : 'email';
         try {
             const result = await options.RedeemLink(token, req.ip);
             if (result.Success) {
                 sendPage(res, HTTP_STATUS_OK, safeBuildSuccessHtml());
             } else if (result.ErrorCode === 'persist_failed') {
                 // A server fault after a VALID token: the link is still redeemable, so say "try again".
-                sendPage(res, HTTP_STATUS_INTERNAL_SERVER_ERROR, safeBuildErrorHtml());
+                sendPage(res, HTTP_STATUS_INTERNAL_SERVER_ERROR, safeBuildErrorHtml(channel));
             } else {
                 // 410 for every other refusal: the page and status are identical whether the token was unknown,
                 // malformed, expired or used, so the route cannot be used to probe sessions.
@@ -258,7 +280,7 @@ export function CreateVerifyLinkRouter(options: VerifyLinkRouterOptions): Router
             }
         } catch (error) {
             LogError(`${logPrefix}: redemption threw: ${error instanceof Error ? error.message : String(error)}`);
-            sendPage(res, HTTP_STATUS_INTERNAL_SERVER_ERROR, safeBuildErrorHtml());
+            sendPage(res, HTTP_STATUS_INTERNAL_SERVER_ERROR, safeBuildErrorHtml(channel));
         }
     });
 

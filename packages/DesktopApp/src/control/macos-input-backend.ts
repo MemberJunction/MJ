@@ -1,13 +1,16 @@
 /**
  * @fileoverview macOS native desktop input & accessibility backend using Electron's
- * `systemPreferences.isTrustedAccessibilityClient` plus JXA (`osascript -l JavaScript`)
- * bridging `AppKit` / `CoreGraphics` (`CGEvent`, `CGWindowListCopyWindowInfo`) / `AXUIElement`.
+ * `systemPreferences.isTrustedAccessibilityClient`, a compiled-on-demand native Swift
+ * `ApplicationServices` (`AXUIElement`) helper for fast deep accessibility tree capture
+ * (~15-30ms, with JXA fallback when `swiftc` is unavailable), plus JXA (`osascript -l JavaScript`)
+ * bridging `AppKit` / `CoreGraphics` (`CGEvent`, `CGWindowListCopyWindowInfo`).
  *
  * Strictly fails closed (`DesktopControlPermissionError`) when Accessibility TCC permission
  * is not granted.
  */
 
-import { mkdtemp, readFile, rm, unlink } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
@@ -42,6 +45,31 @@ export interface MacOSDesktopInputBackendConfig {
     readonly CommandRunner?: DesktopControlCommandRunner;
     readonly ReadFileBytes?: (filePath: string) => Promise<Uint8Array>;
     readonly UnlinkFile?: (filePath: string) => Promise<void>;
+    readonly FileExists?: (filePath: string) => Promise<boolean>;
+    readonly EnsureDir?: (dirPath: string) => Promise<void>;
+    readonly WriteTextFile?: (filePath: string, content: string) => Promise<void>;
+    readonly AxHelperCacheDir?: string;
+}
+
+const DEFAULT_AX_MAX_NODES = 300; // Caps BFS traversal for responsive ~15-30ms snapshots while capturing dense SwiftUI panes
+const DEFAULT_AX_DEADLINE_MS = 250; // Hard wall-clock deadline for native AXUIElement traversal
+const AX_SWIFTC_COMPILE_TIMEOUT_MS = 30_000; // Generous one-time compilation budget for swiftc -O
+
+/** Deterministic path for the cached native Swift AXUIElement helper binary. */
+export function ComputeMacOSAxHelperBinaryPath(cacheDir: string = join(tmpdir(), 'mj-desktop-ax-helper')): {
+    readonly Dir: string;
+    readonly SourcePath: string;
+    readonly BinaryPath: string;
+    readonly Hash: string;
+} {
+    const hash = createHash('sha256').update(MACOS_AX_TREE_SWIFT).digest('hex').slice(0, 12);
+    const dir = cacheDir;
+    return {
+        Dir: dir,
+        SourcePath: join(dir, `ax-tree-${hash}.swift`),
+        BinaryPath: join(dir, `ax-tree-${hash}`),
+        Hash: hash,
+    };
 }
 
 /**
@@ -56,6 +84,12 @@ export class MacOSDesktopInputBackend implements INativeDesktopInputBackend {
     private readonly readFileBytes: (filePath: string) => Promise<Uint8Array>;
     private readonly unlinkFile: (filePath: string) => Promise<void>;
     private readonly useCustomUnlink: boolean;
+    private readonly fileExists: (filePath: string) => Promise<boolean>;
+    private readonly ensureDir: (dirPath: string) => Promise<void>;
+    private readonly writeTextFile: (filePath: string, content: string) => Promise<void>;
+    private readonly axHelperPaths: ReturnType<typeof ComputeMacOSAxHelperBinaryPath>;
+    private axCompilePromise: Promise<string | null> | null = null;
+    private axSwiftUnavailable = false;
 
     public constructor(options: MacOSDesktopInputBackendConfig = {}) {
         this.sysPrefs = options.SystemPreferencesHost;
@@ -64,6 +98,27 @@ export class MacOSDesktopInputBackend implements INativeDesktopInputBackend {
         this.readFileBytes = options.ReadFileBytes ?? (async (p) => new Uint8Array(await readFile(p)));
         this.useCustomUnlink = options.UnlinkFile !== undefined;
         this.unlinkFile = options.UnlinkFile ?? (async (p) => unlink(p));
+        this.fileExists =
+            options.FileExists ??
+            (async (p) => {
+                try {
+                    const info = await stat(p);
+                    return info.isFile() && info.size > 0;
+                } catch {
+                    return false;
+                }
+            });
+        this.ensureDir =
+            options.EnsureDir ??
+            (async (d) => {
+                await mkdir(d, { recursive: true, mode: 0o700 });
+            });
+        this.writeTextFile =
+            options.WriteTextFile ??
+            (async (p, content) => {
+                await writeFile(p, content, { encoding: 'utf8', mode: 0o600 });
+            });
+        this.axHelperPaths = ComputeMacOSAxHelperBinaryPath(options.AxHelperCacheDir);
     }
 
     public async CheckAccessibilityPermission(): Promise<boolean> {
@@ -123,7 +178,18 @@ export class MacOSDesktopInputBackend implements INativeDesktopInputBackend {
 
     public async GetAccessibilityTree(maxDepth: number = DEFAULT_AX_MAX_DEPTH): Promise<DesktopAccessibilityNode | null> {
         await this.assertAccessibilityGranted();
-        const boundedDepth = Math.min(8, Math.max(1, Math.floor(maxDepth)));
+        const boundedDepth = Math.min(12, Math.max(1, Math.floor(maxDepth)));
+        const nativeBinary = await this.ensureSwiftAxHelperBinary();
+        if (nativeBinary) {
+            const nativeRes = await this.runner.Run(nativeBinary, [
+                String(boundedDepth),
+                String(DEFAULT_AX_MAX_NODES),
+                String(DEFAULT_AX_DEADLINE_MS),
+            ]);
+            if (nativeRes.ExitCode === 0 && nativeRes.Stdout.trim()) {
+                return ParseAccessibilityNodeJson(nativeRes.Stdout);
+            }
+        }
         const res = await this.runner.Run('osascript', [
             '-l',
             'JavaScript',
@@ -135,6 +201,41 @@ export class MacOSDesktopInputBackend implements INativeDesktopInputBackend {
             return null;
         }
         return ParseAccessibilityNodeJson(res.Stdout);
+    }
+
+    private async ensureSwiftAxHelperBinary(): Promise<string | null> {
+        if (this.axSwiftUnavailable) {
+            return null;
+        }
+        if (await this.fileExists(this.axHelperPaths.BinaryPath)) {
+            return this.axHelperPaths.BinaryPath;
+        }
+        if (!this.axCompilePromise) {
+            this.axCompilePromise = this.compileSwiftAxHelper().finally(() => {
+                this.axCompilePromise = null;
+            });
+        }
+        return this.axCompilePromise;
+    }
+
+    private async compileSwiftAxHelper(): Promise<string | null> {
+        try {
+            await this.ensureDir(this.axHelperPaths.Dir);
+            await this.writeTextFile(this.axHelperPaths.SourcePath, MACOS_AX_TREE_SWIFT);
+            const compileRes = await this.runner.Run(
+                'swiftc',
+                ['-O', this.axHelperPaths.SourcePath, '-o', this.axHelperPaths.BinaryPath],
+                { TimeoutMs: AX_SWIFTC_COMPILE_TIMEOUT_MS }
+            );
+            if (compileRes.ExitCode !== 0) {
+                this.axSwiftUnavailable = true;
+                return null;
+            }
+            return this.axHelperPaths.BinaryPath;
+        } catch {
+            this.axSwiftUnavailable = true;
+            return null;
+        }
     }
 
     public async CaptureScreenSnapshot(target?: DesktopCaptureDisplayTarget): Promise<string> {
@@ -273,6 +374,196 @@ export class MacOSDesktopInputBackend implements INativeDesktopInputBackend {
         }
     }
 }
+
+// ─── Embedded macOS Native Swift AXUIElement Helper (~15-30ms BFS) ───────────
+
+/**
+ * Self-contained Swift helper using `ApplicationServices` (`AXUIElement`) directly instead of
+ * slow `System Events` AppleEvent IPC. Targets the frontmost app's focused window and emits
+ * JSON matching `DesktopAccessibilityNode` (sanitized by `SensitiveTargetGuard` in host).
+ */
+export const MACOS_AX_TREE_SWIFT = `
+import AppKit
+import ApplicationServices
+import Foundation
+
+func clampInt(_ value: Int, minVal: Int, maxVal: Int) -> Int {
+    return max(minVal, min(maxVal, value))
+}
+
+func truncate(_ value: String, maxLen: Int) -> String {
+    if value.count <= maxLen { return value }
+    let idx = value.index(value.startIndex, offsetBy: maxLen)
+    return String(value[..<idx])
+}
+
+func copyAttr(_ el: AXUIElement, _ attr: String) -> CFTypeRef? {
+    var out: CFTypeRef?
+    let err = AXUIElementCopyAttributeValue(el, attr as CFString, &out)
+    return err == .success ? out : nil
+}
+
+func copyString(_ el: AXUIElement, _ attr: String) -> String {
+    guard let val = copyAttr(el, attr) else { return "" }
+    if let s = val as? String { return s.trimmingCharacters(in: .whitespacesAndNewlines) }
+    if let n = val as? NSNumber { return n.stringValue }
+    return ""
+}
+
+func copyBool(_ el: AXUIElement, _ attr: String) -> Bool? {
+    guard let val = copyAttr(el, attr) else { return nil }
+    if let b = val as? Bool { return b }
+    if let n = val as? NSNumber { return n.boolValue }
+    return nil
+}
+
+func copyBounds(_ el: AXUIElement) -> [String: Int]? {
+    guard let posRef = copyAttr(el, kAXPositionAttribute),
+          let sizeRef = copyAttr(el, kAXSizeAttribute) else {
+        return nil
+    }
+    var pt = CGPoint.zero
+    var sz = CGSize.zero
+    guard CFGetTypeID(posRef) == AXValueGetTypeID(),
+          CFGetTypeID(sizeRef) == AXValueGetTypeID(),
+          AXValueGetValue(posRef as! AXValue, .cgPoint, &pt),
+          AXValueGetValue(sizeRef as! AXValue, .cgSize, &sz),
+          sz.width > 0, sz.height > 0,
+          pt.x.isFinite, pt.y.isFinite, sz.width.isFinite, sz.height.isFinite else {
+        return nil
+    }
+    return [
+        "X": Int(pt.x.rounded()),
+        "Y": Int(pt.y.rounded()),
+        "Width": Int(sz.width.rounded()),
+        "Height": Int(sz.height.rounded()),
+    ]
+}
+
+let valueRoles: Set<String> = [
+    "AXRadioButton", "AXCheckBox", "AXPopUpButton", "AXSlider",
+    "AXSwitch", "AXTab", "AXComboBox", "AXMenuButton",
+    "AXDisclosureTriangle", "AXIncrementor", "AXColorWell",
+]
+
+func readNode(_ el: AXUIElement) -> [String: Any] {
+    let role = copyString(el, kAXRoleAttribute)
+    let safeRole = role.isEmpty ? "AXUnknown" : role
+    let subrole = copyString(el, kAXSubroleAttribute)
+    let isPwd = safeRole == "AXSecureTextField" || subrole == "AXSecureTextField"
+    let title = copyString(el, kAXTitleAttribute)
+    let desc = isPwd ? "" : copyString(el, kAXDescriptionAttribute)
+    let help = isPwd ? "" : copyString(el, kAXHelpAttribute)
+    let primaryName = !title.isEmpty ? title : (!desc.isEmpty ? desc : help)
+    let secondaryDesc = (!desc.isEmpty && desc != primaryName) ? desc : ((!help.isEmpty && help != primaryName) ? help : "")
+
+    var node: [String: Any] = [
+        "Role": safeRole,
+        "IsPasswordField": isPwd,
+    ]
+    if !subrole.isEmpty { node["Subrole"] = subrole }
+    if !primaryName.isEmpty { node["Name"] = truncate(primaryName, maxLen: 80) }
+    if !secondaryDesc.isEmpty && !isPwd { node["Description"] = truncate(secondaryDesc, maxLen: 80) }
+
+    var rawValue: CFTypeRef? = nil
+    if !isPwd && valueRoles.contains(safeRole) {
+        rawValue = copyAttr(el, kAXValueAttribute)
+        if let v = rawValue {
+            let valStr: String
+            if let s = v as? String { valStr = s.trimmingCharacters(in: .whitespacesAndNewlines) }
+            else if let n = v as? NSNumber { valStr = n.stringValue }
+            else { valStr = "" }
+            if !valStr.isEmpty {
+                node["Value"] = truncate(valStr, maxLen: 60)
+            }
+        }
+    }
+
+    if let enabled = copyBool(el, kAXEnabledAttribute) { node["Enabled"] = enabled }
+    if let focused = copyBool(el, kAXFocusedAttribute) { node["Focused"] = focused }
+    if let selected = copyBool(el, kAXSelectedAttribute) {
+        node["Selected"] = selected
+    } else if !isPwd && (safeRole == "AXRadioButton" || safeRole == "AXCheckBox" || safeRole == "AXSwitch") {
+        if let n = rawValue as? NSNumber, n.boolValue {
+            node["Selected"] = true
+        }
+    }
+    if let bounds = copyBounds(el) { node["Bounds"] = bounds }
+    return node
+}
+
+final class NodeRef {
+    let element: AXUIElement
+    let depth: Int
+    var data: [String: Any]
+    var children: [NodeRef] = []
+    init(element: AXUIElement, depth: Int, data: [String: Any]) {
+        self.element = element
+        self.depth = depth
+        self.data = data
+    }
+    func toJSON() -> [String: Any] {
+        var out = data
+        if !children.isEmpty {
+            out["Children"] = children.map { $0.toJSON() }
+        }
+        return out
+    }
+}
+
+let args = CommandLine.arguments
+let maxDepth = clampInt(args.count > 1 ? (Int(args[1]) ?? 12) : 12, minVal: 1, maxVal: 12)
+let maxNodes = clampInt(args.count > 2 ? (Int(args[2]) ?? 300) : 300, minVal: 1, maxVal: 1000)
+let deadlineMs = Double(clampInt(args.count > 3 ? (Int(args[3]) ?? 250) : 250, minVal: 50, maxVal: 5000))
+let deadline = CFAbsoluteTimeGetCurrent() + (deadlineMs / 1000.0)
+let maxChildrenPerNode = 64
+
+guard let frontApp = NSWorkspace.shared.frontmostApplication else {
+    print("null")
+    exit(0)
+}
+let appEl = AXUIElementCreateApplication(frontApp.processIdentifier)
+var rootWin: AXUIElement? = nil
+if let focused = copyAttr(appEl, kAXFocusedWindowAttribute), CFGetTypeID(focused) == AXUIElementGetTypeID() {
+    rootWin = (focused as! AXUIElement)
+} else if let wins = copyAttr(appEl, kAXWindowsAttribute) as? [AXUIElement], let first = wins.first {
+    rootWin = first
+}
+guard let rootEl = rootWin else {
+    print("null")
+    exit(0)
+}
+
+let rootRef = NodeRef(element: rootEl, depth: 0, data: readNode(rootEl))
+var queue: [NodeRef] = [rootRef]
+var visited = 1
+var qIdx = 0
+
+while qIdx < queue.count && visited < maxNodes && CFAbsoluteTimeGetCurrent() < deadline {
+    let cur = queue[qIdx]
+    qIdx += 1
+    if cur.depth >= maxDepth { continue }
+    guard let children = copyAttr(cur.element, kAXChildrenAttribute) as? [AXUIElement], !children.isEmpty else {
+        continue
+    }
+    let limit = min(children.count, maxChildrenPerNode)
+    for i in 0..<limit {
+        if visited >= maxNodes || CFAbsoluteTimeGetCurrent() >= deadline { break }
+        let childEl = children[i]
+        let childRef = NodeRef(element: childEl, depth: cur.depth + 1, data: readNode(childEl))
+        cur.children.append(childRef)
+        visited += 1
+        queue.append(childRef)
+    }
+}
+
+if let data = try? JSONSerialization.data(withJSONObject: rootRef.toJSON(), options: []),
+   let str = String(data: data, encoding: .utf8) {
+    print(str)
+} else {
+    print("null")
+}
+`.trim();
 
 // ─── Embedded macOS JXA Helper Scripts (Zero Shell Interpolation) ────────────
 
@@ -451,32 +742,105 @@ function run(argv) {
 
 const MACOS_AX_TREE_JXA = `
 function run(argv) {
-  const maxDepth = Math.min(8, Math.max(1, parseInt(argv[0] || '4', 10) || 4));
+  const maxDepth = Math.min(12, Math.max(1, parseInt(argv[0] || '4', 10) || 4));
+  const maxNodes = 240;
+  const maxChildrenPerNode = 48;
+  const deadlineMs = Date.now() + 600;
   const se = Application('System Events');
   const front = se.applicationProcesses.whose({ frontmost: true })[0];
   if (!front || front.windows.length === 0) return 'null';
-  function walk(el, depth) {
+  const valueRoles = {
+    AXRadioButton: 1, AXCheckBox: 1, AXPopUpButton: 1, AXSlider: 1,
+    AXSwitch: 1, AXTab: 1, AXComboBox: 1, AXMenuButton: 1,
+    AXDisclosureTriangle: 1, AXIncrementor: 1, AXColorWell: 1
+  };
+  function readNode(el) {
+    let props = null;
+    try { props = el.properties(); } catch (e) {}
     let role = 'AXUnknown';
     let subrole = '';
-    let name = '';
-    try { role = String(el.role() || 'AXUnknown'); } catch (e) {}
-    try { subrole = String(el.subrole() || ''); } catch (e) {}
-    try { name = String(el.title() || el.description() || ''); } catch (e) {}
+    let title = '';
+    let desc = '';
+    let elName = '';
+    let help = '';
+    let pos = null;
+    let sz = null;
+    let enabled = undefined;
+    let focused = undefined;
+    let selected = undefined;
+    let rawVal = undefined;
+    if (props) {
+      if (props.role) role = String(props.role);
+      if (props.subrole) subrole = String(props.subrole);
+      if (props.title) title = String(props.title);
+      if (props.description) desc = String(props.description);
+      if (props.name) elName = String(props.name);
+      if (props.help) help = String(props.help);
+      if (props.position) pos = props.position;
+      if (props.size) sz = props.size;
+      if (typeof props.enabled === 'boolean') enabled = props.enabled;
+      if (typeof props.focused === 'boolean') focused = props.focused;
+      if (typeof props.selected === 'boolean') selected = props.selected;
+      rawVal = props.value;
+    } else {
+      try { role = String(el.role() || 'AXUnknown'); } catch (e) {}
+      try { subrole = String(el.subrole() || ''); } catch (e) {}
+      try { title = String(el.title() || ''); } catch (e) {}
+      try { desc = String(el.description() || ''); } catch (e) {}
+      try { pos = el.position(); } catch (e) {}
+      try { sz = el.size(); } catch (e) {}
+    }
     const isPwd = subrole === 'AXSecureTextField' || role === 'AXSecureTextField';
-    const node = { Role: role, Subrole: subrole || undefined, Name: name || undefined, IsPasswordField: isPwd };
-    if (depth < maxDepth) {
-      try {
-        const ui = el.uiElements();
-        const children = [];
-        for (let i = 0; i < Math.min(ui.length, 32); i++) {
-          children.push(walk(ui[i], depth + 1));
-        }
-        if (children.length > 0) node.Children = children;
-      } catch (e) {}
+    const primaryName = title || desc || elName || help;
+    const secondaryDesc = desc && desc !== primaryName ? desc : (help && help !== primaryName ? help : '');
+    const node = { Role: role, IsPasswordField: isPwd };
+    if (subrole) node.Subrole = subrole;
+    if (primaryName) node.Name = primaryName.slice(0, 80);
+    if (secondaryDesc && !isPwd) node.Description = secondaryDesc.slice(0, 80);
+    if (!isPwd && valueRoles[role] && rawVal !== undefined && rawVal !== null && rawVal !== '') {
+      const valStr = String(rawVal).trim();
+      if (valStr) node.Value = valStr.slice(0, 60);
+    }
+    if (enabled !== undefined) node.Enabled = enabled;
+    if (focused !== undefined) node.Focused = focused;
+    if (selected !== undefined) {
+      node.Selected = selected;
+    } else if (!isPwd && (role === 'AXRadioButton' || role === 'AXCheckBox' || role === 'AXSwitch') && (rawVal === 1 || rawVal === true)) {
+      node.Selected = true;
+    }
+    if (pos && sz && Number(sz[0]) > 0 && Number(sz[1]) > 0) {
+      node.Bounds = {
+        X: Math.round(Number(pos[0])),
+        Y: Math.round(Number(pos[1])),
+        Width: Math.round(Number(sz[0])),
+        Height: Math.round(Number(sz[1]))
+      };
     }
     return node;
   }
-  return JSON.stringify(walk(front.windows[0], 0));
+  const rootEl = front.windows[0];
+  const rootNode = readNode(rootEl);
+  const queue = [{ el: rootEl, node: rootNode, depth: 0 }];
+  let visited = 1;
+  let qIdx = 0;
+  while (qIdx < queue.length && visited < maxNodes && Date.now() < deadlineMs) {
+    const cur = queue[qIdx++];
+    if (cur.depth >= maxDepth) continue;
+    let ui = null;
+    try { ui = cur.el.uiElements(); } catch (e) {}
+    if (!ui || ui.length === 0) continue;
+    const children = [];
+    const limit = Math.min(ui.length, maxChildrenPerNode);
+    for (let i = 0; i < limit && visited < maxNodes && Date.now() < deadlineMs; i++) {
+      const childEl = ui[i];
+      const childNode = readNode(childEl);
+      children.push(childNode);
+      visited++;
+      queue.push({ el: childEl, node: childNode, depth: cur.depth + 1 });
+    }
+    if (children.length > 0) cur.node.Children = children;
+  }
+  return JSON.stringify(rootNode);
 }
 `.trim();
 
@@ -501,10 +865,14 @@ function run(argv) {
   const upType = isRight ? $.kCGEventRightMouseUp : isMid ? $.kCGEventOtherMouseUp : $.kCGEventLeftMouseUp;
   const dragType = isRight ? $.kCGEventRightMouseDragged : isMid ? $.kCGEventOtherMouseDragged : $.kCGEventLeftMouseDragged;
   const btnConst = isRight ? $.kCGMouseButtonRight : isMid ? $.kCGMouseButtonCenter : $.kCGMouseButtonLeft;
+  function warpAndMove(targetPt) {
+    $.CGWarpMouseCursorPosition(targetPt);
+    $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, targetPt, btnConst));
+  }
   if (action === 'move') {
-    const ev = $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, pt, btnConst);
-    $.CGEventPost($.kCGHIDEventTap, ev);
+    warpAndMove(pt);
   } else if (action === 'click' || action === 'doubleClick') {
+    warpAndMove(pt);
     const count = action === 'doubleClick' ? 2 : 1;
     for (let c = 1; c <= count; c++) {
       const down = $.CGEventCreateMouseEvent(null, downType, pt, btnConst);
@@ -516,24 +884,48 @@ function run(argv) {
     }
   } else if (action === 'drag') {
     const toPt = $.CGPointMake(Number(argv[4] || x), Number(argv[5] || y));
+    warpAndMove(pt);
     $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, downType, pt, btnConst));
     $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, dragType, toPt, btnConst));
     $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, upType, toPt, btnConst));
+    $.CGWarpMouseCursorPosition(toPt);
   }
 }
 `.trim();
 
 const MACOS_SCROLL_JXA = `
 ObjC.import('CoreGraphics');
+function clamp(n, limit) {
+  if (!isFinite(n)) return 0;
+  return Math.max(-limit, Math.min(limit, Math.round(n)));
+}
 function run(argv) {
-  const dx = Number(argv[0] || 0);
-  const dy = Number(argv[1] || 0);
+  // CoreGraphics pixel scroll sign matches planner contract: negative deltaY scrolls DOWN, positive scrolls UP.
+  const totalDx = clamp(Number(argv[0] || 0), 2400);
+  const totalDy = clamp(Number(argv[1] || 0), 2400);
   if (argv[2] !== '' && argv[3] !== '') {
     const pt = $.CGPointMake(Number(argv[2]), Number(argv[3]));
+    $.CGWarpMouseCursorPosition(pt);
     $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, pt, $.kCGMouseButtonLeft));
+    delay(0.03);
   }
-  const ev = $.CGEventCreateScrollWheelEvent(null, $.kCGScrollEventUnitPixel, 2, -dy, -dx);
-  $.CGEventPost($.kCGHIDEventTap, ev);
+  if (totalDx === 0 && totalDy === 0) return;
+  const maxMag = Math.max(Math.abs(totalDx), Math.abs(totalDy));
+  const steps = maxMag < 60 ? 1 : Math.min(8, Math.max(6, Math.round(maxMag / 80)));
+  let sentX = 0;
+  let sentY = 0;
+  for (let i = 1; i <= steps; i++) {
+    const targetX = i === steps ? totalDx : Math.round((totalDx * i) / steps);
+    const targetY = i === steps ? totalDy : Math.round((totalDy * i) / steps);
+    const stepX = targetX - sentX;
+    const stepY = targetY - sentY;
+    sentX = targetX;
+    sentY = targetY;
+    if (stepX === 0 && stepY === 0) continue;
+    const ev = $.CGEventCreateScrollWheelEvent(null, $.kCGScrollEventUnitPixel, 2, stepY, stepX);
+    $.CGEventPost($.kCGHIDEventTap, ev);
+    if (i < steps) delay(0.015);
+  }
 }
 `.trim();
 

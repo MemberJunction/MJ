@@ -1,5 +1,10 @@
 <div class="shell-container" [class.shell-container--loading]="loading" [class.tabs-visible]="tabBarVisible && ShowTabStrip && !IsMeetImmersiveMode"
-  [class.shell-container--meet-immersive]="IsMeetImmersiveMode">
+  [class.shell-container--meet-immersive]="IsMeetImmersiveMode"
+  [class.shell-container--tearoff]="IsTearOffWindow"
+  [attr.data-desktop-host]="IsDesktopHost ? 'true' : null"
+  [attr.data-desktop-platform]="DesktopPlatform"
+  [style.--mj-desktop-titlebar-inset-left.px]="DesktopTitleBarInsets.LeftPx"
+  [style.--mj-desktop-titlebar-inset-right.px]="DesktopTitleBarInsets.RightPx">
   <!-- Skip link (WCAG 2.4.1) — MUST stay the first focusable element in the shell.
        Consuming apps that added their own skip link should remove it on upgrade. -->
   <a class="mj-skip-link" href="#mj-main-content" (click)="skipToMainContent($event)">Skip to main content</a>
@@ -36,6 +41,7 @@
             class="nav-bar-app-btn"
             [class.active]="IsActiveApp(app)"
             [attr.aria-current]="IsActiveApp(app) ? 'true' : null"
+            [attr.data-mj-tour-anchor]="app.Name === 'Home' ? 'core.shell.home' : (app.Name === 'Chat' ? 'core.shell.chat' : null)"
             [title]="app.Name"
             [style.--app-color]="app.GetColor()"
             (click)="onNavBarAppClick(app, $event)"
@@ -85,8 +91,21 @@
 
     <!-- Spacer -->
     <div class="spacer"></div>
-    <!-- Actions (recording indicator, search, activity, notifications, user menu) -->
+    <!-- Actions (desktop update pill, recording indicator, search, activity, notifications, user menu) -->
     <div class="header-actions">
+      <!-- Native Desktop Auto-Update Ready Pill (Electron desktop host only) -->
+      @if (IsDesktopHost && DesktopUpdateReadyVersion) {
+        <button
+          type="button"
+          class="desktop-update-pill"
+          [disabled]="DesktopUpdateApplying"
+          [attr.aria-busy]="DesktopUpdateApplying ? 'true' : null"
+          [title]="'Update v' + DesktopUpdateReadyVersion + ' is ready. Click to restart.'"
+          (click)="OnDesktopUpdateRestartClick()">
+          <i class="fa-solid fa-arrow-up-from-bracket" aria-hidden="true"></i>
+          <span>{{ DesktopUpdateApplying ? 'Restarting...' : 'Update ready · Restart' }}</span>
+        </button>
+      }
       <!-- Persistent active Notetaker recording pill (hidden while viewing Notetaker Studio tab) -->
       <mj-notetaker-recording-pill
         [Hidden]="IsViewingNotetakerStudioTab"
@@ -104,6 +123,7 @@
       @if (ShowSearchBar) {
         @if (UseOmnibar) {
           <button class="search-btn" title="Search everything"
+            data-mj-tour-anchor="core.shell.omnibar"
             [attr.aria-label]="'Search everything (' + OmnibarShortcutLabel + ')'"
             (click)="OnHeaderSearchClick()">
             <i class="fa-solid fa-magnifying-glass"></i>
@@ -111,7 +131,7 @@
             <kbd class="search-btn-kbd desktop-only" aria-hidden="true">{{ OmnibarShortcutLabel }}</kbd>
           </button>
         } @else {
-          <div class="shell-search-bar desktop-only">
+          <div class="shell-search-bar desktop-only" data-mj-tour-anchor="core.shell.omnibar">
             <mj-search-composite
               #shellSearchComposite
               Placeholder="Search everything..."
@@ -130,6 +150,7 @@
             </mj-search-composite>
           </div>
           <button class="search-btn search-btn-mobile" title="Search everything"
+            data-mj-tour-anchor="core.shell.omnibar"
             [attr.aria-label]="'Search everything (' + OmnibarShortcutLabel + ')'"
             (click)="OnHeaderSearchClick()">
             <i class="fa-solid fa-magnifying-glass"></i>
@@ -180,6 +201,7 @@
                   class="icon-btn desktop-only notification-btn"
                   [class.is-open]="NotificationsPopoverOpen"
                   title="Notifications"
+                  data-mj-tour-anchor="core.shell.notifications"
                   [attr.aria-label]="unreadNotificationCount > 0 ? 'Notifications (' + unreadNotificationCount + ' unread)' : 'Notifications'"
                   aria-haspopup="dialog"
                   [attr.aria-expanded]="NotificationsPopoverOpen"
@@ -207,6 +229,7 @@
               class="nav-bar-app-btn"
               [class.active]="IsActiveApp(app)"
               [attr.aria-current]="IsActiveApp(app) ? 'true' : null"
+              [attr.data-mj-tour-anchor]="app.Name === 'Chat' ? 'core.shell.chat' : (app.Name === 'Home' ? 'core.shell.home' : null)"
               [title]="app.Name"
               [style.--app-color]="app.GetColor()"
               (click)="onNavBarAppClick(app, $event)"
@@ -219,6 +242,7 @@
 
       <div class="user-menu">
         <button class="avatar-btn" (click)="toggleUserMenu($event)"
+          data-mj-tour-anchor="core.shell.user-menu"
           [attr.aria-label]="avatarAriaLabel"
           [attr.aria-expanded]="userMenuVisible">
           @if (userImageURL) {
@@ -233,7 +257,8 @@
         @if (userMenuVisible) {
           <div class="user-context-menu"
             [class.menu-fade]="getUserMenuOptions()?.animationStyle === 'fade'"
-            [class.menu-slide]="getUserMenuOptions()?.animationStyle === 'slide'">
+            [class.menu-slide]="getUserMenuOptions()?.animationStyle === 'slide'"
+            (click)="$event.stopPropagation()">
             <!-- User Header -->
             @if (getUserMenuOptions()?.showUserName) {
               <div class="user-menu-header">
@@ -276,9 +301,10 @@
                     <div class="user-menu-item"
                       [class.disabled]="!item.enabled"
                       [class.danger]="item.cssClass === 'danger'"
+                      [attr.data-mj-tour-anchor]="item.id === 'tours-and-help' ? 'core.shell.tours-launcher' : null"
                       [style.color]="item.color || null"
                       [title]="item.tooltip || ''"
-                      (click)="item.enabled && onUserMenuItemClick(item.id)">
+                      (click)="$event.stopPropagation(); item.enabled && onUserMenuItemClick(item.id)">
                       <i [class]="item.icon"></i>
                       <span class="menu-label">{{ item.label }}</span>
                       @if (item.shortcut) {
@@ -289,6 +315,237 @@
                 }
               }
             }
+          </div>
+        }
+
+        @if (ToursMenuOpen) {
+          <div class="tours-launcher-popover" data-mj-tour-control="true" role="dialog" aria-label="Tours and Learning Paths" (click)="$event.stopPropagation()">
+            <div class="tours-popover-header">
+              <div class="tours-popover-title">
+                <i class="fa-solid fa-route" aria-hidden="true"></i>
+                <span>Tours &amp; Learning Paths</span>
+              </div>
+              <div class="tours-popover-header-actions">
+                @if (UseOmnibar && ShowSearchBar) {
+                  <button type="button" class="tours-omnibar-link" (click)="OpenToursOmnibar()" title="Search all tours in Omnibar (?)">
+                    <kbd>?</kbd> Search
+                  </button>
+                }
+                <button type="button" class="tours-popover-close" aria-label="Close Tours and Learning Paths" (click)="CloseToursMenu()">
+                  <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+              </div>
+            </div>
+
+            @if (ActiveTourView && ActiveTourView.Status === 'In Progress') {
+              <div class="tours-active-banner">
+                <div class="tours-active-meta">
+                  <span class="tours-active-status">{{ ActiveTourView.Status }}</span>
+                  <strong class="tours-active-name">{{ ActiveTourView.TourName }}</strong>
+                  @if (ActiveTourView.CurrentStep) {
+                    <span class="tours-active-step">
+                      Step {{ ActiveTourView.StepIndex + 1 }} of {{ ActiveTourView.StepCount }} · {{ ActiveTourView.CurrentStep.Title }}
+                    </span>
+                  }
+                </div>
+                <div class="tours-active-controls">
+                  <button type="button" mjButton variant="flat" size="sm" (click)="StopLauncherTour()">
+                    Stop
+                  </button>
+                </div>
+              </div>
+            }
+
+            <div class="tours-popover-body">
+              @if (ToursLoading) {
+                <div class="tours-popover-loading">
+                  <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+                  <span>Finding tours &amp; learning paths…</span>
+                </div>
+              } @else {
+                <div class="tours-mode-pills tours-tab-pills" role="tablist" aria-label="Tour views">
+                  <button
+                    type="button"
+                    role="tab"
+                    class="tours-mode-pill"
+                    [class.active]="ToursPopoverTab === 'screen'"
+                    [attr.aria-selected]="ToursPopoverTab === 'screen'"
+                    (click)="SetToursPopoverTab('screen')">
+                    For This Screen
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    class="tours-mode-pill"
+                    [class.active]="ToursPopoverTab === 'all'"
+                    [attr.aria-selected]="ToursPopoverTab === 'all'"
+                    (click)="SetToursPopoverTab('all')">
+                    All Apps
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    class="tours-mode-pill"
+                    [class.active]="ToursPopoverTab === 'paths'"
+                    [attr.aria-selected]="ToursPopoverTab === 'paths'"
+                    (click)="SetToursPopoverTab('paths')">
+                    Paths
+                  </button>
+                </div>
+
+                @switch (ToursPopoverTab) {
+                  @case ('screen') {
+                    <div class="tours-section">
+                      <div class="tours-section-title">Tours for this screen</div>
+                      @if (SuggestedTours.length === 0) {
+                        <div class="tours-empty-hint">No contextual tours match this screen right now.</div>
+                      } @else {
+                        <div class="tours-item-list">
+                          @for (entry of SuggestedTours; track entry.Tour.TourKey) {
+                            <button type="button" class="tours-item-row" (click)="StartLauncherTour(entry.Tour.TourKey)">
+                              <span class="tours-item-icon"><i class="fa-solid fa-compass" aria-hidden="true"></i></span>
+                              <span class="tours-item-copy">
+                                <span class="tours-item-name-row">
+                                  <span class="tours-item-name">{{ entry.Tour.Name }}</span>
+                                  @if (entry.Completed) {
+                                    <span class="tours-status-badge is-completed">✓ Completed</span>
+                                  } @else if (entry.InProgress) {
+                                    <span class="tours-status-badge is-in-progress">In Progress</span>
+                                  }
+                                </span>
+                                @if (entry.Tour.Description) {
+                                  <span class="tours-item-desc">{{ entry.Tour.Description }}</span>
+                                }
+                                <span class="tours-item-meta">
+                                  {{ GetTourPathStepCount(entry.Tour) }} steps
+                                  @if (entry.Tour.EstimatedMinutes) {
+                                    · ~{{ entry.Tour.EstimatedMinutes }} min
+                                  }
+                                </span>
+                              </span>
+                              <i class="fa-solid fa-chevron-right tours-item-arrow" aria-hidden="true"></i>
+                            </button>
+                          }
+                        </div>
+                      }
+                    </div>
+                  }
+                  @case ('all') {
+                    @if (AllAppTourGroups.length === 0) {
+                      <div class="tours-empty-hint">No active tours are available for your workspace right now.</div>
+                    } @else {
+                      @for (group of AllAppTourGroups; track group.ApplicationName) {
+                        <div class="tours-section">
+                          <div class="tours-section-title tours-app-group-heading">{{ group.ApplicationName }}</div>
+                          <div class="tours-item-list">
+                            @for (item of group.Tours; track item.Tour.TourKey) {
+                              <button type="button" class="tours-item-row" (click)="StartLauncherTour(item.Tour.TourKey)">
+                                <span class="tours-item-icon"><i class="fa-solid fa-route" aria-hidden="true"></i></span>
+                                <span class="tours-item-copy">
+                                  <span class="tours-item-name-row">
+                                    <span class="tours-item-name">{{ item.Tour.Name }}</span>
+                                    @if (item.Completed) {
+                                      <span class="tours-status-badge is-completed">✓ Completed</span>
+                                    } @else if (item.InProgress) {
+                                      <span class="tours-status-badge is-in-progress">In Progress</span>
+                                    }
+                                  </span>
+                                  @if (item.Tour.Description) {
+                                    <span class="tours-item-desc">{{ item.Tour.Description }}</span>
+                                  }
+                                  <span class="tours-item-meta">
+                                    {{ GetTourPathStepCount(item.Tour) }} steps
+                                    @if (item.Tour.EstimatedMinutes) {
+                                      · ~{{ item.Tour.EstimatedMinutes }} min
+                                    }
+                                  </span>
+                                </span>
+                                <i class="fa-solid fa-chevron-right tours-item-arrow" aria-hidden="true"></i>
+                              </button>
+                            }
+                          </div>
+                        </div>
+                      }
+                    }
+                  }
+                  @case ('paths') {
+                    <div class="tours-section">
+                      <div class="tours-section-title">Learning Paths</div>
+                      @if (LauncherLearningPaths.length === 0) {
+                        <div class="tours-empty-hint">No active learning paths are assigned right now.</div>
+                      } @else {
+                        <div class="tours-path-list">
+                          @for (lp of LauncherLearningPaths; track lp.Path.ID) {
+                            <div class="tours-path-row">
+                              <button
+                                type="button"
+                                class="tours-path-head tours-path-toggle"
+                                [attr.aria-expanded]="IsLearningPathExpanded(lp.Path.ID ?? lp.Path.PathKey)"
+                                (click)="ToggleLearningPathExpanded(lp.Path.ID ?? lp.Path.PathKey)">
+                                <span class="tours-path-name">
+                                  <i [class]="IsLearningPathExpanded(lp.Path.ID ?? lp.Path.PathKey) ? 'fa-solid fa-chevron-down' : 'fa-solid fa-chevron-right'" aria-hidden="true"></i>
+                                  {{ lp.Path.Name }}
+                                </span>
+                                <span class="tours-path-pct">{{ lp.CompletedCount }}/{{ lp.TotalCount }}</span>
+                              </button>
+                              @if (lp.Path.Description) {
+                                <div class="tours-item-desc">{{ lp.Path.Description }}</div>
+                              }
+                              <div class="tours-path-bar" role="progressbar" [attr.aria-valuenow]="lp.PercentComplete" aria-valuemin="0" aria-valuemax="100">
+                                <div class="tours-path-bar-fill" [style.width.%]="lp.PercentComplete"></div>
+                              </div>
+                              @if (IsLearningPathExpanded(lp.Path.ID ?? lp.Path.PathKey)) {
+                                <div class="tours-path-checklist">
+                                  @for (stepTour of lp.Tours; track stepTour.TourKey) {
+                                    <button type="button" class="tours-path-tour-btn" (click)="StartLauncherTour(stepTour.TourKey)">
+                                      <i [class]="stepTour.Completed ? 'fa-solid fa-circle-check is-done' : stepTour.InProgress ? 'fa-solid fa-circle-half-stroke is-active' : 'fa-regular fa-circle'" aria-hidden="true"></i>
+                                      <span class="tours-path-tour-name">{{ stepTour.Name }}</span>
+                                      <i class="fa-solid fa-chevron-right tours-item-arrow" aria-hidden="true"></i>
+                                    </button>
+                                  }
+                                </div>
+                              } @else if (lp.NextTourKey) {
+                                <button type="button" class="tours-path-next" (click)="StartLauncherTour(lp.NextTourKey)">
+                                  <i class="fa-solid fa-play" aria-hidden="true"></i> {{ lp.PercentComplete > 0 ? 'Continue' : 'Start' }}: {{ lp.NextTourName }}
+                                </button>
+                              }
+                            </div>
+                          }
+                        </div>
+                      }
+                    </div>
+                  }
+                }
+              }
+            </div>
+
+            <div class="tours-popover-prefs">
+              <div class="tours-section-title">Preferences</div>
+              <label class="tours-pref-toggle">
+                <input type="checkbox" [checked]="TourPrefs.OffersEnabled" (change)="ToggleTourOffersPref()" />
+                <span>Show proactive tour offers</span>
+              </label>
+              <label class="tours-pref-toggle">
+                <input type="checkbox" [checked]="TourPrefs.ShowBeacons" (change)="ToggleTourBeaconsPref()" />
+                <span>Show feature hints &amp; beacons</span>
+              </label>
+              @if (TourVoiceGuideAvailable) {
+                <div class="tours-pref-modes">
+                  <span class="tours-pref-mode-label">Guide mode:</span>
+                  <div class="tours-mode-pills">
+                    @for (mode of TourGuideModeOptions; track mode) {
+                      <button
+                        type="button"
+                        class="tours-mode-pill"
+                        [class.active]="TourPrefs.PreferredGuideMode === mode"
+                        (click)="SetPreferredGuideMode(mode)">
+                        {{ mode }}
+                      </button>
+                    }
+                  </div>
+                </div>
+              }
+            </div>
           </div>
         }
       </div>
@@ -365,6 +622,10 @@
             <span>Search</span>
           </button>
         }
+        <button class="mobile-nav-action" title="Tours & Learning Paths" (click)="OpenToursFromMenu(); CloseMobileNav()">
+          <i class="fa-solid fa-route"></i>
+          <span>Tours &amp; Learning Paths</span>
+        </button>
         @if (ShowNotifications) {
           <button class="mobile-nav-action" title="Notifications" (click)="OnMobileNavNotificationsClick()">
             <i class="fa-solid fa-bell"></i>
@@ -399,6 +660,7 @@
       id="mj-main-content"
       role="main"
       tabindex="-1"
+      data-mj-tour-anchor="core.shell.tab-strip"
       mjSharePanel="Main content"
       mjSharePanelIcon="fa-solid fa-table-cells-large"
       [class.hide-tab-bar]="!tabBarVisible || !ShowTabStrip || TabStripHidden || IsMeetImmersiveMode"
@@ -505,6 +767,40 @@
   [IsVisible]="DiagnosticDialogOpen"
   (Closed)="DiagnosticDialogOpen = false">
 </mj-diagnostic-report-problem-dialog>
+
+<!-- Guided Tours Host Overlay -->
+<ng-template #tourSageBar let-session let-onDemonstrate="OnDemonstrate">
+  <mj-realtime-session-overlay
+    Chrome="bar"
+    [AgentName]="TourVoiceAgentName"
+    [ShowExpandButton]="true"
+    (ExpandRequested)="OnExpandTourVoiceOverlay()">
+    @if (session.DirectorType !== 'Verify') {
+      <button
+        mjRealtimeBarActions
+        type="button"
+        mjButton
+        Variant="secondary"
+        Size="sm"
+        (click)="onDemonstrate()">
+        Show me
+      </button>
+    }
+  </mj-realtime-session-overlay>
+</ng-template>
+
+<mj-tour-host
+  #tourHostCmp
+  [Provider]="ProviderToUse"
+  [VoiceBarTemplate]="tourSageBar"
+  [VoiceGuideAvailable]="TourVoiceGuideAvailable"
+  [VoiceGuideActive]="TourVoiceGuideActive"
+  [PendingOffer]="PendingTourOffer"
+  (VoiceGuideRequested)="OnTourVoiceGuideRequested($event)"
+  (OfferAccepted)="OnTourOfferAccepted($event)"
+  (OfferDismissed)="OnTourOfferDismissed($event)"
+  (SessionChanged)="OnTourHostSessionChanged()">
+</mj-tour-host>
 
 <!-- Generic User Impersonation Dialog ("View As User...") -->
 <mj-user-impersonation-dialog></mj-user-impersonation-dialog>
