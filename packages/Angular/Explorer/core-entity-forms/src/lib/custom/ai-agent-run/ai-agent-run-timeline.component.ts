@@ -1,8 +1,8 @@
 import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, ChangeDetectionStrategy, ChangeDetectorRef } from '@angular/core';
 import { Subject, Observable, combineLatest, BehaviorSubject } from 'rxjs';
 import { takeUntil, map, shareReplay, filter } from 'rxjs/operators';
-import { MJAIAgentRunEntity, MJAIAgentRunStepEntity, MJActionExecutionLogEntity, MJAIPromptRunEntity, MJTaskEntity } from '@memberjunction/core-entities';
-import { AIAgentRunDataHelper } from './ai-agent-run-data.service';
+import { MJAIAgentRunEntity, MJAIAgentRunStepEntity, MJActionExecutionLogEntity, MJTaskEntity } from '@memberjunction/core-entities';
+import { AIAgentRunDataHelper, type AIPromptRunSummary } from './ai-agent-run-data.service';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { UUIDsEqual } from '@memberjunction/global';
 
@@ -180,14 +180,14 @@ export class AIAgentRunTimelineComponent extends BaseAngularComponent implements
   set actionLogs$(value: Observable<MJActionExecutionLogEntity[]>) {
     this.ActionLogs$ = value;
   }
-  PromptRuns$!: Observable<MJAIPromptRunEntity[]>;
+  PromptRuns$!: Observable<AIPromptRunSummary[]>;
 
   /** @deprecated Use {@link PromptRuns$}. */
-  get promptRuns$(): Observable<MJAIPromptRunEntity[]> {
+  get promptRuns$(): Observable<AIPromptRunSummary[]> {
     return this.PromptRuns$;
   }
   /** @deprecated Use {@link PromptRuns$}. */
-  set promptRuns$(value: Observable<MJAIPromptRunEntity[]>) {
+  set promptRuns$(value: Observable<AIPromptRunSummary[]>) {
     this.PromptRuns$ = value;
   }
   
@@ -319,7 +319,7 @@ export class AIAgentRunTimelineComponent extends BaseAngularComponent implements
     steps: MJAIAgentRunStepEntity[],
     subRuns: MJAIAgentRunEntity[],
     actionLogs: MJActionExecutionLogEntity[],
-    promptRuns: MJAIPromptRunEntity[]
+    promptRuns: AIPromptRunSummary[]
   ): TimelineItem[] {
     return this.buildHierarchicalItems(steps, 0, promptRuns);
   }
@@ -327,7 +327,7 @@ export class AIAgentRunTimelineComponent extends BaseAngularComponent implements
   private buildHierarchicalItems(
     steps: MJAIAgentRunStepEntity[],
     baseLevel: number,
-    promptRuns?: MJAIPromptRunEntity[]
+    promptRuns?: AIPromptRunSummary[]
   ): TimelineItem[] {
     // Walk in execution order, not persist order. Children are pushed in this walk, so a
     // loop's iterations and root siblings both inherit the sort. Query OrderBy is the
@@ -424,7 +424,7 @@ export class AIAgentRunTimelineComponent extends BaseAngularComponent implements
     return stepNode?.Children.find((c) => c.NodeType === 'TaskGraph') ?? null;
   }
 
-  private createTimelineItemFromStep(step: MJAIAgentRunStepEntity, level: number, promptRuns?: MJAIPromptRunEntity[]): TimelineItem {
+  private createTimelineItemFromStep(step: MJAIAgentRunStepEntity, level: number, promptRuns?: AIPromptRunSummary[]): TimelineItem {
     let subtitle = `Type: ${step.StepType}`;
 
     // For prompt steps, try to find the associated prompt run to get model/vendor info

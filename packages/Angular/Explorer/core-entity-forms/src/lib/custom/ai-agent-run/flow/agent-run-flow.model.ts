@@ -1,7 +1,7 @@
-import { MJAIAgentRunStepEntity, MJAIPromptRunEntity } from '@memberjunction/core-entities';
+import { MJAIAgentRunStepEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { AIAgentRunDataHelper } from '../ai-agent-run-data.service';
+import { AIAgentRunDataHelper, type AIPromptRunSummary } from '../ai-agent-run-data.service';
 
 /** Root-agent icon, resolved by the caller from the run's agent metadata. */
 export interface RootIcon { iconClass: string; logoUrl: string | null; }  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
@@ -127,7 +127,7 @@ function stepIcon(step: MJAIAgentRunStepEntity, type: FlowNodeType): { iconClass
   return { iconClass: FLOW_ICON[type], logoUrl: null };
 }
 
-function makeStepNode(step: MJAIAgentRunStepEntity, promptRuns: MJAIPromptRunEntity[]): FlowNode {
+function makeStepNode(step: MJAIAgentRunStepEntity, promptRuns: AIPromptRunSummary[]): FlowNode {
   const type = flowType(step.StepType);
   let model: string | null = null;
   if (type === 'prompt' && step.TargetLogID) {
@@ -150,7 +150,7 @@ function makeStepNode(step: MJAIAgentRunStepEntity, promptRuns: MJAIPromptRunEnt
 async function attachStepTree(
   parent: FlowNode,
   steps: MJAIAgentRunStepEntity[],
-  promptRuns: MJAIPromptRunEntity[],
+  promptRuns: AIPromptRunSummary[],
   helper: AIAgentRunDataHelper
 ): Promise<void> {
   const byId = new Map<string, FlowNode>();

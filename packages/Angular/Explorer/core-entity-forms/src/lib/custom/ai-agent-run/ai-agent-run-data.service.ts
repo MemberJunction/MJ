@@ -1,14 +1,50 @@
 import { BehaviorSubject, Observable } from 'rxjs';
 import { IMetadataProvider, Metadata, RunView, RunViewParams } from '@memberjunction/core';
 import { MJAIAgentRunEntity, MJAIAgentRunStepEntity, MJActionExecutionLogEntity, MJAIPromptRunEntity } from '@memberjunction/core-entities';
+import { EscapeSQLString } from '@memberjunction/global';
 import { ApplyResolvedPayloadAtStart, ApplyResolvedPayloadAtEnd } from '@memberjunction/ai-core-plus';
 import { SortAgentRunStepsByExecutionOrder } from './agent-run-step-order';
+
+/**
+ * Lightweight summary columns loaded for `MJ: AI Prompt Runs` when rendering an agent run
+ * timeline or flow. Deliberately omits `Messages`, `Result`, and large diagnostic JSON blobs
+ * so opening a run does not serialize multi-megabyte prompt payloads through GraphQL (#6399).
+ * Full prompt-run details are fetched lazily when the user opens a specific prompt run record.
+ */
+export const AI_PROMPT_RUN_SUMMARY_FIELDS = [
+  'ID',
+  'PromptID',
+  'Prompt',
+  'ModelID',
+  'Model',
+  'VendorID',
+  'Vendor',
+  'Status',
+  'Success',
+  'RunAt',
+  'CompletedAt',
+  'ExecutionTimeMS',
+  'TokensUsed',
+  'TokensPrompt',
+  'TokensCompletion',
+  'TokensCacheRead',
+  'TokensCacheWrite',
+  'Cost',
+  'TotalCost',
+  'ErrorMessage',
+  '__mj_CreatedAt',
+] as const;
+
+export type AIPromptRunSummaryField = (typeof AI_PROMPT_RUN_SUMMARY_FIELDS)[number];
+
+/** Plain read-only projection returned by `MJ: AI Prompt Runs` summary queries (`ResultType: 'simple'`). */
+export type AIPromptRunSummary = Pick<MJAIPromptRunEntity, AIPromptRunSummaryField>;
 
 export interface AgentRunData {
   steps: MJAIAgentRunStepEntity[];  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   subRuns: MJAIAgentRunEntity[];  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   actionLogs: MJActionExecutionLogEntity[];  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
-  promptRuns: MJAIPromptRunEntity[];  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  promptRuns: AIPromptRunSummary[];  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
 /**
@@ -20,7 +56,7 @@ export class AIAgentRunDataHelper {
   private stepsSubject$ = new BehaviorSubject<MJAIAgentRunStepEntity[]>([]);
   private subRunsSubject$ = new BehaviorSubject<MJAIAgentRunEntity[]>([]);
   private actionLogsSubject$ = new BehaviorSubject<MJActionExecutionLogEntity[]>([]);
-  private promptRunsSubject$ = new BehaviorSubject<MJAIPromptRunEntity[]>([]);
+  private promptRunsSubject$ = new BehaviorSubject<AIPromptRunSummary[]>([]);
   private loadingSubject$ = new BehaviorSubject<boolean>(true);
   private errorSubject$ = new BehaviorSubject<string | null>(null);
   
@@ -92,7 +128,7 @@ export class AIAgentRunDataHelper {
   
   private subAgentDataCache = new Map<string, {
     steps: MJAIAgentRunStepEntity[];
-    promptRuns: MJAIPromptRunEntity[];
+    promptRuns: AIPromptRunSummary[];
     timestamp: number;
   }>();
   
@@ -207,12 +243,14 @@ export class AIAgentRunDataHelper {
       });
     }
     
-    // Add prompt runs query if needed
+    // Add prompt runs summary query if needed — omit Messages/Result blobs
     if (promptRunIds.length > 0) {
       batchQueries.push({
         EntityName: 'MJ: AI Prompt Runs',
-        ExtraFilter: `ID IN ('${promptRunIds.join("','")}')`,
-        OrderBy: '__mj_CreatedAt'
+        ExtraFilter: `ID IN ('${promptRunIds.map(id => EscapeSQLString(id)).join("','")}')`,
+        Fields: [...AI_PROMPT_RUN_SUMMARY_FIELDS],
+        OrderBy: '__mj_CreatedAt',
+        ResultType: 'simple'
       });
     }
     
@@ -234,9 +272,9 @@ export class AIAgentRunDataHelper {
       : [];
     if (actionLogIds.length > 0) resultIndex++;
     
-    // Prompt runs
+    // Prompt runs (lightweight summary projections)
     const promptRuns = promptRunIds.length > 0 && batchResults[resultIndex]?.Success
-      ? (batchResults[resultIndex].Results as MJAIPromptRunEntity[] || [])
+      ? (batchResults[resultIndex].Results as AIPromptRunSummary[] || [])
       : [];
     
     // Update all subjects
@@ -249,7 +287,7 @@ export class AIAgentRunDataHelper {
   /**
    * Load sub-agent data (for expanding sub-agent nodes)
    */
-  async LoadSubAgentData(subAgentRunId: string): Promise<{ steps: MJAIAgentRunStepEntity[], promptRuns: MJAIPromptRunEntity[] }> {
+  async LoadSubAgentData(subAgentRunId: string): Promise<{ steps: MJAIAgentRunStepEntity[], promptRuns: AIPromptRunSummary[] }> {
     // Check cache first
     const cachedData = this.subAgentDataCache.get(subAgentRunId);
     if (cachedData) {
@@ -289,14 +327,16 @@ export class AIAgentRunDataHelper {
       .map(s => s.TargetLogID)
       .filter(id => id != null);
     
-    let promptRuns: MJAIPromptRunEntity[] = [];
+    let promptRuns: AIPromptRunSummary[] = [];
     
-    // Load prompt runs if needed
+    // Load prompt run summaries if needed — omit Messages/Result blobs
     if (promptRunIds.length > 0) {
-      const promptResult = await rv.RunView<MJAIPromptRunEntity>({
+      const promptResult = await rv.RunView<AIPromptRunSummary>({
         EntityName: 'MJ: AI Prompt Runs',
-        ExtraFilter: `ID IN ('${promptRunIds.join("','")}')`,
-        OrderBy: '__mj_CreatedAt'
+        ExtraFilter: `ID IN ('${promptRunIds.map(id => EscapeSQLString(id)).join("','")}')`,
+        Fields: [...AI_PROMPT_RUN_SUMMARY_FIELDS],
+        OrderBy: '__mj_CreatedAt',
+        ResultType: 'simple'
       });
       
       if (promptResult.Success) {
@@ -323,7 +363,7 @@ export class AIAgentRunDataHelper {
   }
 
   /** @deprecated Use {@link LoadSubAgentData}. */
-  async loadSubAgentData(subAgentRunId: string): Promise<{ steps: MJAIAgentRunStepEntity[], promptRuns: MJAIPromptRunEntity[] }> {
+  async loadSubAgentData(subAgentRunId: string): Promise<{ steps: MJAIAgentRunStepEntity[], promptRuns: AIPromptRunSummary[] }> {
     return this.LoadSubAgentData(subAgentRunId);
   }
   

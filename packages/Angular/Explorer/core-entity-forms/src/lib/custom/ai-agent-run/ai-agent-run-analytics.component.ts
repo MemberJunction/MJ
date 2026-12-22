@@ -2,15 +2,25 @@ import { Component, Input, OnInit, OnDestroy, ViewChild, ElementRef, ChangeDetec
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
 import { RunView } from '@memberjunction/core';
-import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
-import { MJAIPromptRunEntity } from '@memberjunction/core-entities';
+import { UUIDsEqual, NormalizeUUID, EscapeSQLString } from '@memberjunction/global';
+import { type MJAIPromptRunEntity } from '@memberjunction/core-entities';
 import { WalkAgentRunTree, type AgentRunTreeNode } from '@memberjunction/ai-core-plus';
 import { TOKEN_PRICE_UNIT_TYPE_DIVISORS } from '@memberjunction/ai-engine-base';
 import * as d3 from 'd3';
 import { AIAgentRunCostService } from './ai-agent-run-cost.service';
+import { AI_PROMPT_RUN_SUMMARY_FIELDS, type AIPromptRunSummary } from './ai-agent-run-data.service';
 import { SplitPromptRunCost, type PromptRunTokenRates } from './agent-run-cost-split';
 
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+
+/** Analytics needs `ModelSpecificResponseDetails` for realtime cost-line splitting, while still omitting `Messages`/`Result` blobs. */
+const ANALYTICS_PROMPT_RUN_FIELDS = [
+  ...AI_PROMPT_RUN_SUMMARY_FIELDS,
+  'ModelSpecificResponseDetails',
+] as const;
+
+type AnalyticsPromptRunSummary = AIPromptRunSummary & Pick<MJAIPromptRunEntity, 'ModelSpecificResponseDetails'>;
+
 interface PromptMetrics {
   totalCount: number;
   totalExecutionTime: number;
@@ -201,14 +211,14 @@ export class AIAgentRunAnalyticsComponent extends BaseAngularComponent implement
   set agentRun(value: SimpleAgentRun | null) {
     this.AgentRun = value;
   }
-  AllPromptRuns: MJAIPromptRunEntity[] = [];
+  AllPromptRuns: AnalyticsPromptRunSummary[] = [];
 
   /** @deprecated Use {@link AllPromptRuns}. */
-  get allPromptRuns(): MJAIPromptRunEntity[] {
+  get allPromptRuns(): AnalyticsPromptRunSummary[] {
     return this.AllPromptRuns;
   }
   /** @deprecated Use {@link AllPromptRuns}. */
-  set allPromptRuns(value: MJAIPromptRunEntity[]) {
+  set allPromptRuns(value: AnalyticsPromptRunSummary[]) {
     this.AllPromptRuns = value;
   }
 
@@ -2165,15 +2175,16 @@ export class AIAgentRunAnalyticsComponent extends BaseAngularComponent implement
    * Load all prompt runs for the given agent run IDs
    * Uses the same approach as the cost calculation: find prompt runs via agent run steps
    */
-  private async loadAllPromptRuns(agentRunIds: string[]): Promise<any[]> {
+  private async loadAllPromptRuns(agentRunIds: string[]): Promise<AnalyticsPromptRunSummary[]> {
     if (agentRunIds.length === 0) return [];
     
     const rv = RunView.FromMetadataProvider(this.ProviderToUse);
     
     // First, get all the prompt steps for the agent runs
-    const stepsResult = await rv.RunView({
+    const stepsResult = await rv.RunView<{ TargetLogID: string | null }>({
       EntityName: 'MJ: AI Agent Run Steps',
-      ExtraFilter: `AgentRunID IN ('${agentRunIds.join("','")}') AND StepType = 'Prompt'`,
+      ExtraFilter: `AgentRunID IN ('${agentRunIds.map(id => EscapeSQLString(id)).join("','")}') AND StepType = 'Prompt'`,
+      Fields: ['ID', 'TargetLogID'],
       ResultType: 'simple'
     });
     
@@ -2184,17 +2195,17 @@ export class AIAgentRunAnalyticsComponent extends BaseAngularComponent implement
     // Extract the TargetLogID values (these are the prompt run IDs)
     const promptRunIds = stepsResult.Results
       .map(step => step.TargetLogID)
-      .filter(id => id); // Remove any null/undefined values
+      .filter((id): id is string => id != null);
     
     if (promptRunIds.length === 0) {
       return [];
     }
     
-    
-    // Now get the actual prompt runs
-    const promptResult = await rv.RunView({
+    // Load lightweight summary columns plus cost-line metadata — never Messages/Result blobs
+    const promptResult = await rv.RunView<AnalyticsPromptRunSummary>({
       EntityName: 'MJ: AI Prompt Runs', 
-      ExtraFilter: `ID IN ('${promptRunIds.join("','")}')`,
+      ExtraFilter: `ID IN ('${promptRunIds.map(id => EscapeSQLString(id)).join("','")}')`,
+      Fields: [...ANALYTICS_PROMPT_RUN_FIELDS],
       OrderBy: 'RunAt',
       ResultType: 'simple'
     });
