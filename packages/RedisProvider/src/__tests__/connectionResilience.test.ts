@@ -1405,6 +1405,56 @@ describe('RedisLocalStorageProvider — surviving an outage', () => {
             expect(flushed).toHaveBeenCalledTimes(2);
         });
 
+        it('flushes again when a retried replay succeeds before the subscription returns', async () => {
+            vi.useFakeTimers();
+            try {
+                const { provider, sub, client } = await withSubscriber();
+                const flushed = vi.fn();
+                provider.OnReconciliationRequired(flushed);
+                client.del.mockRejectedValueOnce(new Error('READONLY You can\'t write against a read only replica.'));
+
+                client._fire('close');
+                sub._fire('close');
+                await provider.Remove('k1', 'RunViewCache');
+                client._fire('connect');
+                client._fire('ready');
+                await flushAsync();
+                expect(flushed).toHaveBeenCalledTimes(1);
+
+                // The retry succeeds and advances the epoch while peers' events still can't be heard.
+                await vi.advanceTimersByTimeAsync(1100);
+                await flushAsync();
+                expect(client._store.get(EPOCH_KEY)).toBe('1');
+                expect(flushed).toHaveBeenCalledTimes(2);
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('flushes when the subscription returns after a later write cleared the refused replay', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            const flushed = vi.fn();
+            provider.OnReconciliationRequired(flushed);
+            client.del.mockRejectedValueOnce(new Error('READONLY You can\'t write against a read only replica.'));
+
+            client._fire('close');
+            sub._fire('close');
+            await provider.Remove('k1', 'RunViewCache');
+            client._fire('connect');
+            client._fire('ready');
+            await flushAsync();
+            expect(flushed).toHaveBeenCalledTimes(1);
+
+            // Nothing is left to replay, and this write's own epoch bump makes the epochs match.
+            await provider.SetItem('k1', { v: 1 }, 'RunViewCache');
+            await flushAsync();
+            sub._fire('connect');
+            sub._fire('ready');
+            await flushAsync();
+
+            expect(flushed).toHaveBeenCalledTimes(2);
+        });
+
         it('flushes on every outage whose epoch cannot be read', async () => {
             const { provider, sub, client } = await withSubscriber();
             const flushed = vi.fn();

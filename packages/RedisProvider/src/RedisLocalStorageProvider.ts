@@ -1481,16 +1481,15 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
                 this._hadDisconnectSinceLastReconcile = false;
 
                 if (isDisconnectReplay) {
-                    const alreadyFlushed = this._localFlushSentForOutage;
                     this._localFlushSentForOutage = false;
                     LogError(
                         `[Redis] reconciled after reconnect: epoch ${prevEpoch} → ${this._lastSeenEpoch}` +
                         ` (this process also mutated while disconnected, replayed Redis invalidations, and notified siblings)` +
-                        (alreadyFlushed ? '' : ' — dropping local cache')
+                        ` — dropping local cache`
                     );
-                    if (!alreadyFlushed) {
-                        this.requestLocalFlush();
-                    }
+                    // Flush even if a failed attempt already did. Entries cached since then may have missed
+                    // peer events, and the epoch advanced above would hide that from a later comparison.
+                    this.requestLocalFlush();
                 } else {
                     this.dispatchTargetedLocalInvalidations(broadcastPlan);
                 }
@@ -1507,8 +1506,10 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
      *
      * When this process recorded mutations while unreachable, it deletes those stale entries
      * from Redis, advances the shared epoch, broadcasts invalidations to already-reconnected
-     * peers, and drops local caches once per outage. Otherwise it compares the shared epoch
-     * counter against `_lastSeenEpoch` and drops local caches on any mismatch or read failure.
+     * peers, and drops local caches. A refused replay drops them once, however often it is retried,
+     * and the successful one drops them again. With nothing to replay, it compares the shared epoch
+     * counter against `_lastSeenEpoch` and drops local caches on any mismatch or read failure, or
+     * if a refused replay already dropped them during this outage.
      *
      * @internal
      */
@@ -1540,11 +1541,14 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
                 throw new Error(`epoch key held a non-numeric value: ${JSON.stringify(raw)}`);
             }
 
+            // A flush earlier in this outage means entries were cached before the subscription was confirmed.
+            // This process's own writes may have advanced `_lastSeenEpoch` since, so a match proves nothing.
+            const flushedEarlierInOutage = this._localFlushSentForOutage;
             this._hadDisconnectSinceLastReconcile = false;
             this._localFlushSentForOutage = false;
             this._replayRetryDelayMs = REPLAY_RETRY_INITIAL_MS;
 
-            if (current === this._lastSeenEpoch) {
+            if (current === this._lastSeenEpoch && !flushedEarlierInOutage) {
                 if (this._enableLogging) {
                     LogStatus(
                         `[Redis] reconciled after reconnect: epoch unchanged at ${current} — nothing was ` +

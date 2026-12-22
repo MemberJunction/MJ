@@ -2271,8 +2271,10 @@ categories (default caps: 1,000 keys, 256 groups, 64 categories — escalating t
 cache-category flush on overflow) and replays those deletions to Redis before allowing affected reads
 to hit again; other keys keep answering. A notification that fails to publish is replayed the same
 way. Connected transient failures retry with exponential backoff and issue surgical
-invalidations without dropping the full local cache; post-disconnect replays flush the local cache
-once per outage (and once more if the subscription returns after that flush), advance the shared epoch, and broadcast peer invalidations.
+invalidations without dropping the full local cache. After a disconnect, a replay that Redis refuses
+flushes the local cache once, however often it is retried, and the replay that succeeds flushes it
+again, because entries cached in between may have missed peer events. That replay also advances the
+shared epoch and broadcasts peer invalidations.
 
 **Reconnection never gives up.** The ceiling is on the delay between attempts
 (`maxRetryDelayMs`, default 30s), not on the number of attempts. Setting `maxRetries` reinstates a
@@ -2308,6 +2310,7 @@ shared-cache mutation, carried on every `CacheChangedEvent` as `Epoch`, and comp
 | On reconnect | What happens |
 |---|---|
 | Epoch unchanged | **The local cache is KEPT.** Nothing was invalidated anywhere while this process was away, so what it holds is still valid. |
+| Epoch unchanged, but a refused replay already flushed during this outage | **Flush again.** This process's own writes may have moved the epoch it remembers, so a match proves nothing. |
 | Epoch advanced | **Everything local is dropped** and re-warmed — this process cannot know *what* it missed. |
 | This process mutated while disconnected | The epoch is bumped so **siblings** flush too, and this process flushes as well. |
 | The epoch cannot be read | **Flush.** If correctness cannot be established, the safe answer is the expensive one. |
