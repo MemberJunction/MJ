@@ -143,6 +143,10 @@ describe('mj migrate convert --split mj-sync log layout preservation (#7732)', (
     expect(result.pgSQL.match(/^DO \$mj\$/gm) ?? []).toHaveLength(2);
     expect(result.status).toBe('converted');
     expect(result.unhandled).toEqual([]);
+    expect(result.pgSQL).not.toContain('trailing note');
+    expect(result.pgSQL).not.toContain('@ID_app00001');
+    expect(result.pgSQL).toContain('p_ID_app00001');
+    expect(result.pgSQL).toContain('p_ID_qry00001');
   });
 
   it('does not split on GO lines inside a multi-line query string literal', async () => {

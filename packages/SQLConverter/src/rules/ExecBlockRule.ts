@@ -22,7 +22,7 @@
  */
 import { GAP_MARKER_EXEC_SKIPPED, type IConversionRule, type ConversionContext, type StatementType } from './types.js';
 import { ResolveType } from './TypeResolver.js';
-import { AdvanceSqlScanState, ConvertIdentifiers, RemoveNPrefix, type SqlScanState } from './ExpressionHelpers.js';
+import { AdvanceSqlScanState, ConvertIdentifiers, RemoveNPrefix, StripComments, type SqlScanState } from './ExpressionHelpers.js';
 import { POSTGRESQL_PROCEDURE_PARAM_LIMIT } from './ProcedureToFunctionRule.js';
 import { CrudCallPerformLines, type CrudCallArg } from './CrudCallEmitter.js';
 
@@ -507,17 +507,15 @@ export class ExecBlockRule implements IConversionRule {
   private parseExec(execSection: string): ExecCall | null {
     if (!execSection.trim()) return null;
 
-    // Strip trailing comments (e.g., "-- End of SQL Logging Session" after the EXEC)
-    const execLines = execSection.split('\n');
+    // Strip line and block comments (preserving string literals) so trailing notes
+    // after `;` or between parameters never leak into the parsed argument list.
+    const execLines = StripComments(execSection).split('\n');
     const cleanLines: string[] = [];
-    let foundSemicolon = false;
     for (const line of execLines) {
-      if (foundSemicolon) break; // Stop after the semicolon-terminated EXEC
       const trimmed = line.trim();
-      if (trimmed.startsWith('--')) continue; // Skip comment-only lines within EXEC
+      if (!trimmed) continue;
       cleanLines.push(line);
-      // Check if this line ends the EXEC (has ; outside strings)
-      if (this.lineEndsSemicolon(trimmed)) foundSemicolon = true;
+      if (this.lineEndsSemicolon(trimmed)) break;
     }
 
     // Normalize the exec section: join into one line and remove trailing ;
