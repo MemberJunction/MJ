@@ -237,7 +237,6 @@ const AS_SPLIT_REMOVED_TARGETS = [
 ];
 
 const READ_ONLY_QUERY_PARAM_RESOURCES = new Set([
-  'packages/Angular/Explorer/dashboards/src/Communication/communication-runs-resource.component.ts',
   'packages/Angular/Explorer/dashboards/src/Credentials/components/credentials-overview-resource.component.ts',
   'packages/Angular/Explorer/dashboards/src/Integration/components/overview/overview.component.ts',
   'packages/Angular/Explorer/dashboards/src/Integration/components/schedules/schedules.component.ts',

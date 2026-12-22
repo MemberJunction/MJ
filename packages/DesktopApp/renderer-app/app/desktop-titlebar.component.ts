@@ -20,7 +20,7 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
       [class.platform-non-mac]="State.Platform !== 'darwin'"
       data-testid="desktop-titlebar"
     >
-      <div class="mj-desk-titlebar-left mj-desk-no-drag">
+      <div class="mj-desk-titlebar-left">
         <mj-desktop-brand-logo
           [Logos]="State.EffectiveLogos"
           [Theme]="State.Theme"
@@ -70,7 +70,7 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
         }
       </div>
 
-      <div class="mj-desk-titlebar-right mj-desk-no-drag">
+      <div class="mj-desk-titlebar-right">
         @if (State.UpdateSnapshot && State.UpdateSnapshot.status === 'ready-to-apply') {
           <button
             type="button"
@@ -175,13 +175,24 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
     .mj-desk-titlebar {
       height: var(--mj-desk-titlebar-height, 42px);
       display: grid;
-      grid-template-columns: 1fr auto 1fr;
+      grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
       align-items: center;
       padding: 0 12px;
       background: var(--mj-bg-surface);
       border-bottom: 1px solid var(--mj-border-subtle);
       color: var(--mj-text-primary);
       flex-shrink: 0;
+      overflow: hidden;
+    }
+
+    .mj-desk-titlebar button,
+    .mj-desk-titlebar a,
+    .mj-desk-titlebar input,
+    .mj-desk-titlebar select,
+    .mj-desk-titlebar textarea,
+    .mj-desk-titlebar [role="button"],
+    .mj-desk-titlebar .mj-desk-win-controls {
+      -webkit-app-region: no-drag;
     }
 
     .mj-desk-titlebar.platform-darwin {
@@ -193,6 +204,7 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
       align-items: center;
       gap: 10px;
       min-width: 0;
+      overflow: hidden;
     }
 
     .mj-desk-brand-mark {
@@ -213,6 +225,9 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
       font-weight: 600;
       color: var(--mj-text-primary);
       white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
     }
 
     .mj-desk-status-pill {
@@ -227,6 +242,7 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
       border: 1px solid var(--mj-border-default);
       color: var(--mj-text-secondary);
       white-space: nowrap;
+      flex-shrink: 0;
     }
 
     .mj-desk-status-dot {
@@ -266,6 +282,8 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
       align-items: center;
       justify-content: flex-end;
       gap: 6px;
+      min-width: 0;
+      flex-shrink: 0;
     }
 
     .mj-desk-icon-btn,

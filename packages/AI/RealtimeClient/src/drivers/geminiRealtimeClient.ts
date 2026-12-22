@@ -498,6 +498,8 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
     private interactionInProgress = false;
     private toolBatchBarrier = new RealtimeToolBatchBarrier();
     private assistantSafetyBackstopTimer: ReturnType<typeof setTimeout> | null = null;
+    private playbackDrainTimer: ReturnType<typeof setTimeout> | null = null;
+    private static readonly PLAYBACK_DRAIN_POLL_MS = 50; // Poll interval while deferring queued sends until buffered playout finishes
 
     /**
      * Whether the active model session enforces asynchronous non-blocking tool execution.
@@ -1031,9 +1033,13 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
             return false;
         }
         const name = this.pendingToolCallNames.get(callID) ?? '';
-        // Non-blocking results go out while the model talks; blocking ones wait for the turn in flight, except the later
-        // results of a blocking batch (see tracksBlockingBatch). All wait while the session moves to a new connection.
-        const waitsForTurn = !this.isNonBlocking && !this.skipsTurnWaitInBatch(callID);
+        // Non-blocking results with scheduling support go out immediately (defaulted to WHEN_IDLE in sendToolResponseTurn).
+        // Non-blocking results WITHOUT scheduling support (DeepThinking) wait behind active generation/playout unless the
+        // tool explicitly requested 'interrupt'. Blocking results wait for the turn in flight, except the later results
+        // of a blocking batch (see tracksBlockingBatch). All wait while the session moves to a new connection.
+        const waitsForTurn = this.isNonBlocking
+            ? !this.supportsScheduling && !this.isExplicitInterruptHint(outputJson)
+            : !this.skipsTurnWaitInBatch(callID);
         this.enqueueOrRun(() => this.sendToolResponseTurn(callID, name, outputJson), waitsForTurn, callID);
     }
 
@@ -2252,8 +2258,11 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
      * @param toolCallID The call a tool-result send answers, so {@link drainBlockingBatchResults} can find it.
      */
     private enqueueOrRun(send: () => void, waitsForTurn = true, toolCallID?: string): void {
-        if (!this.connectionReady || (waitsForTurn && this.responseActive)) {
+        if (!this.connectionReady || (waitsForTurn && (this.responseActive || this.IsAudioPlaying))) {
             this.queuedSends.push({ Run: send, ToolCallID: toolCallID });
+            if (waitsForTurn && !this.responseActive && this.IsAudioPlaying) {
+                this.schedulePlaybackDrainCheck();
+            }
             return;
         }
         send();
@@ -2261,14 +2270,54 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
 
     /**
      * Drains queued sends in order on a turn boundary, stopping as soon as one starts a new
-     * turn (sets {@link responseActive}) — the rest wait for that turn's completion. Nothing
-     * drains while no connection is ready: {@link handleResumed} drains onto the new one.
+     * turn (sets {@link responseActive}) or while buffered audio playout is still audible —
+     * sending client content mid-playout interrupts Gemini Live. Nothing drains while no
+     * connection is ready: {@link handleResumed} drains onto the new one.
      */
     private flushQueuedSends(): void {
-        while (!this.responseActive && this.connectionReady && this.queuedSends.length > 0) {
+        if (!this.connectionReady || this.queuedSends.length === 0) {
+            this.clearPlaybackDrainTimer();
+            return;
+        }
+        if (this.responseActive) {
+            return;
+        }
+        if (this.IsAudioPlaying) {
+            this.schedulePlaybackDrainCheck();
+            return;
+        }
+        this.clearPlaybackDrainTimer();
+        while (!this.responseActive && !this.IsAudioPlaying && this.connectionReady && this.queuedSends.length > 0) {
             const send = this.queuedSends.shift();
             send?.Run();
         }
+    }
+
+    private schedulePlaybackDrainCheck(): void {
+        if (this.playbackDrainTimer || this.queuedSends.length === 0 || !this.connectionReady) {
+            return;
+        }
+        this.playbackDrainTimer = setTimeout(() => {
+            this.playbackDrainTimer = null;
+            this.flushQueuedSends();
+        }, GeminiRealtimeClient.PLAYBACK_DRAIN_POLL_MS);
+    }
+
+    private clearPlaybackDrainTimer(): void {
+        if (this.playbackDrainTimer) {
+            clearTimeout(this.playbackDrainTimer);
+            this.playbackDrainTimer = null;
+        }
+    }
+
+    private isExplicitInterruptHint(outputJson: string): boolean {
+        const parsed = this.parseToolOutput(outputJson);
+        const raw = parsed['__mj_scheduling'] ?? parsed['scheduling'];
+        if (typeof raw !== 'string') {
+            return false;
+        }
+        const normalized = raw.trim().toUpperCase();
+        return normalized === 'INTERRUPT' || normalized === 'INTERRUPTED';
     }
 
     // ── Blocking tool-call batch (see tracksBlockingBatch) ─────────────────────
@@ -2462,7 +2511,12 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
             return;
         }
         const parsed = this.parseToolOutput(outputJson);
-        const sched = this.resolveFunctionScheduling(parsed as Record<string, unknown>, name);
+        const resolvedSched = this.resolveFunctionScheduling(parsed as Record<string, unknown>, name);
+        // Gemini Live defaults omitted scheduling on non-blocking tool responses to INTERRUPT, which
+        // cuts off active speech mid-sentence. Default to WHEN_IDLE unless the tool explicitly opts into interrupt.
+        const sched =
+            resolvedSched ??
+            (this.isNonBlocking && this.supportsScheduling ? FunctionResponseScheduling.WHEN_IDLE : undefined);
         const functionResponse: FunctionResponse = {
             id: callID,
             name,
@@ -2618,6 +2672,7 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
         this.toolBatchBarrier.Clear();
         this.closeBlockingBatch();
         this.clearSafetyBackstop();
+        this.clearPlaybackDrainTimer();
     }
 
     /** Updates the client's own state view and emits the change to the host. */
