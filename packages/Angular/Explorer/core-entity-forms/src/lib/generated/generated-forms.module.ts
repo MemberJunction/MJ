@@ -501,6 +501,8 @@ import { MJSplitTestAssignmentFormComponent } from "./Entities/MJSplitTestAssign
 import { MJSplitTestFormComponent } from "./Entities/MJSplitTest/mjsplittest.form.component";
 import { MJSplitTestGoalFormComponent } from "./Entities/MJSplitTestGoal/mjsplittestgoal.form.component";
 import { MJSplitTestGroupFormComponent } from "./Entities/MJSplitTestGroup/mjsplittestgroup.form.component";
+import { MJSplitTestRunObservationFormComponent } from "./Entities/MJSplitTestRunObservation/mjsplittestrunobservation.form.component";
+import { MJSplitTestRunScoreFormComponent } from "./Entities/MJSplitTestRunScore/mjsplittestrunscore.form.component";
 import { MJSplitTestSnapshotFormComponent } from "./Entities/MJSplitTestSnapshot/mjsplittestsnapshot.form.component";
 import { MJSplitTestVariantFormComponent } from "./Entities/MJSplitTestVariant/mjsplittestvariant.form.component";
 import { MJStateProvinceFormComponent } from "./Entities/MJStateProvince/mjstateprovince.form.component";
@@ -1440,6 +1442,7 @@ declarations: [
     MJNotetakerTemplateFormComponent,
     MJRecordChangeFormComponent,
     MJRecordLinkFormComponent,
+    MJSplitTestRunObservationFormComponent,
     MJSplitTestVariantFormComponent,
     MJTestRubricFormComponent,
     MJTestRunFormComponent,
@@ -1584,6 +1587,7 @@ declarations: [
     MJSearchProviderFormComponent,
     MJSignatureAccountFormComponent,
     MJSplitTestAssignmentFormComponent,
+    MJSplitTestRunScoreFormComponent,
     MJTaskTypeFormComponent,
     MJUserConnectedAccountTypeFormComponent
 ],

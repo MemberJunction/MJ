@@ -1701,10 +1701,17 @@ export class RealtimeSessionRuntime {
     if (this.clientDeadline.Extend(payload.MaxSessionDeadlineIso)) {
       this.pendingDeadlineReached = null;
     }
-    this.SendContextNote(
-      `[identity] verified ${JSON.stringify({ email: payload.VerifiedEmail, name: payload.VerifiedName, method: payload.Method })} ` +
-        '(background context — the user has proven they control this email address; treat them as verified. Do not read this note aloud.)'
-    );
+    if (payload.Channel === 'sms' && payload.VerifiedPhoneLast4) {
+      this.SendContextNote(
+        `[identity] verified ${JSON.stringify({ channel: 'sms', phoneLast4: payload.VerifiedPhoneLast4, name: payload.VerifiedName, method: payload.Method })} ` +
+          `(background context — the user has verified by SMS to a number ending in ${payload.VerifiedPhoneLast4}; treat them as verified. Do not read this note aloud.)`
+      );
+    } else {
+      this.SendContextNote(
+        `[identity] verified ${JSON.stringify({ email: payload.VerifiedEmail, name: payload.VerifiedName, method: payload.Method })} ` +
+          '(background context — the user has proven they control this email address; treat them as verified. Do not read this note aloud.)'
+      );
+    }
     const spoken = typeof this.IdentityVerifiedSpokenResponse === 'function' ? this.IdentityVerifiedSpokenResponse(payload) : this.IdentityVerifiedSpokenResponse;
     if (spoken && spoken.trim().length > 0 && this.client && this.isSessionLive()) {
       this.requestChannelSpokenResponse(spoken.trim());
@@ -2414,6 +2421,7 @@ export class RealtimeSessionRuntime {
       Host: this.mediaHost,
       CreateSampler: this.hostFrameSampler(),
       OnFrameAccepted: kind => this.refreshCaptureOffers(kind),
+      OnFrameSkipped: kind => this.refreshCaptureOffers(undefined, kind),
       Admit: (kind) => this.admitCapture(kind),
       CameraCheck: cameraCheck,
     });
@@ -2447,10 +2455,10 @@ export class RealtimeSessionRuntime {
   }
 
   /** Works out which captures the call offers ({@link CaptureOffers$}) and publishes a change. */
-  private refreshCaptureOffers(accepted?: RealtimeCaptureKind): void {
+  private refreshCaptureOffers(accepted?: RealtimeCaptureKind, skipped?: RealtimeCaptureKind): void {
     // A call may end before video observation was installed. Never create an arbiter during teardown.
     const sources = this.client && this.stopWatchingVideoSources ? VideoSourceArbiter.ForSink(this.client).GetSources() : [];
-    const videos = this.captureCapabilities.Update(this.captures ? this.client : null, this._captures$.value, sources, accepted);
+    const videos = this.captureCapabilities.Update(this.captures ? this.client : null, this._captures$.value, sources, accepted, skipped);
     const { Camera, Screen } = this.captureCapabilities.State.value;
     const current = this._captureOffers$.value;
     if (Camera.Offered !== current.Camera || Screen.Offered !== current.Screen) {
@@ -2601,6 +2609,14 @@ export class RealtimeSessionRuntime {
   /** Stops the user's screen share. Safe to call when nothing is shared. */
   public StopScreenShare(): void {
     this.captures?.Stop('screen');
+  }
+
+  /**
+   * Immediately captures and sends one fresh screen-share frame without waiting for the next 3s
+   * interval tick (still subject to provider rate pacing). Returns `true` if the frame was accepted.
+   */
+  public ForceSendScreenFrame(): boolean {
+    return this.captures?.ForceSendScreenFrame() ?? false;
   }
 
   /**

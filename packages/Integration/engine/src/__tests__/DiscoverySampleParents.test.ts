@@ -276,7 +276,10 @@ describe('BaseRESTIntegrationConnector — discovery-time parent sampling (§sam
             const ci = { IntegrationID: 'int1' } as unknown as MJCompanyIntegrationEntity;
             await c.DiscoverFieldsViaFetch(ci, 'kids', {} as UserInfo, { MaxRecords: 10 });
             expect(parCalls(c)).toBeLessThanOrEqual(5);   // <=10 parent rows at 2 per fetch
-            expect(kidCalls(c)).toBe(1);                  // one par's 100 kids covers a target of 10
+            // 10 rows are below the floor for a proven key, and the only ID-named column in them is
+            // the content-hash `ID` the engine adds. That value addresses nothing at the source, so
+            // the child adjourns: no request goes out with a hash in place of a parent key.
+            expect(kidCalls(c)).toBe(0);
         });
     });
 });
