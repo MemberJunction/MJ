@@ -546,10 +546,17 @@ export class AIPromptRunner extends BaseModelRunner {
     return await AIExperimentContextManager.Instance.RunInContext(context, async () => {
       const result = await this.executePromptCore<T>(outcome.EffectiveParams, startTime);
       if (outcome.Enrolled && decision?.SplitTestId && decision.ObservationId) {
+        // Wait for the fire-and-forget prompt-run INSERT to settle before referencing PromptRunID
+        // (hard FK to AIPromptRun). If it did not save, omit PromptRunId and record 'Unresolved'
+        // to satisfy CK_SplitTestRunObservation_CompletedHasRun.
+        if (result.promptRun) {
+          await this._promptRunQueue.Settled(result.promptRun);
+        }
+        const promptRunSaved = Boolean(result.promptRun?.IsSaved);
         const execOutcome: AIExperimentExecutionOutcome = result.cancelled
           ? 'Cancelled'
           : result.success
-            ? 'Completed'
+            ? (promptRunSaved ? 'Completed' : 'Unresolved')
             : 'Failed';
         await this.safeCompleteExperimentObservation(interceptor, {
           SplitTestId: decision.SplitTestId,
@@ -558,7 +565,7 @@ export class AIPromptRunner extends BaseModelRunner {
           Outcome: execOutcome,
           ContextUser: params.contextUser,
           Provider: provider,
-          PromptRunId: result.promptRun?.ID,
+          PromptRunId: promptRunSaved ? result.promptRun?.ID : undefined,
           DurationMS: result.executionTimeMS ?? Math.max(0, Date.now() - startTime.getTime()),
           CostUSD: typeof result.cost === 'number' ? result.cost : undefined,
           ResolvedModelId: result.modelInfo?.modelId ?? outcome.EffectiveParams.override?.modelId,

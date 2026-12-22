@@ -82,7 +82,7 @@ describe('AIPromptRunner.ExecutePrompt experiment interceptor instrumentation', 
                 executionTimeMS: 55,
                 cost: 0.008,
                 modelInfo: { modelId: params.override?.modelId ?? '', modelName: 'Model B', vendorId: params.override?.vendorId },
-                promptRun: { ID: '99999999-9999-4999-8999-999999999999' },
+                promptRun: { ID: '99999999-9999-4999-8999-999999999999', IsSaved: true },
                 chatResult: { success: true },
                 tokensUsed: 100,
                 combinedTokensUsed: 100,
@@ -424,5 +424,121 @@ describe('AIPromptRunner.ExecutePrompt experiment interceptor instrumentation', 
             expect(interceptor.ResolveAndReserve).not.toHaveBeenCalled();
             expect(seenReason).toBe('ExplicitCallerOverride');
         }
+    });
+
+    it('awaits queued prompt-run INSERT before CompleteObservation and records Unresolved when unsaved (MR-3)', async () => {
+        const runner = new AIPromptRunner();
+        const promptRunQueue = (runner as unknown as {
+            _promptRunQueue: { Settled(entity: unknown): Promise<void> };
+        })._promptRunQueue;
+
+        const events: string[] = [];
+        let releaseInsert!: () => void;
+        const insertPromise = new Promise<void>((resolve) => {
+            releaseInsert = resolve;
+        });
+
+        const promptRun = { ID: '99999999-9999-4999-8999-999999999999', IsSaved: false };
+        const settledSpy = vi.spyOn(promptRunQueue, 'Settled').mockImplementation(async () => {
+            events.push('settled:start');
+            await insertPromise;
+            promptRun.IsSaved = true;
+            events.push('settled:done');
+        });
+
+        vi.spyOn(runner as unknown as RunnerCoreSeam, 'executePromptCore').mockResolvedValue({
+            success: true,
+            executionTimeMS: 20,
+            promptRun,
+            chatResult: { success: true },
+            tokensUsed: 10,
+            combinedTokensUsed: 10,
+        } as unknown as AIPromptRunResult);
+
+        const interceptor: IAIExperimentInterceptor = {
+            ResolveAndReserve: vi.fn(async () => ({
+                Matched: true,
+                Enrolled: true,
+                SplitTestId: SPLIT_TEST_ID,
+                SplitTestAssignmentId: ASSIGNMENT_ID,
+                SplitTestVariantId: VARIANT_ID,
+                ObservationId: OBS_ID,
+                IsControl: true,
+            })),
+            ConfirmExposure: vi.fn(async () => ({ Confirmed: true })),
+            CompleteObservation: vi.fn(async () => {
+                events.push('complete');
+            }),
+        };
+        AIExperimentInterceptorRegistry.Instance.SetInterceptor(interceptor);
+
+        const runPromise = runner.ExecutePrompt(makeParams());
+        await vi.waitFor(() => {
+            expect(settledSpy).toHaveBeenCalledWith(promptRun);
+        });
+        expect(interceptor.CompleteObservation).not.toHaveBeenCalled();
+
+        releaseInsert();
+        await runPromise;
+
+        expect(events).toEqual(['settled:start', 'settled:done', 'complete']);
+        expect(interceptor.CompleteObservation).toHaveBeenCalledWith(
+            expect.objectContaining({
+                Outcome: 'Completed',
+                PromptRunId: promptRun.ID,
+            }),
+        );
+
+        // When the queued INSERT failed (IsSaved remains false), omit PromptRunId and record Unresolved
+        vi.clearAllMocks();
+        const unsavedRun = { ID: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', IsSaved: false };
+        settledSpy.mockResolvedValueOnce(undefined);
+        vi.spyOn(runner as unknown as RunnerCoreSeam, 'executePromptCore').mockResolvedValueOnce({
+            success: true,
+            executionTimeMS: 20,
+            promptRun: unsavedRun,
+            chatResult: { success: true },
+            tokensUsed: 10,
+            combinedTokensUsed: 10,
+        } as unknown as AIPromptRunResult);
+
+        await runner.ExecutePrompt(makeParams());
+        expect(settledSpy).toHaveBeenCalledWith(unsavedRun);
+        const unsavedEvent = vi.mocked(interceptor.CompleteObservation).mock.calls[0][0];
+        expect(unsavedEvent.Outcome).toBe('Unresolved');
+        expect(unsavedEvent.PromptRunId).toBeUndefined();
+
+        // When no promptRun was returned on a successful result, also record Unresolved without PromptRunId
+        vi.clearAllMocks();
+        vi.spyOn(runner as unknown as RunnerCoreSeam, 'executePromptCore').mockResolvedValueOnce({
+            success: true,
+            executionTimeMS: 12,
+            chatResult: { success: true },
+            tokensUsed: 5,
+            combinedTokensUsed: 5,
+        } as unknown as AIPromptRunResult);
+
+        await runner.ExecutePrompt(makeParams());
+        const missingRunEvent = vi.mocked(interceptor.CompleteObservation).mock.calls[0][0];
+        expect(missingRunEvent.Outcome).toBe('Unresolved');
+        expect(missingRunEvent.PromptRunId).toBeUndefined();
+
+        // On a failed run whose promptRun did not save, keep Outcome 'Failed' and omit PromptRunId
+        vi.clearAllMocks();
+        settledSpy.mockResolvedValueOnce(undefined);
+        vi.spyOn(runner as unknown as RunnerCoreSeam, 'executePromptCore').mockResolvedValueOnce({
+            success: false,
+            executionTimeMS: 12,
+            errorMessage: 'upstream failure',
+            promptRun: unsavedRun,
+            chatResult: { success: false },
+            tokensUsed: 0,
+            combinedTokensUsed: 0,
+        } as unknown as AIPromptRunResult);
+
+        await runner.ExecutePrompt(makeParams());
+        const failedUnsavedEvent = vi.mocked(interceptor.CompleteObservation).mock.calls[0][0];
+        expect(failedUnsavedEvent.Outcome).toBe('Failed');
+        expect(failedUnsavedEvent.PromptRunId).toBeUndefined();
     });
 });

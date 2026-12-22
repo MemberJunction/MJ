@@ -382,4 +382,75 @@ describe('AgentRunner.RunAgent experiment interceptor instrumentation', () => {
         await runner.RunAgent(makeParams({ override: { storageAccountId: 'storage-1' } }));
         expect(interceptor.ResolveAndReserve).toHaveBeenCalledTimes(1);
     });
+
+    it('forwards options.testRunId from RunAgentInConversation so eval runs never call ResolveAndReserve (MR-1)', async () => {
+        const evalTestRunId = '99999999-9999-4999-8999-999999999999';
+        const interceptor: IAIExperimentInterceptor = {
+            ResolveAndReserve: vi.fn(async () => ({
+                Matched: true,
+                Enrolled: true,
+                SplitTestId: SPLIT_TEST_ID,
+                SplitTestAssignmentId: ASSIGNMENT_ID,
+                SplitTestVariantId: VARIANT_ID,
+                ObservationId: OBS_ID,
+                IsControl: false,
+                Override: { ModelId: CHALLENGER_MODEL_ID },
+            })),
+            ConfirmExposure: vi.fn(async () => ({ Confirmed: true })),
+            CompleteObservation: vi.fn(async () => undefined),
+        };
+        AIExperimentInterceptorRegistry.Instance.SetInterceptor(interceptor);
+
+        let seenOriginExcludedReason: string | undefined;
+        let seenTestRunId: string | undefined;
+        mockExecute.mockImplementationOnce(async (effectiveParams: ExecuteAgentParams) => {
+            seenOriginExcludedReason = AIExperimentContextManager.Instance.GetContext()?.OriginExcludedReason;
+            seenTestRunId = effectiveParams.testRunId;
+            return {
+                success: true,
+                agentRun: { ID: '88888888-8888-4888-8888-888888888888', Status: 'Completed', Message: 'eval done' },
+            } as ExecuteAgentResult;
+        });
+
+        const makeDetail = (id: string) => ({
+            ID: id,
+            ConversationID: 'conv-eval-1',
+            BranchID: null,
+            Status: 'Pending',
+            Save: vi.fn(async () => true),
+            Load: vi.fn(async () => true),
+            EnsureSaveComplete: vi.fn(async () => undefined),
+            MarkServerAuthoredReply: vi.fn(),
+        });
+        const details = [makeDetail('user-detail-1'), makeDetail('reply-detail-1')];
+        const evalProvider = {
+            GetEntityObject: vi.fn(async () => details.shift()),
+        } as unknown as IMetadataProvider;
+
+        const runner = new AgentRunner(evalProvider);
+        vi.spyOn(
+            runner as unknown as {
+                gatherConversationArtifacts: () => Promise<unknown[]>;
+            },
+            'gatherConversationArtifacts',
+        ).mockResolvedValue([]);
+
+        // Mirrors AgentEvalDriver.ts: testRunId is passed ONLY on RunAgentInConversation options,
+        // not on runParams.
+        await runner.RunAgentInConversation(
+            makeParams({ provider: evalProvider }),
+            {
+                conversationId: 'conv-eval-1',
+                userMessage: 'Run eval prompt',
+                createArtifacts: false,
+                conversationName: 'Eval Run',
+                testRunId: evalTestRunId,
+            },
+        );
+
+        expect(interceptor.ResolveAndReserve).not.toHaveBeenCalled();
+        expect(seenOriginExcludedReason).toBe('TestRunExecution');
+        expect(seenTestRunId).toBe(evalTestRunId);
+        expect(AIExperimentContextManager.Instance.GetContext()).toBeUndefined();
+    });
 });

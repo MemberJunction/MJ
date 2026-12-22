@@ -13,6 +13,7 @@
  * @module @memberjunction/ai-core-plus
  */
 
+import { ErrorAnalyzer, type AIErrorType } from '@memberjunction/ai';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type {
     MJSplitTestAssignmentEntity,
@@ -402,19 +403,54 @@ export function GetUnsupportedExperimentOverrides(
     return unsupported;
 }
 
+const STANDARD_ERROR_NAMES = new Set<string>([
+    'TypeError',
+    'RangeError',
+    'ReferenceError',
+    'SyntaxError',
+    'URIError',
+    'EvalError',
+    'AggregateError',
+    'AbortError',
+    'TimeoutError',
+]);
+
+const KNOWN_EXPERIMENT_ERROR_CODES = new Set<AIErrorType>([
+    'RateLimit',
+    'NoCredit',
+    'Authentication',
+    'NoCredentials',
+    'ServiceUnavailable',
+    'InternalServerError',
+    'NetworkError',
+    'InvalidRequest',
+    'VendorValidationError',
+    'ContextLengthExceeded',
+    'ModelError',
+    'Cancelled',
+]);
+
 /**
- * Sanitizes an error or failure reason into a bounded, non-PII error code safe for
- * `SplitTestRunObservation.ErrorCode` (`NVARCHAR(100)`).
+ * Maps an error or failure reason to a fixed, non-PII error code safe for
+ * `SplitTestRunObservation.ErrorCode` (`NVARCHAR(100)`). Never persists free-text message content.
  */
 export function SanitizeExperimentErrorCode(rawError: string | Error | undefined | null): string {
-    const MAX_ERROR_CODE_LENGTH = 100; // Matches SplitTestRunObservation.ErrorCode NVARCHAR(100)
     if (!rawError) {
         return 'EXECUTION_ERROR';
     }
-    const text = rawError instanceof Error ? rawError.name || 'Error' : rawError;
-    const normalized = text.trim().replace(/[^A-Za-z0-9_.:-]/g, '_').replace(/_+/g, '_');
-    if (normalized.length === 0) {
+    if (rawError instanceof Error) {
+        const analyzed = ErrorAnalyzer.AnalyzeError(rawError);
+        if (analyzed.errorType !== 'Unknown' && KNOWN_EXPERIMENT_ERROR_CODES.has(analyzed.errorType)) {
+            return analyzed.errorType;
+        }
+        if (STANDARD_ERROR_NAMES.has(rawError.name)) {
+            return rawError.name;
+        }
         return 'EXECUTION_ERROR';
     }
-    return normalized.slice(0, MAX_ERROR_CODE_LENGTH);
+    const analyzed = ErrorAnalyzer.AnalyzeError({ message: rawError });
+    if (analyzed.errorType !== 'Unknown' && KNOWN_EXPERIMENT_ERROR_CODES.has(analyzed.errorType)) {
+        return analyzed.errorType;
+    }
+    return 'EXECUTION_ERROR';
 }

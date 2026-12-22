@@ -779,6 +779,7 @@ export class AgentRunner {
             const turnProvenance = ApplyTurnSourceProvenanceToRun(params.conversationMessages, options);
             const modifiedParams: ExecuteAgentParams<C> = {
                 ...params,
+                ...(options.testRunId ? { testRunId: options.testRunId } : {}),
                 conversationMessages: turnProvenance.messages,
                 // First-class conversationId gates the cross-turn context features
                 // (persistent summary compaction + history retrieval tools) in BaseAgent.

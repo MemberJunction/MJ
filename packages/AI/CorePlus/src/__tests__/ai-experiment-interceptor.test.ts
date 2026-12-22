@@ -166,11 +166,20 @@ describe('ai-experiment-interceptor contracts and registries', () => {
     });
 
     describe('SanitizeExperimentErrorCode', () => {
-        it('sanitizes whitespace/special chars and bounds output to 100 characters', () => {
+        it('maps errors to a fixed non-PII code set and never persists message text', () => {
             expect(SanitizeExperimentErrorCode(undefined)).toBe('EXECUTION_ERROR');
+            expect(SanitizeExperimentErrorCode(null)).toBe('EXECUTION_ERROR');
+            expect(SanitizeExperimentErrorCode('')).toBe('EXECUTION_ERROR');
             expect(SanitizeExperimentErrorCode(new TypeError('bad input'))).toBe('TypeError');
-            expect(SanitizeExperimentErrorCode('timeout error: upstream (504)!')).toBe('timeout_error:_upstream_504_');
-            expect(SanitizeExperimentErrorCode('x'.repeat(150)).length).toBe(100);
+            expect(SanitizeExperimentErrorCode(new Error('Patient jane.doe@example.com SSN 123-45-6789 not found'))).toBe('EXECUTION_ERROR');
+            expect(
+                SanitizeExperimentErrorCode(Object.assign(new Error('boom'), { name: 'SSN 123-45-6789' })),
+            ).toBe('EXECUTION_ERROR');
+            expect(SanitizeExperimentErrorCode('timeout error: upstream (504)!')).toBe('NetworkError');
+            expect(SanitizeExperimentErrorCode('Rate limit exceeded for org_12345')).toBe('RateLimit');
+            expect(SanitizeExperimentErrorCode('Patient jane.doe@example.com SSN 123-45-6789 not found')).toBe('EXECUTION_ERROR');
+            expect(SanitizeExperimentErrorCode('Incorrect API key provided: sk-proj-abcdef1234567890')).toBe('EXECUTION_ERROR');
+            expect(SanitizeExperimentErrorCode('x'.repeat(150))).toBe('EXECUTION_ERROR');
         });
     });
 });
