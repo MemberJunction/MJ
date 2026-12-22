@@ -346,9 +346,9 @@ export function LogErrorEx(options: LogErrorOptions | string): void {
     
     // Log the error using the internal logging mechanism
     if (options.logToFileName !== null && options.logToFileName !== undefined && options.logToFileName.length >= 0) {
-        logToFile(fullMessage, true, options.logToFileName, ...(options.additionalArgs || []));
+        logToFile(fullMessage, true, options.logToFileName, options.additionalArgs || []);
     } else {
-        logToConsole(fullMessage, true, ...(options.additionalArgs || []));
+        logToConsole(fullMessage, true, options.additionalArgs || []);
     }
 }
 
@@ -403,6 +403,9 @@ export interface LogStatusOptions {
     
     /** Category for filtering logs */
     category?: string;
+
+    /** If true, writes to console.log even when production status is active */
+    includeInProduction?: boolean;
 }
 
 /**
@@ -495,9 +498,9 @@ export function LogStatusEx(options: LogStatusOptions | string): void {
     
     // Log the message using the internal logging mechanism
     if (options.logToFileName !== null && options.logToFileName !== undefined && options.logToFileName.length >= 0) {
-        logToFile(options.message, false, options.logToFileName, ...(options.additionalArgs || []));
+        logToFile(options.message, false, options.logToFileName, options.additionalArgs || [], options.includeInProduction === true);
     } else {
-        logToConsole(options.message, false, ...(options.additionalArgs || []));
+        logToConsole(options.message, false, options.additionalArgs || [], options.includeInProduction === true);
     }
 }
 
@@ -578,12 +581,12 @@ export function LogStatus(message: any, logToFileName: string = null, ...args: a
     });
 }
 
-function logToConsole(message: any, isError: boolean, ...args: any[]) {
+function logToConsole(message: any, isError: boolean, args: unknown[] = [], includeInProduction: boolean = false) {
     _inMJLogToConsole = true;
     try {
         if (isError) // always do console.error() for errors even in production
             console.error(message, ...args);
-        else if (!GetProductionStatus()) // only do console.log() if we're not in production
+        else if (includeInProduction || !GetProductionStatus()) // console.log() outside production or when explicitly opted in
             console.log(message, ...args);
     } finally {
         _inMJLogToConsole = false;
@@ -601,18 +604,18 @@ function getFileSystemProvider(): IFileSystemProvider | null {
     return provider?.FileSystemProvider ?? null;
 }
 
-function logToFile(message: string, isError: boolean, logToFileName: string, ...args: unknown[]) {
+function logToFile(message: string, isError: boolean, logToFileName: string, args: unknown[] = [], includeInProduction: boolean = false) {
     const provider = getFileSystemProvider();
     if (!provider) {
         console.error('Attempting to log to file, but FileSystemProvider is not available, logging to console instead');
-        logToConsole(message, isError, ...args);
+        logToConsole(message, isError, args, includeInProduction);
         return;
     }
 
     const formattedMessage = `${isError ? 'ERROR' : 'STATUS'} (${new Date()}: ${message}${args && args.length > 0 && args.join('').length > 0 ? '\n   ARGS' + args.join('\n   ') : ''}` + '\n';
     provider.AppendToFile(logToFileName, formattedMessage).catch(err => {
         console.error('Failed to log to file:', err);
-        logToConsole(message, isError, ...args);
+        logToConsole(message, isError, args, includeInProduction);
     });
 }
 
