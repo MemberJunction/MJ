@@ -1,0 +1,127 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { gzipSync } from 'node:zlib';
+import { afterEach, describe, expect, it } from 'vitest';
+import { HarborCommand } from '../commands/harbor';
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    tempDirs.push(dir);
+    return dir;
+}
+
+function makeTarBuffer(entries: Array<{ name: string; content: string }>): Buffer {
+    const blocks: Buffer[] = [];
+    for (const entry of entries) {
+        const contentBuf = Buffer.from(entry.content, 'utf8');
+        const header = Buffer.alloc(512, 0);
+        header.write(entry.name, 0, Math.min(entry.name.length, 100), 'utf8');
+        header.write('0000644\0', 100, 8, 'ascii');
+        header.write('0000000\0', 108, 8, 'ascii');
+        header.write('0000000\0', 116, 8, 'ascii');
+        header.write(`${contentBuf.byteLength.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii');
+        header.write('00000000000\0', 136, 12, 'ascii');
+        header.write('        ', 148, 8, 'ascii');
+        header.write('0', 156, 1, 'ascii');
+        header.write('ustar\0', 257, 6, 'ascii');
+        header.write('00', 263, 2, 'ascii');
+        let sum = 0;
+        for (let i = 0; i < 512; i++) sum += header[i];
+        header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+        blocks.push(header);
+        const padded = Buffer.alloc(Math.ceil(contentBuf.byteLength / 512) * 512, 0);
+        contentBuf.copy(padded);
+        blocks.push(padded);
+    }
+    blocks.push(Buffer.alloc(1024, 0));
+    return Buffer.concat(blocks);
+}
+
+afterEach(() => {
+    while (tempDirs.length > 0) {
+        const dir = tempDirs.pop();
+        if (dir) fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+describe('HarborCommand', () => {
+    const cmd = new HarborCommand();
+
+    it('validates, imports to JSON, exports back, and re-validates a Harbor bundle', () => {
+        const work = makeTempDir('harbor-cli-');
+        const srcDir = path.join(work, 'src');
+        fs.mkdirSync(srcDir, { recursive: true });
+        const pinnedImage = `ghcr.io/memberjunction/runner@sha256:${'b'.repeat(64)}`;
+        fs.writeFileSync(
+            path.join(srcDir, 'task.toml'),
+            [
+                '[task]',
+                'id = "cli-roundtrip-01"',
+                'title = "CLI Roundtrip"',
+                'timeout_sec = 90',
+                '[sandbox]',
+                'provider = "Substrate"',
+                'network_policy = "none"',
+                `image = "${pinnedImage}"`,
+                'allow_local_fallback = false',
+                '',
+            ].join('\n'),
+        );
+        fs.writeFileSync(path.join(srcDir, 'instruction.md'), '# CLI Task\nVerify output.\n');
+
+        const mappingOut = path.join(work, 'mapping.json');
+        const imported = cmd.Import(srcDir, { OutputPath: mappingOut, IncludePreviews: true });
+        expect(imported.Validation.IsValid).toBe(true);
+        expect(imported.Mapping?.Configuration.harbor?.taskId).toBe('cli-roundtrip-01');
+        expect(fs.existsSync(mappingOut)).toBe(true);
+
+        const formatted = cmd.FormatReport(imported);
+        expect(formatted).toContain('VALID');
+        expect(formatted).toContain('cli-roundtrip-01');
+
+        const exportDir = path.join(work, 'exported');
+        const exported = cmd.Export(mappingOut, exportDir, { NetworkPolicy: 'none' });
+        expect(exported.Manifest.Task.Id).toBe('cli-roundtrip-01');
+
+        const revalidated = cmd.Validate(exportDir, {
+            RequirePinnedImage: true,
+            RequireAirGappedNetwork: true,
+        });
+        expect(revalidated.Validation.IsValid).toBe(true);
+        expect(revalidated.Validation.TaskDigestSha256).toBe(exported.TaskDigestSha256);
+    });
+
+    it('validates .tar.gz archives and parses reward files safely', () => {
+        const work = makeTempDir('harbor-cli-gz-');
+        const tar = makeTarBuffer([
+            { name: 'task.toml', content: '[task]\nid = "gz-task"\n[sandbox]\nnetwork_policy = "none"\n' },
+            { name: 'instruction.md', content: '# GZ Task\n' },
+        ]);
+        const gzPath = path.join(work, 'bundle.tar.gz');
+        fs.writeFileSync(gzPath, gzipSync(tar));
+
+        const res = cmd.Validate(gzPath);
+        expect(res.SourceFormat).toBe('tar.gz');
+        expect(res.Validation.IsValid).toBe(true);
+
+        const rewardPath = path.join(work, 'reward.json');
+        fs.writeFileSync(rewardPath, JSON.stringify({ aggregate: 0.85, passed: true, subscores: { core: 0.85 } }));
+        const reward = cmd.ParseReward(rewardPath);
+        expect(reward.Ok).toBe(true);
+        expect(reward.Reward?.Aggregate).toBe(0.85);
+    });
+
+    it('rejects symlinked reward files', () => {
+        const work = makeTempDir('harbor-cli-sym-');
+        const real = path.join(work, 'real.txt');
+        const link = path.join(work, 'link.txt');
+        fs.writeFileSync(real, '1.0');
+        fs.symlinkSync(real, link);
+
+        const outcome = cmd.ParseReward(link);
+        expect(outcome.Ok).toBe(false);
+    });
+});

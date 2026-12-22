@@ -1,0 +1,181 @@
+import type { MJTestEntity_ITestConfiguration } from '@memberjunction/core-entities';
+import { ResolveHarborSecurityLimits } from './limits.js';
+import { ReadDirectorySafely } from './path-safety.js';
+import { DecodeTarGzSafely, DecodeTarSafely } from './tar-reader.js';
+import {
+    HARBOR_SCHEMA_VERSION,
+    type HarborBundleFile,
+    type HarborImportOptions,
+    type HarborImportResult,
+    type HarborSourceFormat,
+    type HarborTaskManifest,
+    type HarborToMJTestMapping,
+    type HarborValidationIssue,
+    type HarborValidationReport,
+} from './types.js';
+import { ValidateHarborBundleFiles } from './validator.js';
+
+const MS_PER_SECOND = 1000; // Conversion factor from seconds to milliseconds
+
+/**
+ * Inertly imports a Harbor task bundle from an in-memory array of files
+ * into a strongly typed `MJ: Tests` configuration mapping.
+ */
+export function ImportHarborBundleFromFiles(
+    files: HarborBundleFile[],
+    options?: HarborImportOptions,
+): HarborImportResult {
+    const validation = ValidateHarborBundleFiles(files, options);
+    return finalizeImport('files', files, validation);
+}
+
+/**
+ * Inertly imports a Harbor task bundle from a local directory without following symlinks,
+ * rejecting special files and hardlinks, and enforcing all size/count/path limits.
+ */
+export function ImportHarborBundleFromDirectory(
+    directoryPath: string,
+    options?: HarborImportOptions,
+): HarborImportResult {
+    const limits = ResolveHarborSecurityLimits(options?.Limits);
+    const readResult = ReadDirectorySafely(directoryPath, limits);
+    if (readResult.Issues.some(issue => issue.Severity === 'error')) {
+        return failedImport('directory', readResult.Issues);
+    }
+    const validation = ValidateHarborBundleFiles(readResult.Files, options);
+    return finalizeImport('directory', readResult.Files, validation);
+}
+
+/**
+ * Inertly imports a Harbor task bundle from an in-memory POSIX `.tar` archive buffer.
+ */
+export function ImportHarborBundleFromTar(
+    tarBytes: Uint8Array,
+    options?: HarborImportOptions,
+): HarborImportResult {
+    const limits = ResolveHarborSecurityLimits(options?.Limits);
+    const decoded = DecodeTarSafely(tarBytes, limits);
+    if (decoded.Issues.some(issue => issue.Severity === 'error')) {
+        return failedImport('tar', decoded.Issues);
+    }
+    const validation = ValidateHarborBundleFiles(decoded.Files, options);
+    return finalizeImport('tar', decoded.Files, validation);
+}
+
+/**
+ * Inertly imports a Harbor task bundle from an in-memory `.tar.gz` archive buffer
+ * with gzip-bomb protection enforced via `zlib.gunzipSync({ maxOutputLength })`.
+ */
+export function ImportHarborBundleFromTarGz(
+    compressedBytes: Uint8Array,
+    options?: HarborImportOptions,
+): HarborImportResult {
+    const limits = ResolveHarborSecurityLimits(options?.Limits);
+    const decoded = DecodeTarGzSafely(compressedBytes, limits);
+    if (decoded.Issues.some(issue => issue.Severity === 'error')) {
+        return failedImport('tar.gz', decoded.Issues);
+    }
+    const validation = ValidateHarborBundleFiles(decoded.Files, options);
+    return finalizeImport('tar.gz', decoded.Files, validation);
+}
+
+/**
+ * Maps a validated Harbor manifest and bundle digest into the strongly typed
+ * `MJ: Tests` configuration shape (`MJTestEntity_ITestConfiguration`).
+ */
+export function BuildMJTestMapping(
+    manifest: HarborTaskManifest,
+    taskDigestSha256: string,
+    instructionMarkdown: string,
+    validation: HarborValidationReport,
+): HarborToMJTestMapping {
+    const timeoutSec = manifest.Task.TimeoutSec;
+    const configuration: MJTestEntity_ITestConfiguration = {
+        schemaVersion: HARBOR_SCHEMA_VERSION,
+        harbor: {
+            taskId: manifest.Task.Id,
+            taskDigestSha256,
+            ...(manifest.Sandbox?.Image ? { imageDigest: manifest.Sandbox.Image } : {}),
+            ...(timeoutSec !== undefined ? { timeoutSec } : {}),
+        },
+    };
+
+    const tags = Array.from(new Set(['Harbor', ...(manifest.Task.Tags ?? [])]));
+    const description = manifest.Task.Title
+        ? `${manifest.Task.Title} (Harbor task ${manifest.Task.Id})`
+        : `Imported Harbor benchmark task ${manifest.Task.Id}`;
+
+    const inputDefinition = JSON.stringify(
+        {
+            harborTaskId: manifest.Task.Id,
+            taskDigestSha256,
+            instructionMarkdown,
+            sandboxPolicy: manifest.Sandbox ?? null,
+            verifier: manifest.Verifier ?? null,
+        },
+        null,
+        2,
+    );
+
+    const expectedOutcomes = JSON.stringify(
+        {
+            source: 'HarborImport',
+            rewardPath: manifest.Verifier?.RewardPath ?? 'logs/verifier/reward.json',
+            parsedReward: validation.Reward,
+        },
+        null,
+        2,
+    );
+
+    return {
+        Name: manifest.Task.Title ? `Harbor: ${manifest.Task.Title}` : `Harbor: ${manifest.Task.Id}`,
+        Description: description,
+        InputDefinition: inputDefinition,
+        ExpectedOutcomes: expectedOutcomes,
+        Tags: JSON.stringify(tags),
+        MaxExecutionTimeMS: timeoutSec !== undefined ? timeoutSec * MS_PER_SECOND : null,
+        Configuration: configuration,
+    };
+}
+
+function finalizeImport(
+    sourceFormat: HarborSourceFormat,
+    files: HarborBundleFile[],
+    validation: HarborValidationReport,
+): HarborImportResult {
+    if (!validation.IsValid || !validation.Manifest || !validation.TaskDigestSha256) {
+        return { SourceFormat: sourceFormat, Validation: validation, Mapping: null };
+    }
+    const instructionFile = files.find(f => f.Path === 'instruction.md');
+    const instructionMarkdown = instructionFile
+        ? Buffer.from(instructionFile.Content).toString('utf8')
+        : '';
+    const mapping = BuildMJTestMapping(
+        validation.Manifest,
+        validation.TaskDigestSha256,
+        instructionMarkdown,
+        validation,
+    );
+    return { SourceFormat: sourceFormat, Validation: validation, Mapping: mapping };
+}
+
+function failedImport(
+    sourceFormat: HarborSourceFormat,
+    issues: HarborValidationIssue[],
+): HarborImportResult {
+    return {
+        SourceFormat: sourceFormat,
+        Validation: {
+            IsValid: false,
+            TaskDigestSha256: null,
+            Manifest: null,
+            HasPinnedImage: false,
+            TotalBytes: 0,
+            FileCount: 0,
+            Issues: issues,
+            Files: [],
+            Reward: null,
+        },
+        Mapping: null,
+    };
+}

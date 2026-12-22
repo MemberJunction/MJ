@@ -9,6 +9,7 @@ import { MJButtonDirective, MJEmptyStateComponent, MJAlertComponent, MJAccordion
 import { ContainerDirectivesModule } from '@memberjunction/ng-container-directives';
 import { RubricScoringFormComponent } from '@memberjunction/ng-rubrics';
 import { TestingRubricResultComponent } from './components/testing-rubric-result.component';
+import { HarborImportPreviewComponent } from './components/widgets/harbor-import-preview.component';
 
 // Components
 import { TestFeedbackDialogComponent } from './components/test-feedback-dialog.component';
@@ -45,7 +46,8 @@ import { ExecutionContextComponent } from './components/widgets/execution-contex
     MJAccordionModule,
     ContainerDirectivesModule,
     RubricScoringFormComponent,
-    TestingRubricResultComponent
+    TestingRubricResultComponent,
+    HarborImportPreviewComponent
   ],
   exports: [
     TestFeedbackDialogComponent,
@@ -58,7 +60,8 @@ import { ExecutionContextComponent } from './components/widgets/execution-contex
     EvaluationModeToggleComponent,
     ReviewStatusIndicatorComponent,
     ExecutionContextComponent,
-    TestingRubricResultComponent
+    TestingRubricResultComponent,
+    HarborImportPreviewComponent
   ],
   providers: [
     // TestingDialogService, TestingExecutionService, and EvaluationPreferencesService

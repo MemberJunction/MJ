@@ -1,0 +1,375 @@
+import type { HarborSecurityLimits } from './limits.js';
+
+/** Scalar value supported by the inert Harbor TOML subset parser. */
+export type TomlScalar = string | number | boolean;
+
+/** Any value supported by the inert Harbor TOML subset parser. */
+export type TomlValue = TomlScalar | TomlScalar[];
+
+/** Recursive object map representing a parsed TOML document. */
+export type TomlTable = {
+    [key: string]: TomlValue | TomlTable;
+};
+
+const FORBIDDEN_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
+const BARE_KEY_REGEX = /^[A-Za-z0-9_-]+$/;
+const INTEGER_REGEX = /^[+-]?(?:0|[1-9][0-9_]*)$/;
+const FLOAT_REGEX = /^[+-]?(?:0|[1-9][0-9_]*)(?:\.[0-9_]+)?(?:[eE][+-]?[0-9_]+)?$/;
+
+/** Result of parsing a TOML manifest string. */
+export interface TomlParseResult {
+    Ok: boolean;
+    Data?: TomlTable;
+    Error?: string;
+    Line?: number;
+}
+
+/**
+ * Inert, zero-dependency TOML subset parser for Harbor `task.toml` manifests.
+ * Supports tables (`[task]`, `[sandbox.limits]`), comments, quoted basic/literal strings,
+ * multiline basic strings, integers, floats, booleans, and flat arrays of scalars.
+ * Blocks prototype-pollution keys, duplicate keys, line bombs, and deep table nesting.
+ */
+export function ParseTomlSafe(input: string, limits: HarborSecurityLimits): TomlParseResult {
+    const byteLength = Buffer.byteLength(input, 'utf8');
+    if (byteLength > limits.MaxManifestBytes) {
+        return {
+            Ok: false,
+            Error: `task.toml size (${byteLength} bytes) exceeds maximum of ${limits.MaxManifestBytes} bytes.`,
+        };
+    }
+
+    const lines = input.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    if (lines.length > limits.MaxTomlLines) {
+        return {
+            Ok: false,
+            Error: `task.toml has ${lines.length} lines, exceeding maximum of ${limits.MaxTomlLines}.`,
+        };
+    }
+
+    const root: TomlTable = Object.create(null) as TomlTable;
+    let activeTable: TomlTable = root;
+    const declaredTables = new Set<string>();
+
+    for (let index = 0; index < lines.length; index++) {
+        const lineNumber = index + 1;
+        const trimmed = stripTomlComment(lines[index]).trim();
+        if (trimmed.length === 0) {
+            continue;
+        }
+        if (trimmed.startsWith('[')) {
+            const tableRes = parseTableHeader(trimmed, lineNumber, root, declaredTables, limits);
+            if (!tableRes.Ok || !tableRes.Table) {
+                return { Ok: false, Error: tableRes.Error, Line: lineNumber };
+            }
+            activeTable = tableRes.Table;
+            continue;
+        }
+        const assignRes = parseKeyValueLine(trimmed, lineNumber, activeTable, lines, index);
+        if (!assignRes.Ok) {
+            return { Ok: false, Error: assignRes.Error, Line: lineNumber };
+        }
+        index = assignRes.NextIndex;
+    }
+
+    return { Ok: true, Data: root };
+}
+
+function parseTableHeader(
+    trimmed: string,
+    lineNumber: number,
+    root: TomlTable,
+    declaredTables: Set<string>,
+    limits: HarborSecurityLimits,
+): { Ok: boolean; Table?: TomlTable; Error?: string } {
+    if (!trimmed.endsWith(']') || trimmed.startsWith('[[')) {
+        return { Ok: false, Error: `Unsupported or malformed table header on line ${lineNumber}.` };
+    }
+    const inner = trimmed.slice(1, -1).trim();
+    const parts = inner.split('.').map(part => part.trim());
+    if (parts.length === 0 || parts.length > limits.MaxTomlDepth) {
+        return { Ok: false, Error: `Table path depth out of bounds on line ${lineNumber}.` };
+    }
+    const canonical = parts.join('.');
+    if (declaredTables.has(canonical)) {
+        return { Ok: false, Error: `Duplicate table "[${canonical}]" on line ${lineNumber}.` };
+    }
+    declaredTables.add(canonical);
+
+    let cursor: TomlTable = root;
+    for (const part of parts) {
+        if (!isSafeKey(part)) {
+            return { Ok: false, Error: `Invalid or forbidden table key "${part}" on line ${lineNumber}.` };
+        }
+        const existing = cursor[part];
+        if (existing === undefined) {
+            const next = Object.create(null) as TomlTable;
+            cursor[part] = next;
+            cursor = next;
+        } else if (isPlainTable(existing)) {
+            cursor = existing;
+        } else {
+            return { Ok: false, Error: `Table key "${part}" conflicts with scalar value on line ${lineNumber}.` };
+        }
+    }
+    return { Ok: true, Table: cursor };
+}
+
+function parseKeyValueLine(
+    trimmed: string,
+    lineNumber: number,
+    table: TomlTable,
+    lines: string[],
+    currentIndex: number,
+): { Ok: boolean; NextIndex: number; Error?: string } {
+    const eqIndex = findEqualsOutsideQuotes(trimmed);
+    if (eqIndex <= 0) {
+        return { Ok: false, NextIndex: currentIndex, Error: `Expected "key = value" on line ${lineNumber}.` };
+    }
+    const rawKey = trimmed.slice(0, eqIndex).trim();
+    if (!isSafeKey(rawKey)) {
+        return { Ok: false, NextIndex: currentIndex, Error: `Invalid or forbidden key "${rawKey}" on line ${lineNumber}.` };
+    }
+    if (Object.prototype.hasOwnProperty.call(table, rawKey)) {
+        return { Ok: false, NextIndex: currentIndex, Error: `Duplicate key "${rawKey}" on line ${lineNumber}.` };
+    }
+    const rawValue = trimmed.slice(eqIndex + 1).trim();
+    if (rawValue.startsWith('"""')) {
+        return parseMultilineBasicString(rawKey, rawValue, table, lines, currentIndex, lineNumber);
+    }
+    const parsed = parseTomlValue(rawValue, lineNumber);
+    if (!parsed.Ok || parsed.Value === undefined) {
+        return { Ok: false, NextIndex: currentIndex, Error: parsed.Error };
+    }
+    table[rawKey] = parsed.Value;
+    return { Ok: true, NextIndex: currentIndex };
+}
+
+function parseMultilineBasicString(
+    key: string,
+    rawStart: string,
+    table: TomlTable,
+    lines: string[],
+    startIndex: number,
+    lineNumber: number,
+): { Ok: boolean; NextIndex: number; Error?: string } {
+    const afterOpen = rawStart.slice(3);
+    const sameLineClose = afterOpen.indexOf('"""');
+    if (sameLineClose >= 0) {
+        table[key] = unescapeBasicString(afterOpen.slice(0, sameLineClose));
+        return { Ok: true, NextIndex: startIndex };
+    }
+    const chunks: string[] = afterOpen.length > 0 ? [afterOpen] : [];
+    for (let next = startIndex + 1; next < lines.length; next++) {
+        const line = lines[next];
+        const closePos = line.indexOf('"""');
+        if (closePos >= 0) {
+            chunks.push(line.slice(0, closePos));
+            table[key] = unescapeBasicString(chunks.join('\n'));
+            return { Ok: true, NextIndex: next };
+        }
+        chunks.push(line);
+    }
+    return { Ok: false, NextIndex: startIndex, Error: `Unterminated multiline string starting on line ${lineNumber}.` };
+}
+
+function parseTomlValue(
+    raw: string,
+    lineNumber: number,
+): { Ok: boolean; Value?: TomlValue; Error?: string } {
+    if (raw === 'true') return { Ok: true, Value: true };
+    if (raw === 'false') return { Ok: true, Value: false };
+    if (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) {
+        return { Ok: true, Value: unescapeBasicString(raw.slice(1, -1)) };
+    }
+    if (raw.startsWith("'") && raw.endsWith("'") && raw.length >= 2) {
+        return { Ok: true, Value: raw.slice(1, -1) };
+    }
+    if (raw.startsWith('[') && raw.endsWith(']')) {
+        return parseScalarArray(raw.slice(1, -1), lineNumber);
+    }
+    if (INTEGER_REGEX.test(raw)) {
+        const num = Number(raw.replace(/_/g, ''));
+        if (!Number.isSafeInteger(num)) {
+            return { Ok: false, Error: `Integer out of safe range on line ${lineNumber}.` };
+        }
+        return { Ok: true, Value: num };
+    }
+    if (FLOAT_REGEX.test(raw)) {
+        const num = Number(raw.replace(/_/g, ''));
+        if (!Number.isFinite(num)) {
+            return { Ok: false, Error: `Non-finite float on line ${lineNumber}.` };
+        }
+        return { Ok: true, Value: num };
+    }
+    return { Ok: false, Error: `Invalid TOML value "${raw}" on line ${lineNumber}.` };
+}
+
+function parseScalarArray(
+    inner: string,
+    lineNumber: number,
+): { Ok: boolean; Value?: TomlScalar[]; Error?: string } {
+    const trimmed = inner.trim();
+    if (trimmed.length === 0) {
+        return { Ok: true, Value: [] };
+    }
+    const items = splitArrayItems(trimmed);
+    const result: TomlScalar[] = [];
+    for (const item of items) {
+        const clean = item.trim();
+        if (clean.length === 0) continue;
+        const parsed = parseTomlValue(clean, lineNumber);
+        if (!parsed.Ok || parsed.Value === undefined || Array.isArray(parsed.Value)) {
+            return { Ok: false, Error: `Invalid array element "${clean}" on line ${lineNumber}.` };
+        }
+        result.push(parsed.Value);
+    }
+    return { Ok: true, Value: result };
+}
+
+function splitArrayItems(input: string): string[] {
+    const items: string[] = [];
+    let current = '';
+    let quote: '"' | "'" | null = null;
+    let escaped = false;
+    for (const ch of input) {
+        if (escaped) {
+            current += ch;
+            escaped = false;
+            continue;
+        }
+        if (ch === '\\' && quote === '"') {
+            current += ch;
+            escaped = true;
+            continue;
+        }
+        if ((ch === '"' || ch === "'") && quote === null) {
+            quote = ch;
+            current += ch;
+            continue;
+        }
+        if (ch === quote) {
+            quote = null;
+            current += ch;
+            continue;
+        }
+        if (ch === ',' && quote === null) {
+            items.push(current);
+            current = '';
+            continue;
+        }
+        current += ch;
+    }
+    items.push(current);
+    return items;
+}
+
+function stripTomlComment(line: string): string {
+    let quote: '"' | "'" | null = null;
+    let escaped = false;
+    for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (escaped) {
+            escaped = false;
+            continue;
+        }
+        if (ch === '\\' && quote === '"') {
+            escaped = true;
+            continue;
+        }
+        if ((ch === '"' || ch === "'") && quote === null) {
+            quote = ch;
+            continue;
+        }
+        if (ch === quote) {
+            quote = null;
+            continue;
+        }
+        if (ch === '#' && quote === null) {
+            return line.slice(0, i);
+        }
+    }
+    return line;
+}
+
+function findEqualsOutsideQuotes(line: string): number {
+    let quote: '"' | "'" | null = null;
+    for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if ((ch === '"' || ch === "'") && quote === null) {
+            quote = ch;
+        } else if (ch === quote) {
+            quote = null;
+        } else if (ch === '=' && quote === null) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+function unescapeBasicString(value: string): string {
+    return value
+        .replace(/\\n/g, '\n')
+        .replace(/\\r/g, '\r')
+        .replace(/\\t/g, '\t')
+        .replace(/\\"/g, '"')
+        .replace(/\\\\/g, '\\');
+}
+
+function escapeBasicString(value: string): string {
+    return value
+        .replace(/\\/g, '\\\\')
+        .replace(/"/g, '\\"')
+        .replace(/\n/g, '\\n')
+        .replace(/\r/g, '\\r')
+        .replace(/\t/g, '\\t');
+}
+
+function isSafeKey(key: string): boolean {
+    return key.length > 0 && BARE_KEY_REGEX.test(key) && !FORBIDDEN_KEYS.has(key);
+}
+
+function isPlainTable(value: TomlValue | TomlTable): value is TomlTable {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Serializes a shallow section-based TOML table into deterministic canonical TOML text.
+ */
+export function SerializeTomlSafe(doc: TomlTable): string {
+    const sections: string[] = [];
+    for (const [sectionName, sectionValue] of Object.entries(doc)) {
+        if (!isPlainTable(sectionValue) || !isSafeKey(sectionName)) {
+            continue;
+        }
+        const entries = Object.entries(sectionValue).filter(
+            ([key, val]) => isSafeKey(key) && val !== undefined && !isPlainTable(val),
+        );
+        if (entries.length === 0) {
+            continue;
+        }
+        const lines: string[] = [`[${sectionName}]`];
+        for (const [key, val] of entries) {
+            lines.push(`${key} = ${formatTomlValue(val as TomlValue)}`);
+        }
+        sections.push(lines.join('\n'));
+    }
+    return `${sections.join('\n\n')}\n`;
+}
+
+function formatTomlValue(value: TomlValue): string {
+    if (Array.isArray(value)) {
+        return `[${value.map(item => formatScalar(item)).join(', ')}]`;
+    }
+    return formatScalar(value);
+}
+
+function formatScalar(value: TomlScalar): string {
+    if (typeof value === 'string') {
+        return `"${escapeBasicString(value)}"`;
+    }
+    if (typeof value === 'boolean') {
+        return value ? 'true' : 'false';
+    }
+    return String(value);
+}

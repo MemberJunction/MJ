@@ -22,6 +22,7 @@ export * from './lib/components/widgets/evaluation-mode-toggle.component';
 export * from './lib/components/widgets/review-status-indicator.component';
 export * from './lib/components/widgets/execution-context.component';
 export * from './lib/components/testing-rubric-result.component';
+export * from './lib/components/widgets/harbor-import-preview.component';
 
 // Services
 export * from './lib/services/testing-dialog.service';

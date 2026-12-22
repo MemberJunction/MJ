@@ -1,0 +1,219 @@
+/**
+ * @fileoverview Inert Harbor task bundle CLI command implementation (Contract C Slice C/S-1).
+ * @module @memberjunction/testing-cli
+ */
+
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import {
+    DEFAULT_HARBOR_MAX_ARCHIVE_COMPRESSED_BYTES,
+    DEFAULT_HARBOR_MAX_REWARD_BYTES,
+    ExportHarborBundle,
+    ImportHarborBundleFromDirectory,
+    ImportHarborBundleFromTar,
+    ImportHarborBundleFromTarGz,
+    ParseHarborReward,
+    WriteHarborBundleToDirectory,
+    type HarborExportInput,
+    type HarborImportOptions,
+    type HarborImportResult,
+    type HarborNetworkPolicy,
+    type HarborTaskBundle,
+    type RewardParseOutcome,
+} from '@memberjunction/testing-harbor';
+import type { MJTestEntity_ITestConfiguration } from '@memberjunction/core-entities';
+
+/** Options for `HarborCommand.Validate` and `HarborCommand.Import`. */
+export interface HarborCliInspectOptions {
+    /** Treat unpinned container images (missing `@sha256:`) as errors. */
+    RequirePinnedImage?: boolean;
+    /** Treat `network_policy` values other than `'none'` as errors. */
+    RequireAirGappedNetwork?: boolean;
+    /** Include truncated UTF-8 text previews in file summaries. */
+    IncludePreviews?: boolean;
+    /** Optional pass threshold when parsing numeric-only `reward.txt`. */
+    RewardPassThreshold?: number;
+    /** Optional JSON file destination for writing the `MJ: Tests` import mapping. */
+    OutputPath?: string;
+}
+
+/** Options for `HarborCommand.Export`. */
+export interface HarborCliExportOptions {
+    /** Override sandbox network policy written to `task.toml` (defaults to `'none'`). */
+    NetworkPolicy?: HarborNetworkPolicy;
+}
+
+/** Options for `HarborCommand.ParseReward`. */
+export interface HarborCliRewardOptions {
+    /** Pass threshold used when `passed` is omitted in reward input. */
+    PassThreshold?: number;
+}
+
+/**
+ * Inert Harbor interop command wrapper — zero database access required,
+ * zero shell spawning, zero container execution, zero untrusted code execution.
+ */
+export class HarborCommand {
+    /**
+     * Validates a Harbor task bundle from a local directory, `.tar`, or `.tar.gz` archive.
+     */
+    public Validate(targetPath: string, options: HarborCliInspectOptions = {}): HarborImportResult {
+        return this.loadBundle(targetPath, toImportOptions(options));
+    }
+
+    /**
+     * Imports a Harbor task bundle into an inert `MJ: Tests` mapping JSON object
+     * and optionally writes the mapping to `options.OutputPath`.
+     */
+    public Import(targetPath: string, options: HarborCliInspectOptions = {}): HarborImportResult {
+        const result = this.loadBundle(targetPath, toImportOptions(options));
+        if (options.OutputPath && result.Validation.IsValid && result.Mapping) {
+            const resolved = path.resolve(options.OutputPath);
+            fs.mkdirSync(path.dirname(resolved), { recursive: true });
+            fs.writeFileSync(resolved, `${JSON.stringify(result.Mapping, null, 2)}\n`, 'utf8');
+        }
+        return result;
+    }
+
+    /**
+     * Exports a Harbor bundle from an input JSON file describing an `MJ: Tests`
+     * configuration mapping and writes it safely to `outputDirectory`.
+     */
+    public Export(
+        inputJsonPath: string,
+        outputDirectory: string,
+        options: HarborCliExportOptions = {},
+    ): HarborTaskBundle {
+        const raw = fs.readFileSync(path.resolve(inputJsonPath), 'utf8');
+        const parsed = parseExportInput(raw, options.NetworkPolicy);
+        const bundle = ExportHarborBundle(parsed);
+        WriteHarborBundleToDirectory(bundle, path.resolve(outputDirectory));
+        return bundle;
+    }
+
+    /**
+     * Safely parses a Harbor `reward.json` or `reward.txt` file with strict size limits.
+     */
+    public ParseReward(filePath: string, options: HarborCliRewardOptions = {}): RewardParseOutcome {
+        const resolved = path.resolve(filePath);
+        const stat = fs.lstatSync(resolved);
+        if (stat.isSymbolicLink() || !stat.isFile()) {
+            return { Ok: false, Error: 'Reward path must be a regular non-symlink file.' };
+        }
+        if (stat.size > DEFAULT_HARBOR_MAX_REWARD_BYTES) {
+            return {
+                Ok: false,
+                Error: `Reward file (${stat.size} bytes) exceeds maximum of ${DEFAULT_HARBOR_MAX_REWARD_BYTES} bytes.`,
+            };
+        }
+        const content = fs.readFileSync(resolved, 'utf8');
+        return ParseHarborReward(content, path.basename(resolved), {
+            PassThreshold: options.PassThreshold,
+        });
+    }
+
+    /**
+     * Formats a concise human-readable summary of a validation/import result.
+     */
+    public FormatReport(result: HarborImportResult): string {
+        const v = result.Validation;
+        const lines: string[] = [
+            `Harbor Bundle Validation (${result.SourceFormat}): ${v.IsValid ? 'VALID' : 'INVALID'}`,
+            `  Task ID:       ${v.Manifest?.Task.Id ?? '(none)'}`,
+            `  Digest:        ${v.TaskDigestSha256 ?? '(unavailable)'}`,
+            `  Files:         ${v.FileCount} (${v.TotalBytes} bytes)`,
+            `  Pinned Image:  ${v.HasPinnedImage ? 'yes' : 'no'}`,
+        ];
+        if (v.Reward) {
+            lines.push(`  Reward:        ${v.Reward.Aggregate} (${v.Reward.Passed ? 'PASSED' : 'FAILED'}, ${v.Reward.Format})`);
+        }
+        for (const issue of v.Issues) {
+            const loc = issue.Path ? ` [${issue.Path}]` : '';
+            lines.push(`  ${issue.Severity.toUpperCase()} ${issue.Code}${loc}: ${issue.Message}`);
+        }
+        return lines.join('\n');
+    }
+
+    private loadBundle(targetPath: string, options: HarborImportOptions): HarborImportResult {
+        const resolved = path.resolve(targetPath);
+        const lower = resolved.toLowerCase();
+        if (lower.endsWith('.tar.gz') || lower.endsWith('.tgz')) {
+            const bytes = readArchiveFileSafely(resolved);
+            return ImportHarborBundleFromTarGz(bytes, options);
+        }
+        if (lower.endsWith('.tar')) {
+            const bytes = readArchiveFileSafely(resolved);
+            return ImportHarborBundleFromTar(bytes, options);
+        }
+        return ImportHarborBundleFromDirectory(resolved, options);
+    }
+}
+
+function toImportOptions(options: HarborCliInspectOptions): HarborImportOptions {
+    return {
+        RequirePinnedImage: options.RequirePinnedImage,
+        RequireAirGappedNetwork: options.RequireAirGappedNetwork,
+        IncludePreviews: options.IncludePreviews,
+        RewardPassThreshold: options.RewardPassThreshold,
+    };
+}
+
+function readArchiveFileSafely(resolvedPath: string): Uint8Array {
+    const stat = fs.lstatSync(resolvedPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+        throw new Error('Archive path must be a regular non-symlink file.');
+    }
+    if (stat.size > DEFAULT_HARBOR_MAX_ARCHIVE_COMPRESSED_BYTES) {
+        throw new Error(
+            `Archive size (${stat.size} bytes) exceeds maximum of ${DEFAULT_HARBOR_MAX_ARCHIVE_COMPRESSED_BYTES} bytes.`,
+        );
+    }
+    return new Uint8Array(fs.readFileSync(resolvedPath));
+}
+
+function parseExportInput(raw: string, networkPolicyOverride?: HarborNetworkPolicy): HarborExportInput {
+    const data = JSON.parse(raw) as Record<string, unknown>;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        throw new Error('Export input JSON must be an object.');
+    }
+    const name = typeof data.Name === 'string' && data.Name.trim().length > 0
+        ? data.Name.trim()
+        : '';
+    if (!name) {
+        throw new Error('Export input JSON requires a non-empty "Name" string.');
+    }
+    const config = data.Configuration as MJTestEntity_ITestConfiguration | undefined;
+    if (!config || typeof config !== 'object' || !config.harbor?.taskId) {
+        throw new Error('Export input JSON requires "Configuration.harbor.taskId".');
+    }
+    const tags = Array.isArray(data.Tags)
+        ? data.Tags.filter((tag): tag is string => typeof tag === 'string')
+        : typeof data.Tags === 'string'
+            ? parseStringTags(data.Tags)
+            : undefined;
+
+    return {
+        Configuration: config,
+        Name: name,
+        Description: typeof data.Description === 'string' ? data.Description : undefined,
+        InstructionMarkdown: typeof data.InstructionMarkdown === 'string' ? data.InstructionMarkdown : undefined,
+        Version: typeof data.Version === 'string' ? data.Version : undefined,
+        Difficulty: typeof data.Difficulty === 'string' ? data.Difficulty : undefined,
+        Category: typeof data.Category === 'string' ? data.Category : undefined,
+        Tags: tags,
+        VerifierScript: typeof data.VerifierScript === 'string' ? data.VerifierScript : undefined,
+        NetworkPolicy: networkPolicyOverride,
+        MaxExecutionTimeMS: typeof data.MaxExecutionTimeMS === 'number' ? data.MaxExecutionTimeMS : null,
+    };
+}
+
+function parseStringTags(tagsJson: string): string[] | undefined {
+    try {
+        const parsed = JSON.parse(tagsJson) as unknown;
+        return Array.isArray(parsed)
+            ? parsed.filter((item): item is string => typeof item === 'string')
+            : undefined;
+    } catch {
+        return undefined;
+    }
+}

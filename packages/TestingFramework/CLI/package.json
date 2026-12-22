@@ -27,6 +27,7 @@
     "@memberjunction/dynamic-packages": "6.3.0-edge.6",
     "@memberjunction/core-entities": "6.3.0-edge.6",
     "@memberjunction/testing-engine": "6.3.0-edge.6",
+    "@memberjunction/testing-harbor": "6.3.0-edge.6",
     "@memberjunction/ai-agents": "6.3.0-edge.6",
     "@memberjunction/computer-use-engine": "6.3.0-edge.6",
     "@memberjunction/rubrics": "6.3.0-edge.6",
