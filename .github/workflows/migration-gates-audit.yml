@@ -1,0 +1,144 @@
+name: Audit migration gates
+
+# Report-only companion to changes.yml (#4384).
+#
+# changes.yml diffs against the PR's base branch — which is right for PR attribution,
+# but leaves a blind spot: any migration merged to `next` before a new gate landed is
+# skipped by PRs into `next` and only surfaces on release day when a PR into `main`
+# diffs the whole release range at once.
+#
+# This workflow runs every changes.yml migration gate on a schedule, on manual dispatch,
+# and on PRs into `next` that change the gates themselves — covering BOTH:
+#   1. the full migrations tree (surfacing pre-existing backlog), and
+#   2. the unreleased origin/main..HEAD delta (matching what a release PR will hit).
+#
+# It is strictly report-only (always exits 0, emits ::warning annotations and a step
+# summary) so it surfaces findings immediately without wedging unrelated PRs.
+
+on:
+  schedule:
+    - cron: '20 6 * * *'
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - next
+    paths:
+      - '.github/workflows/changes.yml'
+      - '.github/workflows/migration-gates-audit.yml'
+      - '.github/scripts/check-migration-*'
+      - '.github/scripts/check-codegen-tail.mjs'
+      - '.github/scripts/validate-migration-filenames.sh'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Audit migration gates (full tree + main..HEAD)
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+            migrations
+            migrations-pg
+            packages/MJCoreEntities/src/generated
+            packages/MJServer/src/generated
+            packages/Angular/Explorer/core-entity-forms/src/lib/generated
+
+      - name: Set up node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Audit full migrations tree (report-only)
+        run: |
+          set -euo pipefail
+          summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          {
+            echo "### Full-tree migration gate audit"
+            echo ""
+            echo "| Gate | Status | Exit code |"
+            echo "|---|---|---|"
+          } >> "$summary"
+
+          run_audit() {
+            local label="$1"
+            shift
+            local out rc
+            out=$(mktemp)
+            # Capture the script's real exit code directly (never pipe to tail/head).
+            if "$@" >"$out" 2>&1; then
+              rc=0
+            else
+              rc=$?
+            fi
+            cat "$out"
+            rm -f "$out"
+            if [ "$rc" -eq 0 ]; then
+              echo "| ${label} | pass | 0 |" >> "$summary"
+            else
+              echo "::warning::${label} reported findings (exit ${rc})"
+              echo "| ${label} | findings | ${rc} |" >> "$summary"
+            fi
+          }
+
+          run_audit "EntityField Sequence (--all)" node .github/scripts/check-migration-entityfield-sequence.mjs --all
+          run_audit "spDeleteUnneededEntityFields (--all)" node .github/scripts/check-migration-no-prune.mjs --all
+          run_audit "CodeGen tail (full repo)" node .github/scripts/check-codegen-tail.mjs
+          run_audit "Migration filenames (full tree)" ./.github/scripts/validate-migration-filenames.sh
+
+      - name: Audit unreleased migrations against origin/main (report-only)
+        run: |
+          set -euo pipefail
+          summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          {
+            echo ""
+            echo "### Unreleased delta audit (\`origin/main..HEAD\`)"
+            echo ""
+            echo "| Gate | Status | Exit code |"
+            echo "|---|---|---|"
+          } >> "$summary"
+
+          if ! git fetch --no-tags --depth=1 --filter=blob:none origin main; then
+            echo "::warning::Could not fetch origin/main; skipping unreleased delta audit."
+            echo "| Unreleased delta audit | skipped | fetch failed |" >> "$summary"
+            exit 0
+          fi
+
+          BASE=$(git rev-parse FETCH_HEAD)
+          HEAD=$(git rev-parse HEAD)
+          echo "Auditing unreleased range: $BASE..$HEAD"
+
+          run_audit() {
+            local label="$1"
+            shift
+            local out rc
+            out=$(mktemp)
+            # Capture the script's real exit code directly (never pipe to tail/head).
+            if "$@" >"$out" 2>&1; then
+              rc=0
+            else
+              rc=$?
+            fi
+            cat "$out"
+            rm -f "$out"
+            if [ "$rc" -eq 0 ]; then
+              echo "| ${label} | pass | 0 |" >> "$summary"
+            else
+              echo "::warning::${label} reported findings on origin/main..HEAD (exit ${rc})"
+              echo "| ${label} | findings | ${rc} |" >> "$summary"
+            fi
+          }
+
+          run_audit "EntityField Sequence (main..HEAD)" node .github/scripts/check-migration-entityfield-sequence.mjs "$BASE" "$HEAD"
+          run_audit "spDeleteUnneededEntityFields (main..HEAD)" node .github/scripts/check-migration-no-prune.mjs "$BASE" "$HEAD"
+          run_audit "Migration ID determinism (main..HEAD)" .github/scripts/check-migration-id-determinism.sh "$BASE" "$HEAD"
