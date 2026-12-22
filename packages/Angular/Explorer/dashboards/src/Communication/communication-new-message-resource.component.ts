@@ -251,7 +251,19 @@ export class CommunicationsNewMessageResource extends BaseResourceComponent impl
   public RecipientMode: RecipientMode = 'audience';
   public SingleToAddress = '';
   public SingleTemplateDataJSON = '{\n  "FirstName": "Alex"\n}';
-  public SingleCheckComplianceGate = false;
+  /**
+   * Whether the test send checks the compliance gate. Until the user sets the checkbox, it is on
+   * for Marketing content, which is what the gate exists for (an unsubscribed or complained
+   * address), and off for the other classes, so a delivery test is not blocked.
+   */
+  public get SingleCheckComplianceGate(): boolean {
+    return this.singleComplianceGateChoice ?? this.MessageClass === 'Marketing';
+  }
+  public set SingleCheckComplianceGate(value: boolean) {
+    this.singleComplianceGateChoice = value;
+  }
+  /** The user's own checkbox setting; null until they set it. */
+  private singleComplianceGateChoice: boolean | null = null;
   public LastTestResult: CommsSendTestMessageOutput | null = null;
 
   // Audience & exclusions state

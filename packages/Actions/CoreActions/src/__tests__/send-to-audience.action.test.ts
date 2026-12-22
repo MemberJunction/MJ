@@ -91,7 +91,7 @@ describe('SendToAudienceAction', () => {
       FullNameField: 'FullName',
       ProviderName: 'SendGrid',
       ProviderMessageTypeName: 'SingleEmail',
-      From: 'hello@acme.com',
+      From: 'hello@example.com',
       Subject: 'Hello',
       Body: 'World',
     });
@@ -104,7 +104,7 @@ describe('SendToAudienceAction', () => {
     const call = mockState.sendToAudienceCalls[0];
     expect(call.ProviderName).toBe('SendGrid');
     expect(call.ProviderMessageTypeName).toBe('SingleEmail');
-    expect(call.Message?.From).toBe('hello@acme.com');
+    expect(call.Message?.From).toBe('hello@example.com');
     expect(call.Envelope).toBeUndefined();
     expect(getOutput(params, 'TotalAudienceSize')?.Value).toBe(10);
     expect(getOutput(params, 'WillReceiveCount')?.Value).toBe(8);
@@ -235,7 +235,7 @@ describe('SendToAudienceAction', () => {
       Skipped: [],
       Results: [],
       PreviewRecipients: [
-        { RecordID: 'c-1', To: 'maya.lin@acme.com', FullName: 'Maya Lin' },
+        { RecordID: 'c-1', To: 'maya.lin@example.com', FullName: 'Maya Lin' },
         { RecordID: 'c-2', To: '+15550199', FullName: 'Alex Rivera' },
       ],
       PreviewOnly: true,
@@ -259,7 +259,7 @@ describe('SendToAudienceAction', () => {
     const previewJson = String(getOutput(params, 'PreviewRecipients')?.Value ?? '[]');
     const preview = JSON.parse(previewJson) as Array<{ RecordID: string; To: string; FullName?: string }>;
     expect(preview).toHaveLength(2);
-    expect(preview[0].To).toBe('m***n@acme.com');
+    expect(preview[0].To).toBe('m***n@example.com');
     expect(preview[0].To).not.toContain('maya.lin');
     expect(preview[1].To).toBe('***0199');
   });
@@ -345,7 +345,7 @@ describe('SendToAudienceAction', () => {
         RecipientField: 'Email',
         ProviderName: 'SendGrid',
         ProviderMessageTypeName: 'SingleEmail',
-        From: 'hello@acme.com',
+        From: 'hello@example.com',
         Subject: 'Hello',
         Body: 'World',
         HTMLBody: '<p>World</p>',
@@ -364,7 +364,7 @@ describe('SendToAudienceAction', () => {
       RecipientField: 'Email',
       ProviderName: 'SendGrid',
       ProviderMessageTypeName: 'SingleEmail',
-      From: 'hello@acme.com',
+      From: 'hello@example.com',
       Subject: 'Hello',
       Body: 'World',
     };

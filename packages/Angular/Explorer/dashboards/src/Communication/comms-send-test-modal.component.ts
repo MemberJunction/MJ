@@ -139,7 +139,19 @@ export class CommsSendTestModalComponent extends BaseAngularComponent {
   public SelectedMessageTypeId = '';
   public SelectedCredentialId = '';
   public MessageClass: NonNullable<CommsSendTestMessageInput['MessageClass']> = 'Transactional';
-  public CheckComplianceGate = false;
+  /**
+   * Whether the test send checks the compliance gate. Until the user sets the checkbox, it is on
+   * for Marketing content, which is what the gate exists for (an unsubscribed or complained
+   * address), and off for the other classes, so a delivery test is not blocked.
+   */
+  public get CheckComplianceGate(): boolean {
+    return this.complianceGateChoice ?? this.MessageClass === 'Marketing';
+  }
+  public set CheckComplianceGate(value: boolean) {
+    this.complianceGateChoice = value;
+  }
+  /** The user's own checkbox setting; null until they set it. */
+  private complianceGateChoice: boolean | null = null;
   public ContentMode: TestContentMode = 'custom';
   public SelectedTemplateId = '';
   public TemplateDataJSON = '';

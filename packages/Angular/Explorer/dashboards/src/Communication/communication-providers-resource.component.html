@@ -201,7 +201,7 @@
       <mj-empty-state
         Icon="fa-solid fa-inbox"
         Title="No Agent Utility Mailboxes Registered"
-        Message="Register shared or per-user agent email addresses (e.g., cos-exec@company.com or sage@company.com) in MJ: AI Bridge Agent Identities so agents can send briefings and calendar invites safely when EnterpriseScopeMode is set to UtilityMailboxesOnly."
+        Message="Register shared or per-user agent email addresses (e.g., cos-exec@example.com or sage@example.com) in MJ: AI Bridge Agent Identities so agents can send briefings and calendar invites safely when EnterpriseScopeMode is set to UtilityMailboxesOnly."
         ActionText="Register Utility Mailbox"
         ActionIcon="fa-solid fa-plus"
         ActionVariant="secondary"
@@ -402,7 +402,7 @@
             <input
               type="text"
               class="mj-input"
-              placeholder="e.g. bluecypress.io, memberjunction.org (leave blank for any domain)"
+              placeholder="e.g. example.com, example.org (leave blank for any domain)"
               [(ngModel)]="DraftAllowedEmailDomains" />
             <div class="form-hint">
               Comma-separated list of corporate email domains permitted for user-scoped inbox &amp; calendar access. Users signed in with an email outside these domains will be blocked by the server-side security gate.

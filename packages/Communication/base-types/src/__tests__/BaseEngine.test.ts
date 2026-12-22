@@ -208,7 +208,7 @@ describe('CommunicationEngineBase', () => {
             const processedMessage = {
                 MessageType: { CommunicationProviderID: 'prov-1', ID: 'pmt-1' },
                 To: 'user@test.com',
-                From: 'sender@test.com',
+                From: 'sender@example.com',
                 ProcessedSubject: 'Subject',
                 ProcessedHTMLBody: '<p>Hello</p>',
                 ProcessedBody: 'Hello',
@@ -225,7 +225,7 @@ describe('CommunicationEngineBase', () => {
             expect(mockLog.CommunicationProviderMessageTypeID).toBe('pmt-1');
             expect(JSON.parse(mockLog.MessageContent)).toEqual({
                 To: 'user@test.com',
-                From: 'sender@test.com',
+                From: 'sender@example.com',
                 Subject: 'Subject',
                 HTMLBody: '<p>Hello</p>',
                 TextBody: 'Hello',
@@ -243,7 +243,7 @@ describe('CommunicationEngineBase', () => {
             await (engine as unknown as Record<string, Function>)['StartLog']({
                 MessageType: { CommunicationProviderID: 'prov-1', ID: 'pmt-1' },
                 To: '  User@Test.com ',
-                From: 'sender@test.com',
+                From: 'sender@example.com',
                 ProcessedSubject: 'Subject',
                 ProcessedBody: 'Hello',
             });
@@ -262,7 +262,7 @@ describe('CommunicationEngineBase', () => {
             await (engine as unknown as Record<string, Function>)['StartLog']({
                 MessageType: { CommunicationProviderID: 'prov-1', ID: 'pmt-1' },
                 To: '   ',
-                From: 'sender@test.com',
+                From: 'sender@example.com',
             });
 
             expect(mockLog.RecipientAddress).toBeNull();
@@ -284,7 +284,7 @@ describe('CommunicationEngineBase', () => {
             const processedMessage = {
                 MessageType: { CommunicationProviderID: 'prov-1', ID: 'pmt-1' },
                 To: 'user@test.com',
-                From: 'sender@test.com',
+                From: 'sender@example.com',
                 ProcessedSubject: 'Subject',
                 ProcessedHTMLBody: '',
                 ProcessedBody: 'Hello',
@@ -312,7 +312,7 @@ describe('CommunicationEngineBase', () => {
             const processedMessage = {
                 MessageType: { CommunicationProviderID: 'prov-1', ID: 'pmt-1' },
                 To: 'user@test.com',
-                From: 'sender@test.com',
+                From: 'sender@example.com',
                 ProcessedSubject: 'Your link',
                 ProcessedHTMLBody: '<a href="https://x.test/redeem?token=marker-123">Open</a>',
                 ProcessedBody: 'https://x.test/redeem?token=marker-123',
@@ -343,7 +343,7 @@ describe('CommunicationEngineBase', () => {
             const processedMessage = {
                 MessageType: { CommunicationProviderID: 'prov-1', ID: 'pmt-1' },
                 To: 'user@test.com',
-                From: 'sender@test.com',
+                From: 'sender@example.com',
                 ProcessedSubject: 'Subject',
                 ProcessedHTMLBody: '',
                 ProcessedBody: '',

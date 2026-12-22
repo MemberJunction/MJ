@@ -1498,6 +1498,49 @@ describe('CommsAdminOperations', () => {
       expect(sentMsg.ContextData['UnsubscribeUrl']).toContain('/comms/unsubscribe/preview');
     });
 
+    it('keeps a field the caller may not read out of the template data and the summary', async () => {
+      const { send } = setUpPreview();
+      // Field-level security denies this caller the Email field; the record itself holds it.
+      const contactsEntity = {
+        ID: CONTACTS_ENTITY_ID,
+        Name: 'Contacts',
+        FirstPrimaryKey: { Name: 'ID', Type: 'uniqueidentifier' },
+        PrimaryKeys: [{ Name: 'ID', Type: 'uniqueidentifier' }],
+        FieldLevelSecurityApplies: true,
+        GetDeniedReadFields: () => new Set(['email']),
+        Fields: [],
+      };
+      const provider = makeProvider();
+      (provider as unknown as { Entities: unknown[] }).Entities = [contactsEntity];
+      vi.spyOn(provider, 'GetEntityObject').mockResolvedValue({
+        InnerLoad: vi.fn().mockResolvedValue(true),
+        GetAll: () => ({ ID: CONTACT_RECORD_ID, FirstName: 'Ada', Email: 'ada@customer.example' }),
+      } as never);
+
+      const res = await new CommsSendTestMessageServerOperation().ExecuteServer(
+        {
+          Mode: 'Preview',
+          ToAddress: 'tester@internal.example',
+          FromAddress: 'news@example.com',
+          ProviderID: 'prov-sg',
+          Subject: 'Hi',
+          Body: 'Hello',
+          PreviewEntityID: CONTACTS_ENTITY_ID,
+          PreviewRecordID: CONTACT_RECORD_ID,
+        },
+        { provider, user: makeUser({ Type: 'Owner' }), emitProgress: vi.fn() },
+      );
+
+      expect(res.Output?.Success).toBe(true);
+      const sentMsg = send.mock.calls[0][2] as { ContextData: Record<string, unknown> };
+      expect(sentMsg.ContextData['FirstName']).toBe('Ada');
+      expect(sentMsg.ContextData).not.toHaveProperty('Email');
+      expect(sentMsg.ContextData['Recipient']).not.toHaveProperty('Email');
+      expect(JSON.stringify(sentMsg.ContextData)).not.toContain('ada@customer.example');
+      // With no readable name or email, the summary falls back to the record ID.
+      expect(res.Output?.PreviewRecordSummary).not.toContain('ada@customer.example');
+    });
+
     it('refuses mismatched PreviewEntityID/PreviewRecordID or invalid PreviewEntityID', async () => {
       const { send } = setUpPreview();
       const provider = makeProvider();

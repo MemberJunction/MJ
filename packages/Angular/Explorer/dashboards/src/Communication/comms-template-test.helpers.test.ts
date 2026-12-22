@@ -118,8 +118,8 @@ describe('comms-template-test.helpers', () => {
     expect(FormatSendTestResultHeadline({ Success: true, Mode: 'DryRun' })).toBe(
       'Dry-Run Completed (No External Delivery)',
     );
-    expect(FormatSendTestResultHeadline({ Success: true, Mode: 'Send', ToAddress: 'a@b.com' })).toBe(
-      'Test Message Sent to a@b.com',
+    expect(FormatSendTestResultHeadline({ Success: true, Mode: 'Send', ToAddress: 'a@example.com' })).toBe(
+      'Test Message Sent to a@example.com',
     );
     expect(ResolveDefaultTestPreviewTab({ Success: true, Mode: 'Preview', RenderedHTMLBody: '<p>Hi</p>' })).toBe(
       'html-rendered',
