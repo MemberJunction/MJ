@@ -116,11 +116,14 @@ export class DatabaseWellKnownUserSource extends WellKnownUserSource {
                 { description: 'DatabaseWellKnownUserSource.querySystemUser(vwUserRoles)', ignoreLogging: true },
                 bootstrapSystemUser
             );
+            if (!Array.isArray(roles)) {
+                return null; // failed/incomplete role read — never return a role-less system user
+            }
 
             // A fresh instance built from this provider's own rows. `UserInfo` holds no per-request
             // state — its constructor keeps the row data and roles and nothing else — so the warm
             // path above can safely hand back `UserCache`'s shared instance instead.
-            return new UserInfo(provider, { ...users[0], UserRoles: roles ?? [] });
+            return new UserInfo(provider, { ...users[0], UserRoles: roles });
         } catch (e) {
             LogError(e);
             return null;

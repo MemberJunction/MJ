@@ -503,7 +503,13 @@ export class UserCache extends BaseSingleton<UserCache> {
               systemUser
             );
 
-        const rolesByUser = GroupByUUID(roles ?? [], (role) => role.UserID);
+        if (!Array.isArray(roles)) {
+          // A failed/incomplete vwUserRoles read (undefined/null) must abort the load rather than
+          // silently stripping every cached user's roles to [].
+          return undefined;
+        }
+
+        const rolesByUser = GroupByUUID(roles, (role) => role.UserID);
         return users.map((user) => {
           user.UserRoles = rolesByUser.Get(user.ID) ?? [];
           return new UserInfo(provider, user);
