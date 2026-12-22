@@ -905,7 +905,7 @@ export const RunQueryRenderingChecks: NamedCheck[] = [
 
             if (platform !== 'postgresql') return;
             const changed = await rq.ExecuteFromSpec({ SQL: "SELECT set_config('statement_timeout', '3s', false) AS Changed", MaxRows: 1 }, ctx.User);
-            Assert(changed.Success, `set_config call failed: ${changed.ErrorMessage}`);
+            Assert(!changed.Success, `caller SQL set_config must be refused on PostgreSQL, got success`);
             const failures: string[] = [];
             for (let i = 0; i < 10; i++) {
                 const read = await rq.ExecuteFromSpec({ SQL: "SELECT current_setting('statement_timeout') AS StatementTimeout", MaxRows: 1 }, ctx.User);

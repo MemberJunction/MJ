@@ -483,6 +483,7 @@ export class ClientClauseScreen {
     /**
      * The full screen for a whole caller-written statement (ad-hoc SQL), run on the SQL as it will
      * execute: one read statement, no write or DDL at any depth, no name reserved for the parser,
+     * no call to a function the dialect forbids ({@link AssertNoForbiddenFunctionCalls}),
      * every SELECT accounted for, and every FROM item that is not a CTE in scope an entity base view
      * `user` can read unscoped ({@link AssertUnscopedRead}). Base tables, system catalogs and table
      * functions are refused. Throws on the first refusal.
@@ -495,6 +496,7 @@ export class ClientClauseScreen {
         label: string,
     ): void {
         ClientClauseScreen.AssertNoIdentifierAliasNames(sql, dialect, label);
+        ClientClauseScreen.AssertNoForbiddenFunctionCalls(sql, dialect, label);
         const reads = ClientClauseScreen.readOnlyStatementReads(sql, dialect, label);
         ClientClauseScreen.AssertEverySelectAccountedFor(sql, dialect, reads, label);
         const allowed = ClientClauseScreen.BuildEntityBaseViewAllowList(entities);
