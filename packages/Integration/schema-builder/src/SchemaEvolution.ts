@@ -6,8 +6,10 @@ import { GetDialect } from '@memberjunction/sql-dialect';
 import type {
     ColumnModification,
     DatabasePlatform,
+    ExistingColumnInfo,
     ExistingTableInfo,
     SchemaDiff,
+    SchemaDiffOptions,
     SoftFKEntry,
     SourceObjectInfo,
     TargetColumnConfig,
@@ -31,16 +33,22 @@ export class SchemaEvolution {
 
     /**
      * Diff a source object against an existing target table.
-     * Returns added, modified, and removed columns.
+     * By default, schema evolution is add-only for existing columns: type and nullability
+     * differences are reported in Warnings (and SkippedModifications) without generating
+     * ALTER COLUMN statements. Pass `{ AllowColumnModifications: true }` to opt into safe
+     * same-family widening and nullability changes; invalid platform types and cross-family
+     * conversions are always skipped.
      */
     DiffSchema(
         source: SourceObjectInfo,
         targetConfig: TargetTableConfig,
         existing: ExistingTableInfo,
-        platform: DatabasePlatform
+        platform: DatabasePlatform,
+        options?: SchemaDiffOptions
     ): SchemaDiff {
         const existingNames = new Set(existing.Columns.map(c => c.Name.toLowerCase()));
         const sourceColMap = new Map(targetConfig.Columns.map(c => [c.TargetColumnName.toLowerCase(), c]));
+        const allowModifications = options?.AllowColumnModifications === true;
 
         // Standard columns to ignore in the diff (managed by Schema Builder / CodeGen)
         const standardCols = new Set([
@@ -51,6 +59,7 @@ export class SchemaEvolution {
 
         const added: TargetColumnConfig[] = [];
         const modified: ColumnModification[] = [];
+        const skippedModifications: ColumnModification[] = [];
         const removed: string[] = [];
         const warnings: string[] = [];
 
@@ -85,31 +94,10 @@ export class SchemaEvolution {
                 added.push(col);
             } else {
                 const existingCol = existing.Columns.find(c => c.Name.toLowerCase() === lowerName);
-                if (existingCol && this.hasColumnChanged(existingCol, col)) {
-                    const existingFamily = this.sqlTypeFamily(existingCol.SqlType);
-                    const targetFamily = this.sqlTypeFamily(col.TargetSqlType);
-                    if (existingFamily !== targetFamily) {
-                        warnings.push(
-                            `Column '${col.TargetColumnName}' type family changed from ${existingCol.SqlType} to ${col.TargetSqlType} — skipped on existing table to prevent data conversion errors or precision loss`
-                        );
-                        continue;
-                    }
-                    const typeWidens = this.isWideningTypeChange(existingCol.SqlType, col.TargetSqlType, existingFamily);
-                    const nullabilityChanged = existingCol.IsNullable !== col.IsNullable;
-                    if (!typeWidens && !nullabilityChanged) {
-                        // Monotonic (widen-only) type evolution: never narrow a column type on an existing table.
-                        warnings.push(
-                            `Column '${col.TargetColumnName}' narrowed from ${existingCol.SqlType} to ${col.TargetSqlType} — skipped to preserve widen-only evolution`
-                        );
-                        continue;
-                    }
-                    modified.push({
-                        ColumnName: col.TargetColumnName,
-                        OldType: existingCol.SqlType,
-                        NewType: typeWidens ? col.TargetSqlType : existingCol.SqlType,
-                        OldNullable: existingCol.IsNullable,
-                        NewNullable: col.IsNullable,
-                    });
+                if (existingCol) {
+                    this.evaluateExistingColumn(
+                        existingCol, col, platform, allowModifications, modified, skippedModifications, warnings
+                    );
                 }
             }
         }
@@ -144,7 +132,80 @@ export class SchemaEvolution {
             AddedIndexes: addedIndexes,
             ...(droppedIndexes.length > 0 ? { DroppedIndexes: droppedIndexes } : {}),
             DeferredColumns: deferredColumns.length > 0 ? deferredColumns : undefined,
+            ...(skippedModifications.length > 0 ? { SkippedModifications: skippedModifications } : {}),
         };
+    }
+
+    /**
+     * Evaluate a single existing non-PK column against its target definition.
+     * Invalid platform types, cross-family changes, and narrowing changes are always skipped.
+     * Same-family widenings and nullability changes are withheld unless `allowModifications` is true.
+     */
+    private evaluateExistingColumn(
+        existingCol: ExistingColumnInfo,
+        col: TargetColumnConfig,
+        platform: DatabasePlatform,
+        allowModifications: boolean,
+        modified: ColumnModification[],
+        skippedModifications: ColumnModification[],
+        warnings: string[]
+    ): void {
+        if (!this.hasColumnChanged(existingCol, col)) return;
+
+        const candidate: ColumnModification = {
+            ColumnName: col.TargetColumnName,
+            OldType: existingCol.SqlType,
+            NewType: col.TargetSqlType,
+            OldNullable: existingCol.IsNullable,
+            NewNullable: col.IsNullable,
+        };
+
+        if (!this.isValidPlatformSqlType(col.TargetSqlType, platform)) {
+            skippedModifications.push(candidate);
+            warnings.push(
+                `Column '${col.TargetColumnName}' inferred type '${col.TargetSqlType}' is not valid for ${platform} — skipped (existing type ${existingCol.SqlType} preserved)`
+            );
+            return;
+        }
+
+        const existingFamily = this.sqlTypeFamily(existingCol.SqlType);
+        const targetFamily = this.sqlTypeFamily(col.TargetSqlType);
+        if (existingFamily !== targetFamily) {
+            skippedModifications.push(candidate);
+            warnings.push(
+                `Column '${col.TargetColumnName}' type family changed from ${existingCol.SqlType} to ${col.TargetSqlType} — skipped on existing table to prevent data conversion errors or precision loss`
+            );
+            return;
+        }
+
+        const typeWidens = this.isWideningTypeChange(existingCol.SqlType, col.TargetSqlType, existingFamily);
+        const nullabilityChanged = existingCol.IsNullable !== col.IsNullable;
+        if (!typeWidens && !nullabilityChanged) {
+            // Monotonic (widen-only) type evolution: never narrow a column type on an existing table.
+            skippedModifications.push(candidate);
+            warnings.push(
+                `Column '${col.TargetColumnName}' narrowed from ${existingCol.SqlType} to ${col.TargetSqlType} — skipped to preserve widen-only evolution`
+            );
+            return;
+        }
+
+        const resolvedMod: ColumnModification = {
+            ColumnName: col.TargetColumnName,
+            OldType: existingCol.SqlType,
+            NewType: typeWidens ? col.TargetSqlType : existingCol.SqlType,
+            OldNullable: existingCol.IsNullable,
+            NewNullable: col.IsNullable,
+        };
+
+        if (!allowModifications) {
+            skippedModifications.push(resolvedMod);
+            warnings.push(
+                `Column '${col.TargetColumnName}' differs on existing table (${existingCol.SqlType} ${existingCol.IsNullable ? 'NULL' : 'NOT NULL'} → ${resolvedMod.NewType} ${resolvedMod.NewNullable ? 'NULL' : 'NOT NULL'}) — skipped (schema evolution is add-only by default; pass AllowColumnModifications: true to apply)`
+            );
+            return;
+        }
+
+        modified.push(resolvedMod);
     }
 
     /**
@@ -353,6 +414,23 @@ export class SchemaEvolution {
         }
 
         for (const mod of diff.ModifiedColumns) {
+            // Defense-in-depth: never emit ALTER COLUMN for invalid platform types or cross-family
+            // conversions (e.g. reverting uuid/timestamptz/numeric/boolean back to text), even when
+            // GenerateEvolutionMigration is invoked directly with a pre-built SchemaDiff.
+            if (!this.isValidPlatformSqlType(mod.NewType, platform)) {
+                statements.push(
+                    `-- SKIPPED: Column [${mod.ColumnName}] target type '${mod.NewType}' is not valid for ${platform}.`
+                );
+                continue;
+            }
+            const oldFamily = this.sqlTypeFamily(mod.OldType);
+            const newFamily = this.sqlTypeFamily(mod.NewType);
+            if (oldFamily !== newFamily) {
+                statements.push(
+                    `-- SKIPPED: Column [${mod.ColumnName}] cross-family type change from '${mod.OldType}' to '${mod.NewType}' is blocked to preserve existing column type.`
+                );
+                continue;
+            }
             let modToEmit = mod;
             if (indexedColSet.has(mod.ColumnName.toLowerCase())) {
                 for (const idx of addedIndexes) {
@@ -501,9 +579,8 @@ export class SchemaEvolution {
     }
 
     private hasColumnChanged(existing: { SqlType: string; IsNullable: boolean }, target: TargetColumnConfig): boolean {
-        // Normalize types for comparison (case-insensitive, strip whitespace)
-        const normalizedExisting = existing.SqlType.toLowerCase().replace(/\s+/g, '');
-        const normalizedTarget = target.TargetSqlType.toLowerCase().replace(/\s+/g, '');
+        const normalizedExisting = this.normalizeTypeForComparison(existing.SqlType);
+        const normalizedTarget = this.normalizeTypeForComparison(target.TargetSqlType);
 
         if (normalizedExisting !== normalizedTarget) return true;
         if (existing.IsNullable !== target.IsNullable) return true;
@@ -511,12 +588,141 @@ export class SchemaEvolution {
     }
 
     /**
+     * Normalizes SQL type aliases and whitespace so equivalent types (e.g. PostgreSQL
+     * `character varying(255)` vs `VARCHAR(255)`) compare equal without spurious warnings.
+     */
+    private normalizeTypeForComparison(sqlType: string): string {
+        const spec = this.parseSqlTypeSpec(sqlType);
+        const base = (spec ? spec.base : sqlType.toLowerCase().replace(/\s+/g, ' ').trim())
+            .replace(/^character varying$/, 'varchar')
+            .replace(/^character$/, 'char')
+            .replace(/^timestamp with time zone$/, 'timestamptz')
+            .replace(/^timestamp without time zone$/, 'timestamp')
+            .replace(/^time with time zone$/, 'timetz')
+            .replace(/^time without time zone$/, 'time')
+            .replace(/^double precision$/, 'double')
+            .replace(/^int2$/, 'smallint')
+            .replace(/^int4$/, 'integer')
+            .replace(/^int8$/, 'bigint')
+            .replace(/^float4$/, 'real')
+            .replace(/^float8$/, 'double')
+            .replace(/^bool$/, 'boolean');
+        if (!spec || spec.args === null) {
+            return base.replace(/\s+/g, '');
+        }
+        return `${base}(${spec.args.join(',')})`.replace(/\s+/g, '');
+    }
+
+    /**
+     * Parses a SQL type string into its lowercased base name and optional parenthesized argument list.
+     */
+    private parseSqlTypeSpec(sqlType: string): { base: string; args: string[] | null } | null {
+        const normalized = (sqlType ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+        if (!normalized) return null;
+
+        const tzSuffixMatch = normalized.match(/^(timestamp|time)\s*\(\s*([^)]*)\s*\)\s+(with|without)\s+time\s+zone$/);
+        if (tzSuffixMatch) {
+            return {
+                base: `${tzSuffixMatch[1]} ${tzSuffixMatch[3]} time zone`,
+                args: tzSuffixMatch[2].split(',').map(a => a.trim()),
+            };
+        }
+
+        const match = normalized.match(/^([a-z][a-z0-9_ ]*?)\s*(?:\(\s*([^)]*)\s*\))?$/);
+        if (!match) return null;
+        return {
+            base: match[1].trim(),
+            args: match[2] !== undefined ? match[2].split(',').map(a => a.trim()) : null,
+        };
+    }
+
+    /**
+     * Validates that an inferred SQL type is syntactically valid and within documented bounds for
+     * the target platform (rejecting malformed inferred types such as `bit(4000)`,
+     * `datetimeoffset(4000)`, `decimal(4000,2)`, or cross-dialect type names).
+     */
+    private isValidPlatformSqlType(sqlType: string, platform: DatabasePlatform): boolean {
+        const spec = this.parseSqlTypeSpec(sqlType);
+        if (!spec) return false;
+        const { base, args } = spec;
+
+        // Types that never accept length/precision parameters in integration DDL.
+        const parameterlessTypes = new Set([
+            'boolean', 'bool', 'bit', 'date', 'uuid', 'uniqueidentifier',
+            'text', 'ntext', 'json', 'jsonb',
+            'int', 'integer', 'bigint', 'smallint', 'tinyint', 'int2', 'int4', 'int8',
+            'real', 'float4', 'float8', 'double', 'double precision',
+            'money', 'smallmoney', 'datetime', 'smalldatetime',
+        ]);
+        if (parameterlessTypes.has(base) && args !== null) return false;
+
+        if (platform === 'postgresql') {
+            const sqlServerOnly = new Set(['nvarchar', 'nchar', 'ntext', 'datetime2', 'datetimeoffset', 'uniqueidentifier', 'tinyint', 'smalldatetime', 'smallmoney']);
+            if (sqlServerOnly.has(base)) return false;
+        } else {
+            const postgresOnly = new Set(['bool', 'int2', 'int4', 'int8', 'float4', 'float8', 'timestamptz', 'timetz', 'jsonb', 'character varying', 'character', 'double precision', 'timestamp with time zone', 'timestamp without time zone', 'time with time zone', 'time without time zone']);
+            if (postgresOnly.has(base)) return false;
+        }
+
+        if (args === null) return true;
+
+        if (base === 'nvarchar' || base === 'varchar' || base === 'nchar' || base === 'char' || base === 'character varying' || base === 'character') {
+            return this.isValidStringType(base, args, platform);
+        }
+        if (base === 'decimal' || base === 'numeric') {
+            // SQL Server max precision is 38; PostgreSQL max precision is 1000.
+            return this.isValidDecimalArgs(args, platform === 'sqlserver' ? 38 : 1000);
+        }
+        if (base === 'float') {
+            // Both SQL Server and PostgreSQL restrict FLOAT(p) precision to 1..53.
+            return this.isValidIntegerArgs(args, 1, 53);
+        }
+        if (base === 'datetime2' || base === 'datetimeoffset' || base === 'time' || base === 'timetz' || base === 'time with time zone' || base === 'time without time zone' || base === 'timestamp' || base === 'timestamptz' || base === 'timestamp with time zone' || base === 'timestamp without time zone') {
+            // SQL Server fractional-second precision is 0..7; PostgreSQL is 0..6.
+            return this.isValidIntegerArgs(args, 0, platform === 'sqlserver' ? 7 : 6);
+        }
+
+        return true;
+    }
+
+    private isValidStringType(base: string, args: string[], platform: DatabasePlatform): boolean {
+        if (args.length !== 1) return false;
+        const raw = args[0];
+        if (raw === 'max') {
+            return platform === 'sqlserver' && (base === 'nvarchar' || base === 'varchar');
+        }
+        if (!/^\d+$/.test(raw)) return false;
+        const length = Number(raw);
+        if (platform === 'sqlserver') {
+            // SQL Server limits NVARCHAR/NCHAR to 4000 chars and VARCHAR/CHAR to 8000 bytes.
+            const maxLen = base === 'nvarchar' || base === 'nchar' ? 4000 : 8000;
+            return length >= 1 && length <= maxLen;
+        }
+        // PostgreSQL caps VARCHAR(n)/CHAR(n) at 10,485,760 characters.
+        return length >= 1 && length <= 10485760;
+    }
+
+    private isValidIntegerArgs(args: string[], min: number, max: number): boolean {
+        if (args.length !== 1 || !/^\d+$/.test(args[0])) return false;
+        const value = Number(args[0]);
+        return value >= min && value <= max;
+    }
+
+    private isValidDecimalArgs(args: string[], maxPrecision: number): boolean {
+        if (args.length < 1 || args.length > 2) return false;
+        if (!args.every(a => /^\d+$/.test(a))) return false;
+        const precision = Number(args[0]);
+        const scale = args.length === 2 ? Number(args[1]) : 0;
+        return precision >= 1 && precision <= maxPrecision && scale >= 0 && scale <= precision;
+    }
+
+    /**
      * Returns true only when `targetSqlType` strictly widens `existingSqlType` within the same
      * type family. Narrowing changes (e.g., NVARCHAR(500) → NVARCHAR(100), BIGINT → INT) return false.
      */
     private isWideningTypeChange(existingSqlType: string, targetSqlType: string, family: string): boolean {
-        const normExisting = existingSqlType.toLowerCase().replace(/\s+/g, '');
-        const normTarget = targetSqlType.toLowerCase().replace(/\s+/g, '');
+        const normExisting = this.normalizeTypeForComparison(existingSqlType);
+        const normTarget = this.normalizeTypeForComparison(targetSqlType);
         if (normExisting === normTarget) return false;
 
         if (family === 'string') {
@@ -660,16 +866,16 @@ export class SchemaEvolution {
             .trim()
             .split(/\s+/)
             .join(' ');
-        if (base === 'nvarchar' || base === 'varchar' || base === 'nchar' || base === 'char' || base === 'ntext' || base === 'text' || base === 'string') {
+        if (base === 'nvarchar' || base === 'varchar' || base === 'nchar' || base === 'char' || base === 'character varying' || base === 'character' || base === 'ntext' || base === 'text' || base === 'string') {
             return 'string';
         }
-        if (base === 'int' || base === 'integer' || base === 'bigint' || base === 'smallint' || base === 'tinyint') {
+        if (base === 'int' || base === 'integer' || base === 'bigint' || base === 'smallint' || base === 'tinyint' || base === 'int2' || base === 'int4' || base === 'int8') {
             return 'integer';
         }
         if (base === 'decimal' || base === 'numeric' || base === 'money' || base === 'smallmoney') {
             return 'decimal';
         }
-        if (base === 'float' || base === 'real' || base === 'double precision' || base === 'double') {
+        if (base === 'float' || base === 'real' || base === 'double precision' || base === 'double' || base === 'float4' || base === 'float8') {
             return 'float';
         }
         if (base === 'bit' || base === 'boolean' || base === 'bool') {
@@ -681,7 +887,7 @@ export class SchemaEvolution {
         if (base === 'date') {
             return 'date';
         }
-        if (base === 'time') {
+        if (base === 'time' || base === 'timetz' || base === 'time with time zone' || base === 'time without time zone') {
             return 'time';
         }
         if (base === 'uniqueidentifier' || base === 'uuid') {
