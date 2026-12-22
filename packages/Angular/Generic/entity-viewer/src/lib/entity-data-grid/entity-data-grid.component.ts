@@ -74,6 +74,7 @@ import {
   UserInfoEngine,
   MJUserViewEntity_IColumnFormat as ColumnFormat,
   MJUserViewEntity_IColumnTextStyle as ColumnTextStyle,
+  MJUserViewEntity_IColumnConditionalRule as ColumnConditionalRule,
   MJUserViewEntity_IGridAggregatesConfig as ViewGridAggregatesConfig,
   MJUserViewEntity_IGridAggregate as ViewGridAggregate
 } from '@memberjunction/core-entities';
@@ -3965,6 +3966,11 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       }
     }
 
+    // Apply User View GridState columnSettings[].format.conditionalRules via colDef.cellStyle
+    if (customFormat?.conditionalRules?.length) {
+      this.applyColumnConditionalRules(colDef, customFormat.conditionalRules);
+    }
+
     // Use cellRenderer for highlighting support and enhanced formatting
     colDef.cellRenderer = (params: ICellRendererParams) => {
       if (params.value === null || params.value === undefined) {
@@ -4205,6 +4211,122 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
 
   private buildStyleObject(style: ColumnTextStyle): Record<string, string> {
     return FieldFormatterCore.BuildStyleObject(style);
+  }
+
+  private static readonly EMPTY_CONDITIONAL_TEXT_STYLE: CellStyle = {
+    fontWeight: '',
+    fontStyle: '',
+    textDecoration: '',
+    color: '',
+    backgroundColor: '',
+  };
+
+  /**
+   * Attaches User View GridState `format.conditionalRules` to a column's `cellStyle` callback.
+   * Preserves any existing `cellStyle` and explicitly resets conditional style properties so
+   * recycled AG Grid cells never retain stale styling.
+   */
+  private applyColumnConditionalRules(colDef: ColDef, rules: ColumnConditionalRule[]): void {
+    const baseCellStyle = colDef.cellStyle;
+    colDef.cellStyle = (params: CellClassParams): CellStyle => {
+      const baseResult = typeof baseCellStyle === 'function' ? baseCellStyle(params) : baseCellStyle;
+      const matchedStyle = this.evaluateColumnConditionalRules(params.value, rules);
+      return {
+        ...EntityDataGridComponent.EMPTY_CONDITIONAL_TEXT_STYLE,
+        ...(baseResult ?? {}),
+        ...(matchedStyle ?? {}),
+      };
+    };
+  }
+
+  private evaluateColumnConditionalRules(rawValue: unknown, rules: ColumnConditionalRule[]): CellStyle | null {
+    for (const rule of rules) {
+      if (!rule?.style) continue;
+      if (this.matchesColumnConditionalRule(rawValue, rule)) {
+        return this.buildStyleObject(rule.style);
+      }
+    }
+    return null;
+  }
+
+  private matchesColumnConditionalRule(rawValue: unknown, rule: ColumnConditionalRule): boolean {
+    const isEmpty = rawValue === null || rawValue === undefined || String(rawValue).trim() === '';
+    if (rule.condition === 'isEmpty') return isEmpty;
+    if (rule.condition === 'isNotEmpty') return !isEmpty;
+    if (rawValue === null || rawValue === undefined) return false;
+
+    const hasTarget = rule.value !== undefined && rule.value !== null;
+    if (!hasTarget) return false;
+
+    const valueStr = String(rawValue).trim().toLowerCase();
+    const targetStr = String(rule.value).trim().toLowerCase();
+
+    switch (rule.condition) {
+      case 'equals':
+        return this.valuesEqualForConditionalRule(rawValue, valueStr, rule.value, targetStr);
+      case 'notEquals':
+        return !this.valuesEqualForConditionalRule(rawValue, valueStr, rule.value, targetStr);
+      case 'contains':
+        return targetStr.length > 0 && valueStr.includes(targetStr);
+      case 'startsWith':
+        return targetStr.length > 0 && valueStr.startsWith(targetStr);
+      case 'endsWith':
+        return targetStr.length > 0 && valueStr.endsWith(targetStr);
+      case 'greaterThan':
+      case 'lessThan':
+      case 'greaterThanOrEqual':
+      case 'lessThanOrEqual':
+      case 'between':
+        return this.matchesNumericConditionalRule(rawValue, rule);
+      default:
+        // view-config-panel.component.html also offers 'notContains', which is not yet in IColumnConditionalRule
+        return String(rule.condition) === 'notContains'
+          ? targetStr.length > 0 && !valueStr.includes(targetStr)
+          : false;
+    }
+  }
+
+  private valuesEqualForConditionalRule(
+    rawValue: unknown,
+    valueStr: string,
+    targetValue: ColumnConditionalRule['value'],
+    targetStr: string
+  ): boolean {
+    const numValue = this.parseComparableNumber(rawValue);
+    const numTarget = this.parseComparableNumber(targetValue);
+    if (numValue !== null && numTarget !== null) {
+      return numValue === numTarget;
+    }
+    return valueStr === targetStr;
+  }
+
+  private matchesNumericConditionalRule(rawValue: unknown, rule: ColumnConditionalRule): boolean {
+    const numValue = this.parseComparableNumber(rawValue);
+    const numTarget = this.parseComparableNumber(rule.value);
+    if (numValue === null || numTarget === null) return false;
+    switch (rule.condition) {
+      case 'greaterThan':
+        return numValue > numTarget;
+      case 'lessThan':
+        return numValue < numTarget;
+      case 'greaterThanOrEqual':
+        return numValue >= numTarget;
+      case 'lessThanOrEqual':
+        return numValue <= numTarget;
+      case 'between': {
+        const numMax = this.parseComparableNumber(rule.value2);
+        return numMax !== null && numValue >= numTarget && numValue <= numMax;
+      }
+      default:
+        return false;
+    }
+  }
+
+  private parseComparableNumber(value: unknown): number | null {
+    if (value === null || value === undefined || typeof value === 'boolean') return null;
+    if (typeof value === 'string' && value.trim() === '') return null;
+    const num = typeof value === 'number' ? value : Number(value);
+    return Number.isFinite(num) ? num : null;
   }
 
   private formatDefaultDate(value: unknown, field: EntityFieldInfo, friendlyDates: boolean): string {
