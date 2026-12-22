@@ -258,12 +258,21 @@ export class CommunicationEngineBase extends BaseEngine<CommunicationEngineBase>
 
    /**
    * Ends a communication run
-   * @param run 
-   * @returns 
+   * @param run - The communication run entity to finalize
+   * @param status - Terminal status for the run (defaults to `'Complete'`)
+   * @param errorMessage - Optional error summary recorded when the run failed
+   * @returns Whether saving the run succeeded
    */
-   public async EndRun(run: MJCommunicationRunEntity): Promise<boolean> {
-      run.Status = 'Complete';
+   public async EndRun(
+      run: MJCommunicationRunEntity,
+      status: MJCommunicationRunEntity['Status'] = 'Complete',
+      errorMessage?: string
+   ): Promise<boolean> {
+      run.Status = status;
       run.EndedAt = new Date();
+      if (errorMessage !== undefined) {
+         run.ErrorMessage = errorMessage;
+      }
       return await run.Save();
    }
 
