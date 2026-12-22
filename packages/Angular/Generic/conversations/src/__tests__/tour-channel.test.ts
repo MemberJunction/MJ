@@ -5,6 +5,7 @@ import {
   LoadTourChannel,
   RegisterTourRealtimeBridge,
   TourChannel,
+  type TourChannelActiveStepState,
   type TourChannelBridgeEvent,
   type TourRealtimeBridge,
 } from '../lib/components/realtime/channels/tour-channel';
@@ -210,7 +211,10 @@ describe('TourChannel (headless Guided Tour realtime channel)', () => {
 
     const okChoice = await channel.ApplyVerb('selectChoice', { choiceKey: 'explore-dashboards' }, 'agent');
     expect(okChoice.Success).toBe(true);
-    expect(okChoice.Result).toMatchObject({ selectedChoiceKey: 'explore-dashboards' });
+    expect(okChoice.Result).toMatchObject({
+      selectedChoiceKey: 'explore-dashboards',
+      visibleAnchors: [{ AnchorKey: 'core.shell.app-switcher', Strategy: 'Registered', AccessibleName: 'Application switcher' }],
+    });
 
     const missingChoice = await channel.ApplyVerb('selectChoice', {}, 'agent');
     expect(missingChoice.Success).toBe(false);
@@ -222,11 +226,17 @@ describe('TourChannel (headless Guided Tour realtime channel)', () => {
 
     const advanced = await channel.ApplyVerb('advanceStep', {}, 'agent');
     expect(advanced.Success).toBe(true);
-    expect(advanced.Result).toMatchObject({ advanced: true });
+    expect(advanced.Result).toMatchObject({
+      advanced: true,
+      visibleAnchors: [{ AnchorKey: 'core.shell.app-switcher', Strategy: 'Registered', AccessibleName: 'Application switcher' }],
+    });
 
     const wentBack = await channel.ApplyVerb('goBack', {}, 'agent');
     expect(wentBack.Success).toBe(true);
-    expect(wentBack.Result).toMatchObject({ movedBack: true });
+    expect(wentBack.Result).toMatchObject({
+      movedBack: true,
+      visibleAnchors: [{ AnchorKey: 'core.shell.app-switcher', Strategy: 'Registered', AccessibleName: 'Application switcher' }],
+    });
 
     const needsConfirm = await channel.ApplyVerb('demonstrateStep', {}, 'agent');
     expect(needsConfirm.Success).toBe(false);
@@ -434,6 +444,162 @@ describe('TourChannel (headless Guided Tour realtime channel)', () => {
     expect(spoken).toHaveLength(2);
 
     sub.unsubscribe();
+    channel.Dispose();
+  });
+
+  it('flushes a fresh full snapshot on OnControlChannelLive, uses StepBody on Step 1, and cancels stale speech on manual step change or dismiss', () => {
+    RegisterTourRealtimeBridge(null);
+    const spoken: string[] = [];
+    const notes: string[] = [];
+    const callOrder: string[] = [];
+    const channel = new TourChannel();
+
+    let liveListeners: Array<(evt: TourChannelBridgeEvent) => void> = [];
+    let activeStepState: TourChannelActiveStepState | null = {
+      TourKey: 'core.home',
+      TourName: 'Home Basics',
+      StepKey: 'home-overview',
+      StepTitle: 'Your Home Workspace',
+      StepBody: 'Pin dashboards, launch apps, and jump back into recent work.',
+      StepType: 'Spotlight',
+      StepIndex: 0,
+      StepCount: 3,
+      Mode: 'Guide',
+      DirectorType: 'Voice',
+    };
+    const liveBridge: TourRealtimeBridge = {
+      GetActiveStep: () => activeStepState,
+      GetVisibleAnchors: () => [
+        { AnchorKey: 'core.home.pins', Strategy: 'Registered', AccessibleName: 'Pinned dashboards' },
+      ],
+      Highlight: async () => ({ Success: true }),
+      GoToStep: async () => ({ Success: true }),
+      PrepareStep: async () => ({ Success: true }),
+      SubscribeEvents: (listener) => {
+        liveListeners.push(listener);
+        return () => {
+          liveListeners = liveListeners.filter((l) => l !== listener);
+        };
+      },
+    };
+
+    RegisterTourRealtimeBridge(liveBridge);
+    channel.Initialize({
+      ...createChannelContext(spoken),
+      SendContextNote: (text: string) => {
+        callOrder.push('note');
+        notes.push(text);
+      },
+      RequestSpokenResponse: (instructions: string) => {
+        callOrder.push('speak');
+        spoken.push(instructions);
+      },
+      CancelActiveResponse: () => {
+        callOrder.push('cancel');
+      },
+    });
+
+    // Descriptor explicitly suppresses unscripted ScreenShare tour flow when activeStep is set
+    expect(channel.GetDescriptor().Instructions).toContain('ScreenShare');
+
+    // Step 1 uses StepBody when VoiceScript/GuideNotes are absent
+    expect(spoken).toHaveLength(1);
+    expect(spoken[0]).toContain('Pin dashboards, launch apps');
+
+    // OnControlChannelLive immediately flushes a full state snapshot (even if pre-live notes dropped)
+    notes.length = 0;
+    channel.OnControlChannelLive();
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain('"snapshot"');
+    expect(notes[0]).toContain('home-overview');
+    expect(notes[0]).toContain('core.home.pins');
+
+    // User-initiated step_entered cancels stale audio, flushes fresh state BEFORE requesting narration,
+    // and frames VoiceScript cleanly after a completed-step acknowledgement.
+    callOrder.length = 0;
+    activeStepState = {
+      ...activeStepState!,
+      StepKey: 'recent-work',
+      StepTitle: 'Recent Work',
+      StepBody: 'Resume recently opened tabs and records.',
+      StepIndex: 1,
+    };
+    liveListeners.forEach((l) =>
+      l({
+        Kind: 'step_completed',
+        TourKey: 'core.home',
+        StepKey: 'home-overview',
+        StepTitle: 'Your Home Workspace',
+      }),
+    );
+    liveListeners.forEach((l) =>
+      l({
+        Kind: 'step_entered',
+        TourKey: 'core.home',
+        StepKey: 'recent-work',
+        StepTitle: 'Recent Work',
+        VoiceScript: 'Here is where your recent tabs appear.',
+      }),
+    );
+    expect(callOrder).toEqual(['cancel', 'note', 'speak']);
+    expect(spoken[spoken.length - 1]).toContain('Briefly acknowledge that the user finished "Your Home Workspace", then deliver this naturally in your own voice: Here is where your recent tabs appear.');
+
+    // Dismissed tour_ended cancels active speech and flushes activeStep: null without emitting a wrap-up
+    callOrder.length = 0;
+    activeStepState = null;
+    liveListeners.forEach((l) =>
+      l({
+        Kind: 'tour_ended',
+        TourKey: 'core.home',
+        Outcome: 'Dismissed',
+      }),
+    );
+    expect(callOrder).toEqual(['cancel', 'note']);
+
+    channel.Dispose();
+  });
+
+  it('validates TourChannel state against its descriptor with zero issues when activeStep is populated or null', () => {
+    const channel = new TourChannel();
+    channel.Initialize(createChannelContext([]));
+
+    // Active step from beforeEach bridge
+    expect(channel.ValidateState()).toEqual([]);
+
+    // Active step with null optional fields (e.g. nullable DB columns) and activeStep: null when tour ends
+    const nullableStepJson = JSON.stringify({
+      TourKey: 'core.welcome',
+      TourName: 'Welcome',
+      StepKey: 's1',
+      StepTitle: 'Welcome',
+      StepBody: null,
+      GuideNotes: null,
+      VoiceScript: null,
+      StepIndex: 0,
+      StepCount: 1,
+      Mode: 'Guide',
+      DirectorType: 'Voice',
+    });
+    let stepState: TourChannelActiveStepState | null = JSON.parse(nullableStepJson);
+    RegisterTourRealtimeBridge({
+      GetActiveStep: () => stepState,
+      GetVisibleAnchors: () => [
+        { AnchorKey: 'core.a1', Strategy: 'Registered', AccessibleName: 'Button', Role: undefined },
+      ],
+      Highlight: async () => ({ Success: true }),
+      GoToStep: async () => ({ Success: true }),
+      PrepareStep: async () => ({ Success: true }),
+      SubscribeEvents: () => () => undefined,
+    });
+    expect(channel.ValidateState()).toEqual([]);
+
+    stepState = null;
+    expect(channel.ValidateState()).toEqual([]);
+
+    // No bridge registered -> activeStep: null
+    RegisterTourRealtimeBridge(null);
+    expect(channel.ValidateState()).toEqual([]);
+
     channel.Dispose();
   });
 });

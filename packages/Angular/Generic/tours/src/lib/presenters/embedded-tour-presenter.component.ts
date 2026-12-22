@@ -48,6 +48,7 @@ EnsureStandardTourRenderersRegistered();
           [VoiceBarTemplate]="VoiceBarTemplate"
           [VoiceGuideAvailable]="VoiceGuideAvailable"
           [VoiceGuideActive]="VoiceGuideActive"
+          [VoiceGuideConnecting]="VoiceGuideConnecting"
           (VoiceGuideRequested)="VoiceGuideRequested.emit($event)"
           (DemonstrateRequested)="DemonstrateRequested.emit($event)"
           (ConfirmMutation)="ConfirmDemonstration.emit()"
@@ -68,6 +69,7 @@ export class EmbeddedTourPresenterComponent
   @Input() public override VoiceBarTemplate: TemplateRef<TourVoiceBarContext> | null = null;
   @Input() public override VoiceGuideAvailable = false;
   @Input() public override VoiceGuideActive = false;
+  @Input() public override VoiceGuideConnecting = false;
   @Input() public override EstimatedMinutes: number | undefined = undefined;
   @Input() public override AvailableTourKeys: ReadonlySet<string> | null = null;
 

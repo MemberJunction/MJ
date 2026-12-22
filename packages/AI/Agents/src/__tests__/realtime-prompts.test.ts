@@ -199,19 +199,30 @@ describe('Identity framing — Nunjucks branches & zero-drift fallback parity', 
     ];
 
     for (const hasDirectTools of [false, true]) {
-        for (const { label, colleagues } of colleagueCases) {
-            for (const surfaceClause of ['', ' ONE EXCEPTION: test clause.']) {
-                it(`matches fallback byte-for-byte (hasDirectTools=${hasDirectTools}, ${label}, surface=${surfaceClause.length > 0})`, () => {
-                    engineState.Prompts = [];
-                    const fallback = BuildRealtimeAgentFraming('Marketing Agent', surfaceClause, colleagues, hasDirectTools);
+        for (const hasActiveTour of [false, true]) {
+            for (const { label, colleagues } of colleagueCases) {
+                for (const surfaceClause of ['', ' ONE EXCEPTION: test clause.']) {
+                    it(`matches fallback byte-for-byte (hasDirectTools=${hasDirectTools}, hasActiveTour=${hasActiveTour}, ${label}, surface=${surfaceClause.length > 0})`, () => {
+                        engineState.Prompts = [];
+                        const fallback = BuildRealtimeAgentFraming('Marketing Agent', surfaceClause, colleagues, hasDirectTools, hasActiveTour);
 
-                    loadRealPromptsIntoCache();
-                    const fromMetadata = BuildRealtimeAgentFraming('Marketing Agent', surfaceClause, colleagues, hasDirectTools);
+                        loadRealPromptsIntoCache();
+                        const fromMetadata = BuildRealtimeAgentFraming('Marketing Agent', surfaceClause, colleagues, hasDirectTools, hasActiveTour);
 
-                    expect(fromMetadata).toBe(fallback);
-                    expect(fromMetadata).not.toContain('{{');
-                    expect(fromMetadata).not.toContain('{%');
-                });
+                        expect(fromMetadata).toBe(fallback);
+                        expect(fromMetadata).not.toContain('{{');
+                        expect(fromMetadata).not.toContain('{%');
+                        if (hasActiveTour) {
+                            expect(fromMetadata).toContain('ACTIVE GUIDED TOUR');
+                            expect(fromMetadata).toContain('Once the guided tour ends');
+                            expect(fromMetadata).not.toContain('GIVING A TOUR');
+                        } else {
+                            expect(fromMetadata).toContain('GIVING A TOUR');
+                            expect(fromMetadata).toContain('If a scripted Guided Tour session is active');
+                            expect(fromMetadata).not.toContain('ACTIVE GUIDED TOUR');
+                        }
+                    });
+                }
             }
         }
     }

@@ -757,7 +757,7 @@
     [AgentName]="TourVoiceAgentName"
     [ShowExpandButton]="true"
     (ExpandRequested)="OnExpandTourVoiceOverlay()">
-    @if (session.DirectorType !== 'Verify') {
+    @if (session.DirectorType !== 'Verify' && (session.CurrentStep?.Anchor || session.CurrentStep?.Mode === 'Do')) {
       <button
         mjRealtimeBarActions
         type="button"
@@ -777,6 +777,7 @@
   [VoiceBarTemplate]="tourSageBar"
   [VoiceGuideAvailable]="TourVoiceGuideAvailable"
   [VoiceGuideActive]="TourVoiceGuideActive"
+  [VoiceGuideConnecting]="TourVoiceGuideConnecting"
   [PendingOffer]="PendingTourOffer"
   (VoiceGuideRequested)="OnTourVoiceGuideRequested($event)"
   (OfferAccepted)="OnTourOfferAccepted($event)"

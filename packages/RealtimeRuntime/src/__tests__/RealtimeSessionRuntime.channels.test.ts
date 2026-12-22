@@ -512,10 +512,23 @@ describe('RealtimeSessionRuntime — on-demand channels and the ContextTool prox
         await runtime.EndRealtimeSession();
     });
 
-    it('queues a channel RequestSpokenResponse fired before listening (latest-wins) and flushes it once live', async () => {
+    it('queues a channel RequestSpokenResponse fired before listening (latest-wins) and flushes it once live after OnControlChannelLive', async () => {
         ScopedFakeClient.SpokenUpdates = [];
         ScopedFakeClient.ListenOnConnect = false;
         const { runtime, echo } = await startWithOnDemandForm();
+        const order: string[] = [];
+        const origOnLive = echo.OnControlChannelLive.bind(echo);
+        echo.OnControlChannelLive = () => {
+            order.push('onControlChannelLive');
+            origOnLive();
+            echo.ContextForTest!.SendContextNote('[channel:Echo#1] live-snapshot');
+        };
+        const origSpoken = ScopedFakeClient.Instance!.RequestSpokenUpdate.bind(ScopedFakeClient.Instance!);
+        ScopedFakeClient.Instance!.RequestSpokenUpdate = (instructions: string) => {
+            order.push(`spoken:${instructions}`);
+            origSpoken(instructions);
+        };
+
         echo.ContextForTest!.RequestSpokenResponse!('Introduce step 1');
         echo.ContextForTest!.RequestSpokenResponse!('Introduce step 2');
         expect(ScopedFakeClient.SpokenUpdates).toEqual([]);
@@ -523,6 +536,26 @@ describe('RealtimeSessionRuntime — on-demand channels and the ContextTool prox
         ScopedFakeClient.Instance!.ReportListening();
         ScopedFakeClient.Instance!.ReportListening();
         expect(ScopedFakeClient.SpokenUpdates).toEqual(['Introduce step 2']);
+        expect(order).toEqual(['onControlChannelLive', 'spoken:Introduce step 2']);
+        const catalogIdx = ScopedFakeClient.Notes.findIndex((n) => n.startsWith('[channels]'));
+        const snapshotIdx = ScopedFakeClient.Notes.findIndex((n) => n.includes('live-snapshot'));
+        expect(catalogIdx).toBeGreaterThanOrEqual(0);
+        expect(snapshotIdx).toBeGreaterThan(catalogIdx);
+        await runtime.EndRealtimeSession();
+    });
+
+    it('clears a pre-live queued channel RequestSpokenResponse when CancelActiveResponse is called', async () => {
+        ScopedFakeClient.SpokenUpdates = [];
+        ScopedFakeClient.ListenOnConnect = false;
+        const { runtime, echo } = await startWithOnDemandForm();
+        const cancelSpy = vi.spyOn(ScopedFakeClient.Instance!, 'CancelActiveResponse');
+
+        echo.ContextForTest!.RequestSpokenResponse!('Stale step 1 prompt');
+        echo.ContextForTest!.CancelActiveResponse!();
+        expect(cancelSpy).toHaveBeenCalledTimes(1);
+
+        ScopedFakeClient.Instance!.ReportListening();
+        expect(ScopedFakeClient.SpokenUpdates).toEqual([]);
         await runtime.EndRealtimeSession();
     });
 

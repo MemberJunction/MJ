@@ -15,6 +15,12 @@ interface MockAgentRecord {
   ID: string;
   Name: string;
   Status: string;
+  TypeID?: string | null;
+}
+
+interface MockAgentTypeRecord {
+  ID: string;
+  Name: string;
 }
 
 interface ResourceLoadedMockEvent {
@@ -48,14 +54,23 @@ const mocks = vi.hoisted(() => {
     SessionStarted$: null as unknown as Observable<{ sessionId: string; channelNames: string[] }>,
     CurrentAgentName: 'Sage',
     Provider: null as unknown,
+    LastStartError: null as Error | null,
     SetMinimized: setMinimized,
     StartRealtimeSession: startRealtimeSession,
     EndRealtimeSession: endRealtimeSession,
   };
+  const requestExpandOverlay = vi.fn();
+  const conversationBridge = {
+    RequestExpandOverlay: requestExpandOverlay,
+  };
 
   const agents: MockAgentRecord[] = [
-    { ID: 'agent-other', Name: 'Analyst', Status: 'Active' },
-    { ID: 'agent-sage', Name: 'Sage', Status: 'Active' },
+    { ID: 'agent-other', Name: 'Analyst', Status: 'Active', TypeID: 'type-loop' },
+    { ID: 'agent-sage', Name: 'Sage', Status: 'Active', TypeID: 'type-loop' },
+  ];
+  const agentTypes: MockAgentTypeRecord[] = [
+    { ID: 'type-loop', Name: 'Loop' },
+    { ID: 'type-realtime', Name: 'Realtime' },
   ];
 
   const aiEngineConfig = vi.fn<() => Promise<void>>(async () => undefined);
@@ -91,7 +106,10 @@ const mocks = vi.hoisted(() => {
     endRealtimeSession,
     startRealtimeSession,
     realtimeSession,
+    requestExpandOverlay,
+    conversationBridge,
     agents,
+    agentTypes,
     aiEngineConfig,
     loadTourChannel,
     openEntityRecord,
@@ -151,6 +169,9 @@ vi.mock('@memberjunction/ai-engine-base', () => ({
       get Agents(): MockAgentRecord[] {
         return mocks.agents;
       },
+      get AgentTypes(): MockAgentTypeRecord[] {
+        return mocks.agentTypes;
+      },
     },
   },
 }));
@@ -173,13 +194,14 @@ vi.mock('@memberjunction/ng-notifications', () => ({
 }));
 
 vi.mock('@memberjunction/ng-conversations', () => ({
+  ConversationBridgeService: class {},
   LoadTourChannel: mocks.loadTourChannel,
   RealtimeSessionService: class {},
 }));
 
 import { ApplicationManager, WorkspaceStateManager } from '@memberjunction/ng-base-application';
 import { NavigationService } from '@memberjunction/ng-shared';
-import { RealtimeSessionService } from '@memberjunction/ng-conversations';
+import { ConversationBridgeService, RealtimeSessionService } from '@memberjunction/ng-conversations';
 import { ExplorerTourHost } from './explorer-tour-host.service';
 
 const initialLoadTourChannelCalls = mocks.loadTourChannel.mock.calls.length;
@@ -211,6 +233,7 @@ describe('ExplorerTourHost — Wave 2 Sage & DemonstrateStep', () => {
     mocks.mockTourEngine.GetTours.mockResolvedValue([]);
     mocks.mockTourEngine.GetTourByKey.mockResolvedValue(null);
     mocks.mockTourEngine.GetRuns.mockResolvedValue([]);
+    mocks.realtimeSession.LastStartError = null;
     active$.next(false);
     mocks.agents.splice(0, mocks.agents.length,
       { ID: 'agent-other', Name: 'Analyst', Status: 'Active' },
@@ -238,6 +261,7 @@ describe('ExplorerTourHost — Wave 2 Sage & DemonstrateStep', () => {
       ResourceLoaded$: resourceLoaded$.asObservable(),
     });
     mocks.tokenServices.set(RealtimeSessionService, mocks.realtimeSession);
+    mocks.tokenServices.set(ConversationBridgeService, mocks.conversationBridge);
   });
 
   it('registers TourChannel at module load and gates IsVoiceGuideAvailable on TourEngine.IsSageVoiceGuideEnabled (false by default)', async () => {
@@ -371,10 +395,192 @@ describe('ExplorerTourHost — Wave 2 Sage & DemonstrateStep', () => {
 
     host.ExpandVoiceOverlay();
     expect(mocks.setMinimized).toHaveBeenLastCalledWith(false);
+    expect(mocks.requestExpandOverlay).toHaveBeenCalledTimes(1);
 
     const stopped = await host.RequestVoiceGuide(false);
     expect(stopped).toBe(true);
     expect(mocks.endRealtimeSession).toHaveBeenCalledWith('explicit');
+    host.ngOnDestroy();
+  });
+
+  it('surfaces mic/start failures with a notification toast, tracks VoiceGuideConnecting$, and ends tour-launched voice on dismiss', async () => {
+    mocks.mockTourEngine.IsSageVoiceGuideEnabled = true;
+    const host = new ExplorerTourHost();
+    const connectingStates: boolean[] = [];
+    const sub = host.VoiceGuideConnecting$.subscribe((v) => connectingStates.push(v));
+
+    // Simulate mic denial caught internally by RealtimeSessionRuntime (StartRealtimeSession resolves without activating)
+    const deniedErr = new Error('Permission denied');
+    deniedErr.name = 'NotAllowedError';
+    mocks.startRealtimeSession.mockImplementationOnce(async () => {
+      mocks.realtimeSession.LastStartError = deniedErr;
+    });
+
+    const failed = await host.RequestVoiceGuide(true);
+    expect(failed).toBe(false);
+    expect(connectingStates).toEqual([false, true, false]);
+    expect(mocks.createSimpleNotification).toHaveBeenCalledWith(
+      expect.stringContaining('Microphone permission'),
+      'error',
+      6000,
+    );
+
+    // Now start a tour and launch voice from the tour; dismissing the tour should close the tour-started voice session
+    mocks.realtimeSession.LastStartError = null;
+    const tourDef: TourDefinition = {
+      ID: 'tour-voice-teardown',
+      TourKey: 'voice.teardown',
+      Name: 'Voice Teardown',
+      Status: 'Active',
+      Steps: [{ StepKey: 's1', Sequence: 1, StepType: 'Modal', Title: 'Welcome' }],
+      Paths: [],
+    };
+    mocks.mockTourEngine.GetTourByKey.mockResolvedValueOnce(tourDef);
+    const session = await host.StartTour('voice.teardown', { LaunchSource: 'Launcher' });
+    expect(session).not.toBeNull();
+    expect(await host.RequestVoiceGuide(true)).toBe(true);
+    expect(mocks.endRealtimeSession).not.toHaveBeenCalled();
+
+    await host.StopActiveTour('user');
+    expect(mocks.endRealtimeSession).toHaveBeenCalledWith('explicit');
+
+    // Dismissing a tour MID-CONNECT unwinds the in-flight realtime session with zero error toast (no hot mic)
+    mocks.endRealtimeSession.mockClear();
+    mocks.createSimpleNotification.mockClear();
+    let resolveConnect!: () => void;
+    mocks.startRealtimeSession.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          active$.next(true);
+          resolveConnect = resolve;
+        }),
+    );
+    mocks.mockTourEngine.GetTourByKey.mockResolvedValueOnce(tourDef);
+    await host.StartTour('voice.teardown', { LaunchSource: 'Launcher' });
+    const connectPromise = host.RequestVoiceGuide(true);
+    await vi.waitFor(() => {
+      expect(mocks.startRealtimeSession).toHaveBeenCalledTimes(3);
+    });
+    await host.StopActiveTour('user');
+    resolveConnect();
+    expect(await connectPromise).toBe(false);
+    expect(mocks.endRealtimeSession).toHaveBeenCalledWith('explicit');
+    expect(mocks.createSimpleNotification).not.toHaveBeenCalledWith(expect.anything(), 'error', expect.anything());
+
+    // Completing a tour transfers ongoing call ownership so dismissing a *later* tour does not hang up the call
+    mocks.endRealtimeSession.mockClear();
+    active$.next(false);
+    mocks.mockTourEngine.GetTourByKey.mockResolvedValueOnce(tourDef);
+    const completedSession = await host.StartTour('voice.teardown', { LaunchSource: 'Launcher' });
+    expect(await host.RequestVoiceGuide(true)).toBe(true);
+    await completedSession!.CompleteCurrentStepAndFinish();
+    expect(mocks.endRealtimeSession).not.toHaveBeenCalled();
+
+    mocks.mockTourEngine.GetTourByKey.mockResolvedValueOnce(tourDef);
+    await host.StartTour('voice.teardown', { LaunchSource: 'Launcher' });
+    await host.StopActiveTour('user');
+    expect(mocks.endRealtimeSession).not.toHaveBeenCalled();
+
+    // Fallback agent resolution skips Pending/Disabled and Realtime-type co-agents
+    active$.next(false);
+    mocks.startRealtimeSession.mockClear();
+    mocks.agents.splice(
+      0,
+      mocks.agents.length,
+      { ID: 'agent-pending', Name: 'Sage', Status: 'Pending', TypeID: 'type-loop' },
+      { ID: 'agent-coagent', Name: 'Realtime Co-Agent', Status: 'Active', TypeID: 'type-realtime' },
+      { ID: 'agent-active', Name: 'Analyst', Status: 'Active', TypeID: 'type-loop' },
+    );
+    expect(await host.RequestVoiceGuide(true)).toBe(true);
+    expect(mocks.startRealtimeSession.mock.calls[0][0]).toBe('agent-active');
+
+    sub.unsubscribe();
+    host.ngOnDestroy();
+  });
+
+  it('syncs active tour back to Visual when realtime ends externally and waits for in-flight step transition before launching voice', async () => {
+    mocks.mockTourEngine.IsSageVoiceGuideEnabled = true;
+    const host = new ExplorerTourHost();
+
+    let resolveStep2Anchor!: (info: TourResolvedAnchorInfo) => void;
+    const bridge: ITourAnchorDomBridge = {
+      ResolveAnchor: vi.fn(
+        (anchor) =>
+          new Promise<TourResolvedAnchorInfo>((resolve) => {
+            if (anchor.Key === 'step2.anchor') {
+              resolveStep2Anchor = resolve;
+            } else {
+              resolve({ Found: true, Resolution: 'Registered', AnchorKey: anchor.Key });
+            }
+          }),
+      ),
+      GetVisibleAnchors: () => [],
+    };
+    host.AttachTourHostComponent(undefined, bridge);
+
+    const snapshotStepKeys: Array<string | undefined> = [];
+    host.AttachAgentBridge({
+      RegisterGlobalTools: vi.fn(),
+      RegisterSessionTools: vi.fn(),
+      ClearSessionTools: vi.fn(),
+      UpdateContextSnapshot: vi.fn((snapshot) => {
+        snapshotStepKeys.push(snapshot.ActiveTour?.StepKey);
+      }),
+    });
+
+    const twoStepTour: TourDefinition = {
+      ID: 'tour-two-step',
+      TourKey: 'voice.transition',
+      Name: 'Transition Tour',
+      Status: 'Active',
+      Steps: [
+        {
+          StepKey: 'welcome',
+          Sequence: 1,
+          StepType: 'Modal',
+          Title: 'Welcome',
+          Completion: { Checks: [{ Type: 'NextButton' }] },
+        },
+        {
+          StepKey: 'app-switcher',
+          Sequence: 2,
+          StepType: 'Spotlight',
+          Title: 'App Switcher',
+          Anchor: { Strategy: 'Registered', Key: 'step2.anchor' },
+          Completion: { Checks: [{ Type: 'NextButton' }] },
+        },
+      ],
+      Paths: [{ FromStepKey: 'welcome', ToStepKey: 'app-switcher' }],
+    };
+    mocks.mockTourEngine.GetTourByKey.mockResolvedValueOnce(twoStepTour);
+    const session = await host.StartTour('voice.transition', { LaunchSource: 'Launcher' });
+    expect(session).not.toBeNull();
+    expect(session!.SessionView.CurrentStep?.StepKey).toBe('welcome');
+
+    // Mirror ModalStepRenderer.OnPrimary(): RequestNext() followed synchronously by RequestVoiceGuide(true)
+    session!.RequestNext();
+    const voicePromise = host.RequestVoiceGuide(true);
+
+    // Wait until TourSession enters the Step 1 -> Step 2 transition and awaits step2.anchor
+    await vi.waitFor(() => {
+      expect(resolveStep2Anchor).toBeTypeOf('function');
+    });
+    // StartRealtimeSession must wait for the step transition to finish instead of minting against Step 1
+    expect(mocks.startRealtimeSession).not.toHaveBeenCalled();
+
+    resolveStep2Anchor({ Found: true, Resolution: 'Registered', AnchorKey: 'step2.anchor' });
+    expect(await voicePromise).toBe(true);
+    expect(mocks.startRealtimeSession).toHaveBeenCalledTimes(1);
+    expect(snapshotStepKeys[snapshotStepKeys.length - 1]).toBe('app-switcher');
+    expect(session!.SessionView.GuideMode).toBe('Voice');
+    expect(session!.SessionView.DirectorType).toBe('Voice');
+
+    // Ending realtime externally (e.g. clicking red Stop voice guide in #tourSageBar) syncs TourSession back to Visual
+    active$.next(false);
+    expect(session!.SessionView.GuideMode).toBe('Visual');
+    expect(session!.SessionView.DirectorType).toBe('Visual');
+
+    await host.StopActiveTour('user');
     host.ngOnDestroy();
   });
 

@@ -36,6 +36,7 @@ class StubChatAreaComponent {
 function render(hidden: boolean) {
     const active = new BehaviorSubject(false);
     const handoff = new Subject<ConversationSwitchEvent>();
+    const expandRequested = new Subject<void>();
     const control = {
         State$: new BehaviorSubject<SharedSurfaceControlState>({ Available: false, Enabled: false, Message: '' }),
         Revoke: vi.fn(),
@@ -58,7 +59,7 @@ function render(hidden: boolean) {
     };
     const bridge = {
         SwitchEvent$: handoff,
-        ExpandOverlayRequested$: EMPTY,
+        ExpandOverlayRequested$: expandRequested,
         ActiveConversationID$: EMPTY,
         NotifyOverlayActive: vi.fn(),
     };
@@ -89,7 +90,7 @@ function render(hidden: boolean) {
     const expand = () => root.querySelector<HTMLButtonElement>('.chat-overlay-live-call-expand');
     const grip = () => root.querySelector<HTMLButtonElement>('.chat-overlay-live-call-grip');
     const launcher = () => root.querySelector<HTMLElement>(hidden ? '.chat-overlay-sliver' : '.chat-overlay-bubble');
-    return { fixture, root, overlay, active, handoff, voice, control, pill, expand, grip, launcher };
+    return { fixture, root, overlay, active, handoff, expandRequested, voice, control, pill, expand, grip, launcher };
 }
 
 describe('Chat overlay live call control', () => {
@@ -305,5 +306,39 @@ describe('Chat overlay live call control', () => {
         fixture.componentRef.setInput('IsVisible', true);
         fixture.detectChanges();
         expect(pill()?.textContent).toContain('02:05');
+    });
+
+    it('suppresses the collapsed live call pill while SuppressLiveCallPill is true without falling back to the launcher or blocking expand', () => {
+        const { fixture, root, active, expandRequested, pill, launcher, overlay } = render(false);
+        active.next(true);
+        fixture.componentRef.setInput('SuppressLiveCallPill', true);
+        fixture.detectChanges();
+
+        expect(pill()).toBeNull();
+        expect(root.querySelector('.chat-overlay-bubble, .chat-overlay-sliver')).toBeNull();
+
+        // Expanding the overlay still shows the full call panel while SuppressLiveCallPill is true
+        expandRequested.next();
+        fixture.detectChanges();
+        expect(root.querySelector('.chat-overlay-panel--call')).not.toBeNull();
+
+        // Collapsing back keeps the pill hidden while suppressed, then restores it when unsuppressed
+        overlay.Collapse();
+        fixture.detectChanges();
+        expect(pill()).toBeNull();
+
+        // Expand requests arriving while the overlay itself is hidden (e.g. Chat route) must not latch State='expanded'
+        fixture.componentRef.setInput('IsVisible', false);
+        fixture.detectChanges();
+        expandRequested.next();
+        fixture.detectChanges();
+        expect(overlay.State).toBe('collapsed');
+
+        fixture.componentRef.setInput('IsVisible', true);
+        fixture.componentRef.setInput('SuppressLiveCallPill', false);
+        fixture.detectChanges();
+        expect(overlay.State).toBe('collapsed');
+        expect(pill()).not.toBeNull();
+        expect(launcher()).toBeNull();
     });
 });

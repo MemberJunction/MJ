@@ -132,6 +132,13 @@ export interface RealtimeChannelContext {
   RequestSpokenResponse?(instructions: string): void;
 
   /**
+   * Interrupts any in-flight spoken response immediately (e.g. when a user manually steps forward
+   * or dismisses a Guided Tour so stale narration stops before the new step speaks). OPTIONAL
+   * member: older host contexts may not supply it — plugins must call it null-safely.
+   */
+  CancelActiveResponse?(): void;
+
+  /**
    * Persists a snapshot of the channel's state as a first-class versioned artifact
    * (`MJ: Artifacts` + version, linked into conversation history when possible) — e.g. the
    * whiteboard's "Save to artifacts". Distinct from {@link RealtimeChannelContext.RequestSave},
@@ -626,6 +633,16 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
   }
 
   /**
+   * Subclass hook invoked once the realtime control channel first becomes live (`listening`), right
+   * after the `[channels]` catalog note is sent and before any queued channel spoken prompt flushes.
+   * Channels that record initial state during {@link OnInitialize} (while context notes are still
+   * dropped pre-live) can override this to push a fresh initial state snapshot. Default: no-op.
+   */
+  public OnControlChannelLive(): void {
+    // default: nothing to flush
+  }
+
+  /**
    * Adds the inbound video track this channel sources ({@link GetSourcedTracks}) when the call is live without one. A
    * channel open when the call connected had its track negotiated then, so this does nothing for it. A channel opened
    * mid-call (`on-demand`) was not part of that negotiation: without its own track it could only send on a track a camera
@@ -1090,6 +1107,11 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
   /** Sends any pending coalesced perception note now (e.g. before a surface is torn down). */
   protected FlushPerception(): void {
     this.channelPerception?.Flush();
+  }
+
+  /** Clears the perception diff baseline so the next {@link RecordChange} emits a full state snapshot. */
+  protected ResetPerceptionBaseline(): void {
+    this.channelPerception?.ResetBaseline();
   }
 
   /** The perception coalescer, created on first use. */

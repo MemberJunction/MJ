@@ -4395,6 +4395,13 @@ export class RealtimeSessionRuntime {
     if (note) {
       this.SendContextNote(note, { StateKey: 'channel-catalog' });
     }
+    for (const channel of this._activeChannels$.value) {
+      try {
+        channel.OnControlChannelLive?.();
+      } catch (err) {
+        console.error(`[RealtimeSession] Error in channel '${channel.ChannelName}' OnControlChannelLive:`, err);
+      }
+    }
   }
 
   /** One catalog entry: a channel's descriptor, whether it is open, and whether its tools were declared natively. */
@@ -4427,6 +4434,7 @@ export class RealtimeSessionRuntime {
       SendContextNote: (text: string, options?: RealtimeContextNoteOptions) => this.SendContextNote(text, options),
       GetSurfaceSnapshot: () => this.GetSurfaceSnapshot(),
       RequestSpokenResponse: (instructions: string) => this.requestChannelSpokenResponse(instructions),
+      CancelActiveResponse: () => this.cancelChannelActiveResponse(),
       RequestSave: (stateJson: string) => this.scheduleChannelSave(plugin.ChannelName, stateJson),
       SaveAsArtifact: (name: string, contentJson: string) => this.saveChannelArtifact(plugin.ChannelName, name, contentJson),
       SetFocusMode: (on: boolean) => this._channelFocus$.next({ Channel: plugin, Focused: on }),
@@ -4605,6 +4613,12 @@ export class RealtimeSessionRuntime {
     const instructions = this.pendingChannelSpokenResponse;
     this.pendingChannelSpokenResponse = null;
     this.client.RequestSpokenUpdate(instructions);
+  }
+
+  /** Cancels any active provider speech and clears a pre-live queued channel spoken prompt. */
+  private cancelChannelActiveResponse(): void {
+    this.pendingChannelSpokenResponse = null;
+    this.client?.CancelActiveResponse();
   }
 
   /**

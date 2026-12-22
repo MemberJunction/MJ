@@ -65,6 +65,7 @@ function makeSession(step: TourStepView, overrides: Partial<TourSessionView> = {
       [VoiceBarTemplate]="voiceBarTpl"
       [VoiceGuideAvailable]="VoiceGuideAvailable"
       [VoiceGuideActive]="VoiceGuideActive"
+      [VoiceGuideConnecting]="VoiceGuideConnecting"
       (VoiceGuideRequested)="OnVoiceGuideRequested($event)"
       (DemonstrateRequested)="OnDemonstrateRequested($event)"
       (ConfirmMutation)="OnConfirmMutation()"
@@ -77,6 +78,7 @@ class VoiceDockHostComponent {
   public Session: TourSessionView | null = null;
   public VoiceGuideAvailable = true;
   public VoiceGuideActive = false;
+  public VoiceGuideConnecting = false;
 
   public VoiceGuideRequestedSpy = vi.fn();
   public DemonstrateRequestedSpy = vi.fn();
@@ -155,5 +157,24 @@ describe('TourVoiceDockComponent', () => {
     const demoBtn = fixture.nativeElement.querySelector('.dock-demo-btn') as HTMLButtonElement;
     demoBtn.click();
     expect(fixture.componentInstance.DemonstrateRequestedSpy).toHaveBeenCalledWith({});
+  });
+
+  it('marks opt-in button aria-disabled and aria-busy while VoiceGuideConnecting is true without dropping focus or re-emitting', () => {
+    const fixture = TestBed.createComponent(VoiceDockHostComponent);
+    fixture.componentInstance.Session = makeSession(makeStep());
+    fixture.componentInstance.VoiceGuideAvailable = true;
+    fixture.componentInstance.VoiceGuideActive = false;
+    fixture.componentInstance.VoiceGuideConnecting = true;
+    fixture.detectChanges();
+
+    const optInBtn = fixture.nativeElement.querySelector('.mjt-sage-launch-btn') as HTMLButtonElement;
+    expect(optInBtn).not.toBeNull();
+    expect(optInBtn.disabled).toBe(false);
+    expect(optInBtn.getAttribute('aria-disabled')).toBe('true');
+    expect(optInBtn.getAttribute('aria-busy')).toBe('true');
+    expect(optInBtn.textContent).toContain('Connecting to Sage…');
+
+    optInBtn.click();
+    expect(fixture.componentInstance.VoiceGuideRequestedSpy).not.toHaveBeenCalled();
   });
 });

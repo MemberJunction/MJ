@@ -203,6 +203,7 @@ export function BuildRealtimeAgentFraming(
             Disclosure: c.disclosure,
         })),
         InteractiveSurfaceClause: interactiveSurfaceClause,
+        HasActiveTour: hasActiveTour,
     });
     if (fromMetadata !== null) {
         return fromMetadata;
@@ -238,14 +239,22 @@ export function BuildRealtimeAgentFraming(
 export function BuildTourGuidanceClause(hasActiveTour = false): string {
     if (hasActiveTour) {
         return (
-            ` ACTIVE GUIDED TOUR: A scripted Guided Tour session is currently active. Defer to the Guided Tour ` +
-            `skill and use the active tour session tools (such as TourGetState, TourGetVisibleAnchors, ` +
-            `TourHighlight, and TourGoToStep) rather than improvising an unscripted walkthrough.`
+            ` ACTIVE GUIDED TOUR: While a scripted Guided Tour session is active (the \`Tour\` channel's ` +
+            `\`activeStep\` is non-null or \`appContext.ActiveTour\` is present), defer to the Guided Tour ` +
+            `channel (\`Tour\`) verbs (\`advanceStep\`, \`goBack\`, \`selectChoice\`, \`goToStep\`, \`highlight\`, ` +
+            `\`prepareStep\`, \`demonstrateStep\`) and active tour session tools (such as TourGetState, ` +
+            `TourGetVisibleAnchors, TourHighlight, and TourGoToStep) rather than opening ScreenShare or ` +
+            `improvising an unscripted walkthrough. Once the guided tour ends (\`activeStep\` is null), ` +
+            `resume normal conversation and unscripted guidance if asked.`
         );
     }
     return (
-        ` GIVING A TOUR: When the user asks for a tour, a walkthrough, a demo, or to be "shown around" ` +
-        `(one app or several), become a guide and PACE YOURSELF — never rush or zip through. ` +
+        ` GIVING A TOUR: If a scripted Guided Tour session is active (the \`Tour\` channel's \`activeStep\` ` +
+        `is non-null or \`appContext.ActiveTour\` is present), defer to the Guided Tour channel (\`Tour\`) ` +
+        `verbs (\`advanceStep\`, \`goBack\`, \`selectChoice\`, \`goToStep\`, \`highlight\`, \`prepareStep\`, ` +
+        `\`demonstrateStep\`) and active tour session tools rather than opening ScreenShare or improvising ` +
+        `an unscripted walkthrough. Otherwise, when the user asks for a tour, a walkthrough, a demo, or to ` +
+        `be "shown around" (one app or several), become a guide and PACE YOURSELF — never rush or zip through. ` +
         `If you have ContextTool, call it with action "get_workspace_state" before starting and after each ` +
         `navigation or demonstration. Use appContext to verify the current page and its available actions ` +
         `before describing it. At the start only, if surfaceSnapshot.ScreenShare.CanRequest is true and ` +

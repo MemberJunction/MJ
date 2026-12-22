@@ -134,6 +134,7 @@ const MODAL_STEP_TYPES = new Set([
               [VoiceBarTemplate]="VoiceBarTemplate"
               [VoiceGuideAvailable]="VoiceGuideAvailable"
               [VoiceGuideActive]="VoiceGuideActive"
+              [VoiceGuideConnecting]="VoiceGuideConnecting"
               (VoiceGuideRequested)="VoiceGuideRequested.emit($event)"
               (DemonstrateRequested)="DemonstrateRequested.emit($event)"
               (ConfirmMutation)="ConfirmDemonstration.emit()"
@@ -184,6 +185,7 @@ const MODAL_STEP_TYPES = new Set([
               [VoiceBarTemplate]="VoiceBarTemplate"
               [VoiceGuideAvailable]="VoiceGuideAvailable"
               [VoiceGuideActive]="VoiceGuideActive"
+              [VoiceGuideConnecting]="VoiceGuideConnecting"
               (VoiceGuideRequested)="VoiceGuideRequested.emit($event)"
               (DemonstrateRequested)="DemonstrateRequested.emit($event)"
               (ConfirmMutation)="ConfirmDemonstration.emit()"
@@ -206,6 +208,7 @@ export class OverlayTourPresenterComponent
   @Input() public override VoiceBarTemplate: TemplateRef<TourVoiceBarContext> | null = null;
   @Input() public override VoiceGuideAvailable = false;
   @Input() public override VoiceGuideActive = false;
+  @Input() public override VoiceGuideConnecting = false;
   @Input() public override EstimatedMinutes: number | undefined = undefined;
   @Input() public override AvailableTourKeys: ReadonlySet<string> | null = null;
 
@@ -368,6 +371,7 @@ export class OverlayTourPresenterComponent
       IsModal: () => this.isModalStep(step),
       GetDialogElement: () => this.floatingDialogRef?.nativeElement ?? null,
       GetAnchorElement: () => this.AnchorElement,
+      IsAllowedExternalFocus: (el) => this.isWithinAllowedRealtimeOverlay(el),
     });
     this.focusManager.FocusStepDialog();
   }
@@ -562,12 +566,20 @@ export class OverlayTourPresenterComponent
     return true;
   }
 
+  private isWithinAllowedRealtimeOverlay(el: Element | null): boolean {
+    return Boolean(
+      el &&
+        typeof el.closest === 'function' &&
+        el.closest('mj-realtime-session-overlay, mj-chat-agents-overlay, [data-mj-tour-control="true"]') !== null,
+    );
+  }
+
   private findActiveRealtimeOverlayElements(): HTMLElement[] {
     if (typeof document === 'undefined') {
       return [];
     }
     const nodes = document.querySelectorAll<HTMLElement>(
-      'mj-realtime-session-overlay, [data-mj-tour-control="true"]',
+      'mj-realtime-session-overlay, mj-chat-agents-overlay, [data-mj-tour-control="true"]',
     );
     const out: HTMLElement[] = [];
     for (let i = 0; i < nodes.length; i++) {
