@@ -338,14 +338,18 @@ function parseSavedFieldMappings(raw: unknown): FlatFileFieldMappingEntry[] {
         if (!isPlainObject(item)) continue;
         const sourceColumn = readStringValue(item['SourceColumn']);
         const destField = readStringValue(item['DestinationField']);
-        if (!sourceColumn || !destField) continue;
+        const transformPipelineJson =
+            typeof item['TransformPipelineJson'] === 'string' ? item['TransformPipelineJson'] : null;
+        const defaultValue = typeof item['DefaultValue'] === 'string' ? item['DefaultValue'] : null;
+        const hasSyntheticSource =
+            defaultValue !== null || (transformPipelineJson !== null && transformPipelineJson.trim().length > 0);
+        if (!destField || (!sourceColumn && !hasSyntheticSource)) continue;
         entries.push({
             SourceColumn: sourceColumn,
             DestinationField: destField,
-            TransformPipelineJson:
-                typeof item['TransformPipelineJson'] === 'string' ? item['TransformPipelineJson'] : null,
+            TransformPipelineJson: transformPipelineJson,
             IsKeyField: typeof item['IsKeyField'] === 'boolean' ? item['IsKeyField'] : undefined,
-            DefaultValue: typeof item['DefaultValue'] === 'string' ? item['DefaultValue'] : null,
+            DefaultValue: defaultValue,
             Confidence: typeof item['Confidence'] === 'number' ? item['Confidence'] : undefined,
             Rationale: readStringValue(item['Rationale']) || undefined,
             Source: 'saved-layout',

@@ -1284,9 +1284,10 @@ import {
     TelemetrySetConsentServerOperation,
 } from '@memberjunction/health';
 
-// @memberjunction/integration-engine (2 classes)
+// @memberjunction/integration-engine (3 classes)
 import {
     ConnectorRunsTelemetryProvider,
+    FlatFileIntegrationConnector,
     MemberJunctionConnector,
 } from '@memberjunction/integration-engine';
 
@@ -1314,11 +1315,6 @@ import {
     GetSalesInvoicesAction,
     GetVendorBillsAction,
 } from '@memberjunction/actions-bizapps-accounting';
-
-// @memberjunction/integration-actions (1 classes)
-import {
-    RunSyncAction,
-} from '@memberjunction/integration-actions';
 
 // @memberjunction/queue (2 classes)
 import {
@@ -1495,6 +1491,13 @@ import {
     AutotagUpload,
     AutotagWebsite,
 } from '@memberjunction/content-autotagging';
+
+// @memberjunction/integration-actions (3 classes)
+import {
+    PreviewFlatFileImportAction,
+    RunFlatFileImportAction,
+    RunSyncAction,
+} from '@memberjunction/integration-actions';
 
 // @memberjunction/rubrics (12 classes)
 import {
@@ -3376,6 +3379,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     TelemetryGetConsentServerOperation,
     TelemetrySetConsentServerOperation,
     ConnectorRunsTelemetryProvider,
+    FlatFileIntegrationConnector,
     MemberJunctionConnector,
     CreateBusinessCentralJournalEntryAction,
     CreateJournalEntryAction,
@@ -3398,7 +3402,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GetQuickBooksTransactionsAction,
     GetSalesInvoicesAction,
     GetVendorBillsAction,
-    RunSyncAction,
     AIActionQueue,
     EntityAIActionQueue,
     DatabaseWellKnownUserSource,
@@ -3483,6 +3486,9 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AutotagRSSFeed,
     AutotagUpload,
     AutotagWebsite,
+    PreviewFlatFileImportAction,
+    RunFlatFileImportAction,
+    RunSyncAction,
     AgentRubricEvaluator,
     CreateRubricDraftAction,
     DecisionRubricEvaluator,
@@ -3635,13 +3641,13 @@ const CLASS_REGISTRATIONS_5: any[] = [
     EmbedStage,
     ExtractStage,
     FfmpegMediaClipProcessor,
-    FormLoginAccessDriver,
-    GraphStage,
-    HeadlessPageRenderer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    FormLoginAccessDriver,
+    GraphStage,
+    HeadlessPageRenderer,
     HtmlExtractor,
     ManagedPromptClassifier,
     ManagedPromptConceptSynthesizer,
@@ -3839,13 +3845,13 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJNotetakerSessionEntityServer,
     MJProjectEntityServer,
     MJQueryEntityServer,
-    MJQueryParameterEntityServer,
-    MJQuerySQLEntityServer,
-    MJRecordChangeEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJQueryParameterEntityServer,
+    MJQuerySQLEntityServer,
+    MJRecordChangeEntityServer,
     MJRecordProcessEntityServer,
     MJRemoteOperationEntityServer,
     MJResourcePermissionEntityServer,
@@ -4043,13 +4049,13 @@ const CLASS_REGISTRATIONS_7: any[] = [
     FindGraphPathAction,
     GammaGeneratePresentationAction,
     GenerateImageAction,
-    GenerateIntegrationActionAction,
-    GenerateVideoAction,
-    GeocodeAddressAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GenerateIntegrationActionAction,
+    GenerateVideoAction,
+    GeocodeAddressAction,
     GetActiveFormForEntityAction,
     GetAgentChannelAction,
     GetArchitectureDiagramReferenceAction,
@@ -4247,13 +4253,13 @@ const CLASS_REGISTRATIONS_8: any[] = [
     CommsSimulateComplianceGateServerOperation,
     CommsTransitionPrincipalPreferenceServerOperation,
     CommsVerifySendingDomainServerOperation,
-    CommunicationSubscriptionRenewalDriver,
-    CreateGuestShareLinkServerOperation,
-    CreatePageFromBriefAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    CommunicationSubscriptionRenewalDriver,
+    CreateGuestShareLinkServerOperation,
+    CreatePageFromBriefAction,
     EngagementIngestWorkHandler,
     GCPPubSubBroadcastProvider,
     GetPageMetricsAction,
@@ -4308,7 +4314,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1834;
+export const CLASS_REGISTRATIONS_COUNT = 1837;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
@@ -4397,7 +4403,6 @@ export const CLASS_REGISTRATIONS_PACKAGES = [
     '@memberjunction/health',
     '@memberjunction/integration-engine',
     '@memberjunction/actions-bizapps-accounting',
-    '@memberjunction/integration-actions',
     '@memberjunction/queue',
     '@memberjunction/generic-database-provider',
     '@memberjunction/postgresql-dataprovider',
@@ -4422,6 +4427,7 @@ export const CLASS_REGISTRATIONS_PACKAGES = [
     '@memberjunction/clustering-engine',
     '@memberjunction/communication-engine',
     '@memberjunction/content-autotagging',
+    '@memberjunction/integration-actions',
     '@memberjunction/rubrics',
     '@memberjunction/search-engine',
     '@memberjunction/ai-agents',

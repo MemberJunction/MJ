@@ -45,7 +45,7 @@
         }
       </div>
 
-      <div viewActions class="int-ov__view-actions">
+      <div viewActions class="int-ov__fallback-actions">
         <button mjButton variant="outline" size="sm" type="button" data-action="open-flat-file-import" (click)="OpenFlatFileImport()">
           <i class="fa-solid fa-file-import" aria-hidden="true"></i>
           Import Flat File
@@ -235,6 +235,10 @@
               </button>
             }
           </div>
+          <button mjButton variant="outline" size="sm" type="button" data-action="open-flat-file-import" (click)="OpenFlatFileImport()">
+            <i class="fa-solid fa-file-import" aria-hidden="true"></i>
+            Import Flat File
+          </button>
           <button type="button" mjButton variant="secondary" size="sm" [disabled]="IsRefreshing" (click)="Refresh()">
             <i class="fa-solid fa-rotate-right" [class.fa-spin]="IsRefreshing" aria-hidden="true"></i>
             Refresh

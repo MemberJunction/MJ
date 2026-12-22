@@ -31,8 +31,8 @@
 .stepper-item,.filter-pill,.swl,.chk,.ck{cursor:pointer}
 .stepper-item{padding:7px 14px;font-weight:500}
 .stepper-item:hover:not(:disabled){background:var(--mj-bg-surface-hover);color:var(--mj-text-primary)}
-.stepper-item--active,.filter-pill--active{background:color-mix(in srgb,var(--mj-brand-primary) 12%,var(--mj-bg-surface));border-color:var(--mj-brand-primary);color:var(--mj-brand-primary)}
-.stepper-item--done{border-color:var(--mj-status-success-border);color:var(--mj-status-success-text)}
+.stepper-item.stepper-item--active,.stepper-item.stepper-item--active:hover:not(:disabled),.filter-pill.filter-pill--active,.filter-pill.filter-pill--active:hover:not(:disabled){background:color-mix(in srgb,var(--mj-brand-primary) 12%,var(--mj-bg-surface));border-color:var(--mj-brand-primary);color:var(--mj-brand-primary)}
+.stepper-item.stepper-item--done,.stepper-item.stepper-item--done:hover:not(:disabled){border-color:var(--mj-status-success-border);color:var(--mj-status-success-text)}
 .stepper-item:disabled{opacity:.45;cursor:not-allowed}
 .filter-pill{padding:5px 11px;font-weight:500}
 .t,.st,.dz-t,.hint{margin:0}

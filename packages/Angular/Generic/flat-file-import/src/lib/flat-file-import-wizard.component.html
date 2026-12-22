@@ -232,7 +232,8 @@
                   type="text"
                   class="ctl"
                   placeholder="e.g. Monthly Orders Import"
-                  [(ngModel)]="LayoutName" />
+                  [ngModel]="LayoutName"
+                  (ngModelChange)="OnLayoutNameChanged($event)" />
               </div>
 
               <div class="sw">
@@ -913,7 +914,7 @@
                     <tbody>
                       @for (run of RecentRuns; track run.RunID) {
                         <tr [attr.data-run-id]="run.RunID">
-                          <td class="b">{{ run.IntegrationName }}</td>
+                          <td class="b">{{ GetRunConnectionLabel(run) }}</td>
                           <td>
                             <span [class]="GetRunStatusBadgeClass(run.StatusColor)">{{ run.Status }}</span>
                           </td>
@@ -948,10 +949,15 @@
                 <i class="fa-solid fa-plus" aria-hidden="true"></i>
                 Start New Import
               </button>
-              @if (ParsedSheets.length > 0) {
+              @if (IsStepReachable(3)) {
                 <button mjButton variant="outline" type="button" (click)="GoToStep(3)">
                   <i class="fa-solid fa-arrow-left" aria-hidden="true"></i>
                   Back to Pre-Flight
+                </button>
+              } @else if (IsStepReachable(2)) {
+                <button mjButton variant="outline" type="button" (click)="GoToStep(2)">
+                  <i class="fa-solid fa-arrow-left" aria-hidden="true"></i>
+                  Back to Mapping
                 </button>
               }
             </div>

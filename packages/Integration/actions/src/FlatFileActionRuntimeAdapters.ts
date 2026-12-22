@@ -2,10 +2,15 @@ import {
     DatabaseProviderBase,
     LogError,
     Metadata,
+    WellKnownUserSource,
     type IMetadataProvider,
     type UserInfo,
 } from '@memberjunction/core';
-import type { MJCompanyIntegrationEntity, MJIntegrationEntity } from '@memberjunction/core-entities';
+import type {
+    MJCompanyIntegrationEntity,
+    MJCompanyIntegrationRunEntity,
+    MJIntegrationEntity,
+} from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import { AIPromptParams, type MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
@@ -20,6 +25,7 @@ import {
     IsSafeStorageObjectKey,
     StorageAccessEvaluator,
     StorageAccountAccessDeniedError,
+    TrackedFileAccessDeniedError,
 } from '@memberjunction/storage';
 
 /** Default `MJ: AI Prompts` name executed for semantic flat-file column mapping. */
@@ -31,8 +37,82 @@ export const FLAT_FILE_INTEGRATION_ID = 'FE2F3E69-96D2-4D83-893D-7DE42AFDFED5';
 /** Default maximum byte size downloaded from MJ File Storage per flat-file input and in aggregate (50 MiB). */
 const DEFAULT_MAX_STORED_FILE_BYTES = 50 * 1024 * 1024;
 
-/** Maximum iterative percent-decoding rounds permitted when validating StoragePath keys. */
-const MAX_STORAGE_PATH_DECODE_ROUNDS = 5;
+/** Maximum compressed byte size downloaded for a single `.xlsx` workbook (matches SpreadsheetEngine's 15 MiB ZIP cap). */
+const MAX_STORED_XLSX_BYTES = 15 * 1024 * 1024;
+
+/** Maximum character length allowed for the AI column-mapping user data message before progressive trimming / heuristic fallback. */
+const MAX_AI_PROMPT_USER_MESSAGE_CHARS = 100_000;
+
+/** Typed error thrown when a flat-file action denies access to a resource, integration, or run lineage. */
+export class FlatFileAccessDeniedError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'FlatFileAccessDeniedError';
+    }
+}
+
+/** Typed error thrown when a flat-file action receives an invalid parameter, storage path, or oversized payload. */
+export class FlatFileInvalidInputError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'FlatFileInvalidInputError';
+    }
+}
+
+/**
+ * Classifies an error caught by a flat-file action into its documented ResultCode and safe caller message,
+ * logging full details server-side for genuinely unexpected failures without leaking raw driver internals.
+ */
+export function ClassifyFlatFileActionError(
+    error: unknown,
+    actionLabel: string
+): { ResultCode: 'ACCESS_DENIED' | 'INVALID_PARAMETER' | 'UNEXPECTED_ERROR'; Message: string } {
+    const rawMessage = error instanceof Error ? error.message : String(error);
+
+    if (
+        error instanceof StorageAccountAccessDeniedError ||
+        error instanceof TrackedFileAccessDeniedError ||
+        error instanceof FlatFileAccessDeniedError ||
+        rawMessage.startsWith('Access denied:')
+    ) {
+        return {
+            ResultCode: 'ACCESS_DENIED',
+            Message:
+                error instanceof StorageAccountAccessDeniedError || error instanceof TrackedFileAccessDeniedError
+                    ? 'Access denied to the requested file storage account or file.'
+                    : rawMessage,
+        };
+    }
+
+    if (
+        (error instanceof FlatFileInvalidInputError && !(error instanceof BoundedDownloadAbortError && error.IsCancelled)) ||
+        rawMessage.startsWith('Malformed delimited file:') ||
+        rawMessage.startsWith('Invalid delimited text delimiter') ||
+        rawMessage.includes('exceeds the maximum allowed size') ||
+        rawMessage.includes('exceeds the remaining allowed payload budget') ||
+        rawMessage.includes('exceeds maximum allowed limit') ||
+        rawMessage.includes('exceeds maximum compressed XLSX size') ||
+        rawMessage.includes('exceeding the safe in-memory grid limit')
+    ) {
+        return {
+            ResultCode: 'INVALID_PARAMETER',
+            Message: rawMessage,
+        };
+    }
+
+    LogError(`[${actionLabel}] Unexpected error: ${rawMessage}`);
+    const lower = rawMessage.toLowerCase();
+    if (lower.includes('cancel') || lower.includes('abort')) {
+        return {
+            ResultCode: 'UNEXPECTED_ERROR',
+            Message: 'The flat file import operation was cancelled.',
+        };
+    }
+    return {
+        ResultCode: 'UNEXPECTED_ERROR',
+        Message: 'An unexpected error occurred while processing the flat file import. Check server logs for details.',
+    };
+}
 
 /** Loads file text or binary bytes from MJ File Storage for a flat-file source descriptor. */
 export type FlatFileStoredContentLoader = (
@@ -82,10 +162,12 @@ export async function AssertCompanyIntegrationIsFlatFile(
     }
     const loaded = await ci.Load(companyIntegrationID);
     if (!loaded) {
-        throw new Error(`Company Integration '${companyIntegrationID}' was not found or is not accessible.`);
+        throw new FlatFileAccessDeniedError(
+            `Company Integration '${companyIntegrationID}' was not found or is not accessible.`
+        );
     }
     if (requireActive && ci.IsActive === false) {
-        throw new Error(
+        throw new FlatFileInvalidInputError(
             `Company Integration '${companyIntegrationID}' is inactive and cannot be targeted by flat-file import actions.`
         );
     }
@@ -110,9 +192,40 @@ export async function AssertCompanyIntegrationIsFlatFile(
         }
     }
 
-    throw new Error(
+    throw new FlatFileAccessDeniedError(
         `Company Integration '${companyIntegrationID}' is not configured for Flat File Import and cannot be targeted by flat-file import actions.`
     );
+}
+
+/**
+ * Verifies that `retryOfRunID` exists, is readable by `contextUser`, and belongs to the
+ * specified `companyIntegrationID` so callers cannot forge cross-connection retry audit lineage.
+ */
+export async function AssertRetryRunBelongsToIntegration(
+    retryOfRunID: string,
+    companyIntegrationID: string,
+    contextUser: UserInfo,
+    provider?: IMetadataProvider
+): Promise<void> {
+    const md = provider ?? new Metadata();
+    const run = await md.GetEntityObject<MJCompanyIntegrationRunEntity>(
+        'MJ: Company Integration Runs',
+        contextUser
+    );
+    if (!run) {
+        throw new FlatFileAccessDeniedError(`Could not verify RetryOfRunID '${retryOfRunID}'.`);
+    }
+    const loaded = await run.Load(retryOfRunID);
+    if (!loaded) {
+        throw new FlatFileAccessDeniedError(
+            `RetryOfRunID '${retryOfRunID}' was not found or is not accessible.`
+        );
+    }
+    if (!run.CompanyIntegrationID || !UUIDsEqual(run.CompanyIntegrationID, companyIntegrationID)) {
+        throw new FlatFileAccessDeniedError(
+            `RetryOfRunID '${retryOfRunID}' does not belong to Company Integration '${companyIntegrationID}'.`
+        );
+    }
 }
 
 /**
@@ -140,18 +253,10 @@ export function CreateMJFlatFileAiSuggestionProvider(
                 return '';
             }
 
-            const userDataMessage = [
-                '## Source Flat-File Sheets (Untrusted Data)',
-                '<untrusted_source_sheets>',
-                JSON.stringify(payload.SourceSheets),
-                '</untrusted_source_sheets>',
-                '',
-                '## Target MemberJunction Entities',
-                JSON.stringify(payload.TargetEntities),
-                '',
-                '## Required Output JSON Schema',
-                payload.ExpectedJsonSchema,
-            ].join('\n');
+            const userDataMessage = buildBoundedAiPromptUserMessage(payload);
+            if (!userDataMessage) {
+                return '';
+            }
 
             const promptParams = new AIPromptParams();
             promptParams.prompt = prompt;
@@ -164,6 +269,8 @@ export function CreateMJFlatFileAiSuggestionProvider(
             // Disable Nunjucks HTML escaping so JSON quotes are never corrupted to &quot;.
             promptParams.templateAutoescape = false;
             promptParams.templateMessageRole = 'system';
+            // Prevent customer flat-file cell samples in conversationMessages from being logged to MJ: AI Prompt Runs.Messages.
+            promptParams.OmitResultAndMessagesInRunLog = true;
             promptParams.conversationMessages = [{ role: 'user', content: userDataMessage }];
 
             const runner = new AIPromptRunner();
@@ -202,11 +309,14 @@ export function CreateMJFileStorageContentLoader(
         }
         const storagePath = (source.StoragePath ?? '').trim();
         if (!storagePath) {
-            throw new Error(`Flat file '${source.FileName}' is missing StoragePath.`);
+            throw new FlatFileInvalidInputError(`Flat file '${source.FileName}' is missing StoragePath.`);
         }
         assertSafeStoragePath(storagePath, source.FileName);
 
-        await FileStorageEngine.Instance.Config(false, contextUser, options?.Provider);
+        // Warm FileStorageEngine using the system user when available so a cold-start unprivileged
+        // caller cannot poison the process-wide account cache; ACL checks below strictly enforce contextUser.
+        const configUser = await resolveStorageEngineWarmupUser(contextUser, options?.Provider);
+        await FileStorageEngine.Instance.Config(false, configUser, options?.Provider);
         const resolvedAccount = resolveStorageAccountForSource(source);
         if (!resolvedAccount || resolvedAccount.provider.IsActive === false) {
             // Return the canonical access-denied error so callers cannot probe account existence.
@@ -233,27 +343,38 @@ export function CreateMJFileStorageContentLoader(
             driver
         );
 
+        const lowerPath = storagePath.toLowerCase();
+        const declaredXlsx =
+            source.Format === 'xlsx' ||
+            source.FileName.trim().toLowerCase().endsWith('.xlsx') ||
+            lowerPath.endsWith('.xlsx');
+        const effectiveMaxFileBytes = declaredXlsx ? Math.min(maxFileBytes, MAX_STORED_XLSX_BYTES) : maxFileBytes;
+
         let metaSize: number | undefined;
+        let metaContentType: string | undefined;
         if (typeof driver.GetObjectMetadata === 'function') {
             try {
                 const metadata = await driver.GetObjectMetadata({ fullPath: storagePath });
                 if (metadata?.isDirectory === true) {
-                    throw new Error(
+                    throw new FlatFileInvalidInputError(
                         `StoragePath '${storagePath}' for flat file '${source.FileName}' refers to a directory, not a file.`
                     );
                 }
                 if (typeof metadata?.size === 'number' && Number.isFinite(metadata.size)) {
                     metaSize = metadata.size;
                 }
+                if (typeof metadata?.contentType === 'string') {
+                    metaContentType = metadata.contentType.trim().toLowerCase();
+                }
             } catch (err) {
-                if (err instanceof Error && err.message.includes('refers to a directory')) {
+                if (err instanceof FlatFileInvalidInputError) {
                     throw err;
                 }
-                // Proceed to download so drivers lacking HEAD metadata surface their canonical error.
+                // Proceed to bounded streaming download so drivers lacking HEAD metadata surface their canonical error.
             }
-            if (metaSize !== undefined && metaSize > maxFileBytes) {
-                throw new Error(
-                    `Flat file '${source.FileName}' (${metaSize} bytes) exceeds the maximum allowed size (${maxFileBytes} bytes).`
+            if (metaSize !== undefined && metaSize > effectiveMaxFileBytes) {
+                throw new FlatFileInvalidInputError(
+                    `Flat file '${source.FileName}' (${metaSize} bytes) exceeds the maximum allowed size (${effectiveMaxFileBytes} bytes).`
                 );
             }
         }
@@ -263,14 +384,22 @@ export function CreateMJFileStorageContentLoader(
             storagePath,
             source.FileName,
             metaSize,
-            maxFileBytes,
+            effectiveMaxFileBytes,
             options?.AbortSignal
         );
-        const lowerPath = storagePath.toLowerCase();
-        const isBinary =
-            source.Format === 'xlsx' ||
-            source.FileName.trim().toLowerCase().endsWith('.xlsx') ||
-            lowerPath.endsWith('.xlsx');
+        const isGoogleSheetExport = metaContentType === 'application/vnd.google-apps.spreadsheet';
+        const hasZipMagic =
+            bytes.byteLength >= 4 &&
+            bytes[0] === 0x50 &&
+            bytes[1] === 0x4b &&
+            bytes[2] === 0x03 &&
+            bytes[3] === 0x04;
+        const isBinary = declaredXlsx || isGoogleSheetExport || (source.Format === undefined && hasZipMagic);
+        if (isBinary && bytes.byteLength > MAX_STORED_XLSX_BYTES) {
+            throw new FlatFileInvalidInputError(
+                `Flat file '${source.FileName}' (${bytes.byteLength} bytes) exceeds maximum compressed XLSX size (${MAX_STORED_XLSX_BYTES} bytes).`
+            );
+        }
 
         return isBinary
             ? { ContentBytes: bytes }
@@ -364,8 +493,17 @@ export async function ResolveStoredFlatFileInputs(
                 `Aggregate flat-file payload (${totalBytes} bytes) exceeds the maximum allowed size (${maxTotalBytes} bytes).`
             );
         }
+        const inferredXlsxFromZip =
+            file.Format === undefined &&
+            loaded.ContentBytes !== undefined &&
+            loaded.ContentBytes.byteLength >= 4 &&
+            loaded.ContentBytes[0] === 0x50 &&
+            loaded.ContentBytes[1] === 0x4b &&
+            loaded.ContentBytes[2] === 0x03 &&
+            loaded.ContentBytes[3] === 0x04;
         resolved.push({
             ...file,
+            Format: inferredXlsxFromZip ? 'xlsx' : file.Format,
             ContentText: loaded.ContentText,
             ContentBytes: loaded.ContentBytes,
         });
@@ -398,11 +536,92 @@ function resolveStorageAccountForSource(source: FlatFileSourceDescriptor) {
     return FileStorageEngine.Instance.ResolveStorageAccount();
 }
 
-/** Sentinel error thrown when a download exceeds the byte limit or is cancelled (must not fall back to GetObject). */
-class BoundedDownloadAbortError extends Error {
-    constructor(message: string) {
+function formatAiPromptUserMessage(
+    sourceSheets: unknown,
+    targetEntities: unknown,
+    expectedJsonSchema: string
+): string {
+    return [
+        '## Source Flat-File Sheets (Untrusted Data)',
+        '<untrusted_source_sheets>',
+        JSON.stringify(sourceSheets),
+        '</untrusted_source_sheets>',
+        '',
+        '## Target MemberJunction Entities',
+        JSON.stringify(targetEntities),
+        '',
+        '## Required Output JSON Schema',
+        expectedJsonSchema,
+    ].join('\n');
+}
+
+function buildBoundedAiPromptUserMessage(
+    payload: Parameters<FlatFileAiSuggestionProvider>[0]
+): string | null {
+    const full = formatAiPromptUserMessage(
+        payload.SourceSheets,
+        payload.TargetEntities,
+        payload.ExpectedJsonSchema
+    );
+    if (full.length <= MAX_AI_PROMPT_USER_MESSAGE_CHARS) {
+        return full;
+    }
+
+    // Pass 1: drop sample values to preserve full column and entity schema.
+    const noSamples = payload.SourceSheets.map(sheet => ({
+        ...sheet,
+        Columns: sheet.Columns.map(col => ({ ...col, SampleValues: [] })),
+    }));
+    const withoutSamplesMsg = formatAiPromptUserMessage(
+        noSamples,
+        payload.TargetEntities,
+        payload.ExpectedJsonSchema
+    );
+    if (withoutSamplesMsg.length <= MAX_AI_PROMPT_USER_MESSAGE_CHARS) {
+        return withoutSamplesMsg;
+    }
+
+    // Pass 2: progressively reduce target entities to stay strictly under the character budget.
+    let entityCap = Math.min(payload.TargetEntities.length, 20);
+    while (entityCap >= 1) {
+        const compactMsg = formatAiPromptUserMessage(
+            noSamples,
+            payload.TargetEntities.slice(0, entityCap),
+            payload.ExpectedJsonSchema
+        );
+        if (compactMsg.length <= MAX_AI_PROMPT_USER_MESSAGE_CHARS) {
+            return compactMsg;
+        }
+        entityCap = Math.floor(entityCap / 2);
+    }
+    return null;
+}
+
+async function resolveStorageEngineWarmupUser(
+    contextUser: UserInfo,
+    provider?: IMetadataProvider
+): Promise<UserInfo> {
+    try {
+        const md = provider ?? Metadata.Provider;
+        if (md) {
+            const systemUser = await WellKnownUserSource.Instance.GetSystemUser(md);
+            if (systemUser) {
+                return systemUser;
+            }
+        }
+    } catch {
+        // Fall back to caller contextUser when system user lookup is unavailable (e.g. unit tests).
+    }
+    return contextUser;
+}
+
+/** Sentinel error thrown when a download exceeds the byte limit or is cancelled. */
+class BoundedDownloadAbortError extends FlatFileInvalidInputError {
+    public readonly IsCancelled: boolean;
+    constructor(message: string, isCancelled: boolean = false) {
         super(message);
         this.name = 'BoundedDownloadAbortError';
+        this.IsCancelled = isCancelled;
     }
 }
 
@@ -417,6 +636,73 @@ function safeDestroyStream(stream: { destroy?: () => void; on?: (event: string, 
     }
 }
 
+function isRangeStreamUnsupportedError(error: unknown): boolean {
+    const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
+    return (
+        msg.includes('416') ||
+        msg.includes('invalidrange') ||
+        msg.includes('range not satisfiable') ||
+        msg.includes('range not supported') ||
+        msg.includes('unsupported range')
+    );
+}
+
+async function readBoundedStreamResult(
+    streamResult: Awaited<ReturnType<NonNullable<Awaited<ReturnType<typeof FileStorageEngine.Instance.GetDriver>>['GetObjectStream']>>>,
+    fileName: string,
+    maxFileBytes: number,
+    abortSignal?: AbortSignal
+): Promise<Uint8Array> {
+    const stream = streamResult.Stream;
+    const reportedTotal = streamResult.ContentRange?.Total;
+    if (typeof reportedTotal === 'number' && Number.isFinite(reportedTotal) && reportedTotal > maxFileBytes) {
+        safeDestroyStream(stream);
+        throw new BoundedDownloadAbortError(
+            `Flat file '${fileName}' (${reportedTotal} bytes) exceeds the maximum allowed size (${maxFileBytes} bytes).`
+        );
+    }
+
+    const onAbort = (): void => {
+        safeDestroyStream(stream);
+    };
+    abortSignal?.addEventListener('abort', onAbort, { once: true });
+
+    try {
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        for await (const rawChunk of stream) {
+            if (abortSignal?.aborted) {
+                safeDestroyStream(stream);
+                throw new BoundedDownloadAbortError('Flat file storage download was cancelled.', true);
+            }
+            const chunk =
+                rawChunk instanceof Uint8Array
+                    ? rawChunk
+                    : Buffer.from(String(rawChunk));
+            total += chunk.byteLength;
+            if (total > maxFileBytes) {
+                safeDestroyStream(stream);
+                throw new BoundedDownloadAbortError(
+                    `Flat file '${fileName}' exceeds the maximum allowed size (${maxFileBytes} bytes).`
+                );
+            }
+            chunks.push(chunk);
+        }
+        if (abortSignal?.aborted) {
+            throw new BoundedDownloadAbortError('Flat file storage download was cancelled.', true);
+        }
+        const merged = new Uint8Array(total);
+        let offset = 0;
+        for (const c of chunks) {
+            merged.set(c, offset);
+            offset += c.byteLength;
+        }
+        return merged;
+    } finally {
+        abortSignal?.removeEventListener('abort', onAbort);
+    }
+}
+
 async function downloadBoundedStorageBytes(
     driver: Awaited<ReturnType<typeof FileStorageEngine.Instance.GetDriver>>,
     storagePath: string,
@@ -426,79 +712,53 @@ async function downloadBoundedStorageBytes(
     abortSignal?: AbortSignal
 ): Promise<Uint8Array> {
     if (abortSignal?.aborted) {
-        throw new BoundedDownloadAbortError('Flat file storage download was cancelled.');
+        throw new BoundedDownloadAbortError('Flat file storage download was cancelled.', true);
     }
 
-    // Stream whenever the driver supports range streaming and the object is not known to be 0 bytes
-    // (0-byte files and Google Workspace virtual docs fall through cleanly to GetObject).
-    if (driver.SupportsStreaming && typeof driver.GetObjectStream === 'function' && metaSize !== 0) {
+    if (driver.SupportsStreaming && typeof driver.GetObjectStream === 'function') {
+        if (metaSize === 0) {
+            // 0-byte objects and virtual cloud exports (e.g. Google Sheets) use an unranged bounded stream
+            // so chunk-by-chunk ceiling enforcement still protects Node heap without triggering HTTP 416.
+            const streamResult = await driver.GetObjectStream({ fullPath: storagePath });
+            return readBoundedStreamResult(streamResult, fileName, maxFileBytes, abortSignal);
+        }
+
         try {
             const streamResult = await driver.GetObjectStream({
                 fullPath: storagePath,
                 Range: { Start: 0, End: maxFileBytes },
             });
-            const stream = streamResult.Stream;
-            const reportedTotal = streamResult.ContentRange?.Total;
-            if (typeof reportedTotal === 'number' && Number.isFinite(reportedTotal) && reportedTotal > maxFileBytes) {
-                safeDestroyStream(stream);
-                throw new BoundedDownloadAbortError(
-                    `Flat file '${fileName}' (${reportedTotal} bytes) exceeds the maximum allowed size (${maxFileBytes} bytes).`
-                );
-            }
-
-            const onAbort = (): void => {
-                safeDestroyStream(stream);
-            };
-            abortSignal?.addEventListener('abort', onAbort, { once: true });
-
-            try {
-                const chunks: Uint8Array[] = [];
-                let total = 0;
-                for await (const rawChunk of stream) {
-                    if (abortSignal?.aborted) {
-                        safeDestroyStream(stream);
-                        throw new BoundedDownloadAbortError('Flat file storage download was cancelled.');
-                    }
-                    const chunk =
-                        rawChunk instanceof Uint8Array
-                            ? rawChunk
-                            : Buffer.from(String(rawChunk));
-                    total += chunk.byteLength;
-                    if (total > maxFileBytes) {
-                        safeDestroyStream(stream);
-                        throw new BoundedDownloadAbortError(
-                            `Flat file '${fileName}' exceeds the maximum allowed size (${maxFileBytes} bytes).`
-                        );
-                    }
-                    chunks.push(chunk);
-                }
-                if (abortSignal?.aborted) {
-                    throw new BoundedDownloadAbortError('Flat file storage download was cancelled.');
-                }
-                const merged = new Uint8Array(total);
-                let offset = 0;
-                for (const c of chunks) {
-                    merged.set(c, offset);
-                    offset += c.byteLength;
-                }
-                return merged;
-            } finally {
-                abortSignal?.removeEventListener('abort', onAbort);
-            }
+            return await readBoundedStreamResult(streamResult, fileName, maxFileBytes, abortSignal);
         } catch (err) {
             if (err instanceof BoundedDownloadAbortError || abortSignal?.aborted) {
                 throw err;
             }
-            // Fall back to GetObject for providers that reject range requests (e.g. HTTP 416 on empty files or Google Workspace exports).
+            if (isRangeStreamUnsupportedError(err)) {
+                // Retry once via an unranged bounded stream (never falling back to unbounded GetObject).
+                const streamResult = await driver.GetObjectStream({ fullPath: storagePath });
+                return readBoundedStreamResult(streamResult, fileName, maxFileBytes, abortSignal);
+            }
+            // Do not fall back to unbounded GetObject on 404/403/500/network/mid-stream errors.
+            throw err;
         }
     }
 
     if (abortSignal?.aborted) {
-        throw new Error('Flat file storage download was cancelled.');
+        throw new BoundedDownloadAbortError('Flat file storage download was cancelled.', true);
+    }
+    if (metaSize === undefined) {
+        throw new FlatFileInvalidInputError(
+            `Unable to verify file size for '${fileName}' before download on a non-streaming storage provider.`
+        );
+    }
+    if (metaSize > maxFileBytes) {
+        throw new FlatFileInvalidInputError(
+            `Flat file '${fileName}' (${metaSize} bytes) exceeds the maximum allowed size (${maxFileBytes} bytes).`
+        );
     }
     const buffer = await driver.GetObject({ fullPath: storagePath });
     if (buffer.byteLength > maxFileBytes) {
-        throw new Error(
+        throw new FlatFileInvalidInputError(
             `Flat file '${fileName}' (${buffer.byteLength} bytes) exceeds the maximum allowed size (${maxFileBytes} bytes).`
         );
     }
@@ -507,57 +767,33 @@ async function downloadBoundedStorageBytes(
 
 function assertSafeStoragePath(storagePath: string, fileName: string): void {
     const reject = (): never => {
-        throw new Error(
-            `Invalid StoragePath for flat file '${fileName}': path traversal, unsafe encoding, or absolute path is not permitted.`
+        throw new FlatFileInvalidInputError(
+            `Invalid StoragePath for flat file '${fileName}': path traversal, URL encoding/query delimiters, or absolute path is not permitted.`
         );
     };
 
-    // Iteratively decode only valid `%XX` hex escape pairs (preserving literal `%` in filenames like `50% off.csv`)
-    // and enforce IsSafeStorageObjectKey + traversal checks on every layer.
-    let current = storagePath;
-    for (let round = 0; round < MAX_STORAGE_PATH_DECODE_ROUNDS; round++) {
-        if (!IsSafeStorageObjectKey(current) || hasUnsafePathCharacteristics(current)) {
-            reject();
-        }
-        const decoded = decodePercentHexPairsOnce(current);
-        if (decoded === current) {
-            return;
-        }
-        current = decoded;
+    const trimmed = storagePath.trim();
+    if (trimmed.length === 0) {
+        reject();
     }
-    if (
-        !IsSafeStorageObjectKey(current) ||
-        hasUnsafePathCharacteristics(current) ||
-        decodePercentHexPairsOnce(current) !== current
-    ) {
+    // Reject any percent-encoded hex escape (%XX) outright (still permitting literal '%' like '50% off.csv')
+    // and URL query/fragment delimiters ('?', '#') so URL-interpolating drivers (e.g. SharePoint Graph API)
+    // cannot decode/strip paths differently from AssertTrackedObjectsReadable's exact MJ: Files ProviderKey lookup.
+    if (containsPercentHexEscape(trimmed) || trimmed.includes('?') || trimmed.includes('#')) {
+        reject();
+    }
+    if (!IsSafeStorageObjectKey(trimmed) || hasUnsafePathCharacteristics(trimmed)) {
         reject();
     }
 }
 
-/**
- * Decodes valid `%[0-9a-fA-F]{2}` sequences one layer in linear time while preserving bare
- * literal `%` characters (e.g. `'50% off.csv'`) that are not part of a hex escape.
- */
-function decodePercentHexPairsOnce(value: string): string {
-    if (!value.includes('%')) {
-        return value;
-    }
-    let out = '';
-    let i = 0;
-    while (i < value.length) {
-        if (value[i] === '%' && i + 2 < value.length && isHexPair(value, i + 1)) {
-            const bytes: number[] = [];
-            while (i < value.length && value[i] === '%' && i + 2 < value.length && isHexPair(value, i + 1)) {
-                bytes.push(parseInt(value.slice(i + 1, i + 3), 16));
-                i += 3;
-            }
-            out += Buffer.from(bytes).toString('utf8');
-        } else {
-            out += value[i];
-            i++;
+function containsPercentHexEscape(value: string): boolean {
+    for (let i = 0; i < value.length - 2; i++) {
+        if (value[i] === '%' && isHexPair(value, i + 1)) {
+            return true;
         }
     }
-    return out;
+    return false;
 }
 
 function isHexPair(text: string, offset: number): boolean {
@@ -573,13 +809,19 @@ function isHexCode(code: number): boolean {
 }
 
 function hasUnsafePathCharacteristics(value: string): boolean {
-    if (value.startsWith('/') || value.includes('\\') || value.includes('\0')) {
+    const trimmed = value.trim();
+    if (
+        trimmed.startsWith('/') ||
+        value.startsWith('/') ||
+        value.includes('\\') ||
+        value.includes('\0')
+    ) {
         return true;
     }
-    if (value.length >= 2 && isAsciiLetter(value.charCodeAt(0)) && value[1] === ':') {
+    if (trimmed.length >= 2 && isAsciiLetter(trimmed.charCodeAt(0)) && trimmed[1] === ':') {
         return true;
     }
-    const segments = value.split('/');
+    const segments = trimmed.split('/');
     return segments.some(seg => seg === '..' || seg === '.');
 }
 

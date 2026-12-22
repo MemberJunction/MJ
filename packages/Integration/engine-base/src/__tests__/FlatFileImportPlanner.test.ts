@@ -1573,4 +1573,317 @@ describe('Layout Fingerprints, Heuristics & AI Suggestion Validation', () => {
         ]);
         expect(outerFailOutcome.Success).toBe(false);
     });
+
+    it('covers Pass 6 fixes: live MJCore PK ReadOnly & IS-A hierarchy, ValueListType enforcement, PII/secret redaction leaks, U+FE0F variation selector, XLSX errors/uncached formulas/serial 0, unterminated CSV quotes, numeric Precision/Scale & whitespace parity, nullable FK cycles, synthetic saved mappings, AI fence extraction, and prompt candidate capping', () => {
+        // 1. Live MJCore EntityInfo with ReadOnly=true on ALL PKs keeps composite-PK join tables & natural PKs writable while keeping IS-A auto-gen shared PK non-writable
+        const liveJoinEntity = {
+            ID: '11111111-1111-4111-8111-111111111111',
+            Name: 'OrderProducts',
+            DisplayName: 'Order Products',
+            IsChildType: false,
+            Fields: [
+                {
+                    Name: 'OrderID',
+                    Type: 'uniqueidentifier',
+                    AllowsNull: false,
+                    HasDefaultValue: false,
+                    IsPrimaryKey: true,
+                    AutoIncrement: false,
+                    ReadOnly: true, // Live MJCore always returns ReadOnly=true on PKs!
+                    AllowUpdateAPI: false,
+                    IsVirtual: false,
+                    MaxLength: 0,
+                    RelatedEntityID: ORDER_ENTITY_ID_UPPER,
+                    RelatedEntity: 'Orders',
+                    RelatedEntityFieldName: 'ID',
+                    Status: 'Active',
+                },
+                {
+                    Name: 'Code',
+                    Type: 'nvarchar',
+                    AllowsNull: false,
+                    HasDefaultValue: false,
+                    IsPrimaryKey: true,
+                    AutoIncrement: false,
+                    ReadOnly: true,
+                    AllowUpdateAPI: false,
+                    IsVirtual: false,
+                    MaxLength: 20,
+                    Status: 'Active',
+                },
+                {
+                    Name: 'Status',
+                    Type: 'nvarchar',
+                    AllowsNull: false,
+                    HasDefaultValue: false,
+                    IsPrimaryKey: false,
+                    ReadOnly: false,
+                    IsVirtual: false,
+                    MaxLength: 20,
+                    ValueListType: 'List',
+                    EntityFieldValues: [{ Value: 'Active' }, { Value: 'Archived' }],
+                    Status: 'Active',
+                },
+                {
+                    Name: 'Price',
+                    Type: 'decimal',
+                    AllowsNull: true,
+                    HasDefaultValue: false,
+                    IsPrimaryKey: false,
+                    ReadOnly: false,
+                    IsVirtual: false,
+                    Precision: 5,
+                    Scale: 2,
+                    Status: 'Active',
+                },
+                {
+                    Name: 'ShortCode',
+                    Type: 'nvarchar',
+                    AllowsNull: true,
+                    HasDefaultValue: false,
+                    IsPrimaryKey: false,
+                    ReadOnly: false,
+                    IsVirtual: false,
+                    MaxLength: 2,
+                    Status: 'Active',
+                },
+                {
+                    Name: 'ReadOnlyFkID',
+                    Type: 'uniqueidentifier',
+                    AllowsNull: true,
+                    HasDefaultValue: false,
+                    IsPrimaryKey: false,
+                    ReadOnly: true,
+                    IsVirtual: false,
+                    RelatedEntity: 'Orders',
+                    Status: 'Active',
+                },
+            ],
+        } as unknown as EntityInfo;
+
+        const joinDesc = BuildEntityDescriptorFromEntityInfo(liveJoinEntity);
+        expect(joinDesc.Fields.find(f => f.Name === 'OrderID')?.IsReadOnly).toBe(false);
+        expect(joinDesc.Fields.find(f => f.Name === 'Code')?.IsReadOnly).toBe(false);
+        expect(joinDesc.Fields.find(f => f.Name === 'Status')?.ValueListType).toBe('List');
+        expect(joinDesc.Fields.find(f => f.Name === 'Status')?.AllowedValues).toEqual(['Active', 'Archived']);
+
+        // 3-level IS-A chain: nearer parent Disabled field is NOT overwritten by grandparent writable field; shared UUID PK stays non-writable
+        const parentEntityId = '22222222-2222-4222-8222-222222222222';
+        const isaChild = {
+            ID: '33333333-3333-4333-8333-333333333333',
+            Name: 'Webinars',
+            DisplayName: 'Webinars',
+            IsChildType: true,
+            ParentID: parentEntityId,
+            ParentChain: [
+                {
+                    ID: parentEntityId,
+                    Name: 'Meetings',
+                    Fields: [{ Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, HasDefaultValue: true, AutoIncrement: false }],
+                },
+            ],
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefaultValue: false, IsPrimaryKey: true, ReadOnly: true, IsVirtual: false, RelatedEntityID: parentEntityId, RelatedEntity: 'Meetings', RelatedEntityFieldName: 'ID', Status: 'Active' },
+                { Name: 'SharedNote', Type: 'nvarchar', AllowsNull: true, HasDefaultValue: false, IsPrimaryKey: false, ReadOnly: true, IsVirtual: true, Status: 'Active' },
+            ],
+            AllParentFields: [
+                // Closer parent (Meetings) disabled SharedNote
+                { Name: 'SharedNote', Type: 'nvarchar', AllowsNull: true, HasDefaultValue: false, IsPrimaryKey: false, ReadOnly: false, IsVirtual: false, Status: ' disabled ' },
+                // Grandparent (Products) had SharedNote active/writable — must NOT overwrite Meetings
+                { Name: 'SharedNote', Type: 'nvarchar', AllowsNull: true, HasDefaultValue: false, IsPrimaryKey: false, ReadOnly: false, IsVirtual: false, Status: 'Active' },
+            ],
+        } as unknown as EntityInfo;
+        const isaDesc = BuildEntityDescriptorFromEntityInfo(isaChild);
+        expect(isaDesc.Fields.find(f => f.Name === 'ID')?.IsReadOnly).toBe(true);
+        expect(isaDesc.Fields.find(f => f.Name === 'SharedNote')?.IsReadOnly).toBe(true);
+
+        // Pre-flight enforces ValueListType='List', decimal(5,2) bounds, whitespace MaxLength parity, ReferenceMappings writability, and allows live natural/FK PKs
+        const liveSheet = ParseDelimitedText(
+            'OrderCode,Code,Status,Price,ShortCode\nORD-1,C1,BogusStatus,1234.56,"     "\nORD-2,C2,Active,123.45,OK\n',
+            { FileName: 'join.csv', SheetName: 'join' }
+        );
+        const livePlan = SplitAndLinkRows(
+            [liveSheet],
+            {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-live',
+                Name: 'Live Join',
+                RejectOnValidationError: true,
+                EntitySlices: [
+                    {
+                        SliceID: 's-join',
+                        SourceFileName: 'join.csv',
+                        SourceSheetName: 'join',
+                        TargetEntityName: 'OrderProducts',
+                        ExternalKeyColumns: ['OrderCode', 'Code'],
+                        FieldMappings: [
+                            { SourceColumn: 'Code', DestinationField: 'Code' },
+                            { SourceColumn: 'Status', DestinationField: 'Status' },
+                            { SourceColumn: 'Price', DestinationField: 'Price' },
+                            { SourceColumn: 'ShortCode', DestinationField: 'ShortCode' },
+                        ],
+                        ReferenceMappings: [
+                            { DestinationField: 'OrderID', ParentEntityName: 'Orders', SourceParentKeyColumn: 'OrderCode', IsRequired: true },
+                            { DestinationField: 'ReadOnlyFkID', ParentEntityName: 'Orders', SourceParentKeyColumn: 'OrderCode', IsRequired: false },
+                        ],
+                    },
+                ],
+            },
+            [joinDesc],
+            new Map([['orders', new Set(['ORD-1', 'ORD-2'])]])
+        );
+        expect(livePlan.DryRun.Issues.some(i => i.Code === 'READ_ONLY_DESTINATION_FIELD' && i.FieldName === 'OrderID')).toBe(false);
+        expect(livePlan.DryRun.Issues.some(i => i.Code === 'READ_ONLY_DESTINATION_FIELD' && i.FieldName === 'Code')).toBe(false);
+        expect(livePlan.DryRun.Issues.some(i => i.Code === 'READ_ONLY_DESTINATION_FIELD' && i.FieldName === 'ReadOnlyFkID')).toBe(true);
+        expect(livePlan.DryRun.Issues.some(i => i.Code === 'INVALID_VALUE_LIST_VALUE' && i.FieldName === 'Status' && i.RowNumber === 2)).toBe(true);
+        expect(livePlan.DryRun.Issues.some(i => i.Code === 'INVALID_FIELD_TYPE' && i.FieldName === 'Price' && i.RowNumber === 2)).toBe(true);
+        expect(livePlan.DryRun.Issues.some(i => i.Code === 'MAX_LENGTH_EXCEEDED' && i.FieldName === 'ShortCode' && i.RowNumber === 2)).toBe(true);
+        expect(livePlan.DryRun.Issues.some(i => i.RowNumber === 3)).toBe(false);
+
+        // 2. Emoji variation selector U+FE0F is never leaked by NormalizeColumnName
+        expect(NormalizeColumnName('⚠️ Warning')).toBe('warning');
+        expect(NormalizeColumnName('❤️Name')).toBe('name');
+        expect(NormalizeColumnName('A❤️B')).toBe('a_b');
+        expect(NormalizeColumnName('❤️')).toBe('');
+
+        // 3. PII & secret redaction covers parenthesized cards, adjacent/prefixed numbers, sentence-ending emails, URL secrets, and PEM blocks
+        const piiLeakSheet = ParseDelimitedText(
+            'Note,Secret,Pem\n' +
+            '"Card (4532-1234-5678-9012)","2026 4532 1234 5678 9012","Key: -----BEGIN RSA----- MIIEvA123"\n' +
+            '"Contact alice@example.com.","1. 4532 1234 5678 9012","ok"\n' +
+            '"Call (555) 123-4567 (555) 987-6543","https://sk_live_secret123456","ok"\n',
+            { FileName: 'leaks.csv', SheetName: 'leaks' }
+        );
+        const leakPayload = BuildAiColumnMappingPromptPayload([piiLeakSheet], createCommerceEntities());
+        const noteSamples = leakPayload.SourceSheets[0].Columns[0].SampleValues;
+        const secretSamples = leakPayload.SourceSheets[0].Columns[1].SampleValues;
+        const pemSamples = leakPayload.SourceSheets[0].Columns[2].SampleValues;
+        expect(noteSamples[0]).not.toContain('4532-1234-5678-9012');
+        expect(noteSamples[0]).toContain('[number]');
+        expect(noteSamples[1]).not.toContain('alice@example.com');
+        expect(noteSamples[1]).toContain('a***@example.com.');
+        expect(noteSamples[2]).not.toContain('123-4567');
+        expect(noteSamples[2]).not.toContain('987-6543');
+        expect(secretSamples[0]).not.toContain('4532 1234 5678 9012');
+        expect(secretSamples[1]).not.toContain('4532 1234 5678 9012');
+        expect(secretSamples[2]).not.toContain('sk_live_secret123456');
+        expect(pemSamples[0]).not.toContain('MIIEvA123');
+        expect(pemSamples[0]).toContain('[redacted]');
+
+        // 4. Unterminated CSV quotes throw loudly
+        expect(() => ParseDelimitedText('Name,Note\nAlice,"Unclosed\nBob,Row2\n')).toThrow(/unterminated quoted field/i);
+
+        // 5. XLSX Excel error cells (#N/A), uncached formulas, and serial 0 date cells handled cleanly with ParseWarnings
+        const diagWb = buildWorkbookFromRows([
+            { Name: 'Diag', Rows: [['Code', 'Lookup', 'Calc', 'ZeroDate'], ['R1', '#N/A', null, 0]] },
+        ]);
+        diagWb.Worksheets[0].Cells['C2'] = { RowID: 'r2', ColumnID: 'c3', Address: 'C2', RawValue: null, Formula: '=10*2', ComputedValue: null };
+        diagWb.Worksheets[0].Cells['D2'].Style = { FormatType: 'date' };
+        const diagParsed = ParseXlsxBytes(SpreadsheetEngine.Instance.ExportToXlsxBytes(diagWb, true, { SkipEvaluate: true }), 'diag.xlsx');
+        expect(diagParsed[0].Rows[0]['Lookup']).toBeNull();
+        expect(diagParsed[0].Rows[0]['Calc']).toBeNull();
+        expect(diagParsed[0].Rows[0]['ZeroDate']).toBeNull();
+        expect(diagParsed[0].ParseWarnings?.some(w => w.includes('Excel error cell'))).toBe(true);
+        expect(diagParsed[0].ParseWarnings?.some(w => w.includes('formula cell'))).toBe(true);
+
+        // 6. Unmapped nullable FK does not cause false ENTITY_DEPENDENCY_CYCLE; duplicate empty SliceID is flagged
+        const mutualEntities: FlatFileEntityDescriptor[] = [
+            {
+                ID: 'a0000000-0000-4000-8000-000000000001',
+                Name: 'Accounts',
+                Fields: [
+                    { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true },
+                    { Name: 'Name', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+                    { Name: 'PrimaryContactID', Type: 'uniqueidentifier', AllowsNull: true, HasDefault: false, IsPrimaryKey: false, RelatedEntityName: 'Contacts' },
+                ],
+            },
+            {
+                ID: 'a0000000-0000-4000-8000-000000000002',
+                Name: 'Contacts',
+                Fields: [
+                    { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true },
+                    { Name: 'FullName', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+                    { Name: 'AccountID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: false, IsPrimaryKey: false, RelatedEntityName: 'Accounts' },
+                ],
+            },
+        ];
+        const accSheet = ParseDelimitedText('AcctCode,Name\nA1,Acme\n', { FileName: 'a.csv', SheetName: 'a' });
+        const conSheet = ParseDelimitedText('ConCode,FullName,AcctCode\nC1,Jane,A1\n', { FileName: 'c.csv', SheetName: 'c' });
+        const mutualPlan = SplitAndLinkRows(
+            [accSheet, conSheet],
+            {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-mut',
+                Name: 'Mutual',
+                RejectOnValidationError: true,
+                EntitySlices: [
+                    { SliceID: 's-a', SourceFileName: 'a.csv', SourceSheetName: 'a', TargetEntityName: 'Accounts', ExternalKeyColumns: ['AcctCode'], FieldMappings: [{ SourceColumn: 'Name', DestinationField: 'Name' }] },
+                    { SliceID: 's-c', SourceFileName: 'c.csv', SourceSheetName: 'c', TargetEntityName: 'Contacts', ExternalKeyColumns: ['ConCode'], FieldMappings: [{ SourceColumn: 'FullName', DestinationField: 'FullName' }], ReferenceMappings: [{ DestinationField: 'AccountID', ParentEntityName: 'Accounts', SourceParentKeyColumn: 'AcctCode', IsRequired: true }] },
+                ],
+            },
+            mutualEntities
+        );
+        expect(mutualPlan.LoadOrder.HasCycles).toBe(false);
+        expect(mutualPlan.LoadOrder.OrderedEntityNames).toEqual(['Accounts', 'Contacts']);
+        expect(mutualPlan.DryRun.IsValid).toBe(true);
+
+        const dupEmptySlicePlan = SplitAndLinkRows(
+            [accSheet],
+            {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-dup',
+                Name: 'Dup Empty Slice',
+                RejectOnValidationError: true,
+                EntitySlices: [
+                    { SliceID: '', SourceFileName: 'a.csv', SourceSheetName: 'a', TargetEntityName: 'Accounts', ExternalKeyColumns: ['AcctCode'], FieldMappings: [{ SourceColumn: 'Name', DestinationField: 'Name' }] },
+                    { SliceID: '  ', SourceFileName: 'a.csv', SourceSheetName: 'a', TargetEntityName: 'Accounts', ExternalKeyColumns: ['AcctCode'], FieldMappings: [{ SourceColumn: 'Name', DestinationField: 'Name' }] },
+                ],
+            },
+            mutualEntities
+        );
+        expect(dupEmptySlicePlan.DryRun.Issues.some(i => i.Code === 'DUPLICATE_SLICE_ID')).toBe(true);
+
+        // 7. ParseFlatFileSavedLayout preserves synthetic DefaultValue / TransformPipelineJson mappings with empty SourceColumn
+        const syntheticLayout = ParseFlatFileSavedLayout({
+            LayoutID: 'lay-syn',
+            Name: 'Synthetic Layout',
+            FingerprintHash: 'h-syn',
+            MappingSpec: {
+                Version: '1.0',
+                Name: 'Synthetic Layout',
+                EntitySlices: [{
+                    SliceID: 's1',
+                    SourceFileName: 'a.csv',
+                    SourceSheetName: 'a',
+                    TargetEntityName: 'Accounts',
+                    ExternalKeyColumns: ['AcctCode'],
+                    FieldMappings: [
+                        { SourceColumn: 'Name', DestinationField: 'Name' },
+                        { SourceColumn: '', DestinationField: 'SourceSystem', DefaultValue: 'CSV' },
+                        { SourceColumn: '', DestinationField: 'Combined', TransformPipelineJson: '[{"Type":"combine","Config":{"SourceFields":["AcctCode","Name"]}}]' },
+                    ],
+                }],
+            },
+        });
+        expect(syntheticLayout?.MappingSpec.EntitySlices[0].FieldMappings.map(m => m.DestinationField)).toEqual([
+            'Name',
+            'SourceSystem',
+            'Combined',
+        ]);
+
+        // 8. ParseAiColumnMappingSuggestions handles inline backticks around fences and unfenced prose+JSON, and BuildAiColumnMappingPromptPayload caps huge entity catalogs
+        const inlineTicksResp = 'Using ```csv``` input:\n```json\n{"Suggestions":[{"SourceFileName":"a.csv","SourceSheetName":"a","SourceColumn":"Name","SuggestedEntityName":"Accounts","SuggestedFieldName":"Name","Confidence":0.95}]}\n```\nReturned as ```json```.';
+        expect(ParseAiColumnMappingSuggestions(inlineTicksResp, [accSheet], mutualEntities)).toHaveLength(1);
+        const proseJsonResp = 'Here are the mappings:\n{"Suggestions":[{"SourceFileName":"a.csv","SourceSheetName":"a","SourceColumn":"Name","SuggestedEntityName":"Accounts","SuggestedFieldName":"Name","Confidence":0.9}]}';
+        expect(ParseAiColumnMappingSuggestions(proseJsonResp, [accSheet], mutualEntities)).toHaveLength(1);
+
+        const manyEntities: FlatFileEntityDescriptor[] = Array.from({ length: 120 }, (_, i) => ({
+            ID: `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+            Name: i === 99 ? 'Accounts' : `Entity_${i}`,
+            Fields: [{ Name: i === 99 ? 'Name' : `Field_${i}`, Type: 'nvarchar', AllowsNull: true, HasDefault: false, IsPrimaryKey: false }],
+        }));
+        const cappedPrompt = BuildAiColumnMappingPromptPayload([accSheet], manyEntities);
+        expect(cappedPrompt.TargetEntities.length).toBe(40);
+        expect(cappedPrompt.TargetEntities.some(e => e.Name === 'Accounts')).toBe(true);
+    });
 });

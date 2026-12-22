@@ -14,6 +14,9 @@ const MAX_INLINE_FILE_PAYLOAD_CHARS = 50 * 1024 * 1024;
 /** Maximum number of files accepted in a single FilesJSON request. */
 const MAX_FILES_PER_REQUEST = 50;
 
+/** Maximum compressed byte size allowed for a single `.xlsx` workbook (matches SpreadsheetEngine's 15 MiB ZIP limit). */
+const MAX_XLSX_COMPRESSED_BYTES = 15 * 1024 * 1024;
+
 /** Maximum allowed per-row expansion limit accepted from action callers. */
 const MAX_ALLOWED_EXPANSION_PER_ROW = 10_000;
 
@@ -335,6 +338,16 @@ function parseSingleInputFile(
                 ErrorMessage: `FilesJSON[${index}] ('${fileName}') contains invalid base64 in 'ContentBase64'.`,
             };
         }
+        const rawFmtLower = typeof obj['Format'] === 'string' ? obj['Format'].trim().toLowerCase() : '';
+        const isXlsx = rawFmtLower === 'xlsx' || fileName.toLowerCase().endsWith('.xlsx');
+        if (isXlsx) {
+            const decodedEstBytes = Math.ceil((contentBase64.replace(/\s+/g, '').length * 3) / 4);
+            if (decodedEstBytes > MAX_XLSX_COMPRESSED_BYTES) {
+                return {
+                    ErrorMessage: `FilesJSON[${index}] ('${fileName}') exceeds maximum compressed XLSX size (${MAX_XLSX_COMPRESSED_BYTES} bytes).`,
+                };
+            }
+        }
     }
 
     if (storageAccountID && !IsValidUUID(storageAccountID)) {
@@ -370,7 +383,10 @@ function parseSingleInputFile(
             StorageAccountName: storageAccountName,
             Format: format,
             Delimiter: delimiter,
-            SheetName: typeof obj['SheetName'] === 'string' ? obj['SheetName'] : undefined,
+            SheetName:
+                typeof obj['SheetName'] === 'string' && obj['SheetName'].trim().length > 0
+                    ? obj['SheetName']
+                    : undefined,
             HasHeaderRow: typeof obj['HasHeaderRow'] === 'boolean' ? obj['HasHeaderRow'] : undefined,
         },
     };

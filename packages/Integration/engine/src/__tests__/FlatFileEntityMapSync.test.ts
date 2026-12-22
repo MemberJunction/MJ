@@ -683,4 +683,103 @@ describe('SyncFlatFileLayoutToEntityMaps', () => {
         expect(longNames[1]).toMatch(/::slice-second$/);
         expect(longNames[0]).not.toBe(longNames[1]);
     });
+
+    it('reuses own disambiguated EntityMap instead of hijacking another layout inactive map, and never overwrites active non-flat-file EntityMaps', async () => {
+        const harness = createFakeMetadataAndRunView();
+        const layoutAInactive = {
+            ID: 'EM-LAYOUT-A-INACTIVE',
+            CompanyIntegrationID: '11111111-1111-4111-8111-111111111111',
+            ExternalObjectName: 'customers.csv::customers',
+            EntityID: '11111111-1111-4111-8111-111111111111',
+            Status: 'Inactive',
+            SyncEnabled: false,
+            Configuration: JSON.stringify({
+                LayoutID: 'layout-a',
+                FlatFileSliceID: 'slice-a',
+                LayoutFingerprintHash: 'fp-a',
+            }),
+            LatestResult: { CompleteMessage: '' },
+            Save: vi.fn(async () => true),
+        };
+        const layoutBExisting = {
+            ID: 'EM-LAYOUT-B-OWN',
+            CompanyIntegrationID: '11111111-1111-4111-8111-111111111111',
+            ExternalObjectName: 'customers.csv::customers::layout-customers-v1',
+            EntityID: '11111111-1111-4111-8111-111111111111',
+            Status: 'Active',
+            SyncEnabled: true,
+            Configuration: JSON.stringify({
+                LayoutID: 'layout-customers-v1',
+                FlatFileSliceID: 'slice-cust',
+                LayoutFingerprintHash: 'fp-cust-123',
+            }),
+            LatestResult: { CompleteMessage: '' },
+            Save: vi.fn(async () => true),
+        };
+        const manualConnectorMap = {
+            ID: 'EM-MANUAL-NON-FLATFILE',
+            CompanyIntegrationID: '11111111-1111-4111-8111-111111111111',
+            ExternalObjectName: 'orders.csv::orders',
+            EntityID: '22222222-2222-4222-8222-222222222222',
+            Status: 'Active',
+            SyncEnabled: true,
+            Configuration: JSON.stringify({ CustomConnectorRule: true }),
+            LatestResult: { CompleteMessage: '' },
+            Save: vi.fn(async () => true),
+        };
+
+        const rvProvider: IRunViewProvider = {
+            RunView: async <T = Record<string, unknown>>(params: RunViewParams): Promise<RunViewResult<T>> => ({
+                Success: true,
+                ErrorMessage: '',
+                Results: (params.EntityName === 'MJ: Company Integration Entity Maps'
+                    ? [layoutAInactive, layoutBExisting, manualConnectorMap]
+                    : []) as T[],
+                TotalRowCount: 3,
+                ExecutionTime: 1,
+                RowCount: 3,
+                UserViewRunID: '',
+            }),
+            RunViews: async () => [],
+        };
+
+        const layout = createSampleLayout();
+        harness.mdProvider.Entities.push({
+            ID: '22222222-2222-4222-8222-222222222222',
+            Name: 'Orders',
+            Fields: [
+                { Name: 'OrderNumber', DisplayNameOrName: 'Order Number', AllowsNull: false, DefaultValue: null },
+            ],
+        } as unknown as EntityInfo);
+        layout.MappingSpec.EntitySlices.push({
+            SliceID: 'slice-ord',
+            SourceFileName: 'orders.csv',
+            SourceSheetName: 'orders',
+            TargetEntityName: 'Orders',
+            TargetEntityID: '22222222-2222-4222-8222-222222222222',
+            ExternalKeyColumns: ['OrderNum'],
+            FieldMappings: [
+                { SourceColumn: 'OrderNum', DestinationField: 'OrderNumber', IsKeyField: true },
+            ],
+        });
+        await SyncFlatFileLayoutToEntityMaps(
+            '11111111-1111-4111-8111-111111111111',
+            layout,
+            makeTestUser(),
+            harness.mdProvider,
+            rvProvider
+        );
+
+        // Layout B reused its own disambiguated EntityMap instead of hijacking Layout A's inactive slot
+        expect(layoutAInactive.Save).not.toHaveBeenCalled();
+        expect(layoutBExisting.Save).toHaveBeenCalledTimes(1);
+        expect(layoutBExisting.Status).toBe('Active');
+        // Active non-flat-file EntityMap was untouched; layout B created a disambiguated map for orders
+        expect(manualConnectorMap.Save).not.toHaveBeenCalled();
+        expect(
+            harness.createdEntityMaps.some(
+                em => em.ExternalObjectName === 'orders.csv::orders::layout-customers-v1'
+            )
+        ).toBe(true);
+    });
 });

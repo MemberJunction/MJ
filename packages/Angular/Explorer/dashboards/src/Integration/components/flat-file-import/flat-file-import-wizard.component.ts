@@ -95,7 +95,7 @@ export class FlatFileImportWizardComponent
   public readonly LoadIntegrationsCallback = async (
     forceRefresh = false
   ): Promise<FlatFileIntegrationOption[]> => {
-    const integrations = await this.dataService.LoadCompanyIntegrations(forceRefresh);
+    const integrations = await this.dataService.LoadCompanyIntegrations(forceRefresh, this.RunViewToUse);
     return integrations.map(integration => ({
       ID: integration.ID,
       Name: integration.Name,
@@ -155,7 +155,6 @@ export class FlatFileImportWizardComponent
 
   override ngOnInit(): void {
     super.ngOnInit();
-    this.dataService.Provider = this.ProviderToUse;
     this.NotifyLoadComplete();
   }
 

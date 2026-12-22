@@ -87,6 +87,8 @@ export interface FlatFileParsedSheet {
     RowSourceNumbers?: number[];
     /** Whether the sheet's first row was treated as a header row (defaults to true). */
     HasHeaderRow?: boolean;
+    /** Non-fatal parse diagnostics (e.g. Excel error cells or uncached formula cells coerced to null). */
+    ParseWarnings?: string[];
     /** Deterministic layout fingerprint for saved-layout matching. */
     Fingerprint: FlatFileLayoutFingerprint;
 }
@@ -162,6 +164,10 @@ export interface FlatFileEntityFieldDescriptor {
     RelatedEntityFieldName?: string | null;
     /** Whether this column alone carries a unique constraint. */
     IsUnique?: boolean;
+    /** Value list constraint mode from MJ entity metadata ('List' enforces AllowedValues). */
+    ValueListType?: 'None' | 'List' | 'ListOrUserEntry';
+    /** Permitted values when ValueListType is 'List' or 'ListOrUserEntry'. */
+    AllowedValues?: readonly string[];
     /** Optional field description for AI/UI context. */
     Description?: string | null;
 }

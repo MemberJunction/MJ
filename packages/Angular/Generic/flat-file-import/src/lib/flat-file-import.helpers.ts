@@ -110,7 +110,8 @@ export function IsRetryableFlatFileRunStatus(status: string): boolean {
     lower.includes('error') ||
     lower.includes('progress') ||
     lower.includes('partial') ||
-    lower.includes('warn')
+    lower.includes('warn') ||
+    lower.includes('cancel')
   ) {
     return true;
   }
@@ -329,13 +330,14 @@ export function BuildEditableSlicesFromSavedLayout(
 export function BuildEditableSlicesFromSuggestions(
   sheets: readonly FlatFileParsedSheet[],
   suggestions: readonly FlatFileColumnSuggestion[],
-  entities: readonly FlatFileEntityDescriptor[]
+  entities: readonly FlatFileEntityDescriptor[],
+  existingParentEntityNames?: ReadonlySet<string>
 ): FlatFileEditableSlice[] {
   const groupedBySheet = sheets.map(sheet => ({
     Sheet: sheet,
     Groups: groupSuggestionsByEntity(suggestions.filter(s => matchesSuggestionToSheet(s, sheet))),
   }));
-  const primaryOwnerByEntity = computePrimaryEntityOwners(groupedBySheet);
+  const primaryOwnerByEntity = computePrimaryEntityOwners(groupedBySheet, existingParentEntityNames);
 
   const slices: FlatFileEditableSlice[] = [];
   let counter = 1;
@@ -354,7 +356,7 @@ export function BuildEditableSlicesFromSuggestions(
     }
   }
 
-  autoWireInScopeReferences(slices, entities);
+  autoWireInScopeReferences(slices, entities, existingParentEntityNames);
   assignDefaultKeysForSlices(slices, sheets);
   return slices;
 }
@@ -659,9 +661,19 @@ function buildSuggestedSlice(
 }
 
 function computePrimaryEntityOwners(
-  groupedBySheet: ReadonlyArray<{ Sheet: FlatFileParsedSheet; Groups: Map<string, FlatFileColumnSuggestion[]> }>
+  groupedBySheet: ReadonlyArray<{ Sheet: FlatFileParsedSheet; Groups: Map<string, FlatFileColumnSuggestion[]> }>,
+  existingParentEntityNames?: ReadonlySet<string>
 ): Map<string, { SheetKey: string; Count: number }> {
   const owners = new Map<string, { SheetKey: string; Count: number }>();
+  // Pre-seed parent entities already owned by saved-layout or preserved slices so uncovered child sheets
+  // carrying only a lone FK key column do not spawn duplicate bogus parent slices.
+  if (existingParentEntityNames) {
+    for (const entityLower of existingParentEntityNames) {
+      if (entityLower.trim().length > 0) {
+        owners.set(entityLower.trim().toLowerCase(), { SheetKey: '__existing_owner__', Count: Number.MAX_SAFE_INTEGER });
+      }
+    }
+  }
   for (const entry of groupedBySheet) {
     const sheetKey = BuildSheetKey(entry.Sheet.FileName, entry.Sheet.SheetName);
     for (const [entityName, list] of entry.Groups.entries()) {
@@ -710,16 +722,27 @@ function assignDefaultKeysForSlices(
 
 function autoWireInScopeReferences(
   slices: FlatFileEditableSlice[],
-  entities: readonly FlatFileEntityDescriptor[]
+  entities: readonly FlatFileEntityDescriptor[],
+  existingParentEntityNames?: ReadonlySet<string>
 ): void {
   const inScopeNames = new Set(slices.map(s => s.TargetEntityName.toLowerCase()).filter(Boolean));
+  if (existingParentEntityNames) {
+    for (const name of existingParentEntityNames) {
+      const lower = name.trim().toLowerCase();
+      if (lower.length > 0) {
+        inScopeNames.add(lower);
+      }
+    }
+  }
   for (const slice of slices) {
     const entity = findEntityDescriptor(entities, slice.TargetEntityName, slice.TargetEntityID);
     if (!entity) continue;
+    const wiredFields = new Set(slice.ReferenceMappings.map(r => r.DestinationField.toLowerCase()));
     for (const field of entity.Fields) {
       if (!field.RelatedEntityName) continue;
       if (!inScopeNames.has(field.RelatedEntityName.toLowerCase())) continue;
       if (field.RelatedEntityName.toLowerCase() === entity.Name.toLowerCase()) continue;
+      if (wiredFields.has(field.Name.toLowerCase())) continue;
 
       const matchingCol = findSourceColumnForForeignKey(slice, field);
       if (!matchingCol) continue;
@@ -730,6 +753,7 @@ function autoWireInScopeReferences(
         SourceParentKeyColumn: matchingCol.SourceColumn,
         IsRequired: !field.AllowsNull,
       });
+      wiredFields.add(field.Name.toLowerCase());
       if (matchingCol.DestinationField.toLowerCase() === field.Name.toLowerCase()) {
         matchingCol.DestinationField = '';
         matchingCol.BadgeKind = 'unmapped';
@@ -826,7 +850,10 @@ export function MergeAiSuggestionsIntoSlices(
   entities: readonly FlatFileEntityDescriptor[],
   forcePreserveExisting = false
 ): FlatFileEditableSlice[] {
-  const aiSlices = BuildEditableSlicesFromSuggestions(sheets, suggestions, entities);
+  const existingParentNames = new Set(
+    existingSlices.map(s => s.TargetEntityName.trim().toLowerCase()).filter(Boolean)
+  );
+  const aiSlices = BuildEditableSlicesFromSuggestions(sheets, suggestions, entities, existingParentNames);
   if (existingSlices.length === 0) {
     return aiSlices;
   }
@@ -912,7 +939,12 @@ export function MergeAiSuggestionsIntoSlices(
   }
 
   let addedSeq = existingSlices.length + 1;
+  const newlyAppended: FlatFileEditableSlice[] = [];
   for (const aiSlice of aiSlices) {
+    // Never append blank placeholder slices when AI returned suggestions only for a subset of sheets.
+    if (aiSlice.TargetEntityName.trim().length === 0) {
+      continue;
+    }
     const aiKey = `${BuildFlatFileSheetKey(aiSlice.SourceFileName, aiSlice.SourceSheetName)}::${aiSlice.TargetEntityName.toLowerCase()}`;
     if (existingKeys.has(aiKey)) {
       continue;
@@ -923,7 +955,13 @@ export function MergeAiSuggestionsIntoSlices(
       nextId = `slice-ai-${addedSeq++}`;
     }
     usedSliceIds.add(nextId);
-    merged.push({ ...aiSlice, SliceID: nextId });
+    const appended = { ...aiSlice, SliceID: nextId };
+    merged.push(appended);
+    newlyAppended.push(appended);
+  }
+  if (newlyAppended.length > 0) {
+    const allEntityNames = new Set(merged.map(s => s.TargetEntityName.trim().toLowerCase()).filter(Boolean));
+    autoWireInScopeReferences(newlyAppended, entities, allEntityNames);
   }
   return merged;
 }

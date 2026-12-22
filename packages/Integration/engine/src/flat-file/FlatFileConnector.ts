@@ -3,7 +3,7 @@ import type { MJCompanyIntegrationEntity } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 import {
     FormatEscapedCompositeKey,
-    ParseFlatFileInput,
+    ParseFlatFileInputAsync,
     type FlatFileColumnDataType,
     type FlatFileFormat,
     type FlatFileParsedSheet,
@@ -313,7 +313,7 @@ export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
         const parsedPairs: Array<{ Descriptor: FlatFileSourceDescriptor; Sheets: FlatFileParsedSheet[] }> = [];
         for (const descriptor of descriptors) {
             const parseInput = await this.materializeParseInput(descriptor, companyIntegration, contextUser);
-            const sheets = ParseFlatFileInput(parseInput);
+            const sheets = await ParseFlatFileInputAsync(parseInput);
             parsedPairs.push({ Descriptor: descriptor, Sheets: sheets });
         }
 
@@ -393,17 +393,22 @@ export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
         if (qualified) {
             return qualified;
         }
-        // Match slice-disambiguated keys ('FileName::SheetName::SliceID' or 'SheetName::SliceID') emitted by SyncFlatFileLayoutToEntityMaps.
-        const lastSepIdx = lower.lastIndexOf('::');
-        if (lastSepIdx > 0) {
-            const withoutSlice = lower.slice(0, lastSepIdx);
-            const bySliceBase = sheets.find(
+        // Match slice/layout-disambiguated keys emitted by SyncFlatFileLayoutToEntityMaps:
+        // 'SheetName::SliceID', 'FileName::SheetName::SliceID', or 4-segment 'FileName::SheetName::SliceID::LayoutID'.
+        let candidatePrefix = lower;
+        for (let stripped = 0; stripped < 3; stripped++) {
+            const lastSepIdx = candidatePrefix.lastIndexOf('::');
+            if (lastSepIdx <= 0) {
+                break;
+            }
+            candidatePrefix = candidatePrefix.slice(0, lastSepIdx);
+            const byDisambiguatedBase = sheets.find(
                 s =>
-                    s.ObjectName.toLowerCase() === withoutSlice ||
-                    `${s.Sheet.FileName}::${s.Sheet.SheetName}`.toLowerCase() === withoutSlice
+                    s.ObjectName.toLowerCase() === candidatePrefix ||
+                    `${s.Sheet.FileName}::${s.Sheet.SheetName}`.toLowerCase() === candidatePrefix
             );
-            if (bySliceBase) {
-                return bySliceBase;
+            if (byDisambiguatedBase) {
+                return byDisambiguatedBase;
             }
         }
         // Bare sheet name fallback only when unambiguous across all configured sources.

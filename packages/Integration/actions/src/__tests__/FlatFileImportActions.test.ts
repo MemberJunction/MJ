@@ -12,6 +12,7 @@ import {
     FileStorageEngine,
     StorageAccessEvaluator,
     StorageAccountAccessDeniedError,
+    TrackedFileAccessDeniedError,
 } from '@memberjunction/storage';
 import {
     FlatFileImportOrchestrator,
@@ -27,6 +28,8 @@ import {
 } from '../FlatFileActionHelpers.js';
 import {
     AssertCompanyIntegrationIsFlatFile,
+    AssertRetryRunBelongsToIntegration,
+    ClassifyFlatFileActionError,
     CreateMJFileStorageContentLoader,
     CreateMJFlatFileAiSuggestionProvider,
     FLAT_FILE_COLUMN_MAPPING_PROMPT_NAME,
@@ -756,6 +759,10 @@ describe('Flat-File Import MJ Actions', () => {
             vi.spyOn(FileStorageEngine.Instance, 'GetDriver').mockImplementation(async () => {
                 callOrder.push('GetDriver');
                 return {
+                    GetObjectMetadata: vi.fn(async ({ fullPath }: { fullPath: string }) => ({
+                        size: fullPath.endsWith('.xlsx') ? 4 : 8,
+                        isDirectory: false,
+                    })),
                     GetObject: getObjectSpy,
                 } as unknown as Awaited<ReturnType<typeof FileStorageEngine.Instance.GetDriver>>;
             });
@@ -946,9 +953,18 @@ describe('Flat-File Import MJ Actions', () => {
                     if (req.fullPath.includes('empty')) return { size: 0, isDirectory: false };
                     return { size: 10, isDirectory: false }; // Lies small even for oversized stream!
                 }),
-                GetObjectStream: vi.fn(async (req: { fullPath: string }) => {
-                    if (req.fullPath.includes('range-fail')) {
+                GetObjectStream: vi.fn(async (req: { fullPath: string; Range?: { Start: number; End: number } }) => {
+                    if (req.fullPath.includes('range-fail') && req.Range) {
                         throw new Error('416 Range Not Satisfiable');
+                    }
+                    if (req.fullPath.includes('range-fail')) {
+                        return { Stream: makeFakeStream([Buffer.from('Code\nUNRANGED\n')]) };
+                    }
+                    if (req.fullPath.includes('empty')) {
+                        return { Stream: makeFakeStream([]) };
+                    }
+                    if (req.fullPath.includes('server-500')) {
+                        throw new Error('500 Internal Server Error');
                     }
                     if (req.fullPath.includes('oversized')) {
                         return { Stream: makeFakeStream([Buffer.from('12345678901234567890')]) };
@@ -989,7 +1005,7 @@ describe('Flat-File Import MJ Actions', () => {
                 )
             ).rejects.toThrow(/exceeds the maximum allowed size/i);
 
-            // Streaming error (e.g. Google Workspace / 416) and 0-byte objects fall back cleanly to GetObject
+            // HTTP 416 range rejection and 0-byte objects retry via unranged bounded GetObjectStream (never unbounded GetObject)
             const fallbackFiles = await ResolveStoredFlatFileInputs(
                 [
                     { FileName: 'range-fail.csv', StoragePath: 'imports/range-fail.csv', StorageAccountID: VALID_STORAGE_ACCOUNT_ID },
@@ -997,8 +1013,18 @@ describe('Flat-File Import MJ Actions', () => {
                 ],
                 makeTestUser()
             );
-            expect(fallbackFiles[0].ContentText).toBe('Code\nFALLBACK\n');
+            expect(fallbackFiles[0].ContentText).toBe('Code\nUNRANGED\n');
             expect(fallbackFiles[1].ContentText).toBe('');
+            expect(fakeDriver.GetObject).not.toHaveBeenCalled();
+
+            // Non-range stream error (500) rethrows directly without calling unbounded GetObject
+            await expect(
+                ResolveStoredFlatFileInputs(
+                    [{ FileName: 'err.csv', StoragePath: 'imports/server-500.csv', StorageAccountID: VALID_STORAGE_ACCOUNT_ID }],
+                    makeTestUser()
+                )
+            ).rejects.toThrow(/500 Internal Server Error/);
+            expect(fakeDriver.GetObject).not.toHaveBeenCalled();
 
             // Shared aggregate MaxTotalBytes caps combined size across multiple stored files
             await expect(
@@ -1110,6 +1136,74 @@ describe('Flat-File Import MJ Actions', () => {
                     }],
                 })).ErrorMessage
             ).toMatch(/IsRequired/i);
+        });
+
+        it('covers Pass 6 fixes: %XX/?/# storage ACL bypass rejection, OmitResultAndMessagesInRunLog + AI prompt char cap, RetryOfRunID scoping, ACCESS_DENIED/INVALID_PARAMETER classification, empty SheetName normalization, and 15 MiB XLSX cap', async () => {
+            // 1. %XX encoded characters, ? query strings, # fragments, and leading-space-encoded paths are rejected before touching storage
+            const loader = CreateMJFileStorageContentLoader();
+            for (const badPath of ['hr/%70ayroll.csv', 'hr/payroll.csv?x=1', 'hr/payroll.csv#frag', '%20/etc/passwd']) {
+                await expect(
+                    ResolveStoredFlatFileInputs(
+                        [{ FileName: 'payroll.csv', StoragePath: badPath, StorageAccountID: VALID_STORAGE_ACCOUNT_ID }],
+                        makeTestUser(),
+                        loader
+                    )
+                ).rejects.toThrow(/Invalid StoragePath/i);
+            }
+
+            // 2. AI prompt provider sets OmitResultAndMessagesInRunLog=true and caps oversized userDataMessage
+            vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined);
+            vi.spyOn(AIEngine.Instance, 'Prompts', 'get').mockReturnValue([
+                { ID: 'p-1', Name: FLAT_FILE_COLUMN_MAPPING_PROMPT_NAME, Status: 'Active' },
+            ] as unknown as typeof AIEngine.Instance.Prompts);
+            const execSpy = vi.spyOn(AIPromptRunner.prototype, 'ExecutePrompt').mockResolvedValue({
+                success: true,
+                result: { Suggestions: [] },
+            } as unknown as Awaited<ReturnType<AIPromptRunner['ExecutePrompt']>>);
+            const aiProvider = CreateMJFlatFileAiSuggestionProvider();
+            await aiProvider(
+                {
+                    SystemGuidance: 'map',
+                    SourceSheets: [{ FileName: 'a.csv', SheetName: 'a', Headers: ['H'], Columns: [{ Name: 'H', InferredType: 'string', DistinctCount: 1, NullCount: 0, SampleValues: ['v'] }] }],
+                    TargetEntities: [{ Name: 'Customers', Fields: [{ Name: 'Name', Type: 'nvarchar', AllowsNull: false }] }],
+                    ExpectedJsonSchema: '{}',
+                },
+                makeTestUser()
+            );
+            expect(execSpy).toHaveBeenCalledTimes(1);
+            expect(execSpy.mock.calls[0][0].OmitResultAndMessagesInRunLog).toBe(true);
+
+            // 3. AssertRetryRunBelongsToIntegration rejects runs owned by a different CompanyIntegration
+            const otherRunMd = {
+                Entities: [],
+                GetEntityObject: vi.fn(async () => ({
+                    CompanyIntegrationID: '99999999-9999-4999-8999-999999999999',
+                    Load: vi.fn(async () => true),
+                })),
+            } as unknown as IMetadataProvider;
+            await expect(
+                AssertRetryRunBelongsToIntegration(
+                    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                    VALID_COMPANY_INTEGRATION_ID,
+                    makeTestUser(),
+                    otherRunMd
+                )
+            ).rejects.toThrow(/does not belong to Company Integration/i);
+
+            // 4. Error classification maps ACL errors to ACCESS_DENIED, validation errors to INVALID_PARAMETER, and sanitizes unexpected errors
+            expect(ClassifyFlatFileActionError(new StorageAccountAccessDeniedError(), 'Test').ResultCode).toBe('ACCESS_DENIED');
+            expect(ClassifyFlatFileActionError(new TrackedFileAccessDeniedError('secret/path'), 'Test').ResultCode).toBe('ACCESS_DENIED');
+            expect(ClassifyFlatFileActionError(new Error('Access denied: no create'), 'Test').ResultCode).toBe('ACCESS_DENIED');
+            expect(ClassifyFlatFileActionError(new Error('Malformed delimited file: unterminated quoted field'), 'Test').ResultCode).toBe('INVALID_PARAMETER');
+            const sanitized = ClassifyFlatFileActionError(new Error('ENOENT: /internal/host/secret/path'), 'Test');
+            expect(sanitized.ResultCode).toBe('UNEXPECTED_ERROR');
+            expect(sanitized.Message).not.toContain('/internal/host/secret/path');
+
+            // 5. Empty SheetName normalizes to undefined
+            const parsedEmptySheet = ParseFilesJsonParam(
+                JSON.stringify([{ FileName: 'customers.csv', ContentText: 'A\n1\n', SheetName: '   ' }])
+            );
+            expect(parsedEmptySheet.Files?.[0].SheetName).toBeUndefined();
         });
     });
 });

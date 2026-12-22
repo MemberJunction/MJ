@@ -5,6 +5,7 @@ import {
     type SpreadsheetCellSpec,
     type WorksheetSpec,
 } from '@memberjunction/core-entities';
+import { UUIDsEqual } from '@memberjunction/global';
 import type {
     FlatFileCellValue,
     FlatFileColumnDataType,
@@ -63,8 +64,8 @@ export function NormalizeColumnName(raw: string): string {
 
     for (const ch of trimmed) {
         const cp = ch.codePointAt(0) ?? 0;
-        // Skip stray Latin combining diacritical marks (U+0300..U+036F) not absorbed by NFC.
-        if (cp >= 0x0300 && cp <= 0x036f) {
+        // Skip stray Latin combining diacritical marks (U+0300..U+036F) and Unicode variation selectors (e.g. U+FE0F emoji selector).
+        if ((cp >= 0x0300 && cp <= 0x036f) || UNICODE_VARIATION_SELECTOR.test(ch)) {
             continue;
         }
         if (cp >= 65 && cp <= 90) {
@@ -84,8 +85,13 @@ export function NormalizeColumnName(raw: string): string {
                         Kind: code >= 65 && code <= 90 ? 'upper' : 'lower',
                     });
                 }
-            } else if (UNICODE_WORD_CHAR.test(ch)) {
+            } else if (UNICODE_BASE_WORD_CHAR.test(ch)) {
                 units.push({ Char: ch, Kind: 'unicode' });
+            } else if (UNICODE_COMBINING_MARK.test(ch)) {
+                // Only preserve non-Latin combining marks attached to a preceding word character (never orphaned after symbols/separators).
+                if (units.length > 0 && units[units.length - 1].Kind !== 'sep') {
+                    units.push({ Char: ch, Kind: 'unicode' });
+                }
             } else {
                 units.push({ Char: '_', Kind: 'sep' });
             }
@@ -123,7 +129,9 @@ export function NormalizeColumnName(raw: string): string {
     return chars.join('');
 }
 
-const UNICODE_WORD_CHAR = /^[\p{L}\p{N}\p{M}]$/u;
+const UNICODE_BASE_WORD_CHAR = /^[\p{L}\p{N}]$/u;
+const UNICODE_COMBINING_MARK = /^\p{M}$/u;
+const UNICODE_VARIATION_SELECTOR = /^\p{Variation_Selector}$/u;
 
 function foldLatinDiacriticCodePoint(ch: string): string | null {
     const decomposed = ch.normalize('NFKD');
@@ -207,14 +215,41 @@ export function ParseXlsxBytes(
     const workbook = SpreadsheetEngine.Instance.ImportFromXlsxBytes(bytes, null, {
         SkipEvaluate: true,
     });
-    const hasHeaderRow = options?.HasHeaderRow !== false;
+    const use1904DateSystem = detectXlsxDate1904Sync(bytes);
+    return convertWorkbookToParsedSheets(workbook.Worksheets, fileName, options?.HasHeaderRow !== false, use1904DateSystem);
+}
 
+/**
+ * Parses an OpenXML `.xlsx` binary asynchronously, delegating workbook extraction to
+ * {@link SpreadsheetEngine.ImportFromXlsxBytesIsolated} (off-main-thread worker isolation on
+ * server hosts) and accurately detecting deflated `xl/workbook.xml` 1904 date systems.
+ */
+export async function ParseXlsxBytesAsync(
+    bytes: Uint8Array,
+    fileName: string,
+    options?: { HasHeaderRow?: boolean }
+): Promise<FlatFileParsedSheet[]> {
+    const [workbook, use1904DateSystem] = await Promise.all([
+        SpreadsheetEngine.Instance.ImportFromXlsxBytesIsolated(bytes, null, {
+            SkipEvaluate: true,
+        }),
+        detectXlsxDate1904Async(bytes),
+    ]);
+    return convertWorkbookToParsedSheets(workbook.Worksheets, fileName, options?.HasHeaderRow !== false, use1904DateSystem);
+}
+
+function convertWorkbookToParsedSheets(
+    worksheets: readonly WorksheetSpec[],
+    fileName: string,
+    hasHeaderRow: boolean,
+    use1904DateSystem: boolean
+): FlatFileParsedSheet[] {
     const sheets: FlatFileParsedSheet[] = [];
-    for (const worksheet of workbook.Worksheets) {
+    for (const worksheet of worksheets) {
         if (worksheet.Name === HIDDEN_SPREADSHEET_META_SHEET) {
             continue;
         }
-        sheets.push(convertWorksheetToParsedSheet(worksheet, fileName, hasHeaderRow));
+        sheets.push(convertWorksheetToParsedSheet(worksheet, fileName, hasHeaderRow, use1904DateSystem));
     }
     return sheets;
 }
@@ -248,6 +283,23 @@ export function ParseFlatFileInput(input: FlatFileParseInput): FlatFileParsedShe
 }
 
 /**
+ * Async variant of {@link ParseFlatFileInput} that parses `.xlsx` workbooks via
+ * {@link ParseXlsxBytesAsync} (worker-isolated on server hosts and deflated-1904 aware).
+ */
+export async function ParseFlatFileInputAsync(input: FlatFileParseInput): Promise<FlatFileParsedSheet[]> {
+    const format = input.Format ?? detectFormatFromFileName(input.FileName);
+    if (format === 'xlsx') {
+        if (!input.ContentBytes || input.ContentBytes.byteLength === 0) {
+            throw new Error(`Flat file '${input.FileName}' requires ContentBytes to parse XLSX format.`);
+        }
+        return ParseXlsxBytesAsync(input.ContentBytes, input.FileName, {
+            HasHeaderRow: input.HasHeaderRow,
+        });
+    }
+    return ParseFlatFileInput(input);
+}
+
+/**
  * Profiles every column in a parsed sheet, inferring data types, null/distinct counts,
  * max observed string length, and representative sample values.
  */
@@ -267,22 +319,28 @@ export function ProfileColumns(
 export function BuildEntityDescriptorFromEntityInfo(entity: EntityInfo): FlatFileEntityDescriptor {
     const fields: FlatFileEntityFieldDescriptor[] = [];
     const indexByNameLower = new Map<string, number>();
+    const childVirtualNames = new Set<string>();
 
     for (const field of entity.Fields) {
-        const desc = mapEntityFieldToDescriptor(field, false);
-        indexByNameLower.set(field.Name.toLowerCase(), fields.length);
+        const lower = field.Name.toLowerCase();
+        const desc = mapEntityFieldToDescriptor(entity, field, false);
+        indexByNameLower.set(lower, fields.length);
+        if (field.IsVirtual) {
+            childVirtualNames.add(lower);
+        }
         fields.push(desc);
     }
 
     if (entity.IsChildType && Array.isArray(entity.AllParentFields)) {
         for (const parentField of entity.AllParentFields) {
             const lower = parentField.Name.toLowerCase();
-            const parentDesc = mapEntityFieldToDescriptor(parentField, true);
+            const parentDesc = mapEntityFieldToDescriptor(entity, parentField, true);
             const existingIdx = indexByNameLower.get(lower);
             if (existingIdx !== undefined) {
-                const existing = fields[existingIdx];
-                if (existing.IsVirtual || existing.IsReadOnly) {
+                // Only replace a child-level virtual mirror once (nearest parent wins in multi-level IS-A chains).
+                if (childVirtualNames.has(lower)) {
                     fields[existingIdx] = parentDesc;
+                    childVirtualNames.delete(lower);
                 }
             } else {
                 indexByNameLower.set(lower, fields.length);
@@ -302,20 +360,43 @@ export function BuildEntityDescriptorFromEntityInfo(entity: EntityInfo): FlatFil
 }
 
 function mapEntityFieldToDescriptor(
+    entity: EntityInfo,
     field: EntityFieldInfo,
     isInheritedParentField: boolean
 ): FlatFileEntityFieldDescriptor {
-    const isDisabled = field.Status === 'Disabled';
+    const isDisabled = typeof field.Status === 'string' && field.Status.trim().toLowerCase() === 'disabled';
+    const isPrimaryKey = Boolean(field.IsPrimaryKey);
+    const isVirtual = isInheritedParentField ? false : Boolean(field.IsVirtual);
+
+    // Live MJ EntityFieldInfo.ReadOnly is always true for primary keys (!AllowUpdateAPI || IsPrimaryKey || ...).
+    // Do not fold IsPrimaryKey into IsReadOnly here so natural PKs, composite-PK join tables, and 1:1 FK-PKs remain
+    // writable via isWritableImportField, while keeping IS-A child shared PKs non-writable when the parent generates the PK.
+    let isReadOnly: boolean;
+    if (isPrimaryKey) {
+        const isIsaAutoGenSharedPk = isIsaChildAutoGeneratedPrimaryKey(entity, field);
+        isReadOnly = isDisabled || isVirtual || isIsaAutoGenSharedPk;
+    } else {
+        isReadOnly = Boolean(field.ReadOnly) || isDisabled;
+    }
+
+    const normalizedValueListType = normalizeDescriptorValueListType(field.ValueListType);
+    const allowedValues =
+        (normalizedValueListType === 'List' || normalizedValueListType === 'ListOrUserEntry') &&
+        Array.isArray(field.EntityFieldValues) &&
+        field.EntityFieldValues.length > 0
+            ? field.EntityFieldValues.map(v => String(v.Value ?? ''))
+            : undefined;
+
     return {
         Name: field.Name,
         DisplayName: field.DisplayName || field.Name,
         Type: field.Type,
         AllowsNull: Boolean(field.AllowsNull),
         HasDefault: Boolean(field.HasDefaultValue),
-        IsPrimaryKey: Boolean(field.IsPrimaryKey),
+        IsPrimaryKey: isPrimaryKey,
         AutoIncrement: Boolean(field.AutoIncrement),
-        IsReadOnly: Boolean(field.ReadOnly) || isDisabled,
-        IsVirtual: isInheritedParentField ? false : Boolean(field.IsVirtual),
+        IsReadOnly: isReadOnly,
+        IsVirtual: isVirtual,
         MaxLength: field.MaxLength > 0 ? field.MaxLength : null,
         Precision: field.Precision ?? null,
         Scale: field.Scale ?? null,
@@ -323,8 +404,48 @@ function mapEntityFieldToDescriptor(
         RelatedEntityName: field.RelatedEntity || null,
         RelatedEntityFieldName: field.RelatedEntityFieldName || null,
         IsUnique: Boolean(field.IsUnique),
+        ValueListType: normalizedValueListType,
+        AllowedValues: allowedValues,
         Description: field.Description || null,
     };
+}
+
+function isIsaChildAutoGeneratedPrimaryKey(entity: EntityInfo, field: EntityFieldInfo): boolean {
+    if (!entity.IsChildType || !entity.ParentID || !field.RelatedEntityID) {
+        return false;
+    }
+    if (!UUIDsEqual(field.RelatedEntityID, entity.ParentID)) {
+        return false;
+    }
+    const directParent = Array.isArray(entity.ParentChain) ? entity.ParentChain[0] : undefined;
+    if (directParent && Array.isArray(directParent.Fields)) {
+        const relatedFieldName = (field.RelatedEntityFieldName || field.Name).toLowerCase();
+        const parentPk = directParent.Fields.find(f => f.Name.toLowerCase() === relatedFieldName);
+        if (parentPk) {
+            const parentTypeLower = parentPk.Type.trim().toLowerCase();
+            return (
+                Boolean(parentPk.AutoIncrement) ||
+                Boolean(parentPk.HasDefaultValue) ||
+                parentTypeLower === 'uniqueidentifier' ||
+                parentTypeLower === 'uuid'
+            );
+        }
+    }
+    const fieldTypeLower = field.Type.trim().toLowerCase();
+    return (
+        Boolean(field.AutoIncrement) ||
+        Boolean(field.HasDefaultValue) ||
+        fieldTypeLower === 'uniqueidentifier' ||
+        fieldTypeLower === 'uuid'
+    );
+}
+
+function normalizeDescriptorValueListType(raw: string | null | undefined): 'None' | 'List' | 'ListOrUserEntry' | undefined {
+    const trimmed = raw?.trim().toLowerCase();
+    if (trimmed === 'list') return 'List';
+    if (trimmed === 'listoruserentry') return 'ListOrUserEntry';
+    if (trimmed === 'none') return 'None';
+    return undefined;
 }
 
 /**
@@ -722,6 +843,12 @@ function scanDelimitedMatrix(text: string, delimiter: string): string[][] {
         }
     }
 
+    if (inQuotes) {
+        throw new Error(
+            'Malformed delimited file: unterminated quoted field (missing closing double-quote before end of file).'
+        );
+    }
+
     if (!atCellStart || currentRow.length > 0) {
         currentRow.push(currentCell);
         rows.push(currentRow);
@@ -881,21 +1008,49 @@ function normalizeCellValue(val: FlatFileCellValue | undefined): FlatFileCellVal
     return val;
 }
 
+interface WorksheetParseDiagnostics {
+    ExcelErrorCells: string[];
+    UncachedFormulaCells: string[];
+}
+
+/** Maximum number of sample cell addresses listed in each worksheet parse warning. */
+const MAX_PARSE_WARNING_CELL_SAMPLES = 5;
+
+/** Standard Excel formula/cell error literal tokens that must not be silently imported as business strings. */
+const EXCEL_ERROR_TOKENS = new Set<string>([
+    '#NULL!',
+    '#DIV/0!',
+    '#VALUE!',
+    '#REF!',
+    '#NAME?',
+    '#NUM!',
+    '#N/A',
+    '#GETTING_DATA',
+    '#SPILL!',
+    '#CALC!',
+]);
+
 function convertWorksheetToParsedSheet(
     worksheet: WorksheetSpec,
     fileName: string,
-    hasHeaderRow: boolean
+    hasHeaderRow: boolean,
+    use1904DateSystem: boolean = false
 ): FlatFileParsedSheet {
     const cellCoords: Array<{ row: number; col: number; value: FlatFileCellValue }> = [];
+    const diagnostics: WorksheetParseDiagnostics = {
+        ExcelErrorCells: [],
+        UncachedFormulaCells: [],
+    };
     let maxRow = 0;
     let maxCol = 0;
 
     for (const [key, cell] of Object.entries(worksheet.Cells)) {
-        const value = extractSpreadsheetCellValue(cell);
+        const address = cell.Address || key;
+        const value = extractSpreadsheetCellValue(cell, use1904DateSystem, address, diagnostics);
         if (value === null || (typeof value === 'string' && value.trim().length === 0)) {
             continue;
         }
-        const parsed = ParseCellAddress(cell.Address || key);
+        const parsed = ParseCellAddress(address);
         if (!parsed) {
             continue;
         }
@@ -904,8 +1059,14 @@ function convertWorksheetToParsedSheet(
         cellCoords.push({ row: parsed.row, col: parsed.col, value });
     }
 
+    const parseWarnings = buildWorksheetParseWarnings(worksheet.Name, diagnostics);
+
     if (maxRow === 0 || maxCol === 0) {
-        return buildParsedSheetFromMatrix([], fileName, worksheet.Name, 'xlsx', hasHeaderRow);
+        const emptySheet = buildParsedSheetFromMatrix([], fileName, worksheet.Name, 'xlsx', hasHeaderRow);
+        if (parseWarnings.length > 0) {
+            emptySheet.ParseWarnings = parseWarnings;
+        }
+        return emptySheet;
     }
 
     if (maxRow * maxCol > MAX_XLSX_GRID_CELLS) {
@@ -927,23 +1088,73 @@ function convertWorksheetToParsedSheet(
         trimmedEnd--;
     }
 
-    return buildParsedSheetFromMatrix(
+    const sheet = buildParsedSheetFromMatrix(
         matrix.slice(0, trimmedEnd),
         fileName,
         worksheet.Name,
         'xlsx',
         hasHeaderRow
     );
+    if (parseWarnings.length > 0) {
+        sheet.ParseWarnings = parseWarnings;
+    }
+    return sheet;
+}
+
+function buildWorksheetParseWarnings(
+    sheetName: string,
+    diagnostics: WorksheetParseDiagnostics
+): string[] {
+    const warnings: string[] = [];
+    if (diagnostics.ExcelErrorCells.length > 0) {
+        const samples = diagnostics.ExcelErrorCells.slice(0, MAX_PARSE_WARNING_CELL_SAMPLES).join(', ');
+        const suffix = diagnostics.ExcelErrorCells.length > MAX_PARSE_WARNING_CELL_SAMPLES ? ', ...' : '';
+        warnings.push(
+            `Worksheet '${sheetName}' contains ${diagnostics.ExcelErrorCells.length} Excel error cell(s) (${samples}${suffix}); coerced to null to avoid importing error tokens.`
+        );
+    }
+    if (diagnostics.UncachedFormulaCells.length > 0) {
+        const samples = diagnostics.UncachedFormulaCells.slice(0, MAX_PARSE_WARNING_CELL_SAMPLES).join(', ');
+        const suffix = diagnostics.UncachedFormulaCells.length > MAX_PARSE_WARNING_CELL_SAMPLES ? ', ...' : '';
+        warnings.push(
+            `Worksheet '${sheetName}' contains ${diagnostics.UncachedFormulaCells.length} formula cell(s) with no cached result (${samples}${suffix}); treated as null. Recalculate and re-save in Excel if values are required.`
+        );
+    }
+    return warnings;
 }
 
 /** Maximum Excel 1900-system serial date (9999-12-31). */
 const MAX_EXCEL_DATE_SERIAL = 2_958_465;
 
-function extractSpreadsheetCellValue(cell: SpreadsheetCellSpec): FlatFileCellValue {
+/** Maximum workbook.xml bytes inspected when checking for the Excel 1904 date system flag. */
+const MAX_WORKBOOK_XML_BYTES = 1_048_576;
+
+function extractSpreadsheetCellValue(
+    cell: SpreadsheetCellSpec,
+    use1904DateSystem: boolean,
+    address: string,
+    diagnostics: WorksheetParseDiagnostics
+): FlatFileCellValue {
+    const hasFormula = typeof cell.Formula === 'string' && cell.Formula.trim().length > 0;
+    if (
+        hasFormula &&
+        (cell.ComputedValue === undefined || cell.ComputedValue === null) &&
+        (cell.RawValue === undefined || cell.RawValue === null)
+    ) {
+        diagnostics.UncachedFormulaCells.push(address);
+        return null;
+    }
+
     const chosen =
-        cell.Formula && cell.ComputedValue !== undefined && cell.ComputedValue !== null
+        hasFormula && cell.ComputedValue !== undefined && cell.ComputedValue !== null
             ? cell.ComputedValue
             : cell.RawValue;
+
+    if (typeof chosen === 'string' && EXCEL_ERROR_TOKENS.has(chosen.trim().toUpperCase())) {
+        diagnostics.ExcelErrorCells.push(`${address}=${chosen.trim()}`);
+        return null;
+    }
+
     if (
         typeof chosen === 'number' &&
         Number.isFinite(chosen) &&
@@ -951,26 +1162,41 @@ function extractSpreadsheetCellValue(cell: SpreadsheetCellSpec): FlatFileCellVal
         chosen <= MAX_EXCEL_DATE_SERIAL &&
         (cell.Style?.FormatType === 'date' || cell.Style?.FormatType === 'datetime')
     ) {
-        const converted = convertExcelSerialToIso(chosen, cell.Style.FormatType);
+        const converted = convertExcelSerialToIso(chosen, cell.Style.FormatType, use1904DateSystem);
         if (converted !== null) {
             return converted;
+        }
+        // In Excel's 1900 system, serial < 1 formatted as a date is the fictitious 1900-01-00 (often a zero/time-only cell).
+        if (!use1904DateSystem && cell.Style.FormatType === 'date' && chosen < 1) {
+            return null;
         }
     }
     return normalizeCellValue(chosen);
 }
 
 /**
- * Converts an Excel 1900-system serial date/datetime number into an ISO-8601 string
+ * Converts an Excel serial date/datetime number (1900 or 1904 date system) into an ISO-8601 string
  * preserving full second precision for datetime cells and keeping date-only cells anchored
  * to their whole-day value (never rolling forward at 23:59:59.999).
  */
-function convertExcelSerialToIso(serial: number, formatType: 'date' | 'datetime'): string | null {
+function convertExcelSerialToIso(
+    serial: number,
+    formatType: 'date' | 'datetime',
+    use1904DateSystem: boolean = false
+): string | null {
     if (!Number.isFinite(serial) || serial < 0 || serial > MAX_EXCEL_DATE_SERIAL) {
         return null;
     }
     const wholeDays = Math.floor(serial);
-    // Excel's 1900 date system includes the fictitious 1900-02-29 (serial 60).
-    const epochMs = wholeDays < 60 ? Date.UTC(1899, 11, 31) : Date.UTC(1899, 11, 30);
+    // In Excel's 1900 date system, serial 0 represents the fictitious 1900-01-00; reject for date-only cells.
+    if (!use1904DateSystem && formatType === 'date' && wholeDays < 1) {
+        return null;
+    }
+    const epochMs = use1904DateSystem
+        ? Date.UTC(1904, 0, 1)
+        : wholeDays < 60
+          ? Date.UTC(1899, 11, 31)
+          : Date.UTC(1899, 11, 30);
     const totalMs =
         formatType === 'date'
             ? epochMs + wholeDays * 86_400_000
@@ -989,6 +1215,150 @@ function convertExcelSerialToIso(serial: number, formatType: 'date' | 'datetime'
     const mi = String(dt.getUTCMinutes()).padStart(2, '0');
     const ss = String(dt.getUTCSeconds()).padStart(2, '0');
     return `${yyyy}-${mm}-${dd}T${hh}:${mi}:${ss}`;
+}
+
+interface ZipEntrySlice {
+    Method: number;
+    CompressedData: Uint8Array;
+}
+
+function findWorkbookXmlZipEntry(zipBytes: Uint8Array): ZipEntrySlice | null {
+    if (zipBytes.byteLength < 22) {
+        return null;
+    }
+    const view = new DataView(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
+    let eocdOffset = -1;
+    const minOffset = Math.max(0, zipBytes.byteLength - 65_557);
+    for (let i = zipBytes.byteLength - 22; i >= minOffset; i--) {
+        if (view.getUint32(i, true) === 0x06054b50) {
+            eocdOffset = i;
+            break;
+        }
+    }
+    if (eocdOffset < 0) {
+        return null;
+    }
+    const totalEntries = view.getUint16(eocdOffset + 10, true);
+    let cdOffset = view.getUint32(eocdOffset + 16, true);
+    const decoder = new TextDecoder('utf-8');
+
+    for (let e = 0; e < totalEntries; e++) {
+        if (cdOffset + 46 > zipBytes.byteLength || view.getUint32(cdOffset, true) !== 0x02014b50) {
+            return null;
+        }
+        const method = view.getUint16(cdOffset + 10, true);
+        const compSize = view.getUint32(cdOffset + 20, true);
+        const uncompSize = view.getUint32(cdOffset + 24, true);
+        const nameLen = view.getUint16(cdOffset + 28, true);
+        const extraLen = view.getUint16(cdOffset + 30, true);
+        const commentLen = view.getUint16(cdOffset + 32, true);
+        const localHeaderOffset = view.getUint32(cdOffset + 42, true);
+        if (cdOffset + 46 + nameLen > zipBytes.byteLength) {
+            return null;
+        }
+        const entryName = decoder.decode(zipBytes.subarray(cdOffset + 46, cdOffset + 46 + nameLen)).toLowerCase();
+        if (entryName === 'xl/workbook.xml') {
+            if (uncompSize > MAX_WORKBOOK_XML_BYTES || compSize > MAX_WORKBOOK_XML_BYTES) {
+                return null;
+            }
+            if (localHeaderOffset + 30 > zipBytes.byteLength || view.getUint32(localHeaderOffset, true) !== 0x04034b50) {
+                return null;
+            }
+            const localNameLen = view.getUint16(localHeaderOffset + 26, true);
+            const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
+            const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+            if (dataStart + compSize > zipBytes.byteLength) {
+                return null;
+            }
+            return {
+                Method: method,
+                CompressedData: zipBytes.subarray(dataStart, dataStart + compSize),
+            };
+        }
+        cdOffset += 46 + nameLen + extraLen + commentLen;
+    }
+    return null;
+}
+
+function workbookXmlHasDate1904(xml: string): boolean {
+    const lower = xml.toLowerCase();
+    const prIdx = lower.indexOf('<workbookpr');
+    if (prIdx < 0) {
+        return false;
+    }
+    const closeIdx = lower.indexOf('>', prIdx);
+    const tag = closeIdx > prIdx ? lower.slice(prIdx, closeIdx + 1) : lower.slice(prIdx);
+    return /date1904\s*=\s*["'](?:1|true)["']/.test(tag);
+}
+
+function detectXlsxDate1904Sync(bytes: Uint8Array): boolean {
+    const entry = findWorkbookXmlZipEntry(bytes);
+    if (!entry || entry.Method !== 0) {
+        return false;
+    }
+    return workbookXmlHasDate1904(new TextDecoder('utf-8').decode(entry.CompressedData));
+}
+
+interface WebStreamDecompressor {
+    readable: {
+        getReader(): {
+            read(): Promise<{ done: boolean; value?: Uint8Array }>;
+            cancel(): Promise<void>;
+        };
+    };
+    writable: {
+        getWriter(): {
+            write(chunk: Uint8Array): Promise<void>;
+            close(): Promise<void>;
+        };
+    };
+}
+
+async function detectXlsxDate1904Async(bytes: Uint8Array): Promise<boolean> {
+    const entry = findWorkbookXmlZipEntry(bytes);
+    if (!entry) {
+        return false;
+    }
+    if (entry.Method === 0) {
+        return workbookXmlHasDate1904(new TextDecoder('utf-8').decode(entry.CompressedData));
+    }
+    if (entry.Method !== 8) {
+        return false;
+    }
+    const ctor = (globalThis as { DecompressionStream?: new (format: string) => WebStreamDecompressor }).DecompressionStream;
+    if (typeof ctor !== 'function') {
+        return false;
+    }
+    try {
+        const ds = new ctor('deflate-raw');
+        const writer = ds.writable.getWriter();
+        const writePromise = writer.write(entry.CompressedData).then(() => writer.close());
+        const reader = ds.readable.getReader();
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        while (true) {
+            const next = await reader.read();
+            if (next.done) break;
+            if (next.value) {
+                total += next.value.byteLength;
+                if (total > MAX_WORKBOOK_XML_BYTES) {
+                    await reader.cancel();
+                    return false;
+                }
+                chunks.push(next.value);
+            }
+        }
+        await writePromise;
+        const merged = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+            merged.set(chunk, offset);
+            offset += chunk.byteLength;
+        }
+        return workbookXmlHasDate1904(new TextDecoder('utf-8').decode(merged));
+    } catch {
+        return false;
+    }
 }
 
 function profileSingleColumn(

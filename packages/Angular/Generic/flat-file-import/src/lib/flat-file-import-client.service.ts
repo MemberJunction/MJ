@@ -65,7 +65,7 @@ interface SimpleActionRow {
  */
 @Injectable({ providedIn: 'root' })
 export class FlatFileImportClientService {
-  private readonly actionIdCache = new Map<string, string>();
+  private readonly actionIdCacheByProvider = new WeakMap<IMetadataProvider, Map<string, string>>();
 
   public async LoadIntegrations(provider?: IMetadataProvider | null): Promise<FlatFileIntegrationOption[]> {
     const rv = new RunView(this.asRunViewProvider(provider));
@@ -298,7 +298,8 @@ export class FlatFileImportClientService {
 
   private async lookupActionID(actionName: string, provider: IMetadataProvider): Promise<string | null> {
     const key = actionName.toLowerCase();
-    const cached = this.actionIdCache.get(key);
+    let providerCache = this.actionIdCacheByProvider.get(provider);
+    const cached = providerCache?.get(key);
     if (cached) {
       return cached;
     }
@@ -314,7 +315,11 @@ export class FlatFileImportClientService {
     });
     const foundID = res.Success && res.Results && res.Results.length > 0 ? res.Results[0].ID : null;
     if (foundID) {
-      this.actionIdCache.set(key, foundID);
+      if (!providerCache) {
+        providerCache = new Map<string, string>();
+        this.actionIdCacheByProvider.set(provider, providerCache);
+      }
+      providerCache.set(key, foundID);
     }
     return foundID;
   }

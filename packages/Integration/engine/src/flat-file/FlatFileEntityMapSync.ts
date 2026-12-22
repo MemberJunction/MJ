@@ -99,22 +99,40 @@ export async function SyncFlatFileLayoutToEntityMaps(
         const baseObjectName = resolveBaseExternalObjectName(slice, i);
         const collidesWithinLayout = (basePairCounts.get(buildEntityMapKey(baseObjectName, entityInfo.ID)) ?? 0) > 1;
         const sliceSuffix = `::${slice.SliceID || `slice-${i + 1}`}`;
-        let externalObjectName = collidesWithinLayout
-            ? clampExternalObjectName(baseObjectName, sliceSuffix)
-            : clampExternalObjectName(baseObjectName);
-        let entityMapKey = buildEntityMapKey(externalObjectName, entityInfo.ID);
-        let existingMap = existingMapsByKey.get(entityMapKey);
+        const layoutSuffix = `${collidesWithinLayout ? sliceSuffix : ''}::${(layout.LayoutID || `layout-${i + 1}`).slice(0, 32)}`;
 
-        // Never overwrite an active EntityMap owned by a different flat-file layout sharing the same sheet/entity pair.
-        if (
-            existingMap &&
-            existingMap.Status !== 'Inactive' &&
-            isOwnedByDifferentFlatFileLayout(existingMap, layout)
-        ) {
-            const layoutSuffix = `${collidesWithinLayout ? sliceSuffix : ''}::${(layout.LayoutID || `layout-${i + 1}`).slice(0, 32)}`;
-            externalObjectName = clampExternalObjectName(baseObjectName, layoutSuffix);
+        // Prefer reusing an EntityMap already owned by THIS layout (even if previously layout-disambiguated)
+        // before considering the bare baseObjectName slot, preventing ID churn when another layout's map becomes Inactive.
+        const existingOwnedByLayout = findExistingMapOwnedByLayout(
+            existingEntityMaps,
+            layout,
+            entityInfo.ID,
+            slice.SliceID,
+            baseObjectName,
+            activeEntityMapKeys
+        );
+
+        let externalObjectName: string;
+        let entityMapKey: string;
+        let existingMap: MJCompanyIntegrationEntityMapEntity | undefined;
+
+        if (existingOwnedByLayout) {
+            externalObjectName = existingOwnedByLayout.ExternalObjectName;
+            entityMapKey = buildEntityMapKey(externalObjectName, entityInfo.ID);
+            existingMap = existingOwnedByLayout;
+        } else {
+            externalObjectName = collidesWithinLayout
+                ? clampExternalObjectName(baseObjectName, sliceSuffix)
+                : clampExternalObjectName(baseObjectName);
             entityMapKey = buildEntityMapKey(externalObjectName, entityInfo.ID);
             existingMap = existingMapsByKey.get(entityMapKey);
+
+            // Never overwrite an active non-flat-file EntityMap OR any EntityMap (active or inactive) owned by another flat-file layout.
+            if (existingMap && isOccupiedByDifferentOwner(existingMap, layout)) {
+                externalObjectName = clampExternalObjectName(baseObjectName, layoutSuffix);
+                entityMapKey = buildEntityMapKey(externalObjectName, entityInfo.ID);
+                existingMap = existingMapsByKey.get(entityMapKey);
+            }
         }
 
         activeEntityMapKeys.add(entityMapKey);
@@ -189,40 +207,78 @@ function resolveDbProvider(
 
 function parseFlatFileMapOwnership(
     entityMap: MJCompanyIntegrationEntityMapEntity
-): { IsFlatFile: boolean; LayoutID: string; FingerprintHash: string } {
+): { IsFlatFile: boolean; SliceID: string; LayoutID: string; FingerprintHash: string } {
     if (!entityMap.Configuration) {
-        return { IsFlatFile: false, LayoutID: '', FingerprintHash: '' };
+        return { IsFlatFile: false, SliceID: '', LayoutID: '', FingerprintHash: '' };
     }
     try {
         const parsed: unknown = JSON.parse(entityMap.Configuration);
         if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            return { IsFlatFile: false, LayoutID: '', FingerprintHash: '' };
+            return { IsFlatFile: false, SliceID: '', LayoutID: '', FingerprintHash: '' };
         }
         const cfg = parsed as Record<string, unknown>;
         const sliceId = typeof cfg['FlatFileSliceID'] === 'string' ? cfg['FlatFileSliceID'].trim() : '';
         if (sliceId.length === 0) {
-            return { IsFlatFile: false, LayoutID: '', FingerprintHash: '' };
+            return { IsFlatFile: false, SliceID: '', LayoutID: '', FingerprintHash: '' };
         }
         const mapLayoutId = typeof cfg['LayoutID'] === 'string' ? cfg['LayoutID'].trim() : '';
         const mapFingerprint =
             typeof cfg['LayoutFingerprintHash'] === 'string' ? cfg['LayoutFingerprintHash'].trim() : '';
-        return { IsFlatFile: true, LayoutID: mapLayoutId, FingerprintHash: mapFingerprint };
+        return { IsFlatFile: true, SliceID: sliceId, LayoutID: mapLayoutId, FingerprintHash: mapFingerprint };
     } catch {
-        return { IsFlatFile: false, LayoutID: '', FingerprintHash: '' };
+        return { IsFlatFile: false, SliceID: '', LayoutID: '', FingerprintHash: '' };
     }
 }
 
-function isOwnedByDifferentFlatFileLayout(
+function findExistingMapOwnedByLayout(
+    existingEntityMaps: readonly MJCompanyIntegrationEntityMapEntity[],
+    layout: FlatFileSavedLayout,
+    entityID: string,
+    sliceID: string,
+    baseObjectName: string,
+    alreadyClaimedKeys: ReadonlySet<string>
+): MJCompanyIntegrationEntityMapEntity | undefined {
+    const normalizedEntityID = NormalizeUUID(entityID);
+    const sliceIdLower = sliceID.trim().toLowerCase();
+    const baseLower = baseObjectName.trim().toLowerCase();
+    let fallbackMatch: MJCompanyIntegrationEntityMapEntity | undefined;
+
+    for (const em of existingEntityMaps) {
+        if (NormalizeUUID(em.EntityID) !== normalizedEntityID) {
+            continue;
+        }
+        const key = buildEntityMapKey(em.ExternalObjectName, em.EntityID);
+        if (alreadyClaimedKeys.has(key)) {
+            continue;
+        }
+        if (!belongsToSyncedFlatFileLayout(em, layout)) {
+            continue;
+        }
+        const ownership = parseFlatFileMapOwnership(em);
+        if (sliceIdLower.length > 0 && ownership.SliceID.toLowerCase() === sliceIdLower) {
+            return em;
+        }
+        const extLower = em.ExternalObjectName.trim().toLowerCase();
+        if (extLower === baseLower || extLower.startsWith(`${baseLower}::`)) {
+            fallbackMatch ??= em;
+        }
+    }
+    return fallbackMatch;
+}
+
+function isOccupiedByDifferentOwner(
     entityMap: MJCompanyIntegrationEntityMapEntity,
     layout: FlatFileSavedLayout
 ): boolean {
     const ownership = parseFlatFileMapOwnership(entityMap);
+    // Preserve active non-flat-file (manual/connector) EntityMaps rather than overwriting their configuration/FieldMaps.
     if (!ownership.IsFlatFile) {
-        return false;
+        return entityMap.Status !== 'Inactive';
     }
     if (!ownership.LayoutID && !ownership.FingerprintHash) {
         return false;
     }
+    // Any flat-file EntityMap (active or inactive) belonging to another saved layout stays owned by that layout.
     return !belongsToSyncedFlatFileLayout(entityMap, layout);
 }
 

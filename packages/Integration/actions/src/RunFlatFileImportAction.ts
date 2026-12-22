@@ -1,6 +1,5 @@
 import { BaseAction } from '@memberjunction/actions';
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
-import { LogError } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import {
     CreateMJFlatFileRunLogger,
@@ -17,6 +16,8 @@ import {
 } from './FlatFileActionHelpers.js';
 import {
     AssertCompanyIntegrationIsFlatFile,
+    AssertRetryRunBelongsToIntegration,
+    ClassifyFlatFileActionError,
     ResolveStoredFlatFileInputs,
     type FlatFileStoredContentLoader,
 } from './FlatFileActionRuntimeAdapters.js';
@@ -151,6 +152,14 @@ export class RunFlatFileImportAction extends BaseAction {
                     params.ContextUser,
                     params.Provider
                 );
+                if (retryOfRunID) {
+                    await AssertRetryRunBelongsToIntegration(
+                        retryOfRunID,
+                        companyIntegrationID,
+                        params.ContextUser,
+                        params.Provider
+                    );
+                }
             }
 
             const resolvedFiles = await ResolveStoredFlatFileInputs(
@@ -189,12 +198,11 @@ export class RunFlatFileImportAction extends BaseAction {
                 Params: params.Params,
             };
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            LogError(`[RunFlatFileImportAction] Unexpected error: ${message}`);
+            const classified = ClassifyFlatFileActionError(error, 'RunFlatFileImportAction');
             return {
                 Success: false,
-                ResultCode: 'UNEXPECTED_ERROR',
-                Message: message,
+                ResultCode: classified.ResultCode,
+                Message: classified.Message,
             };
         }
     }

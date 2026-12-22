@@ -174,7 +174,8 @@ interface ExtraReferenceEdge {
 
 function computeEntityLoadOrderWithReferences(
     entities: readonly FlatFileEntityDescriptor[],
-    extraEdges: readonly ExtraReferenceEdge[]
+    extraEdges: readonly ExtraReferenceEdge[],
+    mappedFieldsByEntityLower?: ReadonlyMap<string, ReadonlySet<string>>
 ): FlatFileLoadOrderResult {
     const entityById = new UUIDMap<FlatFileEntityDescriptor>();
     const entityByNameLower = new Map<string, FlatFileEntityDescriptor>();
@@ -185,7 +186,7 @@ function computeEntityLoadOrderWithReferences(
         entityByNameLower.set(entity.Name.toLowerCase(), entity);
     }
 
-    const graph = buildDependencyGraph(entities, entityById, entityByNameLower, extraEdges);
+    const graph = buildDependencyGraph(entities, entityById, entityByNameLower, extraEdges, mappedFieldsByEntityLower);
     return runKahnTopologicalLayers(entities, graph);
 }
 
@@ -318,37 +319,58 @@ export function SplitAndLinkRows(
 ): FlatFileImportPlan {
     const effectiveEntities = buildEffectiveEntityDescriptors(mappingSpec, entities);
     const extraEdges = collectExtraReferenceEdges(mappingSpec);
-    const loadOrder = computeEntityLoadOrderWithReferences(effectiveEntities, extraEdges);
+    const mappedFieldsByEntityLower = collectMappedFieldsByEntity(mappingSpec);
+    const loadOrder = computeEntityLoadOrderWithReferences(effectiveEntities, extraEdges, mappedFieldsByEntityLower);
     const sheetIndex = indexSheets(sheets);
     const parentEntityNames = collectReferencedParentNames(mappingSpec);
 
+    const effectiveEntityByNameLower = new Map<string, FlatFileEntityDescriptor>();
+    for (const ent of effectiveEntities) {
+        effectiveEntityByNameLower.set(ent.Name.toLowerCase(), ent);
+    }
+
     const priorIssues: FlatFileValidationIssue[] = [];
+    const emittedParseWarningSheets = new Set<string>();
     const seenSliceIds = new Set<string>();
     const resolvedSheetBySlice = new Map<FlatFileEntitySliceSpec, FlatFileParsedSheet | undefined>();
     const sheetSliceCounts = new Map<string, number>();
 
     for (const slice of mappingSpec.EntitySlices) {
         const sliceIdKey = slice.SliceID.trim().toLowerCase();
-        if (sliceIdKey.length > 0) {
-            if (seenSliceIds.has(sliceIdKey)) {
-                priorIssues.push({
-                    Severity: 'error',
-                    Code: 'DUPLICATE_SLICE_ID',
-                    Message: `Duplicate SliceID '${slice.SliceID}' in mapping specification for entity '${slice.TargetEntityName}'.`,
-                    FileName: slice.SourceFileName,
-                    SheetName: slice.SourceSheetName,
-                    RowNumber: 0,
-                    EntityName: slice.TargetEntityName,
-                });
-            } else {
-                seenSliceIds.add(sliceIdKey);
-            }
+        if (seenSliceIds.has(sliceIdKey)) {
+            priorIssues.push({
+                Severity: 'error',
+                Code: 'DUPLICATE_SLICE_ID',
+                Message: sliceIdKey.length > 0
+                    ? `Duplicate SliceID '${slice.SliceID}' in mapping specification for entity '${slice.TargetEntityName}'.`
+                    : `Multiple mapping slices have an empty SliceID (including entity '${slice.TargetEntityName}'). Assign a unique SliceID to each slice.`,
+                FileName: slice.SourceFileName,
+                SheetName: slice.SourceSheetName,
+                RowNumber: 0,
+                EntityName: slice.TargetEntityName,
+            });
+        } else {
+            seenSliceIds.add(sliceIdKey);
         }
         const resolved = findSheetForSlice(sheetIndex, sheets, slice);
         resolvedSheetBySlice.set(slice, resolved);
         if (resolved) {
             const resolvedKey = BuildFlatFileSheetKey(resolved.FileName, resolved.SheetName);
             sheetSliceCounts.set(resolvedKey, (sheetSliceCounts.get(resolvedKey) ?? 0) + 1);
+            if (!emittedParseWarningSheets.has(resolvedKey) && resolved.ParseWarnings && resolved.ParseWarnings.length > 0) {
+                emittedParseWarningSheets.add(resolvedKey);
+                for (const warningText of resolved.ParseWarnings) {
+                    priorIssues.push({
+                        Severity: 'warning',
+                        Code: 'SOURCE_PARSE_WARNING',
+                        Message: warningText,
+                        FileName: resolved.FileName,
+                        SheetName: resolved.SheetName,
+                        RowNumber: 0,
+                        EntityName: slice.TargetEntityName,
+                    });
+                }
+            }
         }
     }
     const sharedSheetKeys = new Set<string>();
@@ -399,7 +421,8 @@ export function SplitAndLinkRows(
                 layerEntry.EntityName,
                 layerEntry.EntityID,
                 shouldDedup,
-                seenKeysForDedup
+                seenKeysForDedup,
+                effectiveEntityByNameLower.get(layerEntry.EntityName.toLowerCase())
             );
             entityRecords.push(...sliceOutcome.Records);
             expandedRecordCount += sliceOutcome.ExpandedRecordCount;
@@ -565,15 +588,45 @@ export function SuggestColumnMappings(
     };
 }
 
+/** Maximum target entities serialized into a single AI mapping prompt to prevent token/cost exhaustion on large schemas. */
+const DEFAULT_MAX_AI_PROMPT_ENTITIES = 40;
+
+/** Maximum parsed sheets serialized into a single AI mapping prompt to bound token volume. */
+const DEFAULT_MAX_AI_PROMPT_SHEETS = 10;
+
+/** Maximum columns per sheet serialized into a single AI mapping prompt to bound wide-file payloads. */
+const DEFAULT_MAX_AI_PROMPT_COLUMNS_PER_SHEET = 80;
+
 /**
- * Builds a concise, PII-minimized prompt payload suitable for an MJ AI Prompt
+ * Builds a concise, bounded, PII-minimized prompt payload suitable for an MJ AI Prompt
  * to propose column-to-entity-field mappings.
  */
 export function BuildAiColumnMappingPromptPayload(
     sheets: readonly FlatFileParsedSheet[],
-    entities: readonly FlatFileEntityDescriptor[]
+    entities: readonly FlatFileEntityDescriptor[],
+    options?: {
+        MaxTargetEntities?: number;
+        MaxSheets?: number;
+        MaxColumnsPerSheet?: number;
+    }
 ): FlatFileAiMappingPromptPayload {
-    const targetEntities: FlatFileAiTargetEntitySummary[] = entities.map(entity => ({
+    const maxEntities =
+        options?.MaxTargetEntities != null && options.MaxTargetEntities >= 1
+            ? Math.floor(options.MaxTargetEntities)
+            : DEFAULT_MAX_AI_PROMPT_ENTITIES;
+    const maxSheets =
+        options?.MaxSheets != null && options.MaxSheets >= 1
+            ? Math.floor(options.MaxSheets)
+            : DEFAULT_MAX_AI_PROMPT_SHEETS;
+    const maxColsPerSheet =
+        options?.MaxColumnsPerSheet != null && options.MaxColumnsPerSheet >= 1
+            ? Math.floor(options.MaxColumnsPerSheet)
+            : DEFAULT_MAX_AI_PROMPT_COLUMNS_PER_SHEET;
+
+    const boundedSheets = sheets.slice(0, maxSheets);
+    const selectedEntities = selectCandidateEntitiesForAiPrompt(boundedSheets, entities, maxEntities);
+
+    const targetEntities: FlatFileAiTargetEntitySummary[] = selectedEntities.map(entity => ({
         Name: entity.Name,
         DisplayName: entity.DisplayName,
         Fields: entity.Fields
@@ -587,11 +640,11 @@ export function BuildAiColumnMappingPromptPayload(
             })),
     }));
 
-    const sourceSheets: FlatFileAiSourceSheetSummary[] = sheets.map(sheet => ({
+    const sourceSheets: FlatFileAiSourceSheetSummary[] = boundedSheets.map(sheet => ({
         FileName: sanitizeMetadataForAiPrompt(sheet.FileName),
         SheetName: sanitizeMetadataForAiPrompt(sheet.SheetName),
-        Headers: sheet.Headers.map(h => sanitizeMetadataForAiPrompt(h)),
-        Columns: sheet.Columns.map(col => ({
+        Headers: sheet.Headers.slice(0, maxColsPerSheet).map(h => sanitizeMetadataForAiPrompt(h)),
+        Columns: sheet.Columns.slice(0, maxColsPerSheet).map(col => ({
             Name: sanitizeMetadataForAiPrompt(col.Name),
             InferredType: col.InferredType,
             DistinctCount: col.DistinctCount,
@@ -640,6 +693,48 @@ export function BuildAiColumnMappingPromptPayload(
         SourceSheets: sourceSheets,
         ExpectedJsonSchema: expectedJsonSchema,
     };
+}
+
+function selectCandidateEntitiesForAiPrompt(
+    sheets: readonly FlatFileParsedSheet[],
+    entities: readonly FlatFileEntityDescriptor[],
+    maxEntities: number
+): readonly FlatFileEntityDescriptor[] {
+    if (entities.length <= maxEntities) {
+        return entities;
+    }
+    const sheetTokens = new Set<string>();
+    const headerNorms = new Set<string>();
+    for (const sheet of sheets) {
+        for (const tok of NormalizeColumnName(sheet.SheetName).split('_')) {
+            if (tok.length >= 2) sheetTokens.add(tok);
+        }
+        for (const tok of NormalizeColumnName(sheet.FileName.replace(/\.[^.]+$/, '')).split('_')) {
+            if (tok.length >= 2) sheetTokens.add(tok);
+        }
+        for (const col of sheet.Columns) {
+            if (col.NormalizedName) headerNorms.add(col.NormalizedName);
+        }
+    }
+    const scored = entities.map((entity, index) => {
+        let score = 0;
+        const normEntity = NormalizeColumnName(entity.Name);
+        for (const tok of normEntity.split('_')) {
+            if (tok.length >= 2 && sheetTokens.has(tok)) {
+                score += 5;
+            }
+        }
+        for (const field of entity.Fields) {
+            if (!isWritableImportField(field)) continue;
+            const normField = NormalizeColumnName(field.Name);
+            if (headerNorms.has(normField)) {
+                score += 3;
+            }
+        }
+        return { entity, score, index };
+    });
+    scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index));
+    return scored.slice(0, maxEntities).map(s => s.entity);
 }
 
 /**
@@ -695,11 +790,36 @@ interface DependencyGraph {
     selfReferencing: string[];
 }
 
+function collectMappedFieldsByEntity(mappingSpec: FlatFileMappingSpec): Map<string, Set<string>> {
+    const byEntity = new Map<string, Set<string>>();
+    for (const slice of mappingSpec.EntitySlices) {
+        const entityLower = slice.TargetEntityName.trim().toLowerCase();
+        if (entityLower.length === 0) continue;
+        let fields = byEntity.get(entityLower);
+        if (!fields) {
+            fields = new Set<string>();
+            byEntity.set(entityLower, fields);
+        }
+        for (const fm of slice.FieldMappings) {
+            const dest = fm.DestinationField.trim().toLowerCase();
+            if (dest.length > 0) fields.add(dest);
+        }
+        for (const ref of slice.ReferenceMappings ?? []) {
+            const dest = ref.DestinationField.trim().toLowerCase();
+            if (dest.length > 0) fields.add(dest);
+        }
+        const seq = slice.RowExpansion?.SequenceFieldName?.trim().toLowerCase();
+        if (seq) fields.add(seq);
+    }
+    return byEntity;
+}
+
 function buildDependencyGraph(
     entities: readonly FlatFileEntityDescriptor[],
     entityById: UUIDMap<FlatFileEntityDescriptor>,
     entityByNameLower: ReadonlyMap<string, FlatFileEntityDescriptor>,
-    extraEdges: readonly ExtraReferenceEdge[]
+    extraEdges: readonly ExtraReferenceEdge[],
+    mappedFieldsByEntityLower?: ReadonlyMap<string, ReadonlySet<string>>
 ): DependencyGraph {
     const dependsOnByName = new Map<string, Set<string>>();
     const dependentsByName = new Map<string, Set<string>>();
@@ -714,6 +834,7 @@ function buildDependencyGraph(
 
     for (const entity of entities) {
         const fks = foreignKeysByName.get(entity.Name)!;
+        const mappedFields = mappedFieldsByEntityLower?.get(entity.Name.toLowerCase());
         for (const field of entity.Fields) {
             if (!field.RelatedEntityID && !field.RelatedEntityName) {
                 continue;
@@ -737,6 +858,12 @@ function buildDependencyGraph(
                 entity.Name.toLowerCase() === target.Name.toLowerCase();
             if (isSelfRef) {
                 selfReferencingSet.add(entity.Name);
+                continue;
+            }
+            // In SplitAndLinkRows (when a concrete MappingSpec is present), skip unmapped nullable FKs
+            // so mutual optional back-references (e.g. Accounts.PrimaryContactID <-> Contacts.AccountID)
+            // do not trigger false ENTITY_DEPENDENCY_CYCLE errors when the nullable link is not populated.
+            if (mappedFieldsByEntityLower && field.AllowsNull && !mappedFields?.has(field.Name.toLowerCase())) {
                 continue;
             }
             dependsOnByName.get(entity.Name)!.add(target.Name);
@@ -1231,7 +1358,8 @@ function materializeSliceRecords(
     canonicalEntityName: string,
     entityId: string,
     deduplicate: boolean,
-    seenKeysForDedup: Set<string>
+    seenKeysForDedup: Set<string>,
+    entityDesc?: FlatFileEntityDescriptor
 ): {
     Records: FlatFilePlannedEntityRecord[];
     ExpandedRecordCount: number;
@@ -1241,6 +1369,10 @@ function materializeSliceRecords(
     const sliceIssues: FlatFileValidationIssue[] = [];
     validateSliceSourceColumnsExist(sheet, slice, canonicalEntityName, sliceIssues);
     const parsedTransforms = parseSliceFieldTransforms(slice, sheet, canonicalEntityName, sliceIssues);
+    const fieldByNameLower = new Map<string, FlatFileEntityFieldDescriptor>();
+    for (const f of entityDesc?.Fields ?? []) {
+        fieldByNameLower.set(f.Name.toLowerCase(), f);
+    }
 
     const hasHeaderRow = sheet.HasHeaderRow !== false;
     const rowOffset = hasHeaderRow ? 2 : 1;
@@ -1285,7 +1417,8 @@ function materializeSliceRecords(
             sheet.FileName,
             sheet.SheetName,
             canonicalEntityName,
-            sliceIssues
+            sliceIssues,
+            fieldByNameLower
         );
         const parentRefs = extractParentReferences(workingRow, slice, fields);
 
@@ -1350,7 +1483,8 @@ function extractPlannedFields(
     fileName: string,
     sheetName: string,
     canonicalEntityName: string,
-    issues: FlatFileValidationIssue[]
+    issues: FlatFileValidationIssue[],
+    fieldByNameLower?: ReadonlyMap<string, FlatFileEntityFieldDescriptor>
 ): Record<string, unknown> {
     const fields: Record<string, unknown> = {};
     for (const fm of slice.FieldMappings) {
@@ -1379,6 +1513,8 @@ function extractPlannedFields(
                 effectiveVal = null;
             }
         }
+        const destDesc = fieldByNameLower?.get(fm.DestinationField.toLowerCase());
+        const isWhitespaceOnlyString = typeof effectiveVal === 'string' && effectiveVal.length > 0 && effectiveVal.trim().length === 0;
         const hasValue =
             effectiveVal !== null &&
             effectiveVal !== undefined &&
@@ -1387,6 +1523,10 @@ function extractPlannedFields(
             setOwnProp(fields, fm.DestinationField, effectiveVal);
         } else if (fm.DefaultValue !== undefined && fm.DefaultValue !== null) {
             setOwnProp(fields, fm.DestinationField, fm.DefaultValue);
+        } else if (isWhitespaceOnlyString && destDesc && isStringSqlType(destDesc.Type)) {
+            // Preserve whitespace-only strings on string columns to match runtime CoerceFlatFileValueForSqlType
+            // so pre-flight enforces MaxLength and ValueListType constraints consistently with BaseEntity.Validate().
+            setOwnProp(fields, fm.DestinationField, effectiveVal);
         } else {
             setOwnProp(fields, fm.DestinationField, null);
         }
@@ -1564,7 +1704,8 @@ function validateEntityRecords(
             }
             for (const ref of slice.ReferenceMappings ?? []) {
                 const destLower = ref.DestinationField.toLowerCase();
-                if (!fieldByNameLower.has(destLower) && !flaggedUnknownSliceFields.has(`ref:${slice.SliceID}:${destLower}`)) {
+                const refField = fieldByNameLower.get(destLower);
+                if (!refField && !flaggedUnknownSliceFields.has(`ref:${slice.SliceID}:${destLower}`)) {
                     flaggedUnknownSliceFields.add(`ref:${slice.SliceID}:${destLower}`);
                     issues.push({
                         Severity: 'error',
@@ -1576,6 +1717,19 @@ function validateEntityRecords(
                         ColumnName: ref.SourceParentKeyColumn,
                         EntityName: entityName,
                         FieldName: ref.DestinationField,
+                    });
+                } else if (refField && !isWritableImportField(refField) && !flaggedUnknownSliceFields.has(`ref-ro:${slice.SliceID}:${destLower}`)) {
+                    flaggedUnknownSliceFields.add(`ref-ro:${slice.SliceID}:${destLower}`);
+                    issues.push({
+                        Severity: 'error',
+                        Code: 'READ_ONLY_DESTINATION_FIELD',
+                        Message: `Parent reference field '${entityName}.${refField.Name}' is read-only or virtual and cannot be written.`,
+                        FileName: slice.SourceFileName,
+                        SheetName: slice.SourceSheetName,
+                        RowNumber: 0,
+                        ColumnName: ref.SourceParentKeyColumn,
+                        EntityName: entityName,
+                        FieldName: refField.Name,
                     });
                 }
             }
@@ -1820,6 +1974,9 @@ function getRecordFieldCaseInsensitive(fields: Record<string, unknown>, name: st
     return undefined;
 }
 
+/** Maximum number of allowed values listed inline in a value-list validation error message. */
+const MAX_VALUE_LIST_ERROR_SAMPLES = 8;
+
 function validateFieldValuesOnRecord(
     record: FlatFilePlannedEntityRecord,
     fieldByNameLower: ReadonlyMap<string, FlatFileEntityFieldDescriptor>,
@@ -1827,7 +1984,7 @@ function validateFieldValuesOnRecord(
     issues: FlatFileValidationIssue[]
 ): void {
     for (const [fieldName, value] of Object.entries(record.Fields)) {
-        if (value === undefined || value === null || (typeof value === 'string' && value.trim().length === 0)) {
+        if (value === undefined || value === null) {
             continue;
         }
         // Parent FK columns carry parent external keys until resolution during execution
@@ -1836,6 +1993,10 @@ function validateFieldValuesOnRecord(
         }
         const fieldDesc = fieldByNameLower.get(fieldName.toLowerCase());
         if (!fieldDesc) {
+            continue;
+        }
+        const isStringField = isStringSqlType(fieldDesc.Type);
+        if (typeof value === 'string' && value.trim().length === 0 && !isStringField) {
             continue;
         }
 
@@ -1853,7 +2014,7 @@ function validateFieldValuesOnRecord(
             });
         }
 
-        if (isStringSqlType(fieldDesc.Type) && fieldDesc.MaxLength && fieldDesc.MaxLength > 0) {
+        if (isStringField && fieldDesc.MaxLength && fieldDesc.MaxLength > 0) {
             const text = String(value);
             if (text.length > fieldDesc.MaxLength) {
                 issues.push({
@@ -1868,7 +2029,65 @@ function validateFieldValuesOnRecord(
                 });
             }
         }
+
+        if (
+            !typeIssue &&
+            fieldDesc.ValueListType === 'List' &&
+            fieldDesc.AllowedValues &&
+            fieldDesc.AllowedValues.length > 0 &&
+            !isValuePermittedByValueList(value, fieldDesc)
+        ) {
+            const sampleList = fieldDesc.AllowedValues.slice(0, MAX_VALUE_LIST_ERROR_SAMPLES).join(', ');
+            const suffix = fieldDesc.AllowedValues.length > MAX_VALUE_LIST_ERROR_SAMPLES ? ', ...' : '';
+            issues.push({
+                Severity: 'error',
+                Code: 'INVALID_VALUE_LIST_VALUE',
+                Message: `${record.EntityName}.${fieldDesc.Name} at row ${record.SourceRowNumber}: value '${String(value)}' is not in allowed values (${sampleList}${suffix}).`,
+                FileName: record.SourceFileName,
+                SheetName: record.SourceSheetName,
+                RowNumber: record.SourceRowNumber,
+                EntityName: record.EntityName,
+                FieldName: fieldDesc.Name,
+            });
+        }
     }
+}
+
+function isValuePermittedByValueList(value: unknown, field: FlatFileEntityFieldDescriptor): boolean {
+    const allowed = field.AllowedValues ?? [];
+    if (allowed.length === 0) {
+        return true;
+    }
+    const typeLower = field.Type.trim().toLowerCase();
+    if (isNumericSqlType(typeLower) || isIntegerSqlType(typeLower) || isBigIntSqlType(typeLower)) {
+        const numericAllowed = new Set<number>();
+        let allNumeric = true;
+        for (const item of allowed) {
+            const trimmedItem = item.trim();
+            const parsedItem = trimmedItem.length > 0 ? Number(trimmedItem) : Number.NaN;
+            if (!Number.isFinite(parsedItem)) {
+                allNumeric = false;
+                break;
+            }
+            numericAllowed.add(parsedItem);
+        }
+        if (allNumeric) {
+            const numericCandidate =
+                typeof value === 'number'
+                    ? value
+                    : ParseNumericString(String(value).trim())?.Value ?? Number.NaN;
+            if (Number.isFinite(numericCandidate)) {
+                return numericAllowed.has(numericCandidate);
+            }
+        }
+    }
+    const normalizedVal = String(value).trim().toLowerCase();
+    for (const item of allowed) {
+        if (item.trim().toLowerCase() === normalizedVal) {
+            return true;
+        }
+    }
+    return false;
 }
 
 function validateParentReferencesOnRecord(
@@ -2071,14 +2290,20 @@ function checkValueMatchesFieldType(
     }
 
     if (isNumericSqlType(typeLower)) {
+        let numVal: number;
         if (typeof value === 'number') {
-            return Number.isFinite(value) ? null : `value '${value}' is not a finite number.`;
+            if (!Number.isFinite(value)) {
+                return `value '${value}' is not a finite number.`;
+            }
+            numVal = value;
+        } else {
+            const parsed = ParseNumericString(String(value));
+            if (!parsed) {
+                return `value '${String(value)}' is not a valid number.`;
+            }
+            numVal = parsed.Value;
         }
-        const parsed = ParseNumericString(String(value));
-        if (!parsed) {
-            return `value '${String(value)}' is not a valid number.`;
-        }
-        return null;
+        return checkNumericSqlBounds(numVal, typeof value === 'string' ? value : null, typeLower, field);
     }
 
     if (isBooleanSqlType(typeLower)) {
@@ -2108,6 +2333,96 @@ function checkValueMatchesFieldType(
     }
 
     return null;
+}
+
+/** Maximum absolute value supported by SQL Server MONEY (64-bit scaled by 10,000). */
+const SQL_MONEY_MAX = 922_337_203_685_477.5807;
+
+/** Maximum absolute value supported by SQL Server SMALLMONEY (32-bit scaled by 10,000). */
+const SQL_SMALLMONEY_MAX = 214_748.3647;
+
+/** Maximum finite magnitude of an IEEE-754 single-precision REAL / FLOAT4 column. */
+const SQL_REAL_MAX = 3.402823466e38;
+
+function checkNumericSqlBounds(
+    numVal: number,
+    rawText: string | null,
+    typeLower: string,
+    field: FlatFileEntityFieldDescriptor
+): string | null {
+    const absVal = Math.abs(numVal);
+    if (typeLower === 'smallmoney' && absVal > SQL_SMALLMONEY_MAX) {
+        return `value '${numVal}' is out of range for ${field.Type} (±${SQL_SMALLMONEY_MAX}).`;
+    }
+    if (typeLower === 'money' && absVal > SQL_MONEY_MAX) {
+        return `value '${numVal}' is out of range for ${field.Type} (±${SQL_MONEY_MAX}).`;
+    }
+    if ((typeLower === 'real' || typeLower === 'float4') && absVal > SQL_REAL_MAX) {
+        return `value '${numVal}' is out of range for ${field.Type}.`;
+    }
+    if (
+        (typeLower === 'decimal' || typeLower === 'numeric') &&
+        field.Precision != null &&
+        Number.isFinite(field.Precision) &&
+        field.Precision > 0
+    ) {
+        const scale = field.Scale != null && Number.isFinite(field.Scale) && field.Scale >= 0 ? Math.floor(field.Scale) : 0;
+        const maxIntDigits = Math.floor(field.Precision) - scale;
+        if (maxIntDigits >= 0) {
+            const observedIntDigits = countIntegerDigitsForDecimalCheck(numVal, rawText);
+            if (observedIntDigits > maxIntDigits) {
+                return `value '${rawText ?? numVal}' exceeds ${field.Type}(${field.Precision},${scale}) integer digit capacity (${maxIntDigits} digit${maxIntDigits === 1 ? '' : 's'}).`;
+            }
+        }
+    }
+    return null;
+}
+
+function countIntegerDigitsForDecimalCheck(numVal: number, rawText: string | null): number {
+    if (rawText !== null) {
+        let s = rawText.trim();
+        if (s.startsWith('(') && s.endsWith(')') && s.length > 2) {
+            s = s.slice(1, -1).trim();
+        }
+        if (s.startsWith('-') || s.startsWith('+')) {
+            s = s.slice(1).trim();
+        }
+        while (s.length > 0 && !isAsciiDigitCode(s.charCodeAt(0)) && s[0] !== '.') {
+            s = s.slice(1);
+        }
+        // Only apply direct string counting when no exponent is present; otherwise use numeric magnitude.
+        if (!s.includes('e') && !s.includes('E')) {
+            const dotIdx = s.indexOf('.');
+            const intPart = (dotIdx >= 0 ? s.slice(0, dotIdx) : s).replaceAll(',', '');
+            let firstNonZero = 0;
+            while (firstNonZero < intPart.length && intPart[firstNonZero] === '0') {
+                firstNonZero++;
+            }
+            const sigDigits = intPart.slice(firstNonZero);
+            let digitCount = 0;
+            let allDigits = true;
+            for (let i = 0; i < sigDigits.length; i++) {
+                if (isAsciiDigitCode(sigDigits.charCodeAt(i))) {
+                    digitCount++;
+                } else {
+                    allDigits = false;
+                    break;
+                }
+            }
+            if (allDigits) {
+                return digitCount;
+            }
+        }
+    }
+    const absInt = Math.floor(Math.abs(numVal));
+    if (absInt === 0) {
+        return 0;
+    }
+    return Math.floor(Math.log10(absInt)) + 1;
+}
+
+function isAsciiDigitCode(code: number): boolean {
+    return code >= 48 && code <= 57;
 }
 
 function isBigIntSqlType(typeLower: string): boolean {
@@ -2804,6 +3119,7 @@ function looksLikePhoneNumber(value: string): boolean {
 }
 
 const EMAIL_BOUNDARY_CHARS = new Set([' ', ',', ';', ':', '(', ')', '[', ']', '{', '}', '<', '>', '"', "'"]);
+const EMAIL_TRAILING_PUNCTUATION = new Set(['.', '!', '?', ',', ';', ':']);
 
 function maskEmbeddedEmails(value: string): string {
     if (!value.includes('@')) {
@@ -2817,9 +3133,15 @@ function maskEmbeddedEmails(value: string): string {
         if (isEnd || EMAIL_BOUNDARY_CHARS.has(ch)) {
             if (i > start) {
                 const token = value.slice(start, i);
-                if (IsEmailString(token)) {
-                    const atIdx = token.indexOf('@');
-                    out += `${token[0] ?? 'x'}***${token.slice(atIdx)}`;
+                let coreEnd = token.length;
+                while (coreEnd > 0 && EMAIL_TRAILING_PUNCTUATION.has(token[coreEnd - 1])) {
+                    coreEnd--;
+                }
+                const core = token.slice(0, coreEnd);
+                const trailing = token.slice(coreEnd);
+                if (core.length > 0 && IsEmailString(core)) {
+                    const atIdx = core.indexOf('@');
+                    out += `${core[0] ?? 'x'}***${core.slice(atIdx)}${trailing}`;
                 } else {
                     out += token;
                 }
@@ -2833,11 +3155,50 @@ function maskEmbeddedEmails(value: string): string {
     return out;
 }
 
-const SECRET_BOUNDARY_CHARS = new Set([' ', ',', ';', ':', '(', ')', '[', ']', '{', '}', '<', '>', '"', "'", '|', '=']);
+const SECRET_BOUNDARY_CHARS = new Set([
+    ' ',
+    ',',
+    ';',
+    ':',
+    '(',
+    ')',
+    '[',
+    ']',
+    '{',
+    '}',
+    '<',
+    '>',
+    '"',
+    "'",
+    '|',
+    '=',
+    '/',
+    '@',
+    '?',
+    '&',
+    '#',
+]);
 
 function redactEmbeddedPiiAndSecrets(value: string): string {
-    const tokensRedacted = redactEmbeddedWordTokens(value);
+    const pemRedacted = redactEmbeddedPemBlocks(value);
+    const tokensRedacted = redactEmbeddedWordTokens(pemRedacted);
     return redactEmbeddedNumericSpans(tokensRedacted);
+}
+
+function redactEmbeddedPemBlocks(value: string): string {
+    const lower = value.toLowerCase();
+    const beginIdx = lower.indexOf('-----begin');
+    if (beginIdx < 0) {
+        return value;
+    }
+    const endMarker = '-----end';
+    const endIdx = lower.indexOf(endMarker, beginIdx + 10);
+    if (endIdx >= 0) {
+        const closingDashes = value.indexOf('-----', endIdx + endMarker.length);
+        const afterEnd = closingDashes >= 0 ? closingDashes + 5 : value.length;
+        return `${value.slice(0, beginIdx)}[redacted]${redactEmbeddedPemBlocks(value.slice(afterEnd))}`;
+    }
+    return `${value.slice(0, beginIdx)}[redacted]`;
 }
 
 function redactEmbeddedWordTokens(value: string): string {
@@ -2890,16 +3251,31 @@ function isNumericSpanChar(ch: string): boolean {
     );
 }
 
-function isNumericSpanStart(ch: string): boolean {
+function startsWithAreaCodeParen(value: string, idx: number): boolean {
+    if (value[idx] !== '(' || idx + 4 >= value.length || value[idx + 4] !== ')') {
+        return false;
+    }
+    return (
+        isAsciiDigitCode(value.charCodeAt(idx + 1)) &&
+        isAsciiDigitCode(value.charCodeAt(idx + 2)) &&
+        isAsciiDigitCode(value.charCodeAt(idx + 3))
+    );
+}
+
+function isNumericSpanStart(value: string, idx: number): boolean {
+    const ch = value[idx];
     const code = ch.charCodeAt(0);
-    return (code >= 48 && code <= 57) || ch === '(' || ch === '+';
+    if (code >= 48 && code <= 57) return true;
+    if (ch === '+') return idx + 1 < value.length && (isAsciiDigitCode(value.charCodeAt(idx + 1)) || value[idx + 1] === '(');
+    if (ch === '(') return startsWithAreaCodeParen(value, idx);
+    return false;
 }
 
 function redactEmbeddedNumericSpans(value: string): string {
     let out = '';
     let i = 0;
     while (i < value.length) {
-        if (!isNumericSpanStart(value[i])) {
+        if (!isNumericSpanStart(value, i)) {
             out += value[i];
             i++;
             continue;
@@ -2910,8 +3286,25 @@ function redactEmbeddedNumericSpans(value: string): string {
             i += 10;
             continue;
         }
+        let sawDigit = isAsciiDigitCode(value.charCodeAt(i));
         let end = i + 1;
         while (end < value.length && isNumericSpanChar(value[end])) {
+            const c = value[end];
+            // Never merge a second parenthesized number (e.g. "(555) 123-4567 (555) 987-6543" or "999999 (555) ...").
+            if (c === '(' && sawDigit) {
+                break;
+            }
+            // Never absorb a list-item period followed by whitespace (e.g. "1. 4532 1234 5678 9012").
+            if (c === '.' && end + 1 < value.length && value[end + 1] === ' ') {
+                break;
+            }
+            // Never absorb a second '+' sign after digits already started.
+            if (c === '+' && sawDigit) {
+                break;
+            }
+            if (isAsciiDigitCode(c.charCodeAt(0))) {
+                sawDigit = true;
+            }
             end++;
         }
         // Trim trailing non-digit characters from the candidate span so surrounding whitespace/punctuation is preserved.
@@ -2938,6 +3331,20 @@ function redactEmbeddedNumericSpans(value: string): string {
                 i = trimEnd;
                 continue;
             }
+            // If a space-separated prefix (e.g. "2026 4532 1234 5678 9012") pushed digits over the cap,
+            // emit only the leading token and rescan from the next whitespace-delimited token (still O(n)).
+            const firstSpace = candidate.indexOf(' ');
+            if (firstSpace > 0) {
+                let nextIdx = i + firstSpace;
+                while (nextIdx < trimEnd && value[nextIdx] === ' ') {
+                    nextIdx++;
+                }
+                if (nextIdx > i && nextIdx < trimEnd) {
+                    out += value.slice(i, nextIdx);
+                    i = nextIdx;
+                    continue;
+                }
+            }
         }
         out += value.slice(i, end);
         i = end;
@@ -2962,11 +3369,13 @@ function parseAiResponsePayload(
     if (direct !== null) {
         return direct;
     }
-    const stripped = stripMarkdownCodeFence(trimmed);
-    if (stripped.length === 0 || stripped === trimmed) {
-        return null;
+    for (const candidate of extractFencedCodeBlocks(trimmed)) {
+        const parsed = tryParseAiJsonText(candidate);
+        if (parsed !== null) {
+            return parsed;
+        }
     }
-    return tryParseAiJsonText(stripped);
+    return extractFirstJsonPayloadFromProse(trimmed);
 }
 
 function tryParseAiJsonText(text: string): Record<string, unknown> | null {
@@ -2984,20 +3393,90 @@ function tryParseAiJsonText(text: string): Record<string, unknown> | null {
     }
 }
 
-function stripMarkdownCodeFence(text: string): string {
-    const openIdx = text.indexOf('```');
-    if (openIdx < 0) {
-        return text;
+function extractFencedCodeBlocks(text: string): string[] {
+    const blocks: string[] = [];
+    let cursor = 0;
+    while (cursor < text.length) {
+        const openIdx = text.indexOf('```', cursor);
+        if (openIdx < 0) {
+            break;
+        }
+        const closeIdx = text.indexOf('```', openIdx + 3);
+        if (closeIdx < 0) {
+            // Unclosed fence: take remainder after optional info line.
+            const nl = text.indexOf('\n', openIdx + 3);
+            if (nl >= 0) {
+                const body = text.slice(nl + 1).trim();
+                if (body.length > 0) blocks.push(body);
+            }
+            break;
+        }
+        const rawBlock = text.slice(openIdx + 3, closeIdx);
+        const firstNewline = rawBlock.indexOf('\n');
+        if (firstNewline >= 0) {
+            const body = rawBlock.slice(firstNewline + 1).trim();
+            if (body.length > 0) blocks.push(body);
+        } else {
+            // Handle single-line fenced JSON such as ```json {"Suggestions":[]}```
+            const braceIdx = rawBlock.search(/[{\[]/);
+            if (braceIdx >= 0) {
+                const body = rawBlock.slice(braceIdx).trim();
+                if (body.length > 0) blocks.push(body);
+            }
+        }
+        cursor = closeIdx + 3;
     }
-    const firstNewline = text.indexOf('\n', openIdx);
-    if (firstNewline < 0) {
-        return text;
+    return blocks;
+}
+
+function extractFirstJsonPayloadFromProse(text: string): Record<string, unknown> | null {
+    let i = 0;
+    while (i < text.length) {
+        const ch = text[i];
+        if (ch !== '{' && ch !== '[') {
+            i++;
+            continue;
+        }
+        const closeChar = ch === '{' ? '}' : ']';
+        let depth = 0;
+        let inString = false;
+        let escaped = false;
+        let endIdx = -1;
+        for (let j = i; j < text.length; j++) {
+            const c = text[j];
+            if (inString) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c === '\\') {
+                    escaped = true;
+                } else if (c === '"') {
+                    inString = false;
+                }
+                continue;
+            }
+            if (c === '"') {
+                inString = true;
+            } else if (c === ch) {
+                depth++;
+            } else if (c === closeChar) {
+                depth--;
+                if (depth === 0) {
+                    endIdx = j;
+                    break;
+                }
+            }
+        }
+        if (endIdx > i) {
+            const parsed = tryParseAiJsonText(text.slice(i, endIdx + 1));
+            if (parsed !== null) {
+                return parsed;
+            }
+            i = endIdx + 1;
+        } else {
+            i++;
+        }
     }
-    const closingFence = text.lastIndexOf('```');
-    if (closingFence <= firstNewline) {
-        return text.slice(firstNewline + 1).trim();
-    }
-    return text.slice(firstNewline + 1, closingFence).trim();
+    return null;
 }
 
 function extractSuggestionItems(parsed: Record<string, unknown>): Record<string, unknown>[] {

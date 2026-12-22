@@ -135,6 +135,8 @@ describe('FlatFileImportWizardComponent (Explorer L3 Host DOM)', () => {
     expect(Query(fixture, 'mj-flat-file-import-wizard')).not.toBeNull();
     expect(host.Widget).toBeDefined();
     expect(dataService.LoadCompanyIntegrations).toHaveBeenCalledTimes(1);
+    expect(dataService.LoadCompanyIntegrations).toHaveBeenCalledWith(false, provider);
+    expect(dataService.Provider).toBeNull();
     expect(dataService.LoadIntegrationSummaries).not.toHaveBeenCalled();
     expect(dataService.LoadRecentRuns).toHaveBeenCalledTimes(1);
     expect(navigation.SetAgentContext).toHaveBeenCalled();

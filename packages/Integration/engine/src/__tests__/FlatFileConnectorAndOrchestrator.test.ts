@@ -1652,4 +1652,329 @@ describe('FlatFileImportOrchestrator', () => {
         // Existing CAT-A's edge from CAT-B is satisfied pre-batch, so new CAT-B runs BEFORE CAT-A!
         expect(selfWriteOrder).toEqual(['CAT-B', 'CAT-A']);
     });
+
+    it('covers Pass 6 fixes: UPDATE NOT NULL DB-default omission, fenced RenewLease/FinishRun & CancelRequestedAt, 4-segment connector object names, SKIP detail suppression, mapped-sheet saved-layout anchoring, transient FinishRun isolation, IS-A ancestor ACLs, and deleted-parent self-ref ordering', async () => {
+        // 1. defaultWriteRecord omits null on UPDATE for DB-defaulted NOT NULL columns (idempotent retry never sends null to SetMany)
+        const setManyCalls: Array<Record<string, unknown>> = [];
+        const updateMd: IMetadataProvider = {
+            Entities: [
+                {
+                    ID: '11111111-1111-4111-8111-111111111111',
+                    Name: 'Customers',
+                    PrimaryKeys: [{ Name: 'ID' }],
+                    Fields: [
+                        { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, DefaultValue: 'newsequentialid()', HasDefaultValue: true, IsPrimaryKey: true, ReadOnly: true },
+                        { Name: 'Code', Type: 'nvarchar', AllowsNull: false, DefaultValue: null, HasDefaultValue: false, IsPrimaryKey: false, ReadOnly: false },
+                        { Name: 'Status', Type: 'nvarchar', AllowsNull: false, DefaultValue: "'Active'", HasDefaultValue: true, IsPrimaryKey: false, ReadOnly: false },
+                    ],
+                },
+            ],
+            GetEntityObject: vi.fn(async () => ({
+                EntityInfo: {
+                    Name: 'Customers',
+                    PrimaryKeys: [{ Name: 'ID' }],
+                    Fields: [
+                        { Name: 'ID', AllowsNull: false, DefaultValue: 'newsequentialid()', HasDefaultValue: true, IsPrimaryKey: true, IsVirtual: false },
+                        { Name: 'Code', AllowsNull: false, DefaultValue: null, HasDefaultValue: false, IsPrimaryKey: false, IsVirtual: false },
+                        { Name: 'Status', AllowsNull: false, DefaultValue: "'Active'", HasDefaultValue: true, IsPrimaryKey: false, IsVirtual: false },
+                    ],
+                },
+                PrimaryKey: { KeyValuePairs: [{ FieldName: 'ID', Value: 'MJ-CUST-EXISTING' }] },
+                Dirty: false,
+                InnerLoad: vi.fn(async () => true),
+                NewRecord: vi.fn(),
+                GetFieldByName: vi.fn(() => null),
+                SetMany: vi.fn((vals: Record<string, unknown>) => {
+                    setManyCalls.push({ ...vals });
+                }),
+                Save: vi.fn(async () => true),
+            })),
+        } as unknown as IMetadataProvider;
+
+        const existingMap = new Map([['c1', { EntityRecordID: 'MJ-CUST-EXISTING' }]]);
+        const updateOrch = new FlatFileImportOrchestrator({
+            MetadataProvider: updateMd,
+            RecordMapStore: {
+                LoadByEntity: async () => new Map(existingMap),
+                Upsert: vi.fn(async () => undefined),
+            },
+            LayoutStore: { LoadLayouts: async () => [], SaveLayout: async () => undefined },
+        });
+        const updateRes = await updateOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-FLAT-001',
+            Files: [{ FileName: 'c.csv', ContentText: 'Code,Status\nC1,\n' }],
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-u',
+                Name: 'Update Default Test',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's1',
+                    SourceFileName: 'c.csv',
+                    SourceSheetName: 'c',
+                    TargetEntityName: 'Customers',
+                    ExternalKeyColumns: ['Code'],
+                    FieldMappings: [
+                        { SourceColumn: 'Code', DestinationField: 'Code' },
+                        { SourceColumn: 'Status', DestinationField: 'Status' },
+                    ],
+                }],
+            },
+            ContextUser: makeTestUser(),
+        });
+        expect(updateRes.Success).toBe(true);
+        expect(updateRes.RecordsSkipped).toBe(1);
+        expect(setManyCalls[0]).toEqual({ Code: 'C1' });
+        expect('Status' in setManyCalls[0]).toBe(false);
+
+        // 2. CreateMJFlatFileRunLogger fences RenewLease & FinishRun on OwnerToken/Status and surfaces CancelRequestedAt, while skipping SKIP details
+        const runState: Record<string, unknown> = {
+            ID: 'RUN-FENCED-1',
+            Status: 'In Progress',
+            OwnerToken: null,
+            HeartbeatAt: null,
+            LeaseExpiresAt: null,
+            CancelRequestedAt: null,
+            LatestResult: { CompleteMessage: '' },
+        };
+        const detailSaveSpy = vi.fn(async () => true);
+        const runSaveSpy = vi.fn(async () => true);
+        const fencedMd: IMetadataProvider = {
+            Entities: [],
+            GetEntityObject: vi.fn(async (name: string) => {
+                if (name === 'MJ: Company Integration Run Details') {
+                    return { Save: detailSaveSpy, LatestResult: { CompleteMessage: '' } };
+                }
+                return Object.assign(runState, {
+                    Load: vi.fn(async () => true),
+                    Save: runSaveSpy,
+                });
+            }),
+        } as unknown as IMetadataProvider;
+        const fencedLogger = CreateMJFlatFileRunLogger(fencedMd);
+        const startedRunId = await fencedLogger.StartRun(
+            { CompanyIntegrationID: 'CI-1', LayoutName: 'L', TotalPlannedRecords: 2 },
+            makeTestUser()
+        );
+        // SKIP detail does not hit DB
+        await fencedLogger.LogRecordDetail(
+            { RunID: startedRunId, EntityID: 'E1', EntityName: 'Customers', RecordID: 'R1', Action: 'SKIP', IsSuccess: true },
+            makeTestUser()
+        );
+        expect(detailSaveSpy).not.toHaveBeenCalled();
+
+        // CancelRequestedAt detected by RenewLease
+        runState['CancelRequestedAt'] = new Date();
+        const cancelRenew = await fencedLogger.RenewLease?.(startedRunId, makeTestUser());
+        expect(cancelRenew).toEqual({ CancelRequested: true });
+
+        // Reclaimed by another worker (OwnerToken changed & Status='Failed'): RenewLease reports OwnershipLost & FinishRun refuses to clobber
+        runState['CancelRequestedAt'] = null;
+        runState['Status'] = 'Failed';
+        runState['OwnerToken'] = '99999999-9999-4999-8999-999999999999';
+        const lostRenew = await fencedLogger.RenewLease?.(startedRunId, makeTestUser());
+        expect(lostRenew).toEqual({ OwnershipLost: true });
+        runSaveSpy.mockClear();
+        await fencedLogger.FinishRun(
+            { RunID: startedRunId, Status: 'Success', TotalRecords: 2, Comments: 'done' },
+            makeTestUser()
+        );
+        expect(runSaveSpy).not.toHaveBeenCalled();
+        expect(runState['Status']).toBe('Failed');
+
+        // 3. Transient FinishRun failure on a 100%-successful import does NOT re-call FinishRun with Status='Failed'
+        const hFinish = createInMemoryHarness();
+        const finishStatuses: string[] = [];
+        const finishOrch = new FlatFileImportOrchestrator({
+            RecordWriter: hFinish.MakeWriter(),
+            RecordMapStore: hFinish.RecordMapStore,
+            LayoutStore: hFinish.LayoutStore,
+            RunLogger: {
+                StartRun: async () => 'run-transient-finish',
+                LogRecordDetail: async () => undefined,
+                FinishRun: async info => {
+                    finishStatuses.push(info.Status);
+                    throw new Error('transient finish DB blip');
+                },
+            },
+        });
+        const finishRes = await finishOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-FLAT-001',
+            Files: [{ FileName: 'ok.csv', ContentText: 'Code,FullName\nC1,Alice\n' }],
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: '',
+                Name: 'Transient Finish',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's1',
+                    SourceFileName: 'ok.csv',
+                    SourceSheetName: 'ok',
+                    TargetEntityName: 'Customers',
+                    ExternalKeyColumns: ['Code'],
+                    FieldMappings: [{ SourceColumn: 'FullName', DestinationField: 'FullName' }],
+                }],
+            },
+            Entities: [
+                {
+                    ID: '11111111-1111-4111-8111-111111111111',
+                    Name: 'Customers',
+                    Fields: [
+                        { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true, IsReadOnly: true },
+                        { Name: 'FullName', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+                    ],
+                },
+            ],
+            ContextUser: makeTestUser(),
+        });
+        expect(finishRes.Success).toBe(true);
+        expect(finishStatuses).toEqual(['Success']);
+
+        // 4. Multi-sheet maybePersistSavedLayout anchors FingerprintHash/LayoutID to mapped sheets, ignoring unmapped Summary sheet
+        const savedLayouts: FlatFileSavedLayout[] = [];
+        const anchorOrch = new FlatFileImportOrchestrator({
+            RecordWriter: hFinish.MakeWriter(),
+            RecordMapStore: createInMemoryHarness().RecordMapStore,
+            LayoutStore: {
+                LoadLayouts: async () => [],
+                SaveLayout: async (_ci, layout) => {
+                    savedLayouts.push(layout);
+                },
+            },
+        });
+        const summarySheetCsv = { FileName: 'summary.csv', ContentText: 'Overview\nQ4\n' };
+        const custSheetCsv = { FileName: 'cust.csv', ContentText: 'Code,FullName\nC1,Alice\n' };
+        await anchorOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-FLAT-001',
+            Files: [summarySheetCsv, custSheetCsv],
+            SaveLayoutForReuse: true,
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: '',
+                Name: 'Anchored Layout',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's1',
+                    SourceFileName: 'cust.csv',
+                    SourceSheetName: 'cust',
+                    TargetEntityName: 'Customers',
+                    ExternalKeyColumns: ['Code'],
+                    FieldMappings: [{ SourceColumn: 'FullName', DestinationField: 'FullName' }],
+                }],
+            },
+            Entities: [
+                {
+                    ID: '11111111-1111-4111-8111-111111111111',
+                    Name: 'Customers',
+                    Fields: [
+                        { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true, IsReadOnly: true },
+                        { Name: 'FullName', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+                    ],
+                },
+            ],
+            ContextUser: makeTestUser(),
+        });
+        expect(savedLayouts).toHaveLength(1);
+        expect(savedLayouts[0].NormalizedHeaders).toEqual(['code', 'full_name']);
+
+        // 5. FlatFileIntegrationConnector resolves 4-segment 'FileName::SheetName::SliceID::LayoutID' object names
+        const connector = new FlatFileIntegrationConnector();
+        connector.SetInMemorySources([{ FileName: 'customers.csv', ContentText: 'Code,Name\nC1,Alice\n' }]);
+        const fields4Seg = await connector.DiscoverFields(
+            { ID: 'CI-4SEG', Configuration: null } as unknown as MJCompanyIntegrationEntity,
+            'customers.csv::customers::slice-1::layout-v2',
+            makeTestUser()
+        );
+        expect(fields4Seg.map(f => f.Name)).toEqual(['Code', 'Name']);
+
+        // 6. Acyclic self-referencing batch with pre-existing (stale) parent map STILL writes parent before child
+        const hStale = createInMemoryHarness();
+        await hStale.RecordMapStore.Upsert(
+            {
+                CompanyIntegrationID: 'CI-FLAT-001',
+                EntityID: '55555555-5555-4555-8555-555555555555',
+                EntityName: 'Categories',
+                ExternalSystemRecordID: 'P1',
+                EntityRecordID: 'STALE-DELETED-ID',
+                Origin: 'Created',
+            },
+            makeTestUser()
+        );
+        const staleSelfEntity: FlatFileEntityDescriptor = {
+            ID: '99999999-9999-4999-8999-999999999999',
+            Name: 'Categories',
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true },
+                { Name: 'Code', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+                { Name: 'ParentID', Type: 'uniqueidentifier', AllowsNull: true, HasDefault: false, IsPrimaryKey: false, RelatedEntityID: '99999999-9999-4999-8999-999999999999', RelatedEntityName: 'Categories' },
+            ],
+        };
+        const staleOrder: string[] = [];
+        const baseStaleWriter = hStale.MakeWriter();
+        const staleOrch = new FlatFileImportOrchestrator({
+            RecordWriter: async input => {
+                staleOrder.push(input.ExternalID);
+                return baseStaleWriter(input);
+            },
+            RecordMapStore: hStale.RecordMapStore,
+            LayoutStore: hStale.LayoutStore,
+        });
+        await staleOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-FLAT-001',
+            Files: [{ FileName: 'tree.csv', ContentText: 'Code,ParentCode\nC1,P1\nP1,\n' }],
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-tree',
+                Name: 'Tree',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's-tree',
+                    SourceFileName: 'tree.csv',
+                    SourceSheetName: 'tree',
+                    TargetEntityName: 'Categories',
+                    ExternalKeyColumns: ['Code'],
+                    FieldMappings: [{ SourceColumn: 'Code', DestinationField: 'Code' }],
+                    ReferenceMappings: [{ DestinationField: 'ParentID', ParentEntityName: 'Categories', SourceParentKeyColumn: 'ParentCode', IsRequired: false }],
+                }],
+            },
+            Entities: [staleSelfEntity],
+            ContextUser: makeTestUser(),
+        });
+        expect(staleOrder).toEqual(['P1', 'C1']);
+
+        // 7. IS-A ancestor ACL check denies access when parent entity lacks CanRead/CanCreate
+        const isaDeniedMd: IMetadataProvider = {
+            Entities: [
+                {
+                    ID: '77777777-7777-4777-8777-777777777777',
+                    Name: 'Meetings',
+                    IsChildType: true,
+                    ParentChain: [
+                        {
+                            ID: '88888888-8888-4888-8888-888888888888',
+                            Name: 'Products',
+                            GetUserPermisions: () => ({ CanRead: false, CanCreate: false, CanUpdate: false }),
+                        },
+                    ],
+                    GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: true }),
+                    Fields: [],
+                },
+            ],
+        } as unknown as IMetadataProvider;
+        const isaAclOrch = new FlatFileImportOrchestrator({ MetadataProvider: isaDeniedMd });
+        await expect(
+            isaAclOrch.ExecuteImport({
+                CompanyIntegrationID: 'CI-FLAT-001',
+                Files: [{ FileName: 'm.csv', ContentText: 'Code\nM1\n' }],
+                MappingSpec: {
+                    Version: '1.0',
+                    LayoutFingerprintHash: 'fp-m',
+                    Name: 'ISA ACL',
+                    RejectOnValidationError: true,
+                    EntitySlices: [{ SliceID: 's-m', SourceFileName: 'm.csv', SourceSheetName: 'm', TargetEntityName: 'Meetings', ExternalKeyColumns: ['Code'], FieldMappings: [] }],
+                },
+                ContextUser: makeTestUser(),
+            })
+        ).rejects.toThrow(/Access denied.*Products/i);
+    });
 });

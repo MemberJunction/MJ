@@ -1305,4 +1305,195 @@ describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
     await instance.RunImport();
     expect(instance.ActiveRetryRunID).toBe('RUN-0001-FAILED');
   });
+
+  it('covers Pass 6 fixes (part 1): partial saved-layout FK wiring, AI bypass & edit preservation, MergeAiSuggestionsIntoSlices blank guard, and file extension allowlist', async () => {
+    const custLayout = createSavedCustomerLayout();
+    const previewRequests: FlatFilePreviewActionRequest[] = [];
+    const { instance } = await renderWidget({
+      savedLayouts: [custLayout],
+      previewImportFn: async req => {
+        previewRequests.push(req);
+        return {
+          Success: true,
+          Message: 'ok',
+          MatchedSavedLayout: custLayout,
+          Suggestions: [
+            {
+              SourceFileName: 'feb_orders.csv',
+              SourceSheetName: 'feb_orders',
+              SourceColumn: 'TotalAmount',
+              SuggestedEntityName: 'Orders',
+              SuggestedFieldName: 'TotalAmount',
+              Confidence: 0.93,
+              Rationale: 'AI total amount',
+              MatchedBy: 'ai',
+            },
+          ],
+        };
+      },
+    });
+
+    // 1. Partial saved layout (Customers) + uncovered child file (Orders with CustomerCode) must NOT
+    // spawn a duplicate Customers slice on feb_orders.csv and MUST auto-wire Orders.CustomerID -> Customers
+    instance.HandleParsedFiles([
+      { FileName: 'feb_customers.csv', ContentText: 'CustomerCode,FullName,Email\nC1,Alice,a@example.com' },
+      { FileName: 'feb_orders.csv', ContentText: 'OrderNumber,CustomerCode,TotalAmount\nORD-1,C1,42.50' },
+    ]);
+    const ordersSlices = instance.EditableSlices.filter(s => s.SourceFileName === 'feb_orders.csv');
+    expect(ordersSlices).toHaveLength(1);
+    expect(ordersSlices[0].TargetEntityName).toBe('Orders');
+    expect(ordersSlices[0].ReferenceMappings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          DestinationField: 'CustomerID',
+          ParentEntityName: 'Customers',
+          SourceParentKeyColumn: 'CustomerCode',
+        }),
+      ])
+    );
+    expect(instance.LoadOrder.OrderedEntityNames).toEqual(['Customers', 'Orders']);
+
+    // 2. RequestAiSuggestions omits CompanyIntegrationID when a saved layout is already active
+    // and preserves manual Step 2 edits + custom LayoutName even if the server returns MatchedSavedLayout
+    instance.OnLayoutNameChanged('My Custom Monthly Layout');
+    instance.OnColumnDestinationChange(
+      ordersSlices[0],
+      ordersSlices[0].ColumnMappings.find(m => m.SourceColumn === 'OrderNumber')!,
+      'OrderNumber'
+    );
+    await instance.RequestAiSuggestions();
+    expect(previewRequests).toHaveLength(1);
+    expect(previewRequests[0].CompanyIntegrationID).toBeUndefined();
+    expect(instance.LayoutName).toBe('My Custom Monthly Layout');
+    expect(
+      instance.EditableSlices.find(s => s.SourceFileName === 'feb_orders.csv')
+        ?.ColumnMappings.find(m => m.SourceColumn === 'OrderNumber')?.BadgeKind
+    ).toBe('manual');
+
+    // 3. MergeAiSuggestionsIntoSlices skips blank placeholder slices on partial AI append and auto-wires FKs
+    const existingCustSlice = instance.EditableSlices.find(s => s.TargetEntityName === 'Customers')!;
+    const mergedWithNewOrder = MergeAiSuggestionsIntoSlices(
+      [existingCustSlice],
+      instance.ParsedSheets,
+      [
+        {
+          SourceFileName: 'feb_orders.csv',
+          SourceSheetName: 'feb_orders',
+          SourceColumn: 'OrderNumber',
+          SuggestedEntityName: 'Orders',
+          SuggestedFieldName: 'OrderNumber',
+          Confidence: 0.94,
+          Rationale: 'AI order key',
+          MatchedBy: 'ai',
+        },
+      ],
+      DEFAULT_ENTITIES,
+      true
+    );
+    expect(mergedWithNewOrder.every(s => s.TargetEntityName.trim().length > 0)).toBe(true);
+    const appendedOrder = mergedWithNewOrder.find(s => s.TargetEntityName === 'Orders');
+    expect(appendedOrder).toBeDefined();
+    expect(appendedOrder?.ReferenceMappings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ DestinationField: 'CustomerID', ParentEntityName: 'Customers' }),
+      ])
+    );
+
+    // 4. OnFilesSelected rejects unsupported file extensions cleanly
+    const pdfFile = new File(['%PDF-1.7'], 'invoice.pdf', { type: 'application/pdf' });
+    await instance.OnFilesSelected([pdfFile]);
+    expect(instance.ErrorMessage).toContain('Unsupported file type');
+  });
+
+  it('covers Pass 6 fixes (part 2): Cancelled retry, cross-connection retry guard, transport failure Step 3 retention, Step 4 Back-to-Mapping fallback, and CSS hover specificity', async () => {
+    expect(IsRetryableFlatFileRunStatus('Cancelled')).toBe(true);
+    expect(IsRetryableFlatFileRunStatus('Canceled')).toBe(true);
+
+    const css = readFileSync(WIZARD_CSS_PATH, 'utf8');
+    expect(Buffer.byteLength(css, 'utf8')).toBeLessThanOrEqual(MAX_CSS_BYTES);
+    expect(css).toContain('.stepper-item.stepper-item--active:hover:not(:disabled)');
+    expect(css).toContain('.filter-pill.filter-pill--active:hover:not(:disabled)');
+
+    const OTHER_INTEGRATION_ID = 'CI-20000000-0000-4000-8000-000000000002';
+    const executeSpy = vi.fn(
+      async (): Promise<FlatFileImportExecutionOutcome> => ({
+        Success: false,
+        Message: 'Gateway timeout before run creation',
+        RejectedByPreflight: false,
+        DryRunOnly: false,
+        RecordsProcessed: 0,
+        RecordsCreated: 0,
+        RecordsUpdated: 0,
+        RecordsSkipped: 0,
+        RecordsErrored: 0,
+        LayoutSaved: false,
+        EntityResults: [],
+        Errors: [],
+        DurationMs: 0,
+      })
+    );
+
+    const runs: FlatFileRecentRunSummary[] = [
+      {
+        RunID: 'RUN-OTHER-CONN',
+        CompanyIntegrationID: OTHER_INTEGRATION_ID,
+        IntegrationName: 'Flat File Import',
+        Status: 'Cancelled',
+        StatusColor: 'warning',
+        RelativeTime: '10m ago',
+        TotalRecords: 5,
+        RunByUser: 'Alex Rivera',
+      },
+      {
+        RunID: 'RUN-SAME-CONN',
+        CompanyIntegrationID: DEFAULT_INTEGRATION_ID,
+        IntegrationName: 'Flat File Import',
+        Status: 'Failed',
+        StatusColor: 'error',
+        RelativeTime: '1h ago',
+        TotalRecords: 3,
+        RunByUser: 'Alex Rivera',
+      },
+    ];
+
+    const { fixture, instance } = await renderWidget({
+      runs,
+      executeImportFn: executeSpy,
+    });
+    instance.Summaries = [
+      { ID: DEFAULT_INTEGRATION_ID, Name: 'CSV Alpha', IntegrationTypeName: 'Flat File Import', IsActive: true, Configuration: null },
+      { ID: OTHER_INTEGRATION_ID, Name: 'CSV Beta', IntegrationTypeName: 'Flat File Import', IsActive: true, Configuration: null },
+    ];
+    expect(instance.GetRunConnectionLabel(runs[0])).toBe('CSV Beta');
+
+    // 1. Mismatched-connection retry warns even with 0 uploaded files and blocks RunImport until switched or cancelled
+    await instance.RetryImport('RUN-OTHER-CONN');
+    expect(instance.ActiveRetryRunID).toBe('RUN-OTHER-CONN');
+    expect(instance.ActiveRetryIntegrationID).toBe(OTHER_INTEGRATION_ID);
+    expect(instance.RetryBanner).toContain('CSV Beta');
+
+    instance.HandleParsedFiles([{ FileName: 'customers.csv', ContentText: 'CustomerCode,FullName\nC1,Alice' }]);
+    instance.GoToStep(3);
+    const blocked = await instance.RunImport();
+    expect(blocked).toBeNull();
+    expect(executeSpy).not.toHaveBeenCalled();
+    expect(instance.ErrorMessage).toContain('CSV Beta');
+
+    // 2. Transport/pre-run failure (Success: false, no RunID, 0 writes) stays on Step 3 and retains ActiveRetryRunID
+    await instance.RetryImport('RUN-SAME-CONN');
+    expect(instance.CurrentStep).toBe(3);
+    await instance.RunImport();
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+    expect(instance.CurrentStep).toBe(3);
+    expect(instance.ActiveRetryRunID).toBe('RUN-SAME-CONN');
+    expect(instance.ErrorMessage).toContain('Gateway timeout');
+
+    // 3. Step 4 renders "Back to Mapping" when Step 3 is not reachable
+    instance.EditableSlices[0].TargetEntityName = '';
+    instance.CurrentStep = 4;
+    fixture.detectChanges();
+    expect(instance.IsStepReachable(3)).toBe(false);
+    expect(instance.IsStepReachable(2)).toBe(true);
+    expect(fixture.nativeElement.textContent).toContain('Back to Mapping');
+  });
 });

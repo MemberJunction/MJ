@@ -449,8 +449,27 @@ export class IntegrationDataService {
     return IntegrationEngineBase.Instance.SourceTypes.filter(st => st.Status === 'Active');
   }
 
-  async LoadCompanyIntegrations(forceRefresh = false): Promise<MJCompanyIntegrationEntity[]> {
-    await IntegrationEngineBase.Instance.Config(forceRefresh, undefined, this.Provider);
+  async LoadCompanyIntegrations(
+    forceRefresh = false,
+    provider?: IRunViewProvider | null
+  ): Promise<MJCompanyIntegrationEntity[]> {
+    // When a per-component RunView provider is supplied, query directly through it so we never
+    // read a stale global IntegrationEngineBase cache or mutate the singleton across providers.
+    if (provider) {
+      const rv = this.createRunView(provider);
+      const res = await rv.RunView<MJCompanyIntegrationEntity>({
+        EntityName: 'MJ: Company Integrations',
+        OrderBy: 'Name ASC',
+        ResultType: 'entity_object',
+      });
+      if (!res.Success) {
+        const msg = res.ErrorMessage || 'Failed to load company integrations.';
+        this.LastErrorMessage = msg;
+        throw new Error(msg);
+      }
+      return res.Results ?? [];
+    }
+    await IntegrationEngineBase.Instance.Config(forceRefresh);
     return IntegrationEngineBase.Instance.CompanyIntegrations;
   }
 
@@ -475,7 +494,12 @@ export class IntegrationDataService {
                'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser'],
       ResultType: 'simple'
     });
-    const runs = await this.EnrichInProgressRuns(result.Results, provider);
+    if (!result.Success) {
+      const msg = result.ErrorMessage || 'Failed to load recent integration runs.';
+      this.LastErrorMessage = msg;
+      throw new Error(msg);
+    }
+    const runs = await this.EnrichInProgressRuns(result.Results ?? [], provider);
     return runs.map(run => this.buildActivityFeedItem(run));
   }
 
