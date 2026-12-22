@@ -8,7 +8,16 @@ export const VIEW_QUERY_FAILED_MESSAGE = 'The view query failed. Details are in 
  * logging the original. A successful or missing result comes back unchanged.
  */
 export function ClientSafeViewResult<T extends RunViewResult | undefined | null>(result: T, entityName?: string): T {
-  if (!result || result.Success) return result;
+  if (!result || result.Success || result.ErrorMessage === VIEW_QUERY_FAILED_MESSAGE) return result;
   LogError(`RunView failed for entity ${entityName ?? '(unknown)'}: ${result.ErrorMessage}`);
   return { ...result, ErrorMessage: VIEW_QUERY_FAILED_MESSAGE };
+}
+
+/**
+ * A failed result carrying {@link VIEW_QUERY_FAILED_MESSAGE} for an error the provider threw, after
+ * logging the error.
+ */
+export function ClientSafeViewFailure(error: unknown, entityName?: string): RunViewResult {
+  LogError(`RunView threw for entity ${entityName ?? '(unknown)'}: ${error instanceof Error ? error.message : String(error)}`);
+  return { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, UserViewRunID: '', ErrorMessage: VIEW_QUERY_FAILED_MESSAGE };
 }

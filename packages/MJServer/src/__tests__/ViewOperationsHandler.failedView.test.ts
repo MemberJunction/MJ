@@ -37,4 +37,14 @@ describe('ViewOperationsHandler — failed view query message', () => {
         expect(outcome.result?.ErrorMessage).toBe(VIEW_QUERY_FAILED_MESSAGE);
         expect(mockLogError.mock.calls.some((call) => String(call[0]).includes('provider detail 7f3a'))).toBe(true);
     });
+
+    it('returns the fixed message when the view throws and logs the provider message', async () => {
+        mockRunViewFn.mockRejectedValue(new Error('provider detail 7f3a'));
+
+        const outcome = await ViewOperationsHandler.runView({ EntityName: 'Customers' }, { ID: 'user-1', Name: 'Reader' } as unknown as UserInfo);
+
+        expect(outcome.result?.ErrorMessage).toBe(VIEW_QUERY_FAILED_MESSAGE);
+        expect(JSON.stringify(outcome)).not.toContain('provider detail 7f3a');
+        expect(mockLogError.mock.calls.some((call) => String(call[0]).includes('provider detail 7f3a'))).toBe(true);
+    });
 });
