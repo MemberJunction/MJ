@@ -64,8 +64,9 @@ export interface InstallConfig {
    * SQL login used by MJAPI at runtime for least-privilege data access.
    * On SQL Server, `mj-db-setup.sql` grants the MJ runtime roles (`cdp_UI`,
    * `cdp_Developer`, `cdp_Integration`), `VIEW DEFINITION ON SCHEMA::[__mj]`,
-   * and explicit `OBJECT_ID`-guarded grants for UEP, System-only objects, and
-   * base tables read by shipped queries, while removing `db_datareader` and
+   * and explicit `OBJECT_ID`-guarded grants for UEP, System-only objects,
+   * base tables read by shipped queries, and runtime `ExecuteSQL` base tables,
+   * while removing `db_datareader` and
    * `db_datawriter` (note: the v5.46 baseline migration adds those two roles to
    * `MJ_Connect` during `mj migrate`, so the installer reconciles and verifies
    * the API login's grants immediately after migrating). Never granted

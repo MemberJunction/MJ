@@ -1154,6 +1154,11 @@ describe('DatabaseProvisionPhase', () => {
       expect(joined).toContain('GRANT SELECT ON [__mj].[AIAgent] TO [MJ_Connect]');
       expect(joined).toContain('GRANT SELECT ON [__mj].[MLModel] TO [MJ_Connect]');
       expect(joined).toContain('GRANT SELECT ON [__mj].[FeatureValue] TO [MJ_Connect]');
+      expect(joined).toContain('GRANT SELECT, INSERT, UPDATE ON [__mj].[DocumentSequenceCounter] TO [MJ_Connect]');
+      expect(joined).toContain('GRANT SELECT, UPDATE ON [__mj].[CommunicationLog] TO [MJ_Connect]');
+      expect(joined).toContain('GRANT SELECT, UPDATE, DELETE ON [__mj].[CompanyIntegrationRun] TO [MJ_Connect]');
+      expect(joined).toContain('GRANT SELECT, DELETE ON [__mj].[CompanyIntegrationRunDetail] TO [MJ_Connect]');
+      expect(joined).toContain('GRANT SELECT, INSERT, UPDATE ON [__mj].[LiveKitRoomRegistry] TO [MJ_Connect]');
       expect(joined).toContain('GRANT VIEW DEFINITION ON SCHEMA::[__mj] TO [MJ_Connect]');
 
       expect(mockSql.QueryRoleMemberships).toHaveBeenCalledWith(target, 'MJ_Connect');

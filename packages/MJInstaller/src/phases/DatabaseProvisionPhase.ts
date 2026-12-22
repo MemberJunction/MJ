@@ -271,6 +271,74 @@ export const SQL_SERVER_SHIPPED_QUERY_BASE_TABLES: readonly string[] = Object.fr
   'RubricVersion',
 ]);
 
+/** SQL Server object-level DML/read permissions granted explicitly to the API login. */
+export type SqlServerTablePermission = 'SELECT' | 'INSERT' | 'UPDATE' | 'DELETE';
+
+/** Minimal base-table grant entry for a runtime `ExecuteSQL` path in `[__mj]`. */
+export interface SqlServerRuntimeTableGrant {
+  readonly Table: string;
+  readonly Permissions: readonly SqlServerTablePermission[];
+}
+
+/**
+ * Base tables in `[__mj]` accessed directly by shipped MJAPI runtime `ExecuteSQL`
+ * paths (auto-numbering, communication claim/sweep, integration run ownership &
+ * pruning, LiveKit room registry, startup grant-drift probe, health probes,
+ * visitor/engagement writes, canon proposal locks/reviews, identity claim CAS,
+ * and server-guarded graph evidence entities).
+ *
+ * Each entry grants only the minimal verbs required by SQL Server (note: SQL Server
+ * checks `SELECT` permission on columns referenced in `WHERE` and `OUTPUT INSERTED.*`,
+ * so `UPDATE`/`DELETE` paths include `SELECT`). Grants are applied directly to the
+ * non-exempt API login — never to `cdp_*` roles — and are `OBJECT_ID(..., N'U')`-guarded
+ * so both `mj-db-setup.sql` and post-migrate reconciliation remain idempotent while
+ * native SQL Server RLS predicates stay enforced.
+ */
+export const SQL_SERVER_RUNTIME_BASE_TABLE_GRANTS: readonly SqlServerRuntimeTableGrant[] = Object.freeze([
+  { Table: 'AccessControlRule', Permissions: ['SELECT'] },
+  { Table: 'AgentChannelParticipant', Permissions: ['SELECT'] },
+  { Table: 'AIAgentLearningCycleProposal', Permissions: ['SELECT'] },
+  { Table: 'AIAgentProposalBlindReview', Permissions: ['SELECT', 'INSERT', 'UPDATE'] },
+  { Table: 'AIAgentRequest', Permissions: ['SELECT', 'UPDATE'] },
+  { Table: 'AICredentialBinding', Permissions: ['SELECT'] },
+  { Table: 'AIModelVendor', Permissions: ['SELECT'] },
+  { Table: 'Artifact', Permissions: ['SELECT'] },
+  { Table: 'ArtifactPermission', Permissions: ['SELECT'] },
+  { Table: 'Collection', Permissions: ['SELECT'] },
+  { Table: 'CollectionPermission', Permissions: ['SELECT'] },
+  { Table: 'CommunicationLog', Permissions: ['SELECT', 'UPDATE'] },
+  { Table: 'CompanyIntegrationRecordMap', Permissions: ['SELECT', 'DELETE'] },
+  { Table: 'CompanyIntegrationRun', Permissions: ['SELECT', 'UPDATE', 'DELETE'] },
+  { Table: 'CompanyIntegrationRunDetail', Permissions: ['SELECT', 'DELETE'] },
+  { Table: 'Conversation', Permissions: ['SELECT'] },
+  { Table: 'DocumentSequenceCounter', Permissions: ['SELECT', 'INSERT', 'UPDATE'] },
+  { Table: 'Employee', Permissions: ['SELECT'] },
+  { Table: 'EngagementEvent', Permissions: ['SELECT', 'INSERT', 'UPDATE'] },
+  { Table: 'EntityAccessPolicy', Permissions: ['SELECT'] },
+  { Table: 'FeaturePipelineVersion', Permissions: ['SELECT'] },
+  { Table: 'GraphExtractionEvaluationItem', Permissions: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] },
+  { Table: 'GraphExtractionEvaluationRun', Permissions: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] },
+  { Table: 'GraphMetricTriggerEvent', Permissions: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] },
+  { Table: 'GraphScorecardMeasure', Permissions: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] },
+  { Table: 'GraphScorecardRun', Permissions: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] },
+  { Table: 'IdentityClaim', Permissions: ['SELECT', 'UPDATE'] },
+  { Table: 'LiveKitRoomRegistry', Permissions: ['SELECT', 'INSERT', 'UPDATE'] },
+  { Table: 'MaterializedResult', Permissions: ['SELECT', 'UPDATE'] },
+  { Table: 'NotetakerSession', Permissions: ['SELECT'] },
+  { Table: 'NotetakerSessionParticipant', Permissions: ['SELECT'] },
+  { Table: 'OpenApp', Permissions: ['SELECT'] },
+  { Table: 'Project', Permissions: ['SELECT'] },
+  { Table: 'RecordAccessGrant', Permissions: ['SELECT'] },
+  { Table: 'RecordHierarchyClosure', Permissions: ['SELECT'] },
+  { Table: 'ResourcePermission', Permissions: ['SELECT'] },
+  { Table: 'ResourceType', Permissions: ['SELECT'] },
+  { Table: 'ScheduledJob', Permissions: ['SELECT'] },
+  { Table: 'ScheduledJobRun', Permissions: ['SELECT'] },
+  { Table: 'Transcript', Permissions: ['SELECT'] },
+  { Table: 'UserRoutine', Permissions: ['SELECT'] },
+  { Table: 'Visitor', Permissions: ['SELECT', 'UPDATE'] },
+]);
+
 /**
  * Group roles that MJ's PostgreSQL migrations and CodeGen grant object
  * permissions to. The newest baselines `GRANT ... TO "cdp_*"` without creating
@@ -804,8 +872,8 @@ export class DatabaseProvisionPhase {
    * runtime roles exist, assigns them to the API login, removes
    * `db_datareader`/`db_datawriter` (which the v5.46 baseline migration adds to
    * `MJ_Connect`), grants `VIEW DEFINITION ON SCHEMA::[__mj]`, and applies
-   * explicit `OBJECT_ID`-guarded grants for UEP, System-only objects, and
-   * shipped base-table queries.
+   * explicit `OBJECT_ID`-guarded grants for UEP, System-only objects,
+   * shipped base-table queries, and runtime `ExecuteSQL` base tables.
    */
   GeneratePostMigrateApiGrantsScript(config: PartialInstallConfig): string {
     const dbName = config.DatabaseName ?? 'MemberJunction';
@@ -1144,16 +1212,18 @@ GO`;
 
   /**
    * Explicit `OBJECT_ID`-guarded grants on internal RLS substrate, System-only
-   * runtime objects, and base tables read directly by shipped saved queries
-   * (`metadata/queries/SQL/*.sql`). Safe both before and after `mj migrate`.
+   * runtime objects, base tables read directly by shipped saved queries
+   * (`metadata/queries/SQL/*.sql`), and base tables accessed by shipped runtime
+   * `ExecuteSQL` paths. Safe both before and after `mj migrate`.
    *
    * Note: SQL Server Row-Level Security policies attach directly to base tables,
-   * so explicit `SELECT` grants preserve per-request RLS isolation while allowing
-   * a `cdp_*`-only API login (without `db_datareader`) to run shipped queries.
+   * so explicit grants directly to the API login preserve per-request RLS
+   * isolation while allowing a `cdp_*`-only API login (without `db_datareader`
+   * or `db_datawriter`) to execute shipped queries and runtime paths.
    */
   private grantRuntimeSystemObjectsBlock(user: string): string {
     if (this.isBuiltInSysadmin(user)) {
-      return `-- Skipping explicit System-only / UEP / shipped-query object grants for [${user}] — sa is sysadmin.
+      return `-- Skipping explicit System-only / UEP / shipped-query / runtime ExecuteSQL object grants for [${user}] — sa is sysadmin.
 GO`;
     }
     const qUser = QuoteSqlIdentifier(user);
@@ -1187,6 +1257,10 @@ GO`;
       (table) =>
         `IF OBJECT_ID(N'[__mj].[${EscapeSqlString(table)}]', N'U') IS NOT NULL GRANT SELECT ON [__mj].${QuoteSqlIdentifier(table)} TO ${qUser};`
     );
+    const runtimeBaseTableLines = SQL_SERVER_RUNTIME_BASE_TABLE_GRANTS.map(
+      (grant) =>
+        `IF OBJECT_ID(N'[__mj].[${EscapeSqlString(grant.Table)}]', N'U') IS NOT NULL GRANT ${grant.Permissions.join(', ')} ON [__mj].${QuoteSqlIdentifier(grant.Table)} TO ${qUser};`
+    );
     const fnLines = [
       `IF OBJECT_ID(N'[__mj].[fn_mj_rls_user_effective_principals]', N'TF') IS NOT NULL GRANT SELECT ON [__mj].[fn_mj_rls_user_effective_principals] TO ${qUser};`,
     ];
@@ -1195,11 +1269,12 @@ GO`;
         `IF OBJECT_ID(N'[__mj].[${EscapeSqlString(proc)}]', N'P') IS NOT NULL GRANT EXECUTE ON [__mj].${QuoteSqlIdentifier(proc)} TO ${qUser};`
     );
     return [
-      '-- Explicit grants for UEP / System-only server objects and shipped base-table queries (safe pre- and post-migrate)',
+      '-- Explicit grants for UEP / System-only server objects, shipped base-table queries, and runtime ExecuteSQL base tables (safe pre- and post-migrate)',
       '-- Note: re-run this block after `mj migrate` on a fresh database (automatic during MJ Installer runs)',
-      '-- so newly created UEP / System-only objects and shipped-query base tables receive explicit grants.',
+      '-- so newly created objects receive explicit minimal grants.',
       ...tableSelectLines,
       ...shippedQueryTableLines,
+      ...runtimeBaseTableLines,
       ...fnLines,
       ...procLines,
       'GO',
@@ -1243,7 +1318,7 @@ ELSE
 --   - CodeGen login (${EscapeSqlString(codeGenUser)}): db_owner + mj_rls_bypass (migrations, CodeGen, sync push).
 --   - API login (${EscapeSqlString(apiUser)}): MJ runtime roles (cdp_UI, cdp_Developer, cdp_Integration),
 --     VIEW DEFINITION ON SCHEMA::[__mj] (startup RLS health checks), and the explicit
---     UEP / System-only / shipped-query base-table grants below. Do NOT grant db_datareader,
+--     UEP / System-only / shipped-query / runtime ExecuteSQL base-table grants below. Do NOT grant db_datareader,
 --     db_datawriter, database-wide EXECUTE, db_owner, or mj_rls_bypass to the API login.
 --   - Post-migrate note: the v5.46 baseline migration adds MJ_Connect to db_datareader and
 --     db_datawriter during \`mj migrate\`. Re-run this script after \`mj migrate\` when provisioning
@@ -1312,7 +1387,7 @@ ${this.roleGrantBlock(codeGenUser, 'mj_rls_bypass')}
 -- Grants MJ runtime roles (cdp_UI, cdp_Developer, cdp_Integration) instead of table-level db_datareader/db_datawriter
 -- or database-wide EXECUTE, removes db_datareader/db_datawriter if added (e.g. by the v5.46 baseline for MJ_Connect),
 -- and applies VIEW DEFINITION ON SCHEMA::[__mj] (for startup RLS health checks) plus explicit UEP / System-only /
--- shipped-query base-table grants.
+-- shipped-query / runtime ExecuteSQL base-table grants.
 ${SQL_SERVER_MJ_RUNTIME_ROLES.map((role) => this.roleGrantBlock(apiUser, role)).join('\n\n')}
 
 ${this.dropBroadRoleBlock(apiUser, 'db_datareader')}

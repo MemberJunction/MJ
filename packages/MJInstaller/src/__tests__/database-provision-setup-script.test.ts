@@ -55,7 +55,12 @@ vi.mock('../adapters/PostgresAdapter.js', async (importOriginal) => {
   };
 });
 
-import { DatabaseProvisionPhase, type DatabaseProvisionContext } from '../phases/DatabaseProvisionPhase.js';
+import {
+  DatabaseProvisionPhase,
+  SQL_SERVER_SHIPPED_QUERY_BASE_TABLES,
+  SQL_SERVER_RUNTIME_BASE_TABLE_GRANTS,
+  type DatabaseProvisionContext,
+} from '../phases/DatabaseProvisionPhase.js';
 import type { SqlLoginResult, SqlLoginTarget } from '../adapters/SqlServerAdapter.js';
 
 function makeContext(overrides?: Partial<DatabaseProvisionContext>): DatabaseProvisionContext {
@@ -166,6 +171,65 @@ describe('DatabaseProvisionPhase SQL Server setup script runtime roles (#4708)',
       expect(setupScript).toContain(
         `IF OBJECT_ID(N'[__mj].[${table}]', N'U') IS NOT NULL GRANT SELECT ON [__mj].[${table}] TO [CustomAPI];`
       );
+    }
+  });
+
+  it('grants minimal OBJECT_ID-guarded base-table permissions for shipped runtime ExecuteSQL paths in setup and post-migrate scripts', async () => {
+    const ctx = makeContext();
+    ctx.Config.CodeGenUser = 'MJ_CodeGen';
+    ctx.Config.APIUser = 'CustomAPI';
+
+    await phase.Run(ctx);
+
+    const setupScript = mockFs.WriteText.mock.calls[0][1] as string;
+    const postMigrateScript = phase.GeneratePostMigrateApiGrantsScript(ctx.Config);
+
+    for (const script of [setupScript, postMigrateScript]) {
+      // Every inventoried runtime ExecuteSQL base table gets its exact minimal grant
+      for (const grant of SQL_SERVER_RUNTIME_BASE_TABLE_GRANTS) {
+        expect(script).toContain(
+          `IF OBJECT_ID(N'[__mj].[${grant.Table}]', N'U') IS NOT NULL GRANT ${grant.Permissions.join(', ')} ON [__mj].[${grant.Table}] TO [CustomAPI];`
+        );
+      }
+
+      // Explicit spot-checks for the key F-1 runtime paths
+      expect(script).toContain(
+        "IF OBJECT_ID(N'[__mj].[DocumentSequenceCounter]', N'U') IS NOT NULL GRANT SELECT, INSERT, UPDATE ON [__mj].[DocumentSequenceCounter] TO [CustomAPI];"
+      );
+      expect(script).toContain(
+        "IF OBJECT_ID(N'[__mj].[CommunicationLog]', N'U') IS NOT NULL GRANT SELECT, UPDATE ON [__mj].[CommunicationLog] TO [CustomAPI];"
+      );
+      expect(script).toContain(
+        "IF OBJECT_ID(N'[__mj].[CompanyIntegrationRun]', N'U') IS NOT NULL GRANT SELECT, UPDATE, DELETE ON [__mj].[CompanyIntegrationRun] TO [CustomAPI];"
+      );
+      expect(script).toContain(
+        "IF OBJECT_ID(N'[__mj].[CompanyIntegrationRunDetail]', N'U') IS NOT NULL GRANT SELECT, DELETE ON [__mj].[CompanyIntegrationRunDetail] TO [CustomAPI];"
+      );
+      expect(script).toContain(
+        "IF OBJECT_ID(N'[__mj].[LiveKitRoomRegistry]', N'U') IS NOT NULL GRANT SELECT, INSERT, UPDATE ON [__mj].[LiveKitRoomRegistry] TO [CustomAPI];"
+      );
+      expect(script).toContain(
+        "IF OBJECT_ID(N'[__mj].[EngagementEvent]', N'U') IS NOT NULL GRANT SELECT, INSERT, UPDATE ON [__mj].[EngagementEvent] TO [CustomAPI];"
+      );
+      expect(script).toContain(
+        "IF OBJECT_ID(N'[__mj].[Visitor]', N'U') IS NOT NULL GRANT SELECT, UPDATE ON [__mj].[Visitor] TO [CustomAPI];"
+      );
+
+      // Unrelated tables (such as Task, explicitly verified in #4708) MUST NOT receive base-table grants
+      expect(script).not.toMatch(/GRANT .* ON \[__mj\]\.\[Task\] TO \[CustomAPI\]/);
+      expect(script).not.toMatch(/GRANT .* ON \[__mj\]\.\[User\] TO \[CustomAPI\]/);
+      expect(script).not.toMatch(/GRANT .* ON \[__mj\]\.\[Role\] TO \[CustomAPI\]/);
+      expect(script).not.toMatch(/GRANT .* ON \[__mj\]\.\[EntityField\] TO \[CustomAPI\]/);
+    }
+
+    // No duplicate entries inside SQL_SERVER_RUNTIME_BASE_TABLE_GRANTS or overlap with shipped query tables
+    const shippedSet = new Set(SQL_SERVER_SHIPPED_QUERY_BASE_TABLES.map((t) => t.toLowerCase()));
+    const seenRuntime = new Set<string>();
+    for (const grant of SQL_SERVER_RUNTIME_BASE_TABLE_GRANTS) {
+      const key = grant.Table.toLowerCase();
+      expect(seenRuntime.has(key)).toBe(false);
+      expect(shippedSet.has(key)).toBe(false);
+      seenRuntime.add(key);
     }
   });
 
