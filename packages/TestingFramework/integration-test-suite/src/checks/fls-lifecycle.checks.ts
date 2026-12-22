@@ -477,6 +477,31 @@ async function rolesHoldingAllow(ctx: IntegrationCheckContext, entityId: string)
 }
 
 /**
+ * Lower-cased IDs of the system-user roles that alone hold an Allow on some field of ANOTHER entity.
+ * Removing one is rightly refused whatever this entity's rules say: only `System` may use
+ * `MJ: Meetings.PasscodeHash`, for example.
+ */
+async function solelyNeededElsewhere(ctx: IntegrationCheckContext, entityId: string, roleIds: string[]): Promise<Set<string>> {
+    const roleList = roleIds.map(id => `'${id.toLowerCase()}'`).join(',');
+    const pg = IsPostgres(ctx);
+    const schema = SchemaOf(ctx);
+    const soleHoldersOf = (verb: 'ReadAccess' | 'UpdateAccess' | 'CreateAccess'): string =>
+        pg
+            ? `SELECT MIN(LOWER(p."RoleID"::text)) AS "RoleID" ` +
+              `FROM "${schema}"."EntityFieldPermission" p JOIN "${schema}"."EntityField" f ON f."ID" = p."EntityFieldID" ` +
+              `JOIN "${schema}"."Entity" e ON e."ID" = f."EntityID" ` +
+              `WHERE e."EnableFieldLevelSecurity" = TRUE AND f."EntityID" <> '${entityId}' AND p."${verb}"='Allow' ` +
+              `AND LOWER(p."RoleID"::text) IN (${roleList}) GROUP BY p."EntityFieldID" HAVING COUNT(*) = 1`
+            : `SELECT MIN(LOWER(CONVERT(NVARCHAR(36), p.RoleID))) AS RoleID ` +
+              `FROM [${schema}].EntityFieldPermission p JOIN [${schema}].EntityField f ON f.ID = p.EntityFieldID ` +
+              `JOIN [${schema}].Entity e ON e.ID = f.EntityID ` +
+              `WHERE e.EnableFieldLevelSecurity = 1 AND f.EntityID <> '${entityId}' AND p.${verb}='Allow' ` +
+              `AND LOWER(CONVERT(NVARCHAR(36), p.RoleID)) IN (${roleList}) GROUP BY p.EntityFieldID HAVING COUNT(*) = 1`;
+    const rows = await Q<{ RoleID: string }>(ctx, (['ReadAccess', 'UpdateAccess', 'CreateAccess'] as const).map(soleHoldersOf).join(' UNION '));
+    return new Set(rows.map(r => r.RoleID));
+}
+
+/**
  * LC7 — the role-REMOVAL half of the guard. Removing a system-user role is permitted while
  * the other roles still duplicate its Allows; refused when it carries the LAST Allow; and a
  * role contributing no Allow can still be removed.
@@ -500,12 +525,16 @@ export async function CheckLc7SystemRoleRemovalGuard(ctx: IntegrationCheckContex
     // holds an Allow rather than because `keeper` holds the last one, and step 3 would be refused too.
     // `spare` is the first OTHER role: step 2 narrows it to No Access whether or not it has rows, and a
     // role with no rows contributes no Allow by construction.
+    // Neither may be the only role with an Allow on another entity's field: the guard judges every
+    // entity, so removing that role is refused for a reason this check is not about.
     const entity = FlsEntity(ctx);
     const allowRoles = await rolesHoldingAllow(ctx, entity.ID);
-    const keeper = roles.find(r => allowRoles.has(r.toLowerCase()));
-    Assert(keeper != null, `no system-user role carries an Allow on '${entity.Name}' (roles: ${roles.join(', ')}; with Allow: ${[...allowRoles].join(', ') || 'none'})`);
-    const spare = roles.find(r => r !== keeper);
-    Assert(spare != null, `the system user needs a second role besides ${keeper} (roles: ${roles.join(', ')})`);
+    const neededElsewhere = await solelyNeededElsewhere(ctx, entity.ID, roles);
+    const removable = roles.filter(r => !neededElsewhere.has(r.toLowerCase()));
+    const keeper = removable.find(r => allowRoles.has(r.toLowerCase()));
+    Assert(keeper != null, `no removable system-user role carries an Allow on '${entity.Name}' (roles: ${roles.join(', ')}; removable: ${removable.join(', ') || 'none'}; with Allow: ${[...allowRoles].join(', ') || 'none'})`);
+    const spare = removable.find(r => r !== keeper);
+    Assert(spare != null, `the system user needs a second removable role besides ${keeper} (roles: ${roles.join(', ')}; needed by another entity: ${[...neededElsewhere].join(', ') || 'none'})`);
 
     // 1) every role still duplicates the others' Allows → removal permitted.
     const first = await loadUserRole(ctx, sysUser.ID, keeper!);

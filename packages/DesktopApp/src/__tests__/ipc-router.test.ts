@@ -16,6 +16,7 @@ import {
     BuildElectronHostAdapters,
     CreateElectronAutoUpdaterHost,
     CreateElectronIpcMainHost,
+    CreateElectronSessionPermissionsHost,
     DEFAULT_DESKTOP_SHELL_URL,
     DEFAULT_OFFLINE_SHELL_URL,
     DEFAULT_PREVIEW_SHELL_URL,
@@ -24,10 +25,12 @@ import {
     ResolveDefaultPreloadScriptPath,
     ResolveDefaultTrayIconPath,
     StartDesktopElectronApp,
+    type RawElectronApp,
     type RawElectronAutoUpdater,
     type RawElectronIpcMain,
     type RawElectronIpcMainEvent,
     type RawElectronMainModule,
+    type RawElectronSessionInstance,
 } from '../main/electron-main.js';
 import {
     DESKTOP_EVENT_IPC_CHANNELS,
@@ -44,6 +47,7 @@ import {
     type DesktopNotificationActionEvent,
 } from '../main/notifications-and-deeplinks.js';
 import { DesktopTrayController, PinnedDesktopWidgetsManager } from '../main/tray-and-pinned-widgets.js';
+import { WorkspaceRegistry } from '../main/workspace-registry.js';
 import {
     DESKTOP_BRIDGE_GLOBAL_KEY,
     DESKTOP_IPC_CHANNELS,
@@ -51,6 +55,7 @@ import {
     PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX,
     RegisterDesktopPreloadBridge,
     type DesktopPreloadBridgeApi,
+    type DesktopShellMenuAction,
 } from '../preload/desktop-preload-bridge.js';
 import {
     BootstrapElectronPreload,
@@ -98,10 +103,12 @@ interface TestHarness {
     SessionPermissions: FakeSessionPermissionsHost;
     AppShell: DesktopAppShell;
     WindowFactory: FakeBrowserWindowFactory;
+    WorkspaceRegistry: WorkspaceRegistry;
     Router: ReturnType<typeof RegisterDesktopIpcHandlers>;
     ActionEvents: DesktopNotificationActionEvent[];
     OpenedRecords: WidgetOpenRecordRequest[];
     CustomIntents: Array<{ IntentName: string; Payload: JsonValue }>;
+    ClearedPartitions: string[];
 }
 
 async function createIpcHarness(): Promise<TestHarness> {
@@ -144,6 +151,7 @@ async function createIpcHarness(): Promise<TestHarness> {
     const actionEvents: DesktopNotificationActionEvent[] = [];
     const openedRecords: WidgetOpenRecordRequest[] = [];
     const customIntents: Array<{ IntentName: string; Payload: JsonValue }> = [];
+    const clearedPartitions: string[] = [];
 
     let shellRef: DesktopAppShell | null = null;
     let routerRef: ReturnType<typeof RegisterDesktopIpcHandlers> | null = null;
@@ -215,6 +223,7 @@ async function createIpcHarness(): Promise<TestHarness> {
             RestoreWorkspaceSnapshot: (snap) => shellRef!.RestoreWorkspaceSnapshot(snap),
         },
     });
+    const workspaceRegistry = new WorkspaceRegistry({ StateStore: stateStore });
     const appShell = new DesktopAppShell({
         AppHost: appHost,
         WindowFactory: windowFactory,
@@ -230,8 +239,12 @@ async function createIpcHarness(): Promise<TestHarness> {
         PinnedWidgetsManager: pinnedWidgets,
         MiniBarController: miniBarController,
         MediaPermissionsManager: mediaPermissionsManager,
+        WorkspaceRegistry: workspaceRegistry,
         OnRecordOpened: (req) => {
             openedRecords.push(req);
+        },
+        OnClearPartitionStorage: (partitionId) => {
+            clearedPartitions.push(partitionId);
         },
     });
     shellRef = appShell;
@@ -259,7 +272,12 @@ async function createIpcHarness(): Promise<TestHarness> {
     routerRef = router;
 
     for (const ch of DESKTOP_INVOKE_IPC_CHANNELS) {
-        ipcRenderer.SetHandler(ch, (payload) => ipcMain.Invoke(ch, payload));
+        ipcRenderer.SetHandler(ch, (payload) =>
+            ipcMain.Invoke(ch, payload, {
+                SenderWindowId: appShell.MainWindow?.Id,
+                SenderOrigin: appShell.ActiveWorkspaceOrigin ?? 'app://mj-shell',
+            })
+        );
     }
 
     const bridge = RegisterDesktopPreloadBridge({
@@ -294,10 +312,12 @@ async function createIpcHarness(): Promise<TestHarness> {
         SessionPermissions: sessionPermissions,
         AppShell: appShell,
         WindowFactory: windowFactory,
+        WorkspaceRegistry: workspaceRegistry,
         Router: router,
         ActionEvents: actionEvents,
         OpenedRecords: openedRecords,
         CustomIntents: customIntents,
+        ClearedPartitions: clearedPartitions,
     };
 }
 
@@ -315,7 +335,8 @@ afterEach(() => {
 describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
     it('wires every DESKTOP_IPC_CHANNELS channel end-to-end from preload bridge to adapters and controllers', async () => {
         const h = await createIpcHarness();
-        expect(h.Router.RegisteredChannels).toHaveLength(Object.values(DESKTOP_IPC_CHANNELS).length);
+        expect(Object.values(DESKTOP_IPC_CHANNELS)).toHaveLength(80);
+        expect(h.Router.RegisteredChannels).toHaveLength(80);
         expect(h.Router.InvokeChannels).toEqual(DESKTOP_INVOKE_IPC_CHANNELS);
         expect(h.Router.EventChannels).toEqual(DESKTOP_EVENT_IPC_CHANNELS);
 
@@ -493,6 +514,52 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
         expect(h.MiniBarController.IsVisible).toBe(false);
         unsubMiniState();
         unsubMiniAct();
+
+        // 8. Unified Explorer Shell channels (ConnectWorkspace, Handshake, TearOffUrl, SetTitleBarOverlayTheme, Workspaces, MenuAction)
+        // H3: Shell.ConnectWorkspace connects cleanly from app://mj-shell and returns { Success: true, Workspace }
+        const connectResult = await h.Bridge.Shell.ConnectWorkspace('https://explorer.northstar.example');
+        expect(connectResult).toMatchObject({
+            Success: true,
+            Workspace: { ExplorerOrigin: 'https://explorer.northstar.example', IsActive: true },
+        });
+
+        const wsEntry = h.WorkspaceRegistry.GetActive()!;
+        expect(await h.Bridge.Shell.SwitchWorkspace(wsEntry.Id)).toBe(true);
+        const listedWs = await h.Bridge.Shell.ListWorkspaces();
+        expect(listedWs).toHaveLength(1);
+        expect(listedWs[0]?.Id).toBe(wsEntry.Id);
+
+        const handshake = await h.Bridge.Shell.Handshake({ Version: '6.3.0' });
+        expect(handshake).toMatchObject({
+            Accepted: true,
+            DesktopVersion: '6.3.0-edge.2',
+            Platform: 'darwin',
+            WorkspaceId: wsEntry.Id,
+            WorkspaceName: wsEntry.Name,
+            ExplorerUrl: wsEntry.ExplorerUrl,
+            SupportsTitleBarOverlay: false,
+            SupportsTearOffUrl: true,
+            TitleBarOverlayEnabled: false,
+        });
+
+        expect(await h.Bridge.Shell.TearOffUrl('/app/crm/accounts?view=all', 'Accounts')).toBe(true);
+        expect(h.AppShell.OpenTearOffUrlWindows.has('/app/crm/accounts?view=all')).toBe(true);
+
+        // macOS returns false for Windows/Linux titleBarOverlay theme updates
+        expect(
+            await h.Bridge.Shell.SetTitleBarOverlayTheme({ Color: '#ffffff', SymbolColor: '#111827', Height: 60 })
+        ).toBe(false);
+
+        const receivedMenuActions: DesktopShellMenuAction[] = [];
+        const unsubMenu = h.Bridge.Shell.OnMenuAction((action) => receivedMenuActions.push(action));
+        h.Router.EmitShellMenuAction('omnibar');
+        h.Router.EmitShellMenuAction('tear-off-active-tab');
+        expect(receivedMenuActions).toEqual(['omnibar', 'tear-off-active-tab']);
+        unsubMenu();
+
+        expect(await h.Bridge.Shell.ManageWorkspaces()).toBe(true);
+        expect(await h.Bridge.Shell.RemoveWorkspace(wsEntry.Id)).toBe(true);
+        expect(await h.Bridge.Shell.ListWorkspaces()).toHaveLength(0);
     });
 
     it('enforces strict payload validation, fail-closed unknown channel rejection, and Dispose() cleanup', async () => {
@@ -570,6 +637,48 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
         ).rejects.toThrow(DesktopSecurityError);
         await expect(
             h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.CompanionMiniBarAction, 'delete-all')
+        ).rejects.toThrow(DesktopSecurityError);
+
+        // Unified Shell IPC validation: tear-off traversal, invalid overlay colors/heights, bad workspace payloads
+        await expect(
+            h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.ShellTearOffUrl, { RelativePath: '/../etc/passwd' })
+        ).rejects.toThrow(DesktopSecurityError);
+        await expect(
+            h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.ShellTearOffUrl, { RelativePath: '//evil.example.com/x' })
+        ).rejects.toThrow(DesktopSecurityError);
+        await expect(
+            h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.ShellTearOffUrl, { RelativePath: 'https://evil.example.com/x' })
+        ).rejects.toThrow(DesktopSecurityError);
+        await expect(
+            h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.ShellTearOffUrl, { RelativePath: 'javascript:alert(1)' })
+        ).rejects.toThrow(DesktopSecurityError);
+        await expect(
+            h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.ShellSetTitleBarOverlayTheme, {
+                Color: 'not-a-color',
+                SymbolColor: '#fff',
+            })
+        ).rejects.toThrow(DesktopSecurityError);
+        await expect(
+            h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.ShellSetTitleBarOverlayTheme, {
+                Color: '#ffffff',
+                SymbolColor: '#000000',
+                Height: 500,
+            })
+        ).rejects.toThrow(DesktopSecurityError);
+        await expect(
+            h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.ShellHandshake, 'invalid-string')
+        ).rejects.toThrow(DesktopSecurityError);
+        await expect(
+            h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.ShellRemoveWorkspace, { WorkspaceId: '   ' })
+        ).rejects.toThrow(DesktopSecurityError);
+        await expect(
+            h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.ShellListWorkspaces, { Unexpected: true })
+        ).rejects.toThrow(DesktopSecurityError);
+        await expect(
+            h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.ShellManageWorkspaces, { Unexpected: true })
+        ).rejects.toThrow(DesktopSecurityError);
+        await expect(
+            h.Router.InvokeChannel(DESKTOP_IPC_CHANNELS.ShellMenuAction, 'omnibar')
         ).rejects.toThrow(DesktopSecurityError);
 
         // Router without custom OnWidgetIntent rejects unrecognized widget intents fail-closed
@@ -1279,9 +1388,9 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
                         LeaseId: pendingRaw.LeaseId,
                         Approved: true,
                     },
-                    { SenderWindowId: secondaryWin.Id }
+                    { SenderWindowId: secondaryWin.Id, SenderOrigin: 'app://mj-shell' }
                 )
-            ).rejects.toThrow(/restricted to the main desktop shell window/i);
+            ).rejects.toThrow(/restricted to the main desktop shell (window|or active consent window)/i);
 
             // Unknown / missing SenderWindowId -> REJECTED!
             await expect(
@@ -1292,9 +1401,22 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
                         LeaseId: pendingRaw.LeaseId,
                         Approved: true,
                     },
-                    { SenderWindowId: undefined }
+                    { SenderWindowId: undefined, SenderOrigin: 'app://mj-shell' }
                 )
-            ).rejects.toThrow(/restricted to the main desktop shell window/i);
+            ).rejects.toThrow(/restricted to the main desktop shell (window|or active consent window)/i);
+
+            // Missing or remote SenderOrigin -> REJECTED! (C1)
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.ControlRespondConsent,
+                    {
+                        RequestId: 'req-ipc-sec',
+                        LeaseId: pendingRaw.LeaseId,
+                        Approved: true,
+                    },
+                    { SenderWindowId: mainWinId }
+                )
+            ).rejects.toThrow(DesktopSecurityError);
 
             // Main window with missing or forged LeaseId -> REJECTED!
             await expect(
@@ -1304,7 +1426,7 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
                         RequestId: 'req-ipc-sec',
                         Approved: true,
                     },
-                    { SenderWindowId: mainWinId }
+                    { SenderWindowId: mainWinId, SenderOrigin: 'app://mj-shell' }
                 )
             ).rejects.toThrow(/LeaseId/i);
 
@@ -1316,11 +1438,11 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
                         LeaseId: 'wrong-lease-id',
                         Approved: true,
                     },
-                    { SenderWindowId: mainWinId }
+                    { SenderWindowId: mainWinId, SenderOrigin: 'app://mj-shell' }
                 )
             ).rejects.toThrow(/LeaseId mismatch/i);
 
-            // Main window with valid RequestId + LeaseId -> APPROVED!
+            // Main window on bundled app://mj-shell with valid RequestId + LeaseId -> APPROVED!
             const approved = (await h.IpcMain.Invoke(
                 DESKTOP_IPC_CHANNELS.ControlRespondConsent,
                 {
@@ -1328,7 +1450,7 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
                     LeaseId: pendingRaw.LeaseId,
                     Approved: true,
                 },
-                { SenderWindowId: mainWinId }
+                { SenderWindowId: mainWinId, SenderOrigin: 'app://mj-shell' }
             )) as { Status: string };
             expect(approved.Status).toBe('active');
 
@@ -1339,7 +1461,7 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
                     { Kind: 'snapshot' },
                     { SenderWindowId: secondaryWin.Id }
                 )
-            ).rejects.toThrow(/restricted to the main desktop shell window/i);
+            ).rejects.toThrow(/restricted to the main desktop shell (window|or active consent window)/i);
 
             const snapRes = (await h.IpcMain.Invoke(
                 DESKTOP_IPC_CHANNELS.ControlExecuteAction,
@@ -1352,6 +1474,752 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
         } finally {
             controlManager.Dispose();
             routerWithControl.Dispose();
+        }
+    });
+
+    it('enforces dynamic per-workspace IPC origins, navigation lockdown, offline fallback, context menu, and partition cleanup in electron-main.ts', async () => {
+        const tmpDir = mkdtempSync(join(tmpdir(), 'mj-desktop-unify-'));
+        tempDirs.push(tmpDir);
+
+        const ipcHandlers = new Map<
+            string,
+            (event: RawElectronIpcMainEvent, payload?: JsonValue) => Promise<JsonValue | void> | JsonValue | void
+        >();
+        const openedExternalUrls: string[] = [];
+        const clearedPartitions: string[] = [];
+        const popupCalls: object[] = [];
+        const createdWindows: MockLockdownWindow[] = [];
+
+        class MockLockdownWindow {
+            public readonly id = createdWindows.length + 1;
+            public readonly LoadedUrls: string[] = [];
+            public readonly SentMessages: Array<{ Channel: string; Payload?: JsonValue }> = [];
+            public WindowOpenHandler?: (details: { url: string }) => { action: 'deny' | 'allow' };
+            public readonly WebContentsListeners = new Map<string, Array<(...args: unknown[]) => void>>();
+            public readonly webContents = {
+                send: (channel: string, payload?: JsonValue) => {
+                    this.SentMessages.push({ Channel: channel, Payload: payload });
+                },
+                capturePage: async () => ({ toPNG: () => new Uint8Array([137, 80, 78, 71]) }),
+                getURL: () => this.LoadedUrls.at(-1) ?? '',
+                setWindowOpenHandler: (handler: (details: { url: string }) => { action: 'deny' | 'allow' }) => {
+                    this.WindowOpenHandler = handler;
+                },
+                on: (event: string, listener: (...args: unknown[]) => void) => {
+                    const list = this.WebContentsListeners.get(event) ?? [];
+                    list.push(listener);
+                    this.WebContentsListeners.set(event, list);
+                },
+            };
+            private visible = true;
+            private destroyed = false;
+            private bounds = { x: 0, y: 0, width: 1280, height: 820 };
+            public readonly CtorOptions: object;
+
+            constructor(opts: object) {
+                this.CtorOptions = opts;
+                createdWindows.push(this);
+            }
+            public async loadURL(url: string): Promise<void> {
+                this.LoadedUrls.push(url);
+            }
+            public show(): void { this.visible = true; }
+            public hide(): void { this.visible = false; }
+            public focus(): void {}
+            public close(): void { this.destroyed = true; }
+            public destroy(): void { this.destroyed = true; }
+            public isDestroyed(): boolean { return this.destroyed; }
+            public isVisible(): boolean { return this.visible; }
+            public getBounds() { return this.bounds; }
+            public setBounds(b: { x: number; y: number; width: number; height: number }): void { this.bounds = b; }
+            public setAlwaysOnTop(): void {}
+            public on(): void {}
+        }
+
+        class MockNotification {
+            public static isSupported(): boolean { return true; }
+            public static Instances: MockNotification[] = [];
+            private clickListener?: () => void;
+            constructor() {
+                MockNotification.Instances.push(this);
+            }
+            public show(): void {}
+            public close(): void {}
+            public on(event: string, listener: () => void): void {
+                if (event === 'click') {
+                    this.clickListener = listener;
+                }
+            }
+            public TriggerClick(): void {
+                this.clickListener?.();
+            }
+        }
+
+        const mockElectron: RawElectronMainModule = {
+            App: {
+                getVersion: () => '6.3.0',
+                getPath: () => tmpDir,
+                isPackaged: false,
+                getLocale: () => 'en-US',
+                setAsDefaultProtocolClient: () => true,
+                quit: () => undefined,
+                relaunch: () => undefined,
+                whenReady: async () => undefined,
+                on: () => undefined,
+            },
+            BrowserWindow: MockLockdownWindow,
+            Screen: {
+                getAllDisplays: () => [
+                    {
+                        id: 1,
+                        bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+                        workArea: { x: 0, y: 25, width: 1920, height: 1055 },
+                        scaleFactor: 2,
+                    },
+                ],
+                getPrimaryDisplay: () => ({
+                    id: 1,
+                    bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+                    workArea: { x: 0, y: 25, width: 1920, height: 1055 },
+                    scaleFactor: 2,
+                }),
+                getDisplayMatching: () => ({
+                    id: 1,
+                    bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+                    workArea: { x: 0, y: 25, width: 1920, height: 1055 },
+                    scaleFactor: 2,
+                }),
+            },
+            Protocol: {
+                registerSchemesAsPrivileged: () => undefined,
+                handle: () => undefined,
+            },
+            SafeStorage: {
+                isEncryptionAvailable: () => true,
+                encryptString: (txt) => Buffer.from(txt, 'utf8'),
+                decryptString: (buf) => Buffer.from(buf).toString('utf8'),
+            },
+            GlobalShortcut: {
+                register: () => true,
+                unregister: () => undefined,
+                unregisterAll: () => undefined,
+                isRegistered: () => true,
+            },
+            Menu: {
+                buildFromTemplate: (template) => ({
+                    popup: (opts?: { window?: object }) => {
+                        popupCalls.push({ template, opts });
+                    },
+                }),
+                setApplicationMenu: () => undefined,
+            },
+            Notification: MockNotification,
+            IpcMain: {
+                handle: (ch, listener) => {
+                    ipcHandlers.set(ch, listener);
+                },
+                removeHandler: (ch) => {
+                    ipcHandlers.delete(ch);
+                },
+                on: () => undefined,
+            },
+            Shell: {
+                openExternal: async (url) => {
+                    openedExternalUrls.push(url);
+                },
+            },
+            Session: {
+                fromPartition: (partition) => ({
+                    clearStorageData: async () => {
+                        clearedPartitions.push(partition);
+                    },
+                }),
+            },
+        };
+
+        const boot = await StartDesktopElectronApp({
+            Argv: ['--url=https://ws-alpha.example.com'],
+            ElectronModule: mockElectron,
+            UserDataDir: tmpDir,
+        });
+
+        try {
+            const winAlpha = createdWindows[0]!;
+            const alphaWebPrefs = Reflect.get(winAlpha.CtorOptions, 'webPreferences');
+            expect(Reflect.get(alphaWebPrefs, 'partition')).toMatch(/^persist:ws-/);
+
+            // setWindowOpenHandler opens safe external URLs via shell.openExternal and denies unsafe schemes
+            expect(winAlpha.WindowOpenHandler?.({ url: 'https://docs.memberjunction.org' })).toEqual({ action: 'deny' });
+            expect(winAlpha.WindowOpenHandler?.({ url: 'file:///etc/passwd' })).toEqual({ action: 'deny' });
+            expect(winAlpha.WindowOpenHandler?.({ url: 'javascript:alert(1)' })).toEqual({ action: 'deny' });
+            await Promise.resolve();
+            expect(openedExternalUrls).toEqual(['https://docs.memberjunction.org']);
+
+            // will-navigate allows bound workspace origin, blocks cross-origin and unsafe protocols
+            const willNavigateListeners = winAlpha.WebContentsListeners.get('will-navigate') ?? [];
+            expect(willNavigateListeners.length).toBeGreaterThan(0);
+
+            let preventedSame = false;
+            willNavigateListeners[0]!({ preventDefault: () => { preventedSame = true; } }, 'https://ws-alpha.example.com/app/crm');
+            expect(preventedSame).toBe(false);
+
+            let preventedCross = false;
+            willNavigateListeners[0]!({ preventDefault: () => { preventedCross = true; } }, 'https://evil.example.com/phish');
+            expect(preventedCross).toBe(true);
+
+            let preventedLocal = false;
+            willNavigateListeners[0]!({ preventDefault: () => { preventedLocal = true; } }, 'app://mj-shell/index.html');
+            expect(preventedLocal).toBe(true);
+
+            // did-fail-load loads offline.html on main-frame failure, ignores ERR_ABORTED (-3) & offline.html self-loop
+            const didFailLoadListeners = winAlpha.WebContentsListeners.get('did-fail-load') ?? [];
+            didFailLoadListeners[0]!({}, -3, 'ERR_ABORTED', 'https://ws-alpha.example.com', true);
+            expect(winAlpha.LoadedUrls.some((u) => u.startsWith(DEFAULT_OFFLINE_SHELL_URL))).toBe(false);
+
+            didFailLoadListeners[0]!({}, -106, 'ERR_INTERNET_DISCONNECTED', 'https://ws-alpha.example.com', true);
+            expect(winAlpha.LoadedUrls.at(-1)).toBe(
+                `${DEFAULT_OFFLINE_SHELL_URL}?retryUrl=${encodeURIComponent('https://ws-alpha.example.com')}`
+            );
+
+            const loadCountAfterOffline = winAlpha.LoadedUrls.length;
+            didFailLoadListeners[0]!({}, -2, 'ERR_FAILED', DEFAULT_OFFLINE_SHELL_URL, true);
+            expect(winAlpha.LoadedUrls.length).toBe(loadCountAfterOffline);
+
+            // H7: Standalone security dialogs must NEVER be redirected to offline.html on did-fail-load
+            for (const dialogUrl of [
+                'app://mj-shell/control-consent.html',
+                'app://mj-shell/screen-picker.html',
+                'app://mj-shell/control-border.html',
+                'app://mj-shell/control-hud.html',
+            ]) {
+                didFailLoadListeners[0]!({}, -2, 'ERR_FAILED', dialogUrl, true);
+                expect(winAlpha.LoadedUrls.length).toBe(loadCountAfterOffline);
+            }
+
+            // context-menu triggers BuildNativeContextMenuTemplate + Menu.popup
+            const contextMenuListeners = winAlpha.WebContentsListeners.get('context-menu') ?? [];
+            contextMenuListeners[0]!({}, { isEditable: true, selectionText: 'hello', x: 10, y: 20 });
+            expect(popupCalls).toHaveLength(1);
+
+            // Dynamic origin binding: switching to ws-beta revokes ws-alpha's IPC access (no stale origin accumulation!)
+            const wsAlpha = boot.WorkspaceRegistry!.GetActive()!;
+            const wsBeta = await boot.WorkspaceRegistry!.Upsert({
+                Name: 'Beta',
+                ExplorerUrl: 'https://ws-beta.example.com',
+                SetActive: false,
+            });
+            await boot.AppShell.SwitchWorkspace(wsBeta.Id);
+
+            const handshakeHandler = ipcHandlers.get(DESKTOP_IPC_CHANNELS.ShellHandshake)!;
+            const betaFrame = { origin: 'https://ws-beta.example.com' };
+            expect(await handshakeHandler({ senderFrame: betaFrame, sender: { mainFrame: betaFrame } }, {})).toMatchObject({
+                Accepted: true,
+            });
+            const alphaFrame = { origin: 'https://ws-alpha.example.com' };
+            await expect(
+                handshakeHandler({ senderFrame: alphaFrame, sender: { mainFrame: alphaFrame } }, {})
+            ).rejects.toThrow(DesktopSecurityError);
+
+            // Removing workspace clears its isolated Chromium session partition
+            expect(await boot.AppShell.RemoveWorkspace(wsAlpha.Id)).toBe(true);
+            expect(clearedPartitions).toEqual([wsAlpha.PartitionId]);
+
+            // Clicking an OS notification focuses main window and dispatches its deep link (H4: no duplicate DeepLinkReceived)
+            const activeBetaWin = createdWindows.find((w) => !w.isDestroyed() && w.LoadedUrls.some((u) => u.includes('ws-beta.example.com')))!;
+            activeBetaWin.SentMessages.length = 0;
+            const notifyHandler = ipcHandlers.get(DESKTOP_IPC_CHANNELS.NotifyShow)!;
+            await notifyHandler(
+                { senderFrame: betaFrame, sender: { mainFrame: betaFrame } },
+                {
+                    Title: 'Open Deal',
+                    Body: 'Click to jump straight to CRM',
+                    ClickDeepLinkUrl: 'mj://open/app/crm/deals/99',
+                }
+            );
+            MockNotification.Instances.at(-1)?.TriggerClick();
+            await new Promise((r) => setTimeout(r, 10));
+            expect(boot.AppShell.CurrentNavigation).toMatchObject({
+                Route: 'explorer',
+                WebPath: '/app/crm/deals/99',
+            });
+            expect(
+                activeBetaWin.SentMessages.some((m) => m.Channel === DESKTOP_IPC_CHANNELS.ShellNavigateEvent)
+            ).toBe(true);
+            expect(
+                activeBetaWin.SentMessages.some((m) => m.Channel === DESKTOP_IPC_CHANNELS.DeepLinkReceived)
+            ).toBe(false);
+
+            // C1: When connected to remote Explorer, requesting desktop control presents ONLY standalone consent window (never emits ControlConsentRequested to remote Explorer)
+            await boot.ControlManager.RequestControlLease({
+                RequestId: 'req-main-c1',
+                SessionId: 'sess-main-c1',
+                RequesterName: 'Ops Agent',
+                RequesterKind: 'agent',
+                RequestedLevel: 'ActSupervised',
+            });
+            await new Promise((r) => setTimeout(r, 10));
+            expect(
+                activeBetaWin.SentMessages.some((m) => m.Channel === DESKTOP_IPC_CHANNELS.ControlConsentRequested)
+            ).toBe(false);
+            expect(
+                createdWindows.some((w) => w.LoadedUrls.some((u) => u.includes('app://mj-shell/control-consent.html')))
+            ).toBe(true);
+        } finally {
+            boot.Dispose();
+        }
+    });
+
+    it('attaches media permission & display-media handlers to persist:ws-* partitions and swallows Electron 35 TypeError on display-media cancel', async () => {
+        interface MockSessionRecorder extends RawElectronSessionInstance {
+            PermReqAttachCount: number;
+            PermCheckAttachCount: number;
+            DisplayAttachCount: number;
+            LastPermReqHandler:
+                | ((
+                      wc: { getURL?(): string; readonly mainFrame?: object | null } | null,
+                      perm: string,
+                      cb: (granted: boolean) => void,
+                      details?: {
+                          securityOrigin?: string;
+                          requestingUrl?: string;
+                          isMainFrame?: boolean;
+                          mediaTypes?: readonly ('video' | 'audio')[];
+                      }
+                  ) => void)
+                | null;
+            LastPermCheckHandler:
+                | ((
+                      wc: { getURL?(): string; readonly mainFrame?: object | null } | null,
+                      perm: string,
+                      origin: string,
+                      details?: { securityOrigin?: string; requestingUrl?: string; isMainFrame?: boolean }
+                  ) => boolean)
+                | null;
+            LastDisplayHandler:
+                | ((
+                      request: {
+                          frame?: {
+                              origin?: string;
+                              url?: string;
+                              parent?: object | null;
+                              top?: object | null;
+                          } | null;
+                          securityOrigin?: string;
+                          videoRequested?: boolean;
+                          audioRequested?: boolean;
+                      },
+                      callback: (streams: { video?: object; audio?: string }) => void
+                  ) => void)
+                | null;
+        }
+
+        const createSessionRecorder = (): MockSessionRecorder => {
+            const rec: MockSessionRecorder = {
+                PermReqAttachCount: 0,
+                PermCheckAttachCount: 0,
+                DisplayAttachCount: 0,
+                LastPermReqHandler: null,
+                LastPermCheckHandler: null,
+                LastDisplayHandler: null,
+                setPermissionRequestHandler: (h) => {
+                    rec.PermReqAttachCount += 1;
+                    rec.LastPermReqHandler = h;
+                },
+                setPermissionCheckHandler: (h) => {
+                    rec.PermCheckAttachCount += 1;
+                    rec.LastPermCheckHandler = h;
+                },
+                setDisplayMediaRequestHandler: (h) => {
+                    rec.DisplayAttachCount += 1;
+                    rec.LastDisplayHandler = h;
+                },
+            };
+            return rec;
+        };
+
+        const defaultSession = createSessionRecorder();
+        const partitionSessions = new Map<string, MockSessionRecorder>();
+        const appListeners = new Map<string, Array<(...args: unknown[]) => void>>();
+
+        const mockApp: RawElectronApp = {
+            getVersion: () => '6.3.0',
+            getPath: () => '/tmp',
+            isPackaged: false,
+            getLocale: () => 'en-US',
+            setAsDefaultProtocolClient: () => true,
+            quit: () => undefined,
+            relaunch: () => undefined,
+            whenReady: async () => undefined,
+            on: (event, listener) => {
+                const list = appListeners.get(event) ?? [];
+                list.push(listener);
+                appListeners.set(event, list);
+            },
+        };
+
+        const sessionHost = CreateElectronSessionPermissionsHost(
+            {
+                defaultSession,
+                fromPartition: (partition) => {
+                    let existing = partitionSessions.get(partition);
+                    if (!existing) {
+                        existing = createSessionRecorder();
+                        partitionSessions.set(partition, existing);
+                    }
+                    return existing;
+                },
+            },
+            mockApp
+        );
+
+        const allowed = new Set<string>(['app://mj-shell', 'https://ws-media.example.com']);
+        const pickerRequests: string[] = [];
+        const desktopCapturer = new FakeDesktopCapturerHost();
+        desktopCapturer.Sources = [
+            {
+                Id: 'screen:1:0',
+                Name: 'Primary Display',
+                DisplayId: '1',
+                ThumbnailDataUrl:
+                    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
+                RawSourceHandle: { id: 'screen:1:0' },
+            },
+        ];
+        const systemPreferences = new FakeSystemPreferencesHost();
+        systemPreferences.StatusByKind = {
+            microphone: 'granted',
+            camera: 'granted',
+            screen: 'granted',
+        };
+        const mediaManager = new DesktopMediaPermissionsManager({
+            Platform: 'darwin',
+            AllowedOrigins: allowed,
+            SessionPermissionsHost: sessionHost,
+            DesktopCapturerHost: desktopCapturer,
+            SystemPreferencesHost: systemPreferences,
+            ShellExternalHost: new FakeShellExternalHost(),
+            OnDisplayPickerRequested: (req) => pickerRequests.push(req.RequestId),
+        });
+        mediaManager.InstallSessionHandlers();
+
+        // 1. EnsurePartitionHandlers attaches all 3 handlers to persist:ws-<hash> and deduplicates session-created
+        const wsPartitionId = 'persist:ws-deadbeef';
+        sessionHost.EnsurePartitionHandlers?.(wsPartitionId);
+        const wsSession = partitionSessions.get(wsPartitionId)!;
+        expect(wsSession).toBeDefined();
+        expect(wsSession.PermReqAttachCount).toBe(1);
+        expect(wsSession.PermCheckAttachCount).toBe(1);
+        expect(wsSession.DisplayAttachCount).toBe(1);
+
+        // Emitting app 'session-created' for the same partition session must not double-attach
+        for (const listener of appListeners.get('session-created') ?? []) {
+            listener(wsSession);
+        }
+        expect(wsSession.PermReqAttachCount).toBe(1);
+        expect(wsSession.DisplayAttachCount).toBe(1);
+
+        // A brand new session emitted via 'session-created' automatically gets all 3 handlers
+        const dynamicSession = createSessionRecorder();
+        for (const listener of appListeners.get('session-created') ?? []) {
+            listener(dynamicSession);
+        }
+        expect(dynamicSession.PermReqAttachCount).toBe(1);
+        expect(dynamicSession.PermCheckAttachCount).toBe(1);
+        expect(dynamicSession.DisplayAttachCount).toBe(1);
+
+        // 2. Partition session permission check/request honors allowed workspace origin and rejects evil origin
+        expect(
+            wsSession.LastPermCheckHandler?.(null, 'media', 'https://ws-media.example.com', { isMainFrame: true })
+        ).toBe(true);
+        expect(
+            wsSession.LastPermCheckHandler?.(null, 'media', 'https://evil.example.com', { isMainFrame: true })
+        ).toBe(false);
+
+        // 3. Electron 35 throws TypeError when callback({}) denies getDisplayMedia — verify cancel settles cleanly!
+        let denyCallbackInvoked = 0;
+        const electron35StrictCallback = (streams: { video?: object; audio?: string }): void => {
+            if (!streams.video) {
+                denyCallbackInvoked += 1;
+                throw new TypeError('Video was requested, but no video stream was provided');
+            }
+        };
+
+        // Untrusted subframe denial does not throw
+        expect(() =>
+            wsSession.LastDisplayHandler?.(
+                { frame: { origin: 'https://ws-media.example.com', parent: {} }, videoRequested: true },
+                electron35StrictCallback
+            )
+        ).not.toThrow();
+        expect(denyCallbackInvoked).toBe(1);
+
+        // Trusted workspace request -> opens picker -> user cancels via CancelDisplaySelection without throwing TypeError
+        const topFrame = { origin: 'https://ws-media.example.com', parent: null };
+        wsSession.LastDisplayHandler?.(
+            { frame: topFrame, videoRequested: true, audioRequested: false },
+            electron35StrictCallback
+        );
+        await new Promise((r) => setTimeout(r, 10));
+        expect(pickerRequests).toHaveLength(1);
+
+        expect(() => mediaManager.CancelDisplaySelection(pickerRequests[0]!)).not.toThrow();
+        expect(denyCallbackInvoked).toBe(2);
+
+        // Non-TypeError thrown inside callback is NOT swallowed
+        const unexpectedErrorCallback = (): void => {
+            throw new RangeError('Unexpected host failure');
+        };
+        expect(() =>
+            wsSession.LastDisplayHandler?.(
+                { frame: { origin: 'null', parent: null }, videoRequested: true },
+                unexpectedErrorCallback
+            )
+        ).toThrow(RangeError);
+
+        mediaManager.Dispose();
+    });
+
+    it('enforces C1 consent isolation, C2 workspace keychain/storage isolation, C3 picker sender guard, and H3 ShellConnectWorkspace security', async () => {
+        const h = await createIpcHarness();
+        const stubInputBackend: INativeDesktopInputBackend = {
+            Platform: 'darwin',
+            CheckAccessibilityPermission: async () => true,
+            RequestAccessibilityPermission: async () => true,
+            GetActiveWindowInfo: async () => ({
+                AppName: 'Explorer',
+                BundleId: 'com.mj.explorer',
+                WindowTitle: 'Explorer',
+                IsSecureDesktop: false,
+            }),
+            GetAccessibilityTree: async () => ({ Role: 'AXWindow', Name: 'Explorer' }),
+            CaptureScreenSnapshot: async () => 'iVBORw0KGgo=',
+            GetCursorPosition: async () => ({ X: 0, Y: 0 }),
+            MoveMouse: async () => undefined,
+            Click: async () => undefined,
+            DoubleClick: async () => undefined,
+            Drag: async () => undefined,
+            Scroll: async () => undefined,
+            TypeText: async () => undefined,
+            KeyPress: async () => undefined,
+        };
+        const controlManager = new DesktopControlHostManager({
+            Platform: 'darwin',
+            InputBackend: stubInputBackend,
+            WindowFactory: h.WindowFactory,
+            ScreenHost: new FakeScreenHost(),
+            GlobalShortcutHost: new FakeGlobalShortcutHost(),
+            TakeoverPollIntervalMs: 60_000,
+        });
+
+        const standaloneConsentWin = h.WindowFactory.CreateWindow({
+            Title: 'Consent',
+            Width: 480,
+            Height: 360,
+            WebPreferences: {
+                ContextIsolation: true,
+                NodeIntegration: false,
+                Sandbox: true,
+                WebSecurity: true,
+                AllowRunningInsecureContent: false,
+            },
+        });
+        const standalonePickerWin = h.WindowFactory.CreateWindow({
+            Title: 'Screen Picker',
+            Width: 720,
+            Height: 560,
+            WebPreferences: {
+                ContextIsolation: true,
+                NodeIntegration: false,
+                Sandbox: true,
+                WebSecurity: true,
+                AllowRunningInsecureContent: false,
+            },
+        });
+
+        h.Router.Dispose();
+        const hardenedRouter = RegisterDesktopIpcHandlers({
+            IpcMain: h.IpcMain,
+            AppShell: h.AppShell,
+            AuthAdapter: h.AuthAdapter,
+            UpdateAdapter: h.UpdateAdapter,
+            NotificationManager: h.NotificationManager,
+            DeepLinkRouter: h.DeepLinkRouter,
+            TrayController: h.TrayController,
+            PinnedWidgetsManager: h.PinnedWidgets,
+            MiniBarController: h.MiniBarController,
+            MediaPermissionsManager: h.MediaPermissionsManager,
+            ControlManager: controlManager,
+            GetConsentWindow: () => standaloneConsentWin,
+            GetStandaloneScreenPickerWindowId: () => standalonePickerWin.Id,
+        });
+
+        try {
+            const wsA = await h.WorkspaceRegistry.Upsert({
+                Name: 'Tenant A',
+                ExplorerUrl: 'https://tenant-a.example.com',
+                SetActive: true,
+            });
+            const wsB = await h.WorkspaceRegistry.Upsert({
+                Name: 'Tenant B',
+                ExplorerUrl: 'https://tenant-b.example.com',
+                SetActive: false,
+            });
+            await h.AppShell.SwitchWorkspace(wsA.Id);
+            const remoteMainWinId = h.AppShell.MainWindow!.Id;
+
+            // --- C1: Remote Explorer MainWindow CANNOT self-approve ADR-6 ControlRespondConsent ---
+            const pendingLease = (await h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.ControlRequestLease, {
+                RequestId: 'req-c1',
+                SessionId: 'sess-c1',
+                RequesterName: 'Agent',
+                RequesterKind: 'agent',
+                RequestedLevel: 'ActSupervised',
+            })) as { LeaseId: string };
+
+            // Remote origin rejected
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.ControlRespondConsent,
+                    { RequestId: 'req-c1', LeaseId: pendingLease.LeaseId, Approved: true },
+                    { SenderWindowId: remoteMainWinId, SenderOrigin: 'https://tenant-a.example.com' }
+                )
+            ).rejects.toThrow(DesktopSecurityError);
+
+            // Missing origin rejected
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.ControlRespondConsent,
+                    { RequestId: 'req-c1', LeaseId: pendingLease.LeaseId, Approved: true },
+                    { SenderWindowId: standaloneConsentWin.Id }
+                )
+            ).rejects.toThrow(DesktopSecurityError);
+
+            // MainWindow rejected even if SenderOrigin were app://mj-shell while connected to a remote workspace
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.ControlRespondConsent,
+                    { RequestId: 'req-c1', LeaseId: pendingLease.LeaseId, Approved: true },
+                    { SenderWindowId: remoteMainWinId, SenderOrigin: 'app://mj-shell' }
+                )
+            ).rejects.toThrow(DesktopSecurityError);
+
+            // ONLY standaloneConsentWin with SenderOrigin === 'app://mj-shell' succeeds!
+            const approvedLease = (await h.IpcMain.Invoke(
+                DESKTOP_IPC_CHANNELS.ControlRespondConsent,
+                { RequestId: 'req-c1', LeaseId: pendingLease.LeaseId, Approved: true },
+                { SenderWindowId: standaloneConsentWin.Id, SenderOrigin: 'app://mj-shell' }
+            )) as { Status: string };
+            expect(approvedLease.Status).toBe('active');
+
+            // --- C3: MediaSelectDisplaySource & MediaCancelDisplaySelection require app://mj-shell + standalone picker window ---
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.MediaSelectDisplaySource,
+                    { RequestId: 'pick-1', SourceId: 'screen:1:0', IncludeAudio: false },
+                    { SenderWindowId: remoteMainWinId, SenderOrigin: 'https://tenant-a.example.com' }
+                )
+            ).rejects.toThrow(DesktopSecurityError);
+
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.MediaSelectDisplaySource,
+                    { RequestId: 'pick-1', SourceId: 'screen:1:0', IncludeAudio: false },
+                    { SenderWindowId: remoteMainWinId, SenderOrigin: 'app://mj-shell' }
+                )
+            ).rejects.toThrow(DesktopSecurityError);
+
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.MediaCancelDisplaySelection,
+                    'pick-1',
+                    { SenderWindowId: remoteMainWinId, SenderOrigin: 'https://tenant-a.example.com' }
+                )
+            ).rejects.toThrow(DesktopSecurityError);
+
+            // Standalone screen picker window on app://mj-shell is permitted
+            expect(
+                await h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.MediaCancelDisplaySelection,
+                    'pick-unknown',
+                    { SenderWindowId: standalonePickerWin.Id, SenderOrigin: 'app://mj-shell' }
+                )
+            ).toBe(false);
+
+            // --- C2: Cross-workspace keychain isolation & sign-out partition cleanup ---
+            await h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.AuthSaveSession, {
+                AccessToken: 'tok-tenant-a',
+                ExpiresAtEpochMs: Date.now() + 600_000,
+                Provider: 'entra',
+                ServerUrl: 'https://api-a.example.com/graphql',
+            });
+            expect(await h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.AuthHasSession)).toBe(true);
+            expect(await h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.AuthGetSession)).toMatchObject({
+                AccessToken: 'tok-tenant-a',
+            });
+
+            // Switch to Tenant B -> Tenant A's token is invisible!
+            await h.AppShell.SwitchWorkspace(wsB.Id);
+            expect(await h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.AuthHasSession)).toBe(false);
+            expect(await h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.AuthGetSession)).toBeNull();
+
+            await h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.AuthSaveSession, {
+                AccessToken: 'tok-tenant-b',
+                ExpiresAtEpochMs: Date.now() + 600_000,
+                Provider: 'auth0',
+                ServerUrl: 'https://api-b.example.com/graphql',
+            });
+
+            // AuthClearSession in Tenant B clears Tenant B's keychain AND its partition storage, leaving Tenant A untouched
+            await h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.AuthClearSession);
+            expect(await h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.AuthHasSession)).toBe(false);
+            expect(h.ClearedPartitions).toContain(wsB.PartitionId);
+            expect(await h.AuthAdapter.GetSession(wsA.PartitionId)).toMatchObject({ AccessToken: 'tok-tenant-a' });
+
+            // RemoveWorkspace clears BOTH partition storage and scoped keychain entry for Tenant A
+            expect(await h.AppShell.RemoveWorkspace(wsA.Id)).toBe(true);
+            expect(h.ClearedPartitions).toContain(wsA.PartitionId);
+            expect(await h.AuthAdapter.GetSession(wsA.PartitionId)).toBeNull();
+
+            // --- H3 / HIGH-1: ShellConnectWorkspace is strictly restricted to app://mj-shell (rejects evil, missing, AND active remote workspace origins) ---
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.ShellConnectWorkspace,
+                    { Url: 'https://tenant-c.example.com' },
+                    { SenderOrigin: 'https://evil.example.com' }
+                )
+            ).rejects.toThrow(DesktopSecurityError);
+
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.ShellConnectWorkspace,
+                    { Url: 'http://127.0.0.1:9222' },
+                    { SenderOrigin: 'https://tenant-b.example.com' }
+                )
+            ).rejects.toThrow(DesktopSecurityError);
+
+            await expect(
+                h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.ShellConnectWorkspace, { Url: 'https://tenant-c.example.com' })
+            ).rejects.toThrow(DesktopSecurityError);
+
+            const invalidUrlRes = await h.IpcMain.Invoke(
+                DESKTOP_IPC_CHANNELS.ShellConnectWorkspace,
+                { Url: 'http://insecure.example.com' },
+                { SenderOrigin: 'app://mj-shell' }
+            );
+            expect(invalidUrlRes).toMatchObject({ Success: false });
+
+            const connectedRes = await h.IpcMain.Invoke(
+                DESKTOP_IPC_CHANNELS.ShellConnectWorkspace,
+                { Url: 'https://tenant-c.example.com' },
+                { SenderOrigin: 'app://mj-shell' }
+            );
+            expect(connectedRes).toMatchObject({
+                Success: true,
+                Workspace: { ExplorerOrigin: 'https://tenant-c.example.com', IsActive: true },
+            });
+        } finally {
+            controlManager.Dispose();
+            hardenedRouter.Dispose();
         }
     });
 });

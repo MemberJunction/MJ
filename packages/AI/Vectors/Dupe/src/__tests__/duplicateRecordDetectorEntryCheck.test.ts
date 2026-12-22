@@ -22,6 +22,7 @@ import type { DecisionAnswer } from '@memberjunction/ai';
 interface EntityDocumentFixture {
     ID: string;
     Name: string;
+    Type: string;
     Entity: string;
     EntityID: string;
     Status: 'Active' | 'Inactive';
@@ -174,7 +175,7 @@ vi.mock('@memberjunction/aiengine', async () => {
             Instance: {
                 Config: vi.fn().mockResolvedValue(undefined),
                 Prompts: [
-                    { ID: 'prompt-decision', Name: 'Default Decision' },
+                    { ID: 'prompt-decision', Name: 'Calibrated Decision' },
                     { ID: 'prompt-reasoning', Name: 'Duplicate Resolution' },
                 ],
                 GetVectorIndexByID: mocks.GetVectorIndexByID,
@@ -267,6 +268,7 @@ function entityDocument(overrides: Partial<EntityDocumentFixture> = {}): EntityD
     return {
         ID: 'doc-1',
         Name: 'Accounts document',
+        Type: 'Record Duplicate',
         Entity: 'Accounts',
         EntityID: 'entity-accounts',
         Status: 'Active',
@@ -449,6 +451,57 @@ describe('DuplicateRecordDetector.CheckRecordValues', () => {
             await new DuplicateRecordDetector().CheckRecordValues('Accounts', ENTERED, USER);
 
             expect(mocks.QueryIndex.mock.calls[0][0].id).toBe('index-vi-old');
+        });
+
+        it('passes over an older document that has no vector index', async () => {
+            mocks.GetEntityDocumentsForEntity.mockReturnValue([
+                entityDocument({ ID: 'doc-no-index', VectorIndexID: null, AIModelID: null, __mj_CreatedAt: new Date('2025-01-01T00:00:00Z') }),
+                entityDocument({ ID: 'doc-indexed', VectorIndexID: 'vi-indexed' }),
+            ]);
+
+            await new DuplicateRecordDetector().CheckRecordValues('Accounts', ENTERED, USER);
+            expect(mocks.QueryIndex.mock.calls[0][0].id).toBe('index-vi-indexed');
+
+            mocks.QueryIndex.mockClear();
+            await new DuplicateRecordDetector().FindCandidatesForValues('Accounts', ENTERED, USER);
+            expect(mocks.QueryIndex.mock.calls[0][0].id).toBe('index-vi-indexed');
+        });
+    });
+
+    describe('the document FindCandidatesForValues uses when the caller names none', () => {
+        const OLD = new Date('2025-01-01T00:00:00Z');
+        const canon = () => entityDocument({ ID: 'doc-canon', Type: 'Canon', VectorIndexID: null, VectorDatabaseID: null, AIModelID: null, __mj_CreatedAt: OLD });
+        const find = () => new DuplicateRecordDetector().FindCandidatesForValues('Accounts', ENTERED, USER);
+
+        it('finds nothing, without an error, when the only document has no vector store', async () => {
+            mocks.GetEntityDocumentsForEntity.mockReturnValue([canon()]);
+            await expect(find()).resolves.toEqual([]);
+            expect(mocks.QueryIndex).not.toHaveBeenCalled();
+        });
+
+        it('fails, rather than find nothing, when the only document is a Search one with no vector store', async () => {
+            const search = entityDocument({ ID: 'doc-search', Type: 'Search', VectorIndexID: null, VectorDatabaseID: null, AIModelID: null });
+            for (const documents of [[search], [canon(), search]]) {
+                mocks.GetEntityDocumentsForEntity.mockReturnValue(documents);
+                await expect(find()).rejects.toThrow(/doc-search.*cannot be used for duplicate detection/);
+            }
+        });
+
+        it('prefers a Record Duplicate document over an older Search one', async () => {
+            mocks.GetEntityDocumentsForEntity.mockReturnValue([
+                entityDocument({ ID: 'doc-search', Type: 'Search', VectorIndexID: 'vi-search', __mj_CreatedAt: OLD }),
+                entityDocument({ ID: 'doc-dupe', Type: 'Record Duplicate', VectorIndexID: 'vi-dupe' }),
+            ]);
+            await find();
+            expect(mocks.QueryIndex.mock.calls[0][0].id).toBe('index-vi-dupe');
+        });
+
+        it('fails, rather than find nothing, when the Record Duplicate document has no index', async () => {
+            mocks.GetEntityDocumentsForEntity.mockReturnValue([
+                canon(),
+                entityDocument({ ID: 'doc-dupe', Type: 'Record Duplicate', VectorIndexID: null, VectorDatabaseID: null }),
+            ]);
+            await expect(find()).rejects.toThrow(/doc-dupe.*cannot be used for duplicate detection/);
         });
     });
 

@@ -128,3 +128,15 @@ that the next reader won't know about.
 
 A repo adopts the checks with `mj standards adopt`, then sets each check's `FromVersion` option
 to the timestamp it adopted at, so migrations that have already run are never flagged.
+
+---
+
+## Related Guides & Package References
+
+- [Migration → CodeGen Workflow Guide](MIGRATION_CODEGEN_WORKFLOW_GUIDE.md) — Full migrate → sync push → codegen cycle
+- [Release Metadata Migrations Guide](RELEASE_METADATA_MIGRATIONS_GUIDE.md) — How declarative `metadata/` becomes release SQL migrations
+- [Naming Conventions Guide](NAMING_CONVENTIONS_GUIDE.md) — Naming rules for tables, columns, entities, and TypeScript
+- [JSONType Guide](JSONTYPE_GUIDE.md) — Modeling typed JSON columns with opt-in validation
+- [CodeGen Large Schema Guide](CODEGEN_LARGE_SCHEMA_GUIDE.md) — Scaling CodeGen across many schemas
+- [`migrations/CLAUDE.md`](../migrations/CLAUDE.md) — Migration authoring rules and checklist
+- [`metadata/CLAUDE.md`](../metadata/CLAUDE.md) — Metadata authoring rules (`@lookup`, `@file`, polymorphic FKs)

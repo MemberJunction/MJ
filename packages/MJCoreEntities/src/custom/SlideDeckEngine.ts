@@ -1,5 +1,11 @@
 import { BaseSingleton, UUIDsEqual } from '@memberjunction/global';
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import type {
+    IBrandCanonConceptRef,
+    IBrandConfiguration,
+    IBrandKitAssetSnapshotItem,
+    ResolvedBrandKit
+} from '../engines/BrandKitEngine.js';
 import {
     BuildBlockIdentityBinding,
     BuildFrozenSnapshotCacheKey,
@@ -12,9 +18,12 @@ import {
 } from './DocumentLiveBlockEngine.js';
 import {
     ExportDeckToPptxBytesInternal,
+    HasValidPngDataUriInternal,
     ImportDeckFromPptxBytesInternal,
     SlideDeckPptxExportOptions
 } from './SlideDeckPptxEngine.js';
+import { PptxPatchAdapter, type PptxPatchOptions } from './office/PptxPatchAdapter.js';
+import type { OfficeAnchoredCommentItem, OfficeFidelityReport } from './office/OfficeRoundTripTypes.js';
 export type { SlideDeckPptxExportOptions } from './SlideDeckPptxEngine.js';
 
 /**
@@ -98,6 +107,16 @@ export interface SlideDeckThemeSpec {
     CardRadiusPx?: number;
     /** Visual elevation treatment for content cards (`'flat' | 'soft' | 'glass'`). */
     CardElevation?: SlideCardElevation;
+    /** Optional `MJ: Brand Kits` ID bound to this slide theme. */
+    BrandKitID?: string;
+    /** Optional pinned `MJ: Brand Kit Versions` ID bound to this slide theme. */
+    BrandKitVersionID?: string;
+    /** Optional human-readable brand or brand kit name associated with this theme. */
+    BrandName?: string;
+    /** Optional `MJ: Brand Kit Assets` ID of the primary brand logo asset. */
+    LogoAssetID?: string;
+    /** Optional inline raster `data:image/...;base64,...` URI for offline HTML and PPTX brand logo rendering. */
+    LogoDataUri?: string;
 }
 
 /**
@@ -129,8 +148,117 @@ export interface SlideMasterSpec {
     ShowDate: boolean;
     /** Organization or presenter name displayed in the master bar. */
     OrganizationName?: string;
-    /** Optional brand logo URL. */
+    /** Optional brand logo URL or inline raster data URI. */
     LogoUrl?: string;
+    /** Optional `MJ: Brand Kits` ID governing master slide chrome. */
+    BrandKitID?: string;
+    /** Optional pinned `MJ: Brand Kit Versions` ID governing master slide chrome. */
+    BrandKitVersionID?: string;
+    /** Optional legal or compliance footer text derived from `Brand.Configuration`. */
+    LegalFooterText?: string;
+}
+
+/**
+ * Options controlling how a resolved `MJ: Brand Kits` snapshot is mapped onto a
+ * {@link SlideDeckThemeSpec} and {@link SlideMasterSpec}.
+ */
+export interface SlideDeckBrandKitBindingOptions {
+    /**
+     * Explicit stage color mode (`'light' | 'dark' | 'auto'`). Defaults to `'auto'`
+     * (inferred from the Brand Kit palette background when present, otherwise `'light'`).
+     */
+    ColorMode?: 'light' | 'dark' | 'auto';
+    /** Optional inline raster `data:image/...;base64,...` URI for the brand logo (used in offline HTML & PPTX). */
+    LogoDataUri?: string;
+    /** Optional explicit logo URL override (takes precedence over AssetSnapshot public URL when valid). */
+    LogoUrlOverride?: string;
+    /** Optional explicit `MJ: Brand Kit Assets` ID to select from `resolved.AssetSnapshot`. */
+    LogoAssetID?: string;
+    /**
+     * When `true` (default), populates `Master.LegalFooterText` (and `Master.FooterText` if blank)
+     * from `resolved.Brand?.Configuration` (`LegalName`, `DefaultPostalAddress`).
+     */
+    IncludeLegalFooter?: boolean;
+    /** Optional stage background styling override (`'solid' | 'gradient' | 'mesh' | 'accent-strip'`). */
+    BackgroundStyle?: SlideBackgroundStyle;
+    /** Optional card surface elevation override (`'flat' | 'soft' | 'glass'`). */
+    CardElevation?: SlideCardElevation;
+    /** Optional explicit display name for the derived theme. */
+    ThemeNameOverride?: string;
+}
+
+/**
+ * Copywriting and editorial governance guidance extracted from a resolved Brand Kit
+ * (`EditorialVoice`, `NeverInvent`, and `CanonConceptRefs`) for slide authors and AI agents.
+ */
+export interface SlideDeckBrandEditorialGuidance {
+    BrandName: string;
+    BrandKitID: string;
+    BrandKitVersionID?: string;
+    ToneTraits: string[];
+    VoiceDescription?: string;
+    KeyMessagingPillars: string[];
+    TargetAudience?: string;
+    ReadingLevel?: string;
+    BannedPhrases: string[];
+    PreferredTerms: Record<string, string>;
+    NeverInvent: string[];
+    CanonConceptRefs: IBrandCanonConceptRef[];
+}
+
+/**
+ * Options controlling self-contained offline HTML presentation export via
+ * {@link SlideDeckEngine.BuildStandaloneHtmlDeck}.
+ */
+export interface StandaloneHtmlDeckOptions {
+    /** When `true`, includes slides with `Hidden: true`; defaults to `false`. */
+    IncludeHiddenSlides?: boolean;
+    /** When `true` (default), includes the toggleable presenter speaker notes drawer. */
+    IncludeSpeakerNotes?: boolean;
+    /**
+     * When `true` (default), enforces strict offline self-containment: external `http://`/`https://`
+     * and relative image URLs are omitted unless replaced by a safe base64 `data:image/...` entry
+     * in `EmbedAssetsAsDataUri`, guaranteeing zero network requests when opened offline.
+     */
+    StrictOffline?: boolean;
+    /**
+     * Optional map of asset URLs (`ImageUrl`, `Master.LogoUrl`) -> safe raster `data:image/...;base64,...`
+     * URIs to inline into the standalone HTML presentation for offline rendering.
+     */
+    EmbedAssetsAsDataUri?: ReadonlyMap<string, string> | Record<string, string>;
+    /**
+     * Optional map of `BlockID` or `${SlideID}:${RegionID}` -> safe raster `data:image/...;base64,...`
+     * URI for pre-rasterized charts, diagrams, or whiteboards embedded inside `mj-block` regions.
+     */
+    RasterizedBlockDataUris?: ReadonlyMap<string, string> | Record<string, string>;
+    /** Optional set of server-verified block/region IDs (`block.BlockID` or `${slide.SlideID}:${region.RegionID}`). */
+    VerifiedBlockIds?: ReadonlySet<string>;
+    /** Optional set of exact host-bound canonical snapshot keys (`BuildFrozenSnapshotCacheKey`). */
+    VerifiedSnapshotKeys?: ReadonlySet<string>;
+    /** Optional host artifact ID used to validate `VerifiedSnapshotKeys` and `Binding.ArtifactID`. */
+    HostArtifactID?: string | null;
+    /** Viewer user context for fail-closed field-level security projection on entity-backed frozen snapshots. */
+    ContextUser?: UserInfo | null;
+    /** Optional metadata provider used for viewer-scoped FLS projection. */
+    Provider?: IMetadataProvider | null;
+    /** Optional set of block IDs already FLS-projected from live viewer-scoped results during export. */
+    PreProjectedBlockIds?: ReadonlySet<string>;
+    /** Optional explicit date string shown in the master footer when `Master.ShowDate` is true. */
+    PresentationDateLabel?: string;
+}
+
+/**
+ * Result returned by {@link SlideDeckEngine.BuildStandaloneHtmlDeck}.
+ */
+export interface StandaloneHtmlDeckResult {
+    /** Complete, self-contained HTML5 presentation document ready for offline presenting. */
+    Html: string;
+    /** Number of slides rendered in the exported presentation. */
+    SlideCount: number;
+    /** Count of inline base64 `data:image/...` assets embedded (brand logo counted once + embedded region/block images). */
+    EmbeddedImageCount: number;
+    /** `true` when the deck's theme or master carries a bound `BrandKitID`. */
+    BrandKitApplied: boolean;
 }
 
 /**
@@ -627,28 +755,11 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
      * raster `data:image/(png|jpeg|jpg|webp|gif);base64,...` data URLs.
      * Rejects `javascript:`, `vbscript:`, `data:text/html`, `data:image/svg+xml`, and control chars.
      */
-    public SanitizeImageUrl(raw: string | undefined | null): string | undefined {
-        const trimmed = String(raw ?? '').trim();
-        if (!trimmed || trimmed.length > 1_048_576) {
-            return undefined;
-        }
-        if (/[\u0000-\u001F\u007F]/.test(trimmed)) {
-            return undefined;
-        }
-        if (/^(?:javascript|vbscript|file):/i.test(trimmed)) {
-            return undefined;
-        }
-        if (/^data:/i.test(trimmed)) {
-            const safeRasterDataUrl = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
-            return safeRasterDataUrl.test(trimmed) ? trimmed : undefined;
-        }
-        if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
-            return trimmed;
-        }
-        if (/^https?:\/\/[^\s"'<>]+$/i.test(trimmed)) {
-            return trimmed;
-        }
-        return undefined;
+    public SanitizeImageUrl(
+        raw: string | undefined | null,
+        maxLength: number = MAX_PERSISTED_IMAGE_URL_CHARS
+    ): string | undefined {
+        return isValidImageUrlInternal(raw, maxLength);
     }
 
     /**
@@ -906,6 +1017,425 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
             BackgroundStyle: 'accent-strip',
             CardRadiusPx: 14,
             CardElevation: isDarkBg ? 'glass' : 'soft'
+        };
+    }
+
+    /**
+     * Derives a complete {@link SlideDeckThemeSpec} from a resolved `MJ: Brand Kits` snapshot
+     * (`BrandKitEngine.Instance.ResolveBrandKit`), mapping palette colors, typography roles,
+     * `WebTokens.BorderRadiusPx`, and optional logo data URI with strict CSS/URL sanitization
+     * and contrast-safe dark/light fallbacks.
+     */
+    public DeriveThemeFromBrandKit(
+        resolved: ResolvedBrandKit,
+        options?: SlideDeckBrandKitBindingOptions
+    ): SlideDeckThemeSpec {
+        const style = resolved.Style ?? resolved.Configuration?.Style ?? null;
+        const webTokens = resolved.WebTokens ?? resolved.Configuration?.WebTokens ?? null;
+        const assets = Array.isArray(resolved.AssetSnapshot) ? resolved.AssetSnapshot : [];
+
+        const paletteEntries = collectSanitizedPaletteEntries(this, style?.Palette);
+        const primary =
+            matchPaletteToken(paletteEntries, ['primary', 'brand', 'brand-primary', 'brand primary'], ['primary', 'brand']) ??
+            paletteEntries[0]?.Value ??
+            '#4f46e5';
+        const accent =
+            matchPaletteToken(
+                paletteEntries,
+                ['accent', 'secondary', 'highlight', 'brand-accent', 'brand accent'],
+                ['accent', 'secondary', 'highlight']
+            ) ??
+            paletteEntries.find((entry) => entry.Value.toLowerCase() !== primary.toLowerCase())?.Value ??
+            primary;
+
+        const rawBg = matchPaletteToken(
+            paletteEntries,
+            ['background', 'bg', 'canvas', 'page', 'stage'],
+            ['background', 'canvas']
+        );
+        const rawSurface = matchPaletteToken(
+            paletteEntries,
+            ['surface', 'card', 'panel', 'surface-elevated', 'background-alt', 'secondary-bg'],
+            ['surface', 'card', 'panel']
+        );
+        const rawText = matchPaletteToken(
+            paletteEntries,
+            ['text', 'ink', 'foreground', 'fg', 'body', 'text-primary'],
+            ['text', 'ink', 'foreground'],
+            ['muted', 'subtle', 'secondary']
+        );
+        const rawMuted = matchPaletteToken(
+            paletteEntries,
+            ['muted', 'subtle', 'text-muted', 'text-secondary', 'secondary-text', 'caption'],
+            ['muted', 'subtle']
+        );
+
+        const requestedMode = options?.ColorMode ?? 'auto';
+        const inferredDark = rawBg ? isDarkColorValue(rawBg) : false;
+        const isDarkStage = requestedMode === 'dark' ? true : requestedMode === 'light' ? false : inferredDark;
+
+        const bg =
+            rawBg && isDarkColorValue(rawBg) === isDarkStage
+                ? rawBg
+                : isDarkStage
+                  ? '#0f172a'
+                  : '#ffffff';
+        const surface =
+            rawSurface && isDarkColorValue(rawSurface) === isDarkStage
+                ? rawSurface
+                : isDarkStage
+                  ? '#1e293b'
+                  : '#f8fafc';
+        const text =
+            rawText && isDarkColorValue(rawText) !== isDarkStage
+                ? rawText
+                : isDarkStage
+                  ? '#f8fafc'
+                  : '#0f172a';
+        const muted =
+            rawMuted && isDarkColorValue(rawMuted) !== isDarkStage
+                ? rawMuted
+                : isDarkStage
+                  ? '#cbd5e1'
+                  : '#475569';
+
+        const headingFont =
+            extractBrandFont(this, style?.Typography, ['headline', 'heading', 'display', 'title', 'h1', 'header'], ['head', 'display', 'title']) ??
+            'Inter, system-ui, sans-serif';
+        const bodyFont =
+            extractBrandFont(this, style?.Typography, ['body', 'paragraph', 'text', 'base', 'default', 'copy', 'ui'], ['body', 'paragraph', 'text']) ??
+            'Inter, system-ui, sans-serif';
+
+        const radiusPx = resolveBrandCardRadiusPx(webTokens);
+        const brandName = resolved.Brand?.Name?.trim() || resolved.BrandKit?.Name?.trim() || undefined;
+        const selectedLogoAsset = selectBrandKitLogoAsset(this, assets, options, isDarkStage);
+        const sanitizedLogoDataUri = sanitizeRasterDataUri(this.SanitizeImageUrl(options?.LogoDataUri));
+        const logoAssetId = options?.LogoAssetID?.trim() || selectedLogoAsset?.AssetID || undefined;
+
+        const themeName =
+            options?.ThemeNameOverride?.trim() ||
+            (brandName ? `${brandName} Brand Kit` : 'Brand Kit Theme');
+        const brandKitId = resolved.BrandKit.ID;
+        const brandKitVersionId = resolved.BrandKitVersion?.ID ?? undefined;
+
+        return {
+            ThemeID: `brand-kit-${brandKitId}`,
+            Name: themeName,
+            PrimaryColor: primary,
+            AccentColor: accent,
+            BackgroundColor: bg,
+            SurfaceColor: surface,
+            TextColor: text,
+            MutedTextColor: muted,
+            HeadingFont: headingFont,
+            BodyFont: bodyFont,
+            BrandSeedSource: brandName ? `Brand Kit: ${brandName}` : `Brand Kit: ${brandKitId}`,
+            SecondaryGradientColor: surface,
+            BackgroundStyle: options?.BackgroundStyle ?? (isDarkStage ? 'mesh' : 'accent-strip'),
+            CardRadiusPx: radiusPx,
+            CardElevation: options?.CardElevation ?? (isDarkStage ? 'glass' : 'soft'),
+            BrandKitID: brandKitId,
+            ...(brandKitVersionId ? { BrandKitVersionID: brandKitVersionId } : {}),
+            ...(brandName ? { BrandName: brandName } : {}),
+            ...(logoAssetId ? { LogoAssetID: logoAssetId } : {}),
+            ...(sanitizedLogoDataUri ? { LogoDataUri: sanitizedLogoDataUri } : {})
+        };
+    }
+
+    /**
+     * Applies a resolved `MJ: Brand Kits` snapshot to `deck`, updating both `deck.Theme`
+     * (palette, typography, corner radius, Brand Kit IDs) and `deck.Master` (organization name,
+     * Brand Kit IDs, legal/compliance footer from `Brand.Configuration`, and brand logo URL).
+     */
+    public ApplyBrandKitToDeck(
+        deck: SlideDeckSpec,
+        resolved: ResolvedBrandKit,
+        options?: SlideDeckBrandKitBindingOptions
+    ): SlideDeckSpec {
+        const theme = this.DeriveThemeFromBrandKit(resolved, options);
+        const brandName = resolved.Brand?.Name?.trim() || resolved.BrandKit?.Name?.trim() || undefined;
+        const organizationName = brandName || deck.Master?.OrganizationName || 'MemberJunction';
+
+        const hadBrandKitMaster = Boolean(deck.Master?.BrandKitID?.trim());
+        const prevLegalFooter = deck.Master?.LegalFooterText?.trim() ?? '';
+        const brandConfig = readBrandConfiguration(resolved.Brand);
+        const computedLegalFooter = buildLegalFooterText(brandConfig);
+        const includeLegalFooter = options?.IncludeLegalFooter !== false;
+        const legalFooterText = includeLegalFooter ? computedLegalFooter : undefined;
+        const existingFooter = deck.Master?.FooterText?.trim() ?? '';
+        const footerCameFromPrevBrandKit =
+            hadBrandKitMaster && prevLegalFooter.length > 0 && existingFooter.toLowerCase() === prevLegalFooter.toLowerCase();
+        const nextFooterText =
+            existingFooter.length > 0 && !footerCameFromPrevBrandKit
+                ? deck.Master.FooterText
+                : legalFooterText ?? '';
+
+        const assets = Array.isArray(resolved.AssetSnapshot) ? resolved.AssetSnapshot : [];
+        const isDarkStage = isDarkColorValue(theme.BackgroundColor);
+        const selectedLogoAsset = selectBrandKitLogoAsset(this, assets, options, isDarkStage);
+        const resolvedLogoUrl =
+            theme.LogoDataUri ??
+            this.SanitizeImageUrl(options?.LogoUrlOverride) ??
+            this.SanitizeImageUrl(selectedLogoAsset?.PublicURL) ??
+            (!hadBrandKitMaster ? this.SanitizeImageUrl(deck.Master?.LogoUrl) : undefined);
+
+        const nextMaster: SlideMasterSpec = {
+            ...deck.Master,
+            OrganizationName: organizationName,
+            FooterText: nextFooterText,
+            BrandKitID: resolved.BrandKit.ID,
+            BrandKitVersionID: resolved.BrandKitVersion?.ID ?? undefined,
+            ...(legalFooterText ? { LegalFooterText: legalFooterText } : { LegalFooterText: undefined }),
+            LogoUrl: resolvedLogoUrl
+        };
+
+        return {
+            ...deck,
+            Theme: theme,
+            Master: nextMaster,
+            UpdatedAt: new Date().toISOString()
+        };
+    }
+
+    /**
+     * Extracts structured copywriting and governance guidance (`EditorialVoice`, `NeverInvent`,
+     * and `CanonConceptRefs`) from a resolved Brand Kit for slide authoring and AI review.
+     */
+    public ExtractBrandKitEditorialGuidance(resolved: ResolvedBrandKit): SlideDeckBrandEditorialGuidance {
+        const editorial = resolved.EditorialVoice ?? resolved.Configuration?.EditorialVoice ?? null;
+        const rawNeverInvent = Array.isArray(resolved.NeverInvent)
+            ? resolved.NeverInvent
+            : Array.isArray(resolved.Configuration?.NeverInvent)
+              ? resolved.Configuration.NeverInvent
+              : [];
+        const rawCanonRefs = Array.isArray(resolved.CanonConceptRefs)
+            ? resolved.CanonConceptRefs
+            : Array.isArray(resolved.Configuration?.CanonConceptRefs)
+              ? resolved.Configuration.CanonConceptRefs
+              : [];
+
+        const toneTraits = filterNonEmptyStrings(editorial?.ToneTraits);
+        const keyMessagingPillars = filterNonEmptyStrings(editorial?.KeyMessagingPillars);
+        const bannedPhrases = filterNonEmptyStrings(editorial?.BannedPhrases);
+        const neverInvent = filterNonEmptyStrings(rawNeverInvent);
+
+        const preferredTerms: Record<string, string> = {};
+        if (editorial?.PreferredTerms && typeof editorial.PreferredTerms === 'object' && !Array.isArray(editorial.PreferredTerms)) {
+            for (const [discouraged, preferred] of Object.entries(editorial.PreferredTerms)) {
+                if (typeof preferred === 'string' && discouraged.trim().length > 0 && preferred.trim().length > 0) {
+                    preferredTerms[discouraged] = preferred;
+                }
+            }
+        }
+
+        const canonConceptRefs: IBrandCanonConceptRef[] = [];
+        for (const ref of rawCanonRefs) {
+            if (ref && typeof ref === 'object' && typeof ref.ConceptID === 'string' && ref.ConceptID.trim().length > 0) {
+                canonConceptRefs.push({
+                    ConceptID: ref.ConceptID.trim(),
+                    ...(typeof ref.UsageNote === 'string' && ref.UsageNote.trim().length > 0
+                        ? { UsageNote: ref.UsageNote.trim() }
+                        : {})
+                });
+            }
+        }
+
+        const voiceDescription =
+            typeof editorial?.VoiceDescription === 'string' && editorial.VoiceDescription.trim().length > 0
+                ? editorial.VoiceDescription.trim()
+                : undefined;
+        const targetAudience =
+            typeof editorial?.TargetAudience === 'string' && editorial.TargetAudience.trim().length > 0
+                ? editorial.TargetAudience.trim()
+                : undefined;
+        const readingLevel =
+            typeof editorial?.ReadingLevel === 'string' && editorial.ReadingLevel.trim().length > 0
+                ? editorial.ReadingLevel.trim()
+                : undefined;
+
+        return {
+            BrandName: resolved.Brand?.Name?.trim() || resolved.BrandKit?.Name?.trim() || 'Brand',
+            BrandKitID: resolved.BrandKit.ID,
+            ...(resolved.BrandKitVersion?.ID ? { BrandKitVersionID: resolved.BrandKitVersion.ID } : {}),
+            ToneTraits: toneTraits,
+            ...(voiceDescription ? { VoiceDescription: voiceDescription } : {}),
+            KeyMessagingPillars: keyMessagingPillars,
+            ...(targetAudience ? { TargetAudience: targetAudience } : {}),
+            ...(readingLevel ? { ReadingLevel: readingLevel } : {}),
+            BannedPhrases: bannedPhrases,
+            PreferredTerms: preferredTerms,
+            NeverInvent: neverInvent,
+            CanonConceptRefs: canonConceptRefs
+        };
+    }
+
+    /**
+     * Builds a 100% self-contained single-file offline HTML5 presentation for `deck` with zero
+     * external network dependencies, Brand Kit theming, all 16 canonical layouts, viewer-scoped
+     * FLS + host-bound frozen snapshot verification, interactive vanilla-JS presenter controls
+     * (keyboard, touch swipe, speaker notes drawer, slide overview modal, fullscreen), and crisp
+     * `@media print` slide-per-page handout layout.
+     */
+    public BuildStandaloneHtmlDeck(
+        deck: SlideDeckSpec,
+        options?: StandaloneHtmlDeckOptions
+    ): StandaloneHtmlDeckResult {
+        const strictOffline = options?.StrictOffline !== false;
+        const includeHidden = options?.IncludeHiddenSlides === true;
+        const includeSpeakerNotes = options?.IncludeSpeakerNotes !== false;
+        const slides = (deck.Slides ?? []).filter((s) => includeHidden || !s.Hidden);
+
+        const tokens: StandaloneHtmlThemeTokens = {
+            Primary: sanitizeBrandColorToken(this, deck.Theme?.PrimaryColor, false) ?? '#4f46e5',
+            Accent: sanitizeBrandColorToken(this, deck.Theme?.AccentColor, false) ?? '#0ea5e9',
+            Background: sanitizeBrandColorToken(this, deck.Theme?.BackgroundColor, false) ?? '#ffffff',
+            Surface: sanitizeBrandColorToken(this, deck.Theme?.SurfaceColor, false) ?? '#f8fafc',
+            Text: sanitizeBrandColorToken(this, deck.Theme?.TextColor, false) ?? '#0f172a',
+            Muted: sanitizeBrandColorToken(this, deck.Theme?.MutedTextColor, false) ?? '#475569',
+            HeadingFont: sanitizeBrandFontStack(this, deck.Theme?.HeadingFont) ?? 'Inter, system-ui, sans-serif',
+            BodyFont: sanitizeBrandFontStack(this, deck.Theme?.BodyFont) ?? 'Inter, system-ui, sans-serif',
+            CardRadiusPx: Math.max(0, Math.min(32, Math.round(Number(deck.Theme?.CardRadiusPx ?? 14)) || 0)),
+            SecondaryGradient:
+                sanitizeBrandColorToken(this, deck.Theme?.SecondaryGradientColor, false) ??
+                sanitizeBrandColorToken(this, deck.Theme?.SurfaceColor, false) ??
+                '#f8fafc',
+            BackgroundStyle: deck.Theme?.BackgroundStyle ?? 'accent-strip',
+            CardElevation: deck.Theme?.CardElevation ?? 'soft'
+        };
+
+        let embeddedImageCount = 0;
+        const resolvedLogoSrc =
+            resolveOfflineLogoDataUri(this, deck.Theme?.LogoDataUri, options?.EmbedAssetsAsDataUri, strictOffline) ??
+            resolveOfflineHtmlImageSrc(this, deck.Master?.LogoUrl, options?.EmbedAssetsAsDataUri, strictOffline);
+        if (resolvedLogoSrc && resolvedLogoSrc.startsWith('data:image/')) {
+            embeddedImageCount++;
+        }
+
+        const dateLabel = deck.Master?.ShowDate
+            ? (options?.PresentationDateLabel?.trim() || new Date().toISOString().slice(0, 10))
+            : '';
+
+        const slideMetaPayload: Array<{ Index: number; SlideID: string; Title: string; Layout: SlideLayoutKind; SpeakerNotes: string }> = [];
+        const slideSectionsHtml: string[] = [];
+
+        slides.forEach((slide, idx) => {
+            slideMetaPayload.push({
+                Index: idx,
+                SlideID: slide.SlideID,
+                Title: slide.Title || `Slide ${idx + 1}`,
+                Layout: slide.Layout,
+                SpeakerNotes: includeSpeakerNotes ? (slide.SpeakerNotes ?? '') : ''
+            });
+
+            const renderedRegions = (slide.Regions ?? []).map((region) => {
+                const regionResult = renderStandaloneHtmlRegion(this, slide, region, options, strictOffline);
+                embeddedImageCount += regionResult.EmbeddedImages;
+                return regionResult.Html;
+            });
+
+            const slideHtml = buildStandaloneSlideSectionHtml({
+                Slide: slide,
+                SlideIndex: idx,
+                TotalSlides: slides.length,
+                Master: deck.Master,
+                BrandName: deck.Theme?.BrandName,
+                LogoSrc: resolvedLogoSrc,
+                DateLabel: dateLabel,
+                RegionsHtml: renderedRegions.join('')
+            });
+            slideSectionsHtml.push(slideHtml);
+        });
+
+        const overviewCardsHtml = slideMetaPayload
+            .map(
+                (item) =>
+                    `<button type="button" class="deck-overview-card" data-jump-index="${item.Index}" aria-label="Jump to slide ${item.Index + 1}: ${escapeHtmlLinear(item.Title)}">` +
+                    `<span class="deck-overview-num">${item.Index + 1}</span>` +
+                    `<span class="deck-overview-title">${escapeHtmlLinear(item.Title)}</span>` +
+                    `<span class="deck-overview-layout">${escapeHtmlLinear(item.Layout)}</span>` +
+                    `</button>`
+            )
+            .join('');
+
+        const metaJsonSafe = escapeInlineJsonLinear({
+            Title: deck.Title || 'Presentation',
+            AspectRatio: deck.AspectRatio === '4:3' ? '4:3' : '16:9',
+            IncludeSpeakerNotes: includeSpeakerNotes,
+            Slides: slideMetaPayload
+        });
+
+        const css = buildStandaloneHtmlStyles(tokens, deck.AspectRatio === '4:3' ? '4:3' : '16:9');
+        const script = buildStandaloneHtmlPresenterScript();
+        const brandKitApplied = Boolean(
+            (deck.Theme?.BrandKitID && deck.Theme.BrandKitID.trim().length > 0) ||
+                (deck.Master?.BrandKitID && deck.Master.BrandKitID.trim().length > 0)
+        );
+        const firstCounterText = slides.length > 0 ? `1 / ${slides.length}` : '0 / 0';
+        const initialProgressPct = slides.length > 0 ? Math.round((1 / slides.length) * 100) : 0;
+
+        const html = [
+            '<!DOCTYPE html>',
+            '<html lang="en">',
+            '<head>',
+            '<meta charset="utf-8"/>',
+            '<meta name="viewport" content="width=device-width, initial-scale=1"/>',
+            `<title>${escapeHtmlLinear(deck.Title || 'Presentation')}</title>`,
+            '<style>',
+            css,
+            '</style>',
+            '</head>',
+            `<body data-aspect-ratio="${deck.AspectRatio === '4:3' ? '4:3' : '16:9'}" data-bg-style="${escapeHtmlLinear(tokens.BackgroundStyle)}" data-card-elevation="${escapeHtmlLinear(tokens.CardElevation)}" data-brand-kit-applied="${brandKitApplied ? 'true' : 'false'}">`,
+            '<main class="deck-viewport" id="mj-deck-viewport" aria-live="polite">',
+            '<div class="deck-stage-shell">',
+            slideSectionsHtml.join('\n'),
+            '</div>',
+            '</main>',
+            includeSpeakerNotes
+                ? '<aside class="deck-notes-drawer" id="mj-notes-drawer" aria-label="Speaker Notes" hidden>' +
+                  '<div class="deck-notes-header"><strong>Speaker Notes</strong>' +
+                  '<button type="button" class="deck-hud-btn" id="mj-notes-close" aria-label="Close speaker notes">&times;</button></div>' +
+                  '<div class="deck-notes-body" id="mj-notes-body"></div>' +
+                  '</aside>'
+                : '',
+            '<div class="deck-overview-modal" id="mj-overview-modal" role="dialog" aria-modal="true" aria-label="Slide Overview" hidden>',
+            '<div class="deck-overview-panel">',
+            '<div class="deck-overview-header"><strong>Slide Overview</strong><button type="button" class="deck-hud-btn" id="mj-overview-close" aria-label="Close overview">&times;</button></div>',
+            `<div class="deck-overview-grid" id="mj-overview-grid">${overviewCardsHtml}</div>`,
+            '</div>',
+            '</div>',
+            '<nav class="deck-hud" aria-label="Presentation Controls">',
+            '<div class="deck-progress-track"><div class="deck-progress-fill" id="mj-progress-fill" style="width:' + `${initialProgressPct}%` + '"></div></div>',
+            '<div class="deck-hud-row">',
+            '<div class="deck-hud-group">',
+            '<button type="button" class="deck-hud-btn" id="mj-btn-prev" title="Previous slide (Left Arrow)" aria-label="Previous slide">&#8592;</button>',
+            `<span class="deck-hud-counter" id="mj-slide-counter">${firstCounterText}</span>`,
+            '<button type="button" class="deck-hud-btn" id="mj-btn-next" title="Next slide (Right Arrow / Space)" aria-label="Next slide">&#8594;</button>',
+            '</div>',
+            `<div class="deck-hud-title">${escapeHtmlLinear(deck.Title || 'Presentation')}</div>`,
+            '<div class="deck-hud-group">',
+            includeSpeakerNotes
+                ? '<button type="button" class="deck-hud-btn" id="mj-btn-notes" title="Toggle speaker notes (N)" aria-label="Toggle speaker notes">Notes (N)</button>'
+                : '',
+            '<button type="button" class="deck-hud-btn" id="mj-btn-overview" title="Slide overview (G)" aria-label="Slide overview">Overview (G)</button>',
+            '<button type="button" class="deck-hud-btn" id="mj-btn-fullscreen" title="Toggle fullscreen (F)" aria-label="Toggle fullscreen">Fullscreen (F)</button>',
+            '</div>',
+            '</div>',
+            '</nav>',
+            `<script id="mj-deck-meta" type="application/json">${metaJsonSafe}</script>`,
+            '<script>',
+            script,
+            '</script>',
+            '</body>',
+            '</html>'
+        ]
+            .filter((part) => part.length > 0)
+            .join('\n');
+
+        return {
+            Html: html,
+            SlideCount: slides.length,
+            EmbeddedImageCount: embeddedImageCount,
+            BrandKitApplied: brandKitApplied
         };
     }
 
@@ -2091,9 +2621,18 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
             resolvedTheme = this.DeriveThemeFromBrandSeeds(themeOrSeeds);
         }
 
+        const seedOrgName =
+            typeof themeOrSeeds === 'object' && !('ThemeID' in themeOrSeeds)
+                ? themeOrSeeds.OrganizationName?.trim()
+                : undefined;
+        const nextMaster = resolvedTheme.BrandKitID?.trim()
+            ? deck.Master
+            : clearBrandKitFromMaster(deck.Master, deck.Theme, seedOrgName);
+
         return {
             ...deck,
             Theme: resolvedTheme,
+            Master: nextMaster,
             UpdatedAt: new Date().toISOString()
         };
     }
@@ -2472,16 +3011,39 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
     public ExportDeckToPptxBytes(deck: SlideDeckSpec, options?: SlideDeckPptxExportOptions): Uint8Array {
         return ExportDeckToPptxBytesInternal(deck, {
             ...options,
-            SanitizeImageUrl: (raw) => this.SanitizeImageUrl(raw)
+            SanitizeImageUrl: (raw) => this.SanitizeImageUrl(raw, MAX_STANDALONE_HTML_DATA_URI_CHARS)
         });
     }
 
     /**
      * Headlessly imports `.pptx` archive bytes into a normalized {@link SlideDeckSpec} (`NW-4`).
+     * Embedded `ppt/media/brand-logo.png` logos up to `MAX_STANDALONE_HTML_DATA_URI_CHARS` (~5 MiB PNG)
+     * are preserved on the returned deck spec; persisted JSON parsing (`ParseDeckSpec`) retains its 1 MiB cap.
      */
     public ImportDeckFromPptxBytes(pptxBytes: Uint8Array, fallbackTitle = 'Imported Presentation'): SlideDeckSpec {
         const parsed = ImportDeckFromPptxBytesInternal(pptxBytes, fallbackTitle);
-        return this.normalizeDeckSpec(parsed, parsed.Title, parsed.DeckID);
+        return this.normalizeDeckSpec(parsed, parsed.Title, parsed.DeckID, MAX_STANDALONE_HTML_DATA_URI_CHARS);
+    }
+
+    /**
+     * Surgically patches an existing `.pptx` archive with updated deck text, speaker notes, slide
+     * visibility, and native PowerPoint comments (in `'markup'` mode) while preserving untouched
+     * slide masters, layouts, themes, media, animations (`<p:timing>`), charts, and SmartArt byte-for-byte.
+     */
+    public PatchDeckPptxBytes(
+        originalPptxBytes: Uint8Array | ArrayBuffer,
+        deck: SlideDeckSpec,
+        options?: PptxPatchOptions
+    ): { Bytes: Uint8Array; Report: OfficeFidelityReport } {
+        return PptxPatchAdapter.Instance.PatchPptxBytes(originalPptxBytes, deck, options);
+    }
+
+    /**
+     * Extracts native PowerPoint comments (`ppt/comments/commentN.xml` + `ppt/commentAuthors.xml`)
+     * from a `.pptx` archive into structured anchored comment items.
+     */
+    public ImportDeckCommentsFromPptxBytes(pptxBytes: Uint8Array | ArrayBuffer): OfficeAnchoredCommentItem[] {
+        return PptxPatchAdapter.Instance.ParsePptxComments(pptxBytes);
     }
 
     /**
@@ -2677,7 +3239,8 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
     private normalizeDeckSpec(
         raw: Partial<SlideDeckSpec>,
         fallbackTitle?: string,
-        fallbackDeckId?: string
+        fallbackDeckId?: string,
+        maxLogoDataUriChars: number = MAX_PERSISTED_IMAGE_URL_CHARS
     ): SlideDeckSpec {
         const defaultTheme = SLIDE_DECK_THEME_PRESETS[0];
         const rawSlides = Array.isArray(raw.Slides) ? raw.Slides : [];
@@ -2755,7 +3318,12 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
                           typeof raw.Theme.CardRadiusPx === 'number'
                               ? Math.max(0, Math.min(32, raw.Theme.CardRadiusPx))
                               : undefined,
-                      CardElevation: raw.Theme.CardElevation
+                      CardElevation: raw.Theme.CardElevation,
+                      BrandKitID: sanitizeOptionalString(raw.Theme.BrandKitID),
+                      BrandKitVersionID: sanitizeOptionalString(raw.Theme.BrandKitVersionID),
+                      BrandName: sanitizeOptionalString(raw.Theme.BrandName),
+                      LogoAssetID: sanitizeOptionalString(raw.Theme.LogoAssetID),
+                      LogoDataUri: sanitizeRasterDataUri(this.SanitizeImageUrl(raw.Theme.LogoDataUri, maxLogoDataUriChars))
                   }
                 : { ...defaultTheme },
             Master: {
@@ -2764,12 +3332,1374 @@ export class SlideDeckEngine extends BaseSingleton<SlideDeckEngine> {
                 ShowSlideNumbers: raw.Master?.ShowSlideNumbers ?? true,
                 ShowDate: raw.Master?.ShowDate ?? true,
                 OrganizationName: raw.Master?.OrganizationName ?? 'MemberJunction',
-                LogoUrl: this.SanitizeImageUrl(raw.Master?.LogoUrl)
+                LogoUrl: this.SanitizeImageUrl(raw.Master?.LogoUrl),
+                BrandKitID: sanitizeOptionalString(raw.Master?.BrandKitID),
+                BrandKitVersionID: sanitizeOptionalString(raw.Master?.BrandKitVersionID),
+                LegalFooterText: sanitizeOptionalString(raw.Master?.LegalFooterText)
             },
             Slides: normalizedSlides.length > 0 ? normalizedSlides : this.CreateDefaultDeck(fallbackTitle, fallbackDeckId).Slides,
             UpdatedAt: raw.UpdatedAt || new Date().toISOString()
         };
     }
+}
+
+// Default 1 MiB cap for URLs / inline data URIs persisted inside deck JSON specs (guards DB/Yjs size).
+const MAX_PERSISTED_IMAGE_URL_CHARS = 1_048_576;
+/**
+ * Maximum base64 data URI string length allowed for transient export-time offline assets
+ * (5 MiB binary ≈ 6.67 MiB base64, plus MIME prefix headroom).
+ */
+export const MAX_STANDALONE_HTML_DATA_URI_CHARS = 7_000_000;
+
+/**
+ * Result of verifying a frozen block's authenticity/host-binding and projecting it through viewer FLS.
+ */
+export interface FrozenBlockExportVerificationResult {
+    HasSnapshot: boolean;
+    Verified: boolean;
+    FlsAllowed: boolean;
+    FlsScrubbedColumns: boolean;
+    Snapshot?: FrozenBlockSnapshot;
+}
+
+/**
+ * Options for verifying and FLS-projecting a frozen block during HTML/PPTX/media export.
+ */
+export interface FrozenBlockExportVerificationOptions {
+    VerifiedBlockIds?: ReadonlySet<string>;
+    VerifiedSnapshotKeys?: ReadonlySet<string>;
+    HostArtifactID?: string | null;
+    ContextUser?: UserInfo | null;
+    Provider?: IMetadataProvider | null;
+    PreProjectedBlockIds?: ReadonlySet<string>;
+}
+
+/**
+ * Verifies a block's `FrozenSnapshot` authenticity/host binding and projects it through viewer-scoped
+ * FLS fail-closed. Shared by `BuildStandaloneHtmlDeck` and `SlideDeckExportService` so HTML rendering
+ * and raster/media export cannot drift.
+ */
+export function VerifyAndProjectFrozenBlockForExport(
+    slide: SlideSpec,
+    region: SlideRegionSpec,
+    block: DocumentBlockSpec,
+    options: FrozenBlockExportVerificationOptions | undefined
+): FrozenBlockExportVerificationResult {
+    const rawSnap = block.FrozenSnapshot;
+    if (!rawSnap) {
+        return { HasSnapshot: false, Verified: false, FlsAllowed: true, FlsScrubbedColumns: false };
+    }
+    const verifiedIds = options?.VerifiedBlockIds;
+    const verifiedKeys = options?.VerifiedSnapshotKeys;
+    const hostArtifactId = (options?.HostArtifactID ?? '').trim() || undefined;
+    const hasValidEnvelope = Boolean(
+        rawSnap.SecurityWarningAcknowledged === true &&
+            typeof rawSnap.FrozenByUserID === 'string' &&
+            rawSnap.FrozenByUserID.trim().length > 0 &&
+            Array.isArray(rawSnap.Columns) &&
+            Array.isArray(rawSnap.Rows) &&
+            (!hostArtifactId ||
+                !rawSnap.Binding?.ArtifactID ||
+                UUIDsEqual(hostArtifactId, rawSnap.Binding.ArtifactID))
+    );
+    const currentSnapshotKey = hostArtifactId
+        ? DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(block, hostArtifactId)
+        : '';
+    const isPreVerifiedByKey = Boolean(
+        hasValidEnvelope && verifiedKeys && currentSnapshotKey && verifiedKeys.has(currentSnapshotKey)
+    );
+    const useStrictKeyVerification = Boolean(verifiedKeys && hostArtifactId);
+    const isPreVerifiedById = Boolean(
+        !useStrictKeyVerification &&
+            hasValidEnvelope &&
+            verifiedIds &&
+            ((block.BlockID && verifiedIds.has(block.BlockID)) ||
+                (slide.SlideID && region.RegionID && verifiedIds.has(`${slide.SlideID}:${region.RegionID}`)))
+    );
+    const isPreVerified = useStrictKeyVerification ? isPreVerifiedByKey : isPreVerifiedByKey || isPreVerifiedById;
+    const snapValidation = isPreVerified
+        ? { Valid: true }
+        : ValidateFrozenBlockSnapshot(rawSnap, undefined, BuildBlockIdentityBinding(block, hostArtifactId));
+
+    if (!snapValidation.Valid) {
+        return { HasSnapshot: true, Verified: false, FlsAllowed: false, FlsScrubbedColumns: false };
+    }
+
+    const skipOfflineLiveProjection = Boolean(
+        options?.PreProjectedBlockIds?.has(block.BlockID) && !options?.ContextUser && !options?.Provider
+    );
+    if (skipOfflineLiveProjection) {
+        return { HasSnapshot: true, Verified: true, FlsAllowed: true, FlsScrubbedColumns: false, Snapshot: rawSnap };
+    }
+
+    const flsProjection = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+        block,
+        options?.ContextUser ?? null,
+        options?.Provider
+    );
+    if (!flsProjection.Allowed || !flsProjection.Snapshot) {
+        return { HasSnapshot: true, Verified: true, FlsAllowed: false, FlsScrubbedColumns: false };
+    }
+    const rawColCount = Array.isArray(rawSnap.Columns) ? rawSnap.Columns.length : 0;
+    const projectedColCount = Array.isArray(flsProjection.Snapshot.Columns) ? flsProjection.Snapshot.Columns.length : 0;
+    if (rawColCount > 0 && projectedColCount === 0) {
+        return { HasSnapshot: true, Verified: true, FlsAllowed: false, FlsScrubbedColumns: true };
+    }
+    return {
+        HasSnapshot: true,
+        Verified: true,
+        FlsAllowed: true,
+        FlsScrubbedColumns: projectedColCount < rawColCount,
+        Snapshot: flsProjection.Snapshot
+    };
+}
+
+/**
+ * Checks whether `bytes` starts with the PNG 4-byte file signature (`89 50 4E 47`).
+ */
+export function HasPngSignature(bytes: Uint8Array): boolean {
+    return (
+        bytes.byteLength >= 4 &&
+        bytes[0] === 0x89 &&
+        bytes[1] === 0x50 &&
+        bytes[2] === 0x4e &&
+        bytes[3] === 0x47
+    );
+}
+
+/**
+ * Checks whether `raw` is a syntactically valid `data:image/png;base64,...` URI whose decoded
+ * bytes begin with the PNG magic signature.
+ */
+export function HasValidPngDataUri(raw: string | undefined | null): boolean {
+    return HasValidPngDataUriInternal(raw);
+}
+
+/**
+ * Validates an image or logo URL for slides (`ImageUrl` / `Master.LogoUrl`).
+ * Allows `https://`, `http://`, same-origin relative `/...` paths (not `//`), and
+ * raster `data:image/(png|jpeg|jpg|webp|gif);base64,...` data URLs.
+ * Rejects `javascript:`, `vbscript:`, `data:text/html`, `data:image/svg+xml`, and control chars.
+ */
+function isValidImageUrlInternal(raw: string | undefined | null, maxLength: number): string | undefined {
+    const trimmed = String(raw ?? '').trim();
+    if (!trimmed || trimmed.length > maxLength) {
+        return undefined;
+    }
+    if (/[\u0000-\u001F\u007F]/.test(trimmed)) {
+        return undefined;
+    }
+    if (/^(?:javascript|vbscript|file):/i.test(trimmed)) {
+        return undefined;
+    }
+    if (/^data:/i.test(trimmed)) {
+        const safeRasterDataUrl = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+        return safeRasterDataUrl.test(trimmed) ? trimmed : undefined;
+    }
+    if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+        return trimmed;
+    }
+    if (/^https?:\/\/[^\s"'<>]+$/i.test(trimmed)) {
+        return trimmed;
+    }
+    return undefined;
+}
+
+// Clamps Brand Kit WebTokens.BorderRadiusPx for slide cards so structured layouts remain balanced (0..28px).
+const MAX_BRAND_KIT_CARD_RADIUS_PX = 28;
+// Default corner radius (in px) applied when a Brand Kit does not specify WebTokens.BorderRadiusPx.
+const DEFAULT_BRAND_KIT_CARD_RADIUS_PX = 14;
+// Caps visible rows rendered inside a single standalone HTML slide table for 16:9 readability.
+const MAX_STANDALONE_HTML_TABLE_ROWS = 50;
+
+interface SanitizedPaletteEntry {
+    NameLower: string;
+    Value: string;
+}
+
+interface StandaloneHtmlThemeTokens {
+    Primary: string;
+    Accent: string;
+    Background: string;
+    Surface: string;
+    Text: string;
+    Muted: string;
+    HeadingFont: string;
+    BodyFont: string;
+    CardRadiusPx: number;
+    SecondaryGradient: string;
+    BackgroundStyle: SlideBackgroundStyle;
+    CardElevation: SlideCardElevation;
+}
+
+function sanitizeOptionalString(raw: string | undefined | null): string | undefined {
+    if (typeof raw !== 'string') {
+        return undefined;
+    }
+    const trimmed = raw.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function sanitizeRasterDataUri(raw: string | undefined | null): string | undefined {
+    if (typeof raw !== 'string') {
+        return undefined;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed.toLowerCase().startsWith('data:image/')) {
+        return undefined;
+    }
+    const safeRasterDataUrl = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+    return safeRasterDataUrl.test(trimmed) ? trimmed : undefined;
+}
+
+function filterNonEmptyStrings(values: ReadonlyArray<unknown> | undefined | null): string[] {
+    if (!Array.isArray(values)) {
+        return [];
+    }
+    const out: string[] = [];
+    for (const item of values) {
+        if (typeof item === 'string' && item.trim().length > 0) {
+            out.push(item.trim());
+        }
+    }
+    return out;
+}
+
+function sanitizeBrandColorToken(
+    engine: SlideDeckEngine,
+    raw: string | undefined | null,
+    allowCssVars = true
+): string | undefined {
+    const cssSafe = engine.SanitizeCssValue(raw, '');
+    if (!cssSafe) {
+        return undefined;
+    }
+    if (/^#[0-9a-f]{3,8}$/i.test(cssSafe)) {
+        return cssSafe;
+    }
+    if (/^(?:rgba?|hsla?)\(\s*[0-9.%\s,/+-]+\s*\)$/i.test(cssSafe)) {
+        return cssSafe;
+    }
+    if (/^var\(\s*--[a-z0-9_-]+(?:\s*,\s*#[0-9a-f]{3,8})?\s*\)$/i.test(cssSafe)) {
+        if (allowCssVars) {
+            return cssSafe;
+        }
+        const fallbackMatch = /,\s*(#[0-9a-f]{3,8})\s*\)$/i.exec(cssSafe);
+        return fallbackMatch ? fallbackMatch[1] : undefined;
+    }
+    if (/^[a-z]{3,24}$/i.test(cssSafe)) {
+        return cssSafe;
+    }
+    return undefined;
+}
+
+function collectSanitizedPaletteEntries(
+    engine: SlideDeckEngine,
+    palette: ReadonlyArray<{ Name?: string; Value?: string }> | undefined | null
+): SanitizedPaletteEntry[] {
+    if (!Array.isArray(palette)) {
+        return [];
+    }
+    const entries: SanitizedPaletteEntry[] = [];
+    for (const item of palette) {
+        if (!item || typeof item !== 'object') {
+            continue;
+        }
+        const nameLower = typeof item.Name === 'string' ? item.Name.trim().toLowerCase() : '';
+        const sanitized = sanitizeBrandColorToken(engine, item.Value);
+        if (nameLower && sanitized) {
+            entries.push({ NameLower: nameLower, Value: sanitized });
+        }
+    }
+    return entries;
+}
+
+function matchPaletteToken(
+    entries: ReadonlyArray<SanitizedPaletteEntry>,
+    exactNames: ReadonlyArray<string>,
+    partialTokens: ReadonlyArray<string>,
+    excludeTokens: ReadonlyArray<string> = []
+): string | undefined {
+    for (const exact of exactNames) {
+        const hit = entries.find((e) => e.NameLower === exact);
+        if (hit) {
+            return hit.Value;
+        }
+    }
+    for (const token of partialTokens) {
+        const hit = entries.find(
+            (e) =>
+                e.NameLower.includes(token) &&
+                !excludeTokens.some((excluded) => e.NameLower.includes(excluded))
+        );
+        if (hit) {
+            return hit.Value;
+        }
+    }
+    return undefined;
+}
+
+function clearBrandKitFromMaster(
+    master: SlideMasterSpec,
+    previousTheme: SlideDeckThemeSpec | undefined,
+    orgNameOverride?: string
+): SlideMasterSpec {
+    const hadBrandKitMaster = Boolean(master?.BrandKitID?.trim());
+    const prevLegalFooter = master?.LegalFooterText?.trim() ?? '';
+    const existingFooter = master?.FooterText?.trim() ?? '';
+    const footerCameFromPrevBrandKit =
+        hadBrandKitMaster && prevLegalFooter.length > 0 && existingFooter.toLowerCase() === prevLegalFooter.toLowerCase();
+    const prevBrandName = previousTheme?.BrandName?.trim() ?? '';
+    const existingOrg = master?.OrganizationName?.trim() ?? '';
+    const orgCameFromPrevBrandKit =
+        hadBrandKitMaster && prevBrandName.length > 0 && existingOrg.toLowerCase() === prevBrandName.toLowerCase();
+
+    return {
+        ...master,
+        BrandKitID: undefined,
+        BrandKitVersionID: undefined,
+        LegalFooterText: undefined,
+        ...(footerCameFromPrevBrandKit ? { FooterText: '' } : {}),
+        ...(hadBrandKitMaster ? { LogoUrl: undefined } : {}),
+        ...(orgNameOverride
+            ? { OrganizationName: orgNameOverride }
+            : orgCameFromPrevBrandKit
+              ? { OrganizationName: 'MemberJunction' }
+              : {})
+    };
+}
+
+function sanitizeBrandFontStack(engine: SlideDeckEngine, raw: string | undefined | null): string | undefined {
+    const candidate = engine.SanitizeCssValue(raw, '');
+    if (!candidate || candidate.startsWith('#') || candidate.includes('(')) {
+        return undefined;
+    }
+    return candidate;
+}
+
+function colorLuminanceOrNull(color: string): number | null {
+    const trimmed = color.trim().toLowerCase();
+    if (trimmed.startsWith('#')) {
+        const hex = trimmed.slice(1);
+        let r: number;
+        let g: number;
+        let b: number;
+        if (hex.length === 3 || hex.length === 4) {
+            r = parseInt(hex[0] + hex[0], 16);
+            g = parseInt(hex[1] + hex[1], 16);
+            b = parseInt(hex[2] + hex[2], 16);
+        } else if (hex.length === 6 || hex.length === 8) {
+            r = parseInt(hex.slice(0, 2), 16);
+            g = parseInt(hex.slice(2, 4), 16);
+            b = parseInt(hex.slice(4, 6), 16);
+        } else {
+            return null;
+        }
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        return Number.isFinite(lum) ? lum : null;
+    }
+    const rgbMatch = /^rgba?\(\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})/i.exec(trimmed);
+    if (rgbMatch) {
+        return 0.299 * Number(rgbMatch[1]) + 0.587 * Number(rgbMatch[2]) + 0.114 * Number(rgbMatch[3]);
+    }
+    if (trimmed === 'black' || trimmed === 'navy' || trimmed === 'midnightblue') {
+        return 0;
+    }
+    if (trimmed === 'white' || trimmed === 'ivory' || trimmed === 'snow') {
+        return 255;
+    }
+    return null;
+}
+
+function isDarkColorValue(color: string): boolean {
+    const lum = colorLuminanceOrNull(color);
+    return lum !== null && lum < 128;
+}
+
+function extractBrandFont(
+    engine: SlideDeckEngine,
+    typography: ReadonlyArray<{ Role?: string; FontFamily?: string }> | undefined | null,
+    exactRoles: ReadonlyArray<string>,
+    partialRoles: ReadonlyArray<string>
+): string | undefined {
+    if (!Array.isArray(typography)) {
+        return undefined;
+    }
+    const sanitizedEntries: Array<{ RoleLower: string; Font: string }> = [];
+    for (const item of typography) {
+        if (!item || typeof item !== 'object') {
+            continue;
+        }
+        const roleLower = typeof item.Role === 'string' ? item.Role.trim().toLowerCase() : '';
+        const candidate = engine.SanitizeCssValue(item.FontFamily, '');
+        if (roleLower && candidate && !candidate.startsWith('#') && !candidate.includes('(')) {
+            sanitizedEntries.push({ RoleLower: roleLower, Font: candidate });
+        }
+    }
+    for (const exact of exactRoles) {
+        const hit = sanitizedEntries.find((e) => e.RoleLower === exact);
+        if (hit) {
+            return hit.Font;
+        }
+    }
+    for (const part of partialRoles) {
+        const hit = sanitizedEntries.find((e) => e.RoleLower.includes(part));
+        if (hit) {
+            return hit.Font;
+        }
+    }
+    return undefined;
+}
+
+function resolveBrandCardRadiusPx(
+    webTokens: { BorderRadiusPx?: number; ButtonStyle?: 'rounded' | 'pill' | 'square' } | null | undefined
+): number {
+    if (typeof webTokens?.BorderRadiusPx === 'number' && Number.isFinite(webTokens.BorderRadiusPx)) {
+        return Math.max(0, Math.min(MAX_BRAND_KIT_CARD_RADIUS_PX, Math.round(webTokens.BorderRadiusPx)));
+    }
+    if (webTokens?.ButtonStyle === 'square') {
+        return 4;
+    }
+    return DEFAULT_BRAND_KIT_CARD_RADIUS_PX;
+}
+
+const DARK_INK_COLOR_DESCRIPTORS: ReadonlySet<string> = new Set([
+    'blue',
+    'green',
+    'gray',
+    'grey',
+    'red',
+    'navy',
+    'teal',
+    'purple',
+    'slate',
+    'charcoal',
+    'ink',
+    'text'
+]);
+
+function splitAlphaNumericTokens(input: string): string[] {
+    const tokens: string[] = [];
+    let current = '';
+    for (let i = 0; i < input.length; i++) {
+        const ch = input.charCodeAt(i);
+        const isAlnum = (ch >= 48 && ch <= 57) || (ch >= 97 && ch <= 122);
+        if (isAlnum) {
+            current += input[i];
+        } else if (current.length > 0) {
+            tokens.push(current);
+            current = '';
+        }
+    }
+    if (current.length > 0) {
+        tokens.push(current);
+    }
+    return tokens;
+}
+
+function hasStandaloneDarkSurfaceToken(tokens: ReadonlyArray<string>): boolean {
+    for (let i = 0; i < tokens.length; i++) {
+        if (tokens[i] === 'dark') {
+            const next = i + 1 < tokens.length ? tokens[i + 1] : '';
+            if (!DARK_INK_COLOR_DESCRIPTORS.has(next)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+function logoMatchesSurface(nameLower: string, preferDarkSurface: boolean): boolean {
+    const isForLightBg =
+        nameLower.includes('dark-on-light') ||
+        nameLower.includes('on-light') ||
+        nameLower.includes('for-light') ||
+        nameLower.includes('light-bg') ||
+        nameLower.includes('light-background') ||
+        nameLower.includes('light-mode') ||
+        nameLower.includes('light-surface') ||
+        nameLower.includes('on-white') ||
+        nameLower.includes('for-white') ||
+        nameLower.includes('white-bg');
+    const tokens = splitAlphaNumericTokens(nameLower);
+    const isForDarkBg =
+        nameLower.includes('light-on-dark') ||
+        nameLower.includes('on-dark') ||
+        nameLower.includes('for-dark') ||
+        nameLower.includes('dark-bg') ||
+        nameLower.includes('dark-background') ||
+        nameLower.includes('dark-mode') ||
+        nameLower.includes('dark-surface') ||
+        nameLower.includes('inverse') ||
+        nameLower.includes('reversed') ||
+        nameLower.includes('knockout') ||
+        (!isForLightBg && (tokens.includes('white') || hasStandaloneDarkSurfaceToken(tokens)));
+    if (preferDarkSurface) {
+        return isForDarkBg;
+    }
+    return !isForDarkBg && (isForLightBg || tokens.includes('light'));
+}
+
+function hasUsableLogoPublicUrl(engine: SlideDeckEngine, asset: IBrandKitAssetSnapshotItem): boolean {
+    return Boolean(engine.SanitizeImageUrl(asset.PublicURL));
+}
+
+function selectBrandKitLogoAsset(
+    engine: SlideDeckEngine,
+    assets: ReadonlyArray<IBrandKitAssetSnapshotItem>,
+    options: SlideDeckBrandKitBindingOptions | undefined,
+    preferDarkSurface: boolean
+): IBrandKitAssetSnapshotItem | undefined {
+    if (assets.length === 0) {
+        return undefined;
+    }
+    const explicitAssetId = options?.LogoAssetID?.trim();
+    if (explicitAssetId) {
+        const byId = assets.find((a) => a && typeof a.AssetID === 'string' && UUIDsEqual(a.AssetID, explicitAssetId));
+        if (byId) {
+            return byId;
+        }
+    }
+    const logoCandidates = assets.filter((a) => {
+        const kind = typeof a?.AssetType === 'string' ? a.AssetType.trim().toLowerCase() : '';
+        return kind === 'logo' || kind === 'logomark' || kind === 'wordmark';
+    });
+    if (logoCandidates.length === 0) {
+        return undefined;
+    }
+    const hasExplicitColorMode = options?.ColorMode === 'light' || options?.ColorMode === 'dark';
+    const sorted = [...logoCandidates].sort((a, b) => {
+        // Prefer logo assets with a sanitized PublicURL so private or invalid entries
+        // don't hide a secondary usable public logo URL.
+        const aHasUrl = hasUsableLogoPublicUrl(engine, a);
+        const bHasUrl = hasUsableLogoPublicUrl(engine, b);
+        if (aHasUrl !== bHasUrl) {
+            return aHasUrl ? -1 : 1;
+        }
+        const aName = (a.Name ?? '').toLowerCase();
+        const bName = (b.Name ?? '').toLowerCase();
+        const aMatchesSurface = logoMatchesSurface(aName, preferDarkSurface);
+        const bMatchesSurface = logoMatchesSurface(bName, preferDarkSurface);
+        if (hasExplicitColorMode && aMatchesSurface !== bMatchesSurface) {
+            return aMatchesSurface ? -1 : 1;
+        }
+        if (Boolean(a.IsPrimary) !== Boolean(b.IsPrimary)) {
+            return a.IsPrimary ? -1 : 1;
+        }
+        if (aMatchesSurface !== bMatchesSurface) {
+            return aMatchesSurface ? -1 : 1;
+        }
+        return aName.localeCompare(bName);
+    });
+    return sorted[0];
+}
+
+function readBrandConfiguration(brand: ResolvedBrandKit['Brand']): IBrandConfiguration | null {
+    if (!brand) {
+        return null;
+    }
+    try {
+        if (brand.ConfigurationObject && typeof brand.ConfigurationObject === 'object') {
+            return brand.ConfigurationObject;
+        }
+    } catch {
+        // Ignore malformed ConfigurationObject getter errors and fall back to raw string parse
+    }
+    if (typeof brand.Configuration === 'string' && brand.Configuration.trim().length > 0) {
+        try {
+            const parsed: unknown = JSON.parse(brand.Configuration);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                return parsed as IBrandConfiguration;
+            }
+        } catch {
+            return null;
+        }
+    }
+    return null;
+}
+
+function buildLegalFooterText(config: IBrandConfiguration | null): string | undefined {
+    if (!config) {
+        return undefined;
+    }
+    const parts: string[] = [];
+    if (typeof config.LegalName === 'string' && config.LegalName.trim().length > 0) {
+        parts.push(config.LegalName.trim());
+    }
+    if (typeof config.DefaultPostalAddress === 'string' && config.DefaultPostalAddress.trim().length > 0) {
+        parts.push(config.DefaultPostalAddress.trim());
+    }
+    return parts.length > 0 ? parts.join(' · ') : undefined;
+}
+
+/** Linear O(n) HTML character escaper for text nodes and attribute values. */
+function escapeHtmlLinear(raw: string | undefined | null): string {
+    const str = String(raw ?? '');
+    let out = '';
+    let lastIdx = 0;
+    for (let i = 0; i < str.length; i++) {
+        const ch = str.charCodeAt(i);
+        let rep = '';
+        if (ch === 38) rep = '&amp;'; // &
+        else if (ch === 60) rep = '&lt;'; // <
+        else if (ch === 62) rep = '&gt;'; // >
+        else if (ch === 34) rep = '&quot;'; // "
+        else if (ch === 39) rep = '&#39;'; // '
+        if (rep) {
+            if (i > lastIdx) {
+                out += str.slice(lastIdx, i);
+            }
+            out += rep;
+            lastIdx = i + 1;
+        }
+    }
+    return lastIdx === 0 ? str : out + str.slice(lastIdx);
+}
+
+/** Linear O(n) JSON serializer safe inside `<script>` tags (prevents `</script>` and line-separator breakouts). */
+function escapeInlineJsonLinear(payload: unknown): string {
+    const json = JSON.stringify(payload);
+    let out = '';
+    let lastIdx = 0;
+    for (let i = 0; i < json.length; i++) {
+        const ch = json.charCodeAt(i);
+        let rep = '';
+        if (ch === 60) rep = '\\u003c'; // <
+        else if (ch === 62) rep = '\\u003e'; // >
+        else if (ch === 38) rep = '\\u0026'; // &
+        else if (ch === 0x2028) rep = '\\u2028';
+        else if (ch === 0x2029) rep = '\\u2029';
+        if (rep) {
+            if (i > lastIdx) {
+                out += json.slice(lastIdx, i);
+            }
+            out += rep;
+            lastIdx = i + 1;
+        }
+    }
+    return lastIdx === 0 ? json : out + json.slice(lastIdx);
+}
+
+/** Linear O(n) inline markdown formatter supporting `**bold**`, `*italic*`, and `` `code` `` without regex backtracking. */
+function renderInlineMarkdownLinear(raw: string): string {
+    const escaped = escapeHtmlLinear(raw);
+    const len = escaped.length;
+    let out = '';
+    let i = 0;
+    let noMoreBackticks = false;
+    let noMoreDoubleStars = false;
+    let noMoreStars = false;
+
+    while (i < len) {
+        const ch = escaped[i];
+        if (ch === '`' && !noMoreBackticks) {
+            const closeIdx = escaped.indexOf('`', i + 1);
+            if (closeIdx > i + 1) {
+                out += `<code>${escaped.slice(i + 1, closeIdx)}</code>`;
+                i = closeIdx + 1;
+                continue;
+            }
+            if (closeIdx === -1) {
+                noMoreBackticks = true;
+            }
+        } else if (ch === '*' && escaped[i + 1] === '*' && !noMoreDoubleStars) {
+            const closeIdx = escaped.indexOf('**', i + 2);
+            if (closeIdx > i + 2) {
+                out += `<strong>${escaped.slice(i + 2, closeIdx)}</strong>`;
+                i = closeIdx + 2;
+                continue;
+            }
+            if (closeIdx === -1) {
+                noMoreDoubleStars = true;
+            }
+        } else if (ch === '*' && !noMoreStars) {
+            const closeIdx = escaped.indexOf('*', i + 1);
+            if (closeIdx > i + 1 && escaped[i + 1] !== ' ') {
+                out += `<em>${escaped.slice(i + 1, closeIdx)}</em>`;
+                i = closeIdx + 1;
+                continue;
+            }
+            if (closeIdx === -1) {
+                noMoreStars = true;
+            }
+        }
+        out += ch;
+        i++;
+    }
+    return out;
+}
+
+function isMarkdownTableSeparatorLine(trimmedLine: string): boolean {
+    if (!trimmedLine.startsWith('|')) {
+        return false;
+    }
+    let hasDash = false;
+    for (let i = 0; i < trimmedLine.length; i++) {
+        const ch = trimmedLine[i];
+        if (ch === '-') {
+            hasDash = true;
+        } else if (ch !== '|' && ch !== ':' && ch !== ' ' && ch !== '\t') {
+            return false;
+        }
+    }
+    return hasDash;
+}
+
+function parseMarkdownTableRowLinear(trimmedLine: string): string[] {
+    const start = trimmedLine.startsWith('|') ? 1 : 0;
+    const end = trimmedLine.endsWith('|') && !trimmedLine.endsWith('\\|') ? trimmedLine.length - 1 : trimmedLine.length;
+    const cells: string[] = [];
+    let current = '';
+    for (let i = start; i < end; i++) {
+        if (trimmedLine[i] === '\\' && i + 1 < end && trimmedLine[i + 1] === '|') {
+            current += '|';
+            i++;
+        } else if (trimmedLine[i] === '|') {
+            cells.push(current.trim());
+            current = '';
+        } else {
+            current += trimmedLine[i];
+        }
+    }
+    cells.push(current.trim());
+    return cells;
+}
+
+function parseMarkdownHeadingLinear(trimmed: string): { Level: number; Text: string } | null {
+    let hashes = 0;
+    while (hashes < trimmed.length && hashes < 4 && trimmed[hashes] === '#') {
+        hashes++;
+    }
+    if (hashes === 0 || hashes >= trimmed.length || trimmed[hashes] !== ' ') {
+        return null;
+    }
+    const text = trimmed.slice(hashes + 1).trim();
+    return text.length > 0 ? { Level: hashes, Text: text } : null;
+}
+
+function parseBulletItemLinear(trimmed: string): string | null {
+    if (trimmed.length >= 2 && (trimmed[0] === '-' || trimmed[0] === '*') && trimmed[1] === ' ') {
+        return trimmed.slice(2).trim();
+    }
+    return null;
+}
+
+function renderStandaloneMarkdownHtml(md: string): string {
+    const lines = String(md ?? '').replace(/\r\n/g, '\n').split('\n');
+    const out: string[] = [];
+    let inList = false;
+    const closeList = (): void => {
+        if (inList) {
+            out.push('</ul>');
+            inList = false;
+        }
+    };
+
+    for (let i = 0; i < lines.length; i++) {
+        const trimmed = lines[i].trim();
+        if (!trimmed) {
+            closeList();
+            continue;
+        }
+        const bulletText = parseBulletItemLinear(trimmed);
+        if (bulletText !== null) {
+            if (!inList) {
+                out.push('<ul>');
+                inList = true;
+            }
+            out.push(`<li>${renderInlineMarkdownLinear(bulletText)}</li>`);
+            continue;
+        }
+        closeList();
+
+        const heading = parseMarkdownHeadingLinear(trimmed);
+        if (heading) {
+            const level = Math.min(4, heading.Level + 1);
+            out.push(`<h${level}>${renderInlineMarkdownLinear(heading.Text)}</h${level}>`);
+            continue;
+        }
+
+        if (trimmed.startsWith('|') && i + 1 < lines.length && isMarkdownTableSeparatorLine(lines[i + 1].trim())) {
+            const tableLines: string[] = [trimmed];
+            while (i + 1 < lines.length && lines[i + 1].trim().startsWith('|')) {
+                i++;
+                tableLines.push(lines[i].trim());
+            }
+            const dataRows = tableLines
+                .filter((tl) => !isMarkdownTableSeparatorLine(tl))
+                .map(parseMarkdownTableRowLinear);
+            if (dataRows.length > 0) {
+                const headCells = dataRows[0].map((c) => `<th>${renderInlineMarkdownLinear(c)}</th>`).join('');
+                const bodyRows = dataRows
+                    .slice(1)
+                    .map((r) => `<tr>${r.map((c) => `<td>${renderInlineMarkdownLinear(c)}</td>`).join('')}</tr>`)
+                    .join('');
+                out.push(`<div class="deck-table-wrap"><table class="deck-table"><thead><tr>${headCells}</tr></thead><tbody>${bodyRows}</tbody></table></div>`);
+                continue;
+            }
+        }
+
+        out.push(`<p>${renderInlineMarkdownLinear(trimmed)}</p>`);
+    }
+    closeList();
+    return out.join('');
+}
+
+function lookupStringMapEntry(
+    mapOrRecord: ReadonlyMap<string, string> | Record<string, string> | undefined,
+    key: string | undefined | null
+): string | undefined {
+    if (!mapOrRecord || !key) {
+        return undefined;
+    }
+    if (mapOrRecord instanceof Map) {
+        return mapOrRecord.get(key);
+    }
+    const record = mapOrRecord as Record<string, string>;
+    return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+}
+
+function resolveOfflineLogoDataUri(
+    engine: SlideDeckEngine,
+    rawLogoDataUri: string | undefined | null,
+    embedMap: ReadonlyMap<string, string> | Record<string, string> | undefined,
+    strictOffline: boolean
+): string | undefined {
+    const candidate = resolveOfflineHtmlImageSrc(engine, rawLogoDataUri, embedMap, strictOffline);
+    if (!candidate) {
+        return undefined;
+    }
+    if (candidate.toLowerCase().startsWith('data:image/png;base64,') && !HasValidPngDataUriInternal(candidate)) {
+        return undefined;
+    }
+    return candidate;
+}
+
+function resolveOfflineHtmlImageSrc(
+    engine: SlideDeckEngine,
+    rawUrl: string | undefined | null,
+    embedMap: ReadonlyMap<string, string> | Record<string, string> | undefined,
+    strictOffline: boolean
+): string | undefined {
+    const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+    if (!trimmed) {
+        return undefined;
+    }
+    const mapped = lookupStringMapEntry(embedMap, trimmed);
+    if (mapped) {
+        const safeMapped = sanitizeRasterDataUri(engine.SanitizeImageUrl(mapped, MAX_STANDALONE_HTML_DATA_URI_CHARS));
+        if (safeMapped) {
+            return safeMapped;
+        }
+    }
+    const sanitized = engine.SanitizeImageUrl(trimmed, MAX_STANDALONE_HTML_DATA_URI_CHARS);
+    if (!sanitized) {
+        return undefined;
+    }
+    if (strictOffline) {
+        return sanitizeRasterDataUri(sanitized);
+    }
+    return sanitized;
+}
+
+function renderStandaloneHtmlBlockRegion(
+    engine: SlideDeckEngine,
+    slide: SlideSpec,
+    region: SlideRegionSpec,
+    block: DocumentBlockSpec,
+    options: StandaloneHtmlDeckOptions | undefined
+): { Html: string; EmbeddedImages: number } {
+    const titleText = escapeHtmlLinear(block.Title || region.Label || block.Kind);
+    const blockIdAttr = escapeHtmlLinear(block.BlockID);
+    const check = VerifyAndProjectFrozenBlockForExport(slide, region, block, options);
+
+    if (check.HasSnapshot && !check.Verified) {
+        return {
+            Html: `<div class="deck-block deck-block-status" data-block-id="${blockIdAttr}" data-block-status="unverified"><div class="deck-block-title">${titleText}</div><div class="deck-block-meta">${escapeHtmlLinear(block.Kind)} &middot; Frozen snapshot unverified</div></div>`,
+            EmbeddedImages: 0
+        };
+    }
+    if (check.HasSnapshot && !check.FlsAllowed) {
+        return {
+            Html: `<div class="deck-block deck-block-status" data-block-id="${blockIdAttr}" data-block-status="restricted"><div class="deck-block-title">${titleText}</div><div class="deck-block-meta">${escapeHtmlLinear(block.Kind)} &middot; Frozen snapshot restricted</div></div>`,
+            EmbeddedImages: 0
+        };
+    }
+
+    // Embed optional rasterized chart/diagram PNG data URI only when FLS did not scrub columns
+    if (!check.FlsScrubbedColumns) {
+        const rawRaster =
+            lookupStringMapEntry(options?.RasterizedBlockDataUris, block.BlockID) ??
+            lookupStringMapEntry(options?.RasterizedBlockDataUris, `${slide.SlideID}:${region.RegionID}`);
+        const safeRaster = sanitizeRasterDataUri(engine.SanitizeImageUrl(rawRaster, MAX_STANDALONE_HTML_DATA_URI_CHARS));
+        if (safeRaster) {
+            return {
+                Html:
+                    `<div class="deck-block deck-block-visual" data-block-id="${blockIdAttr}">` +
+                    `<div class="deck-block-title">${titleText}</div>` +
+                    `<img class="deck-block-raster" src="${escapeHtmlLinear(safeRaster)}" alt="${titleText}"/>` +
+                    `</div>`,
+                EmbeddedImages: 1
+            };
+        }
+    }
+
+    const snap = check.Snapshot;
+    if (snap && Array.isArray(snap.Columns) && snap.Columns.length > 0 && Array.isArray(snap.Rows)) {
+        const headers = snap.Columns.map((col) => `<th>${escapeHtmlLinear(col.DisplayName || col.Name)}</th>`).join('');
+        const visibleRows = snap.Rows.slice(0, MAX_STANDALONE_HTML_TABLE_ROWS);
+        const bodyRows = visibleRows
+            .map((row) => {
+                const cells = snap.Columns.map((col) => {
+                    const cellVal = row[col.Name];
+                    const formatted = cellVal === null || cellVal === undefined ? '' : String(cellVal);
+                    return `<td>${escapeHtmlLinear(formatted).replace(/\n/g, '<br/>')}</td>`;
+                }).join('');
+                return `<tr>${cells}</tr>`;
+            })
+            .join('');
+        const overflowNote =
+            snap.Rows.length > MAX_STANDALONE_HTML_TABLE_ROWS
+                ? `<div class="deck-block-meta">Showing ${MAX_STANDALONE_HTML_TABLE_ROWS} of ${snap.TotalRowCount || snap.Rows.length} rows</div>`
+                : '';
+        return {
+            Html:
+                `<div class="deck-block" data-block-id="${blockIdAttr}">` +
+                `<div class="deck-block-title">${titleText}</div>` +
+                `<div class="deck-table-wrap"><table class="deck-table"><thead><tr>${headers}</tr></thead><tbody>${bodyRows}</tbody></table></div>` +
+                `${overflowNote}</div>`,
+            EmbeddedImages: 0
+        };
+    }
+
+    if (snap?.ArtifactContentSnapshot) {
+        return {
+            Html:
+                `<div class="deck-block deck-block-status" data-block-id="${blockIdAttr}">` +
+                `<div class="deck-block-title">${titleText}</div>` +
+                `<div class="deck-block-meta">${escapeHtmlLinear(snap.ArtifactTypeSnapshot || block.ArtifactType || 'Artifact')} snapshot embedded</div>` +
+                `</div>`,
+            EmbeddedImages: 0
+        };
+    }
+
+    return {
+        Html:
+            `<div class="deck-block deck-block-status" data-block-id="${blockIdAttr}">` +
+            `<div class="deck-block-title">${titleText}</div>` +
+            `<div class="deck-block-meta">${escapeHtmlLinear(block.Kind)} (${escapeHtmlLinear(block.Mode)})</div>` +
+            `</div>`,
+        EmbeddedImages: 0
+    };
+}
+
+function renderStandaloneHtmlRegion(
+    engine: SlideDeckEngine,
+    slide: SlideSpec,
+    region: SlideRegionSpec,
+    options: StandaloneHtmlDeckOptions | undefined,
+    strictOffline: boolean
+): { Html: string; EmbeddedImages: number } {
+    const regionIdAttr = escapeHtmlLinear(region.RegionID);
+    const revealAttr =
+        typeof region.RevealStep === 'number' && region.RevealStep > 0
+            ? ` data-reveal-step="${Math.round(region.RevealStep)}"`
+            : '';
+    const block = engine.ExtractRegionBlockSpec(region);
+
+    if (region.Kind === 'mj-block' || block) {
+        if (!block) {
+            return {
+                Html: `<div class="deck-region deck-region-block" data-region-id="${regionIdAttr}" data-region-kind="mj-block"${revealAttr}><div class="deck-block-meta">${escapeHtmlLinear(region.Label)}</div></div>`,
+                EmbeddedImages: 0
+            };
+        }
+        const rendered = renderStandaloneHtmlBlockRegion(engine, slide, region, block, options);
+        return {
+            Html: `<div class="deck-region deck-region-block" data-region-id="${regionIdAttr}" data-region-kind="mj-block"${revealAttr}>${rendered.Html}</div>`,
+            EmbeddedImages: rendered.EmbeddedImages
+        };
+    }
+
+    if (region.Kind === 'big-number') {
+        const valHtml = region.BigNumberValue
+            ? `<div class="deck-big-number-value">${escapeHtmlLinear(region.BigNumberValue)}</div>`
+            : '';
+        const labelHtml = region.BigNumberLabel
+            ? `<div class="deck-big-number-label">${escapeHtmlLinear(region.BigNumberLabel)}</div>`
+            : '';
+        const deltaHtml = region.BigNumberDelta
+            ? `<div class="deck-big-number-delta">${escapeHtmlLinear(region.BigNumberDelta)}</div>`
+            : '';
+        const notesTrimmed = (region.MarkdownContent ?? '').trim();
+        const showNotes =
+            notesTrimmed.length > 0 &&
+            notesTrimmed !== (region.BigNumberLabel ?? '').trim() &&
+            notesTrimmed !== (region.BigNumberValue ?? '').trim();
+        const notesHtml = showNotes
+            ? `<div class="deck-big-number-notes">${renderStandaloneMarkdownHtml(notesTrimmed)}</div>`
+            : '';
+        return {
+            Html: `<div class="deck-region deck-region-big-number" data-region-id="${regionIdAttr}" data-region-kind="big-number"${revealAttr}>${valHtml}${labelHtml}${deltaHtml}${notesHtml}</div>`,
+            EmbeddedImages: 0
+        };
+    }
+
+    if (region.Kind === 'quote') {
+        const quoteBody = region.MarkdownContent
+            ? `<blockquote class="deck-quote-text">${renderStandaloneMarkdownHtml(region.MarkdownContent)}</blockquote>`
+            : '';
+        const attrHtml = region.QuoteAttribution
+            ? `<cite class="deck-quote-attribution">&mdash; ${escapeHtmlLinear(region.QuoteAttribution)}</cite>`
+            : '';
+        return {
+            Html: `<div class="deck-region deck-region-quote" data-region-id="${regionIdAttr}" data-region-kind="quote"${revealAttr}>${quoteBody}${attrHtml}</div>`,
+            EmbeddedImages: 0
+        };
+    }
+
+    if (region.Kind === 'image') {
+        const resolvedSrc = resolveOfflineHtmlImageSrc(
+            engine,
+            region.ImageUrl,
+            options?.EmbedAssetsAsDataUri,
+            strictOffline
+        );
+        const altText = escapeHtmlLinear(region.ImageAlt || region.Label || 'Slide visual');
+        const imgHtml = resolvedSrc
+            ? `<img class="deck-region-image" src="${escapeHtmlLinear(resolvedSrc)}" alt="${altText}"/>`
+            : `<div class="deck-image-offline-placeholder"><span>${altText}</span></div>`;
+        const captionHtml = region.MarkdownContent?.trim()
+            ? `<div class="deck-image-caption">${renderStandaloneMarkdownHtml(region.MarkdownContent)}</div>`
+            : '';
+        return {
+            Html: `<div class="deck-region deck-region-image-wrap" data-region-id="${regionIdAttr}" data-region-kind="image"${revealAttr}>${imgHtml}${captionHtml}</div>`,
+            EmbeddedImages: resolvedSrc && resolvedSrc.startsWith('data:image/') ? 1 : 0
+        };
+    }
+
+    if (region.Kind === 'callout') {
+        const tone = region.CalloutTone || 'NOTE';
+        return {
+            Html:
+                `<div class="deck-region deck-region-callout" data-region-id="${regionIdAttr}" data-region-kind="callout" data-callout-tone="${escapeHtmlLinear(tone)}"${revealAttr}>` +
+                `<div class="deck-callout-badge">${escapeHtmlLinear(tone)}</div>` +
+                `<div class="deck-markdown">${renderStandaloneMarkdownHtml(region.MarkdownContent)}</div>` +
+                `</div>`,
+            EmbeddedImages: 0
+        };
+    }
+
+    return {
+        Html:
+            `<div class="deck-region" data-region-id="${regionIdAttr}" data-region-kind="${escapeHtmlLinear(region.Kind)}"${revealAttr}>` +
+            `<div class="deck-markdown">${renderStandaloneMarkdownHtml(region.MarkdownContent)}</div>` +
+            `</div>`,
+        EmbeddedImages: 0
+    };
+}
+
+function buildStandaloneSlideSectionHtml(params: {
+    Slide: SlideSpec;
+    SlideIndex: number;
+    TotalSlides: number;
+    Master: SlideMasterSpec;
+    BrandName?: string;
+    LogoSrc?: string;
+    DateLabel: string;
+    RegionsHtml: string;
+}): string {
+    const layoutSlug = params.Slide.Layout.toLowerCase();
+    const activeClass = params.SlideIndex === 0 ? ' is-active' : '';
+
+    const headerLeft: string[] = [];
+    if (params.LogoSrc) {
+        headerLeft.push(
+            `<img class="deck-master-logo" src="${escapeHtmlLinear(params.LogoSrc)}" alt="${escapeHtmlLinear(params.BrandName || params.Master?.OrganizationName || 'Brand Logo')}"/>`
+        );
+    }
+    if (params.Master?.OrganizationName) {
+        headerLeft.push(`<span class="deck-master-org">${escapeHtmlLinear(params.Master.OrganizationName)}</span>`);
+    }
+    const headerRight = params.Master?.HeaderText
+        ? `<span class="deck-master-header-text">${escapeHtmlLinear(params.Master.HeaderText)}</span>`
+        : '';
+    const headerHtml =
+        headerLeft.length > 0 || headerRight
+            ? `<header class="deck-slide-header"><div class="deck-header-brand">${headerLeft.join('')}</div>${headerRight}</header>`
+            : '';
+
+    const footerItems: string[] = [];
+    const primaryFooter = params.Master?.FooterText?.trim() ?? '';
+    const legalFooter = params.Master?.LegalFooterText?.trim() ?? '';
+    if (primaryFooter) {
+        footerItems.push(`<span class="deck-footer-text">${escapeHtmlLinear(primaryFooter)}</span>`);
+    }
+    if (legalFooter && legalFooter.toLowerCase() !== primaryFooter.toLowerCase()) {
+        footerItems.push(`<span class="deck-footer-legal">${escapeHtmlLinear(legalFooter)}</span>`);
+    }
+    const footerRightItems: string[] = [];
+    if (params.DateLabel) {
+        footerRightItems.push(`<span class="deck-footer-date">${escapeHtmlLinear(params.DateLabel)}</span>`);
+    }
+    if (params.Master?.ShowSlideNumbers) {
+        footerRightItems.push(
+            `<span class="deck-footer-num">${params.SlideIndex + 1} / ${params.TotalSlides}</span>`
+        );
+    }
+    const footerHtml =
+        footerItems.length > 0 || footerRightItems.length > 0
+            ? `<footer class="deck-slide-footer"><div class="deck-footer-left">${footerItems.join(' &middot; ')}</div><div class="deck-footer-right">${footerRightItems.join(' &middot; ')}</div></footer>`
+            : '';
+
+    const subtitleHtml = params.Slide.Subtitle
+        ? `<p class="deck-slide-subtitle">${escapeHtmlLinear(params.Slide.Subtitle)}</p>`
+        : '';
+
+    return (
+        `<section class="deck-slide layout-${escapeHtmlLinear(layoutSlug)}${activeClass}" ` +
+        `data-slide-index="${params.SlideIndex}" data-slide-id="${escapeHtmlLinear(params.Slide.SlideID)}" data-layout="${escapeHtmlLinear(params.Slide.Layout)}">` +
+        headerHtml +
+        `<div class="deck-slide-heading">` +
+        `<h1 class="deck-slide-title">${escapeHtmlLinear(params.Slide.Title || `Slide ${params.SlideIndex + 1}`)}</h1>` +
+        subtitleHtml +
+        `</div>` +
+        `<div class="deck-slide-regions">${params.RegionsHtml}</div>` +
+        footerHtml +
+        `</section>`
+    );
+}
+
+function buildStandaloneHtmlStyles(tokens: StandaloneHtmlThemeTokens, aspectRatio: '16:9' | '4:3'): string {
+    const aspectCss = aspectRatio === '4:3' ? '4 / 3' : '16 / 9';
+    const onPrimary = isDarkColorValue(tokens.Primary) ? '#ffffff' : '#0f172a';
+    const primaryLum = colorLuminanceOrNull(tokens.Primary);
+    const accentLum = colorLuminanceOrNull(tokens.Accent);
+    const sectionAvgLum =
+        primaryLum !== null && accentLum !== null ? (primaryLum + accentLum) / 2 : primaryLum ?? accentLum ?? 0;
+    const onSectionHeader = sectionAvgLum < 140 ? '#ffffff' : '#0f172a';
+    return [
+        ':root {',
+        `  --deck-primary: ${tokens.Primary};`,
+        `  --deck-on-primary: ${onPrimary};`,
+        `  --deck-on-section: ${onSectionHeader};`,
+        `  --deck-accent: ${tokens.Accent};`,
+        `  --deck-bg: ${tokens.Background};`,
+        `  --deck-surface: ${tokens.Surface};`,
+        `  --deck-text: ${tokens.Text};`,
+        `  --deck-muted: ${tokens.Muted};`,
+        `  --deck-heading-font: ${tokens.HeadingFont};`,
+        `  --deck-body-font: ${tokens.BodyFont};`,
+        `  --deck-radius: ${tokens.CardRadiusPx}px;`,
+        `  --deck-secondary-gradient: ${tokens.SecondaryGradient};`,
+        '}',
+        '* { box-sizing: border-box; }',
+        'html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0b1020; color: var(--deck-text); font-family: var(--deck-body-font), system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }',
+        '.deck-viewport { width: 100vw; height: calc(100vh - 54px); display: flex; align-items: center; justify-content: center; padding: 18px; }',
+        `.deck-stage-shell { position: relative; width: min(100%, calc((100vh - 90px) * (${aspectCss}))); aspect-ratio: ${aspectCss}; max-height: 100%; }`,
+        '.deck-slide { position: absolute; inset: 0; display: none; flex-direction: column; padding: clamp(20px, 3vw, 44px); border-radius: calc(var(--deck-radius) + 4px); background: var(--deck-bg); color: var(--deck-text); overflow: hidden; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.42); }',
+        '.deck-slide.is-active { display: flex; }',
+        'body[data-bg-style="accent-strip"] .deck-slide::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 6px; background: linear-gradient(90deg, var(--deck-primary), var(--deck-accent)); }',
+        'body[data-bg-style="gradient"] .deck-slide { background: linear-gradient(135deg, var(--deck-bg) 0%, var(--deck-secondary-gradient) 100%); }',
+        'body[data-bg-style="mesh"] .deck-slide { background: radial-gradient(circle at 12% 14%, color-mix(in srgb, var(--deck-primary) 16%, transparent), transparent 46%), radial-gradient(circle at 88% 84%, color-mix(in srgb, var(--deck-accent) 16%, transparent), transparent 48%), var(--deck-bg); }',
+        '.deck-slide-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; margin-bottom: 12px; font-size: 12px; color: var(--deck-muted); }',
+        '.deck-header-brand { display: flex; align-items: center; gap: 10px; }',
+        '.deck-master-logo { max-height: 28px; max-width: 140px; object-fit: contain; display: block; }',
+        '.deck-master-org { font-weight: 600; letter-spacing: 0.02em; }',
+        '.deck-slide-heading { margin-bottom: 18px; }',
+        '.deck-slide-title { margin: 0; font-family: var(--deck-heading-font), system-ui, sans-serif; font-size: clamp(22px, 2.8vw, 38px); line-height: 1.16; font-weight: 700; color: var(--deck-primary); letter-spacing: -0.02em; }',
+        '.deck-slide-subtitle { margin: 8px 0 0; font-size: clamp(13px, 1.35vw, 18px); color: var(--deck-muted); line-height: 1.35; }',
+        '.deck-slide-regions { flex: 1 1 auto; min-height: 0; display: grid; gap: clamp(12px, 1.6vw, 22px); align-content: stretch; }',
+        '.deck-region { background: var(--deck-surface); border-radius: var(--deck-radius); padding: clamp(14px, 1.8vw, 24px); overflow: auto; border: 1px solid color-mix(in srgb, var(--deck-muted) 20%, transparent); }',
+        'body[data-card-elevation="soft"] .deck-region { box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08); }',
+        'body[data-card-elevation="glass"] .deck-region { background: color-mix(in srgb, var(--deck-surface) 84%, transparent); border-color: color-mix(in srgb, var(--deck-primary) 26%, transparent); }',
+        'body[data-card-elevation="flat"] .deck-region { box-shadow: none; }',
+        /* All 16 canonical slide layouts */
+        '.layout-title { justify-content: center; } .layout-title .deck-slide-heading { text-align: center; margin-top: auto; } .layout-title .deck-slide-title { font-size: clamp(30px, 4.2vw, 54px); } .layout-title .deck-slide-regions { flex: 0 0 auto; margin-bottom: auto; justify-items: center; } .layout-title .deck-region { background: transparent; border: none; box-shadow: none; text-align: center; max-width: 78%; }',
+        '.layout-sectionheader { justify-content: center; background: linear-gradient(135deg, var(--deck-primary) 0%, var(--deck-accent) 100%) !important; color: var(--deck-on-section); } .layout-sectionheader .deck-slide-title, .layout-sectionheader .deck-slide-subtitle, .layout-sectionheader .deck-slide-header, .layout-sectionheader .deck-slide-footer, .layout-sectionheader .deck-markdown h2, .layout-sectionheader .deck-markdown h3, .layout-sectionheader .deck-markdown h4, .layout-sectionheader .deck-big-number-value, .layout-sectionheader .deck-big-number-label, .layout-sectionheader .deck-quote-attribution, .layout-sectionheader .deck-block-title { color: var(--deck-on-section); } .layout-sectionheader .deck-slide-heading { text-align: center; margin-top: auto; } .layout-sectionheader .deck-slide-regions { flex: 0 0 auto; margin-bottom: auto; justify-items: center; } .layout-sectionheader .deck-region { background: rgba(255, 255, 255, 0.14); border-color: rgba(255, 255, 255, 0.25); color: var(--deck-on-section); text-align: center; max-width: 76%; }',
+        '.layout-titleandbody .deck-slide-regions { grid-template-columns: 1fr; }',
+        '.layout-twocolumn .deck-slide-regions { grid-template-columns: 1fr 1fr; }',
+        '.layout-comparison .deck-slide-regions { grid-template-columns: 1fr 1fr; }',
+        '.layout-livedataslide .deck-slide-regions { grid-template-columns: 1.35fr 1fr; }',
+        '.layout-chartandtext .deck-slide-regions { grid-template-columns: 1.25fr 1fr; }',
+        '.layout-quote .deck-slide-regions { grid-template-columns: 1fr; place-items: center; } .layout-quote .deck-region-quote { max-width: 82%; border-left: 5px solid var(--deck-accent); padding: 28px 34px; }',
+        '.layout-bignumber .deck-slide-regions { grid-template-columns: 1fr 1.2fr; align-items: center; }',
+        '.layout-fullbleedimage .deck-slide-regions { grid-template-columns: 1fr; } .layout-fullbleedimage .deck-region { padding: 0; overflow: hidden; display: flex; flex-direction: column; }',
+        '.layout-blank .deck-slide-regions { grid-template-columns: 1fr; }',
+        '.layout-kpistrip .deck-slide-regions { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: stretch; }',
+        '.layout-timeline .deck-slide-regions { grid-template-columns: repeat(3, minmax(0, 1fr)); position: relative; } .layout-timeline .deck-region { border-top: 4px solid var(--deck-accent); }',
+        '.layout-bentogrid .deck-slide-regions { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: 1fr 1fr; } .layout-bentogrid .deck-region:first-child { grid-column: 1 / -1; }',
+        '.layout-quadrant .deck-slide-regions { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }',
+        '.layout-metriccomparison .deck-slide-regions { grid-template-columns: 1fr 1fr; grid-template-rows: 1.2fr 0.8fr; } .layout-metriccomparison .deck-region:nth-child(3) { grid-column: 1 / -1; }',
+        /* Region content typography & components */
+        '.deck-markdown h2, .deck-markdown h3, .deck-markdown h4 { margin: 0 0 8px; font-family: var(--deck-heading-font), system-ui, sans-serif; color: var(--deck-primary); }',
+        '.deck-markdown p { margin: 0 0 10px; line-height: 1.5; font-size: clamp(13px, 1.2vw, 17px); }',
+        '.deck-markdown ul { margin: 0 0 10px; padding-left: 20px; line-height: 1.55; font-size: clamp(13px, 1.2vw, 17px); }',
+        '.deck-markdown li { margin-bottom: 6px; }',
+        '.deck-markdown code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; padding: 1px 5px; border-radius: 4px; background: color-mix(in srgb, var(--deck-primary) 12%, transparent); }',
+        '.deck-region-big-number { display: flex; flex-direction: column; justify-content: center; gap: 8px; text-align: center; }',
+        '.deck-big-number-value { font-family: var(--deck-heading-font), system-ui, sans-serif; font-size: clamp(32px, 4.4vw, 58px); font-weight: 800; color: var(--deck-primary); font-variant-numeric: tabular-nums; line-height: 1.05; }',
+        '.deck-big-number-label { font-size: clamp(14px, 1.3vw, 18px); font-weight: 600; color: var(--deck-text); }',
+        '.deck-big-number-delta { display: inline-block; align-self: center; padding: 4px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; background: color-mix(in srgb, var(--deck-accent) 18%, transparent); color: var(--deck-accent); }',
+        '.deck-quote-text { margin: 0 0 12px; font-family: var(--deck-heading-font), Georgia, serif; font-size: clamp(18px, 2vw, 28px); font-style: italic; line-height: 1.4; }',
+        '.deck-quote-attribution { display: block; font-style: normal; font-weight: 600; color: var(--deck-muted); font-size: 15px; }',
+        '.deck-region-callout { border-left: 4px solid var(--deck-accent); }',
+        '.deck-region-callout[data-callout-tone="WARNING"], .deck-region-callout[data-callout-tone="CAUTION"] { border-left-color: #d97706; }',
+        '.deck-callout-badge { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; color: var(--deck-accent); margin-bottom: 6px; }',
+        '.deck-region-image-wrap { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }',
+        '.deck-region-image, .deck-block-raster { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: calc(var(--deck-radius) - 4px); display: block; }',
+        '.deck-image-offline-placeholder { width: 100%; min-height: 140px; display: flex; align-items: center; justify-content: center; border: 1px dashed var(--deck-muted); border-radius: var(--deck-radius); color: var(--deck-muted); font-size: 14px; padding: 16px; text-align: center; }',
+        '.deck-block-title { font-family: var(--deck-heading-font), system-ui, sans-serif; font-weight: 700; font-size: 14px; color: var(--deck-primary); margin-bottom: 10px; }',
+        '.deck-block-meta { font-size: 13px; color: var(--deck-muted); }',
+        '.deck-table-wrap { width: 100%; overflow: auto; }',
+        '.deck-table { width: 100%; border-collapse: collapse; font-size: 13px; }',
+        '.deck-table th { background: var(--deck-primary); color: var(--deck-on-primary); text-align: left; padding: 8px 10px; font-weight: 600; }',
+        '.deck-table td { padding: 7px 10px; border-bottom: 1px solid color-mix(in srgb, var(--deck-muted) 22%, transparent); vertical-align: top; }',
+        '.deck-table tbody tr:nth-child(even) { background: color-mix(in srgb, var(--deck-primary) 5%, transparent); }',
+        '.deck-slide-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--deck-muted) 18%, transparent); font-size: 11px; color: var(--deck-muted); }',
+        /* Presenter HUD, Notes drawer, Overview modal */
+        '.deck-hud { position: fixed; left: 0; right: 0; bottom: 0; height: 54px; background: rgba(11, 16, 32, 0.94); color: #e2e8f0; border-top: 1px solid rgba(148, 163, 184, 0.2); display: flex; flex-direction: column; z-index: 40; }',
+        '.deck-progress-track { width: 100%; height: 3px; background: rgba(148, 163, 184, 0.25); }',
+        '.deck-progress-fill { height: 100%; background: linear-gradient(90deg, var(--deck-primary), var(--deck-accent)); transition: width 0.2s ease; }',
+        '.deck-hud-row { flex: 1; display: flex; align-items: center; justify-content: space-between; padding: 0 16px; gap: 12px; }',
+        '.deck-hud-group { display: flex; align-items: center; gap: 8px; }',
+        '.deck-hud-title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40vw; color: #f8fafc; }',
+        '.deck-hud-counter { font-size: 13px; font-variant-numeric: tabular-nums; min-width: 56px; text-align: center; }',
+        '.deck-hud-btn { background: rgba(255, 255, 255, 0.08); color: #f8fafc; border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; }',
+        '.deck-hud-btn:hover { background: rgba(255, 255, 255, 0.18); }',
+        '.deck-notes-drawer { position: fixed; right: 18px; bottom: 68px; width: min(460px, calc(100vw - 36px)); max-height: 36vh; background: rgba(15, 23, 42, 0.96); color: #f8fafc; border: 1px solid rgba(148, 163, 184, 0.3); border-radius: 12px; padding: 14px 16px; overflow: auto; z-index: 50; box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45); }',
+        '.deck-notes-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; font-size: 13px; }',
+        '.deck-notes-body { font-size: 14px; line-height: 1.5; white-space: pre-wrap; color: #cbd5e1; }',
+        '.deck-overview-modal { position: fixed; inset: 0; background: rgba(2, 6, 23, 0.82); display: flex; align-items: center; justify-content: center; padding: 24px; z-index: 60; }',
+        '.deck-overview-modal[hidden], .deck-notes-drawer[hidden] { display: none; }',
+        '.deck-overview-panel { width: min(960px, 100%); max-height: 84vh; background: #0f172a; color: #f8fafc; border-radius: 14px; border: 1px solid rgba(148, 163, 184, 0.3); padding: 18px; display: flex; flex-direction: column; gap: 14px; }',
+        '.deck-overview-header { display: flex; align-items: center; justify-content: space-between; }',
+        '.deck-overview-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; overflow: auto; }',
+        '.deck-overview-card { text-align: left; background: #1e293b; color: #f8fafc; border: 2px solid transparent; border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 6px; cursor: pointer; }',
+        '.deck-overview-card.is-current { border-color: var(--deck-accent); }',
+        '.deck-overview-num { font-size: 11px; font-weight: 700; color: var(--deck-accent); }',
+        '.deck-overview-title { font-size: 14px; font-weight: 600; line-height: 1.3; }',
+        '.deck-overview-layout { font-size: 11px; color: #94a3b8; }',
+        /* Crisp @media print slide-per-page handout layout */
+        '@page { size: landscape; margin: 0; }',
+        '@media print {',
+        '  html, body { overflow: visible; height: auto; background: var(--deck-bg); }',
+        '  .deck-hud, .deck-notes-drawer, .deck-overview-modal { display: none !important; }',
+        '  .deck-viewport { display: block; width: auto; height: auto; padding: 0; }',
+        '  .deck-stage-shell { width: 100%; height: auto; aspect-ratio: auto; }',
+        '  .deck-slide { position: relative !important; inset: auto; display: flex !important; width: 100%; height: 100vh; border-radius: 0; box-shadow: none; page-break-after: always; break-after: page; -webkit-print-color-adjust: exact; print-color-adjust: exact; }',
+        '  .deck-slide:last-child { page-break-after: auto; break-after: auto; }',
+        '}'
+    ].join('\n');
+}
+
+function buildStandaloneHtmlPresenterScript(): string {
+    return [
+        '(function () {',
+        '  var metaEl = document.getElementById("mj-deck-meta");',
+        '  var meta = { Slides: [], IncludeSpeakerNotes: true };',
+        '  try { if (metaEl && metaEl.textContent) { meta = JSON.parse(metaEl.textContent); } } catch (e) {}',
+        '  var slides = Array.prototype.slice.call(document.querySelectorAll(".deck-slide"));',
+        '  var total = slides.length;',
+        '  var current = 0;',
+        '  var counterEl = document.getElementById("mj-slide-counter");',
+        '  var progressEl = document.getElementById("mj-progress-fill");',
+        '  var notesDrawer = document.getElementById("mj-notes-drawer");',
+        '  var notesBody = document.getElementById("mj-notes-body");',
+        '  var overviewModal = document.getElementById("mj-overview-modal");',
+        '  var overviewCards = Array.prototype.slice.call(document.querySelectorAll(".deck-overview-card"));',
+        '  var btnPrev = document.getElementById("mj-btn-prev");',
+        '  var btnNext = document.getElementById("mj-btn-next");',
+        '  var btnNotes = document.getElementById("mj-btn-notes");',
+        '  var btnNotesClose = document.getElementById("mj-notes-close");',
+        '  var btnOverview = document.getElementById("mj-btn-overview");',
+        '  var btnOverviewClose = document.getElementById("mj-overview-close");',
+        '  var btnFullscreen = document.getElementById("mj-btn-fullscreen");',
+        '  var viewport = document.getElementById("mj-deck-viewport");',
+        '  function showSlide(index) {',
+        '    if (total === 0) { return; }',
+        '    current = Math.max(0, Math.min(total - 1, index));',
+        '    for (var i = 0; i < total; i++) {',
+        '      slides[i].classList.toggle("is-active", i === current);',
+        '    }',
+        '    for (var j = 0; j < overviewCards.length; j++) {',
+        '      overviewCards[j].classList.toggle("is-current", j === current);',
+        '    }',
+        '    if (counterEl) { counterEl.textContent = (current + 1) + " / " + total; }',
+        '    if (progressEl) { progressEl.style.width = Math.round(((current + 1) / total) * 100) + "%"; }',
+        '    if (notesBody) {',
+        '      var noteMeta = meta.Slides && meta.Slides[current] ? meta.Slides[current].SpeakerNotes : "";',
+        '      notesBody.textContent = noteMeta || "No speaker notes for this slide.";',
+        '    }',
+        '    try { history.replaceState(null, "", "#slide-" + (current + 1)); } catch (e) {}',
+        '  }',
+        '  function toggleNotes(forceState) {',
+        '    if (!notesDrawer) { return; }',
+        '    var open = typeof forceState === "boolean" ? forceState : notesDrawer.hidden;',
+        '    notesDrawer.hidden = !open;',
+        '  }',
+        '  function toggleOverview(forceState) {',
+        '    if (!overviewModal) { return; }',
+        '    var open = typeof forceState === "boolean" ? forceState : overviewModal.hidden;',
+        '    overviewModal.hidden = !open;',
+        '  }',
+        '  function toggleFullscreen() {',
+        '    if (!document.fullscreenElement) {',
+        '      if (document.documentElement.requestFullscreen) { document.documentElement.requestFullscreen().catch(function () {}); }',
+        '    } else if (document.exitFullscreen) {',
+        '      document.exitFullscreen().catch(function () {});',
+        '    }',
+        '  }',
+        '  if (btnPrev) { btnPrev.addEventListener("click", function () { showSlide(current - 1); }); }',
+        '  if (btnNext) { btnNext.addEventListener("click", function () { showSlide(current + 1); }); }',
+        '  if (btnNotes) { btnNotes.addEventListener("click", function () { toggleNotes(); }); }',
+        '  if (btnNotesClose) { btnNotesClose.addEventListener("click", function () { toggleNotes(false); }); }',
+        '  if (btnOverview) { btnOverview.addEventListener("click", function () { toggleOverview(); }); }',
+        '  if (btnOverviewClose) { btnOverviewClose.addEventListener("click", function () { toggleOverview(false); }); }',
+        '  if (btnFullscreen) { btnFullscreen.addEventListener("click", toggleFullscreen); }',
+        '  for (var k = 0; k < overviewCards.length; k++) {',
+        '    overviewCards[k].addEventListener("click", function (ev) {',
+        '      var idx = Number(ev.currentTarget.getAttribute("data-jump-index"));',
+        '      if (!isNaN(idx)) { showSlide(idx); toggleOverview(false); }',
+        '    });',
+        '  }',
+        '  var touchStartX = null;',
+        '  if (viewport) {',
+        '    viewport.addEventListener("touchstart", function (ev) {',
+        '      if (ev.changedTouches && ev.changedTouches.length > 0) { touchStartX = ev.changedTouches[0].clientX; }',
+        '    }, { passive: true });',
+        '    viewport.addEventListener("touchend", function (ev) {',
+        '      if (touchStartX === null || !ev.changedTouches || ev.changedTouches.length === 0) { return; }',
+        '      var dx = ev.changedTouches[0].clientX - touchStartX;',
+        '      touchStartX = null;',
+        '      if (Math.abs(dx) > 48) { showSlide(dx < 0 ? current + 1 : current - 1); }',
+        '    }, { passive: true });',
+        '    viewport.addEventListener("click", function (ev) {',
+        '      if (overviewModal && !overviewModal.hidden) { return; }',
+        '      var sel = window.getSelection ? window.getSelection().toString() : "";',
+        '      if (sel && sel.length > 0) { return; }',
+        '      if (ev.target && ev.target.closest && ev.target.closest("button, a, table, code, .deck-hud, .deck-notes-drawer, .deck-overview-modal")) { return; }',
+        '      var rect = viewport.getBoundingClientRect();',
+        '      if (rect.width > 0) { showSlide((ev.clientX - rect.left) < rect.width * 0.25 ? current - 1 : current + 1); }',
+        '    });',
+        '  }',
+        '  document.addEventListener("keydown", function (ev) {',
+        '    if (ev.ctrlKey || ev.metaKey || ev.altKey) { return; }',
+        '    var key = ev.key;',
+        '    if (key === "Escape") { toggleOverview(false); toggleNotes(false); return; }',
+        '    if (key === "g" || key === "G") { toggleOverview(); return; }',
+        '    if (overviewModal && !overviewModal.hidden) { return; }',
+        '    if (key === "ArrowRight" || key === "PageDown" || key === " ") { ev.preventDefault(); showSlide(current + 1); }',
+        '    else if (key === "ArrowLeft" || key === "PageUp") { ev.preventDefault(); showSlide(current - 1); }',
+        '    else if (key === "Home") { ev.preventDefault(); showSlide(0); }',
+        '    else if (key === "End") { ev.preventDefault(); showSlide(total - 1); }',
+        '    else if (key === "n" || key === "N") { toggleNotes(); }',
+        '    else if (key === "f" || key === "F") { toggleFullscreen(); }',
+        '  });',
+        '  var hashMatch = /^#slide-(\\d+)$/.exec(window.location.hash || "");',
+        '  showSlide(hashMatch ? Number(hashMatch[1]) - 1 : 0);',
+        '})();'
+    ].join('\n');
 }
 
 function normalizedSlidesRegions(regions: SlideRegionSpec[]): SlideRegionSpec[] {

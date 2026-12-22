@@ -43,6 +43,17 @@ import { HasExecutableLoopNextStep, IsRegisteredCustomLoopStep } from './loop-ne
 import { IsValidFinishIf } from '../finish-if-state';
 import { AgentStepTypeRegistry } from '../helpers/steps/AgentStepTypeRegistry';
 import { ConversationMessageResolver } from '../utils/ConversationMessageResolver';
+import { ResolveActivePromptTemplate } from '../prompt-template-lookup';
+
+/** Seeded `MJ: AI Prompts` name for the invalid-JSON self-correction retry directive. */
+export const LOOP_AGENT_INVALID_JSON_RETRY_PROMPT_NAME = 'Loop Agent - Invalid JSON Retry Directive';
+
+const FALLBACK_LOOP_INVALID_JSON_RETRY_DIRECTIVE =
+    'Your previous message was not valid JSON and could not be parsed. Respond with ONLY a ' +
+    'single raw JSON object conforming to the LoopAgentResponse interface — no prose, no ' +
+    'markdown code fences, and no natural-language narration such as "I\'m executing the ... ' +
+    'action". Do not describe your action in text; express it inside the JSON (e.g. via ' +
+    'nextStep). Output the JSON object and nothing else.';
 
 /**
  * Implementation of the Loop Agent Type pattern.
@@ -431,11 +442,8 @@ export class LoopAgentType extends BaseAgentType {
                 // the other half re-roles framework action records so they stop reading as prose
                 // assistant exemplars.
                 return this.createRetryStep(
-                    'Your previous message was not valid JSON and could not be parsed. Respond with ONLY a ' +
-                    'single raw JSON object conforming to the LoopAgentResponse interface — no prose, no ' +
-                    'markdown code fences, and no natural-language narration such as "I\'m executing the ... ' +
-                    'action". Do not describe your action in text; express it inside the JSON (e.g. via ' +
-                    'nextStep). Output the JSON object and nothing else.'
+                    ResolveActivePromptTemplate(LOOP_AGENT_INVALID_JSON_RETRY_PROMPT_NAME) ??
+                        FALLBACK_LOOP_INVALID_JSON_RETRY_DIRECTIVE
                 );
             }
             

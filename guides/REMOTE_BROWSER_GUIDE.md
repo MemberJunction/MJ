@@ -445,3 +445,16 @@ Goal-driven design doc: [plans/realtime/computer-use-remote-browser-blend.md](..
 
 See also: [REALTIME_BRIDGES_GUIDE.md](./REALTIME_BRIDGES_GUIDE.md) (the sibling bridge subsystem — the
 Remote Browser screen-shares into meetings through a bridge's `ScreenOut` track).
+
+---
+
+## Related Guides & Package References
+
+- [Realtime Bridges Guide](REALTIME_BRIDGES_GUIDE.md) — Bridge providers and `ScreenOut` track routing
+- [Realtime Channels Guide](REALTIME_CHANNELS_GUIDE.md) — Channel adapters and overlay rendering
+- [Real-Time Co-Agents Guide](REALTIME_CO_AGENTS_GUIDE.md) — Live session co-agents
+- [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) — Designing agents that use remote browser tools
+- [External Agent Harness Guide](AGENT_HARNESS_GUIDE.md) — External CLI harness execution alongside MJ
+- [`@memberjunction/ai-remote-browser-base` README](../packages/AI/RemoteBrowser/Base/README.md) — Remote browser base contracts
+- [`@memberjunction/ai-remote-browser-server` README](../packages/AI/RemoteBrowser/Server/README.md) — Remote browser server runtime
+- [`@memberjunction/ai-remote-browser-cdp` README](../packages/AI/RemoteBrowser/Cdp/README.md) — Chrome DevTools Protocol adapter

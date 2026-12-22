@@ -357,11 +357,12 @@ Rules for a host:
 | an entry scoped to `cli:migrate` never loads | migrate is a light command | scope to a heavy command, or accept that migrate never constructs entities |
 | an app's classes load in `mj ai …` although excluded from `cli` | nested host ran with its own id | update to a version with `MJ_DYNAMIC_PACKAGES_PROCESS` propagation (this guide's release) |
 
-## Related
-
+## Related Guides & Package References
 - [`@memberjunction/dynamic-packages` README](../packages/DynamicPackages/README.md) — API, report shape, examples
 - [`@memberjunction/server-bootstrap` README](../packages/ServerBootstrap/README.md) — what MJAPI does with the loaded modules
 - [Open App README](../packages/OpenApp/README.md) — building the packages this loader imports
 - [Open App Workspace Linking Spec](OPEN_APP_WORKSPACE_LINKING_SPEC.md) — dev-linked apps and env-supplied entries
 - [Class Manifest Guide](../plans/complete/codegen/CLASS_MANIFEST_GUIDE.md) — the static half: manifests that defeat tree-shaking
 - [MJAPI CLAUDE.md](../packages/MJAPI/CLAUDE.md) — startup mode and the other boot-time switches
+- [Server Extensions Guide](SERVER_EXTENSIONS_GUIDE.md) — Extending MJAPI with dynamically loaded server modules
+- [Lazy Loading Guide](LAZY_LOADING_GUIDE.md) — Client-side lazy module loading patterns

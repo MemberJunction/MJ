@@ -268,6 +268,53 @@ describe('RealtimeSessionEventHub', () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(delivered).toHaveLength(0);
     });
+
+    it('recovers a missed SMS verification on reconnect with empty VerifiedEmail and masked last 4', async () => {
+        const { source, delivered, hub } = build();
+        source.Status = {
+            VerificationState: 'verified',
+            Channel: 'sms',
+            VerifiedPhoneLast4: '4567',
+            VerifiedAt: '2030-01-01T00:05:00Z',
+            MaxSessionDeadlineIso: '2030-01-01T01:00:00Z',
+        };
+        hub.Start(SESSION);
+        source.Latest.complete();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(delivered).toHaveLength(1);
+        expect(delivered[0]).toMatchObject({
+            Type: 'identity.verified',
+            AgentSessionID: SESSION,
+            OccurredAt: '2030-01-01T00:05:00Z',
+            Payload: {
+                VerifiedEmail: '',
+                VerifiedName: '',
+                VerifiedAt: '2030-01-01T00:05:00Z',
+                Method: 'link',
+                Channel: 'sms',
+                VerifiedPhoneLast4: '4567',
+                MaxSessionDeadlineIso: '2030-01-01T01:00:00Z',
+                Recovered: true,
+            },
+        });
+    });
+
+    it('does not recover an SMS verification when VerifiedPhoneLast4 is missing or malformed', async () => {
+        for (const badLast4 of [undefined, '', '123', '+15551234567']) {
+            const { source, delivered, hub } = build();
+            source.Status = {
+                VerificationState: 'verified',
+                Channel: 'sms',
+                VerifiedPhoneLast4: badLast4,
+                VerifiedAt: '2030-01-01T00:05:00Z',
+            };
+            hub.Start(SESSION);
+            source.Latest.complete();
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(delivered).toHaveLength(0);
+            hub.Stop();
+        }
+    });
 });
 
 // ── RealtimeSessionRuntime: events, handlers, identity.verified ─────────────
@@ -422,6 +469,25 @@ describe('RealtimeSessionRuntime — session events', () => {
         expect(framed).toEqual({ email: 'ada@example.com', name: PAYLOAD.VerifiedName, method: 'code' }); // user-entered text stays inside the JSON string
         expect(note).not.toMatch(/\n\[system\]/); // the newline in the name is escaped, so it cannot start a new line of the note
         expect(EventsFakeClient.Spoken).toHaveLength(0); // silent by default
+        await runtime.EndRealtimeSession();
+    });
+
+    it('identity.verified (SMS): reports SMS verification with masked last4 and never claims email control', async () => {
+        const { runtime, provider } = await startRuntime();
+        provider.Publish('identity.verified', {
+            VerifiedEmail: '',
+            VerifiedName: 'Pat Caller',
+            VerifiedAt: '2030-01-01T00:00:00Z',
+            Method: 'code',
+            Channel: 'sms',
+            VerifiedPhoneLast4: '4567',
+        });
+        const note = EventsFakeClient.Notes.find((n) => n.startsWith('[identity] verified'));
+        expect(note).toBeDefined();
+        const framed = JSON.parse(note!.slice('[identity] verified '.length, note!.indexOf(' (background')));
+        expect(framed).toEqual({ channel: 'sms', phoneLast4: '4567', name: 'Pat Caller', method: 'code' });
+        expect(note).toContain('verified by SMS to a number ending in 4567');
+        expect(note).not.toMatch(/email/i);
         await runtime.EndRealtimeSession();
     });
 

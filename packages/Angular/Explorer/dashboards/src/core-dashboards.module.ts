@@ -83,12 +83,15 @@ import {
 import { HealthObservatoryComponent } from './HealthObservatory/health-observatory.component';
 import { TelemetrySharingComponent } from './Admin/telemetry-sharing.component';
 import { AdminLimitsResourceComponent } from './AdminLimits/admin-limits-resource.component';
+import { AdminEgressGovernancePanelComponent } from './AdminEgressGovernance/admin-egress-governance-panel.component';
+import { AdminEgressGovernanceResourceComponent, LoadAdminEgressGovernanceResource } from './AdminEgressGovernance/admin-egress-governance-resource.component';
 import { AdminMetadataOverridesResourceComponent } from './AdminOverrides/admin-metadata-overrides-resource.component';
 import { ThemeStudioDashboardComponent } from './ThemeStudio/theme-studio-dashboard.component';
 import { ThemeStudioResourceComponent } from './ThemeStudio/theme-studio-resource.component';
 import { ThemeManagerDashboardComponent } from './ThemeStudio/theme-manager-dashboard.component';
 import { ThemeManagerResourceComponent } from './ThemeStudio/theme-manager-resource.component';
 import { LoginStudioResourceComponent } from './LoginStudio/login-studio-resource.component';
+import { TourStudioDashboardComponent } from './TourStudio/tour-studio-dashboard.component';
 // Developer Tools
 import { AppStateInspectorComponent } from './DevTools/app-state-inspector.component';
 import { LayoutInspectorComponent } from './DevTools/layout-inspector.component';
@@ -184,12 +187,15 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     ThemeStudioResourceComponent,
     ThemeManagerDashboardComponent,
     ThemeManagerResourceComponent,
+    TourStudioDashboardComponent,
     ActionPinConfigDialogComponent,
     ActionPinRunnerDialogComponent,
     SystemDiagnosticsComponent,
     HealthObservatoryComponent,
     TelemetrySharingComponent,
     AdminLimitsResourceComponent,
+    AdminEgressGovernancePanelComponent,
+    AdminEgressGovernanceResourceComponent,
     AdminMetadataOverridesResourceComponent,
     AppStateInspectorComponent,
     LayoutInspectorComponent,
@@ -324,6 +330,7 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     ThemeStudioResourceComponent,
     ThemeManagerDashboardComponent,
     ThemeManagerResourceComponent,
+    TourStudioDashboardComponent,
     SystemDiagnosticsComponent,
     SystemHealthWidgetComponent,
     AdminMemberAdoptionWidgetComponent,
@@ -341,6 +348,8 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     HealthObservatoryComponent,
     TelemetrySharingComponent,
     AdminLimitsResourceComponent,
+    AdminEgressGovernancePanelComponent,
+    AdminEgressGovernanceResourceComponent,
     AdminMetadataOverridesResourceComponent,
     AppStateInspectorComponent,
     LayoutInspectorComponent,
@@ -397,6 +406,7 @@ export class CoreDashboardsModule {
     LoadAdminOverviewResource();
     LoadAdminAnalyticsAudit();
     LoadAdminSystemDev();
+  LoadAdminEgressGovernanceResource();
     LoadAdminAuthorizationsResource();
     LoadAdminUsageMembersResource();
     LoadAdminUsageContentResource();

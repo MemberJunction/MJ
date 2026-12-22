@@ -1,4 +1,8 @@
 {
+  "owners": [
+    "cu-t075@regression.test",
+    "cu-t077@regression.test"
+  ],
   "conversations": [
     "cu-t092@regression.test",
     "cu-t093@regression.test",

@@ -56,6 +56,7 @@ export * from './lib/services/ui-command-handler.service';
 export * from './lib/services/conversation-bridge.service';
 export * from './lib/services/home-conversation.service';
 export * from './lib/services/realtime-session.service';
+export * from './lib/services/realtime-desktop-control.service';
 export { BrowserTabControlHost, MJ_SHARED_SURFACE_CONTROL_HOST } from './lib/services/realtime-tab-control.service';
 export type { RealtimeTabNavigationPolicy } from './lib/services/realtime-tab-actions';
 export * from './lib/services/browser-realtime-media-host';
@@ -192,6 +193,7 @@ export * from './lib/components/realtime/realtime-session-timeline-card.componen
 export * from './lib/utils/realtime-session-timeline';
 // Pluggable interactive-channel contract (registry-resolved client plugins) + pane host
 export * from './lib/components/realtime/channels/client-context-channel';
+export * from './lib/components/realtime/channels/tour-channel';
 export * from './lib/components/realtime/channels/realtime-channel-pane.component';
 export * from './lib/components/realtime/channels/channel-onboarding-panel.component';
 // Live whiteboard channel plugin + artifact viewer (thin consumers of the generic board).

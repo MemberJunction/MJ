@@ -22,7 +22,8 @@ export class MJSplitTestFormComponent extends BaseFormComponent {
             { sectionKey: 'mJSplitTestGoals', sectionName: 'Split Test Goals', isExpanded: false },
             { sectionKey: 'mJSplitTestSnapshots', sectionName: 'Split Test Snapshots', isExpanded: false },
             { sectionKey: 'mJSplitTestAssignments', sectionName: 'Split Test Assignments', isExpanded: false },
-            { sectionKey: 'mJEngagementEvents', sectionName: 'Engagement Events', isExpanded: false }
+            { sectionKey: 'mJEngagementEvents', sectionName: 'Engagement Events', isExpanded: false },
+            { sectionKey: 'mJSplitTestRunObservations', sectionName: 'Split Test Run Observations', isExpanded: false }
         ]);
     }
 }

@@ -1,10 +1,8 @@
 <mj-page-layout>
   <mj-page-header
-    Title="Connector analytics"
+    Title="Connector Analytics"
     Icon="fa-solid fa-chart-column"
-    Subtitle="What each connector did in its sync runs">
-    <!-- [meta]: derived metrics only. The success rate counts only failures
-         caused by the connector; the run count is visible in the table. -->
+    Subtitle="HTTP telemetry, P95 latency, 429 rate limits, failure causes, and schema drift">
     @if (HasAccess && !IsLoading && Summary.AnalyzedRunCount > 0) {
       <div meta>
         <mj-stat-badge [Count]="SuccessRateLabel" Label="connector success"></mj-stat-badge>
@@ -14,15 +12,39 @@
         <mj-stat-badge [Count]="Summary.HTTPCallCount | number" Label="HTTP calls"></mj-stat-badge>
       </div>
     }
-    <!-- Each @if has one root element: a block with more than one root is not projected into a named slot. -->
     @if (HasAccess) {
-      <div actions>
-        <button mjButton Variant="secondary" data-action="share-preview" (click)="OpenSharePreview()">Preview what sharing sends</button>
+      <div actions class="ca-header-actions">
+        <button type="button" mjButton variant="outline" size="sm" (click)="ToggleInspector()">
+          <i class="fa-solid fa-table-columns" aria-hidden="true"></i>
+          {{ (InspectorOpen || IsSharePreviewOpen) ? 'Hide Detail' : 'Show Detail' }}
+        </button>
+        <button mjButton variant="secondary" size="sm" data-action="share-preview" (click)="OpenSharePreview()">Preview what sharing sends</button>
         <mj-refresh-button [Loading]="IsLoading" (Clicked)="Refresh()"></mj-refresh-button>
       </div>
     }
     @if (HasAccess) {
-      <div toolbar>
+      <div toolbar class="ca-toolbar">
+        <div class="ca-seg-group" role="group" aria-label="Date range">
+          @for (d of DateOptions; track d.Value) {
+            <button
+              type="button"
+              class="ca-seg-btn"
+              [class.active]="DateFilter === d.Value"
+              (click)="SetDateFilter(d.Value)">
+              {{ d.Label }}
+            </button>
+          }
+        </div>
+        <select
+          class="ca-select"
+          aria-label="Filter by connector"
+          [ngModel]="ConnectionFilter ?? ''"
+          (ngModelChange)="SetConnectionFilter($event || null)">
+          <option value="">All connectors</option>
+          @for (c of Connections; track c.ID) {
+            <option [value]="c.ID">{{ c.Name }}</option>
+          }
+        </select>
         <mj-filter-popover
           [ActiveCount]="ActiveFilterCount"
           [ShowClearAll]="ActiveFilterCount > 0"
@@ -39,59 +61,137 @@
   </mj-page-header>
 
   <mj-page-body [Flex]="true">
-    @if (!HasAccess) {
-      <mj-empty-state Variant="warning" Icon="fa-solid fa-lock"
-        Title="You do not have access to connector analytics."
-        Message="Ask an administrator for the Diagnostics: Run Sessions authorization." />
-    } @else if (IsLoading) {
-      <div class="loading-area">
-        <mj-loading text="Loading connector runs..." size="medium"></mj-loading>
-      </div>
-    } @else if (FilteredRows.length === 0 && !IsSharePreviewOpen) {
-      <mj-empty-state Variant="no-results" Icon="fa-solid fa-chart-column"
-        Title="No connector runs for the selected filters." />
-    } @else {
-      <div class="split-view">
-        @if (FilteredRows.length > 0) {
-          <mj-connector-run-table
-            class="run-list"
-            [Rows]="FilteredRows"
-            [SelectedRunID]="SelectedRunID"
-            (RunSelected)="OnRunSelected($event)">
-          </mj-connector-run-table>
-        } @else {
-          <mj-empty-state class="run-list" Variant="no-results" Icon="fa-solid fa-chart-column"
-            Title="No connector runs for the selected filters." />
-        }
-        @if (IsSharePreviewOpen) {
-          <div class="run-detail share-preview-area">
-            @if (SharePreviewError) {
-              <div class="share-preview-error">
-                <span class="share-preview-error-text">
-                  <i class="fa-solid fa-circle-exclamation"></i>
-                  The preview could not be built: {{ SharePreviewError }}
-                </span>
-                <button mjButton Variant="icon" type="button" data-action="close-share-preview"
-                  AriaLabel="Close" title="Close" (click)="CloseSharePreview()">
-                  <i class="fa-solid fa-xmark"></i>
-                </button>
-              </div>
+    <div class="ca-shell">
+      @if (LoadError) {
+        <mj-integration-error-banner
+          Title="Connector Analytics Load Failed"
+          [Message]="LoadError"
+          [ShowRetry]="true"
+          (Retry)="Refresh()">
+        </mj-integration-error-banner>
+      }
+      @if (!HasAccess) {
+        <mj-empty-state Variant="warning" Icon="fa-solid fa-lock"
+          Title="You do not have access to connector analytics."
+          Message="Ask an administrator for the Diagnostics: Run Sessions authorization." />
+      } @else if (IsLoading) {
+        <div class="loading-area">
+          <mj-loading text="Loading connector runs..." size="medium"></mj-loading>
+        </div>
+      } @else if (FilteredRows.length === 0 && !IsSharePreviewOpen) {
+        <mj-empty-state Variant="no-results" Icon="fa-solid fa-chart-column"
+          Title="No connector runs for the selected filters." />
+      } @else {
+        <!-- 4-Card Telemetry Summary Strip -->
+        <section class="ca-kpi-strip" aria-label="Connector telemetry summary">
+          <div class="ca-kpi-card">
+            <div class="ca-kpi-top">
+              <span>Connector Success</span>
+              <i class="fa-solid fa-circle-check ca-ico-ok" aria-hidden="true"></i>
+            </div>
+            <div class="ca-kpi-val">
+              {{ SuccessRateLabel }}
+              @if (Summary.ConnectorFailureCount > 0) {
+                <span class="ca-kpi-err">{{ Summary.ConnectorFailureCount }} failed</span>
+              }
+            </div>
+            <div class="ca-kpi-sub">{{ Summary.AnalyzedRunCount }} analyzed runs</div>
+          </div>
+
+          <div class="ca-kpi-card">
+            <div class="ca-kpi-top">
+              <span>HTTP Calls</span>
+              <i class="fa-solid fa-wave-square" aria-hidden="true"></i>
+            </div>
+            <div class="ca-kpi-val">{{ Summary.HTTPCallCount | number }}</div>
+            <div class="ca-kpi-sub">
+              @if (MaxP95Ms !== null) {
+                Max P95 latency: <strong>{{ MaxP95Ms }}ms</strong>
+              } @else {
+                Across {{ FilteredRows.length }} runs
+              }
+            </div>
+          </div>
+
+          <div class="ca-kpi-card">
+            <div class="ca-kpi-top">
+              <span>Rate Limits (429s)</span>
+              <i class="fa-solid fa-gauge-high" [class.ca-ico-warn]="TotalRateLimitHits > 0" aria-hidden="true"></i>
+            </div>
+            <div class="ca-kpi-val">{{ TotalRateLimitHits | number }}</div>
+            <div class="ca-kpi-sub">
+              {{ TotalRateLimitHits > 0 ? 'Adaptive backoff engaged' : 'No vendor throttling' }}
+            </div>
+          </div>
+
+          <div class="ca-kpi-card">
+            <div class="ca-kpi-top">
+              <span>Schema Drift &amp; Errors</span>
+              <i class="fa-solid fa-triangle-exclamation" [class.ca-ico-err]="TotalErroredRecords > 0" [class.ca-ico-warn]="TotalErroredRecords === 0 && TotalDriftCount > 0" aria-hidden="true"></i>
+            </div>
+            <div class="ca-kpi-val">{{ TotalDriftCount }} drift</div>
+            <div class="ca-kpi-sub">{{ TotalErroredRecords | number }} errored records</div>
+          </div>
+        </section>
+
+        <!-- Resizable Split View -->
+        <mj-split-pane
+          class="split-view"
+          Direction="horizontal"
+          PrimaryPane="second"
+          [PrimarySize]="DetailPanelWidth"
+          [DefaultSize]="440"
+          [MinSize]="300"
+          [MaxSize]="680"
+          [Collapsed]="!(IsSharePreviewOpen || (InspectorOpen && SelectedRow))"
+          [Collapsible]="true"
+          AriaLabel="Resize connector analytics detail panel"
+          (ResizeEnd)="OnDetailResizeEnd($event)">
+
+          <div paneFirst class="run-list">
+            @if (FilteredRows.length > 0) {
+              <mj-connector-run-table
+                [Rows]="FilteredRows"
+                [SelectedRunID]="SelectedRunID"
+                (RunSelected)="OnRunSelected($event)">
+              </mj-connector-run-table>
             } @else {
-              <mj-connector-share-preview
-                [PayloadJson]="SharePreviewJson"
-                [IsLoading]="IsSharePreviewLoading"
-                (CloseRequested)="CloseSharePreview()">
-              </mj-connector-share-preview>
+              <mj-empty-state Variant="no-results" Icon="fa-solid fa-chart-column"
+                Title="No connector runs for the selected filters." />
             }
           </div>
-        } @else if (SelectedRow; as row) {
-          <mj-connector-run-detail
-            class="run-detail"
-            [Row]="row"
-            (CloseRequested)="CloseDetail()">
-          </mj-connector-run-detail>
-        }
-      </div>
-    }
+
+          <div paneSecond class="run-detail">
+            @if (IsSharePreviewOpen) {
+              <div class="share-preview-area">
+                @if (SharePreviewError) {
+                  <div class="share-preview-error">
+                    <span class="share-preview-error-text">
+                      <i class="fa-solid fa-circle-exclamation"></i>
+                      The preview could not be built: {{ SharePreviewError }}
+                    </span>
+                    <button mjButton Variant="icon" type="button" data-action="close-share-preview"
+                      AriaLabel="Close" title="Close" (click)="CloseSharePreview()">
+                      <i class="fa-solid fa-xmark"></i>
+                    </button>
+                  </div>
+                } @else {
+                  <mj-connector-share-preview
+                    [PayloadJson]="SharePreviewJson"
+                    [IsLoading]="IsSharePreviewLoading"
+                    (CloseRequested)="CloseSharePreview()">
+                  </mj-connector-share-preview>
+                }
+              </div>
+            } @else if (SelectedRow; as row) {
+              <mj-connector-run-detail
+                [Row]="row"
+                (CloseRequested)="CloseDetail()">
+              </mj-connector-run-detail>
+            }
+          </div>
+        </mj-split-pane>
+      }
+    </div>
   </mj-page-body>
 </mj-page-layout>

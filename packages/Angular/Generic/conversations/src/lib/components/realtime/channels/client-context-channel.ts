@@ -195,7 +195,7 @@ export class ClientContextChannel extends BaseRealtimeChannelClient<object> {
     }
     const result = await executor(parsed.action, parsed.params);
     return result.Success
-      ? JSON.stringify({ success: true, output: result.Result ?? 'Done.' })
+      ? JSON.stringify(this.serializeSuccessOutput(result.Result))
       : JSON.stringify({ success: false, output: result.ErrorMessage ?? 'The action could not be performed.' });
   }
 
@@ -217,7 +217,7 @@ export class ClientContextChannel extends BaseRealtimeChannelClient<object> {
   /** The model-facing shape of a dispatch outcome: success carries the result; a refusal carries what to fix. */
   private serializeDispatchOutcome(outcome: RealtimeContextActionResult): Record<string, unknown> {
     if (outcome.Success) {
-      return { success: true, output: outcome.Result ?? 'Done.' };
+      return this.serializeSuccessOutput(outcome.Result);
     }
     return {
       success: false,
@@ -226,6 +226,22 @@ export class ClientContextChannel extends BaseRealtimeChannelClient<object> {
       ...(outcome.Details ? { details: outcome.Details } : {}),
       ...(outcome.Available ? { available: outcome.Available } : {})
     };
+  }
+
+  /**
+   * Serializes a successful tool/verb result and hoists any internal `__mj_scheduling` hint to the
+   * top-level response bag where realtime drivers (e.g. `GeminiRealtimeClient`) read and strip it.
+   */
+  private serializeSuccessOutput(rawResult: unknown): Record<string, unknown> {
+    if (rawResult && typeof rawResult === 'object' && !Array.isArray(rawResult) && '__mj_scheduling' in rawResult) {
+      const { __mj_scheduling: scheduling, ...rest } = rawResult as Record<string, unknown>;
+      return {
+        success: true,
+        output: rest,
+        ...(typeof scheduling === 'string' && scheduling.trim() ? { __mj_scheduling: scheduling } : {}),
+      };
+    }
+    return { success: true, output: rawResult ?? 'Done.' };
   }
 
   /** Headless — no surface to bind. */

@@ -19,6 +19,7 @@
 import { IMetadataProvider, LimitsConfigResolver, LogError, LogStatus, UserInfo } from '@memberjunction/core';
 import { IndexByUUID } from '@memberjunction/global';
 import type { MJTaskEntity } from '@memberjunction/core-entities';
+import { SignalOutputTaint } from './verified-human-review';
 import { TaskClaimStore } from './TaskClaimStore';
 import { BuildEnqueueCorrelationKey, ResolveHumanTaskProvider, type HumanTaskRaiseResult } from '@memberjunction/ai-core-plus';
 import { ForEachEnqueueCoordinator } from './enqueue-fanout';
@@ -375,12 +376,13 @@ export class WaitingStepRunner {
         const signal = PendingSignalOf(config);
         if (!signal) return false;
         const output = signal.status === 'Complete'
-            ? JSON.stringify(ComposeWaitingStepOutput(PayloadAtStartOf(config), signal.payload))
+            ? JSON.stringify(ComposeWaitingStepOutput(PayloadAtStartOf(config),
+                signal.completedByUserID ? { ...signal.payload, completedByUserID: signal.completedByUserID } : signal.payload))
             : null;
         const outcome = await this.claims.TryCompleteWaitingStep(
             provider, task.ID, WAITING_STEP_MARKER, signal.status, output,
             signal.errorMessage ?? (signal.status === 'Failed' ? 'The signal reported a failure.' : null),
-            '{}', WaitingStepOutputTaint(config, signal.payload), this.contextUser(),
+            '{}', await SignalOutputTaint(task, config, signal, provider, this.contextUser()), this.contextUser(),
         );
         return outcome === 'Completed';
     }

@@ -132,6 +132,28 @@
           mjButton
           variant="secondary"
           size="sm"
+          (click)="OpenTransferDialog('import')"
+          data-testid="library-import-folder-btn"
+        >
+          <i class="fa-solid fa-folder-arrow-up"></i>
+          Import Folder
+        </button>
+        <button
+          type="button"
+          mjButton
+          variant="secondary"
+          size="sm"
+          (click)="OpenTransferDialog('export')"
+          data-testid="library-export-archive-btn"
+        >
+          <i class="fa-solid fa-file-zipper"></i>
+          Export
+        </button>
+        <button
+          type="button"
+          mjButton
+          variant="secondary"
+          size="sm"
           (click)="OpenSynthesizeDialog()"
           data-testid="library-synthesize-btn"
         >
@@ -1514,3 +1536,14 @@
   (completed)="IsSaveToCollectionOpen = false; ReloadWorkspaceData()"
   (cancelled)="IsSaveToCollectionOpen = false"
 ></mj-artifact-collection-picker-modal>
+
+<mj-artifact-transfer-dialog
+  [Open]="IsTransferDialogOpen"
+  [Title]="TransferDialogMode === 'import' ? 'Import Files or Folder' : 'Export OpenXML / ODF Archive'"
+  [Mode]="TransferDialogMode"
+  [TargetCollectionID]="SelectedCollectionId"
+  [TargetCollectionName]="SelectedCollectionNode?.Name ?? null"
+  [ExportScope]="SelectedCollectionId ? 'collection' : 'library'"
+  (TransferCompleted)="OnTransferCompleted()"
+  (Closed)="IsTransferDialogOpen = false"
+></mj-artifact-transfer-dialog>
