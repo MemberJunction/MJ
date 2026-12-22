@@ -2,7 +2,7 @@
 -- Reassert Sensitive Entity Database Role Grants for Conversations IS-A Family
 -- (#6805 PR 1 / IT229.WS4 parity with V202612150620)
 --
--- V202612211220 regenerated vwComments, vwFieldSuggestions, vwAgentChannels,
+-- V202612222010 regenerated vwComments, vwFieldSuggestions, vwAgentChannels,
 -- and their CRUD procedures via CodeGen. SQL Server CodeGen grants SELECT on
 -- generated views to all roles with an EntityPermission row (including explicit
 -- CanRead = 0 rows for cdp_Developer / cdp_Integration on MJ: Comments and

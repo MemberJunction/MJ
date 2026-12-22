@@ -1,5 +1,5 @@
 -- ============================================================================
--- MemberJunction PostgreSQL Migration — V202612211221__v6.3.x__Reassert_ISA_Conversation_Family_Grants.sql
+-- MemberJunction PostgreSQL Migration — V202612222011__v6.3.x__Reassert_ISA_Conversation_Family_Grants.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
 -- (AST dialect), metadata DML inline, and CodeGen objects (views/sprocs/triggers/grants)
 -- baked natively from `mj codegen`. Applies standalone via `mj migrate` — no deploy codegen.
