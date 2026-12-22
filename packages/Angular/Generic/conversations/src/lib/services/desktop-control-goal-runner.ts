@@ -19,16 +19,19 @@ export const DESKTOP_CONTROL_VISION_PLANNER_PROMPT_NAME = 'Desktop Control - Vis
 /** Deterministic primary key of `Desktop Control - Vision Planner` in `metadata/prompts/.realtime-prompts.json`. */
 export const DESKTOP_CONTROL_VISION_PLANNER_PROMPT_ID = '0979949B-3043-4E77-B918-61F5586E4588';
 
-const DEFAULT_EFFORT_LEVEL = 'low'; // Fast thinking level for responsive step-by-step computer use
-const DEFAULT_MAX_STEPS = 8; // Bounded autonomous step budget per voice-delegated goal for responsive voice turn-around
-const HARD_MAX_STEPS = 25; // Upper safety cap on steps per single run_goal call
-const MAX_HISTORY_ITEMS = 8; // Keep prompt compact with most recent executed steps
+const DEFAULT_EFFORT_LEVEL = 'minimal'; // Minimal thinking for ~1s responsive step-by-step computer use
+const ESCALATION_MODEL_NAME = 'Gemini Helium'; // Higher spatial precision fallback when Flash-Lite clicks miss a target
+const ESCALATION_EFFORT_LEVEL = 'minimal'; // Minimal thinking keeps Gemini Helium escalation responsive (~3.3s vs ~27s at low)
+const NEAR_CLICK_DISTANCE_UNITS = 25; // Treat repeat clicks within ~25 normalized units (0..1000) as targeting the same control
+const MAX_HISTORY_ITEMS = 12; // Keep prompt compact while preserving recent multi-pane navigation context
 const MAX_CONSECUTIVE_IDENTICAL_ACTIONS = 2; // Stop looping if the planner repeats the exact same target consecutively
 const MAX_TOTAL_IDENTICAL_ACTIONS = 3; // Stop looping if the planner repeats the exact same target across a goal
 const MAX_SCREENSHOT_DIMENSION = 1280; // Logical width/height cap for fast, cheap vision inference
 const DEFAULT_FALLBACK_HEIGHT = 720; // Fallback logical height when Image dimensions cannot be decoded
 const JPEG_QUALITY = 0.72; // Balanced compression for crisp UI text in planner screenshots
-const STEP_SETTLE_DELAY_MS = 450; // Brief settle wait after UI action before re-capturing screen
+const STEP_SETTLE_DELAY_MS = 200; // Brief settle wait after UI action before re-capturing screen
+const MICRO_BATCH_STEP_DELAY_MS = 150; // Brief inter-action delay within deterministic micro-batches
+const MAX_WAIT_ACTION_MS = 2000; // Upper bound on a single explicit planner wait action
 const IMAGE_DECODE_TIMEOUT_MS = 1500; // Prevent stalling if a host image decoder never fires onload/onerror
 
 const RUN_AI_PROMPT_MUTATION = `
@@ -100,6 +103,7 @@ interface DesktopPlannerAction {
   key?: string;
   modifiers?: string[];
   deltaY?: number;
+  ms?: number;
   summary: string;
 }
 
@@ -121,6 +125,8 @@ export function IsDesktopGoalPromptProvider(candidate: object | null | undefined
 /** Options controlling a single `run_goal` execution. */
 export interface RunDesktopControlGoalOptions {
   readonly Goal: string;
+  /** Optional corrective context from the live realtime observer describing what is visibly on screen or off-target. */
+  readonly VisualGuidance?: string;
   readonly Bridge: DesktopGoalBridge;
   readonly Provider: DesktopGoalPromptProvider;
   /** Optional explicit `MJ: AI Prompts.ID` override; defaults to resolving `Desktop Control - Vision Planner` from metadata. */
@@ -161,7 +167,7 @@ interface RunAIPromptGqlResponse {
   RunAIPrompt?: RunAIPromptGqlPayload | null;
 }
 
-/** Executes the bounded single-screenshot observe -> plan -> act -> verify loop. */
+/** Executes the observe -> plan -> act -> verify loop (unbounded by default; guarded by lease TTL, mouse takeover, AbortSignal, and repeat detection). */
 export async function RunDesktopControlGoal(
   options: RunDesktopControlGoalOptions
 ): Promise<DesktopControlGoalResult> {
@@ -179,57 +185,44 @@ export async function RunDesktopControlGoal(
   if (!goal) {
     return { Success: false, Status: 'error', StepsExecuted: 0, ModelName: null, Summary: 'goal is required.', Steps: [] };
   }
-  const requestedSteps =
-    typeof options.MaxSteps === 'number' && Number.isFinite(options.MaxSteps) ? Math.floor(options.MaxSteps) : DEFAULT_MAX_STEPS;
-  const maxSteps = Math.max(1, Math.min(HARD_MAX_STEPS, requestedSteps));
+  const maxSteps =
+    typeof options.MaxSteps === 'number' && Number.isFinite(options.MaxSteps) && Math.floor(options.MaxSteps) > 0
+      ? Math.floor(options.MaxSteps)
+      : null;
   const effortLevel = options.EffortLevel?.trim() || DEFAULT_EFFORT_LEVEL;
+  const visualGuidance = options.VisualGuidance?.trim() || undefined;
   const promptId = await ResolveDesktopVisionPlannerPromptId(options.PromptId);
   const overrideModelId = resolveOverrideModelId(options.PreferredModels);
 
   const history: string[] = [];
   const actionCounts = new Map<string, number>();
   let lastActionKey: string | null = null;
+  let lastClickCoords: { x: number; y: number } | null = null;
+  let escalateNextRound = false;
+  let escalationUsed = false;
   let consecutiveSameAction = 0;
   let lastModelName: string | null = null;
   let lastActiveWindow: Record<string, unknown> | undefined;
+  let stepsExecuted = 0;
 
-  for (let step = 1; step <= maxSteps; step += 1) {
-    if (options.Signal?.aborted) {
-      return {
-        Success: false,
-        Status: 'stopped',
-        StepsExecuted: step - 1,
-        ModelName: lastModelName,
-        Summary: 'Desktop control goal cancelled.',
-        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
-        Steps: history,
-      };
-    }
-    const state = await options.Bridge.GetState();
-    const activeLease = state['ActiveLease'] as Record<string, unknown> | null | undefined;
-    const leaseStatus = typeof activeLease?.['Status'] === 'string' ? activeLease['Status'] : null;
-    if (leaseStatus !== 'active') {
-      const reason =
-        leaseStatus === 'paused'
-          ? 'Desktop control was paused (for example, by mouse movement). Ask the user to resume before continuing.'
-          : 'Desktop control lease is no longer active. Request consent before continuing.';
-      return {
-        Success: false,
-        Status: 'stopped',
-        StepsExecuted: step - 1,
-        ModelName: lastModelName,
-        Summary: reason,
-        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
-        Steps: history,
-      };
+  for (let round = 1; maxSteps === null || stepsExecuted < maxSteps; round += 1) {
+    const preCheckStop = await checkLeaseAndAbort(options, stepsExecuted, lastModelName, lastActiveWindow, history);
+    if (preCheckStop) {
+      return preCheckStop;
     }
 
-    const snap = await options.Bridge.ExecuteAction({ Kind: 'snapshot' });
+    const [snap, activeWinRes] = await Promise.all([
+      options.Bridge.ExecuteAction({ Kind: 'snapshot' }),
+      options.Bridge.ExecuteAction({ Kind: 'getActiveWindowInfo' }),
+    ]);
+    if (activeWinRes['ActiveWindow'] && typeof activeWinRes['ActiveWindow'] === 'object') {
+      lastActiveWindow = activeWinRes['ActiveWindow'] as Record<string, unknown>;
+    }
     if (snap['Allowed'] !== true || snap['Executed'] !== true || typeof snap['ScreenshotBase64'] !== 'string') {
       return {
         Success: false,
         Status: 'stopped',
-        StepsExecuted: step - 1,
+        StepsExecuted: stepsExecuted,
         ModelName: lastModelName,
         Summary: typeof snap['Reason'] === 'string' ? snap['Reason'] : 'Failed to capture screen snapshot.',
         ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
@@ -237,11 +230,7 @@ export async function RunDesktopControlGoal(
       };
     }
 
-    const activeWinRes = await options.Bridge.ExecuteAction({ Kind: 'getActiveWindowInfo' });
-    if (activeWinRes['ActiveWindow'] && typeof activeWinRes['ActiveWindow'] === 'object') {
-      lastActiveWindow = activeWinRes['ActiveWindow'] as Record<string, unknown>;
-    }
-
+    const state = await options.Bridge.GetState();
     const bounds = (snap['SharedDisplayBounds'] ?? state['SharedDisplayBounds']) as
       | { Width?: number; Height?: number }
       | null
@@ -250,13 +239,19 @@ export async function RunDesktopControlGoal(
     const logicalWidth = typeof bounds?.Width === 'number' && bounds.Width > 0 ? bounds.Width : resized.Width;
     const logicalHeight = typeof bounds?.Height === 'number' && bounds.Height > 0 ? bounds.Height : resized.Height;
 
-    const planned = await requestNextAction({
+    const roundOverrideModelId = escalateNextRound ? resolveOverrideModelId([ESCALATION_MODEL_NAME]) : overrideModelId;
+    const roundEffortLevel = escalateNextRound ? ESCALATION_EFFORT_LEVEL : effortLevel;
+    escalateNextRound = false;
+
+    const planned = await requestNextActions({
       provider: options.Provider,
       promptId,
-      overrideModelId,
-      effortLevel,
+      overrideModelId: roundOverrideModelId,
+      effortLevel: roundEffortLevel,
       goal,
-      step,
+      visualGuidance,
+      round,
+      stepsExecuted,
       maxSteps,
       logicalWidth,
       logicalHeight,
@@ -266,124 +261,218 @@ export async function RunDesktopControlGoal(
       mimeType: resized.MimeType,
     });
     if (options.Signal?.aborted) {
-      return {
-        Success: false,
-        Status: 'stopped',
-        StepsExecuted: step - 1,
-        ModelName: planned.ModelName ?? lastModelName,
-        Summary: 'Desktop control goal cancelled.',
-        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
-        Steps: history,
-      };
+      return buildGoalResult(false, 'stopped', stepsExecuted, lastModelName, 'Desktop control goal cancelled.', lastActiveWindow, history);
     }
     if (planned.ModelName) {
       lastModelName = planned.ModelName;
     }
-    if (!planned.Action) {
-      return {
-        Success: false,
-        Status: 'error',
-        StepsExecuted: step - 1,
-        ModelName: lastModelName,
-        Summary: planned.Error ?? 'Planner did not return a valid action.',
-        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
-        Steps: history,
-      };
+    if (!planned.Actions || planned.Actions.length === 0) {
+      return buildGoalResult(
+        false,
+        'error',
+        stepsExecuted,
+        lastModelName,
+        planned.Error ?? 'Planner did not return a valid action.',
+        lastActiveWindow,
+        history
+      );
     }
 
-    const action = planned.Action;
-    if (action.action === 'done') {
-      history.push(`Step ${step}: done`);
-      return {
-        Success: true,
-        Status: 'done',
-        StepsExecuted: step - 1,
-        ModelName: lastModelName,
-        Summary: 'Desktop control goal completed.',
-        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
-        Steps: history,
-      };
-    }
-    if (action.action === 'needs_user') {
-      history.push(`Step ${step}: needs_user`);
-      return {
-        Success: false,
-        Status: 'needs_user',
-        StepsExecuted: step - 1,
-        ModelName: lastModelName,
-        Summary: 'User confirmation or manual intervention is required to continue.',
-        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
-        Steps: history,
-      };
+    let executedWait = false;
+    for (let i = 0; i < planned.Actions.length; i += 1) {
+      if (maxSteps !== null && stepsExecuted >= maxSteps) {
+        break;
+      }
+      if (i > 0) {
+        const midBatchStop = await checkLeaseAndAbort(options, stepsExecuted, lastModelName, lastActiveWindow, history);
+        if (midBatchStop) {
+          return midBatchStop;
+        }
+      }
+
+      const action = planned.Actions[i];
+      if (action.action === 'done') {
+        history.push(`Step ${stepsExecuted + 1}: done`);
+        return buildGoalResult(true, 'done', stepsExecuted, lastModelName, 'Desktop control goal completed.', lastActiveWindow, history);
+      }
+      if (action.action === 'needs_user') {
+        history.push(`Step ${stepsExecuted + 1}: needs_user`);
+        return buildGoalResult(
+          false,
+          'needs_user',
+          stepsExecuted,
+          lastModelName,
+          'User confirmation or manual intervention is required to continue.',
+          lastActiveWindow,
+          history
+        );
+      }
+      if (action.action === 'wait') {
+        const waitMs = clampWaitDurationMs(action.ms);
+        history.push(`Step ${stepsExecuted + 1}: wait(${waitMs}ms)`);
+        executedWait = true;
+        await delay(waitMs);
+        continue;
+      }
+
+      const blockedReason = getBlockedWindowHideShortcutReason(action);
+      if (blockedReason) {
+        console.warn(`[ControlDesktop:run_goal] round ${round} blocked: ${blockedReason}`);
+        history.push(`Step ${stepsExecuted + 1}: blocked (${formatActionSpec(action, null)}) — ${blockedReason}`);
+        break;
+      }
+
+      const payload = buildBridgePayload(action, logicalWidth, logicalHeight);
+      if (!payload) {
+        history.push(`Step ${stepsExecuted + 1}: skipped invalid ${action.action}`);
+        break;
+      }
+
+      const isClickAction = action.action === 'click' || action.action === 'double_click';
+      const clickCoords =
+        isClickAction && typeof action.x === 'number' && typeof action.y === 'number'
+          ? { x: action.x, y: action.y }
+          : null;
+      const isNearRepeatClick =
+        clickCoords !== null &&
+        lastClickCoords !== null &&
+        Math.hypot(clickCoords.x - lastClickCoords.x, clickCoords.y - lastClickCoords.y) <= NEAR_CLICK_DISTANCE_UNITS;
+
+      if (isNearRepeatClick && lastClickCoords !== null && clickCoords !== null && !escalationUsed && !options.PreferredModels?.length) {
+        const escalationModelId = resolveOverrideModelId([ESCALATION_MODEL_NAME]);
+        if (escalationModelId) {
+          escalationUsed = true;
+          escalateNextRound = true;
+          history.push(
+            `Hint: Previous click at (${Math.round(lastClickCoords.x)},${Math.round(lastClickCoords.y)}) had no visible effect — inspect the exact clickable element bounds carefully or try an alternative interaction like keyboard navigation / different coordinates.`
+          );
+          console.warn(
+            `[ControlDesktop:run_goal] round ${round} escalating near-duplicate click (${Math.round(clickCoords.x)},${Math.round(clickCoords.y)}) to ${ESCALATION_MODEL_NAME} (${ESCALATION_EFFORT_LEVEL})`
+          );
+          break;
+        }
+      }
+
+      const spec = formatActionSpec(action, payload);
+      const repeatKey = formatActionSpec(action, null);
+      consecutiveSameAction = repeatKey === lastActionKey ? consecutiveSameAction + 1 : 1;
+      lastActionKey = repeatKey;
+      lastClickCoords = clickCoords;
+      const totalRepeats = (actionCounts.get(repeatKey) ?? 0) + 1;
+      actionCounts.set(repeatKey, totalRepeats);
+
+      // G3: summary-based early completion removed; actions must execute and be verified.
+      if (consecutiveSameAction > MAX_CONSECUTIVE_IDENTICAL_ACTIONS || totalRepeats > MAX_TOTAL_IDENTICAL_ACTIONS) {
+        history.push(`Step ${stepsExecuted + 1}: stopped repeating ${spec}`);
+        return buildGoalResult(
+          false,
+          'needs_user',
+          stepsExecuted,
+          lastModelName,
+          `Stopped after repeating ${repeatKey} without visible progress.`,
+          lastActiveWindow,
+          history
+        );
+      }
+
+      const outcome = await options.Bridge.ExecuteAction(payload);
+      stepsExecuted += 1;
+      const ok = outcome['Allowed'] === true && outcome['Executed'] === true;
+      const detail = ok ? 'ok' : String(outcome['Reason'] ?? outcome['ErrorCode'] ?? 'blocked');
+      console.warn(`[ControlDesktop:run_goal] round ${round} step ${stepsExecuted}${maxSteps !== null ? `/${maxSteps}` : ''} ${spec} (${detail})`);
+      history.push(`Step ${stepsExecuted}: ${spec} (${detail})`);
+      if (!ok) {
+        if (
+          outcome['Allowed'] === false ||
+          outcome['ErrorCode'] === 'lease_paused' ||
+          outcome['ErrorCode'] === 'mouse_takeover_paused'
+        ) {
+          return buildGoalResult(
+            false,
+            'stopped',
+            stepsExecuted,
+            lastModelName,
+            String(outcome['Reason'] ?? 'Desktop control paused.'),
+            lastActiveWindow,
+            history
+          );
+        }
+        break;
+      }
+
+      executedWait = false;
+      const nextAction = planned.Actions[i + 1];
+      if (nextAction && nextAction.action !== 'wait' && nextAction.action !== 'done' && nextAction.action !== 'needs_user') {
+        await delay(MICRO_BATCH_STEP_DELAY_MS);
+      }
     }
 
-    if (action.action === 'wait') {
-      history.push(`Step ${step}: wait`);
-      await delay(STEP_SETTLE_DELAY_MS);
-      continue;
+    if (maxSteps === null || stepsExecuted < maxSteps) {
+      if (!executedWait) {
+        await delay(STEP_SETTLE_DELAY_MS);
+      }
     }
-
-    const blockedReason = getBlockedWindowHideShortcutReason(action);
-    if (blockedReason) {
-      console.warn(`[ControlDesktop:run_goal] step ${step}/${maxSteps} blocked: ${blockedReason}`);
-      history.push(`Step ${step}: blocked (${formatActionSpec(action, null)}) — ${blockedReason}`);
-      continue;
-    }
-
-    const payload = buildBridgePayload(action, logicalWidth, logicalHeight);
-    if (!payload) {
-      history.push(`Step ${step}: skipped invalid ${action.action}`);
-      continue;
-    }
-    const spec = formatActionSpec(action, payload);
-    const repeatKey = formatActionSpec(action, null);
-    consecutiveSameAction = repeatKey === lastActionKey ? consecutiveSameAction + 1 : 1;
-    lastActionKey = repeatKey;
-    const totalRepeats = (actionCounts.get(repeatKey) ?? 0) + 1;
-    actionCounts.set(repeatKey, totalRepeats);
-
-    // G3: summary-based early completion removed; actions must execute and be verified.
-    if (consecutiveSameAction > MAX_CONSECUTIVE_IDENTICAL_ACTIONS || totalRepeats > MAX_TOTAL_IDENTICAL_ACTIONS) {
-      history.push(`Step ${step}: stopped repeating ${spec}`);
-      return {
-        Success: false,
-        Status: 'needs_user',
-        StepsExecuted: step - 1,
-        ModelName: lastModelName,
-        Summary: `Stopped after repeating ${repeatKey} without visible progress.`,
-        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
-        Steps: history,
-      };
-    }
-
-    const outcome = await options.Bridge.ExecuteAction(payload);
-    const ok = outcome['Allowed'] === true && outcome['Executed'] === true;
-    const detail = ok ? 'ok' : String(outcome['Reason'] ?? outcome['ErrorCode'] ?? 'blocked');
-    console.warn(`[ControlDesktop:run_goal] step ${step}/${maxSteps} ${spec} (${detail})`);
-    history.push(`Step ${step}: ${spec} (${detail})`);
-    if (!ok && (outcome['ErrorCode'] === 'lease_paused' || outcome['ErrorCode'] === 'mouse_takeover_paused')) {
-      return {
-        Success: false,
-        Status: 'stopped',
-        StepsExecuted: step,
-        ModelName: lastModelName,
-        Summary: String(outcome['Reason'] ?? 'Desktop control paused.'),
-        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
-        Steps: history,
-      };
-    }
-    await delay(STEP_SETTLE_DELAY_MS);
   }
 
+  return buildGoalResult(
+    false,
+    'max_steps',
+    maxSteps ?? stepsExecuted,
+    lastModelName,
+    `Reached step limit (${maxSteps ?? stepsExecuted}) before confirming completion. You can invoke run_goal again to continue from the current screen.`,
+    lastActiveWindow,
+    history
+  );
+}
+
+function buildGoalResult(
+  success: boolean,
+  status: DesktopControlGoalResult['Status'],
+  stepsExecuted: number,
+  modelName: string | null,
+  summary: string,
+  lastActiveWindow: Record<string, unknown> | undefined,
+  steps: readonly string[]
+): DesktopControlGoalResult {
   return {
-    Success: false,
-    Status: 'max_steps',
-    StepsExecuted: maxSteps,
-    ModelName: lastModelName,
-    Summary: `Reached step limit (${maxSteps}) before confirming completion.`,
+    Success: success,
+    Status: status,
+    StepsExecuted: stepsExecuted,
+    ModelName: modelName,
+    Summary: summary,
     ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
-    Steps: history,
+    Steps: steps,
   };
+}
+
+async function checkLeaseAndAbort(
+  options: RunDesktopControlGoalOptions,
+  stepsExecuted: number,
+  lastModelName: string | null,
+  lastActiveWindow: Record<string, unknown> | undefined,
+  history: readonly string[]
+): Promise<DesktopControlGoalResult | null> {
+  if (options.Signal?.aborted) {
+    return buildGoalResult(false, 'stopped', stepsExecuted, lastModelName, 'Desktop control goal cancelled.', lastActiveWindow, history);
+  }
+  const state = await options.Bridge.GetState();
+  const activeLease = state['ActiveLease'] as Record<string, unknown> | null | undefined;
+  const leaseStatus = typeof activeLease?.['Status'] === 'string' ? activeLease['Status'] : null;
+  if (leaseStatus !== 'active') {
+    const reason =
+      leaseStatus === 'paused'
+        ? 'Desktop control was paused (for example, by mouse movement). Ask the user to resume before continuing.'
+        : 'Desktop control lease is no longer active. Request consent before continuing.';
+    return buildGoalResult(false, 'stopped', stepsExecuted, lastModelName, reason, lastActiveWindow, history);
+  }
+  return null;
+}
+
+function clampWaitDurationMs(rawMs: number | undefined): number {
+  if (typeof rawMs !== 'number' || !Number.isFinite(rawMs)) {
+    return STEP_SETTLE_DELAY_MS;
+  }
+  return Math.max(0, Math.min(MAX_WAIT_ACTION_MS, Math.round(rawMs)));
 }
 
 
@@ -610,28 +699,35 @@ async function executeVisionPlannerPrompt(
   }
 }
 
-async function requestNextAction(params: {
+async function requestNextActions(params: {
   provider: DesktopGoalPromptProvider;
   promptId: string;
   overrideModelId?: string;
   effortLevel: string;
   goal: string;
-  step: number;
-  maxSteps: number;
+  visualGuidance?: string;
+  round: number;
+  stepsExecuted: number;
+  maxSteps: number | null;
   logicalWidth: number;
   logicalHeight: number;
   activeWindow?: Record<string, unknown>;
   history: string[];
   imageBase64: string;
   mimeType: string;
-}): Promise<{ Action: DesktopPlannerAction | null; ModelName: string | null; Error?: string }> {
+}): Promise<{ Actions: DesktopPlannerAction[] | null; ModelName: string | null; Error?: string }> {
+  const stepLine =
+    params.maxSteps !== null
+      ? `Turn: ${params.round} (steps executed: ${params.stepsExecuted} of ${params.maxSteps})`
+      : `Turn: ${params.round} (steps executed: ${params.stepsExecuted})`;
   const promptText = [
     `Goal: ${params.goal}`,
-    `Step: ${params.step} of ${params.maxSteps}`,
+    ...(params.visualGuidance ? [`Visual guidance from live observer (high priority): ${params.visualGuidance}`] : []),
+    stepLine,
     'Coordinate space: return NORMALIZED 0..1000 x/y coordinates for the attached screenshot (0,0 top-left, 500,500 center, 1000,1000 bottom-right). Do NOT return raw monitor pixels.',
     `Active window: ${params.activeWindow ? JSON.stringify(params.activeWindow) : 'unknown'}`,
     params.history.length > 0 ? `Recent steps:\n${params.history.join('\n')}` : 'Recent steps: none yet',
-    'Inspect the attached screenshot and return the single next JSON action.',
+    'Inspect the attached screenshot and return either a single JSON action or a short deterministic "actions" micro-batch.',
   ].join('\n\n');
 
   const messages = [
@@ -655,54 +751,78 @@ async function requestNextAction(params: {
   const payload = response?.RunAIPrompt;
   const modelName = extractModelNameFromPayload(payload);
   if (!payload?.success) {
-    return { Action: null, ModelName: modelName, Error: payload?.error ?? 'RunAIPrompt failed.' };
+    return { Actions: null, ModelName: modelName, Error: payload?.error ?? 'RunAIPrompt failed.' };
   }
   const raw = payload.parsedResult ?? payload.output ?? payload.rawResult ?? '';
-  const parsed = parsePlannerAction(raw);
+  const parsed = parsePlannerActions(raw);
   if (!parsed) {
-    return { Action: null, ModelName: modelName, Error: 'Unparseable planner output.' };
+    return { Actions: null, ModelName: modelName, Error: 'Unparseable planner output.' };
   }
-  return { Action: parsed, ModelName: modelName };
+  return { Actions: parsed, ModelName: modelName };
 }
 
-function parsePlannerAction(raw: string): DesktopPlannerAction | null {
+function parsePlannerActions(raw: string): DesktopPlannerAction[] | null {
   try {
     const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
     const obj = JSON.parse(cleaned) as Record<string, unknown>;
-    const action = obj['action'];
-    const summary = typeof obj['summary'] === 'string' && obj['summary'].trim() ? obj['summary'].trim() : 'Action selected.';
-    if (
-      action !== 'click' &&
-      action !== 'double_click' &&
-      action !== 'move_mouse' &&
-      action !== 'drag' &&
-      action !== 'type_text' &&
-      action !== 'key_press' &&
-      action !== 'scroll' &&
-      action !== 'wait' &&
-      action !== 'done' &&
-      action !== 'needs_user'
-    ) {
-      return null;
+    const outerSummary = typeof obj['summary'] === 'string' && obj['summary'].trim() ? obj['summary'].trim() : 'Action selected.';
+    if (Array.isArray(obj['actions'])) {
+      if (obj['actions'].length === 0) {
+        return null;
+      }
+      const actions: DesktopPlannerAction[] = [];
+      for (const entry of obj['actions']) {
+        if (!entry || typeof entry !== 'object') {
+          return null;
+        }
+        const parsed = parseSinglePlannerAction(entry as Record<string, unknown>, outerSummary);
+        if (!parsed) {
+          return null;
+        }
+        actions.push(parsed);
+      }
+      return actions;
     }
-    return {
-      action,
-      ...(typeof obj['x'] === 'number' && Number.isFinite(obj['x']) ? { x: obj['x'] } : {}),
-      ...(typeof obj['y'] === 'number' && Number.isFinite(obj['y']) ? { y: obj['y'] } : {}),
-      ...(typeof obj['endX'] === 'number' && Number.isFinite(obj['endX']) ? { endX: obj['endX'] } : {}),
-      ...(typeof obj['endY'] === 'number' && Number.isFinite(obj['endY']) ? { endY: obj['endY'] } : {}),
-      ...(obj['button'] === 'left' || obj['button'] === 'right' || obj['button'] === 'middle' ? { button: obj['button'] } : {}),
-      ...(typeof obj['text'] === 'string' ? { text: obj['text'] } : {}),
-      ...(typeof obj['key'] === 'string' ? { key: obj['key'] } : {}),
-      ...(Array.isArray(obj['modifiers'])
-        ? { modifiers: obj['modifiers'].filter((m): m is string => typeof m === 'string' && m.trim().length > 0) }
-        : {}),
-      ...(typeof obj['deltaY'] === 'number' && Number.isFinite(obj['deltaY']) ? { deltaY: obj['deltaY'] } : {}),
-      summary,
-    };
+    const single = parseSinglePlannerAction(obj, outerSummary);
+    return single ? [single] : null;
   } catch {
     return null;
   }
+}
+
+function parseSinglePlannerAction(obj: Record<string, unknown>, fallbackSummary: string): DesktopPlannerAction | null {
+  const action = obj['action'];
+  const summary = typeof obj['summary'] === 'string' && obj['summary'].trim() ? obj['summary'].trim() : fallbackSummary;
+  if (
+    action !== 'click' &&
+    action !== 'double_click' &&
+    action !== 'move_mouse' &&
+    action !== 'drag' &&
+    action !== 'type_text' &&
+    action !== 'key_press' &&
+    action !== 'scroll' &&
+    action !== 'wait' &&
+    action !== 'done' &&
+    action !== 'needs_user'
+  ) {
+    return null;
+  }
+  return {
+    action,
+    ...(typeof obj['x'] === 'number' && Number.isFinite(obj['x']) ? { x: obj['x'] } : {}),
+    ...(typeof obj['y'] === 'number' && Number.isFinite(obj['y']) ? { y: obj['y'] } : {}),
+    ...(typeof obj['endX'] === 'number' && Number.isFinite(obj['endX']) ? { endX: obj['endX'] } : {}),
+    ...(typeof obj['endY'] === 'number' && Number.isFinite(obj['endY']) ? { endY: obj['endY'] } : {}),
+    ...(obj['button'] === 'left' || obj['button'] === 'right' || obj['button'] === 'middle' ? { button: obj['button'] } : {}),
+    ...(typeof obj['text'] === 'string' ? { text: obj['text'] } : {}),
+    ...(typeof obj['key'] === 'string' ? { key: obj['key'] } : {}),
+    ...(Array.isArray(obj['modifiers'])
+      ? { modifiers: obj['modifiers'].filter((m): m is string => typeof m === 'string' && m.trim().length > 0) }
+      : {}),
+    ...(typeof obj['deltaY'] === 'number' && Number.isFinite(obj['deltaY']) ? { deltaY: obj['deltaY'] } : {}),
+    ...(typeof obj['ms'] === 'number' && Number.isFinite(obj['ms']) ? { ms: obj['ms'] } : {}),
+    summary,
+  };
 }
 
 async function preparePlannerScreenshot(pngOrJpegBase64: string): Promise<{ Base64: string; MimeType: string; Width: number; Height: number }> {
