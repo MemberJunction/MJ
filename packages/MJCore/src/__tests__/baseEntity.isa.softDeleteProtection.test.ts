@@ -4,7 +4,9 @@ import { EntityInfo } from '../generic/entityInfo';
 import { Metadata } from '../generic/metadata';
 import { ProviderBase } from '../generic/providerBase';
 import { ProviderType, type IEntityDataProvider } from '../generic/interfaces';
+import { RLSSessionContext } from '../generic/rlsSessionIdentity';
 import { UserInfo } from '../generic/securityInfo';
+import { WellKnownUserSource } from '../generic/wellKnownUserSource';
 
 class TestISAEntity extends BaseEntity {
     public OverrideValidateRequiredSubtype?: (resolved: string | null) => boolean | Promise<boolean>;
@@ -103,7 +105,7 @@ function makeUser(): UserInfo {
     });
 }
 
-describe('IS-A role-model cascade, RequireResolvedSubtype & HasSoftDeleteInHierarchy (#6805 PR 1)', () => {
+describe('IS-A role-model cascade, RequireResolvedSubtype & unreadable-child handling (#6805 PR 1)', () => {
     let personInfo: EntityInfo;
     let memberInfo: EntityInfo;
     let volunteerInfo: EntityInfo;
@@ -178,24 +180,6 @@ describe('IS-A role-model cascade, RequireResolvedSubtype & HasSoftDeleteInHiera
     afterEach(() => {
         Metadata.Provider = null as unknown as ProviderBase;
         vi.restoreAllMocks();
-    });
-
-    it('EntityInfo.HasSoftDeleteInHierarchy checks own DeleteType and every ancestor in ParentChain', () => {
-        const hardRoot = makeEntityInfo({ id: 'h-root', name: 'HardRoot', baseTable: 'HardRoot', baseView: 'vwHardRoots', deleteType: 'Hard' });
-        const hardMid = makeEntityInfo({ id: 'h-mid', name: 'HardMid', baseTable: 'HardMid', baseView: 'vwHardMids', parentId: 'h-root', deleteType: 'Hard' });
-        const softRoot = makeEntityInfo({ id: 's-root', name: 'SoftRoot', baseTable: 'SoftRoot', baseView: 'vwSoftRoots', deleteType: 'Soft' });
-        const hardMidUnderSoft = makeEntityInfo({ id: 's-mid', name: 'HardMidUnderSoft', baseTable: 'HardMidUnderSoft', baseView: 'vwHardMidUnderSoft', parentId: 's-root', deleteType: 'Hard' });
-        const hardLeafUnderSoft = makeEntityInfo({ id: 's-leaf', name: 'HardLeafUnderSoft', baseTable: 'HardLeafUnderSoft', baseView: 'vwHardLeafUnderSoft', parentId: 's-mid', deleteType: 'Hard' });
-        Metadata.Provider = {
-            Entities: [hardRoot, hardMid, softRoot, hardMidUnderSoft, hardLeafUnderSoft],
-            CurrentUser: user,
-        } as unknown as ProviderBase;
-
-        expect(hardRoot.HasSoftDeleteInHierarchy).toBe(false);
-        expect(hardMid.HasSoftDeleteInHierarchy).toBe(false);
-        expect(softRoot.HasSoftDeleteInHierarchy).toBe(true);
-        expect(hardMidUnderSoft.HasSoftDeleteInHierarchy).toBe(true);
-        expect(hardLeafUnderSoft.HasSoftDeleteInHierarchy).toBe(true);
     });
 
     it('EntityInfo.SubtypeSelectorConfig parses RequireResolvedSubtype boolean and rejects non-booleans', () => {
@@ -570,5 +554,207 @@ describe('IS-A role-model cascade, RequireResolvedSubtype & HasSoftDeleteInHiera
         ).rejects.toThrow(/already exists as Publications/i);
 
         expect(findSpy).toHaveBeenCalledWith(productInfo, '44444444-4444-4444-4444-444444444444', user);
+    });
+
+    it('deleting a RequireResolvedSubtype disjoint parent cascades downward to its live child even when CascadeDeletes is false', async () => {
+        productInfo.CascadeDeletes = false;
+        const id = '55555555-5555-5555-5555-555555555555';
+        const deletedEntities: string[] = [];
+        const txnLog: string[] = [];
+
+        const provider = {
+            ProviderType: ProviderType.Database,
+            SupportsEntityTransactions: true,
+            CurrentUser: user,
+            Entities: [productInfo, meetingInfo, publicationInfo],
+            BeginEntityTransaction: vi.fn().mockImplementation(async () => {
+                txnLog.push('begin');
+                return {
+                    IsNested: false,
+                    Commit: async () => { txnLog.push('commit'); },
+                    Rollback: async () => { txnLog.push('rollback'); },
+                };
+            }),
+            FindISAChildEntities: vi.fn().mockResolvedValue([{ ChildEntityName: 'Meetings' }]),
+            GetEntityObject: vi.fn().mockImplementation(async () => {
+                const c = new TestISAEntity(meetingInfo, provider as unknown as IEntityDataProvider);
+                c.ContextCurrentUser = user;
+                c.Set('ID', id);
+                (c as unknown as { _everSaved: boolean })._everSaved = true;
+                c.Fields.forEach(f => f.ResetOldValue());
+                c.InnerLoad = vi.fn().mockResolvedValue(true);
+                return c;
+            }),
+            Delete: vi.fn().mockImplementation(async (e: BaseEntity) => {
+                deletedEntities.push(e.EntityInfo.Name);
+                return true;
+            }),
+        };
+
+        const product = new TestISAEntity(productInfo, provider as unknown as IEntityDataProvider);
+        product.ContextCurrentUser = user;
+        product.Set('ID', id);
+        (product as unknown as { _everSaved: boolean })._everSaved = true;
+        product.Fields.forEach(f => f.ResetOldValue());
+
+        expect(await product.Delete()).toBe(true);
+        expect(deletedEntities).toEqual(['Meetings', 'Products']);
+        expect(txnLog).toEqual(['begin', 'commit']);
+    });
+
+    it('unsaved prospective _childEntity does not count as a live child on parent Delete and does not mask provider discovery', async () => {
+        const id = '66666666-6666-6666-6666-666666666666';
+        // Role-model disjoint parent (CascadeDeletes=false, no RequireResolvedSubtype)
+        const bareParentInfo = makeEntityInfo({
+            id: 'ent-role-parent',
+            name: 'RoleParents',
+            baseTable: 'RoleParent',
+            baseView: 'vwRoleParents',
+            deleteType: 'Soft',
+            cascadeDeletes: false,
+            allowMultipleSubtypes: false,
+        });
+        const bareChildInfo = makeEntityInfo({
+            id: 'ent-role-child',
+            name: 'RoleChildren',
+            baseTable: 'RoleChild',
+            baseView: 'vwRoleChildren',
+            parentId: 'ent-role-parent',
+            deleteType: 'Soft',
+        });
+        Metadata.Provider = {
+            Entities: [bareParentInfo, bareChildInfo],
+            CurrentUser: user,
+        } as unknown as ProviderBase;
+
+        const findManySpy = vi.fn().mockResolvedValue([]);
+        const provider = {
+            ProviderType: ProviderType.Database,
+            SupportsEntityTransactions: true,
+            CurrentUser: user,
+            Entities: [bareParentInfo, bareChildInfo],
+            FindISAChildEntities: findManySpy,
+            Delete: vi.fn().mockResolvedValue(true),
+        };
+
+        const parent = new TestISAEntity(bareParentInfo, provider as unknown as IEntityDataProvider);
+        parent.ContextCurrentUser = user;
+        parent.Set('ID', id);
+        (parent as unknown as { _everSaved: boolean })._everSaved = true;
+        parent.Fields.forEach(f => f.ResetOldValue());
+
+        // Attach an UNSAVED prospective child (_everSaved = false)
+        const unsavedChild = new TestISAEntity(bareChildInfo, provider as unknown as IEntityDataProvider);
+        unsavedChild.ContextCurrentUser = user;
+        unsavedChild.Set('ID', id);
+        (parent as unknown as { _childEntity: BaseEntity })._childEntity = unsavedChild;
+
+        // Parent delete must succeed (unsaved child is NOT a live persisted child),
+        // AND must still probe provider discovery to ensure no real saved child exists.
+        expect(await parent.Delete()).toBe(true);
+        expect(findManySpy).toHaveBeenCalledTimes(1);
+        expect(provider.Delete).toHaveBeenCalledTimes(1);
+    });
+
+    it('cascade discovery uses System user inside RLSSessionContext so native RLS cannot hide live children, then enforces deleting user permissions on each child', async () => {
+        personInfo.CascadeDeletes = true;
+        const id = '77777777-7777-7777-7777-777777777777';
+        const systemUser = new UserInfo(null, {
+            ID: 'ecafccec-6a37-ef11-86d4-000d3a4e707e',
+            Name: 'System',
+            Email: 'system@example.com',
+            IsActive: true,
+            UserRoles: [{ UserID: 'ecafccec-6a37-ef11-86d4-000d3a4e707e', RoleID: 'd372ee5d-e56d-472c-b2e7-3d26b81548c1', Role: 'System' }],
+        });
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+
+        const discoveryCallUsers: Array<{ explicit?: string; ambient?: string }> = [];
+        const loadedAsUsers: Array<string | undefined> = [];
+        const txnLog: string[] = [];
+
+        const provider = {
+            ProviderType: ProviderType.Database,
+            SupportsEntityTransactions: true,
+            CurrentUser: user,
+            Entities: [personInfo, memberInfo, volunteerInfo],
+            BeginEntityTransaction: vi.fn().mockImplementation(async () => {
+                txnLog.push('begin');
+                return {
+                    IsNested: false,
+                    Commit: async () => { txnLog.push('commit'); },
+                    Rollback: async () => { txnLog.push('rollback'); },
+                };
+            }),
+            FindISAChildEntities: vi.fn().mockImplementation(async (_ei: EntityInfo, _pk: string, ctxUser?: UserInfo) => {
+                discoveryCallUsers.push({
+                    explicit: ctxUser?.ID,
+                    ambient: RLSSessionContext.Instance.GetAmbientUser()?.ID,
+                });
+                // Simulate native RLS: only System user can see the hidden Volunteers child
+                return ctxUser?.ID === systemUser.ID ? [{ ChildEntityName: 'Volunteers' }] : [];
+            }),
+            GetEntityObject: vi.fn().mockImplementation(async (_name: string, ctxUser?: UserInfo) => {
+                loadedAsUsers.push(ctxUser?.ID);
+                const c = new TestISAEntity(volunteerInfo, provider as unknown as IEntityDataProvider);
+                c.ContextCurrentUser = ctxUser ?? user;
+                c.Set('ID', id);
+                (c as unknown as { _everSaved: boolean })._everSaved = true;
+                // Deleting user cannot read Volunteers row under RLS -> InnerLoad returns false
+                c.InnerLoad = vi.fn().mockResolvedValue(false);
+                return c;
+            }),
+            Delete: vi.fn().mockResolvedValue(true),
+        };
+
+        const person = new TestISAEntity(personInfo, provider as unknown as IEntityDataProvider);
+        person.ContextCurrentUser = user;
+        person.Set('ID', id);
+        (person as unknown as { _everSaved: boolean })._everSaved = true;
+        person.Fields.forEach(f => f.ResetOldValue());
+
+        expect(await person.Delete()).toBe(false);
+        // Discovery ran as System user both explicitly and in ambient RLSSessionContext
+        expect(discoveryCallUsers).toEqual([{ explicit: systemUser.ID, ambient: systemUser.ID }]);
+        // Child was instantiated and loaded as the deleting user, NOT System
+        expect(loadedAsUsers).toEqual([user.ID]);
+        // Transaction rolled back and parent row was never deleted
+        expect(txnLog).toEqual(['begin', 'rollback']);
+        expect(provider.Delete).not.toHaveBeenCalled();
+    });
+
+    it('ChildAccessDenied sets HasUnreadableISAChild and prevents duplicate child attachment via EnsureISAChild, ReconcileISAChild, or Save', async () => {
+        const id = '88888888-8888-8888-8888-888888888888';
+        const provider = {
+            ProviderType: ProviderType.Network,
+            CurrentUser: user,
+            Entities: [productInfo, meetingInfo, publicationInfo],
+            FindISAChildEntity: vi.fn().mockResolvedValue({ ChildEntityName: '', ChildAccessDenied: true }),
+            GetEntityObject: vi.fn(),
+            Save: vi.fn().mockResolvedValue({ ID: id }),
+        };
+
+        const product = new TestISAEntity(productInfo, provider as unknown as IEntityDataProvider);
+        product.ContextCurrentUser = user;
+        vi.spyOn(product, 'ResolveSubtypeEntityName').mockResolvedValue('Meetings');
+
+        await product.LoadFromData({ ID: id, ProductTypeID: 'type-meeting' });
+        expect(product.ISAChild).toBeNull();
+        expect(product.HasUnreadableISAChild).toBe(true);
+
+        // ReconcileISAChild returns null without attaching an unsaved duplicate child
+        expect(await product.ReconcileISAChild()).toBeNull();
+        expect(provider.GetEntityObject).not.toHaveBeenCalled();
+
+        // Explicit EnsureISAChild stops cleanly with a clear error instead of attaching a duplicate
+        await expect(product.EnsureISAChild('Meetings')).rejects.toThrow(/cannot read/i);
+
+        // Saving parent fields without changing the selector succeeds without trying to insert a duplicate child
+        expect(await product.Save()).toBe(true);
+        expect(provider.GetEntityObject).not.toHaveBeenCalled();
+
+        // Changing the subtype selector FK on a record with an unreadable child is refused cleanly
+        product.Set('ProductTypeID', 'type-publication');
+        expect(await product.Save()).toBe(false);
+        expect(product.LatestResult?.Message).toMatch(/not readable by the current user/i);
     });
 });

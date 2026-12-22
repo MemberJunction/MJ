@@ -20,7 +20,7 @@ import { BaseEntity, BaseEntityEvent, IEntityDataProvider, IMetadataProvider, IR
          SearchEntityParams, EntitySearchResult, ScoredCandidate, RemoteOpInvokeOptions, RemoteOpResult, RemoteOpProgress,
          GetLocalTimeZone, TIME_ZONE_HEADER, ViewPropertyValues, ResolveMJAPIURL,
          GetEffectiveAlternateBaseViewName, TelemetryManager, GetDiagnosticContext, IsDiagnosticCaptureSuppressed,
-         CompositeFilter, ReadConstraintViolation, CoalescedCaller, SettleCoalescedBatch } from "@memberjunction/core";
+         CompositeFilter, ReadConstraintViolation, CoalescedCaller, SettleCoalescedBatch, type ISAChildDiscoveryResult } from "@memberjunction/core";
 import { MJGlobal, MJEventType, UUIDsEqual, NormalizeUUID, GetGlobalObjectStore, DeserializeValidationErrors } from "@memberjunction/global";
 import { MJQueryEntityExtended, MJUserViewEntityExtended, QueryEngine, ViewInfo } from '@memberjunction/core-entities'
 
@@ -6876,13 +6876,14 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         entityInfo: EntityInfo,
         recordPKValue: string,
         contextUser?: UserInfo
-    ): Promise<{ ChildEntityName: string } | null> {
+    ): Promise<ISAChildDiscoveryResult | null> {
         if (!entityInfo.IsParentType) return null;
 
         const gql = `query FindISAChildEntity($EntityName: String!, $RecordID: String!) {
             FindISAChildEntity(EntityName: $EntityName, RecordID: $RecordID) {
                 Success
                 ChildEntityName
+                ChildAccessDenied
                 ErrorMessage
             }
         }`;
@@ -6893,6 +6894,9 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 RecordID: recordPKValue
             });
 
+            if (result?.FindISAChildEntity?.ChildAccessDenied) {
+                return { ChildEntityName: '', ChildAccessDenied: true };
+            }
             if (result?.FindISAChildEntity?.Success && result.FindISAChildEntity.ChildEntityName) {
                 return { ChildEntityName: result.FindISAChildEntity.ChildEntityName };
             }

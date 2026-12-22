@@ -182,8 +182,34 @@ export class MjFoldedSubtypeSectionComponent extends BaseAngularComponent implem
     }
 
     /**
+     * True when `BaseEntity.Save()` will itself attach or replace the resolved subtype during
+     * save reconciliation (`AutoEnsureOnSave: true`, or an `OnSubtypeChange: 'Replace'` transition
+     * away from an existing saved child to a different resolved subtype).
+     */
+    private get willBaseEntityResolveSubtypeOnSave(): boolean {
+        const config = this._record?.EntityInfo?.SubtypeSelectorConfig;
+        if (!config || this.ResolvedSubtypeEntityName === null) {
+            return false;
+        }
+        if (config.AutoEnsureOnSave === true) {
+            return true;
+        }
+        const savedChild = this._record?.ISAChild?.IsSaved ? this._record.ISAChild : null;
+        if (
+            savedChild &&
+            config.OnSubtypeChange === 'Replace' &&
+            savedChild.EntityInfo.Name.trim().toLowerCase() !== this.ResolvedSubtypeEntityName.trim().toLowerCase()
+        ) {
+            return true;
+        }
+        return false;
+    }
+
+    /**
      * True when `RequireResolvedSubtype` is enabled, the selector resolved to a subtype entity,
-     * and neither a child record nor a registered custom UI driver is currently active.
+     * neither a child record nor a registered custom UI driver is currently active, no unreadable
+     * persisted child already exists, and `BaseEntity.Save()` will not attach or replace the
+     * subtype itself.
      */
     public get MissingRequiredSubtype(): boolean {
         return (
@@ -191,7 +217,9 @@ export class MjFoldedSubtypeSectionComponent extends BaseAngularComponent implem
             this.IsSubtypeRequired &&
             this.ResolvedSubtypeEntityName !== null &&
             this.ActiveChildRecord === null &&
-            this.ActiveUIDriverKey === null
+            this.ActiveUIDriverKey === null &&
+            this._record?.HasUnreadableISAChild !== true &&
+            !this.willBaseEntityResolveSubtypeOnSave
         );
     }
 
@@ -423,7 +451,11 @@ export class MjFoldedSubtypeSectionComponent extends BaseAngularComponent implem
             let refusalMessage: string | null = null;
 
             const savedChild = record.ISAChild?.IsSaved ? record.ISAChild : null;
-            if (savedChild && targetEntityName !== savedChild.EntityInfo.Name) {
+            const targetDiffersFromSaved =
+                savedChild !== null &&
+                (targetEntityName === null ||
+                    targetEntityName.trim().toLowerCase() !== savedChild.EntityInfo.Name.trim().toLowerCase());
+            if (savedChild && targetDiffersFromSaved) {
                 const policy = record.EntityInfo.SubtypeSelectorConfig?.OnSubtypeChange ?? 'Refuse';
                 if (policy === 'Refuse') {
                     activeChild = savedChild;

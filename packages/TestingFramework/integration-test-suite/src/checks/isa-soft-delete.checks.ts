@@ -31,8 +31,15 @@ import {
     DatabaseProviderBase,
     EntityDeleteOptions,
     EntityInfo,
+    EntitySaveOptions,
+    EntityTransactionScope,
+    EntityUserPermissionInfo,
+    ProviderConfigDataBase,
     ProviderType,
+    RecordChange,
     RLSSessionContext,
+    UserInfo,
+    type IEntityDataProvider,
     type IEntitySubtypeSelectorConfig,
 } from '@memberjunction/core';
 import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
@@ -55,13 +62,22 @@ import { PurgeSoftDeletedTestConversations } from './rls-test-assertions.helpers
 type Dialect = 'sqlserver' | 'postgresql';
 
 interface RawPgPool {
-    query<T = Record<string, unknown>>(sql: string): Promise<{ rows?: T[] }>;
+    query(sql: string): Promise<{ rows?: Record<string, unknown>[] }>;
 }
 
-interface RawQueryProvider {
-    PlatformKey?: string;
-    DatabaseConnection?: RawPgPool;
-    ExecuteSQL?<T = Record<string, unknown>>(query: string, parameters?: unknown[]): Promise<T[]>;
+function getPgPool(provider: GenericDatabaseProvider): RawPgPool | null {
+    if ('DatabaseConnection' in provider) {
+        const conn = provider.DatabaseConnection;
+        if (
+            conn != null &&
+            typeof conn === 'object' &&
+            'query' in conn &&
+            typeof conn.query === 'function'
+        ) {
+            return conn as RawPgPool;
+        }
+    }
+    return null;
 }
 
 interface ScratchRunner {
@@ -111,37 +127,34 @@ function getScratchRunner(ctx: IntegrationCheckContext): ScratchRunner | null {
             quoteObj: (schema: string, name: string) => `[${schema}].[${name}]`,
         };
     }
-    const provider = ctx.Provider as unknown as RawQueryProvider;
-    if (provider?.PlatformKey === 'postgresql') {
-        const pgPool = provider.DatabaseConnection;
-        if (pgPool && typeof pgPool.query === 'function') {
+    if (ctx.Provider instanceof GenericDatabaseProvider && ctx.Provider.PlatformKey === 'postgresql') {
+        const pgPool = getPgPool(ctx.Provider);
+        if (pgPool) {
             return {
                 dialect: 'postgresql',
                 async exec(sql: string): Promise<void> {
                     await pgPool.query(sql);
                 },
                 async query<T = Record<string, unknown>>(sql: string): Promise<T[]> {
-                    const res = await pgPool.query<T>(sql);
-                    return res.rows ?? [];
+                    const res = await pgPool.query(sql);
+                    return (res.rows ?? []) as T[];
                 },
                 quoteId: (id: string) => `"${id}"`,
                 quoteObj: (schema: string, name: string) => `"${schema}"."${name}"`,
             };
         }
-        if (typeof provider.ExecuteSQL === 'function') {
-            const execFn = provider.ExecuteSQL.bind(provider);
-            return {
-                dialect: 'postgresql',
-                async exec(sql: string): Promise<void> {
-                    await execFn(sql);
-                },
-                async query<T = Record<string, unknown>>(sql: string): Promise<T[]> {
-                    return await execFn<T>(sql);
-                },
-                quoteId: (id: string) => `"${id}"`,
-                quoteObj: (schema: string, name: string) => `"${schema}"."${name}"`,
-            };
-        }
+        const pgProvider = ctx.Provider;
+        return {
+            dialect: 'postgresql',
+            async exec(sql: string): Promise<void> {
+                await pgProvider.ExecuteSQL(sql);
+            },
+            async query<T = Record<string, unknown>>(sql: string): Promise<T[]> {
+                return await pgProvider.ExecuteSQL<T>(sql);
+            },
+            quoteId: (id: string) => `"${id}"`,
+            quoteObj: (schema: string, name: string) => `"${schema}"."${name}"`,
+        };
     }
     return null;
 }
@@ -178,6 +191,18 @@ interface HierarchyFixture {
     rowMixedPurge: string;
 }
 
+function makePermissionResult(entity: EntityInfo, user: UserInfo, canDelete: boolean): EntityUserPermissionInfo {
+    const res = new EntityUserPermissionInfo();
+    res.ID = `${entity.ID}-perm`;
+    res.Entity = entity;
+    res.User = user;
+    res.CanCreate = true;
+    res.CanRead = true;
+    res.CanUpdate = true;
+    res.CanDelete = canDelete;
+    return res;
+}
+
 function buildSyntheticEntity(opts: {
     id: string;
     name: string;
@@ -200,32 +225,7 @@ function buildSyntheticEntity(opts: {
     const childEntities = opts.childEntities ?? [];
     const baseViewGenerated = opts.baseViewGenerated ?? true;
 
-    const obj = Object.create(EntityInfo.prototype) as Record<string, unknown>;
-    Object.assign(obj, {
-        ID: opts.id,
-        Name: opts.name,
-        SchemaName: opts.schema,
-        BaseTable: opts.baseTable,
-        BaseTableCodeName: opts.baseTable,
-        CodeName: opts.baseTable,
-        BaseView: opts.baseView,
-        BaseViewGenerated: baseViewGenerated,
-        DeleteType: opts.deleteType,
-        AllowDeleteAPI: true,
-        AllowCreateAPI: true,
-        AllowUpdateAPI: true,
-        AllowRecordMerge: opts.deleteType === 'Soft',
-        CascadeDeletes: opts.cascadeDeletes ?? false,
-        AllowMultipleSubtypes: opts.allowMultipleSubtypes ?? false,
-        ParentID: opts.parentEntity?.ID ?? null,
-        spDelete: `spDelete${opts.baseTable}`,
-        spDeleteGenerated: true,
-        IncludeInAPI: true,
-        TrackRecordChanges: false,
-        _fieldByNameMap: null,
-    });
-
-    const fields = opts.fields.map((f, idx) => ({
+    const entityFields = opts.fields.map((f, idx) => ({
         ID: `${opts.id}-f-${idx}`,
         EntityID: opts.id,
         Name: f.name,
@@ -251,42 +251,62 @@ function buildSyntheticEntity(opts: {
         IsNameField: f.name === 'Name' || f.name === 'Title',
     }));
 
-    const primaryKeys = fields.filter(f => f.IsPrimaryKey);
+    const entity = new EntityInfo({
+        ID: opts.id,
+        Name: opts.name,
+        SchemaName: opts.schema,
+        BaseTable: opts.baseTable,
+        BaseTableCodeName: opts.baseTable,
+        CodeName: opts.baseTable,
+        BaseView: opts.baseView,
+        BaseViewGenerated: baseViewGenerated,
+        DeleteType: opts.deleteType,
+        AllowDeleteAPI: true,
+        AllowCreateAPI: true,
+        AllowUpdateAPI: true,
+        AllowRecordMerge: opts.deleteType === 'Soft',
+        CascadeDeletes: opts.cascadeDeletes ?? false,
+        AllowMultipleSubtypes: opts.allowMultipleSubtypes ?? false,
+        ParentID: opts.parentEntity?.ID ?? null,
+        spDelete: `spDelete${opts.baseTable}`,
+        spDeleteGenerated: true,
+        IncludeInAPI: true,
+        TrackRecordChanges: false,
+        EntityFields: entityFields,
+        EntityPermissions: [],
+    });
+
     const canDelete = opts.canDelete ?? true;
-    Object.defineProperty(obj, 'Permissions', { get: () => [], configurable: true });
-    Object.defineProperty(obj, 'Fields', { get: () => fields, configurable: true });
-    Object.defineProperty(obj, 'PrimaryKeys', { get: () => primaryKeys, configurable: true });
-    Object.defineProperty(obj, 'FirstPrimaryKey', { get: () => primaryKeys[0], configurable: true });
-    obj['GetUserPermisions'] = () => ({ CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: canDelete });
-    Object.defineProperty(obj, 'IsChildType', { get: () => isChild, configurable: true });
-    Object.defineProperty(obj, 'IsParentType', { get: () => childEntities.length > 0, configurable: true });
-    Object.defineProperty(obj, 'ParentEntityInfo', { get: () => opts.parentEntity ?? null, configurable: true });
-    Object.defineProperty(obj, 'ParentChain', { get: () => parentChain, configurable: true });
-    Object.defineProperty(obj, 'ChildEntities', { get: () => childEntities, configurable: true });
-    Object.defineProperty(obj, 'AllParentEntities', { get: () => parentChain, configurable: true });
-    Object.defineProperty(obj, 'GeneratedViewName', { get: () => opts.baseView, configurable: true });
-    Object.defineProperty(obj, 'SubtypeSelectorConfig', {
+    entity.GetUserPermisions = (user: UserInfo) => makePermissionResult(entity, user, canDelete);
+    Object.defineProperty(entity, 'IsChildType', { get: () => isChild, configurable: true });
+    Object.defineProperty(entity, 'IsParentType', { get: () => childEntities.length > 0, configurable: true });
+    Object.defineProperty(entity, 'ParentEntityInfo', { get: () => opts.parentEntity ?? null, configurable: true });
+    Object.defineProperty(entity, 'ParentChain', { get: () => parentChain, configurable: true });
+    Object.defineProperty(entity, 'ChildEntities', { get: () => childEntities, configurable: true });
+    Object.defineProperty(entity, 'AllParentEntities', { get: () => parentChain, configurable: true });
+    Object.defineProperty(entity, 'GeneratedViewName', { get: () => opts.baseView, configurable: true });
+    Object.defineProperty(entity, 'SubtypeSelectorConfig', {
         get: () => opts.subtypeSelectorConfig ?? null,
         configurable: true,
     });
-    Object.defineProperty(obj, 'ParentEntityFieldNames', {
+    Object.defineProperty(entity, 'ParentEntityFieldNames', {
         get: () => new Set<string>(parentChain.flatMap(p => p.Fields.map(f => f.Name))),
         configurable: true,
     });
-    Object.defineProperty(obj, 'FieldLevelSecurityApplies', {
+    Object.defineProperty(entity, 'FieldLevelSecurityApplies', {
         get: () => false,
         configurable: true,
     });
-    Object.defineProperty(obj, 'GetDeniedReadFields', {
+    Object.defineProperty(entity, 'GetDeniedReadFields', {
         value: () => new Set<string>(),
         configurable: true,
     });
-    Object.defineProperty(obj, 'GetDeniedUpdateFields', {
+    Object.defineProperty(entity, 'GetDeniedUpdateFields', {
         value: () => new Set<string>(),
         configurable: true,
     });
 
-    return obj as unknown as EntityInfo;
+    return entity;
 }
 
 /**
@@ -571,9 +591,13 @@ async function withLiveISASoftDeleteFixture<T>(
             await runner.exec(viewSQL);
         }
 
-        // Generate and deploy real spDeleteHardRoot (includes bottom-up purge of soft-deleted SoftDesc)
-        const spDeleteHardRootSQL = dbCodeGenProvider.generateCRUDDelete(hardRootEntity, '');
-        await runner.exec(spDeleteHardRootSQL);
+        // Generate and deploy real CodeGen spDelete routines for the scratch soft-delete hierarchy
+        // (so ISD3 runs through real SQL Server / PostgreSQL spDelete + real DB transactions)
+        // plus spDeleteHardRoot (includes bottom-up purge of soft-deleted SoftDesc).
+        for (const entity of [rootEntity, midEntity, leafEntity, altMidEntity, hardRootEntity]) {
+            const spDeleteSQL = dbCodeGenProvider.generateCRUDDelete(entity, '');
+            await runner.exec(spDeleteSQL);
+        }
 
         const deletedTs = '2026-06-01T00:00:00Z';
         await runner.exec(`INSERT INTO ${qo('Category')} (${q('ID')}, ${q('Name')}) VALUES ('${catId}', 'Enterprise');`);
@@ -638,7 +662,9 @@ async function withLiveISASoftDeleteFixture<T>(
         if (runner.dialect === 'postgresql') {
             await runner.exec(`DROP SCHEMA IF EXISTS ${q(schema)} CASCADE`).catch(() => undefined);
         } else {
-            await runner.exec(`IF OBJECT_ID('${qo('spDeleteHardRoot')}', 'P') IS NOT NULL DROP PROCEDURE ${qo('spDeleteHardRoot')}`).catch(() => undefined);
+            for (const sp of ['spDeleteHardRoot', 'spDeleteLeafItem', 'spDeleteAltMidItem', 'spDeleteMidItem', 'spDeleteRootItem']) {
+                await runner.exec(`IF OBJECT_ID('${qo(sp)}', 'P') IS NOT NULL DROP PROCEDURE ${qo(sp)}`).catch(() => undefined);
+            }
             for (const v of ['vwSoftDescs', 'vwHardRoots', 'vwCustomChildren', 'vwCustomRoots', 'vwLeafItems', 'vwAltMidItems', 'vwMidItems', 'vwRootItems', 'vwCategories']) {
                 await runner.exec(`IF OBJECT_ID('${qo(v)}', 'V') IS NOT NULL DROP VIEW ${qo(v)}`).catch(() => undefined);
             }
@@ -785,21 +811,50 @@ async function checkCodeGenParentViewJoinsAndPurgeLive(ctx: IntegrationCheckCont
 /**
  * ISD2: Core MJ Conversations IS-A family (`MJ: Conversations`, `MJ: Comments`,
  * `MJ: Field Suggestions`, `MJ: Agent Channels`) is uniformly `DeleteType = 'Soft'` with
- * `AllowRecordMerge = true`, joins ancestor base tables with `__mj_DeletedAt IS NULL` filters,
- * sets `RequireResolvedSubtype = true` on Conversations & Comments, and executes real core
- * `MJ: Comments` direct-delete upward cascade + new-comment re-create + plain Chat save.
+ * `AllowRecordMerge = true`, joins ancestor base tables with explicit alias-qualified
+ * `__mj_DeletedAt IS NULL` predicates in the WHERE clause, sets `RequireResolvedSubtype = true`
+ * on Conversations & Comments, and executes real core `MJ: Conversations` parent delete
+ * (matching `ConversationEngine.DeleteConversation`), `MJ: Comments` direct-delete upward cascade,
+ * new-comment re-create, plain Chat save, and live behavioral parent-soft-delete view hiding.
  */
 async function checkCoreConversationsFamilySoftDelete(ctx: IntegrationCheckContext): Promise<void> {
     const runner = getScratchRunner(ctx);
     if (!runner) {
         SkipCheck('no SQL execution path: requires SQL Server Pool or PostgreSQL provider with ExecuteSQL');
     }
+    if (!(ctx.Provider instanceof GenericDatabaseProvider)) {
+        SkipCheck('ISD2 requires a GenericDatabaseProvider instance for RLS session stamping');
+    }
+    const rlsProvider = ctx.Provider;
 
     const family = [
-        { name: 'MJ: Conversations', expectedAncestorTables: [] as string[], forbiddenParentViews: [] as string[], minDeletedAtRefs: 1 },
-        { name: 'MJ: Comments', expectedAncestorTables: ['Conversation'], forbiddenParentViews: ['vwConversations'], minDeletedAtRefs: 2 },
-        { name: 'MJ: Field Suggestions', expectedAncestorTables: ['Comment', 'Conversation'], forbiddenParentViews: ['vwComments', 'vwConversations'], minDeletedAtRefs: 3 },
-        { name: 'MJ: Agent Channels', expectedAncestorTables: ['Conversation'], forbiddenParentViews: ['vwConversations'], minDeletedAtRefs: 2 },
+        {
+            name: 'MJ: Conversations',
+            selfAlias: 'c',
+            expectedAncestors: [] as Array<{ table: string; alias: string }>,
+            forbiddenParentViews: [] as string[],
+        },
+        {
+            name: 'MJ: Comments',
+            selfAlias: 'c',
+            expectedAncestors: [{ table: 'Conversation', alias: '__mj_isa_p1' }],
+            forbiddenParentViews: ['vwConversations'],
+        },
+        {
+            name: 'MJ: Field Suggestions',
+            selfAlias: 'f',
+            expectedAncestors: [
+                { table: 'Comment', alias: '__mj_isa_p1' },
+                { table: 'Conversation', alias: '__mj_isa_p2' },
+            ],
+            forbiddenParentViews: ['vwComments', 'vwConversations'],
+        },
+        {
+            name: 'MJ: Agent Channels',
+            selfAlias: 'a',
+            expectedAncestors: [{ table: 'Conversation', alias: '__mj_isa_p1' }],
+            forbiddenParentViews: ['vwConversations'],
+        },
     ];
 
     for (const member of family) {
@@ -834,24 +889,47 @@ async function checkCoreConversationsFamilySoftDelete(ctx: IntegrationCheckConte
                     `SELECT pg_get_viewdef('"${entity!.SchemaName}"."${entity!.BaseView}"'::regclass) AS def`,
                 );
         const defText = String(viewDefRows[0]?.['def'] ?? '');
-        const defLower = defText.toLowerCase();
-        for (const ancestorTable of member.expectedAncestorTables) {
+
+        // Assert exact JOIN <schema>.<AncestorTable> [AS] <alias> (not bare substring match that
+        // could be satisfied by column names like ConversationID / CommentTypeID).
+        for (const ancestor of member.expectedAncestors) {
+            const joinRegex = new RegExp(
+                `\\bjoin\\s+(?:["\\[]?[^\\s"\\].]+["\\]]?\\.)?["\\[]?${ancestor.table}["\\]]?\\s+(?:as\\s+)?["\\[]?${ancestor.alias}["\\]]?\\b`,
+                'i',
+            );
             Assert(
-                defLower.includes(ancestorTable.toLowerCase()),
-                `View ${entity!.BaseView} must join ancestor base table ${ancestorTable}`,
+                joinRegex.test(defText),
+                `View ${entity!.BaseView} must JOIN ancestor base table ${ancestor.table} aliased as ${ancestor.alias}`,
             );
         }
         for (const forbiddenView of member.forbiddenParentViews) {
+            const forbiddenJoinRegex = new RegExp(
+                `\\b(?:from|join)\\s+(?:["\\[]?[^\\s"\\].]+["\\]]?\\.)?["\\[]?${forbiddenView}["\\]]?\\b`,
+                'i',
+            );
             Assert(
-                !defLower.includes(forbiddenView.toLowerCase()),
+                !forbiddenJoinRegex.test(defText),
                 `View ${entity!.BaseView} must join ancestor base table(s), not parent view ${forbiddenView}`,
             );
         }
-        const deletedAtCount = (defLower.match(/__mj_deletedat/g) ?? []).length;
-        Assert(
-            deletedAtCount >= member.minDeletedAtRefs,
-            `View ${entity!.BaseView} must filter __mj_DeletedAt on self and every Soft ancestor (expected >= ${member.minDeletedAtRefs}, found ${deletedAtCount})`,
-        );
+
+        // Assert explicit alias-qualified `<alias>.__mj_DeletedAt IS NULL` predicates inside the
+        // WHERE clause (so PostgreSQL pg_get_viewdef SELECT-list expansion cannot mask missing
+        // ancestor soft-delete predicates).
+        const whereIdx = defText.toLowerCase().lastIndexOf('where');
+        Assert(whereIdx >= 0, `View ${entity!.BaseView} must contain a WHERE clause filtering __mj_DeletedAt`);
+        const whereClause = defText.slice(whereIdx);
+        const requiredAliases = [member.selfAlias, ...member.expectedAncestors.map(a => a.alias)];
+        for (const alias of requiredAliases) {
+            const predicateRegex = new RegExp(
+                `\\b["\\[]?${alias}["\\]]?\\.["\\[]?__mj_deletedat["\\]]?\\s+is\\s+null\\b`,
+                'i',
+            );
+            Assert(
+                predicateRegex.test(whereClause),
+                `View ${entity!.BaseView} WHERE clause must filter ${alias}.__mj_DeletedAt IS NULL`,
+            );
+        }
 
         // Smoke-execute SELECT on the live view
         await runner!.query(`SELECT * FROM ${runner!.quoteObj(entity!.SchemaName, entity!.BaseView)} WHERE 1 = 0`);
@@ -872,10 +950,15 @@ async function checkCoreConversationsFamilySoftDelete(ctx: IntegrationCheckConte
         'MJ: Comments must set SubtypeSelector.RequireResolvedSubtype=true',
     );
 
-    // Real core-entity end-to-end check:
+    // Real core-entity end-to-end checks:
     // 1. Plain Chat conversation (null-resolving subtype) saves & deletes cleanly under RequireResolvedSubtype=true.
-    // 2. Anchored Comment creates Conversation + Comment; deleting Conversation directly is refused (CascadeDeletes=false);
-    //    deleting Comment directly cascades upward to soft-delete Conversation; creating a new Comment on the same record succeeds.
+    // 2. Deleting a Comment-type conversation via parent MJ: Conversations.Delete() (matching
+    //    ConversationEngine.DeleteConversation) succeeds even with CascadeDeletes=false because
+    //    RequireResolvedSubtype=true treats parent + child as one record, soft-deleting BOTH rows.
+    // 3. Deleting MJ: Comments directly cascades upward to soft-delete Conversation; creating a new
+    //    Comment on the same record succeeds cleanly.
+    // 4. Behavioral ancestor-filter proof: soft-deleting ONLY the parent Conversation row via
+    //    spDeleteConversation (leaving Comment.__mj_DeletedAt NULL) immediately hides the row from vwComments.
     const entitiesMeta = ctx.Provider.Entities.find(e => e.Name === 'MJ: Entities')!;
     const targetRecordId = entitiesMeta.ID;
     const origCommentsDesc = Object.getOwnPropertyDescriptor(entitiesMeta, 'CommentsConfig');
@@ -888,13 +971,12 @@ async function checkCoreConversationsFamilySoftDelete(ctx: IntegrationCheckConte
     const schema = convEntity.SchemaName;
     const qo = (name: string) => runner!.quoteObj(schema, name);
     const q = runner!.quoteId;
-    const rlsProvider = ctx.Provider as unknown as GenericDatabaseProvider;
-    const queryStamped = async <T = Record<string, unknown>>(sql: string, description: string): Promise<T[]> => {
+    const queryStamped = async <T = Record<string, unknown>>(sql: string, description: string, isMutation = false): Promise<T[]> => {
         const prevStamp = rlsProvider.EnableRLSSessionStamping;
         rlsProvider.EnableRLSSessionStamping = true;
         try {
             return await RLSSessionContext.Instance.RunWithUser(ctx.User, async () =>
-                rlsProvider.ExecuteSQL<T>(sql, undefined, { description, ignoreLogging: true }, ctx.User),
+                rlsProvider.ExecuteSQL<T>(sql, undefined, { description, isMutation, ignoreLogging: true }, ctx.User),
             );
         } finally {
             rlsProvider.EnableRLSSessionStamping = prevStamp;
@@ -920,7 +1002,7 @@ async function checkCoreConversationsFamilySoftDelete(ctx: IntegrationCheckConte
             `Bare Chat conversation delete must succeed: ${plainChat.LatestResult?.CompleteMessage ?? ''}`,
         );
 
-        // 2. Create Comment #1 anchored to (MJ: Entities, targetRecordId)
+        // 2. Create Comment #1 and delete via parent MJ: Conversations (ConversationEngine.DeleteConversation path)
         const comment1 = await ctx.Provider.GetEntityObject<BaseEntity>('MJ: Comments', ctx.User);
         comment1.NewRecord();
         comment1.Set('UserID', ctx.User.ID);
@@ -935,55 +1017,45 @@ async function checkCoreConversationsFamilySoftDelete(ctx: IntegrationCheckConte
         const comment1Id = String(comment1.Get('ID'));
         createdIds.push(comment1Id);
 
-        // Deleting parent Conversation directly while live Comment exists must be refused (CascadeDeletes = false)
         const convForComment1 = await ctx.Provider.GetEntityObject<BaseEntity>('MJ: Conversations', ctx.User);
         Assert(
             await convForComment1.InnerLoad(new CompositeKey([{ FieldName: 'ID', Value: comment1Id }])),
             'Parent MJ: Conversations row for Comment #1 must load',
         );
-        const refusedParentDel = await convForComment1.Delete();
-        AssertEqual(
-            refusedParentDel,
-            false,
-            'Deleting MJ: Conversations directly while a live MJ: Comments child exists must be refused (CascadeDeletes=false)',
-        );
         Assert(
-            (convForComment1.LatestResult?.CompleteMessage ?? '').includes('CascadeDeletes'),
-            'Refusal message must guide caller to delete child or enable CascadeDeletes',
-        );
-
-        // Delete Comment #1 directly -> must cascade upward and soft-delete Conversation too
-        const reloadedComment1 = await ctx.Provider.GetEntityObject<BaseEntity>('MJ: Comments', ctx.User);
-        Assert(
-            await reloadedComment1.InnerLoad(new CompositeKey([{ FieldName: 'ID', Value: comment1Id }])),
-            'Comment #1 must still be live after refused parent delete',
-        );
-        Assert(
-            await reloadedComment1.Delete(),
-            `Direct MJ: Comments delete must succeed: ${reloadedComment1.LatestResult?.CompleteMessage ?? ''}`,
+            await convForComment1.Delete(),
+            `Deleting MJ: Conversations directly for a Comment-type conversation must cascade downward under RequireResolvedSubtype=true: ${convForComment1.LatestResult?.CompleteMessage ?? ''}`,
         );
 
         const liveComment1 = await queryStamped(
             `SELECT ${q('ID')} FROM ${qo('vwComments')} WHERE ${q('ID')} = '${comment1Id}'`,
-            'ISD2 check vwComments hides deleted Comment #1',
+            'ISD2 check vwComments hides parent-deleted Comment #1',
         );
         const liveConv1 = await queryStamped(
             `SELECT ${q('ID')} FROM ${qo('vwConversations')} WHERE ${q('ID')} = '${comment1Id}'`,
-            'ISD2 check vwConversations hides upward-deleted Conversation #1',
+            'ISD2 check vwConversations hides parent-deleted Conversation #1',
         );
-        AssertEqual(liveComment1.length, 0, 'Deleted Comment #1 must disappear from vwComments');
-        AssertEqual(liveConv1.length, 0, 'Parent Conversation for Comment #1 must ALSO be soft-deleted and hidden from vwConversations');
+        AssertEqual(liveComment1.length, 0, 'Parent-deleted Comment #1 must disappear from vwComments');
+        AssertEqual(liveConv1.length, 0, 'Parent-deleted Conversation #1 must disappear from vwConversations');
 
+        const baseComment1 = await queryStamped<Record<string, unknown>>(
+            `SELECT ${q('__mj_DeletedAt')} AS deleted_at FROM ${qo('Comment')} WHERE ${q('ID')} = '${comment1Id}'`,
+            'ISD2 check Comment base table row carries __mj_DeletedAt after parent delete',
+        );
         const baseConv1 = await queryStamped<Record<string, unknown>>(
             `SELECT ${q('__mj_DeletedAt')} AS deleted_at FROM ${qo('Conversation')} WHERE ${q('ID')} = '${comment1Id}'`,
-            'ISD2 check Conversation base table row carries __mj_DeletedAt',
+            'ISD2 check Conversation base table row carries __mj_DeletedAt after parent delete',
+        );
+        Assert(
+            baseComment1.length === 1 && baseComment1[0]['deleted_at'] != null,
+            'Comment base table row for Comment #1 must carry non-null __mj_DeletedAt after parent delete',
         );
         Assert(
             baseConv1.length === 1 && baseConv1[0]['deleted_at'] != null,
-            'Conversation base table row for Comment #1 must carry non-null __mj_DeletedAt',
+            'Conversation base table row for Comment #1 must carry non-null __mj_DeletedAt after parent delete',
         );
 
-        // 3. Create Comment #2 on the SAME (LinkedEntityID, LinkedRecordID) -> must succeed cleanly
+        // 3. Create Comment #2 on the SAME record, delete MJ: Comments directly -> cascades upward to Conversation
         const comment2 = await ctx.Provider.GetEntityObject<BaseEntity>('MJ: Comments', ctx.User);
         comment2.NewRecord();
         comment2.Set('UserID', ctx.User.ID);
@@ -993,21 +1065,86 @@ async function checkCoreConversationsFamilySoftDelete(ctx: IntegrationCheckConte
         comment2.Set('LinkedRecordID', targetRecordId);
         Assert(
             await comment2.Save(),
-            `Creating a new MJ: Comments on the same record after deleting Comment #1 must succeed: ${comment2.LatestResult?.CompleteMessage ?? ''}`,
+            `Creating Comment #2 on the same record after parent delete of Comment #1 must succeed: ${comment2.LatestResult?.CompleteMessage ?? ''}`,
         );
         const comment2Id = String(comment2.Get('ID'));
         createdIds.push(comment2Id);
 
+        const reloadedComment2 = await ctx.Provider.GetEntityObject<BaseEntity>('MJ: Comments', ctx.User);
+        Assert(
+            await reloadedComment2.InnerLoad(new CompositeKey([{ FieldName: 'ID', Value: comment2Id }])),
+            'Comment #2 must load before direct child delete',
+        );
+        Assert(
+            await reloadedComment2.Delete(),
+            `Direct MJ: Comments delete must succeed: ${reloadedComment2.LatestResult?.CompleteMessage ?? ''}`,
+        );
+
         const liveComment2 = await queryStamped(
             `SELECT ${q('ID')} FROM ${qo('vwComments')} WHERE ${q('ID')} = '${comment2Id}'`,
-            'ISD2 check vwComments shows recreated Comment #2',
+            'ISD2 check vwComments hides directly deleted Comment #2',
         );
-        AssertEqual(liveComment2.length, 1, 'New Comment #2 on the same record must be visible in vwComments');
+        const liveConv2 = await queryStamped(
+            `SELECT ${q('ID')} FROM ${qo('vwConversations')} WHERE ${q('ID')} = '${comment2Id}'`,
+            'ISD2 check vwConversations hides upward-deleted Conversation #2',
+        );
+        AssertEqual(liveComment2.length, 0, 'Directly deleted Comment #2 must disappear from vwComments');
+        AssertEqual(liveConv2.length, 0, 'Parent Conversation for Comment #2 must ALSO be soft-deleted and hidden from vwConversations');
+
+        const baseConv2 = await queryStamped<Record<string, unknown>>(
+            `SELECT ${q('__mj_DeletedAt')} AS deleted_at FROM ${qo('Conversation')} WHERE ${q('ID')} = '${comment2Id}'`,
+            'ISD2 check Conversation base table row carries __mj_DeletedAt after direct child delete',
+        );
+        Assert(
+            baseConv2.length === 1 && baseConv2[0]['deleted_at'] != null,
+            'Conversation base table row for Comment #2 must carry non-null __mj_DeletedAt',
+        );
+
+        // 4. Behavioral ancestor soft-delete filter proof on live vwComments:
+        //    Create Comment #3, soft-delete ONLY its parent Conversation row via spDeleteConversation
+        //    (leaving Comment.__mj_DeletedAt NULL), and confirm vwComments hides Comment #3.
+        const comment3 = await ctx.Provider.GetEntityObject<BaseEntity>('MJ: Comments', ctx.User);
+        comment3.NewRecord();
+        comment3.Set('UserID', ctx.User.ID);
+        comment3.Set('Name', `ISD2 Comment 3 ${tag}`);
+        comment3.Set('AnchorType', 'Record');
+        comment3.Set('LinkedEntityID', entitiesMeta.ID);
+        comment3.Set('LinkedRecordID', targetRecordId);
+        Assert(
+            await comment3.Save(),
+            `Creating Comment #3 on the same record after direct Comment #2 delete must succeed: ${comment3.LatestResult?.CompleteMessage ?? ''}`,
+        );
+        const comment3Id = String(comment3.Get('ID'));
+        createdIds.push(comment3Id);
+
+        const spDeleteConvSQL =
+            runner!.dialect === 'postgresql'
+                ? `SELECT * FROM ${qo('spDeleteConversation')}('${comment3Id}'::uuid)`
+                : `EXEC ${qo('spDeleteConversation')} @ID = '${comment3Id}'`;
+        await queryStamped(spDeleteConvSQL, 'ISD2 soft-delete parent Conversation #3 only via spDeleteConversation', true);
+
+        const baseComment3 = await queryStamped<Record<string, unknown>>(
+            `SELECT ${q('__mj_DeletedAt')} AS deleted_at FROM ${qo('Comment')} WHERE ${q('ID')} = '${comment3Id}'`,
+            'ISD2 confirm Comment #3 base table __mj_DeletedAt is still NULL',
+        );
+        Assert(
+            baseComment3.length === 1 && baseComment3[0]['deleted_at'] == null,
+            'Comment #3 base table row must still have NULL __mj_DeletedAt after parent-only spDeleteConversation',
+        );
+        const liveComment3 = await queryStamped(
+            `SELECT ${q('ID')} FROM ${qo('vwComments')} WHERE ${q('ID')} = '${comment3Id}'`,
+            'ISD2 confirm vwComments hides Comment #3 when parent Conversation is soft-deleted',
+        );
+        AssertEqual(
+            liveComment3.length,
+            0,
+            'vwComments MUST hide Comment #3 when only its parent Conversation is soft-deleted (proving __mj_isa_p1.__mj_DeletedAt IS NULL)',
+        );
     } finally {
         if (origCommentsDesc) {
             Object.defineProperty(entitiesMeta, 'CommentsConfig', origCommentsDesc);
         } else {
-            delete (entitiesMeta as unknown as Record<string, unknown>)['CommentsConfig'];
+            Reflect.deleteProperty(entitiesMeta, 'CommentsConfig');
         }
         // Hard-clean scratch core rows under RLS session stamping so shared DB stays spotless
         if (createdIds.length > 0) {
@@ -1025,14 +1162,17 @@ async function checkCoreConversationsFamilySoftDelete(ctx: IntegrationCheckConte
 
 /**
  * ISD3: Live `BaseEntity` role-model delete & `RequireResolvedSubtype` invariants backed by
- * real live DB rows and real DB transactions on the scratch hierarchy.
+ * real CodeGen-generated `spDelete` routines and real SQL Server / PostgreSQL provider transactions.
  */
 async function checkLiveRoleModelDeleteAndRequireSubtype(ctx: IntegrationCheckContext): Promise<void> {
     const runner = getScratchRunner(ctx);
     if (!runner) {
         SkipCheck('no SQL execution path: requires SQL Server Pool or PostgreSQL provider with ExecuteSQL');
     }
-    const dbProvider = ctx.Provider as unknown as DatabaseProviderBase;
+    if (!(ctx.Provider instanceof GenericDatabaseProvider)) {
+        SkipCheck('ISD3 requires a GenericDatabaseProvider instance for real provider transactions and spDelete');
+    }
+    const dbProvider = ctx.Provider;
     if (typeof dbProvider.FindISAChildEntity !== 'function' || typeof dbProvider.FindISAChildEntities !== 'function') {
         SkipCheck('Provider does not expose FindISAChildEntity / FindISAChildEntities');
     }
@@ -1047,121 +1187,138 @@ async function checkLiveRoleModelDeleteAndRequireSubtype(ctx: IntegrationCheckCo
             [fx.altMidEntity.Name, fx.altMidEntity],
         ]);
 
-        // Live-DB provider adapter executing real soft-delete UPDATEs + real transaction rollback via savepoints/revert
-        const makeLiveProvider = () => {
-            const snapshots: Array<Array<{ table: string; id: string; prev: string | null }>> = [];
-            return {
-                ProviderType: ProviderType.Database,
-                SupportsEntityTransactions: true,
-                Entities: Array.from(entitiesByName.values()),
-                async BeginEntityTransaction() {
-                    const isNested = snapshots.length > 0;
-                    snapshots.push([]);
-                    let settled = false;
-                    return {
-                        IsNested: isNested,
-                        async Commit(): Promise<void> {
-                            if (settled) return;
-                            settled = true;
-                            snapshots.pop();
-                        },
-                        async Rollback(): Promise<void> {
-                            if (settled) return;
-                            settled = true;
-                            const undo = snapshots.pop() ?? [];
-                            for (const entry of undo.reverse()) {
-                                const val = entry.prev ? `'${entry.prev}'` : 'NULL';
-                                await runner!.exec(
-                                    `UPDATE ${qo(entry.table)} SET ${q('__mj_DeletedAt')} = ${val} WHERE ${q('ID')} = '${entry.id}'`,
-                                );
-                            }
-                        },
-                    };
-                },
-                async BeginTransaction(): Promise<void> {
-                    snapshots.push([]);
-                },
-                async CommitTransaction(): Promise<void> {
-                    snapshots.pop();
-                },
-                async RollbackTransaction(): Promise<void> {
-                    const undo = snapshots.pop() ?? [];
-                    for (const entry of undo.reverse()) {
-                        const val = entry.prev ? `'${entry.prev}'` : 'NULL';
-                        await runner!.exec(
-                            `UPDATE ${qo(entry.table)} SET ${q('__mj_DeletedAt')} = ${val} WHERE ${q('ID')} = '${entry.id}'`,
-                        );
-                    }
-                },
-                async FindISAChildEntity(ei: EntityInfo, pk: string) {
-                    return dbProvider.FindISAChildEntity(ei, pk, ctx.User);
-                },
-                async FindISAChildEntities(ei: EntityInfo, pk: string) {
-                    return dbProvider.FindISAChildEntities(ei, pk, ctx.User);
-                },
-                async GetEntityObject(name: string) {
-                    const ei = entitiesByName.get(name);
-                    if (!ei) throw new Error(`Unknown scratch entity ${name}`);
-                    const inst = instantiateEntity(ei, liveProv);
-                    await inst.InitializeParentEntity();
-                    return inst;
-                },
-                async Load(entity: BaseEntity, key: CompositeKey) {
-                    const id = String(key.GetValueByIndex(0));
-                    const rows = await runner!.query<Record<string, unknown>>(
-                        `SELECT * FROM ${qo(entity.EntityInfo.BaseView)} WHERE ${q('ID')} = '${id}'`,
-                    );
-                    if (rows.length === 0) return null;
-                    return rows[0];
-                },
-                async Delete(entity: BaseEntity, _opts: EntityDeleteOptions) {
-                    const id = String(entity.PrimaryKey.GetValueByIndex(0));
-                    const table = entity.EntityInfo.BaseTable;
-                    if (snapshots.length > 0) {
-                        const cur = await runner!.query<Record<string, unknown>>(
-                            `SELECT ${q('__mj_DeletedAt')} AS d FROM ${qo(table)} WHERE ${q('ID')} = '${id}'`,
-                        );
-                        snapshots[snapshots.length - 1].push({
-                            table,
-                            id,
-                            prev: cur[0]?.['d'] ? String(cur[0]['d']) : null,
-                        });
-                    }
-                    await runner!.exec(
-                        `UPDATE ${qo(table)} SET ${q('__mj_DeletedAt')} = '2026-07-01T00:00:00Z' WHERE ${q('ID')} = '${id}'`,
-                    );
-                    return true;
-                },
-            };
-        };
+        class ScratchEntity extends BaseEntity {}
 
-        const instantiateEntity = (ei: EntityInfo, provider: ReturnType<typeof makeLiveProvider>): BaseEntity => {
-            class ScratchEntity extends BaseEntity {}
-            const inst = new ScratchEntity(ei);
-            const rec = inst as unknown as Record<string, unknown>;
-            rec['_contextCurrentUser'] = ctx.User;
-            rec['_provider'] = provider;
-            Object.defineProperty(rec, 'ProviderToUse', { get: () => provider, configurable: true });
+        // Thin adapter binding the scratch schema's synthetic EntityInfo objects directly to the
+        // REAL SQL Server / PostgreSQL DatabaseProviderBase (`dbProvider`) for transactions,
+        // `spDelete` execution, `Load`, and IS-A child discovery — no mock rollback or fake UPDATEs.
+        class ScratchLiveProvider implements IEntityDataProvider {
+            public readonly ProviderType = ProviderType.Database;
+            public readonly SupportsEntityTransactions = true;
+            public readonly Entities: EntityInfo[] = Array.from(entitiesByName.values());
+            public readonly CurrentUser: UserInfo = ctx.User;
+            public readonly DeletedInsideTransaction: string[] = [];
+            public ChildDiscoveryOrder: string[] | null = null;
+
+            public async Config(_configData: ProviderConfigDataBase): Promise<boolean> {
+                return true;
+            }
+
+            public async BeginEntityTransaction(): Promise<EntityTransactionScope> {
+                return dbProvider.BeginEntityTransaction();
+            }
+
+            public async BeginTransaction(): Promise<void> {
+                return dbProvider.BeginTransaction();
+            }
+
+            public async CommitTransaction(): Promise<void> {
+                return dbProvider.CommitTransaction();
+            }
+
+            public async RollbackTransaction(): Promise<void> {
+                return dbProvider.RollbackTransaction();
+            }
+
+            public async FindISAChildEntity(
+                ei: EntityInfo,
+                pk: string,
+                user?: UserInfo,
+            ): Promise<{ ChildEntityName: string } | null> {
+                return dbProvider.FindISAChildEntity(ei, pk, user ?? ctx.User);
+            }
+
+            public async FindISAChildEntities(
+                ei: EntityInfo,
+                pk: string,
+                user?: UserInfo,
+            ): Promise<{ ChildEntityName: string }[]> {
+                const found = await dbProvider.FindISAChildEntities(ei, pk, user ?? ctx.User);
+                if (this.ChildDiscoveryOrder) {
+                    const order = this.ChildDiscoveryOrder;
+                    return [...found].sort((a, b) => {
+                        const ia = order.indexOf(a.ChildEntityName);
+                        const ib = order.indexOf(b.ChildEntityName);
+                        return (ia === -1 ? Number.MAX_SAFE_INTEGER : ia) - (ib === -1 ? Number.MAX_SAFE_INTEGER : ib);
+                    });
+                }
+                return found;
+            }
+
+            public async GetEntityObject<T extends BaseEntity = BaseEntity>(
+                name: string,
+                user?: UserInfo,
+            ): Promise<T> {
+                const ei = entitiesByName.get(name);
+                if (!ei) {
+                    throw new Error(`Unknown scratch entity ${name}`);
+                }
+                const inst = new ScratchEntity(ei, this);
+                inst.ContextCurrentUser = user ?? ctx.User;
+                await inst.InitializeParentEntity();
+                return inst as T;
+            }
+
+            public async Load(
+                entity: BaseEntity,
+                key: CompositeKey,
+                entityRelationshipsToLoad: string[],
+                user: UserInfo,
+            ): Promise<Record<string, unknown> | null> {
+                // Delegate directly to dbProvider.Load so reads run on dbProvider's active
+                // transaction connection without deadlocking on uncommitted writes.
+                return dbProvider.Load(entity, key, entityRelationshipsToLoad, user ?? ctx.User);
+            }
+
+            public async Save(
+                _entity: BaseEntity,
+                _user: UserInfo,
+                _options: EntitySaveOptions,
+            ): Promise<Record<string, unknown>> {
+                throw new Error('Save not used in ISD3');
+            }
+
+            public async Delete(
+                entity: BaseEntity,
+                opts: EntityDeleteOptions,
+                user: UserInfo,
+            ): Promise<boolean> {
+                const ok = await dbProvider.Delete(entity, opts, user ?? ctx.User);
+                if (ok) {
+                    this.DeletedInsideTransaction.push(entity.EntityInfo.Name);
+                }
+                return ok;
+            }
+
+            public async GetRecordChanges(
+                _entityName: string,
+                _compositeKey: CompositeKey,
+            ): Promise<RecordChange[]> {
+                return [];
+            }
+
+            public SetCachedRecordName(): void {
+                // no-op for scratch entities
+            }
+
+            public GetCachedRecordName(): string | undefined {
+                return undefined;
+            }
+        }
+
+        const liveProv = new ScratchLiveProvider();
+
+        const loadScratchEntity = async (ei: EntityInfo, id: string): Promise<BaseEntity> => {
+            const inst = await liveProv.GetEntityObject<BaseEntity>(ei.Name, ctx.User);
+            const loaded = await inst.InnerLoad(new CompositeKey([{ FieldName: 'ID', Value: id }]));
+            Assert(loaded, `Expected live row ${id} to load from ${ei.BaseView}`);
             return inst;
         };
 
-        const loadScratchEntity = async (ei: EntityInfo, id: string, provider: ReturnType<typeof makeLiveProvider>): Promise<BaseEntity> => {
-            const inst = instantiateEntity(ei, provider);
-            await inst.InitializeParentEntity();
-            const rows = await runner!.query<Record<string, unknown>>(
-                `SELECT * FROM ${qo(ei.BaseView)} WHERE ${q('ID')} = '${id}'`,
-            );
-            Assert(rows.length === 1, `Expected live row ${id} in ${ei.BaseView}`);
-            await inst.LoadFromData(rows[0], { _skipChildDiscovery: true } as unknown as undefined);
-            return inst;
-        };
-
-        const liveProv = makeLiveProvider();
-
-        // Case A (Role-model child delete): Deleting LeafItem on Row A keeps MidItem and RootItem live
-        const leafA = await loadScratchEntity(fx.leafEntity, fx.rowA, liveProv);
+        // Case A (Role-model child delete): Deleting LeafItem on Row A via real spDeleteLeafItem keeps MidItem and RootItem live
+        const leafA = await loadScratchEntity(fx.leafEntity, fx.rowA);
         const leafDelOk = await leafA.Delete();
-        AssertEqual(leafDelOk, true, 'Role-model child delete of LeafItem on Row A must succeed');
+        AssertEqual(leafDelOk, true, `Role-model child delete of LeafItem on Row A must succeed: ${leafA.LatestResult?.CompleteMessage ?? ''}`);
         AssertEqual(
             (await runner!.query(`SELECT ${q('ID')} FROM ${qo('vwLeafItems')} WHERE ${q('ID')} = '${fx.rowA}'`)).length,
             0,
@@ -1180,7 +1337,7 @@ async function checkLiveRoleModelDeleteAndRequireSubtype(ctx: IntegrationCheckCo
 
         // Case B1 (CascadeDeletes=false): Deleting RootItem while live children exist must be refused (no rows touched)
         fx.rootEntity.CascadeDeletes = false;
-        const rootARefused = await loadScratchEntity(fx.rootEntity, fx.rowA, liveProv);
+        const rootARefused = await loadScratchEntity(fx.rootEntity, fx.rowA);
         const refusedDel = await rootARefused.Delete();
         AssertEqual(refusedDel, false, 'Parent Delete() must be refused when CascadeDeletes=false and live children exist');
         Assert(
@@ -1203,23 +1360,39 @@ async function checkLiveRoleModelDeleteAndRequireSubtype(ctx: IntegrationCheckCo
             'RootItem Row A must stay live after CascadeDeletes=false refusal',
         );
 
-        // Case B2 (CascadeDeletes=true, rollback atomicity): Deny CanDelete on AltMidItem -> RootItem.Delete() rolls back MidItem + RootItem
+        // Case B2 (CascadeDeletes=true, REAL DB transaction rollback atomicity):
+        //   Stabilize child order so MidItem ALWAYS executes real spDeleteMidItem FIRST inside the
+        //   real SQL Server / PostgreSQL transaction, then AltMidItem denies CanDelete, triggering a
+        //   real DB ROLLBACK TRANSACTION that genuinely reverts MidItem.__mj_DeletedAt back to NULL.
         fx.rootEntity.CascadeDeletes = true;
+        liveProv.ChildDiscoveryOrder = [fx.midEntity.Name, fx.altMidEntity.Name];
+        liveProv.DeletedInsideTransaction.length = 0;
         const origAltPerms = fx.altMidEntity.GetUserPermisions;
-        (fx.altMidEntity as unknown as Record<string, unknown>)['GetUserPermisions'] = () => ({
-            CanCreate: true,
-            CanRead: true,
-            CanUpdate: true,
-            CanDelete: false,
-        });
+        fx.altMidEntity.GetUserPermisions = (u: UserInfo) => makePermissionResult(fx.altMidEntity, u, false);
         try {
-            const rootA = await loadScratchEntity(fx.rootEntity, fx.rowA, liveProv);
+            const rootA = await loadScratchEntity(fx.rootEntity, fx.rowA);
             const blockedDel = await rootA.Delete();
             AssertEqual(blockedDel, false, 'Parent Delete() must fail and roll back when a live child denies CanDelete');
+            Assert(
+                liveProv.DeletedInsideTransaction.includes(fx.midEntity.Name),
+                'Case B2 must have executed real spDeleteMidItem inside the DB transaction BEFORE AltMidItem failed (proving rollback actually reverted a committed-in-tx write)',
+            );
+            AssertEqual(
+                dbProvider.TransactionDepth,
+                0,
+                'Real provider transaction depth must return to 0 after rollback (no leaked transaction)',
+            );
             AssertEqual(
                 (await runner!.query(`SELECT ${q('ID')} FROM ${qo('vwMidItems')} WHERE ${q('ID')} = '${fx.rowA}'`)).length,
                 1,
-                'MidItem Row A must remain live after rolled-back parent cascade',
+                'MidItem Row A must remain live in vwMidItems after real DB transaction rollback',
+            );
+            const midBaseAfterRollback = await runner!.query<Record<string, unknown>>(
+                `SELECT ${q('__mj_DeletedAt')} AS d FROM ${qo('MidItem')} WHERE ${q('ID')} = '${fx.rowA}'`,
+            );
+            Assert(
+                midBaseAfterRollback.length === 1 && midBaseAfterRollback[0]['d'] == null,
+                'MidItem Row A base table __mj_DeletedAt must be NULL after real DB transaction rollback',
             );
             AssertEqual(
                 (await runner!.query(`SELECT ${q('ID')} FROM ${qo('vwRootItems')} WHERE ${q('ID')} = '${fx.rowA}'`)).length,
@@ -1227,11 +1400,12 @@ async function checkLiveRoleModelDeleteAndRequireSubtype(ctx: IntegrationCheckCo
                 'RootItem Row A must remain live after rolled-back parent cascade',
             );
         } finally {
-            (fx.altMidEntity as unknown as Record<string, unknown>)['GetUserPermisions'] = origAltPerms;
+            fx.altMidEntity.GetUserPermisions = origAltPerms;
+            liveProv.ChildDiscoveryOrder = null;
         }
 
-        // Case C (CascadeDeletes=true, permitted): Deleting RootItem on Row A cascades through AltMidItem & MidItem bottom-up
-        const rootACascade = await loadScratchEntity(fx.rootEntity, fx.rowA, liveProv);
+        // Case C (CascadeDeletes=true, permitted): Deleting RootItem on Row A cascades through AltMidItem & MidItem bottom-up via real spDelete
+        const rootACascade = await loadScratchEntity(fx.rootEntity, fx.rowA);
         const cascadeOk = await rootACascade.Delete();
         AssertEqual(
             cascadeOk,
@@ -1255,7 +1429,7 @@ async function checkLiveRoleModelDeleteAndRequireSubtype(ctx: IntegrationCheckCo
         );
 
         // Case D (RequireResolvedSubtype=true on disjoint parent with CascadeDeletes=false):
-        //   Deleting MidItem on Row C STILL cascades upward to delete RootItem regardless of CascadeDeletes.
+        //   Deleting MidItem on Row C STILL cascades upward to delete RootItem via real spDelete regardless of CascadeDeletes.
         fx.rootEntity.CascadeDeletes = false;
         const origAllowMulti = fx.rootEntity.AllowMultipleSubtypes;
         const origSelector = fx.rootEntity.SubtypeSelectorConfig;
@@ -1265,13 +1439,13 @@ async function checkLiveRoleModelDeleteAndRequireSubtype(ctx: IntegrationCheckCo
             configurable: true,
         });
         try {
-            const rootC = await loadScratchEntity(fx.rootEntity, fx.rowC, liveProv);
-            const midC = await loadScratchEntity(fx.midEntity, fx.rowC, liveProv);
-            (midC as unknown as Record<string, unknown>)['_parentEntity'] = rootC;
-            (rootC as unknown as Record<string, unknown>)['_childEntity'] = midC;
-
+            const midC = await loadScratchEntity(fx.midEntity, fx.rowC);
             const reqDelOk = await midC.Delete();
-            AssertEqual(reqDelOk, true, 'Child Delete() under RequireResolvedSubtype=true disjoint parent must succeed');
+            AssertEqual(
+                reqDelOk,
+                true,
+                `Child Delete() under RequireResolvedSubtype=true disjoint parent must succeed: ${midC.LatestResult?.CompleteMessage ?? ''}`,
+            );
             AssertEqual(
                 (await runner!.query(`SELECT ${q('ID')} FROM ${qo('vwMidItems')} WHERE ${q('ID')} = '${fx.rowC}'`)).length,
                 0,
@@ -1298,7 +1472,10 @@ async function checkViewOnlyDiscoveryAndValidationRules(ctx: IntegrationCheckCon
     if (!runner) {
         SkipCheck('no SQL execution path: requires SQL Server Pool or PostgreSQL provider with ExecuteSQL');
     }
-    const dbProvider = ctx.Provider as unknown as DatabaseProviderBase;
+    if (!(ctx.Provider instanceof DatabaseProviderBase)) {
+        SkipCheck('ISD4 requires a DatabaseProviderBase instance');
+    }
+    const dbProvider = ctx.Provider;
     if (typeof dbProvider.FindISAChildEntity !== 'function' || typeof dbProvider.FindISAChildEntities !== 'function') {
         SkipCheck('Provider does not expose FindISAChildEntity / FindISAChildEntities');
     }

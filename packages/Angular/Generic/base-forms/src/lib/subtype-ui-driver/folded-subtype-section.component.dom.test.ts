@@ -169,6 +169,7 @@ interface MockSubtypeParentOptions {
     initialTypeId?: string | null;
     isSaved?: boolean;
     savedChild?: BaseEntity | null;
+    hasUnreadableISAChild?: boolean;
     resolveEntityByType: (typeId: string | null) => BaseEntity | null;
     resolveEntityNameByType: (typeId: string | null) => string | null;
     resolveUIDriverByType?: (typeId: string | null) => string | null;
@@ -191,6 +192,7 @@ function makeMockParentRecord(opts: MockSubtypeParentOptions): BaseEntity & { Se
     const record = {
         IsSaved: isSaved,
         Dirty: !isSaved,
+        HasUnreadableISAChild: opts.hasUnreadableISAChild ?? false,
         Fields: [typeField],
         EntityInfo: {
             Name: 'MJ_BizApps_Tasks: Tasks',
@@ -611,6 +613,89 @@ describe('MjFoldedSubtypeSectionComponent (DOM)', () => {
         expect(registeredValidators[0].LastKnownValidation().Success).toBe(true);
         expect((await registeredValidators[0].Validate()).Success).toBe(true);
         expect(query(f, '.stub-panel')?.getAttribute('data-section-title')).toBe('GitHub Issue Tasks');
+    });
+
+    it('does not block save via MissingRequiredSubtype when AutoEnsureOnSave is true', async () => {
+        const autoEnsureParent = makeMockParentRecord({
+            selectorConfig: {
+                Path: 'TypeID.ExtensionEntity',
+                FoldIntoForm: true,
+                RequireResolvedSubtype: true,
+                AutoEnsureOnSave: true,
+            },
+            initialTypeId: 'type-issue',
+            isSaved: false,
+            resolveEntityByType: () => null,
+            resolveEntityNameByType: () => 'GitHub Issue Tasks',
+        });
+        const f = renderComponentFixture(MjFoldedSubtypeSectionComponent, {
+            imports: [CollapsiblePanelStub, FormFieldStub, MJAlertComponent],
+            declarations: [MjFoldedSubtypeSectionComponent],
+            inputs: { Record: autoEnsureParent, EditMode: true },
+        });
+        await settleFixture(f);
+        expect(f.componentInstance.ActiveChildRecord).toBeNull();
+        expect(f.componentInstance.MissingRequiredSubtype).toBe(false);
+        expect(f.componentInstance.LastKnownValidation().Success).toBe(true);
+        expect((await f.componentInstance.Validate()).Success).toBe(true);
+    });
+
+    it('does not block save via MissingRequiredSubtype during an OnSubtypeChange Replace transition (even with AutoEnsureOnSave false)', async () => {
+        const issueInfo = makeChildEntityInfo('GitHub Issue Tasks', 'GitHubIssueTasks', ['Number']);
+        const savedIssue = makeMockChildRecord(issueInfo, true);
+        const replaceParent = makeMockParentRecord({
+            selectorConfig: {
+                Path: 'TypeID.ExtensionEntity',
+                FoldIntoForm: true,
+                RequireResolvedSubtype: true,
+                AutoEnsureOnSave: false,
+                OnSubtypeChange: 'Replace',
+            },
+            initialTypeId: 'type-issue',
+            isSaved: true,
+            savedChild: savedIssue,
+            resolveEntityByType: () => savedIssue,
+            resolveEntityNameByType: (t) => (t === 'type-pr' ? 'GitHub PR Tasks' : 'GitHub Issue Tasks'),
+        });
+        const f = renderComponentFixture(MjFoldedSubtypeSectionComponent, {
+            imports: [CollapsiblePanelStub, FormFieldStub, MJAlertComponent],
+            declarations: [MjFoldedSubtypeSectionComponent],
+            inputs: { Record: replaceParent, EditMode: true },
+        });
+        await settleFixture(f);
+        expect(f.componentInstance.ActiveChildRecord).toBe(savedIssue);
+
+        replaceParent.SetTypeID('type-pr');
+        await settleFixture(f);
+        expect(f.componentInstance.ActiveChildRecord).toBeNull();
+        expect(f.componentInstance.ResolvedSubtypeEntityName).toBe('GitHub PR Tasks');
+        expect(f.componentInstance.MissingRequiredSubtype).toBe(false);
+        expect(f.componentInstance.LastKnownValidation().Success).toBe(true);
+        expect((await f.componentInstance.Validate()).Success).toBe(true);
+    });
+
+    it('does not block save via MissingRequiredSubtype when an unreadable persisted child already exists', async () => {
+        const unreadableParent = makeMockParentRecord({
+            selectorConfig: {
+                Path: 'TypeID.ExtensionEntity',
+                FoldIntoForm: true,
+                RequireResolvedSubtype: true,
+                AutoEnsureOnSave: false,
+            },
+            initialTypeId: 'type-issue',
+            isSaved: true,
+            hasUnreadableISAChild: true,
+            resolveEntityByType: () => null,
+            resolveEntityNameByType: () => 'GitHub Issue Tasks',
+        });
+        const f = renderComponentFixture(MjFoldedSubtypeSectionComponent, {
+            imports: [CollapsiblePanelStub, FormFieldStub, MJAlertComponent],
+            declarations: [MjFoldedSubtypeSectionComponent],
+            inputs: { Record: unreadableParent, EditMode: true },
+        });
+        await settleFixture(f);
+        expect(f.componentInstance.MissingRequiredSubtype).toBe(false);
+        expect(f.componentInstance.LastKnownValidation().Success).toBe(true);
     });
 });
 

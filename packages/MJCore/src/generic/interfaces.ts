@@ -293,6 +293,20 @@ export class PotentialDuplicateResponse {
 }
 
 /**
+ * Result returned by {@link IEntityDataProvider.FindISAChildEntity}.
+ *
+ * When a child record exists and the caller can read it, `ChildEntityName` names that child entity.
+ * When a child record exists in the database for a parent the caller can read, but the caller is
+ * not permitted to read the child, `ChildAccessDenied` is `true` and `ChildEntityName` is empty
+ * so the restricted subtype name is not disclosed while letting the caller stop cleanly instead
+ * of mistaking the record for a bare parent.
+ */
+export interface ISAChildDiscoveryResult {
+    ChildEntityName: string;
+    ChildAccessDenied?: boolean;
+}
+
+/**
  * Interface for entity data providers.
  * Defines core CRUD operations and record change tracking.
  * Implementations handle database-specific operations for entity persistence.
@@ -300,7 +314,7 @@ export class PotentialDuplicateResponse {
 export interface IEntityDataProvider {
     Config(configData: ProviderConfigDataBase): Promise<boolean>
 
-    Load(entity: BaseEntity, CompositeKey: CompositeKey, EntityRelationshipsToLoad: string[], user: UserInfo) : Promise<{}>
+    Load(entity: BaseEntity, CompositeKey: CompositeKey, EntityRelationshipsToLoad: string[], user: UserInfo) : Promise<{} | null>
 
     Save(entity: BaseEntity, user: UserInfo, options: EntitySaveOptions) : Promise<{}>
 
@@ -317,13 +331,13 @@ export interface IEntityDataProvider {
      * @param entityInfo The parent entity's EntityInfo (to find its child entity types)
      * @param recordPKValue The primary key value to search for in child views
      * @param contextUser Optional context user for server-side operations
-     * @returns The child entity name if found, or null if no child record exists
+     * @returns The child entity discovery result if found (or access-denied), or null if no child record exists
      */
     FindISAChildEntity?(
         entityInfo: EntityInfo,
         recordPKValue: string,
         contextUser?: UserInfo
-    ): Promise<{ ChildEntityName: string } | null>;
+    ): Promise<ISAChildDiscoveryResult | null>;
 
     /**
      * Discovers ALL IS-A child entities that have records with the given primary key.

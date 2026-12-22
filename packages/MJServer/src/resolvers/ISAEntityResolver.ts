@@ -2,10 +2,13 @@ import {
     DatabaseProviderBase,
     EntityInfo,
     EntityPermissionType,
-    IEntityDataProvider,
+    GetEntitySingleRecordReadChecker,
+    IsHardcodedRowRestrictedEntity,
     IsPostRunViewProtectedEntity,
     LogError,
+    RLSSessionContext,
     RunView,
+    type RunViewParams,
     UserInfo,
     WellKnownUserSource,
 } from '@memberjunction/core';
@@ -27,6 +30,15 @@ export class ISAChildEntityResult {
     @Field(() => String, { nullable: true })
     ChildEntityName?: string;
 
+    /**
+     * True when a live IS-A child record exists for a parent row the caller can read,
+     * but the caller cannot read that child (missing `CanRead` or row-level visibility).
+     * `ChildEntityName` is omitted so the restricted subtype name is not disclosed while
+     * letting the client stop cleanly rather than mistaking the record for a bare parent.
+     */
+    @Field(() => Boolean, { nullable: true })
+    ChildAccessDenied?: boolean;
+
     @Field(() => String, { nullable: true })
     ErrorMessage?: string;
 }
@@ -43,6 +55,13 @@ export class ISAChildEntitiesResult {
 
     @Field(() => [String], { nullable: true })
     ChildEntityNames?: string[];
+
+    /**
+     * True when one or more live IS-A child records exist for a parent row the caller can read,
+     * but the caller cannot read those child record(s).
+     */
+    @Field(() => Boolean, { nullable: true })
+    ChildAccessDenied?: boolean;
 
     @Field(() => String, { nullable: true })
     ErrorMessage?: string;
@@ -70,7 +89,7 @@ export class ISAEntityResolver {
     }
 
     /**
-     * True when `user` holds `CanRead` on the child entity named `childEntityName`.
+     * Returns `EntityInfo` when `user` holds `CanRead` on `childEntityName`, else `null`.
      */
     private findReadableChildEntity(
         entities: readonly EntityInfo[],
@@ -85,50 +104,114 @@ export class ISAEntityResolver {
     }
 
     /**
-     * Enforces row-level read visibility when `entityInfo` carries a read row-level filter
-     * or post-RunView protection. Returns `true` immediately when no row filter applies so
-     * unfiltered entities incur no extra round-trip.
+     * True when `entityInfo` itself requires a row-level visibility check for `user`
+     * (declarative read row filter, registered `PostRunView` hook, single-record read checker,
+     * or hardcoded row-restricted ACL entity). Returns `false` for unrestricted entities and
+     * the System user so unfiltered entities incur zero extra round-trips.
      */
-    private async canUserSeeRecord(
-        provider: DatabaseProviderBase,
-        entityInfo: EntityInfo,
-        recordId: string,
-        user: UserInfo
-    ): Promise<boolean> {
+    private entityNeedsOwnRowCheck(entityInfo: EntityInfo, user: UserInfo): boolean {
         if (WellKnownUserSource.Instance.IsSystemUser(user)) {
-            return true;
+            return false;
         }
         const rowFilter =
             typeof entityInfo.GetEffectiveRowFilterWhereClause === 'function'
                 ? entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '').trim()
                 : '';
-        const isProtected =
+        return (
+            rowFilter.length > 0 ||
             IsPostRunViewProtectedEntity(entityInfo.Name) ||
-            entityInfo.Name === 'MJ: Conversations' ||
-            entityInfo.Name === 'MJ: Conversation Details';
-        if (!rowFilter && !isProtected) {
-            return true;
+            GetEntitySingleRecordReadChecker(entityInfo.Name) !== null ||
+            IsHardcodedRowRestrictedEntity(entityInfo.Name)
+        );
+    }
+
+    /**
+     * Executes provider child discovery as the System user when available so native DB RLS
+     * does not silently mask an existing child row from the resolver — allowing the resolver to
+     * verify parent and child visibility cleanly and report `ChildAccessDenied` rather than
+     * falsely claiming no child exists.
+     */
+    private async runUnfilteredDiscovery<T>(
+        provider: DatabaseProviderBase,
+        user: UserInfo,
+        fn: (discoveryUser: UserInfo) => Promise<T>
+    ): Promise<T> {
+        if (WellKnownUserSource.Instance.IsSystemUser(user)) {
+            return fn(user);
+        }
+        const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+        if (systemUser) {
+            return RLSSessionContext.Instance.RunWithUser(systemUser, () => fn(systemUser));
+        }
+        return fn(user);
+    }
+
+    /**
+     * Evaluates row-level read visibility for each entity in `entities` that requires a row
+     * check, batching multiple checks into a single `RunViews` call so parent + child checks
+     * take at most one extra round-trip (and zero round-trips when no row security applies).
+     */
+    private async checkRecordVisibilityBatch(
+        provider: DatabaseProviderBase,
+        entities: readonly EntityInfo[],
+        recordId: string,
+        user: UserInfo
+    ): Promise<Map<string, boolean>> {
+        const visibility = new Map<string, boolean>();
+        const toQuery: Array<{ entity: EntityInfo; params: RunViewParams }> = [];
+        const seen = new Set<string>();
+
+        for (const entityInfo of entities) {
+            if (seen.has(entityInfo.Name)) {
+                continue;
+            }
+            seen.add(entityInfo.Name);
+
+            if (!this.entityNeedsOwnRowCheck(entityInfo, user)) {
+                visibility.set(entityInfo.Name, true);
+                continue;
+            }
+
+            const pkField = entityInfo.FirstPrimaryKey; // first-pk-ok: IS-A entities share a single-column primary key
+            if (!pkField || typeof provider.RunView !== 'function') {
+                visibility.set(entityInfo.Name, false);
+                continue;
+            }
+
+            const col = typeof provider.QuoteIdentifier === 'function' ? provider.QuoteIdentifier(pkField.Name) : pkField.Name;
+            toQuery.push({
+                entity: entityInfo,
+                params: {
+                    EntityName: entityInfo.Name,
+                    ExtraFilter: `${col} = '${EscapeSQLString(recordId)}'`,
+                    Fields: [pkField.Name],
+                    MaxRows: 1,
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple',
+                },
+            });
         }
 
-        const pkField = entityInfo.FirstPrimaryKey; // first-pk-ok: IS-A entities share a single-column primary key
-        if (!pkField || typeof provider.RunView !== 'function') {
-            return false;
+        if (toQuery.length === 0) {
+            return visibility;
         }
 
-        const col = typeof provider.QuoteIdentifier === 'function' ? provider.QuoteIdentifier(pkField.Name) : pkField.Name;
         const rv = RunView.FromMetadataProvider(provider);
-        const visRes = await rv.RunView<Record<string, unknown>>(
-            {
-                EntityName: entityInfo.Name,
-                ExtraFilter: `${col} = '${EscapeSQLString(recordId)}'`,
-                Fields: [pkField.Name],
-                MaxRows: 1,
-                SkipTotalRowCount: true,
-                ResultType: 'simple',
-            },
+        if (toQuery.length === 1) {
+            const res = await rv.RunView<Record<string, unknown>>(toQuery[0].params, user);
+            visibility.set(toQuery[0].entity.Name, Boolean(res?.Success && res.Results && res.Results.length > 0));
+            return visibility;
+        }
+
+        const results = await rv.RunViews<Record<string, unknown>>(
+            toQuery.map(item => item.params),
             user
         );
-        return Boolean(visRes.Success && visRes.Results && visRes.Results.length > 0);
+        for (let i = 0; i < toQuery.length; i++) {
+            const res = results[i];
+            visibility.set(toQuery[i].entity.Name, Boolean(res?.Success && res.Results && res.Results.length > 0));
+        }
+        return visibility;
     }
 
     /**
@@ -138,7 +221,8 @@ export class ISAEntityResolver {
      *
      * @param EntityName The parent entity name to check children for
      * @param RecordID The primary key value to search for in child views
-     * @returns The child entity name if found, or null with Success=true if no child exists
+     * @returns The child entity name if found, `ChildAccessDenied: true` if a child exists on a
+     *   visible parent but the caller cannot read it, or empty `Success: true` if no child exists
      */
     @Query(() => ISAChildEntityResult)
     async FindISAChildEntity(
@@ -177,36 +261,53 @@ export class ISAEntityResolver {
                 return { Success: true };
             }
 
-            if (!(await this.canUserSeeRecord(provider, entityInfo, RecordID, user))) {
-                return { Success: true };
-            }
-
-            // Cast to IEntityDataProvider to access the optional FindISAChildEntity method
-            const entityProvider = provider as unknown as IEntityDataProvider;
-            if (!entityProvider.FindISAChildEntity) {
+            if (typeof provider.FindISAChildEntity !== 'function') {
                 return {
                     Success: false,
                     ErrorMessage: 'Provider does not support FindISAChildEntity'
                 };
             }
 
-            const result = await entityProvider.FindISAChildEntity(
-                entityInfo,
-                RecordID,
-                user
+            const result = await this.runUnfilteredDiscovery(
+                provider,
+                user,
+                (discoveryUser) => provider.FindISAChildEntity(entityInfo, RecordID, discoveryUser)
             );
 
-            if (result) {
-                const childInfo = this.findReadableChildEntity(provider.Entities, result.ChildEntityName, user);
-                if (childInfo && (await this.canUserSeeRecord(provider, childInfo, RecordID, user))) {
-                    return {
-                        Success: true,
-                        ChildEntityName: result.ChildEntityName
-                    };
-                }
+            // No live child exists (e.g. bare parent or nonexistent ID): return immediately
+            // with zero RunView round-trips and without disclosing parent existence.
+            if (!result?.ChildEntityName) {
+                return { Success: true };
             }
 
-            return { Success: true };
+            if (WellKnownUserSource.Instance.IsSystemUser(user)) {
+                return {
+                    Success: true,
+                    ChildEntityName: result.ChildEntityName
+                };
+            }
+
+            const childInfo = this.findReadableChildEntity(provider.Entities, result.ChildEntityName, user);
+            const entitiesToCheck = childInfo ? [entityInfo, childInfo] : [entityInfo];
+            const visibility = await this.checkRecordVisibilityBatch(provider, entitiesToCheck, RecordID, user);
+
+            // Never disclose that a child exists on a parent row the caller cannot see.
+            if (visibility.get(entityInfo.Name) !== true) {
+                return { Success: true };
+            }
+
+            if (childInfo && visibility.get(childInfo.Name) === true) {
+                return {
+                    Success: true,
+                    ChildEntityName: result.ChildEntityName
+                };
+            }
+
+            return {
+                Success: false,
+                ChildAccessDenied: true,
+                ErrorMessage: `An IS-A child record exists for '${EntityName}', but the current user does not have permission to read it`
+            };
         }
         catch (e) {
             LogError(`ISAEntityResolver.FindISAChildEntity failed for '${EntityName}': ${e instanceof Error ? e.message : String(e)}`);
@@ -225,7 +326,8 @@ export class ISAEntityResolver {
      *
      * @param EntityName The parent entity name to check children for
      * @param RecordID The primary key value to search for in child views
-     * @returns Array of child entity names found (empty if none)
+     * @returns Array of readable child entity names found, with `ChildAccessDenied: true` if
+     *   additional child record(s) exist on a visible parent that the caller cannot read
      */
     @Query(() => ISAChildEntitiesResult)
     async FindISAChildEntities(
@@ -264,35 +366,82 @@ export class ISAEntityResolver {
                 return { Success: true, ChildEntityNames: [] };
             }
 
-            if (!(await this.canUserSeeRecord(provider, entityInfo, RecordID, user))) {
-                return { Success: true, ChildEntityNames: [] };
-            }
-
-            const entityProvider = provider as unknown as IEntityDataProvider;
-            if (!entityProvider.FindISAChildEntities) {
+            if (typeof provider.FindISAChildEntities !== 'function') {
                 return {
                     Success: false,
                     ErrorMessage: 'Provider does not support FindISAChildEntities'
                 };
             }
 
-            const results = await entityProvider.FindISAChildEntities(
-                entityInfo,
+            const results = await this.runUnfilteredDiscovery(
+                provider,
+                user,
+                (discoveryUser) => provider.FindISAChildEntities(entityInfo, RecordID, discoveryUser)
+            );
+
+            if (results.length === 0) {
+                return { Success: true, ChildEntityNames: [] };
+            }
+
+            if (WellKnownUserSource.Instance.IsSystemUser(user)) {
+                return {
+                    Success: true,
+                    ChildEntityNames: results.map(r => r.ChildEntityName)
+                };
+            }
+
+            const readableCandidates: EntityInfo[] = [];
+            let hasDeniedChild = false;
+            for (const r of results) {
+                const childInfo = this.findReadableChildEntity(provider.Entities, r.ChildEntityName, user);
+                if (childInfo) {
+                    readableCandidates.push(childInfo);
+                } else {
+                    hasDeniedChild = true;
+                }
+            }
+
+            const visibility = await this.checkRecordVisibilityBatch(
+                provider,
+                [entityInfo, ...readableCandidates],
                 RecordID,
                 user
             );
 
+            // Never disclose child existence for a parent row the caller cannot see.
+            if (visibility.get(entityInfo.Name) !== true) {
+                return { Success: true, ChildEntityNames: [] };
+            }
+
             const visibleNames: string[] = [];
-            for (const r of results) {
-                const childInfo = this.findReadableChildEntity(provider.Entities, r.ChildEntityName, user);
-                if (childInfo && (await this.canUserSeeRecord(provider, childInfo, RecordID, user))) {
-                    visibleNames.push(r.ChildEntityName);
+            for (const childInfo of readableCandidates) {
+                if (visibility.get(childInfo.Name) === true) {
+                    visibleNames.push(childInfo.Name);
+                } else {
+                    hasDeniedChild = true;
                 }
             }
 
+            if (!hasDeniedChild) {
+                return {
+                    Success: true,
+                    ChildEntityNames: visibleNames
+                };
+            }
+
+            if (visibleNames.length > 0) {
+                return {
+                    Success: true,
+                    ChildEntityNames: visibleNames,
+                    ChildAccessDenied: true
+                };
+            }
+
             return {
-                Success: true,
-                ChildEntityNames: visibleNames
+                Success: false,
+                ChildEntityNames: [],
+                ChildAccessDenied: true,
+                ErrorMessage: `One or more IS-A child records exist for '${EntityName}', but the current user does not have permission to read them`
             };
         }
         catch (e) {
