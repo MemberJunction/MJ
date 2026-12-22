@@ -10,9 +10,10 @@ import {
   inject,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { Metadata, type IMetadataProvider } from '@memberjunction/core';
+import { type IMetadataProvider } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
+import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
   ComputeEntityLoadOrder,
   ComputeLayoutFingerprint,
@@ -38,7 +39,9 @@ import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import {
   MJAlertComponent,
   MJButtonDirective,
+  MJDropdownComponent,
   MJEmptyStateComponent,
+  MJFilterChipComponent,
   MJPageBodyComponent,
   MJPageHeaderComponent,
   MJPageLayoutComponent,
@@ -114,6 +117,12 @@ export interface FlatFileStepDefinition {
   Icon: string;
 }
 
+/** Label/value option item bound to `<mj-dropdown>` controls in the wizard. */
+export interface FlatFileDropdownOption {
+  Value: string;
+  Label: string;
+}
+
 /**
  * Reusable L2 end-user 4-step Flat File Import Wizard powered by MemberJunction Integrations,
  * MJ AI Prompts (`Flat File Column Mapping`), and optional MJ File Storage uploads.
@@ -130,7 +139,9 @@ export interface FlatFileStepDefinition {
     SharedGenericModule,
     MJAlertComponent,
     MJButtonDirective,
+    MJDropdownComponent,
     MJEmptyStateComponent,
+    MJFilterChipComponent,
     MJPageBodyComponent,
     MJPageHeaderComponent,
     MJPageLayoutComponent,
@@ -141,7 +152,7 @@ export interface FlatFileStepDefinition {
   templateUrl: './flat-file-import-wizard.component.html',
   styleUrls: ['./flat-file-import-wizard.component.css'],
 })
-export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
+export class FlatFileImportWizardWidgetComponent extends BaseAngularComponent implements OnInit, OnDestroy {
   private static readonly PREFS_SETTING = 'mj.integrations.flatFileImport.prefs.v1';
 
   /** Optional explicit Company Integration ID to pre-select (or lock when ShowIntegrationPicker is false). */
@@ -174,9 +185,6 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
 
   /** Controls whether the header connection dropdown is shown (set false when embedded for a fixed connection). */
   @Input() ShowIntegrationPicker = true;
-
-  /** Optional metadata provider override (defaults to global Metadata.Provider). */
-  @Input() Provider: IMetadataProvider | null = null;
 
   /** Optional list of allowed target MJ entity names constraining suggestions and entity pickers. */
   @Input()
@@ -293,6 +301,12 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
   private existingParentKeysByEntity = new Map<string, Set<string>>();
   private existingParentKeysIntegrationID: string | null = null;
   private existingParentKeysSignature = '';
+  private cachedAvailableIntegrations: FlatFileIntegrationOption[] = [];
+  private cachedSheetOptions: FlatFileDropdownOption[] = [];
+  private entityFieldsCache = new Map<string, FlatFileEntityFieldDescriptor[]>();
+  private destinationFieldOptionsCache = new Map<string, FlatFileDropdownOption[]>();
+  private referenceFieldOptionsCache = new Map<string, FlatFileEntityFieldDescriptor[]>();
+  private availableParentEntitiesCache = new Map<string, string[]>();
   private readonly clientService = inject(FlatFileImportClientService);
   private readonly cdr = inject(ChangeDetectorRef);
 
@@ -444,6 +458,7 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
   public get AvailableIntegrations(): FlatFileIntegrationOption[] {
     const active = this.Summaries.filter(s => s.IsActive);
     const base = active.filter(s => isFlatFileSummary(s, this.Summaries));
+    let next = base;
     if (
       this.SelectedIntegrationID &&
       !base.some(s => UUIDsEqual(s.ID, this.SelectedIntegrationID))
@@ -454,10 +469,20 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
           current.IsActive === false && !current.Name.toLowerCase().includes('(inactive)')
             ? { ...current, Name: `${current.Name} (Inactive)` }
             : current;
-        return [displayOption, ...base];
+        next = [displayOption, ...base];
       }
     }
-    return base;
+    if (
+      this.cachedAvailableIntegrations.length === next.length &&
+      this.cachedAvailableIntegrations.every(
+        (item, idx) =>
+          UUIDsEqual(item.ID, next[idx].ID) && item.Name === next[idx].Name && item.IsActive === next[idx].IsActive
+      )
+    ) {
+      return this.cachedAvailableIntegrations;
+    }
+    this.cachedAvailableIntegrations = next;
+    return next;
   }
 
   public get SelectedIntegrationName(): string | null {
@@ -972,6 +997,26 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
     this.emitStateChanged();
   }
 
+  public OnReferenceParentEntityChange(ref: FlatFileEditableReferenceMapping, parentEntityName: string): void {
+    ref.ParentEntityName = parentEntityName;
+    this.OnReferenceChanged();
+  }
+
+  public OnReferenceSourceKeyColumnChange(ref: FlatFileEditableReferenceMapping, sourceColumn: string): void {
+    ref.SourceParentKeyColumn = sourceColumn;
+    this.OnReferenceChanged();
+  }
+
+  public OnSliceQuantityColumnChange(slice: FlatFileEditableSlice, quantityColumn: string): void {
+    slice.QuantityColumn = quantityColumn;
+    this.OnReferenceChanged();
+  }
+
+  public OnSliceSequenceFieldChange(slice: FlatFileEditableSlice, sequenceFieldName: string): void {
+    slice.SequenceFieldName = sequenceFieldName;
+    this.OnReferenceChanged();
+  }
+
   public ToggleRowExpansion(slice: FlatFileEditableSlice, enabled: boolean): void {
     slice.ExpansionEnabled = enabled;
     if (!enabled) {
@@ -1010,10 +1055,42 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
     return BuildSheetKey(sheet.FileName, sheet.SheetName);
   }
 
+  /** Dropdown options for Step 2 source-sheet pickers. */
+  public GetSheetOptions(): FlatFileDropdownOption[] {
+    const next = this.ParsedSheets.map(sheet => ({
+      Value: this.GetSheetKey(sheet),
+      Label: `${sheet.FileName} / ${sheet.SheetName}`,
+    }));
+    if (
+      this.cachedSheetOptions.length === next.length &&
+      this.cachedSheetOptions.every((opt, idx) => opt.Value === next[idx].Value && opt.Label === next[idx].Label)
+    ) {
+      return this.cachedSheetOptions;
+    }
+    this.cachedSheetOptions = next;
+    return next;
+  }
+
+  /** Dropdown options for Step 2 destination-field pickers (preserving required `*` markers). */
+  public GetDestinationFieldOptions(entityName: string): FlatFileDropdownOption[] {
+    const cacheKey = entityName.trim().toLowerCase();
+    const cached = this.destinationFieldOptionsCache.get(cacheKey);
+    if (cached) return cached;
+    const options = this.GetEntityFields(entityName).map(field => ({
+      Value: field.Name,
+      Label: `${field.Name}${!field.AllowsNull && !field.HasDefault ? ' *' : ''}`,
+    }));
+    this.destinationFieldOptionsCache.set(cacheKey, options);
+    return options;
+  }
+
   public GetEntityFields(entityName: string): FlatFileEntityFieldDescriptor[] {
+    const cacheKey = entityName.trim().toLowerCase();
+    const cached = this.entityFieldsCache.get(cacheKey);
+    if (cached) return cached;
     const entity = this.findEntityByName(entityName);
     if (!entity) return [];
-    return entity.Fields.filter(f => {
+    const fields = entity.Fields.filter(f => {
       if (f.IsReadOnly || f.Name.startsWith('__mj')) return false;
       if (f.IsPrimaryKey) {
         const lowerType = f.Type.toLowerCase();
@@ -1028,12 +1105,19 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
       }
       return true;
     });
+    this.entityFieldsCache.set(cacheKey, fields);
+    return fields;
   }
 
   public GetReferenceFieldOptions(entityName: string): FlatFileEntityFieldDescriptor[] {
+    const cacheKey = entityName.trim().toLowerCase();
+    const cached = this.referenceFieldOptionsCache.get(cacheKey);
+    if (cached) return cached;
     const entity = this.findEntityByName(entityName);
     if (!entity) return [];
-    return entity.Fields.filter(f => Boolean(f.RelatedEntityName));
+    const fields = entity.Fields.filter(f => Boolean(f.RelatedEntityName));
+    this.referenceFieldOptionsCache.set(cacheKey, fields);
+    return fields;
   }
 
   public GetAvailableParentEntities(slice: FlatFileEditableSlice): string[] {
@@ -1059,7 +1143,13 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
         add(e.Name);
       }
     }
-    return Array.from(inScope);
+    const next = Array.from(inScope);
+    const prev = this.availableParentEntitiesCache.get(slice.SliceID);
+    if (prev && prev.length === next.length && prev.every((item, idx) => item === next[idx])) {
+      return prev;
+    }
+    this.availableParentEntitiesCache.set(slice.SliceID, next);
+    return next;
   }
 
   public GetBadgeLabel(badgeKind: FlatFileEditableColumnMapping['BadgeKind']): string {
@@ -1482,10 +1572,14 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
   // ---------------------------------------------------------------------------
 
   private get effectiveProvider(): IMetadataProvider | null {
-    return this.Provider ?? Metadata.Provider;
+    return this.ProviderToUse ?? null;
   }
 
   private loadAvailableEntities(): void {
+    this.entityFieldsCache.clear();
+    this.destinationFieldOptionsCache.clear();
+    this.referenceFieldOptionsCache.clear();
+    this.availableParentEntitiesCache.clear();
     const baseEntities = this._entityDescriptorsOverride
       ? [...this._entityDescriptorsOverride]
       : ExtractEntityDescriptorsFromMetadata(this.effectiveProvider);

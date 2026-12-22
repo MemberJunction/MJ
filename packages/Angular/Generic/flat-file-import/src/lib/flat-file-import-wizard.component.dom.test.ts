@@ -1,7 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
   ComputeLayoutFingerprint,
   ParseFlatFileActionResult,
@@ -14,8 +15,10 @@ import {
   type FlatFileSavedLayout,
 } from '@memberjunction/integration-engine-base';
 import {
+  ClearOverlayContainers,
   Click,
   CreateFakeProvider,
+  OverlayQueryAll,
   Query,
   QueryAll,
   RenderComponentFixture,
@@ -39,6 +42,7 @@ import {
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const WIZARD_CSS_PATH = join(TEST_DIR, 'flat-file-import-wizard.component.css');
+const WIZARD_HTML_PATH = join(TEST_DIR, 'flat-file-import-wizard.component.html');
 /** Maximum component CSS budget enforced for the flat-file import wizard stylesheet (MJExplorer 6 KB anyComponentStyle budget). */
 const MAX_CSS_BYTES = 6144;
 
@@ -153,6 +157,7 @@ function createSavedCustomerLayout(): FlatFileSavedLayout {
 const settle = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0));
 
 async function renderWidget(options?: {
+  integrations?: FlatFileIntegrationOption[];
   savedLayouts?: FlatFileSavedLayout[];
   runs?: FlatFileRecentRunSummary[];
   companyIntegrationID?: string | null;
@@ -165,7 +170,7 @@ async function renderWidget(options?: {
   const configJson = options?.savedLayouts
     ? JSON.stringify({ [FLAT_FILE_SAVED_LAYOUTS_KEY]: options.savedLayouts })
     : null;
-  const integrations: FlatFileIntegrationOption[] = [
+  const integrations: FlatFileIntegrationOption[] = options?.integrations ?? [
     {
       ID: DEFAULT_INTEGRATION_ID,
       Name: 'CSV Flat File Connection',
@@ -213,6 +218,10 @@ async function renderWidget(options?: {
 describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    ClearOverlayContainers();
   });
 
   it('ingests multiple CSV files and renders parsed sheet cards with profiled column types', async () => {
@@ -1413,7 +1422,7 @@ describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
     const css = readFileSync(WIZARD_CSS_PATH, 'utf8');
     expect(Buffer.byteLength(css, 'utf8')).toBeLessThanOrEqual(MAX_CSS_BYTES);
     expect(css).toContain('.stepper-item.stepper-item--active:hover:not(:disabled)');
-    expect(css).toContain('.filter-pill.filter-pill--active:hover:not(:disabled)');
+    expect(css).not.toContain('.filter-pill');
 
     const OTHER_INTEGRATION_ID = 'CI-20000000-0000-4000-8000-000000000002';
     const executeSpy = vi.fn(
@@ -1581,5 +1590,71 @@ describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
     expect(instance.DryRunReport?.IsValid).toBe(true);
     expect(instance.DryRunReport?.Issues.some(i => i.Code === 'DEFERRED_PARENT_REFERENCE_CHECK' && i.Severity === 'warning')).toBe(true);
     expect(instance.CanExecuteImport).toBe(true);
+  });
+
+  it('extends BaseAngularComponent and uses mj-dropdown and mj-filter-chip with zero raw <select> elements', async () => {
+    const html = readFileSync(WIZARD_HTML_PATH, 'utf8');
+    expect(html).not.toMatch(/<select\b/i);
+    expect((html.match(/<mj-dropdown\b/g) ?? []).length).toBe(9);
+    expect((html.match(/<mj-filter-chip\b/g) ?? []).length).toBe(3);
+
+    const SECOND_CI = 'CI-20000000-0000-4000-8000-000000000002';
+    const { fixture, instance } = await renderWidget({
+      integrations: [
+        { ID: DEFAULT_INTEGRATION_ID, Name: 'CSV One', IntegrationID: FLAT_FILE_INTEGRATION_ID, IsActive: true, Configuration: null },
+        { ID: SECOND_CI, Name: 'CSV Two', IntegrationID: FLAT_FILE_INTEGRATION_ID, IsActive: true, Configuration: null },
+      ],
+    });
+
+    // Inherits @Input() Provider and ProviderToUse from BaseAngularComponent
+    expect(instance).toBeInstanceOf(BaseAngularComponent);
+    expect(instance.ProviderToUse).toBe(instance.Provider);
+
+    // Header Connection picker renders as <mj-dropdown> and updates SelectedIntegrationID via overlay selection
+    const connectionTrigger = Query(fixture, '#ffi-integration-select') as HTMLElement | null;
+    expect(connectionTrigger).not.toBeNull();
+    expect(connectionTrigger?.getAttribute('role')).toBe('combobox');
+    connectionTrigger!.click();
+    fixture.detectChanges();
+    const options = OverlayQueryAll('.mj-dropdown-option');
+    const secondOption = options.find(el => el.textContent?.trim() === 'CSV Two') as HTMLElement | undefined;
+    expect(secondOption).toBeDefined();
+    secondOption!.click();
+    fixture.detectChanges();
+    expect(instance.SelectedIntegrationID).toBe(SECOND_CI);
+
+    // Step 2 renders <mj-dropdown> controls for sheet, entity, columns, parent refs, and expansion with zero <select>s
+    instance.HandleParsedFiles([
+      { FileName: 'orders.csv', ContentText: 'OrderNumber,CustomerCode,TotalAmount,Qty\nORD-1,C1,45.00,2' },
+    ]);
+    const slice = instance.EditableSlices[0];
+    instance.AddReferenceMapping(slice);
+    instance.ToggleRowExpansion(slice, true);
+    instance.GoToStep(2);
+    fixture.detectChanges();
+    expect(QueryAll(fixture, 'select').length).toBe(0);
+    const expectedDropdownCount =
+      1 +
+      instance.EditableSlices.reduce(
+        (sum, s) =>
+          sum + 2 + s.ColumnMappings.length + s.ReferenceMappings.length * 3 + (s.ExpansionEnabled ? 2 : 0),
+        0
+      );
+    expect(QueryAll(fixture, 'mj-dropdown').length).toBe(expectedDropdownCount);
+
+    // Step 3 renders 3 <mj-filter-chip> controls and clicking them updates ValidationFilter
+    instance.GoToStep(3);
+    fixture.detectChanges();
+    const chipButtons = QueryAll(fixture, 'mj-filter-chip button.mj-filter-chip') as HTMLElement[];
+    expect(chipButtons.length).toBe(3);
+    chipButtons[1].click(); // Errors
+    fixture.detectChanges();
+    expect(instance.ValidationFilter).toBe('error');
+    chipButtons[2].click(); // Warnings
+    fixture.detectChanges();
+    expect(instance.ValidationFilter).toBe('warning');
+    chipButtons[0].click(); // All
+    fixture.detectChanges();
+    expect(instance.ValidationFilter).toBe('all');
   });
 });

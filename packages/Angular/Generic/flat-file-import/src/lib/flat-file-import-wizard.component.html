@@ -16,19 +16,20 @@
 
     <div actions class="r">
       @if (ShowIntegrationPicker) {
-        <label class="m" for="ffi-integration-select">Connection</label>
-        <select
-          id="ffi-integration-select"
-          class="ctl sm"
-          aria-label="Target Company Integration"
-          [disabled]="IsImporting"
-          [ngModel]="SelectedIntegrationID ?? ''"
+        <span id="ffi-integration-label" class="m">Connection</span>
+        <mj-dropdown
+          class="sm"
+          InputId="ffi-integration-select"
+          AriaLabelledBy="ffi-integration-label"
+          [Data]="AvailableIntegrations"
+          TextField="Name"
+          ValueField="ID"
+          [ValuePrimitive]="true"
+          DefaultItem="Preview only (no write)"
+          [Disabled]="IsImporting"
+          [ngModel]="SelectedIntegrationID"
           (ngModelChange)="SelectIntegration($event)">
-          <option value="">Preview only (no write)</option>
-          @for (summary of AvailableIntegrations; track summary.ID) {
-            <option [value]="summary.ID">{{ summary.Name }}</option>
-          }
-        </select>
+        </mj-dropdown>
       }
       <mj-refresh-button [Loading]="IsLoading" (Clicked)="RefreshHistory()"></mj-refresh-button>
     </div>
@@ -309,33 +310,34 @@
               <article class="card" [attr.data-slice-id]="slice.SliceID">
                 <div class="rb">
                   <div class="re">
-                    <div class="c4">
-                      <label class="lbl" [attr.for]="'ffi-sheet-' + slice.SliceID">Source Sheet</label>
-                      <select
-                        [id]="'ffi-sheet-' + slice.SliceID"
-                        class="ctl"
-                        aria-label="Source sheet for slice"
+                    <div class="c4 sd">
+                      <span class="lbl" [id]="'ffi-sheet-label-' + slice.SliceID">Source Sheet</span>
+                      <mj-dropdown
+                        [InputId]="'ffi-sheet-' + slice.SliceID"
+                        [AriaLabelledBy]="'ffi-sheet-label-' + slice.SliceID"
+                        [Data]="GetSheetOptions()"
+                        TextField="Label"
+                        ValueField="Value"
+                        [ValuePrimitive]="true"
                         [ngModel]="GetSliceSheetKey(slice)"
-                        (ngModelChange)="OnSliceSheetChange(slice, $event)">
-                        @for (sheet of ParsedSheets; track GetSheetKey(sheet)) {
-                          <option [value]="GetSheetKey(sheet)">{{ sheet.FileName }} / {{ sheet.SheetName }}</option>
-                        }
-                      </select>
+                        (ngModelChange)="OnSliceSheetChange(slice, $event ?? '')">
+                      </mj-dropdown>
                     </div>
 
-                    <div class="c4">
-                      <label class="lbl" [attr.for]="'ffi-entity-' + slice.SliceID">Target Entity</label>
-                      <select
-                        [id]="'ffi-entity-' + slice.SliceID"
-                        class="ctl"
-                        aria-label="Target entity for slice"
-                        [ngModel]="slice.TargetEntityName"
-                        (ngModelChange)="OnSliceEntityChange(slice, $event)">
-                        <option value="">-- Select target entity --</option>
-                        @for (entity of AvailableEntities; track entity.ID) {
-                          <option [value]="entity.Name">{{ entity.Name }}</option>
-                        }
-                      </select>
+                    <div class="c4 sd">
+                      <span class="lbl" [id]="'ffi-entity-label-' + slice.SliceID">Target Entity</span>
+                      <mj-dropdown
+                        [InputId]="'ffi-entity-' + slice.SliceID"
+                        [AriaLabelledBy]="'ffi-entity-label-' + slice.SliceID"
+                        [Data]="AvailableEntities"
+                        TextField="Name"
+                        ValueField="Name"
+                        [ValuePrimitive]="true"
+                        [Filterable]="true"
+                        DefaultItem="-- Select target entity --"
+                        [ngModel]="slice.TargetEntityName || null"
+                        (ngModelChange)="OnSliceEntityChange(slice, $event ?? '')">
+                      </mj-dropdown>
                     </div>
                   </div>
 
@@ -375,18 +377,18 @@
                             }
                           </td>
                           <td>
-                            <select
-                              class="ctl sf"
-                              [attr.aria-label]="'Destination field for ' + col.SourceColumn"
-                              [ngModel]="col.DestinationField"
-                              (ngModelChange)="OnColumnDestinationChange(slice, col, $event)">
-                              <option value="">-- Skip column --</option>
-                              @for (field of GetEntityFields(slice.TargetEntityName); track field.Name) {
-                                <option [value]="field.Name">
-                                  {{ field.Name }}{{ !field.AllowsNull && !field.HasDefault ? ' *' : '' }}
-                                </option>
-                              }
-                            </select>
+                            <mj-dropdown
+                              class="sf"
+                              [AriaLabel]="'Destination field for ' + col.SourceColumn"
+                              [Data]="GetDestinationFieldOptions(slice.TargetEntityName)"
+                              TextField="Label"
+                              ValueField="Value"
+                              [ValuePrimitive]="true"
+                              [Filterable]="true"
+                              DefaultItem="-- Skip column --"
+                              [ngModel]="col.DestinationField || null"
+                              (ngModelChange)="OnColumnDestinationChange(slice, col, $event ?? '')">
+                            </mj-dropdown>
                           </td>
                           <td>
                             <span
@@ -435,36 +437,39 @@
                     <div class="c8">
                       @for (ref of slice.ReferenceMappings; track $index; let idx = $index) {
                         <div class="r">
-                          <select
-                            class="ctl"
-                            aria-label="Foreign key field"
-                            [ngModel]="ref.DestinationField"
-                            (ngModelChange)="OnReferenceFieldChange(slice, ref, $event)">
-                            <option value="">-- FK Field --</option>
-                            @for (fk of GetReferenceFieldOptions(slice.TargetEntityName); track fk.Name) {
-                              <option [value]="fk.Name">{{ fk.Name }}</option>
-                            }
-                          </select>
-                          <select
-                            class="ctl"
-                            aria-label="Parent entity"
-                            [(ngModel)]="ref.ParentEntityName"
-                            (ngModelChange)="OnReferenceChanged()">
-                            <option value="">-- Parent Entity --</option>
-                            @for (parentName of GetAvailableParentEntities(slice); track parentName) {
-                              <option [value]="parentName">{{ parentName }}</option>
-                            }
-                          </select>
-                          <select
-                            class="ctl"
-                            aria-label="Source parent key column"
-                            [(ngModel)]="ref.SourceParentKeyColumn"
-                            (ngModelChange)="OnReferenceChanged()">
-                            <option value="">-- Source Key Column --</option>
-                            @for (col of slice.ColumnMappings; track col.SourceColumn) {
-                              <option [value]="col.SourceColumn">{{ col.SourceColumn }}</option>
-                            }
-                          </select>
+                          <mj-dropdown
+                            class="rf"
+                            AriaLabel="Foreign key field"
+                            [Data]="GetReferenceFieldOptions(slice.TargetEntityName)"
+                            TextField="Name"
+                            ValueField="Name"
+                            [ValuePrimitive]="true"
+                            [Filterable]="true"
+                            DefaultItem="-- FK Field --"
+                            [ngModel]="ref.DestinationField || null"
+                            (ngModelChange)="OnReferenceFieldChange(slice, ref, $event ?? '')">
+                          </mj-dropdown>
+                          <mj-dropdown
+                            class="rf"
+                            AriaLabel="Parent entity"
+                            [Data]="GetAvailableParentEntities(slice)"
+                            [Filterable]="true"
+                            DefaultItem="-- Parent Entity --"
+                            [ngModel]="ref.ParentEntityName || null"
+                            (ngModelChange)="OnReferenceParentEntityChange(ref, $event ?? '')">
+                          </mj-dropdown>
+                          <mj-dropdown
+                            class="rf"
+                            AriaLabel="Source parent key column"
+                            [Data]="slice.ColumnMappings"
+                            TextField="SourceColumn"
+                            ValueField="SourceColumn"
+                            [ValuePrimitive]="true"
+                            [Filterable]="true"
+                            DefaultItem="-- Source Key Column --"
+                            [ngModel]="ref.SourceParentKeyColumn || null"
+                            (ngModelChange)="OnReferenceSourceKeyColumnChange(ref, $event ?? '')">
+                          </mj-dropdown>
                           <label class="chk">
                             <input
                               type="checkbox"
@@ -506,33 +511,35 @@
                   @if (slice.ExpansionEnabled) {
                     <div class="g2">
                       <div class="c4">
-                        <label class="lbl" [attr.for]="'ffi-qty-' + slice.SliceID">Quantity Column</label>
-                        <select
-                          [id]="'ffi-qty-' + slice.SliceID"
-                          class="ctl"
-                          aria-label="Quantity column for row expansion"
-                          [(ngModel)]="slice.QuantityColumn"
-                          (ngModelChange)="OnReferenceChanged()">
-                          <option value="">-- Select quantity column --</option>
-                          @for (col of slice.ColumnMappings; track col.SourceColumn) {
-                            <option [value]="col.SourceColumn">{{ col.SourceColumn }}</option>
-                          }
-                        </select>
+                        <span class="lbl" [id]="'ffi-qty-label-' + slice.SliceID">Quantity Column</span>
+                        <mj-dropdown
+                          [InputId]="'ffi-qty-' + slice.SliceID"
+                          [AriaLabelledBy]="'ffi-qty-label-' + slice.SliceID"
+                          [Data]="slice.ColumnMappings"
+                          TextField="SourceColumn"
+                          ValueField="SourceColumn"
+                          [ValuePrimitive]="true"
+                          [Filterable]="true"
+                          DefaultItem="-- Select quantity column --"
+                          [ngModel]="slice.QuantityColumn || null"
+                          (ngModelChange)="OnSliceQuantityColumnChange(slice, $event ?? '')">
+                        </mj-dropdown>
                       </div>
 
                       <div class="c4">
-                        <label class="lbl" [attr.for]="'ffi-seq-' + slice.SliceID">Sequence Field (optional)</label>
-                        <select
-                          [id]="'ffi-seq-' + slice.SliceID"
-                          class="ctl"
-                          aria-label="Sequence field name"
-                          [(ngModel)]="slice.SequenceFieldName"
-                          (ngModelChange)="OnReferenceChanged()">
-                          <option value="">-- None --</option>
-                          @for (field of GetEntityFields(slice.TargetEntityName); track field.Name) {
-                            <option [value]="field.Name">{{ field.Name }}</option>
-                          }
-                        </select>
+                        <span class="lbl" [id]="'ffi-seq-label-' + slice.SliceID">Sequence Field (optional)</span>
+                        <mj-dropdown
+                          [InputId]="'ffi-seq-' + slice.SliceID"
+                          [AriaLabelledBy]="'ffi-seq-label-' + slice.SliceID"
+                          [Data]="GetEntityFields(slice.TargetEntityName)"
+                          TextField="Name"
+                          ValueField="Name"
+                          [ValuePrimitive]="true"
+                          [Filterable]="true"
+                          DefaultItem="-- None --"
+                          [ngModel]="slice.SequenceFieldName || null"
+                          (ngModelChange)="OnSliceSequenceFieldChange(slice, $event ?? '')">
+                        </mj-dropdown>
                       </div>
 
                       <div class="c4 fl">
@@ -683,36 +690,24 @@
                   Validation Issues ({{ DryRunReport.Issues.length }})
                 </h3>
                 <div class="r" role="group" aria-label="Filter validation issues">
-                  <button
-                    mjButton
-                    variant="flat"
-                    size="sm"
-                    type="button"
-                    class="filter-pill"
-                    [class.filter-pill--active]="ValidationFilter === 'all'"
-                    (click)="SetValidationFilter('all')">
-                    All ({{ DryRunReport.Issues.length }})
-                  </button>
-                  <button
-                    mjButton
-                    variant="flat"
-                    size="sm"
-                    type="button"
-                    class="filter-pill"
-                    [class.filter-pill--active]="ValidationFilter === 'error'"
-                    (click)="SetValidationFilter('error')">
-                    Errors ({{ DryRunReport.ErrorCount }})
-                  </button>
-                  <button
-                    mjButton
-                    variant="flat"
-                    size="sm"
-                    type="button"
-                    class="filter-pill"
-                    [class.filter-pill--active]="ValidationFilter === 'warning'"
-                    (click)="SetValidationFilter('warning')">
-                    Warnings ({{ DryRunReport.WarningCount }})
-                  </button>
+                  <mj-filter-chip
+                    Label="All"
+                    [Count]="DryRunReport.Issues.length"
+                    [Active]="ValidationFilter === 'all'"
+                    (Clicked)="SetValidationFilter('all')">
+                  </mj-filter-chip>
+                  <mj-filter-chip
+                    Label="Errors"
+                    [Count]="DryRunReport.ErrorCount"
+                    [Active]="ValidationFilter === 'error'"
+                    (Clicked)="SetValidationFilter('error')">
+                  </mj-filter-chip>
+                  <mj-filter-chip
+                    Label="Warnings"
+                    [Count]="DryRunReport.WarningCount"
+                    [Active]="ValidationFilter === 'warning'"
+                    (Clicked)="SetValidationFilter('warning')">
+                  </mj-filter-chip>
                 </div>
               </div>
 
