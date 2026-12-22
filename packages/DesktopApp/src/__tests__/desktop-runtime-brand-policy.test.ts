@@ -171,7 +171,7 @@ describe('DesktopApp runtime brand hydration & version policy', () => {
     it('ships visual polish fixes: official MJ bowtie logo, concise dev email placeholder, and light text on red CTAs', () => {
         const appDir = resolve(__dirname, '../../renderer-app/app');
         const connectSource = readFileSync(resolve(appDir, 'desktop-connect-screen.component.ts'), 'utf8');
-        const titlebarSource = readFileSync(resolve(appDir, 'desktop-titlebar.component.ts'), 'utf8');
+        const shellAppSource = readFileSync(resolve(appDir, 'desktop-shell-app.component.ts'), 'utf8');
         const logoSource = readFileSync(resolve(appDir, 'desktop-brand-logo.component.ts'), 'utf8');
         const consentSource = readFileSync(resolve(appDir, 'desktop-control-consent-modal.component.ts'), 'utf8');
         const hudSource = readFileSync(resolve(appDir, 'desktop-control-hud.component.ts'), 'utf8');
@@ -180,8 +180,8 @@ describe('DesktopApp runtime brand hydration & version policy', () => {
         // Bonus polish #1: official MJ bowtie SVG instead of generic fa-diagram-project icon
         expect(connectSource).toContain('mj-desktop-brand-logo');
         expect(connectSource).not.toContain('fa-diagram-project');
-        expect(titlebarSource).toContain('mj-desktop-brand-logo');
-        expect(titlebarSource).not.toContain('fa-diagram-project');
+        expect(shellAppSource).toContain('mj-desktop-brand-logo');
+        expect(shellAppSource).not.toContain('fa-diagram-project');
         expect(logoSource).toContain('mj-bowtie-logo');
 
         // Bonus polish #2: non-truncating local dev email placeholder
@@ -200,7 +200,6 @@ describe('DesktopApp runtime brand hydration & version policy', () => {
         expect(hardUpdateModalSource).toContain('Retry Update Check');
 
         // P1-2: hard-update modal renders outside tear-off guard and marks background surfaces inert
-        const shellAppSource = readFileSync(resolve(appDir, 'desktop-shell-app.component.ts'), 'utf8');
         expect(shellAppSource).toContain('[attr.inert]="IsHardUpdateGateActive(state)');
         const tearOffCloseIdx = shellAppSource.lastIndexOf('@if (!state.IsTearOffWindow)');
         const hardUpdateRenderIdx = shellAppSource.indexOf('<mj-desktop-hard-update-modal');

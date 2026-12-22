@@ -26,15 +26,28 @@ import type {
     ElectronApplicationMenuHost,
     ElectronBrowserWindow,
     ElectronBrowserWindowFactory,
+    ElectronBrowserWindowOptions,
     ElectronGlobalShortcutHost,
     ElectronProtocolHost,
     ElectronScreenHost,
+    ElectronTitleBarOverlayOptions,
     ElectronTitleBarStyle,
 } from '../contracts/electron-host.js';
-import { BuildPreloadWebPreferences } from '../preload/desktop-preload-bridge.js';
+import {
+    BuildAllowedShellOrigins,
+    BuildPreloadAdditionalArguments,
+    BuildPreloadWebPreferences,
+    DESKTOP_IPC_CHANNELS,
+    DesktopSecurityError,
+    NormalizeShellOrigin,
+    ValidateTearOffRelativePath,
+    type DesktopShellMenuAction,
+    type DesktopTitleBarOverlayTheme,
+} from '../preload/desktop-preload-bridge.js';
 import { InstallDesktopApplicationMenu } from './desktop-menu.js';
 import type { DesktopRealtimeMiniBarController } from './desktop-companion-windows.js';
 import type { DesktopMediaPermissionsManager } from './desktop-media-permissions.js';
+import { IsBundledDesktopShellTarget } from './desktop-standalone-screen-picker.js';
 import type { LocalAssetProtocolHandler } from './local-asset-protocol.js';
 import {
     ExtractMjDeepLinkFromArgv,
@@ -43,6 +56,14 @@ import {
     type ParsedMjDeepLink,
 } from './notifications-and-deeplinks.js';
 import type { DesktopTrayController, PinnedDesktopWidgetsManager } from './tray-and-pinned-widgets.js';
+import {
+    ClampWindowBoundsToDisplays,
+    ComputeWorkspacePartitionId,
+    ValidateWorkspaceExplorerUrl,
+    type SavedWorkspaceEntry,
+    type SavedWorkspaceWindowBounds,
+    type WorkspaceRegistry,
+} from './workspace-registry.js';
 
 /** Default Electron global accelerator for summoning Quick Chat + Realtime Voice. */
 export const DEFAULT_QUICK_SUMMON_ACCELERATOR = 'Alt+Space';
@@ -55,6 +76,13 @@ const DEFAULT_TEAR_OFF_WIDTH = 1040; // Default width for torn-off Card Grid Das
 const DEFAULT_TEAR_OFF_HEIGHT = 740; // Default height for torn-off Card Grid Dashboard windows
 const DEFAULT_QUICK_SUMMON_WIDTH = 640; // Compact floating Chat + Realtime Voice summon palette width
 const DEFAULT_QUICK_SUMMON_HEIGHT = 480; // Compact floating Chat + Realtime Voice summon palette height
+const DEFAULT_LOCAL_TRAFFIC_LIGHT_POSITION = { X: 14, Y: 12 } as const; // Centered in local app://mj-shell compact header
+const FALLBACK_OVERLAY_TITLEBAR_HEIGHT_PX = 36; // Compact visible native drag bar height when older Explorer misses Handshake()
+const DEFAULT_OVERLAY_COLOR = '#00000000'; // Transparent overlay background matching Explorer header surface
+const DEFAULT_OVERLAY_SYMBOL_COLOR = '#64748b'; // Neutral slate window controls before Explorer theme sync
+const FALLBACK_OVERLAY_COLOR = '#1f2937'; // High-contrast fallback titlebar background for older Explorers
+const FALLBACK_OVERLAY_SYMBOL_COLOR = '#f9fafb'; // High-contrast fallback titlebar controls for older Explorers
+const LOCAL_CONNECT_SCREEN_URL = 'app://mj-shell/index.html';
 
 /** Current navigation target tracked by the main desktop shell window. */
 export interface DesktopNavigationState {
@@ -65,6 +93,7 @@ export interface DesktopNavigationState {
     RecordKey?: string;
     ApprovalId?: string;
     AppSlug?: string;
+    WebPath?: string;
     VoiceSessionActive?: boolean;
     PromptText?: string;
     AgentId?: string;
@@ -159,29 +188,65 @@ export interface DesktopAppShellOptions {
     readonly MiniBarController?: DesktopRealtimeMiniBarController;
     readonly MediaPermissionsManager?: DesktopMediaPermissionsManager;
     readonly MenuHost?: ElectronApplicationMenuHost;
+    readonly WorkspaceRegistry?: WorkspaceRegistry;
+    readonly InitialWorkspace?: SavedWorkspaceEntry | null;
+    readonly AppName?: string;
     readonly PreloadScriptPath?: string;
     readonly MainShellUrl?: string;
+    readonly ConnectScreenUrl?: string;
     readonly QuickSummonUrl?: string;
+    readonly HandshakeFallbackTimeoutMs?: number;
     readonly OnNavigationChanged?: (state: DesktopNavigationState) => void;
     readonly OnRecordOpened?: (request: WidgetOpenRecordRequest) => void;
     readonly OnOpenExternalUrl?: (url: string) => Promise<boolean> | void;
+    readonly OnWorkspaceChanged?: (workspace: SavedWorkspaceEntry | null) => void;
+    readonly OnClearPartitionStorage?: (partitionId: string) => Promise<void> | void;
+    readonly OnClearKeychainForPartition?: (partitionId: string) => Promise<void> | void;
+    readonly OnHandshakeTimeoutFallback?: (
+        window: ElectronBrowserWindow,
+        workspace: SavedWorkspaceEntry | null
+    ) => void;
+}
+
+interface ResolvedMainWindowTarget {
+    readonly Url: string;
+    readonly Origin: string | null;
+    readonly PartitionId?: string;
+    readonly IsConnectedExplorer: boolean;
+    readonly Workspace: SavedWorkspaceEntry | null;
 }
 
 /**
  * Primary desktop shell orchestrator for Windows, macOS, and Linux.
  */
 export class DesktopAppShell implements DesktopWorkspaceStateProvider {
+    public static readonly HANDSHAKE_FALLBACK_TIMEOUT_MS = 1_500; // Fallback timeout before showing usable native titlebar for older Explorers without Handshake()
+    public static readonly MACOS_EXPLORER_TRAFFIC_LIGHT_POSITION = { X: 16, Y: 22 } as const; // Centered vertically in Explorer's 60px .shell-header
+    public static readonly MACOS_TEAR_OFF_TRAFFIC_LIGHT_POSITION = { X: 14, Y: 13 } as const; // Centered vertically in Explorer's 40px tear-off header
+    public static readonly DEFAULT_OVERLAY_TITLEBAR_HEIGHT_PX = 60; // Matches Explorer's 60px .shell-header
+    public static readonly TEAR_OFF_OVERLAY_TITLEBAR_HEIGHT_PX = 40; // Matches Explorer's 40px tear-off header
+
     private readonly appHost: ElectronAppHost;
     private readonly windowFactory: ElectronBrowserWindowFactory;
     private readonly screenHost: ElectronScreenHost;
     private readonly protocolHost: ElectronProtocolHost;
     private readonly assetProtocol: LocalAssetProtocolHandler;
+    private readonly appName: string;
     private readonly preloadScriptPath?: string;
     private readonly mainShellUrl: string;
+    private readonly connectScreenUrl: string;
     private readonly quickSummonUrl: string;
+    private readonly handshakeFallbackTimeoutMs: number;
     private readonly onNavigationChanged?: (state: DesktopNavigationState) => void;
     private readonly onRecordOpened?: (request: WidgetOpenRecordRequest) => void;
     private readonly onOpenExternalUrl?: (url: string) => Promise<boolean> | void;
+    private readonly onWorkspaceChanged?: (workspace: SavedWorkspaceEntry | null) => void;
+    private readonly onClearPartitionStorage?: (partitionId: string) => Promise<void> | void;
+    private readonly onClearKeychainForPartition?: (partitionId: string) => Promise<void> | void;
+    private readonly onHandshakeTimeoutFallback?: (
+        window: ElectronBrowserWindow,
+        workspace: SavedWorkspaceEntry | null
+    ) => void;
 
     private readonly authAdapter?: KeychainAuthAdapter;
     private readonly updateAdapter?: ElectronUpdateHostAdapter;
@@ -193,13 +258,22 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     private readonly miniBarController?: DesktopRealtimeMiniBarController;
     private readonly mediaPermissionsManager?: DesktopMediaPermissionsManager;
     private readonly menuHost?: ElectronApplicationMenuHost;
+    private readonly workspaceRegistry?: WorkspaceRegistry;
 
     private mainWindow: ElectronBrowserWindow | null = null;
+    private mainWindowPartitionId: string | undefined;
+    private mainWindowOrigin: string | null = null;
     private quickSummonWindow: ElectronBrowserWindow | null = null;
     private readonly tornOffDashboards = new Map<string, ElectronBrowserWindow>();
+    private readonly tornOffUrlWindows = new Map<string, ElectronBrowserWindow>();
     private readonly secondaryWindows = new Set<ElectronBrowserWindow>();
     private readonly appUnsubscribers: Array<() => void> = [];
 
+    private activeWorkspace: SavedWorkspaceEntry | null = null;
+    private handshakeReceived = false;
+    private handshakeFallbackActive = false;
+    private handshakeTimer: ReturnType<typeof setTimeout> | null = null;
+    private titleBarOverlayTheme: DesktopTitleBarOverlayTheme | null = null;
     private navigationState: DesktopNavigationState = { Route: 'chat' };
     private initialized = false;
 
@@ -219,12 +293,23 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         this.miniBarController = options.MiniBarController;
         this.mediaPermissionsManager = options.MediaPermissionsManager;
         this.menuHost = options.MenuHost;
+        this.workspaceRegistry = options.WorkspaceRegistry;
+        this.activeWorkspace = options.InitialWorkspace ?? options.WorkspaceRegistry?.GetActive() ?? null;
+        this.appName = options.AppName ?? 'MemberJunction';
         this.preloadScriptPath = options.PreloadScriptPath;
-        this.mainShellUrl = options.MainShellUrl ?? 'app://mj-shell/index.html';
+        this.mainShellUrl = options.MainShellUrl ?? LOCAL_CONNECT_SCREEN_URL;
+        this.connectScreenUrl = options.ConnectScreenUrl ?? LOCAL_CONNECT_SCREEN_URL;
         this.quickSummonUrl = options.QuickSummonUrl ?? 'app://mj-shell/quick-summon.html';
+        this.handshakeFallbackTimeoutMs =
+            options.HandshakeFallbackTimeoutMs ?? DesktopAppShell.HANDSHAKE_FALLBACK_TIMEOUT_MS;
         this.onNavigationChanged = options.OnNavigationChanged;
         this.onRecordOpened = options.OnRecordOpened;
         this.onOpenExternalUrl = options.OnOpenExternalUrl;
+        this.onWorkspaceChanged = options.OnWorkspaceChanged;
+        this.onClearPartitionStorage = options.OnClearPartitionStorage;
+        this.onClearKeychainForPartition = options.OnClearKeychainForPartition;
+        this.onHandshakeTimeoutFallback = options.OnHandshakeTimeoutFallback;
+        this.authAdapter?.SetActiveScope(this.ActiveWorkspacePartitionId);
     }
 
     /** Returns the current main-window navigation state (`chat`, `dashboards`, or `explorer`). */
@@ -235,6 +320,49 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     /** Returns all open torn-off Card Grid Dashboard windows keyed by `dashboardId`. */
     public get OpenDashboardWindows(): ReadonlyMap<string, ElectronBrowserWindow> {
         return this.tornOffDashboards;
+    }
+
+    /** Returns all open torn-off Explorer tab URL windows keyed by validated relative path. */
+    public get OpenTearOffUrlWindows(): ReadonlyMap<string, ElectronBrowserWindow> {
+        return this.tornOffUrlWindows;
+    }
+
+    /** Returns the currently connected workspace entry, or `null` when running on the local shell. */
+    public get ActiveWorkspace(): SavedWorkspaceEntry | null {
+        return this.activeWorkspace;
+    }
+
+    /** Returns the active workspace identifier, or `null` when no workspace is connected. */
+    public get ActiveWorkspaceId(): string | null {
+        return this.activeWorkspace?.Id ?? null;
+    }
+
+    /** Returns the active connected Explorer origin, or `null` when running on the local shell. */
+    public get ActiveWorkspaceOrigin(): string | null {
+        return this.resolveMainWindowTarget().Origin;
+    }
+
+    /** Returns the active connected workspace's isolated partition ID, or `null` when running on the local shell. */
+    public get ActiveWorkspacePartitionId(): string | null {
+        return this.resolveMainWindowTarget().PartitionId ?? null;
+    }
+
+    /** Clears Chromium session partition storage for the active workspace when connected. */
+    public async ClearActiveWorkspaceStorage(): Promise<void> {
+        const partitionId = this.ActiveWorkspacePartitionId;
+        if (partitionId) {
+            await this.onClearPartitionStorage?.(partitionId);
+        }
+    }
+
+    /** Returns `true` once the connected Explorer renderer has completed `Shell.Handshake()`. */
+    public get HandshakeReceived(): boolean {
+        return this.handshakeReceived;
+    }
+
+    /** Returns `true` when the 1500ms handshake timeout activated the fallback native titlebar. */
+    public get HasFallbackTitlebar(): boolean {
+        return this.handshakeFallbackActive;
     }
 
     /** Returns all open additional workspace windows spawned via `Cmd/Ctrl+N`. */
@@ -279,6 +407,11 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             return miniBarWin;
         }
         for (const win of this.tornOffDashboards.values()) {
+            if (!win.IsDestroyed() && win.Id === windowId) {
+                return win;
+            }
+        }
+        for (const win of this.tornOffUrlWindows.values()) {
             if (!win.IsDestroyed() && win.Id === windowId) {
                 return win;
             }
@@ -339,45 +472,573 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
 
     /** Creates or focuses the primary MemberJunction Desktop window with custom titlebar style. */
     public async EnsureMainWindow(bounds?: DisplayBounds, initialHash?: string): Promise<ElectronBrowserWindow> {
+        return this.CreateOrShowMainWindow(bounds, initialHash);
+    }
+
+    /**
+     * Creates or focuses the primary window, binding isolated session partitions, exact
+     * per-workspace `--mj-allowed-origins`, clamped saved bounds, platform titlebar chrome,
+     * and the 1500ms handshake fallback timer when loading a connected Explorer workspace.
+     */
+    public async CreateOrShowMainWindow(bounds?: DisplayBounds, initialHash?: string): Promise<ElectronBrowserWindow> {
         if (this.mainWindow && !this.mainWindow.IsDestroyed()) {
             this.mainWindow.Show();
             this.mainWindow.Focus();
             return this.mainWindow;
         }
+        const target = this.resolveMainWindowTarget();
+        return this.createMainWindowForTarget(target, bounds, initialHash);
+    }
 
-        const primaryWorkArea = this.screenHost.GetPrimaryDisplay().WorkArea;
-        const width = bounds?.Width ?? DEFAULT_MAIN_WINDOW_WIDTH;
-        const height = bounds?.Height ?? DEFAULT_MAIN_WINDOW_HEIGHT;
-        const x = bounds?.X ?? Math.round(primaryWorkArea.X + (primaryWorkArea.Width - width) / 2);
-        const y = bounds?.Y ?? Math.round(primaryWorkArea.Y + (primaryWorkArea.Height - height) / 2);
+    /**
+     * Connects the primary window to a validated {@link SavedWorkspaceEntry} or Explorer URL,
+     * updating {@link WorkspaceRegistry}, origin trust bindings, and isolated session partition.
+     */
+    public async ConnectToWorkspace(workspaceOrUrl: SavedWorkspaceEntry | string): Promise<SavedWorkspaceEntry> {
+        const entry = await this.resolveOrUpsertWorkspace(workspaceOrUrl);
+        const originChanged = this.mainWindowOrigin !== entry.ExplorerOrigin;
+        this.activeWorkspace = entry;
+        this.authAdapter?.SetActiveScope(entry.PartitionId);
+        this.onWorkspaceChanged?.(entry);
 
-        const isMac = this.appHost.GetPlatform() === 'darwin';
-        const titleBarStyle: ElectronTitleBarStyle = isMac ? 'hiddenInset' : 'hidden';
+        if (originChanged) {
+            this.closeAllWorkspaceAuxiliaryWindows();
+        }
 
+        const target: ResolvedMainWindowTarget = {
+            Url: entry.ExplorerUrl,
+            Origin: entry.ExplorerOrigin,
+            PartitionId: entry.PartitionId,
+            IsConnectedExplorer: true,
+            Workspace: entry,
+        };
+
+        const existing = this.MainWindow;
+        if (existing && this.mainWindowPartitionId === entry.PartitionId && !originChanged) {
+            this.startHandshakeFallbackTimer(existing);
+            await existing.LoadURL(entry.ExplorerUrl);
+            existing.Show();
+            existing.Focus();
+            return entry;
+        }
+
+        this.destroyMainWindowForRebind();
+        await this.createMainWindowForTarget(target);
+        return entry;
+    }
+
+    /** Records a connected Explorer `Shell.Handshake()` call and cancels the fallback titlebar timer. */
+    public RecordHandshake(_info?: JsonObject): JsonObject {
+        this.clearHandshakeTimer();
+        this.handshakeReceived = true;
+        this.handshakeFallbackActive = false;
+        const target = this.resolveMainWindowTarget();
+        const workspace = this.activeWorkspace ?? target.Workspace;
+        const overlaySupported = this.isTitleBarOverlayPlatform();
+        return {
+            Accepted: true,
+            DesktopVersion: this.appHost.GetVersion(),
+            Platform: this.appHost.GetPlatform(),
+            ...(workspace ? { WorkspaceId: workspace.Id, WorkspaceName: workspace.Name } : {}),
+            ...(target.IsConnectedExplorer ? { ExplorerUrl: target.Url } : {}),
+            SupportsTitleBarOverlay: overlaySupported,
+            SupportsTearOffUrl: target.IsConnectedExplorer,
+            TitleBarOverlayEnabled: overlaySupported,
+            HandshakeAt: new Date().toISOString(),
+        };
+    }
+
+    /**
+     * Opens or focuses a frameless secondary Explorer window for a validated same-origin relative path
+     * with `?mjWindowMode=tearoff`, sharing the active workspace's session partition (`SharedWorker`).
+     */
+    public async TearOffUrl(relativePath: string, title?: string): Promise<boolean> {
+        const validatedPath = ValidateTearOffRelativePath(relativePath);
+        const target = this.resolveMainWindowTarget();
+        if (!target.IsConnectedExplorer || !target.Origin) {
+            return false;
+        }
+        const fullUrl = buildTearOffTargetUrl(validatedPath, target.Origin);
+        const existing = this.tornOffUrlWindows.get(validatedPath);
+        if (existing && !existing.IsDestroyed()) {
+            existing.Show();
+            existing.Focus();
+            return true;
+        }
+
+        const win = this.createTearOffUrlWindow(validatedPath, fullUrl, target, title);
+        await win.LoadURL(fullUrl);
+        win.Show();
+        win.Focus();
+        return true;
+    }
+
+    /** Updates Windows/Linux native `titleBarOverlay` colors across the main, secondary, and torn-off Explorer windows while preserving per-window heights. */
+    public SetTitleBarOverlayTheme(theme: DesktopTitleBarOverlayTheme, senderWindowId?: number): boolean {
+        const fromTearOff = senderWindowId !== undefined && this.isTearOffUrlWindowId(senderWindowId);
+        const preservedPrimaryHeight = fromTearOff
+            ? this.titleBarOverlayTheme?.Height
+            : (theme.Height ?? this.titleBarOverlayTheme?.Height);
+        this.titleBarOverlayTheme = {
+            Color: theme.Color,
+            SymbolColor: theme.SymbolColor,
+            ...(preservedPrimaryHeight !== undefined ? { Height: preservedPrimaryHeight } : {}),
+        };
+        if (!this.isTitleBarOverlayPlatform()) {
+            return false;
+        }
+        const primaryHeight = preservedPrimaryHeight ?? DesktopAppShell.DEFAULT_OVERLAY_TITLEBAR_HEIGHT_PX;
+        let applied = 0;
+        for (const entry of this.collectExplorerChromeWindows(primaryHeight)) {
+            if (entry.Window.SetTitleBarOverlay) {
+                entry.Window.SetTitleBarOverlay({
+                    color: theme.Color,
+                    symbolColor: theme.SymbolColor,
+                    height: entry.OverlayHeight,
+                });
+                applied += 1;
+            }
+        }
+        return applied > 0;
+    }
+
+    /** Dispatches a native OS menu action to the focused primary window over IPC. */
+    public SendMenuAction(action: DesktopShellMenuAction): boolean {
+        const win = this.MainWindow;
+        if (!win) {
+            return false;
+        }
+        win.Send(DESKTOP_IPC_CHANNELS.ShellMenuAction, action);
+        return true;
+    }
+
+    /** Switches directly to a saved workspace ID or opens the local Workspace Switcher surface. */
+    public async SwitchWorkspace(workspaceId?: string): Promise<boolean> {
+        const trimmedId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+        if (trimmedId) {
+            const entry = this.workspaceRegistry?.GetById(trimmedId) ?? null;
+            if (!entry) {
+                return false;
+            }
+            await this.ConnectToWorkspace(entry);
+            return true;
+        }
+        await this.openLocalShellRoute('#/workspaces');
+        return true;
+    }
+
+    /** Opens the local Workspace Manager screen on `app://mj-shell`. */
+    public async ManageWorkspaces(): Promise<boolean> {
+        await this.openLocalShellRoute('#/workspaces?mode=manage');
+        return true;
+    }
+
+    /** Lists all persisted workspaces from {@link WorkspaceRegistry} as JSON-serializable objects. */
+    public ListWorkspaces(): readonly JsonObject[] {
+        const activeId = this.activeWorkspace?.Id ?? this.workspaceRegistry?.GetActive()?.Id ?? null;
+        return (this.workspaceRegistry?.List() ?? []).map((entry) => SerializeWorkspaceEntry(entry, activeId));
+    }
+
+    /** Removes a workspace from {@link WorkspaceRegistry} and clears both its isolated session partition storage and scoped keychain entry. */
+    public async RemoveWorkspace(workspaceId: string): Promise<boolean> {
+        const trimmedId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+        if (!trimmedId || !this.workspaceRegistry) {
+            return false;
+        }
+        const target = this.workspaceRegistry.GetById(trimmedId);
+        if (!target) {
+            return false;
+        }
+        const wasActive = this.activeWorkspace?.Id === trimmedId;
+        const removed = await this.workspaceRegistry.Remove(trimmedId);
+        if (!removed) {
+            return false;
+        }
+        await this.onClearPartitionStorage?.(target.PartitionId);
+        if (this.onClearKeychainForPartition) {
+            await this.onClearKeychainForPartition(target.PartitionId);
+        } else {
+            await this.authAdapter?.ClearSession(target.PartitionId);
+        }
+        if (wasActive) {
+            const nextActive = this.workspaceRegistry.GetActive();
+            if (nextActive) {
+                await this.ConnectToWorkspace(nextActive);
+            } else {
+                await this.openLocalShellRoute('#/workspaces');
+            }
+        }
+        return true;
+    }
+
+    private async createMainWindowForTarget(
+        target: ResolvedMainWindowTarget,
+        bounds?: DisplayBounds,
+        initialHash?: string
+    ): Promise<ElectronBrowserWindow> {
+        const resolvedBounds = this.resolveMainWindowBounds(bounds, target.Workspace);
+        const additionalArgs = target.Origin
+            ? BuildPreloadAdditionalArguments(BuildAllowedShellOrigins(target.Origin))
+            : undefined;
         const win = this.windowFactory.CreateWindow({
-            Title: 'MemberJunction',
-            Width: width,
-            Height: height,
-            X: x,
-            Y: y,
+            Title: target.Workspace?.Name ?? this.appName,
+            Width: resolvedBounds.Width,
+            Height: resolvedBounds.Height,
+            X: resolvedBounds.X,
+            Y: resolvedBounds.Y,
             MinWidth: DEFAULT_MAIN_WINDOW_MIN_WIDTH,
             MinHeight: DEFAULT_MAIN_WINDOW_MIN_HEIGHT,
             Frame: false,
-            TitleBarStyle: titleBarStyle,
-            ...(isMac ? { TrafficLightPosition: { X: 14, Y: 12 } } : {}),
+            ...this.buildExplorerWindowChrome(target.IsConnectedExplorer),
+            ...(target.PartitionId ? { Partition: target.PartitionId } : {}),
             Show: true,
-            WebPreferences: BuildPreloadWebPreferences(this.preloadScriptPath),
+            WebPreferences: {
+                ...BuildPreloadWebPreferences(this.preloadScriptPath, additionalArgs),
+                ...(target.PartitionId ? { Partition: target.PartitionId } : {}),
+            },
         });
-        win.On('closed', () => {
-            this.mainWindow = null;
-        });
-        const baseShellUrl = this.mainShellUrl.split('#')[0];
-        const targetUrl = initialHash ? `${baseShellUrl}${initialHash}` : this.mainShellUrl;
-        await win.LoadURL(targetUrl);
+        this.bindMainWindowLifecycle(win, target);
+        const loadUrl = buildMainWindowLoadUrl(target.Url, initialHash);
+        if (target.IsConnectedExplorer) {
+            this.startHandshakeFallbackTimer(win);
+        } else {
+            this.clearHandshakeTimer();
+            this.handshakeReceived = false;
+            this.handshakeFallbackActive = false;
+        }
+        await win.LoadURL(loadUrl);
+        if (resolvedBounds.IsMaximized) {
+            win.Maximize?.();
+        }
         win.Show();
         win.Focus();
-        this.mainWindow = win;
         return win;
+    }
+
+    private bindMainWindowLifecycle(win: ElectronBrowserWindow, target: ResolvedMainWindowTarget): void {
+        this.mainWindow = win;
+        this.mainWindowPartitionId = target.PartitionId;
+        this.mainWindowOrigin = target.Origin;
+        if (target.Workspace && this.workspaceRegistry) {
+            this.attachWorkspaceBoundsTracking(win, target.Workspace.Id);
+        }
+        win.On('closed', () => {
+            if (this.mainWindow === win) {
+                this.clearHandshakeTimer();
+                this.mainWindow = null;
+                this.mainWindowPartitionId = undefined;
+                this.mainWindowOrigin = null;
+            }
+        });
+    }
+
+    private attachWorkspaceBoundsTracking(win: ElectronBrowserWindow, workspaceId: string): void {
+        let lastBounds: SavedWorkspaceWindowBounds = snapshotWindowBounds(win);
+        const persistCurrent = (): void => {
+            if (!win.IsDestroyed()) {
+                lastBounds = snapshotWindowBounds(win);
+            }
+            if (this.workspaceRegistry?.GetById(workspaceId)) {
+                void this.workspaceRegistry.UpdateWindowBounds(workspaceId, lastBounds);
+            }
+        };
+        win.On('move', persistCurrent);
+        win.On('resize', persistCurrent);
+        win.On('closed', persistCurrent);
+    }
+
+    private resolveMainWindowTarget(): ResolvedMainWindowTarget {
+        const workspace = this.activeWorkspace ?? this.workspaceRegistry?.GetActive() ?? null;
+        if (workspace) {
+            this.activeWorkspace = workspace;
+            return {
+                Url: workspace.ExplorerUrl,
+                Origin: workspace.ExplorerOrigin,
+                PartitionId: workspace.PartitionId,
+                IsConnectedExplorer: true,
+                Workspace: workspace,
+            };
+        }
+        if (!IsBundledDesktopShellTarget(this.mainShellUrl)) {
+            const origin = NormalizeShellOrigin(this.mainShellUrl);
+            const partitionId = ComputeWorkspacePartitionId(origin);
+            return {
+                Url: this.mainShellUrl,
+                Origin: origin,
+                PartitionId: partitionId,
+                IsConnectedExplorer: true,
+                Workspace: null,
+            };
+        }
+        return {
+            Url: this.mainShellUrl,
+            Origin: null,
+            PartitionId: undefined,
+            IsConnectedExplorer: false,
+            Workspace: null,
+        };
+    }
+
+    private resolveMainWindowBounds(
+        explicitBounds: DisplayBounds | undefined,
+        workspace: SavedWorkspaceEntry | null
+    ): SavedWorkspaceWindowBounds {
+        if (explicitBounds) {
+            return {
+                X: explicitBounds.X,
+                Y: explicitBounds.Y,
+                Width: explicitBounds.Width,
+                Height: explicitBounds.Height,
+            };
+        }
+        if (workspace?.WindowBounds) {
+            return ClampWindowBoundsToDisplays(workspace.WindowBounds, this.screenHost.GetAllDisplays(), {
+                Width: DEFAULT_MAIN_WINDOW_WIDTH,
+                Height: DEFAULT_MAIN_WINDOW_HEIGHT,
+            });
+        }
+        const primaryWorkArea = this.screenHost.GetPrimaryDisplay().WorkArea;
+        return {
+            X: Math.round(primaryWorkArea.X + (primaryWorkArea.Width - DEFAULT_MAIN_WINDOW_WIDTH) / 2),
+            Y: Math.round(primaryWorkArea.Y + (primaryWorkArea.Height - DEFAULT_MAIN_WINDOW_HEIGHT) / 2),
+            Width: DEFAULT_MAIN_WINDOW_WIDTH,
+            Height: DEFAULT_MAIN_WINDOW_HEIGHT,
+        };
+    }
+
+    private buildExplorerWindowChrome(
+        isConnectedExplorer: boolean,
+        isTearOff: boolean = false
+    ): Pick<ElectronBrowserWindowOptions, 'TitleBarStyle' | 'TrafficLightPosition' | 'TitleBarOverlay'> {
+        const isMac = this.appHost.GetPlatform() === 'darwin';
+        if (isMac) {
+            const trafficLightPosition = isTearOff
+                ? DesktopAppShell.MACOS_TEAR_OFF_TRAFFIC_LIGHT_POSITION
+                : isConnectedExplorer
+                  ? DesktopAppShell.MACOS_EXPLORER_TRAFFIC_LIGHT_POSITION
+                  : DEFAULT_LOCAL_TRAFFIC_LIGHT_POSITION;
+            return {
+                TitleBarStyle: 'hiddenInset',
+                TrafficLightPosition: trafficLightPosition,
+            };
+        }
+        const overlayHeight = isTearOff ? DesktopAppShell.TEAR_OFF_OVERLAY_TITLEBAR_HEIGHT_PX : undefined;
+        return {
+            TitleBarStyle: 'hidden',
+            ...(isConnectedExplorer ? { TitleBarOverlay: this.resolveInitialTitleBarOverlay(overlayHeight) } : {}),
+        };
+    }
+
+    private resolveInitialTitleBarOverlay(explicitHeightPx?: number): ElectronTitleBarOverlayOptions {
+        return {
+            color: this.titleBarOverlayTheme?.Color ?? DEFAULT_OVERLAY_COLOR,
+            symbolColor: this.titleBarOverlayTheme?.SymbolColor ?? DEFAULT_OVERLAY_SYMBOL_COLOR,
+            height:
+                explicitHeightPx ??
+                this.titleBarOverlayTheme?.Height ??
+                DesktopAppShell.DEFAULT_OVERLAY_TITLEBAR_HEIGHT_PX,
+        };
+    }
+
+    private isTitleBarOverlayPlatform(): boolean {
+        const platform = this.appHost.GetPlatform();
+        return platform === 'win32' || platform === 'linux';
+    }
+
+    private startHandshakeFallbackTimer(win: ElectronBrowserWindow): void {
+        this.clearHandshakeTimer();
+        this.handshakeReceived = false;
+        this.handshakeFallbackActive = false;
+        const timer = setTimeout(() => {
+            this.handshakeTimer = null;
+            if (this.mainWindow !== win || win.IsDestroyed() || this.handshakeReceived) {
+                return;
+            }
+            this.activateHandshakeTitlebarFallback(win);
+        }, this.handshakeFallbackTimeoutMs);
+        if (typeof timer.unref === 'function') {
+            timer.unref();
+        }
+        this.handshakeTimer = timer;
+    }
+
+    private activateHandshakeTitlebarFallback(win: ElectronBrowserWindow): void {
+        this.handshakeFallbackActive = true;
+        if (this.isTitleBarOverlayPlatform()) {
+            win.SetTitleBarOverlay?.({
+                color: FALLBACK_OVERLAY_COLOR,
+                symbolColor: FALLBACK_OVERLAY_SYMBOL_COLOR,
+                height: FALLBACK_OVERLAY_TITLEBAR_HEIGHT_PX,
+            });
+        } else {
+            win.SetWindowButtonVisibility?.(true);
+        }
+        this.onHandshakeTimeoutFallback?.(win, this.activeWorkspace);
+    }
+
+    private clearHandshakeTimer(): void {
+        if (this.handshakeTimer !== null) {
+            clearTimeout(this.handshakeTimer);
+            this.handshakeTimer = null;
+        }
+    }
+
+    private async resolveOrUpsertWorkspace(workspaceOrUrl: SavedWorkspaceEntry | string): Promise<SavedWorkspaceEntry> {
+        if (typeof workspaceOrUrl !== 'string') {
+            if (this.workspaceRegistry?.GetById(workspaceOrUrl.Id)) {
+                return (await this.workspaceRegistry.SetActive(workspaceOrUrl.Id)) ?? workspaceOrUrl;
+            }
+            return workspaceOrUrl;
+        }
+        const validation = ValidateWorkspaceExplorerUrl(workspaceOrUrl);
+        if (!validation.Valid) {
+            throw new DesktopSecurityError(validation.Reason);
+        }
+        if (this.workspaceRegistry) {
+            return this.workspaceRegistry.Upsert({
+                Name: new URL(validation.Url).host,
+                ExplorerUrl: validation.Url,
+                SetActive: true,
+            });
+        }
+        return {
+            Id: ComputeWorkspacePartitionId(validation.Origin),
+            Name: new URL(validation.Url).host,
+            ExplorerUrl: validation.Url,
+            ExplorerOrigin: validation.Origin,
+            ApiUrl: '',
+            PartitionId: ComputeWorkspacePartitionId(validation.Origin),
+            LastUsedAt: new Date().toISOString(),
+        };
+    }
+
+    private createTearOffUrlWindow(
+        validatedPath: string,
+        _fullUrl: string,
+        target: ResolvedMainWindowTarget,
+        title?: string
+    ): ElectronBrowserWindow {
+        const primary = this.screenHost.GetPrimaryDisplay().WorkArea;
+        const offset = (this.tornOffUrlWindows.size + 1) * 24;
+        const additionalArgs = target.Origin
+            ? BuildPreloadAdditionalArguments(BuildAllowedShellOrigins(target.Origin))
+            : undefined;
+        const win = this.windowFactory.CreateWindow({
+            Title: title ?? this.appName,
+            Width: DEFAULT_TEAR_OFF_WIDTH,
+            Height: DEFAULT_TEAR_OFF_HEIGHT,
+            X: Math.round(primary.X + (primary.Width - DEFAULT_TEAR_OFF_WIDTH) / 2 + offset),
+            Y: Math.round(primary.Y + (primary.Height - DEFAULT_TEAR_OFF_HEIGHT) / 2 + offset),
+            MinWidth: DEFAULT_MAIN_WINDOW_MIN_WIDTH,
+            MinHeight: DEFAULT_MAIN_WINDOW_MIN_HEIGHT,
+            Frame: false,
+            ...this.buildExplorerWindowChrome(true, true),
+            ...(target.PartitionId ? { Partition: target.PartitionId } : {}),
+            Show: true,
+            WebPreferences: {
+                ...BuildPreloadWebPreferences(this.preloadScriptPath, additionalArgs),
+                ...(target.PartitionId ? { Partition: target.PartitionId } : {}),
+            },
+        });
+        this.tornOffUrlWindows.set(validatedPath, win);
+        win.On('closed', () => {
+            if (this.tornOffUrlWindows.get(validatedPath) === win) {
+                this.tornOffUrlWindows.delete(validatedPath);
+            }
+        });
+        return win;
+    }
+
+    private async openLocalShellRoute(hashRoute: string): Promise<void> {
+        this.clearHandshakeTimer();
+        this.handshakeReceived = false;
+        this.handshakeFallbackActive = false;
+        this.activeWorkspace = null;
+        this.authAdapter?.SetActiveScope(null);
+        this.onWorkspaceChanged?.(null);
+        this.closeAllWorkspaceAuxiliaryWindows();
+
+        const localTarget: ResolvedMainWindowTarget = {
+            Url: this.connectScreenUrl,
+            Origin: null,
+            PartitionId: undefined,
+            IsConnectedExplorer: false,
+            Workspace: null,
+        };
+        const existing = this.MainWindow;
+        if (existing && !this.mainWindowPartitionId && !this.mainWindowOrigin) {
+            await existing.LoadURL(buildMainWindowLoadUrl(this.connectScreenUrl, hashRoute));
+            existing.Show();
+            existing.Focus();
+            return;
+        }
+        this.destroyMainWindowForRebind();
+        await this.createMainWindowForTarget(localTarget, undefined, hashRoute);
+    }
+
+    private destroyMainWindowForRebind(): void {
+        this.clearHandshakeTimer();
+        const existing = this.mainWindow;
+        this.mainWindow = null;
+        this.mainWindowPartitionId = undefined;
+        this.mainWindowOrigin = null;
+        if (existing && !existing.IsDestroyed()) {
+            existing.Destroy();
+        }
+    }
+
+    private closeAllTornOffUrlWindows(): void {
+        for (const win of this.tornOffUrlWindows.values()) {
+            if (!win.IsDestroyed()) {
+                win.Destroy();
+            }
+        }
+        this.tornOffUrlWindows.clear();
+    }
+
+    private closeAllWorkspaceAuxiliaryWindows(): void {
+        this.closeAllTornOffUrlWindows();
+        for (const win of this.tornOffDashboards.values()) {
+            if (!win.IsDestroyed()) {
+                win.Destroy();
+            }
+        }
+        this.tornOffDashboards.clear();
+        for (const win of this.secondaryWindows) {
+            if (!win.IsDestroyed()) {
+                win.Destroy();
+            }
+        }
+        this.secondaryWindows.clear();
+    }
+
+    private isTearOffUrlWindowId(windowId: number): boolean {
+        for (const win of this.tornOffUrlWindows.values()) {
+            if (!win.IsDestroyed() && win.Id === windowId) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private collectExplorerChromeWindows(
+        primaryOverlayHeightPx: number
+    ): Array<{ readonly Window: ElectronBrowserWindow; readonly OverlayHeight: number }> {
+        const windows: Array<{ readonly Window: ElectronBrowserWindow; readonly OverlayHeight: number }> = [];
+        if (this.MainWindow) {
+            windows.push({ Window: this.MainWindow, OverlayHeight: primaryOverlayHeightPx });
+        }
+        for (const win of this.tornOffUrlWindows.values()) {
+            if (!win.IsDestroyed()) {
+                windows.push({ Window: win, OverlayHeight: DesktopAppShell.TEAR_OFF_OVERLAY_TITLEBAR_HEIGHT_PX });
+            }
+        }
+        for (const win of this.secondaryWindows) {
+            if (!win.IsDestroyed()) {
+                windows.push({ Window: win, OverlayHeight: primaryOverlayHeightPx });
+            }
+        }
+        return windows;
     }
 
     /**
@@ -527,9 +1188,12 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     public async OpenAdditionalWindow(): Promise<ElectronBrowserWindow> {
         const primary = this.screenHost.GetPrimaryDisplay().WorkArea;
         const offset = (this.secondaryWindows.size + 1) * 28;
-        const isMac = this.appHost.GetPlatform() === 'darwin';
+        const target = this.resolveMainWindowTarget();
+        const additionalArgs = target.Origin
+            ? BuildPreloadAdditionalArguments(BuildAllowedShellOrigins(target.Origin))
+            : undefined;
         const win = this.windowFactory.CreateWindow({
-            Title: 'MemberJunction',
+            Title: target.Workspace?.Name ?? this.appName,
             Width: DEFAULT_MAIN_WINDOW_WIDTH,
             Height: DEFAULT_MAIN_WINDOW_HEIGHT,
             X: Math.round(primary.X + (primary.Width - DEFAULT_MAIN_WINDOW_WIDTH) / 2 + offset),
@@ -537,15 +1201,18 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             MinWidth: DEFAULT_MAIN_WINDOW_MIN_WIDTH,
             MinHeight: DEFAULT_MAIN_WINDOW_MIN_HEIGHT,
             Frame: false,
-            TitleBarStyle: isMac ? 'hiddenInset' : 'hidden',
-            ...(isMac ? { TrafficLightPosition: { X: 14, Y: 12 } } : {}),
+            ...this.buildExplorerWindowChrome(target.IsConnectedExplorer),
+            ...(target.PartitionId ? { Partition: target.PartitionId } : {}),
             Show: true,
-            WebPreferences: BuildPreloadWebPreferences(this.preloadScriptPath),
+            WebPreferences: {
+                ...BuildPreloadWebPreferences(this.preloadScriptPath, additionalArgs),
+                ...(target.PartitionId ? { Partition: target.PartitionId } : {}),
+            },
         });
         win.On('closed', () => {
             this.secondaryWindows.delete(win);
         });
-        await win.LoadURL(this.mainShellUrl);
+        await win.LoadURL(target.Url);
         win.Show();
         win.Focus();
         this.secondaryWindows.add(win);
@@ -604,6 +1271,15 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         const trimmedId = dashboardId.trim();
         if (!trimmedId) {
             throw new Error('TearOffDashboard requires a non-empty dashboardId.');
+        }
+        if (this.ActiveWorkspaceOrigin) {
+            const relativePath = `/resource/dashboard/${encodeURIComponent(trimmedId)}`;
+            await this.TearOffUrl(relativePath, options.Title ?? `Dashboard · ${trimmedId}`);
+            const tearOffWin = this.tornOffUrlWindows.get(relativePath);
+            if (!tearOffWin) {
+                throw new Error(`Failed to open torn-off dashboard window for "${trimmedId}".`);
+            }
+            return tearOffWin;
         }
         const existing = this.tornOffDashboards.get(trimmedId);
         if (existing && !existing.IsDestroyed()) {
@@ -699,6 +1375,14 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             case 'auth':
                 // OAuth PKCE callbacks are exchanged exclusively in main-process KeychainAuthAdapter.
                 return;
+            case 'open': {
+                const validatedPath = ValidateTearOffRelativePath(link.WebPath);
+                await this.NavigateMain({
+                    Route: 'explorer',
+                    WebPath: validatedPath,
+                });
+                return;
+            }
         }
     }
 
@@ -780,6 +1464,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
 
     /** Cleanly releases shortcuts, deep links, tray, notifications, and open desktop windows. */
     public Dispose(): void {
+        this.clearHandshakeTimer();
         for (const unsub of this.appUnsubscribers) {
             unsub();
         }
@@ -791,18 +1476,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         this.miniBarController?.Dispose();
         this.mediaPermissionsManager?.Dispose();
         this.updateAdapter?.Dispose();
-        for (const win of this.tornOffDashboards.values()) {
-            if (!win.IsDestroyed()) {
-                win.Destroy();
-            }
-        }
-        this.tornOffDashboards.clear();
-        for (const win of this.secondaryWindows) {
-            if (!win.IsDestroyed()) {
-                win.Destroy();
-            }
-        }
-        this.secondaryWindows.clear();
+        this.closeAllWorkspaceAuxiliaryWindows();
         if (this.quickSummonWindow && !this.quickSummonWindow.IsDestroyed()) {
             this.quickSummonWindow.Destroy();
         }
@@ -811,6 +1485,8 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             this.mainWindow.Destroy();
         }
         this.mainWindow = null;
+        this.mainWindowPartitionId = undefined;
+        this.mainWindowOrigin = null;
         this.notificationManager?.ClearBadgeCount();
         this.initialized = false;
     }
@@ -821,6 +1497,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         }
         InstallDesktopApplicationMenu(this.menuHost, {
             Platform: this.appHost.GetPlatform(),
+            AppName: this.appName,
             OnNewWindow: () => {
                 void this.OpenAdditionalWindow();
             },
@@ -833,6 +1510,30 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             OnTearOffActiveDashboard: () => {
                 const targetId = this.navigationState.DashboardId ?? 'home';
                 void this.TearOffDashboard(targetId);
+            },
+            OnCloseTab: () => {
+                this.SendMenuAction('close-tab');
+            },
+            OnReopenTab: () => {
+                this.SendMenuAction('reopen-tab');
+            },
+            OnOmnibar: () => {
+                this.SendMenuAction('omnibar');
+            },
+            OnNavigateBack: () => {
+                this.SendMenuAction('back');
+            },
+            OnNavigateForward: () => {
+                this.SendMenuAction('forward');
+            },
+            OnTearOffActiveTab: () => {
+                this.SendMenuAction('tear-off-active-tab');
+            },
+            OnSwitchWorkspace: () => {
+                void this.SwitchWorkspace();
+            },
+            OnManageWorkspaces: () => {
+                void this.ManageWorkspaces();
             },
             OnCheckForUpdates: () => {
                 void this.updateAdapter?.CheckForUpdates();
@@ -887,6 +1588,9 @@ function serializeNavigationState(state: DesktopNavigationState): JsonObject {
     if (state.AppSlug !== undefined) {
         obj.AppSlug = state.AppSlug;
     }
+    if (state.WebPath !== undefined) {
+        obj.WebPath = state.WebPath;
+    }
     if (state.VoiceSessionActive !== undefined) {
         obj.VoiceSessionActive = state.VoiceSessionActive;
     }
@@ -909,4 +1613,60 @@ function formatRecordKey(primaryKey: WidgetOpenRecordRequest['primaryKey']): str
     return Object.entries(primaryKey)
         .map(([field, val]) => `${field}|${String(val)}`)
         .join('||');
+}
+
+function buildMainWindowLoadUrl(baseUrl: string, initialHash?: string): string {
+    const withoutHash = baseUrl.split('#')[0];
+    return initialHash ? `${withoutHash}${initialHash}` : baseUrl;
+}
+
+function buildTearOffTargetUrl(validatedPath: string, activeOrigin: string): string {
+    const parsed = new URL(validatedPath, activeOrigin);
+    if (parsed.origin.toLowerCase() !== activeOrigin.toLowerCase()) {
+        throw new DesktopSecurityError(`Tear-off URL escaped active workspace origin "${activeOrigin}".`);
+    }
+    parsed.searchParams.set('mjWindowMode', 'tearoff');
+    return parsed.toString();
+}
+
+function snapshotWindowBounds(win: ElectronBrowserWindow): SavedWorkspaceWindowBounds {
+    const rect = win.GetBounds();
+    return {
+        X: Math.round(rect.X),
+        Y: Math.round(rect.Y),
+        Width: Math.max(1, Math.round(rect.Width)),
+        Height: Math.max(1, Math.round(rect.Height)),
+        ...(win.IsMaximized ? { IsMaximized: win.IsMaximized() } : {}),
+    };
+}
+
+/** Serializes a {@link SavedWorkspaceEntry} into a JSON-safe IPC payload. */
+export function SerializeWorkspaceEntry(entry: SavedWorkspaceEntry, activeId: string | null): JsonObject {
+    const out: JsonObject = {
+        Id: entry.Id,
+        Name: entry.Name,
+        ExplorerUrl: entry.ExplorerUrl,
+        ExplorerOrigin: entry.ExplorerOrigin,
+        ApiUrl: entry.ApiUrl,
+        PartitionId: entry.PartitionId,
+        LastUsedAt: entry.LastUsedAt,
+        IsActive: entry.Id === activeId,
+    };
+    if (entry.BrandSnapshot) {
+        const snap: JsonObject = {};
+        if (entry.BrandSnapshot.DisplayName) {
+            snap.DisplayName = entry.BrandSnapshot.DisplayName;
+        }
+        if (entry.BrandSnapshot.PrimaryHex) {
+            snap.PrimaryHex = entry.BrandSnapshot.PrimaryHex;
+        }
+        if (entry.BrandSnapshot.AccentHex) {
+            snap.AccentHex = entry.BrandSnapshot.AccentHex;
+        }
+        if (entry.BrandSnapshot.LogoUrl) {
+            snap.LogoUrl = entry.BrandSnapshot.LogoUrl;
+        }
+        out.BrandSnapshot = snap;
+    }
+    return out;
 }
