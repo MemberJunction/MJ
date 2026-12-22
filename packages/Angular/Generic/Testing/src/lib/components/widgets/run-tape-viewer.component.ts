@@ -138,7 +138,7 @@ function buildDiffLines(baseText: string, comparisonText: string): {
   selector: 'mj-run-tape-viewer',
   imports: [CommonModule, FormsModule, MJButtonDirective, MJEmptyStateComponent, MJAlertComponent],
   templateUrl: './run-tape-viewer.component.html',
-  styleUrls: ['./run-tape-viewer.component.scss'],
+  styleUrls: ['./run-tape-viewer.component.css'],
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class RunTapeViewerComponent extends BaseAngularComponent implements OnInit, OnDestroy {
