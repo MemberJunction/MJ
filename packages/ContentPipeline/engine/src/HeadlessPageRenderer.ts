@@ -400,36 +400,47 @@ export class HeadlessPageRenderer extends BasePageRenderer {
             clearTimeout(HeadlessPageRenderer.idleTimer);
             HeadlessPageRenderer.idleTimer = null;
         }
-        if (HeadlessPageRenderer.browser) {
-            const existing = await HeadlessPageRenderer.browser.catch(() => null);
-            if (!existing || !existing.isConnected()) {
+        const existingPromise = HeadlessPageRenderer.browser;
+        if (existingPromise) {
+            const existing = await existingPromise.catch(() => null);
+            if ((!existing || !existing.isConnected()) && HeadlessPageRenderer.browser === existingPromise) {
                 HeadlessPageRenderer.browser = null;
             }
         }
-        HeadlessPageRenderer.browser ??= HeadlessPageRenderer.launch();
+        const launchPromise = HeadlessPageRenderer.browser ?? (HeadlessPageRenderer.browser = HeadlessPageRenderer.launch());
         try {
-            return await HeadlessPageRenderer.browser;
+            return await launchPromise;
         } catch (error) {
-            HeadlessPageRenderer.browser = null;
+            if (HeadlessPageRenderer.browser === launchPromise) {
+                HeadlessPageRenderer.browser = null;
+            }
             HeadlessPageRenderer.release();
             throw error;
         }
     }
 
-    private static async launch(): Promise<Browser> {
-        let chromium: Awaited<typeof import('playwright')>['chromium'];
-        try {
-            ({ chromium } = await import('playwright'));
-        } catch (error) {
-            throw new Error(
-                `The Headless page renderer needs the 'playwright' package (and a Chromium for it: npx playwright install chromium): ${error instanceof Error ? error.message : String(error)}`,
-            );
-        }
-        const browser = await chromium.launch({ headless: true, args: HeadlessPageRenderer.launchArgs() });
-        browser.once('disconnected', () => {
-            HeadlessPageRenderer.browser = null;
-        });
-        return browser;
+    private static launch(): Promise<Browser> {
+        const launchPromise: Promise<Browser> = (async () => {
+            let chromium: Awaited<typeof import('playwright')>['chromium'];
+            try {
+                ({ chromium } = await import('playwright'));
+            } catch (error) {
+                throw new Error(
+                    `The Headless page renderer needs the 'playwright' package (and a Chromium for it: npx playwright install chromium): ${error instanceof Error ? error.message : String(error)}`,
+                );
+            }
+            const browser = await chromium.launch({ headless: true, args: HeadlessPageRenderer.launchArgs() });
+            browser.once('disconnected', () => {
+                if (HeadlessPageRenderer.browser === launchPromise) {
+                    HeadlessPageRenderer.browser = null;
+                }
+            });
+            if (!browser.isConnected() && HeadlessPageRenderer.browser === launchPromise) {
+                HeadlessPageRenderer.browser = null;
+            }
+            return browser;
+        })();
+        return launchPromise;
     }
 
     /** {@link LaunchArgs} plus those in {@link HEADLESS_CHROMIUM_ARGS_ENV}, each once. */
@@ -443,6 +454,9 @@ export class HeadlessPageRenderer extends BasePageRenderer {
         HeadlessPageRenderer.inUse = Math.max(0, HeadlessPageRenderer.inUse - 1);
         if (HeadlessPageRenderer.inUse > 0 || !HeadlessPageRenderer.browser) {
             return;
+        }
+        if (HeadlessPageRenderer.idleTimer) {
+            clearTimeout(HeadlessPageRenderer.idleTimer);
         }
         HeadlessPageRenderer.idleTimer = setTimeout(() => {
             HeadlessPageRenderer.Shutdown().catch((error) => LogError(`HeadlessPageRenderer: closing the browser failed: ${String(error)}`));
