@@ -67,8 +67,17 @@ interface LockResultRow {
     LockResult?: number | string | null;
 }
 
-const guardLockScope = new AsyncLocalStorage<boolean>();
-let inProcessGuardChain: Promise<void> = Promise.resolve();
+/** Chain owner for guarded writes whose provider has no transactional SQL. */
+const PROCESS_CHAIN_OWNER: object = {};
+
+/** The owners whose chain the current async flow already holds. */
+const heldGuardChains = new AsyncLocalStorage<ReadonlySet<object>>();
+
+/** Tail of each owner's queue of guarded writes. */
+const guardChains = new WeakMap<object, Promise<void>>();
+
+/** Raised inside the guard transaction to roll it back when the guarded write reports failure. */
+class GuardedWriteFailed extends Error {}
 
 function isTransactionalSqlProvider(candidate: unknown): candidate is TransactionalSqlProvider {
     if (!candidate || typeof candidate !== 'object') {
@@ -94,18 +103,20 @@ function resolveTransactionalSqlProvider(
     return null;
 }
 
-async function withInProcessGuardMutex<T>(work: () => Promise<T>): Promise<T> {
-    if (guardLockScope.getStore() === true) {
+/** Runs guarded writes that share `owner` one at a time. A write nested inside another runs at once. */
+async function withInProcessGuardMutex(owner: object, work: () => Promise<boolean>): Promise<boolean> {
+    const held = heldGuardChains.getStore();
+    if (held?.has(owner)) {
         return work();
     }
-    const previous = inProcessGuardChain;
+    const previous = guardChains.get(owner);
     let release!: () => void;
-    inProcessGuardChain = new Promise<void>((resolve) => {
+    guardChains.set(owner, new Promise<void>((resolve) => {
         release = resolve;
-    });
+    }));
     await previous;
     try {
-        return await guardLockScope.run(true, work);
+        return await heldGuardChains.run(new Set([...(held ?? []), owner]), work);
     } finally {
         release();
     }
@@ -168,28 +179,52 @@ async function acquireSystemUserGuardAdvisoryLock(
     }
 }
 
+/** Runs `work` in a transaction that holds the advisory lock, and rolls it back when `work` returns false. */
+async function runUnderAdvisoryLock(
+    sqlProvider: TransactionalSqlProvider,
+    contextUser: UserInfo | null | undefined,
+    work: () => Promise<boolean>,
+): Promise<boolean> {
+    try {
+        return await RunInEntityTransaction(sqlProvider, async () => {
+            await acquireSystemUserGuardAdvisoryLock(sqlProvider, contextUser);
+            if (!(await work())) {
+                throw new GuardedWriteFailed();
+            }
+            return true;
+        });
+    } catch (e) {
+        if (e instanceof GuardedWriteFailed) {
+            return false;
+        }
+        throw e;
+    }
+}
+
 /**
- * Serializes a standalone system-user-sensitive check-and-write across in-process callers and
- * across server processes via a transaction-scoped database advisory lock held through commit.
+ * Serializes a standalone system-user-sensitive check-and-write.
+ *
+ * A transaction-scoped database advisory lock, held until the outermost commit, excludes every other
+ * transaction in this and other server processes. The lock is re-entrant for its own transaction, so
+ * writes that share one provider also queue in process. That queue is per provider: a queue shared by
+ * several providers could block a transaction that holds the database lock. Writes with no
+ * transactional SQL provider share one process-wide queue.
+ *
+ * @returns what `work` returns; when it returns false, its transaction is rolled back
  */
-export async function RunSerializedSystemUserGuardWrite<T>(
+export async function RunSerializedSystemUserGuardWrite(
     providers: {
         ProviderToUse?: unknown;
         RunViewProviderToUse?: unknown;
         ContextCurrentUser?: UserInfo | null;
     },
-    work: () => Promise<T>,
-): Promise<T> {
+    work: () => Promise<boolean>,
+): Promise<boolean> {
     const sqlProvider = resolveTransactionalSqlProvider(providers.ProviderToUse, providers.RunViewProviderToUse);
-    return withInProcessGuardMutex(async () => {
-        if (!sqlProvider) {
-            return work();
-        }
-        return RunInEntityTransaction(sqlProvider, async () => {
-            await acquireSystemUserGuardAdvisoryLock(sqlProvider, providers.ContextCurrentUser);
-            return work();
-        });
-    });
+    if (!sqlProvider) {
+        return withInProcessGuardMutex(PROCESS_CHAIN_OWNER, work);
+    }
+    return withInProcessGuardMutex(sqlProvider, () => runUnderAdvisoryLock(sqlProvider, providers.ContextCurrentUser, work));
 }
 
 /** A stored field rule with the field it is bound to. */

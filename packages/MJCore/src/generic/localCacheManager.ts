@@ -5029,30 +5029,8 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         if (!this._storageProvider) return 0;
 
         const entries = this.GetEntriesByType(type);
-        const category = this.getCategoryForType(type);
-
         for (const entry of entries) {
-            const removeEntry = async (): Promise<void> => {
-                if (!this._storageProvider) return;
-                try {
-                    await this._storageProvider.Remove(entry.key, category);
-                    if (entry.type === 'dataset') {
-                        await this._storageProvider.Remove(entry.key + '_date', category);
-                    }
-                    if (entry.type === 'runview') {
-                        this.removeFromEntityIndex(entry.key);
-                    }
-                    this._registry.delete(entry.key);
-                    this._lastVerifiedAt.delete(entry.key);
-                } catch (e) {
-                    LogError(`LocalCacheManager.ClearByType failed for key ${entry.key}: ${e}`);
-                }
-            };
-            if (entry.type === 'runview') {
-                await this.withLocalFingerprintLock(entry.key, removeEntry);
-            } else {
-                await removeEntry();
-            }
+            await this.clearSlot(entry, 'ClearByType');
         }
 
         await this.persistRegistry();
@@ -5060,7 +5038,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
     }
 
     /**
-     * Clears all cache entries.
+     * Clears the slot of every cache entry registered when the call starts. A new slot stored while it runs is kept.
      *
      * @returns The number of entries cleared
      */
@@ -5070,36 +5048,22 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         const entries = Array.from(this._registry.values());
         const count = entries.length;
         for (const entry of entries) {
-            const removeEntry = async (): Promise<void> => {
-                if (!this._storageProvider) return;
-                try {
-                    const category = this.getCategoryForType(entry.type);
-                    await this._storageProvider.Remove(entry.key, category);
-                    if (entry.type === 'dataset') {
-                        await this._storageProvider.Remove(entry.key + '_date', category);
-                    }
-                    if (entry.type === 'runview') {
-                        this.removeFromEntityIndex(entry.key);
-                    }
-                    this._registry.delete(entry.key);
-                    this._lastVerifiedAt.delete(entry.key);
-                } catch (e) {
-                    LogError(`LocalCacheManager.ClearAll failed for key ${entry.key}: ${e}`);
-                }
-            };
-            if (entry.type === 'runview') {
-                await this.withLocalFingerprintLock(entry.key, removeEntry);
-            } else {
-                await removeEntry();
-            }
+            await this.clearSlot(entry, 'ClearAll');
         }
 
-        this._registry.clear();
-        this._lastVerifiedAt.clear();
-        this._entityFingerprintIndex.clear();
         this._stats = { hits: 0, misses: 0 };
         await this.persistRegistry();
         return count;
+    }
+
+    /** Removes the slot of `entry` for `caller`. A run-view slot that is being rewritten is removed after that. */
+    private async clearSlot(entry: CacheEntryInfo, caller: string): Promise<void> {
+        const remove = () => this.removeSlot(entry.key, entry.type);
+        try {
+            await (entry.type === 'runview' ? this.withLocalFingerprintLock(entry.key, remove) : remove());
+        } catch (e) {
+            LogError(`LocalCacheManager.${caller} failed for key ${entry.key}: ${e}`);
+        }
     }
 
     /**
@@ -5388,12 +5352,50 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
     }
 
     /**
+     * Removes one slot, unless its fingerprint lock is held: a slot that is being rewritten is left
+     * alone. Never waits for that lock, because evictions run inside work that can hold one.
+     *
+     * @returns true when the slot was removed
+     */
+    private async tryEvictSlot(key: string): Promise<boolean> {
+        if (this._fingerprintLocks.has(key)) return false;
+
+        return this.withLocalFingerprintLock(key, async () => {
+            const entry = this._registry.get(key);
+            if (!entry) return false;
+            try {
+                await this.removeSlot(key, entry.type);
+                return true;
+            } catch {
+                return false; // The caller continues with the next slot
+            }
+        });
+    }
+
+    /**
+     * Removes one slot from the store and from the registry. A store that runs during the removal takes no
+     * lock, so the entry it registers is kept: its data must stay reachable by invalidation.
+     */
+    private async removeSlot(key: string, type: CacheEntryType): Promise<void> {
+        if (!this._storageProvider) return;
+        const entry = this._registry.get(key);
+        const category = this.getCategoryForType(type);
+        await this._storageProvider.Remove(key, category);
+        if (type === 'dataset') {
+            await this._storageProvider.Remove(key + '_date', category);
+        }
+        if (this._registry.get(key) === entry) {
+            this.forgetRegistryEntry(key);
+        }
+    }
+
+    /**
      * Evicts entries based on the configured eviction policy.
      */
     private async evict(targetBytes: number): Promise<void> {
         if (!this._storageProvider) return;
 
-        const entries = this.GetAllEntries();
+        const entries = this.GetAllEntries().filter(e => !this._fingerprintLocks.has(e.key));
 
         // Sort by eviction policy
         switch (this._config.evictionPolicy) {
@@ -5422,22 +5424,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         }
 
         for (const key of toDelete) {
-            try {
-                const entry = this._registry.get(key);
-                const category = this.getCategoryForType(entry?.type);
-                await this._storageProvider.Remove(key, category);
-                if (entry?.type === 'dataset') {
-                    await this._storageProvider.Remove(key + '_date', category);
-                }
-                // Clean up entity→fingerprint index for evicted entries
-                if (entry?.fingerprint) {
-                    this.removeFromEntityIndex(entry.fingerprint);
-                }
-                this._registry.delete(key);
-                this._lastVerifiedAt.delete(key);
-            } catch (e) {
-                // Continue evicting other entries
-            }
+            await this.tryEvictSlot(key);
         }
 
         await this.persistRegistry();
@@ -5484,15 +5471,8 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
 
         for (const entry of entries) {
             if (bytesToFree <= 0) break;
-            try {
-                const category = this.getCategoryForType(entry.type);
-                await this._storageProvider.Remove(entry.key, category);
-                this.removeFromEntityIndex(entry.key);
+            if (await this.tryEvictSlot(entry.key)) {
                 bytesToFree -= entry.sizeBytes;
-                this._registry.delete(entry.key);
-                this._lastVerifiedAt.delete(entry.key);
-            } catch {
-                // Continue evicting
             }
         }
 
@@ -5567,6 +5547,8 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         const toForget: string[] = [];
 
         for (const [key, entry] of this._registry) {
+            // A slot that is being rewritten waits for the next sweep
+            if (this._fingerprintLocks.has(key)) continue;
             // TTL expiry check
             if (ttlMs > 0 && entry.cachedAt + ttlMs < now) {
                 toDelete.push(key);
@@ -5585,23 +5567,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
             }
 
             for (const key of toDelete) {
-                const entry = this._registry.get(key);
-                const removeEntry = async (): Promise<void> => {
-                    if (!this._storageProvider) return;
-                    try {
-                        const current = this._registry.get(key);
-                        const category = this.getCategoryForType(current?.type ?? entry?.type);
-                        await this._storageProvider.Remove(key, category);
-                        this.forgetRegistryEntry(key);
-                    } catch {
-                        // Continue
-                    }
-                };
-                if (entry?.type === 'runview') {
-                    await this.withLocalFingerprintLock(key, removeEntry);
-                } else {
-                    await removeEntry();
-                }
+                await this.tryEvictSlot(key);
             }
             for (const key of toForget) {
                 this.forgetRegistryEntry(key);

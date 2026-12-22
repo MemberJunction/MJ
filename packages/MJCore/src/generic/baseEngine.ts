@@ -1596,6 +1596,8 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 const currentData = (this as Record<string, unknown>)[config.PropertyName] as BaseEntity[] | undefined;
                 if (!currentData) continue;
 
+                // Even when no row changes here: a keyed read in flight can hold an older copy of it.
+                this.bumpConfigMutationGeneration(config.PropertyName);
                 const index = this.findEntityIndexByPrimaryKeys(currentData, entity);
                 if (this.isStructuredFilter(config.Filter)) {
                     const matches = this.evaluateStructuredConfigFilter(config.Filter, entity);
@@ -1659,6 +1661,8 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 const currentData = (this as Record<string, unknown>)[config.PropertyName] as BaseEntity[] | undefined;
                 if (!currentData) continue;
 
+                // Even when the row is not held: a keyed read in flight can still return it.
+                this.bumpConfigMutationGeneration(config.PropertyName);
                 const index = currentData.findIndex(e => e.PrimaryKey.Equals(targetKey));
 
                 if (index >= 0) {

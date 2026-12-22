@@ -131,7 +131,7 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
     return { ...actual, MJUserRoleEntity: StubUserRole, MJEntityFieldPermissionEntity: StubFieldPermission };
 });
 
-import { EntityInfo, FieldPermissionAccess } from '@memberjunction/core';
+import { EntityInfo, FieldPermissionAccess, RunInEntityTransaction } from '@memberjunction/core';
 import { MJUserRoleEntityServer } from '../custom/MJUserRoleEntityServer.server';
 import { MJEntityFieldPermissionEntityServer } from '../custom/MJEntityFieldPermissionEntityServer.server';
 
@@ -267,6 +267,73 @@ function makeTransactionalSqlProvider(platformKey: 'sqlserver' | 'postgresql', o
     return { provider, events, sqlLog };
 }
 
+/** A database lock owned by one transaction, re-entrant for its owner, held until the owner's outermost level ends. */
+class TransactionOwnedLock {
+    private owner: object | null = null;
+    private waiters: Array<{ Who: object; Grant: (acquired: boolean) => void }> = [];
+
+    public Acquire(who: object, timeoutMs: number | null): Promise<boolean> {
+        if (this.owner === null || this.owner === who) {
+            this.owner = who;
+            return Promise.resolve(true);
+        }
+        return new Promise<boolean>((resolve) => {
+            const waiter = { Who: who, Grant: resolve };
+            this.waiters.push(waiter);
+            if (timeoutMs !== null) {
+                setTimeout(() => {
+                    this.waiters = this.waiters.filter((w) => w !== waiter);
+                    resolve(false);
+                }, timeoutMs);
+            }
+        });
+    }
+
+    public Release(who: object): void {
+        if (this.owner !== who) return;
+        const next = this.waiters.shift();
+        this.owner = next?.Who ?? null;
+        next?.Grant(true);
+    }
+}
+
+/** One request's provider: its own transaction, on a database shared through `lock`. */
+function makeRequestProvider(lock: TransactionOwnedLock, platformKey: 'sqlserver' | 'postgresql', lockTimeoutMs: number | null) {
+    let depth = 0;
+    const provider = {
+        Entities: db.entities,
+        PlatformKey: platformKey,
+        SupportsEntityTransactions: true as const,
+        BuildParameterPlaceholder: (index: number) => (platformKey === 'postgresql' ? `$${index + 1}` : `@p${index}`),
+        BeginEntityTransaction: async () => {
+            depth++;
+            const settle = async (): Promise<void> => {
+                depth--;
+                if (depth === 0) lock.Release(provider);
+            };
+            return { IsNested: depth > 1, Commit: settle, Rollback: settle };
+        },
+        ExecuteSQL: async <T>(): Promise<Array<T>> => {
+            const acquired = await lock.Acquire(provider, lockTimeoutMs);
+            return [{ LockResult: acquired ? 0 : -1 }] as Array<T>;
+        },
+    };
+    return provider;
+}
+
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function deleteRulesInOneTransaction(provider: ReturnType<typeof makeRequestProvider>, ids: string[]): Promise<boolean[]> {
+    return RunInEntityTransaction(provider, async () => {
+        const results: boolean[] = [];
+        for (const id of ids) {
+            results.push(await storedRule(id, provider).Delete());
+            await pause(5);
+        }
+        return results;
+    });
+}
+
 beforeEach(setup);
 
 describe('concurrent standalone system-user guard serialization (TOCTOU prevention)', () => {
@@ -363,5 +430,50 @@ describe('concurrent standalone system-user guard serialization (TOCTOU preventi
         expect(await allowInsert.Save()).toBe(true);
 
         expect(sqlLog).toHaveLength(0);
+    });
+});
+
+describe('system-user guard inside caller transactions', () => {
+    // A lock wait with no timeout is how pg_advisory_xact_lock behaves; sp_getapplock gives up after one.
+    it.each([
+        ['postgresql', null],
+        ['sqlserver', 200],
+    ] as const)('two transactions with two guarded deletes each both finish on %s', async (platform, lockTimeoutMs) => {
+        db.rules.push(...['x1', 'x2', 'y1', 'y2'].map((id) => rule(id, ROLE_X, ALLOW_READ)));
+        const lock = new TransactionOwnedLock();
+        const work = Promise.all([
+            deleteRulesInOneTransaction(makeRequestProvider(lock, platform, lockTimeoutMs), ['x1', 'x2']),
+            deleteRulesInOneTransaction(makeRequestProvider(lock, platform, lockTimeoutMs), ['y1', 'y2']),
+        ]);
+
+        const outcome = await Promise.race([work, pause(2000).then(() => 'still waiting')]);
+
+        expect(outcome).toEqual([[true, true], [true, true]]);
+    });
+
+    it('two concurrent guarded saves on one provider run one after the other', async () => {
+        db.onBeforeCommit = () => pause(10);
+        const provider = makeRequestProvider(new TransactionOwnedLock(), 'postgresql', null);
+
+        const saved = await Promise.all([
+            newAssignment('ur-x', SYSTEM_USER_ID, ROLE_X, provider).Save(),
+            newRule('r-x', ROLE_X, DENY_READ, provider).Save(),
+        ]);
+
+        expect(saved).toEqual([true, false]);
+    });
+});
+
+describe('system-user guard when the write reports failure', () => {
+    it('rolls its transaction back and returns false', async () => {
+        const { provider, events } = makeTransactionalSqlProvider('postgresql');
+        const parent = Object.getPrototypeOf(MJEntityFieldPermissionEntityServer.prototype) as { Save(): Promise<boolean> };
+        const failedWrite = vi.spyOn(parent, 'Save').mockResolvedValue(false);
+        try {
+            expect(await newRule('r-x', ROLE_X, DENY_READ, provider).Save()).toBe(false);
+        } finally {
+            failedWrite.mockRestore();
+        }
+        expect(events).toEqual(['tx:begin', 'lock:postgresql', 'tx:rollback']);
     });
 });
