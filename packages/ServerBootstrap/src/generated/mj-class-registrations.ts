@@ -1979,12 +1979,14 @@ import {
     UpdateScheduledJobAction,
 } from '@memberjunction/scheduling-actions';
 
-// @memberjunction/testing-engine (4 classes)
+// @memberjunction/testing-engine (6 classes)
 import {
     AgentEvalDriver,
     DecisionEvalDriver,
     PromptEvalDriver,
+    RecordedReplayDriver,
     RubricCalibrationTestDriver,
+    TestingInspectEvidenceServerOperation,
 } from '@memberjunction/testing-engine';
 
 // @memberjunction/computer-use-engine (2 classes)
@@ -3909,7 +3911,9 @@ const CLASS_REGISTRATIONS_7: any[] = [
     AgentEvalDriver,
     DecisionEvalDriver,
     PromptEvalDriver,
+    RecordedReplayDriver,
     RubricCalibrationTestDriver,
+    TestingInspectEvidenceServerOperation,
     ComputerUseAction,
     ComputerUseTestDriver,
     DecisionFeaturePipelineDriver,

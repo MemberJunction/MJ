@@ -1875,12 +1875,14 @@ import {
     UpdateScheduledJobAction,
 } from '@memberjunction/scheduling-actions';
 
-// @memberjunction/testing-engine (4 classes)
+// @memberjunction/testing-engine (6 classes)
 import {
     AgentEvalDriver,
     DecisionEvalDriver,
     PromptEvalDriver,
+    RecordedReplayDriver,
     RubricCalibrationTestDriver,
+    TestingInspectEvidenceServerOperation,
 } from '@memberjunction/testing-engine';
 
 // @memberjunction/feature-pipelines-engine (4 classes)
@@ -3532,7 +3534,9 @@ const CLASS_REGISTRATIONS_7: any[] = [
     AgentEvalDriver,
     DecisionEvalDriver,
     PromptEvalDriver,
+    RecordedReplayDriver,
     RubricCalibrationTestDriver,
+    TestingInspectEvidenceServerOperation,
     DecisionFeaturePipelineDriver,
     FeaturePipelineGoldenSetDriver,
     LLMFeaturePipelineDriver,

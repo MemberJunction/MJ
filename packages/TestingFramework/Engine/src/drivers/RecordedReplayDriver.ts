@@ -1,0 +1,354 @@
+/**
+ * @fileoverview Deterministic, zero-side-effect RecordedReplayDriver that replays
+ * redacted Run Tapes without executing live LLM calls or external write tools.
+ * @module @memberjunction/testing-engine
+ */
+
+import { RegisterClass, IsValidUUID } from '@memberjunction/global';
+import type { MJTestEntity, MJTestEntity_ITestConfiguration } from '@memberjunction/core-entities';
+import type {
+    InspectableRunEntity,
+    OracleResult,
+    RunTape,
+    TestRunOutputItem,
+    ValidationError,
+    ValidationResult,
+} from '@memberjunction/testing-engine-base';
+import { BaseTestDriver } from './BaseTestDriver';
+import type { DriverExecutionContext, DriverExecutionResult, OracleInput } from '../types';
+import { LoadAndBuildRunTape } from '../replay/run-tape-builder';
+import { ReplayInterpreter, type ReplayInterpreterResult } from '../replay/replay-interpreter';
+
+/** One oracle configuration entry inside a RecordedReplay test configuration. */
+export interface RecordedReplayOracleConfig {
+    type: string;
+    weight?: number;
+    advisory?: boolean;
+    config?: Record<string, unknown>;
+}
+
+/** Configuration shape accepted by {@link RecordedReplayDriver}. */
+export interface RecordedReplayConfig extends MJTestEntity_ITestConfiguration {
+    /** Optional inline pre-built redacted Run Tape for fully offline playback. */
+    tape?: RunTape;
+    /** Optional oracles evaluated deterministically against the replayed output. */
+    oracles?: RecordedReplayOracleConfig[];
+    /** Optional oracle scoring weights keyed by oracle type. */
+    scoringWeights?: Record<string, number>;
+    /** Optional override stopping playback at a 1-based step number. */
+    stopAtStep?: number;
+    /** Optional timeout override in milliseconds. */
+    maxExecutionTime?: number;
+}
+
+const SUPPORTED_LIVE_SOURCE_ENTITIES: ReadonlySet<string> = new Set([
+    'MJ: AI Agent Runs',
+    'MJ: AI Prompt Runs',
+]);
+
+function isInspectableEntity(value: string | undefined): value is InspectableRunEntity {
+    return typeof value === 'string' && SUPPORTED_LIVE_SOURCE_ENTITIES.has(value);
+}
+
+/**
+ * Replays a recorded, PII-redacted {@link RunTape} deterministically with
+ * **zero production side effects**.
+ *
+ * - Never calls `AIPromptRunner`, `AgentRunner`, `ActionEngine`, or any external tool.
+ * - Verifies SHA-256 tape/step digests and `Redaction.VerifiedClean === true` before
+ *   reporting success.
+ * - Emits the redacted tape payload as a structured `TestRunOutputItem` (`outputTypeName: 'Tape'`).
+ */
+@RegisterClass(BaseTestDriver, 'RecordedReplayDriver')
+export class RecordedReplayDriver extends BaseTestDriver {
+    private readonly interpreter = new ReplayInterpreter();
+
+    /** Recorded playback is purely synchronous/in-memory and honors abort checks cleanly. */
+    public override supportsCancellation(): boolean {
+        return true;
+    }
+
+    /**
+     * Executes a recorded replay test with zero external side effects.
+     */
+    public override async Execute(context: DriverExecutionContext): Promise<DriverExecutionResult> {
+        const startedAt = Date.now();
+        this.logToTestRun(context, 'info', 'Starting deterministic recorded replay (0 external side effects)');
+
+        const config = this.parseConfig<RecordedReplayConfig>(context.test);
+        const expected = this.tryParseExpectedOutcomes(context.test);
+        const tape = await this.resolveTape(config, context);
+        const replayResult = this.interpreter.Replay(tape, {
+            ExpectedSourceDigestSha256: config.replay?.sourceDigestSha256,
+            StopAtStep: config.stopAtStep ?? config.replay?.forkAtStep,
+            RequireVerifiedClean: true,
+        });
+
+        const oracleResults = await this.evaluateOracles(config, tape, replayResult, expected, context);
+        const passedChecks = oracleResults.filter((r) => r.passed).length;
+        const gatingOracles = oracleResults.filter((r) => !r.advisory);
+        const status = replayResult.Success && this.determineStatus(gatingOracles.length > 0 ? gatingOracles : oracleResults) === 'Passed'
+            ? 'Passed'
+            : 'Failed';
+        const score = this.calculateScore(oracleResults, config.scoringWeights);
+        const targetEntityInfo = this.Provider.EntityByName(tape.SourceEntity);
+        const outputs = this.buildOutputs(tape, replayResult);
+
+        return {
+            targetType: 'RecordedReplay',
+            targetLogEntityId: targetEntityInfo?.ID,
+            targetLogId: tape.SourceRunId,
+            status,
+            score,
+            oracleResults,
+            passedChecks,
+            failedChecks: oracleResults.length - passedChecks,
+            totalChecks: oracleResults.length,
+            inputData: tape.InputSummary,
+            expectedOutput: expected,
+            actualOutput: {
+                finalOutput: replayResult.FinalOutput,
+                sourceDigestSha256: replayResult.SourceDigestSha256,
+                replayedStepCount: replayResult.ReplayedSteps.length,
+                digestVerified: replayResult.DigestVerified,
+                redactionVerifiedClean: replayResult.RedactionVerifiedClean,
+                externalSideEffectsCount: replayResult.ExternalSideEffectsCount,
+                liveModelCallsCount: replayResult.LiveModelCallsCount,
+                writeToolCallsCount: replayResult.WriteToolCallsCount,
+            },
+            totalCost: 0,
+            durationMs: Math.max(0, Date.now() - startedAt),
+            errorMessage: replayResult.ErrorMessage,
+            outputs,
+            tier: 'replay',
+            replay: {
+                tier: 'replay',
+                steps: replayResult.ReplayedSteps.length,
+                healed: 0,
+                diverged: replayResult.DivergedSteps.length,
+                allStepsSucceeded: replayResult.Success,
+                fellBackToLlm: false,
+            },
+        };
+    }
+
+    /**
+     * Validates that a test specifies either an inline `tape` or a valid `replay` reference
+     * pointing to an inspectable MJ run entity.
+     */
+    public override async Validate(test: MJTestEntity): Promise<ValidationResult> {
+        const base = await super.Validate(test);
+        if (!base.valid) {
+            return base;
+        }
+        try {
+            const config = this.parseConfig<RecordedReplayConfig>(test);
+            const errors: ValidationError[] = [...base.errors];
+            this.validateReplaySource(config, errors);
+            return {
+                valid: errors.length === 0,
+                errors,
+                warnings: base.warnings,
+            };
+        } catch (error) {
+            return {
+                valid: false,
+                errors: [
+                    {
+                        category: 'configuration',
+                        message: `Configuration validation failed: ${error instanceof Error ? error.message : String(error)}`,
+                        field: 'Configuration',
+                    },
+                ],
+                warnings: [],
+            };
+        }
+    }
+
+    private validateReplaySource(config: RecordedReplayConfig, errors: ValidationError[]): void {
+        if (config.tape) {
+            if (!config.tape.SourceDigestSha256) {
+                errors.push({
+                    category: 'configuration',
+                    message: 'Inline tape must include SourceDigestSha256',
+                    field: 'Configuration.tape.SourceDigestSha256',
+                });
+            }
+            if (config.tape.Redaction?.VerifiedClean !== true) {
+                errors.push({
+                    category: 'configuration',
+                    message: 'Inline tape must be verified clean by the PII scrubber (VerifiedClean: true)',
+                    field: 'Configuration.tape.Redaction.VerifiedClean',
+                });
+            }
+            return;
+        }
+        if (!config.replay) {
+            errors.push({
+                category: 'configuration',
+                message: 'RecordedReplayDriver requires either Configuration.tape or Configuration.replay',
+                field: 'Configuration.replay',
+            });
+            return;
+        }
+        if (config.replay.mode === 'SubstrateSandbox') {
+            errors.push({
+                category: 'configuration',
+                message: 'SubstrateSandbox mode is not executed by RecordedReplayDriver (use Contract C HarborTaskDriver)',
+                field: 'Configuration.replay.mode',
+            });
+        }
+        if (!isInspectableEntity(config.replay.sourceEntity)) {
+            errors.push({
+                category: 'configuration',
+                message: `Unsupported replay.sourceEntity '${config.replay.sourceEntity ?? ''}' — expected 'MJ: AI Agent Runs' or 'MJ: AI Prompt Runs'`,
+                field: 'Configuration.replay.sourceEntity',
+            });
+        }
+        if (!config.replay.sourceRunId || !IsValidUUID(config.replay.sourceRunId)) {
+            errors.push({
+                category: 'configuration',
+                message: 'Configuration.replay.sourceRunId must be a valid UUID',
+                field: 'Configuration.replay.sourceRunId',
+            });
+        }
+    }
+
+    private async resolveTape(config: RecordedReplayConfig, context: DriverExecutionContext): Promise<RunTape> {
+        if (config.tape) {
+            return config.tape;
+        }
+        const replayCfg = config.replay;
+        if (!replayCfg || !isInspectableEntity(replayCfg.sourceEntity) || !replayCfg.sourceRunId) {
+            throw new Error(
+                'RecordedReplayDriver requires either Configuration.tape or Configuration.replay with sourceEntity and sourceRunId',
+            );
+        }
+        if (replayCfg.mode === 'SubstrateSandbox') {
+            throw new Error('RecordedReplayDriver refuses SubstrateSandbox execution; use HarborTaskDriver');
+        }
+        const loaded = await LoadAndBuildRunTape({
+            SourceEntity: replayCfg.sourceEntity,
+            SourceRunId: replayCfg.sourceRunId,
+            Provider: this.Provider,
+            ContextUser: context.contextUser,
+            RedactionProfileId: replayCfg.redactionProfileId,
+            IncludeSteps: true,
+        });
+        if (!loaded) {
+            throw new Error(`Source run '${replayCfg.sourceEntity}/${replayCfg.sourceRunId}' was not found or is not readable`);
+        }
+        return loaded.Tape;
+    }
+
+    private tryParseExpectedOutcomes(test: MJTestEntity): Record<string, unknown> | undefined {
+        if (!test.ExpectedOutcomes || test.ExpectedOutcomes.trim() === '') {
+            return undefined;
+        }
+        try {
+            return JSON.parse(test.ExpectedOutcomes) as Record<string, unknown>;
+        } catch {
+            return undefined;
+        }
+    }
+
+    private async evaluateOracles(
+        config: RecordedReplayConfig,
+        tape: RunTape,
+        replayResult: ReplayInterpreterResult,
+        expected: Record<string, unknown> | undefined,
+        context: DriverExecutionContext,
+    ): Promise<OracleResult[]> {
+        const integrityOracle: OracleResult = {
+            oracleType: 'tape-integrity',
+            passed: replayResult.Success,
+            score: replayResult.Success ? 1 : 0,
+            message: replayResult.Success
+                ? `Replayed ${replayResult.ReplayedSteps.length} step(s) deterministically with verified SHA-256 digest and 0 external side effects`
+                : (replayResult.ErrorMessage ?? `Replay diverged on step(s): ${replayResult.DivergedSteps.join(', ')}`),
+            details: {
+                sourceDigestSha256: replayResult.SourceDigestSha256,
+                digestVerified: replayResult.DigestVerified,
+                redactionVerifiedClean: replayResult.RedactionVerifiedClean,
+                externalSideEffectsCount: replayResult.ExternalSideEffectsCount,
+                liveModelCallsCount: replayResult.LiveModelCallsCount,
+                writeToolCallsCount: replayResult.WriteToolCallsCount,
+                divergedSteps: replayResult.DivergedSteps,
+            },
+        };
+
+        const results: OracleResult[] = [integrityOracle];
+        if (!config.oracles?.length) {
+            return results;
+        }
+
+        for (const oracleCfg of config.oracles) {
+            const oracle = context.oracleRegistry.get(oracleCfg.type);
+            if (!oracle) {
+                results.push({
+                    oracleType: oracleCfg.type,
+                    passed: false,
+                    score: 0,
+                    advisory: oracleCfg.advisory,
+                    message: `Oracle '${oracleCfg.type}' is not registered`,
+                });
+                continue;
+            }
+            const oracleInput: OracleInput = {
+                test: context.test,
+                testRunId: context.testRun.ID,
+                expectedOutput: expected,
+                actualOutput: replayResult.FinalOutput,
+                targetEntity: tape,
+                contextUser: context.contextUser,
+                provider: this.Provider,
+            };
+            try {
+                const outcome = await oracle.evaluate(oracleInput, oracleCfg.config ?? {});
+                results.push({
+                    ...outcome,
+                    advisory: oracleCfg.advisory ?? outcome.advisory,
+                });
+            } catch (error) {
+                results.push({
+                    oracleType: oracleCfg.type,
+                    passed: false,
+                    score: 0,
+                    advisory: oracleCfg.advisory,
+                    message: `Oracle execution failed: ${error instanceof Error ? error.message : String(error)}`,
+                });
+            }
+        }
+        return results;
+    }
+
+    private buildOutputs(tape: RunTape, replayResult: ReplayInterpreterResult): TestRunOutputItem[] {
+        const serialized = JSON.stringify({
+            tapeDigestSha256: tape.SourceDigestSha256,
+            redactionProfileId: tape.RedactionProfileId,
+            redaction: tape.Redaction,
+            sourceEntity: tape.SourceEntity,
+            sourceRunId: tape.SourceRunId,
+            steps: replayResult.ReplayedSteps,
+            finalOutput: replayResult.FinalOutput,
+        });
+        return [
+            {
+                outputTypeName: 'Tape',
+                sequence: 1,
+                name: `Replay Tape (${tape.SourceRunId})`,
+                description: `Deterministic redacted playback of ${tape.SourceEntity} ${tape.SourceRunId}`,
+                mimeType: 'application/json',
+                inlineData: serialized,
+                fileSizeBytes: Buffer.byteLength(serialized, 'utf8'),
+                metadata: {
+                    artifactKind: 'Tape',
+                    sourceDigestSha256: tape.SourceDigestSha256,
+                    redactionProfileId: tape.RedactionProfileId,
+                    verifiedClean: tape.Redaction.VerifiedClean,
+                    externalSideEffectsCount: 0,
+                },
+            },
+        ];
+    }
+}

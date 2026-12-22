@@ -1,0 +1,140 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { RunView } from '@memberjunction/core';
+import {
+    BuildAgentRunTape,
+    BuildPromptRunTape,
+    LoadAndBuildRunTape,
+} from '../replay/run-tape-builder';
+
+const RUN_ID = '11111111-1111-4111-8111-111111111111';
+const STEP_1_ID = '22222222-2222-4222-8222-222222222221';
+const STEP_2_ID = '22222222-2222-4222-8222-222222222222';
+
+describe('run-tape-builder', () => {
+    it('builds identical SHA-256 digests regardless of JSON key ordering or input step order', () => {
+        const step1 = {
+            ID: STEP_1_ID,
+            StepNumber: 1,
+            StepType: 'Prompt' as const,
+            StepName: 'Parse Input',
+            Status: 'Completed' as const,
+            Success: true,
+            InputData: '{"b":2,"a":1,"email":"user@example.com"}',
+            OutputData: '{"ok":true}',
+            PayloadAtEnd: '{"stage":"parsed"}',
+            StartedAt: new Date('2026-12-22T01:00:00.000Z'),
+            CompletedAt: new Date('2026-12-22T01:00:00.250Z'),
+        };
+        const step2 = {
+            ID: STEP_2_ID,
+            StepNumber: 2,
+            StepType: 'Actions' as const,
+            StepName: 'Fetch Billing',
+            Status: 'Completed' as const,
+            Success: true,
+            PayloadAtStartSourceStepID: STEP_1_ID,
+            InputData: '{"account":"acme"}',
+            OutputData: '{"netArr":50000,"contact":"user@example.com"}',
+            StartedAt: new Date('2026-12-22T01:00:00.250Z'),
+            CompletedAt: new Date('2026-12-22T01:00:00.750Z'),
+        };
+        const run = {
+            ID: RUN_ID,
+            Status: 'Completed' as const,
+            Success: true,
+            StartingPayload: '{"z":1,"a":2}',
+            FinalPayload: '{"done":true}',
+            TotalCost: 0.04,
+            TotalTokensUsed: 512,
+        };
+
+        const tapeA = BuildAgentRunTape({ Run: run, Steps: [step2, step1] });
+        const step1Reordered = { ...step1, InputData: '{"a":1,"email":"user@example.com","b":2}' };
+        const runReordered = { ...run, StartingPayload: '{"a":2,"z":1}' };
+        const tapeB = BuildAgentRunTape({ Run: runReordered, Steps: [step1Reordered, step2] });
+
+        expect(tapeA.SourceDigestSha256).toMatch(/^sha256:[0-9a-f]{64}$/);
+        expect(tapeA.SourceDigestSha256).toBe(tapeB.SourceDigestSha256);
+        expect(tapeA.Steps[0].StepNumber).toBe(1);
+        expect(tapeA.Steps[1].PayloadAtStart).toEqual({ stage: 'parsed' });
+        expect(tapeA.Redaction.VerifiedClean).toBe(true);
+        expect(tapeA.Redaction.Hits.Emails).toBe(2);
+        expect(JSON.stringify(tapeA)).not.toContain('user@example.com');
+    });
+
+    it('builds a redacted single-step tape from a prompt run without hardcoded model names', () => {
+        const tape = BuildPromptRunTape({
+            ID: RUN_ID,
+            PromptID: '33333333-3333-4333-8333-333333333333',
+            ModelID: '44444444-4444-4444-8444-444444444444',
+            VendorID: '55555555-5555-4555-8555-555555555555',
+            Messages: JSON.stringify([{ role: 'user', content: 'Email me at ops@example.com' }]),
+            Result: JSON.stringify({ reply: 'Sent to ops@example.com', token: 'secret-tok' }),
+            ExecutionTimeMS: 420,
+            TokensUsed: 150,
+            TotalCost: 0.012,
+            Success: true,
+        });
+
+        expect(tape.SourceEntity).toBe('MJ: AI Prompt Runs');
+        expect(tape.ModelId).toBe('44444444-4444-4444-8444-444444444444');
+        expect(tape.Steps).toHaveLength(1);
+        expect(tape.Redaction.VerifiedClean).toBe(true);
+        expect(JSON.stringify(tape)).not.toContain('ops@example.com');
+        expect(JSON.stringify(tape)).not.toContain('secret-tok');
+    });
+
+    it('LoadAndBuildRunTape rejects invalid UUIDs before querying RunView', async () => {
+        const provider = { EntityByName: vi.fn() } as unknown as IMetadataProvider;
+        const user = { ID: 'u1', UserRoles: [] } as unknown as UserInfo;
+        await expect(
+            LoadAndBuildRunTape({
+                SourceEntity: 'MJ: AI Agent Runs',
+                SourceRunId: 'bad-id',
+                Provider: provider,
+                ContextUser: user,
+            }),
+        ).rejects.toThrow(/Invalid SourceRunId UUID/);
+    });
+
+    it('LoadAndBuildRunTape passes ContextUser and truncates steps when MaxSteps is specified', async () => {
+        const runViewFn = vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+            if (params.EntityName === 'MJ: AI Agent Runs') {
+                return {
+                    Success: true,
+                    Results: [{ ID: RUN_ID, Status: 'Completed', Success: true, StartingPayload: '{}' }],
+                };
+            }
+            return {
+                Success: true,
+                Results: [
+                    { ID: STEP_1_ID, StepNumber: 1, StepName: 'One', StepType: 'Prompt', Status: 'Completed' },
+                    { ID: STEP_2_ID, StepNumber: 2, StepName: 'Two', StepType: 'Actions', Status: 'Completed' },
+                ],
+            };
+        });
+        const spy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: runViewFn,
+        } as unknown as RunView);
+        const provider = {
+            EntityByName: () => ({ FieldLevelSecurityApplies: false }),
+        } as unknown as IMetadataProvider;
+        const user = { ID: 'u1', UserRoles: [] } as unknown as UserInfo;
+
+        const loaded = await LoadAndBuildRunTape({
+            SourceEntity: 'MJ: AI Agent Runs',
+            SourceRunId: RUN_ID,
+            Provider: provider,
+            ContextUser: user,
+            MaxSteps: 1,
+        });
+        spy.mockRestore();
+
+        expect(loaded).not.toBeNull();
+        expect(loaded?.Truncated).toBe(true);
+        expect(loaded?.TotalStepCount).toBe(2);
+        expect(loaded?.Tape.Steps).toHaveLength(1);
+        expect(runViewFn).toHaveBeenCalledWith(expect.anything(), user);
+    });
+});

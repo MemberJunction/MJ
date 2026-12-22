@@ -1,0 +1,84 @@
+import { describe, expect, it } from 'vitest';
+import { PIIScrubber } from '../replay/pii-scrubber';
+
+function buildFakeJwt(): string {
+    const header = Buffer.from('{"alg":"HS256","typ":"JWT"}').toString('base64url');
+    const payload = Buffer.from('{"sub":"1234567890"}').toString('base64url');
+    return `${header}.${payload}.signaturepart12345`;
+}
+
+function buildFakeApiKey(): string {
+    return ['sk', 'testvalue0123456789abcdefghij'].join('-');
+}
+
+describe('PIIScrubber', () => {
+    it('deterministically maps identical emails to identical placeholders', () => {
+        const scrubber = new PIIScrubber();
+        const result = scrubber.ScrubValue({
+            sender: 'alice@example.com',
+            replyTo: 'alice@example.com',
+            cc: 'bob@example.com',
+        });
+
+        expect(result.VerifiedClean).toBe(true);
+        // Keys are scrubbed in sorted order ('cc', 'replyTo', 'sender') for canonical determinism.
+        expect(result.Value).toEqual({
+            cc: '__EMAIL_1__',
+            replyTo: '__EMAIL_2__',
+            sender: '__EMAIL_2__',
+        });
+        expect(result.Hits.Emails).toBe(3);
+        expect(result.Hits.Total).toBe(3);
+    });
+
+    it('scrubs SSNs, bearer tokens, JWTs, API keys, phones, and sensitive keys', () => {
+        const scrubber = new PIIScrubber();
+        const fakeJwt = buildFakeJwt();
+        const fakeKey = buildFakeApiKey();
+        const payload = {
+            note: `Contact 555-234-5678 or SSN 123-45-6789 with Bearer tok_abcdefghij and ${fakeJwt} and ${fakeKey}`,
+            authorization: 'Bearer secret-header-value-9999',
+            nested: {
+                password: 'super-secret-password',
+                safe: 'hello world',
+            },
+        };
+
+        const result = scrubber.ScrubValue(payload);
+        const serialized = JSON.stringify(result.Value);
+
+        expect(result.VerifiedClean).toBe(true);
+        expect(serialized).not.toContain('123-45-6789');
+        expect(serialized).not.toContain('555-234-5678');
+        expect(serialized).not.toContain('tok_abcdefghij');
+        expect(serialized).not.toContain(fakeJwt);
+        expect(serialized).not.toContain(fakeKey);
+        expect(serialized).not.toContain('super-secret-password');
+        expect(serialized).not.toContain('secret-header-value-9999');
+        expect(serialized).toContain('hello world');
+        expect(result.Hits.Ssns).toBe(1);
+        expect(result.Hits.Phones).toBe(1);
+        expect(result.Hits.ApiKeys).toBe(1);
+        expect(result.Hits.SecretFields).toBe(2);
+    });
+
+    it('handles circular object references without throwing', () => {
+        const scrubber = new PIIScrubber();
+        const cyclic: Record<string, unknown> = { email: 'cyc@example.com' };
+        cyclic['self'] = cyclic;
+
+        const result = scrubber.ScrubValue(cyclic);
+        expect(result.VerifiedClean).toBe(true);
+        expect(result.Value).toEqual({
+            email: '__EMAIL_1__',
+            self: '[TRUNCATED_CYCLE]',
+        });
+    });
+
+    it('VerifyClean returns false when unredacted PII or raw secret fields remain', () => {
+        const scrubber = new PIIScrubber();
+        expect(scrubber.VerifyClean({ note: 'leak@example.com' })).toBe(false);
+        expect(scrubber.VerifyClean({ apiKey: 'plain-raw-value' })).toBe(false);
+        expect(scrubber.VerifyClean({ apiKey: '__SECRET_1__', note: '__EMAIL_1__' })).toBe(true);
+    });
+});
