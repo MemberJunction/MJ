@@ -17,7 +17,8 @@ import {
     createComponent,
     EnvironmentInjector,
     Type,
-    ViewEncapsulation
+    ViewEncapsulation,
+    Optional
 } from '@angular/core';
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
@@ -25,6 +26,7 @@ import { GetLocalTimeZone, Metadata, PropertyResolutionContext, PropertyValue, R
 import { MJGlobal, UUIDsEqual, EscapeHTML } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { DashboardEngine, MJDashboardEntity, MJDashboardPartTypeEntity, MJDashboardCategoryEntity } from '@memberjunction/core-entities';
+import { MJAnnouncerService } from '@memberjunction/ng-ui-components';
 import type { WidgetSurface } from '@memberjunction/interactive-component-types';
 import { BreadcrumbNavigateEvent } from '../breadcrumb/dashboard-breadcrumb.component';
 import { ResolvedLayoutConfig } from 'golden-layout';
@@ -730,7 +732,8 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         private readonly cdr: ChangeDetectorRef,
         private readonly appRef: ApplicationRef,
         private readonly injector: Injector,
-        private readonly environmentInjector: EnvironmentInjector
+        private readonly environmentInjector: EnvironmentInjector,
+        @Optional() private readonly announcer?: MJAnnouncerService,
     ) {
         super();
         // Store the promise so layout initialization can wait for it
@@ -1675,8 +1678,6 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     public PreviewColSpanOverrides: Readonly<Record<string, number>> | null = null;
     /** True on narrow mobile viewports (<= 768px) or coarse touch pointers: disables drag/resize so scroll is never hijacked and enlarges move touch targets. */
     public IsMobileCardGrid = false;
-    /** Polite live-region status message announced after Card Grid reorder actions. */
-    public CardGridLiveAnnouncement = '';
     public DropTargetPlacementId: string | null = null;
     public DropTargetPosition: 'before' | 'after' | null = null;
     public DropTargetIndex: number | null = null;
@@ -2884,7 +2885,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         this.restorePendingCardMoveFocus();
     }
 
-    /** Updates the polite live-region announcement text for a Card Grid reorder. */
+    /** Announces a Card Grid reorder to assistive technology through the shared announcer service. */
     private announceCardGridReorder(
         movedPlacement: ResolvedCardGridPlacement | null,
         placementId: string,
@@ -2897,11 +2898,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             ?? null;
         const label = resolvedPlacement ? this.GetCardGridPlacementTitle(resolvedPlacement) : placementId;
         const position = Math.min(Math.max(targetIndex + 1, 1), totalCount);
-        const message = `Moved ${label} to position ${position} of ${totalCount}`;
-        // Toggle a trailing NBSP on identical consecutive messages so the DOM text node mutates and re-announces.
-        this.CardGridLiveAnnouncement = this.CardGridLiveAnnouncement === message
-            ? `${message}\u00A0`
-            : message;
+        void this.announcer?.Announce(`Moved ${label} to position ${position} of ${totalCount}`, 'polite');
     }
 
     /** Restores keyboard focus to the active move button (or its opposite at a boundary) after DOM reorder. */

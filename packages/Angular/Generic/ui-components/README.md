@@ -73,6 +73,15 @@ Three things hold across all six:
 
 **A control that renders with no accessible name warns in dev mode** (`WarnIfUnnamed`, alongside the existing `mjButton` and `mjClickable` guards) and is silent in production. It fires when the name would be genuinely empty — including an `aria-labelledby` whose ids resolve to nothing, which names the control no better than no attribute at all. A `placeholder` does **not** count as a name for a form control, since it disappears the moment the user types; `mj-page-search` is the one control that opts into counting it, because its placeholder is the caller's statement of what the box searches.
 
+## Screen reader announcements (`MJAnnouncerService`)
+
+`MJAnnouncerService` wraps `@angular/cdk/a11y`'s `LiveAnnouncer` as a shared root singleton for polite/assertive assistive-tech announcements without component-local live-region markup:
+
+```typescript
+private announcer = inject(MJAnnouncerService);
+void this.announcer.Announce('Moved card to position 2 of 4', 'polite');
+```
+
 ---
 
 # Component catalog

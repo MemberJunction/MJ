@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChangeDetectorRef, Component, EventEmitter, Input, Output } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
 import { CompositeKey, EntityInfo, type IMetadataProvider, type RunViewParams } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { DashboardEngine, MJDashboardEntity, type MJDashboardPartTypeEntity } from '@memberjunction/core-entities';
 import type { ComponentSpec, JsonObject } from '@memberjunction/interactive-component-types';
 import type { ReactComponentEvent } from '@memberjunction/ng-react';
-import { MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
+import { MJAnnouncerService, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
 import { CreateFakeProvider, RenderComponentFixture, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import { DashboardBreadcrumbComponent } from '../breadcrumb/dashboard-breadcrumb.component';
 import {
@@ -585,6 +586,8 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
 
         const reorderedEvents: { placementId: string; targetIndex: number; orderedIds: string[] }[] = [];
         viewer.CardGridPlacementReordered.subscribe(e => reorderedEvents.push(e));
+        const announcer = TestBed.inject(MJAnnouncerService);
+        const announceSpy = vi.spyOn(announcer, 'Announce');
 
         const dragBar2 = card2.querySelector('.card-grid-customize-bar') as HTMLElement;
 
@@ -663,6 +666,7 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             targetIndex: 0,
             orderedIds: ['c2', 'c1', 'c3'],
         }]);
+        expect(announceSpy).toHaveBeenCalledWith('Moved Beta to position 1 of 3', 'polite');
         expect(viewer.ResolvedCardGrid?.Placements.map(p => p.placementId)).toEqual(['c2', 'c1', 'c3']);
         expect(fixture.nativeElement.querySelector('.card-grid-drag-ghost')).toBeNull();
         // Sync mocked hit-test geometry with the newly committed ['c2', 'c1', 'c3'] DOM layout
@@ -1733,14 +1737,18 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             const viewer = fixture.componentInstance;
             expect(viewer.IsMobileCardGrid).toBe(false);
 
-            const liveRegions = fixture.nativeElement.querySelectorAll('[data-card-grid-live-region="true"]');
-            expect(liveRegions.length).toBe(1);
-            const liveRegion = liveRegions[0] as HTMLElement;
-            expect(liveRegion.getAttribute('role')).toBe('status');
-            expect(liveRegion.getAttribute('aria-live')).toBe('polite');
-            expect(liveRegion.getAttribute('aria-atomic')).toBe('true');
-            expect(liveRegion.classList.contains('card-grid-sr-only')).toBe(true);
-            expect(liveRegion.textContent).toBe('');
+            // Local private live-region markup was replaced by the shared MJAnnouncerService.
+            expect(fixture.nativeElement.querySelectorAll('[data-card-grid-live-region="true"]').length).toBe(0);
+            const announcer = TestBed.inject(MJAnnouncerService);
+            const announceSpy = vi.spyOn(announcer, 'Announce');
+            const flushLastAnnouncement = async (): Promise<void> => {
+                const lastResult = announceSpy.mock.results[announceSpy.mock.results.length - 1];
+                if (lastResult?.type === 'return') {
+                    await (lastResult.value as Promise<void>);
+                }
+            };
+            const cdkLiveRegion = (): HTMLElement | null =>
+                document.body.querySelector<HTMLElement>('.cdk-live-announcer-element');
 
             const domOrder = (): string[] =>
                 Array.from(fixture.nativeElement.querySelectorAll('.card-grid-item') as NodeListOf<HTMLElement>)
@@ -1771,7 +1779,14 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             expect(viewer.ResolvedCardGrid?.Placements.map(p => p.placementId)).toEqual(['k2', 'k1', 'k3']);
             expect(domOrder()).toEqual(['k2', 'k1', 'k3']);
             expect(cssOrder()).toEqual(['0', '1', '2']);
-            expect(liveRegion.textContent?.trim()).toBe('Moved Alpha to position 2 of 3');
+            expect(announceSpy).toHaveBeenLastCalledWith('Moved Alpha to position 2 of 3', 'polite');
+            await flushLastAnnouncement();
+            const liveRegion = cdkLiveRegion();
+            expect(liveRegion).not.toBeNull();
+            expect(liveRegion?.getAttribute('aria-live')).toBe('polite');
+            expect(liveRegion?.getAttribute('aria-atomic')).toBe('true');
+            expect(liveRegion?.classList.contains('cdk-visually-hidden')).toBe(true);
+            expect(liveRegion?.textContent).toBe('Moved Alpha to position 2 of 3');
             expect(document.activeElement).toBe(cardBtn('k1', 'down'));
             expect(cardBtn('k1', 'up').disabled).toBe(false);
             expect(cardBtn('k1', 'down').disabled).toBe(false);
@@ -1785,7 +1800,9 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             expect(cssOrder()).toEqual(['0', '1', '2']);
             expect(cardBtn('k1', 'down').disabled).toBe(true);
             expect(cardBtn('k1', 'up').disabled).toBe(false);
-            expect(liveRegion.textContent?.trim()).toBe('Moved Alpha to position 3 of 3');
+            expect(announceSpy).toHaveBeenLastCalledWith('Moved Alpha to position 3 of 3', 'polite');
+            await flushLastAnnouncement();
+            expect(cdkLiveRegion()?.textContent).toBe('Moved Alpha to position 3 of 3');
             expect(document.activeElement).toBe(cardBtn('k1', 'up'));
             expect(document.activeElement).not.toBe(document.body);
 
@@ -1795,7 +1812,9 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             fixture.detectChanges();
 
             expect(domOrder()).toEqual(['k2', 'k1', 'k3']);
-            expect(liveRegion.textContent?.trim()).toBe('Moved Alpha to position 2 of 3');
+            expect(announceSpy).toHaveBeenLastCalledWith('Moved Alpha to position 2 of 3', 'polite');
+            await flushLastAnnouncement();
+            expect(cdkLiveRegion()?.textContent).toBe('Moved Alpha to position 2 of 3');
             expect(document.activeElement).toBe(cardBtn('k1', 'up'));
 
             // 4. Move Alpha up from 2 -> 1 (first position): Move Up becomes disabled, focus shifts to Move Down
@@ -1806,33 +1825,41 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             expect(domOrder()).toEqual(['k1', 'k2', 'k3']);
             expect(cardBtn('k1', 'up').disabled).toBe(true);
             expect(cardBtn('k1', 'down').disabled).toBe(false);
-            expect(liveRegion.textContent?.trim()).toBe('Moved Alpha to position 1 of 3');
+            expect(announceSpy).toHaveBeenLastCalledWith('Moved Alpha to position 1 of 3', 'polite');
+            await flushLastAnnouncement();
+            expect(cdkLiveRegion()?.textContent).toBe('Moved Alpha to position 1 of 3');
             expect(document.activeElement).toBe(cardBtn('k1', 'down'));
 
-            // 5. Identical consecutive announcement mutates raw textContent while preserving trimmed spoken text
+            // 5. Identical consecutive announcement clears and re-populates the CDK live region cleanly without NBSP suffix
             cardBtn('k1', 'down').click(); // ['k2', 'k1', 'k3']
             await settle();
             fixture.detectChanges();
-            expect(liveRegion.textContent).toBe('Moved Alpha to position 2 of 3');
+            expect(announceSpy).toHaveBeenLastCalledWith('Moved Alpha to position 2 of 3', 'polite');
+            await flushLastAnnouncement();
+            expect(cdkLiveRegion()?.textContent).toBe('Moved Alpha to position 2 of 3');
 
-            // Reset Alpha back to 0 without changing liveRegion (simulating same position announcement twice via Reset + Move)
             await viewer.ResetToDefault();
             await settle();
             fixture.detectChanges();
             cardBtn('k1', 'down').click();
+            expect(cdkLiveRegion()?.textContent).toBe('');
             await settle();
             fixture.detectChanges();
-            expect(liveRegion.textContent).toBe('Moved Alpha to position 2 of 3\u00A0');
-            expect(liveRegion.textContent?.trim()).toBe('Moved Alpha to position 2 of 3');
+            expect(announceSpy).toHaveBeenLastCalledWith('Moved Alpha to position 2 of 3', 'polite');
+            await flushLastAnnouncement();
+            expect(cdkLiveRegion()?.textContent).toBe('Moved Alpha to position 2 of 3');
 
-            // A third identical announcement toggles cleanly back to the exact string
+            // A third identical announcement also clears and re-announces cleanly
             await viewer.ResetToDefault();
             await settle();
             fixture.detectChanges();
             cardBtn('k1', 'down').click();
+            expect(cdkLiveRegion()?.textContent).toBe('');
             await settle();
             fixture.detectChanges();
-            expect(liveRegion.textContent).toBe('Moved Alpha to position 2 of 3');
+            expect(announceSpy).toHaveBeenLastCalledWith('Moved Alpha to position 2 of 3', 'polite');
+            await flushLastAnnouncement();
+            expect(cdkLiveRegion()?.textContent).toBe('Moved Alpha to position 2 of 3');
         } finally {
             Object.defineProperty(window, 'innerWidth', { value: originalInnerWidth, configurable: true });
             window.dispatchEvent(new Event('resize'));
@@ -1889,6 +1916,9 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             await settle();
             standaloneFixture.detectChanges();
 
+            const announcer = TestBed.inject(MJAnnouncerService);
+            const announceSpy = vi.spyOn(announcer, 'Announce');
+
             const zUpBtn = standaloneFixture.nativeElement.querySelector(
                 '.card-grid-item[data-placement-id="z-unlocked"] [data-move-up]',
             ) as HTMLButtonElement;
@@ -1901,8 +1931,14 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             ).map(el => el.getAttribute('data-placement-id'));
             expect(standaloneDomOrder).toEqual(['z-unlocked', 'a-locked']);
             expect(standaloneFixture.componentInstance.ResolvedCardGrid?.Placements.map(p => p.placementId)).toEqual(['z-unlocked', 'a-locked']);
-            const standaloneLive = standaloneFixture.nativeElement.querySelector('[data-card-grid-live-region="true"]') as HTMLElement;
-            expect(standaloneLive.textContent?.trim()).toBe('Moved Movable Card to position 1 of 2');
+            expect(standaloneFixture.nativeElement.querySelector('[data-card-grid-live-region="true"]')).toBeNull();
+            expect(announceSpy).toHaveBeenLastCalledWith('Moved Movable Card to position 1 of 2', 'polite');
+            const lastResult = announceSpy.mock.results[announceSpy.mock.results.length - 1];
+            if (lastResult?.type === 'return') {
+                await (lastResult.value as Promise<void>);
+            }
+            const cdkLive = document.body.querySelector<HTMLElement>('.cdk-live-announcer-element');
+            expect(cdkLive?.textContent).toBe('Moved Movable Card to position 1 of 2');
             // Reached first position -> Move Up disabled, focus shifted to Move Down
             const zDownAfter = standaloneFixture.nativeElement.querySelector(
                 '.card-grid-item[data-placement-id="z-unlocked"] [data-move-down]',
