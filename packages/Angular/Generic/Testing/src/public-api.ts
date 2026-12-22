@@ -27,6 +27,8 @@ export * from './lib/components/widgets/evaluation-mode-toggle.component';
 export * from './lib/components/widgets/review-status-indicator.component';
 export * from './lib/components/widgets/execution-context.component';
 export * from './lib/components/widgets/run-tape-viewer.component';
+export * from './lib/components/widgets/test-promotion-dialog.component';
+export * from './lib/components/widgets/replay-diff-timeline.component';
 export * from './lib/components/testing-rubric-result.component';
 export * from './lib/components/widgets/canary-health-widget.component';
 export * from './lib/components/widgets/ai-canary-panel.component';

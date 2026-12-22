@@ -30,5 +30,19 @@
     "primaryKey": {
       "ID": "31B98819-C490-43E3-937A-2805A3BD3BD8"
     }
+  },
+  {
+    "fields": {
+      "Name": "write",
+      "FullPath": "testing:write",
+      "ParentID": "@lookup:MJ: API Scopes.FullPath=testing",
+      "Category": "Testing",
+      "Description": "Apply validated, PII-scrubbed test promotion proposals — the Testing.ApplyProposal Remote Operation.",
+      "ResourceType": null,
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "0A904E42-685C-4BBF-9FB3-1B719DE47874"
+    }
   }
 ]

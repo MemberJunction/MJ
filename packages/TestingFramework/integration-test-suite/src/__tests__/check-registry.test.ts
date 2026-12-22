@@ -602,6 +602,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'entity-writes': 13,
         'eval-architect': 6,
         'eval-trials-pareto-calibration': 6,
+        'eval-promotion-fork': 5,
         'feature-pipeline-core': 9,
         'feature-value-only': 5,
         'field-rules-bulk-update': 3,
@@ -872,7 +873,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(358);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(359);
     });
 });
 
@@ -1093,6 +1094,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'entity-writes.EW6',
         'entity-writes.EW7',
         'entity-writes.EW9',
+        'eval-promotion-fork.EPF3',
         'feature-pipeline-core.FP1',
         'feature-pipeline-core.FP2',
         'feature-pipeline-core.FP3',

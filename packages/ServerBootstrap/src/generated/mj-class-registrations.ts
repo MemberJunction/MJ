@@ -2047,14 +2047,17 @@ import {
     UpdateScheduledJobAction,
 } from '@memberjunction/scheduling-actions';
 
-// @memberjunction/testing-engine (6 classes)
+// @memberjunction/testing-engine (9 classes)
 import {
     AgentEvalDriver,
     DecisionEvalDriver,
     PromptEvalDriver,
     RecordedReplayDriver,
     RubricCalibrationTestDriver,
+    TestingApplyProposalServerOperation,
+    TestingForkDecisionServerOperation,
     TestingInspectEvidenceServerOperation,
+    TestingPreviewPromotionServerOperation,
 } from '@memberjunction/testing-engine';
 
 // @memberjunction/computer-use-engine (2 classes)
@@ -4068,7 +4071,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     PromptEvalDriver,
     RecordedReplayDriver,
     RubricCalibrationTestDriver,
+    TestingApplyProposalServerOperation,
+    TestingForkDecisionServerOperation,
     TestingInspectEvidenceServerOperation,
+    TestingPreviewPromotionServerOperation,
     ComputerUseAction,
     ComputerUseTestDriver,
     DecisionFeaturePipelineDriver,
@@ -4136,13 +4142,13 @@ const CLASS_REGISTRATIONS_7: any[] = [
     BraveWebSearchProvider,
     DuckDuckGoWebSearchProvider,
     GoogleCustomSearchWebSearchProvider,
-    PerplexityWebSearchProvider,
-    TavilyWebSearchProvider,
-    WebSearchQueryServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    PerplexityWebSearchProvider,
+    TavilyWebSearchProvider,
+    WebSearchQueryServerOperation,
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
     AcceptSuggestionGroupAction,
@@ -4340,13 +4346,13 @@ const CLASS_REGISTRATIONS_8: any[] = [
     RunDecisionAction,
     RunRecordProcessAction,
     RunStoredQueryAction,
-    ScheduleNextAgentWakeAction,
-    ScheduledGeocodingAction,
-    ScopedSearchAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    ScheduleNextAgentWakeAction,
+    ScheduledGeocodingAction,
+    ScopedSearchAction,
     SearchAction,
     SearchEntityAction,
     SearchQueryCatalogAction,
@@ -4486,7 +4492,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1919;
+export const CLASS_REGISTRATIONS_COUNT = 1922;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

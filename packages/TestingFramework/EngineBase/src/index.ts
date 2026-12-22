@@ -10,3 +10,5 @@ export * from './run-tape.types';
 export * from './inspect-evidence-operation';
 export * from './trial-metrics.types';
 export * from './eval-architect.types';
+export * from './promotion-and-fork.types';
+export * from './promotion-and-fork-operations';
