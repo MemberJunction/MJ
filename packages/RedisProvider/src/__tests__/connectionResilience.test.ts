@@ -1455,6 +1455,39 @@ describe('RedisLocalStorageProvider — surviving an outage', () => {
             expect(flushed).toHaveBeenCalledTimes(2);
         });
 
+        it('still flushes when the subscription is confirmed while the epoch is being read', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            const flushed = vi.fn();
+            provider.OnReconciliationRequired(flushed);
+            client.del.mockRejectedValueOnce(new Error('READONLY You can\'t write against a read only replica.'));
+
+            client._fire('close');
+            sub._fire('close');
+            await provider.Remove('k1', 'RunViewCache');
+            client._fire('connect');
+            client._fire('ready');
+            await flushAsync();
+            await provider.SetItem('k1', { v: 1 }, 'RunViewCache');
+            await flushAsync();
+            expect(flushed).toHaveBeenCalledTimes(1);
+
+            // The two connections answer independently, so SUBSCRIBE can overtake the epoch read.
+            let answerEpochRead: () => void = () => undefined;
+            client.get.mockImplementationOnce((key: string) => new Promise(resolve => {
+                answerEpochRead = () => resolve(client._store.get(key) ?? null);
+            }));
+            const subscribes = sub.subscribe.mock.calls.length;
+            sub._fire('connect');
+            sub._fire('ready');
+            await flushAsync();
+            expect(sub.subscribe.mock.calls.length).toBeGreaterThan(subscribes);
+            expect(flushed).toHaveBeenCalledTimes(1);
+
+            answerEpochRead();
+            await flushAsync();
+            expect(flushed).toHaveBeenCalledTimes(2);
+        });
+
         it('flushes on every outage whose epoch cannot be read', async () => {
             const { provider, sub, client } = await withSubscriber();
             const flushed = vi.fn();

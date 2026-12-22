@@ -1558,10 +1558,10 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
                 return;
             }
 
-            LogError(
-                `[Redis] reconciled after reconnect: epoch ${this._lastSeenEpoch} → ${current}` +
-                ` — dropping local cache`
-            );
+            const reason = current === this._lastSeenEpoch
+                ? `epoch unchanged at ${current}, but a refused replay already dropped the cache during this outage`
+                : `epoch ${this._lastSeenEpoch} → ${current}`;
+            LogError(`[Redis] reconciled after reconnect: ${reason} — dropping local cache`);
             this._lastSeenEpoch = current;
             this.requestLocalFlush();
         } catch (err) {
@@ -1612,9 +1612,10 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
         } catch {
             // Reconcile anyway; if Redis is unavailable, reconciliation flushes locally.
         }
-        if (this.hasPendingDirtyInvalidations || this._reconciling) {
+        if (this.hasPendingDirtyInvalidations || this._activeReplayBatch !== null) {
             // A replay advances the epoch, which hides events missed before this point. Entries
             // cached since an earlier flush can be stale, so the next replay must flush again.
+            // An epoch read in flight is not a replay: it still needs to know about the earlier flush.
             this._hadDisconnectSinceLastReconcile = true;
             this._localFlushSentForOutage = false;
         }
