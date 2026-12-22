@@ -651,12 +651,21 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
      */
     private _hasEverConnected: boolean = false;
 
-    /**
-     * The highest shared epoch this process has seen, from its own mutations and from events
-     * received. {@link reconcileAfterReconnect} compares it against the value in Redis to decide
-     * whether anything was invalidated during a connection gap.
-     */
+    /** The highest shared epoch this process has seen, from its own mutations and from events received. */
     private _lastSeenEpoch: number = 0;
+
+    /**
+     * The shared epoch up to which this process has missed nothing. It trails {@link _lastSeenEpoch}
+     * when an own write lands on top of a change that never arrived. {@link reconcileAfterReconnect}
+     * compares it against the value in Redis to decide whether anything was missed during a gap.
+     */
+    private _caughtUpEpoch: number = 0;
+
+    /**
+     * Whether peer events are arriving. `resubscribed` means they arrive again, but the gap before
+     * them has not been reconciled yet.
+     */
+    private _peerEvents: 'live' | 'down' | 'resubscribed' = 'live';
 
     /** Categories whose entire Redis keyspace must be cleared on reconnect. */
     private readonly _pendingDirtyCategories = new Set<string>();
@@ -1023,13 +1032,35 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
     }
 
     /**
-     * Records the highest epoch this process has observed, from either direction — a mutation it
-     * published, or an event it received. Monotonic: a late-arriving lower value is ignored.
+     * Records an epoch this process has observed, from either direction — a mutation it published, or
+     * an event it received. Monotonic: a late-arriving lower value is ignored.
+     *
+     * An event received on a live subscription proves this process is caught up to it. An own write
+     * does not, and neither does an event received before the last gap is reconciled: a change this
+     * process never heard about may sit below either one. Those count only when they are the very next
+     * epoch.
      * @internal
      */
-    private noteEpochSeen(epoch: number | undefined): void {
-        if (typeof epoch === 'number' && epoch > this._lastSeenEpoch) {
-            this._lastSeenEpoch = epoch;
+    private noteEpochSeen(epoch: number | undefined, source: 'ownWrite' | 'received'): void {
+        if (typeof epoch !== 'number') {
+            return;
+        }
+        this._lastSeenEpoch = Math.max(this._lastSeenEpoch, epoch);
+        if (source === 'received' && this._peerEvents === 'live') {
+            this._caughtUpEpoch = Math.max(this._caughtUpEpoch, epoch);
+        } else if (epoch === this._caughtUpEpoch + 1) {
+            this._caughtUpEpoch = epoch;
+        }
+    }
+
+    /**
+     * Ends the gap in peer events, if the subscription was already back when the reconciliation that
+     * settled it began. Otherwise more can still be missed, and the next reconciliation decides.
+     * @internal
+     */
+    private endPeerEventGap(peerEventsAtStart: 'live' | 'down' | 'resubscribed'): void {
+        if (peerEventsAtStart === 'resubscribed' && this._peerEvents === 'resubscribed') {
+            this._peerEvents = 'live';
         }
     }
 
@@ -1470,12 +1501,12 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
                 let nextEpoch = prevEpoch;
                 if (this._enablePubSub) {
                     nextEpoch = await this._client.incr(this.buildEpochKey());
-                    this.noteEpochSeen(nextEpoch);
+                    this.noteEpochSeen(nextEpoch, 'ownWrite');
                     await this.publishReplayedInvalidations(broadcastPlan, nextEpoch);
                 }
 
                 // Read after the awaits: the subscription can return while the replay is in flight.
-                const isDisconnectReplay = this._hadDisconnectSinceLastReconcile;
+                const isDisconnectReplay = this._hadDisconnectSinceLastReconcile || this._peerEvents !== 'live';
                 this._activeReplayBatch = null;
                 this._replayRetryDelayMs = REPLAY_RETRY_INITIAL_MS;
                 this._hadDisconnectSinceLastReconcile = false;
@@ -1488,7 +1519,9 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
                         ` — dropping local cache`
                     );
                     // Flush even if a failed attempt already did. Entries cached since then may have missed
-                    // peer events, and the epoch advanced above would hide that from a later comparison.
+                    // peer events. Everything up to the epoch advanced above is dropped here.
+                    // A counter that did not move past what was seen before has restarted, so it replaces ours.
+                    this._caughtUpEpoch = nextEpoch > prevEpoch ? Math.max(this._caughtUpEpoch, nextEpoch) : nextEpoch;
                     this.requestLocalFlush();
                 } else {
                     this.dispatchTargetedLocalInvalidations(broadcastPlan);
@@ -1508,7 +1541,7 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
      * from Redis, advances the shared epoch, broadcasts invalidations to already-reconnected
      * peers, and drops local caches. A refused replay drops them once, however often it is retried,
      * and the successful one drops them again. With nothing to replay, it compares the shared epoch
-     * counter against `_lastSeenEpoch` and drops local caches on any mismatch or read failure, or
+     * counter against `_caughtUpEpoch` and drops local caches on any mismatch or read failure, or
      * if a refused replay already dropped them during this outage.
      *
      * @internal
@@ -1529,9 +1562,11 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
 
         this._reconciling = true;
         this.clearReplayRetryTimer();
+        const peerEventsAtStart = this._peerEvents;
         try {
             if (hasDirty) {
                 await this.replayPendingInvalidationsAndNotify();
+                this.endPeerEventGap(peerEventsAtStart);
                 return;
             }
 
@@ -1541,14 +1576,15 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
                 throw new Error(`epoch key held a non-numeric value: ${JSON.stringify(raw)}`);
             }
 
-            // A flush earlier in this outage means entries were cached before the subscription was confirmed.
-            // This process's own writes may have advanced `_lastSeenEpoch` since, so a match proves nothing.
+            // A flush earlier in this outage means entries were cached before the subscription was confirmed,
+            // while Redis was refusing writes. Drop them even if the epochs match.
             const flushedEarlierInOutage = this._localFlushSentForOutage;
             this._hadDisconnectSinceLastReconcile = false;
             this._localFlushSentForOutage = false;
             this._replayRetryDelayMs = REPLAY_RETRY_INITIAL_MS;
+            this.endPeerEventGap(peerEventsAtStart);
 
-            if (current === this._lastSeenEpoch && !flushedEarlierInOutage) {
+            if (current === this._caughtUpEpoch && !flushedEarlierInOutage) {
                 if (this._enableLogging) {
                     LogStatus(
                         `[Redis] reconciled after reconnect: epoch unchanged at ${current} — nothing was ` +
@@ -1558,22 +1594,25 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
                 return;
             }
 
-            const reason = current === this._lastSeenEpoch
+            const reason = current === this._caughtUpEpoch
                 ? `epoch unchanged at ${current}, but a refused replay already dropped the cache during this outage`
-                : `epoch ${this._lastSeenEpoch} → ${current}`;
+                : `epoch ${this._caughtUpEpoch} → ${current}`;
             LogError(`[Redis] reconciled after reconnect: ${reason} — dropping local cache`);
             this._lastSeenEpoch = current;
+            this._caughtUpEpoch = current;
             this.requestLocalFlush();
         } catch (err) {
             if (!this.hasPendingDirtyInvalidations) {
                 // The epoch is unreadable and nothing retries, so flush every time.
                 this._hadDisconnectSinceLastReconcile = false;
                 this._localFlushSentForOutage = false;
+                this.endPeerEventGap(peerEventsAtStart);
                 LogError(`[Redis] reconciliation could not read the epoch (${(err as Error).message}) — flushing local cache to be safe`);
                 this.requestLocalFlush();
-            } else if (this._hadDisconnectSinceLastReconcile) {
+            } else if (this._hadDisconnectSinceLastReconcile || this._peerEvents !== 'live') {
                 if (!this._localFlushSentForOutage) {
                     this._localFlushSentForOutage = true;
+                    this.endPeerEventGap(peerEventsAtStart);
                     LogError(`[Redis] reconciliation failed (${(err as Error).message}) — flushing local cache to be safe`);
                     this.requestLocalFlush();
                 } else if (this._enableLogging) {
@@ -1609,6 +1648,9 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
         }
         try {
             await sub.subscribe(this._pubSubChannel);
+            if (this._subscriber === sub && this._subscriberConnected) {
+                this._peerEvents = 'resubscribed';
+            }
         } catch {
             // Reconcile anyway; if Redis is unavailable, reconciliation flushes locally.
         }
@@ -3241,6 +3283,7 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             const wasUp = this._subscriberConnected;
             this._subscriberConnected = false;
             if (this._subscriberHasEverConnected) {
+                this._peerEvents = 'down';
                 this._subscriberNeedsReconcile = true;
                 if (!this._hadDisconnectSinceLastReconcile) {
                     this._localFlushSentForOutage = false;
@@ -3270,7 +3313,7 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
 
             // Before the self-filter below: any event reaching this subscriber shows how far the
             // shared counter has advanced, regardless of who published it.
-            this.noteEpochSeen(event.Epoch);
+            this.noteEpochSeen(event.Epoch, 'received');
 
             // Skip events from this server instance
             if (event.SourceServerId === MJGlobal.Instance.ProcessUUID) {
@@ -3340,7 +3383,7 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
         // the payload can carry the result, which costs a second round trip — off the caller's path,
         // since this method is fire-and-forget.
         this._client.incr(this.buildEpochKey()).then((epoch) => {
-            this.noteEpochSeen(epoch);
+            this.noteEpochSeen(epoch, 'ownWrite');
             event.Epoch = epoch;
             return this._client.publish(this._pubSubChannel, JSON.stringify(event));
         }).then(() => {
