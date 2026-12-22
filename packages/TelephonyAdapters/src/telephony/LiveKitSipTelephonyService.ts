@@ -120,6 +120,12 @@ export class LiveKitSipTelephonyService {
     private inboundHandler?: ILiveKitSipInboundHandler;
     /** In-flight and locally claimed rooms on this process to dedupe same-instance webhooks alongside DB CAS. */
     private readonly handledRooms = new Set<string>();
+    /** Monotonic per-room claim generation used to fence concurrent claim and release transitions. */
+    private readonly roomEpochs = new Map<string, number>();
+    /** Active claim generation for each currently admitted room key. */
+    private readonly activeClaims = new Map<string, number>();
+    private nextClaimEpoch = 0;
+    private disposed = false;
     /** The room each live agent session's bridge is in (the lifecycle tracker only knows bridge ids). */
     private readonly roomByBridge = new Map<string, string>();
 
@@ -198,7 +204,7 @@ export class LiveKitSipTelephonyService {
     public async HandleWebhookEvent(event: LiveKitRoomWebhookEvent, contextUser: UserInfo, provider: IMetadataProvider): Promise<LiveKitSipInboundResult> {
         if (event.Event === 'room_finished') {
             void RoomAudioPlayer.Instance.StopAllInRoom(event.RoomName);
-            await this.releaseRoomClaim(event.RoomName, contextUser, provider);
+            await this.endActiveClaim(event.RoomName, contextUser, provider);
             const handler = this.inboundHandler ?? GetLiveKitSipInboundHandler();
             if (handler?.HandleRoomFinished) {
                 try {
@@ -216,7 +222,7 @@ export class LiveKitSipTelephonyService {
                 const remaining = await this.sip.ListParticipants(event.RoomName);
                 if (!remaining.some((p) => p.IsSip)) {
                     void RoomAudioPlayer.Instance.StopAllInRoom(event.RoomName);
-                    await this.releaseRoomClaim(event.RoomName, contextUser, provider);
+                    await this.endActiveClaim(event.RoomName, contextUser, provider);
                     const handler = this.inboundHandler ?? GetLiveKitSipInboundHandler();
                     if (handler?.HandleRoomFinished) {
                         await handler.HandleRoomFinished(event.RoomName, contextUser, provider);
@@ -232,11 +238,12 @@ export class LiveKitSipTelephonyService {
         if (event.Event !== 'participant_joined' || !event.IsSipParticipant || !event.RoomName.startsWith(this.roomPrefix)) {
             return { accepted: false, reason: 'not an inbound call' };
         }
-        if (!(await this.claimRoom(event.RoomName, contextUser, provider))) {
+        const claimEpoch = await this.claimRoom(event.RoomName, contextUser, provider);
+        if (claimEpoch === null) {
             return { accepted: false, reason: 'already handled' };
         }
         try {
-            return await this.admitInbound(event, contextUser, provider);
+            return await this.admitInbound(event, claimEpoch, contextUser, provider);
         } catch (e) {
             LogError(`[Telephony][LiveKitSip] inbound call in ${event.RoomName} failed: ${e instanceof Error ? e.message : String(e)}`);
             await this.hangUpLeg(event.RoomName, event.ParticipantIdentity);
@@ -246,7 +253,7 @@ export class LiveKitSipTelephonyService {
 
     /** Hangs up a new inbound phone call that cannot be admitted at all (no run-as user). A repeat event for the same room is ignored. */
     public async RefuseInboundCall(event: LiveKitRoomWebhookEvent): Promise<void> {
-        if (event.RoomName.startsWith(this.roomPrefix) && (await this.claimRoom(event.RoomName))) {
+        if (event.RoomName.startsWith(this.roomPrefix) && (await this.claimRoom(event.RoomName)) !== null) {
             await this.hangUpLeg(event.RoomName, event.ParticipantIdentity);
         }
     }
@@ -280,20 +287,33 @@ export class LiveKitSipTelephonyService {
             throw new OutboundCallRefusedError(verdict.Reason, verdict.Code);
         }
         const roomName = `${this.roomPrefix}out-${randomUUID()}`;
-        await this.claimRoom(roomName, contextUser, provider);
-        return this.startAndDial(roomName, identity.AgentID, to, trunkID, lease, contextUser, provider);
+        const claimEpoch = await this.claimRoom(roomName, contextUser, provider);
+        if (claimEpoch === null) {
+            lease.Release();
+            throw new Error(`Could not claim outbound call room '${roomName}'.`);
+        }
+        return this.startAndDial(roomName, claimEpoch, identity.AgentID, to, trunkID, lease, contextUser, provider);
     }
 
     /** Cancels every timer and drops tracked state (server shutdown). */
     public Dispose(): void {
+        this.disposed = true;
         this.tracker.Dispose();
         this.handledRooms.clear();
+        this.activeClaims.clear();
+        this.roomEpochs.clear();
         this.roomByBridge.clear();
     }
 
     // ── inbound ──────────────────────────────────────────────────────────────────
 
-    private async admitInbound(event: LiveKitRoomWebhookEvent, contextUser: UserInfo, provider: IMetadataProvider): Promise<LiveKitSipInboundResult> {
+    private async admitInbound(
+        event: LiveKitRoomWebhookEvent,
+        claimEpoch: number,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<LiveKitSipInboundResult> {
+        const key = roomKey(event.RoomName);
         const handler = this.inboundHandler ?? GetLiveKitSipInboundHandler();
         const dialed = event.DialedNumber ?? '';
         if (handler) {
@@ -325,6 +345,9 @@ export class LiveKitSipTelephonyService {
         await this.engine.Config(false, contextUser, provider);
         const carrier = this.resolveProvider();
         const identity = await FindPhoneAgentIdentity(dialed, carrier.ID, contextUser);
+        if (!this.isClaimCurrent(key, claimEpoch)) {
+            return { accepted: false, reason: 'room finished' };
+        }
         if (!identity) {
             await this.hangUpLeg(event.RoomName, event.ParticipantIdentity);
             void this.recordRefusedInteraction(event, undefined, 'NoAgent', contextUser, provider);
@@ -337,7 +360,8 @@ export class LiveKitSipTelephonyService {
             void this.recordRefusedInteraction(event, undefined, 'Capacity', contextUser, provider);
             return { accepted: false, Busy: true, reason: 'All agent lines are busy.' };
         }
-        const Started = this.startInboundInBackground(event, identity.AgentID, lease, contextUser, provider);
+        this.tracker.Begin(claimTrackerKey(key, claimEpoch));
+        const Started = this.startInboundInBackground(event, claimEpoch, identity.AgentID, lease, contextUser, provider);
         return { accepted: true, Started };
     }
 
@@ -379,12 +403,17 @@ export class LiveKitSipTelephonyService {
     /** Starts the inbound agent session; on failure logs, hangs the phone leg up and frees the call's state. Never rejects. */
     private async startInboundInBackground(
         event: LiveKitRoomWebhookEvent,
+        claimEpoch: number,
         agentID: string,
         lease: CallCapacityLease,
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<void> {
         const roomName = event.RoomName;
+        const key = roomKey(roomName);
+        const trackerKey = claimTrackerKey(key, claimEpoch);
+        let sessionBridgeID: string | undefined;
+        let ended = false;
         try {
             const started = await this.starter.Start({
                 RoomName: roomName,
@@ -397,14 +426,36 @@ export class LiveKitSipTelephonyService {
                 ContextUser: contextUser,
                 MetadataProvider: provider,
                 HangUp: () => this.hangUpPhoneLegs(roomName),
-                OnEnded: () => this.tracker.Release(roomName),
+                OnEnded: () => {
+                    ended = true;
+                    if (sessionBridgeID) {
+                        this.roomByBridge.delete(sessionBridgeID);
+                    }
+                    this.tracker.Release(trackerKey);
+                },
             });
-            this.roomByBridge.set(started.SessionBridgeID, roomName);
-            await this.tracker.Attach(roomName, { SessionBridgeID: started.SessionBridgeID, ContextUser: contextUser, Provider: provider });
+            sessionBridgeID = started.SessionBridgeID;
+            if (!this.isClaimCurrent(key, claimEpoch)) {
+                this.roomByBridge.delete(started.SessionBridgeID);
+                this.tracker.Release(trackerKey);
+                if (!ended) {
+                    await this.coordinator.StopAgentRoomSession(started.SessionBridgeID, 'HostEnded', contextUser, provider);
+                }
+                return;
+            }
+            if (!ended) {
+                this.roomByBridge.set(started.SessionBridgeID, roomName);
+            }
+            await this.tracker.Attach(trackerKey, { SessionBridgeID: started.SessionBridgeID, ContextUser: contextUser, Provider: provider });
         } catch (e) {
             LogError(`[Telephony][LiveKitSip] inbound call in ${roomName} could not start its agent session: ${e instanceof Error ? e.message : String(e)}`);
-            this.tracker.Fail(roomName);
-            await this.hangUpPhoneLegs(roomName);
+            if (sessionBridgeID) {
+                this.roomByBridge.delete(sessionBridgeID);
+            }
+            this.tracker.Fail(trackerKey);
+            if (this.isClaimCurrent(key, claimEpoch)) {
+                await this.hangUpPhoneLegs(roomName);
+            }
         }
     }
 
@@ -412,6 +463,7 @@ export class LiveKitSipTelephonyService {
 
     private async startAndDial(
         roomName: string,
+        claimEpoch: number,
         agentID: string,
         to: string,
         trunkID: string,
@@ -419,19 +471,48 @@ export class LiveKitSipTelephonyService {
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<string> {
-        const started = await this.starter.Start({
-            RoomName: roomName,
-            Agent: { AgentID: agentID },
-            Channel: 'phone',
-            Direction: 'Outbound',
-            RemoteNumber: to,
-            Lease: lease,
-            ContextUser: contextUser,
-            MetadataProvider: provider,
-            HangUp: () => this.hangUpPhoneLegs(roomName),
-            OnEnded: () => this.tracker.Release(roomName),
-        });
-        this.roomByBridge.set(started.SessionBridgeID, roomName);
+        const key = roomKey(roomName);
+        const trackerKey = claimTrackerKey(key, claimEpoch);
+        this.tracker.Begin(trackerKey);
+        let sessionBridgeID: string | undefined;
+        let ended = false;
+        let started: { SessionBridgeID: string };
+        try {
+            started = await this.starter.Start({
+                RoomName: roomName,
+                Agent: { AgentID: agentID },
+                Channel: 'phone',
+                Direction: 'Outbound',
+                RemoteNumber: to,
+                Lease: lease,
+                ContextUser: contextUser,
+                MetadataProvider: provider,
+                HangUp: () => this.hangUpPhoneLegs(roomName),
+                OnEnded: () => {
+                    ended = true;
+                    if (sessionBridgeID) {
+                        this.roomByBridge.delete(sessionBridgeID);
+                    }
+                    this.tracker.Release(trackerKey);
+                },
+            });
+        } catch (e) {
+            this.tracker.Fail(trackerKey);
+            await this.releaseClaimIfCurrent(roomName, claimEpoch, contextUser, provider);
+            throw e;
+        }
+        sessionBridgeID = started.SessionBridgeID;
+        if (!ended) {
+            this.roomByBridge.set(started.SessionBridgeID, roomName);
+        }
+        if (!this.isClaimCurrent(key, claimEpoch)) {
+            this.roomByBridge.delete(started.SessionBridgeID);
+            this.tracker.Release(trackerKey);
+            if (!ended) {
+                await this.coordinator.StopAgentRoomSession(started.SessionBridgeID, 'HostEnded', contextUser, provider);
+            }
+            throw new Error('The call ended before dialing could begin.');
+        }
         try {
             await this.sip.DialIntoRoom({
                 RoomName: roomName,
@@ -444,10 +525,21 @@ export class LiveKitSipTelephonyService {
             });
         } catch (e) {
             LogError(`[Telephony][LiveKitSip] outbound call to ${MaskNumber(to)} was not connected: ${e instanceof Error ? e.message : String(e)}`);
+            this.roomByBridge.delete(started.SessionBridgeID);
+            this.tracker.Fail(trackerKey);
             await this.coordinator.StopAgentRoomSession(started.SessionBridgeID, 'Error', contextUser, provider);
+            await this.releaseClaimIfCurrent(roomName, claimEpoch, contextUser, provider);
             throw new Error('The call was not answered or could not be connected.');
         }
-        await this.tracker.Attach(roomName, { SessionBridgeID: started.SessionBridgeID, ContextUser: contextUser, Provider: provider });
+        if (!this.isClaimCurrent(key, claimEpoch)) {
+            this.roomByBridge.delete(started.SessionBridgeID);
+            this.tracker.Release(trackerKey);
+            if (!ended) {
+                await this.coordinator.StopAgentRoomSession(started.SessionBridgeID, 'HostEnded', contextUser, provider);
+            }
+            throw new Error('The call ended while connecting.');
+        }
+        await this.tracker.Attach(trackerKey, { SessionBridgeID: started.SessionBridgeID, ContextUser: contextUser, Provider: provider });
         return roomName;
     }
 
@@ -639,7 +731,7 @@ export class LiveKitSipTelephonyService {
      * in-process guard to coalesce concurrent duplicate webhooks on the same MJAPI instance).
      */
     public async ClaimRoom(roomName: string, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<boolean> {
-        return this.claimRoom(roomName, contextUser, provider);
+        return (await this.claimRoom(roomName, contextUser, provider)) !== null;
     }
 
     /** Renews an active SIP room claim lease owned by this service instance in `LiveKitRoomRegistry`. */
@@ -655,11 +747,14 @@ export class LiveKitSipTelephonyService {
         return this.instanceId;
     }
 
-    /** Optimistically claims a room via `LiveKitRoomRegistry` CAS + local single-instance dedupe. */
-    private async claimRoom(roomName: string, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<boolean> {
+    /** Optimistically claims a room via `LiveKitRoomRegistry` CAS + local single-instance dedupe, returning its claim epoch. */
+    private async claimRoom(roomName: string, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<number | null> {
+        if (this.disposed) {
+            return null;
+        }
         const key = roomKey(roomName);
         if (this.handledRooms.has(key)) {
-            return false;
+            return null;
         }
         if (this.handledRooms.size >= MAX_TRACKED_ROOMS) {
             const oldest = this.handledRooms.values().next().value;
@@ -667,6 +762,7 @@ export class LiveKitSipTelephonyService {
                 this.handledRooms.delete(oldest);
             }
         }
+        const claimEpoch = this.bumpRoomEpoch(key);
         this.handledRooms.add(key);
 
         try {
@@ -676,15 +772,51 @@ export class LiveKitSipTelephonyService {
                 provider,
             });
             if (!result.Acquired) {
-                this.handledRooms.delete(key);
-                return false;
+                if (this.roomEpochs.get(key) === claimEpoch) {
+                    this.handledRooms.delete(key);
+                }
+                return null;
             }
-            return true;
+            if (this.disposed || this.roomEpochs.get(key) !== claimEpoch || !this.handledRooms.has(key)) {
+                try {
+                    await this.registry.ReleaseSipClaim(key, this.instanceId, contextUser, provider);
+                } catch (releaseErr) {
+                    LogError(`[Telephony][LiveKitSip] Failed to release fenced SIP claim for ${roomName}: ${releaseErr instanceof Error ? releaseErr.message : String(releaseErr)}`);
+                }
+                return null;
+            }
+            this.activeClaims.set(key, claimEpoch);
+            return claimEpoch;
         } catch (err) {
-            this.handledRooms.delete(key);
+            if (this.roomEpochs.get(key) === claimEpoch) {
+                this.handledRooms.delete(key);
+            }
             LogError(`[Telephony][LiveKitSip] CAS room claim failed for ${roomName}: ${err instanceof Error ? err.message : String(err)}`);
-            return false;
+            return null;
         }
+    }
+
+    /** Fences any in-flight start, requests teardown of the active call, and releases the room claim. */
+    private async endActiveClaim(roomName: string, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void> {
+        const key = roomKey(roomName);
+        const activeEpoch = this.activeClaims.get(key);
+        this.bumpRoomEpoch(key);
+        this.activeClaims.delete(key);
+        if (activeEpoch !== undefined) {
+            await this.tracker.RequestEnd(claimTrackerKey(key, activeEpoch), 'carrier-status');
+        }
+        await this.releaseRoomClaim(roomName, contextUser, provider);
+    }
+
+    /** Releases a room claim only if it is still the active generation for `roomName`. */
+    private async releaseClaimIfCurrent(roomName: string, claimEpoch: number, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void> {
+        const key = roomKey(roomName);
+        if (!this.isClaimCurrent(key, claimEpoch)) {
+            return;
+        }
+        this.bumpRoomEpoch(key);
+        this.activeClaims.delete(key);
+        await this.releaseRoomClaim(roomName, contextUser, provider);
     }
 
     private async releaseRoomClaim(roomName: string, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void> {
@@ -696,8 +828,29 @@ export class LiveKitSipTelephonyService {
             LogError(`[Telephony][LiveKitSip] Failed to release SIP claim for ${roomName}: ${err instanceof Error ? err.message : String(err)}`);
         }
     }
+
+    private bumpRoomEpoch(key: string): number {
+        const next = ++this.nextClaimEpoch;
+        this.roomEpochs.delete(key);
+        if (this.roomEpochs.size >= MAX_TRACKED_ROOMS) {
+            const oldest = this.roomEpochs.keys().next().value;
+            if (oldest !== undefined) {
+                this.roomEpochs.delete(oldest);
+            }
+        }
+        this.roomEpochs.set(key, next);
+        return next;
+    }
+
+    private isClaimCurrent(key: string, claimEpoch: number): boolean {
+        return !this.disposed && this.activeClaims.get(key) === claimEpoch;
+    }
 }
 
 function roomKey(roomName: string): string {
     return roomName.trim().toLowerCase();
+}
+
+function claimTrackerKey(key: string, claimEpoch: number): string {
+    return `${key}#${claimEpoch}`;
 }
