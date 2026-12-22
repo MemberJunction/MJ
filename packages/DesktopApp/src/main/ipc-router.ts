@@ -2188,6 +2188,39 @@ function parseControlActionRequestPayload(payload: RuntimeValue): DesktopControl
                 ...(approvedByUser !== undefined ? { ApprovedByUser: approvedByUser } : {}),
             };
         }
+        case 'moveActiveWindowToDisplay':
+            return {
+                Kind: 'moveActiveWindowToDisplay',
+                ...(approvedByUser !== undefined ? { ApprovedByUser: approvedByUser } : {}),
+            };
+        case 'setElementValue': {
+            const role = expectNonEmptyString(Reflect.get(payload, 'Role'), 'Role');
+            const value = parseFiniteNumber(Reflect.get(payload, 'Value'), 'Value');
+            const nameRaw = Reflect.get(payload, 'Name');
+            const name = typeof nameRaw === 'string' && nameRaw.trim().length > 0 ? nameRaw.trim() : undefined;
+            const normalized = Reflect.get(payload, 'Normalized') === true;
+            const rawBounds = Reflect.get(payload, 'Bounds');
+            let bounds: { X: number; Y: number; Width: number; Height: number } | undefined;
+            if (IsPlainObject(rawBounds)) {
+                const bx = parseFiniteNumber(Reflect.get(rawBounds, 'X'), 'Bounds.X');
+                const by = parseFiniteNumber(Reflect.get(rawBounds, 'Y'), 'Bounds.Y');
+                const bw = parseFiniteNumber(Reflect.get(rawBounds, 'Width'), 'Bounds.Width');
+                const bh = parseFiniteNumber(Reflect.get(rawBounds, 'Height'), 'Bounds.Height');
+                if (bw > 0 && bh > 0) {
+                    bounds = { X: bx, Y: by, Width: bw, Height: bh };
+                }
+            }
+            return {
+                Kind: 'setElementValue',
+                Role: role,
+                Value: value,
+                ...(name ? { Name: name } : {}),
+                ...(bounds ? { Bounds: bounds } : {}),
+                ...(normalized ? { Normalized: true } : {}),
+                ...(coordinateSpace ? { CoordinateSpace: coordinateSpace } : {}),
+                ...(approvedByUser !== undefined ? { ApprovedByUser: approvedByUser } : {}),
+            };
+        }
         default:
             throw new DesktopSecurityError(`Invalid IPC payload: unsupported desktop control action kind.`);
     }
