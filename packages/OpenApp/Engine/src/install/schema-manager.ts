@@ -258,22 +258,81 @@ export async function SchemaExists(
 }
 
 /**
+ * Standard MemberJunction PostgreSQL database roles granted schema usage and default privileges
+ * on Open App schemas.
+ */
+const PG_RUNTIME_ROLES: readonly string[] = ['cdp_Developer', 'cdp_Integration', 'cdp_UI'];
+
+/**
+ * Ensures standard MJ runtime roles (`cdp_Developer`, `cdp_Integration`, `cdp_UI`) have schema
+ * `USAGE` and `ALTER DEFAULT PRIVILEGES` for tables, sequences, and functions in a PostgreSQL
+ * Open App schema. Skips roles not present in `pg_catalog.pg_roles` and is a no-op on SQL Server.
+ *
+ * @param schemaName - The app schema name
+ * @param provider - MJ database provider
+ * @returns Operation result
+ */
+export async function EnsurePostgreSQLAppSchemaPrivileges(
+  schemaName: string,
+  provider: DatabaseProviderBase
+): Promise<SchemaOperationResult> {
+  if (provider.Dialect.PlatformKey !== 'postgresql') {
+    return { Success: true };
+  }
+
+  const canonical = provider.Dialect.CanonicalSchemaName(schemaName);
+  const escapedSchema = EscapeSQLString(canonical);
+  let tag = 'mj_app_schema_grants';
+  while (escapedSchema.includes(`$${tag}$`)) {
+    tag += '_';
+  }
+  const delimiter = `$${tag}$`;
+  const roleListSql = PG_RUNTIME_ROLES.map((role) => `'${EscapeSQLString(role)}'`).join(', ');
+
+  const grantSql = [
+    `DO ${delimiter}`,
+    `DECLARE`,
+    `  v_schema CONSTANT text := '${escapedSchema}';`,
+    `  v_role text;`,
+    `BEGIN`,
+    `  FOREACH v_role IN ARRAY ARRAY[${roleListSql}] LOOP`,
+    `    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_role) THEN`,
+    `      EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', v_schema, v_role);`,
+    `      EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT SELECT ON TABLES TO %I', v_schema, v_role);`,
+    `      EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT USAGE, SELECT ON SEQUENCES TO %I', v_schema, v_role);`,
+    `      EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT EXECUTE ON FUNCTIONS TO %I', v_schema, v_role);`,
+    `      IF v_role IN ('cdp_Developer', 'cdp_Integration') THEN`,
+    `        EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT INSERT, UPDATE, DELETE ON TABLES TO %I', v_schema, v_role);`,
+    `      END IF;`,
+    `    END IF;`,
+    `  END LOOP;`,
+    `END ${delimiter};`,
+  ].join('\n');
+
+  try {
+    const grantOpts = MarkInternalRLSSessionStampSkip(
+      { description: `OpenApp grant runtime privileges on ${canonical}` },
+      'ddl-or-non-tx'
+    );
+    await provider.ExecuteSQL(grantSql, undefined, grantOpts, provider.CurrentUser);
+    return { Success: true };
+  }
+  catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      Success: false,
+      ErrorMessage: `Failed to grant runtime privileges on schema '${schemaName}': ${message}`
+    };
+  }
+}
+
+/**
  * Creates a new database schema for an Open App.
  *
- * **SQL Server: the schema is created owned by the core schema's owner.** SQL Server's
- * ownership chaining skips the permission check on an object a view references only when both
- * have the same owner, and an object's owner is its schema's owner. A plain `CREATE SCHEMA`
- * makes the INSTALLING login the owner, so an app view reading `__mj.Task` breaks the chain and
- * the API login is asked for SELECT on `__mj.Task` itself (MJ#4756). Creating the schema
- * `AUTHORIZATION <core owner>` (usually `dbo`) keeps the chain intact, so granting the app view
- * is enough. If the installer may not assign that owner (or could not grant on the objects its
- * migrations create once it no longer owns them), the schema is still created (install
- * must not fail on it) and a {@link SchemaOperationResult.Warning} names the consequence and the
- * remedy.
- *
- * **PostgreSQL is untouched**: it has no ownership chaining through schemas — a view checks its
- * base tables' privileges as the VIEW's owner, not the schema's — so the owner of the schema
- * changes nothing there.
+ * On SQL Server, assigns the core schema's owner (`AUTHORIZATION`) when permitted so ownership
+ * chaining stays intact, falling back with a warning if the installer cannot assign ownership.
+ * On PostgreSQL, grants runtime role `USAGE` and `ALTER DEFAULT PRIVILEGES` via
+ * {@link EnsurePostgreSQLAppSchemaPrivileges} immediately after creating the schema.
  *
  * @param schemaName - The schema name to create
  * @param provider - MJ database provider
@@ -308,7 +367,7 @@ export async function CreateAppSchema(
     const createSchemaOpts = MarkInternalRLSSessionStampSkip({ description: `OpenApp CREATE SCHEMA ${canonical}` }, 'ddl-or-non-tx');
     if (provider.Dialect.PlatformKey !== 'sqlserver') {
       await provider.ExecuteSQL(`CREATE SCHEMA ${quotedSchema}`, undefined, createSchemaOpts, provider.CurrentUser);
-      return { Success: true };
+      return await EnsurePostgreSQLAppSchemaPrivileges(schemaName, provider);
     }
 
     const coreSchema = options.CoreSchema ?? '__mj';

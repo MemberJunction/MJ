@@ -4,7 +4,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { DatabaseProviderBase, DatabasePlatform } from '@memberjunction/core';
 import { GetDialect } from '@memberjunction/sql-dialect';
-import { CheckCanMigrateAppSchema, CreateAppSchema, DropAppSchema, SchemaExists, ValidateSchemaName } from '../install/schema-manager.js';
+import { CheckCanMigrateAppSchema, CreateAppSchema, DropAppSchema, EnsurePostgreSQLAppSchemaPrivileges, SchemaExists, ValidateSchemaName } from '../install/schema-manager.js';
 
 describe('ValidateSchemaName', () => {
     it('accepts a normal schema name', () => {
@@ -465,16 +465,79 @@ describe('CreateAppSchema — SQL Server schema owner (#4756)', () => {
         expect(result.ErrorMessage).toContain('boom');
     });
 
-    it('PostgreSQL issues no owner probe and the same CREATE SCHEMA as before', async () => {
+    it('PostgreSQL issues no owner probe, creates the schema, and grants runtime role privileges', async () => {
         const { provider, executeSql } = makeMockProvider([[]], 'postgresql');
         const result = await CreateAppSchema('bcsaas', provider, { CoreSchema: '__mj' });
         expect(result.Success).toBe(true);
         expect(result.Warning).toBeUndefined();
-        expect(executeSql).toHaveBeenCalledTimes(2);
+        expect(executeSql).toHaveBeenCalledTimes(3);
         expect(executeSql.mock.calls[1][0] as string).toBe('CREATE SCHEMA "bcsaas"');
+        const grantSql = executeSql.mock.calls[2][0] as string;
+        expect(grantSql).toContain('pg_catalog.pg_roles');
+        expect(grantSql).toContain('GRANT USAGE ON SCHEMA');
+        expect(grantSql).toContain('ALTER DEFAULT PRIVILEGES IN SCHEMA');
         for (const call of executeSql.mock.calls) {
             expect(call[0] as string).not.toContain('sys.schemas');
         }
+    });
+});
+
+describe('CreateAppSchema & EnsurePostgreSQLAppSchemaPrivileges — PostgreSQL runtime role grants', () => {
+    it('grants USAGE and ALTER DEFAULT PRIVILEGES for cdp_* roles guarded by pg_roles after CREATE SCHEMA', async () => {
+        const { provider, executeSql } = makeMockProvider([[]], 'postgresql');
+        const result = await CreateAppSchema('__mj_MyApp', provider);
+        expect(result.Success).toBe(true);
+        expect(executeSql).toHaveBeenCalledTimes(3);
+        expect(executeSql.mock.calls[1][0] as string).toBe('CREATE SCHEMA "__mj_myapp"');
+
+        const grantSql = executeSql.mock.calls[2][0] as string;
+        expect(grantSql).toContain("'__mj_myapp'");
+        expect(grantSql).toContain('pg_catalog.pg_roles');
+        expect(grantSql).toContain("'cdp_Developer'");
+        expect(grantSql).toContain("'cdp_Integration'");
+        expect(grantSql).toContain("'cdp_UI'");
+        expect(grantSql).toContain('GRANT USAGE ON SCHEMA %I TO %I');
+        expect(grantSql).toContain('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT SELECT ON TABLES TO %I');
+        expect(grantSql).toContain('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT INSERT, UPDATE, DELETE ON TABLES TO %I');
+        expect(grantSql).toContain('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT USAGE, SELECT ON SEQUENCES TO %I');
+        expect(grantSql).toContain('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT EXECUTE ON FUNCTIONS TO %I');
+        // DML write default privileges must only target cdp_Developer and cdp_Integration, not cdp_UI.
+        expect(grantSql).toMatch(/IF v_role IN \('cdp_Developer',\s*'cdp_Integration'\)/);
+    });
+
+    it('safely escapes single quotes and dollar-quote tokens in schema names', async () => {
+        const { provider, executeSql } = makeMockProvider([], 'postgresql');
+        const result = await EnsurePostgreSQLAppSchemaPrivileges("o'app$mj_app_schema_grants$x", provider);
+        expect(result.Success).toBe(true);
+        expect(executeSql).toHaveBeenCalledTimes(1);
+        const grantSql = executeSql.mock.calls[0][0] as string;
+        expect(grantSql).toContain("'o''app$mj_app_schema_grants$x'");
+        // Outer dollar-quote delimiter must not collide with the schema literal.
+        const openTagMatch = grantSql.match(/^DO (\$[^$]+\$)/);
+        expect(openTagMatch).not.toBeNull();
+        const tag = openTagMatch![1];
+        expect(grantSql.split(tag).length).toBe(3);
+    });
+
+    it('is a no-op on SQL Server', async () => {
+        const { provider, executeSql } = makeMockProvider([], 'sqlserver');
+        const result = await EnsurePostgreSQLAppSchemaPrivileges('bcsaas', provider);
+        expect(result.Success).toBe(true);
+        expect(executeSql).not.toHaveBeenCalled();
+    });
+
+    it('returns failure with context when grant execution throws', async () => {
+        const executeSql = vi.fn(async (sql: string) => {
+            if (sql.includes('ALTER DEFAULT PRIVILEGES')) {
+                throw new Error('permission denied for schema');
+            }
+            return [];
+        });
+        const provider = { ExecuteSQL: executeSql, Dialect: GetDialect('postgresql') } as unknown as DatabaseProviderBase;
+        const result = await CreateAppSchema('bcsaas', provider);
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toContain('bcsaas');
+        expect(result.ErrorMessage).toContain('permission denied for schema');
     });
 });
 

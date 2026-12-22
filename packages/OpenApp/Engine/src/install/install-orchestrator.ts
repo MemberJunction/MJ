@@ -18,7 +18,7 @@ import type { GitHubClientOptions, ManifestFetchResult, MigrationDownloadResult 
 import { ResolveAppSource, SubpathFromLocator, type OpenAppSource, type SourceContext } from '../source/open-app-source.js';
 import { IsLocalAppLocator } from '../source/local-app-source.js';
 import semver from 'semver';
-import { CheckCanMigrateAppSchema, CreateAppSchema, DropAppSchema, SchemaExists, ValidateSchemaName, MJ_APP_SCHEMA_PREFIX, type SchemaNameValidation, type SchemaOperationResult, type ValidateSchemaNameOptions } from './schema-manager.js';
+import { CheckCanMigrateAppSchema, CreateAppSchema, DropAppSchema, EnsurePostgreSQLAppSchemaPrivileges, SchemaExists, ValidateSchemaName, MJ_APP_SCHEMA_PREFIX, type SchemaNameValidation, type SchemaOperationResult, type ValidateSchemaNameOptions } from './schema-manager.js';
 import { RunFkGraphTeardown, BuildRootDoomedPredicate } from './entity-teardown.js';
 import { OfferTemplateUser } from './template-user.js';
 import { ExtractApplicationIds } from './migration-application-ids.js';
@@ -2842,6 +2842,10 @@ async function HandleSchemaCreation(manifest: MJAppManifest, context: Orchestrat
         if (!migratable.Success) {
           return { Success: false, ErrorMessage: migratable.ErrorMessage, Created: false };
         }
+      }
+      const grantResult = await EnsurePostgreSQLAppSchemaPrivileges(canonicalSchemaName, context.DatabaseProvider);
+      if (!grantResult.Success) {
+        return { Success: false, ErrorMessage: grantResult.ErrorMessage, Created: false };
       }
       return { Success: true, Created: false };
     }

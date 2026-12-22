@@ -50,6 +50,7 @@ vi.mock('../install/schema-manager.js', async (importOriginal) => ({
     CreateAppSchema: vi.fn(),
     // Default: the installer may migrate the app schema. Tests of the #4756 gate override it.
     CheckCanMigrateAppSchema: vi.fn(async () => ({ Success: true })),
+    EnsurePostgreSQLAppSchemaPrivileges: vi.fn(async () => ({ Success: true })),
     DropAppSchema: vi.fn(),
     SchemaExists: vi.fn(),
     EscapeSqlString: (s: string) => s,
@@ -92,7 +93,7 @@ import { InstallApp, UpgradeApp } from '../install/install-orchestrator.js';
 import type { OrchestratorContext } from '../install/install-orchestrator.js';
 import type { InstalledAppInfo } from '../types/open-app-types.js';
 import { FetchManifestFromGitHub, DownloadMigrations, GetLatestVersion, ListGitHubReleases, ListGitHubTags, ValidateGitHubTag } from '../github/github-client.js';
-import { CheckCanMigrateAppSchema, CreateAppSchema, SchemaExists, DropAppSchema } from '../install/schema-manager.js';
+import { CheckCanMigrateAppSchema, CreateAppSchema, DropAppSchema, EnsurePostgreSQLAppSchemaPrivileges, SchemaExists } from '../install/schema-manager.js';
 import { RunAppMigrations } from '../install/migration-runner.js';
 import { AddAppPackages, RunPackageInstallAsync, BumpPrefixedDependencies, PreflightAppPackages } from '../install/package-manager.js';
 import { AddServerDynamicPackages, AddClientDynamicPackages, ToggleServerDynamicPackages, AddEntityPackageMapping, RemoveEntityPackageMapping, PruneDynamicPackagesNotInManifest, AddExcludeSchema, AddPublicPages, CheckPublicPageSlugConflicts } from '../install/config-manager.js';
@@ -1710,6 +1711,97 @@ describe('creating the app schema — core schema owner (#4756)', () => {
             expect(typeof w.Message).toBe('string');
             expect(w.Message.length).toBeGreaterThan(0);
         }
+    });
+});
+
+describe('reusing an existing app schema on PostgreSQL — runtime role grants', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        installSequence.length = 0;
+        vi.mocked(SchemaExists).mockResolvedValue(true);
+        vi.mocked(CreateAppSchema).mockResolvedValue({ Success: true });
+        vi.mocked(EnsurePostgreSQLAppSchemaPrivileges).mockResolvedValue({ Success: true });
+        vi.mocked(RunAppMigrations).mockResolvedValue({ Success: true });
+        vi.mocked(AddAppPackages).mockReturnValue({ Success: true, Added: [], Removed: [] });
+        vi.mocked(RunPackageInstallAsync).mockResolvedValue({ Success: true });
+        vi.mocked(BumpPrefixedDependencies).mockReturnValue(0);
+        vi.mocked(AddServerDynamicPackages).mockReturnValue({ Success: true });
+        vi.mocked(AddClientDynamicPackages).mockReturnValue({ Success: true });
+        vi.mocked(AddEntityPackageMapping).mockReturnValue({ Success: true });
+        vi.mocked(SetAppStatus).mockResolvedValue(undefined);
+        vi.mocked(RecordInstallHistoryEntry).mockResolvedValue(undefined);
+        vi.mocked(RecordAppDependencies).mockResolvedValue(undefined);
+        vi.mocked(FindInstalledApp).mockResolvedValue(undefined);
+        vi.mocked(ListInstalledApps).mockResolvedValue([]);
+        vi.mocked(ListGitHubTags).mockResolvedValue(['1.0.0']);
+        vi.mocked(ListGitHubReleases).mockResolvedValue([]);
+        vi.mocked(CheckSchemaSharedByOtherApps).mockResolvedValue({ Shared: false, CheckFailed: false });
+        vi.mocked(DownloadMigrations).mockResolvedValue({ Success: true, LocalPath: '/tmp/reused-pg-m', Files: ['V1__init.sql'] });
+        vi.mocked(RecordAppInstallation).mockImplementation(async (_user, manifest) => {
+            installSequence.push(manifest.name);
+            return `id-${manifest.name}`;
+        });
+        const reusedManifest = JSON.stringify({
+            ...JSON.parse(manifestJSON('reused-pg', {})),
+            migrations: { directory: 'migrations', engine: 'skyway' },
+        });
+        serveManifests({ 'https://github.com/test/reused-pg': reusedManifest });
+    });
+
+    it('calls EnsurePostgreSQLAppSchemaPrivileges with the canonical schema name before running migrations', async () => {
+        const callOrder: string[] = [];
+        vi.mocked(EnsurePostgreSQLAppSchemaPrivileges).mockImplementation(async () => {
+            callOrder.push('grants');
+            return { Success: true };
+        });
+        vi.mocked(RunAppMigrations).mockImplementation(async () => {
+            callOrder.push('migrations');
+            return { Success: true };
+        });
+
+        const pgContext = {
+            ...context,
+            DatabaseProvider: {
+                Dialect: {
+                    PlatformKey: 'postgresql',
+                    CanonicalSchemaName: (s: string) => s.toLowerCase(),
+                },
+            },
+        } as unknown as OrchestratorContext;
+
+        const result = await InstallApp({ Source: 'https://github.com/test/reused-pg' }, pgContext);
+
+        expect(result.Success, result.ErrorMessage).toBe(true);
+        expect(vi.mocked(CreateAppSchema)).not.toHaveBeenCalled();
+        expect(vi.mocked(EnsurePostgreSQLAppSchemaPrivileges)).toHaveBeenCalledWith(
+            'test_reused_pg',
+            pgContext.DatabaseProvider
+        );
+        expect(callOrder.indexOf('grants')).toBeGreaterThanOrEqual(0);
+        expect(callOrder.indexOf('grants')).toBeLessThan(callOrder.indexOf('migrations'));
+    });
+
+    it('fails install before migrations if EnsurePostgreSQLAppSchemaPrivileges fails on a reused schema', async () => {
+        vi.mocked(EnsurePostgreSQLAppSchemaPrivileges).mockResolvedValue({
+            Success: false,
+            ErrorMessage: 'Failed to grant schema privileges',
+        });
+
+        const pgContext = {
+            ...context,
+            DatabaseProvider: {
+                Dialect: {
+                    PlatformKey: 'postgresql',
+                    CanonicalSchemaName: (s: string) => s.toLowerCase(),
+                },
+            },
+        } as unknown as OrchestratorContext;
+
+        const result = await InstallApp({ Source: 'https://github.com/test/reused-pg' }, pgContext);
+
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toContain('Failed to grant schema privileges');
+        expect(vi.mocked(RunAppMigrations)).not.toHaveBeenCalled();
     });
 });
 
