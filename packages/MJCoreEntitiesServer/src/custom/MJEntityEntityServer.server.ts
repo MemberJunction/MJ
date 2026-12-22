@@ -12,6 +12,11 @@ import { IsMetadataPushInProgress } from './seededMetadataPush';
 /** The refusal for a non-Owner who sets or clears `EnableFieldLevelSecurity`. */
 const FIELD_SECURITY_OWNER_ONLY = 'Only an Owner may turn field-level security on or off. It decides whether per-field rules apply to every role.';
 
+/** True when an entity data provider also serves metadata, which every MJ database and GraphQL provider does. */
+function IsMetadataProvider(provider: IEntityDataProvider): provider is IEntityDataProvider & IMetadataProvider {
+    return 'EntityByID' in provider && typeof provider.EntityByID === 'function' && 'Entities' in provider;
+}
+
 /**
  * Server-side `MJ: Entities` entity — the runtime half of field-security lifecycle management.
  *
@@ -26,11 +31,6 @@ const FIELD_SECURITY_OWNER_ONLY = 'Only an Owner may turn field-level security o
  * reconciliation, which adds whatever the schema gained in the meantime and leaves existing
  * rows alone.
  */
-/** True when an entity data provider also serves metadata, which every MJ database and GraphQL provider does. */
-function IsMetadataProvider(provider: IEntityDataProvider): provider is IEntityDataProvider & IMetadataProvider {
-    return 'EntityByID' in provider && typeof provider.EntityByID === 'function' && 'Entities' in provider;
-}
-
 @RegisterClass(BaseEntity, 'MJ: Entities')
 export class MJEntityEntityServer extends MJEntityEntityExtended {
     /**
