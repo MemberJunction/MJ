@@ -29,6 +29,7 @@
     @if (IsChatOverlayReady && ShowChatOverlay) {
       <mj-chat-agents-overlay
         [IsVisible]="!isChatRoute && !IsChatOverlaySuppressedBySurface"
+        [SuppressLiveCallPill]="TourVoiceGuideActive"
         [AppContext]="$any(AppContextSnapshot)"
         [EmptyStateGreeting]="'Ask me anything — I can navigate apps, search data, run queries, or help with tasks.'"
         [TopBoundaryPx]="ChatOverlayTopBoundaryPx"

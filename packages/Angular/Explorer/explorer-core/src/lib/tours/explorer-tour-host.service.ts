@@ -20,7 +20,7 @@ import {
 } from '@memberjunction/core-entities';
 import { GroupByUUID, IndexByUUID, MJEventType, MJGlobal, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { ApplicationManager, BaseApplication, NavItem, WorkspaceStateManager } from '@memberjunction/ng-base-application';
-import { LoadTourChannel, RealtimeSessionService } from '@memberjunction/ng-conversations';
+import { ConversationBridgeService, LoadTourChannel, RealtimeSessionService } from '@memberjunction/ng-conversations';
 import { NavigationService, ResourceLoadedEvent } from '@memberjunction/ng-shared';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import type { MJTourHostComponent, TourPendingOffer } from '@memberjunction/ng-tours';
@@ -62,6 +62,9 @@ const TOUR_NAVIGATION_SETTLE_TIMEOUT_MS = 4500;
 
 /** Maximum ms to wait for a step's target anchor element during DemonstrateStep(). */
 const DEMONSTRATE_ANCHOR_TIMEOUT_MS = 2500;
+
+/** Maximum ms to wait for an in-flight tour step transition before pushing voice-guide context. */
+const TOUR_STEP_TRANSITION_SETTLE_TIMEOUT_MS = 2500;
 
 /** Info toast shown when a user dismisses a guided tour or tour offer so they know where to find tours later. */
 const TOUR_DISMISS_HINT_TOAST = 'You can restart guided tours anytime from your profile menu.';
@@ -164,6 +167,7 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
   private readonly workspaceManager = inject(WorkspaceStateManager, { optional: true });
   private readonly navigationService = inject(NavigationService, { optional: true });
   private readonly realtimeSession = inject(RealtimeSessionService, { optional: true });
+  private readonly conversationBridge = inject(ConversationBridgeService, { optional: true });
 
   private provider: IMetadataProvider | null = null;
   private toolkit: TourAgentToolkit | null = null;
@@ -173,13 +177,18 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
   private simulatedRolesOverride: string[] | null = null;
   private currentLocationSnapshot: TourLocation = {};
   private isRealtimeActive = false;
+  private voiceStartedByTour = false;
   private pendingVoiceGuideMinimize = false;
+  private cancelTransitionWait: (() => void) | null = null;
   private evaluatingProactiveTriggers = false;
   private pendingProactiveEvalArgs:
     | { SignalKey?: string; SignalPayload?: Record<string, unknown>; EntityEvent?: TourEntityEventPayload }
     | null
     | undefined = undefined;
   private activeTourIsPreview = false;
+  private readonly replacingRunIds = new Set<string>();
+  private inFlightStartTourCount = 0;
+  private inFlightStartTour: { TourKey: string; Promise: Promise<TourSession | null> } | null = null;
   private lastDismissNotifiedRunId: string | null = null;
   private sessionViewSub: Subscription | null = null;
   private locationSub: Subscription | null = null;
@@ -194,6 +203,7 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
   private readonly activeSessionSubject = new BehaviorSubject<TourSession | null>(null);
   private readonly activeSessionViewSubject = new BehaviorSubject<TourSessionView | null>(null);
   private readonly pendingOfferSubject = new BehaviorSubject<TourPendingOffer | null>(null);
+  private readonly voiceGuideConnectingSubject = new BehaviorSubject<boolean>(false);
 
   public readonly Capabilities: TourHostCapabilities = {
     Navigation: 'MJ App',
@@ -209,6 +219,7 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
   public readonly ActiveSessionView$: Observable<TourSessionView | null> = this.activeSessionViewSubject.asObservable();
   public readonly PendingOffer$: Observable<TourPendingOffer | null> = this.pendingOfferSubject.asObservable();
   public readonly VoiceGuideActive$: Observable<boolean>;
+  public readonly VoiceGuideConnecting$: Observable<boolean> = this.voiceGuideConnectingSubject.asObservable();
 
   constructor() {
     const activeApp$ = this.appManager?.ActiveApp ?? of(null);
@@ -227,9 +238,16 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     if (this.realtimeSession) {
       this.realtimeActiveSub = this.realtimeSession.Active$.subscribe((active) => {
         const becameActive = active && !this.isRealtimeActive;
+        const becameInactive = !active && this.isRealtimeActive;
         this.isRealtimeActive = active;
+        if (!active && !this.voiceGuideConnectingSubject.getValue()) {
+          this.voiceStartedByTour = false;
+        }
         if (becameActive && (this.pendingVoiceGuideMinimize || this.isTourInProgress())) {
           this.realtimeSession?.SetMinimized(true);
+        }
+        if (becameInactive && this.isTourInProgress()) {
+          this.syncActiveSessionGuideMode('Visual');
         }
       });
       this.realtimeStartedSub = this.realtimeSession.SessionStarted$.subscribe(() => {
@@ -278,6 +296,7 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
   }
 
   public ngOnDestroy(): void {
+    this.cancelTransitionWait?.();
     this.locationSub?.unsubscribe();
     this.realtimeActiveSub?.unsubscribe();
     this.realtimeStartedSub?.unsubscribe();
@@ -521,7 +540,10 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
       return false;
     }
     if (!enabled) {
-      if (this.isRealtimeActive) {
+      const wasConnecting = this.voiceGuideConnectingSubject.getValue();
+      this.voiceStartedByTour = false;
+      this.cancelTransitionWait?.();
+      if (this.isRealtimeActive || wasConnecting) {
         await this.realtimeSession.EndRealtimeSession('explicit');
       }
       this.syncActiveSessionGuideMode('Visual');
@@ -535,20 +557,65 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
       this.syncActiveSessionGuideMode('Voice');
       return true;
     }
+    if (this.voiceGuideConnectingSubject.getValue()) {
+      return false;
+    }
 
+    const hadTourOnLaunch = this.isTourInProgress();
     this.pendingVoiceGuideMinimize = true;
+    this.voiceStartedByTour = true;
+    this.voiceGuideConnectingSubject.next(true);
     try {
       const md = this.providerToUse;
       if (!md) {
+        this.voiceStartedByTour = false;
         return false;
       }
       await AIEngineBase.Instance.Config(false, md.CurrentUser, md).catch(() => undefined);
       const agents = AIEngineBase.Instance.Agents ?? [];
+      const realtimeTypeIds = new UUIDSet(
+        (AIEngineBase.Instance.AgentTypes ?? [])
+          .filter((t) => t.Name?.trim().toLowerCase() === 'realtime')
+          .map((t) => t.ID),
+      );
       const sageAgent =
-        agents.find((a) => a.Name?.trim().toLowerCase() === 'sage' && a.Status !== 'Disabled') ??
-        agents.find((a) => a.Status !== 'Disabled');
+        agents.find((a) => a.Name?.trim().toLowerCase() === 'sage' && a.Status === 'Active') ??
+        agents.find((a) => a.Status === 'Active' && (!a.TypeID || !realtimeTypeIds.Has(a.TypeID))) ??
+        agents.find((a) => a.Status === 'Active');
       if (!sageAgent) {
+        this.voiceStartedByTour = false;
         LogStatus('ExplorerTourHost.RequestVoiceGuide: No active AI agent found to start Sage Voice Guide.');
+        MJNotificationService.Instance.CreateSimpleNotification(
+          'Sage Voice Guide could not start because no active AI agent is configured.',
+          'warning',
+          5000,
+        );
+        return false;
+      }
+
+      // If the user dismissed the tour or turned off voice while config was loading, abort before minting.
+      if (!this.voiceStartedByTour || (hadTourOnLaunch && !this.isTourInProgress())) {
+        this.voiceStartedByTour = false;
+        return false;
+      }
+
+      // If a step transition was just kicked off alongside voice launch (e.g. Welcome Hero -> Step 2),
+      // let it settle before pushing ActiveTour context and minting so Sage lands on the new step.
+      if (hadTourOnLaunch) {
+        await this.awaitActiveStepTransitionIfNeeded();
+      }
+
+      if (!this.voiceStartedByTour || (hadTourOnLaunch && !this.isTourInProgress())) {
+        this.voiceStartedByTour = false;
+        return false;
+      }
+
+      // Ensure AppContextSnapshot.ActiveTour is pushed before minting so the server frames the
+      // realtime session for an active Guided Tour instead of an unscripted walkthrough.
+      await this.pushAgentContextSnapshot();
+
+      if (!this.voiceStartedByTour || (hadTourOnLaunch && !this.isTourInProgress())) {
+        this.voiceStartedByTour = false;
         return false;
       }
 
@@ -573,14 +640,41 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
           ],
         },
       );
+
+      // If the tour was dismissed or voice was cancelled while connecting, unwind immediately
+      // without surfacing a spurious error toast so the microphone is never left open.
+      if (!this.voiceStartedByTour || (hadTourOnLaunch && !this.isTourInProgress())) {
+        this.voiceStartedByTour = false;
+        if (this.isRealtimeActive) {
+          await this.realtimeSession.EndRealtimeSession('explicit');
+        }
+        return false;
+      }
+
+      const startError = this.realtimeSession.LastStartError ?? null;
+      if (!this.isRealtimeActive || startError) {
+        this.voiceStartedByTour = false;
+        const message = formatVoiceStartError(startError);
+        LogError(`ExplorerTourHost.RequestVoiceGuide did not connect: ${message}`);
+        MJNotificationService.Instance.CreateSimpleNotification(message, 'error', 6000);
+        return false;
+      }
+
       this.realtimeSession.SetMinimized(true);
       this.syncActiveSessionGuideMode('Voice');
       return true;
     } catch (error) {
-      LogError(`ExplorerTourHost.RequestVoiceGuide failed: ${error instanceof Error ? error.message : String(error)}`);
+      const wasCancelled = !this.voiceStartedByTour || (hadTourOnLaunch && !this.isTourInProgress());
+      this.voiceStartedByTour = false;
+      if (!wasCancelled) {
+        const message = formatVoiceStartError(error);
+        LogError(`ExplorerTourHost.RequestVoiceGuide failed: ${message}`);
+        MJNotificationService.Instance.CreateSimpleNotification(message, 'error', 6000);
+      }
       return false;
     } finally {
       this.pendingVoiceGuideMinimize = false;
+      this.voiceGuideConnectingSubject.next(false);
     }
   }
 
@@ -702,6 +796,7 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
   /** Expands the embedded Sage voice bar back into the full realtime session overlay. */
   public ExpandVoiceOverlay(): void {
     this.realtimeSession?.SetMinimized(false);
+    this.conversationBridge?.RequestExpandOverlay();
   }
 
   /** Attaches the root `<mj-tour-host>` component and DOM anchor bridge from the browser shell. */
@@ -739,7 +834,47 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     }
   }
 
+  private async awaitActiveStepTransitionIfNeeded(
+    timeoutMs = TOUR_STEP_TRANSITION_SETTLE_TIMEOUT_MS,
+  ): Promise<void> {
+    // Allow any microtask-scheduled RequestNext() -> runTransition() to publish IsTransitioning = true.
+    await Promise.resolve();
+    const current = this.activeSessionViewSubject.getValue();
+    if (!current || !current.IsTransitioning || current.Status !== 'In Progress') {
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = (): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timeoutHandle);
+        if (this.cancelTransitionWait === done) {
+          this.cancelTransitionWait = null;
+        }
+        sub.unsubscribe();
+        resolve();
+      };
+      this.cancelTransitionWait = done;
+      const timeoutHandle = setTimeout(done, timeoutMs);
+      const sub = this.ActiveSessionView$.subscribe((view) => {
+        if (!view || !view.IsTransitioning || view.Status !== 'In Progress') {
+          done();
+        }
+      });
+    });
+  }
+
   private syncActiveSessionGuideMode(mode: TourSessionGuideMode): void {
+    const active = this.tourHostComponent?.ActiveSession ?? this.activeSessionSubject.getValue();
+    if (!active) {
+      return;
+    }
+    if (active.SessionView.GuideMode === mode && active.SessionView.DirectorType === mode) {
+      return;
+    }
     if (this.tourHostComponent?.ActiveSession) {
       const token = this.tourHostComponent.SetGuideMode(mode);
       if (this.toolkit) {
@@ -747,12 +882,9 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
       }
       return;
     }
-    const active = this.activeSessionSubject.getValue();
-    if (active) {
-      const token = active.AttachDirector(mode);
-      if (this.toolkit) {
-        this.toolkit.SetActiveSession(active, token);
-      }
+    const token = active.AttachDirector(mode);
+    if (this.toolkit) {
+      this.toolkit.SetActiveSession(active, token);
     }
   }
 
@@ -801,6 +933,12 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
       DefinitionSource: engine,
       ProgressStore: engine,
       AnchorBridge: this.anchorBridgeDelegate,
+      StartTour: (request) =>
+        this.StartTour(request.TourKey, {
+          Mode: request.Mode ?? (this.isRealtimeActive ? 'Voice' : undefined),
+          LaunchSource: 'Agent',
+          StartAtStepKey: request.StartAtStepKey,
+        }),
       OnSessionChanged: (session) => this.handleSessionChanged(session),
     });
     return this.toolkit;
@@ -846,8 +984,12 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
         view.Status === 'Abandoned' ||
         view.Status === 'Failed'
       ) {
+        const isReplacement = this.replacingRunIds.has(view.RunID);
+        const deferToStartHandler = this.inFlightStartTourCount > 0;
         if (
           view.Status === 'Dismissed' &&
+          !isReplacement &&
+          !deferToStartHandler &&
           !this.activeTourIsPreview &&
           this.lastDismissNotifiedRunId !== view.RunID
         ) {
@@ -858,9 +1000,24 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
             TOUR_DISMISS_HINT_DURATION_MS,
           );
         }
-        this.activeTourIsPreview = false;
-        this.simulatedRolesOverride = null;
-        this.agentBridge?.ClearSessionTools();
+        if (!isReplacement && !deferToStartHandler) {
+          this.activeTourIsPreview = false;
+          this.simulatedRolesOverride = null;
+          this.agentBridge?.ClearSessionTools();
+          // On Completed, transfer ongoing call ownership to the normal call overlay so Sage delivers
+          // its wrap-up and dismissing a *later* tour never hangs up a post-tour conversation.
+          // On Dismissed/Snoozed/Abandoned/Failed, close a tour-launched session (even mid-connect)
+          // so the microphone is never left open after the tour card disappears.
+          if (view.Status === 'Completed') {
+            this.voiceStartedByTour = false;
+          } else if (this.voiceStartedByTour) {
+            const shouldEnd = this.isRealtimeActive || this.voiceGuideConnectingSubject.getValue();
+            this.voiceStartedByTour = false;
+            if (shouldEnd) {
+              void this.realtimeSession?.EndRealtimeSession('explicit');
+            }
+          }
+        }
       } else if (this.toolkit) {
         this.agentBridge?.RegisterSessionTools(this.toolkit.GetSessionTools());
       }
@@ -887,10 +1044,55 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
 
   /**
    * Starts a guided tour by `TourKey` (or an explicit `TourOverride` for Tour Studio preview).
+   * Coalesces concurrent starts for the same `TourKey`, deduplicates agent re-starts of an
+   * already-running tour, and preserves an active Sage voice call when switching tours.
    */
   public async StartTour(
     tourKey: string,
     options: ExplorerStartTourOptions = {},
+  ): Promise<TourSession | null> {
+    const normalizedKey = tourKey.trim().toLowerCase();
+    if (!options.TourOverride && normalizedKey) {
+      if (this.inFlightStartTour?.TourKey === normalizedKey) {
+        return this.inFlightStartTour.Promise;
+      }
+      if (options.LaunchSource === 'Agent' && !options.StartAtStepKey) {
+        const current = this.activeSessionSubject.getValue();
+        if (
+          current &&
+          current.SessionView.Status === 'In Progress' &&
+          current.Tour.TourKey.trim().toLowerCase() === normalizedKey
+        ) {
+          if (options.Mode) {
+            const targetMode: TourSessionGuideMode =
+              !this.IsVoiceGuideAvailable && (options.Mode === 'Voice' || options.Mode === 'Chat')
+                ? 'Visual'
+                : options.Mode;
+            this.syncActiveSessionGuideMode(targetMode);
+            this.syncRealtimeSessionOnTourStart(targetMode);
+          }
+          return current;
+        }
+      }
+    }
+
+    const run = this.executeStartTour(tourKey, options);
+    if (!options.TourOverride && normalizedKey) {
+      this.inFlightStartTour = { TourKey: normalizedKey, Promise: run };
+      try {
+        return await run;
+      } finally {
+        if (this.inFlightStartTour?.Promise === run) {
+          this.inFlightStartTour = null;
+        }
+      }
+    }
+    return run;
+  }
+
+  private async executeStartTour(
+    tourKey: string,
+    options: ExplorerStartTourOptions,
   ): Promise<TourSession | null> {
     const engine = this.tourEngine;
     if (this.providerToUse) {
@@ -941,22 +1143,55 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     if (this.tourHostComponent) {
       this.simulatedRolesOverride = options.SimulatedRoles ?? null;
       const eligibleTours = await this.GetEligibleTours(false);
-      const started = await this.tourHostComponent.Start(tour, {
-        GuideMode: preferredMode,
-        LaunchSource: options.LaunchSource ?? 'Launcher',
-        StartAtStepKey: options.StartAtStepKey,
-        EntityEvents$: this.entityEventsSubject.asObservable(),
-        EligibleTourKeys: new Set(eligibleTours.map((e) => e.Tour.TourKey)),
-      });
+      const priorRunId =
+        this.activeSessionSubject.getValue()?.RunID ??
+        this.tourHostComponent.ActiveSession?.RunID ??
+        null;
+      if (priorRunId) {
+        this.replacingRunIds.add(priorRunId);
+      }
+      this.inFlightStartTourCount += 1;
+      let started = false;
+      try {
+        started = await this.tourHostComponent.Start(tour, {
+          GuideMode: preferredMode,
+          LaunchSource: options.LaunchSource ?? 'Launcher',
+          StartAtStepKey: options.StartAtStepKey,
+          EntityEvents$: this.entityEventsSubject.asObservable(),
+          EligibleTourKeys: new Set(eligibleTours.map((e) => e.Tour.TourKey)),
+        });
+      } finally {
+        this.inFlightStartTourCount = Math.max(0, this.inFlightStartTourCount - 1);
+        if (priorRunId) {
+          this.replacingRunIds.delete(priorRunId);
+        }
+      }
       const session = this.tourHostComponent.ActiveSession;
       if (!started || !session) {
-        this.simulatedRolesOverride = null;
+        this.handleFailedTourStartCleanup(options.LaunchSource);
         return null;
       }
       toolkit.SetActiveSession(session, this.tourHostComponent.ActiveDirectorToken ?? undefined);
       this.handleSessionChanged(session);
-      this.syncRealtimeSessionOnTourStart(preferredMode);
+      if (session.SessionView.Status === 'Completed') {
+        this.activeTourIsPreview = false;
+        this.simulatedRolesOverride = null;
+        this.voiceStartedByTour = false;
+        this.agentBridge?.ClearSessionTools();
+      } else {
+        this.syncRealtimeSessionOnTourStart(preferredMode);
+      }
       return session;
+    }
+
+    const priorSession = this.activeSessionSubject.getValue();
+    if (priorSession && priorSession.SessionView.Status === 'In Progress') {
+      this.replacingRunIds.add(priorSession.RunID);
+      try {
+        await priorSession.Dismiss('replaced');
+      } finally {
+        this.replacingRunIds.delete(priorSession.RunID);
+      }
     }
 
     const hostForSession: ITourHost = options.SimulatedRoles
@@ -978,12 +1213,33 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     const directorToken = session.AttachDirector(preferredMode);
     const started = await session.Start();
     if (!started) {
+      this.handleFailedTourStartCleanup(options.LaunchSource);
       return null;
     }
 
     toolkit.SetActiveSession(session, directorToken);
     this.syncRealtimeSessionOnTourStart(preferredMode);
     return session;
+  }
+
+  private handleFailedTourStartCleanup(launchSource?: TourLaunchSource): void {
+    this.activeTourIsPreview = false;
+    this.simulatedRolesOverride = null;
+    if (!this.isTourInProgress()) {
+      this.agentBridge?.ClearSessionTools();
+      if (this.voiceStartedByTour) {
+        // When an agent-triggered tour switch fails, transfer the call to the normal overlay
+        // so Sage can explain why the next tour could not start; for non-agent switches, end
+        // the tour-launched call so the microphone is not left open with no tour card.
+        const shouldEnd =
+          launchSource !== 'Agent' &&
+          (this.isRealtimeActive || this.voiceGuideConnectingSubject.getValue());
+        this.voiceStartedByTour = false;
+        if (shouldEnd) {
+          void this.realtimeSession?.EndRealtimeSession('explicit');
+        }
+      }
+    }
   }
 
   private syncRealtimeSessionOnTourStart(preferredMode: TourSessionGuideMode): void {
@@ -1476,6 +1732,38 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
       }
     });
   }
+}
+
+function formatVoiceStartError(error: unknown): string {
+  const errName = error instanceof Error ? error.name : '';
+  const errMsg = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  const lower = errMsg.toLowerCase();
+  if (
+    errName === 'NotAllowedError' ||
+    lower.includes('permission denied') ||
+    lower.includes('notallowederror') ||
+    (lower.includes('microphone') && lower.includes('denied'))
+  ) {
+    return 'Microphone permission is required for Sage Voice Guide. Allow mic access in your browser and try again.';
+  }
+  if (
+    errName === 'NotFoundError' ||
+    lower.includes('notfounderror') ||
+    lower.includes('requested device not found')
+  ) {
+    return 'No microphone was found for Sage Voice Guide. Connect a microphone and try again.';
+  }
+  if (
+    errName === 'NotReadableError' ||
+    lower.includes('notreadableerror') ||
+    lower.includes('device in use')
+  ) {
+    return 'Your microphone is currently in use by another app or tab. Close it and try Sage Voice Guide again.';
+  }
+  if (errMsg.trim().length > 0) {
+    return `Could not start Sage Voice Guide: ${errMsg}`;
+  }
+  return 'Could not connect Sage Voice Guide. Please check your microphone and realtime model configuration.';
 }
 
 function locationsEqual(a: TourLocation, b: TourLocation): boolean {
