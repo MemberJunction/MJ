@@ -36,6 +36,7 @@ import { SystemIntegrityBase } from './Misc/system_integrity';
 import { ReconcileFieldLevelSecurity } from './Database/reconcileFieldLevelSecurity';
 import { CheckDBLoginRLSExemption, ReconcileRLSEnforcement } from './Database/reconcileRLSEnforcement';
 import { RunQueryRebindPass } from './Database/queryRebindPass';
+import type { RecordNameTemplateFailure } from './Database/recordNameTemplateCodeGen';
 import { ActionEngineBase } from '@memberjunction/actions-base';
 import { AIEngine } from '@memberjunction/aiengine';
 import { UserInfo } from '@memberjunction/core';
@@ -59,6 +60,8 @@ type DataSourceResult = ProviderDataSourceResult;
  * exactly this entry when it repaired every failure the pass recorded.
  */
 const SQL_PASS_FAILURE_CONTEXT = 'SQL_PASS';
+/** The `commandFailures` context of a record-name template failure (D-23). */
+const RECORD_NAME_TEMPLATE_FAILURE_CONTEXT = 'RECORD_NAME_TEMPLATE';
 
 /**
  * Main orchestrator class for the MemberJunction code generation process.
@@ -93,6 +96,16 @@ export class RunCodeGenBase {
     this.commandFailures.push({ context, message });
     logError(`${context}: ${message}`);
     CodeGenReporter.Instance.note(`${context}: ${message}`);
+  }
+
+  /**
+   * Records one `RECORD_NAME_TEMPLATE` step failure per record-name template failure of the SQL
+   * pass, naming the entity and the cause. Any recorded step failure makes the run exit 1.
+   */
+  protected RecordRecordNameTemplateFailures(failures: ReadonlyArray<RecordNameTemplateFailure>): void {
+    for (const failure of failures) {
+      this.RecordStepFailure(RECORD_NAME_TEMPLATE_FAILURE_CONTEXT, `${failure.EntityName}: ${failure.Cause}`);
+    }
   }
 
   /**
@@ -457,6 +470,9 @@ export class RunCodeGenBase {
               pipelineSuccess = false;
             }
           }
+          // Record-name template failures (D-23) do not fail the SQL pass, so the steps above (RLS
+          // reconcile included) still ran; each recorded one fails the run, outside the CRUD self-heal.
+          this.RecordRecordNameTemplateFailures(sqlCodeGenObject.RecordNameTemplateFailures);
         } else {
           WarnSpinner('SQL output directory NOT found in config file, skipping...');
           const rlsClassifyOnly = await reporter.phase('reconcileRLSEnforcement', () =>

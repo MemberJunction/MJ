@@ -190,6 +190,7 @@ describeIfPG('PG phased per-entity execution — regression for 42P16-in-main-pa
             crudUpdateSQL,
             crudDeleteSQL,
             viewPermSQL,
+            recordNameProbeSQL: null,
         });
 
         // ── Phase 1 landed: view exists with new column order ────────────
@@ -291,6 +292,7 @@ describeIfPG('PG phased per-entity execution — regression for 42P16-in-main-pa
             crudUpdateSQL: '',
             crudDeleteSQL: '',
             viewPermSQL: '',
+            recordNameProbeSQL: null,
         });
 
         expect(result.success).toBe(false);

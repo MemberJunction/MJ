@@ -52,6 +52,7 @@ function context(e: EntityInfo): BaseViewGenerationContext {
         parentJoins: '',
         rootFieldsSelect: '',
         rootJoins: '',
+        EmbedsRecordNameSQL: false,
     } as BaseViewGenerationContext;
 }
 

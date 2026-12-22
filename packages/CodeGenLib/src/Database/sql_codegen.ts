@@ -1,10 +1,11 @@
-import { EntityInfo, EntityFieldInfo, EntityPermissionInfo, EntityAlternateBaseViewInfo, IsDatestampsOnlyReturnMode, IsValidSQLIdentifier, Metadata, UserInfo, ShouldJoinRecordGeoCodes, HasNativeLatLngFields, NativeLatitudeField, NativeLongitudeField, ListEmbeddedGeoSpecs } from '@memberjunction/core';
+import { EntityInfo, EntityFieldInfo, EntityPermissionInfo, EntityAlternateBaseViewInfo, IsDatestampsOnlyReturnMode, IsValidSQLIdentifier, Metadata, UserInfo, ShouldJoinRecordGeoCodes, HasNativeLatLngFields, NativeLatitudeField, NativeLongitudeField, ListEmbeddedGeoSpecs, RecordNameTemplate, RecordNameTemplateSQLBuilder, type RecordNameEntityLookup, type ResolvedRecordNameTemplate } from '@memberjunction/core';
 import { logError, logStatus, LogWarning, StartSpinner, UpdateSpinner, SucceedSpinner, FailSpinner } from '../Misc/status_logging';
 import * as fs from 'fs';
 import path from 'path';
 
 import { SQLUtilityBase } from './sql';
-import { DescribeSQLPassFailure, SQLObjectKeyFromDescription, type SQLPassFailure } from './sqlPassFailures';
+import { DescribeSQLPassFailure, SQLObjectKeyFromDescription, type SQLObjectFailure, type SQLPassFailure } from './sqlPassFailures';
+import { RecordNameTemplateCodeGen, RecordNameTemplatePreflightError, RecordNameViewJoinAllocator, type ForeignKeyJoinSQLSpec, type RecordNameTemplateFailure } from './recordNameTemplateCodeGen';
 import { CodeGenDatabaseProvider, CRUDType, BaseViewGenerationContext, CascadeDeleteContext, CodeGenConnection, PhasedExecutionResult, OrderAlternateBaseViewsTopologically } from './codeGenDatabaseProvider';
 
 import { AutoIndexForeignKeys, AutoIndexSoftPrimaryKeys, configInfo, CustomSqlScripts, dbDatabase, mjCoreSchema, MAX_INDEX_NAME_LENGTH } from '../Config/config';
@@ -58,6 +59,19 @@ export interface PrecomputedEntityPhasedSQL {
     CrudDeleteSQL: string;
     FtsSQL: string;
     ViewPermSQL: string;
+    /** Zero-row probe of a view body that embeds record-name template SQL (PostgreSQL), or null. */
+    RecordNameProbeSQL: string | null;
+}
+
+/** The base view DDL of one entity, split into the pieces the SQL pass executes separately. */
+export interface BaseViewPieces {
+    viewSQL: string;
+    viewPermSQL: string;
+    /**
+     * Zero-row probe of the view body, run right before the view DDL, when the body embeds
+     * record-name template SQL and the provider probes (PostgreSQL); null otherwise.
+     */
+    recordNameProbeSQL: string | null;
 }
 
 /** Parsed index name and ordered key columns extracted from generated `CREATE INDEX` DDL. */
@@ -95,7 +109,7 @@ export const MAX_PG_PHASED_WAVE_CONCURRENCY = 6;
  *   3. Custom / layered / alternate base view entities are isolated into singleton waves.
  *   4. Topological wave assignment ensures referenced views exist before dependent views update.
  */
-export function PartitionEntitiesIntoConflictFreeWaves(entities: EntityInfo[], maxWaveSize: number): EntityInfo[][] {
+export function PartitionEntitiesIntoConflictFreeWaves(entities: EntityInfo[], maxWaveSize: number, lookup: RecordNameEntityLookup): EntityInfo[][] {
     if (entities.length === 0) {
         return [];
     }
@@ -144,6 +158,15 @@ export function PartitionEntitiesIntoConflictFreeWaves(entities: EntityInfo[], m
                 if (j !== undefined && j !== i) {
                     eRefs.add(j);
                 }
+            }
+        }
+
+        // Every hop target of a template path the view compiles (its own template, and every
+        // same-schema FK target's template it inlines), so a multi-hop target runs in an earlier wave.
+        for (const target of RecordNameTemplateCodeGen.ViewDependencies(e, lookup)) {
+            const j = idToIndex.get(NormalizeUUID(target.ID));
+            if (j !== undefined && j !== i) {
+                eRefs.add(j);
             }
         }
     }
@@ -695,6 +718,46 @@ export class SQLCodeGenBase {
      */
     protected layeredEntitiesWithInlineRefresh: Set<string> = new Set();
 
+    /** The entity list {@link RecordNameLookup} was last built from. */
+    private recordNameLookupSource: readonly EntityInfo[] | null = null;
+    /** The record-name lookup built from {@link recordNameLookupSource}. */
+    private recordNameLookup: RecordNameEntityLookup | null = null;
+
+    /**
+     * `schema.view` (lowercased) of every view generated this pass whose body embeds record-name
+     * template SQL, mapped to its entity name. A failure executing one of these is a template
+     * failure (D-23), not a SQL-pass failure.
+     */
+    protected recordNameBuilderViews: Map<string, string> = new Map();
+
+    /** Template failures recorded by the current {@link ManageSQLScriptsAndExecution} pass (D-23). */
+    protected recordNameTemplateFailures: RecordNameTemplateFailure[] = [];
+
+    /**
+     * Names of entities whose view failed to execute this pass. Their existing fields are kept:
+     * they are left out of the orphan-field prune and of the D-25 field deletion.
+     */
+    protected viewFailedEntityNames: Set<string> = new Set();
+
+    /**
+     * The record-name template failures of the last {@link ManageSQLScriptsAndExecution} pass: a
+     * failed probe, a failed view that embeds template SQL, or a template view missing its column.
+     * They do not fail the SQL pass; `runCodeGen` records each one so the run still exits 1 after
+     * every post-SQL step (RLS reconcile included) has run.
+     */
+    public get RecordNameTemplateFailures(): ReadonlyArray<RecordNameTemplateFailure> {
+        return this.recordNameTemplateFailures;
+    }
+
+    /** Records a template failure, and the entity's view as failed when `viewFailed` is set. */
+    protected RecordRecordNameTemplateFailure(entityName: string, cause: string, viewFailed: boolean): void {
+        this.recordNameTemplateFailures.push({ EntityName: entityName, Cause: cause });
+        if (viewFailed) {
+            this.viewFailedEntityNames.add(entityName);
+        }
+        logError(`RecordNameTemplate failure for ${entityName}: ${cause}`);
+    }
+
     /**
      * Records each failed batch the provider collected while executing SQL files (see
      * `CodeGenDatabaseProvider.SQLObjectFailures`), tied to the entity whose base view or CRUD
@@ -717,7 +780,12 @@ export class SQLCodeGenBase {
                 if (name) ownerByObject.set(`${e.SchemaName}.${name}`.toLowerCase(), e.Name);
             }
         }
+        let recorded = 0;
         for (const f of failures) {
+            if (this.RecordNameViewFailureOwner(f) !== null) {
+                continue; // a template failure (D-23), recorded by ExecuteEntitySQLFiles
+            }
+            recorded++;
             const key = SQLObjectKeyFromDescription(f.Object);
             this.sqlPassFailures.push({
                 Step: step,
@@ -725,7 +793,35 @@ export class SQLCodeGenBase {
                 Message: `${f.Object}: ${f.Message.substring(0, 400)}`,
             });
         }
-        return failures.length;
+        return recorded;
+    }
+
+    /**
+     * The entity whose record-name-template view the failed batch creates (`CREATE [OR ALTER] VIEW`
+     * of a view registered in {@link recordNameBuilderViews}), or null for any other batch.
+     */
+    protected RecordNameViewFailureOwner(failure: SQLObjectFailure): string | null {
+        if (!/^CREATE(?: OR ALTER)? VIEW /i.test(failure.Object.trim())) {
+            return null;
+        }
+        const key = SQLObjectKeyFromDescription(failure.Object);
+        return key ? this.recordNameBuilderViews.get(key) ?? null : null;
+    }
+
+    /**
+     * Records every failed batch that created a record-name-template view as a template failure
+     * (D-23) and returns how many there were. `CREATE OR ALTER VIEW` left the previous view in place.
+     */
+    protected RecordRecordNameViewObjectFailures(): number {
+        let count = 0;
+        for (const f of this._dbProvider.SQLObjectFailures) {
+            const owner = this.RecordNameViewFailureOwner(f);
+            if (owner !== null) {
+                count++;
+                this.RecordRecordNameTemplateFailure(owner, `${f.Object} failed, so the previous view and its fields were kept: ${f.Message.substring(0, 400)}`, true);
+            }
+        }
+        return count;
     }
 
     /**
@@ -740,10 +836,20 @@ export class SQLCodeGenBase {
         const utility = this.SQLUtilityObject;
         this._dbProvider.ClearSQLObjectFailures();
         const success = await utility.executeSQLFiles(files, configInfo?.verboseOutput ?? false);
-        if (!success && this.RecordSQLObjectFailures(step, entities) === 0) {
+        if (success) {
+            return true;
+        }
+        // A failed record-name-template view is a template failure, not a SQL-pass failure (D-23).
+        // When those are the only failed batches, the pass succeeds and runCodeGen fails the run.
+        const templateFailures = this.RecordRecordNameViewObjectFailures();
+        const otherFailures = this._dbProvider.SQLObjectFailures.length - templateFailures;
+        if (templateFailures > 0 && otherFailures === 0) {
+            return true;
+        }
+        if (this.RecordSQLObjectFailures(step, entities) === 0) {
             this.RecordSQLPassStepFailure(step, 'One or more entity SQL files had failed batches');
         }
-        return success;
+        return false;
     }
 
     public async ManageSQLScriptsAndExecution(pool: CodeGenConnection, entities: EntityInfo[], directory: string, currentUser: UserInfo): Promise<boolean> {
@@ -756,6 +862,9 @@ export class SQLCodeGenBase {
             this.layeredEntitiesWithLoggedInnerView = new Set();
             this.sqlPassFailures = [];
             this.layeredEntitiesWithInlineRefresh = new Set();
+            this.recordNameBuilderViews = new Map();
+            this.recordNameTemplateFailures = [];
+            this.viewFailedEntityNames = new Set();
             // Build list of entities qualified for forced regeneration if entityWhereClause is provided
             if (configInfo.forceRegeneration?.enabled && configInfo.forceRegeneration?.entityWhereClause) {
                 this.filterEntitiesQualifiedForRegeneration = true; // Enable filtering
@@ -818,6 +927,14 @@ export class SQLCodeGenBase {
             StartSpinner('Analyzing cascade delete dependencies...');
             await this.markEntitiesForCascadeDeleteRegeneration(pool, includedEntities);
             SucceedSpinner('Cascade delete dependency analysis completed');
+
+            // STEP 1.6 - record-name template pre-flight (D-23). Every template this run compiles is
+            // parsed and resolved before any view is written; one invalid template fails the pass here,
+            // naming every bad entity, path and reason, and no view is touched.
+            if (!this.RunRecordNameTemplatePreflight(includedEntities)) {
+                TempBatchFile.cleanup();
+                return false;
+            }
 
             // STEP 2(a) - clean out all *.generated.sql and *.permissions.generated.sql files from the directory.
             // Only in-scope schemas' directories (#3384): STEP 2(b) rewrites those, and an out-of-scope
@@ -896,7 +1013,7 @@ export class SQLCodeGenBase {
             let entityWaves: EntityInfo[][] | undefined;
             if (useProviderPhasedExecution && configuredBatch > 1) {
                 const maxWaveSize = Math.min(configuredBatch, MAX_PG_PHASED_WAVE_CONCURRENCY);
-                entityWaves = PartitionEntitiesIntoConflictFreeWaves(entitiesWithoutCascadeRegeneration, maxWaveSize);
+                entityWaves = PartitionEntitiesIntoConflictFreeWaves(entitiesWithoutCascadeRegeneration, maxWaveSize, this.RecordNameLookup());
             }
 
             // Generate SQL for entities that don't need cascade delete regeneration
@@ -1066,7 +1183,17 @@ export class SQLCodeGenBase {
                     ...this.layeredEntitiesWithLoggedInnerView,
                 ])];
             StartSpinner('Managing entity fields metadata...');
-            if (! await manageMD.manageEntityFields(pool, configInfo.excludeSchemas, true, true, currentUser, false, false, pass2EntityFilter)) {
+            // An entity whose view failed to execute this pass keeps its fields (D-23): it is left
+            // out of the orphan-field prune, which would otherwise read the view it failed to replace.
+            ManageMetadataBase.FieldPruneExcludedEntityNames = [...this.viewFailedEntityNames];
+            let pass2Succeeded: boolean;
+            try {
+                pass2Succeeded = await manageMD.manageEntityFields(pool, configInfo.excludeSchemas, true, true, currentUser, false, false, pass2EntityFilter);
+            }
+            finally {
+                ManageMetadataBase.FieldPruneExcludedEntityNames = [];
+            }
+            if (!pass2Succeeded) {
                 FailSpinner('Failed to manage entity fields');
                 this.RecordSQLPassStepFailure('Managing entity fields', 'Entity field sync after SQL generation failed');
                 overallSuccess = false;
@@ -1080,6 +1207,13 @@ export class SQLCodeGenBase {
             // so the fields of dropped FK columns are gone. Report-only unless cleanupStaleRelationships is set.
             if (!await this.CleanupStaleRelationships(pool, manageMD)) {
                 this.RecordSQLPassStepFailure('Cleaning up stale relationships', 'Stale One To Many relationship cleanup failed');
+                overallSuccess = false;
+            }
+
+            // STEP 3.2 - RecordName field sync (D-25), outside pass2EntityFilter: pin, describe and
+            // protect each template column's field, and delete the field of a cleared template.
+            if (!await this.SyncRecordNameTemplateFields(pool, manageMD, includedEntities, currentUser)) {
+                this.RecordSQLPassStepFailure('RecordName field sync', 'The RecordName field sync failed');
                 overallSuccess = false;
             }
 
@@ -1191,6 +1325,40 @@ export class SQLCodeGenBase {
             // Clean up temp batch files on error
             TempBatchFile.cleanup();
             return false;
+        }
+    }
+
+    /**
+     * Runs the D-25 field sync over `entities` and records its template failures (a template view
+     * missing its column). Entities whose view failed this pass are skipped entirely.
+     */
+    protected async SyncRecordNameTemplateFields(pool: CodeGenConnection, manageMD: ManageMetadataBase, entities: EntityInfo[], currentUser: UserInfo): Promise<boolean> {
+        const result = await manageMD.SyncRecordNameTemplateFields(pool, entities, this.viewFailedEntityNames, configInfo.excludeSchemas, currentUser);
+        for (const failure of result.Failures) {
+            this.RecordRecordNameTemplateFailure(failure.EntityName, failure.Cause, false);
+        }
+        return result.Success;
+    }
+
+    /**
+     * The D-23 pre-flight over `entities`: parse, resolve, cycles, limits, pin conflicts and
+     * misplaced configuration. Records one SQL-pass failure listing every problem and returns false
+     * when any template is invalid.
+     */
+    protected RunRecordNameTemplatePreflight(entities: EntityInfo[]): boolean {
+        if (ManageMetadataBase.RecordNameTemplatePlacementProblems.length === 0 && !entities.some(e => e.HasRecordNameTemplate)) {
+            return true; // nothing to validate, and no metadata to read
+        }
+        try {
+            RecordNameTemplateCodeGen.AssertValid(entities, this.RecordNameLookup(), ManageMetadataBase.RecordNameTemplatePlacementProblems);
+            return true;
+        } catch (err) {
+            if (err instanceof RecordNameTemplatePreflightError) {
+                logError(err.message);
+                this.RecordSQLPassStepFailure('RecordNameTemplate validation', err.message);
+                return false;
+            }
+            throw err;
         }
     }
 
@@ -1702,6 +1870,14 @@ export class SQLCodeGenBase {
                     options.willRegenerate,
                     phasedSQL
                 );
+                if (!phaseResult.success && this.IsRecordNameViewFailure(options.entity, phaseResult)) {
+                    this.RecordRecordNameTemplateFailure(
+                        options.entity.Name,
+                        `${phaseResult.phase === 'record-name-probe' ? 'the zero-row probe of the view body' : 'the view DDL'} failed, so the existing view and fields were kept: ${phaseResult.error?.message ?? '(no message)'}`,
+                        true
+                    );
+                    return { Success: true, Files: files };
+                }
                 if (!phaseResult.success) {
                     const where = phaseResult.phase ?? 'unknown';
                     logError(
@@ -1730,6 +1906,17 @@ export class SQLCodeGenBase {
             logError(err as string);
             return {Success: false, Files: []};
         }
+    }
+
+    /**
+     * True when a phased execution failed on the record-name probe, or on a view whose body embeds
+     * record-name template SQL. Either leaves the existing view in place (D-23).
+     */
+    protected IsRecordNameViewFailure(entity: EntityInfo, result: PhasedExecutionResult): boolean {
+        if (result.phase === 'record-name-probe') {
+            return true;
+        }
+        return result.phase === 'view' && this.recordNameBuilderViews.has(`${entity.SchemaName}.${entity.GeneratedViewName}`.toLowerCase());
     }
 
     /** @deprecated Use {@link GenerateAndExecuteSingleEntitySQLToSeparateFiles}. */
@@ -1785,6 +1972,7 @@ export class SQLCodeGenBase {
                 crudDeleteSQL: precomputed.CrudDeleteSQL,
                 ftsSQL: precomputed.FtsSQL,
                 viewPermSQL: precomputed.ViewPermSQL,
+                recordNameProbeSQL: precomputed.RecordNameProbeSQL,
                 willRegenerate,
                 OnDependentViewUnrestored: onDependentViewUnrestored,
             });
@@ -1809,9 +1997,9 @@ export class SQLCodeGenBase {
 
             const tvfSQL = generatesView ? this.generateRecursiveFKTVFs(entity) : '';
 
-            const viewPieces = generatesView
+            const viewPieces: BaseViewPieces = generatesView
                 ? await this.GenerateBaseViewPieces(pool, entity)
-                : { viewSQL: '', viewPermSQL: '' };
+                : { viewSQL: '', viewPermSQL: '', recordNameProbeSQL: null };
 
             const crudCreateSQL =
                 entity.AllowCreateAPI && entity.spCreateGenerated && !entity.VirtualEntity
@@ -1857,6 +2045,7 @@ export class SQLCodeGenBase {
                 crudDeleteSQL,
                 ftsSQL,
                 viewPermSQL: viewPieces.viewPermSQL,
+                recordNameProbeSQL: viewPieces.recordNameProbeSQL,
                 willRegenerate,
                 OnDependentViewUnrestored: onDependentViewUnrestored,
             });
@@ -2377,6 +2566,7 @@ export class SQLCodeGenBase {
             let precomputedCrudUpdateSQL = '';
             let precomputedCrudDeleteSQL = '';
             let precomputedFtsSQL = '';
+            let precomputedRecordNameProbeSQL: string | null = null;
             // Tracks whether the base view SQL differs from what's in the database.
             // When true, we force-log the view, its permissions, and all SPs (which compile the view in)
             // so the migration log script can fully update target databases.
@@ -2452,6 +2642,7 @@ export class SQLCodeGenBase {
                 const viewPieces = await this.GenerateBaseViewPieces(options.pool, options.entity);
                 precomputedViewSQL = viewPieces.viewSQL;
                 precomputedViewPermSQL = viewPieces.viewPermSQL;
+                precomputedRecordNameProbeSQL = viewPieces.recordNameProbeSQL;
                 const viewBaseSQL = viewPieces.viewSQL + viewPieces.viewPermSQL;
                 const s = this.GenerateSingleEntitySQLFileHeader(options.entity, options.entity.GeneratedViewName) + viewBaseSQL;
 
@@ -2675,6 +2866,7 @@ export class SQLCodeGenBase {
                 CrudDeleteSQL: options.entity.spDeleteGenerated ? precomputedCrudDeleteSQL : '',
                 FtsSQL: precomputedFtsSQL,
                 ViewPermSQL: precomputedViewPermSQL,
+                RecordNameProbeSQL: precomputedRecordNameProbeSQL,
             };
 
             return {sql: sRet, permissionsSQL: permissionsSQL, files: files, phasedSQL};
@@ -3599,10 +3791,19 @@ export class SQLCodeGenBase {
     async GenerateBaseViewPieces(
         pool: CodeGenConnection,
         entity: EntityInfo
-    ): Promise<{ viewSQL: string; viewPermSQL: string }> {
+    ): Promise<BaseViewPieces> {
         const classNameFirstChar: string = entity.BaseTableCodeName.charAt(0).toLowerCase();
-        let relatedFieldsString: string = await this.GenerateBaseViewRelatedFieldsString(pool, entity.Fields);
-        const relatedFieldsJoinString: string = this.generateBaseViewJoins(entity, entity.Fields);
+        const allocator = this.CreateRecordNameJoinAllocator(classNameFirstChar);
+        let relatedFieldsString: string = await this.GenerateBaseViewRelatedFieldsString(pool, entity, allocator);
+        const fkJoinString: string = this.generateBaseViewJoins(entity, entity.Fields);
+        allocator.RegisterExistingJoins(entity.Fields);
+        const templateColumnSelect = this.GenerateRecordNameTemplateColumnSelect(entity, allocator);
+        if (templateColumnSelect) {
+            relatedFieldsString += (relatedFieldsString ? ',\n' : '') + templateColumnSelect;
+        }
+        const relatedFieldsJoinString: string = allocator.AddedCount > 0
+            ? fkJoinString + (fkJoinString ? '\n' : '') + allocator.JoinsSQL
+            : fkJoinString;
 
         // Geo WRITE source: native lat/lng aliases, or RecordGeoCode JOIN when the entity
         // has writable Geo* fields and no native coords. Display-only entities (Person/Org
@@ -3656,8 +3857,13 @@ export class SQLCodeGenBase {
             parentJoins: parentJoinsString,
             rootFieldsSelect: rootFields,
             rootJoins: rootJoins,
+            EmbedsRecordNameSQL: allocator.EmbedsTemplateSQL,
         };
         let viewSQL = this._dbProvider.generateBaseView(context);
+        if (allocator.EmbedsTemplateSQL) {
+            this.recordNameBuilderViews.set(`${entity.SchemaName}.${entity.GeneratedViewName}`.toLowerCase(), entity.Name);
+        }
+        const recordNameProbeSQL = allocator.EmbedsTemplateSQL ? this._dbProvider.GenerateRecordNameProbeSQL(context) : null;
         if (!entity.HasLayeredBaseView && this._dbProvider.NeedsViewRefresh) {
             const altRefreshStatements = this.getAlternateBaseViewRefreshStatements(entity);
             if (altRefreshStatements.length > 0) {
@@ -3668,7 +3874,36 @@ export class SQLCodeGenBase {
         return {
             viewSQL,
             viewPermSQL: permissions,
+            recordNameProbeSQL,
         };
+    }
+
+    /** A D-17 join allocator for one base view whose root relation has alias `rootAlias`. */
+    protected CreateRecordNameJoinAllocator(rootAlias: string): RecordNameViewJoinAllocator {
+        const qi = this._dbProvider.Dialect.QuoteIdentifier.bind(this._dbProvider.Dialect);
+        return new RecordNameViewJoinAllocator(rootAlias, qi(rootAlias), () => this.RecordNameLookup(), (spec) => this.BuildForeignKeyJoinSQL(spec));
+    }
+
+    /**
+     * The SELECT item of the entity's own record-name template column (`<expr> AS [RecordName]`),
+     * compiled over the base table from the view's root alias, or `''` when the view carries no
+     * template column (no template, or a view CodeGen does not own, D-16). Logs one status line per
+     * template with its join counts (D-17).
+     */
+    protected GenerateRecordNameTemplateColumnSelect(entity: EntityInfo, allocator: RecordNameViewJoinAllocator): string {
+        if (!RecordNameTemplateCodeGen.EmitsTemplateColumn(entity)) {
+            return '';
+        }
+        const addedBefore = allocator.AddedCount;
+        const reusedBefore = allocator.ReusedCount;
+        const resolved = RecordNameTemplate.Resolve(entity, this.RecordNameLookup());
+        const built = RecordNameTemplateSQLBuilder.BuildSQL(this._dbProvider.Dialect, resolved, allocator.RootAlias, allocator);
+        allocator.NoteTemplateExpression();
+        const added = allocator.AddedCount - addedBefore;
+        const reused = allocator.ReusedCount - reusedBefore;
+        logStatus(`  RecordNameTemplate ${entity.Name}: ${built.Joins.length} join(s), ${reused} reused, ${added} added`);
+        const qi = this._dbProvider.Dialect.QuoteIdentifier.bind(this._dbProvider.Dialect);
+        return `    ${built.Expression} AS ${qi(RecordNameTemplate.ColumnNameFor(entity))}`;
     }
 
     /**
@@ -3698,7 +3933,7 @@ export class SQLCodeGenBase {
     async generateBaseViewPieces(
         pool: CodeGenConnection,
         entity: EntityInfo
-    ): Promise<{ viewSQL: string; viewPermSQL: string }> {
+    ): Promise<BaseViewPieces> {
       return this.GenerateBaseViewPieces(pool, entity);
     }
 
@@ -4067,6 +4302,21 @@ export class SQLCodeGenBase {
         );
     }
 
+    /**
+     * Builds one foreign-key `LEFT OUTER JOIN` of a base view. The base view's own FK joins and the
+     * record-name template join allocator (D-17) both build their joins here.
+     */
+    protected BuildForeignKeyJoinSQL(spec: ForeignKeyJoinSQLSpec): string {
+        const qi = this._dbProvider.Dialect.QuoteIdentifier.bind(this._dbProvider.Dialect);
+        const qs = this._dbProvider.Dialect.QuoteSchema.bind(this._dbProvider.Dialect);
+        const instanceScopeClause = this.shouldScopeJoinByInstanceCode(spec.SourceEntity, spec.TargetEntityID)
+            ? `\n    AND ${spec.FromAliasSQL}.${qi('__mj_integration_InstanceCode')} = ${spec.TargetAlias}.${qi('__mj_integration_InstanceCode')}`
+            : '';
+        // Always LEFT OUTER (#4533): this join only fetches a display label, so a
+        // missing or unmatched related row must yield a NULL label, never drop the row.
+        return `LEFT OUTER JOIN\n    ${qs(spec.TargetSchemaName, spec.TargetObjectName)} AS ${spec.TargetAlias}\n  ON\n    ${spec.FromAliasSQL}.${qi(spec.FKFieldName)} = ${spec.TargetAlias}.${qi(spec.TargetKeyFieldName)}${instanceScopeClause}`;
+    }
+
     protected generateBaseViewJoins(entity: EntityInfo, entityFields: EntityFieldInfo[]): string {
         let sOutput: string = '';
         const classNameFirstChar: string = entity.BaseTableCodeName.charAt(0).toLowerCase();
@@ -4080,7 +4330,6 @@ export class SQLCodeGenBase {
             if (ef.RelatedEntityID && ef._RelatedEntityJoinFieldMappings && ef._RelatedEntityJoinFieldMappings.length > 0 && ef._RelatedEntityTableAlias) {
                 sOutput += sOutput == '' ? '' : '\n';
                 const qi = this._dbProvider.Dialect.QuoteIdentifier.bind(this._dbProvider.Dialect);
-                const qs = this._dbProvider.Dialect.QuoteSchema.bind(this._dbProvider.Dialect);
                 // Computed/generated columns are physically present in the base table, so we
                 // can join directly to the base table even when IsVirtual=1. Only route
                 // through the view for genuinely view-only columns (IsVirtual=1, IsComputed=0).
@@ -4088,12 +4337,16 @@ export class SQLCodeGenBase {
                 // sidesteps the self-reference problem when the FK is a self-FK.
                 const useView = ef._RelatedEntityNameFieldIsVirtual && !ef._RelatedEntityNameFieldIsComputed;
                 const relatedTable = useView ? ef.RelatedEntityBaseView : ef.RelatedEntityBaseTable;
-                const instanceScopeClause = this.shouldScopeJoinByInstanceCode(entity, ef.RelatedEntityID)
-                    ? `\n    AND ${qi(classNameFirstChar)}.${qi('__mj_integration_InstanceCode')} = ${ef._RelatedEntityTableAlias}.${qi('__mj_integration_InstanceCode')}`
-                    : '';
-                // Always LEFT OUTER (#4533): this join only fetches a display label, so a
-                // missing or unmatched related row must yield a NULL label, never drop the row.
-                sOutput += `LEFT OUTER JOIN\n    ${qs(ef.RelatedEntitySchemaName, relatedTable)} AS ${ef._RelatedEntityTableAlias}\n  ON\n    ${qi(classNameFirstChar)}.${qi(ef.Name)} = ${ef._RelatedEntityTableAlias}.${qi(ef.RelatedEntityFieldName)}${instanceScopeClause}`;
+                sOutput += this.BuildForeignKeyJoinSQL({
+                    SourceEntity: entity,
+                    FromAliasSQL: qi(classNameFirstChar),
+                    FKFieldName: ef.Name,
+                    TargetEntityID: ef.RelatedEntityID,
+                    TargetSchemaName: ef.RelatedEntitySchemaName,
+                    TargetObjectName: relatedTable,
+                    TargetAlias: ef._RelatedEntityTableAlias,
+                    TargetKeyFieldName: ef.RelatedEntityFieldName,
+                });
             }
         }
 
@@ -4208,12 +4461,20 @@ export class SQLCodeGenBase {
         return `    __mj_rgc.${qi('Latitude')} AS ${qi('__mj_Latitude')},\n    __mj_rgc.${qi('Longitude')} AS ${qi('__mj_Longitude')}`;
     }
 
-    async GenerateBaseViewRelatedFieldsString(pool: CodeGenConnection, entityFields: EntityFieldInfo[]): Promise<string> {
+    /**
+     * The SELECT list of the FK display columns of `entity`'s base view. A name join to a same-schema
+     * target with a record-name template inlines the template through `allocator` (D-24), whose
+     * extra joins the caller appends after the base view's FK joins.
+     */
+    async GenerateBaseViewRelatedFieldsString(pool: CodeGenConnection, entity: EntityInfo, allocator: RecordNameViewJoinAllocator): Promise<string> {
+        const entityFields: EntityFieldInfo[] = entity.Fields;
         let sOutput: string = '';
         let fieldCount: number = 0;
         const manageMD = MJGlobal.Instance.ClassFactory.CreateInstance<ManageMetadataBase>(ManageMetadataBase)!;
         const md = new Metadata(); // global-provider-ok: codegen runs offline against a single provider
         const allGeneratedAliases: string[] = [];
+        // `FKName|alias` (lowercased) → the inlined template expression selected under that alias.
+        const inlinedExpressions = new Map<string, string>();
 
         // Get fields that are related entities with join field configuration.
         //
@@ -4261,7 +4522,7 @@ export class SQLCodeGenBase {
             // In 'extend' mode: include the NameField (backward compatible with IncludeRelatedEntityNameFieldInBaseView)
             // In 'override' mode: skip the NameField, only use explicitly configured fields
             if (config.mode !== 'override' && ef.IncludeRelatedEntityNameFieldInBaseView) {
-                const { nameField, nameFieldIsVirtual, nameFieldIsComputed } = this.getIsNameFieldForSingleEntity(ef.RelatedEntity);
+                const { nameField, nameFieldIsVirtual, nameFieldIsComputed, inlinedTemplate } = this.RelatedEntityNameSource(ef, entity, this.RecordNameLookup());
 
                 // Self-FK + view-only NameField + dialect that can't handle self-join → skip.
                 // A view-only column (IsVirtual=1, IsComputed=0) can only be read from the
@@ -4301,6 +4562,11 @@ export class SQLCodeGenBase {
                         const safeAlias = bFound ? candidateName + '_Virtual' : candidateName;
 
                         ef._RelatedEntityNameFieldMap = safeAlias;
+                        if (inlinedTemplate) {
+                            const built = RecordNameTemplateSQLBuilder.BuildSQL(this._dbProvider.Dialect, inlinedTemplate, ef._RelatedEntityTableAlias, allocator);
+                            allocator.NoteTemplateExpression();
+                            inlinedExpressions.set(`${ef.Name}|${safeAlias}`.toLowerCase(), built.Expression);
+                        }
                         ef._RelatedEntityJoinFieldMappings.push({
                             sourceField: nameField,
                             alias: safeAlias,
@@ -4371,7 +4637,8 @@ export class SQLCodeGenBase {
 
                 for (const mapping of ef._RelatedEntityJoinFieldMappings) {
                     const qi = this._dbProvider.Dialect.QuoteIdentifier.bind(this._dbProvider.Dialect);
-                    sOutput += `${fieldCount === 0 ? '' : ','}\n    ${ef._RelatedEntityTableAlias}.${qi(mapping.sourceField)} AS ${qi(mapping.alias)}`;
+                    const source = inlinedExpressions.get(`${ef.Name}|${mapping.alias}`.toLowerCase()) ?? `${ef._RelatedEntityTableAlias}.${qi(mapping.sourceField)}`;
+                    sOutput += `${fieldCount === 0 ? '' : ','}\n    ${source} AS ${qi(mapping.alias)}`;
                     fieldCount++;
                 }
             }
@@ -4380,22 +4647,51 @@ export class SQLCodeGenBase {
     }
 
     /** @deprecated Use {@link GenerateBaseViewRelatedFieldsString}. */
-    async generateBaseViewRelatedFieldsString(pool: CodeGenConnection, entityFields: EntityFieldInfo[]): Promise<string> {
-      return this.GenerateBaseViewRelatedFieldsString(pool, entityFields);
+    async generateBaseViewRelatedFieldsString(pool: CodeGenConnection, entity: EntityInfo, allocator: RecordNameViewJoinAllocator): Promise<string> {
+      return this.GenerateBaseViewRelatedFieldsString(pool, entity, allocator);
     }
 
-    protected getIsNameFieldForSingleEntity(entityName: string): {nameField: string, nameFieldIsVirtual: boolean, nameFieldIsComputed: boolean} {
-        const md: Metadata = new Metadata(); // use the full metadata entity list, not the filtered version that we receive // global-provider-ok: codegen runs offline against a single provider
-        const e: EntityInfo = md.EntityByName(entityName)!;
-        if (e) {
-            const ef: EntityFieldInfo = e.NameField!;
-            if (e.NameField)
-                return {nameField: ef.Name, nameFieldIsVirtual: ef.IsVirtual, nameFieldIsComputed: ef.IsComputed === true};
+    /**
+     * Where the FK name join of `ef` reads the related entity's name from (D-24): its name field
+     * (skipping a leftover template column), the template column of a target in another schema, or,
+     * for a same-schema target with a template, the template itself, inlined over the target's base
+     * table (`inlinedTemplate`). `nameField` is `''` when there is no name to join.
+     */
+    protected RelatedEntityNameSource(
+        ef: EntityFieldInfo,
+        referrer: EntityInfo,
+        lookup: RecordNameEntityLookup
+    ): { nameField: string; nameFieldIsVirtual: boolean; nameFieldIsComputed: boolean; inlinedTemplate: ResolvedRecordNameTemplate | null } {
+        const none = { nameField: '', nameFieldIsVirtual: false, nameFieldIsComputed: false, inlinedTemplate: null };
+        const target = ef.RelatedEntityID ? lookup.EntityByID(ef.RelatedEntityID) : undefined;
+        if (!target) {
+            logStatus(`ERROR: Could not find entity with name ${ef.RelatedEntity}`);
+            return none;
         }
-        else
-            logStatus(`ERROR: Could not find entity with name ${entityName}`);
+        const source = RecordNameTemplateCodeGen.NameSourceFor(target, referrer.SchemaName, lookup);
+        switch (source.Kind) {
+            case 'NameField':
+                return { nameField: source.Field.Name, nameFieldIsVirtual: source.Field.IsVirtual, nameFieldIsComputed: source.Field.IsComputed === true, inlinedTemplate: null };
+            case 'TemplateColumn':
+                return { nameField: source.ColumnName, nameFieldIsVirtual: true, nameFieldIsComputed: false, inlinedTemplate: null };
+            case 'Template':
+                return { nameField: RecordNameTemplate.ColumnNameFor(target), nameFieldIsVirtual: false, nameFieldIsComputed: false, inlinedTemplate: source.Resolved };
+            default:
+                return none;
+        }
+    }
 
-        return {nameField: '', nameFieldIsVirtual: false, nameFieldIsComputed: false}
+    /**
+     * The record-name lookup over the full metadata entity list, rebuilt only when the metadata
+     * provider replaces that list (a refresh).
+     */
+    protected RecordNameLookup(): RecordNameEntityLookup {
+        const entities = new Metadata().Entities; // global-provider-ok: codegen runs offline against a single provider
+        if (this.recordNameLookupSource !== entities || !this.recordNameLookup) {
+            this.recordNameLookupSource = entities;
+            this.recordNameLookup = RecordNameTemplate.CreateLookup(entities);
+        }
+        return this.recordNameLookup;
     }
 
     protected stripID(name: string): string {

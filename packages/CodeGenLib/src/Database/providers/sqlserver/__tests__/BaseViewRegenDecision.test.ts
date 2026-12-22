@@ -344,6 +344,7 @@ FROM
             parentJoins: '',
             rootFieldsSelect: '',
             rootJoins: '',
+            EmbedsRecordNameSQL: false,
         };
         const generatedWithJoin = provider.generateBaseView(context);
         const pool = new MockConnection(STORED_DEFINITION_IN_SYNC);
@@ -361,6 +362,7 @@ FROM
             parentJoins: '',
             rootFieldsSelect: '',
             rootJoins: '',
+            EmbedsRecordNameSQL: false,
         };
         const generated = provider.generateBaseView(context);
         const dbInnerJoin = `CREATE VIEW [__mj].[vwRegenTargets]
@@ -407,6 +409,7 @@ INNER JOIN
             parentJoins: '',
             rootFieldsSelect: '',
             rootJoins: '',
+            EmbedsRecordNameSQL: false,
         };
         const generated = provider.generateBaseView(context);
         const dbRenamedAlias = `CREATE VIEW [__mj].[vwRegenTargets]

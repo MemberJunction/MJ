@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { EntityInfo } from '@memberjunction/core';
+import { EntityInfo, type RecordNameEntityLookup } from '@memberjunction/core';
 import { NormalizeUUID } from '@memberjunction/global';
 import {
     SQLCodeGenBase,
@@ -24,6 +24,9 @@ import { SQLLogging } from '../Misc/sql_logging';
 import { TempBatchFile } from '../Misc/temp_batch_file';
 
 // ─── Test Helpers ────────────────────────────────────────────────────────────
+
+/** A lookup that knows no entity: these wave tests have no record-name templates. */
+const NO_TEMPLATE_LOOKUP: RecordNameEntityLookup = { EntityByID: () => undefined };
 
 interface TestAlternateViewInfo {
     ID: string;
@@ -175,7 +178,7 @@ describe('Wave 4.6 SQL CodeGen Enhancements', () => {
             });
 
             // Pass in child first to verify topological ordering places parent earlier
-            const waves = PartitionEntitiesIntoConflictFreeWaves([child, parent], 4);
+            const waves = PartitionEntitiesIntoConflictFreeWaves([child, parent], 4, NO_TEMPLATE_LOOKUP);
             expect(waves.length).toBeGreaterThanOrEqual(2);
 
             const parentWave = waves.findIndex(w => w.some(e => NormalizeUUID(e.ID) === NormalizeUUID(parent.ID)));
@@ -195,7 +198,7 @@ describe('Wave 4.6 SQL CodeGen Enhancements', () => {
                 parentChain: [{ ID: parent.ID }],
             });
 
-            const waves = PartitionEntitiesIntoConflictFreeWaves([child, parent], 4);
+            const waves = PartitionEntitiesIntoConflictFreeWaves([child, parent], 4, NO_TEMPLATE_LOOKUP);
             expect(waves.length).toBeGreaterThanOrEqual(2);
 
             const parentWave = waves.findIndex(w => w.some(e => NormalizeUUID(e.ID) === NormalizeUUID(parent.ID)));
@@ -218,7 +221,7 @@ describe('Wave 4.6 SQL CodeGen Enhancements', () => {
                 ],
             });
 
-            const waves = PartitionEntitiesIntoConflictFreeWaves([entityA, entityB, entityC], 4);
+            const waves = PartitionEntitiesIntoConflictFreeWaves([entityA, entityB, entityC], 4, NO_TEMPLATE_LOOKUP);
 
             const waveA = waves.findIndex(w => w.some(e => NormalizeUUID(e.ID) === NormalizeUUID(entityA.ID)));
             const waveB = waves.findIndex(w => w.some(e => NormalizeUUID(e.ID) === NormalizeUUID(entityB.ID)));
@@ -244,7 +247,8 @@ describe('Wave 4.6 SQL CodeGen Enhancements', () => {
 
             const waves = PartitionEntitiesIntoConflictFreeWaves(
                 [customEntity, layeredEntity, altViewEntity, std1, std2],
-                5
+                5,
+                NO_TEMPLATE_LOOKUP
             );
 
             // Verify isolated entities are in waves of length exactly 1
@@ -268,7 +272,7 @@ describe('Wave 4.6 SQL CodeGen Enhancements', () => {
             const e4 = makeTestEntity({ id: 'ind-4', name: 'Entity4' });
             const e5 = makeTestEntity({ id: 'ind-5', name: 'Entity5' });
 
-            const waves = PartitionEntitiesIntoConflictFreeWaves([e1, e2, e3, e4, e5], 3);
+            const waves = PartitionEntitiesIntoConflictFreeWaves([e1, e2, e3, e4, e5], 3, NO_TEMPLATE_LOOKUP);
             expect(waves.length).toBe(2);
             expect(waves[0].length).toBe(3);
             expect(waves[1].length).toBe(2);
@@ -292,21 +296,21 @@ describe('Wave 4.6 SQL CodeGen Enhancements', () => {
                 ],
             });
 
-            const waves = PartitionEntitiesIntoConflictFreeWaves([eA, eB], 4);
+            const waves = PartitionEntitiesIntoConflictFreeWaves([eA, eB], 4, NO_TEMPLATE_LOOKUP);
             expect(waves.length).toBe(2);
             expect(waves[0].length).toBe(1);
             expect(waves[1].length).toBe(1);
         });
 
         it('handles boundary conditions: empty, single entity, and maxWaveSize <= 1', () => {
-            expect(PartitionEntitiesIntoConflictFreeWaves([], 5)).toEqual([]);
+            expect(PartitionEntitiesIntoConflictFreeWaves([], 5, NO_TEMPLATE_LOOKUP)).toEqual([]);
 
             const single = makeTestEntity({ id: 'single-1', name: 'Single' });
-            expect(PartitionEntitiesIntoConflictFreeWaves([single], 5)).toEqual([[single]]);
+            expect(PartitionEntitiesIntoConflictFreeWaves([single], 5, NO_TEMPLATE_LOOKUP)).toEqual([[single]]);
 
             const e1 = makeTestEntity({ id: 'bw-1', name: 'BW1' });
             const e2 = makeTestEntity({ id: 'bw-2', name: 'BW2' });
-            const singleWaves = PartitionEntitiesIntoConflictFreeWaves([e1, e2], 1);
+            const singleWaves = PartitionEntitiesIntoConflictFreeWaves([e1, e2], 1, NO_TEMPLATE_LOOKUP);
             expect(singleWaves.length).toBe(2);
             expect(singleWaves[0].length).toBe(1);
             expect(singleWaves[1].length).toBe(1);
@@ -411,6 +415,7 @@ describe('Wave 4.6 SQL CodeGen Enhancements', () => {
                 CrudDeleteSQL: '-- delete sql',
                 FtsSQL: '-- fts sql',
                 ViewPermSQL: '-- perm sql',
+                RecordNameProbeSQL: null,
             };
 
             const result = await codeGen.ExecuteEntityInPhases(mockPool, entity, undefined, precomputed);
@@ -825,6 +830,7 @@ describe('Wave 4.6 SQL CodeGen Enhancements', () => {
                 parentJoins: '',
                 rootFieldsSelect: '',
                 rootJoins: '',
+                EmbedsRecordNameSQL: false,
             };
             const generatedSQL = pgProvider.generateBaseView(context);
 
