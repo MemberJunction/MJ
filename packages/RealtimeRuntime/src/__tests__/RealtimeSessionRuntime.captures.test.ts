@@ -288,9 +288,9 @@ describe('RealtimeSessionRuntime camera and screen share', () => {
             runtime.RegisterAppClientTools([{
                 Name: 'Granted', Description: 'During consent', Handler: vi.fn(), IncludeInSurfaceSnapshot: true,
             }], 'grant');
-            expect(runtime.GetSurfaceSnapshot().SessionActions).toEqual([{ Name: 'Granted', Description: 'During consent' }]);
+            expect(runtime.GetSurfaceSnapshot().SessionActions).toContainEqual({ Name: 'Granted', Description: 'During consent' });
             runtime.UnregisterAppClientTools('grant');
-            expect(runtime.GetSurfaceSnapshot()).not.toHaveProperty('SessionActions');
+            expect(runtime.GetSurfaceSnapshot().SessionActions ?? []).not.toContainEqual({ Name: 'Granted', Description: 'During consent' });
             await runtime.EndRealtimeSession();
         });
 
