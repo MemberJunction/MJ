@@ -137,6 +137,12 @@ What this means for query authors:
 - **A composed query's required parameters are checked.** Leaving one out is a parameter error, not a silently dropped filter.
 - **A branch not taken emits nothing.** A composition inside an `{% if %}` that renders false produces no CTE.
 - **Two uses of the same query with the same arguments share one CTE**; different arguments give separate CTEs.
+- **On PostgreSQL, a composed query may run once per reference.** Its CTE is written `AS NOT MATERIALIZED`, so the outer query's filters reach its tables and their indexes instead of the whole query being computed first. What follows from that:
+  - Give a composed query a unique sort order wherever one decides which rows it returns: a `DISTINCT ON`, or a `ROW_NUMBER()` filtered to the first row. With ties, each reference can pick different rows.
+  - A composed query that caps its rows anywhere (`LIMIT`, `OFFSET`, `FETCH`) is written `AS MATERIALIZED` instead and computed once, so every reference sees the same rows. Filters cannot pass a row cap, so nothing is lost.
+  - To have any other composed query computed once, write it as `WITH x AS MATERIALIZED (…) SELECT … FROM x`. Its own CTEs keep their text.
+  - Nesting multiplies the work: a composed query that reads the one below it twice, at several levels, runs the bottom one 2, 4, 8… times.
+  - An outer filter can run before the composed query's own joins, as it already could for a query used once. A filter that casts a column a join was meant to clean up (text to a number, say) can fail where it worked before.
 - **Lookup is by category path and name.** There is no name-only fallback. A path that is a whole-segment suffix of exactly one query's full path still runs, with a warning logged once, but saving such a path is refused; write the full path.
 - A saved composed query must be Reusable, Approved and runnable by the user. One the user may not run is refused with the same message as one that does not exist.
 - **Dialect.** Template values render for the dialect of the provider handling the request (`RenderContext.Platform`, or `DialectKey` when it differs, as for a query on an external data source). Two providers on different platforms in one process each render with their own rules.
