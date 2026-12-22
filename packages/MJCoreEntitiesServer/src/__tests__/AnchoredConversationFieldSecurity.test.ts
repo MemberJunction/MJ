@@ -95,18 +95,26 @@ describe('Conversation read predicates and field security', () => {
         const scan = { Readable: ['C1000000-0000-4000-8000-000000000001'], Unreadable: [], Complete: true };
         const pg = { ...provider, PlatformKey: 'postgresql' } as unknown as IMetadataProvider;
         for (const [platform, dialect] of [[provider, 'sqlserver'], [pg, 'postgresql']] as const) {
-            for (const [kind, target] of [['details', details], ['conversations', conversations]] as const) {
+            for (const [kind, target, owner] of [
+                ['details', details, USER_ID],
+                ['conversations', conversations, USER_ID],
+                ['details', details, null],
+                ['conversations', conversations, null]
+            ] as const) {
                 const readableScope = BuildConversationReadScope(platform, kind, {
-                    OwnerUserID: USER_ID,
-                    SharedConversationIds: [],
+                    OwnerUserID: owner,
+                    SharedConversationIds: ['C0000000-0000-4000-8000-000000000001'],
                     SharedFolderIds: [],
                     ReadableEntityIds: [CONVERSATIONS_ID],
                     UnreadableEntityIds: [DETAILS_ID, PROJECTS_ID]
                 });
                 const predicate = BuildReadablePredicate(platform, readableScope, scan);
-                expect(predicate).toContain(dialect === 'postgresql' ? 'jsonb_array_elements_text' : 'OPENJSON');
+                expect(predicate).toContain(dialect === 'postgresql' ? 'jsonb_array_elements_text' : 'LEFT HASH JOIN OPENJSON');
+                if (dialect === 'sqlserver' && owner) {
+                    expect(predicate).toContain('_mj_s.[ID] IS NOT NULL');
+                }
                 for (const sql of [predicate, BuildCandidatePredicate(platform, readableScope)]) {
-                    expect([dialect, kind, violationFor(sql, dialect, target)]).toEqual([dialect, kind, null]);
+                    expect([dialect, kind, owner, violationFor(sql, dialect, target)]).toEqual([dialect, kind, owner, null]);
                 }
             }
         }

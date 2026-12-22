@@ -52,6 +52,8 @@ export interface ConversationReadScope {
     readonly CheckedSQL: string;
     /** {@link DirectSQL} over a `MJ: Conversations` subquery's alias, for {@link BuildReadablePredicate}. */
     readonly DirectSubquerySQL: string;
+    /** What {@link DirectSQL} is built from, for {@link BuildReadablePredicate}'s SQL Server joins. */
+    readonly Direct: Pick<ConversationReadScopeInputs, 'OwnerUserID' | 'SharedConversationIds'>;
 }
 
 /** What the caller's scope is built from. */
@@ -286,7 +288,12 @@ export function BuildConversationReadScope(provider: IMetadataProvider, kind: An
     const q = quoterFor(provider);
     const c = columnFor(kind, q);
     const anchored = anchoredCandidateSQL(c, inputs);
-    const direct = { Kind: kind, DirectSQL: directSQL(c, inputs), DirectSubquerySQL: directSQL(columnFor('details', q), inputs) };
+    const direct = {
+        Kind: kind,
+        DirectSQL: directSQL(c, inputs),
+        DirectSubquerySQL: directSQL(columnFor('details', q), inputs),
+        Direct: { OwnerUserID: inputs.OwnerUserID, SharedConversationIds: inputs.SharedConversationIds }
+    };
     if (inputs.OwnerUserID === null) {
         return { ...direct, CheckedSQL: anchored };
     }
@@ -323,22 +330,72 @@ export function BuildCheckedPredicate(provider: IMetadataProvider, scope: Conver
 /** A predicate no row matches: what a run whose check cannot finish is limited to. */
 export const NO_ROWS_PREDICATE = '1 = 0';
 
-/** Alias of the JSON array of readable conversation IDs inside {@link BuildReadablePredicate}'s subquery. */
+/** Alias of the JSON array of readable conversation IDs inside {@link BuildReadablePredicate}'s subquery on PostgreSQL. */
 const READABLE_ALIAS = '_mj_r';
+/** Aliases of the readable and shared conversation IDs joined in on SQL Server. */
+const NAMED_ALIAS = '_mj_n';
+const SHARED_ALIAS = '_mj_s';
+/** SQL Server's largest `TOP`, which returns every row. */
+const TOP_ALL = 2147483647;
 
-/**
- * A `SELECT` of `ids` from one JSON array literal, typed as the ID column: `OPENJSON ... WITH` on
- * SQL Server, `jsonb_array_elements_text` on PostgreSQL. The type matters: an untyped `OPENJSON`
- * leaves SQL Server a plan that does not finish on large tables.
- */
-function idsFromJsonSQL(provider: IMetadataProvider, ids: readonly string[]): string {
+function jsonArrayLiteral(ids: readonly string[]): string {
     if (!ids.every((id) => IsValidUUID(id))) {
         throw new Error('Expected conversation IDs');
     }
-    const json = EscapeSQLString(JSON.stringify(ids));
-    return isPostgres(provider)
-        ? `SELECT CAST(${READABLE_ALIAS}."value" AS UUID) FROM jsonb_array_elements_text(CAST('${json}' AS JSONB)) ${READABLE_ALIAS}`
-        : `SELECT ${READABLE_ALIAS}.[ID] FROM OPENJSON(N'${json}') WITH ([ID] UNIQUEIDENTIFIER '$') ${READABLE_ALIAS}`;
+    return EscapeSQLString(JSON.stringify(ids));
+}
+
+/** `ids` as a SQL Server table source named `alias`, typed as the ID column: an untyped `OPENJSON` plans badly on large tables. */
+function openJsonSQL(ids: readonly string[], alias: string): string {
+    return `OPENJSON(N'${jsonArrayLiteral(ids)}') WITH ([ID] UNIQUEIDENTIFIER '$') ${alias}`;
+}
+
+/**
+ * The conversations shared with the caller that SQL Server joins in: the valid ones, once each, or
+ * none when they do not fit inline ({@link directSQL} leaves them to the check then).
+ */
+function joinedShares(shared: readonly string[]): string[] {
+    if (shared.length > ConversationScanLimits.MaxInlineIds) {
+        return [];
+    }
+    return [...new Set(shared.map((id) => id.trim()).filter((id) => IsValidUUID(id)))];
+}
+
+/**
+ * SQL Server: the direct conversations and the `named` ones, as hash joins against JSON arrays.
+ * SQL Server guesses a small fixed row count for `OPENJSON`, so an `IN` over it, ORed with the
+ * direct part, can compare every conversation with every named ID; the hash joins and the `TOP`
+ * keep the plan to one pass over conversations.
+ */
+function readableSqlServerSQL(provider: IMetadataProvider, scope: ConversationReadScope, named: readonly string[]): string {
+    const view = entityViewSQL(provider, 'MJ: Conversations', 'vwConversations');
+    const c = (name: string): string => `${CONVERSATION_ALIAS}.[${name}]`;
+    const joins = [`LEFT HASH JOIN ${openJsonSQL(named, NAMED_ALIAS)} ON ${NAMED_ALIAS}.[ID] = ${c('ID')}`];
+    let direct = `${c('AnchorType')} IS NULL`;
+    const owner = scope.Direct.OwnerUserID;
+    if (owner !== null) {
+        const own = `${c('UserID')} = ${userLiteral(owner)}`;
+        const shared = joinedShares(scope.Direct.SharedConversationIds);
+        if (shared.length > 0) {
+            joins.push(`LEFT HASH JOIN ${openJsonSQL(shared, SHARED_ALIAS)} ON ${SHARED_ALIAS}.[ID] = ${c('ID')}`);
+        }
+        direct = `(${direct} AND ${shared.length > 0 ? `(${own} OR ${SHARED_ALIAS}.[ID] IS NOT NULL)` : own})`;
+    }
+    const column = scope.Kind === 'conversations' ? '[ID]' : '[ConversationID]';
+    return (
+        `${column} IN (SELECT TOP (${TOP_ALL}) ${c('ID')} FROM ${view} ${CONVERSATION_ALIAS} ${joins.join(' ')} ` +
+        `WHERE ${direct} OR ${NAMED_ALIAS}.[ID] IS NOT NULL)`
+    );
+}
+
+/** PostgreSQL: the direct conversations and the `named` ones, from one typed JSON array, in one subquery. */
+function readablePostgresSQL(provider: IMetadataProvider, scope: ConversationReadScope, named: readonly string[]): string {
+    const view = entityViewSQL(provider, 'MJ: Conversations', 'vwConversations');
+    const q = quoterFor(provider);
+    const id = `${CONVERSATION_ALIAS}.${q('ID')}`;
+    const ids = `SELECT CAST(${READABLE_ALIAS}."value" AS UUID) FROM jsonb_array_elements_text(CAST('${jsonArrayLiteral(named)}' AS JSONB)) ${READABLE_ALIAS}`;
+    const column = q(scope.Kind === 'conversations' ? 'ID' : 'ConversationID');
+    return `${column} IN (SELECT ${id} FROM ${view} ${CONVERSATION_ALIAS} WHERE ${scope.DirectSubquerySQL} OR ${id} IN (${ids}))`;
 }
 
 /**
@@ -347,7 +404,10 @@ function idsFromJsonSQL(provider: IMetadataProvider, ids: readonly string[]): st
  * name only readable conversations, never the unreadable ones, so a run's pages and its SQL total
  * match only rows the rule's check passed, and describe the same rows. Both parts sit in one
  * subquery over conversations, with the readable IDs as one typed JSON array:
- * `ID IN (SELECT ID FROM conversations WHERE <direct> OR ID IN (<readable IDs from JSON>))`.
+ * - PostgreSQL: `ID IN (SELECT ID FROM conversations WHERE <direct> OR ID IN (<readable IDs from JSON>))`;
+ * - SQL Server: `ID IN (SELECT TOP (...) ID FROM conversations LEFT HASH JOIN <readable IDs> LEFT HASH
+ *   JOIN <shared IDs> WHERE <direct, shares by join> OR <readable ID joined>)`, which SQL Server
+ *   plans far faster than the PostgreSQL shape.
  * Plain `IN` lists of that many IDs, or the JSON array ORed outside the subquery, are much slower
  * on SQL Server; filters may not use `UNION`.
  *
@@ -360,12 +420,7 @@ export function BuildReadablePredicate(provider: IMetadataProvider, scope: Conve
     if (named.length === 0) {
         return scopeToKind(provider, scope, scope.DirectSQL);
     }
-    const view = entityViewSQL(provider, 'MJ: Conversations', 'vwConversations');
-    const q = quoterFor(provider);
-    const id = `${CONVERSATION_ALIAS}.${q('ID')}`;
-    const where = `${scope.DirectSubquerySQL} OR ${id} IN (${idsFromJsonSQL(provider, named)})`;
-    const column = q(scope.Kind === 'conversations' ? 'ID' : 'ConversationID');
-    return `${column} IN (SELECT ${id} FROM ${view} ${CONVERSATION_ALIAS} WHERE ${where})`;
+    return isPostgres(provider) ? readablePostgresSQL(provider, scope, named) : readableSqlServerSQL(provider, scope, named);
 }
 
 /**

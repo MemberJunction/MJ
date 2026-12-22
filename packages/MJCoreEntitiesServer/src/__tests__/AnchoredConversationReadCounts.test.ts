@@ -133,8 +133,23 @@ function toExpression(sql: string, alias: string, consts: unknown[]): string {
 
 /** `[Column] IN (SELECT a.[ID] FROM [__mj].[vwView] a WHERE ...)`, the only subquery shape the hooks write. */
 const SUBQUERY = /(?:\w+\.)?\[(\w+)\] IN \(SELECT (\w+)\.\[ID\] FROM \[__mj\]\.\[(\w+)\] \2 WHERE /;
-/** `IN (SELECT a.[ID] FROM OPENJSON(N'[...]') WITH (...) a)`: readable IDs as one JSON array, read as an `IN` list. */
-const JSON_IDS = /IN \(SELECT (\w+)\.\[ID\] FROM OPENJSON\(N'(\[[^']*\])'\) WITH \(\[ID\] UNIQUEIDENTIFIER '\$'\) \1\)/g;
+
+/** SQL Server's `LEFT HASH JOIN OPENJSON(N'[...]') WITH (...) a ON a.[ID] = c.[ID]`: IDs joined in from one JSON array. */
+const JSON_JOIN = / LEFT HASH JOIN OPENJSON\(N'(\[[^']*\])'\) WITH \(\[ID\] UNIQUEIDENTIFIER '\$'\) (\w+) ON \2\.\[ID\] = \w+\.\[ID\]/g;
+
+/** Reads SQL Server's joined-in ID arrays as `IN` lists: `a.[ID] IS NOT NULL` becomes `[ID] IN (...)`, and `TOP` goes. */
+function unjoin(sql: string): string {
+    const joined = new Map<string, string[]>();
+    let rest = sql.replace(JSON_JOIN, (_m, json: string, alias: string) => {
+        joined.set(alias, JSON.parse(json) as string[]);
+        return '';
+    });
+    for (const [alias, ids] of joined) {
+        rest = rest.split(`${alias}.[ID] IS NOT NULL`).join(`[ID] IN (${ids.map((id) => `'${id}'`).join(',')})`);
+    }
+    expect(rest).not.toMatch(/\bJOIN\b|_mj_[ns]\./);
+    return rest.replace(/SELECT TOP \(\d+\) /g, 'SELECT ');
+}
 
 /** A filter term the store reads as false, then true, in turn, one statement at a time. */
 const ALTERNATE = 'ALTERNATE()';
@@ -146,7 +161,7 @@ let alternateRuns = 0;
  */
 function compileExpression(sql: string, tables: Tables): (row: Row) => boolean {
     const consts: unknown[] = [];
-    let rest = sql.replace(JSON_IDS, (_m, _alias: string, json: string) => `IN (${(JSON.parse(json) as string[]).map((id) => `'${id}'`).join(',')})`);
+    let rest = unjoin(sql);
     for (let i = 0, match = SUBQUERY.exec(rest); match; i++, match = SUBQUERY.exec(rest)) {
         expect(i).toBeLessThan(10);
         let open = 1;
@@ -527,7 +542,7 @@ describe('Anchored conversation read hooks — readable sets above the named cap
         const result = await runThroughHooks(store, params, CALLER);
         expect(result.TotalRowCount).toBe(namedLimit + 1);
         const main = store.Queries.filter((q) => q.EntityName === 'MJ: Conversation Details' && q.StartRow === 0).pop();
-        expect(String(main?.ExtraFilter)).toContain("OR _mj_c.[ID] IN (SELECT _mj_r.[ID] FROM OPENJSON(N'[");
+        expect(String(main?.ExtraFilter)).toContain("LEFT HASH JOIN OPENJSON(N'[");
         expect(String(main?.ExtraFilter).toUpperCase()).not.toContain(A2.toUpperCase());
         const own = store.Queries.filter((q) => q !== main);
         expect(own.length).toBeGreaterThan(0);
@@ -964,7 +979,7 @@ describe('Conversation read hooks — past the scan and inline limits', () => {
         const readable = [uuid('7', 0), uuid('7', 2)];
         for (const complete of [false, true]) {
             const predicate = BuildReadablePredicate(metadata, scope, { Readable: readable, Unreadable: [uuid('7', 1)], Complete: complete });
-            expect(predicate).not.toContain('NOT ');
+            expect(predicate.replace(/IS NOT NULL/g, '')).not.toContain('NOT ');
             expect(predicate.toUpperCase()).not.toContain(uuid('7', 1).toUpperCase());
             expect(predicate).toContain(`"${readable[1].toLowerCase()}"`);
         }
@@ -988,5 +1003,65 @@ describe('Conversation read hooks — past the scan and inline limits', () => {
             }
             vi.restoreAllMocks();
         }
+    });
+});
+
+describe('readable predicate shape per platform', () => {
+    // A schema other than __mj: the view name comes from the entity's metadata.
+    const view = { SchemaName: 'crm', BaseView: 'vwConversations' };
+    const on = (PlatformKey: string) => ({ PlatformKey, EntityByName: () => view }) as unknown as IMetadataProvider;
+    const SHARED = 'C5000000-0000-4000-8000-000000000001';
+    const R = 'c7000000-0000-4000-8000-000000000001';
+    const scan = { Readable: [R.toUpperCase()], Unreadable: [], Complete: true };
+    const scopeOn = (metadata: IMetadataProvider, kind: 'conversations' | 'details', owner: string | null, shared: string[]) =>
+        BuildConversationReadScope(metadata, kind, {
+            OwnerUserID: owner,
+            SharedConversationIds: shared,
+            SharedFolderIds: [],
+            ReadableEntityIds: [EMPLOYEES_ID],
+            UnreadableEntityIds: []
+        });
+    const named = `LEFT HASH JOIN OPENJSON(N'["${R}"]') WITH ([ID] UNIQUEIDENTIFIER '$') _mj_n ON _mj_n.[ID] = _mj_c.[ID]`;
+    const sharedJoin = `LEFT HASH JOIN OPENJSON(N'["${SHARED}"]') WITH ([ID] UNIQUEIDENTIFIER '$') _mj_s ON _mj_s.[ID] = _mj_c.[ID]`;
+    const from = 'SELECT TOP (2147483647) _mj_c.[ID] FROM [crm].[vwConversations] _mj_c';
+
+    it('SQL Server: hash-joins the readable and shared IDs under TOP', () => {
+        const sqlServer = on('sqlserver');
+        expect(BuildReadablePredicate(sqlServer, scopeOn(sqlServer, 'conversations', U1, [SHARED, 'not-a-uuid']), scan)).toBe(
+            `[ID] IN (${from} ${named} ${sharedJoin} ` +
+                `WHERE (_mj_c.[AnchorType] IS NULL AND (_mj_c.[UserID] = '${U1}' OR _mj_s.[ID] IS NOT NULL)) OR _mj_n.[ID] IS NOT NULL)`
+        );
+        expect(BuildReadablePredicate(sqlServer, scopeOn(sqlServer, 'details', U1, []), scan)).toBe(
+            `[ConversationID] IN (${from} ${named} WHERE (_mj_c.[AnchorType] IS NULL AND _mj_c.[UserID] = '${U1}') OR _mj_n.[ID] IS NOT NULL)`
+        );
+    });
+
+    it('SQL Server: a caller the owner rule does not apply to gets no shares join', () => {
+        const sqlServer = on('sqlserver');
+        expect(BuildReadablePredicate(sqlServer, scopeOn(sqlServer, 'details', null, [SHARED]), scan)).toBe(
+            `[ConversationID] IN (${from} ${named} WHERE _mj_c.[AnchorType] IS NULL OR _mj_n.[ID] IS NOT NULL)`
+        );
+    });
+
+    it('SQL Server: shares past the inline limit are left to the check, as in the scan', () => {
+        const sqlServer = on('sqlserver');
+        const saved = ConversationScanLimits.MaxInlineIds;
+        ConversationScanLimits.MaxInlineIds = 1;
+        try {
+            const predicate = BuildReadablePredicate(sqlServer, scopeOn(sqlServer, 'conversations', U1, [SHARED, uuid('5', 1)]), scan);
+            expect(predicate).not.toContain('_mj_s');
+            expect(predicate).toContain(`WHERE (_mj_c.[AnchorType] IS NULL AND _mj_c.[UserID] = '${U1}') OR _mj_n.[ID] IS NOT NULL`);
+        } finally {
+            ConversationScanLimits.MaxInlineIds = saved;
+        }
+    });
+
+    it('PostgreSQL: keeps one subquery with the readable IDs from jsonb', () => {
+        const pg = on('postgresql');
+        expect(BuildReadablePredicate(pg, scopeOn(pg, 'details', U1, [SHARED]), scan)).toBe(
+            `"ConversationID" IN (SELECT _mj_c."ID" FROM "crm"."vwConversations" _mj_c ` +
+                `WHERE (_mj_c."AnchorType" IS NULL AND (_mj_c."UserID" = '${U1}' OR _mj_c."ID" IN ('${SHARED}'))) ` +
+                `OR _mj_c."ID" IN (SELECT CAST(_mj_r."value" AS UUID) FROM jsonb_array_elements_text(CAST('["${R}"]' AS JSONB)) _mj_r))`
+        );
     });
 });

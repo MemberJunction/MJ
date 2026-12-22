@@ -60,10 +60,10 @@ const PROVIDERS: Array<[string, () => ExtraFilterSurface, RegExp, IMetadataProvi
     ['PostgreSQL', () => new PostgreSQLDataProvider() as unknown as ExtraFilterSurface, /"__mj"\."vwConversations"/, metadataFor('postgresql')]
 ];
 
-/** The readable IDs as the readable predicate names them: one JSON array literal per platform. */
+/** The readable IDs as the readable predicate names them: one JSON array literal per platform (joined in on SQL Server). */
 const READABLE_JSON = JSON.stringify(READABLE_IDS);
 const READABLE_SOURCE: Record<string, string> = {
-    'SQL Server': `_mj_c.[ID] IN (SELECT _mj_r.[ID] FROM OPENJSON(N'${READABLE_JSON}') WITH ([ID] UNIQUEIDENTIFIER '$') _mj_r)`,
+    'SQL Server': `LEFT HASH JOIN OPENJSON(N'${READABLE_JSON}') WITH ([ID] UNIQUEIDENTIFIER '$') _mj_n ON _mj_n.[ID] = _mj_c.[ID]`,
     PostgreSQL: `_mj_c."ID" IN (SELECT CAST(_mj_r."value" AS UUID) FROM jsonb_array_elements_text(CAST('${READABLE_JSON}' AS JSONB)) _mj_r)`
 };
 
