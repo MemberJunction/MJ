@@ -2055,7 +2055,8 @@ function wireDesktopShell(
             void standaloneConsent.Present(lease);
         },
         SyncState: (snapshot: Parameters<ReturnType<typeof CreateControlConsentLaunchBinding>['SyncState']>[0]) => {
-            if (!isCurrentlyBundledShell()) {
+            // An open standalone window follows its request even when its workspace is gone
+            if (!isCurrentlyBundledShell() || standaloneConsent.Window) {
                 standaloneConsent.SyncState(snapshot);
             }
         },

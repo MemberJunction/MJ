@@ -155,6 +155,28 @@ describe("PendingApprovalStore (Phase 0B)", () => {
         expect(mgr.GetActiveLease()?.RequestId).toBe("active-1");
     });
 
+    it("keeps Generation when an unanswered request ends while another lease is active", () => {
+        let now = 1_000_000;
+        const mgr = new ControlLeaseManager({ Clock: () => now });
+        const request = (RequestId: string) => ({
+            RequestId,
+            SessionId: "s",
+            RequesterName: "agent",
+            RequesterKind: "agent" as const,
+            RequestedLevel: "ActSupervised" as const,
+        });
+        mgr.RequestLease(request("active-1"));
+        mgr.ApproveLease("active-1");
+        const active = mgr.Generation;
+        mgr.RequestLease(request("other-1"));
+
+        now += 2 * 60 * 1000;
+        mgr.RequestLease(request("other-2"));
+
+        expect(mgr.Generation).toBe(active);
+        expect(mgr.GetActiveLease()?.RequestId).toBe("active-1");
+    });
+
     it("increments Generation when a pending request is denied after the active lease has expired", () => {
         let now = 1_000;
         const mgr = new ControlLeaseManager({ Clock: () => now });

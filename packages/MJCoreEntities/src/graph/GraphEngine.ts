@@ -51,6 +51,7 @@ import {
 } from '../generated/entity_subclasses';
 import type { MJGraphEdgeEntityType, MJGraphEdgeTypeEndpointEntityType, MJGraphEntityType, MJGraphTypeEntityType } from '../generated/entities/__mj';
 import { QueryEngine } from '../engines/QueryEngine';
+import { ReadsEveryRow, SharedUserReads } from '../engines/SharedUserReads';
 import {
     GraphAccessPolicyRegistry,
     type BaseGraphEdgeAccessPolicy,
@@ -667,8 +668,8 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
     private conceptsCacheVersion = 0;
     /** Cached result of the lightweight unloaded Canon-graph existence probe, keyed by provider. */
     private activeCanonGraphCache = new WeakMap<IMetadataProvider, boolean>();
-    /** In-flight lightweight Canon-graph probes keyed by provider and caller scope. */
-    private activeCanonGraphInFlight = new WeakMap<IMetadataProvider, Map<string, Promise<boolean>>>();
+    /** Lightweight Canon-graph probes that run now. */
+    private readonly activeCanonGraphProbes = new SharedUserReads<boolean>();
     /** Monotonic counter incremented when graph/type metadata changes so stale probes do not cache. */
     private activeCanonProbeGeneration = 0;
     /** Lazy event-invalidated inverted index from entity/query names -> candidate component IDs, keyed by connection (Findings 230 & 305). */
@@ -738,39 +739,12 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (!graphsMeta) {
             return false;
         }
-        const rlsExempt = !contextUser || graphsMeta.UserExemptFromRowLevelSecurity(contextUser, EntityPermissionType.Read);
-        const probeKey = rlsExempt ? '__exempt__' : contextUser?.ID ? `user:${NormalizeUUID(contextUser.ID)}` : null;
-
-        if (probeKey === null) {
-            return this.probeActiveCanonGraphs(resolvedProvider, contextUser);
-        }
-
-        let providerInFlight = this.activeCanonGraphInFlight.get(resolvedProvider);
-        const pending = providerInFlight?.get(probeKey);
-        if (pending) {
-            return pending;
-        }
-
-        if (!providerInFlight) {
-            providerInFlight = new Map<string, Promise<boolean>>();
-            this.activeCanonGraphInFlight.set(resolvedProvider, providerInFlight);
-        }
-        const inFlightMap = providerInFlight;
-        const probe = this.probeActiveCanonGraphs(resolvedProvider, contextUser).finally(() => {
-            if (inFlightMap.get(probeKey) === probe) {
-                inFlightMap.delete(probeKey);
-            }
-        });
-        inFlightMap.set(probeKey, probe);
-        return probe;
+        return this.activeCanonGraphProbes.Run(resolvedProvider, graphsMeta, contextUser, () =>
+            this.probeActiveCanonGraphs(resolvedProvider, graphsMeta, contextUser)
+        );
     }
 
-    private async probeActiveCanonGraphs(resolvedProvider: IMetadataProvider, contextUser?: UserInfo): Promise<boolean> {
-        const graphsMeta = resolvedProvider.EntityByName(GRAPHS_ENTITY);
-        if (!graphsMeta) {
-            return false;
-        }
-
+    private async probeActiveCanonGraphs(resolvedProvider: IMetadataProvider, graphsMeta: EntityInfo, contextUser?: UserInfo): Promise<boolean> {
         await this.SetupGlobalEventListener();
         const generation = this.activeCanonProbeGeneration;
 
@@ -812,8 +786,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             hasActive = activeGraphs.some((g) => IsCanonGraph(g, canonTypeIds));
         }
 
-        const rlsExempt = !contextUser || graphsMeta.UserExemptFromRowLevelSecurity(contextUser, EntityPermissionType.Read);
-        if (rlsExempt && generation === this.activeCanonProbeGeneration) {
+        if (ReadsEveryRow(graphsMeta, contextUser) && generation === this.activeCanonProbeGeneration) {
             this.activeCanonGraphCache.set(resolvedProvider, hasActive);
         }
         return hasActive;
@@ -822,7 +795,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
     private invalidateActiveCanonGraphCache(): void {
         this.activeCanonProbeGeneration++;
         this.activeCanonGraphCache = new WeakMap<IMetadataProvider, boolean>();
-        this.activeCanonGraphInFlight = new WeakMap<IMetadataProvider, Map<string, Promise<boolean>>>();
+        this.activeCanonGraphProbes.Reset();
     }
 
     /** Invalidate the cached entity/query -> component lookup index and any failure cooldown (Findings 230 & 305). */

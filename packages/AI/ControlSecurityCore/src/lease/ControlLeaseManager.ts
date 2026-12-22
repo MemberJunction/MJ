@@ -26,6 +26,9 @@ export const MIN_CONTROL_LEASE_DURATION_MS = 60 * 1000; // 1-minute lower bound 
 /** Hard maximum opt-in desktop control lease duration (30 minutes per ADR-6). */
 export const MAX_CONTROL_LEASE_DURATION_MS = 30 * 60 * 1000; // 30-minute hard upper bound per ADR-6 safety mandate
 
+/** Time a consent request waits for the user's answer before it ends. */
+export const CONTROL_LEASE_REQUEST_TTL_MS = 2 * 60 * 1000; // 2 minutes to read the tiers and pick a duration, the same upper bound as MAX_APPROVAL_TTL_MS
+
 /** Options configuring {@link ControlLeaseManager}. */
 export interface ControlLeaseManagerOptions {
     /** Optional Enterprise MDM policy enforced on every request, approval, and action check. */
@@ -34,6 +37,8 @@ export interface ControlLeaseManagerOptions {
     Clock?: () => number;
     /** Optional deterministic lease ID generator (defaults to timestamp + counter). */
     GenerateLeaseId?: () => string;
+    /** Called with each consent request that ends because nobody answered it in time. */
+    OnRequestExpired?: (lease: ControlLease) => void;
 }
 
 /** Approval overrides supplied when the user confirms the opt-in modal. */
@@ -53,6 +58,8 @@ export interface ControlLeaseApprovalOptions {
  * - Default state is ALWAYS off (`ActiveLease === null`).
  * - A lease cannot become `'active'` without an explicit {@link ApproveLease} call.
  * - Expired, paused, denied, or revoked leases deterministically reject every action.
+ * - A consent request waits at most {@link CONTROL_LEASE_REQUEST_TTL_MS}. After that it cannot be approved and no longer
+ *   blocks a new request.
  * - MDM policy ceilings (`AllowDesktopControl === false`, `LockedSupportPermissionCeiling`,
  *   `MaxDesktopLeaseDurationMs`) can only restrict, never widen, requested permissions.
  */
@@ -60,6 +67,7 @@ export class ControlLeaseManager {
     private managedPolicy: EnterpriseManagedPolicy | null;
     private readonly clock: () => number;
     private readonly generateLeaseId: () => string;
+    private readonly onRequestExpired?: (lease: ControlLease) => void;
     private sequence = 0;
     private generation = 0;
     private readonly usedRequestIds = new Set<string>();
@@ -77,11 +85,12 @@ export class ControlLeaseManager {
                 this.sequence += 1;
                 return `lease-${this.clock()}-${this.sequence}`;
             });
+        this.onRequestExpired = options.OnRequestExpired;
     }
 
     /**
      * Monotonic generation counter incremented synchronously on every lease state transition, except when a pending
-     * request is denied while another lease is active.
+     * request is denied or expires while another lease is active.
      */
     public get Generation(): number {
         return this.generation;
@@ -102,9 +111,12 @@ export class ControlLeaseManager {
         this.reconcileActiveLeaseWithPolicy();
     }
 
-    /** Returns the currently pending opt-in consent lease request, if any. */
+    /** Returns the opt-in consent request that waits for an answer, if any. A request whose waiting time is over is not returned. */
     public get PendingLease(): ControlLease | null {
-        return this.pendingLease ? { ...this.pendingLease } : null;
+        if (!this.pendingLease || hasReachedExpiry(this.pendingLease, this.clock())) {
+            return null;
+        }
+        return { ...this.pendingLease };
     }
 
     /** Returns the most recently terminated (revoked, expired, or denied) lease, if any. */
@@ -120,7 +132,7 @@ export class ControlLeaseManager {
         if (!this.activeLease) {
             return null;
         }
-        if (this.activeLease.ExpiresAtEpochMs !== undefined && nowMs >= this.activeLease.ExpiresAtEpochMs) {
+        if (hasReachedExpiry(this.activeLease, nowMs)) {
             this.lastEndedLease = {
                 ...this.activeLease,
                 Status: 'expired',
@@ -144,10 +156,25 @@ export class ControlLeaseManager {
     }
 
     /**
-     * Creates a pending opt-in consent request. Immediately fails closed as `'denied'` if MDM
-     * forbids desktop control or clamps the effective tier to `'Disabled'`.
+     * Ends the pending consent request if its waiting time is over and returns it, otherwise returns `null`.
+     * {@link RequestLease}, {@link ApproveLease} and {@link DenyLease} call this first.
+     */
+    public ExpirePendingLease(): ControlLease | null {
+        const now = this.clock();
+        if (!this.pendingLease || !hasReachedExpiry(this.pendingLease, now)) {
+            return null;
+        }
+        const expired = this.endPendingLease(this.pendingLease, 'expired', 'request-expired', now);
+        this.onRequestExpired?.(expired);
+        return expired;
+    }
+
+    /**
+     * Creates a pending opt-in consent request that waits at most {@link CONTROL_LEASE_REQUEST_TTL_MS} for an answer.
+     * Immediately fails closed as `'denied'` if MDM forbids desktop control or clamps the effective tier to `'Disabled'`.
      */
     public RequestLease(request: ControlLeaseRequest): ControlLease {
+        this.ExpirePendingLease();
         if (this.pendingLease !== null) {
             throw new Error(
                 `A desktop control lease request is already pending (RequestId "${this.pendingLease.RequestId}", LeaseId "${this.pendingLease.LeaseId}").`
@@ -211,6 +238,7 @@ export class ControlLeaseManager {
             RequestedDurationMs: clampedDuration,
             ApprovedDurationMs: 0,
             RequestedAtEpochMs: now,
+            ExpiresAtEpochMs: now + CONTROL_LEASE_REQUEST_TTL_MS,
             ...(request.Reason ? { Reason: request.Reason } : {}),
         };
         this.pendingLease = pending;
@@ -222,6 +250,7 @@ export class ControlLeaseManager {
      * Re-validates MDM policy ceilings and duration bounds before activating.
      */
     public ApproveLease(requestId: string, options: ControlLeaseApprovalOptions = {}): ControlLease {
+        this.ExpirePendingLease();
         if (!this.pendingLease || this.pendingLease.RequestId !== requestId) {
             throw new Error(`No pending desktop control request found for RequestId "${requestId}".`);
         }
@@ -297,6 +326,7 @@ export class ControlLeaseManager {
         reason: ControlLeaseTransitionReason = 'user-denied',
         expectedLeaseId?: string
     ): ControlLease | null {
+        this.ExpirePendingLease();
         if (!this.pendingLease || this.pendingLease.RequestId !== requestId) {
             return null;
         }
@@ -305,21 +335,7 @@ export class ControlLeaseManager {
                 `Pending desktop control LeaseId mismatch for RequestId "${requestId}".`
             );
         }
-        const now = this.clock();
-        const denied: ControlLease = {
-            ...this.pendingLease,
-            EffectiveLevel: 'Disabled',
-            Status: 'denied',
-            ApprovedDurationMs: 0,
-            EndedAtEpochMs: now,
-            LastTransitionReason: reason,
-        };
-        if (!this.GetActiveLease(now)) {
-            this.generation += 1;
-        }
-        this.pendingLease = null;
-        this.lastEndedLease = denied;
-        return { ...denied };
+        return this.endPendingLease(this.pendingLease, 'denied', reason, this.clock());
     }
 
     /** Pauses the currently active lease (blocking all OS input until resumed or revoked). */
@@ -458,6 +474,29 @@ export class ControlLeaseManager {
         };
     }
 
+    /** Ends a pending request without control. {@link Generation} moves only when no other lease is active. */
+    private endPendingLease(
+        pending: ControlLease,
+        status: 'denied' | 'expired',
+        reason: ControlLeaseTransitionReason,
+        nowMs: number
+    ): ControlLease {
+        const ended: ControlLease = {
+            ...pending,
+            EffectiveLevel: 'Disabled',
+            Status: status,
+            ApprovedDurationMs: 0,
+            EndedAtEpochMs: nowMs,
+            LastTransitionReason: reason,
+        };
+        if (!this.GetActiveLease(nowMs)) {
+            this.generation += 1;
+        }
+        this.pendingLease = null;
+        this.lastEndedLease = ended;
+        return { ...ended };
+    }
+
     private reconcilePendingLeaseWithPolicy(): void {
         if (!this.pendingLease) {
             return;
@@ -542,4 +581,8 @@ export class ControlLeaseManager {
                 : MAX_CONTROL_LEASE_DURATION_MS;
         return Math.min(upperBound, Math.max(MIN_CONTROL_LEASE_DURATION_MS, safeRequested));
     }
+}
+
+function hasReachedExpiry(lease: ControlLease, nowMs: number): boolean {
+    return lease.ExpiresAtEpochMs !== undefined && nowMs >= lease.ExpiresAtEpochMs;
 }

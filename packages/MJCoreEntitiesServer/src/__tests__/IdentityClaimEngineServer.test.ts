@@ -10,7 +10,7 @@ import {
     type MJIdentityClaimEntity,
     type MJIdentityClaimTypeEntity
 } from '@memberjunction/core-entities';
-import { Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { DatabaseProviderBase, Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
 
 class MockDriver extends BaseIdentityClaimDriver {
@@ -148,14 +148,14 @@ describe('IdentityClaimEngineServer', () => {
         // for every later test in the file.
         vi.restoreAllMocks();
         mockDriver = new MockDriver();
-        testProvider = {
+        testProvider = Object.setPrototypeOf({
             PlatformKey: 'sqlserver',
             ExecuteSQL: vi.fn().mockResolvedValue([{ ID: 'claim-123' }]),
             SupportsEntityTransactions: true,
             BeginEntityTransaction: async () => ({ Commit: async () => undefined, Rollback: async () => undefined }),
             Entities: [],
             GetEntityObject: (entityName: string, user?: UserInfo) => new Metadata().GetEntityObject(entityName, user)
-        } as unknown as IMetadataProvider;
+        }, DatabaseProviderBase.prototype);
         (Metadata as unknown as { Provider: unknown }).Provider = testProvider;
         vi.spyOn(IdentityClaimEngine.Instance, 'GetClaimTypeByName').mockImplementation((name: string) => {
             if (name === 'TestClaim') {

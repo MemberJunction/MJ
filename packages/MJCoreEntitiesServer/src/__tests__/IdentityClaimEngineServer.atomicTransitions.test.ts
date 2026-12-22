@@ -9,7 +9,7 @@ import {
     type MJIdentityClaimEntity,
     type MJIdentityClaimTypeEntity
 } from '@memberjunction/core-entities';
-import { Metadata, type ExecuteSQLOptions, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { DatabaseProviderBase, Metadata, type ExecuteSQLOptions, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
 
 interface SimulatedClaimRow {
@@ -158,7 +158,7 @@ function createRowBackedProvider(
     });
 
     const claims: MJIdentityClaimEntity[] = [];
-    const provider = {
+    const provider: IMetadataProvider = Object.setPrototypeOf({
         PlatformKey: platformKey,
         ExecuteSQL: executeSQL,
         SupportsEntityTransactions: true,
@@ -169,7 +169,7 @@ function createRowBackedProvider(
             claims.push(claim);
             return claim;
         })
-    } as unknown as IMetadataProvider;
+    }, DatabaseProviderBase.prototype);
 
     return { provider, executeSQL, claims };
 }

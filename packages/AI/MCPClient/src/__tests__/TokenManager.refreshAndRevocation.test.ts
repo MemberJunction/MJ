@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, Metadata, UserInfo } from '@memberjunction/core';
 
 interface Deferred<T> {
     promise: Promise<T>;
@@ -58,6 +58,8 @@ const { harness } = vi.hoisted(() => ({
         undeletableEntity: null as null | string,
         /** The process-wide default provider; token state is shared per provider. */
         provider: {} as { InstanceConnectionString?: string },
+        /** Token rows of a provider with its own database; every other provider reads `tokenRows`. */
+        rowsOfProvider: new Map<object, Map<string, StoredTokenRow>>(),
     },
 }));
 
@@ -70,8 +72,10 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     }
 
     class FakeRunView {
-        static FromMetadataProvider() {
-            return new FakeRunView();
+        constructor(private readonly provider?: object) {}
+
+        static FromMetadataProvider(provider: object) {
+            return new FakeRunView(provider);
         }
 
         async RunView(params: { EntityName: string; ExtraFilter?: string }) {
@@ -81,7 +85,8 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
                     return { Success: false, Results: [], ErrorMessage: 'deadlock victim' };
                 }
                 const connId = extractConnectionId(params.ExtraFilter);
-                const row = connId ? harness.tokenRows.get(connId) : undefined;
+                const rows = (this.provider && harness.rowsOfProvider.get(this.provider)) ?? harness.tokenRows;
+                const row = connId ? rows.get(connId) : undefined;
                 return {
                     Success: true,
                     Results: row ? [{ ...row }] : [],
@@ -296,6 +301,14 @@ function seedStoredToken(opts: {
     };
 }
 
+let databaseCount = 0;
+
+/** A provider for a database that no other provider in this file uses, so no token state is shared. */
+function newDatabase(): IMetadataProvider {
+    const connection = { InstanceConnectionString: `mssql://db-${++databaseCount}:1433/mj` };
+    return Object.assign(new Metadata(), connection) as unknown as IMetadataProvider;
+}
+
 describe('TokenManager refresh serialization and revocation coordination', () => {
     const originalFetch = globalThis.fetch;
 
@@ -313,6 +326,7 @@ describe('TokenManager refresh serialization and revocation coordination', () =>
         harness.readFailureCount = 0;
         harness.undeletableEntity = null;
         harness.provider = {};
+        harness.rowsOfProvider.clear();
     });
 
     afterEach(() => {
@@ -676,6 +690,53 @@ describe('TokenManager refresh serialization and revocation coordination', () =>
         expect(await manager.LoadTokens(CONNECTION_ID, USER_A)).toBeNull();
         harness.provider = databaseB;
         expect((await manager.LoadTokens(CONNECTION_ID, USER_A))?.accessToken).toBe('access-1');
+    });
+
+    it('LoadTokens does not return a token that was revoked through the same provider', async () => {
+        seedStoredToken({ accessToken: 'access-1', refreshToken: 'refresh-1', expiresInSeconds: 3600 });
+        harness.provider = newDatabase();
+        const other = newDatabase();
+        const manager = new TokenManager();
+        await manager.LoadTokens(CONNECTION_ID, USER_A, other);
+
+        await manager.RevokeCredentials(CONNECTION_ID, USER_A, other);
+
+        expect(await manager.LoadTokens(CONNECTION_ID, USER_A, other)).toBeNull();
+    });
+
+    it('LoadTokens reads the token row through the given provider', async () => {
+        seedStoredToken({ accessToken: 'access-1', refreshToken: 'refresh-1', expiresInSeconds: 3600 });
+        const other = newDatabase();
+        const row = harness.tokenRows.get(CONNECTION_ID)!;
+        harness.rowsOfProvider.set(other, new Map([[CONNECTION_ID, { ...row, IssuerURL: 'https://other.example.com' }]]));
+
+        const tokens = await new TokenManager().LoadTokens(CONNECTION_ID, USER_A, other);
+
+        expect(tokens?.issuer).toBe('https://other.example.com');
+    });
+
+    it('a revocation through a provider stops a refresh that runs through the same provider', async () => {
+        seedStoredToken({ accessToken: 'access-1', refreshToken: 'refresh-1', expiresInSeconds: -60 });
+        harness.provider = newDatabase();
+        const other = newDatabase();
+        const started = createDeferred<void>();
+        const release = createDeferred<void>();
+        globalThis.fetch = vi.fn(async () => {
+            started.resolve();
+            await release.promise;
+            return new Response(JSON.stringify({ access_token: 'access-2', expires_in: 3600 }), { status: 200 });
+        }) as typeof fetch;
+        const manager = new TokenManager();
+
+        const refresh = manager.GetValidTokens(CONNECTION_ID, CLIENT_REG, TOKEN_ENDPOINT, USER_A, other);
+        const refused = expect(refresh).rejects.toThrow('Credentials were revoked');
+        await started.promise;
+        const revoke = manager.RevokeCredentials(CONNECTION_ID, USER_A, other);
+        release.resolve();
+
+        await refused;
+        await revoke;
+        expect(harness.saveCount).toBe(0);
     });
 
     it('a revocation through one TokenManager stops a refresh that runs in another from storing its tokens', async () => {

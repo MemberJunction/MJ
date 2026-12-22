@@ -335,6 +335,49 @@ describe('@memberjunction/ai-control-security-core', () => {
             ).toThrow(/already been used/i);
         });
 
+        it('ends a request that nobody answers within 2 minutes, so a new request can start', () => {
+            let now = 7_000_000;
+            const mgr = new ControlLeaseManager({ Clock: () => now });
+            const request = {
+                SessionId: 'sess-a',
+                RequesterName: 'Assistant',
+                RequesterKind: 'agent' as const,
+                RequestedLevel: 'SeeOnly' as const,
+            };
+            const unanswered = mgr.RequestLease({ ...request, RequestId: 'req-wait-1' });
+
+            now += 2 * 60 * 1000 - 1;
+            expect(mgr.PendingLease?.RequestId).toBe('req-wait-1');
+            expect(() => mgr.RequestLease({ ...request, RequestId: 'req-wait-2' })).toThrow(/already pending/i);
+
+            now += 1;
+            expect(mgr.PendingLease).toBeNull();
+            expect(mgr.RequestLease({ ...request, RequestId: 'req-wait-3' }).Status).toBe('pending');
+            expect(mgr.LastEndedLease).toMatchObject({
+                LeaseId: unanswered.LeaseId,
+                Status: 'expired',
+                LastTransitionReason: 'request-expired',
+                EndedAtEpochMs: now,
+            });
+        });
+
+        it('refuses an approval that comes after the waiting time of the request', () => {
+            let now = 8_000_000;
+            const mgr = new ControlLeaseManager({ Clock: () => now });
+            mgr.RequestLease({
+                RequestId: 'req-late',
+                SessionId: 'sess-a',
+                RequesterName: 'Assistant',
+                RequesterKind: 'agent',
+                RequestedLevel: 'ActSupervised',
+            });
+
+            now += 2 * 60 * 1000;
+
+            expect(() => mgr.ApproveLease('req-late')).toThrow(/no pending desktop control request/i);
+            expect(mgr.GetActiveLease()).toBeNull();
+        });
+
         it('records the prior active lease as revoked in LastEndedLease when approving a replacement lease', () => {
             let now = 6_000_000;
             const mgr = new ControlLeaseManager({ Clock: () => now });

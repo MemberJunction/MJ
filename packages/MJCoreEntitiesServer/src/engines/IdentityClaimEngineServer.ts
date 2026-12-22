@@ -12,7 +12,7 @@
 
 import * as crypto from 'crypto';
 import { BaseSingleton, EscapeSQLString, MJGlobal, UUIDsEqual } from '@memberjunction/global';
-import { ExecuteSQLOptions, IEntityDataProvider, IMetadataProvider, IRunViewProvider, LogError, LogStatus, Metadata, RunInEntityTransaction, RunView, UserInfo } from '@memberjunction/core';
+import { DatabaseProviderBase, IMetadataProvider, IRunViewProvider, LogError, LogStatus, Metadata, RunInEntityTransaction, RunView, UserInfo } from '@memberjunction/core';
 import {
     IdentityClaimEngine,
     BaseIdentityClaimDriver,
@@ -29,12 +29,6 @@ import { UserCache } from '@memberjunction/generic-database-provider';
 import { CommunicationEngine } from '@memberjunction/communication-engine';
 import { Message } from '@memberjunction/communication-types';
 import { TemplateEngineServer } from '@memberjunction/templates';
-
-/** The SQL and transaction members of a server-side provider that claim transitions use. */
-interface ClaimSqlProvider extends Pick<IEntityDataProvider, 'SupportsEntityTransactions' | 'BeginEntityTransaction'> {
-    PlatformKey?: string;
-    ExecuteSQL<T>(sql: string, params: unknown[], options?: ExecuteSQLOptions, user?: UserInfo): Promise<T[]>;
-}
 
 export interface CreateClaimServerParams extends CreateClaimParams {
     /** Optional raw verification token. If not provided and MagicLinkInviteID is null, one is securely generated. */
@@ -604,23 +598,14 @@ export class IdentityClaimEngineServer extends BaseSingleton<IdentityClaimEngine
 
 
     /**
-     * Resolves an ExecuteSQL-capable provider from the metadata provider.
+     * The database provider behind `md`, or null when `md` does not run on a database.
+     * `allowMetadataUnwrap` lets the default `Metadata` wrapper stand for the process-wide provider.
      */
-    private resolveSqlProvider(
-        md: IMetadataProvider,
-        allowMetadataUnwrap: boolean
-    ): ClaimSqlProvider | null {
-        const direct = md as unknown as Partial<ClaimSqlProvider> | undefined;
-        if (direct && typeof direct.ExecuteSQL === 'function') {
-            return direct as ClaimSqlProvider;
-        }
-        if (allowMetadataUnwrap && md instanceof Metadata) {
-            const underlying = Metadata.Provider as unknown as Partial<ClaimSqlProvider> | undefined; // global-provider-ok: unwraps default Metadata wrapper when caller omitted provider
-            if (underlying && typeof underlying.ExecuteSQL === 'function') {
-                return underlying as ClaimSqlProvider;
-            }
-        }
-        return null;
+    private resolveSqlProvider(md: IMetadataProvider, allowMetadataUnwrap: boolean): DatabaseProviderBase | null {
+        const provider = allowMetadataUnwrap && md instanceof Metadata
+            ? Metadata.Provider // global-provider-ok: unwraps default Metadata wrapper when caller omitted provider
+            : md;
+        return provider instanceof DatabaseProviderBase ? provider : null;
     }
 
     /**
@@ -700,7 +685,7 @@ export class IdentityClaimEngineServer extends BaseSingleton<IdentityClaimEngine
     }
 
     /** Locks a claim's row until the current transaction ends. */
-    private async lockClaimRow(claimID: string, md: IMetadataProvider, provider: ClaimSqlProvider, contextUser?: UserInfo): Promise<void> {
+    private async lockClaimRow(claimID: string, md: IMetadataProvider, provider: DatabaseProviderBase, contextUser?: UserInfo): Promise<void> {
         const { isPg, table } = this.resolveClaimTableInfo(md, provider);
         const sql = isPg
             ? `SELECT "ID" FROM ${table} WHERE "ID" = $1 FOR UPDATE`

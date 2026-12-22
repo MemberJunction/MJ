@@ -455,6 +455,53 @@ describe('DesktopControlHostManager concurrency and lifecycle state consistency'
         manager.Dispose();
     });
 
+    it('ends a consent request that nobody answers within 2 minutes, with an audit entry, and accepts a new one', async () => {
+        vi.useFakeTimers();
+        try {
+            const pendingIds: Array<string | null> = [];
+            const { manager } = build({
+                OnStateChanged: (snapshot) => pendingIds.push(snapshot.PendingLease?.RequestId ?? null),
+            });
+            const unanswered = await manager.RequestControlLease(lease('r1'));
+            expect(pendingIds).toEqual(['r1']);
+
+            await vi.advanceTimersByTimeAsync(2 * 60 * 1000);
+
+            expect(pendingIds).toEqual(['r1', null]);
+            expect(manager.GetAuditLog().at(-1)).toMatchObject({
+                ActionVerb: 'denyControlLease',
+                LeaseId: unanswered.LeaseId,
+                ActorKind: 'system',
+                Outcome: 'denied',
+                ErrorCode: 'request_expired',
+            });
+            expect((await manager.RequestControlLease(lease('r2'))).Status).toBe('pending');
+            manager.Dispose();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('writes an audit entry for the active lease that a new approval replaces', async () => {
+        const { manager } = build();
+        const first = await manager.RequestControlLease(lease('r1'));
+        await manager.RespondToConsentRequest('r1', true);
+        await manager.RequestControlLease(lease('r2'));
+
+        await manager.RespondToConsentRequest('r2', true);
+
+        const log = manager.GetAuditLog();
+        expect(log.map((e) => e.ActionVerb)).toEqual([
+            'requestControlLease',
+            'approveControlLease',
+            'requestControlLease',
+            'revokeControlLease',
+            'approveControlLease',
+        ]);
+        expect(log[3]).toMatchObject({ LeaseId: first.LeaseId, ActorKind: 'system', Outcome: 'revoked' });
+        manager.Dispose();
+    });
+
     it('two picker grants in the same millisecond both activate', async () => {
         const { manager, screenHost } = build({ Clock: () => 1_000 });
         await manager.SetScreenShareActive(true);

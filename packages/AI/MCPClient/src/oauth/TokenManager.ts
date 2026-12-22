@@ -35,11 +35,31 @@ const DEFAULT_EXPIRATION_THRESHOLD_SECONDS = 300;
  */
 const TOKEN_ENDPOINT_TIMEOUT_MS = 30_000;
 
+/** Tries per refresh step. With the delays between them they bridge an outage of about 3 seconds. */
+const MAX_REFRESH_ATTEMPTS = 3;
+
+/** Wait before the second try of a refresh step; it doubles before each further try. */
+const REFRESH_RETRY_BASE_DELAY_MS = 1000;
+
 /** Result of reading the stored tokens: `Tokens` is null when there are none, and also when `ReadFailed` is true. */
 interface StoredTokenRead {
     Tokens: OAuthTokenSet | null;
     ReadFailed: boolean;
 }
+
+/** What every step of one refresh needs to know about it. */
+interface RefreshContext {
+    ConnectionId: string;
+    StateKey: string;
+    StartRevocationEpoch: number;
+    /** The tokens that the refresh replaces */
+    OldTokens: OAuthTokenSet & { refreshToken: string };
+    ContextUser: UserInfo;
+    Provider?: IMetadataProvider;
+}
+
+/** The value of a refresh step, or the result that ends the refresh. */
+type RefreshStepOutcome<T> = { Value: T; Failure: null } | { Value: null; Failure: TokenRefreshResult };
 
 /**
  * Manages OAuth token storage, validation, and refresh.
@@ -88,6 +108,7 @@ export class TokenManager {
      * @param connectionId - MCP Server Connection ID
      * @param tokens - Token set to store
      * @param contextUser - User context
+     * @param provider - Provider of the database that holds the connection; defaults to the process-wide one
      * @throws Error if the tokens could not be stored
      */
     public async StoreTokens(
@@ -234,13 +255,15 @@ export class TokenManager {
      *
      * @param connectionId - MCP Server Connection ID
      * @param contextUser - User context
+     * @param provider - Provider of the database that holds the connection; defaults to the process-wide one
      * @returns Token set, or null if there is none or it could not be read
      */
     public async LoadTokens(
         connectionId: string,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<OAuthTokenSet | null> {
-        const stateKey = this.stateKey(connectionId);
+        const stateKey = this.stateKey(connectionId, provider);
         if ((this.state.ActiveRevocations.get(stateKey) ?? 0) > 0) {
             return null;
         }
@@ -252,7 +275,7 @@ export class TokenManager {
             return cached;
         }
 
-        return (await this.loadTokensFromDatabase(connectionId, contextUser)).Tokens;
+        return (await this.loadTokensFromDatabase(connectionId, contextUser, provider)).Tokens;
     }
 
     /**
@@ -260,9 +283,10 @@ export class TokenManager {
      */
     private async loadTokensFromDatabase(
         connectionId: string,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<StoredTokenRead> {
-        const stateKey = this.stateKey(connectionId);
+        const stateKey = this.stateKey(connectionId, provider);
         if ((this.state.ActiveRevocations.get(stateKey) ?? 0) > 0) {
             return { Tokens: null, ReadFailed: false };
         }
@@ -274,7 +298,7 @@ export class TokenManager {
             // Ensure CredentialEngine is loaded
             await CredentialEngine.Instance.Config(false, contextUser);
 
-            const rv = new RunView();
+            const rv = RunView.FromMetadataProvider(provider ?? Metadata.Provider);
 
             // Load OAuthToken metadata
             const result = await rv.RunView<{
@@ -351,9 +375,10 @@ export class TokenManager {
     /** @deprecated Use {@link LoadTokens}. */
     public async loadTokens(
         connectionId: string,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<OAuthTokenSet | null> {
-        return this.LoadTokens(connectionId, contextUser);
+        return this.LoadTokens(connectionId, contextUser, provider);
     }
 
     /**
@@ -361,10 +386,11 @@ export class TokenManager {
      *
      * @param connectionId - MCP Server Connection ID
      * @param contextUser - User context
+     * @param provider - Provider of the database that holds the connection; defaults to the process-wide one
      * @returns true if tokens are valid
      */
-    public async IsTokenValid(connectionId: string, contextUser: UserInfo): Promise<boolean> {
-        const tokens = await this.LoadTokens(connectionId, contextUser);
+    public async IsTokenValid(connectionId: string, contextUser: UserInfo, provider?: IMetadataProvider): Promise<boolean> {
+        const tokens = await this.LoadTokens(connectionId, contextUser, provider);
         if (!tokens) {
             return false;
         }
@@ -373,8 +399,8 @@ export class TokenManager {
     }
 
     /** @deprecated Use {@link IsTokenValid}. */
-    public async isTokenValid(connectionId: string, contextUser: UserInfo): Promise<boolean> {
-        return this.IsTokenValid(connectionId, contextUser);
+    public async isTokenValid(connectionId: string, contextUser: UserInfo, provider?: IMetadataProvider): Promise<boolean> {
+        return this.IsTokenValid(connectionId, contextUser, provider);
     }
 
     /**
@@ -402,6 +428,7 @@ export class TokenManager {
      * @param clientRegistration - Client registration for token refresh
      * @param tokenEndpoint - Token endpoint URL
      * @param contextUser - User context
+     * @param provider - Provider of the database that holds the connection; defaults to the process-wide one
      * @returns Valid token set
      * @throws Error if tokens cannot be obtained
      */
@@ -409,9 +436,10 @@ export class TokenManager {
         connectionId: string,
         clientRegistration: OAuthClientRegistration,
         tokenEndpoint: string,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<OAuthTokenSet> {
-        const tokens = await this.LoadTokens(connectionId, contextUser);
+        const tokens = await this.LoadTokens(connectionId, contextUser, provider);
 
         if (!tokens) {
             throw new Error('No tokens stored for this connection. Authorization required.');
@@ -433,7 +461,8 @@ export class TokenManager {
             tokens,
             clientRegistration,
             tokenEndpoint,
-            contextUser
+            contextUser,
+            provider
         );
 
         if (!refreshResult.success || !refreshResult.tokens) {
@@ -451,9 +480,10 @@ export class TokenManager {
         connectionId: string,
         clientRegistration: OAuthClientRegistration,
         tokenEndpoint: string,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<OAuthTokenSet> {
-        return this.GetValidTokens(connectionId, clientRegistration, tokenEndpoint, contextUser);
+        return this.GetValidTokens(connectionId, clientRegistration, tokenEndpoint, contextUser, provider);
     }
 
     /**
@@ -467,6 +497,7 @@ export class TokenManager {
      * @param clientRegistration - Client registration for authentication
      * @param tokenEndpoint - Token endpoint URL
      * @param contextUser - User context
+     * @param provider - Provider of the database that holds the connection; defaults to the process-wide one
      * @returns Refresh result
      */
     public async RefreshTokens(
@@ -474,9 +505,10 @@ export class TokenManager {
         currentTokens: OAuthTokenSet,
         clientRegistration: OAuthClientRegistration,
         tokenEndpoint: string,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<TokenRefreshResult> {
-        const stateKey = this.stateKey(connectionId);
+        const stateKey = this.stateKey(connectionId, provider);
         if ((this.state.ActiveRevocations.get(stateKey) ?? 0) > 0) {
             return this.buildRevokedRefreshResult();
         }
@@ -495,7 +527,8 @@ export class TokenManager {
             currentTokens,
             clientRegistration,
             tokenEndpoint,
-            contextUser
+            contextUser,
+            provider
         ).finally(() => {
             if (this.state.RefreshLocks.get(stateKey) === refreshPromise) {
                 this.state.RefreshLocks.delete(stateKey);
@@ -512,234 +545,181 @@ export class TokenManager {
         currentTokens: OAuthTokenSet,
         clientRegistration: OAuthClientRegistration,
         tokenEndpoint: string,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<TokenRefreshResult> {
-        return this.RefreshTokens(connectionId, currentTokens, clientRegistration, tokenEndpoint, contextUser);
+        return this.RefreshTokens(connectionId, currentTokens, clientRegistration, tokenEndpoint, contextUser, provider);
     }
 
-    /**
-     * Performs token refresh under the per-connection lock, separating token exchange retries
-     * from persistence retries and aborting if credentials are revoked mid-flight.
-     */
+    /** Performs token refresh under the per-connection lock. A revocation ends the refresh at once. */
     private async performRefresh(
         connectionId: string,
         currentTokens: OAuthTokenSet,
         clientRegistration: OAuthClientRegistration,
         tokenEndpoint: string,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<TokenRefreshResult> {
-        const stateKey = this.stateKey(connectionId);
+        const stateKey = this.stateKey(connectionId, provider);
         const startRevocationEpoch = this.getRevocationEpoch(stateKey);
 
         // Return immediately if this user's cache already holds a valid token set
         const key = this.cacheKey(stateKey, contextUser);
         const cachedTokens = key ? this.state.TokenCache.get(key) : undefined;
         if (cachedTokens && this.IsTokenSetValid(cachedTokens)) {
-            return {
-                success: true,
-                requiresReauthorization: false,
-                tokens: cachedTokens
-            };
+            return this.buildRefreshedResult(cachedTokens);
         }
 
         // Reload the latest stored tokens under the lock before submitting a refresh token
-        const stored = await this.loadTokensFromDatabase(connectionId, contextUser);
+        const stored = await this.loadTokensFromDatabase(connectionId, contextUser, provider);
         const latestTokens = stored.ReadFailed ? currentTokens : stored.Tokens;
         if (this.isRevokedSince(stateKey, startRevocationEpoch)) {
             return this.buildRevokedRefreshResult();
         }
-
         if (!latestTokens) {
-            return {
-                success: false,
-                errorMessage: 'No stored tokens found for this connection. Re-authorization required.',
-                requiresReauthorization: true
-            };
+            return this.buildReauthorizationResult('No stored tokens found for this connection. Re-authorization required.');
         }
-
         if (this.IsTokenSetValid(latestTokens)) {
-            return {
-                success: true,
-                requiresReauthorization: false,
-                tokens: latestTokens
-            };
+            return this.buildRefreshedResult(latestTokens);
+        }
+        const refreshToken = latestTokens.refreshToken;
+        if (!refreshToken) {
+            return this.buildReauthorizationResult('Access token expired and no refresh token available. Re-authorization required.');
         }
 
-        const tokensToRefresh = latestTokens;
-        if (!tokensToRefresh.refreshToken) {
-            return {
-                success: false,
-                errorMessage: 'Access token expired and no refresh token available. Re-authorization required.',
-                requiresReauthorization: true
-            };
+        return this.exchangeAndStoreTokens({
+            ConnectionId: connectionId,
+            StateKey: stateKey,
+            StartRevocationEpoch: startRevocationEpoch,
+            OldTokens: { ...latestTokens, refreshToken },
+            ContextUser: contextUser,
+            Provider: provider
+        }, clientRegistration, tokenEndpoint);
+    }
+
+    /** Exchanges the refresh token and stores the new tokens, each step with its own tries. */
+    private async exchangeAndStoreTokens(
+        refresh: RefreshContext,
+        clientRegistration: OAuthClientRegistration,
+        tokenEndpoint: string
+    ): Promise<TokenRefreshResult> {
+        const exchange = await this.runRefreshStep(refresh, 'Token refresh', () =>
+            this.exchangeRefreshToken(refresh.OldTokens.refreshToken, clientRegistration, tokenEndpoint)
+        );
+        if (exchange.Failure) {
+            return exchange.Failure;
         }
 
-        const maxRetries = 3;
-        const baseDelayMs = 1000;
+        const newTokens = this.buildRefreshedTokens(refresh.OldTokens, exchange.Value);
+        const storing = await this.runRefreshStep(refresh, 'Storing refreshed tokens', () =>
+            this.StoreTokens(refresh.ConnectionId, newTokens, refresh.ContextUser, refresh.Provider)
+        );
+        if (storing.Failure) {
+            return storing.Failure;
+        }
 
-        // Phase 1: Exchange refresh token with retry on transient token endpoint failures
-        let newTokens: OAuthTokenResponse | null = null;
-        for (let attempt = 1; attempt <= maxRetries; attempt++) {
-            if (this.isRevokedSince(stateKey, startRevocationEpoch)) {
-                return this.buildRevokedRefreshResult();
-            }
+        await this.logRefreshed(refresh, newTokens);
+        return this.buildRefreshedResult(newTokens);
+    }
 
+    /**
+     * Runs one step of a refresh and tries it again after a retryable error. The refresh ends when the credentials
+     * are revoked, when the error is not retryable, and when the last try fails.
+     */
+    private async runRefreshStep<T>(
+        refresh: RefreshContext,
+        stepName: string,
+        step: () => Promise<T>
+    ): Promise<RefreshStepOutcome<T>> {
+        for (let attempt = 1; attempt <= MAX_REFRESH_ATTEMPTS && !this.isRefreshRevoked(refresh); attempt++) {
             try {
-                LogStatus(`[OAuth] Refreshing tokens for ${connectionId} (attempt ${attempt}/${maxRetries})`);
-
-                newTokens = await this.exchangeRefreshToken(
-                    tokensToRefresh.refreshToken,
-                    clientRegistration,
-                    tokenEndpoint
-                );
-                break;
+                LogStatus(`[OAuth] ${stepName} for ${refresh.ConnectionId} (attempt ${attempt}/${MAX_REFRESH_ATTEMPTS})`);
+                const value = await step();
+                if (!this.isRefreshRevoked(refresh)) {
+                    return { Value: value, Failure: null };
+                }
             } catch (error) {
-                if (this.isRevokedSince(stateKey, startRevocationEpoch)) {
-                    return this.buildRevokedRefreshResult();
+                if (this.isRefreshRevoked(refresh)) {
+                    break;
                 }
-
                 const errorMessage = error instanceof Error ? error.message : String(error);
-                LogError(`[OAuth] Token refresh attempt ${attempt} failed: ${errorMessage}`);
-
+                LogError(`[OAuth] ${stepName} attempt ${attempt} failed: ${errorMessage}`);
                 if (!OAuthErrorMessages.isRetryable(errorMessage)) {
-                    return this.logAndReturnRefreshFailure(
-                        connectionId,
-                        tokensToRefresh.issuer,
+                    return { Value: null, Failure: await this.logAndReturnRefreshFailure(
+                        refresh,
                         OAuthErrorMessages.getUserMessage(errorMessage),
-                        OAuthErrorMessages.requiresReauthorization(errorMessage),
-                        contextUser
-                    );
+                        OAuthErrorMessages.requiresReauthorization(errorMessage)
+                    ) };
                 }
-
-                if (attempt < maxRetries) {
-                    const delayMs = baseDelayMs * Math.pow(2, attempt - 1);
-                    await this.sleepInterruptible(stateKey, delayMs);
+                if (attempt < MAX_REFRESH_ATTEMPTS) {
+                    await this.sleepInterruptible(refresh.StateKey, REFRESH_RETRY_BASE_DELAY_MS * Math.pow(2, attempt - 1));
                 }
             }
         }
-
-        if (!newTokens) {
-            return this.logAndReturnRefreshFailure(
-                connectionId,
-                tokensToRefresh.issuer,
-                'Token refresh failed after multiple attempts. Please try reconnecting.',
-                true,
-                contextUser
-            );
+        if (this.isRefreshRevoked(refresh)) {
+            return { Value: null, Failure: this.buildRevokedRefreshResult() };
         }
+        return { Value: null, Failure: await this.logAndReturnRefreshFailure(
+            refresh,
+            'Token refresh failed after multiple attempts. Please try reconnecting.',
+            true
+        ) };
+    }
 
-        if (this.isRevokedSince(stateKey, startRevocationEpoch)) {
-            return this.buildRevokedRefreshResult();
-        }
+    private isRefreshRevoked(refresh: RefreshContext): boolean {
+        return this.isRevokedSince(refresh.StateKey, refresh.StartRevocationEpoch);
+    }
 
-        // Build updated token set from the successful exchange
-        const refreshedTokens: OAuthTokenSet = {
-            accessToken: newTokens.access_token,
-            tokenType: newTokens.token_type ?? 'Bearer',
-            expiresAt: this.calculateExpiresAt(newTokens.expires_in),
-            refreshToken: newTokens.refresh_token ?? tokensToRefresh.refreshToken,
-            scope: newTokens.scope ?? tokensToRefresh.scope,
-            issuer: tokensToRefresh.issuer,
-            lastRefreshAt: Math.floor(Date.now() / 1000),
-            refreshCount: tokensToRefresh.refreshCount + 1
-        };
-
-        // Phase 2: Persist the exchanged token set with independent retries
-        let persisted = false;
-        for (let attempt = 1; attempt <= maxRetries; attempt++) {
-            if (this.isRevokedSince(stateKey, startRevocationEpoch)) {
-                return this.buildRevokedRefreshResult();
-            }
-
-            try {
-                await this.StoreTokens(connectionId, refreshedTokens, contextUser);
-                persisted = true;
-                break;
-            } catch (error) {
-                if (this.isRevokedSince(stateKey, startRevocationEpoch)) {
-                    return this.buildRevokedRefreshResult();
-                }
-
-                const errorMessage = error instanceof Error ? error.message : String(error);
-                LogError(`[OAuth] Storing refreshed tokens attempt ${attempt} failed: ${errorMessage}`);
-
-                if (!OAuthErrorMessages.isRetryable(errorMessage)) {
-                    return this.logAndReturnRefreshFailure(
-                        connectionId,
-                        tokensToRefresh.issuer,
-                        OAuthErrorMessages.getUserMessage(errorMessage),
-                        OAuthErrorMessages.requiresReauthorization(errorMessage),
-                        contextUser
-                    );
-                }
-
-                if (attempt < maxRetries) {
-                    const delayMs = baseDelayMs * Math.pow(2, attempt - 1);
-                    await this.sleepInterruptible(stateKey, delayMs);
-                }
-            }
-        }
-
-        if (!persisted) {
-            return this.logAndReturnRefreshFailure(
-                connectionId,
-                tokensToRefresh.issuer,
-                'Token refresh failed after multiple attempts. Please try reconnecting.',
-                true,
-                contextUser
-            );
-        }
-
-        if (this.isRevokedSince(stateKey, startRevocationEpoch)) {
-            return this.buildRevokedRefreshResult();
-        }
-
-        LogStatus(`[OAuth] Successfully refreshed tokens for ${connectionId}`);
-
-        // Audit log: Token refreshed (T049)
-        const auditLogger = GetOAuthAuditLogger();
-        await auditLogger.logTokenRefreshed({
-            connectionId,
-            issuerUrl: tokensToRefresh.issuer,
-            newExpiresAt: new Date(refreshedTokens.expiresAt * 1000),
-            refreshCount: refreshedTokens.refreshCount
-        }, contextUser);
-
+    /** The token set after an exchange; values that the server left out stay as they were. */
+    private buildRefreshedTokens(previous: OAuthTokenSet, response: OAuthTokenResponse): OAuthTokenSet {
         return {
-            success: true,
-            requiresReauthorization: false,
-            tokens: refreshedTokens
+            accessToken: response.access_token,
+            tokenType: response.token_type ?? 'Bearer',
+            expiresAt: this.calculateExpiresAt(response.expires_in),
+            refreshToken: response.refresh_token ?? previous.refreshToken,
+            scope: response.scope ?? previous.scope,
+            issuer: previous.issuer,
+            lastRefreshAt: Math.floor(Date.now() / 1000),
+            refreshCount: previous.refreshCount + 1
         };
+    }
+
+    private buildRefreshedResult(tokens: OAuthTokenSet): TokenRefreshResult {
+        return { success: true, requiresReauthorization: false, tokens };
+    }
+
+    private buildReauthorizationResult(errorMessage: string): TokenRefreshResult {
+        return { success: false, errorMessage, requiresReauthorization: true };
     }
 
     private buildRevokedRefreshResult(): TokenRefreshResult {
-        return {
-            success: false,
-            errorMessage: 'Credentials were revoked. Re-authorization required.',
-            requiresReauthorization: true
-        };
+        return this.buildReauthorizationResult('Credentials were revoked. Re-authorization required.');
+    }
+
+    /** Audit log: Token refreshed (T049) */
+    private async logRefreshed(refresh: RefreshContext, tokens: OAuthTokenSet): Promise<void> {
+        LogStatus(`[OAuth] Successfully refreshed tokens for ${refresh.ConnectionId}`);
+        await GetOAuthAuditLogger().logTokenRefreshed({
+            connectionId: refresh.ConnectionId,
+            issuerUrl: refresh.OldTokens.issuer,
+            newExpiresAt: new Date(tokens.expiresAt * 1000),
+            refreshCount: tokens.refreshCount
+        }, refresh.ContextUser);
     }
 
     private async logAndReturnRefreshFailure(
-        connectionId: string,
-        issuerUrl: string,
+        refresh: RefreshContext,
         errorMessage: string,
-        requiresReauthorization: boolean,
-        contextUser: UserInfo
+        requiresReauthorization: boolean
     ): Promise<TokenRefreshResult> {
-        const auditLogger = GetOAuthAuditLogger();
-        await auditLogger.logTokenRefreshFailed({
-            connectionId,
-            issuerUrl,
+        await GetOAuthAuditLogger().logTokenRefreshFailed({
+            connectionId: refresh.ConnectionId,
+            issuerUrl: refresh.OldTokens.issuer,
             errorMessage,
             requiresReauthorization
-        }, contextUser);
+        }, refresh.ContextUser);
 
-        return {
-            success: false,
-            errorMessage,
-            requiresReauthorization
-        };
+        return { success: false, errorMessage, requiresReauthorization };
     }
 
     /**
@@ -810,6 +790,7 @@ export class TokenManager {
      *
      * @param connectionId - MCP Server Connection ID
      * @param contextUser - User context
+     * @param provider - Provider of the database that holds the connection; defaults to the process-wide one
      * @throws Error if a stored record could not be read or deleted
      */
     public async RevokeCredentials(connectionId: string, contextUser: UserInfo, provider?: IMetadataProvider): Promise<void> {

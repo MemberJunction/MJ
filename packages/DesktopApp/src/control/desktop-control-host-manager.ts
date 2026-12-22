@@ -21,6 +21,7 @@
  */
 
 import {
+    CONTROL_LEASE_REQUEST_TTL_MS,
     ControlLeaseManager,
     ControlPolicyCascade,
     CreateSanitizedControlAuditEntry,
@@ -158,6 +159,7 @@ export class DesktopControlHostManager {
     private inFlightPointerActions = 0;
     private pointerActionSeq = 0;
     private monitorTimer: ReturnType<typeof setInterval> | null = null;
+    private requestExpiryTimer: ReturnType<typeof setTimeout> | null = null;
     private readonly instanceNonce = Math.random().toString(36).slice(2, 8);
     private auditSeq = 0;
     private pickerRequestSeq = 0;
@@ -192,6 +194,7 @@ export class DesktopControlHostManager {
         this.leaseManager = new ControlLeaseManager({
             ManagedPolicy: options.ManagedPolicy ?? null,
             Clock: this.clock,
+            OnRequestExpired: (lease) => this.handleExpiredRequest(lease),
         });
         this.sensitiveGuard = buildSensitiveGuardFromPolicy(options.ManagedPolicy ?? null);
     }
@@ -452,12 +455,53 @@ export class DesktopControlHostManager {
         }
     }
 
+    /** Ends the consent request that waits for an answer as soon as its time is over. */
+    private scheduleRequestExpiry(): void {
+        this.clearRequestExpiryTimer();
+        const expiresAt = this.leaseManager.PendingLease?.ExpiresAtEpochMs;
+        if (expiresAt === undefined) {
+            return;
+        }
+        const waitMs = Math.min(CONTROL_LEASE_REQUEST_TTL_MS, Math.max(1, expiresAt - this.clock()));
+        this.requestExpiryTimer = setTimeout(() => {
+            this.leaseManager.ExpirePendingLease();
+            // The clock can still be before the end of the request, for example after a clock change.
+            this.scheduleRequestExpiry();
+        }, waitMs);
+    }
+
+    private clearRequestExpiryTimer(): void {
+        if (this.requestExpiryTimer !== null) {
+            clearTimeout(this.requestExpiryTimer);
+            this.requestExpiryTimer = null;
+        }
+    }
+
+    /** Closes the dialog of a consent request that nobody answered in time and writes its audit entry. */
+    private handleExpiredRequest(lease: ControlLease): void {
+        this.emitStateSnapshot();
+        void this.recordAudit({
+            SessionId: lease.SessionId,
+            LeaseId: lease.LeaseId,
+            Actor: 'System',
+            ActorKind: 'system',
+            PermissionTier: 'Disabled',
+            ActionVerb: 'denyControlLease',
+            ActionSummary: `Desktop control request from ${lease.RequesterName} ended without an answer`,
+            Outcome: 'denied',
+            ErrorCode: 'request_expired',
+            Reason: 'request-expired',
+        });
+    }
+
     /**
      * Initiates an explicit opt-in consent request. Never activates control without user approval.
      * Emits {@link OnConsentRequested} so the renderer displays the Time-Boxed Opt-In Modal.
+     * A request that nobody answers within {@link CONTROL_LEASE_REQUEST_TTL_MS} ends as denied.
      */
     public async RequestControlLease(request: ControlLeaseRequest): Promise<ControlLease> {
         const lease = this.leaseManager.RequestLease(request);
+        this.scheduleRequestExpiry();
         await this.recordAudit({
             SessionId: request.SessionId,
             LeaseId: lease.LeaseId,
@@ -507,7 +551,7 @@ export class DesktopControlHostManager {
             return denied;
         }
 
-        const active = this.leaseManager.ApproveLease(requestId, options);
+        const active = this.approvePendingRequest(requestId, options);
         if (active.Status === 'active') {
             this.controlGeneration += 1;
             this.lastAgentCursorTarget = null;
@@ -550,6 +594,27 @@ export class DesktopControlHostManager {
         });
         this.emitStateSnapshot();
         return active;
+    }
+
+    /** Approves the pending request. A lease that is still active ends here and gets its own audit entry. */
+    private approvePendingRequest(requestId: string, options: ControlLeaseApprovalOptions): ControlLease {
+        const replaced = this.leaseManager.GetActiveLease();
+        const approved = this.leaseManager.ApproveLease(requestId, options);
+        if (replaced && approved.Status === 'active') {
+            // Not awaited: the kill switch of the new lease must not wait for the audit server.
+            void this.recordAudit({
+                SessionId: replaced.SessionId,
+                LeaseId: replaced.LeaseId,
+                Actor: 'System',
+                ActorKind: 'system',
+                PermissionTier: replaced.EffectiveLevel,
+                ActionVerb: 'revokeControlLease',
+                ActionSummary: 'Desktop control lease ended because a newer request was approved',
+                Outcome: 'revoked',
+                Reason: 'lease-replaced',
+            });
+        }
+        return approved;
     }
 
     /** Pauses the currently active control lease (amber border, OS input blocked). */
@@ -963,6 +1028,7 @@ export class DesktopControlHostManager {
         this.sharedDisplayBounds = null;
         this.activeOverlayDisplayId = null;
         this.leaseManager.RevokeLease('session-ended');
+        this.clearRequestExpiryTimer();
         this.stopActiveSafetyGuards();
         this.destroyOverlayWindows();
     }

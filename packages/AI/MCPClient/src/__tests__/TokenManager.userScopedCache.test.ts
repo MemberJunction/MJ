@@ -19,6 +19,10 @@ const { state } = vi.hoisted(() => ({
 vi.mock('@memberjunction/core', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/core')>();
     class FakeRunView {
+        static FromMetadataProvider() {
+            return new FakeRunView();
+        }
+
         async RunView(_params: unknown, user?: UserInfo) {
             state.lookups.push(user?.ID);
             const visible = state.visibleTo.has(user?.ID ?? '');
