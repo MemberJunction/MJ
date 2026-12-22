@@ -929,6 +929,12 @@ export interface CreateDomainAuthParams {
    * Whether to mark this authenticated domain as the provider's default sending domain.
    */
   Default?: boolean;
+  /**
+   * The `ProviderDomainID` MJ already holds for this domain, when registration is being re-run.
+   * Lets a provider that finds the domain already registered tell a domain MJ created earlier
+   * from one that pre-existed in the provider account.
+   */
+  ExistingProviderDomainID?: string;
 }
 
 /** Result of registering a sending domain with a provider. */

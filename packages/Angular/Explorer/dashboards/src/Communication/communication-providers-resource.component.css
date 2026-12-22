@@ -71,6 +71,10 @@
     background: color-mix(in srgb, var(--mj-brand-primary) 15%, var(--mj-bg-surface));
     color: var(--mj-brand-primary);
 }
+.provider-card-logo.postmark {
+    background: color-mix(in srgb, var(--mj-status-warning) 15%, var(--mj-bg-surface));
+    color: var(--mj-status-warning);
+}
 .provider-card-logo.twilio {
     background: color-mix(in srgb, var(--mj-status-error) 15%, var(--mj-bg-surface));
     color: var(--mj-status-error);

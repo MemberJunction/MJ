@@ -685,7 +685,7 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
     public GetProviderIcon(name: string): string {
         if (!name) return 'fa-solid fa-server';
         const n = name.toLowerCase();
-        if (n.includes('sendgrid')) return 'fa-solid fa-envelope';
+        if (n.includes('sendgrid') || n.includes('postmark')) return 'fa-solid fa-envelope';
         if (n.includes('twilio')) return 'fa-solid fa-comment-sms';
         if (n.includes('gmail') || n.includes('google')) return 'fa-brands fa-google';
         if (n.includes('microsoft') || n.includes('graph') || n.includes('outlook')) return 'fa-brands fa-microsoft';
@@ -701,6 +701,7 @@ export class CommunicationLogsResourceComponent extends BaseResourceComponent im
         if (!name) return 'provider-default';
         const n = name.toLowerCase();
         if (n.includes('sendgrid')) return 'provider-sendgrid';
+        if (n.includes('postmark')) return 'provider-postmark';
         if (n.includes('twilio')) return 'provider-twilio';
         if (n.includes('gmail') || n.includes('google')) return 'provider-gmail';
         if (n.includes('microsoft') || n.includes('graph') || n.includes('outlook')) return 'provider-msgraph';
