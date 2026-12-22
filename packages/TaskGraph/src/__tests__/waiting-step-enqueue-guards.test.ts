@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RunView, UserInfo, type IMetadataProvider, type RunViewParams } from '@memberjunction/core';
+import { DatabaseProviderBase, RunView, UserInfo, type IMetadataProvider, type RunViewParams } from '@memberjunction/core';
 import type { MJTaskEntity } from '@memberjunction/core-entities';
 import { SQLServerDialect } from '@memberjunction/sql-dialect';
 import { TaskClaimStore } from '../TaskClaimStore';
+import { TaskGraphWaitingSteps } from '../TaskGraphWaitingSteps';
 import { WaitingStepRunner } from '../WaitingStepRunner';
 import { ForEachEnqueueCoordinator } from '../enqueue-fanout';
 import { TaskGraphQueueRegistry, type TaskGraphWorkQueuePublishRequest } from '../queue-dispatch';
@@ -16,6 +17,7 @@ const TEST_USER = new UserInfo(null, {
 const PARENT_ID = '22222222-2222-4222-8222-222222222222';
 const STEP_ID = '33333333-3333-4333-8333-333333333333';
 let failNextSettle = false;
+let failNextSave = false;
 const NOW = new Date('2026-12-22T10:00:00.000Z');
 
 interface StoredStepRow {
@@ -50,6 +52,7 @@ function createWaitingStepHarness(initial: Partial<StoredStepRow>) {
         ...initial,
     };
 
+    let saves = 0;
     const wrapSnapshot = (source: StoredStepRow): MJTaskEntity => {
         const snap: StoredStepRow = { ...source };
         return {
@@ -82,6 +85,11 @@ function createWaitingStepHarness(initial: Partial<StoredStepRow>) {
             },
             // Simulates real BaseEntity.Save() full-row UPDATE semantics: overwrites every column from snap.
             Save: async () => {
+                saves++;
+                if (failNextSave) {
+                    failNextSave = false;
+                    return false;
+                }
                 Object.assign(row, snap);
                 return true;
             },
@@ -186,6 +194,7 @@ function createWaitingStepHarness(initial: Partial<StoredStepRow>) {
         row,
         provider,
         publishedBatches,
+        saveCount: () => saves,
         createStaleTaskSnapshot: () => wrapSnapshot({ ...row }),
         setOnMarkWaitingAfterCommit: (fn: (() => void) | null) => { onMarkWaitingAfterCommit = fn; },
     };
@@ -193,6 +202,7 @@ function createWaitingStepHarness(initial: Partial<StoredStepRow>) {
 
 afterEach(() => {
     failNextSettle = false;
+    failNextSave = false;
     vi.restoreAllMocks();
     ForEachEnqueueCoordinator.Instance.ResetState();
     TaskGraphQueueRegistry.Instance.RegisterPublisher(null);
@@ -470,5 +480,144 @@ describe('ForEachEnqueueCoordinator — a settle write that fails', () => {
         expect(await sweep()).toBe(1);
         expect(h.row.Status).toBe('Failed');
         expect(h.row.ErrorMessage).toContain('broker is down');
+    });
+});
+
+describe('ForEachEnqueueCoordinator — completions that arrive together', () => {
+    const ITEMS = Array.from({ length: 50 }, (_, i) => `item-${i}`);
+
+    async function startFanOut(whilePublishing: (correlationKey: string) => void = () => undefined) {
+        const h = createWaitingStepHarness({
+            StepType: 'ForEach',
+            Configuration: JSON.stringify({
+                forEach: { collectionPath: 'payload.items', enqueue: { topic: 'mj.steps', correlationKey: 'fanout-together' } },
+            }),
+        });
+        vi.spyOn(TaskGraphQueueRegistry.Instance, 'PublishWithRetry').mockImplementation(async () => {
+            whilePublishing(readState(h).correlationKey);
+            return [];
+        });
+        await new WaitingStepRunner(new TaskClaimStore('disp-1', 60), () => TEST_USER, () => NOW).Reach(
+            { Task: h.createStaleTaskSnapshot(), Payload: { items: ITEMS }, OwnerUserID: TEST_USER.ID, InputTainted: false },
+            h.provider,
+        );
+        const savesAtStart = h.saveCount();
+        const deliver = (itemIndex: number, status: 'Complete' | 'Failed' = 'Complete', provider: IMetadataProvider = h.provider) =>
+            ForEachEnqueueCoordinator.Instance.RecordItemCompletion({
+                TaskID: STEP_ID, ItemIndex: itemIndex, Status: status, Payload: { itemIndex },
+                ErrorMessage: status === 'Failed' ? 'item failed' : null, Provider: provider, ContextUser: TEST_USER,
+            });
+        return { h, deliver, writes: () => h.saveCount() - savesAtStart };
+    }
+
+    function readState(h: ReturnType<typeof createWaitingStepHarness>): { correlationKey: string; completedCount: number; failedCount: number } {
+        return JSON.parse(h.row.Configuration).runtime.enqueueFanOut;
+    }
+
+    /** A SQL provider over the same row. `InCallerTransaction`: the caller has a transaction open on it. */
+    function sqlProvider(h: ReturnType<typeof createWaitingStepHarness>, inCallerTransaction: boolean) {
+        const provider: DatabaseProviderBase = Object.create(DatabaseProviderBase.prototype);
+        const commit = vi.fn(async () => undefined);
+        Object.defineProperty(provider, 'PlatformKey', { value: 'sqlserver' });
+        Object.defineProperty(provider, 'TransactionScopeCacheKey', { value: inCallerTransaction ? 'tx:1:1' : null });
+        Object.assign(provider, {
+            BuildParameterPlaceholder: (i: number) => `@p${i}`,
+            GetEntityObject: h.provider.GetEntityObject,
+            BeginEntityTransaction: async () => ({ IsNested: inCallerTransaction, Commit: commit, Rollback: async () => undefined }),
+            ExecuteSQL: async () => [{ LockResult: 0 }],
+        });
+        return { provider, commit };
+    }
+
+    it('are stored in one write, and each caller gets its own outcome', async () => {
+        const { h, deliver, writes } = await startFanOut();
+        const outcomes = await Promise.all([...ITEMS.map((_, i) => deliver(i)), deliver(0)]);
+
+        expect(writes()).toBeLessThanOrEqual(2);
+        expect(outcomes[0]).toEqual({ Success: true, DuplicateIgnored: false, FanOutSettled: false });
+        expect(outcomes[49]).toEqual({ Success: true, DuplicateIgnored: false, FanOutSettled: true, FanOutStatus: 'Complete' });
+        expect(outcomes[50]).toMatchObject({ Success: true, DuplicateIgnored: true });
+        expect(h.row.Status).toBe('Complete');
+        expect(JSON.parse(h.row.OutputPayload ?? '{}')).toMatchObject({ completedItems: 50, failedItems: 0, lastPayload: { itemIndex: 49 } });
+    });
+
+    it('stop at a failed item, which is stored with the items before it', async () => {
+        const { h, deliver, writes } = await startFanOut();
+        const outcomes = await Promise.all([deliver(0), deliver(1, 'Failed'), deliver(2)]);
+
+        expect(writes()).toBe(1);
+        expect(outcomes).toEqual([
+            { Success: true, DuplicateIgnored: false, FanOutSettled: false },
+            { Success: true, DuplicateIgnored: false, FanOutSettled: true, FanOutStatus: 'Failed' },
+            { Success: true, DuplicateIgnored: true, FanOutSettled: true, FanOutStatus: 'Failed' },
+        ]);
+        expect(readState(h)).toMatchObject({ completedCount: 1, failedCount: 1 });
+        expect(h.row.Status).toBe('Failed');
+    });
+
+    it('are all rejected when their write fails, and are stored when they are delivered again', async () => {
+        const { h, deliver } = await startFanOut();
+        failNextSave = true;
+        const first = await Promise.allSettled([deliver(0), deliver(1), deliver(2)]);
+        expect(first.map((r) => r.status)).toEqual(['rejected', 'rejected', 'rejected']);
+        expect(readState(h).completedCount).toBe(0);
+
+        await Promise.all([deliver(0), deliver(1), deliver(2)]);
+        expect(readState(h).completedCount).toBe(3);
+    });
+
+    it('do not share a write with a completion inside a transaction of its caller', async () => {
+        const { h, deliver } = await startFanOut();
+        const shared = sqlProvider(h, false);
+        const own = sqlProvider(h, true);
+        await Promise.all([deliver(0, 'Complete', shared.provider), deliver(1, 'Complete', own.provider), deliver(2, 'Complete', shared.provider)]);
+
+        expect(shared.commit).toHaveBeenCalledTimes(1);
+        expect(own.commit).toHaveBeenCalledTimes(1);
+    });
+
+    it('are stored in one write when they were held in memory until publishing ended', async () => {
+        const { h } = await startFanOut((correlationKey) => {
+            for (let i = 0; i < ITEMS.length; i++) {
+                ForEachEnqueueCoordinator.Instance.BufferEarlyCompletion({
+                    CorrelationKey: `${correlationKey}:item:${i}`, ItemIndex: i, Status: 'Complete', Payload: { itemIndex: i }, ReceivedAt: NOW.toISOString(),
+                });
+            }
+        });
+        // One save for the start, one for the end of publishing, one for the fifty items.
+        expect(h.saveCount()).toBe(3);
+        expect(h.row.Status).toBe('Complete');
+        expect(JSON.parse(h.row.OutputPayload ?? '{}')).toMatchObject({ completedItems: 50, lastPayload: { itemIndex: 49 } });
+    });
+
+    it('are matched to their step without a read of its whole row', async () => {
+        const { h } = await startFanOut();
+        const key = `${readState(h).correlationKey}:item:0`;
+        await TaskGraphWaitingSteps.CompleteWaitingStep({ CorrelationKey: key }, h.provider, TEST_USER);
+
+        expect(vi.mocked(RunView.prototype.RunView).mock.lastCall?.[0]).toMatchObject({ ResultType: 'simple', Fields: ['ID'] });
+        expect(readState(h).completedCount).toBe(1);
+    });
+
+    it('are rejected when the lookup of their step fails, so that they are delivered again', async () => {
+        const { h } = await startFanOut();
+        const key = `${readState(h).correlationKey}:item:0`;
+        const complete = () => TaskGraphWaitingSteps.CompleteWaitingStep({ CorrelationKey: key }, h.provider, TEST_USER);
+        vi.mocked(RunView.prototype.RunView).mockResolvedValueOnce({
+            Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: 'request timed out', UserViewRunID: '',
+        });
+        await expect(complete()).rejects.toThrow('request timed out');
+
+        await complete();
+        expect(readState(h).completedCount).toBe(1);
+    });
+
+    it('are refused when their item is not part of the fan-out', async () => {
+        const { h } = await startFanOut();
+        const key = `${readState(h).correlationKey}:item:${ITEMS.length}`;
+        const result = await TaskGraphWaitingSteps.CompleteWaitingStep({ CorrelationKey: key }, h.provider, TEST_USER);
+
+        expect(result).toMatchObject({ Success: false, Completed: [], Buffered: [] });
+        expect(readState(h).completedCount).toBe(0);
     });
 });

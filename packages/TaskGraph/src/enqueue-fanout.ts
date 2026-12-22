@@ -6,6 +6,7 @@
  * @module @memberjunction/task-graph
  */
 import {
+    DatabaseProviderBase,
     IMetadataProvider,
     LimitsConfigResolver,
     LogError,
@@ -20,8 +21,9 @@ import {
     type ForEachEnqueueOperation,
     type ForEachOperation,
 } from '@memberjunction/ai-core-plus';
-import { BaseSingleton, EscapeSQLString } from '@memberjunction/global';
+import { BaseSingleton, EscapeSQLString, NormalizeUUID } from '@memberjunction/global';
 import type { TaskStepConfiguration } from './decision-node';
+import { SharedWriteQueue } from './shared-write-queue';
 import { TaskClaimStore } from './TaskClaimStore';
 import { KickTaskGraphDispatchers } from './task-graph-kick';
 import {
@@ -104,6 +106,16 @@ export interface EarlyCompletionEntry {
     Payload?: Record<string, unknown> | null;
     ErrorMessage?: string | null;
     ReceivedAt: string;
+}
+
+/** One finished item of a fan-out. */
+interface FanOutItemCompletion {
+    /** The key the completion is held under when the step has no fan-out state yet. */
+    CorrelationKey?: string;
+    ItemIndex: number;
+    Status: 'Complete' | 'Failed';
+    Payload?: Record<string, unknown> | null;
+    ErrorMessage?: string | null;
 }
 
 /** Result of processing one `ForEach` + `Enqueue` fan-out item completion. */
@@ -242,6 +254,7 @@ export function EffectivePublishConcurrency(requested?: number): number {
  */
 export class ForEachEnqueueCoordinator extends BaseSingleton<ForEachEnqueueCoordinator> {
     private earlyByKey = new Map<string, EarlyCompletionEntry[]>();
+    private readonly completionWrites = new SharedWriteQueue<FanOutItemCompletion, FanOutItemCompletionOutcome>();
     private peakPublishConcurrency = 0;
 
     public constructor() {
@@ -387,6 +400,9 @@ export class ForEachEnqueueCoordinator extends BaseSingleton<ForEachEnqueueCoord
      * Records completion or failure of one item in a `ForEach` + `Enqueue` fan-out idempotently.
      * Duplicate deliveries and repeated `CompleteWaitingStep` calls with the same item index are
      * deduplicated via the durable bitmap so `completedCount` is never double-counted.
+     *
+     * Items of one step that finish at the same time are stored by one write. The promise resolves
+     * after that write is committed, and rejects when it failed, so the item can be delivered again.
      */
     public async RecordItemCompletion(params: {
         TaskID?: string;
@@ -395,8 +411,6 @@ export class ForEachEnqueueCoordinator extends BaseSingleton<ForEachEnqueueCoord
         Status: 'Complete' | 'Failed';
         Payload?: Record<string, unknown> | null;
         ErrorMessage?: string | null;
-        /** Stores a finished fan-out without settling the step. The caller then calls `SettleRecordedFanOut`. */
-        DeferSettle?: boolean;
         Provider: IMetadataProvider;
         ContextUser: UserInfo;
     }): Promise<FanOutItemCompletionOutcome> {
@@ -414,142 +428,73 @@ export class ForEachEnqueueCoordinator extends BaseSingleton<ForEachEnqueueCoord
                 });
                 return { Success: true, DuplicateIgnored: false, FanOutSettled: false };
             }
-            return { Success: false, DuplicateIgnored: false, FanOutSettled: false, ErrorMessage: 'Fan-out task could not be located.' };
+            return refusedOutcome('Fan-out task could not be located.');
         }
 
         const itemIndex = resolved.ItemIndex ?? params.ItemIndex;
         if (itemIndex === undefined || !Number.isInteger(itemIndex) || itemIndex < 0) {
-            return { Success: false, DuplicateIgnored: false, FanOutSettled: false, ErrorMessage: 'ItemIndex could not be determined.' };
+            return refusedOutcome('ItemIndex could not be determined.');
         }
 
-        interface ItemCompletionTransition {
-            Outcome: FanOutItemCompletionOutcome;
+        const { CorrelationKey, Status, Payload, ErrorMessage, Provider, ContextUser } = params;
+        const completion: FanOutItemCompletion = { CorrelationKey, ItemIndex: itemIndex, Status, Payload, ErrorMessage };
+        const store = (completions: FanOutItemCompletion[]) =>
+            this.storeCompletions({ TaskID: resolved.TaskID, Completions: completions, Provider, ContextUser });
+        if (callerHasOpenTransaction(Provider)) {
+            return (await store([completion]))[0];
         }
+        return this.completionWrites.Store(completionWriteKey(Provider, resolved.TaskID, ContextUser), completion, store);
+    }
 
-        const settle = async (task: MJTaskEntity, config: TaskStepConfiguration, state: FanOutState): Promise<void> => {
-            if (params.DeferSettle) return;
-            await this.settleWaitingFanOutTask(params.Provider, task, config, state, params.Payload ?? null, params.ContextUser);
-        };
-        const update = await UpdateWaitingStepConfigurationGuarded<ItemCompletionTransition>(
-            params.Provider,
-            resolved.TaskID,
-            params.ContextUser,
-            (freshTask, freshConfig) => {
-                const state = freshConfig.runtime?.enqueueFanOut;
-                if (!state) {
-                    this.BufferEarlyCompletion({
-                        CorrelationKey: params.CorrelationKey ?? `${freshTask.ParentID ?? freshTask.ID}:${freshTask.ID}`,
-                        ItemIndex: itemIndex,
-                        Status: params.Status,
-                        Payload: params.Payload,
-                        ErrorMessage: params.ErrorMessage,
-                        ReceivedAt: new Date().toISOString(),
-                    });
-                    return {
-                        Save: false,
-                        Value: { Outcome: { Success: true, DuplicateIgnored: false, FanOutSettled: false } },
-                    };
-                }
-
-                if (IsFanOutFinished(state)) {
-                    return {
-                        Save: false,
-                        Value: {
-                            Outcome: { Success: true, DuplicateIgnored: false, FanOutSettled: true, FanOutStatus: state.status === 'Failed' ? 'Failed' : 'Complete' },
-                        },
-                        BeforeCommit: () => settle(freshTask, freshConfig, state),
-                    };
-                }
-
-                const completedBmp = new CompactCompletionBitmap(state.totalItems, state.completedBitmapHex);
-                const failedBmp = new CompactCompletionBitmap(state.totalItems, state.failedBitmapHex);
-                if (completedBmp.Has(itemIndex) || failedBmp.Has(itemIndex)) {
-                    return {
-                        Save: false,
-                        Value: { Outcome: { Success: true, DuplicateIgnored: true, FanOutSettled: false } },
-                    };
-                }
-
-                const continueOnError = Boolean((freshConfig.forEach as ForEachOperation | undefined)?.continueOnError);
-                if (params.Status === 'Failed') {
-                    failedBmp.Mark(itemIndex);
-                    state.failedCount += 1;
-                    state.failedDetails = [
-                        ...(state.failedDetails ?? []).slice(-19),
-                        { itemIndex, errorMessage: params.ErrorMessage ?? 'Queued item failed.' },
-                    ];
-                    state.failedBitmapHex = failedBmp.ToHex();
-                    if (!continueOnError) {
-                        state.status = 'Failed';
-                        state.completedAt = new Date().toISOString();
-                        state.errorMessage = params.ErrorMessage ?? `Fan-out item ${itemIndex} failed.`;
-                        const nextConfig: TaskStepConfiguration = {
-                            ...freshConfig,
-                            runtime: { ...(freshConfig.runtime ?? {}), enqueueFanOut: state },
-                        };
-                        return {
-                            Save: true,
-                            NextConfig: nextConfig,
-                            Value: {
-                                Outcome: { Success: true, DuplicateIgnored: false, FanOutSettled: true, FanOutStatus: 'Failed' },
-                            },
-                            BeforeCommit: () => settle(freshTask, nextConfig, state),
-                        };
-                    }
-                } else {
-                    completedBmp.Mark(itemIndex);
-                    state.completedCount += 1;
-                    state.completedBitmapHex = completedBmp.ToHex();
-                }
-
-                const settledCount = state.completedCount + state.failedCount;
-                const allDone = settledCount >= state.totalItems;
-                if (allDone) {
-                    state.status = 'Complete';
-                    state.completedAt = new Date().toISOString();
-                    const nextConfig: TaskStepConfiguration = {
-                        ...freshConfig,
-                        runtime: { ...(freshConfig.runtime ?? {}), enqueueFanOut: state },
-                    };
-                    return {
-                        Save: true,
-                        NextConfig: nextConfig,
-                        Value: {
-                            Outcome: { Success: true, DuplicateIgnored: false, FanOutSettled: true, FanOutStatus: 'Complete' },
-                        },
-                        BeforeCommit: () => settle(freshTask, nextConfig, state),
-                    };
-                }
-
-                const nextConfig: TaskStepConfiguration = {
-                    ...freshConfig,
-                    runtime: { ...(freshConfig.runtime ?? {}), enqueueFanOut: state },
-                };
-                return {
-                    Save: true,
-                    NextConfig: nextConfig,
-                    Value: { Outcome: { Success: true, DuplicateIgnored: false, FanOutSettled: false } },
-                };
-            },
-        );
-
-        if (!update.Applied) {
-            if (!update.Task) {
-                return { Success: false, DuplicateIgnored: false, FanOutSettled: false, ErrorMessage: 'Fan-out task disappeared.' };
+    /**
+     * Stores completions of one fan-out in a single guarded write, in the given order, and settles the
+     * step when they finish the fan-out. Returns one outcome per completion. When the write fails it
+     * throws, and none of them is stored.
+     */
+    private async storeCompletions(params: {
+        TaskID: string;
+        Completions: FanOutItemCompletion[];
+        /** Stores a finished fan-out without settling the step. The caller then calls `SettleRecordedFanOut`. */
+        DeferSettle?: boolean;
+        Provider: IMetadataProvider;
+        ContextUser: UserInfo;
+    }): Promise<FanOutItemCompletionOutcome[]> {
+        const { TaskID, Completions, Provider, ContextUser } = params;
+        const update = await UpdateWaitingStepConfigurationGuarded(Provider, TaskID, ContextUser, (task, config) => {
+            const state = config.runtime?.enqueueFanOut;
+            if (!state) {
+                return { Save: false, Value: Completions.map((c) => this.holdCompletion(task, c)) };
             }
+            const progress = new FanOutProgress(state, Boolean(config.forEach?.continueOnError));
+            const outcomes = Completions.map((c) => progress.Apply(c));
+            const settledBy = params.DeferSettle ? null : progress.SettledBy;
             return {
-                Success: true,
-                DuplicateIgnored: true,
-                FanOutSettled: true,
-                FanOutStatus: update.Task.Status === 'Complete' ? 'Complete' : 'Failed',
+                Save: progress.Changed,
+                NextConfig: config,
+                Value: outcomes,
+                BeforeCommit: async () => {
+                    if (settledBy) await this.settleWaitingFanOutTask(Provider, task, config, state, settledBy.Payload ?? null, ContextUser);
+                },
             };
+        });
+        if (!update.Applied) {
+            return Completions.map(() => notWaitingOutcome(update.Task));
         }
-
-        const transition = update.Value!;
-        if (transition.Outcome.FanOutSettled && !params.DeferSettle) {
+        const outcomes = update.Value ?? [];
+        if (!params.DeferSettle && outcomes.some((o) => o.FanOutSettled)) {
             KickTaskGraphDispatchers();
         }
-        return transition.Outcome;
+        return outcomes;
+    }
+
+    /** Holds a completion in memory until the step has its fan-out state. */
+    private holdCompletion(task: MJTaskEntity, completion: FanOutItemCompletion): FanOutItemCompletionOutcome {
+        this.BufferEarlyCompletion({
+            ...completion,
+            CorrelationKey: completion.CorrelationKey ?? `${task.ParentID ?? task.ID}:${task.ID}`,
+            ReceivedAt: new Date().toISOString(),
+        });
+        return { Success: true, DuplicateIgnored: false, FanOutSettled: false };
     }
 
     /**
@@ -746,7 +691,7 @@ export class ForEachEnqueueCoordinator extends BaseSingleton<ForEachEnqueueCoord
 
     /**
      * Applies completions held in memory. Their messages are already acknowledged and are not sent
-     * again, so each one is stored before the step is settled.
+     * again, so they are stored before the step is settled.
      */
     private async reconcileEarlyCompletions(
         taskID: string,
@@ -762,22 +707,15 @@ export class ForEachEnqueueCoordinator extends BaseSingleton<ForEachEnqueueCoord
             const itemKey = `${correlationKey}:item:${i}`;
             earlyEntries.push(...this.ConsumeEarlyCompletions(itemKey));
         }
-        for (const entry of earlyEntries) {
-            const outcome = await this.RecordItemCompletion({
-                TaskID: taskID,
-                CorrelationKey: correlationKey,
-                ItemIndex: entry.ItemIndex,
-                Status: entry.Status,
-                Payload: entry.Payload,
-                ErrorMessage: entry.ErrorMessage,
-                DeferSettle: true,
-                Provider: provider,
-                ContextUser: contextUser,
-            });
-            if (outcome.FanOutSettled) {
-                await this.SettleRecordedFanOut({ TaskID: taskID, LastPayload: entry.Payload, Provider: provider, ContextUser: contextUser });
-                return;
-            }
+        const completions: FanOutItemCompletion[] = earlyEntries.flatMap((entry) =>
+            entry.ItemIndex === undefined ? [] : [{ ...entry, CorrelationKey: correlationKey, ItemIndex: entry.ItemIndex }],
+        );
+        if (completions.length === 0) return;
+
+        const outcomes = await this.storeCompletions({ TaskID: taskID, Completions: completions, DeferSettle: true, Provider: provider, ContextUser: contextUser });
+        const finishedBy = completions[outcomes.findIndex((o) => o.FanOutSettled && !o.DuplicateIgnored)];
+        if (finishedBy) {
+            await this.SettleRecordedFanOut({ TaskID: taskID, LastPayload: finishedBy.Payload, Provider: provider, ContextUser: contextUser });
         }
     }
 
@@ -840,6 +778,7 @@ export class ForEachEnqueueCoordinator extends BaseSingleton<ForEachEnqueueCoord
         return true;
     }
 
+    /** Finds the step an item belongs to, or `null` when no step waits for it. Throws when the lookup fails. */
     private async resolveTargetTask(params: {
         TaskID?: string;
         CorrelationKey?: string;
@@ -854,17 +793,22 @@ export class ForEachEnqueueCoordinator extends BaseSingleton<ForEachEnqueueCoord
         const parsed = this.ParseFanOutItemCorrelationKey(params.CorrelationKey);
         const lookupKey = parsed ? parsed.BaseKey : params.CorrelationKey;
         const serviceUser = ResolveServiceUser(params.ContextUser);
-        const res = await RunView.FromMetadataProvider(params.Provider).RunView<MJTaskEntity>(
+        // Only the ID: the row also holds the whole collection, and this runs once per item.
+        const res = await RunView.FromMetadataProvider(params.Provider).RunView<Pick<MJTaskEntity, 'ID'>>(
             {
                 EntityName: 'MJ: Tasks',
                 ExtraFilter: `CorrelationKey='${EscapeSQLString(lookupKey)}' AND StepType='ForEach' AND Status='Pending'`,
+                Fields: ['ID'],
                 MaxRows: 1,
-                ResultType: 'entity_object',
+                ResultType: 'simple',
                 BypassCache: true,
             },
             serviceUser,
         );
-        const found = res.Success ? res.Results?.[0] : undefined;
+        if (!res.Success) {
+            throw new Error(`Could not look up the fan-out step for '${lookupKey}': ${res.ErrorMessage}`);
+        }
+        const found = res.Results?.[0];
         if (!found) return null;
         return { TaskID: found.ID, ItemIndex: params.ItemIndex ?? parsed?.ItemIndex };
     }
@@ -873,6 +817,109 @@ export class ForEachEnqueueCoordinator extends BaseSingleton<ForEachEnqueueCoord
 /** True when every item of the fan-out is accounted for, or the fan-out has failed. */
 export function IsFanOutFinished(state: FanOutState): boolean {
     return state.status === 'Complete' || state.status === 'Failed';
+}
+
+/** Applies item completions to the stored state of a fan-out, one after the other. */
+class FanOutProgress {
+    private readonly completed: CompactCompletionBitmap;
+    private readonly failed: CompactCompletionBitmap;
+    /** True when an item was counted, so the state has to be saved. */
+    public Changed = false;
+    /** The first completion that finished the fan-out or found it finished. The step is settled with its payload. */
+    public SettledBy: FanOutItemCompletion | null = null;
+
+    public constructor(
+        private readonly state: FanOutState,
+        private readonly continueOnError: boolean,
+    ) {
+        this.completed = new CompactCompletionBitmap(state.totalItems, state.completedBitmapHex);
+        this.failed = new CompactCompletionBitmap(state.totalItems, state.failedBitmapHex);
+    }
+
+    /** Counts one completion, unless its item is already counted or the fan-out is finished. */
+    public Apply(completion: FanOutItemCompletion): FanOutItemCompletionOutcome {
+        if (this.SettledBy) {
+            return this.settledOutcome(true);
+        }
+        if (!IsFanOutFinished(this.state)) {
+            const { ItemIndex } = completion;
+            if (ItemIndex >= this.state.totalItems) {
+                return refusedOutcome(`Item ${ItemIndex} is not part of this fan-out of ${this.state.totalItems} item(s).`);
+            }
+            if (this.completed.Has(ItemIndex) || this.failed.Has(ItemIndex)) {
+                return { Success: true, DuplicateIgnored: true, FanOutSettled: false };
+            }
+            this.count(completion);
+        }
+        if (!IsFanOutFinished(this.state)) {
+            return { Success: true, DuplicateIgnored: false, FanOutSettled: false };
+        }
+        this.SettledBy = completion;
+        return this.settledOutcome(false);
+    }
+
+    private count(completion: FanOutItemCompletion): void {
+        this.Changed = true;
+        if (completion.Status === 'Failed') {
+            this.countFailure(completion);
+        } else {
+            this.completed.Mark(completion.ItemIndex);
+            this.state.completedCount += 1;
+            this.state.completedBitmapHex = this.completed.ToHex();
+        }
+        if (!IsFanOutFinished(this.state) && this.state.completedCount + this.state.failedCount >= this.state.totalItems) {
+            this.finish('Complete');
+        }
+    }
+
+    private countFailure(completion: FanOutItemCompletion): void {
+        this.failed.Mark(completion.ItemIndex);
+        this.state.failedCount += 1;
+        this.state.failedBitmapHex = this.failed.ToHex();
+        this.state.failedDetails = [
+            ...(this.state.failedDetails ?? []).slice(-19),
+            { itemIndex: completion.ItemIndex, errorMessage: completion.ErrorMessage ?? 'Queued item failed.' },
+        ];
+        if (!this.continueOnError) {
+            this.state.errorMessage = completion.ErrorMessage ?? `Fan-out item ${completion.ItemIndex} failed.`;
+            this.finish('Failed');
+        }
+    }
+
+    private finish(status: 'Complete' | 'Failed'): void {
+        this.state.status = status;
+        this.state.completedAt = new Date().toISOString();
+    }
+
+    private settledOutcome(duplicate: boolean): FanOutItemCompletionOutcome {
+        return {
+            Success: true,
+            DuplicateIgnored: duplicate,
+            FanOutSettled: true,
+            FanOutStatus: this.state.status === 'Failed' ? 'Failed' : 'Complete',
+        };
+    }
+}
+
+/** The outcome of a completion that was not accepted. */
+function refusedOutcome(reason: string): FanOutItemCompletionOutcome {
+    return { Success: false, DuplicateIgnored: false, FanOutSettled: false, ErrorMessage: reason };
+}
+
+/** The outcome of a completion for a step that no longer waits. `task` is `null` when the step is gone. */
+function notWaitingOutcome(task: MJTaskEntity | null): FanOutItemCompletionOutcome {
+    if (!task) return refusedOutcome('Fan-out task disappeared.');
+    return { Success: true, DuplicateIgnored: true, FanOutSettled: true, FanOutStatus: task.Status === 'Complete' ? 'Complete' : 'Failed' };
+}
+
+/** Completions share a write when they are for the same step in the same database, stored as the same user. */
+function completionWriteKey(provider: IMetadataProvider, taskID: string, contextUser: UserInfo): string {
+    return [provider.InstanceConnectionString, NormalizeUUID(taskID), NormalizeUUID(ResolveServiceUser(contextUser).ID)].join('|');
+}
+
+/** True when the caller has a transaction open. Its completion then belongs to that transaction, not to a shared write. */
+function callerHasOpenTransaction(provider: IMetadataProvider): boolean {
+    return provider instanceof DatabaseProviderBase && provider.TransactionScopeCacheKey !== null;
 }
 
 /** The state of a fan-out before any item is published. A fan-out with no items is already complete. */

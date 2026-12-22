@@ -1100,7 +1100,7 @@ When `Dispatch === 'Queue'`:
 ### 2. `Enqueue` Steps & Bounded 10,000-Item `ForEach` + `Enqueue` Fan-Out
 
 - **Single `Enqueue` steps** (`TaskNode.Enqueue`) durably register waiting state (`StepType = 'External'`, deterministic `BuildEnqueueCorrelationKey(graphRunId, stepInvocationId, correlationKey)`) **before** publishing onto the WorkQueue topic, reconcile early completions without stranding, and deduplicate repeated `CompleteWaitingStep` calls.
-- **`ForEach` + `Enqueue` fan-out** (`ForEachOperation.enqueue`) uses `ForEachEnqueueCoordinator` with bounded concurrent publish batches (`Limits.TaskGraphQueue.MaxEnqueuePublishConcurrency`, `EnqueuePublishBatchSize`), a compact hex completion bitmap (`~2.5 KB` per 10,000 items), host-wide active isolated runner bounding (`Limits.TaskGraphQueue.MaxConcurrentIsolatedRunners` via `BoundedRunnerSemaphore`), idempotent per-item completion deduplication, and terminal failure propagation after retry exhaustion (`Limits.TaskGraphQueue.MaxEnqueueRedeliveryAttempts`).
+- **`ForEach` + `Enqueue` fan-out** (`ForEachOperation.enqueue`) uses `ForEachEnqueueCoordinator` with bounded concurrent publish batches (`Limits.TaskGraphQueue.MaxEnqueuePublishConcurrency`, `EnqueuePublishBatchSize`), a compact hex completion bitmap (`~2.5 KB` per 10,000 items), host-wide active isolated runner bounding (`Limits.TaskGraphQueue.MaxConcurrentIsolatedRunners` via `BoundedRunnerSemaphore`), idempotent per-item completion deduplication (completions that arrive together are stored in one locked write), and terminal failure propagation after retry exhaustion (`Limits.TaskGraphQueue.MaxEnqueueRedeliveryAttempts`).
 
 ---
 
