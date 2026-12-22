@@ -444,7 +444,7 @@ export class DecisionEvalDriver extends BaseTestDriver {
         for (const spec of oracles) {
             const oracle = context.oracleRegistry.get(spec.type);
             if (!oracle) {
-                results.push({ oracleType: spec.type, passed: false, score: 0, message: `Oracle '${spec.type}' is not registered — its weight cannot be scored` });
+                results.push({ oracleType: spec.type, passed: false, score: 0, message: `Oracle '${spec.type}' is not registered — its weight cannot be scored`, evaluationFailed: true });
                 continue;
             }
             const oracleInput: OracleInput = {
@@ -458,7 +458,7 @@ export class DecisionEvalDriver extends BaseTestDriver {
             try {
                 results.push(await oracle.evaluate(oracleInput, spec.config ?? {}));
             } catch (error) {
-                results.push({ oracleType: spec.type, passed: false, score: 0, message: `Oracle execution failed: ${error instanceof Error ? error.message : String(error)}` });
+                results.push({ oracleType: spec.type, passed: false, score: 0, message: `Oracle execution failed: ${error instanceof Error ? error.message : String(error)}`, evaluationFailed: true });
             }
         }
         return results;

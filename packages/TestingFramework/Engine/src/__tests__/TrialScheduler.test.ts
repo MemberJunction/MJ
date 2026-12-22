@@ -226,11 +226,14 @@ describe('TrialScheduler', () => {
     const outcome = await scheduler.Run(
       {
         KTrials: 2,
-        MaxConcurrency: 1,
+        MaxConcurrency: 2, // Launch both before trial 1 settles so observed cost cannot preempt trial 2
         BudgetCapUSD: 0.05,
         EstimatedCostPerTrialUSD: 0.01,
       },
-      async (ctx) => makeResult(ctx.Index, true, 0.04, 10)
+      async (ctx) => {
+        await new Promise((r) => setTimeout(r, 10));
+        return makeResult(ctx.Index, true, 0.04, 10);
+      }
     );
 
     expect(outcome.CompletedCount).toBe(2);
@@ -290,6 +293,140 @@ describe('TrialScheduler', () => {
     expect(second.SkippedCount).toBe(2);
     expect(second.BudgetExceeded).toBe(true);
     expect(ledger.SpentUSD).toBeCloseTo(0.09, 12);
+  });
+
+  it('enforces ParentBudgetCapUSD as a suite ceiling when a test sets a larger per-test cap (PR-1)', async () => {
+    const scheduler = new TrialScheduler();
+    const suiteLedger = CreateTrialBudgetLedger();
+    suiteLedger.SpentUSD = 1;
+    let spawned = 0;
+
+    const outcome = await scheduler.Run(
+      {
+        KTrials: 5,
+        MaxConcurrency: 2,
+        BudgetCapUSD: 100, // per-test cap larger than remaining suite budget (0)
+        ParentBudgetCapUSD: 1,
+        ParentBudgetLedger: suiteLedger,
+      },
+      async (ctx) => {
+        spawned++;
+        return makeResult(ctx.Index, true, 1, 10);
+      }
+    );
+
+    expect(spawned).toBe(0);
+    expect(outcome.CompletedCount).toBe(0);
+    expect(outcome.SkippedCount).toBe(5);
+    expect(outcome.BudgetExceeded).toBe(true);
+    expect(outcome.Truncated).toBe(true);
+    expect(outcome.TruncationReason).toBe('budget');
+    expect(suiteLedger.SpentUSD).toBeCloseTo(1, 12);
+  });
+
+  it('enforces a tighter per-test cap while charging the shared suite ledger once (PR-1)', async () => {
+    const scheduler = new TrialScheduler();
+    const suiteLedger = CreateTrialBudgetLedger();
+    const outcome = await scheduler.Run(
+      {
+        KTrials: 5,
+        MaxConcurrency: 2,
+        BudgetCapUSD: 0.04,
+        EstimatedCostPerTrialUSD: 0.02,
+        ParentBudgetCapUSD: 10,
+        ParentBudgetLedger: suiteLedger,
+      },
+      async (ctx) => makeResult(ctx.Index, true, 0.02, 10)
+    );
+
+    expect(outcome.CompletedCount).toBe(2);
+    expect(outcome.SkippedCount).toBe(3);
+    expect(outcome.BudgetExceeded).toBe(true);
+    expect(outcome.Truncated).toBe(true);
+    expect(suiteLedger.SpentUSD).toBeCloseTo(0.04, 12);
+  });
+
+  it('overrides underestimated explicit estimates with MaxObservedCostUSD (PR-2)', async () => {
+    const scheduler = new TrialScheduler();
+    const ledger = CreateTrialBudgetLedger();
+    let spawned = 0;
+
+    const outcome = await scheduler.Run(
+      {
+        KTrials: 6,
+        MaxConcurrency: 4,
+        BudgetCapUSD: 1,
+        EstimatedCostPerTrialUSD: 0.001,
+        BudgetLedger: ledger,
+      },
+      async (ctx) => {
+        spawned++;
+        await new Promise((r) => setTimeout(r, 15));
+        return makeResult(ctx.Index, true, 0.5, 15);
+      }
+    );
+
+    expect(ledger.MaxObservedCostUSD).toBeCloseTo(0.5, 12);
+    // Initial concurrent batch of 4 runs before any cost settles; trials 5 and 6 see MaxObservedCostUSD=0.5 and stop.
+    expect(spawned).toBe(4);
+    expect(outcome.SkippedCount).toBe(2);
+    expect(outcome.BudgetExceeded).toBe(true);
+    expect(outcome.Truncated).toBe(true);
+  });
+
+  it('serializes the first unestimated cost probe across concurrent runs sharing one ledger (PR-2)', async () => {
+    const scheduler = new TrialScheduler();
+    const sharedLedger = CreateTrialBudgetLedger();
+    let active = 0;
+    let maxActive = 0;
+    let spawned = 0;
+
+    const run = () =>
+      scheduler.Run(
+        {
+          KTrials: 1,
+          MaxConcurrency: 1,
+          BudgetCapUSD: 1,
+          BudgetLedger: sharedLedger,
+        },
+        async (ctx) => {
+          spawned++;
+          active++;
+          maxActive = Math.max(maxActive, active);
+          await new Promise((r) => setTimeout(r, 20));
+          active--;
+          return makeResult(ctx.Index, true, 0.6, 20);
+        }
+      );
+
+    const [a, b] = await Promise.all([run(), run()]);
+    expect(maxActive).toBe(1);
+    expect(spawned).toBe(1);
+    expect(a.CompletedCount + b.CompletedCount).toBe(1);
+    expect(a.SkippedCount + b.SkippedCount).toBe(1);
+    expect(sharedLedger.SpentUSD).toBeCloseTo(0.6, 12);
+  });
+
+  it('excludes driver-returned Skipped trials from pass@k while preserving their cost (PR-8)', async () => {
+    const scheduler = new TrialScheduler();
+    const outcome = await scheduler.Run(
+      { KTrials: 3, MaxConcurrency: 1, PassAtKValues: [1] },
+      async (ctx) => {
+        if (ctx.Index === 1) return makeResult(1, true, 0.02, 10);
+        if (ctx.Index === 2) return makeResult(2, false, 0.03, 10);
+        return {
+          ...makeResult(3, false, 0.01, 5),
+          status: 'Skipped',
+          score: 0,
+        };
+      }
+    );
+
+    expect(outcome.Summary.TotalTrials).toBe(2);
+    expect(outcome.Summary.PassRate).toBeCloseTo(0.5, 12);
+    expect(outcome.Summary.PassAtK[1]).toBeCloseTo(0.5, 12);
+    expect(outcome.Summary.TotalCostUSD).toBeCloseTo(0.06, 12);
+    expect(outcome.ParentCostProjection.TotalCostUSD).toBeCloseTo(0.06, 12);
   });
 });
 
@@ -552,5 +689,229 @@ describe('TestEngine.RunTest repeated trial integration', () => {
     expect(abortedSuite.truncationReason).toBe('abort');
     expect(abortedSuite.skippedTests).toBe(2);
     expect(abortedSuite.testResults.every((r) => r.status === 'Skipped')).toBe(true);
+  });
+
+  it('bounds a test with a larger trials.budgetCapUSD by the suite budgetCapUSD (PR-1)', async () => {
+    const engine = TestEngine.Instance;
+    const priv = engine as unknown as EnginePrivates;
+    priv._driverCache.clear();
+
+    const suite = {
+      ID: 'suite-cap-ceiling',
+      Name: 'Suite Ceiling Test',
+      Variables: null,
+      Configuration: null,
+      ConfigurationObject: {
+        schemaVersion: 1,
+        execution: { budgetCapUSD: 0.02 },
+      },
+    } as unknown as MJTestSuiteEntity;
+
+    const testFirst = {
+      ID: 'test-first',
+      Name: 'Spends Suite Cap',
+      TypeID: 'tt-repeat',
+      Variables: null,
+      RepeatCount: 1,
+      EstimatedCostUSD: 0.02,
+      ConfigurationObject: null,
+    } as unknown as MJTestEntity;
+
+    const testOver = {
+      ID: 'test-over',
+      Name: 'Higher Per-Test Cap',
+      TypeID: 'tt-repeat',
+      Variables: null,
+      RepeatCount: null,
+      EstimatedCostUSD: 0.02,
+      ConfigurationObject: {
+        trials: { count: 5, maxConcurrency: 2, budgetCapUSD: 100 },
+      },
+    } as unknown as MJTestEntity;
+
+    vi.spyOn(engine, 'GetTestSuiteByID').mockReturnValue(suite);
+    vi.spyOn(engine, 'GetTestsForSuite').mockReturnValue([testFirst, testOver]);
+    vi.spyOn(engine, 'GetTestByID').mockImplementation((id) => (id === 'test-first' ? testFirst : testOver));
+    vi.spyOn(engine, 'GetTestTypeByID').mockReturnValue({
+      ID: 'tt-repeat',
+      Name: 'Stub Trial Type',
+      DriverClass: 'StubRepeatedTrialDriver',
+      VariablesSchema: null,
+    } as unknown as MJTestTypeEntity);
+    vi.spyOn(engine, 'TestSuiteTests', 'get').mockReturnValue([
+      { SuiteID: 'suite-cap-ceiling', TestID: 'test-first', Sequence: 1, Status: 'Active' },
+      { SuiteID: 'suite-cap-ceiling', TestID: 'test-over', Sequence: 2, Status: 'Active' },
+    ] as unknown as MJTestSuiteTestEntity[]);
+    vi.spyOn(priv._variableResolver, 'resolveVariables').mockReturnValue({ values: {}, sources: {} });
+    let runSeq = 0;
+    vi.spyOn(priv, 'createSuiteRun').mockImplementation(async () => ({
+      ID: 'sr-cap',
+      StartedAt: new Date(),
+      CompletedAt: new Date(),
+      Status: 'Running',
+      Save: async () => true,
+    } as unknown as MJTestSuiteRunEntity));
+    vi.spyOn(priv, 'createTestRun').mockImplementation(async (...args: unknown[]) => {
+      runSeq++;
+      const trialMeta = args[7] as NonNullable<MJTestRunEntity['ConfigurationObject']>['trial'];
+      return {
+        ID: `tr-cap-${runSeq}`,
+        StartedAt: new Date(),
+        CompletedAt: new Date(),
+        Status: 'Running',
+        ConfigurationObject: trialMeta ? { schemaVersion: 1, trial: trialMeta } : null,
+        Save: async () => true,
+      } as unknown as MJTestRunEntity;
+    });
+
+    const user = { ID: 'u-1', Name: 'Tester', Email: 't@example.com' } as unknown as UserInfo;
+    const suiteResult = await engine.RunSuite('suite-cap-ceiling', {}, user);
+
+    expect(suiteResult.passedTests).toBe(1);
+    expect(suiteResult.skippedTests).toBe(5);
+    expect(suiteResult.totalCost).toBeCloseTo(0.02, 12);
+    expect(suiteResult.truncated).toBe(true);
+    expect(suiteResult.truncationReason).toBe('budget');
+    expect(suiteResult.status).toBe('Failed');
+  });
+
+  it('survives throwing ConfigurationObject getters on suites and tests (PR-3)', async () => {
+    const engine = TestEngine.Instance;
+    const priv = engine as unknown as EnginePrivates;
+    priv._driverCache.clear();
+
+    const badSuite = {
+      ID: 'suite-bad-json',
+      Name: 'Malformed Suite',
+      Variables: null,
+      Configuration: '{not valid json',
+      get ConfigurationObject(): never {
+        throw new SyntaxError('Expected property name');
+      },
+    } as unknown as MJTestSuiteEntity;
+
+    const badTest = {
+      ID: 'test-bad-json',
+      Name: 'Malformed Test',
+      TypeID: 'tt-repeat',
+      Variables: null,
+      RepeatCount: 1,
+      Configuration: '{also bad',
+      get ConfigurationObject(): never {
+        throw new SyntaxError('Unexpected token');
+      },
+    } as unknown as MJTestEntity;
+
+    vi.spyOn(engine, 'GetTestSuiteByID').mockReturnValue(badSuite);
+    vi.spyOn(engine, 'GetTestsForSuite').mockReturnValue([badTest]);
+    vi.spyOn(engine, 'GetTestByID').mockReturnValue(badTest);
+    vi.spyOn(engine, 'GetTestTypeByID').mockReturnValue({
+      ID: 'tt-repeat',
+      Name: 'Stub Trial Type',
+      DriverClass: 'StubRepeatedTrialDriver',
+      VariablesSchema: null,
+    } as unknown as MJTestTypeEntity);
+    vi.spyOn(engine, 'TestSuiteTests', 'get').mockReturnValue([
+      { SuiteID: 'suite-bad-json', TestID: 'test-bad-json', Sequence: 1, Status: 'Active' },
+    ] as unknown as MJTestSuiteTestEntity[]);
+    vi.spyOn(priv._variableResolver, 'resolveVariables').mockReturnValue({ values: {}, sources: {} });
+    vi.spyOn(priv, 'createSuiteRun').mockImplementation(async () => ({
+      ID: 'sr-bad',
+      StartedAt: new Date(),
+      CompletedAt: new Date(),
+      Status: 'Running',
+      Save: async () => true,
+    } as unknown as MJTestSuiteRunEntity));
+    vi.spyOn(priv, 'createTestRun').mockImplementation(async () => ({
+      ID: 'tr-bad-1',
+      StartedAt: new Date(),
+      CompletedAt: new Date(),
+      Status: 'Running',
+      ConfigurationObject: null,
+      Save: async () => true,
+    } as unknown as MJTestRunEntity));
+
+    const user = { ID: 'u-1', Name: 'Tester', Email: 't@example.com' } as unknown as UserInfo;
+    const suiteResult = await engine.RunSuite('suite-bad-json', {}, user);
+
+    expect(suiteResult.status).toBe('Completed');
+    expect(suiteResult.passedTests).toBe(1);
+  });
+
+  it('uses Math.max(estimate, MaxObservedCostUSD) for single-test suite reservations (PR-2)', async () => {
+    const engine = TestEngine.Instance;
+    const priv = engine as unknown as EnginePrivates;
+    priv._driverCache.clear();
+
+    const suite = {
+      ID: 'suite-single-est',
+      Name: 'Single Test Underestimate Suite',
+      Variables: null,
+      Configuration: null,
+      ConfigurationObject: {
+        schemaVersion: 1,
+        execution: { budgetCapUSD: 0.03 },
+      },
+    } as unknown as MJTestSuiteEntity;
+
+    const test1 = {
+      ID: 'test-s1',
+      Name: 'Single 1',
+      TypeID: 'tt-repeat',
+      Variables: null,
+      RepeatCount: 1,
+      EstimatedCostUSD: 0.001,
+      ConfigurationObject: null,
+    } as unknown as MJTestEntity;
+
+    const test2 = {
+      ID: 'test-s2',
+      Name: 'Single 2',
+      TypeID: 'tt-repeat',
+      Variables: null,
+      RepeatCount: 1,
+      EstimatedCostUSD: 0.001,
+      ConfigurationObject: null,
+    } as unknown as MJTestEntity;
+
+    vi.spyOn(engine, 'GetTestSuiteByID').mockReturnValue(suite);
+    vi.spyOn(engine, 'GetTestsForSuite').mockReturnValue([test1, test2]);
+    vi.spyOn(engine, 'GetTestByID').mockImplementation((id) => (id === 'test-s1' ? test1 : test2));
+    vi.spyOn(engine, 'GetTestTypeByID').mockReturnValue({
+      ID: 'tt-repeat',
+      Name: 'Stub Trial Type',
+      DriverClass: 'StubRepeatedTrialDriver',
+      VariablesSchema: null,
+    } as unknown as MJTestTypeEntity);
+    vi.spyOn(engine, 'TestSuiteTests', 'get').mockReturnValue([
+      { SuiteID: 'suite-single-est', TestID: 'test-s1', Sequence: 1, Status: 'Active' },
+      { SuiteID: 'suite-single-est', TestID: 'test-s2', Sequence: 2, Status: 'Active' },
+    ] as unknown as MJTestSuiteTestEntity[]);
+    vi.spyOn(priv._variableResolver, 'resolveVariables').mockReturnValue({ values: {}, sources: {} });
+    vi.spyOn(priv, 'createSuiteRun').mockImplementation(async () => ({
+      ID: 'sr-se',
+      StartedAt: new Date(),
+      CompletedAt: new Date(),
+      Status: 'Running',
+      Save: async () => true,
+    } as unknown as MJTestSuiteRunEntity));
+    let runSeq = 0;
+    vi.spyOn(priv, 'createTestRun').mockImplementation(async () => ({
+      ID: `tr-se-${++runSeq}`,
+      StartedAt: new Date(),
+      CompletedAt: new Date(),
+      Status: 'Running',
+      ConfigurationObject: null,
+      Save: async () => true,
+    } as unknown as MJTestRunEntity));
+
+    const user = { ID: 'u-1', Name: 'Tester', Email: 't@example.com' } as unknown as UserInfo;
+    // StubRepeatedTrialDriver costs $0.02 per run; after test 1, MaxObservedCostUSD=0.02 > 0.001,
+    // so test 2 reserves 0.02 (0.02 + 0.02 > 0.03) and is skipped.
+    const suiteResult = await engine.RunSuite('suite-single-est', {}, user);
+    expect(suiteResult.passedTests).toBe(1);
+    expect(suiteResult.skippedTests).toBe(1);
+    expect(suiteResult.truncated).toBe(true);
+    expect(suiteResult.truncationReason).toBe('budget');
   });
 });

@@ -41,11 +41,85 @@ export interface TrialBudgetLedger {
     ReservedUSD: number;
     /** Highest single-trial cost observed across runs sharing this ledger. */
     MaxObservedCostUSD: number;
+    /** In-flight promise serializing unestimated cost probe trials across concurrent callers. */
+    ProbePromise?: Promise<void>;
 }
 
 /** Creates an empty {@link TrialBudgetLedger}. */
 export function CreateTrialBudgetLedger(): TrialBudgetLedger {
     return { SpentUSD: 0, ReservedUSD: 0, MaxObservedCostUSD: 0 };
+}
+
+interface BudgetConstraint {
+    cap: number;
+    ledger: TrialBudgetLedger;
+}
+
+function isValidBudgetCap(cap: number | undefined): cap is number {
+    return typeof cap === 'number' && Number.isFinite(cap) && cap >= 0;
+}
+
+function waitForPromiseOrAbort(promise: Promise<void>, signal: AbortSignal | undefined): Promise<boolean> {
+    if (signal?.aborted) {
+        return Promise.resolve(true);
+    }
+    return new Promise<boolean>((resolve) => {
+        let settled = false;
+        const finish = (aborted: boolean) => {
+            if (settled) return;
+            settled = true;
+            if (signal) {
+                signal.removeEventListener('abort', onAbort);
+            }
+            resolve(aborted);
+        };
+        const onAbort = () => finish(true);
+        if (signal) {
+            signal.addEventListener('abort', onAbort, { once: true });
+        }
+        promise.then(() => finish(false), () => finish(false));
+    });
+}
+
+/**
+ * Acquires exclusive cost-probe ownership on every ledger that has not yet observed a non-zero
+ * cost so concurrent unestimated callers run strictly one probe trial at a time.
+ * Returns a release callback to invoke in a `finally` block after updating `MaxObservedCostUSD`,
+ * or `'aborted'` if `signal` fires while waiting.
+ */
+export async function AcquireTrialBudgetProbeSlot(
+    ledgers: readonly TrialBudgetLedger[],
+    signal?: AbortSignal
+): Promise<(() => void) | 'aborted'> {
+    while (true) {
+        const blocking = ledgers.find((l) => l.MaxObservedCostUSD === 0 && l.ProbePromise != null);
+        if (!blocking) {
+            break;
+        }
+        const aborted = await waitForPromiseOrAbort(blocking.ProbePromise!, signal);
+        if (aborted) {
+            return 'aborted';
+        }
+    }
+    const claimed = ledgers.filter((l) => l.MaxObservedCostUSD === 0);
+    if (claimed.length === 0) {
+        return () => undefined;
+    }
+    let resolveProbe!: () => void;
+    const promise = new Promise<void>((resolve) => {
+        resolveProbe = resolve;
+    });
+    for (const l of claimed) {
+        l.ProbePromise = promise;
+    }
+    return () => {
+        for (const l of claimed) {
+            if (l.ProbePromise === promise) {
+                l.ProbePromise = undefined;
+            }
+        }
+        resolveProbe();
+    };
 }
 
 /** Descriptor handed to the caller's per-trial executor callback. */
@@ -84,6 +158,13 @@ export interface TrialSchedulerOptions {
     EstimatedCostPerTrialUSD?: number;
     /** Optional shared ledger so a single `BudgetCapUSD` spans multiple `Run()` calls in a suite. */
     BudgetLedger?: TrialBudgetLedger;
+    /**
+     * Optional ceiling USD budget cap enforced alongside `BudgetCapUSD` (e.g., suite-level cap
+     * when a test also defines its own per-test cap). Checked, reserved, and charged on every trial.
+     */
+    ParentBudgetCapUSD?: number;
+    /** Optional shared ledger paired with `ParentBudgetCapUSD`. */
+    ParentBudgetLedger?: TrialBudgetLedger;
     /**
      * Optional base seed for deterministic per-trial provenance seed derivation.
      * Does not affect `ParentTrialGroupId` uniqueness; recorded for audit/correlation only.
@@ -138,6 +219,7 @@ interface SchedulerState {
     budgetExceeded: boolean;
     aborted: boolean;
     stopReason?: 'budget' | 'abort';
+    trippedBudgetCap?: number;
     errorCount: number;
     executedResults: Map<number, TestRunResult>;
 }
@@ -254,13 +336,25 @@ export class TrialScheduler {
         const maxConcurrency = Math.max(1, Math.min(kTrials || 1, Math.floor(options.MaxConcurrency ?? DEFAULT_TRIAL_MAX_CONCURRENCY)));
         const parentTrialGroupId = options.ParentTrialGroupId?.trim() || createTrialGroupId();
         const passAtKValues = this.resolvePassAtKValues(kTrials, options.PassAtKValues);
-        const budgetCap = typeof options.BudgetCapUSD === 'number' && Number.isFinite(options.BudgetCapUSD) && options.BudgetCapUSD >= 0
-            ? options.BudgetCapUSD
-            : null;
+        const primaryBudgetCap = isValidBudgetCap(options.BudgetCapUSD) ? options.BudgetCapUSD : null;
+        const parentBudgetCap = isValidBudgetCap(options.ParentBudgetCapUSD) ? options.ParentBudgetCapUSD : null;
         const explicitEstimate = typeof options.EstimatedCostPerTrialUSD === 'number' && Number.isFinite(options.EstimatedCostPerTrialUSD) && options.EstimatedCostPerTrialUSD > 0
             ? options.EstimatedCostPerTrialUSD
             : 0;
         const ledger = options.BudgetLedger ?? CreateTrialBudgetLedger();
+        const budgetConstraints: BudgetConstraint[] = [];
+        if (primaryBudgetCap !== null) {
+            budgetConstraints.push({ cap: primaryBudgetCap, ledger });
+        }
+        if (parentBudgetCap !== null && options.ParentBudgetLedger) {
+            const existing = budgetConstraints.find((c) => c.ledger === options.ParentBudgetLedger);
+            if (existing) {
+                existing.cap = Math.min(existing.cap, parentBudgetCap);
+            } else {
+                budgetConstraints.push({ cap: parentBudgetCap, ledger: options.ParentBudgetLedger });
+            }
+        }
+        const activeLedgers = budgetConstraints.map((c) => c.ledger);
         const sequentialDelayMs = options.SequentialDelayMs ?? 0;
 
         const internalController = new AbortController();
@@ -277,49 +371,49 @@ export class TrialScheduler {
             executedResults: new Map<number, TestRunResult>(),
         };
 
-        const getEffectiveEstimate = (): number =>
-            explicitEstimate > 0 ? explicitEstimate : ledger.MaxObservedCostUSD;
+        const getEffectiveEstimate = (): number => {
+            let estimate = explicitEstimate;
+            for (const l of activeLedgers) {
+                if (l.MaxObservedCostUSD > estimate) {
+                    estimate = l.MaxObservedCostUSD;
+                }
+            }
+            return estimate;
+        };
 
         try {
             if (kTrials > 0 && !state.aborted) {
-                const zeroBudgetBlocked = budgetCap !== null && budgetCap <= BUDGET_EPSILON;
-                if (zeroBudgetBlocked) {
+                const zeroConstraint = budgetConstraints.find((c) => c.cap <= BUDGET_EPSILON);
+                if (zeroConstraint) {
                     state.budgetExceeded = true;
                     state.stopReason = 'budget';
+                    state.trippedBudgetCap = zeroConstraint.cap;
                 } else {
-                    const needsProbe = budgetCap !== null && explicitEstimate === 0 && ledger.MaxObservedCostUSD === 0 && kTrials > 1 && maxConcurrency > 1;
-                    if (needsProbe && this.canSpawnNext(budgetCap, getEffectiveEstimate(), ledger, state, internalController)) {
-                        const probeIndex = state.nextIndex++;
-                        await this.executeSingleTrial(
-                            probeIndex, kTrials, parentTrialGroupId, options, ledger,
-                            getEffectiveEstimate(), internalController, state, executeTrial
-                        );
-                    }
-
-                    if (state.nextIndex <= kTrials) {
-                        const remaining = kTrials - state.nextIndex + 1;
-                        const workerCount = Math.min(maxConcurrency, remaining);
-                        const workers = Array.from({ length: workerCount }, () =>
-                            this.runWorker(
-                                kTrials, parentTrialGroupId, budgetCap, getEffectiveEstimate,
-                                ledger, options, maxConcurrency === 1 ? sequentialDelayMs : 0,
-                                internalController, state, executeTrial
-                            )
-                        );
-                        await Promise.all(workers);
-                    }
+                    const workerCount = Math.min(maxConcurrency, kTrials);
+                    const workers = Array.from({ length: workerCount }, () =>
+                        this.runWorker(
+                            kTrials, parentTrialGroupId, budgetConstraints, activeLedgers,
+                            getEffectiveEstimate, options, maxConcurrency === 1 ? sequentialDelayMs : 0,
+                            internalController, state, executeTrial
+                        )
+                    );
+                    await Promise.all(workers);
                 }
             }
         } finally {
             detachAbort();
         }
 
-        if (budgetCap !== null && ledger.SpentUSD > budgetCap + BUDGET_EPSILON) {
+        const overrunConstraint = budgetConstraints.find((c) => c.ledger.SpentUSD > c.cap + BUDGET_EPSILON);
+        if (overrunConstraint) {
             state.budgetExceeded = true;
             state.stopReason = state.stopReason ?? 'budget';
+            state.trippedBudgetCap = state.trippedBudgetCap ?? overrunConstraint.cap;
         }
 
-        return this.buildResult(kTrials, parentTrialGroupId, passAtKValues, budgetCap, options, state);
+        const reportedBudgetCap = state.trippedBudgetCap
+            ?? (budgetConstraints.length > 0 ? Math.min(...budgetConstraints.map((c) => c.cap)) : null);
+        return this.buildResult(kTrials, parentTrialGroupId, passAtKValues, reportedBudgetCap, options, state);
     }
 
     private buildResult(
@@ -358,8 +452,9 @@ export class TrialScheduler {
         ];
         const parentCostProjection = ProjectParallelParentCost(projectionInputs);
 
+        const scoredOrdered = executedOrdered.filter((r) => r.status !== 'Skipped');
         const summary = ComputeTrialSummaryStats(
-            executedOrdered.map((r) => ({
+            scoredOrdered.map((r) => ({
                 Passed: r.status === 'Passed',
                 DurationMs: r.durationMs,
                 CostUSD: r.totalCost,
@@ -410,9 +505,8 @@ export class TrialScheduler {
     }
 
     private canSpawnNext(
-        budgetCap: number | null,
+        budgetConstraints: readonly BudgetConstraint[],
         estimatedCost: number,
-        ledger: TrialBudgetLedger,
         state: SchedulerState,
         controller: AbortController
     ): boolean {
@@ -421,16 +515,18 @@ export class TrialScheduler {
             state.stopReason = state.stopReason ?? 'abort';
             return false;
         }
-        if (budgetCap !== null) {
+        for (const constraint of budgetConstraints) {
+            const { cap, ledger } = constraint;
             const projected = ledger.SpentUSD + ledger.ReservedUSD + estimatedCost;
-            const overBudget = budgetCap <= BUDGET_EPSILON
+            const overBudget = cap <= BUDGET_EPSILON
                 ? true
                 : estimatedCost > 0
-                    ? projected > budgetCap + BUDGET_EPSILON
-                    : ledger.SpentUSD >= budgetCap - BUDGET_EPSILON;
+                    ? projected > cap + BUDGET_EPSILON
+                    : ledger.SpentUSD >= cap - BUDGET_EPSILON;
             if (overBudget) {
                 state.budgetExceeded = true;
                 state.stopReason = state.stopReason ?? 'budget';
+                state.trippedBudgetCap = state.trippedBudgetCap ?? cap;
                 return false;
             }
         }
@@ -440,9 +536,9 @@ export class TrialScheduler {
     private async runWorker(
         kTrials: number,
         parentTrialGroupId: string,
-        budgetCap: number | null,
+        budgetConstraints: readonly BudgetConstraint[],
+        activeLedgers: readonly TrialBudgetLedger[],
         getEffectiveEstimate: () => number,
-        ledger: TrialBudgetLedger,
         options: TrialSchedulerOptions,
         sequentialDelayMs: number,
         controller: AbortController,
@@ -450,27 +546,46 @@ export class TrialScheduler {
         executeTrial: (ctx: ScheduledTrialContext) => Promise<TestRunResult>
     ): Promise<void> {
         while (state.nextIndex <= kTrials) {
-            if (!this.canSpawnNext(budgetCap, getEffectiveEstimate(), ledger, state, controller)) {
-                return;
-            }
+            let releaseProbe: (() => void) | undefined;
+            try {
+                // Serialize unestimated cost probes across workers and shared ledgers until a cost > 0 is observed.
+                if (budgetConstraints.length > 0 && getEffectiveEstimate() === 0 && activeLedgers.some((l) => l.MaxObservedCostUSD === 0)) {
+                    const acquired = await AcquireTrialBudgetProbeSlot(activeLedgers, controller.signal);
+                    if (acquired === 'aborted') {
+                        state.aborted = true;
+                        state.stopReason = state.stopReason ?? 'abort';
+                        return;
+                    }
+                    releaseProbe = acquired;
+                    if (state.nextIndex > kTrials) {
+                        return;
+                    }
+                }
 
-            const trialIndex = state.nextIndex++;
-            if (sequentialDelayMs > 0 && trialIndex > 1) {
-                const cancelled = await this.waitWithAbort(sequentialDelayMs, controller.signal);
-                if (cancelled) {
-                    state.aborted = true;
-                    state.stopReason = state.stopReason ?? 'abort';
+                if (!this.canSpawnNext(budgetConstraints, getEffectiveEstimate(), state, controller)) {
                     return;
                 }
-                if (!this.canSpawnNext(budgetCap, getEffectiveEstimate(), ledger, state, controller)) {
-                    return;
-                }
-            }
 
-            await this.executeSingleTrial(
-                trialIndex, kTrials, parentTrialGroupId, options, ledger,
-                getEffectiveEstimate(), controller, state, executeTrial
-            );
+                const trialIndex = state.nextIndex++;
+                if (sequentialDelayMs > 0 && trialIndex > 1) {
+                    const cancelled = await this.waitWithAbort(sequentialDelayMs, controller.signal);
+                    if (cancelled) {
+                        state.aborted = true;
+                        state.stopReason = state.stopReason ?? 'abort';
+                        return;
+                    }
+                    if (!this.canSpawnNext(budgetConstraints, getEffectiveEstimate(), state, controller)) {
+                        return;
+                    }
+                }
+
+                await this.executeSingleTrial(
+                    trialIndex, kTrials, parentTrialGroupId, options, activeLedgers,
+                    getEffectiveEstimate(), controller, state, executeTrial
+                );
+            } finally {
+                releaseProbe?.();
+            }
         }
     }
 
@@ -479,7 +594,7 @@ export class TrialScheduler {
         kTrials: number,
         parentTrialGroupId: string,
         options: TrialSchedulerOptions,
-        ledger: TrialBudgetLedger,
+        ledgers: readonly TrialBudgetLedger[],
         reservation: number,
         controller: AbortController,
         state: SchedulerState,
@@ -490,7 +605,9 @@ export class TrialScheduler {
 
         state.inFlight++;
         state.peakConcurrency = Math.max(state.peakConcurrency, state.inFlight);
-        ledger.ReservedUSD += reservation;
+        for (const ledger of ledgers) {
+            ledger.ReservedUSD += reservation;
+        }
 
         try {
             const result = await executeTrial({
@@ -502,9 +619,11 @@ export class TrialScheduler {
                 TrialMetadata: metadata,
             });
             const cost = Number.isFinite(result.totalCost) && result.totalCost > 0 ? result.totalCost : 0;
-            ledger.SpentUSD += cost;
-            if (cost > ledger.MaxObservedCostUSD) {
-                ledger.MaxObservedCostUSD = cost;
+            for (const ledger of ledgers) {
+                ledger.SpentUSD += cost;
+                if (cost > ledger.MaxObservedCostUSD) {
+                    ledger.MaxObservedCostUSD = cost;
+                }
             }
             result.trial = result.trial ?? metadata;
             state.executedResults.set(trialIndex, result);
@@ -517,7 +636,9 @@ export class TrialScheduler {
                 createErrorTrialResult(error, trialIndex, metadata, startedAt, new Date(), options)
             );
         } finally {
-            ledger.ReservedUSD = Math.max(0, ledger.ReservedUSD - reservation);
+            for (const ledger of ledgers) {
+                ledger.ReservedUSD = Math.max(0, ledger.ReservedUSD - reservation);
+            }
             state.inFlight--;
         }
     }

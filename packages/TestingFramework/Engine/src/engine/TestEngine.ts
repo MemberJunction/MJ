@@ -32,6 +32,7 @@ import {
 } from '@memberjunction/testing-engine-base';
 import {
     TrialScheduler,
+    AcquireTrialBudgetProbeSlot,
     CreateTrialBudgetLedger,
     DEFAULT_SEQUENTIAL_TRIAL_DELAY_MS,
     DEFAULT_TRIAL_MAX_CONCURRENCY,
@@ -711,27 +712,45 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         // Guard single-test runs against the suite's shared budget ledger when configured
         const ledger = tracker?.budgetLedger;
         const suiteCap = tracker?.budgetCapUSD;
-        const reservation = resolved.estimatedCostPerTrialUSD ?? ledger?.MaxObservedCostUSD ?? 0;
-        if (suiteCap !== undefined && ledger) {
-            const projected = ledger.SpentUSD + ledger.ReservedUSD + reservation;
-            const overBudget = suiteCap <= SUITE_BUDGET_EPSILON
-                ? true
-                : reservation > 0
-                    ? projected > suiteCap + SUITE_BUDGET_EPSILON
-                    : ledger.SpentUSD >= suiteCap - SUITE_BUDGET_EPSILON;
-            if (overBudget) {
-                tracker!.truncated = true;
-                tracker!.truncationReason = tracker!.truncationReason ?? 'budget';
-                return this.createSkippedTestResult(
-                    test,
-                    `Skipped: budget cap ($${suiteCap.toFixed(4)}) exceeded before test started`,
-                    suiteTestSequence
-                );
-            }
-            ledger.ReservedUSD += reservation;
-        }
-
+        const getReservation = () => Math.max(resolved.estimatedCostPerTrialUSD ?? 0, ledger?.MaxObservedCostUSD ?? 0);
+        let releaseProbe: (() => void) | undefined;
+        let reservation = 0;
+        let reserved = false;
         try {
+            if (suiteCap !== undefined && ledger) {
+                if (getReservation() === 0 && ledger.MaxObservedCostUSD === 0) {
+                    const acquired = await AcquireTrialBudgetProbeSlot([ledger], options.abortSignal);
+                    if (acquired === 'aborted') {
+                        tracker!.truncated = true;
+                        tracker!.truncationReason = 'abort';
+                        return this.createSkippedTestResult(
+                            test,
+                            'Skipped: aborted by AbortSignal before test started',
+                            suiteTestSequence
+                        );
+                    }
+                    releaseProbe = acquired;
+                }
+                reservation = getReservation();
+                const projected = ledger.SpentUSD + ledger.ReservedUSD + reservation;
+                const overBudget = suiteCap <= SUITE_BUDGET_EPSILON
+                    ? true
+                    : reservation > 0
+                        ? projected > suiteCap + SUITE_BUDGET_EPSILON
+                        : ledger.SpentUSD >= suiteCap - SUITE_BUDGET_EPSILON;
+                if (overBudget) {
+                    tracker!.truncated = true;
+                    tracker!.truncationReason = tracker!.truncationReason ?? 'budget';
+                    return this.createSkippedTestResult(
+                        test,
+                        `Skipped: budget cap ($${suiteCap.toFixed(4)}) exceeded before test started`,
+                        suiteTestSequence
+                    );
+                }
+                ledger.ReservedUSD += reservation;
+                reserved = true;
+            }
+
             const singleResult = await this.runSingleTestIteration(
                 test, suiteRunId, suiteTestSequence, options, contextUser, startTime, tags, suiteVariablesJson, workerIndex, suiteContext
             );
@@ -744,9 +763,10 @@ export class TestEngine extends BaseSingleton<TestEngine> {
             }
             return singleResult;
         } finally {
-            if (ledger && suiteCap !== undefined) {
+            if (reserved && ledger && suiteCap !== undefined) {
                 ledger.ReservedUSD = Math.max(0, ledger.ReservedUSD - reservation);
             }
+            releaseProbe?.();
         }
     }
 
@@ -1297,15 +1317,23 @@ export class TestEngine extends BaseSingleton<TestEngine> {
      * @private
      */
     private readTestTrialsConfig(test: MJTestEntity): MJTestEntity_ITestConfiguration['trials'] | undefined {
-        if (test.ConfigurationObject?.trials) {
-            return test.ConfigurationObject.trials;
+        try {
+            if (test.ConfigurationObject?.trials) {
+                return test.ConfigurationObject.trials;
+            }
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            this.log(`Warning: test.ConfigurationObject is malformed for test ${test.ID} — ignoring trials config. Error: ${msg}`);
+            return undefined;
         }
         const raw = test.Configuration;
         if (typeof raw === 'string' && raw.trim()) {
             try {
                 const parsed = JSON.parse(raw) as Partial<MJTestEntity_ITestConfiguration>;
                 return parsed?.trials;
-            } catch {
+            } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                this.log(`Warning: test.Configuration JSON is malformed for test ${test.ID} — ignoring trials config. Error: ${msg}`);
                 return undefined;
             }
         }
@@ -1318,15 +1346,23 @@ export class TestEngine extends BaseSingleton<TestEngine> {
      * @private
      */
     private readSuiteExecutionConfig(suite: MJTestSuiteEntity): MJTestSuiteEntity_ITestSuiteConfiguration['execution'] | undefined {
-        if (suite.ConfigurationObject?.execution) {
-            return suite.ConfigurationObject.execution;
+        try {
+            if (suite.ConfigurationObject?.execution) {
+                return suite.ConfigurationObject.execution;
+            }
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            this.log(`Warning: suite.ConfigurationObject is malformed for suite ${suite.ID} — ignoring execution config. Error: ${msg}`);
+            return undefined;
         }
         const raw = suite.Configuration;
         if (typeof raw === 'string' && raw.trim()) {
             try {
                 const parsed = JSON.parse(raw) as Partial<MJTestSuiteEntity_ITestSuiteConfiguration>;
                 return parsed?.execution;
-            } catch {
+            } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                this.log(`Warning: suite.Configuration JSON is malformed for suite ${suite.ID} — ignoring execution config. Error: ${msg}`);
                 return undefined;
             }
         }
@@ -1436,6 +1472,7 @@ export class TestEngine extends BaseSingleton<TestEngine> {
             ? (suiteRunId ? `${rawGroupId}:${suiteRunId}:${test.ID}:${suiteTestSequence ?? 0}` : rawGroupId)
             : undefined;
         const sharedLedger = resolved.useSuiteBudgetLedger ? tracker?.budgetLedger : undefined;
+        const enforceSuiteCeiling = !sharedLedger && tracker?.budgetCapUSD !== undefined && tracker?.budgetLedger !== undefined;
 
         this.log(
             `Running test ${repeatCount} times via TrialScheduler (maxConcurrency=${resolved.maxConcurrency})`,
@@ -1451,6 +1488,8 @@ export class TestEngine extends BaseSingleton<TestEngine> {
                 BudgetCapUSD: resolved.budgetCapUSD,
                 EstimatedCostPerTrialUSD: resolved.estimatedCostPerTrialUSD,
                 BudgetLedger: sharedLedger,
+                ParentBudgetCapUSD: enforceSuiteCeiling ? tracker!.budgetCapUSD : undefined,
+                ParentBudgetLedger: enforceSuiteCeiling ? tracker!.budgetLedger : undefined,
                 Seed: options.seed,
                 AbortSignal: options.abortSignal,
                 ParentTrialGroupId: parentTrialGroupId,
@@ -1487,8 +1526,8 @@ export class TestEngine extends BaseSingleton<TestEngine> {
             }
         );
 
-        // If this repeated test enforced its own per-test budget cap, still record spend on the suite ledger.
-        if (!sharedLedger && tracker?.budgetLedger && scheduled.Summary.TotalCostUSD > 0) {
+        // If the suite ledger was neither the primary nor parent ledger, still record spend on it.
+        if (!sharedLedger && !enforceSuiteCeiling && tracker?.budgetLedger && scheduled.Summary.TotalCostUSD > 0) {
             tracker.budgetLedger.SpentUSD += scheduled.Summary.TotalCostUSD;
         }
 

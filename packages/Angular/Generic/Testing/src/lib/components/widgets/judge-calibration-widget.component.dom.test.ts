@@ -161,4 +161,34 @@ describe('JudgeCalibrationWidgetComponent (DOM)', () => {
     expect(reloaded.componentInstance.DecisionThreshold).toBe(0.7);
     expect(reloaded.componentInstance.DisagreementThreshold).toBe(0.25);
   });
+
+  it('derives DecisionJudge verdicts from score once the user adjusts the threshold slider (PR-6)', () => {
+    TestBed.configureTestingModule({
+      imports: [JudgeCalibrationWidgetComponent],
+    });
+    const fixture = TestBed.createComponent(JudgeCalibrationWidgetComponent);
+    const comp = fixture.componentInstance;
+    comp.Samples = [
+      {
+        Id: 's1',
+        CriterionKey: 'grounded',
+        DecisionScore: 0.6,
+        ReferenceScore: 0.3,
+        DecisionPassed: true,
+        ReferencePassed: false,
+      },
+    ];
+    fixture.detectChanges();
+
+    expect(comp.Metrics?.Confusion.FalsePositive).toBe(1);
+    expect(comp.QueueRows[0].VerdictMismatch).toBe(true);
+
+    // Move slider above DecisionScore (0.6) -> decision verdict flips from true to false
+    comp.OnThresholdInput(0.75);
+    fixture.detectChanges();
+
+    expect(comp.Metrics?.Confusion.FalsePositive).toBe(0);
+    expect(comp.Metrics?.Confusion.TrueNegative).toBe(1);
+    expect(comp.QueueRows[0].VerdictMismatch).toBe(false);
+  });
 });

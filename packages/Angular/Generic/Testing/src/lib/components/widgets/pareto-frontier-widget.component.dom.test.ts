@@ -177,4 +177,25 @@ describe('ParetoFrontierWidgetComponent (DOM)', () => {
     expect(comp.PlotPoints).toHaveLength(1);
     expect(fixture.nativeElement.textContent as string).toContain('1 pass@5: —');
   });
+
+  it('falls back to an available pass@k for display when saved SelectedPassK is missing (PR-5)', () => {
+    getSettingSpy.mockReturnValue(JSON.stringify({ SelectedPassK: 5 }));
+    TestBed.configureTestingModule({
+      imports: [ParetoFrontierWidgetComponent],
+    });
+    const fixture = TestBed.createComponent(ParetoFrontierWidgetComponent);
+    const comp = fixture.componentInstance;
+    comp.Candidates = [
+      { Id: 'only-k1', Label: 'Only K1', CostUSD: 0.02, Accuracy: 0.85, PassAtKByK: { 1: 0.85 } },
+    ];
+    fixture.detectChanges();
+
+    expect(comp.SelectedPassK).toBe(5); // Saved preference is preserved
+    expect(comp.EffectivePassK).toBe(1); // Display falls back to available k
+    expect(comp.PlotPoints).toHaveLength(1);
+    expect(fixture.nativeElement.textContent as string).not.toContain('No Pareto Data');
+    const svg = fixture.nativeElement.querySelector('svg.pfw-svg') as SVGElement;
+    expect(svg.getAttribute('aria-label')).toContain('pass@1');
+    expect(setSettingDebouncedSpy).not.toHaveBeenCalled();
+  });
 });

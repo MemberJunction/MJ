@@ -1169,6 +1169,7 @@ export class AgentEvalDriver extends BaseTestDriver {
                     passed: false,
                     score: 0,
                     message: `Oracle not registered: ${oracleConfig.type}`,
+                    evaluationFailed: true,
                 });
                 continue;
             }
@@ -1208,7 +1209,8 @@ export class AgentEvalDriver extends BaseTestDriver {
                     oracleType: oracleConfig.type,
                     passed: false,
                     score: 0,
-                    message: `Oracle execution failed: ${(error as Error).message}`
+                    message: `Oracle execution failed: ${(error as Error).message}`,
+                    evaluationFailed: true,
                 });
             }
         }
@@ -1241,6 +1243,7 @@ export class AgentEvalDriver extends BaseTestDriver {
                     passed: false,
                     score: 0,
                     message: `Oracle not registered: ${oracleConfig.type}`,
+                    evaluationFailed: true,
                 });
                 continue;
             }
@@ -1277,7 +1280,8 @@ export class AgentEvalDriver extends BaseTestDriver {
                     oracleType: oracleConfig.type,
                     passed: false,
                     score: 0,
-                    message: `${messagePrefix}Oracle execution failed: ${(error as Error).message}`
+                    message: `${messagePrefix}Oracle execution failed: ${(error as Error).message}`,
+                    evaluationFailed: true,
                 });
             }
         }

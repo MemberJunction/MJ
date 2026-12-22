@@ -125,6 +125,7 @@ export class ParetoFrontierWidgetComponent extends BaseAngularComponent implemen
   public YTicks: Array<{ Y: number; Label: string }> = [];
   public XTicks: Array<{ X: number; Label: string }> = [];
   public AvailablePassKValues: number[] = [];
+  public EffectivePassK: number = DEFAULT_PASS_K;
   public MissingPassKCount = 0;
   public HoveredPoint: ParetoPlotPoint | null = null;
   public Prefs: ParetoWidgetPreferences = {};
@@ -201,7 +202,7 @@ export class ParetoFrontierWidgetComponent extends BaseAngularComponent implemen
 
   public get AxisCaption(): string {
     const mode = this.MinimizeLatency ? 'Cost × Accuracy × Latency' : 'Cost per Run (USD)';
-    const metric = this.AvailablePassKValues.length > 0 ? ` · pass@${this.SelectedPassK}` : '';
+    const metric = this.AvailablePassKValues.length > 0 ? ` · pass@${this.EffectivePassK}` : '';
     const trials = this.TrialsCount != null ? ` · trials: ${this.TrialsCount}` : '';
     return `${mode}${metric}${trials}`;
   }
@@ -226,12 +227,18 @@ export class ParetoFrontierWidgetComponent extends BaseAngularComponent implemen
       }
     }
     this.AvailablePassKValues = [...ks].sort((a, b) => a - b);
+    // Fall back to an available k for display without overwriting the saved preference.
+    const effectivePassK =
+      this.AvailablePassKValues.length > 0 && !this.AvailablePassKValues.includes(this.SelectedPassK)
+        ? this.AvailablePassKValues[0]
+        : this.SelectedPassK;
+    this.EffectivePassK = effectivePassK;
 
     let missingPassK = 0;
     const projected: ParetoWidgetCandidate[] = [];
     for (const c of this.Candidates) {
       if (c.PassAtKByK) {
-        const kAcc = c.PassAtKByK[this.SelectedPassK];
+        const kAcc = c.PassAtKByK[effectivePassK];
         if (typeof kAcc !== 'number' || !Number.isFinite(kAcc)) {
           missingPassK++;
           continue;

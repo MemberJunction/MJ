@@ -447,6 +447,7 @@ export class RecordedReplayDriver extends BaseTestDriver {
                     score: 0,
                     advisory: false,
                     message: `Oracle '${oracleCfg.type}' is forbidden during zero-side-effect RecordedReplay (only pure deterministic oracles are allowed: ${Array.from(RECORDED_REPLAY_ALLOWED_ORACLES).join(', ')})`,
+                    evaluationFailed: true,
                 });
                 continue;
             }
@@ -458,6 +459,7 @@ export class RecordedReplayDriver extends BaseTestDriver {
                     score: 0,
                     advisory: oracleCfg.advisory,
                     message: `Oracle '${oracleCfg.type}' is not registered`,
+                    evaluationFailed: true,
                 });
                 continue;
             }
@@ -483,6 +485,7 @@ export class RecordedReplayDriver extends BaseTestDriver {
                     score: 0,
                     advisory: oracleCfg.advisory,
                     message: `Oracle execution failed: ${error instanceof Error ? error.message : String(error)}`,
+                    evaluationFailed: true,
                 });
             }
         }

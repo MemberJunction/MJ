@@ -13,7 +13,7 @@
             <span class="pfw-badge pfw-badge-excluded">{{ FrontierResult.Excluded.length }} Gate Failed</span>
           }
           @if (MissingPassKCount > 0) {
-            <span class="pfw-badge pfw-badge-muted">{{ MissingPassKCount }} pass&#64;{{ SelectedPassK }}: —</span>
+            <span class="pfw-badge pfw-badge-muted">{{ MissingPassKCount }} pass&#64;{{ EffectivePassK }}: —</span>
           }
         </div>
       }
@@ -25,7 +25,7 @@
           @for (k of AvailablePassKValues; track k) {
             <button
               mjButton
-              [variant]="SelectedPassK === k ? 'primary' : 'outline'"
+              [variant]="EffectivePassK === k ? 'primary' : 'outline'"
               size="sm"
               (click)="SetPassK(k)">
               pass&#64;{{ k }}

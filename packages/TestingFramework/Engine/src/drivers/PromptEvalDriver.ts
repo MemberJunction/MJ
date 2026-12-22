@@ -447,7 +447,8 @@ export class PromptEvalDriver extends BaseTestDriver {
                     oracleType: oracleConfig.type,
                     passed: false,
                     score: 0,
-                    message: `Oracle '${oracleConfig.type}' is not registered — its weight cannot be scored`
+                    message: `Oracle '${oracleConfig.type}' is not registered — its weight cannot be scored`,
+                    evaluationFailed: true,
                 });
                 continue;
             }
@@ -466,7 +467,8 @@ export class PromptEvalDriver extends BaseTestDriver {
                     oracleType: oracleConfig.type,
                     passed: false,
                     score: 0,
-                    message: `Oracle execution failed: ${(error as Error).message}`
+                    message: `Oracle execution failed: ${(error as Error).message}`,
+                    evaluationFailed: true,
                 });
             }
         }

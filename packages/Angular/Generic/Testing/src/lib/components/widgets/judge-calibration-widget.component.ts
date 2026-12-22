@@ -119,6 +119,7 @@ export class JudgeCalibrationWidgetComponent extends BaseAngularComponent implem
   public FilteredRows: CalibrationQueueViewRow[] = [];
   public Filter: CalibrationQueueFilter = 'all';
   public Prefs: JudgeCalibrationPreferences = {};
+  private thresholdOverriddenByUser = false;
 
   public ngOnInit(): void {
     this.loadPreferences();
@@ -151,6 +152,7 @@ export class JudgeCalibrationWidgetComponent extends BaseAngularComponent implem
       return;
     }
     this.DecisionThreshold = Math.max(0.05, Math.min(0.95, Math.round(parsed * 100) / 100));
+    this.thresholdOverriddenByUser = true;
     this.updatePreferences({ DecisionThreshold: this.DecisionThreshold });
     this.ThresholdChange.emit(this.DecisionThreshold);
     this.recompute();
@@ -199,7 +201,12 @@ export class JudgeCalibrationWidgetComponent extends BaseAngularComponent implem
   }
 
   private recompute(): void {
-    this.Metrics = ComputeJudgeCalibrationMetrics(this.Samples, {
+    // Once the user sets a threshold, derive DecisionJudge verdicts from DecisionScore.
+    const effectivePairs: readonly JudgeComparisonPair[] = this.thresholdOverriddenByUser
+      ? this.Samples.map(({ DecisionPassed: _ignored, ...rest }) => rest)
+      : this.Samples;
+
+    this.Metrics = ComputeJudgeCalibrationMetrics(effectivePairs, {
       DecisionThreshold: this.DecisionThreshold,
       ReferenceThreshold: this.ReferenceThreshold,
       DisagreementThreshold: this.DisagreementThreshold,
@@ -208,7 +215,9 @@ export class JudgeCalibrationWidgetComponent extends BaseAngularComponent implem
 
     this.QueueRows = this.Samples.map((item) => {
       const delta = Math.abs(item.DecisionScore - item.ReferenceScore);
-      const dPass = item.DecisionPassed ?? item.DecisionScore >= this.DecisionThreshold;
+      const dPass = !this.thresholdOverriddenByUser && item.DecisionPassed !== undefined
+        ? item.DecisionPassed
+        : item.DecisionScore >= this.DecisionThreshold;
       const rPass = item.ReferencePassed ?? item.ReferenceScore >= this.ReferenceThreshold;
       const verdictMismatch = dPass !== rPass;
       return {
@@ -264,6 +273,7 @@ export class JudgeCalibrationWidgetComponent extends BaseAngularComponent implem
       ) {
         loaded.DecisionThreshold = parsed.DecisionThreshold;
         this.DecisionThreshold = parsed.DecisionThreshold;
+        this.thresholdOverriddenByUser = true;
       }
       if (typeof parsed.ShowConfusionMatrix === 'boolean') {
         loaded.ShowConfusionMatrix = parsed.ShowConfusionMatrix;
