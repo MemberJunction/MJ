@@ -1,24 +1,40 @@
-import { Component, AfterViewInit, OnDestroy, ChangeDetectorRef, ChangeDetectionStrategy } from '@angular/core';
+import { Component, AfterViewInit, OnDestroy, ChangeDetectorRef, ChangeDetectionStrategy, inject } from '@angular/core';
 import { BaseDashboard } from '@memberjunction/ng-shared';
-import { RegisterClass } from '@memberjunction/global';
+import { SharedService } from '@memberjunction/ng-shared';
+import type { IRemoteOperationProvider } from '@memberjunction/core';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { Subject, firstValueFrom } from 'rxjs';
 import { debounceTime, takeUntil } from 'rxjs/operators';
 import { ResourceData } from '@memberjunction/core-entities';
 import {
+  AdaptHarborImportResultToPreview,
   TestingDialogService,
   TestingExecutionService,
   ActiveRun,
+  type CanaryControlRequestEvent,
   type CanaryDenominatorPolicy,
+  type CanaryPromoteRunEvent,
   type CanaryReportDTO,
   type CalibrationQueueItem,
   type EvalFlywheelMetrics,
   type EvalFlywheelStageKey,
   type HarborImportPreviewData,
+  type HarborImportResultPayload,
   type ParetoWidgetCandidate,
   type TestResultsMatrixData,
 } from '@memberjunction/ng-testing';
 import type { MatrixColumn, RubricVersionCard } from '@memberjunction/ng-rubrics';
-import type { EvalProposal } from '@memberjunction/testing-engine-base';
+import type {
+  EvalProposal,
+  EvalProposalReviewActionEvent,
+  InspectableRunEntity,
+} from '@memberjunction/testing-engine-base';
+import {
+  FetchCanaryReport,
+  LoadTestingWorkbenchSnapshot,
+  ResolveInspectableRunEntity,
+  type AICanaryOption,
+} from './testing-workbench-data';
 import {
   ClampCopilotWidth,
   ClampSplitterPct,
@@ -31,8 +47,8 @@ import {
   type TestingWorkbenchFilters,
   type TestingWorkbenchPrefs,
 } from './testing-workbench-prefs';
-import { TabConfig } from '@memberjunction/ng-ui-components';
-import { TestingInstrumentationService, TestingDashboardKPIs } from './services/testing-instrumentation.service';
+import { MJConfirmService, TabConfig } from '@memberjunction/ng-ui-components';
+import { TestingInstrumentationService, TestingDashboardKPIs, TestRunWithFeedbackSummary } from './services/testing-instrumentation.service';
 import {
   BuildTestingAgentContext,
   IsValidTestingTab,
@@ -188,31 +204,64 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
   public WorkbenchFilters: TestingWorkbenchFilters = CreateDefaultWorkbenchFilters();
   public PrefsSyncLabel = 'Saved via UserInfoEngine';
 
-  // Worksurface state
+  // Worksurface state (loaded from real RunView / RouteOperation calls — zero placeholder rows)
   public EvidenceView: 'tape' | 'diff' | 'promote' = 'tape';
   public ParetoCandidates: readonly ParetoWidgetCandidate[] = [];
   public MatrixData: TestResultsMatrixData | null = null;
+  public CanaryOptions: AICanaryOption[] = [];
+  public ActiveCanarySplitTestId: string | null = null;
   public ActiveCanaryReport: CanaryReportDTO | null = null;
+  public CanaryLoading = false;
+  public CanaryErrorMessage: string | null = null;
   public CalibrationSamples: readonly CalibrationQueueItem[] = [];
+  public CalibrationAvailable = false;
   public ComparisonKeys: string[] = [];
   public ComparisonColumns: MatrixColumn[] = [];
   public RubricVersionCards: RubricVersionCard[] = [];
   public ArchitectProposals: readonly EvalProposal[] = [];
+  public ArchitectDataAvailable = false;
+  public readonly ArchitectUnavailableMessage = 'No Eval Proposal persistence source is configured on this server yet. Proposals appear here once Eval Architect run storage is enabled.';
   public SelectedProposalId: string | null = null;
   public SelectedProposal: EvalProposal | null = null;
   public HarborPreview: HarborImportPreviewData | null = null;
+  public HarborJsonDraft = '';
+  public HarborErrorMessage: string | null = null;
+  public SuiteOptions: Array<{ ID: string; Name: string }> = [];
+  public InspectableRuns: Array<{ Key: string; RunId: string; Entity: InspectableRunEntity; Label: string }> = [];
+  public SelectedEvidenceRunId: string | null = null;
+  public SelectedEvidenceEntity: InspectableRunEntity | null = null;
+  public WorkbenchLoadError: string | null = null;
+
+  private readonly confirmService = inject(MJConfirmService);
+  private latestTestRuns: TestRunWithFeedbackSummary[] = [];
+  private hasTabQueryParam = false;
+  private activeCopilotDragCleanup: (() => void) | null = null;
+  private workbenchLoadSeq = 0;
+
+  public get SelectedEvidenceKey(): string {
+    if (!this.SelectedEvidenceEntity || !this.SelectedEvidenceRunId) {
+      return '';
+    }
+    return `${this.SelectedEvidenceEntity}::${this.SelectedEvidenceRunId}`;
+  }
 
   public get FlywheelMetrics(): EvalFlywheelMetrics {
     const k = this.latestKPIs;
     return {
       TotalRuns: k?.TotalTestRuns ?? 0,
       FailedRuns: k?.FailedTests ?? 0,
-      PendingProposals: this.ArchitectProposals.filter(p => p.Status === 'Pending').length,
+      PiiVerifiedClean: null,
+      PendingProposals: this.ArchitectDataAvailable
+        ? this.ArchitectProposals.filter(p => p.Status === 'Pending').length
+        : null,
       TestCount: this.computeActiveTestCount(k),
       PassRatePct: k ? k.PassRateThisMonth : null,
       TrialsCount: this.WorkbenchFilters.Matrix.Trials,
       EnabledModelCount: this.ParetoCandidates.length > 0 ? this.ParetoCandidates.length : null,
-      OpenConflicts: this.CalibrationSamples.filter(s => s.Status !== 'Resolved').length,
+      BenchmarkEligible: this.MatrixData && this.MatrixData.columns.length > 0 ? true : null,
+      OpenConflicts: this.CalibrationAvailable
+        ? this.CalibrationSamples.filter(s => s.Status !== 'Resolved').length
+        : null,
       CanaryName: this.ActiveCanaryReport?.Name ?? null,
       CanaryStatus: this.ActiveCanaryReport?.Status ?? null,
       CanarySrmTriggered: this.ActiveCanaryReport?.SRM?.AlertTriggered ?? false,
@@ -295,6 +344,15 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
     ).subscribe(kpis => {
       this.latestKPIs = kpis;
       this.emitAgentContext();
+      this.cdr.markForCheck();
+    });
+
+    this.instrumentationService.testRunsWithFeedback$.pipe(
+      takeUntil(this.destroy$)
+    ).subscribe(runs => {
+      this.latestTestRuns = runs;
+      this.syncInspectableRuns(runs);
+      this.cdr.markForCheck();
     });
 
     this.emitAgentContext();
@@ -311,6 +369,7 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
   }
 
   ngOnDestroy(): void {
+    this.cleanupCopilotDrag();
     super.ngOnDestroy();
     this.destroy$.next();
     this.destroy$.complete();
@@ -392,12 +451,114 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
   public OnCanaryDenominatorChange(policy: CanaryDenominatorPolicy): void {
     this.WorkbenchFilters.Canary.DenominatorMode = policy;
     SaveTestingWorkbenchFilters(this.WorkbenchFilters);
+    if (this.ActiveCanarySplitTestId) {
+      void this.loadCanaryReport(this.ActiveCanarySplitTestId);
+    }
     this.cdr.markForCheck();
   }
 
-  public OnPromoteCanaryRun(): void {
+  public OnSelectCanary(splitTestId: string): void {
+    this.ActiveCanarySplitTestId = splitTestId || null;
+    this.WorkbenchFilters.Canary.SelectedCanaryId = this.ActiveCanarySplitTestId;
+    SaveTestingWorkbenchFilters(this.WorkbenchFilters);
+    this.ActiveCanaryReport = null;
+    this.CanaryErrorMessage = null;
+    if (this.ActiveCanarySplitTestId) {
+      void this.loadCanaryReport(this.ActiveCanarySplitTestId);
+    }
+    this.cdr.markForCheck();
+  }
+
+  public OnPromoteCanaryRun(event?: CanaryPromoteRunEvent): void {
+    if (event?.RunID) {
+      this.SelectedEvidenceRunId = event.RunID;
+      this.SelectedEvidenceEntity = event.RunEntity ?? 'MJ: AI Agent Runs';
+    }
     this.EvidenceView = 'promote';
     this.OnTabChange('runs');
+  }
+
+  public async OnCanaryControlRequested(event: CanaryControlRequestEvent): Promise<void> {
+    const confirmed = await this.confirmService.Confirm(
+      `Confirm canary action "${event.Action}" for experiment ${event.SplitTestID}?`,
+    );
+    if (!confirmed) {
+      return;
+    }
+    const provider = this.ProviderToUse as Partial<IRemoteOperationProvider> | null | undefined;
+    if (!provider || typeof provider.RouteOperation !== 'function') {
+      this.CanaryErrorMessage = 'Current provider does not support remote operation Testing.ControlCanary.';
+      SharedService.Instance.CreateSimpleNotification(this.CanaryErrorMessage, 'error', 4000);
+      this.cdr.markForCheck();
+      return;
+    }
+    this.CanaryErrorMessage = null;
+    try {
+      const result = await provider.RouteOperation<CanaryControlRequestEvent, unknown>(
+        'Testing.ControlCanary',
+        { SplitTestID: event.SplitTestID, Action: event.Action },
+        { provider: this.ProviderToUse },
+      );
+      if (result.Success) {
+        SharedService.Instance.CreateSimpleNotification(`Canary ${event.Action} succeeded.`, 'success', 2500);
+        await this.loadCanaryReport(event.SplitTestID);
+      } else {
+        this.CanaryErrorMessage = result.ErrorMessage ?? `Canary ${event.Action} failed.`;
+        SharedService.Instance.CreateSimpleNotification(this.CanaryErrorMessage, 'error', 4000);
+      }
+    } catch (error) {
+      this.CanaryErrorMessage = error instanceof Error ? error.message : String(error);
+      SharedService.Instance.CreateSimpleNotification(this.CanaryErrorMessage, 'error', 4000);
+    } finally {
+      this.cdr.markForCheck();
+    }
+  }
+
+  public OnProposalReviewAction(_event: EvalProposalReviewActionEvent): void {
+    SharedService.Instance.CreateSimpleNotification(this.ArchitectUnavailableMessage, 'warning', 4000);
+  }
+
+  public OnApproveProposalBatch(_ids: string[]): void {
+    SharedService.Instance.CreateSimpleNotification(this.ArchitectUnavailableMessage, 'warning', 4000);
+  }
+
+  public OnSelectEvidenceRun(key: string): void {
+    if (!key) {
+      this.SelectedEvidenceEntity = null;
+      this.SelectedEvidenceRunId = null;
+      this.cdr.markForCheck();
+      return;
+    }
+    const match = this.InspectableRuns.find((r) => r.Key === key);
+    if (match) {
+      this.SelectedEvidenceEntity = match.Entity;
+      this.SelectedEvidenceRunId = match.RunId;
+      this.cdr.markForCheck();
+    }
+  }
+
+  public OnParseHarborPreview(): void {
+    this.HarborErrorMessage = null;
+    const raw = this.HarborJsonDraft.trim();
+    if (!raw) {
+      this.HarborPreview = null;
+      this.cdr.markForCheck();
+      return;
+    }
+    try {
+      const parsed = JSON.parse(raw) as HarborImportResultPayload;
+      const adapted = AdaptHarborImportResultToPreview(parsed);
+      if (!adapted) {
+        this.HarborErrorMessage = 'JSON payload is not a valid Harbor import result.';
+        this.HarborPreview = null;
+      } else {
+        this.HarborPreview = adapted;
+      }
+    } catch (error) {
+      this.HarborErrorMessage = error instanceof Error ? error.message : 'Invalid JSON payload.';
+      this.HarborPreview = null;
+    }
+    this.cdr.markForCheck();
   }
 
   public OnCalibrationThresholdChange(_threshold: number): void {
@@ -419,32 +580,20 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
     this.cdr.markForCheck();
   }
 
-  public OnStartSplitterDrag(event: PointerEvent, key: 'TapeLeftPct' | 'CalibrationLeftPct'): void {
-    const handle = event.currentTarget as HTMLElement | null;
-    const container = handle?.parentElement;
-    if (!container) {
-      return;
-    }
-    event.preventDefault();
-    const rect = container.getBoundingClientRect();
-    const onMove = (moveEvent: PointerEvent): void => {
-      if (rect.width <= 0) {
-        return;
-      }
-      const pct = ((moveEvent.clientX - rect.left) / rect.width) * 100;
-      this.WorkbenchPrefs.Splitters[key] = ClampSplitterPct(pct, 30, 72);
-      this.cdr.markForCheck();
-    };
-    const onUp = (): void => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      this.persistWorkbenchPrefs();
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+  public OnTapeSplitResizeEnd(sizePct: number): void {
+    this.WorkbenchPrefs.Splitters.TapeLeftPct = ClampSplitterPct(sizePct, 30, 72);
+    this.persistWorkbenchPrefs();
+    this.cdr.markForCheck();
+  }
+
+  public OnCalibrationSplitResizeEnd(sizePct: number): void {
+    this.WorkbenchPrefs.Splitters.CalibrationLeftPct = ClampSplitterPct(sizePct, 30, 72);
+    this.persistWorkbenchPrefs();
+    this.cdr.markForCheck();
   }
 
   public OnStartCopilotResize(event: PointerEvent): void {
+    this.cleanupCopilotDrag();
     event.preventDefault();
     const startX = event.clientX;
     const startWidth = this.WorkbenchPrefs.CopilotWidthPx;
@@ -453,13 +602,50 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
       this.WorkbenchPrefs.CopilotWidthPx = ClampCopilotWidth(startWidth + delta);
       this.cdr.markForCheck();
     };
-    const onUp = (): void => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
+    const finish = (): void => {
+      this.cleanupCopilotDrag();
       this.persistWorkbenchPrefs();
     };
     window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+    this.activeCopilotDragCleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+    };
+  }
+
+  public OnCopilotHandleKeydown(event: KeyboardEvent): void {
+    const step = event.shiftKey ? 48 : 16; // Matches MJSplitPaneComponent keyboard step sizes
+    let nextWidth: number | null = null;
+    switch (event.key) {
+      case 'ArrowLeft':
+        nextWidth = this.WorkbenchPrefs.CopilotWidthPx + step;
+        break;
+      case 'ArrowRight':
+        nextWidth = this.WorkbenchPrefs.CopilotWidthPx - step;
+        break;
+      case 'Home':
+        nextWidth = 300;
+        break;
+      case 'End':
+        nextWidth = 680;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    this.WorkbenchPrefs.CopilotWidthPx = ClampCopilotWidth(nextWidth);
+    this.persistWorkbenchPrefs();
+    this.cdr.markForCheck();
+  }
+
+  private cleanupCopilotDrag(): void {
+    if (this.activeCopilotDragCleanup) {
+      this.activeCopilotDragCleanup();
+      this.activeCopilotDragCleanup = null;
+    }
   }
 
   private persistWorkbenchPrefs(): void {
@@ -515,8 +701,13 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
 
   public OnRunsStateChange(state: Record<string, unknown>): void {
     this.RunsState = state;
+    const selectedId = typeof state['selectedRunId'] === 'string' ? state['selectedRunId'] : null;
+    if (selectedId) {
+      this.syncEvidenceSelectionFromTestRunId(selectedId);
+    }
     this.emitStateChange();
     this.emitAgentContext();
+    this.cdr.markForCheck();
   }
 
   /** @deprecated Use {@link OnRunsStateChange}. */
@@ -547,7 +738,7 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
   }
 
   public LoadUserState(state: Partial<TestingDashboardState>): void {
-    if (state.activeTab) {
+    if (!this.hasTabQueryParam && state.activeTab && IsValidTestingTab(state.activeTab)) {
       this.ActiveTab = state.activeTab;
       const index = this.NavigationItems.indexOf(state.activeTab);
       this.SelectedIndex = index >= 0 ? index : 0;
@@ -576,10 +767,12 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
       this.WorkbenchFilters = LoadTestingWorkbenchFilters();
       const params = this.GetQueryParams();
       const paramTab = params['tab'];
+      this.hasTabQueryParam = IsValidTestingTab(paramTab);
       const initialTab = IsValidTestingTab(paramTab)
         ? paramTab
         : (IsValidTestingTab(this.WorkbenchPrefs.ActiveView) ? this.WorkbenchPrefs.ActiveView : 'dashboard');
       this.ActiveTab = initialTab;
+      this.SelectedIndex = Math.max(0, this.NavigationItems.indexOf(initialTab));
       this.visitedTabs.add(initialTab);
       this.updateNavigationSelection();
     } catch (error) {
@@ -593,7 +786,9 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
   protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
     const paramTab = params['tab'];
     if (IsValidTestingTab(paramTab) && paramTab !== this.ActiveTab) {
+      this.hasTabQueryParam = true;
       this.ActiveTab = paramTab;
+      this.SelectedIndex = Math.max(0, this.NavigationItems.indexOf(paramTab));
       this.visitedTabs.add(paramTab);
       this.WorkbenchPrefs.ActiveView = paramTab;
       this.updateNavigationSelection();
@@ -612,7 +807,112 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
       }, 0);
     }
 
+    void this.LoadWorkbenchData();
     this.NotifyLoadComplete();
+  }
+
+  /** Loads real workbench data across Matrix, Canaries, Calibration, and Rubrics. */
+  public async LoadWorkbenchData(): Promise<void> {
+    const seq = ++this.workbenchLoadSeq;
+    this.WorkbenchLoadError = null;
+    try {
+      const snapshot = await LoadTestingWorkbenchSnapshot(this.ProviderToUse);
+      if (seq !== this.workbenchLoadSeq) {
+        return;
+      }
+      this.ParetoCandidates = snapshot.ParetoCandidates;
+      this.MatrixData = snapshot.MatrixData;
+      this.CanaryOptions = snapshot.CanaryOptions;
+      this.CalibrationSamples = snapshot.CalibrationSamples;
+      this.CalibrationAvailable = snapshot.CalibrationAvailable;
+      this.ComparisonKeys = snapshot.ComparisonKeys;
+      this.ComparisonColumns = snapshot.ComparisonColumns;
+      this.RubricVersionCards = snapshot.RubricVersionCards;
+      this.SuiteOptions = snapshot.SuiteOptions;
+      this.WorkbenchLoadError = snapshot.LoadErrors.length > 0 ? snapshot.LoadErrors.join(' ') : null;
+
+      const preferredId = this.WorkbenchFilters.Canary.SelectedCanaryId;
+      const matched = preferredId
+        ? this.CanaryOptions.find((c) => UUIDsEqual(c.SplitTestID, preferredId))
+        : null;
+      this.ActiveCanarySplitTestId = matched?.SplitTestID ?? this.CanaryOptions[0]?.SplitTestID ?? null;
+      if (this.ActiveCanarySplitTestId) {
+        await this.loadCanaryReport(this.ActiveCanarySplitTestId);
+      } else {
+        this.ActiveCanaryReport = null;
+        this.CanaryErrorMessage = null;
+      }
+    } catch (error) {
+      if (seq === this.workbenchLoadSeq) {
+        this.WorkbenchLoadError = error instanceof Error ? error.message : 'Failed to load Testing workbench data.';
+      }
+    } finally {
+      if (seq === this.workbenchLoadSeq) {
+        this.cdr.markForCheck();
+      }
+    }
+  }
+
+  private async loadCanaryReport(splitTestId: string): Promise<void> {
+    this.CanaryLoading = true;
+    this.CanaryErrorMessage = null;
+    this.cdr.markForCheck();
+    try {
+      const res = await FetchCanaryReport(
+        this.ProviderToUse,
+        splitTestId,
+        this.WorkbenchFilters.Canary.DenominatorMode,
+      );
+      if (UUIDsEqual(this.ActiveCanarySplitTestId, splitTestId)) {
+        this.ActiveCanaryReport = res.Report;
+        this.CanaryErrorMessage = res.ErrorMessage;
+      }
+    } finally {
+      if (UUIDsEqual(this.ActiveCanarySplitTestId, splitTestId)) {
+        this.CanaryLoading = false;
+        this.cdr.markForCheck();
+      }
+    }
+  }
+
+  private syncInspectableRuns(runs: TestRunWithFeedbackSummary[]): void {
+    const items: Array<{ Key: string; RunId: string; Entity: InspectableRunEntity; Label: string }> = [];
+    for (const run of runs) {
+      const entity = ResolveInspectableRunEntity(run.targetType);
+      if (entity && run.targetLogID) {
+        items.push({
+          Key: `${entity}::${run.targetLogID}`,
+          RunId: run.targetLogID,
+          Entity: entity,
+          Label: `${run.testName} (${run.status})`,
+        });
+      }
+    }
+    this.InspectableRuns = items;
+    if (!this.SelectedEvidenceRunId && items.length > 0) {
+      const selectedTestRunId = typeof this.RunsState?.['selectedRunId'] === 'string'
+        ? this.RunsState['selectedRunId']
+        : null;
+      if (selectedTestRunId) {
+        this.syncEvidenceSelectionFromTestRunId(selectedTestRunId);
+      }
+      if (!this.SelectedEvidenceRunId) {
+        this.SelectedEvidenceEntity = items[0].Entity;
+        this.SelectedEvidenceRunId = items[0].RunId;
+      }
+    }
+  }
+
+  private syncEvidenceSelectionFromTestRunId(testRunId: string): void {
+    const run = this.latestTestRuns.find((r) => UUIDsEqual(r.id, testRunId));
+    if (!run) {
+      return;
+    }
+    const entity = ResolveInspectableRunEntity(run.targetType);
+    if (entity && run.targetLogID) {
+      this.SelectedEvidenceEntity = entity;
+      this.SelectedEvidenceRunId = run.targetLogID;
+    }
   }
 
   public GetCurrentTabLabel(): string {

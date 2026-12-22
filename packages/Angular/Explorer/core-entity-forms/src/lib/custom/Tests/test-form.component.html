@@ -176,14 +176,21 @@
           <div class="rubrics-toolbar-meta">
             <span class="rubrics-pin-badge">
               <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
-              Rubric ID: {{ record.RubricID || 'Not pinned (inherits suite default)' }}
+              {{ RubricSourceLabel }}
             </span>
           </div>
           <div class="rubrics-toolbar-actions">
             <button type="button" mjButton size="sm" variant="outline" (click)="ShowRubricDiffModal = !ShowRubricDiffModal">
               <i class="fa-solid fa-code-compare" aria-hidden="true"></i> Version Diff
             </button>
-            <button type="button" mjButton size="sm" variant="primary" (click)="ShowRubricPublishDialog = !ShowRubricPublishDialog">
+            <button
+              type="button"
+              mjButton
+              size="sm"
+              variant="primary"
+              [disabled]="!RubricDraftVersionId || IsPublishingRubric"
+              [title]="RubricDraftVersionId ? 'Publish the open draft rubric version' : 'No draft version available to publish'"
+              (click)="ShowRubricPublishDialog = !ShowRubricPublishDialog">
               <i class="fa-solid fa-rocket" aria-hidden="true"></i> Quick Publish
             </button>
             <button type="button" mjButton size="sm" variant="outline" (click)="OnToggleReplayHooks()">
@@ -191,6 +198,13 @@
             </button>
           </div>
         </div>
+
+        @if (RubricLoadError) {
+          <div class="rubric-card" role="alert">{{ RubricLoadError }}</div>
+        }
+        @if (RubricPublishError) {
+          <div class="rubric-card" role="alert">{{ RubricPublishError }}</div>
+        }
 
         <section class="rubric-card">
           <h3><i class="fa-solid fa-code-branch" aria-hidden="true"></i> Rubric Version Pin Picker</h3>
@@ -273,11 +287,20 @@
           <div class="rubric-split-grid" data-testid="test-form-replay-hooks">
             <section class="rubric-card">
               <h3><i class="fa-solid fa-film" aria-hidden="true"></i> Run Tape Viewer</h3>
-              <mj-run-tape-viewer [Provider]="ProviderToUse"></mj-run-tape-viewer>
+              <mj-run-tape-viewer
+                [Provider]="ProviderToUse"
+                [SourceEntity]="ReplaySourceEntity"
+                [SourceRunId]="ReplaySourceRunId">
+              </mj-run-tape-viewer>
             </section>
             <section class="rubric-card">
               <h3><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> Promote Run to Test</h3>
-              <mj-test-promotion-dialog [Provider]="ProviderToUse" [Open]="true"></mj-test-promotion-dialog>
+              <mj-test-promotion-dialog
+                [Provider]="ProviderToUse"
+                [SourceEntity]="ReplaySourceEntity"
+                [SourceRunId]="ReplaySourceRunId"
+                [Open]="true">
+              </mj-test-promotion-dialog>
             </section>
           </div>
         }
@@ -441,7 +464,7 @@
                 id="test-rubric"
                 class="config-input"
                 [ngModel]="record.RubricID"
-                (ngModelChange)="record.RubricID = $event || null"
+                (ngModelChange)="OnRubricIDChange($event)"
               >
                 <option [ngValue]="null">— None —</option>
                 @for (rubric of RubricOptions; track rubric.id) {

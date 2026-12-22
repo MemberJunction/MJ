@@ -34,6 +34,10 @@
   background: var(--mj-status-error);
 }
 
+.fw-pill--unknown .fw-dot {
+  background: var(--mj-text-muted);
+}
+
 .fw-pill--active {
   border-color: var(--mj-brand-primary);
   background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
@@ -136,6 +140,12 @@
   border-color: var(--mj-status-error-border);
 }
 
+.fw-integrity-badge--unknown {
+  color: var(--mj-text-secondary);
+  background: var(--mj-bg-surface-sunken);
+  border-color: var(--mj-border-default);
+}
+
 .fw-topology-grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -209,6 +219,11 @@
 .fw-node-badge--err {
   color: var(--mj-status-error-text);
   background: var(--mj-status-error-bg);
+}
+
+.fw-node-badge--unknown {
+  color: var(--mj-text-secondary);
+  background: var(--mj-bg-surface-sunken);
 }
 
 .fw-node-title {

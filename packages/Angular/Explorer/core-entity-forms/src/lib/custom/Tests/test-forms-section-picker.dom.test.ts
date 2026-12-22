@@ -37,10 +37,10 @@ describe('Test Suites form picker', () => {
     const form = (over: object = {}) => Object.assign(Object.create(MJTestSuiteFormComponentExtended.prototype) as MJTestSuiteFormComponentExtended,
         { cdr, ActiveTab: 'overview', TestsLoaded: false, SuiteTests: [], RunsLoaded: false, SuiteRuns: [] }, over);
 
-    it('lists the six tabs in strip order with counts only once loaded', () => {
+    it('lists the seven tabs in strip order with counts only once loaded', () => {
         const f = form({ TestsLoaded: true, SuiteTests: [1, 2], RunsLoaded: true, SuiteRuns: [] });
-        expect(keys(f.SectionPickerItems)).toEqual(['overview', 'rubric', 'tests', 'runs', 'analytics', 'compare']);
-        expect(counts(f.SectionPickerItems)).toEqual({ overview: null, rubric: null, tests: 2, runs: 0, analytics: null, compare: null });
+        expect(keys(f.SectionPickerItems)).toEqual(['overview', 'rubric', 'tests', 'runs', 'analytics', 'compare', 'config-json']);
+        expect(counts(f.SectionPickerItems)).toEqual({ overview: null, rubric: null, tests: 2, runs: 0, analytics: null, compare: null, 'config-json': null });
     });
 
     it('routes a known pick through ChangeTab and ignores an unknown key', () => {

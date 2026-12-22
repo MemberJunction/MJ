@@ -41,7 +41,7 @@ export type EvalFlywheelStageKey =
 export type EvalFlywheelMode = 'pillbar' | 'topology';
 
 /** Semantic health tone for a flywheel stage pill or topology node. */
-export type EvalFlywheelHealth = 'ok' | 'warn' | 'err';
+export type EvalFlywheelHealth = 'ok' | 'warn' | 'err' | 'unknown';
 
 /** Typed stage item rendered by `<mj-eval-flywheel-widget>`. */
 export interface EvalFlywheelStage {
@@ -61,13 +61,15 @@ export interface EvalFlywheelStage {
 export interface EvalFlywheelMetrics {
   TotalRuns?: number;
   FailedRuns?: number;
+  PiiVerifiedClean?: boolean | null;
   DiagnosticBundles?: number;
-  PendingProposals?: number;
+  PendingProposals?: number | null;
   TestCount?: number;
   PassRatePct?: number | null;
   TrialsCount?: number | null;
   EnabledModelCount?: number | null;
-  OpenConflicts?: number;
+  BenchmarkEligible?: boolean | null;
+  OpenConflicts?: number | null;
   JudgeKappa?: number | null;
   CanaryName?: string | null;
   CanaryStatus?: CanaryReportDTO['Status'] | null;
@@ -103,6 +105,7 @@ export class EvalFlywheelWidgetComponent extends BaseAngularComponent implements
   private _stages: readonly EvalFlywheelStage[] = [];
   private _metrics: EvalFlywheelMetrics | null = null;
   private _topologyExpanded = false;
+  private topologyExpandedSupplied = false;
   private _activeStage: EvalFlywheelStageKey | null = null;
   private _loopIntegrityScore: number | null = null;
 
@@ -156,6 +159,7 @@ export class EvalFlywheelWidgetComponent extends BaseAngularComponent implements
   }
   public set TopologyExpanded(value: boolean) {
     this._topologyExpanded = value;
+    this.topologyExpandedSupplied = true;
     this.cdr.markForCheck();
   }
 
@@ -200,14 +204,17 @@ export class EvalFlywheelWidgetComponent extends BaseAngularComponent implements
     return this.buildDefaultStages(this._metrics);
   }
 
-  /** Loop Integrity score (0..100) derived from stage health when not explicitly provided. */
-  public get ComputedIntegrity(): number {
+  /** Loop Integrity score (0..100) derived from known stage health, or null when no stage is verified. */
+  public get ComputedIntegrity(): number | null {
     if (this._loopIntegrityScore !== null && Number.isFinite(this._loopIntegrityScore)) {
       return Math.max(MIN_INTEGRITY_SCORE, Math.min(DEFAULT_INTEGRITY_OK, Math.round(this._loopIntegrityScore)));
     }
-    const stages = this.ResolvedStages;
+    const knownStages = this.ResolvedStages.filter((stage) => stage.Health !== 'unknown');
+    if (knownStages.length === 0) {
+      return null;
+    }
     let score = DEFAULT_INTEGRITY_OK;
-    for (const stage of stages) {
+    for (const stage of knownStages) {
       if (stage.Health === 'err') {
         score -= INTEGRITY_ERR_PENALTY;
       } else if (stage.Health === 'warn') {
@@ -227,14 +234,20 @@ export class EvalFlywheelWidgetComponent extends BaseAngularComponent implements
     if (m.CanarySrmTriggered) {
       const pText = m.CanarySrmPValue != null ? ` (p=${m.CanarySrmPValue.toFixed(3)})` : '';
       parts.push(`Live canary ${m.CanaryName ?? ''} flagged pre-sampling SRM${pText}`.trim());
-    } else if (m.CanaryStatus === 'Paused') {
-      parts.push(`Live canary ${m.CanaryName ?? ''} is paused on baseline fallback`.trim());
+    } else if (m.CanaryStatus === 'Paused' || m.CanaryStatus === 'Killed') {
+      parts.push(`Live canary ${m.CanaryName ?? ''} is ${m.CanaryStatus.toLowerCase()} on baseline fallback`.trim());
+    } else if (m.CanaryStatus === 'Running') {
+      parts.push(`Live canary ${m.CanaryName ? `${m.CanaryName} ` : ''}routing is healthy`.trim());
     } else {
-      parts.push('Live canary routing is healthy');
+      parts.push('No live canary configured');
     }
-    const pending = m.PendingProposals ?? 0;
-    const conflicts = m.OpenConflicts ?? 0;
-    parts.push(`${pending} Eval Architect proposal${pending === 1 ? '' : 's'} and ${conflicts} judge conflict${conflicts === 1 ? '' : 's'} in human arbitration.`);
+    const pendingText = m.PendingProposals == null
+      ? 'Eval Architect proposals unavailable'
+      : `${m.PendingProposals} Eval Architect proposal${m.PendingProposals === 1 ? '' : 's'}`;
+    const conflictText = m.OpenConflicts == null
+      ? 'judge calibration unavailable'
+      : `${m.OpenConflicts} judge conflict${m.OpenConflicts === 1 ? '' : 's'}`;
+    parts.push(`${pendingText} and ${conflictText}.`);
     return parts.join('; ');
   }
 
@@ -261,18 +274,64 @@ export class EvalFlywheelWidgetComponent extends BaseAngularComponent implements
   private buildDefaultStages(m: EvalFlywheelMetrics | null): EvalFlywheelStage[] {
     const totalRuns = m?.TotalRuns ?? 0;
     const failedRuns = m?.FailedRuns ?? 0;
-    const pendingProposals = m?.PendingProposals ?? 0;
+    const pendingProposals = m?.PendingProposals;
     const testCount = m?.TestCount ?? 0;
     const passRateText = m?.PassRatePct != null ? `${m.PassRatePct.toFixed(1)}%` : '—';
-    const openConflicts = m?.OpenConflicts ?? 0;
+    const openConflicts = m?.OpenConflicts;
     const kappaText = m?.JudgeKappa != null ? `κ=${m.JudgeKappa.toFixed(2)}` : 'κ=—';
     const canaryPaused = m?.CanaryStatus === 'Paused' || m?.CanaryStatus === 'Killed';
     const srmTriggered = m?.CanarySrmTriggered === true;
     const losingCount = m?.LosingRunCount ?? 0;
 
-    let canaryHealth: EvalFlywheelHealth = 'ok';
-    let canaryStat = 'Idle';
-    let canaryBadge = 'Ready';
+    let observeBadge = 'Unverified';
+    let observeHealth: EvalFlywheelHealth = 'unknown';
+    if (m?.PiiVerifiedClean === true) {
+      observeBadge = 'PII Clean';
+      observeHealth = 'ok';
+    } else if (m?.PiiVerifiedClean === false) {
+      observeBadge = 'PII Flagged';
+      observeHealth = 'warn';
+    }
+
+    let synthStat = 'Unavailable';
+    let synthKpi = '—';
+    let synthBadge = 'Unavailable';
+    let synthHealth: EvalFlywheelHealth = 'unknown';
+    let synthFoot = 'No proposal store configured';
+    if (pendingProposals != null) {
+      synthStat = `${pendingProposals} pending`;
+      synthKpi = String(pendingProposals);
+      synthBadge = pendingProposals > 0 ? `${pendingProposals} Pending` : 'Clear';
+      synthHealth = pendingProposals > 0 ? 'warn' : 'ok';
+      synthFoot = 'Atomic BoundApprovalRequest';
+    }
+
+    let benchmarkBadge = 'Unknown';
+    let benchmarkHealth: EvalFlywheelHealth = 'unknown';
+    if (m?.BenchmarkEligible === true) {
+      benchmarkBadge = 'Eligible';
+      benchmarkHealth = 'ok';
+    } else if (m?.BenchmarkEligible === false) {
+      benchmarkBadge = 'Blocked';
+      benchmarkHealth = 'warn';
+    }
+
+    let calibrateStat = 'Unavailable';
+    let calibrateBadge = 'Unknown';
+    let calibrateHealth: EvalFlywheelHealth = 'unknown';
+    if (openConflicts != null) {
+      calibrateStat = `${openConflicts} open · ${kappaText}`;
+      calibrateBadge = openConflicts > 0 ? `${openConflicts} Open` : 'Aligned';
+      calibrateHealth = openConflicts > 0 ? 'warn' : 'ok';
+    } else if (m?.JudgeKappa != null) {
+      calibrateStat = kappaText;
+      calibrateBadge = 'Measured';
+      calibrateHealth = 'ok';
+    }
+
+    let canaryHealth: EvalFlywheelHealth = 'unknown';
+    let canaryStat = 'None';
+    let canaryBadge = 'None';
     if (canaryPaused) {
       canaryHealth = 'err';
       canaryStat = 'PAUSED 100% A';
@@ -282,11 +341,17 @@ export class EvalFlywheelWidgetComponent extends BaseAngularComponent implements
       canaryStat = m?.CanarySrmPValue != null ? `SRM p=${m.CanarySrmPValue.toFixed(3)}` : 'SRM Alert';
       canaryBadge = 'SRM Alert';
     } else if (m?.CanaryProbBeatsPct != null) {
+      canaryHealth = 'ok';
       canaryStat = `${m.CanaryProbBeatsPct.toFixed(1)}% P(B>A)`;
       canaryBadge = 'Healthy';
     } else if (m?.CanaryStatus === 'Running') {
+      canaryHealth = 'ok';
       canaryStat = 'Running';
-      canaryBadge = 'Healthy';
+      canaryBadge = 'Running';
+    } else if (m?.CanaryStatus) {
+      canaryHealth = 'unknown';
+      canaryStat = m.CanaryStatus;
+      canaryBadge = m.CanaryStatus;
     }
 
     return [
@@ -297,9 +362,9 @@ export class EvalFlywheelWidgetComponent extends BaseAngularComponent implements
         Icon: 'fa-solid fa-satellite-dish',
         StatLabel: `${totalRuns.toLocaleString()} · ${failedRuns} fails`,
         KpiValue: totalRuns.toLocaleString(),
-        BadgeText: 'PII Clean',
+        BadgeText: observeBadge,
         FootText: `${failedRuns} failure${failedRuns === 1 ? '' : 's'}${m?.DiagnosticBundles ? ` · ${m.DiagnosticBundles} .mjdiag` : ''}`,
-        Health: 'ok',
+        Health: observeHealth,
         Tooltip: 'Jump to Runs & Run Tape Diff',
       },
       {
@@ -307,11 +372,11 @@ export class EvalFlywheelWidgetComponent extends BaseAngularComponent implements
         StepLabel: '2 · Synthesize',
         Title: 'Eval Architect',
         Icon: 'fa-solid fa-wand-magic-sparkles',
-        StatLabel: `${pendingProposals} pending`,
-        KpiValue: String(pendingProposals),
-        BadgeText: pendingProposals > 0 ? `${pendingProposals} Pending` : 'Clear',
-        FootText: 'Atomic BoundApprovalRequest',
-        Health: pendingProposals > 0 ? 'warn' : 'ok',
+        StatLabel: synthStat,
+        KpiValue: synthKpi,
+        BadgeText: synthBadge,
+        FootText: synthFoot,
+        Health: synthHealth,
         Tooltip: 'Open Eval Architect proposals drawer',
       },
       {
@@ -321,9 +386,9 @@ export class EvalFlywheelWidgetComponent extends BaseAngularComponent implements
         Icon: 'fa-solid fa-table-cells',
         StatLabel: `${testCount} tests · ${passRateText}`,
         KpiValue: passRateText,
-        BadgeText: 'Eligible',
+        BadgeText: benchmarkBadge,
         FootText: `trials: ${m?.TrialsCount ?? 1}${m?.EnabledModelCount != null ? ` · ${m.EnabledModelCount} models` : ''}`,
-        Health: 'ok',
+        Health: benchmarkHealth,
         Tooltip: 'Jump to Model Matrix & Suites',
       },
       {
@@ -331,11 +396,11 @@ export class EvalFlywheelWidgetComponent extends BaseAngularComponent implements
         StepLabel: '4 · Calibrate',
         Title: 'Judges & Calibration',
         Icon: 'fa-solid fa-scale-balanced',
-        StatLabel: `${openConflicts} open · ${kappaText}`,
+        StatLabel: calibrateStat,
         KpiValue: kappaText,
-        BadgeText: openConflicts > 0 ? `${openConflicts} Open` : 'Aligned',
+        BadgeText: calibrateBadge,
         FootText: 'DecisionJudge ↔ LLMJudge',
-        Health: openConflicts > 0 ? 'warn' : 'ok',
+        Health: calibrateHealth,
         Tooltip: 'Jump to Judges & Calibration',
       },
       {
@@ -346,7 +411,7 @@ export class EvalFlywheelWidgetComponent extends BaseAngularComponent implements
         StatLabel: losingCount > 0 ? `${canaryStat} · ${losingCount} loop` : canaryStat,
         KpiValue: canaryBadge,
         BadgeText: canaryBadge,
-        FootText: `${losingCount} losing run${losingCount === 1 ? '' : 's'} → MJ: Tests`,
+        FootText: m?.CanaryStatus ? `${losingCount} losing run${losingCount === 1 ? '' : 's'} → MJ: Tests` : 'No active canary experiment',
         Health: canaryHealth,
         Tooltip: 'Jump to Live AI Canaries',
       },
@@ -354,7 +419,7 @@ export class EvalFlywheelWidgetComponent extends BaseAngularComponent implements
   }
 
   private restorePreferences(): void {
-    if (this._mode === 'topology') {
+    if (this._mode === 'topology' || this.topologyExpandedSupplied) {
       return;
     }
     try {

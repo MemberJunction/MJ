@@ -2,9 +2,9 @@ import { Component, OnInit, OnDestroy, ChangeDetectionStrategy, HostListener, Vi
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
 import { CompositeKey, Metadata, RunView } from '@memberjunction/core';
-import { MJTestEntity, MJTestRunEntity, MJTestSuiteTestEntity, MJTestSuiteRunEntity, MJUserSettingEntity, UserInfoEngine, MJTestRunFeedbackEntity, MJTestTypeEntity } from '@memberjunction/core-entities';
+import { MJTestEntity, MJTestRunEntity, MJTestSuiteEntity, MJTestSuiteTestEntity, MJTestSuiteRunEntity, MJUserSettingEntity, UserInfoEngine, MJTestRunFeedbackEntity, MJTestTypeEntity, MJRubricVersionEntity, type MJTestEntity_ITestConfiguration } from '@memberjunction/core-entities';
 import { BaseFormComponent } from '@memberjunction/ng-base-forms';
-import { RegisterClass } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
 import { SharedService, NavigationService } from '@memberjunction/ng-shared';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
 import { MJTestFormComponent } from '../../generated/Entities/MJTest/mjtest.form.component';
@@ -15,6 +15,12 @@ import {
   EvaluationPreferences,
   RubricPickerOptions
 } from '@memberjunction/ng-testing';
+import { LoadRubricWorkspace } from './rubric-workspace-loader';
+
+type TestReplaySourceEntity = Exclude<
+  NonNullable<MJTestEntity_ITestConfiguration['replay']>['sourceEntity'],
+  'Import' | undefined
+>;
 import type {
   MatrixColumn,
   RubricFormAnswer,
@@ -326,6 +332,14 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
   public ShowRubricDiffModal = false;
   public ShowRubricPublishDialog = false;
   public ShowReplayHooks = false;
+  public RubricWorkspaceLoaded = false;
+  public RubricLoading = false;
+  public RubricLoadError: string | null = null;
+  public RubricPublishError: string | null = null;
+  public IsPublishingRubric = false;
+  public EffectiveRubricId: string | null = null;
+  public RubricSourceLabel = 'Not pinned';
+  public RubricDraftVersionId: string | null = null;
   public RubricNodes: RubricNodeSnapshot[] = [];
   public RubricScales: RubricScaleSnapshot[] = [];
   public RubricBands: RubricBandSnapshot[] = [];
@@ -339,6 +353,8 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
   public RubricComparisonColumns: MatrixColumn[] = [];
   public RubricPublishBump: 'Major' | 'Minor' | 'Patch' | null = null;
   public RubricPublishSummary = '';
+  public ReplaySourceEntity: TestReplaySourceEntity | null = null;
+  public ReplaySourceRunId: string | null = null;
 
   // Service injections
   private navigationService = inject(NavigationService);
@@ -420,6 +436,9 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
 
     if (this.record && this.record.ID) {
       this.parseJsonFields();
+      this.syncReplaySourceFromConfig();
+      this.RestoreFormPrefs();
+      this.triggerTabDataLoad(this.ActiveTab);
     }
   }
 
@@ -670,22 +689,96 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
 
   ChangeTab(tab: string) {
     this.ActiveTab = tab;
-
-    // Lazy load tabs
-    if (tab === 'runs' && !this.TestRunsLoaded) {
-      this.loadTestRuns();
-    }
-
-    if (tab === 'suites' && !this.SuiteTestsLoaded) {
-      this.loadSuiteTests();
-    }
-
-    if (tab === 'analytics' && !this.HistoryLoaded) {
-      this.LoadHistory();
-    }
-
+    this.triggerTabDataLoad(tab);
     this.persistFormPrefs();
     this.cdr.markForCheck();
+  }
+
+  private triggerTabDataLoad(tab: string): void {
+    if (tab === 'runs' && !this.TestRunsLoaded) {
+      void this.loadTestRuns();
+    }
+    if (tab === 'suites' && !this.SuiteTestsLoaded) {
+      void this.loadSuiteTests();
+    }
+    if (tab === 'analytics' && !this.HistoryLoaded) {
+      void this.LoadHistory();
+    }
+    if (tab === 'rubrics' && !this.RubricWorkspaceLoaded) {
+      void this.LoadRubricData();
+    }
+  }
+
+  public OnRubricIDChange(rubricId: string | null): void {
+    this.record.RubricID = rubricId || null;
+    this.RubricWorkspaceLoaded = false;
+    if (this.ActiveTab === 'rubrics') {
+      void this.LoadRubricData();
+    }
+    this.cdr.markForCheck();
+  }
+
+  public async LoadRubricData(): Promise<void> {
+    if (this.RubricLoading) {
+      return;
+    }
+    this.RubricLoading = true;
+    this.RubricLoadError = null;
+    this.cdr.markForCheck();
+
+    try {
+      let targetRubricId = this.record?.RubricID || null;
+      let sourceLabel = targetRubricId ? `Pinned to test (${targetRubricId})` : 'Not pinned (no suite default)';
+
+      if (!targetRubricId && this.record?.ID) {
+        if (!this.SuiteTestsLoaded) {
+          await this.loadSuiteTests();
+        }
+        const suiteIds = this.SuiteTests.map((st) => st.SuiteID).filter(Boolean);
+        if (suiteIds.length > 0) {
+          const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+          const inClause = suiteIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+          const suitesRes = await rv.RunView<MJTestSuiteEntity>({
+            EntityName: 'MJ: Test Suites',
+            Fields: ['ID', 'Name', 'RubricID'],
+            ExtraFilter: `ID IN (${inClause}) AND RubricID IS NOT NULL`,
+            ResultType: 'simple',
+          }, this.ProviderToUse.CurrentUser);
+          if (suitesRes.Success && (suitesRes.Results?.length ?? 0) > 0) {
+            const inherited = suitesRes.Results![0];
+            targetRubricId = inherited.RubricID;
+            sourceLabel = `Inherited from suite: ${inherited.Name}`;
+          }
+        }
+      }
+
+      this.EffectiveRubricId = targetRubricId;
+      this.RubricSourceLabel = sourceLabel;
+      const workspace = await LoadRubricWorkspace(this.ProviderToUse, targetRubricId ?? '');
+      this.RubricNodes = workspace.Nodes;
+      this.RubricScales = workspace.Scales;
+      this.RubricBands = workspace.Bands;
+      this.RubricBaseBands = workspace.BaseBands;
+      this.RubricPublishedVersion = workspace.PublishedVersion;
+      this.RubricDraftVersion = workspace.DraftVersion;
+      this.RubricDraftVersionId = workspace.DraftVersionId;
+      this.RubricVersionCards = workspace.VersionCards;
+      this.RubricComparisonKeys = workspace.ComparisonKeys;
+      this.RubricComparisonColumns = workspace.ComparisonColumns;
+      this.RubricLoadError = workspace.ErrorMessage;
+      this.RubricWorkspaceLoaded = true;
+      if (this.RubricSourceLabel.startsWith('Pinned to test') && workspace.RubricName) {
+        this.RubricSourceLabel = `Pinned: ${workspace.RubricName}`;
+      } else if (this.RubricSourceLabel.startsWith('Inherited from suite:') && workspace.RubricName) {
+        this.RubricSourceLabel = `${this.RubricSourceLabel} (${workspace.RubricName})`;
+      }
+      this.syncReplaySourceFromConfig();
+    } catch (error) {
+      this.RubricLoadError = error instanceof Error ? error.message : 'Failed to load rubric workspace.';
+    } finally {
+      this.RubricLoading = false;
+      this.cdr.markForCheck();
+    }
   }
 
   public OnRubricViewingChange(mode: 'draft' | 'published'): void {
@@ -699,14 +792,109 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
     this.cdr.markForCheck();
   }
 
-  public OnRubricPublishConfirm(_payload: { bump: string | null; summary: string }): void {
-    this.ShowRubricPublishDialog = false;
+  public async OnRubricPublishConfirm(payload: { bump: string | null; summary: string }): Promise<void> {
+    if (!this.RubricDraftVersionId || this.IsPublishingRubric) {
+      this.RubricPublishError = 'No draft rubric version is available to publish.';
+      this.cdr.markForCheck();
+      return;
+    }
+    this.IsPublishingRubric = true;
+    this.RubricPublishError = null;
     this.cdr.markForCheck();
+    try {
+      const version = await this.ProviderToUse.GetEntityObject<MJRubricVersionEntity>(
+        'MJ: Rubric Versions',
+        this.ProviderToUse.CurrentUser,
+      );
+      const loaded = await version.InnerLoad(CompositeKey.FromID(this.RubricDraftVersionId));
+      if (!loaded) {
+        this.RubricPublishError = 'The draft rubric version could not be found.';
+        return;
+      }
+      version.ChangeSummary = payload.summary;
+      if (payload.bump === 'Major' || payload.bump === 'Minor' || payload.bump === 'Patch') {
+        version.RequestedBump = payload.bump;
+      }
+      version.Status = 'Published';
+      const ok = await version.Save();
+      if (!ok) {
+        this.RubricPublishError = version.LatestResult?.CompleteMessage || 'Failed to publish rubric version.';
+        SharedService.Instance.CreateSimpleNotification(this.RubricPublishError, 'error', 4000);
+        return;
+      }
+      SharedService.Instance.CreateSimpleNotification('Rubric version published.', 'success', 2500);
+      this.ShowRubricPublishDialog = false;
+      this.RubricPublishSummary = '';
+      this.RubricPublishBump = null;
+      this.RubricWorkspaceLoaded = false;
+      await this.LoadRubricData();
+    } catch (error) {
+      this.RubricPublishError = error instanceof Error ? error.message : 'Failed to publish rubric version.';
+      SharedService.Instance.CreateSimpleNotification(this.RubricPublishError, 'error', 4000);
+    } finally {
+      this.IsPublishingRubric = false;
+      this.cdr.markForCheck();
+    }
   }
 
   public OnToggleReplayHooks(): void {
     this.ShowReplayHooks = !this.ShowReplayHooks;
+    if (this.ShowReplayHooks && !this.TestRunsLoaded) {
+      void this.loadTestRuns().then(() => {
+        this.syncReplaySourceFromConfig();
+        this.cdr.markForCheck();
+      });
+    } else {
+      this.syncReplaySourceFromConfig();
+    }
     this.cdr.markForCheck();
+  }
+
+  private syncReplaySourceFromConfig(): void {
+    const replay = this.record?.ConfigurationObject?.replay;
+    if (replay?.sourceRunId && (replay.sourceEntity === 'MJ: AI Agent Runs' || replay.sourceEntity === 'MJ: AI Prompt Runs')) {
+      this.ReplaySourceEntity = replay.sourceEntity;
+      this.ReplaySourceRunId = replay.sourceRunId;
+      return;
+    }
+    const inspectable = this.TestRuns.find(
+      (r) => (r.TargetType === 'MJ: AI Agent Runs' || r.TargetType === 'MJ: AI Prompt Runs') && Boolean(r.TargetLogID),
+    );
+    if (inspectable && inspectable.TargetLogID) {
+      this.ReplaySourceEntity = inspectable.TargetType as TestReplaySourceEntity;
+      this.ReplaySourceRunId = inspectable.TargetLogID;
+    }
+  }
+
+  public RestoreFormPrefs(): void {
+    const validTabs = new Set(['overview', 'config', 'rubrics', 'runs', 'suites', 'analytics', 'config-json']);
+    const validJsonViews = new Set(['input', 'expected', 'config', 'tags']);
+    const validRanges = new Set(['7d', '30d', '90d', 'all']);
+    try {
+      const raw = UserInfoEngine.Instance.GetSetting(TEST_FORM_PREFS_KEY);
+      if (!raw) {
+        return;
+      }
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (typeof parsed['activeTab'] === 'string' && validTabs.has(parsed['activeTab'])) {
+        this.ActiveTab = parsed['activeTab'];
+      }
+      if (typeof parsed['activeJsonView'] === 'string' && validJsonViews.has(parsed['activeJsonView'])) {
+        this.ActiveJsonView = parsed['activeJsonView'] as 'input' | 'expected' | 'config' | 'tags';
+      }
+      if (typeof parsed['historyTimeRange'] === 'string' && validRanges.has(parsed['historyTimeRange'])) {
+        this.HistoryTimeRange = parsed['historyTimeRange'] as '7d' | '30d' | '90d' | 'all';
+      }
+      if (parsed['rubricViewMode'] === 'published' || parsed['rubricViewMode'] === 'draft') {
+        this.RubricViewMode = parsed['rubricViewMode'];
+      }
+      if (typeof parsed['showShortcuts'] === 'boolean') {
+        this.ShowShortcuts = parsed['showShortcuts'];
+      }
+      this.cdr.markForCheck();
+    } catch {
+      // Ignore malformed stored preferences
+    }
   }
 
   private persistFormPrefs(): void {
@@ -942,6 +1130,10 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
         this.SuiteTestsLoaded = false;
         this.SuiteTests = [];
         await this.loadSuiteTests();
+      }
+      if (this.RubricWorkspaceLoaded) {
+        this.RubricWorkspaceLoaded = false;
+        await this.LoadRubricData();
       }
 
       SharedService.Instance.CreateSimpleNotification('Refreshed successfully', 'success', 2000);

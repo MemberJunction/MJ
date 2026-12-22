@@ -3721,6 +3721,47 @@
   border: 1px solid var(--mj-status-info-border);
 }
 
+.suite-inherit-badge--override {
+  color: var(--mj-status-warning-text);
+  background: var(--mj-status-warning-bg);
+  border-color: var(--mj-status-warning-border);
+}
+
+.suite-inherit-badge--none {
+  color: var(--mj-text-secondary);
+  background: var(--mj-bg-surface-sunken);
+  border-color: var(--mj-border-default);
+}
+
+.suite-rubric-select {
+  width: 190px;
+}
+
+.suite-policy-checkbox {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding-top: 18px;
+}
+
+.suite-v5-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--mj-status-error-text);
+}
+
+.config-json-pre {
+  margin: 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--mj-bg-surface-sunken);
+  border: 1px solid var(--mj-border-default);
+  color: var(--mj-text-primary);
+  font-size: 12px;
+  overflow: auto;
+  max-height: 460px;
+}
+
 .suite-cohort-select {
   width: 140px;
 }

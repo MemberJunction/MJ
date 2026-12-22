@@ -51,6 +51,9 @@
       </div>
       <div class="header-actions">
         <app-evaluation-mode-toggle></app-evaluation-mode-toggle>
+        <button mjButton variant="outline" (click)="OpenCanaryDraftDialog()" title="Graduate this suite into a live AI Canary Split Test">
+          <i class="fas fa-heart-pulse"></i> Canary via Split Test
+        </button>
         <button mjButton (click)="exportToExcel()" title="Export to CSV">
           <i class="fas fa-file-excel"></i> Export
         </button>
@@ -126,8 +129,56 @@
         [attr.aria-selected]="activeTab === 'compare'">
         <i class="fas fa-balance-scale"></i> Compare
       </button>
+      <button class="tab"
+        [class.active]="activeTab === 'config-json'"
+        (click)="changeTab('config-json')"
+        role="tab"
+        [attr.aria-selected]="activeTab === 'config-json'">
+        <i class="fas fa-code"></i> Config JSON
+      </button>
     </div>
   </div>
+
+  @if (ShowCanaryDraftDialog) {
+    <div class="suite-v5-card" data-testid="suite-canary-draft-dialog" role="dialog" aria-label="Create Canary via Split Test">
+      <div class="suite-v5-card-header">
+        <h3><i class="fa-solid fa-heart-pulse" aria-hidden="true"></i> Canary via Split Test</h3>
+        <button type="button" mjButton size="sm" variant="flat" (click)="ShowCanaryDraftDialog = false">
+          <i class="fa-solid fa-times" aria-hidden="true"></i>
+        </button>
+      </div>
+      @if (CanaryDraftError) {
+        <p class="suite-v5-error" role="alert">{{ CanaryDraftError }}</p>
+      }
+      <div class="suite-policy-grid">
+        <label class="suite-policy-field">
+          <span>Canary Name</span>
+          <input type="text" class="config-input" [(ngModel)]="CanaryDraftName" />
+        </label>
+        <label class="suite-policy-field">
+          <span>Target Type</span>
+          <select class="config-input" [(ngModel)]="CanaryDraftTargetType">
+            <option value="Agent">Agent</option>
+            <option value="Prompt">Prompt</option>
+          </select>
+        </label>
+        <label class="suite-policy-field">
+          <span>Target ID (Agent or Prompt)</span>
+          <input type="text" class="config-input" [(ngModel)]="CanaryDraftTargetId" placeholder="UUID" />
+        </label>
+        <label class="suite-policy-field">
+          <span>Eligibility Suite Run ID</span>
+          <input type="text" class="config-input" [(ngModel)]="CanaryDraftSuiteRunId" placeholder="UUID" />
+        </label>
+      </div>
+      <div class="suite-v5-actions">
+        <button type="button" mjButton size="sm" variant="primary" [disabled]="IsCreatingCanary" (click)="OnCreateCanaryDraft()">
+          <i class="fa-solid fa-rocket" aria-hidden="true"></i> {{ IsCreatingCanary ? 'Creating…' : 'Create Canary Draft' }}
+        </button>
+        <button type="button" mjButton size="sm" variant="outline" (click)="ShowCanaryDraftDialog = false">Cancel</button>
+      </div>
+    </div>
+  }
 
   <!-- Tab Content -->
   <div class="tab-content" [class.has-savebar]="isDirty">
@@ -151,11 +202,27 @@
 
         <section class="suite-v5-card">
           <h3><i class="fa-solid fa-code-branch" aria-hidden="true"></i> Suite Default Rubric Version Board</h3>
+          @if (SuiteRubricLoadError) {
+            <p class="suite-v5-error" role="alert">{{ SuiteRubricLoadError }}</p>
+          }
           <mj-rubric-version-board
             [Cards]="SuiteRubricVersionCards"
             (Open)="OnSuiteRubricOpenVersion($event)">
           </mj-rubric-version-board>
         </section>
+
+        @if (SuiteRubricNodes.length > 0) {
+          <section class="suite-v5-card">
+            <h3><i class="fa-solid fa-sliders" aria-hidden="true"></i> Suite Default Rubric Preview</h3>
+            <mj-rubric-builder
+              [Nodes]="SuiteRubricNodes"
+              [Scales]="SuiteRubricScales"
+              [Bands]="SuiteRubricBands"
+              [Version]="SuitePublishedRubricVersion ?? SuiteDraftRubricVersion"
+              [ReadOnly]="true">
+            </mj-rubric-builder>
+          </section>
+        }
 
         @if (ShowSuiteRubricDiff) {
           <section class="suite-v5-card" data-testid="suite-form-rubric-diff">
@@ -168,23 +235,86 @@
         }
 
         <section class="suite-v5-card">
-          <h3><i class="fa-solid fa-sliders" aria-hidden="true"></i> Execution Policy, Retry &amp; Budget Controls</h3>
+          <h3><i class="fa-solid fa-sliders" aria-hidden="true"></i> Execution Policy &amp; Budget Controls</h3>
           <div class="suite-policy-grid">
             <label class="suite-policy-field">
               <span>Default Trials</span>
-              <input type="number" min="1" class="config-input" [(ngModel)]="ExecutionDefaultTrials" />
+              <input type="number" min="1" class="config-input" [(ngModel)]="ExecutionDefaultTrials" placeholder="1" />
             </label>
             <label class="suite-policy-field">
               <span>Max Concurrency</span>
-              <input type="number" min="1" class="config-input" [(ngModel)]="ExecutionMaxConcurrency" />
+              <input type="number" min="1" class="config-input" [(ngModel)]="ExecutionMaxConcurrency" placeholder="1" />
             </label>
             <label class="suite-policy-field">
               <span>Budget Cap (USD)</span>
               <input type="number" min="0" step="0.01" class="config-input" [(ngModel)]="ExecutionBudgetCapUSD" placeholder="Unlimited" />
             </label>
+            <label class="suite-policy-field suite-policy-checkbox">
+              <input type="checkbox" [(ngModel)]="ExecutionFailFast" />
+              <span>Fail Fast</span>
+            </label>
+          </div>
+          <p class="suite-v5-muted">Per-member retry overrides live on each <code>MJ: Test Suite Tests</code> row configuration.</p>
+        </section>
+
+        <section class="suite-v5-card">
+          <h3><i class="fa-solid fa-shield-halved" aria-hidden="true"></i> Quality Gates</h3>
+          <div class="suite-policy-grid">
             <label class="suite-policy-field">
-              <span>Max Retries</span>
-              <input type="number" min="0" class="config-input" [(ngModel)]="ExecutionMaxRetries" />
+              <span>Min Pass Rate (0–1)</span>
+              <input type="number" min="0" max="1" step="0.01" class="config-input" [(ngModel)]="GateMinPassRate" placeholder="None" />
+            </label>
+            <label class="suite-policy-field">
+              <span>Max Mean Latency (ms)</span>
+              <input type="number" min="0" class="config-input" [(ngModel)]="GateMaxMeanLatencyMS" placeholder="None" />
+            </label>
+            <label class="suite-policy-field">
+              <span>Max Cost / Run (USD)</span>
+              <input type="number" min="0" step="0.01" class="config-input" [(ngModel)]="GateMaxCostPerRunUSD" placeholder="None" />
+            </label>
+            <label class="suite-policy-field suite-policy-checkbox">
+              <input type="checkbox" [(ngModel)]="GateRequireZeroFailures" />
+              <span>Require Zero Gate Failures</span>
+            </label>
+          </div>
+        </section>
+
+        <section class="suite-v5-card">
+          <h3><i class="fa-solid fa-heart-pulse" aria-hidden="true"></i> Live Canary Template</h3>
+          <div class="suite-policy-grid">
+            <label class="suite-policy-field">
+              <span>Default Traffic (%)</span>
+              <input type="number" min="1" max="100" class="config-input" [(ngModel)]="CanaryDefaultTrafficPct" placeholder="10" />
+            </label>
+            <label class="suite-policy-field">
+              <span>Min Sample / Variant</span>
+              <input type="number" min="1" class="config-input" [(ngModel)]="CanaryMinSamplePerVariant" placeholder="None" />
+            </label>
+            <label class="suite-policy-field suite-policy-checkbox">
+              <input type="checkbox" [(ngModel)]="CanaryAutoPauseOnRegression" />
+              <span>Auto-Pause on Regression</span>
+            </label>
+          </div>
+        </section>
+
+        <section class="suite-v5-card">
+          <h3><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> Eval Architect Configuration</h3>
+          <div class="suite-policy-grid">
+            <label class="suite-policy-field suite-policy-checkbox">
+              <input type="checkbox" [(ngModel)]="EvalArchitectEnabled" />
+              <span>Enable Eval Architect</span>
+            </label>
+            <label class="suite-policy-field">
+              <span>Cadence</span>
+              <select class="config-input" [(ngModel)]="EvalArchitectCadence">
+                @for (cadence of EvalArchitectCadenceOptions; track cadence) {
+                  <option [value]="cadence">{{ cadence }}</option>
+                }
+              </select>
+            </label>
+            <label class="suite-policy-field">
+              <span>Source Retention (days)</span>
+              <input type="number" min="1" class="config-input" [(ngModel)]="EvalArchitectRetentionDays" placeholder="None" />
             </label>
           </div>
         </section>
@@ -213,10 +343,34 @@
                 @if (CohortFilter === 'All' || GetMemberCohort(row) === CohortFilter) {
                   <div class="suite-inherit-row">
                     <span class="suite-inherit-name">{{ row.Test || row.TestID }}</span>
-                    <span class="suite-inherit-badge">
-                      <i class="fa-solid fa-link" aria-hidden="true"></i>
-                      Inherits Suite Default
+                    <span
+                      class="suite-inherit-badge"
+                      [class.suite-inherit-badge--override]="GetMemberRubricStatus(row) === 'override'"
+                      [class.suite-inherit-badge--none]="GetMemberRubricStatus(row) === 'none'">
+                      <i class="fa-solid" [class.fa-link]="GetMemberRubricStatus(row) === 'inherits'" [class.fa-code-branch]="GetMemberRubricStatus(row) === 'override'" [class.fa-minus]="GetMemberRubricStatus(row) === 'none'" aria-hidden="true"></i>
+                      {{ GetMemberRubricBadgeLabel(row) }}
                     </span>
+                    <select
+                      class="config-input suite-rubric-select"
+                      [attr.aria-label]="'Rubric override for ' + (row.Test || row.TestID)"
+                      [ngModel]="GetMemberRubricId(row)"
+                      (ngModelChange)="OnSetMemberRubricOverride(row, $event)">
+                      <option [ngValue]="null">Inherit Suite Default</option>
+                      @for (rubric of RubricOptions; track rubric.id) {
+                        <option [ngValue]="rubric.id">{{ rubric.name }}</option>
+                      }
+                    </select>
+                    @if (GetMemberRubricId(row)) {
+                      <button
+                        type="button"
+                        mjButton
+                        size="sm"
+                        variant="flat"
+                        title="Reset member to inherit suite default rubric"
+                        (click)="OnSetMemberRubricOverride(row, null)">
+                        Reset
+                      </button>
+                    }
                     <select
                       class="config-input suite-cohort-select"
                       [attr.aria-label]="'Cohort for ' + (row.Test || row.TestID)"
@@ -236,12 +390,35 @@
         @if (ShowHarborPanel) {
           <section class="suite-v5-card" data-testid="suite-form-harbor-panel">
             <h3><i class="fa-solid fa-box-archive" aria-hidden="true"></i> Harbor Import / Export Preview</h3>
+            <p class="suite-v5-muted">Harbor bundle storage RPC is not yet configured on this server. Paste output from <code>mj harbor import --json</code> to preview.</p>
+            <textarea class="config-input" rows="3" [(ngModel)]="HarborJsonDraft" placeholder="Paste mj harbor import --json payload..."></textarea>
+            <div class="suite-v5-actions">
+              <button type="button" mjButton size="sm" variant="primary" (click)="OnParseHarborPreview()">Preview JSON</button>
+            </div>
+            @if (HarborErrorMessage) {
+              <p class="suite-v5-error" role="alert">{{ HarborErrorMessage }}</p>
+            }
             <mj-harbor-import-preview
               [Preview]="HarborPreview"
               [ShowActions]="true">
             </mj-harbor-import-preview>
           </section>
         }
+      </div>
+    }
+
+    <!-- Config JSON Tab -->
+    @if (activeTab === 'config-json') {
+      <div class="suite-v5-tab" data-testid="suite-form-config-json-tab">
+        <section class="suite-v5-card">
+          <div class="suite-v5-card-header">
+            <h3><i class="fa-solid fa-code" aria-hidden="true"></i> Typed Configuration JSON</h3>
+            <button type="button" mjButton size="sm" variant="outline" (click)="OnCopySuiteConfigJson()">
+              <i class="fa-solid fa-copy" aria-hidden="true"></i> Copy JSON
+            </button>
+          </div>
+          <pre class="config-json-pre">{{ SuiteConfigJsonPretty }}</pre>
+        </section>
       </div>
     }
 
@@ -299,7 +476,7 @@
                 id="suite-rubric"
                 class="config-input"
                 [ngModel]="record.RubricID"
-                (ngModelChange)="record.RubricID = $event || null"
+                (ngModelChange)="OnSuiteRubricIDChange($event)"
               >
                 <option [ngValue]="null">— None —</option>
                 @for (rubric of RubricOptions; track rubric.id) {

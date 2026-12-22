@@ -10,6 +10,7 @@
         [class.fw-pill--ok]="stage.Health === 'ok'"
         [class.fw-pill--warn]="stage.Health === 'warn'"
         [class.fw-pill--err]="stage.Health === 'err'"
+        [class.fw-pill--unknown]="stage.Health === 'unknown'"
         [class.fw-pill--active]="ActiveStage === stage.Key"
         [attr.title]="stage.Tooltip"
         [attr.aria-pressed]="ActiveStage === stage.Key"
@@ -43,7 +44,7 @@
           @if (TopologyExpanded) {
             Hide Topology
           } @else {
-            Executive Loop View ({{ ComputedIntegrity }}%)
+            Executive Loop View ({{ ComputedIntegrity !== null ? ComputedIntegrity + '%' : '—' }})
           }
         </span>
       </button>
@@ -59,10 +60,11 @@
         </p>
         <span
           class="fw-integrity-badge"
-          [class.fw-integrity-badge--ok]="ComputedIntegrity >= 85"
-          [class.fw-integrity-badge--warn]="ComputedIntegrity >= 60 && ComputedIntegrity < 85"
-          [class.fw-integrity-badge--err]="ComputedIntegrity < 60">
-          Loop Integrity: {{ ComputedIntegrity }}%
+          [class.fw-integrity-badge--ok]="ComputedIntegrity !== null && ComputedIntegrity >= 85"
+          [class.fw-integrity-badge--warn]="ComputedIntegrity !== null && ComputedIntegrity >= 60 && ComputedIntegrity < 85"
+          [class.fw-integrity-badge--err]="ComputedIntegrity !== null && ComputedIntegrity < 60"
+          [class.fw-integrity-badge--unknown]="ComputedIntegrity === null">
+          Loop Integrity: {{ ComputedIntegrity !== null ? ComputedIntegrity + '%' : 'No Verified Data' }}
         </span>
       </div>
 
@@ -82,7 +84,8 @@
                 class="fw-node-badge"
                 [class.fw-node-badge--ok]="stage.Health === 'ok'"
                 [class.fw-node-badge--warn]="stage.Health === 'warn'"
-                [class.fw-node-badge--err]="stage.Health === 'err'">
+                [class.fw-node-badge--err]="stage.Health === 'err'"
+                [class.fw-node-badge--unknown]="stage.Health === 'unknown'">
                 {{ stage.BadgeText }}
               </span>
             </div>

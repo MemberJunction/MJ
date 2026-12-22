@@ -20,7 +20,8 @@ import {
   MjSlidePanelComponent,
   MJEmptyStateComponent,
   MJAlertComponent,
-  MJAccordionModule
+  MJAccordionModule,
+  MJSplitPaneComponent
 } from '@memberjunction/ng-ui-components';
 import {
   MJBadgeComponent,
@@ -105,6 +106,7 @@ import { TestingInstrumentationService } from './Testing/services/testing-instru
     MJEmptyStateComponent,
     MJAlertComponent,
     MJAccordionModule,
+    MJSplitPaneComponent,
     MJSurfaceComponent,
     MJCardComponent,
     MJStatTileComponent,

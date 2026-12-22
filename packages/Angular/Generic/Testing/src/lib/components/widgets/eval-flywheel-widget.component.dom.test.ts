@@ -12,12 +12,14 @@ function makeMetrics(overrides: Partial<EvalFlywheelMetrics> = {}): EvalFlywheel
   return {
     TotalRuns: 1420,
     FailedRuns: 64,
+    PiiVerifiedClean: true,
     DiagnosticBundles: 2,
     PendingProposals: 3,
     TestCount: 38,
     PassRatePct: 91.2,
     TrialsCount: 5,
     EnabledModelCount: 4,
+    BenchmarkEligible: true,
     OpenConflicts: 2,
     JudgeKappa: 0.78,
     CanaryName: 'agent-canary-v2',
@@ -123,5 +125,48 @@ describe('EvalFlywheelWidgetComponent (DOM)', () => {
 
     expect(comp.ComputedIntegrity).toBe(75);
     expect(fixture.nativeElement.textContent).toContain('PAUSED 100% A');
+  });
+
+  it('does not claim healthy, PII Clean, or Eligible when data is absent (PR-6)', () => {
+    TestBed.configureTestingModule({
+      imports: [EvalFlywheelWidgetComponent],
+    });
+    const fixture = TestBed.createComponent(EvalFlywheelWidgetComponent);
+    const comp = fixture.componentInstance;
+    comp.Mode = 'topology';
+    comp.Metrics = {
+      TotalRuns: 0,
+      FailedRuns: 0,
+      PendingProposals: null,
+      OpenConflicts: null,
+      CanaryStatus: null,
+    };
+    fixture.detectChanges();
+
+    const text = fixture.nativeElement.textContent as string;
+    expect(comp.ComputedIntegrity).toBeNull();
+    expect(text).toContain('No live canary configured');
+    expect(text).not.toContain('Live canary routing is healthy');
+    expect(text).toContain('Unverified');
+    expect(text).not.toContain('PII Clean');
+    expect(text).toContain('Unknown');
+    expect(text).not.toContain('Eligible');
+    expect(text).toContain('Unavailable');
+    expect(text).toContain('No Verified Data');
+  });
+
+  it('does not override host-supplied TopologyExpanded with persisted widget preference (PR-10)', () => {
+    getSettingSpy.mockReturnValue(JSON.stringify({ TopologyExpanded: true }));
+    TestBed.configureTestingModule({
+      imports: [EvalFlywheelWidgetComponent],
+    });
+    const fixture = TestBed.createComponent(EvalFlywheelWidgetComponent);
+    const comp = fixture.componentInstance;
+    comp.TopologyExpanded = false;
+    comp.Metrics = makeMetrics();
+    fixture.detectChanges();
+
+    expect(comp.TopologyExpanded).toBe(false);
+    expect(fixture.nativeElement.querySelector('[data-testid="eval-flywheel-topology"]')).toBeNull();
   });
 });

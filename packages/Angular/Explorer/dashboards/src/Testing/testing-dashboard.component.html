@@ -59,6 +59,9 @@
   }
 
   @if (!isLoading) {
+    @if (WorkbenchLoadError) {
+      <mj-alert Variant="warning" Size="sm" [Message]="WorkbenchLoadError"></mj-alert>
+    }
     <!-- Active Runs Banner (in-body so it doesn't crowd the page-header) -->
     @if (ActiveRuns.length > 0) {
       <div class="active-runs-banner">
@@ -90,23 +93,27 @@
         }
 
         @if (activeTab === 'runs' && hasVisited('runs')) {
-          <div class="split-worksurface" data-testid="runs-evidence-split">
-            <div class="split-pane split-pane--primary" [style.flexBasis.%]="WorkbenchPrefs.Splitters.TapeLeftPct">
+          <mj-split-pane
+            class="split-worksurface"
+            data-testid="runs-evidence-split"
+            Direction="horizontal"
+            Unit="percent"
+            PrimaryPane="first"
+            [PrimarySize]="WorkbenchPrefs.Splitters.TapeLeftPct"
+            [DefaultSize]="54"
+            [MinSize]="30"
+            [MaxSize]="72"
+            [Collapsible]="false"
+            AriaLabel="Resize Runs and Evidence panels"
+            (ResizeEnd)="OnTapeSplitResizeEnd($event)">
+            <div paneFirst class="split-pane split-pane--primary">
               <app-testing-runs
                 [initialState]="runsState"
                 [HideToolbar]="true"
                 (stateChange)="onRunsStateChange($event)">
               </app-testing-runs>
             </div>
-            <div
-              class="split-handle"
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="Resize Runs and Evidence panels"
-              tabindex="0"
-              (pointerdown)="OnStartSplitterDrag($event, 'TapeLeftPct')">
-            </div>
-            <div class="split-pane split-pane--secondary evidence-pane">
+            <div paneSecond class="split-pane split-pane--secondary evidence-pane">
               <div class="evidence-subnav">
                 <button type="button" mjButton size="sm" [variant]="EvidenceView === 'tape' ? 'primary' : 'outline'" (click)="EvidenceView = 'tape'">
                   <i class="fa-solid fa-film" aria-hidden="true"></i> Run Tape
@@ -117,29 +124,47 @@
                 <button type="button" mjButton size="sm" [variant]="EvidenceView === 'promote' ? 'primary' : 'outline'" (click)="EvidenceView = 'promote'">
                   <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> Promote
                 </button>
+                <select
+                  class="evidence-run-picker"
+                  data-testid="evidence-run-picker"
+                  aria-label="Select run for Run Tape inspection"
+                  [ngModel]="SelectedEvidenceKey"
+                  (ngModelChange)="OnSelectEvidenceRun($event)">
+                  <option value="">{{ InspectableRuns.length > 0 ? 'Select an AI run…' : 'No inspectable AI runs' }}</option>
+                  @for (opt of InspectableRuns; track opt.Key) {
+                    <option [value]="opt.Key">{{ opt.Label }}</option>
+                  }
+                </select>
               </div>
               <div class="evidence-body">
                 @if (EvidenceView === 'tape') {
                   <mj-run-tape-viewer
                     [Provider]="ProviderToUse"
+                    [SourceEntity]="SelectedEvidenceEntity"
+                    [SourceRunId]="SelectedEvidenceRunId"
                     (ForkRequested)="EvidenceView = 'diff'"
                     (PromoteRequested)="EvidenceView = 'promote'">
                   </mj-run-tape-viewer>
                 } @else if (EvidenceView === 'diff') {
                   <mj-replay-diff-timeline
                     [Provider]="ProviderToUse"
+                    [SourceEntity]="SelectedEvidenceEntity"
+                    [SourceRunId]="SelectedEvidenceRunId"
                     (PromoteRequested)="EvidenceView = 'promote'">
                   </mj-replay-diff-timeline>
                 } @else {
                   <mj-test-promotion-dialog
                     [Provider]="ProviderToUse"
+                    [SourceEntity]="SelectedEvidenceEntity"
+                    [SourceRunId]="SelectedEvidenceRunId"
+                    [Suites]="SuiteOptions"
                     [Open]="true"
                     (Cancelled)="EvidenceView = 'tape'">
                   </mj-test-promotion-dialog>
                 }
               </div>
             </div>
-          </div>
+          </mj-split-pane>
         }
 
         @if (activeTab === 'analytics' && hasVisited('analytics')) {
@@ -176,42 +201,80 @@
 
         @if (activeTab === 'canaries' && hasVisited('canaries')) {
           <div class="worksurface-scroll" data-testid="canaries-worksurface">
+            @if (CanaryOptions.length > 0) {
+              <div class="canary-picker-row">
+                <label for="canary-experiment-select">Canary Experiment:</label>
+                <select
+                  id="canary-experiment-select"
+                  class="evidence-run-picker"
+                  [ngModel]="ActiveCanarySplitTestId ?? ''"
+                  (ngModelChange)="OnSelectCanary($event)">
+                  @for (opt of CanaryOptions; track opt.SplitTestID) {
+                    <option [value]="opt.SplitTestID">{{ opt.Name }} ({{ opt.Status }})</option>
+                  }
+                </select>
+              </div>
+            } @else {
+              <mj-alert
+                Variant="info"
+                Size="sm"
+                Message="No AI canary split tests (Configuration.aiExperiment) are configured yet. Use Canary via Split Test on a Test Suite to create one.">
+              </mj-alert>
+            }
+            @if (CanaryErrorMessage) {
+              <mj-alert Variant="error" Size="sm" [Message]="CanaryErrorMessage"></mj-alert>
+            }
             <div class="canary-summary-row">
               <mj-canary-health-widget
+                [Provider]="ProviderToUse"
+                [SplitTestId]="ActiveCanarySplitTestId"
                 [Report]="ActiveCanaryReport"
+                [Loading]="CanaryLoading"
+                [ErrorMessage]="CanaryErrorMessage"
                 [DenominatorPolicy]="WorkbenchFilters.Canary.DenominatorMode"
+                (DenominatorPolicyChange)="OnCanaryDenominatorChange($event)"
+                (KillSwitchRequested)="OnCanaryControlRequested($event)"
+                (PromoteRun)="OnPromoteCanaryRun($event)"
                 (OpenDiagnostics)="OnTabChange('canaries')">
               </mj-canary-health-widget>
             </div>
             <section class="worksurface-card">
               <mj-ai-canary-panel
+                [Provider]="ProviderToUse"
                 [Report]="ActiveCanaryReport"
+                [Loading]="CanaryLoading"
+                [ErrorMessage]="CanaryErrorMessage"
                 [DenominatorPolicy]="WorkbenchFilters.Canary.DenominatorMode"
                 (DenominatorPolicyChange)="OnCanaryDenominatorChange($event)"
-                (PromoteRun)="OnPromoteCanaryRun()">
+                (ControlRequested)="OnCanaryControlRequested($event)"
+                (PromoteRunToTest)="OnPromoteCanaryRun($event)">
               </mj-ai-canary-panel>
             </section>
           </div>
         }
 
         @if (activeTab === 'review' && hasVisited('review')) {
-          <div class="split-worksurface" data-testid="calibration-worksurface">
-            <div class="split-pane split-pane--primary" [style.flexBasis.%]="WorkbenchPrefs.Splitters.CalibrationLeftPct">
+          <mj-split-pane
+            class="split-worksurface"
+            data-testid="calibration-worksurface"
+            Direction="horizontal"
+            Unit="percent"
+            PrimaryPane="first"
+            [PrimarySize]="WorkbenchPrefs.Splitters.CalibrationLeftPct"
+            [DefaultSize]="55"
+            [MinSize]="30"
+            [MaxSize]="72"
+            [Collapsible]="false"
+            AriaLabel="Resize Review and Judge Calibration panels"
+            (ResizeEnd)="OnCalibrationSplitResizeEnd($event)">
+            <div paneFirst class="split-pane split-pane--primary">
               <app-testing-review
                 [initialState]="reviewState"
                 [HideToolbar]="true"
                 (stateChange)="onReviewStateChange($event)">
               </app-testing-review>
             </div>
-            <div
-              class="split-handle"
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="Resize Review and Judge Calibration panels"
-              tabindex="0"
-              (pointerdown)="OnStartSplitterDrag($event, 'CalibrationLeftPct')">
-            </div>
-            <div class="split-pane split-pane--secondary calibration-pane">
+            <div paneSecond class="split-pane split-pane--secondary calibration-pane">
               <section class="worksurface-card">
                 <mj-judge-calibration-widget
                   [Samples]="CalibrationSamples"
@@ -239,12 +302,33 @@
                 </mj-rubric-version-board>
               </section>
             </div>
-          </div>
+          </mj-split-pane>
         }
 
         @if (activeTab === 'harbor' && hasVisited('harbor')) {
           <div class="worksurface-scroll" data-testid="harbor-worksurface">
+            <mj-alert
+              Variant="info"
+              Size="sm"
+              Message="Harbor bundle storage RPC is not yet configured on this server. Paste serialized output from mj harbor import --json below to preview a task bundle.">
+            </mj-alert>
             <section class="worksurface-card">
+              <div class="harbor-loader">
+                <textarea
+                  class="harbor-json-input"
+                  rows="4"
+                  placeholder="Paste mj harbor import --json output here..."
+                  [(ngModel)]="HarborJsonDraft">
+                </textarea>
+                <div class="harbor-loader-actions">
+                  <button type="button" mjButton size="sm" variant="primary" (click)="OnParseHarborPreview()">
+                    <i class="fa-solid fa-eye" aria-hidden="true"></i> Preview JSON
+                  </button>
+                </div>
+                @if (HarborErrorMessage) {
+                  <mj-alert Variant="error" Size="sm" [Message]="HarborErrorMessage"></mj-alert>
+                }
+              </div>
               <mj-harbor-import-preview
                 [Preview]="HarborPreview"
                 [ShowActions]="true">
@@ -260,8 +344,12 @@
           role="separator"
           aria-orientation="vertical"
           aria-label="Resize Eval Architect Copilot drawer"
+          [attr.aria-valuenow]="WorkbenchPrefs.CopilotWidthPx"
+          aria-valuemin="300"
+          aria-valuemax="680"
           tabindex="0"
-          (pointerdown)="OnStartCopilotResize($event)">
+          (pointerdown)="OnStartCopilotResize($event)"
+          (keydown)="OnCopilotHandleKeydown($event)">
         </div>
         <aside
           class="copilot-drawer"
@@ -284,14 +372,20 @@
             </button>
           </div>
           <div class="copilot-body">
+            @if (!ArchitectDataAvailable) {
+              <mj-alert Variant="info" Size="sm" [Message]="ArchitectUnavailableMessage"></mj-alert>
+            }
             <mj-eval-architect-queue-widget
               [Proposals]="ArchitectProposals"
               [SelectedProposalId]="SelectedProposalId"
               (OpenProposal)="OnOpenProposal($event)"
-              (ProposalSelected)="OnProposalSelected($event)">
+              (ProposalSelected)="OnProposalSelected($event)"
+              (ApproveBatch)="OnApproveProposalBatch($event)">
             </mj-eval-architect-queue-widget>
             <mj-eval-proposal-review
-              [Proposal]="SelectedProposal">
+              [Proposal]="SelectedProposal"
+              [ReadOnly]="!ArchitectDataAvailable"
+              (ReviewAction)="OnProposalReviewAction($event)">
             </mj-eval-proposal-review>
           </div>
         </aside>
