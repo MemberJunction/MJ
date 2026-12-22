@@ -1,0 +1,12 @@
+[
+  {
+    "fields": {
+      "AgentID": "@lookup:MJ: AI Agents.Name=Query Builder",
+      "SkillID": "@lookup:MJ: AI Skills.Name=Data Views & Visualizations",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "A9990E80-8B2F-41DF-8DC6-A36B28B6E379"
+    }
+  }
+]

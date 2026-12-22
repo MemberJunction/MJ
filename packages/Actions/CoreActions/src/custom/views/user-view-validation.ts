@@ -119,6 +119,26 @@ const DISPLAY_STATE_FIELD_KEYS: ReadonlySet<string> = new Set([
     'xfield',
     'yfield',
     'sizefield',
+    // Gantt view field references
+    'baselinestartfield',
+    'baselineendfield',
+    'parentfield',
+    'dependencyfield',
+    'assigneefield',
+    'statusfield',
+    'effortfield',
+    'leftcolumns',
+    // Graph view field references
+    'sourcefield',
+    'targetfield',
+    'edgelabelfield',
+    'edgeweightfield',
+    'nodecategoryfield',
+    'nodelabelfield',
+    'nodeweightfield',
+    // Hierarchy view field references
+    'namefield',
+    'iconfield',
 ]);
 
 /**
@@ -1271,6 +1291,22 @@ export function CheckWhereClauseForDeniedFields(
         }
     }
     return null;
+}
+
+/**
+ * Checks whether a persisted `DisplayState` references any FLS-denied or policy-denied field.
+ * Used by `List User Views` and `Search User Views` to redact restricted field references.
+ */
+export function DisplayStateReferencesDeniedField(
+    displayState: UserViewJsonValue | object | null | undefined,
+    deniedReadFields: ReadonlySet<string>,
+    agentDeniedPatterns: readonly string[]
+): boolean {
+    if (!displayState || typeof displayState !== 'object') {
+        return false;
+    }
+    const refs = extractDisplayStateFieldRefs(displayState as UserViewJsonValue);
+    return refs.some((ref) => IsFieldReadDenied(ref, deniedReadFields, agentDeniedPatterns));
 }
 
 /**

@@ -1475,7 +1475,7 @@
       "Config": {
         "sideEffectLevel": "read"
       },
-      "Description": "Returns the strongly-typed ViewTypeConfigJson property schemas (enums, types, field references, descriptions) for one or all 10 built-in MemberJunction ViewTypes (Grid, Cards, Kanban, Chart, Pivot, Timeline, Map, Calendar, Cluster, TagCloud), plus optional FLS-safe smart field defaults for a target entity.",
+      "Description": "Returns the strongly-typed ViewTypeConfigJson property schemas (enums, types, field references, descriptions) for one or all 13 built-in MemberJunction ViewTypes (Grid, Cards, Kanban, Chart, Pivot, Timeline, Gantt, Calendar, Map, Cluster, TagCloud, Graph, Hierarchy), plus optional FLS-safe smart field defaults for a target entity.",
       "DriverClass": "Get View Type Schema",
       "Type": "Custom",
       "Status": "Active",
@@ -1491,7 +1491,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Optional built-in ViewType name ('Grid', 'Cards', 'Kanban', 'Chart', 'Pivot', 'Timeline', 'Map', 'Calendar', 'Cluster', or 'TagCloud'). Omit to return all 10 schemas.",
+            "Description": "Optional built-in ViewType name ('Grid', 'Cards', 'Kanban', 'Chart', 'Pivot', 'Timeline', 'Gantt', 'Calendar', 'Map', 'Cluster', 'TagCloud', 'Graph', or 'Hierarchy'). Omit to return all 13 schemas.",
             "IsRequired": false
           },
           "primaryKey": {
@@ -1545,7 +1545,7 @@
             "Type": "Output",
             "ValueType": "Other",
             "IsArray": true,
-            "Description": "Ordered list of all 10 built-in ViewType names.",
+            "Description": "Ordered list of all 13 built-in ViewType names.",
             "IsRequired": false
           },
           "primaryKey": {
@@ -1629,7 +1629,7 @@
             "ActionID": "@parent:ID",
             "ResultCode": "VIEW_TYPE_NOT_FOUND",
             "IsSuccess": false,
-            "Description": "Requested ViewTypeName is not one of the 10 built-in ViewTypes."
+            "Description": "Requested ViewTypeName is not one of the 13 built-in ViewTypes."
           },
           "primaryKey": {
             "ID": "C495174F-123D-48B3-8B93-F049B6089FF0"
@@ -1692,6 +1692,303 @@
     "sync": {
       "lastModified": "2026-12-14T19:04:00.751Z",
       "checksum": "9a83915856626493481011c181157c8ceb6a817bcd815ded55fce58ca10ad061"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Search User Views",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
+      "Description": "Permission-aware hybrid semantic + keyword search over MJ: User Views backed by the 'User Views Search' EntityDocument with automatic lexical fallback. Strictly filters to views owned by ContextUser or shared views passing MJ: Resource Permissions (ResourceType = 'User Views') on entities the caller can read, and scrubs FLS-denied fields.",
+      "DriverClass": "Search User Views",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-magnifying-glass",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SearchText",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Natural language description or keywords for the User View you are looking for.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "34E4293C-862D-4F12-8523-6F45D47364CE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional exact MJ entity name to restrict results to.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "26350D1D-118A-40CA-A552-1D04BA77FE6B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EntityID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional entity UUID to restrict results to.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "6A72E51D-C279-44C7-A174-646A7770A703"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CategoryID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional User View Category ID filter.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CF299736-2EC3-4ACE-90B0-815441420C2E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ViewTypeName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional built-in ViewType filter (e.g. 'Grid', 'Chart', 'Gantt', 'Graph', 'Hierarchy').",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5A2DE2CF-0C52-4C6D-8B7F-027491C51506"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ViewTypeID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional ViewType UUID filter.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "26B2F2EE-50BE-4A45-B5C5-5FFCB00D2D2E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Scope",
+            "DefaultValue": "all",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Ownership filter: 'all' (owned + shared permitted), 'mine', or 'shared'.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "13794056-845F-4661-864B-C59A1B6C4742"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IncludeShared",
+            "DefaultValue": "true",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether to include shared views passing Resource Permissions. Default: true.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3FF61B00-7A8E-4CD7-8BC9-D5D07ECB781B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TopK",
+            "DefaultValue": "10",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Maximum number of matching views to return (1-100). Default: 10.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D3D7EB21-A61B-4F17-910A-35727A4C68D7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MinSimilarity",
+            "DefaultValue": "0.3",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Minimum semantic similarity score (0-1). Default: 0.3.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "FDA63E63-C228-4CAD-A1A1-68CA38B7E42C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Results",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Ranked array of FLS-scrubbed accessible User View DTOs with Similarity, MatchSource, deep links, and OpenResourceCommand.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "138D6C1C-3F2B-4563-84F7-E562B53BD130"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ResultCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of matching accessible views returned.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "84E41C21-856B-450C-98B1-C0948D5E8747"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SearchMethod",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Search ranking method used: 'hybrid' or 'lexical-fallback'.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "25BFEAB0-E10B-441C-8F00-50E7FE5B3897"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Found one or more matching accessible User Views."
+          },
+          "primaryKey": {
+            "ID": "545D08EA-9481-43C8-A415-8E4BF192D7CF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NO_MATCHES",
+            "IsSuccess": true,
+            "Description": "No accessible User Views matched the search criteria."
+          },
+          "primaryKey": {
+            "ID": "841E95A9-5FB4-497D-85E8-36B2DD5926B1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_CONTEXT_USER",
+            "IsSuccess": false,
+            "Description": "Authenticated ContextUser is required."
+          },
+          "primaryKey": {
+            "ID": "B38E7850-3F90-4C2E-8160-816786D58FD7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAMETER",
+            "IsSuccess": false,
+            "Description": "SearchText parameter is required."
+          },
+          "primaryKey": {
+            "ID": "0AAEBD6D-69E9-46C1-90E2-B67AEE89BA13"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ENTITY_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Specified EntityName or EntityID was not found."
+          },
+          "primaryKey": {
+            "ID": "FB637D4D-B930-49F6-A617-9474F2349D55"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PERMISSION_DENIED",
+            "IsSuccess": false,
+            "Description": "Caller lacks read permission on MJ: User Views or the specified entity."
+          },
+          "primaryKey": {
+            "ID": "55C3EEC2-C50C-45FB-981F-8FE0AF6B3801"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "POLICY_DENIED",
+            "IsSuccess": false,
+            "Description": "Active agent policy denied read access."
+          },
+          "primaryKey": {
+            "ID": "F955BAA6-5612-4349-A7FB-32747481B2F1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SEARCH_FAILED",
+            "IsSuccess": false,
+            "Description": "Failed to load candidate User Views."
+          },
+          "primaryKey": {
+            "ID": "D125FD78-544B-4FE6-81D1-5F8ADA95645D"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "472AF93B-021B-4576-9DD3-D5E7AECF5F85"
     }
   }
 ]
