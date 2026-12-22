@@ -439,24 +439,13 @@ export class IdentityClaimEngineServer extends BaseSingleton<IdentityClaimEngine
         // provider would let a caller thread one into the entity reads while the CAS silently fell
         // back to the process global, which is the bug this signature exists to make impossible.
         const md = provider;
-        // Read the claim under the system user rather than `contextUser`.
-        //
-        // Authorization for redemption is enforced below: the caller must either own the
-        // claim's email or present a token whose SHA-256 matches the stored hash. That check
-        // IS the boundary — the entity read grant was never doing security work here.
-        //
-        // Loading under `contextUser` also breaks the feature now that UI reads are row-scoped.
-        // The row filter is applied to single-record loads, not just RunView (the provider
-        // appends GetEffectiveRowFilterWhereClause to the primary-key WHERE), so workflow #3
-        // from this entity's migration header — "purchase email differs from the login account
-        // email, a verification token confirms ownership" — could never load the very claim it
-        // exists to redeem. `contextUser` still drives everything else, including the save.
-        // `GetSystemUser()` is typed `UserInfo` but returns undefined when the cache has not been
-        // refreshed (see its own doc comment — callers are expected to guard). Fall back to
-        // `contextUser` so an unpopulated cache degrades to the previous behaviour rather than
-        // passing undefined down into the provider.
-        const readUser = UserCache.Instance.GetSystemUser() ?? contextUser;
-        const claim = await md.GetEntityObject<MJIdentityClaimEntity>('MJ: Identity Claims', readUser);
+        // The claim is read and written as the system user. The checks below authorize a redemption:
+        // the caller must own the claim's email or present a token whose SHA-256 matches the stored
+        // hash. The caller's own grants cannot stand in for them, because row level security shows a
+        // user with only the UI role the claims for their own email, and lets them update none.
+        // `GetSystemUser()` returns undefined until the user cache is loaded. The caller is used then.
+        const systemUser = UserCache.Instance.GetSystemUser() ?? contextUser;
+        const claim = await md.GetEntityObject<MJIdentityClaimEntity>('MJ: Identity Claims', systemUser);
         const loaded = await claim.Load(claimID);
         if (!loaded) {
             return { Success: false, ErrorMessage: `IdentityClaim not found for ID ${claimID}` };
@@ -471,8 +460,7 @@ export class IdentityClaimEngineServer extends BaseSingleton<IdentityClaimEngine
                 claim,
                 'Expired',
                 (current) => current.Status === 'Pending' && this.isExpired(current),
-                md,
-                contextUser
+                md
             );
             return { Success: false, ErrorMessage: expired ? 'Claim has expired' : 'Claim is no longer pending or has expired' };
         }
@@ -512,7 +500,7 @@ export class IdentityClaimEngineServer extends BaseSingleton<IdentityClaimEngine
                 // authorization check. A redeemer whose email differs from the purchase email
                 // has no read grant on the invite, and scoping this to them would defeat the
                 // token flow rather than protect it.
-                const invite = await md.GetEntityObject<MJMagicLinkInviteEntity>('MJ: Magic Link Invites', readUser);
+                const invite = await md.GetEntityObject<MJMagicLinkInviteEntity>('MJ: Magic Link Invites', systemUser);
                 const inviteLoaded = await invite.Load(claim.MagicLinkInviteID);
                 if (!inviteLoaded) {
                     return { Success: false, ErrorMessage: 'Associated magic link invite could not be verified' };
@@ -554,7 +542,7 @@ export class IdentityClaimEngineServer extends BaseSingleton<IdentityClaimEngine
 
         // 3.3 Atomic Compare-And-Swap (CAS) state transition:
         // Sets Status = 'Claimed' iff Status is currently 'Pending' and not expired.
-        const casSuccess = await this.consumeClaimAtomic(claim.ID, contextUser.ID, md, contextUser);
+        const casSuccess = await this.consumeClaimAtomic(claim.ID, contextUser.ID, md, systemUser);
         if (!casSuccess) {
             return {
                 Success: false,
@@ -583,7 +571,7 @@ export class IdentityClaimEngineServer extends BaseSingleton<IdentityClaimEngine
 
         // If driver failed, un-consume the claim back to 'Pending' so transient failure doesn't permanently burn the claim
         if (!result.Success) {
-            await this.revertClaimAtomic(claim.ID, md, contextUser);
+            await this.revertClaimAtomic(claim.ID, md, systemUser);
         }
 
         return result;
@@ -677,15 +665,14 @@ export class IdentityClaimEngineServer extends BaseSingleton<IdentityClaimEngine
 
     /**
      * Saves a new status on a claim while holding a lock on its row, so the status `canTransition`
-     * sees is the one the save replaces. Goes through `Save()`, under the claim's own context user.
+     * sees is the one the save replaces. The lock and `Save()` both run as the claim's own context user.
      * Returns true only when this call changed the status.
      */
     private async transitionClaim(
         claim: MJIdentityClaimEntity,
         newStatus: MJIdentityClaimEntity['Status'],
         canTransition: (current: MJIdentityClaimEntity) => boolean,
-        md: IMetadataProvider,
-        contextUser?: UserInfo
+        md: IMetadataProvider
     ): Promise<boolean> {
         const claimID = claim.ID;
         const provider = this.resolveSqlProvider(md, true);
@@ -695,7 +682,7 @@ export class IdentityClaimEngineServer extends BaseSingleton<IdentityClaimEngine
         }
         try {
             return await RunInEntityTransaction(provider, async () => {
-                await this.lockClaimRow(claimID, md, provider, contextUser);
+                await this.lockClaimRow(claimID, md, provider, claim.ContextCurrentUser);
                 if (!(await claim.Load(claimID)) || !canTransition(claim)) {
                     return false;
                 }
@@ -766,8 +753,7 @@ export class IdentityClaimEngineServer extends BaseSingleton<IdentityClaimEngine
             claim,
             'Revoked',
             (current) => current.Status === 'Pending' || current.Status === 'Claimed',
-            md,
-            contextUser
+            md
         );
         if (!revoked) return false;
 

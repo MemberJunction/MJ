@@ -455,6 +455,21 @@ describe('DesktopControlHostManager concurrency and lifecycle state consistency'
         manager.Dispose();
     });
 
+    it('two picker grants in the same millisecond both activate', async () => {
+        const { manager, screenHost } = build({ Clock: () => 1_000 });
+        await manager.SetScreenShareActive(true);
+        manager.SetSharedDisplayBounds(screenHost.Displays[0].Bounds);
+
+        const [first, second] = await Promise.all([
+            manager.GrantQuickControlFromPicker({ SessionId: 'picker-1' }),
+            manager.GrantQuickControlFromPicker({ SessionId: 'picker-2' }),
+        ]);
+
+        expect([first?.Status, second?.Status]).toEqual(['active', 'active']);
+        expect(manager.GetStateSnapshot().ActiveLease?.SessionId).toBe('picker-2');
+        manager.Dispose();
+    });
+
     it('the mini-bar toggle keeps an unanswered consent request and shows control as inactive', async () => {
         const { manager } = build();
         const miniBar = new DesktopRealtimeMiniBarController({
@@ -471,6 +486,26 @@ describe('DesktopControlHostManager concurrency and lifecycle state consistency'
         expect(manager.GetStateSnapshot().PendingLease?.RequestId).toBe('r1');
         expect(miniBar.CurrentState.DesktopControlActive).toBe(false);
         manager.Dispose();
+    });
+
+    it('the mini-bar toggle can ask again in the millisecond in which the user denied it', async () => {
+        vi.spyOn(Date, 'now').mockReturnValue(1_000);
+        const { manager } = build();
+        const miniBar = new DesktopRealtimeMiniBarController({
+            WindowFactory: new FakeBrowserWindowFactory(),
+            ScreenHost: new FakeScreenHost(),
+            DesktopControlEnabled: true,
+            OnAction: () => ToggleMiniBarDesktopControl(manager, miniBar),
+        });
+        await miniBar.UpdateState({ Active: true, Status: 'connected' });
+        await miniBar.DispatchAction('toggle-desktop-control');
+        await manager.RespondToConsentRequest(manager.GetStateSnapshot().PendingLease!.RequestId, false);
+
+        await miniBar.DispatchAction('toggle-desktop-control');
+
+        expect(manager.GetStateSnapshot().PendingLease?.Status).toBe('pending');
+        manager.Dispose();
+        vi.restoreAllMocks();
     });
 
     it('setting the same shared display bounds does not cancel a running action', async () => {

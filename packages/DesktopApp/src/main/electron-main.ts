@@ -9,6 +9,7 @@
  * and supports `--url`, `--preview`, and `--capture-screenshot`.
  */
 
+import { randomUUID } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -1692,7 +1693,7 @@ export async function ToggleMiniBarDesktopControl(
     }
     const currentBar = miniBar.CurrentState;
     await controlManager.RequestControlLease({
-        RequestId: `minibar-ctrl-${Date.now()}`,
+        RequestId: `minibar-ctrl-${randomUUID()}`,
         SessionId: currentBar.RoomName ?? 'desktop-realtime-session',
         RequesterName: currentBar.AgentName ?? 'MemberJunction Agent',
         RequesterKind: 'agent',

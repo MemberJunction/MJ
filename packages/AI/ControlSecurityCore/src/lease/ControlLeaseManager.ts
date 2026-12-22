@@ -289,8 +289,8 @@ export class ControlLeaseManager {
     }
 
     /**
-     * Explicitly denies a pending consent request. An active lease keeps its authority, so {@link Generation}
-     * does not move while one exists.
+     * Explicitly denies a pending consent request. An active lease that has not expired keeps its authority,
+     * so {@link Generation} does not move while one exists.
      */
     public DenyLease(
         requestId: string,
@@ -314,7 +314,7 @@ export class ControlLeaseManager {
             EndedAtEpochMs: now,
             LastTransitionReason: reason,
         };
-        if (!this.activeLease) {
+        if (!this.GetActiveLease(now)) {
             this.generation += 1;
         }
         this.pendingLease = null;

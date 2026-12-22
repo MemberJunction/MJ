@@ -9,7 +9,7 @@ import {
     type MJIdentityClaimEntity,
     type MJIdentityClaimTypeEntity
 } from '@memberjunction/core-entities';
-import { Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { Metadata, type ExecuteSQLOptions, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
 
 interface SimulatedClaimRow {
@@ -72,9 +72,10 @@ class ControlledDriver extends BaseIdentityClaimDriver {
     public async OnExpire(_context: ClaimContext): Promise<void> {}
 }
 
-function createClaimObjectBackedByRow(row: SimulatedClaimRow): MJIdentityClaimEntity {
+function createClaimObjectBackedByRow(row: SimulatedClaimRow, contextUser?: UserInfo): MJIdentityClaimEntity {
     const snapshot: SimulatedClaimRow = { ...row };
     const entity = {
+        ContextCurrentUser: contextUser,
         get ID() { return snapshot.ID; },
         set ID(v: string) { snapshot.ID = v; },
         get ClaimTypeID() { return snapshot.ClaimTypeID; },
@@ -107,10 +108,14 @@ function createClaimObjectBackedByRow(row: SimulatedClaimRow): MJIdentityClaimEn
     return entity as unknown as MJIdentityClaimEntity;
 }
 
-/** A provider over one row. A locking read holds the row until its transaction scope settles. */
+/**
+ * A provider over one row. A locking read holds the row until its transaction scope settles.
+ * A statement run for a user that `canWrite` refuses matches no row, as under row level security.
+ */
 function createRowBackedProvider(
     row: SimulatedClaimRow,
-    platformKey: 'sqlserver' | 'postgresql' = 'sqlserver'
+    platformKey: 'sqlserver' | 'postgresql' = 'sqlserver',
+    canWrite: (user?: UserInfo) => boolean = () => true
 ): {
     provider: IMetadataProvider;
     executeSQL: ReturnType<typeof vi.fn>;
@@ -123,11 +128,11 @@ function createRowBackedProvider(
         releaseRowLock();
     };
 
-    const executeSQL = vi.fn(async (sql: string, params: unknown[]) => {
+    const executeSQL = vi.fn(async (sql: string, params: unknown[], _options?: ExecuteSQLOptions, user?: UserInfo) => {
         while (rowLock) {
             await rowLock;
         }
-        if (params[0] !== row.ID) {
+        if (params[0] !== row.ID || !canWrite(user)) {
             return [];
         }
         if (sql.includes('FOR UPDATE') || sql.includes('UPDLOCK')) {
@@ -159,8 +164,8 @@ function createRowBackedProvider(
         SupportsEntityTransactions: true,
         BeginEntityTransaction: async () => ({ Commit: settle, Rollback: settle }),
         Entities: [{ Name: 'MJ: Identity Claims', SchemaName: '__mj', BaseTable: 'IdentityClaim' }],
-        GetEntityObject: vi.fn(async () => {
-            const claim = createClaimObjectBackedByRow(row);
+        GetEntityObject: vi.fn(async (_entityName: string, contextUser?: UserInfo) => {
+            const claim = createClaimObjectBackedByRow(row, contextUser);
             claims.push(claim);
             return claim;
         })
@@ -198,6 +203,21 @@ function claimRowAfterFirstLoad(provider: IMetadataProvider, row: SimulatedClaim
     });
     (provider as unknown as { GetEntityObject: ReturnType<typeof vi.fn> }).GetEntityObject = vi.fn(async () => entity);
     return entity;
+}
+
+/** Runs `action` just before the first claim object of the provider is saved. */
+function beforeFirstSave(provider: IMetadataProvider, action: () => Promise<void>): void {
+    const getEntityObject = vi.mocked(provider.GetEntityObject);
+    const create = getEntityObject.getMockImplementation()!;
+    getEntityObject.mockImplementationOnce(async (...args) => {
+        const claim = await create(...args);
+        const save = claim.Save;
+        claim.Save = vi.fn(async () => {
+            await action();
+            return save();
+        });
+        return claim;
+    });
 }
 
 function createUser(id = 'user-a', email = 'user-a@example.com'): UserInfo {
@@ -328,5 +348,55 @@ describe('IdentityClaimEngineServer atomic state transitions', () => {
         expect(sql).toContain('"ClaimedAt" = now()');
         expect(sql).toContain('"ExpiresAt" > now()');
         expect(sql).not.toContain('AT TIME ZONE');
+    });
+
+    describe('for a redeemer who may not write claim rows', () => {
+        const redeemer = createUser();
+        const canWrite = (user?: UserInfo): boolean => user?.ID !== redeemer.ID;
+
+        beforeEach(() => {
+            vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(createUser('system', 'system@example.com'));
+        });
+
+        it('claims the row in the name of the redeemer', async () => {
+            useDriver(new ControlledDriver());
+            const row = createRow();
+            const { provider } = createRowBackedProvider(row, 'postgresql', canWrite);
+
+            const result = await IdentityClaimEngineServer.Instance.RedeemClaim(row.ID, redeemer, provider);
+
+            expect(result.Success).toBe(true);
+            expect(row.Status).toBe('Claimed');
+            expect(row.ClaimedByUserID).toBe(redeemer.ID);
+        });
+
+        it('returns the claim to Pending when the driver fails', async () => {
+            useDriver(new ControlledDriver(false, false));
+            const row = createRow();
+            const { provider } = createRowBackedProvider(row, 'postgresql', canWrite);
+
+            const result = await IdentityClaimEngineServer.Instance.RedeemClaim(row.ID, redeemer, provider);
+
+            expect(result.ErrorMessage).toBe('provisioning failed');
+            expect(row.Status).toBe('Pending');
+        });
+
+        it('keeps a revoke out while it expires the claim', async () => {
+            const engine = IdentityClaimEngineServer.Instance;
+            useDriver(new ControlledDriver());
+            const row = createRow({ ExpiresAt: new Date(Date.now() - 5_000) });
+            const { provider } = createRowBackedProvider(row, 'postgresql', canWrite);
+            let revoke: Promise<boolean> | undefined;
+            beforeFirstSave(provider, async () => {
+                revoke = engine.RevokeClaim(row.ID, admin, provider);
+                await new Promise((resolve) => setTimeout(resolve, 0));
+            });
+
+            const result = await engine.RedeemClaim(row.ID, redeemer, provider);
+
+            expect(result.ErrorMessage).toBe('Claim has expired');
+            expect(await revoke).toBe(false);
+            expect(row.Status).toBe('Expired');
+        });
     });
 });

@@ -153,6 +153,7 @@ export class DesktopControlHostManager {
     private monitorTimer: ReturnType<typeof setInterval> | null = null;
     private readonly instanceNonce = Math.random().toString(36).slice(2, 8);
     private auditSeq = 0;
+    private pickerRequestSeq = 0;
     private readonly auditLog: ControlAuditLogEntry[] = [];
     private readonly pendingAuditBuffer: ControlAuditLogEntry[] = [];
     private auditDrainChain: Promise<void> = Promise.resolve();
@@ -397,33 +398,42 @@ export class DesktopControlHostManager {
         ) {
             return null;
         }
-        const now = this.clock();
-        const requestId = `picker-${now}-${this.instanceNonce}`;
-        const durationMs = options?.DurationMs ?? DEFAULT_PICKER_CONTROL_DURATION_MS;
-        // Not awaited before the grant: the denial takes effect synchronously, so no other request can come in between.
-        const denial = this.denyPendingRequest();
+        // Started together: the denial takes effect synchronously, so no other request can come in between.
+        const [, granted] = await Promise.all([
+            this.denyPendingRequest(),
+            this.requestAndApprovePickerLease(
+                options.SessionId,
+                options.RequesterName ?? 'Assistant',
+                options.DurationMs ?? DEFAULT_PICKER_CONTROL_DURATION_MS
+            ),
+        ]);
+        return granted;
+    }
+
+    /** Requests a lease for the picker and approves it, unless policy denies the request. */
+    private async requestAndApprovePickerLease(
+        sessionId: string,
+        requesterName: string,
+        durationMs: number
+    ): Promise<ControlLease | null> {
+        this.pickerRequestSeq += 1;
         const lease = this.leaseManager.RequestLease({
-            RequestId: requestId,
-            SessionId: options?.SessionId ?? `screen-share-${now}`,
-            RequesterName: options?.RequesterName ?? 'Assistant',
+            RequestId: `picker-${this.clock()}-${this.instanceNonce}-${this.pickerRequestSeq}`,
+            SessionId: sessionId,
+            RequesterName: requesterName,
             RequesterKind: 'agent',
             RequestedLevel: 'ActSupervised',
             RequestedDurationMs: durationMs,
             Reason: 'Granted from the screen-share picker for this shared display.',
         });
         if (lease.Status !== 'pending') {
-            await denial;
             return lease;
         }
-        const [granted] = await Promise.all([
-            this.RespondToConsentRequest(requestId, true, {
-                ExpectedLeaseId: lease.LeaseId,
-                ApprovedLevel: 'ActSupervised',
-                DurationMs: durationMs,
-            }),
-            denial,
-        ]);
-        return granted;
+        return this.RespondToConsentRequest(lease.RequestId, true, {
+            ExpectedLeaseId: lease.LeaseId,
+            ApprovedLevel: 'ActSupervised',
+            DurationMs: durationMs,
+        });
     }
 
     /** Denies the consent request that waits for an answer, if there is one. */
