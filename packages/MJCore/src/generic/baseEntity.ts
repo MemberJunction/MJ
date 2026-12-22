@@ -1418,6 +1418,7 @@ export abstract class BaseEntity<T = unknown> {
      * `Save()`/`Delete()` would otherwise leak one result object indefinitely.
      */
     private _resultHistory: BaseEntityResult[] = [];
+    private _resultHistorySequence: number = 0;
 
     /**
      * Maximum number of `BaseEntityResult` entries retained in `_resultHistory` per entity
@@ -1433,6 +1434,7 @@ export abstract class BaseEntity<T = unknown> {
      * record their own results.
      */
     public RegisterResultHistoryEntry(result: BaseEntityResult): void {
+        this._resultHistorySequence++;
         this._resultHistory.push(result);
         const overflow = this._resultHistory.length - BaseEntity.MAX_RESULT_HISTORY;
         if (overflow > 0) {
@@ -1455,10 +1457,11 @@ export abstract class BaseEntity<T = unknown> {
     private _everSaved: boolean = false;
 
     /**
-     * Whether a `Load*` operation is currently in flight. Used to suppress field-change events
-     * and dirty-tracking while bulk-populating fields from the provider response.
+     * Active count of in-flight load operations (`InnerLoad` / `HydrateFromRow`).
      */
-    private _isLoading: boolean = false;
+    private _activeLoadCount: number = 0;
+    private _pendingLoadSettled: Promise<void> | null = null;
+    private _resolveLoadSettled: (() => void) | null = null;
 
     /**
      * Shared `Observable` for an in-flight `Delete()` call. Concurrent Delete attempts return
@@ -1466,6 +1469,12 @@ export abstract class BaseEntity<T = unknown> {
      * and duplicate error reporting.
      */
     private _pendingDelete$: Observable<boolean> | null = null;
+    private _pendingDeleteSettled: Promise<void> | null = null;
+    private _pendingSaveSettled: Promise<void> | null = null;
+    private _pendingSaveMutationEpoch: number = 0;
+    private _mutationEpoch: number = 0;
+    private _applyingSaveResult: boolean = false;
+    private _lifecycleEpoch: number = 0;
 
     /**
      * Lazy `Map<fieldName, EntityField>` cache for O(1) `GetFieldByName()` lookups. Populated
@@ -2960,7 +2969,7 @@ export abstract class BaseEntity<T = unknown> {
     }
 
     private notifySubtypeDriversFieldChanged(fieldName: string, newValue: unknown, oldValue: unknown): void {
-        if (this._isLoading || newValue === oldValue) {
+        if (this.IsLoading || newValue === oldValue) {
             return;
         }
         for (let node: BaseEntity | null = this.RootEntity; node; node = node._childEntity) {
@@ -3440,6 +3449,8 @@ export abstract class BaseEntity<T = unknown> {
      *               (and potentially parent entities in the IS-A chain).
      */
     public Hydrate(data: Record<string, unknown>): void {
+        this._lifecycleEpoch++;
+        this.clearProvenanceContexts();
         this.discardJSONFieldObjects();
         // Field security: denied values never enter this object (see narrowHydrationSource).
         data = this.narrowHydrationSource(data);
@@ -3461,18 +3472,20 @@ export abstract class BaseEntity<T = unknown> {
      * Resets transient record state and applies `fieldData` to this entity's own fields in a
      * single pass over `this._fields`, reusing existing `EntityField` instances and preserving
      * `_fieldCache` / `_codeNameCache` when already hydrated.
-     *
-     * Equivalent to `init() + SetMany(ownedFieldsFrom(fieldData), true, true, true) + markFieldsOmittedBySourceAsNotLoaded(fieldData)`
-     * with zero `EntityField` reallocations and zero intermediate `ownedFieldsFrom` object allocation.
      */
     private resetAndApplyOwnedFieldsInPlace(
         fieldData: Record<string, string | number | boolean | Date | object | null | undefined>,
-        syncParentChain: boolean = true
+        syncParentChain: boolean = true,
+        preserveResultHistory: boolean = false,
+        preSaveFieldSnapshot: Map<EntityField, { value: unknown; notLoaded: boolean }> | null = null
     ): void {
         this._finalizeGeneration++;
         this._compositeKey = null;
-        this._resultHistory = [];
+        if (!preserveResultHistory) {
+            this._resultHistory = [];
+        }
         this._recordLoaded = false;
+        this._everSaved = false;
         this._raw = null;
         this._rawConverted = null;
 
@@ -3492,29 +3505,46 @@ export abstract class BaseEntity<T = unknown> {
         let sharedParentMirrors: Record<string, FieldDataVal> | null = null;
         const parentFieldNames = syncParentChain && this._parentEntity ? this._parentEntityFieldNames : null;
 
-        for (let i = 0; i < this._fields.length; i++) {
-            const field = this._fields[i];
-            const match = BaseEntity.findOwnedFieldValueInSource(field, fieldData, () => {
-                if (normalizedMap === null) {
-                    normalizedMap = BaseEntity.buildNormalizedHydrationMap(fieldData);
-                }
-                return normalizedMap;
-            });
-
-            field.ResetForInPlaceHydration();
-            if (match.found) {
-                this.setFieldValue(field, match.val);
-                field.ResetOldValue();
-                if (parentFieldNames) {
-                    if (parentFieldNames.has(match.key)) {
-                        (sharedParentMirrors ??= {})[match.key] = match.val;
-                    } else if (parentFieldNames.has(field.Name)) {
-                        (sharedParentMirrors ??= {})[field.Name] = match.val;
+        this._applyingSaveResult = true;
+        try {
+            for (let i = 0; i < this._fields.length; i++) {
+                const field = this._fields[i];
+                const match = BaseEntity.findOwnedFieldValueInSource(field, fieldData, () => {
+                    if (normalizedMap === null) {
+                        normalizedMap = BaseEntity.buildNormalizedHydrationMap(fieldData);
                     }
+                    return normalizedMap;
+                });
+
+                const preField = preSaveFieldSnapshot?.get(field);
+                const editedInFlight =
+                    preField !== undefined &&
+                    !field.ReadOnly &&
+                    (field.NotLoaded !== preField.notLoaded || !BaseEntity.valuesEqualForConcurrentSave(field.Value, preField.value));
+                const concurrentValue = editedInFlight ? field.Value : undefined;
+                const concurrentNotLoaded = editedInFlight ? field.NotLoaded : false;
+
+                field.ResetForInPlaceHydration();
+                if (match.found) {
+                    this.setFieldValue(field, match.val);
+                    field.ResetOldValue();
+                    if (parentFieldNames) {
+                        if (parentFieldNames.has(match.key)) {
+                            (sharedParentMirrors ??= {})[match.key] = match.val;
+                        } else if (parentFieldNames.has(field.Name)) {
+                            (sharedParentMirrors ??= {})[field.Name] = match.val;
+                        }
+                    }
+                } else {
+                    field.ClearAsNotLoaded();
                 }
-            } else {
-                field.ClearAsNotLoaded();
+
+                if (editedInFlight && !concurrentNotLoaded) {
+                    this.setFieldValue(field, concurrentValue);
+                }
             }
+        } finally {
+            this._applyingSaveResult = false;
         }
 
         if (parentFieldNames) {
@@ -3533,6 +3563,16 @@ export abstract class BaseEntity<T = unknown> {
         }
 
         this.updateSavedStateFromPrimaryKeys();
+    }
+
+    private static valuesEqualForConcurrentSave(a: unknown, b: unknown): boolean {
+        if (Object.is(a, b)) {
+            return true;
+        }
+        if (a instanceof Date && b instanceof Date) {
+            return Object.is(a.getTime(), b.getTime());
+        }
+        return false;
     }
 
     /**
@@ -4212,6 +4252,7 @@ export abstract class BaseEntity<T = unknown> {
      *          ordinary single-record path.
      */
     protected BuildSavePlan(includeRoot = true, saveOptions?: EntitySaveOptions): EntitySavePlan {
+        this.flushChainAndCompanionsJSONFieldObjects();
         const plan = new EntitySavePlan(this);
         if (includeRoot) {
             plan.AddSave(this, this.EntityInfo?.Name ?? 'root', undefined, /* selfOnly */ true);
@@ -4824,7 +4865,7 @@ export abstract class BaseEntity<T = unknown> {
      * Returns true if a Load operation is currently in progress. This is useful for UI components to show loading indicators while data is being fetched.
      */
     get IsLoading(): boolean {
-        return this._isLoading;
+        return this._activeLoadCount > 0;
     }
 
     /**
@@ -4836,94 +4877,29 @@ export abstract class BaseEntity<T = unknown> {
     }
 
     /**
-     * Returns a promise that resolves when the current Save operation completes.
+     * Returns a promise that resolves when the current Save operation settles (on success, failure, or clean no-op)
+     * after transaction commit, post-save hooks, and pending-save cleanup have finished.
      * If no Save operation is in progress, resolves immediately.
-     *
-     * This is useful when you need to ensure data is persisted before performing
-     * a dependent operation, or when coordinating between multiple components
-     * that might trigger saves.
-     *
-     * @example
-     * ```typescript
-     * // Ensure any in-progress save is complete before proceeding
-     * await entity.EnsureSaveComplete();
-     * // Now safe to perform operations that depend on the saved state
-     * await someOperationThatNeedsSavedData(entity);
-     * ```
      */
     public EnsureSaveComplete(): Promise<void> {
-        if (!this.IsSaving) {
-            return Promise.resolve();
-        }
-
-        return new Promise<void>((resolve) => {
-            const subscription = this.RegisterEventHandler((event: BaseEntityEvent) => {
-                if (event.type === 'save') {
-                    subscription.unsubscribe();
-                    resolve();
-                }
-            });
-        });
+        return this._pendingSaveSettled ?? Promise.resolve();
     }
 
     /**
-     * Returns a promise that resolves when the current Delete operation completes.
+     * Returns a promise that resolves when the current Delete operation settles (on success or failure)
+     * after post-delete reset and pending-delete cleanup have finished.
      * If no Delete operation is in progress, resolves immediately.
-     *
-     * This is useful when you need to ensure a record is deleted before performing
-     * cleanup operations or navigating away from a view.
-     *
-     * @example
-     * ```typescript
-     * // Ensure any in-progress delete is complete before proceeding
-     * await entity.EnsureDeleteComplete();
-     * // Now safe to navigate away or perform cleanup
-     * navigateToList();
-     * ```
      */
     public EnsureDeleteComplete(): Promise<void> {
-        if (!this.IsDeleting) {
-            return Promise.resolve();
-        }
-
-        return new Promise<void>((resolve) => {
-            const subscription = this.RegisterEventHandler((event: BaseEntityEvent) => {
-                if (event.type === 'delete') {
-                    subscription.unsubscribe();
-                    resolve();
-                }
-            });
-        });
+        return this._pendingDeleteSettled ?? Promise.resolve();
     }
 
     /**
-     * Returns a promise that resolves when the current Load operation completes.
+     * Returns a promise that resolves when all currently active Load operations settle (on success, not-found, or error).
      * If no Load operation is in progress, resolves immediately.
-     *
-     * This is useful when you need to ensure data is loaded before accessing
-     * entity properties or performing operations that depend on loaded data.
-     *
-     * @example
-     * ```typescript
-     * // Ensure any in-progress load is complete before proceeding
-     * await entity.EnsureLoadComplete();
-     * // Now safe to access entity data
-     * console.log(entity.Name);
-     * ```
      */
     public EnsureLoadComplete(): Promise<void> {
-        if (!this.IsLoading) {
-            return Promise.resolve();
-        }
-
-        return new Promise<void>((resolve) => {
-            const subscription = this.RegisterEventHandler((event: BaseEntityEvent) => {
-                if (event.type === 'load_complete') {
-                    subscription.unsubscribe();
-                    resolve();
-                }
-            });
-        });
+        return this._pendingLoadSettled ?? Promise.resolve();
     }
 
     /**
@@ -5180,7 +5156,7 @@ export abstract class BaseEntity<T = unknown> {
                 this.assertFieldActiveStatus(FieldName, 'BaseEntity.Set');
             }
             this.assertFieldReadable(FieldName);
-            const hasDriver = !this._isLoading && this.chainHasSubtypeDriver();
+            const hasDriver = !this.IsLoading && this.chainHasSubtypeDriver();
             const fieldObj = hasDriver ? this.GetFieldByName(FieldName) : null;
             const oldValue = fieldObj ? fieldObj.Value : undefined;
             this.setLocal(FieldName, Value);
@@ -5281,6 +5257,13 @@ export abstract class BaseEntity<T = unknown> {
         }
         else {
             field.Value = Value;
+        }
+        if (field.IsPrimaryKey) {
+            this._compositeKey = null;
+        }
+        if (!this._applyingSaveResult) {
+            this._mutationEpoch++;
+            this.notifyJSONFieldExternalWrite(field.Name);
         }
     }
 
@@ -5394,6 +5377,7 @@ export abstract class BaseEntity<T = unknown> {
         // pass this because populating from the DB is NOT user use of the field — and fast-path gated
         // on the memoized EntityInfo.HasInactiveFields so all-Active entities do zero extra work.
         const checkStatus = !ignoreActiveStatusAssertions && (this.EntityInfo?.HasInactiveFields ?? false);
+        let suppliedPkNames: Set<string> | null = null;
 
         for (let key in object) {
             const field = this.GetFieldByName(key);
@@ -5406,6 +5390,9 @@ export abstract class BaseEntity<T = unknown> {
                 this.setFieldValue(field, object[key]);
                 if (replaceOldValues) {
                     field.ResetOldValue();
+                    if (field.IsPrimaryKey && object[key] !== null && object[key] !== undefined) {
+                        (suppliedPkNames ??= new Set<string>()).add(field.Name);
+                    }
                 }
             }
             else {
@@ -5420,6 +5407,9 @@ export abstract class BaseEntity<T = unknown> {
                     this.setFieldValue(field, object[key]);
                     if (replaceOldValues) {
                         field.ResetOldValue();
+                        if (field.IsPrimaryKey && object[key] !== null && object[key] !== undefined) {
+                            (suppliedPkNames ??= new Set<string>()).add(field.Name);
+                        }
                     }
                 }
                 else {
@@ -5458,31 +5448,26 @@ export abstract class BaseEntity<T = unknown> {
             }
         }
 
-        // When replaceOldValues is true, this is a load operation (not a user edit).
-        // If all primary keys are set, mark the entity as a saved record. This is critical
-        // for IS-A parent entities whose data is populated via SetMany routing from the child's
-        // load — without this, the parent would think it's a new record and attempt CREATE
-        // instead of UPDATE on save.
-        if (replaceOldValues) {
-            this.updateSavedStateFromPrimaryKeys();
+        if (replaceOldValues && suppliedPkNames !== null) {
+            const pks = this.PrimaryKeys;
+            const allPksSupplied = pks.length > 0 && pks.every(pk => pk && suppliedPkNames!.has(pk.Name));
+            if (allPksSupplied) {
+                this.updateSavedStateFromPrimaryKeys();
+            }
         }
     }
 
     /**
-     * Checks if all primary key fields have values set, and if so, marks the entity as
-     * a saved/loaded record. This enables entities populated via SetMany (e.g., IS-A parent
-     * entities) to correctly recognize themselves as existing records.
+     * Updates `_recordLoaded` and `_everSaved` to match whether all primary key fields currently hold non-null values.
      */
     private updateSavedStateFromPrimaryKeys(): void {
         if (!this.PrimaryKeys || this.PrimaryKeys.length === 0) return;
 
         const allPKsSet = this.PrimaryKeys.every(
-            pk => pk.Value !== null && pk.Value !== undefined
+            pk => pk && pk.Value !== null && pk.Value !== undefined
         );
-        if (allPKsSet) {
-            this._recordLoaded = true;
-            this._everSaved = true;
-        }
+        this._recordLoaded = allPKsSet;
+        this._everSaved = allPKsSet;
     }
 
     /**
@@ -5770,6 +5755,8 @@ export abstract class BaseEntity<T = unknown> {
         this._compositeKey = null;
         this._resultHistory = [];
         this._recordLoaded = false;
+        this._everSaved = false;
+        this.clearProvenanceContexts();
         this._fields = [];
         this._fieldsHydrated = false;
         this._raw = null;
@@ -5877,6 +5864,9 @@ export abstract class BaseEntity<T = unknown> {
                 // Cleared, not just flagged: otherwise a default from construction, or the previous
                 // record's value on a reload, reads back through Get() as if it had been loaded.
                 field.ClearAsNotLoaded();
+                if (field.IsPrimaryKey) {
+                    this._compositeKey = null;
+                }
             }
         }
     }
@@ -5974,6 +5964,7 @@ export abstract class BaseEntity<T = unknown> {
      * @returns
      */
     public NewRecord(newValues?: FieldValueCollection) : boolean {
+        this._lifecycleEpoch++;
         this.init();
         this.discardJSONFieldObjects();
         this._everSaved = false; // Reset save state for new record
@@ -6168,11 +6159,43 @@ export abstract class BaseEntity<T = unknown> {
      *   const ok = await record.Save();
      *   record.ClearRestoreContext();
      */
+    private clearProvenanceContexts(): void {
+        this._restoreContext = null;
+        this._cloneContext = null;
+        this._syncContext = null;
+    }
+
+    private hasActiveProvenanceContext(): boolean {
+        return this._restoreContext !== null || this._cloneContext !== null || this._syncContext !== null;
+    }
+
+    private propagateProvenanceContexts(visited: Set<BaseEntity> = new Set()): void {
+        if (visited.has(this)) {
+            return;
+        }
+        visited.add(this);
+        if (this._parentEntity && !visited.has(this._parentEntity)) {
+            this._parentEntity._restoreContext = this._restoreContext;
+            this._parentEntity._cloneContext = this._cloneContext;
+            this._parentEntity._syncContext = this._syncContext;
+            this._parentEntity.propagateProvenanceContexts(visited);
+        }
+        if (this._childEntity && !visited.has(this._childEntity)) {
+            this._childEntity._restoreContext = this._restoreContext;
+            this._childEntity._cloneContext = this._cloneContext;
+            this._childEntity._syncContext = this._syncContext;
+            this._childEntity.propagateProvenanceContexts(visited);
+        }
+    }
+
     public SetRestoreContext(sourceChangeId: string, reason: string | null = null): void {
         if (!sourceChangeId || typeof sourceChangeId !== 'string') {
             throw new Error('BaseEntity.SetRestoreContext: sourceChangeId is required and must be a non-empty string');
         }
         this._restoreContext = { SourceChangeID: sourceChangeId, Reason: reason ?? null };
+        this._cloneContext = null;
+        this._syncContext = null;
+        this.propagateProvenanceContexts();
     }
 
     /**
@@ -6182,6 +6205,7 @@ export abstract class BaseEntity<T = unknown> {
      */
     public ClearRestoreContext(): void {
         this._restoreContext = null;
+        this.propagateProvenanceContexts();
     }
 
     private _cloneContext: CloneContext | null = null;
@@ -6216,6 +6240,9 @@ export abstract class BaseEntity<T = unknown> {
             throw new Error('BaseEntity.SetCloneContext: context is required with CloneLogID, SourceRecordID, and RootEntityName');
         }
         this._cloneContext = context;
+        this._restoreContext = null;
+        this._syncContext = null;
+        this.propagateProvenanceContexts();
     }
 
     /**
@@ -6223,6 +6250,7 @@ export abstract class BaseEntity<T = unknown> {
      */
     public ClearCloneContext(): void {
         this._cloneContext = null;
+        this.propagateProvenanceContexts();
     }
 
     private _syncContext: SyncContext | null = null;
@@ -6260,6 +6288,9 @@ export abstract class BaseEntity<T = unknown> {
             );
         }
         this._syncContext = context;
+        this._restoreContext = null;
+        this._cloneContext = null;
+        this.propagateProvenanceContexts();
     }
 
     /**
@@ -6267,6 +6298,7 @@ export abstract class BaseEntity<T = unknown> {
      */
     public ClearSyncContext(): void {
         this._syncContext = null;
+        this.propagateProvenanceContexts();
     }
 
 
@@ -6313,10 +6345,40 @@ export abstract class BaseEntity<T = unknown> {
      * @param options
      * @returns Promise<boolean>
      */
+    private getChainMutationEpoch(): number {
+        let total = 0;
+        for (let level: BaseEntity | null = this; level; level = level._parentEntity) {
+            total += level._mutationEpoch;
+        }
+        return total;
+    }
+
+    private runDebouncedSave(work: () => Promise<boolean>): Promise<boolean> {
+        let resolveSettled!: () => void;
+        const settledPromise = new Promise<void>(resolve => {
+            resolveSettled = resolve;
+        });
+        this._pendingSaveSettled = settledPromise;
+        this._pendingSaveMutationEpoch = this.getChainMutationEpoch();
+        const run = (async () => {
+            try {
+                return await work();
+            } finally {
+                this._pendingSave$ = null;
+                if (this._pendingSaveSettled === settledPromise) {
+                    this._pendingSaveSettled = null;
+                }
+                resolveSettled();
+            }
+        })();
+        this._pendingSave$ = from(run).pipe(shareReplay(1));
+        return firstValueFrom(this._pendingSave$);
+    }
+
     public async Save(options?: EntitySaveOptions): Promise<boolean> {
-        // JSONType safety net: pick up in-place edits made through un-proxied references BEFORE any
-        // dirty evaluation, plan building or SQL construction below reads the raw field values.
-        this.FlushJSONFieldObjects();
+        // JSONType safety net: pick up in-place edits made through un-proxied references across
+        // this entity, its IS-A chain, and its companions BEFORE dirty evaluation or plan building.
+        this.flushChainAndCompanionsJSONFieldObjects();
 
         // IS-A parent chain saves bypass the debounce to prevent deadlock:
         // Root.Save() → delegates to Leaf.Save() → Leaf saves parent chain →
@@ -6327,13 +6389,21 @@ export abstract class BaseEntity<T = unknown> {
             return this._innerSave(options);
         }
 
-        // If a save is already in progress, return its promise. This check MUST run before graph
-        // routing: a composite save is still a save, and two concurrent Save() calls on one record
-        // (double-click, autosave racing a manual save) must share the in-flight unit of work.
-        // Routing first meant each call built and executed its own full graph — a double insert of
-        // root and children — while single-row entities kept the debounce protection.
+        // If a save is already in progress, debounce pure duplicate calls onto its shared result.
+        // When mutations occurred after the in-flight save started, wait for it to settle and run
+        // a follow-up save so the newer edits are persisted before this caller resolves.
         if (this._pendingSave$) {
-            return firstValueFrom(this._pendingSave$);
+            const mutatedDuringSave = this.getChainMutationEpoch() !== this._pendingSaveMutationEpoch;
+            if (!mutatedDuringSave) {
+                return firstValueFrom(this._pendingSave$);
+            }
+            const firstResult = await firstValueFrom(this._pendingSave$);
+            await this.EnsureSaveComplete();
+            this.flushChainAndCompanionsJSONFieldObjects();
+            if (this.Dirty || options?.IgnoreDirtyState || options?.ReplayOnly) {
+                return this.Save(options);
+            }
+            return firstResult;
         }
 
         // Composite routing: when companions contribute work, this save is a multi-record unit of
@@ -6343,13 +6413,6 @@ export abstract class BaseEntity<T = unknown> {
         if (this.HasCompanions) {
             const plan = this.BuildSavePlan(true, options);
             if (plan.NodeCount > 1) {
-                // A TransactionGroup defers this record's own write until Submit(), while a graph
-                // executes its child nodes immediately (or ships the whole graph to the server) —
-                // children would insert rows pointing at a parent whose write is still queued, and
-                // the remote path would commit everything before the group ever submits. The
-                // combination cannot be made coherent, so refuse it loudly rather than silently
-                // tearing the group's atomicity. (Same conclusion as the guide: a TransactionGroup
-                // is not a composite-save engine — see guides/TRANSACTIONS_AND_BATCHING_GUIDE.md.)
                 if (this.TransactionGroup) {
                     throw new Error(
                         `${this.EntityInfo?.Name}: cannot save related-record collections while enrolled in a ` +
@@ -6359,29 +6422,11 @@ export abstract class BaseEntity<T = unknown> {
                         `or detach it from the TransactionGroup first.`,
                     );
                 }
-                // Run the graph through the same pending-save pipeline as a single-row save, so
-                // concurrent callers share one execution and one result. The graph's own root node
-                // runs via the private saveAsGraphNode path — no re-entry into this pipeline.
-                this._pendingSave$ = of(options).pipe(
-                    switchMap(opts => from(this.saveGraph(plan, opts))),
-                    finalize(() => { this._pendingSave$ = null; }),
-                    shareReplay(1)
-                );
-                return firstValueFrom(this._pendingSave$);
+                return this.runDebouncedSave(() => this.saveGraph(plan, options));
             }
         }
 
-        // Create a new observable that debounces duplicative calls, and executes the save.
-        this._pendingSave$ = of(options).pipe(
-            // Execute the actual save logic.
-            switchMap(opts => from(this._innerSave(opts))),
-            // When the save completes (whether successfully or not), clear the pending save observable.
-            finalize(() => { this._pendingSave$ = null; }),
-            // Ensure that all subscribers get the same result.
-            shareReplay(1)
-        );
-
-        return firstValueFrom(this._pendingSave$);
+        return this.runDebouncedSave(() => this._innerSave(options));
     }    
     
     /**
@@ -6391,7 +6436,7 @@ export abstract class BaseEntity<T = unknown> {
      * @returns
      */
     private async _innerSave(options?: EntitySaveOptions) : Promise<boolean> {
-        const currentResultCount = this.ResultHistory.length;
+        const startResultSeq = this._resultHistorySequence;
         const newResult = new BaseEntityResult();
         newResult.StartedAt = new Date();
         // The unit of work this save runs inside, if any (see UnitOfWork), and this save's own part
@@ -6400,9 +6445,10 @@ export abstract class BaseEntity<T = unknown> {
         let part: UnitOfWorkPart | null = null;
         let activeSaveOptions: EntitySaveOptions | null = null;
         let reconciledChainRoot: BaseEntity | null = null;
+        let ownRowFinalized = false;
 
         try {
-            this.FlushJSONFieldObjects(); // idempotent; covers graph-node saves that bypass Save()
+            this.flushChainAndCompanionsJSONFieldObjects(); // idempotent; covers graph-node saves that bypass Save()
             const initialDirtyState = this.Dirty; // save this because parent entity save cycle, if any, will clear their dirty flags
 
             const _options: EntitySaveOptions = options ? options : new EntitySaveOptions();
@@ -6429,9 +6475,12 @@ export abstract class BaseEntity<T = unknown> {
             // The leaf's Save() will then save the full chain (root → branch → leaf)
             // using the existing IS-A parent chain orchestration.
             if (this._childEntity && !_options.IsParentEntitySave) {
+                if (this.hasActiveProvenanceContext()) {
+                    this.propagateProvenanceContexts();
+                }
                 const leaf = this.LeafEntity;
                 const leafSaved = await leaf.Save(_options);
-                if (!leafSaved && currentResultCount === this.ResultHistory.length && leaf.LatestResult) {
+                if (!leafSaved && startResultSeq === this._resultHistorySequence && leaf.LatestResult) {
                     this.copyFailureResultFrom(leaf.LatestResult);
                 }
                 return leafSaved;
@@ -6501,6 +6550,12 @@ export abstract class BaseEntity<T = unknown> {
                 parentSaveOptions.IsParentEntitySave = true;
                 parentSaveOptions.ISAActiveChildEntityName = this.EntityInfo.Name;
 
+                if (this.hasActiveProvenanceContext()) {
+                    this.propagateProvenanceContexts();
+                } else if (this._parentEntity.hasActiveProvenanceContext()) {
+                    this._parentEntity.propagateProvenanceContexts();
+                }
+
                 const parentResult = await this._parentEntity.Save(parentSaveOptions); // we know parent entity exists hre
                 if (!parentResult) {
                     // Capture parent failure BEFORE rollbackChainSave restores pre-save ResultHistory
@@ -6512,14 +6567,7 @@ export abstract class BaseEntity<T = unknown> {
                     // the levels above it that had already saved
                     await this.rollbackChainSave(part);
 
-                    // RECORD the failure on THIS entity's ResultHistory before returning. Without
-                    // this the caller gets `false` with LatestResult === null and an empty
-                    // ResultHistory, because every result was written to the PARENT object — which
-                    // callers have no reference to (`_parentEntity` is private). The diagnosis is
-                    // then invisible: e.g. saving an IS-A child whose parent has NOT NULL columns
-                    // the child never set fails with literally no message anywhere the caller can
-                    // reach. Mirrors the transaction-group-failure and catch-block paths below.
-                    if (currentResultCount === this.ResultHistory.length) {
+                    if (startResultSeq === this._resultHistorySequence) {
                         // A failed parent commonly reports its detail ONLY in Errors (validation
                         // failures leave Message empty), so fall back to the error text rather than
                         // handing the caller a message that says nothing.
@@ -6689,6 +6737,7 @@ export abstract class BaseEntity<T = unknown> {
                             },
                             this.ActiveUser?.ID
                         );
+                        const preSaveSnapshot = !this.TransactionGroup ? this.capturePreSaveSnapshot() : undefined;
                         let data: Record<string, unknown> | null;
                         try {
                             data = await this.ProviderToUse.Save(this, this.ActiveUser, _options) as Record<string, unknown> | null;
@@ -6703,7 +6752,7 @@ export abstract class BaseEntity<T = unknown> {
                         const wasNewBeforeFinalize = !this.IsSaved;
                         if (!this.TransactionGroup) {
                             // no transaction group, so we have our results here
-                            const result = this.finalizeSave(data, saveSubType, _options);
+                            const result = this.finalizeSave(data, saveSubType, _options, preSaveSnapshot);
 
                             // Settle the scope this entity opened, if any (only the initiator holds
                             // one). The provider can fail by RETURNING falsy data rather than
@@ -6712,6 +6761,7 @@ export abstract class BaseEntity<T = unknown> {
                             // chain around a leaf that reported failure: precisely the torn write
                             // this scope exists to prevent.
                             if (result) {
+                                ownRowFinalized = true;
                                 if (!_options.ReplayOnly) {
                                     await this.runSubtypeDriverAfterSave(wasNewBeforeFinalize);
                                 }
@@ -6774,7 +6824,7 @@ export abstract class BaseEntity<T = unknown> {
                                     // unhandledRejection). The transaction has already rolled back and Submit() returns false; the
                                     // caller's error handling still runs. Mirrors the Delete() transaction-group-failure path below.
                                     const err = error ?? (success ? new Error('Transaction group did not return a result for the entity object') : undefined);
-                                    if (currentResultCount === this.ResultHistory.length) {
+                                    if (startResultSeq === this._resultHistorySequence) {
                                         // no new result was recorded elsewhere, so add one here (mirrors Save()'s own catch block)
                                         newResult.Success = false;
                                         newResult.Type = saveSubType ?? (this.IsSaved ? 'update' : 'create');
@@ -6814,7 +6864,7 @@ export abstract class BaseEntity<T = unknown> {
             // is what threw. Before the result below, which reads IsSaved and the old values.
             await this.rollbackChainSave(part);
 
-            if (currentResultCount === this.ResultHistory.length) {
+            if (ownRowFinalized || startResultSeq === this._resultHistorySequence) {
                 // this means that NO new results were added to the history anywhere
                 // so we need to add a new result to the history here
                 newResult.Success = false;
@@ -7252,14 +7302,39 @@ export abstract class BaseEntity<T = unknown> {
     }
 
 
+    private capturePreSaveSnapshot(): {
+        changedFieldNames: string[];
+        allValues: Record<string, unknown>;
+        fields: Map<EntityField, { value: unknown; notLoaded: boolean }>;
+        mutationEpoch: number;
+    } {
+        const fields = new Map<EntityField, { value: unknown; notLoaded: boolean }>();
+        for (const f of this.Fields) {
+            fields.set(f, { value: f.Value, notLoaded: f.NotLoaded });
+        }
+        return {
+            changedFieldNames: this.dirtyFieldNames(),
+            allValues: this.GetAll() as Record<string, unknown>,
+            fields,
+            mutationEpoch: this._mutationEpoch,
+        };
+    }
+
     private finalizeSave(
         data: BaseEntity | Record<string, unknown> | null | undefined,
         saveSubType: BaseEntityEvent["saveSubType"],
         options?: EntitySaveOptions,
+        preSaveSnapshot?: {
+            changedFieldNames: string[];
+            allValues: Record<string, unknown>;
+            fields: Map<EntityField, { value: unknown; notLoaded: boolean }>;
+            mutationEpoch: number;
+        },
     ): boolean {
         if (data) {
-            // The 'save' event names the fields this save wrote; init() below clears every dirty flag.
-            const changedFieldNames = this.dirtyFieldNames();
+            this._lifecycleEpoch++;
+            // The 'save' event names the fields this save wrote; hydration below clears dirty flags.
+            const changedFieldNames = preSaveSnapshot ? preSaveSnapshot.changedFieldNames : this.dirtyFieldNames();
             const postSaveChangedFields = this.computePostSaveChangedFieldNames(saveSubType, changedFieldNames);
             const effectiveReturnMode = options?.SaveReturnMode ?? this.EntityInfo.SaveReturnMode;
             const isCreateSave = saveSubType === 'create' || !this.IsSaved;
@@ -7268,16 +7343,16 @@ export abstract class BaseEntity<T = unknown> {
             const rawFieldData: Record<string, unknown> = hasGetAll(data) ? data.GetAll() : data;
             // In datestamps-only mode (either `'datestamps_only'` or `'datestamps_only_on_update'` on update),
             // the database only returned PK + __mj_CreatedAt / __mj_UpdatedAt.
-            // Merge those returned values onto the current in-memory values BEFORE init() wipes Fields,
-            // so caller-set fields remain loaded and intact without a post-save BaseView SELECT.
-            // When DatabaseProviderBase.Save already merged its pre-save snapshot (`__mj_preMerged`),
-            // reuse `rawFieldData` directly to avoid a redundant second `GetAll()` call.
+            // Merge those returned values onto the pre-save snapshot so caller-set fields remain loaded
+            // and concurrent in-flight edits do not become the persisted baseline.
             let fieldData: Record<string, unknown>;
             if (IsDatestampsOnlyReturnMode(effectiveReturnMode, isCreateSave) && typeof rawFieldData === 'object' && !Array.isArray(rawFieldData)) {
                 if ((rawFieldData as { __mj_preMerged?: boolean }).__mj_preMerged) {
                     fieldData = rawFieldData;
                 } else {
-                    const currentValues = this.GetAll() as Record<string, unknown>;
+                    const currentValues: Record<string, unknown> = preSaveSnapshot
+                        ? { ...preSaveSnapshot.allValues }
+                        : (this.GetAll() as Record<string, unknown>);
                     if (isCreateSave) {
                         for (const f of this.EntityInfo.Fields) {
                             if (f.IsVirtual && !f.IsPrimaryKey && !(f.Name in rawFieldData) && (currentValues[f.Name] === null || currentValues[f.Name] === undefined)) {
@@ -7294,12 +7369,19 @@ export abstract class BaseEntity<T = unknown> {
             // Record Changes payload from this entity's pre-save state, so narrowing the response
             // here costs the audit nothing; it only keeps denied values out of this object.
             fieldData = this.narrowHydrationSource(fieldData);
+            const concurrentFieldSnapshot =
+                preSaveSnapshot && this._mutationEpoch !== preSaveSnapshot.mutationEpoch
+                    ? preSaveSnapshot.fields
+                    : null;
             // Reset transient record state and update owned EntityField values in place so
             // hydrated EntityField instances and _fieldCache/_codeNameCache are preserved across saves.
             // Deliberately do NOT call discardJSONFieldObjects() here so JSONType references held
             // across Save() remain attached and live.
             this.resetAndApplyOwnedFieldsInPlace(
-                fieldData as Record<string, string | number | boolean | Date | object | null | undefined>
+                fieldData as Record<string, string | number | boolean | Date | object | null | undefined>,
+                true,
+                true,
+                concurrentFieldSnapshot
             );
             this._everSaved = true; // Mark as saved after successful save
             const result = this.LatestResult;
@@ -7659,6 +7741,8 @@ export abstract class BaseEntity<T = unknown> {
     public Revert(): boolean {
         this.discardJSONFieldObjects(); // unconditional: an un-flushed edit through a stale reference must go too
         if (this.Dirty) {
+            this._compositeKey = null;
+            this._mutationEpoch++;
             for (let field of this.Fields) {
                 field.RevertToOldValue();
             }
@@ -7668,6 +7752,27 @@ export abstract class BaseEntity<T = unknown> {
             }
         }
         return true;
+    }
+
+    private beginLoadTracking(): void {
+        if (this._activeLoadCount === 0) {
+            this._pendingLoadSettled = new Promise<void>(resolve => {
+                this._resolveLoadSettled = resolve;
+            });
+        }
+        this._activeLoadCount++;
+    }
+
+    private endLoadTracking(): void {
+        if (this._activeLoadCount > 0) {
+            this._activeLoadCount--;
+        }
+        if (this._activeLoadCount === 0) {
+            const resolve = this._resolveLoadSettled;
+            this._resolveLoadSettled = null;
+            this._pendingLoadSettled = null;
+            resolve?.();
+        }
     }
 
     /**
@@ -7690,8 +7795,8 @@ export abstract class BaseEntity<T = unknown> {
 
         this.CheckPermissions(EntityPermissionType.Read, true); // this will throw an error and exit out if we don't have permission
 
-        // Set loading state and raise load_started event
-        this._isLoading = true;
+        const myEpoch = ++this._lifecycleEpoch;
+        this.beginLoadTracking();
         this.RaiseEvent('load_started', { CompositeKey });
 
         try {
@@ -7700,6 +7805,9 @@ export abstract class BaseEntity<T = unknown> {
             }
 
             const data = await this.readRowForLoad(CompositeKey, EntityRelationshipsToLoad);
+            if (this._lifecycleEpoch !== myEpoch) {
+                return false;
+            }
             this.discardJSONFieldObjects(); // a reload replaces the record's data
             if (!data) {
                 // A subtype-hint probe asks whether this row exists, so "no" is an answer, not an error
@@ -7708,11 +7816,10 @@ export abstract class BaseEntity<T = unknown> {
                 }
                 return false; // no data loaded, return false
             }
-            return await this.applyLoadedRowData(data, CompositeKey, EntityRelationshipsToLoad);
+            return await this.applyLoadedRowData(data, CompositeKey, EntityRelationshipsToLoad, myEpoch);
         }
         finally {
-            // Always clear loading state when done, regardless of success or failure
-            this._isLoading = false;
+            this.endLoadTracking();
         }
     }
 
@@ -7737,7 +7844,8 @@ export abstract class BaseEntity<T = unknown> {
 
         this.CheckPermissions(EntityPermissionType.Read, true);
 
-        this._isLoading = true;
+        const myEpoch = ++this._lifecycleEpoch;
+        this.beginLoadTracking();
         this.RaiseEvent('load_started', { CompositeKey: compositeKey });
 
         try {
@@ -7745,10 +7853,10 @@ export abstract class BaseEntity<T = unknown> {
                 this.init();
             }
             this.discardJSONFieldObjects();
-            return await this.applyLoadedRowData(data, compositeKey, entityRelationshipsToLoad);
+            return await this.applyLoadedRowData(data, compositeKey, entityRelationshipsToLoad, myEpoch);
         }
         finally {
-            this._isLoading = false;
+            this.endLoadTracking();
         }
     }
 
@@ -7756,8 +7864,14 @@ export abstract class BaseEntity<T = unknown> {
     private async applyLoadedRowData(
         rawData: Record<string, unknown>,
         compositeKey: CompositeKey,
-        entityRelationshipsToLoad: string[] = null
+        entityRelationshipsToLoad: string[] = null,
+        expectedEpoch?: number
     ): Promise<boolean> {
+        if (expectedEpoch !== undefined && this._lifecycleEpoch !== expectedEpoch) {
+            return false;
+        }
+        this.clearProvenanceContexts();
+
         // Field security: denied values never enter this object, even from a provider that
         // did not narrow its SELECT (see narrowHydrationSource).
         const data = this.narrowHydrationSource(rawData);
@@ -7771,10 +7885,7 @@ export abstract class BaseEntity<T = unknown> {
 
         // Reset _NeverSet on all fields before SetMany so that ReadOnly/virtual fields
         // (e.g. view-computed columns like PrimaryAddressLine1, PrimaryEmail) can be
-        // updated on reload. Without this, the EntityField Value setter silently drops
-        // writes to ReadOnly fields after the initial load, meaning InnerLoad called a
-        // second time (e.g. to refresh denormalized data after a related entity changed)
-        // would fail to update those fields even though the provider returned fresh data.
+        // updated on reload.
         for (const f of this.Fields) {
             f.ResetNeverSetFlag();
         }
@@ -7799,20 +7910,31 @@ export abstract class BaseEntity<T = unknown> {
         // Cache the record name for faster lookups
         this.cacheRecordName();
 
-        // IS-A: discover child entity records after load completes.
-        // This populates _childEntity so Save/Delete can delegate to the leaf.
-        // Only runs for parent-type entities; idempotent via _childEntityDiscoveryDone.
-        await this.InitializeChildEntity();
+        try {
+            // IS-A: discover child entity records after load completes.
+            // This populates _childEntity so Save/Delete can delegate to the leaf.
+            // Only runs for parent-type entities; idempotent via _childEntityDiscoveryDone.
+            await this.InitializeChildEntity();
+            if (expectedEpoch !== undefined && this._lifecycleEpoch !== expectedEpoch) {
+                return false;
+            }
 
-        // Companions declared Load:'immediate' populate here — and ONLY here.
-        //
-        // Deliberately not in LoadFromData(): that is the per-row materialization path for
-        // RunView(ResultType:'entity_object'), so an eager child query there becomes one query
-        // per row of every view. That is a live N+1 in production accounting code today
-        // (JournalEntryEntityServer.LoadFromData → LoadLines), and excluding it here is the
-        // structural fix. Set-oriented eager loading is served by RunView's batched child
-        // loading, which issues one WHERE fk IN (...) for the whole result set.
-        await this.loadEagerCompanions();
+            // Companions declared Load:'immediate' populate here — and ONLY here.
+            await this.loadEagerCompanions();
+            if (expectedEpoch !== undefined && this._lifecycleEpoch !== expectedEpoch) {
+                return false;
+            }
+        } catch (err) {
+            if (expectedEpoch === undefined || this._lifecycleEpoch === expectedEpoch) {
+                this._recordLoaded = false;
+                this._everSaved = false;
+                this._compositeKey = null;
+                this._childEntity = null;
+                this._childEntities = null;
+                this._childEntityDiscoveryDone = false;
+            }
+            throw err;
+        }
 
         // Raise load completion event
         this.RaiseEvent('load_complete', { CompositeKey: compositeKey });
@@ -7915,7 +8037,10 @@ export abstract class BaseEntity<T = unknown> {
      *                           in the data parameter; if false, they will be left alone
      * @returns Promise<boolean> - Returns true if the load was successful
      */
-    public async LoadFromData(data: any, _replaceOldValues: boolean = false): Promise<boolean> {
+    public async LoadFromData(data: any, _replaceOldValues?: boolean): Promise<boolean> {
+        const replaceOldValues = _replaceOldValues ?? (this._recordLoaded || this._everSaved);
+        this._lifecycleEpoch++;
+        this.clearProvenanceContexts();
         this.discardJSONFieldObjects(); // the record's data is being replaced: parsed JSON objects are stale
         // An entity object passed as the row is read through its own GetAll(): what ITS user may
         // read, as a plain row. Kept as the row itself, it would be read through its typed getters,
@@ -8000,8 +8125,16 @@ export abstract class BaseEntity<T = unknown> {
 
         // ── Slow / correct path ────────────────────────────────────────────────
         // Hits when: subsequent LoadFromData call on an already-loaded instance, IS-A entity
-        // (parent or child), or non-plain-object input. Preserves original semantics exactly.
-        this.SetMany(data, true, _replaceOldValues, true); // ignore non-existent fields, but DO replace old values based on the provided param
+        // (parent or child), or non-plain-object input.
+        this._compositeKey = null;
+        for (const f of this.Fields) {
+            if (f.NotLoaded) {
+                f.ResetForInPlaceHydration();
+            } else if (replaceOldValues || f.ReadOnly) {
+                f.ResetNeverSetFlag();
+            }
+        }
+        this.SetMany(data, true, replaceOldValues, true); // ignore non-existent fields, replace old values based on param
         if (isPlainObject) {
             // LoadFromData is a hydration entry point: keys the source omitted are not-loaded.
             this.markFieldsOmittedBySourceAsNotLoaded(data as Record<string, unknown>);
@@ -9314,10 +9447,36 @@ export abstract class BaseEntity<T = unknown> {
                     }
                     this.Set(fieldName, raw);
                 },
+                () => {
+                    if (!this._fieldsHydrated && this._raw !== null) {
+                        const fi = this._entityInfo?.FieldByName(fieldName);
+                        return fi ? this.rawValueFor(this._raw, fi) === undefined : false;
+                    }
+                    return this.GetFieldByName(fieldName)?.NotLoaded === true;
+                },
             );
             this._jsonFieldBindings.set(fieldName, binding);
         }
         return binding;
+    }
+
+    private notifyJSONFieldExternalWrite(fieldName: string): void {
+        if (!this._jsonFieldBindings || this._jsonFieldBindings.size === 0) {
+            return;
+        }
+        let binding = this._jsonFieldBindings.get(fieldName);
+        if (!binding) {
+            const lower = fieldName.trim().toLowerCase();
+            for (const [key, candidate] of this._jsonFieldBindings.entries()) {
+                if (key.trim().toLowerCase() === lower) {
+                    binding = candidate;
+                    break;
+                }
+            }
+        }
+        if (binding && !binding.IsWritingRaw) {
+            binding.OnExternalRawWrite();
+        }
     }
 
     /**
@@ -9358,6 +9517,38 @@ export abstract class BaseEntity<T = unknown> {
         }
         for (const binding of this._jsonFieldBindings.values()) {
             binding.Flush();
+        }
+    }
+
+    /**
+     * Flushes materialized JSONFieldObjects across this entity, its IS-A chain, and its companions.
+     */
+    private flushChainAndCompanionsJSONFieldObjects(visited: Set<BaseEntity> = new Set()): void {
+        if (visited.has(this)) {
+            return;
+        }
+        visited.add(this);
+        this.FlushJSONFieldObjects();
+        if (this._parentEntity) {
+            this._parentEntity.flushChainAndCompanionsJSONFieldObjects(visited);
+        }
+        if (this._childEntity) {
+            this._childEntity.flushChainAndCompanionsJSONFieldObjects(visited);
+        }
+        if (this.HasCompanions) {
+            for (const companion of this.Companions) {
+                if (companion instanceof EmbeddedRecord && companion.Value) {
+                    companion.Value.flushChainAndCompanionsJSONFieldObjects(visited);
+                } else if (
+                    companion instanceof RelatedRecordCollection &&
+                    !companion.IsReadOnly &&
+                    (companion.LoadMode !== 'lazy' || companion.IsLoaded)
+                ) {
+                    for (const item of companion.Items) {
+                        item.flushChainAndCompanionsJSONFieldObjects(visited);
+                    }
+                }
+            }
         }
     }
 
@@ -9443,7 +9634,7 @@ export abstract class BaseEntity<T = unknown> {
         try {
             // Safety net for JSONType object accessors: an object mutated through the caller's own
             // (un-proxied) reference must reach the raw field before that field is validated.
-            this.FlushJSONFieldObjects();
+            this.flushChainAndCompanionsJSONFieldObjects();
             const result = new ValidationResult();
             result.Success = true; // start off with assumption of success, if any field fails, we'll set this to false
 
@@ -9610,40 +9801,68 @@ export abstract class BaseEntity<T = unknown> {
      *
      * @returns Promise<boolean>
      */
-    public async Delete(options?: EntityDeleteOptions) : Promise<boolean> {
-        // Composite routing: companions that own their children (OnRemove:'delete') contribute
-        // child deletions that must run before this row disappears. A single-node plan falls
-        // through to the ordinary path, so nothing changes for entities without companions.
-        if (this.HasCompanions) {
-            const plan = this.BuildDeletePlan();
-            if (plan.NodeCount > 1) {
-                return this.deleteGraph(plan, options);
+    private runDebouncedDelete(work: () => Promise<boolean>): Promise<boolean> {
+        let resolveSettled!: () => void;
+        const settledPromise = new Promise<void>(resolve => {
+            resolveSettled = resolve;
+        });
+        this._pendingDeleteSettled = settledPromise;
+        const run = (async () => {
+            try {
+                return await work();
+            } finally {
+                this._pendingDelete$ = null;
+                if (this._pendingDeleteSettled === settledPromise) {
+                    this._pendingDeleteSettled = null;
+                }
+                resolveSettled();
             }
-        }
+        })();
+        this._pendingDelete$ = from(run).pipe(shareReplay(1));
+        return firstValueFrom(this._pendingDelete$);
+    }
 
-        // IS-A parent chain deletes bypass the debounce, as parent chain saves do: the leaf's
-        // call back up the chain would otherwise wait on the pending delete that handed the
-        // delete to the leaf, and Delete() would never return (MJ#4850).
+    public async Delete(options?: EntityDeleteOptions) : Promise<boolean> {
+        // IS-A parent chain deletes bypass the debounce to prevent circular wait with
+        // Root.Delete() -> Leaf.Delete() -> Root.Delete(IsParentEntityDelete=true), while
+        // still routing multi-node companion delete plans through deleteGraph().
         if (options?.IsParentEntityDelete) {
+            if (this.HasCompanions) {
+                const plan = this.BuildDeletePlan();
+                if (plan.NodeCount > 1) {
+                    if (this.TransactionGroup) {
+                        throw new Error(
+                            `${this.EntityInfo?.Name}: cannot delete related-record collections while enrolled in a ` +
+                            `TransactionGroup. Delete the composite record on its own or detach it from the TransactionGroup first.`,
+                        );
+                    }
+                    return this.deleteGraph(plan, options);
+                }
+            }
             return this._innerDelete(options);
         }
 
-        // If a delete is already in progress, return its promise.
+        // If a delete is already in progress, return its promise before composite graph routing.
         if (this._pendingDelete$) {
             return firstValueFrom(this._pendingDelete$);
         }
 
-        // Create a new observable that debounces duplicative calls, and executes the delete.
-        this._pendingDelete$ = of(options).pipe(
-            // Execute the actual delete logic.
-            switchMap(opts => from(this._innerDelete(opts))),
-            // When the delete completes (whether successfully or not), clear the pending delete observable.
-            finalize(() => { this._pendingDelete$ = null; }),
-            // Ensure that all subscribers get the same result.
-            shareReplay(1)
-        );
+        // Composite routing: companions that own their children contribute child deletions
+        // wrapped in the same debounced delete pipeline as single-row deletes.
+        if (this.HasCompanions) {
+            const plan = this.BuildDeletePlan();
+            if (plan.NodeCount > 1) {
+                if (this.TransactionGroup) {
+                    throw new Error(
+                        `${this.EntityInfo?.Name}: cannot delete related-record collections while enrolled in a ` +
+                        `TransactionGroup. Delete the composite record on its own or detach it from the TransactionGroup first.`,
+                    );
+                }
+                return this.runDebouncedDelete(() => this.deleteGraph(plan, options));
+            }
+        }
 
-        return firstValueFrom(this._pendingDelete$);
+        return this.runDebouncedDelete(() => this._innerDelete(options));
     }
 
     /**
@@ -9653,7 +9872,7 @@ export abstract class BaseEntity<T = unknown> {
      * @returns
      */
     private async _innerDelete(options?: EntityDeleteOptions) : Promise<boolean> {
-        const currentResultCount = this.ResultHistory.length;
+        const startResultSeq = this._resultHistorySequence;
         const newResult = new BaseEntityResult();
         newResult.StartedAt = new Date();
         // The unit of work this delete runs inside, if any (see UnitOfWork), and this delete's own
@@ -9673,6 +9892,9 @@ export abstract class BaseEntity<T = unknown> {
             // This check runs BEFORE provider validation so delegation works even when
             // this entity's provider is not directly set (the leaf has its own provider).
             if (this._childEntity && !_options.IsParentEntityDelete) {
+                if (this.hasActiveProvenanceContext()) {
+                    this.propagateProvenanceContexts();
+                }
                 return this.LeafEntity.Delete(_options);
             }
 
@@ -9793,6 +10015,12 @@ export abstract class BaseEntity<T = unknown> {
                             parentDeleteOptions.ReplayOnly = _options.ReplayOnly;
                             parentDeleteOptions.IsParentEntityDelete = true;
 
+                            if (this.hasActiveProvenanceContext()) {
+                                this.propagateProvenanceContexts();
+                            } else if (this._parentEntity.hasActiveProvenanceContext()) {
+                                this._parentEntity.propagateProvenanceContexts();
+                            }
+
                             // The parent's delete belongs to this chain's unit of work, so it doesn't
                             // reset the parent when it returns: the unit does, once it commits.
                             const parentResult = await BaseEntity.inUnitOfWork(this._parentEntity, unit,
@@ -9838,6 +10066,7 @@ export abstract class BaseEntity<T = unknown> {
 
                     // Commit the scope this entity opened, if any (only the initiator holds one).
                     await this.commitEntityTransactionScope();
+                    this._lifecycleEpoch++;
 
                     if (!this.TransactionGroup) {
                         // NOT part of a transaction - raise event immediately
@@ -9876,7 +10105,7 @@ export abstract class BaseEntity<T = unknown> {
                                 // possibly-absent, and guard on currentResultCount so a provider that already
                                 // recorded the failure (real providers do, before the notification fires)
                                 // isn't double-recorded.
-                                if (currentResultCount === this.ResultHistory.length) {
+                                if (startResultSeq === this._resultHistorySequence) {
                                     newResult.Success = false;
                                     newResult.Type = 'delete';
                                     newResult.Message = error?.message ?? (error != null ? String(error) : 'Transaction group failed');
@@ -9911,7 +10140,7 @@ export abstract class BaseEntity<T = unknown> {
             // Record the failure when nothing else did. Once this record's own row was deleted, its
             // history holds the provider's entry for that delete, which doesn't report this failure
             // (a failed commit, most often), so the failure is recorded then too.
-            if (ownRowDeleted || currentResultCount === this.ResultHistory.length) {
+            if (ownRowDeleted || startResultSeq === this._resultHistorySequence) {
                 newResult.Success = false;
                 newResult.Type = 'delete'
                 newResult.Message = e.message || null;
@@ -10296,6 +10525,7 @@ export abstract class BaseEntity<T = unknown> {
      * @param schema - the zod schema to validate the data against
      */
     public From<K extends z.AnyZodObject>(data: unknown, schema?: z.infer<K>): boolean {
+        this._lifecycleEpoch++;
         this.init();
         this.discardJSONFieldObjects();
         if(schema){
