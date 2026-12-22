@@ -69,6 +69,18 @@ export function EnrollmentRowLockResource(enrollmentID: string): string {
     return lockResource('row', [NormalizeUUID(enrollmentID)]);
 }
 
+/** Lock resource serializing queued graph materialization and empty-graph cancellation for one parent task. */
+export function TaskGraphParentLockResource(parentTaskID: string): string {
+    const digest = createHash('sha256').update(NormalizeUUID(parentTaskID)).digest('hex').slice(0, LOCK_DIGEST_HEX_LENGTH);
+    return `mj_tg_parent_${digest}`;
+}
+
+/** Lock resource serializing waiting-step configuration updates and terminal transitions for one step task. */
+export function TaskGraphWaitingStepLockResource(taskID: string): string {
+    const digest = createHash('sha256').update(NormalizeUUID(taskID)).digest('hex').slice(0, LOCK_DIGEST_HEX_LENGTH);
+    return `mj_tg_wait_${digest}`;
+}
+
 function lockResource(kind: string, parts: string[]): string {
     const digest = createHash('sha256').update(parts.join('\u0000')).digest('hex').slice(0, LOCK_DIGEST_HEX_LENGTH);
     return `mj_wfe_${kind}_${digest}`;

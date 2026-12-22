@@ -39,6 +39,59 @@ import {
     type TaskGraphEnqueueFanOutItemPayload,
     type TaskGraphWorkQueuePublishRequest,
 } from './queue-dispatch';
+import {
+    RunUnderEnrollmentLock,
+    TaskGraphWaitingStepLockResource,
+} from './workflow-enrollment-lock';
+
+/** Outcome of a guarded configuration update on a waiting task row. */
+export interface GuardedWaitingStepConfigUpdateResult<T> {
+    Applied: boolean;
+    Task: MJTaskEntity | null;
+    Value?: T;
+}
+
+/**
+ * Reloads a waiting step inside a per-task transactional lock, verifies it is still
+ * `Status === 'Pending'` and `ClaimedBy === WAITING_STEP_MARKER`, applies `mutator` to its
+ * fresh `Configuration`, and persists the row without overwriting newer DB columns.
+ */
+export async function UpdateWaitingStepConfigurationGuarded<T>(
+    provider: IMetadataProvider,
+    taskID: string,
+    contextUser: UserInfo,
+    mutator: (
+        freshTask: MJTaskEntity,
+        freshConfig: TaskStepConfiguration,
+    ) => { Save: boolean; NextConfig?: TaskStepConfiguration; Value?: T },
+): Promise<GuardedWaitingStepConfigUpdateResult<T>> {
+    const serviceUser = ResolveServiceUser(contextUser);
+    return RunUnderEnrollmentLock(
+        provider,
+        serviceUser,
+        TaskGraphWaitingStepLockResource(taskID),
+        async () => {
+            const freshTask = await provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', serviceUser);
+            if (!(await freshTask.Load(taskID))) {
+                return { Applied: false, Task: null };
+            }
+            if (freshTask.Status !== 'Pending' || freshTask.ClaimedBy !== WAITING_STEP_MARKER) {
+                return { Applied: false, Task: freshTask };
+            }
+            const freshConfig = ParseStepConfiguration(freshTask.Configuration);
+            const decision = mutator(freshTask, freshConfig);
+            if (!decision.Save) {
+                return { Applied: true, Task: freshTask, Value: decision.Value };
+            }
+            freshTask.Configuration = JSON.stringify(decision.NextConfig ?? freshConfig);
+            const saved = await SaveTaskWithAuthority(freshTask, serviceUser);
+            if (!saved) {
+                throw new Error(`Could not persist waiting step configuration for '${taskID}'.`);
+            }
+            return { Applied: true, Task: freshTask, Value: decision.Value };
+        },
+    );
+}
 
 /** Early completion entry buffered when a completion arrives before waiting-state persistence finishes. */
 export interface EarlyCompletionEntry {
@@ -66,14 +119,10 @@ export class CompactCompletionBitmap {
     public constructor(public readonly TotalBits: number, hex?: string) {
         const byteLen = Math.max(0, Math.ceil(TotalBits / 8));
         this.bytes = new Uint8Array(byteLen);
-        if (hex && hex.length > 0) {
+        if (hex && hex.length >= 2 && byteLen > 0) {
             const limit = Math.min(byteLen, Math.floor(hex.length / 2));
-            for (let i = 0; i < limit; i++) {
-                const parsed = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-                if (Number.isFinite(parsed)) {
-                    this.bytes[i] = parsed;
-                }
-            }
+            const decoded = Buffer.from(hex.slice(0, limit * 2), 'hex');
+            this.bytes.set(decoded.subarray(0, limit));
         }
     }
 
@@ -97,11 +146,7 @@ export class CompactCompletionBitmap {
 
     /** Serializes the bitmap as compact lowercase hex. */
     public ToHex(): string {
-        let out = '';
-        for (let i = 0; i < this.bytes.length; i++) {
-            out += this.bytes[i].toString(16).padStart(2, '0');
-        }
-        return out;
+        return Buffer.from(this.bytes.buffer, this.bytes.byteOffset, this.bytes.byteLength).toString('hex');
     }
 }
 
@@ -194,18 +239,6 @@ export function EffectivePublishConcurrency(requested?: number): number {
  */
 export class ForEachEnqueueCoordinator extends BaseSingleton<ForEachEnqueueCoordinator> {
     private earlyByKey = new Map<string, EarlyCompletionEntry[]>();
-    private taskLocks = new Map<string, Promise<void>>();
-    private activeStates = new Map<
-        string,
-        {
-            state: NonNullable<NonNullable<TaskStepConfiguration['runtime']>['enqueueFanOut']>;
-            config: TaskStepConfiguration;
-            completedBmp: CompactCompletionBitmap;
-            failedBmp: CompactCompletionBitmap;
-            dirtySinceFlush: number;
-            task: MJTaskEntity;
-        }
-    >();
     private peakPublishConcurrency = 0;
 
     public constructor() {
@@ -224,8 +257,6 @@ export class ForEachEnqueueCoordinator extends BaseSingleton<ForEachEnqueueCoord
     /** Clears in-memory early-completion buffers and instrumentation counters (for tests). */
     public ResetState(): void {
         this.earlyByKey.clear();
-        this.taskLocks.clear();
-        this.activeStates.clear();
         this.peakPublishConcurrency = 0;
     }
 
@@ -295,9 +326,9 @@ export class ForEachEnqueueCoordinator extends BaseSingleton<ForEachEnqueueCoord
         const topic = enqueue.topic?.trim() || queueLimits.DefaultEnqueueTopicName;
         const maxRetries = resolveMaxRetries(enqueue.maxRetries, queueLimits.MaxEnqueueRedeliveryAttempts);
 
-        await this.persistInitialFanOutState(
+        const persisted = await this.persistInitialFanOutState(
+            params.Provider,
             params.Task,
-            config,
             {
                 correlationKey,
                 topic,
@@ -315,6 +346,9 @@ export class ForEachEnqueueCoordinator extends BaseSingleton<ForEachEnqueueCoord
             params.InputTainted,
             params.ContextUser,
         );
+        if (!persisted) {
+            return true;
+        }
 
         if (items.length === 0) {
             return this.completeZeroItemFanOut(params.Provider, params.Task, config, params.Payload, correlationKey, params.ContextUser);
@@ -342,8 +376,16 @@ export class ForEachEnqueueCoordinator extends BaseSingleton<ForEachEnqueueCoord
             );
         }
 
-        await this.markPublishFinished(params.Task.ID, publishResult.BatchCount, publishResult.PeakConcurrency, params.Provider, params.ContextUser);
-        await this.reconcileEarlyCompletions(params.Task.ID, correlationKey, items.length, params.Provider, params.ContextUser);
+        const stillWaiting = await this.markPublishFinished(
+            params.Task.ID,
+            publishResult.BatchCount,
+            publishResult.PeakConcurrency,
+            params.Provider,
+            params.ContextUser,
+        );
+        if (stillWaiting) {
+            await this.reconcileEarlyCompletions(params.Task.ID, correlationKey, items.length, params.Provider, params.ContextUser);
+        }
         return true;
     }
 
@@ -384,143 +426,198 @@ export class ForEachEnqueueCoordinator extends BaseSingleton<ForEachEnqueueCoord
             return { Success: false, DuplicateIgnored: false, FanOutSettled: false, ErrorMessage: 'ItemIndex could not be determined.' };
         }
 
-        return this.withTaskLock(resolved.TaskID, async () => {
-            const serviceUser = ResolveServiceUser(params.ContextUser);
-            let cached = this.activeStates.get(resolved.TaskID);
-            if (!cached) {
-                const loadedTask = await params.Provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', serviceUser);
-                if (!(await loadedTask.Load(resolved.TaskID))) {
-                    return { Success: false, DuplicateIgnored: false, FanOutSettled: false, ErrorMessage: 'Fan-out task disappeared.' };
-                }
-                const loadedConfig = ParseStepConfiguration(loadedTask.Configuration);
-                const loadedState = loadedConfig.runtime?.enqueueFanOut;
-                if (!loadedState) {
+        interface ItemCompletionTransition {
+            Outcome: FanOutItemCompletionOutcome;
+            Settle?: {
+                Task: MJTaskEntity;
+                Config: TaskStepConfiguration;
+                Status: 'Complete' | 'Failed';
+                SummaryOutput: Record<string, unknown> | null;
+                ErrorMessage: string | null;
+            };
+        }
+
+        const update = await UpdateWaitingStepConfigurationGuarded<ItemCompletionTransition>(
+            params.Provider,
+            resolved.TaskID,
+            params.ContextUser,
+            (freshTask, freshConfig) => {
+                const state = freshConfig.runtime?.enqueueFanOut;
+                if (!state) {
                     this.BufferEarlyCompletion({
-                        CorrelationKey: params.CorrelationKey ?? `${loadedTask.ParentID ?? loadedTask.ID}:${loadedTask.ID}`,
+                        CorrelationKey: params.CorrelationKey ?? `${freshTask.ParentID ?? freshTask.ID}:${freshTask.ID}`,
                         ItemIndex: itemIndex,
                         Status: params.Status,
                         Payload: params.Payload,
                         ErrorMessage: params.ErrorMessage,
                         ReceivedAt: new Date().toISOString(),
                     });
-                    return { Success: true, DuplicateIgnored: false, FanOutSettled: false };
+                    return {
+                        Save: false,
+                        Value: { Outcome: { Success: true, DuplicateIgnored: false, FanOutSettled: false } },
+                    };
                 }
-                cached = {
-                    task: loadedTask,
-                    config: loadedConfig,
-                    state: loadedState,
-                    completedBmp: new CompactCompletionBitmap(loadedState.totalItems, loadedState.completedBitmapHex),
-                    failedBmp: new CompactCompletionBitmap(loadedState.totalItems, loadedState.failedBitmapHex),
-                    dirtySinceFlush: 0,
-                };
-                this.activeStates.set(resolved.TaskID, cached);
-            }
 
-            const { task, config, state, completedBmp, failedBmp } = cached;
-            if (task.Status !== 'Pending' || state.status === 'Complete' || state.status === 'Failed') {
-                return {
-                    Success: true,
-                    DuplicateIgnored: true,
-                    FanOutSettled: true,
-                    FanOutStatus: state.status === 'Failed' ? 'Failed' : 'Complete',
-                };
-            }
+                if (state.status === 'Complete' || state.status === 'Failed') {
+                    return {
+                        Save: false,
+                        Value: {
+                            Outcome: {
+                                Success: true,
+                                DuplicateIgnored: true,
+                                FanOutSettled: true,
+                                FanOutStatus: state.status,
+                            },
+                        },
+                    };
+                }
 
-            if (completedBmp.Has(itemIndex) || failedBmp.Has(itemIndex)) {
-                return { Success: true, DuplicateIgnored: true, FanOutSettled: false };
-            }
+                const completedBmp = new CompactCompletionBitmap(state.totalItems, state.completedBitmapHex);
+                const failedBmp = new CompactCompletionBitmap(state.totalItems, state.failedBitmapHex);
+                if (completedBmp.Has(itemIndex) || failedBmp.Has(itemIndex)) {
+                    return {
+                        Save: false,
+                        Value: { Outcome: { Success: true, DuplicateIgnored: true, FanOutSettled: false } },
+                    };
+                }
 
-            const continueOnError = Boolean((config.forEach as ForEachOperation | undefined)?.continueOnError);
-            if (params.Status === 'Failed') {
-                failedBmp.Mark(itemIndex);
-                state.failedCount += 1;
-                state.failedDetails = [
-                    ...(state.failedDetails ?? []).slice(-19),
-                    { itemIndex, errorMessage: params.ErrorMessage ?? 'Queued item failed.' },
-                ];
-                if (!continueOnError) {
+                const continueOnError = Boolean((freshConfig.forEach as ForEachOperation | undefined)?.continueOnError);
+                if (params.Status === 'Failed') {
+                    failedBmp.Mark(itemIndex);
+                    state.failedCount += 1;
+                    state.failedDetails = [
+                        ...(state.failedDetails ?? []).slice(-19),
+                        { itemIndex, errorMessage: params.ErrorMessage ?? 'Queued item failed.' },
+                    ];
                     state.failedBitmapHex = failedBmp.ToHex();
-                    state.status = 'Failed';
-                    state.completedAt = new Date().toISOString();
-                    state.errorMessage = params.ErrorMessage ?? `Fan-out item ${itemIndex} failed.`;
-                    task.Configuration = JSON.stringify({ ...config, runtime: { ...(config.runtime ?? {}), enqueueFanOut: state } });
-                    await SaveTaskWithAuthority(task, serviceUser);
-                    this.activeStates.delete(resolved.TaskID);
-                    await this.settleWaitingFanOutTask(params.Provider, task, config, 'Failed', null, state.errorMessage, params.ContextUser);
-                    return { Success: true, DuplicateIgnored: false, FanOutSettled: true, FanOutStatus: 'Failed' };
+                    if (!continueOnError) {
+                        state.status = 'Failed';
+                        state.completedAt = new Date().toISOString();
+                        state.errorMessage = params.ErrorMessage ?? `Fan-out item ${itemIndex} failed.`;
+                        const nextConfig: TaskStepConfiguration = {
+                            ...freshConfig,
+                            runtime: { ...(freshConfig.runtime ?? {}), enqueueFanOut: state },
+                        };
+                        return {
+                            Save: true,
+                            NextConfig: nextConfig,
+                            Value: {
+                                Outcome: { Success: true, DuplicateIgnored: false, FanOutSettled: true, FanOutStatus: 'Failed' },
+                                Settle: {
+                                    Task: freshTask,
+                                    Config: nextConfig,
+                                    Status: 'Failed',
+                                    SummaryOutput: null,
+                                    ErrorMessage: state.errorMessage,
+                                },
+                            },
+                        };
+                    }
+                } else {
+                    completedBmp.Mark(itemIndex);
+                    state.completedCount += 1;
+                    state.completedBitmapHex = completedBmp.ToHex();
                 }
-            } else {
-                completedBmp.Mark(itemIndex);
-                state.completedCount += 1;
-            }
 
-            cached.dirtySinceFlush += 1;
-            const settledCount = state.completedCount + state.failedCount;
-            const allDone = settledCount >= state.totalItems;
-            const flushInterval = state.totalItems <= 100 ? 1 : 100;
+                const settledCount = state.completedCount + state.failedCount;
+                const allDone = settledCount >= state.totalItems;
+                if (allDone) {
+                    state.status = 'Complete';
+                    state.completedAt = new Date().toISOString();
+                    const nextConfig: TaskStepConfiguration = {
+                        ...freshConfig,
+                        runtime: { ...(freshConfig.runtime ?? {}), enqueueFanOut: state },
+                    };
+                    return {
+                        Save: true,
+                        NextConfig: nextConfig,
+                        Value: {
+                            Outcome: { Success: true, DuplicateIgnored: false, FanOutSettled: true, FanOutStatus: 'Complete' },
+                            Settle: {
+                                Task: freshTask,
+                                Config: nextConfig,
+                                Status: 'Complete',
+                                SummaryOutput: {
+                                    fanOutCorrelationKey: state.correlationKey,
+                                    totalItems: state.totalItems,
+                                    completedItems: state.completedCount,
+                                    failedItems: state.failedCount,
+                                    lastPayload: params.Payload ?? null,
+                                },
+                                ErrorMessage: null,
+                            },
+                        },
+                    };
+                }
 
-            if (allDone) {
-                state.completedBitmapHex = completedBmp.ToHex();
-                state.failedBitmapHex = failedBmp.ToHex();
-                state.status = 'Complete';
-                state.completedAt = new Date().toISOString();
-                task.Configuration = JSON.stringify({ ...config, runtime: { ...(config.runtime ?? {}), enqueueFanOut: state } });
-                await SaveTaskWithAuthority(task, serviceUser);
-                this.activeStates.delete(resolved.TaskID);
-
-                const summaryOutput = {
-                    fanOutCorrelationKey: state.correlationKey,
-                    totalItems: state.totalItems,
-                    completedItems: state.completedCount,
-                    failedItems: state.failedCount,
-                    lastPayload: params.Payload ?? null,
+                const nextConfig: TaskStepConfiguration = {
+                    ...freshConfig,
+                    runtime: { ...(freshConfig.runtime ?? {}), enqueueFanOut: state },
                 };
-                await this.settleWaitingFanOutTask(
-                    params.Provider,
-                    task,
-                    config,
-                    'Complete',
-                    summaryOutput,
-                    null,
-                    params.ContextUser,
-                );
-                return { Success: true, DuplicateIgnored: false, FanOutSettled: true, FanOutStatus: 'Complete' };
-            }
+                return {
+                    Save: true,
+                    NextConfig: nextConfig,
+                    Value: { Outcome: { Success: true, DuplicateIgnored: false, FanOutSettled: false } },
+                };
+            },
+        );
 
-            if (cached.dirtySinceFlush >= flushInterval) {
-                state.completedBitmapHex = completedBmp.ToHex();
-                state.failedBitmapHex = failedBmp.ToHex();
-                task.Configuration = JSON.stringify({ ...config, runtime: { ...(config.runtime ?? {}), enqueueFanOut: state } });
-                await SaveTaskWithAuthority(task, serviceUser);
-                cached.dirtySinceFlush = 0;
+        if (!update.Applied) {
+            if (!update.Task) {
+                return { Success: false, DuplicateIgnored: false, FanOutSettled: false, ErrorMessage: 'Fan-out task disappeared.' };
             }
+            return {
+                Success: true,
+                DuplicateIgnored: true,
+                FanOutSettled: true,
+                FanOutStatus: update.Task.Status === 'Complete' ? 'Complete' : 'Failed',
+            };
+        }
 
-            return { Success: true, DuplicateIgnored: false, FanOutSettled: false };
-        });
+        const transition = update.Value!;
+        if (transition.Settle) {
+            await this.settleWaitingFanOutTask(
+                params.Provider,
+                transition.Settle.Task,
+                transition.Settle.Config,
+                transition.Settle.Status,
+                transition.Settle.SummaryOutput,
+                transition.Settle.ErrorMessage,
+                params.ContextUser,
+            );
+        }
+        return transition.Outcome;
     }
 
     private async persistInitialFanOutState(
+        provider: IMetadataProvider,
         task: MJTaskEntity,
-        config: TaskStepConfiguration,
         initialState: NonNullable<NonNullable<TaskStepConfiguration['runtime']>['enqueueFanOut']>,
         payload: Record<string, unknown>,
         inputTainted: boolean,
         contextUser: UserInfo,
-    ): Promise<void> {
-        const serviceUser = ResolveServiceUser(contextUser);
-        const nextConfig: TaskStepConfiguration = {
-            ...config,
-            runtime: {
-                ...(config.runtime ?? {}),
-                payloadAtStart: payload,
-                isInputTainted: inputTainted,
-                enqueueFanOut: initialState,
-            },
-        };
-        task.Configuration = JSON.stringify(nextConfig);
-        if (!(await SaveTaskWithAuthority(task, serviceUser))) {
-            throw new Error(`Could not persist initial ForEach fan-out state for '${task.ID}'.`);
+    ): Promise<boolean> {
+        const res = await UpdateWaitingStepConfigurationGuarded(
+            provider,
+            task.ID,
+            contextUser,
+            (_freshTask, freshConfig) => ({
+                Save: true,
+                NextConfig: {
+                    ...freshConfig,
+                    runtime: {
+                        ...(freshConfig.runtime ?? {}),
+                        payloadAtStart: freshConfig.runtime?.payloadAtStart ?? payload,
+                        isInputTainted: freshConfig.runtime?.isInputTainted ?? inputTainted,
+                        enqueueFanOut: initialState,
+                    },
+                },
+            }),
+        );
+        if (res.Applied && res.Task) {
+            task.Configuration = res.Task.Configuration;
         }
+        return res.Applied;
     }
 
     private async completeZeroItemFanOut(
@@ -648,32 +745,25 @@ export class ForEachEnqueueCoordinator extends BaseSingleton<ForEachEnqueueCoord
         peakConcurrency: number,
         provider: IMetadataProvider,
         contextUser: UserInfo,
-    ): Promise<void> {
-        await this.withTaskLock(taskID, async () => {
-            const serviceUser = ResolveServiceUser(contextUser);
-            const cached = this.activeStates.get(taskID);
-            if (cached) {
-                if (cached.state.status === 'Publishing') {
-                    cached.state.status = 'Waiting';
+    ): Promise<boolean> {
+        const res = await UpdateWaitingStepConfigurationGuarded<boolean>(
+            provider,
+            taskID,
+            contextUser,
+            (_freshTask, cfg) => {
+                const fanOut = cfg.runtime?.enqueueFanOut;
+                if (!fanOut || fanOut.status === 'Complete' || fanOut.status === 'Failed') {
+                    return { Save: false, Value: false };
                 }
-                cached.state.publishBatchCount = batchCount;
-                cached.state.peakPublishConcurrency = peakConcurrency;
-                cached.task.Configuration = JSON.stringify({ ...cached.config, runtime: { ...(cached.config.runtime ?? {}), enqueueFanOut: cached.state } });
-                await SaveTaskWithAuthority(cached.task, serviceUser);
-                return;
-            }
-            const task = await provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', serviceUser);
-            if (!(await task.Load(taskID))) return;
-            const cfg = ParseStepConfiguration(task.Configuration);
-            if (!cfg.runtime?.enqueueFanOut) return;
-            if (cfg.runtime.enqueueFanOut.status === 'Publishing') {
-                cfg.runtime.enqueueFanOut.status = 'Waiting';
-            }
-            cfg.runtime.enqueueFanOut.publishBatchCount = batchCount;
-            cfg.runtime.enqueueFanOut.peakPublishConcurrency = peakConcurrency;
-            task.Configuration = JSON.stringify(cfg);
-            await SaveTaskWithAuthority(task, serviceUser);
-        });
+                if (fanOut.status === 'Publishing') {
+                    fanOut.status = 'Waiting';
+                }
+                fanOut.publishBatchCount = batchCount;
+                fanOut.peakPublishConcurrency = peakConcurrency;
+                return { Save: true, NextConfig: cfg, Value: true };
+            },
+        );
+        return res.Applied && res.Value === true;
     }
 
     private async reconcileEarlyCompletions(
@@ -746,22 +836,28 @@ export class ForEachEnqueueCoordinator extends BaseSingleton<ForEachEnqueueCoord
         message: string,
     ): Promise<boolean> {
         LogError(`[ForEachEnqueue] ${message}`);
+        const serviceUser = ResolveServiceUser(contextUser);
         const claims = new TaskClaimStore('enqueue-fanout', 0);
-        await claims.TryCompleteWaitingStep(
+        await RunUnderEnrollmentLock(
             provider,
-            task.ID,
-            WAITING_STEP_MARKER,
-            'Failed',
-            null,
-            message,
-            '{}',
-            true,
-            ResolveServiceUser(contextUser),
+            serviceUser,
+            TaskGraphWaitingStepLockResource(task.ID),
+            async () => {
+                await claims.TryCompleteWaitingStep(
+                    provider,
+                    task.ID,
+                    WAITING_STEP_MARKER,
+                    'Failed',
+                    null,
+                    message,
+                    '{}',
+                    true,
+                    serviceUser,
+                );
+            },
         );
         KickTaskGraphDispatchers();
         if (task.ParentID) {
-            // Best-effort durable caller notification if parent graph has no downstream recovery edge
-            // will be finalized on dispatcher rollup as well.
             void TaskGraphCallerNotificationService.Instance;
         }
         return true;
@@ -794,20 +890,6 @@ export class ForEachEnqueueCoordinator extends BaseSingleton<ForEachEnqueueCoord
         const found = res.Success ? res.Results?.[0] : undefined;
         if (!found) return null;
         return { TaskID: found.ID, ItemIndex: params.ItemIndex ?? parsed?.ItemIndex };
-    }
-
-    private async withTaskLock<T>(taskID: string, fn: () => Promise<T>): Promise<T> {
-        const prior = this.taskLocks.get(taskID) ?? Promise.resolve();
-        const next = prior.then(fn, fn);
-        const tail = next.then(() => undefined, () => undefined);
-        this.taskLocks.set(taskID, tail);
-        try {
-            return await next;
-        } finally {
-            if (this.taskLocks.get(taskID) === tail) {
-                this.taskLocks.delete(taskID);
-            }
-        }
     }
 }
 
