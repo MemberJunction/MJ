@@ -23,7 +23,7 @@
 -- stored procedures, EntityField rows, and value-list metadata derived from
 -- CHECK constraints.
 --
--- PostgreSQL counterpart: migrations-pg/v6/V202612211200__v6.3.x__Guided_Tours.pg.sql
+-- PostgreSQL counterpart: migrations-pg/v6/V202612212200__v6.3.x__Guided_Tours.pg.sql
 -- ============================================================================
 
 

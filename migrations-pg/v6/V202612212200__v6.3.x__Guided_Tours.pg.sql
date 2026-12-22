@@ -1,5 +1,5 @@
 -- ============================================================================
--- MemberJunction PostgreSQL Migration — V202612211200__v6.3.x__Guided_Tours.sql
+-- MemberJunction PostgreSQL Migration — V202612212200__v6.3.x__Guided_Tours.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
 -- (AST dialect), metadata DML inline, and CodeGen objects (views/sprocs/triggers/grants)
 -- baked natively from `mj codegen`. Applies standalone via `mj migrate` — no deploy codegen.
@@ -32,7 +32,7 @@ SET standard_conforming_strings = on;
 /* CodeGen owns: __mj_CreatedAt/__mj_UpdatedAt, FK indexes, base views, */
 /* stored procedures, EntityField rows, and value-list metadata derived from */
 /* CHECK constraints. */
-/* PostgreSQL counterpart: migrations-pg/v6/V202612211200__v6.3.x__Guided_Tours.pg.sql */
+/* PostgreSQL counterpart: migrations-pg/v6/V202612212200__v6.3.x__Guided_Tours.pg.sql */
 /* ============================================================================ */
 /* ============================================================================ */
 /* 1. TourStepType (MJ: Tour Step Types) */
