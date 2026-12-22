@@ -470,7 +470,7 @@ describe('CreateAppSchema — SQL Server schema owner (#4756)', () => {
         const result = await CreateAppSchema('bcsaas', provider, { CoreSchema: '__mj' });
         expect(result.Success).toBe(true);
         expect(result.Warning).toBeUndefined();
-        expect(executeSql).toHaveBeenCalledTimes(3);
+        expect(executeSql).toHaveBeenCalledTimes(4);
         expect(executeSql.mock.calls[1][0] as string).toBe('CREATE SCHEMA "bcsaas"');
         const grantSql = executeSql.mock.calls[2][0] as string;
         expect(grantSql).toContain('pg_catalog.pg_roles');
@@ -487,7 +487,7 @@ describe('CreateAppSchema & EnsurePostgreSQLAppSchemaPrivileges — PostgreSQL r
         const { provider, executeSql } = makeMockProvider([[]], 'postgresql');
         const result = await CreateAppSchema('__mj_MyApp', provider);
         expect(result.Success).toBe(true);
-        expect(executeSql).toHaveBeenCalledTimes(3);
+        expect(executeSql).toHaveBeenCalledTimes(4);
         expect(executeSql.mock.calls[1][0] as string).toBe('CREATE SCHEMA "__mj_myapp"');
 
         const grantSql = executeSql.mock.calls[2][0] as string;
@@ -509,7 +509,7 @@ describe('CreateAppSchema & EnsurePostgreSQLAppSchemaPrivileges — PostgreSQL r
         const { provider, executeSql } = makeMockProvider([], 'postgresql');
         const result = await EnsurePostgreSQLAppSchemaPrivileges("o'app$mj_app_schema_grants$x", provider);
         expect(result.Success).toBe(true);
-        expect(executeSql).toHaveBeenCalledTimes(1);
+        expect(executeSql).toHaveBeenCalledTimes(2);
         const grantSql = executeSql.mock.calls[0][0] as string;
         expect(grantSql).toContain("'o''app$mj_app_schema_grants$x'");
         // Outer dollar-quote delimiter must not collide with the schema literal.
@@ -517,6 +517,14 @@ describe('CreateAppSchema & EnsurePostgreSQLAppSchemaPrivileges — PostgreSQL r
         expect(openTagMatch).not.toBeNull();
         const tag = openTagMatch![1];
         expect(grantSql.split(tag).length).toBe(3);
+    });
+
+    it('warns and names the roles PostgreSQL left without USAGE', async () => {
+        const { provider } = makeMockProvider([[], [{ RoleName: 'cdp_UI' }]], 'postgresql');
+        const result = await EnsurePostgreSQLAppSchemaPrivileges('bcsaas', provider);
+        expect(result.Success).toBe(true);
+        expect(result.Warning).toContain('bcsaas');
+        expect(result.Warning).toContain('cdp_UI');
     });
 
     it('is a no-op on SQL Server', async () => {

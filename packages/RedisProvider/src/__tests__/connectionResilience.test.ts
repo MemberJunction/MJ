@@ -1360,6 +1360,119 @@ describe('RedisLocalStorageProvider — surviving an outage', () => {
             }
         });
 
+        it('retries a failed notification while connected, so peers drop the entry without waiting for a reconnect', async () => {
+            vi.useFakeTimers();
+            try {
+                const { provider, client } = await withSubscriber();
+                client._store.set('mj:RunViewCache:k1', JSON.stringify({ v: 'OLD' }));
+                client.incr.mockRejectedValueOnce(new Error('LOADING Redis is loading the dataset in memory'));
+
+                await provider.Remove('k1', 'RunViewCache');
+                await flushAsync();
+                expect(client.publish).not.toHaveBeenCalled();
+
+                await vi.advanceTimersByTimeAsync(1100);
+                await flushAsync();
+
+                const published = client.publish.mock.calls.map(c => JSON.parse(String(c[1])));
+                expect(published).toEqual([
+                    expect.objectContaining({ Action: 'removed', Category: 'RunViewCache', CacheKey: 'k1' }),
+                ]);
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('flushes again when the subscription returns after an earlier replay attempt already flushed', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            const flushed = vi.fn();
+            provider.OnReconciliationRequired(flushed);
+            client.del.mockRejectedValueOnce(new Error('READONLY You can\'t write against a read only replica.'));
+
+            client._fire('close');
+            sub._fire('close');
+            await provider.Remove('k1', 'RunViewCache');
+            client._fire('connect');
+            client._fire('ready');
+            await flushAsync();
+            expect(flushed).toHaveBeenCalledTimes(1);
+
+            // Entries cached since that flush missed whatever peers published before this point.
+            sub._fire('connect');
+            sub._fire('ready');
+            await flushAsync();
+
+            expect(flushed).toHaveBeenCalledTimes(2);
+        });
+
+        it('flushes on every outage whose epoch cannot be read', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            const flushed = vi.fn();
+            provider.OnReconciliationRequired(flushed);
+
+            for (const outage of [1, 2]) {
+                client.get.mockRejectedValueOnce(new Error('LOADING Redis is loading the dataset in memory'));
+                sub._fire('close');
+                sub._fire('connect');
+                await flushAsync();
+                expect(flushed).toHaveBeenCalledTimes(outage);
+            }
+        });
+
+        it('keeps answering reads for unaffected keys while a replay is in flight', async () => {
+            const { provider, client } = await withSubscriber();
+            client._store.set('mj:RunViewCache:k1', JSON.stringify({ v: 'OLD' }));
+            client._store.set('mj:RunViewCache:k2', JSON.stringify({ v: 'GOOD' }));
+            client.del.mockImplementationOnce(() => new Promise<number>(() => undefined));
+
+            client._fire('close');
+            await provider.Remove('k1', 'RunViewCache');
+            client._fire('connect');
+            client._fire('ready');
+            await Promise.resolve();
+
+            expect(await provider.GetItem('k1', 'RunViewCache')).toBeNull();
+            expect(await provider.GetItem('k2', 'RunViewCache')).toEqual({ v: 'GOOD' });
+        });
+
+        it('retries the group when EVAL is denied and the SMEMBERS fallback fails', async () => {
+            vi.useFakeTimers();
+            try {
+                const { provider, client } = await withSubscriber();
+                client._store.set('mj:RunViewCache:slot-a', JSON.stringify({ v: 'OLD' }));
+                client._sets.set('mj:__group__:RunViewCache:Users', new Set(['slot-a']));
+                client.eval.mockRejectedValueOnce(new Error('NOPERM this user has no permissions to run the eval command'));
+                client.smembers.mockRejectedValueOnce(new Error('LOADING Redis is loading the dataset in memory'));
+
+                expect(await provider.GetIndexGroupKeys('RunViewCache', 'Users')).toEqual([]);
+                await vi.advanceTimersByTimeAsync(1100);
+                await flushAsync();
+
+                expect(client._store.has('mj:RunViewCache:slot-a')).toBe(false);
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('clears the dirty mark when a row-delta write succeeds but is published as a full set', async () => {
+            const { provider, client } = await withSubscriber();
+            client.pipeline.mockImplementationOnce(() => ({
+                setex: vi.fn().mockReturnThis(),
+                exec: vi.fn().mockResolvedValue([[new Error('OOM command not allowed'), null]]),
+            }));
+            await provider.SetItem('k1', { v: 1 }, 'RunViewCache', { ttlSeconds: 60 });
+
+            const tx = {
+                pttl: vi.fn(),
+                setex: vi.fn((k: string, _ttl: number, v: string) => { client._store.set(k, v); }),
+                exec: vi.fn().mockResolvedValue([[null, -2], [null, 'OK']]),
+            };
+            Object.assign(client, { multi: () => tx });
+            await provider.SetItem('k1', { v: 2 }, 'RunViewCache', { ttlSeconds: 60, pubSubAction: 'row_delta', pubSubData: '{}' });
+
+            expect(await provider.GetItem('k1', 'RunViewCache')).toEqual({ v: 2 });
+        });
+
         it('full namespace cache clear does not delete sibling-prefix or rate-limiter keys outside cache categories', async () => {
             const { provider, sub, client } = await withSubscriber({
                 maxPendingInvalidationCategories: 2,

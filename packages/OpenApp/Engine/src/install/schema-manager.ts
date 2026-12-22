@@ -267,6 +267,8 @@ const PG_RUNTIME_ROLES: readonly string[] = ['cdp_Developer', 'cdp_Integration',
  * Ensures standard MJ runtime roles (`cdp_Developer`, `cdp_Integration`, `cdp_UI`) have schema
  * `USAGE` and `ALTER DEFAULT PRIVILEGES` for tables, sequences, and functions in a PostgreSQL
  * Open App schema. Skips roles not present in `pg_catalog.pg_roles` and is a no-op on SQL Server.
+ * Returns a {@link SchemaOperationResult.Warning} when a role still lacks `USAGE`: PostgreSQL only
+ * warns when the installer may not grant on a schema it does not own.
  *
  * @param schemaName - The app schema name
  * @param provider - MJ database provider
@@ -315,6 +317,20 @@ export async function EnsurePostgreSQLAppSchemaPrivileges(
       'ddl-or-non-tx'
     );
     await provider.ExecuteSQL(grantSql, undefined, grantOpts, provider.CurrentUser);
+
+    const missing = await provider.ExecuteSQL<{ RoleName: string }>(
+      `SELECT rolname AS "RoleName" FROM pg_catalog.pg_roles ` +
+      `WHERE rolname IN (${roleListSql}) AND NOT pg_catalog.has_schema_privilege(oid, '${escapedSchema}', 'USAGE') ` +
+      `ORDER BY rolname`,
+      undefined, undefined, provider.CurrentUser
+    );
+    if (missing.length > 0) {
+      return {
+        Success: true,
+        Warning: `Role(s) ${missing.map((row) => row.RoleName).join(', ')} have no USAGE on schema '${canonical}', so logins ` +
+          `that hold them cannot use the app. As the schema's owner, run GRANT USAGE ON SCHEMA for each role.`
+      };
+    }
     return { Success: true };
   }
   catch (error: unknown) {

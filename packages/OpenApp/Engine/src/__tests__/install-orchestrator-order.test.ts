@@ -1093,6 +1093,19 @@ describe('UpgradeApp — migration failure is honest + recoverable (B21)', () =>
         expect(vi.mocked(SetAppStatus)).toHaveBeenCalledWith(expect.anything(), 'app-x-id', 'Error');
     });
 
+    it('grants the runtime roles on the app schema before running the new migrations, and only warns when that fails', async () => {
+        vi.mocked(EnsurePostgreSQLAppSchemaPrivileges).mockResolvedValueOnce({ Success: false, ErrorMessage: 'grant denied' });
+        const onWarn = vi.fn();
+        const upgradeContext = { ...migContext, Callbacks: { ...migContext.Callbacks, OnWarn: onWarn } } as OrchestratorContext;
+
+        await UpgradeApp({ AppName: 'app-x' }, upgradeContext);
+
+        expect(vi.mocked(EnsurePostgreSQLAppSchemaPrivileges)).toHaveBeenCalledWith('test_app_x', upgradeContext.DatabaseProvider);
+        expect(vi.mocked(EnsurePostgreSQLAppSchemaPrivileges).mock.invocationCallOrder[0])
+            .toBeLessThan(vi.mocked(RunAppMigrations).mock.invocationCallOrder[0]);
+        expect(onWarn).toHaveBeenCalledWith('Schema', 'grant denied');
+    });
+
     it('fails before any mutation when the login cannot migrate the app schema (#4756)', async () => {
         // After the README retrofit hands an installer-owned schema to dbo, a db_ddladmin login's
         // upgrade migrations are denied the history INSERT and their GRANTs (verified on SQL
@@ -1779,6 +1792,16 @@ describe('reusing an existing app schema on PostgreSQL — runtime role grants',
         );
         expect(callOrder.indexOf('grants')).toBeGreaterThanOrEqual(0);
         expect(callOrder.indexOf('grants')).toBeLessThan(callOrder.indexOf('migrations'));
+    });
+
+    it('surfaces a grant warning on a reused schema', async () => {
+        vi.mocked(EnsurePostgreSQLAppSchemaPrivileges).mockResolvedValue({ Success: true, Warning: 'cdp_UI has no USAGE' });
+        const onWarn = vi.fn();
+        const warnContext = { ...context, Callbacks: { ...context.Callbacks, OnWarn: onWarn } } as OrchestratorContext;
+
+        await InstallApp({ Source: 'https://github.com/test/reused-pg' }, warnContext);
+
+        expect(onWarn).toHaveBeenCalledWith('Schema', 'cdp_UI has no USAGE');
     });
 
     it('fails install before migrations if EnsurePostgreSQLAppSchemaPrivileges fails on a reused schema', async () => {

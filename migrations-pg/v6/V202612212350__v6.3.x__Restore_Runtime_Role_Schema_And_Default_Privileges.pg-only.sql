@@ -5,9 +5,9 @@
 --
 -- Idempotent and safe on managed PostgreSQL (uses pg_catalog.pg_roles and
 -- pg_has_role, never pg_authid, and handles non-superuser database owners).
--- Restores SELECT on ungranted (relacl IS NULL) entity BaseView and
--- GeneratedBaseViewName views (such as virtual and layered views) for
--- Read-allowed roles, and gates every base-table grant on both
+-- Restores SELECT for Read-allowed roles on ungranted (relacl IS NULL) entity
+-- BaseViews, and on the generated view behind a BaseView the role can read.
+-- Gates every base-table grant on both
 -- EntityPermission (Allow minus Deny) and existing BaseView / CRUD routine
 -- privileges. Sensitive entities whose views and routines were revoked stay
 -- closed; lookup tables whose security_invoker views remain readable by those
@@ -138,11 +138,14 @@ BEGIN
         END IF;
     END LOOP;
 
-    -- 4b. Grant SELECT to Read-allowed roles on any entity BaseView or GeneratedBaseViewName
-    --     whose relacl IS NULL (never touches views with explicit/revoked ACLs). This restores
-    --     virtual-entity views (e.g. vwLatestFeatureValues) and layered generated inner views
-    --     (e.g. vwRubricEvaluationsGenerated) that upgraded databases receive via default
-    --     privileges.
+    -- 4b. Grant SELECT to Read-allowed roles on the views that upgraded databases cover through
+    --     default privileges:
+    --       * an entity BaseView whose relacl IS NULL (e.g. vwLatestFeatureValues). A BaseView with
+    --         any ACL is left alone, because a revoked role leaves no trace in it. The exception is
+    --         vwLatestFeatureValues: no migration revokes it, but it can hold an mj_rls_bypass grant.
+    --       * an entity GeneratedBaseViewName (e.g. vwRubricEvaluationsGenerated) when the role can
+    --         read the BaseView in front of it. Its own ACL does not decide: it can already hold a
+    --         grant to another role, such as mj_rls_bypass.
     v_has_metadata := (
         to_regclass(format('%I."Entity"', v_schema)) IS NOT NULL
         AND to_regclass(format('%I."EntityPermission"', v_schema)) IS NOT NULL
@@ -169,48 +172,57 @@ BEGIN
                  WHERE pr.rolname IN ('cdp_Developer', 'cdp_Integration', 'cdp_UI')
             ),
             entity_views AS (
-                SELECT e."ID" AS entity_id, e."BaseView" AS view_name
+                SELECT e."ID" AS entity_id, e."BaseView" AS view_name, e."BaseView" AS base_view_name, FALSE AS is_generated
                   FROM %I."Entity" e
                  WHERE e."SchemaName" = %L
                    AND btrim(COALESCE(e."BaseView", '')) <> ''
                 UNION
-                SELECT e."ID" AS entity_id, %s AS view_name
+                SELECT e."ID" AS entity_id, %s AS view_name, e."BaseView" AS base_view_name, TRUE AS is_generated
                   FROM %I."Entity" e
                  WHERE e."SchemaName" = %L
                    AND btrim(COALESCE(%s, '')) <> ''
             ),
-            ungranted_views AS (
+            candidate_views AS (
                 SELECT DISTINCT
                     ev.entity_id,
                     v.oid AS view_oid,
-                    v.relname AS view_name
+                    v.relname AS view_name,
+                    bv.oid AS base_view_oid,
+                    bv.relacl IS NULL AS base_view_ungranted
                   FROM entity_views ev
                   JOIN pg_catalog.pg_class v
                     ON v.relnamespace = %L::oid
                    AND v.relname = ev.view_name
                    AND v.relkind = 'v'
-                   AND v.relacl IS NULL
+                   AND (ev.is_generated OR v.relacl IS NULL OR v.relname = 'vwLatestFeatureValues')
                    AND pg_catalog.pg_has_role(current_user, v.relowner, 'USAGE')
+                  JOIN pg_catalog.pg_class bv
+                    ON bv.relnamespace = %L::oid
+                   AND bv.relname = ev.base_view_name
+                   AND bv.relkind = 'v'
             )
             SELECT
-                uv.view_oid,
-                uv.view_name,
+                cv.view_oid,
+                cv.view_name,
                 tr.role_oid,
                 tr.role_name
-              FROM ungranted_views uv
-              JOIN %I."EntityPermission" ep ON ep."EntityID" = uv.entity_id
+              FROM candidate_views cv
+              JOIN %I."EntityPermission" ep ON ep."EntityID" = cv.entity_id
               JOIN %I."Role" r ON r."ID" = ep."RoleID"
               JOIN target_roles tr ON lower(btrim(r."SQLName")) = lower(tr.role_name)
-             GROUP BY uv.view_oid, uv.view_name, tr.role_oid, tr.role_name
+             WHERE cv.base_view_ungranted
+                OR cv.view_oid = cv.base_view_oid
+                OR pg_catalog.has_table_privilege(tr.role_oid, cv.base_view_oid, 'SELECT')
+             GROUP BY cv.view_oid, cv.view_name, tr.role_oid, tr.role_name
             HAVING BOOL_OR(ep."CanRead" = TRUE AND lower(btrim(COALESCE(ep."Type", 'Allow'))) <> 'deny')
                AND NOT BOOL_OR(ep."CanRead" = TRUE AND lower(btrim(COALESCE(ep."Type", 'Allow'))) = 'deny')
-             ORDER BY uv.view_name, tr.role_name
+             ORDER BY cv.view_name, tr.role_name
             $q$,
             v_schema, v_schema,
             CASE WHEN v_has_gen_view_col THEN 'e."GeneratedBaseViewName"' ELSE 'NULL::text' END,
             v_schema, v_schema,
             CASE WHEN v_has_gen_view_col THEN 'e."GeneratedBaseViewName"' ELSE 'NULL::text' END,
-            v_schema_oid,
+            v_schema_oid, v_schema_oid,
             v_schema, v_schema
         ) LOOP
             IF NOT pg_catalog.has_table_privilege(v_rec.role_oid, v_rec.view_oid, 'SELECT') THEN

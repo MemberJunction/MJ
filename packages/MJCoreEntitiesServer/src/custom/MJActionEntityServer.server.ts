@@ -145,8 +145,9 @@ export class MJActionEntityServer extends MJActionEntityExtended {
      * Enforces server-side code approval stamping and invalidation for both `'Generated'` and
      * `'Runtime'` actions:
      * 1. Metadata pushes (`IsMetadataPushInProgress`, without freshly AI-generated code) deliver
-     *    seeded framework/operator definitions and keep the pushed `CodeApprovalStatus`, while
-     *    never trusting caller-supplied `CodeApprovedByUserID` / `CodeApprovedAt` stamps.
+     *    seeded framework/operator definitions and keep the record's `CodeApprovalStatus`: the
+     *    pushed value, or the stored value when the file does not state one, even if the push
+     *    changes `Code`. They never trust caller-supplied `CodeApprovedByUserID` / `CodeApprovedAt` stamps.
      * 2. Brand-new code-bearing actions (`!this.IsSaved`), freshly generated code, or any edit to
      *    `Code`, `UserPrompt`, `Type`, or `RuntimeActionConfiguration` forces
      *    `CodeApprovalStatus = 'Pending'` and clears `CodeApprovedByUserID` / `CodeApprovedAt`,

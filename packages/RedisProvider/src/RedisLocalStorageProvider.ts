@@ -274,7 +274,6 @@ interface PendingInvalidationBatch {
     categories: string[];
     groups: Array<{ category: string; group: string }>;
     keys: Array<{ category: string; key: string }>;
-    hadUntargetedMutation: boolean;
 }
 
 /** Peer broadcast plan produced after applying a pending batch to Redis. @internal */
@@ -659,12 +658,6 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
      */
     private _lastSeenEpoch: number = 0;
 
-    /**
-     * Whether this process mutated shared state while disconnected, meaning Redis and peer
-     * servers may still hold pre-outage entries until reconnect replay completes.
-     */
-    private _mutatedWhileDisconnected: boolean = false;
-
     /** Categories whose entire Redis keyspace must be cleared on reconnect. */
     private readonly _pendingDirtyCategories = new Set<string>();
 
@@ -952,8 +945,7 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             || this._pendingFullFlush
             || this._pendingDirtyCategories.size > 0
             || this._pendingDirtyGroups.size > 0
-            || this._pendingDirtyKeys.size > 0
-            || this._mutatedWhileDisconnected;
+            || this._pendingDirtyKeys.size > 0;
     }
 
     /**
@@ -962,7 +954,7 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
      * @internal
      */
     private isReadBlocked(category: string, key?: string): boolean {
-        if (this.shouldFailFast || this._activeReplayBatch !== null || this._pendingFullFlush) {
+        if (this.shouldFailFast || this._pendingFullFlush || this.isCoveredByActiveReplay(category, key)) {
             return true;
         }
         if (this._pendingDirtyCategories.has(category) || this._pendingDirtyGroups.has(category)) {
@@ -973,6 +965,18 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             return catKeys !== undefined && catKeys.size > 0;
         }
         return this._pendingDirtyKeys.get(category)?.has(key) === true;
+    }
+
+    /** True when the batch being replayed may still delete `key`, or anything in `category` without a key. @internal */
+    private isCoveredByActiveReplay(category: string, key?: string): boolean {
+        const batch = this._activeReplayBatch;
+        if (batch === null) {
+            return false;
+        }
+        return batch.fullFlush
+            || batch.categories.includes(category)
+            || batch.groups.some(g => g.category === category)
+            || batch.keys.some(k => k.category === category && (key === undefined || k.key === key));
     }
 
     /**
@@ -1029,13 +1033,9 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
         }
     }
 
-    /**
-     * Records an untargeted mutation whose peer notification failed, ensuring reconnect
-     * reconciliation advances the epoch and notifies siblings.
-     * @internal
-     */
-    private noteMutationWhileDisconnected(): void {
-        this._mutatedWhileDisconnected = true;
+    /** True when the ACL denies a command. Retrying cannot succeed. @internal */
+    private isPermissionError(error: unknown): boolean {
+        return error instanceof Error && /NOPERM|no permissions/i.test(error.message);
     }
 
     /** True when Redis rejected `EVAL` because the ACL or server disables scripting. @internal */
@@ -1074,7 +1074,7 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
         this.resetDirtyFlagsIfEmpty();
     }
 
-    /** Resets untargeted dirty state and retry timer once all specific dirty entries are cleared. @internal */
+    /** Resets the retry timer and backoff once nothing is left to replay. @internal */
     private resetDirtyFlagsIfEmpty(): void {
         if (
             !this._pendingFullFlush
@@ -1084,7 +1084,6 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             && this._activeReplayBatch === null
             && !this._hadDisconnectSinceLastReconcile
         ) {
-            this._mutatedWhileDisconnected = false;
             this.clearReplayRetryTimer();
             this._replayRetryDelayMs = REPLAY_RETRY_INITIAL_MS;
         }
@@ -1099,7 +1098,6 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
 
     /** Escalates pending tracking to a full cache-namespace clear under the configured key prefix. @internal */
     private escalateToFullFlush(): void {
-        this._mutatedWhileDisconnected = true;
         this._pendingFullFlush = true;
         this._pendingDirtyCategories.clear();
         this._pendingDirtyGroups.clear();
@@ -1113,7 +1111,6 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
     private recordDirtyCategory(category: string): void {
         const cat = category || DEFAULT_CATEGORY;
         this._seenCategories.add(cat);
-        this._mutatedWhileDisconnected = true;
         if (this._pendingFullFlush) {
             this.armRetryIfConnected();
             return;
@@ -1144,7 +1141,6 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
     private recordDirtyGroup(category: string, group: string): void {
         const cat = category || DEFAULT_CATEGORY;
         this._seenCategories.add(cat);
-        this._mutatedWhileDisconnected = true;
         if (this._pendingFullFlush || this._pendingDirtyCategories.has(cat)) {
             this.armRetryIfConnected();
             return;
@@ -1171,7 +1167,6 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
     private recordDirtyKey(category: string, key: string): void {
         const cat = category || DEFAULT_CATEGORY;
         this._seenCategories.add(cat);
-        this._mutatedWhileDisconnected = true;
         if (this._pendingFullFlush || this._pendingDirtyCategories.has(cat)) {
             this.armRetryIfConnected();
             return;
@@ -1210,11 +1205,6 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             }
         }
         const fullFlush = this._pendingFullFlush;
-        const hadUntargetedMutation = this._mutatedWhileDisconnected
-            && !fullFlush
-            && categories.length === 0
-            && groups.length === 0
-            && keys.length === 0;
 
         this._pendingFullFlush = false;
         this._pendingDirtyCategories.clear();
@@ -1222,9 +1212,8 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
         this._pendingDirtyKeys.clear();
         this._pendingDirtyKeyCount = 0;
         this._pendingDirtyGroupCount = 0;
-        this._mutatedWhileDisconnected = false;
 
-        return { fullFlush, categories, groups, keys, hadUntargetedMutation };
+        return { fullFlush, categories, groups, keys };
     }
 
     /** Restores an unconfirmed replay batch back into the pending invalidation buffers. @internal */
@@ -1241,9 +1230,6 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
         }
         for (const { category, key } of batch.keys) {
             this.recordDirtyKey(category, key);
-        }
-        if (batch.hadUntargetedMutation) {
-            this.noteMutationWhileDisconnected();
         }
     }
 
@@ -1386,12 +1372,6 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             await this.deleteKeys([...redisKeysToDelete]);
         }
 
-        if (batch.hadUntargetedMutation) {
-            for (const cat of RECONCILED_CATEGORIES) {
-                clearedCategories.add(cat);
-            }
-        }
-
         return { clearedCategories, removedKeys };
     }
 
@@ -1482,7 +1462,6 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
     private async replayPendingInvalidationsAndNotify(): Promise<void> {
         while (this.hasPendingDirtyInvalidations) {
             const batch = this.drainPendingInvalidations();
-            const isDisconnectReplay = this._hadDisconnectSinceLastReconcile;
             this._activeReplayBatch = batch;
             try {
                 const broadcastPlan = await this.applyPendingInvalidationsToRedis(batch);
@@ -1495,6 +1474,8 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
                     await this.publishReplayedInvalidations(broadcastPlan, nextEpoch);
                 }
 
+                // Read after the awaits: the subscription can return while the replay is in flight.
+                const isDisconnectReplay = this._hadDisconnectSinceLastReconcile;
                 this._activeReplayBatch = null;
                 this._replayRetryDelayMs = REPLAY_RETRY_INITIAL_MS;
                 this._hadDisconnectSinceLastReconcile = false;
@@ -1580,7 +1561,13 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             this._lastSeenEpoch = current;
             this.requestLocalFlush();
         } catch (err) {
-            if (this._hadDisconnectSinceLastReconcile) {
+            if (!this.hasPendingDirtyInvalidations) {
+                // The epoch is unreadable and nothing retries, so flush every time.
+                this._hadDisconnectSinceLastReconcile = false;
+                this._localFlushSentForOutage = false;
+                LogError(`[Redis] reconciliation could not read the epoch (${(err as Error).message}) — flushing local cache to be safe`);
+                this.requestLocalFlush();
+            } else if (this._hadDisconnectSinceLastReconcile) {
                 if (!this._localFlushSentForOutage) {
                     this._localFlushSentForOutage = true;
                     LogError(`[Redis] reconciliation failed (${(err as Error).message}) — flushing local cache to be safe`);
@@ -1620,6 +1607,12 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             await sub.subscribe(this._pubSubChannel);
         } catch {
             // Reconcile anyway; if Redis is unavailable, reconciliation flushes locally.
+        }
+        if (this.hasPendingDirtyInvalidations || this._reconciling) {
+            // A replay advances the epoch, which hides events missed before this point. Entries
+            // cached since an earlier flush can be stale, so the next replay must flush again.
+            this._hadDisconnectSinceLastReconcile = true;
+            this._localFlushSentForOutage = false;
         }
         await this.reconcileAfterReconnect();
     }
@@ -1932,6 +1925,7 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             const { ttlSeconds, group } = this.resolveWriteOptions(options, cat);
             const writeOpts = typeof options === 'object' ? options : undefined;
             let rowDeltaPayload = writeOpts?.pubSubAction === 'row_delta' && typeof writeOpts.pubSubData === 'string' ? writeOpts.pubSubData : null;
+            let writeFailed = false;
             if (cat === 'RunViewCache' && rowDeltaPayload !== null && ttlSeconds > 0) {
                 rowDeltaPayload = await this.writeRunViewSnapshot(key, ttlSeconds, group, rowDeltaPayload, 'string',
                     tx => tx.setex(redisKey, ttlSeconds, serialized));
@@ -1944,15 +1938,12 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
                 }
                 const results = await pipeline.exec();
                 this.logPipelineErrors(results, `SetItem "${key}"`);
-                const writeErr = results?.[0]?.[0] ?? null;
-                if (writeErr !== null) {
-                    this.recordDirtyKey(cat, key);
-                } else {
-                    this._seenCategories.add(cat);
-                    this.clearDirtyKey(cat, key);
-                }
+                // The first reply is the write. A failed group registration leaves the entry valid.
+                writeFailed = Boolean(results?.[0]?.[0]);
             }
-            if (cat === 'RunViewCache' && rowDeltaPayload !== null) {
+            if (writeFailed) {
+                this.recordDirtyKey(cat, key);
+            } else {
                 this._seenCategories.add(cat);
                 this.clearDirtyKey(cat, key);
             }
@@ -2134,6 +2125,9 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
                     const members = await this.withReadTimeout('index group smembers', this._client.smembers(groupSetKey));
                     return Array.isArray(members) ? members.map(m => String(m)) : [];
                 } catch (fallbackErr) {
+                    if (!this.isPermissionError(fallbackErr)) {
+                        this.recordDirtyGroup(cat, group);
+                    }
                     if (this._enableLogging) {
                         LogError(`Redis GetIndexGroupKeys fallback failed for "${category}"/"${group}": ${(fallbackErr as Error).message}`);
                     }
@@ -3337,7 +3331,7 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
         // is 'none' returns above without bumping it, and correctly: the epoch tells a reconnecting
         // process whether it missed an EVENT, and no process ever receives one for such a category,
         // so there is nothing to miss. A write made while disconnected is recorded separately, before
-        // this method is reached (see noteMutationWhileDisconnected). INCR has to precede PUBLISH so
+        // this method is reached (see recordDirtyKey). INCR has to precede PUBLISH so
         // the payload can carry the result, which costs a second round trip — off the caller's path,
         // since this method is fire-and-forget.
         this._client.incr(this.buildEpochKey()).then((epoch) => {
@@ -3349,9 +3343,15 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
                 LogStatus(`Redis pub/sub: published ${action} event for key "${cacheKey}" on channel "${this._pubSubChannel}"`);
             }
         }).catch((err) => {
-            // Nobody heard this change, so record it for reconcileAfterReconnect to bump the epoch
-            // on recovery and make the other servers flush.
-            this.noteMutationWhileDisconnected();
+            // Nobody heard this change, so replay it: the entry is deleted and peers are told again.
+            // A user that may not publish never can, and deleting its entries would disable the cache.
+            if (!this.isPermissionError(err)) {
+                if (action === 'category_cleared') {
+                    this.recordDirtyCategory(category);
+                } else {
+                    this.recordDirtyKey(category, cacheKey);
+                }
+            }
             if (this._enableLogging) {
                 LogError(`Redis pub/sub publish failed: ${(err as Error).message}`);
             }

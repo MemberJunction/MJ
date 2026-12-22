@@ -2269,9 +2269,10 @@ invalidation rather than dropping it. When a mutation or index-group lookup fail
 or due to a transient Redis error, the provider tracks bounded dirty keys, index groups, and
 categories (default caps: 1,000 keys, 256 groups, 64 categories — escalating to a category clear or
 cache-category flush on overflow) and replays those deletions to Redis before allowing affected reads
-to hit again. Connected transient failures retry with exponential backoff and issue surgical
+to hit again; other keys keep answering. A notification that fails to publish is replayed the same
+way. Connected transient failures retry with exponential backoff and issue surgical
 invalidations without dropping the full local cache; post-disconnect replays flush the local cache
-at most once per outage, advance the shared epoch, and broadcast peer invalidations.
+once per outage (and once more if the subscription returns after that flush), advance the shared epoch, and broadcast peer invalidations.
 
 **Reconnection never gives up.** The ceiling is on the delay between attempts
 (`maxRetryDelayMs`, default 30s), not on the number of attempts. Setting `maxRetries` reinstates a
