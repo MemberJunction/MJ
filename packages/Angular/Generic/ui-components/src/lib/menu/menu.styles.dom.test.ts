@@ -1,46 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-
-/**
- * Extracts only the Tier 3 Property Vocabulary markdown table's first column ("Word") from NAMING.md,
- * ignoring column 3 rationales and prose elsewhere in the file.
- */
-function parseTier3PropertyWords(namingMd: string): Set<string> {
-  const startMarker = 'Property vocabulary. Fixed list;';
-  const endMarker = '\nWorked examples,';
-  const startIdx = namingMd.indexOf(startMarker);
-  const endIdx = namingMd.indexOf(endMarker, startIdx);
-  if (startIdx === -1 || endIdx === -1) {
-    throw new Error('Could not locate Tier 3 Property vocabulary table in NAMING.md');
-  }
-
-  const section = namingMd.slice(startIdx, endIdx);
-  const words = new Set<string>();
-  for (const line of section.split('\n')) {
-    const rowMatch = /^\|([^|]+)\|/.exec(line.trim());
-    if (!rowMatch) {
-      continue;
-    }
-    const firstCol = rowMatch[1].trim();
-    if (firstCol === 'Word' || /^-+$/.test(firstCol)) {
-      continue;
-    }
-    for (const tokenMatch of firstCol.matchAll(/`([a-z-]+)`/g)) {
-      words.add(tokenMatch[1]);
-    }
-  }
-  return words;
-}
-
-/**
- * Extracts the declaration block body for an exact top-level selector inside CSS text.
- */
-function extractRuleBody(source: string, selector: string): string | null {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`, 'm').exec(source);
-  return match ? match[1] : null;
-}
+import { join } from 'node:path';
+import { ExtractRuleBody, ParseTier3PropertyWords, ReadNamingMd } from '../../__tests__/style-contract';
 
 const EXPECTED_MENU_TOKENS = [
   '--mj-menu-bg',
@@ -70,11 +31,11 @@ const EXPECTED_MENU_TOKENS = [
 
 describe('ui-components stylesheets: menu.component.ts contract', () => {
   const menuSource = readFileSync(join(__dirname, 'menu.component.ts'), 'utf8');
-  const namingMd = readFileSync(resolve(__dirname, '../../../../../../../plans/ui-foundation/NAMING.md'), 'utf8');
+  const namingMd = ReadNamingMd();
   /** Strip block comments so comment prose does not count as token declarations or references. */
   const uncommented = menuSource.replace(/\/\*[\s\S]*?\*\//g, '');
 
-  const tablePropertySet = parseTier3PropertyWords(namingMd);
+  const tablePropertySet = ParseTier3PropertyWords(namingMd);
   const properties = Array.from(tablePropertySet).sort((a, b) => b.length - a.length);
   const grammarRegex = new RegExp(
     `^--mj-(?:menu-item|menu-divider|menu)(?:-icon)?-(?:${properties.join('|')})(?:-(?:hover|focus|disabled))?$`
@@ -117,8 +78,8 @@ describe('ui-components stylesheets: menu.component.ts contract', () => {
 
   it('hover and focus fall back through the overlay surface tier', () => {
     const overlayHover = 'var(--mj-surface-overlay-bg-hover, var(--mj-bg-surface-hover))';
-    expect(extractRuleBody(uncommented, ':host(:hover)')).toContain(`var(--mj-menu-item-bg-hover, ${overlayHover})`);
-    const focusBody = extractRuleBody(uncommented, ':host(:focus)');
+    expect(ExtractRuleBody(uncommented, ':host(:hover)')).toContain(`var(--mj-menu-item-bg-hover, ${overlayHover})`);
+    const focusBody = ExtractRuleBody(uncommented, ':host(:focus)');
     expect(focusBody).toContain('--mj-menu-item-bg-focus,');
     expect(focusBody).toContain(`var(--mj-menu-item-bg-hover, ${overlayHover})`);
   });
@@ -126,6 +87,22 @@ describe('ui-components stylesheets: menu.component.ts contract', () => {
   it('the divider border token colors a real border, not a background', () => {
     const declarations = Array.from(uncommented.matchAll(/([a-z-]+)\s*:\s*[^;{}]*--mj-menu-divider-border[^;{}]*;/g));
     expect(declarations.map((m) => m[1])).toEqual(['border-top']);
+  });
+
+  it('forced colors swaps the focus shadow for an inset outline', () => {
+    const forcedColors = uncommented.slice(uncommented.indexOf('@media (forced-colors: active)'));
+    const body = ExtractRuleBody(forcedColors, ':host(:focus-visible)');
+    expect(body).toContain('outline: var(--mj-ring-width, 2px) solid Highlight');
+    expect(body).toContain('outline-offset: calc(-1 * var(--mj-ring-width, 2px))');
+  });
+
+  it('the submenu arrow follows the icon color and the disabled color', () => {
+    expect(ExtractRuleBody(uncommented, '.mj-menu-item-submenu')).toContain(
+      'color: var(--mj-menu-item-icon-text, var(--mj-text-secondary))'
+    );
+    expect(ExtractRuleBody(uncommented, ":host([aria-disabled='true']) .mj-menu-item-submenu")).toContain(
+      'color: var(--mj-menu-item-text-disabled, var(--mj-text-disabled))'
+    );
   });
 
   it('coarse pointers keep a 44px floor', () => {
@@ -136,9 +113,9 @@ describe('ui-components stylesheets: menu.component.ts contract', () => {
   });
 
   it('focus ring is its own property', () => {
-    const focusVisibleBody = extractRuleBody(uncommented, ':host(:focus-visible)');
-    const hoverBody = extractRuleBody(uncommented, ':host(:hover)');
-    const focusBody = extractRuleBody(uncommented, ':host(:focus)');
+    const focusVisibleBody = ExtractRuleBody(uncommented, ':host(:focus-visible)');
+    const hoverBody = ExtractRuleBody(uncommented, ':host(:hover)');
+    const focusBody = ExtractRuleBody(uncommented, ':host(:focus)');
 
     expect(focusVisibleBody).not.toBeNull();
     expect(focusVisibleBody).toContain('box-shadow:');

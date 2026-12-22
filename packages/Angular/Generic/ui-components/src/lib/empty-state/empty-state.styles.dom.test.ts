@@ -1,46 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-
-/**
- * Extracts only the Tier 3 Property Vocabulary markdown table's first column ("Word") from NAMING.md,
- * ignoring column 3 rationales and prose elsewhere in the file.
- */
-function parseTier3PropertyWords(namingMd: string): Set<string> {
-  const startMarker = 'Property vocabulary. Fixed list;';
-  const endMarker = '\nWorked examples,';
-  const startIdx = namingMd.indexOf(startMarker);
-  const endIdx = namingMd.indexOf(endMarker, startIdx);
-  if (startIdx === -1 || endIdx === -1) {
-    throw new Error('Could not locate Tier 3 Property vocabulary table in NAMING.md');
-  }
-
-  const section = namingMd.slice(startIdx, endIdx);
-  const words = new Set<string>();
-  for (const line of section.split('\n')) {
-    const rowMatch = /^\|([^|]+)\|/.exec(line.trim());
-    if (!rowMatch) {
-      continue;
-    }
-    const firstCol = rowMatch[1].trim();
-    if (firstCol === 'Word' || /^-+$/.test(firstCol)) {
-      continue;
-    }
-    for (const tokenMatch of firstCol.matchAll(/`([a-z-]+)`/g)) {
-      words.add(tokenMatch[1]);
-    }
-  }
-  return words;
-}
-
-/**
- * Extracts the declaration block body for an exact top-level selector inside CSS text.
- */
-function extractRuleBody(source: string, selector: string): string | null {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`, 'm').exec(source);
-  return match ? match[1] : null;
-}
+import { join } from 'node:path';
+import { ExtractRuleBody, ParseTier3PropertyWords, ReadNamingMd } from '../../__tests__/style-contract';
 
 /**
  * Extracts property names from a CSS rule body by splitting on `;`.
@@ -78,11 +39,11 @@ const EXPECTED_EMPTY_STATE_TOKENS = [
 
 describe('ui-components stylesheets: empty-state.component.ts contract', () => {
   const emptyStateSource = readFileSync(join(__dirname, 'empty-state.component.ts'), 'utf8');
-  const namingMd = readFileSync(resolve(__dirname, '../../../../../../../plans/ui-foundation/NAMING.md'), 'utf8');
+  const namingMd = ReadNamingMd();
   /** Strip block comments so comment prose does not count as token declarations or references. */
   const uncommented = emptyStateSource.replace(/\/\*[\s\S]*?\*\//g, '');
 
-  const tablePropertySet = parseTier3PropertyWords(namingMd);
+  const tablePropertySet = ParseTier3PropertyWords(namingMd);
   const properties = Array.from(tablePropertySet).sort((a, b) => b.length - a.length);
   const grammarRegex = new RegExp(
     `^--mj-empty-state(?:-(?:icon|title|message|actions))?-(?:${properties.join('|')})$`
@@ -131,9 +92,9 @@ describe('ui-components stylesheets: empty-state.component.ts contract', () => {
   });
 
   it('size modifiers only set private defaults', () => {
-    const inlineBody = extractRuleBody(uncommented, ':host(.mj-empty-state--inline)');
-    const compactBody = extractRuleBody(uncommented, ':host(.mj-empty-state--compact)');
-    const largeBody = extractRuleBody(uncommented, ':host(.mj-empty-state--large)');
+    const inlineBody = ExtractRuleBody(uncommented, ':host(.mj-empty-state--inline)');
+    const compactBody = ExtractRuleBody(uncommented, ':host(.mj-empty-state--compact)');
+    const largeBody = ExtractRuleBody(uncommented, ':host(.mj-empty-state--large)');
 
     expect(inlineBody).not.toBeNull();
     expect(compactBody).not.toBeNull();
@@ -162,7 +123,7 @@ describe('ui-components stylesheets: empty-state.component.ts contract', () => {
 
   it('status variants ignore the icon tint', () => {
     for (const variant of ['success', 'warning', 'error'] as const) {
-      const body = extractRuleBody(uncommented, `:host(.mj-empty-state--${variant}) .mj-empty-state__icon`);
+      const body = ExtractRuleBody(uncommented, `:host(.mj-empty-state--${variant}) .mj-empty-state__icon`);
       expect(body, `${variant} icon rule`).not.toBeNull();
       expect(body).toContain('var(--mj-status-');
       expect(body).not.toContain('--mj-empty-state-icon-text');
@@ -170,8 +131,8 @@ describe('ui-components stylesheets: empty-state.component.ts contract', () => {
   });
 
   it('start alignment rules use logical values and come after size modifiers', () => {
-    const startHostBody = extractRuleBody(uncommented, ':host(.mj-empty-state--start)');
-    const startActionsBody = extractRuleBody(uncommented, ':host(.mj-empty-state--start) .mj-empty-state__actions');
+    const startHostBody = ExtractRuleBody(uncommented, ':host(.mj-empty-state--start)');
+    const startActionsBody = ExtractRuleBody(uncommented, ':host(.mj-empty-state--start) .mj-empty-state__actions');
 
     expect(startHostBody).not.toBeNull();
     expect(startHostBody).toContain('align-items: flex-start;');
