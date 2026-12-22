@@ -14821,11 +14821,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * (that would re-enter the mutex).
      */
     public async ResetTransactionState(): Promise<void> {
-        await this.WithTransactionLock(() => this.abandonDoomedTransaction());
-        // The frames are gone, so no settle will ever close this instance's batch. Drop it here or
-        // its entities count as pending forever and every cached read of them misses.
-        this._openBatchLevels = 0;
-        await LocalCacheManager.Instance.AbandonEntityEventBatch(this);
+        await this.WithTransactionLock(async () => {
+            await this.abandonDoomedTransaction();
+            this._openBatchLevels = 0;
+            await LocalCacheManager.Instance.AbandonEntityEventBatch(this);
+        });
     }
 
     /**
@@ -14846,15 +14846,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         // Claimed before the first await (the lock's): see TransactionAffinity.Claim for why.
         const membership = this._affinity.Claim();
         try {
-            await this.WithTransactionLock(() => this.beginTransactionCore(membership));
+            await this.WithTransactionLock(async () => {
+                await this.beginTransactionCore(membership);
+                LocalCacheManager.Instance.BeginEntityEventBatch(this);
+                this._openBatchLevels++;
+            });
         } catch (e) {
             // Every failure path, including a begin refused while doomed. A no-op for a membership
             // already bound (a member's failed nested begin): see TransactionAffinity.Release.
             this._affinity.Release(membership);
             throw e;
         }
-        LocalCacheManager.Instance.BeginEntityEventBatch(this);
-        this._openBatchLevels++;
     }
 
     /**
@@ -14881,36 +14883,40 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
     public async CommitTransaction(): Promise<void> {
         // null = not the outermost commit, so nothing drains and the subclass hook does not run.
-        let committedTasks: PostCommitEntry[] | null;
-        try {
-            committedTasks = await this.WithTransactionLock(async (): Promise<PostCommitEntry[] | null> => {
-                const outermost = this._transactionDepth === 1;
-                const tasks = await this.commitTransactionCore();
-                return outermost ? tasks : null;
-            });
-        } catch (e) {
-            // The commit failed: the rows may not be in the database, so the batch settles as a
-            // failure (its slots are invalidated) rather than being left open.
-            await this.endBatchLevelIfOpen(false);
-            throw e;
-        }
-        await this.endBatchLevelIfOpen(true);
+        const committedTasks = await this.WithTransactionLock(async (): Promise<PostCommitEntry[] | null> => {
+            const wasDoomed = this._doomed;
+            const outermost = this._transactionDepth === 1;
+            let tasks: PostCommitEntry[];
+            try {
+                tasks = await this.commitTransactionCore();
+            } catch (e) {
+                // The commit failed: settle the batch as a failure so affected slots are invalidated.
+                await this.endBatchLevelIfOpen(false);
+                throw e;
+            }
+            await this.endBatchLevelIfOpen(!wasDoomed);
+            if (outermost) {
+                this.BumpTransactionEpoch();
+            }
+            return outermost ? tasks : null;
+        });
         if (committedTasks) {
-            this.BumpTransactionEpoch();
             await this.runPostCommitTasks(committedTasks);
             await this.AfterPhysicalCommit();
         }
     }
 
     public async RollbackTransaction(): Promise<void> {
-        try {
-            await this.WithTransactionLock(() => this.rollbackTransactionCore());
-        } finally {
-            if (this._transactionDepth === 0) {
-                this.BumpTransactionEpoch();
+        await this.WithTransactionLock(async () => {
+            try {
+                await this.rollbackTransactionCore();
+            } finally {
+                if (this._transactionDepth === 0) {
+                    this.BumpTransactionEpoch();
+                }
+                await this.endBatchLevelIfOpen(false);
             }
-            await this.endBatchLevelIfOpen(false);
-        }
+        });
     }
 
     private async beginTransactionCore(membership: TransactionMembership): Promise<void> {
@@ -14946,6 +14952,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             this.bindJoiningMembership(membership);
         } catch (e) {
             if (this._transactionDepth > 0) {
+                if (this._transactionDepth > 1) {
+                    this.promotePostCommitTasks(this._transactionDepth);
+                }
                 this._transactionDepth--;
                 // The frame never opened, so it undid nothing; any work captured in it belongs to its parent.
                 this._frameTracker.ReleaseFrame();
@@ -14955,6 +14964,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
             if (this._transactionDepth === 0 || !this.HasPhysicalTransaction) {
                 this.clearTransactionState();
+                if (this._openBatchLevels > 0) {
+                    this._openBatchLevels = 0;
+                    await LocalCacheManager.Instance.AbandonEntityEventBatch(this);
+                }
                 await this.OnBeginFailedAtDepthZero();
             }
             LogError(e);

@@ -18,10 +18,15 @@
  * the system user are therefore refused ({@link GuardedTransactionGroupRefusal}); each one saved on
  * its own is checked against the state the other left.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
+    DatabasePlatform,
+    EntityTransactionScope,
+    ExecuteSQLOptions,
     FieldPermissionRuleForRole,
     IMetadataProvider,
     IRunViewProvider,
+    RunInEntityTransaction,
     RunView,
     UserInfo,
     UserRoleInfo,
@@ -33,6 +38,159 @@ import {
     UserCache,
 } from '@memberjunction/generic-database-provider';
 import { IsRestrictingFieldRuleAnyCase } from './fieldPermissionAccess';
+
+/** Database advisory lock resource shared by system-user field-security guards across server processes. */
+export const SYSTEM_USER_FIELD_SECURITY_LOCK_RESOURCE = 'mj_system_user_field_security_guard';
+
+/** Error raised when acquiring the cross-process system-user guard advisory lock fails. */
+export class SystemUserGuardLockError extends Error {
+    constructor(message: string, options?: { cause?: unknown }) {
+        super(message, options);
+        this.name = 'SystemUserGuardLockError';
+    }
+}
+
+interface TransactionalSqlProvider {
+    ExecuteSQL<T>(
+        query: string,
+        parameters?: Array<string | number | boolean | Date | null | undefined>,
+        options?: ExecuteSQLOptions,
+        contextUser?: UserInfo,
+    ): Promise<Array<T>>;
+    SupportsEntityTransactions: true;
+    BeginEntityTransaction: () => Promise<EntityTransactionScope>;
+    PlatformKey?: DatabasePlatform;
+    BuildParameterPlaceholder?: (index: number) => string;
+}
+
+interface LockResultRow {
+    LockResult?: number | string | null;
+}
+
+const guardLockScope = new AsyncLocalStorage<boolean>();
+let inProcessGuardChain: Promise<void> = Promise.resolve();
+
+function isTransactionalSqlProvider(candidate: unknown): candidate is TransactionalSqlProvider {
+    if (!candidate || typeof candidate !== 'object') {
+        return false;
+    }
+    return (
+        typeof Reflect.get(candidate, 'ExecuteSQL') === 'function' &&
+        Reflect.get(candidate, 'SupportsEntityTransactions') === true &&
+        typeof Reflect.get(candidate, 'BeginEntityTransaction') === 'function'
+    );
+}
+
+function resolveTransactionalSqlProvider(
+    providerToUse: unknown,
+    runViewProviderToUse: unknown,
+): TransactionalSqlProvider | null {
+    if (isTransactionalSqlProvider(providerToUse)) {
+        return providerToUse;
+    }
+    if (isTransactionalSqlProvider(runViewProviderToUse)) {
+        return runViewProviderToUse;
+    }
+    return null;
+}
+
+async function withInProcessGuardMutex<T>(work: () => Promise<T>): Promise<T> {
+    if (guardLockScope.getStore() === true) {
+        return work();
+    }
+    const previous = inProcessGuardChain;
+    let release!: () => void;
+    inProcessGuardChain = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    await previous;
+    try {
+        return await guardLockScope.run(true, work);
+    } finally {
+        release();
+    }
+}
+
+async function acquireSystemUserGuardAdvisoryLock(
+    sqlProvider: TransactionalSqlProvider,
+    contextUser?: UserInfo | null,
+): Promise<void> {
+    const isPg = sqlProvider.PlatformKey === 'postgresql';
+    const p0 =
+        typeof sqlProvider.BuildParameterPlaceholder === 'function'
+            ? sqlProvider.BuildParameterPlaceholder(0)
+            : isPg
+              ? '$1'
+              : '@p0';
+    const user = contextUser ?? CachedSystemUser() ?? undefined;
+
+    try {
+        if (isPg) {
+            await sqlProvider.ExecuteSQL<LockResultRow>(
+                `SELECT pg_advisory_xact_lock(hashtextextended(${p0}, 0))`,
+                [SYSTEM_USER_FIELD_SECURITY_LOCK_RESOURCE],
+                { isMutation: false, ignoreLogging: true },
+                user,
+            );
+            return;
+        }
+
+        const lockSql =
+            `DECLARE @lockResult INT; ` +
+            `EXEC @lockResult = sp_getapplock @Resource = ${p0}, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 10000; ` +
+            `SELECT @lockResult AS LockResult;`;
+        const rows = await sqlProvider.ExecuteSQL<LockResultRow>(
+            lockSql,
+            [SYSTEM_USER_FIELD_SECURITY_LOCK_RESOURCE],
+            { isMutation: false, ignoreLogging: true },
+            user,
+        );
+        if (!Array.isArray(rows) || rows.length === 0 || rows[0]?.LockResult == null) {
+            throw new SystemUserGuardLockError(
+                `Failed to acquire system-user field-security advisory lock '${SYSTEM_USER_FIELD_SECURITY_LOCK_RESOURCE}' (sp_getapplock returned no LockResult).`,
+            );
+        }
+        const code = Number(rows[0].LockResult);
+        if (!Number.isFinite(code) || code < 0) {
+            throw new SystemUserGuardLockError(
+                `Failed to acquire system-user field-security advisory lock '${SYSTEM_USER_FIELD_SECURITY_LOCK_RESOURCE}' (sp_getapplock returned ${code}).`,
+            );
+        }
+    } catch (e) {
+        if (e instanceof SystemUserGuardLockError) {
+            throw e;
+        }
+        const detail = e instanceof Error ? e.message : String(e);
+        throw new SystemUserGuardLockError(
+            `Failed to acquire system-user field-security advisory lock '${SYSTEM_USER_FIELD_SECURITY_LOCK_RESOURCE}': ${detail}`,
+            { cause: e },
+        );
+    }
+}
+
+/**
+ * Serializes a standalone system-user-sensitive check-and-write across in-process callers and
+ * across server processes via a transaction-scoped database advisory lock held through commit.
+ */
+export async function RunSerializedSystemUserGuardWrite<T>(
+    providers: {
+        ProviderToUse?: unknown;
+        RunViewProviderToUse?: unknown;
+        ContextCurrentUser?: UserInfo | null;
+    },
+    work: () => Promise<T>,
+): Promise<T> {
+    const sqlProvider = resolveTransactionalSqlProvider(providers.ProviderToUse, providers.RunViewProviderToUse);
+    return withInProcessGuardMutex(async () => {
+        if (!sqlProvider) {
+            return work();
+        }
+        return RunInEntityTransaction(sqlProvider, async () => {
+            await acquireSystemUserGuardAdvisoryLock(sqlProvider, providers.ContextCurrentUser);
+            return work();
+        });
+    });
+}
 
 /** A stored field rule with the field it is bound to. */
 type StoredFieldRule = FieldPermissionRuleForRole & { EntityFieldID: string };
