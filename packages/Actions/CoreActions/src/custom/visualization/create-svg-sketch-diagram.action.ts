@@ -65,8 +65,9 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
      *   - Height: Diagram height in pixels (optional, default: 600)
      *   - Title: Diagram title (optional)
      *   - Palette: Color palette name (optional)
-     *   - EnableTooltips: Enable interactive tooltips (optional)
-     *   - EnablePanZoom: Enable pan and zoom (optional)
+     *   - EnableTooltips: Emit script-free native SVG `<title>` tooltips and `data-tooltip` attributes (optional)
+     *   - EnablePanZoom: Emit `data-pan-zoom*` metadata and `#pan-zoom-container` for host-side viewers (optional; no inline script)
+     *   - ShowZoomControls: Emit `data-zoom-controls="true"` metadata for host-side viewers when EnablePanZoom is true (optional; no embedded buttons)
      *   - WrapWithContainer: Wrap in scrollable container (optional)
      *
      * @returns A promise resolving to an SVGActionResult
@@ -153,6 +154,10 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
             // Apply scroll container wrapping if requested
             if (wrapWithContainer) {
                 svg = SVGUtils.wrapWithScrollContainer(svg, maxContainerWidth, maxContainerHeight);
+            }
+
+            if (warnings.length > 0) {
+                this.setWarningsOutputParam(params, warnings);
             }
 
             return {
@@ -860,6 +865,25 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
             `Parameter '${paramName}' must be a string, number, or boolean. ` +
             `Received ${typeof value}.`
         );
+    }
+
+    /**
+     * Records warnings as an output parameter so they survive ActionEngine.InternalRunAction
+     * without altering Message (which carries the SVG markup).
+     */
+    private setWarningsOutputParam(params: RunActionParams, warnings: string[]): void {
+        const existing = params.Params.find(
+            (p) => p.Name.trim().toLowerCase() === 'warnings' && p.Type === 'Output'
+        );
+        if (existing) {
+            existing.Value = warnings;
+        } else {
+            params.Params.push({
+                Name: 'Warnings',
+                Type: 'Output',
+                Value: warnings,
+            });
+        }
     }
 
     /**

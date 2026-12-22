@@ -166,6 +166,10 @@ export class CreateSVGNetworkAction extends BaseAction {
                 svg = SVGUtils.wrapWithScrollContainer(svg, maxContainerWidth, maxContainerHeight);
             }
 
+            if (warnings.length > 0) {
+                this.setWarningsOutputParam(params, warnings);
+            }
+
             return {
                 Success: true,
                 ResultCode: 'SUCCESS',
@@ -862,6 +866,25 @@ export class CreateSVGNetworkAction extends BaseAction {
             `Parameter '${paramName}' must be a string, number, or boolean. ` +
             `Received ${typeof value}. If providing JSON data, ensure it's passed as a string.`
         );
+    }
+
+    /**
+     * Records warnings as an output parameter so they survive ActionEngine.InternalRunAction
+     * without altering Message (which carries the SVG markup).
+     */
+    private setWarningsOutputParam(params: RunActionParams, warnings: string[]): void {
+        const existing = params.Params.find(
+            (p) => p.Name.trim().toLowerCase() === 'warnings' && p.Type === 'Output'
+        );
+        if (existing) {
+            existing.Value = warnings;
+        } else {
+            params.Params.push({
+                Name: 'Warnings',
+                Type: 'Output',
+                Value: warnings,
+            });
+        }
     }
 
     /**

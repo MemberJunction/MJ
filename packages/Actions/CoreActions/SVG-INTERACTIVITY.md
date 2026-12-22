@@ -14,7 +14,7 @@ MemberJunction SVG visualization actions now support interactive features includ
 
 ### 2. **Pan and Zoom (Host-Side Contract)**
 - Inline `<script>` elements are stripped by `SVGUtils.SanitizeSVG` by design, so the SVG actions do **not** embed pan/zoom JavaScript or interactive SVG buttons.
-- When `EnablePanZoom` is `true`, the actions wrap content in `<g id="pan-zoom-container">`, annotate the root `<svg>` with `data-pan-zoom="true"`, `data-pan-zoom-container="pan-zoom-container"`, `data-pan-zoom-min-scale="0.5"`, `data-pan-zoom-max-scale="3"` (and `data-zoom-controls="true"` when `ShowZoomControls` is `true`), and return a warning in `result.warnings`.
+- When `EnablePanZoom` is `true`, the actions wrap content in `<g id="pan-zoom-container">`, annotate the root `<svg>` with `data-pan-zoom="true"`, `data-pan-zoom-container="pan-zoom-container"`, `data-pan-zoom-min-scale="0.5"`, `data-pan-zoom-max-scale="3"` (and `data-zoom-controls="true"` when `ShowZoomControls` is `true`), and emit a `Warnings` output param (also returned on `result.warnings` for direct callers).
 - Host-side viewers read these attributes to attach mouse wheel zoom, drag pan, touch gestures, and optional zoom controls safely outside the SVG markup.
 
 ### 3. **Scrolling Containers**
@@ -93,9 +93,9 @@ await runAction({
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `EnableTooltips` | boolean | false | Show tooltips on hover |
-| `EnablePanZoom` | boolean | false | Enable pan/zoom interactivity |
-| `ShowZoomControls` | boolean | false | Show +/-/reset buttons |
+| `EnableTooltips` | boolean | false | Emit script-free native SVG `<title>` hover tooltips and `data-tooltip` attributes |
+| `EnablePanZoom` | boolean | false | Emit `data-pan-zoom*` metadata and `#pan-zoom-container` for a host-side viewer (no inline script) |
+| `ShowZoomControls` | boolean | false | Emit `data-zoom-controls="true"` metadata for a host-side viewer when `EnablePanZoom` is true (no embedded buttons) |
 | `WrapWithContainer` | boolean | false | Wrap in scrollable container |
 | `MaxContainerWidth` | number | 1200 | Max container width (px) |
 | `MaxContainerHeight` | number | 800 | Max container height (px) |
