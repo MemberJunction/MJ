@@ -20,9 +20,11 @@ import {
     WithAgentRunDataTrustApplied, MJAIAgentEntityExtended, MJAIAgentRunEntityExtended, MJAIAgentRunStepEntityExtended,
     AgentHandoffResult, AgentExecutionProgressCallback, AgentExecutionStreamingCallback,
     CreateWorkflowBudget, SynchronizeWorkflowBudget,
+    AI_EXPERIMENT_UNSUPPORTED_OVERRIDE_ERROR_CODE,
     AIExperimentContextManager, AIExperimentInterceptorRegistry,
-    DetermineExperimentOriginExclusion, SanitizeExperimentErrorCode,
+    DetermineExperimentOriginExclusion, GetUnsupportedExperimentOverrides, SanitizeExperimentErrorCode,
     type AIExperimentContext, type AIExperimentExecutionOutcome,
+    type AIExperimentExposureResult, type AIExperimentOriginExclusionReason,
     type AIExperimentRoutingDecision, type IAIExperimentInterceptor,
 } from '@memberjunction/ai-core-plus';
 import { FormatUserFacingPauseMessage } from './helpers/limits/PauseMessageFormatter';
@@ -37,6 +39,7 @@ import { ResolveHandoffTarget, HandoffRefusalReasonText } from './handoff-target
 import { SafeResolveEffectiveAgentProperties } from './helpers/AgentHelperResolver';
 import { IsUntrustedExternalSenderRun } from './helpers/actions/AgentActionPolicyHelper';
 import { ApplyTurnSourceProvenanceToRun, StampConversationDetailSourceProvenance, type TurnSourceProvenance } from './turn-source-provenance';
+import { AgentAudienceAddsReader } from './agent-audience';
 import {
     MJConversationEntity, MJConversationDetailEntity, MJConversationDetailEntityExtended, MJArtifactEntity, MJArtifactVersionEntity,
     MJArtifactPermissionEntity, MJConversationDetailArtifactEntity, MJAIAgentRunMediaEntity, MJAIAgentConfigurationEntity,
@@ -419,16 +422,39 @@ export class AgentRunner {
         }
 
         const existingContext = AIExperimentContextManager.Instance.GetContext();
+        const isSubAgentExecution =
+            Boolean(runParams.parentRun) ||
+            (runParams.parentDepth ?? 0) > 0 ||
+            (runParams.parentAgentHierarchy?.length ?? 0) > 0;
         const exclusion = DetermineExperimentOriginExclusion({
             HasActiveExperimentContext: existingContext !== undefined,
             TestRunId: runParams.testRunId,
+            IsSubAgentExecution: isSubAgentExecution,
         });
         if (exclusion !== null) {
+            if (existingContext === undefined) {
+                const excludedContext: AIExperimentContext = {
+                    EntryPoint: 'AgentRunner',
+                    RootRunId: randomUUID(),
+                    ParentRunId: runParams.parentRun?.ID,
+                    TargetType: 'Agent',
+                    TargetId: runParams.agent.ID,
+                    Enrolled: false,
+                    OriginExcludedReason: exclusion,
+                    ConversationId: runParams.conversationId,
+                    UserId: runParams.userId ?? runParams.contextUser?.ID,
+                };
+                return await AIExperimentContextManager.Instance.RunInContext(
+                    excludedContext,
+                    () => this.invokeAgentInstance<C, R>(agentInstance, callerParams, { ...runParams, provider }),
+                );
+            }
             return await this.invokeAgentInstance<C, R>(agentInstance, callerParams, { ...runParams, provider });
         }
 
         const invocationId = randomUUID();
         const rootRunId = randomUUID();
+        const isSharedConversation = AgentAudienceAddsReader(runParams.Audience, runParams.contextUser?.ID);
         const decision = await this.safeResolveExperiment(interceptor, {
             EntryPoint: 'AgentRunner',
             TargetType: 'Agent',
@@ -438,13 +464,18 @@ export class AgentRunner {
             ContextUser: runParams.contextUser,
             Provider: provider,
             ConversationId: runParams.conversationId,
+            IsSharedConversation: isSharedConversation,
             CompanyId: runParams.companyId,
         });
 
-        const effectiveParams = this.applyExperimentOverrideToAgentParams(
+        const prepared = await this.prepareAgentExperimentExecution(
             { ...runParams, provider },
+            provider,
+            interceptor,
             decision,
+            invocationId,
         );
+
         const context: AIExperimentContext = {
             EntryPoint: 'AgentRunner',
             RootRunId: rootRunId,
@@ -455,31 +486,18 @@ export class AgentRunner {
             SplitTestVariantId: decision?.SplitTestVariantId,
             ObservationId: decision?.ObservationId,
             InvocationId: decision?.InvocationId ?? invocationId,
-            IsControl: decision?.IsControl,
-            Enrolled: decision?.Enrolled === true,
-            OriginExcludedReason: decision?.OriginExcludedReason,
+            IsControl: prepared.IsControl,
+            Enrolled: prepared.Enrolled,
+            OriginExcludedReason: prepared.OriginExcludedReason,
             ConversationId: runParams.conversationId,
             UserId: runParams.userId ?? runParams.contextUser?.ID,
         };
 
         const startedAtMs = Date.now();
         return await AIExperimentContextManager.Instance.RunInContext(context, async () => {
-            if (decision?.Enrolled && decision.SplitTestId && decision.SplitTestAssignmentId && decision.SplitTestVariantId && decision.ObservationId) {
-                await this.safeConfirmExperimentExposure(interceptor, {
-                    SplitTestId: decision.SplitTestId,
-                    SplitTestAssignmentId: decision.SplitTestAssignmentId,
-                    SplitTestVariantId: decision.SplitTestVariantId,
-                    ObservationId: decision.ObservationId,
-                    InvocationId: decision.InvocationId ?? invocationId,
-                    IsControl: decision.IsControl === true,
-                    ContextUser: runParams.contextUser,
-                    Provider: provider,
-                });
-            }
-
             try {
-                const result = await this.invokeAgentInstance<C, R>(agentInstance, callerParams, effectiveParams);
-                if (decision?.Enrolled && decision.SplitTestId && decision.ObservationId) {
+                const result = await this.invokeAgentInstance<C, R>(agentInstance, callerParams, prepared.EffectiveParams);
+                if (prepared.Enrolled && decision?.SplitTestId && decision.ObservationId) {
                     const outcome: AIExperimentExecutionOutcome =
                         result.agentRun?.Status === 'Cancelled'
                             ? 'Cancelled'
@@ -496,13 +514,14 @@ export class AgentRunner {
                         AgentRunId: result.agentRun?.ID,
                         DurationMS: Math.max(0, Date.now() - startedAtMs),
                         CostUSD: typeof result.agentRun?.TotalCost === 'number' ? result.agentRun.TotalCost : undefined,
-                        ResolvedModelId: effectiveParams.override?.modelId,
+                        ResolvedModelId: prepared.EffectiveParams.override?.modelId,
+                        ResolvedVendorId: prepared.EffectiveParams.override?.vendorId,
                         ErrorCode: result.success ? undefined : SanitizeExperimentErrorCode(result.errorMessage ?? result.agentRun?.ErrorMessage),
                     });
                 }
                 return result;
             } catch (error) {
-                if (decision?.Enrolled && decision.SplitTestId && decision.ObservationId) {
+                if (prepared.Enrolled && decision?.SplitTestId && decision.ObservationId) {
                     await this.safeCompleteExperimentObservation(interceptor, {
                         SplitTestId: decision.SplitTestId,
                         ObservationId: decision.ObservationId,
@@ -511,13 +530,88 @@ export class AgentRunner {
                         ContextUser: runParams.contextUser,
                         Provider: provider,
                         DurationMS: Math.max(0, Date.now() - startedAtMs),
-                        ResolvedModelId: effectiveParams.override?.modelId,
+                        ResolvedModelId: prepared.EffectiveParams.override?.modelId,
+                        ResolvedVendorId: prepared.EffectiveParams.override?.vendorId,
                         ErrorCode: SanitizeExperimentErrorCode(error instanceof Error ? error : String(error)),
                     });
                 }
                 throw error;
             }
         });
+    }
+
+    private async prepareAgentExperimentExecution<C>(
+        baseParams: ExecuteAgentParams<C>,
+        provider: IMetadataProvider | undefined,
+        interceptor: IAIExperimentInterceptor,
+        decision: AIExperimentRoutingDecision | null,
+        invocationId: string,
+    ): Promise<{
+        EffectiveParams: ExecuteAgentParams<C>;
+        Enrolled: boolean;
+        IsControl: boolean | undefined;
+        OriginExcludedReason: AIExperimentOriginExclusionReason | undefined;
+    }> {
+        if (!decision?.Enrolled || !decision.SplitTestId || !decision.ObservationId) {
+            return {
+                EffectiveParams: baseParams,
+                Enrolled: false,
+                IsControl: decision?.IsControl,
+                OriginExcludedReason: decision?.OriginExcludedReason,
+            };
+        }
+
+        const unsupported = decision.IsControl
+            ? []
+            : GetUnsupportedExperimentOverrides('AgentRunner', decision.Override);
+        if (unsupported.length > 0) {
+            LogError(
+                `AgentRunner: refusing challenger enrollment for split test ${decision.SplitTestId} due to unsupported override field(s): ${unsupported.join(', ')}`,
+            );
+            await this.safeCompleteExperimentObservation(interceptor, {
+                SplitTestId: decision.SplitTestId,
+                ObservationId: decision.ObservationId,
+                InvocationId: decision.InvocationId ?? invocationId,
+                Outcome: 'Cancelled',
+                ContextUser: baseParams.contextUser,
+                Provider: provider,
+                ErrorCode: AI_EXPERIMENT_UNSUPPORTED_OVERRIDE_ERROR_CODE,
+            });
+            return {
+                EffectiveParams: baseParams,
+                Enrolled: false,
+                IsControl: true,
+                OriginExcludedReason: 'NoActiveExperiment',
+            };
+        }
+
+        if (decision.SplitTestAssignmentId && decision.SplitTestVariantId) {
+            const exposure = await this.safeConfirmExperimentExposure(interceptor, {
+                SplitTestId: decision.SplitTestId,
+                SplitTestAssignmentId: decision.SplitTestAssignmentId,
+                SplitTestVariantId: decision.SplitTestVariantId,
+                ObservationId: decision.ObservationId,
+                InvocationId: decision.InvocationId ?? invocationId,
+                IsControl: decision.IsControl === true,
+                ContextUser: baseParams.contextUser,
+                Provider: provider,
+            });
+            if (exposure?.KillSwitchTriggered) {
+                return {
+                    EffectiveParams: baseParams,
+                    Enrolled: false,
+                    IsControl: true,
+                    OriginExcludedReason: 'KillSwitchActive',
+                };
+            }
+        }
+
+        return {
+            EffectiveParams: this.applyExperimentOverrideToAgentParams(baseParams, decision),
+            Enrolled: true,
+            IsControl: decision.IsControl,
+            OriginExcludedReason: decision.OriginExcludedReason,
+        };
     }
 
     private async invokeAgentInstance<C, R>(
@@ -542,8 +636,12 @@ export class AgentRunner {
             return params;
         }
         const ov = decision.Override;
-        const nextOverride = ov.ModelId
-            ? { ...(params.override ?? {}), modelId: ov.ModelId }
+        const nextOverride = ov.ModelId || ov.VendorId
+            ? {
+                  ...(params.override ?? {}),
+                  ...(ov.ModelId ? { modelId: ov.ModelId } : {}),
+                  ...(ov.VendorId ? { vendorId: ov.VendorId } : {}),
+              }
             : params.override;
         return {
             ...params,
@@ -568,11 +666,13 @@ export class AgentRunner {
     private async safeConfirmExperimentExposure(
         interceptor: IAIExperimentInterceptor,
         event: Parameters<IAIExperimentInterceptor['ConfirmExposure']>[0],
-    ): Promise<void> {
+    ): Promise<AIExperimentExposureResult | null> {
         try {
-            await interceptor.ConfirmExposure(event);
+            const result = await interceptor.ConfirmExposure(event);
+            return result ? result : null;
         } catch (err) {
             LogError(`AgentRunner: AI experiment ConfirmExposure failed (continuing execution): ${err instanceof Error ? err.message : String(err)}`, undefined, err);
+            return null;
         }
     }
 

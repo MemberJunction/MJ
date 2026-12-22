@@ -1,12 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
+    AI_EXPERIMENT_UNSUPPORTED_OVERRIDE_ERROR_CODE,
     AIExperimentContextManager,
     AIExperimentInterceptorRegistry,
     StackAIExperimentContextTracker,
     type ExecuteAgentParams,
     type ExecuteAgentResult,
     type IAIExperimentInterceptor,
+    type MJAIAgentRunEntityExtended,
 } from '@memberjunction/ai-core-plus';
 
 const mockExecute = vi.fn();
@@ -186,5 +188,131 @@ describe('AgentRunner.RunAgent experiment interceptor instrumentation', () => {
         expect(res2.success).toBe(true);
         expect(interceptor.ConfirmExposure).toHaveBeenCalledTimes(1);
         expect(interceptor.CompleteObservation).toHaveBeenCalledTimes(1);
+    });
+
+    it('drops challenger overrides and skips CompleteObservation when ConfirmExposure signals kill switch (F3)', async () => {
+        const interceptor: IAIExperimentInterceptor = {
+            ResolveAndReserve: vi.fn(async () => ({
+                Matched: true,
+                Enrolled: true,
+                SplitTestId: SPLIT_TEST_ID,
+                SplitTestAssignmentId: ASSIGNMENT_ID,
+                SplitTestVariantId: VARIANT_ID,
+                ObservationId: OBS_ID,
+                IsControl: false,
+                Override: { ModelId: CHALLENGER_MODEL_ID, VendorId: 'vendor-b', EffortLevel: 90 },
+            })),
+            ConfirmExposure: vi.fn(async () => ({ Confirmed: false, KillSwitchTriggered: true })),
+            CompleteObservation: vi.fn(async () => undefined),
+        };
+        AIExperimentInterceptorRegistry.Instance.SetInterceptor(interceptor);
+
+        const runner = new AgentRunner(PROVIDER);
+        await runner.RunAgent(makeParams());
+        expect(mockExecute.mock.calls[0][0].override).toBeUndefined();
+        expect(mockExecute.mock.calls[0][0].effortLevel).toBeUndefined();
+        expect(interceptor.CompleteObservation).not.toHaveBeenCalled();
+    });
+
+    it('sets IsSharedConversation=true when Audience adds a reader beyond caller (F4)', async () => {
+        const interceptor: IAIExperimentInterceptor = {
+            ResolveAndReserve: vi.fn(async () => ({ Matched: false, Enrolled: false })),
+            ConfirmExposure: vi.fn(async () => ({ Confirmed: true })),
+            CompleteObservation: vi.fn(async () => undefined),
+        };
+        AIExperimentInterceptorRegistry.Instance.SetInterceptor(interceptor);
+
+        const runner = new AgentRunner(PROVIDER);
+        await runner.RunAgent(
+            makeParams({
+                Audience: {
+                    Mode: 'Intersection',
+                    UserIDs: ['99999999-9999-4999-8999-999999999999'],
+                },
+            }),
+        );
+        expect(interceptor.ResolveAndReserve).toHaveBeenCalledWith(
+            expect.objectContaining({ IsSharedConversation: true }),
+        );
+    });
+
+    it('excludes sub-agents and propagates excluded context to descendants of a test run (F5)', async () => {
+        const interceptor: IAIExperimentInterceptor = {
+            ResolveAndReserve: vi.fn(async () => ({ Matched: true, Enrolled: true })),
+            ConfirmExposure: vi.fn(async () => ({ Confirmed: true })),
+            CompleteObservation: vi.fn(async () => undefined),
+        };
+        AIExperimentInterceptorRegistry.Instance.SetInterceptor(interceptor);
+        const runner = new AgentRunner(PROVIDER);
+
+        await runner.RunAgent(
+            makeParams({ parentRun: { ID: 'parent-run-1' } as MJAIAgentRunEntityExtended }),
+        );
+        expect(interceptor.ResolveAndReserve).not.toHaveBeenCalled();
+
+        await runner.RunAgent(makeParams({ parentDepth: 1 }));
+        expect(interceptor.ResolveAndReserve).not.toHaveBeenCalled();
+
+        let nestedExcludedReason: string | undefined;
+        mockExecute.mockImplementationOnce(async () => {
+            nestedExcludedReason = AIExperimentContextManager.Instance.GetContext()?.OriginExcludedReason;
+            // Even without testRunId on a child sub-agent, active excluded context blocks enrollment.
+            await runner.RunAgent(makeParams());
+            return {
+                success: true,
+                agentRun: { ID: '88888888-8888-4888-8888-888888888888', Status: 'Completed' },
+            } as ExecuteAgentResult;
+        });
+
+        await runner.RunAgent(makeParams({ testRunId: '99999999-9999-4999-8999-999999999999' }));
+        expect(nestedExcludedReason).toBe('TestRunExecution');
+        expect(interceptor.ResolveAndReserve).not.toHaveBeenCalled();
+        expect(AIExperimentContextManager.Instance.GetContext()).toBeUndefined();
+    });
+
+    it('forwards VendorId and refuses unsupported challenger overrides like MaxTokens (F7)', async () => {
+        const interceptor: IAIExperimentInterceptor = {
+            ResolveAndReserve: vi.fn(async () => ({
+                Matched: true,
+                Enrolled: true,
+                SplitTestId: SPLIT_TEST_ID,
+                SplitTestAssignmentId: ASSIGNMENT_ID,
+                SplitTestVariantId: VARIANT_ID,
+                ObservationId: OBS_ID,
+                IsControl: false,
+                Override: { ModelId: CHALLENGER_MODEL_ID, VendorId: 'vendor-b' },
+            })),
+            ConfirmExposure: vi.fn(async () => ({ Confirmed: true })),
+            CompleteObservation: vi.fn(async () => undefined),
+        };
+        AIExperimentInterceptorRegistry.Instance.SetInterceptor(interceptor);
+        const runner = new AgentRunner(PROVIDER);
+
+        await runner.RunAgent(makeParams());
+        expect(mockExecute.mock.calls[0][0].override).toEqual({
+            modelId: CHALLENGER_MODEL_ID,
+            vendorId: 'vendor-b',
+        });
+
+        vi.clearAllMocks();
+        vi.mocked(interceptor.ResolveAndReserve).mockResolvedValue({
+            Matched: true,
+            Enrolled: true,
+            SplitTestId: SPLIT_TEST_ID,
+            SplitTestAssignmentId: ASSIGNMENT_ID,
+            SplitTestVariantId: VARIANT_ID,
+            ObservationId: OBS_ID,
+            IsControl: false,
+            Override: { ModelId: CHALLENGER_MODEL_ID, MaxTokens: 512 },
+        });
+        await runner.RunAgent(makeParams());
+        expect(mockExecute.mock.calls[0][0].override).toBeUndefined();
+        expect(interceptor.ConfirmExposure).not.toHaveBeenCalled();
+        expect(interceptor.CompleteObservation).toHaveBeenCalledWith(
+            expect.objectContaining({
+                Outcome: 'Cancelled',
+                ErrorCode: AI_EXPERIMENT_UNSUPPORTED_OVERRIDE_ERROR_CODE,
+            }),
+        );
     });
 });

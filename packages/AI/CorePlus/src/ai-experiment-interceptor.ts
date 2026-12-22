@@ -27,6 +27,15 @@ export const AI_EXPERIMENT_RECORD_OBSERVATION_OP = 'AIExperimentInterceptor.Reco
 export const AI_EXPERIMENT_CONFIRM_EXPOSURE_OP = 'AIExperimentInterceptor.ConfirmExposure' as const;
 export const AI_EXPERIMENT_COMPLETE_OBSERVATION_OP = 'AIExperimentInterceptor.CompleteObservation' as const;
 
+/** Error code recorded on observations rejected because a challenger override cannot be honored by the entry point. */
+export const AI_EXPERIMENT_UNSUPPORTED_OVERRIDE_ERROR_CODE = 'UNSUPPORTED_OVERRIDE' as const;
+
+/** Result returned by {@link IAIExperimentInterceptor.ConfirmExposure}. */
+export interface AIExperimentExposureResult {
+    readonly Confirmed: boolean;
+    readonly KillSwitchTriggered?: boolean;
+}
+
 /** Root entry point recorded on `SplitTestRunObservation.Configuration.routing.entryPoint`. */
 export type AIExperimentEntryPoint = 'AgentRunner' | 'AIPromptRunner';
 
@@ -282,8 +291,12 @@ export interface IAIExperimentInterceptor {
     /**
      * Confirms variant exposure (`ExposedAt`, `Status = 'Exposed'`, primary subject marker)
      * after verifying the experiment has not been killed mid-flight.
+     *
+     * Returns `{ Confirmed: false, KillSwitchTriggered: true }` when an authoritative kill-switch
+     * check suppresses a challenger run so callers MUST drop challenger overrides and avoid
+     * overwriting the cancelled observation.
      */
-    ConfirmExposure(event: AIExperimentExposureEvent): Promise<void>;
+    ConfirmExposure(event: AIExperimentExposureEvent): Promise<AIExperimentExposureResult | void>;
 
     /**
      * Records terminal execution metrics (`Completed` / `Failed` / `Cancelled` / `Unresolved`)
@@ -357,6 +370,31 @@ export function DetermineExperimentOriginExclusion(
         return 'ParallelChildOrSelector';
     }
     return null;
+}
+
+/**
+ * Returns the names of any populated fields on {@link AIExperimentVariantOverride} that the
+ * given entry point cannot actually apply at runtime, preventing silently dropped challenger
+ * overrides while recording a run as challenger.
+ */
+export function GetUnsupportedExperimentOverrides(
+    entryPoint: AIExperimentEntryPoint,
+    override: AIExperimentVariantOverride | undefined,
+): string[] {
+    if (!override) {
+        return [];
+    }
+    const unsupported: string[] = [];
+    if (override.PromptVersionHash !== undefined && override.PromptVersionHash.trim().length > 0) {
+        unsupported.push('PromptVersionHash');
+    }
+    if (override.PolicyOverrides !== undefined && Object.keys(override.PolicyOverrides).length > 0) {
+        unsupported.push('PolicyOverrides');
+    }
+    if (entryPoint === 'AgentRunner' && override.MaxTokens !== undefined) {
+        unsupported.push('MaxTokens');
+    }
+    return unsupported;
 }
 
 /**

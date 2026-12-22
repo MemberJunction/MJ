@@ -11,6 +11,7 @@ import {
     RunView,
     ServerOperationScopeManager,
     StackServerOperationScopeTracker,
+    WellKnownUserSource,
     type IMetadataProvider,
     type RunViewParams,
     type UserInfo,
@@ -36,8 +37,12 @@ const OBS_ID = '77777777-7777-4777-8777-777777777777';
 const INVOCATION_ID = '88888888-8888-4888-8888-888888888888';
 const MODEL_B_ID = '99999999-9999-4999-8999-999999999999';
 const SUITE_RUN_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const USERS_ENTITY_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const SYSTEM_USER_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const CONVERSATION_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
 
 const USER = { ID: USER_ID, Email: 'tester@example.com' } as UserInfo;
+const SYSTEM_USER = { ID: SYSTEM_USER_ID, Email: 'system@internal' } as UserInfo;
 
 interface SavedEntityStub {
     ID: string;
@@ -99,27 +104,40 @@ describe('NodeAsyncAIExperimentContextTracker', () => {
 
 describe('ServerAIExperimentInterceptor', () => {
     let runViewCalls: RunViewParams[] = [];
-    let observedAuthoritiesDuringSave: Array<{ entity: string; op: string | undefined }> = [];
+    let observedAuthoritiesDuringSave: Array<{ entity: string; op: string | undefined; userId: string | undefined }> = [];
     let savedObservation: SavedEntityStub;
+    let savedAssignment: {
+        ID: string;
+        SplitTestID: string;
+        SplitTestVariantID: string;
+        SubjectKind?: string;
+        EntityID?: string | null;
+        RecordID?: string | null;
+        SubjectKey: string;
+        AssignmentSource: string;
+        Save: ReturnType<typeof vi.fn>;
+    };
+    let getEntityObjectUsers: Array<{ entity: string; userId: string | undefined }> = [];
     let currentTestStatus: 'Running' | 'Killed' | 'Paused' = 'Running';
     let excludeShared = true;
+    let usersEntityId: string | undefined = USERS_ENTITY_ID;
 
     function createProvider(): IMetadataProvider {
         return {
+            EntityByName: vi.fn((name: string) => {
+                if (name === 'MJ: Users' && usersEntityId) {
+                    return { ID: usersEntityId, Name: 'MJ: Users' };
+                }
+                return undefined;
+            }),
             RunView: vi.fn(async (params: RunViewParams, user?: UserInfo) => new RunView().RunView(params, user)),
-            GetEntityObject: vi.fn(async (entityName: string) => {
+            GetEntityObject: vi.fn(async (entityName: string, contextUser?: UserInfo) => {
+                getEntityObjectUsers.push({ entity: entityName, userId: contextUser?.ID });
                 if (entityName === 'MJ: Split Test Run Observations') {
                     return savedObservation;
                 }
                 if (entityName === 'MJ: Split Test Assignments') {
-                    return {
-                        ID: ASSIGNMENT_ID,
-                        SplitTestID: SPLIT_TEST_ID,
-                        SplitTestVariantID: CHALLENGER_VARIANT_ID,
-                        SubjectKey: '',
-                        AssignmentSource: 'Hash',
-                        Save: vi.fn(async () => true),
-                    };
+                    return savedAssignment;
                 }
                 throw new Error(`Unexpected entity: ${entityName}`);
             }),
@@ -129,10 +147,25 @@ describe('ServerAIExperimentInterceptor', () => {
     beforeEach(() => {
         runViewCalls = [];
         observedAuthoritiesDuringSave = [];
+        getEntityObjectUsers = [];
         currentTestStatus = 'Running';
         excludeShared = true;
+        usersEntityId = USERS_ENTITY_ID;
         ServerOperationScopeManager.Instance.SetTracker(new StackServerOperationScopeTracker());
         AIExperimentInterceptorRegistry.Instance.ClearInterceptor();
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(SYSTEM_USER);
+
+        savedAssignment = {
+            ID: ASSIGNMENT_ID,
+            SplitTestID: SPLIT_TEST_ID,
+            SplitTestVariantID: CHALLENGER_VARIANT_ID,
+            SubjectKind: undefined,
+            EntityID: null,
+            RecordID: null,
+            SubjectKey: '',
+            AssignmentSource: 'Hash',
+            Save: vi.fn(async () => true),
+        };
 
         savedObservation = {
             ID: OBS_ID,
@@ -149,11 +182,12 @@ describe('ServerAIExperimentInterceptor', () => {
                 const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
                     undefined,
                     'MJ: Split Test Run Observations',
-                    USER,
+                    SYSTEM_USER,
                 );
                 observedAuthoritiesDuringSave.push({
                     entity: 'MJ: Split Test Run Observations',
                     op: frame?.operationKey,
+                    userId: frame?.userId,
                 });
                 return true;
             }),
@@ -310,18 +344,98 @@ describe('ServerAIExperimentInterceptor', () => {
         });
 
         expect(observedAuthoritiesDuringSave).toEqual([
-            { entity: 'MJ: Split Test Run Observations', op: AI_EXPERIMENT_RECORD_OBSERVATION_OP },
-            { entity: 'MJ: Split Test Run Observations', op: AI_EXPERIMENT_CONFIRM_EXPOSURE_OP },
-            { entity: 'MJ: Split Test Run Observations', op: AI_EXPERIMENT_COMPLETE_OBSERVATION_OP },
+            { entity: 'MJ: Split Test Run Observations', op: AI_EXPERIMENT_RECORD_OBSERVATION_OP, userId: SYSTEM_USER_ID },
+            { entity: 'MJ: Split Test Run Observations', op: AI_EXPERIMENT_CONFIRM_EXPOSURE_OP, userId: SYSTEM_USER_ID },
+            { entity: 'MJ: Split Test Run Observations', op: AI_EXPERIMENT_COMPLETE_OBSERVATION_OP, userId: SYSTEM_USER_ID },
         ]);
+        // F2: assignment must set BOTH EntityID (MJ: Users) and RecordID (caller user ID)
+        expect(savedAssignment.SubjectKind).toBe('User');
+        expect(savedAssignment.EntityID).toBe(USERS_ENTITY_ID);
+        expect(savedAssignment.RecordID).toBe(USER_ID);
+        // F6: rows are written as the system user while retaining caller attribution
+        expect(getEntityObjectUsers).toEqual([
+            { entity: 'MJ: Split Test Assignments', userId: SYSTEM_USER_ID },
+            { entity: 'MJ: Split Test Run Observations', userId: SYSTEM_USER_ID },
+            { entity: 'MJ: Split Test Run Observations', userId: SYSTEM_USER_ID },
+            { entity: 'MJ: Split Test Run Observations', userId: SYSTEM_USER_ID },
+        ]);
+        expect(savedObservation.UserID).toBe(USER_ID);
         expect(savedObservation.IsPrimarySubjectObservation).toBe(true);
         expect(savedObservation.Status).toBe('Completed');
     });
 
-    it('suppresses exposure and cancels observation when kill-switch fires before ConfirmExposure', async () => {
+    it('falls back to baseline without saving an assignment if MJ: Users entity ID cannot be resolved (F2)', async () => {
+        usersEntityId = undefined;
+        const interceptor = new ServerAIExperimentInterceptor();
+        const decision = await interceptor.ResolveAndReserve({
+            EntryPoint: 'AIPromptRunner',
+            TargetType: 'Prompt',
+            TargetId: PROMPT_ID,
+            RootRunId: 'root-missing-entity',
+            InvocationId: INVOCATION_ID,
+            ContextUser: USER,
+            Provider: createProvider(),
+        });
+
+        expect(decision.Enrolled).toBe(false);
+        expect(decision.FallbackApplied).toBe(true);
+        expect(decision.FallbackReason).toBe('AuthoritativeFallbackBaseline');
+        expect(savedAssignment.Save).not.toHaveBeenCalled();
+    });
+
+    it('excludes conversations owned by another user or registered as Agent Channels when excludeSharedConversations is true (F4)', async () => {
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params: RunViewParams) => {
+            if (params.EntityName === 'MJ: Split Tests') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: SPLIT_TEST_ID,
+                            Slug: 'prompt-canary',
+                            Status: 'Running',
+                            TargetKind: 'Prompt',
+                            Configuration: JSON.stringify({
+                                schemaVersion: 1,
+                                aiExperiment: {
+                                    targetType: 'Prompt',
+                                    targetId: PROMPT_ID,
+                                    eligibilitySuiteRunId: SUITE_RUN_ID,
+                                    sampleRatePct: 100,
+                                    stickinessScope: 'Conversation',
+                                    excludeSharedConversations: true,
+                                    authoritativeKillCheck: true,
+                                },
+                            }),
+                        },
+                    ],
+                };
+            }
+            if (params.EntityName === 'MJ: Conversations') {
+                return { Success: true, Results: [{ ID: CONVERSATION_ID, UserID: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee' }] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const interceptor = new ServerAIExperimentInterceptor();
+        const decision = await interceptor.ResolveAndReserve({
+            EntryPoint: 'AgentRunner',
+            TargetType: 'Prompt',
+            TargetId: PROMPT_ID,
+            RootRunId: 'root-shared-db',
+            InvocationId: INVOCATION_ID,
+            ContextUser: USER,
+            Provider: createProvider(),
+            ConversationId: CONVERSATION_ID,
+        });
+        expect(decision.Enrolled).toBe(false);
+        expect(decision.OriginExcludedReason).toBe('SharedConversationExcluded');
+    });
+
+    it('suppresses exposure, signals KillSwitchTriggered, and refuses to overwrite KILL_SWITCH cancellation in CompleteObservation (F3)', async () => {
         currentTestStatus = 'Killed';
         const interceptor = new ServerAIExperimentInterceptor();
-        await interceptor.ConfirmExposure({
+        const provider = createProvider();
+        const exposure = await interceptor.ConfirmExposure({
             SplitTestId: SPLIT_TEST_ID,
             SplitTestAssignmentId: ASSIGNMENT_ID,
             SplitTestVariantId: CHALLENGER_VARIANT_ID,
@@ -329,15 +443,31 @@ describe('ServerAIExperimentInterceptor', () => {
             InvocationId: INVOCATION_ID,
             IsControl: false,
             ContextUser: USER,
-            Provider: createProvider(),
+            Provider: provider,
         });
 
         const statusRead = runViewCalls.find((c) => c.EntityName === 'MJ: Split Tests');
         expect(statusRead?.BypassCache).toBe(true);
+        expect(exposure).toEqual({ Confirmed: false, KillSwitchTriggered: true });
         expect(savedObservation.Status).toBe('Cancelled');
         expect(savedObservation.ErrorCode).toBe(KILL_SWITCH_ERROR_CODE);
         expect(savedObservation.ExposedAt).toBeNull();
         expect(observedAuthoritiesDuringSave[0]?.op).toBe(AI_EXPERIMENT_CONFIRM_EXPOSURE_OP);
+
+        // Now ensure CompleteObservation does NOT overwrite the KILL_SWITCH cancellation
+        savedObservation.Save.mockClear();
+        await interceptor.CompleteObservation({
+            SplitTestId: SPLIT_TEST_ID,
+            ObservationId: OBS_ID,
+            InvocationId: INVOCATION_ID,
+            Outcome: 'Completed',
+            DurationMS: 50,
+            ContextUser: USER,
+            Provider: provider,
+        });
+        expect(savedObservation.Status).toBe('Cancelled');
+        expect(savedObservation.ErrorCode).toBe(KILL_SWITCH_ERROR_CODE);
+        expect(savedObservation.Save).not.toHaveBeenCalled();
     });
 
     it('hashes deterministically and installs runtime idempotently', () => {

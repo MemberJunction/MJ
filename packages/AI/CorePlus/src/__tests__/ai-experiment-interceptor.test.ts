@@ -3,6 +3,7 @@ import {
     AIExperimentContextManager,
     AIExperimentInterceptorRegistry,
     DetermineExperimentOriginExclusion,
+    GetUnsupportedExperimentOverrides,
     SanitizeExperimentErrorCode,
     StackAIExperimentContextTracker,
     type AIExperimentContext,
@@ -127,6 +128,34 @@ describe('ai-experiment-interceptor contracts and registries', () => {
                     PromptRunType: 'ResultSelector',
                 }),
             ).toBe('ParallelChildOrSelector');
+        });
+    });
+
+    describe('GetUnsupportedExperimentOverrides', () => {
+        it('flags unsupported override fields per entry point', () => {
+            expect(GetUnsupportedExperimentOverrides('AIPromptRunner', undefined)).toEqual([]);
+            expect(
+                GetUnsupportedExperimentOverrides('AIPromptRunner', {
+                    ModelId: 'm1',
+                    VendorId: 'v1',
+                    ConfigurationId: 'c1',
+                    EffortLevel: 50,
+                    MaxTokens: 256,
+                }),
+            ).toEqual([]);
+            expect(
+                GetUnsupportedExperimentOverrides('AIPromptRunner', {
+                    PromptVersionHash: 'abc',
+                    PolicyOverrides: { strict: true },
+                }),
+            ).toEqual(['PromptVersionHash', 'PolicyOverrides']);
+            expect(
+                GetUnsupportedExperimentOverrides('AgentRunner', {
+                    ModelId: 'm1',
+                    VendorId: 'v1',
+                    MaxTokens: 512,
+                }),
+            ).toEqual(['MaxTokens']);
         });
     });
 

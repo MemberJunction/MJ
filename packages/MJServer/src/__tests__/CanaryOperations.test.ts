@@ -298,4 +298,134 @@ describe('Testing.CreateCanaryDraft and Testing.ControlCanary', () => {
             { entity: 'MJ: Split Test Run Observations', op: TESTING_CONTROL_CANARY_KEY },
         ]);
     });
+
+    it('rolls back draft creation transaction when saving challenger variant fails (F9)', async () => {
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params: RunViewParams) => {
+            if (params.EntityName === 'MJ: Test Suite Runs') {
+                return { Success: true, Results: [{ ID: SUITE_RUN_ID, Status: 'Completed' }] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const commit = vi.fn(async () => undefined);
+        const rollback = vi.fn(async () => undefined);
+        let variantCounter = 0;
+
+        const provider = {
+            Authorizations: [],
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: vi.fn(async () => ({ Commit: commit, Rollback: rollback })),
+            RunView: vi.fn(async (params: RunViewParams, user?: UserInfo) => new RunView().RunView(params, user)),
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === 'MJ: Split Tests') {
+                    return {
+                        ID: SPLIT_TEST_ID,
+                        Slug: 'prompt-canary',
+                        Status: 'Draft',
+                        ConfigurationObject: null,
+                        Save: vi.fn(async () => true),
+                    };
+                }
+                variantCounter += 1;
+                if (variantCounter === 2) {
+                    return {
+                        ID: CHALLENGER_ID,
+                        Save: vi.fn(async () => false),
+                        LatestResult: { CompleteMessage: 'simulated variant constraint failure' },
+                    };
+                }
+                return {
+                    ID: CONTROL_ID,
+                    Save: vi.fn(async () => true),
+                };
+            }),
+        } as unknown as IMetadataProvider;
+
+        const createOp = new TestingCreateCanaryDraftOperation();
+        const result = await createOp.ExecuteServer(
+            {
+                Name: 'Prompt Canary',
+                Slug: 'prompt-canary',
+                TargetType: 'Prompt',
+                TargetID: TARGET_ID,
+                EligibilitySuiteRunID: SUITE_RUN_ID,
+                BaselineModelID: MODEL_A_ID,
+                ChallengerModelID: MODEL_B_ID,
+                ChallengerTrafficPct: 20,
+                SampleRatePct: 100,
+                StickinessScope: 'User',
+            },
+            { provider, user: makeUser('owner') },
+        );
+
+        expect(result.Success).toBe(false);
+        expect(result.ResultCode).toBe('SAVE_FAILED');
+        expect(rollback).toHaveBeenCalledTimes(1);
+        expect(commit).not.toHaveBeenCalled();
+    });
+
+    it('reports CANCELLATION_FAILED when Kill marks test Killed but observation cancellation fails (F10)', async () => {
+        const aiConfigJSON = JSON.stringify({
+            schemaVersion: 1,
+            aiExperiment: {
+                targetType: 'Prompt',
+                targetId: TARGET_ID,
+                eligibilitySuiteRunId: SUITE_RUN_ID,
+                sampleRatePct: 100,
+                stickinessScope: 'User',
+                excludeSharedConversations: true,
+                authoritativeKillCheck: true,
+            },
+        });
+        const failingObs = {
+            ID: '99999999-9999-4999-8999-999999999999',
+            Status: 'Exposed',
+            ErrorCode: null as string | null,
+            CompletedAt: null as Date | null,
+            LatestResult: { CompleteMessage: 'obs write denied' },
+            Save: vi.fn(async () => false),
+        };
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params: RunViewParams) => {
+            if (params.EntityName === 'MJ: Split Tests') {
+                return {
+                    Success: true,
+                    Results: [{ ID: SPLIT_TEST_ID, Status: 'Running', Configuration: aiConfigJSON }],
+                };
+            }
+            if (params.EntityName === 'MJ: Split Test Run Observations') {
+                return { Success: true, Results: [failingObs] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const splitTestStub = {
+            ID: SPLIT_TEST_ID,
+            Status: 'Running',
+            Configuration: aiConfigJSON,
+            get ConfigurationObject() {
+                return JSON.parse(this.Configuration);
+            },
+            KillReason: null as string | null,
+            EndedAt: null as Date | null,
+            WinnerVariantID: null as string | null,
+            Load: vi.fn(async () => true),
+            Save: vi.fn(async () => true),
+        };
+        const provider = {
+            Authorizations: [],
+            RunView: vi.fn(async (params: RunViewParams, user?: UserInfo) => new RunView().RunView(params, user)),
+            GetEntityObject: vi.fn(async () => splitTestStub),
+        } as unknown as IMetadataProvider;
+
+        const controlOp = new TestingControlCanaryOperation();
+        const result = await controlOp.ExecuteServer(
+            { SplitTestID: SPLIT_TEST_ID, Action: 'Kill', Reason: 'latency regression' },
+            { provider, user: makeUser('admin') },
+        );
+
+        expect(splitTestStub.Status).toBe('Killed');
+        expect(result.Success).toBe(false);
+        expect(result.ResultCode).toBe('CANCELLATION_FAILED');
+        expect(result.ErrorMessage).toContain('obs write denied');
+    });
 });

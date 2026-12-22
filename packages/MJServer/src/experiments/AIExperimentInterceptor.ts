@@ -24,6 +24,7 @@ import {
     AIExperimentInterceptorRegistry,
     type AIExperimentCompletionEvent,
     type AIExperimentExposureEvent,
+    type AIExperimentExposureResult,
     type AIExperimentRoutingDecision,
     type AIExperimentRoutingRequest,
     type AIExperimentVariantOverride,
@@ -33,6 +34,7 @@ import {
     LogError,
     RunView,
     ServerOperationScopeManager,
+    WellKnownUserSource,
     type IMetadataProvider,
     type IRunViewProvider,
     type UserInfo,
@@ -189,6 +191,25 @@ function asRunViewProvider(provider: IMetadataProvider): IRunViewProvider | null
     return null;
 }
 
+function createRunView(provider: IMetadataProvider): RunView | null {
+    const rvProvider = asRunViewProvider(provider);
+    if (rvProvider) {
+        return new RunView(rvProvider);
+    }
+    try {
+        return RunView.FromMetadataProvider(provider);
+    } catch {
+        return null;
+    }
+}
+
+function resolveUsersEntityId(provider: IMetadataProvider): string | null {
+    if (typeof provider.EntityByName !== 'function') {
+        return null;
+    }
+    return provider.EntityByName('MJ: Users')?.ID ?? provider.EntityByName('Users')?.ID ?? null;
+}
+
 function notMatchedDecision(
     reason: NonNullable<AIExperimentRoutingDecision['OriginExcludedReason']>,
 ): AIExperimentRoutingDecision {
@@ -207,7 +228,8 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
         }
 
         try {
-            const candidate = await this.findAuthoritativeCandidateTest(provider, user, request);
+            const writeUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, user);
+            const candidate = await this.findAuthoritativeCandidateTest(provider, writeUser, request);
             if (!candidate) {
                 return notMatchedDecision('NoActiveExperiment');
             }
@@ -219,11 +241,18 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
             }
 
             // Shared conversations are excluded when requested by the experiment policy.
-            if (aiExp.excludeSharedConversations && request.IsSharedConversation) {
-                return notMatchedDecision('SharedConversationExcluded');
+            if (aiExp.excludeSharedConversations) {
+                const isShared =
+                    request.IsSharedConversation === true ||
+                    (request.ConversationId && IsValidUUID(request.ConversationId)
+                        ? await this.isConversationSharedInDatabase(provider, writeUser, request.ConversationId, user.ID)
+                        : false);
+                if (isShared) {
+                    return notMatchedDecision('SharedConversationExcluded');
+                }
             }
 
-            const variants = await this.loadVariants(provider, user, test.ID);
+            const variants = await this.loadVariants(provider, writeUser, test.ID);
             const controlVariant = variants.find((v) => v.IsControl) ?? null;
             if (variants.length === 0) {
                 return notMatchedDecision('NoActiveExperiment');
@@ -249,6 +278,7 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
             const assignment = await this.resolveOrCreateAssignment(
                 provider,
                 user,
+                writeUser,
                 test,
                 variants,
                 stickinessKey,
@@ -281,7 +311,8 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
             );
             const observationId = await this.recordObservationWithAuthority({
                 provider,
-                user,
+                callerUser: user,
+                writeUser,
                 request,
                 splitTestId: test.ID,
                 assignmentId: assignment.ID,
@@ -325,39 +356,45 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
         }
     }
 
-    public async ConfirmExposure(event: AIExperimentExposureEvent): Promise<void> {
+    public async ConfirmExposure(event: AIExperimentExposureEvent): Promise<AIExperimentExposureResult> {
         const provider = event.Provider;
         const user = event.ContextUser;
         if (!provider || !user || !IsValidUUID(event.SplitTestId) || !IsValidUUID(event.ObservationId)) {
-            return;
+            return { Confirmed: false };
         }
         try {
+            const writeUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, user);
             // Re-check kill-switch authoritatively before marking any challenger observation Exposed.
-            const liveStatus = await this.checkAuthoritativeTestStatus(provider, user, event.SplitTestId);
+            const liveStatus = await this.checkAuthoritativeTestStatus(provider, writeUser, event.SplitTestId);
             if (!event.IsControl && liveStatus !== 'Running') {
-                await this.cancelObservationOnKillSwitch(provider, user, event.ObservationId);
-                return;
+                await this.cancelObservationOnKillSwitch(provider, writeUser, event.ObservationId);
+                return { Confirmed: false, KillSwitchTriggered: true };
             }
             if (liveStatus === null) {
-                return;
+                return { Confirmed: false };
             }
 
-            const hasPrimary = await this.hasExistingPrimaryObservation(provider, user, event.SplitTestId, event.SplitTestAssignmentId);
-            await ServerOperationScopeManager.Instance.RunWithAuthority(
+            const hasPrimary = await this.hasExistingPrimaryObservation(
+                provider,
+                writeUser,
+                event.SplitTestId,
+                event.SplitTestAssignmentId,
+            );
+            return await ServerOperationScopeManager.Instance.RunWithAuthority(
                 {
                     operationKey: AI_EXPERIMENT_CONFIRM_EXPOSURE_OP,
                     source: 'ServerEngine',
                     allowedEntities: ['MJ: Split Test Run Observations'],
-                    userId: user.ID,
+                    userId: writeUser.ID,
                     targetRecordId: event.ObservationId,
                 },
                 async () => {
                     const obs = await provider.GetEntityObject<MJSplitTestRunObservationEntity>(
                         'MJ: Split Test Run Observations',
-                        user,
+                        writeUser,
                     );
                     if (!(await obs.Load(event.ObservationId))) {
-                        return;
+                        return { Confirmed: false };
                     }
                     obs.Status = 'Exposed';
                     obs.ExposedAt = event.ExposedAt ?? new Date();
@@ -373,11 +410,14 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
                     const saved = await obs.Save();
                     if (!saved) {
                         LogError(`ServerAIExperimentInterceptor.ConfirmExposure save failed: ${obs.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                        return { Confirmed: false };
                     }
+                    return { Confirmed: true };
                 },
             );
         } catch (err) {
             LogError(`ServerAIExperimentInterceptor.ConfirmExposure failed: ${err instanceof Error ? err.message : String(err)}`, undefined, err);
+            return { Confirmed: false };
         }
     }
 
@@ -388,20 +428,25 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
             return;
         }
         try {
+            const writeUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, user);
             await ServerOperationScopeManager.Instance.RunWithAuthority(
                 {
                     operationKey: AI_EXPERIMENT_COMPLETE_OBSERVATION_OP,
                     source: 'ServerEngine',
                     allowedEntities: ['MJ: Split Test Run Observations'],
-                    userId: user.ID,
+                    userId: writeUser.ID,
                     targetRecordId: event.ObservationId,
                 },
                 async () => {
                     const obs = await provider.GetEntityObject<MJSplitTestRunObservationEntity>(
                         'MJ: Split Test Run Observations',
-                        user,
+                        writeUser,
                     );
                     if (!(await obs.Load(event.ObservationId))) {
+                        return;
+                    }
+                    // Never overwrite a kill-switch cancellation with a subsequent completion status.
+                    if (obs.Status === 'Cancelled' && obs.ErrorCode === KILL_SWITCH_ERROR_CODE) {
                         return;
                     }
                     obs.Status = event.Outcome;
@@ -452,11 +497,10 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
         user: UserInfo,
         request: AIExperimentRoutingRequest,
     ): Promise<{ test: CanarySplitTestRow; config: MJSplitTestEntity_ISplitTestConfiguration } | null> {
-        const rvProvider = asRunViewProvider(provider);
-        if (!rvProvider) {
+        const rv = createRunView(provider);
+        if (!rv) {
             return null;
         }
-        const rv = new RunView(rvProvider);
         const result = await rv.RunView<CanarySplitTestRow>(
             {
                 EntityName: 'MJ: Split Tests',
@@ -491,16 +535,95 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
         return killedMatch;
     }
 
+    private async isConversationSharedInDatabase(
+        provider: IMetadataProvider,
+        writeUser: UserInfo,
+        conversationId: string,
+        callerUserId: string,
+    ): Promise<boolean> {
+        const rv = createRunView(provider);
+        if (!rv) {
+            return true;
+        }
+        const escapedId = EscapeSQLString(conversationId);
+        const convRes = await rv.RunView<{ ID: string; UserID: string | null }>(
+            {
+                EntityName: 'MJ: Conversations',
+                ExtraFilter: `ID='${escapedId}'`,
+                Fields: ['ID', 'UserID'],
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            writeUser,
+        );
+        if (!convRes.Success) {
+            return true;
+        }
+        const conv = convRes.Results?.[0];
+        if (conv?.UserID && !UUIDsEqual(conv.UserID, callerUserId)) {
+            return true;
+        }
+
+        const channelRes = await rv.RunView<{ ID: string }>(
+            {
+                EntityName: 'MJ: Agent Channels',
+                ExtraFilter: `ID='${escapedId}'`,
+                Fields: ['ID'],
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            writeUser,
+        );
+        if (!channelRes.Success) {
+            return true;
+        }
+        if ((channelRes.Results?.length ?? 0) > 0) {
+            return true;
+        }
+
+        const rtRes = await rv.RunView<{ ID: string }>(
+            {
+                EntityName: 'MJ: Resource Types',
+                ExtraFilter: `Name IN ('Conversations', 'Conversation')`,
+                Fields: ['ID'],
+                MaxRows: 5,
+                ResultType: 'simple',
+            },
+            writeUser,
+        );
+        if (!rtRes.Success) {
+            return true;
+        }
+        const rtIds = (rtRes.Results ?? []).map((r) => r.ID).filter((id) => IsValidUUID(id));
+        if (rtIds.length === 0) {
+            return false;
+        }
+        const rtFilter = rtIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+        const permRes = await rv.RunView<{ ID: string }>(
+            {
+                EntityName: 'MJ: Resource Permissions',
+                ExtraFilter: `ResourceTypeID IN (${rtFilter}) AND ResourceRecordID='${escapedId}'`,
+                Fields: ['ID'],
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            writeUser,
+        );
+        if (!permRes.Success) {
+            return true;
+        }
+        return (permRes.Results?.length ?? 0) > 0;
+    }
+
     private async checkAuthoritativeTestStatus(
         provider: IMetadataProvider,
         user: UserInfo,
         splitTestId: string,
     ): Promise<MJSplitTestEntity['Status'] | null> {
-        const rvProvider = asRunViewProvider(provider);
-        if (!rvProvider) {
+        const rv = createRunView(provider);
+        if (!rv) {
             return null;
         }
-        const rv = new RunView(rvProvider);
         const res = await rv.RunView<{ ID: string; Status: MJSplitTestEntity['Status'] }>(
             {
                 EntityName: 'MJ: Split Tests',
@@ -523,11 +646,10 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
         user: UserInfo,
         splitTestId: string,
     ): Promise<CanaryVariantRow[]> {
-        const rvProvider = asRunViewProvider(provider);
-        if (!rvProvider) {
+        const rv = createRunView(provider);
+        if (!rv) {
             return [];
         }
-        const rv = new RunView(rvProvider);
         const res = await rv.RunView<CanaryVariantRow>(
             {
                 EntityName: 'MJ: Split Test Variants',
@@ -543,7 +665,8 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
 
     private async resolveOrCreateAssignment(
         provider: IMetadataProvider,
-        user: UserInfo,
+        callerUser: UserInfo,
+        writeUser: UserInfo,
         test: CanarySplitTestRow,
         variants: readonly CanaryVariantRow[],
         stickinessKey: string,
@@ -551,9 +674,8 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
         request: AIExperimentRoutingRequest,
         stickinessScope: NonNullable<MJSplitTestEntity_ISplitTestConfiguration['aiExperiment']>['stickinessScope'],
     ): Promise<CanaryAssignmentRow | null> {
-        const rvProvider = asRunViewProvider(provider);
-        if (rvProvider) {
-            const rv = new RunView(rvProvider);
+        const rv = createRunView(provider);
+        if (rv) {
             const existing = await rv.RunView<CanaryAssignmentRow>(
                 {
                     EntityName: 'MJ: Split Test Assignments',
@@ -562,11 +684,17 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
                     MaxRows: 1,
                     ResultType: 'simple',
                 },
-                user,
+                writeUser,
             );
             if (existing.Success && existing.Results && existing.Results.length > 0) {
                 return existing.Results[0];
             }
+        }
+
+        const usersEntityId = resolveUsersEntityId(provider);
+        if (!usersEntityId) {
+            LogError('ServerAIExperimentInterceptor: unable to resolve MJ: Users entity ID; skipping assignment creation to satisfy SplitTestAssignment CHECK constraints.');
+            return null;
         }
 
         const bucket = ComputeExperimentHashBucket(salt, stickinessKey);
@@ -577,12 +705,13 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
 
         const assignment = await provider.GetEntityObject<MJSplitTestAssignmentEntity>(
             'MJ: Split Test Assignments',
-            user,
+            writeUser,
         );
         assignment.SplitTestID = test.ID;
         assignment.SplitTestVariantID = selected.ID;
         assignment.SubjectKind = 'User';
-        assignment.RecordID = user.ID;
+        assignment.EntityID = usersEntityId;
+        assignment.RecordID = callerUser.ID;
         assignment.SubjectKey = stickinessKey;
         assignment.AssignmentSource = 'Hash';
         assignment.AssignedAt = new Date();
@@ -616,7 +745,8 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
 
     private async recordObservationWithAuthority(args: {
         provider: IMetadataProvider;
-        user: UserInfo;
+        callerUser: UserInfo;
+        writeUser: UserInfo;
         request: AIExperimentRoutingRequest;
         splitTestId: string;
         assignmentId: string;
@@ -631,18 +761,18 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
                 operationKey: AI_EXPERIMENT_RECORD_OBSERVATION_OP,
                 source: 'ServerEngine',
                 allowedEntities: ['MJ: Split Test Run Observations'],
-                userId: args.user.ID,
+                userId: args.writeUser.ID,
             },
             async () => {
                 const obs = await args.provider.GetEntityObject<MJSplitTestRunObservationEntity>(
                     'MJ: Split Test Run Observations',
-                    args.user,
+                    args.writeUser,
                 );
                 obs.SplitTestID = args.splitTestId;
                 obs.SplitTestAssignmentID = args.assignmentId;
                 obs.SplitTestVariantID = args.variantId;
                 obs.InvocationID = args.request.InvocationId;
-                obs.UserID = args.user.ID;
+                obs.UserID = args.callerUser.ID;
                 obs.CompanyID = args.request.CompanyId ?? null;
                 obs.ConversationID = args.request.ConversationId && IsValidUUID(args.request.ConversationId)
                     ? args.request.ConversationId
@@ -712,11 +842,10 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
         splitTestId: string,
         assignmentId: string,
     ): Promise<boolean> {
-        const rvProvider = asRunViewProvider(provider);
-        if (!rvProvider) {
+        const rv = createRunView(provider);
+        if (!rv) {
             return false;
         }
-        const rv = new RunView(rvProvider);
         const res = await rv.RunView<{ ID: string }>(
             {
                 EntityName: 'MJ: Split Test Run Observations',

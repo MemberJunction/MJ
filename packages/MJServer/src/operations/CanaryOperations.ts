@@ -24,8 +24,10 @@ import {
     AuthorizationEvaluator,
     BaseRemotableOperation,
     RemoteOperationError,
+    RunInEntityTransaction,
     RunView,
     ServerOperationScopeManager,
+    type IEntityDataProvider,
     type IMetadataProvider,
     type IRunViewProvider,
     type RemoteOpServerContext,
@@ -144,6 +146,15 @@ function asRunViewProvider(provider: IMetadataProvider): IRunViewProvider {
         return provider as IMetadataProvider & IRunViewProvider;
     }
     throw new RemoteOperationError('NO_PROVIDER', 'A RunView-capable metadata provider is required.');
+}
+
+function asTransactionalProvider(
+    provider: IMetadataProvider,
+): Pick<IEntityDataProvider, 'SupportsEntityTransactions' | 'BeginEntityTransaction'> | undefined {
+    if ('BeginEntityTransaction' in provider && typeof provider.BeginEntityTransaction === 'function') {
+        return provider as Pick<IEntityDataProvider, 'SupportsEntityTransactions' | 'BeginEntityTransaction'>;
+    }
+    return undefined;
 }
 
 function isAuthorizedCanaryOperator(user: UserInfo | undefined, provider: IMetadataProvider | undefined): boolean {
@@ -277,7 +288,7 @@ export class TestingCreateCanaryDraftOperation extends BaseRemotableOperation<
                 allowedEntities: ['MJ: Split Tests', 'MJ: Split Test Variants', 'MJ: Split Test Goals'],
                 userId: user.ID,
             },
-            async () => {
+            async () => await RunInEntityTransaction(asTransactionalProvider(provider), async () => {
                 const splitTest = await this.createDraftSplitTest(provider, user, input);
                 const controlWeight = MAX_PERCENTAGE - input.ChallengerTrafficPct;
                 const control = await this.createVariant(provider, user, {
@@ -308,7 +319,7 @@ export class TestingCreateCanaryDraftOperation extends BaseRemotableOperation<
                     ControlVariantID: control.ID,
                     ChallengerVariantID: challenger.ID,
                 };
-            },
+            }),
         );
     }
 
@@ -646,17 +657,34 @@ export class TestingControlCanaryOperation extends BaseRemotableOperation<
             },
             user,
         );
-        if (!res.Success || !res.Results || res.Results.length === 0) {
+        if (!res.Success) {
+            throw new RemoteOperationError(
+                'CANCELLATION_FAILED',
+                `Canary '${splitTestId}' was marked Killed, but loading open observations for cancellation failed: ${res.ErrorMessage ?? 'unknown error'}`,
+            );
+        }
+        if (!res.Results || res.Results.length === 0) {
             return 0;
         }
         let cancelled = 0;
+        const failedIds: string[] = [];
+        let firstError: string | undefined;
         for (const obs of res.Results) {
             obs.Status = 'Cancelled';
             obs.CompletedAt = new Date();
             obs.ErrorCode = KILL_SWITCH_ERROR_CODE;
             if (await obs.Save()) {
                 cancelled += 1;
+            } else {
+                failedIds.push(obs.ID);
+                firstError ??= obs.LatestResult?.CompleteMessage ?? 'unknown error';
             }
+        }
+        if (failedIds.length > 0) {
+            throw new RemoteOperationError(
+                'CANCELLATION_FAILED',
+                `Canary '${splitTestId}' was marked Killed, but cancelling ${failedIds.length} of ${res.Results.length} open observation(s) failed (${cancelled} cancelled; first error: ${firstError}).`,
+            );
         }
         return cancelled;
     }

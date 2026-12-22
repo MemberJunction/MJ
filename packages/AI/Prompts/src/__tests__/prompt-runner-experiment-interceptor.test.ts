@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import type { UserInfo } from '@memberjunction/core';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
+    AI_EXPERIMENT_UNSUPPORTED_OVERRIDE_ERROR_CODE,
     AIExperimentContextManager,
     AIExperimentInterceptorRegistry,
     StackAIExperimentContextTracker,
@@ -197,5 +198,154 @@ describe('AIPromptRunner.ExecutePrompt experiment interceptor instrumentation', 
         expect(res.success).toBe(true);
         expect(interceptor.ConfirmExposure).toHaveBeenCalledTimes(1);
         expect(interceptor.CompleteObservation).toHaveBeenCalledTimes(1);
+    });
+
+    it('passes params.provider (or runner.Provider) to all interceptor hooks (F1)', async () => {
+        const runner = new AIPromptRunner();
+        const provider = { Entities: [] } as unknown as IMetadataProvider;
+        vi.spyOn(runner as unknown as RunnerCoreSeam, 'executePromptCore').mockResolvedValue({
+            success: true,
+            executionTimeMS: 10,
+            chatResult: { success: true },
+            tokensUsed: 5,
+            combinedTokensUsed: 5,
+        } as AIPromptRunResult);
+
+        const interceptor: IAIExperimentInterceptor = {
+            ResolveAndReserve: vi.fn(async () => ({
+                Matched: true,
+                Enrolled: true,
+                SplitTestId: SPLIT_TEST_ID,
+                SplitTestAssignmentId: ASSIGNMENT_ID,
+                SplitTestVariantId: VARIANT_ID,
+                ObservationId: OBS_ID,
+                IsControl: false,
+                Override: { ModelId: CHALLENGER_MODEL_ID, EffortLevel: 50, MaxTokens: 512 },
+            })),
+            ConfirmExposure: vi.fn(async () => ({ Confirmed: true })),
+            CompleteObservation: vi.fn(async () => undefined),
+        };
+        AIExperimentInterceptorRegistry.Instance.SetInterceptor(interceptor);
+
+        await runner.ExecutePrompt(makeParams({ provider }));
+        expect(interceptor.ResolveAndReserve).toHaveBeenCalledWith(expect.objectContaining({ Provider: provider }));
+        expect(interceptor.ConfirmExposure).toHaveBeenCalledWith(expect.objectContaining({ Provider: provider }));
+        expect(interceptor.CompleteObservation).toHaveBeenCalledWith(expect.objectContaining({ Provider: provider }));
+
+        vi.clearAllMocks();
+        runner.Provider = provider;
+        await runner.ExecutePrompt(makeParams());
+        expect(interceptor.ResolveAndReserve).toHaveBeenCalledWith(expect.objectContaining({ Provider: provider }));
+    });
+
+    it('drops challenger overrides and skips CompleteObservation when ConfirmExposure signals kill switch (F3)', async () => {
+        const runner = new AIPromptRunner();
+        const coreSpy = vi.spyOn(runner as unknown as RunnerCoreSeam, 'executePromptCore').mockResolvedValue({
+            success: true,
+            executionTimeMS: 10,
+            chatResult: { success: true },
+            tokensUsed: 5,
+            combinedTokensUsed: 5,
+        } as AIPromptRunResult);
+
+        const interceptor: IAIExperimentInterceptor = {
+            ResolveAndReserve: vi.fn(async () => ({
+                Matched: true,
+                Enrolled: true,
+                SplitTestId: SPLIT_TEST_ID,
+                SplitTestAssignmentId: ASSIGNMENT_ID,
+                SplitTestVariantId: VARIANT_ID,
+                ObservationId: OBS_ID,
+                IsControl: false,
+                Override: { ModelId: CHALLENGER_MODEL_ID, EffortLevel: 80, MaxTokens: 1024 },
+            })),
+            ConfirmExposure: vi.fn(async () => ({ Confirmed: false, KillSwitchTriggered: true })),
+            CompleteObservation: vi.fn(async () => undefined),
+        };
+        AIExperimentInterceptorRegistry.Instance.SetInterceptor(interceptor);
+
+        await runner.ExecutePrompt(makeParams());
+        expect(coreSpy.mock.calls[0][0].override).toBeUndefined();
+        expect(coreSpy.mock.calls[0][0].effortLevel).toBeUndefined();
+        expect(coreSpy.mock.calls[0][0].additionalParameters).toBeUndefined();
+        expect(interceptor.CompleteObservation).not.toHaveBeenCalled();
+    });
+
+    it('applies EffortLevel and MaxTokens overrides and refuses unsupported challenger overrides (F7)', async () => {
+        const runner = new AIPromptRunner();
+        const coreSpy = vi.spyOn(runner as unknown as RunnerCoreSeam, 'executePromptCore').mockResolvedValue({
+            success: true,
+            executionTimeMS: 10,
+            chatResult: { success: true },
+            tokensUsed: 5,
+            combinedTokensUsed: 5,
+        } as AIPromptRunResult);
+
+        const interceptor: IAIExperimentInterceptor = {
+            ResolveAndReserve: vi.fn(async () => ({
+                Matched: true,
+                Enrolled: true,
+                SplitTestId: SPLIT_TEST_ID,
+                SplitTestAssignmentId: ASSIGNMENT_ID,
+                SplitTestVariantId: VARIANT_ID,
+                ObservationId: OBS_ID,
+                IsControl: false,
+                Override: { ModelId: CHALLENGER_MODEL_ID, EffortLevel: 65, MaxTokens: 768 },
+            })),
+            ConfirmExposure: vi.fn(async () => ({ Confirmed: true })),
+            CompleteObservation: vi.fn(async () => undefined),
+        };
+        AIExperimentInterceptorRegistry.Instance.SetInterceptor(interceptor);
+
+        await runner.ExecutePrompt(makeParams());
+        expect(coreSpy.mock.calls[0][0].effortLevel).toBe(65);
+        expect(coreSpy.mock.calls[0][0].additionalParameters?.maxOutputTokens).toBe(768);
+
+        vi.clearAllMocks();
+        vi.mocked(interceptor.ResolveAndReserve).mockResolvedValue({
+            Matched: true,
+            Enrolled: true,
+            SplitTestId: SPLIT_TEST_ID,
+            SplitTestAssignmentId: ASSIGNMENT_ID,
+            SplitTestVariantId: VARIANT_ID,
+            ObservationId: OBS_ID,
+            IsControl: false,
+            Override: { ModelId: CHALLENGER_MODEL_ID, PromptVersionHash: 'deadbeef' },
+        });
+        await runner.ExecutePrompt(makeParams());
+        expect(coreSpy.mock.calls[0][0].override).toBeUndefined();
+        expect(interceptor.ConfirmExposure).not.toHaveBeenCalled();
+        expect(interceptor.CompleteObservation).toHaveBeenCalledWith(
+            expect.objectContaining({
+                Outcome: 'Cancelled',
+                ErrorCode: AI_EXPERIMENT_UNSUPPORTED_OVERRIDE_ERROR_CODE,
+            }),
+        );
+    });
+
+    it('excludes TestRunID prompts and propagates excluded context to nested prompts (F8)', async () => {
+        const runner = new AIPromptRunner();
+        let nestedContextSeen: string | undefined;
+        vi.spyOn(runner as unknown as RunnerCoreSeam, 'executePromptCore').mockImplementation(async () => {
+            nestedContextSeen = AIExperimentContextManager.Instance.GetContext()?.OriginExcludedReason;
+            return {
+                success: true,
+                chatResult: { success: true },
+                tokensUsed: 0,
+                combinedTokensUsed: 0,
+            } as AIPromptRunResult;
+        });
+
+        const interceptor: IAIExperimentInterceptor = {
+            ResolveAndReserve: vi.fn(async () => ({ Matched: true, Enrolled: true })),
+            ConfirmExposure: vi.fn(async () => ({ Confirmed: true })),
+            CompleteObservation: vi.fn(async () => undefined),
+        };
+        AIExperimentInterceptorRegistry.Instance.SetInterceptor(interceptor);
+
+        await runner.ExecutePrompt(makeParams({ TestRunID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }));
+        expect(interceptor.ResolveAndReserve).not.toHaveBeenCalled();
+        expect(nestedContextSeen).toBe('TestRunExecution');
+        expect(AIExperimentContextManager.Instance.GetContext()).toBeUndefined();
     });
 });

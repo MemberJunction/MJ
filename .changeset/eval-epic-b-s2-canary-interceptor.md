@@ -4,6 +4,7 @@
 "@memberjunction/ai-agents": patch
 "@memberjunction/server": patch
 "@memberjunction/server-bootstrap": patch
+"@memberjunction/testing-engine": patch
 ---
 
 Implement Contract B Slice B/S-2 for live production AI canary experiments:
