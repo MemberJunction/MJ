@@ -1189,9 +1189,9 @@ export class TaskGraphService {
     /**
      * Marks a step Complete with an operator-supplied output.
      *
-     * Human steps are refused here on purpose: they already have a first-class completion path
-     * (`TaskGraph.CompleteTask`) with the assignee/elevation check, and this verb must not become
-     * the door that bypasses it.
+     * Human steps are refused here on purpose: they complete through their assignee (answering the
+     * step's request, or, in a workflow with no agent, saving the step as Complete or Failed), and
+     * this verb must not become the door that bypasses that check.
      */
     public async ForceCompleteTask(
         taskID: string,
@@ -1201,7 +1201,12 @@ export class TaskGraphService {
         const task = await context.Provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', context.ContextUser);
         if (!(await task.Load(taskID))) return { Success: false, ErrorMessage: 'No such step.' };
         if (task.UserID) {
-            return { Success: false, ErrorMessage: 'A human step completes through its assignee — use CompleteTask.' };
+            return {
+                Success: false,
+                ErrorMessage:
+                    'A human step completes through its assignee: they answer its request, or, in a ' +
+                    'workflow with no agent, save the step as Complete or Failed.',
+            };
         }
         const json = outputPayload == null
             ? null

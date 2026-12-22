@@ -2898,6 +2898,11 @@ export class TaskGraphDispatcher implements IShutdownable {
                 continue;
             }
             if (await this.answeredRequestFor(provider, task.ID)) continue;
+            // No owning agent means no request was ever raised, so there is nothing to ask again:
+            // the marker is the permanent-failure stop from `notifyHumanTaskReady`. Clearing it would
+            // rewrite the step on every poll, and that full-row save of the row as loaded above
+            // would overwrite an assignee who completed the step in the meantime.
+            if (!(await this.owningAgentOf(provider, task))) continue;
 
             LogStatus(
                 `[TaskGraphDispatcher] The request for '${task.Name}' was cancelled and nothing ` +
