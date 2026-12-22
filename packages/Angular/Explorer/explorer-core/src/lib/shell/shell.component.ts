@@ -101,7 +101,47 @@ export const DESKTOP_NAV_DEDUP_WINDOW_MS = 500; // Coalesces back-to-back dual I
 
 const ZERO_DESKTOP_TITLEBAR_INSETS: DesktopTitleBarInsets = { LeftPx: 0, RightPx: 0 };
 const CSS_HEX_COLOR_REGEX = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
-const CSS_RGB_COLOR_REGEX = /^rgba?\(\s*([0-9]+(?:\.[0-9]+)?)\s*(?:,|\s)\s*([0-9]+(?:\.[0-9]+)?)\s*(?:,|\s)\s*([0-9]+(?:\.[0-9]+)?)(?:\s*(?:,|\/)\s*([0-9.]+%?))?\s*\)$/i;
+const CSS_RGB_NUMBER_REGEX = /^[0-9]+(?:\.[0-9]+)?$/;
+const CSS_RGB_ALPHA_REGEX = /^(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)%?$/;
+
+function parseCssRgbColor(raw: string): readonly [string, string, string, string | undefined] | null {
+  const lower = raw.toLowerCase();
+  const isRgba = lower.startsWith('rgba(');
+  if (!isRgba && !lower.startsWith('rgb(')) {
+    return null;
+  }
+  if (!raw.endsWith(')')) {
+    return null;
+  }
+  const inner = raw.slice(isRgba ? 5 : 4, -1).trim();
+  if (!inner || inner.length > 128) {
+    return null;
+  }
+  const slashIdx = inner.indexOf('/');
+  const colorPart = slashIdx >= 0 ? inner.slice(0, slashIdx).trim() : inner;
+  const slashAlpha = slashIdx >= 0 ? inner.slice(slashIdx + 1).trim() : undefined;
+  if (slashIdx >= 0 && (!slashAlpha || slashAlpha.indexOf('/') >= 0)) {
+    return null;
+  }
+  const tokens = colorPart.includes(',')
+    ? colorPart.split(',').map((part) => part.trim())
+    : colorPart.split(/\s+/);
+  if (slashIdx >= 0 && tokens.length !== 3) {
+    return null;
+  }
+  if (tokens.length !== 3 && tokens.length !== 4) {
+    return null;
+  }
+  const [r, g, b, commaAlpha] = tokens;
+  if (!CSS_RGB_NUMBER_REGEX.test(r) || !CSS_RGB_NUMBER_REGEX.test(g) || !CSS_RGB_NUMBER_REGEX.test(b)) {
+    return null;
+  }
+  const alpha = slashAlpha ?? commaAlpha;
+  if (alpha !== undefined && !CSS_RGB_ALPHA_REGEX.test(alpha)) {
+    return null;
+  }
+  return [r, g, b, alpha];
+}
 
 /** Options forwarded when opening a Chat conversation from a desktop deep link or companion overlay. */
 export interface DesktopChatNavigationOptions {
@@ -153,14 +193,14 @@ export function NormalizeCssColorForTitleBarOverlay(rawColor: string | null | un
   if (CSS_HEX_COLOR_REGEX.test(trimmed)) {
     return trimmed.toLowerCase();
   }
-  const rgbMatch = trimmed.match(CSS_RGB_COLOR_REGEX);
-  if (!rgbMatch) {
+  const rgbParts = parseCssRgbColor(trimmed);
+  if (!rgbParts) {
     return null;
   }
-  const r = clampRgbChannel(Number(rgbMatch[1]));
-  const g = clampRgbChannel(Number(rgbMatch[2]));
-  const b = clampRgbChannel(Number(rgbMatch[3]));
-  const alphaHex = parseRgbAlphaToHex(rgbMatch[4]);
+  const r = clampRgbChannel(Number(rgbParts[0]));
+  const g = clampRgbChannel(Number(rgbParts[1]));
+  const b = clampRgbChannel(Number(rgbParts[2]));
+  const alphaHex = parseRgbAlphaToHex(rgbParts[3]);
   return `#${toTwoDigitHex(r)}${toTwoDigitHex(g)}${toTwoDigitHex(b)}${alphaHex}`;
 }
 

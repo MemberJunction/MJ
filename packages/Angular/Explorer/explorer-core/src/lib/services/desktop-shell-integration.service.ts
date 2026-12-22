@@ -378,7 +378,12 @@ function resolveAllowedSchemes(allowedSchemes?: readonly string[]): ReadonlySet<
     if (typeof rawScheme !== 'string') {
       continue;
     }
-    const cleaned = rawScheme.trim().toLowerCase().replace(/:+$/, '');
+    const normalized = rawScheme.trim().toLowerCase();
+    let end = normalized.length;
+    while (end > 0 && normalized[end - 1] === ':') {
+      end--;
+    }
+    const cleaned = normalized.slice(0, end);
     if (cleaned && VALID_CUSTOM_SCHEME_REGEX.test(cleaned) && !DISALLOWED_DEEP_LINK_SCHEMES.has(cleaned)) {
       valid.add(cleaned);
     }

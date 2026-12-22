@@ -89,7 +89,16 @@ export interface PkceAuthorizationResult {
 /** Sanitizes a workspace partition identifier into a filesystem-safe keychain scope suffix. */
 export function SanitizeKeychainScopeKey(rawScopeKey: string): string {
     const trimmed = typeof rawScopeKey === 'string' ? rawScopeKey.trim() : '';
-    const sanitized = trimmed.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+    const collapsed = trimmed.replace(/[^A-Za-z0-9_-]+/g, '-');
+    let start = 0;
+    let end = collapsed.length;
+    while (start < end && collapsed[start] === '-') {
+        start++;
+    }
+    while (end > start && collapsed[end - 1] === '-') {
+        end--;
+    }
+    const sanitized = collapsed.slice(start, end);
     if (!sanitized) {
         throw new KeychainAuthError(`Invalid workspace keychain scope key "${rawScopeKey}".`);
     }
