@@ -42,6 +42,8 @@ import { MjRecordPreviewPopoverComponent } from './lib/preview-popover/record-pr
 import { MjRecordCommentsComponent } from './lib/comments/record-comments.component';
 import { MjCommentCardDriverHostComponent } from './lib/comments/comment-card-driver-host.component';
 import { FieldSuggestionCardComponent } from './lib/comments/field-suggestion-card.component';
+import { CommentComposerComponent } from './lib/comments/unified-comment-composer/comment-composer.component';
+import { CommentMentionTextComponent } from './lib/comments/unified-comment-composer/comment-mention-text.component';
 import { MjFoldedSubtypeSectionComponent } from './lib/subtype-ui-driver/folded-subtype-section.component';
 import { MjFieldOverrideBadgeComponent } from './lib/metadata-overrides/field-override-badge.component';
 import {
@@ -126,7 +128,9 @@ LoadRichRecordInspectorDrawer();
     MjIconPickerComponent,
     MJBottomSheetComponent,
     MJConfirmDialogComponent,
-    RecordCloneSlideInComponent
+    RecordCloneSlideInComponent,
+    CommentComposerComponent,
+    CommentMentionTextComponent
   ],
   exports: [
     MjFormToolbarComponent,
@@ -159,7 +163,9 @@ LoadRichRecordInspectorDrawer();
     FieldSuggestionCardComponent,
     MjFoldedSubtypeSectionComponent,
     MjFieldOverrideBadgeComponent,
-    RichRecordInspectorDrawerComponent
+    RichRecordInspectorDrawerComponent,
+    CommentComposerComponent,
+    CommentMentionTextComponent
   ]
 })
 export class BaseFormsModule { }

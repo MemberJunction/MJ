@@ -273,6 +273,7 @@ export {
     type ServerExternalEmailVerificationInput,
 } from './auth/serverEmailVerification.js';
 export * from './auth/impersonationGuard.js';
+export * from './auth/impersonationTargetPolicy.js';
 export * from './userImpersonationConfigUnits.js';
 // The context-user ladder (#4209). Public because `auth/exampleNewUserSubClass.ts` — the template
 // integrators are told to copy into their OWN package — resolves through it, and `package.json`
@@ -360,15 +361,49 @@ export * from './resolvers/MetadataOverrideResolver.js';
 export * from './resolvers/EntityCommunicationsResolver.js';
 export * from './operations/CommsAdminOperations.js';
 export * from './operations/MessagingAppOperations.js';
+export {
+    TESTING_CREATE_CANARY_DRAFT_KEY,
+    TESTING_CONTROL_CANARY_KEY,
+    TESTING_CANARY_WRITE_SCOPE,
+    TestingCreateCanaryDraftOperation,
+    TestingControlCanaryOperation,
+    LoadCanaryOperations,
+    type CanaryControlAction,
+    type CreateCanaryDraftInput,
+    type CreateCanaryDraftOutput,
+    type ControlCanaryInput,
+    type ControlCanaryOutput,
+} from './operations/CanaryOperations.js';
+export {
+    NodeAsyncAIExperimentContextTracker,
+    InstallNodeAsyncAIExperimentContextTracker,
+} from './experiments/NodeAsyncAIExperimentContextTracker.js';
+export {
+    ServerAIExperimentInterceptor,
+    InstallAIExperimentRuntime,
+    ComputeExperimentHashBucket,
+    ComputeExperimentConfigHash,
+    KILL_SWITCH_ERROR_CODE,
+} from './experiments/AIExperimentInterceptor.js';
 export * from './resolvers/FeedbackResolver.js';
 export * from './resolvers/EntityResolver.js';
 export * from './resolvers/ISAEntityResolver.js';
 export * from './resolvers/ArtifactFileResolver.js';
 export * from './resolvers/DocumentCollaborationResolver.js';
+export * from './resolvers/CommentAgentResolver.js';
 export * from './resolvers/PublicGuestShareResolver.js';
 export { SynthesizeArtifactFromSourcesServerOperation, LoadSynthesizeArtifactFromSourcesOperation } from './operations/SynthesizeArtifactFromSourcesServerOperation.js';
 export { ArtifactComplianceAuditServerOperation, LoadArtifactComplianceAuditOperation, WriteArtifactComplianceAudit } from './operations/ArtifactComplianceAuditHelper.js';
 export { ArtifactEvaluateAiFormulaServerOperation, LoadArtifactEvaluateAiFormulaOperation } from './operations/ArtifactEvaluateAiFormulaServerOperation.js';
+export {
+    ArtifactImportDocumentServerOperation,
+    ArtifactExportDocumentServerOperation,
+    LibraryExportCollectionServerOperation,
+    LibraryImportFolderServerOperation,
+    LoadOfficeTransferOperations,
+} from './operations/OfficeTransferServerOperations.js';
+export { OfficeArchiveRoundTripEngine } from './operations/OfficeArchiveRoundTripEngine.js';
+export { LibraryTransferEngine } from './operations/LibraryTransferEngine.js';
 export {
     CreateGuestShareLinkServerOperation,
     RevokeGuestShareLinkServerOperation,
@@ -444,8 +479,12 @@ import { LoadSynthesizeArtifactFromSourcesOperation } from './operations/Synthes
 import { LoadArtifactComplianceAuditOperation } from './operations/ArtifactComplianceAuditHelper.js';
 import { LoadArtifactEvaluateAiFormulaOperation } from './operations/ArtifactEvaluateAiFormulaServerOperation.js';
 import { LoadArtifactGuestShareOperations } from './operations/ArtifactGuestShareServerOperations.js';
+import { LoadOfficeTransferOperations } from './operations/OfficeTransferServerOperations.js';
 import { LoadCommsAdminOperations } from './operations/CommsAdminOperations.js';
+import { LoadToursServer } from '@memberjunction/tours-server';
 import { LoadMessagingAppOperations } from './operations/MessagingAppOperations.js';
+import { LoadCanaryOperations } from './operations/CanaryOperations.js';
+import { InstallAIExperimentRuntime } from './experiments/AIExperimentInterceptor.js';
 import { MessagingAppServerContext } from './operations/messaging-app-server-context.js';
 import {
   FindSlackExtension,
@@ -458,8 +497,12 @@ LoadSynthesizeArtifactFromSourcesOperation();
 LoadArtifactComplianceAuditOperation();
 LoadArtifactEvaluateAiFormulaOperation();
 LoadArtifactGuestShareOperations();
+LoadOfficeTransferOperations();
 LoadCommsAdminOperations();
+LoadToursServer();
 LoadMessagingAppOperations();
+LoadCanaryOperations();
+InstallAIExperimentRuntime();
 MessagingAppServerContext.Instance.Configure({
   GetTeamsExtension: () => FindTeamsExtension(configInfo.serverExtensions ?? [], { MJ_EXPLORER_BASE_URL: process.env.MJ_EXPLORER_BASE_URL }),
   EndpointURL: (subpath) => ApiRoute(subpath, { absolute: true }),

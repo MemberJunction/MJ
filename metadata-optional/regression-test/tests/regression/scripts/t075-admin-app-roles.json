@@ -3,19 +3,63 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "bb1e9d78",
-  "RecordedAt": "2026-12-02T07:49:42.242Z",
+  "RecordedAt": "2026-12-21T18:12:21.336Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "We are already in Admin -> Identity & Access. I will click 'App Roles' (index 14) to open the Application Roles view.",
-      "UrlBefore": "http://localhost:4200/app/admin",
+      "Instruction": "We are already in the Admin app. The 'Identity & Access' section is likely under the 'More' navigation items button in the top bar.",
+      "UrlBefore": "http://localhost:4200/app/admin/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 560,
+            "YMin": 13,
+            "XMax": 677,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
+      }
+    },
+    {
+      "Instruction": "The 'More navigation items' menu opened and shows 'Identity & Access' at index 6. I will click it.",
+      "UrlBefore": "http://localhost:4200/app/admin/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Identity & Access",
+          "Selector": "[data-testid=\"nav-more-item-Identity & Access\"]"
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access"
+      }
+    },
+    {
+      "Instruction": "We are in Identity & Access. I will click 'App Roles' (index 15) in the left navigation rail to open the Application Roles view.",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -23,26 +67,26 @@
         "Target": {
           "Role": "button",
           "Name": "App Roles\nRole assignments per application",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[4]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[5]",
           "BoundingBox": {
             "XMin": 8,
-            "YMin": 343,
+            "YMin": 382,
             "XMax": 231,
-            "YMax": 410
+            "YMax": 449
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin"
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles"
       }
     },
     {
-      "Instruction": "The Application Roles view is rendered with expandable accordion panels showing role counts and open-access messages, which satisfies checkpoint 'app-roles-list'. I will now expand the first applicati",
+      "Instruction": "The Application Roles view has finished loading, displaying 59 apps as expandable accordion panels with role-assignment badges and open-access indicators. I will record the 'app-roles-list' checkpoint",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles",
       "Action": {
         "Method": "click",
@@ -50,13 +94,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "__mj_BizAppsAccounting\n3 roles assigned",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-application-roles-resource[1]/mj-page-body-interior[1]/div[1]/mj-accordion-panel[1]/div[1]/div[1]/button[1]",
+          "Name": "__mj_BizAppsAccounting\n3 Roles\nDeveloper\nAdmin\nIntegration\nUI",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-application-roles-resource[1]/div[1]/div[1]/mj-accordion-panel[1]/div[1]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 273,
-            "YMin": 335,
-            "XMax": 1211,
-            "YMax": 370
+            "XMin": 261,
+            "YMin": 319,
+            "XMax": 1215,
+            "YMax": 371
           }
         }
       },
@@ -64,39 +108,36 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?appId={uuid}&section=app-roles"
       },
       "CheckpointsSeen": [
         "app-roles-list"
       ]
     },
     {
-      "Instruction": "The __mj_BizAppsAccounting panel is expanded. I will toggle the 'Can Admin' checkbox for Integration (index 24) to trigger the unsaved changes state.",
-      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles",
+      "Instruction": "__mj_BizAppsAccounting is expanded. I will toggle the 'Can Admin for Integration' checkbox (index 35) to trigger the unsaved changes state for the toggle-discard checkpoint.",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?appId={uuid}&section=app-roles",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "checkbox",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-application-roles-resource[1]/mj-page-body-interior[1]/div[1]/mj-accordion-panel[1]/div[1]/div[2]/div[1]/div[1]/div[1]/table[1]/tbody[1]/tr[2]/td[3]/input[1]",
-          "Scope": "region:__mj_BizAppsAccounting 3 roles assigned",
-          "BoundingBox": {
-            "XMin": 938,
-            "YMin": 488,
-            "XMax": 951,
-            "YMax": 501
-          }
+          "Name": "Can Admin for Integration",
+          "Selector": "input[aria-label=\"Can Admin for Integration\"]"
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles"
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?appId={uuid}&section=app-roles"
       }
     },
     {
-      "Instruction": "The 'Unsaved changes' badge, 'Discard', and 'Save Changes' buttons appeared after toggling the checkbox. I will now click 'Discard' (index 18) to clear the unsaved state.",
-      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles",
+      "Instruction": "The 'Unsaved changes' badge, 'Discard', and 'Save Changes' buttons appeared after toggling the checkbox. I will click 'Discard' (index 25) to clear the unsaved-changes state and record the 'toggle-dis",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?appId={uuid}&section=app-roles",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -104,96 +145,92 @@
         "Target": {
           "Role": "button",
           "Name": "Discard",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-application-roles-resource[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/button[1]",
-          "Scope": "toolbar:Application roles actions",
-          "BoundingBox": {
-            "XMin": 994,
-            "YMin": 225,
-            "XMax": 1094,
-            "YMax": 258
-          }
+          "Selector": "button:has-text(\"Discard\")"
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles"
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?appId={uuid}&section=app-roles"
       }
     },
     {
-      "Instruction": "The 'Unsaved changes' badge and 'Discard' / 'Save Changes' buttons have disappeared after clicking Discard, completing the toggle-discard checkpoint. I will now expand __mj_BizAppsAccounting (index 18",
-      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles",
+      "Instruction": "The 'Unsaved changes' badge and 'Discard'/'Save Changes' buttons have cleared after clicking Discard. Now I will expand '__mj_BizAppsAccounting' (index 29) to access the 'Select a role to add...' drop",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?appId={uuid}&section=app-roles",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "__mj_BizAppsAccounting\n3 roles assigned",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-application-roles-resource[1]/mj-page-body-interior[1]/div[1]/mj-accordion-panel[1]/div[1]/div[1]/button[1]",
+          "Name": "__mj_BizAppsAccounting\n3 Roles\nDeveloper\nAdmin\nIntegration\nUI",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-application-roles-resource[1]/div[1]/div[1]/mj-accordion-panel[1]/div[1]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 273,
-            "YMin": 335,
-            "XMax": 1211,
-            "YMax": 370
+            "XMin": 261,
+            "YMin": 319,
+            "XMax": 1215,
+            "YMax": 371
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles"
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?appId={uuid}&section=app-roles"
+      }
+    },
+    {
+      "Instruction": "__mj_BizAppsAccounting is expanded, showing the 'Select a role to add...' dropdown at index 40. I will select 'Account Director' from this dropdown.",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?appId={uuid}&section=app-roles",
+      "Action": {
+        "Method": "select",
+        "Text": "Account Director",
+        "Target": {
+          "Role": "combobox",
+          "Name": "Select a role to add",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-application-roles-resource[1]/div[1]/div[1]/mj-accordion-panel[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/span[1]/select[1]",
+          "Scope": "region:__mj_BizAppsAccounting 3 Roles DeveloperAdminIntegrationUI",
+          "BoundingBox": {
+            "XMin": 277,
+            "YMin": 553,
+            "XMax": 517,
+            "YMax": 585
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?appId={uuid}&section=app-roles"
       },
       "CheckpointsSeen": [
         "toggle-discard"
       ]
     },
     {
-      "Instruction": "The __mj_BizAppsAccounting panel is expanded. I will select 'Account Director' from the 'Select a role to add...' dropdown (index 29) and click '+ Add Role' to add the role assignment.",
-      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles",
-      "Action": {
-        "Method": "select",
-        "Text": "Account Director",
-        "Target": {
-          "Role": "combobox",
-          "Name": "Select a role to add...\nAccount Director\nAgent Administrator\nCEO Approver\nCFO\nCheckout Operator\nEngagement Lead\nFinance\n",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-application-roles-resource[1]/mj-page-body-interior[1]/div[1]/mj-accordion-panel[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/select[1]",
-          "Scope": "region:__mj_BizAppsAccounting 3 roles assigned",
-          "BoundingBox": {
-            "XMin": 301,
-            "YMin": 575,
-            "XMax": 601,
-            "YMax": 613
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles"
-      }
-    },
-    {
-      "Instruction": "The __mj_BizAppsAccounting panel is expanded. I will select 'Account Director' from the 'Select a role to add...' dropdown (index 29) and click '+ Add Role' to add the role assignment.",
-      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles",
+      "Instruction": "'Account Director' is selected in the dropdown, and the '+ Add Role' button (index 41) is enabled. I will click it to add the role.",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?appId={uuid}&section=app-roles",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
+          "Role": "button",
+          "Name": "Add Role",
           "Selector": "button:has-text(\"Add Role\")"
         }
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?appId={uuid}&section=app-roles"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=app-roles",
+      "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?appId={uuid}&section=app-roles",
       "Description": "final URL of the passing run"
     }
   ],

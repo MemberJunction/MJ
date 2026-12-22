@@ -1,4 +1,4 @@
-import { BehaviorSubject } from 'rxjs';
+import { BehaviorSubject, Subject } from 'rxjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const registeredClasses = vi.hoisted(
@@ -340,6 +340,38 @@ describe('Artifact navigation requests from artifact viewers', () => {
 
     expect(openArtifact).toHaveBeenCalledWith('art-9', 'Sales — Live Sheet');
     expect(openNavItem).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back to SwitchToApp when BeforeNavigate$ cancels OpenNavItemByName', async () => {
+    const resource = Object.create(ChatConversationsResource.prototype) as ChatConversationsResource;
+    const switchToApp = vi.fn(async () => true);
+    const beforeNavigate$ = new Subject<{ Target: { Kind: string; AppId?: string; NavItemName?: string }; Cancel: boolean }>();
+    const openNavItemByName = vi.fn(async (navItemName: string, _cfg: Record<string, unknown> | undefined, appId?: string) => {
+      const event = {
+        Target: { Kind: 'nav-item-by-name', AppId: appId, NavItemName: navItemName },
+        Cancel: false,
+      };
+      beforeNavigate$.next(event);
+      return event.Cancel ? null : 'tab-1';
+    });
+    const sub = beforeNavigate$.subscribe((event) => {
+      event.Cancel = true;
+    });
+    Object.assign(resource as object, {
+      resolveAppId: () => 'app-chat',
+      resolveNavItemLabelInApp: () => 'Library',
+      navigationService: {
+        BeforeNavigate$: beforeNavigate$.asObservable(),
+        OpenNavItemByName: openNavItemByName,
+        SwitchToApp: switchToApp,
+      },
+    });
+
+    await resource.OnNavigationRequest({ appName: 'Chat', navItemName: 'Library', queryParams: { collectionId: 'col-1' } });
+    sub.unsubscribe();
+
+    expect(openNavItemByName).toHaveBeenCalledTimes(1);
+    expect(switchToApp).not.toHaveBeenCalled();
   });
 });
 

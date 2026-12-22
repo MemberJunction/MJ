@@ -17,17 +17,65 @@ import { ChatCompletionAssistantMessageParam, ChatCompletionContentPart, ChatCom
 export const OPENAI_REASONING_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh'] as const;
 export type OpenAIReasoningEffort = (typeof OPENAI_REASONING_EFFORTS)[number];
 
+const ESTIMATED_CHARS_PER_TOKEN = 4; // Standard ~4 chars/token approximation when a provider omits usage
+
+interface OpenAIUsageTokenDetails {
+    cached_tokens?: number;
+    reasoning_tokens?: number;
+}
+
+interface OpenAIRawUsage {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    input_tokens?: number;
+    output_tokens?: number;
+    prompt_tokens_details?: OpenAIUsageTokenDetails | null;
+    input_tokens_details?: OpenAIUsageTokenDetails | null;
+    completion_tokens_details?: OpenAIUsageTokenDetails | null;
+    output_tokens_details?: OpenAIUsageTokenDetails | null;
+    cost?: number;
+    cost_details?: Record<string, unknown>;
+}
+
+interface ParsedOpenAIUsage {
+    rawPromptTokens: number;
+    completionTokens: number;
+    cacheReadTokens: number;
+    thinkingTokens?: number;
+    cost?: number;
+    costCurrency?: string;
+    promptTokensDetails?: OpenAIUsageTokenDetails | null;
+    completionTokensDetails?: OpenAIUsageTokenDetails | null;
+    costDetails?: Record<string, unknown>;
+    isEstimated: boolean;
+}
+
+interface StreamedUsageSummary {
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+    cacheReadTokens: number;
+    thinkingTokens?: number;
+    cost?: number;
+    costCurrency?: string;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+    return typeof value === 'number' && Number.isFinite(value);
+}
+
 @RegisterClass(BaseLLM, 'OpenAILLM')
 export class OpenAILLM extends BaseLLM {
     private _openAI: OpenAI;
 
-    constructor(apiKey: string, baseURL?: string) {
+    constructor(apiKey: string, baseURL?: string, additionalClientOptions?: Record<string, unknown>) {
         super(apiKey);
 
         // now create the OpenAI instance
         const params: Record<string, unknown> = {
             apiKey,
             ...this.BuildTransportClientOptions(),
+            ...(additionalClientOptions ?? {}),
         };
         if (baseURL && baseURL.length > 0) {
             params.baseURL = baseURL; // OpenAI base URL is optional, lots of sub-classes and users might use other providers that are Open AI compatible
@@ -328,25 +376,7 @@ export class OpenAILLM extends BaseLLM {
         const endTime = new Date();
         const timeElapsed = endTime.getTime() - startTime.getTime();
 
-        // Create ModelUsage normalized to the uniform ModelUsage contract via BaseLLM.BuildNormalizedModelUsage.
-        // OpenAI's `prompt_tokens` INCLUDES cached tokens (`prompt_tokens_details.cached_tokens`).
-        const extendedUsage = result.usage as any;
-        const openAICachedTokens = extendedUsage.prompt_tokens_details?.cached_tokens ?? 0;
-        const hasProviderCost = typeof extendedUsage.cost === 'number';
-        const usage = this.BuildNormalizedModelUsage({
-            rawPromptTokens: result.usage.prompt_tokens ?? 0,
-            completionTokens: result.usage.completion_tokens,
-            cacheReadTokens: openAICachedTokens,
-            cost: hasProviderCost ? extendedUsage.cost : undefined,
-            costCurrency: hasProviderCost ? 'USD' : undefined,
-        });
-        if (extendedUsage.completion_tokens_details) {
-            // Store completion token details in usage if needed in future
-        }
-        
-        const chatResult: ChatResult = {
-            data: {
-                choices: result.choices.map((c: any) => {
+        const mappedChoices = (result.choices ?? []).map((c: any) => {
                     // Extract thinking/reasoning content if present
                     let thinking: string | undefined = undefined;
                     let content = c.message.content;
@@ -389,7 +419,29 @@ export class OpenAILLM extends BaseLLM {
                         index: c.index,
                         logprobs: c.logprobs // Include logprobs if present
                     }
-                }),
+                });
+
+        // Create ModelUsage normalized to the uniform ModelUsage contract via BaseLLM.BuildNormalizedModelUsage.
+        // OpenAI's `prompt_tokens` / `input_tokens` INCLUDE cached tokens (`cached_tokens`).
+        const completionText = mappedChoices
+            .map(c => this.collectCompletionText(c.message.content, c.message.thinking, c.message.toolCalls))
+            .join('');
+        const nestedUsage = (result as { response?: { usage?: unknown } }).response?.usage;
+        const parsedUsage = this.parseOpenAIUsage(result.usage) ?? this.parseOpenAIUsage(nestedUsage);
+        const effectiveUsage = this.resolveEffectiveUsage(parsedUsage, params.messages, completionText);
+        const openAICachedTokens = effectiveUsage.cacheReadTokens;
+        const usage = this.BuildNormalizedModelUsage({
+            rawPromptTokens: effectiveUsage.rawPromptTokens,
+            completionTokens: effectiveUsage.completionTokens,
+            cacheReadTokens: openAICachedTokens,
+            thinkingTokens: effectiveUsage.thinkingTokens,
+            cost: effectiveUsage.cost,
+            costCurrency: effectiveUsage.costCurrency,
+        });
+        
+        const chatResult: ChatResult = {
+            data: {
+                choices: mappedChoices,
                 usage: usage
             },
             success: !!result,
@@ -408,6 +460,19 @@ export class OpenAILLM extends BaseLLM {
         };
 
         // Add model-specific response details
+        const usageDetails: Record<string, unknown> = {
+            reasoning_tokens: effectiveUsage.thinkingTokens,
+            cached_tokens: openAICachedTokens,
+            prompt_tokens_details: effectiveUsage.promptTokensDetails,
+            completion_tokens_details: effectiveUsage.completionTokensDetails,
+            // Present on OpenAI-compatible gateways that report cost (OpenRouter); undefined for OpenAI.
+            cost: effectiveUsage.cost,
+            cost_details: effectiveUsage.costDetails,
+        };
+        if (effectiveUsage.isEstimated) {
+            usageDetails.usage_estimated = true;
+            usageDetails.usage_source = 'char_estimate';
+        }
         chatResult.modelSpecificResponseDetails = {
             provider: 'openai',
             model: result.model,
@@ -415,16 +480,9 @@ export class OpenAILLM extends BaseLLM {
             created: result.created,
             id: result.id,
             object: result.object,
-            service_tier: (result as any).service_tier,
-            usage_details: {
-                reasoning_tokens: extendedUsage.completion_tokens_details?.reasoning_tokens,
-                cached_tokens: openAICachedTokens,
-                prompt_tokens_details: extendedUsage.prompt_tokens_details,
-                completion_tokens_details: extendedUsage.completion_tokens_details,
-                // Present on OpenAI-compatible gateways that report cost (OpenRouter); undefined for OpenAI.
-                cost: extendedUsage.cost,
-                cost_details: extendedUsage.cost_details
-            },
+            service_tier: (result as { service_tier?: string }).service_tier,
+            ...(effectiveUsage.isEstimated ? { usage_estimated: true } : {}),
+            usage_details: usageDetails,
             // Full native provider response (circular-safe) for review/audit. OpenAI-compatible
             // gateways (OpenRouter, Groq, etc.) inherit this, so their raw payloads land here too.
             raw: ToJSONSafe(result)
@@ -607,6 +665,200 @@ export class OpenAILLM extends BaseLLM {
     }
 
     /**
+     * Parses OpenAI usage from either Chat Completions (`prompt_tokens` / `completion_tokens`)
+     * or Responses API (`input_tokens` / `output_tokens`) layouts. Returns `null` when absent or
+     * when no numeric token count is present (e.g., an empty `{}` object).
+     */
+    private parseOpenAIUsage(rawUsage: unknown): ParsedOpenAIUsage | null {
+        if (rawUsage === null || typeof rawUsage !== 'object') {
+            return null;
+        }
+        const usage = rawUsage as OpenAIRawUsage;
+        const promptTokens = isFiniteNumber(usage.prompt_tokens)
+            ? usage.prompt_tokens
+            : isFiniteNumber(usage.input_tokens)
+                ? usage.input_tokens
+                : undefined;
+        const completionTokens = isFiniteNumber(usage.completion_tokens)
+            ? usage.completion_tokens
+            : isFiniteNumber(usage.output_tokens)
+                ? usage.output_tokens
+                : undefined;
+        if (promptTokens === undefined && completionTokens === undefined) {
+            return null;
+        }
+        const promptDetails = usage.prompt_tokens_details ?? usage.input_tokens_details;
+        const completionDetails = usage.completion_tokens_details ?? usage.output_tokens_details;
+        const cacheReadTokens = isFiniteNumber(promptDetails?.cached_tokens) ? promptDetails.cached_tokens : 0;
+        const thinkingTokens = isFiniteNumber(completionDetails?.reasoning_tokens)
+            ? completionDetails.reasoning_tokens
+            : undefined;
+        const hasProviderCost = isFiniteNumber(usage.cost);
+        return {
+            rawPromptTokens: Math.max(0, promptTokens ?? 0),
+            completionTokens: Math.max(0, completionTokens ?? 0),
+            cacheReadTokens: Math.max(0, cacheReadTokens),
+            thinkingTokens,
+            cost: hasProviderCost ? usage.cost : undefined,
+            costCurrency: hasProviderCost ? 'USD' : undefined,
+            promptTokensDetails: promptDetails,
+            completionTokensDetails: completionDetails,
+            costDetails: usage.cost_details,
+            isEstimated: false,
+        };
+    }
+
+    /**
+     * Resolves effective usage, falling back to character-based estimation when the provider
+     * omits usage or reports zero across all token fields for a non-empty exchange.
+     */
+    private resolveEffectiveUsage(
+        parsedUsage: ParsedOpenAIUsage | null,
+        messages: ChatMessage[] | undefined,
+        completionText: string
+    ): ParsedOpenAIUsage {
+        if (parsedUsage && (parsedUsage.rawPromptTokens > 0 || parsedUsage.completionTokens > 0)) {
+            return parsedUsage;
+        }
+        const estimated = this.estimateUsageFromChars(messages, completionText);
+        if (estimated.rawPromptTokens === 0 && estimated.completionTokens === 0) {
+            return parsedUsage ?? {
+                rawPromptTokens: 0,
+                completionTokens: 0,
+                cacheReadTokens: 0,
+                isEstimated: false,
+            };
+        }
+        return {
+            ...estimated,
+            cost: parsedUsage?.cost,
+            costCurrency: parsedUsage?.costCurrency,
+            costDetails: parsedUsage?.costDetails,
+        };
+    }
+
+    /** Estimates token usage from message and completion character lengths (~4 chars/token). */
+    private estimateUsageFromChars(
+        messages: ChatMessage[] | undefined,
+        completionText: string
+    ): ParsedOpenAIUsage {
+        const promptChars = this.countMessageChars(messages);
+        const promptTokens = promptChars > 0 ? Math.ceil(promptChars / ESTIMATED_CHARS_PER_TOKEN) : 0;
+        const completionTokens = completionText.length > 0
+            ? Math.ceil(completionText.length / ESTIMATED_CHARS_PER_TOKEN)
+            : 0;
+        return {
+            rawPromptTokens: promptTokens,
+            completionTokens,
+            cacheReadTokens: 0,
+            isEstimated: true,
+        };
+    }
+
+    /** Counts text characters across outgoing chat messages, including serialized tool calls. */
+    private countMessageChars(messages: ChatMessage[] | undefined): number {
+        if (!messages || messages.length === 0) {
+            return 0;
+        }
+        let chars = 0;
+        for (const message of messages) {
+            if (typeof message.content === 'string') {
+                chars += message.content.length;
+            } else if (Array.isArray(message.content)) {
+                for (const part of message.content) {
+                    if (part && part.type === 'text' && typeof part.content === 'string') {
+                        chars += part.content.length;
+                    }
+                }
+            }
+            if (message.toolCalls && message.toolCalls.length > 0) {
+                chars += JSON.stringify(message.toolCalls).length;
+            }
+        }
+        return chars;
+    }
+
+    /** Collects text emitted in a completion choice (content, thinking, and serialized tool calls). */
+    private collectCompletionText(
+        content: unknown,
+        thinking: string | undefined,
+        toolCalls: ChatToolCall[] | undefined
+    ): string {
+        let text = '';
+        if (typeof content === 'string') {
+            text += content;
+        } else if (Array.isArray(content)) {
+            for (const part of content) {
+                if (part && typeof part === 'object' && 'content' in part && typeof (part as { content?: unknown }).content === 'string') {
+                    text += (part as { content: string }).content;
+                }
+            }
+        }
+        if (thinking) {
+            text += thinking;
+        }
+        if (toolCalls && toolCalls.length > 0) {
+            text += JSON.stringify(toolCalls);
+        }
+        return text;
+    }
+
+    /**
+     * Wraps base streaming execution so a successful stream that received no usable usage chunk
+     * still produces estimated token counts flagged as `usage_estimated: true`.
+     */
+    protected override async handleStreamingChatCompletion(params: ChatParams): Promise<ChatResult> {
+        const result = await super.handleStreamingChatCompletion(params);
+        return this.applyStreamingUsageFallback(result, params);
+    }
+
+    /** Applies character-based usage estimation to a completed stream when no tokens were reported. */
+    private applyStreamingUsageFallback(result: ChatResult, params: ChatParams): ChatResult {
+        if (!result.success || !result.data) {
+            return result;
+        }
+        const existingUsage = result.data.usage;
+        const reportedTotal = (existingUsage?.promptTokens ?? 0)
+            + (existingUsage?.cacheReadTokens ?? 0)
+            + (existingUsage?.cacheWriteTokens ?? 0)
+            + (existingUsage?.completionTokens ?? 0);
+        if (reportedTotal > 0) {
+            return result;
+        }
+        const choice = result.data.choices?.[0];
+        const completionText = this.collectCompletionText(
+            choice?.message?.content,
+            choice?.message?.thinking,
+            choice?.message?.toolCalls
+        );
+        const estimated = this.estimateUsageFromChars(params.messages, completionText);
+        if (estimated.rawPromptTokens === 0 && estimated.completionTokens === 0) {
+            return result;
+        }
+        result.data.usage = this.BuildNormalizedModelUsage({
+            rawPromptTokens: estimated.rawPromptTokens,
+            completionTokens: estimated.completionTokens,
+            cacheReadTokens: 0,
+            cost: existingUsage?.cost,
+            costCurrency: existingUsage?.costCurrency,
+        });
+        const existingDetails = result.modelSpecificResponseDetails ?? {};
+        const existingUsageDetails = (existingDetails.usage_details ?? {}) as Record<string, unknown>;
+        result.modelSpecificResponseDetails = {
+            ...existingDetails,
+            provider: existingDetails.provider ?? 'openai',
+            streaming: true,
+            usage_estimated: true,
+            usage_details: {
+                ...existingUsageDetails,
+                usage_estimated: true,
+                usage_source: 'char_estimate',
+            },
+        };
+        return result;
+    }
+
+    /**
      * Process a streaming chunk from OpenAI
      */
     protected processStreamingChunk(chunk: any): {
@@ -616,20 +868,19 @@ export class OpenAILLM extends BaseLLM {
     } {
         // Handle potential null/undefined values safely
         let content = '';
-        const usage = chunk?.usage || null;
+        const parsedUsage = this.parseOpenAIUsage(chunk?.usage) ?? this.parseOpenAIUsage(chunk?.response?.usage);
 
         // Normalize the streaming usage once, to the uniform ModelUsage contract.
-        const streamCacheReadTokens = usage?.prompt_tokens_details?.cached_tokens ?? 0;
-        const streamNetPromptTokens = Math.max(0, (usage?.prompt_tokens || 0) - streamCacheReadTokens);
-        const streamUsage = usage ? {
-            promptTokens: streamNetPromptTokens,
-            completionTokens: usage.completion_tokens || 0,
-            totalTokens: (usage.prompt_tokens || 0) + (usage.completion_tokens || 0),
-            cacheReadTokens: streamCacheReadTokens,
+        const streamUsage: StreamedUsageSummary | null = parsedUsage ? {
+            promptTokens: Math.max(0, parsedUsage.rawPromptTokens - parsedUsage.cacheReadTokens),
+            completionTokens: parsedUsage.completionTokens,
+            totalTokens: parsedUsage.rawPromptTokens + parsedUsage.completionTokens,
+            cacheReadTokens: parsedUsage.cacheReadTokens,
+            ...(parsedUsage.thinkingTokens !== undefined ? { thinkingTokens: Math.max(0, parsedUsage.thinkingTokens) } : {}),
             // Provider-reported cost (OpenRouter et al.) arrives on the final usage chunk; carry it
             // forward so finalizeStreamingResponse can surface it as the authoritative cost.
-            cost: typeof usage.cost === 'number' ? usage.cost : undefined,
-            costCurrency: typeof usage.cost === 'number' ? 'USD' : undefined
+            cost: parsedUsage.cost,
+            costCurrency: parsedUsage.costCurrency,
         } : null;
 
         // Check if chunk contains reasoning content (for o1 models)
@@ -697,10 +948,12 @@ export class OpenAILLM extends BaseLLM {
         // promptTokens here is already normalized to UNCACHED/net-new (processStreamingChunk
         // subtracted the cache-read count); cacheReadTokens is the disjoint cache-read subset.
         const hasProviderCost = typeof usage?.cost === 'number';
+        const thinkingTokens = typeof usage?.thinkingTokens === 'number' ? usage.thinkingTokens : undefined;
         const modelUsage = this.BuildNormalizedModelUsage({
             rawPromptTokens: promptTokens,
             completionTokens,
             cacheReadTokens,
+            thinkingTokens,
             cost: hasProviderCost ? usage.cost : undefined,
             costCurrency: hasProviderCost ? (usage.costCurrency || 'USD') : undefined,
             promptTokensAlreadyExcludesCache: true,
@@ -727,6 +980,20 @@ export class OpenAILLM extends BaseLLM {
             cacheHit: cacheReadTokens > 0,
             cachedTokenCount: cacheReadTokens
         };
+        const rawLastUsage = lastChunk?.usage ?? lastChunk?.response?.usage;
+        const lastCompletionDetails = rawLastUsage?.completion_tokens_details ?? rawLastUsage?.output_tokens_details;
+        if (lastCompletionDetails || modelUsage.thinkingTokens !== undefined) {
+            result.modelSpecificResponseDetails = {
+                provider: 'openai',
+                model: lastChunk?.model ?? lastChunk?.response?.model,
+                streaming: true,
+                usage_details: {
+                    reasoning_tokens: modelUsage.thinkingTokens,
+                    cached_tokens: cacheReadTokens,
+                    completion_tokens_details: lastCompletionDetails,
+                },
+            };
+        }
 
         return result;
     }

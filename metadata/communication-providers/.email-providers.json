@@ -1,0 +1,38 @@
+[
+  {
+    "fields": {
+      "Name": "Postmark",
+      "Description": "Postmark transactional email provider for sending email, handling delivery/engagement and inbound webhooks, authenticating sending domains, and managing suppressions.",
+      "Status": "Active",
+      "SupportsSending": true,
+      "SupportsReceiving": true,
+      "SupportsScheduledSending": false,
+      "SupportsForwarding": false,
+      "SupportsReplying": false,
+      "SupportsDrafts": false,
+      "SupportsCalendar": false,
+      "SupportsFreeBusy": false,
+      "EnterpriseScopeMode": "TenantWide",
+      "AllowedEmailDomains": null,
+      "AllowUserDelegatedOAuth": false
+    },
+    "relatedEntities": {
+      "MJ: Communication Provider Message Types": [
+        {
+          "fields": {
+            "CommunicationProviderID": "@parent:ID",
+            "CommunicationBaseMessageTypeID": "@lookup:MJ: Communication Base Message Types.Type=Email",
+            "Name": "Email",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "FBB18EC8-CDBC-4F6E-973B-28EB4B6D7032"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "C3175ACC-3130-440D-9681-7AE6EEE7F4C4"
+    }
+  }
+]

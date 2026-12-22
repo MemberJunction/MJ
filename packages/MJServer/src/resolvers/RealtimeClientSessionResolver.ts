@@ -409,6 +409,14 @@ export class StartRealtimeClientSessionResult {
     NarrationInstructionsTemplate?: string;
 
     /**
+     * DB-driven desktop-control context note (`Realtime Co-Agent - Desktop Control Note`).
+     * Null when that prompt is not present in this deployment's metadata — Electron desktop clients
+     * fall back to their concise built-in note.
+     */
+    @Field(() => String, { nullable: true })
+    DesktopControlNoteTemplate?: string;
+
+    /**
      * JSON object string keyed by channel NAME mapping to that channel's persisted state JSON from
      * the caller's PRIOR session (`lastSessionId`) — e.g. `{"Whiteboard":"{...board scene...}"}`.
      * Null when no `lastSessionId` was supplied, the prior session has no persisted channel state,
@@ -790,17 +798,17 @@ export class RealtimeClientSessionResolver extends ResolverBase {
         // universal, today's behavior untouched. Resolves the AUTHORITATIVE target id.
         const effectiveTargetId = await this.resolveConstrainedTargetAgentID(coAgentID, targetAgentId, contextUser, provider);
         await this.CheckAPIKeyScopeAuthorization('agent:execute', effectiveTargetId, userPayload);
-        await this.assertCanRunTarget(effectiveTargetId, contextUser, provider);
-        // RUNTIME-OVERRIDE GATE: configOverridesJson and a DEVIATING explicit model both require
-        // the 'Realtime: Advanced Session Controls' authorization (structured rejection, never a
-        // silent ignore). Plain starts and within-pairing target selection are never gated here.
-        await this.assertRuntimeOverridesAuthorized(coAgentID, configOverridesJson, preferredModelId, contextUser, provider);
-
-        // PUBLIC WEB-WIDGET VOICE CAP (public-web-widget.md W4): when the caller is a widget guest,
-        // resolve the deployment's hard duration ceiling and stamp an absolute deadline on the session.
-        // The SessionJanitor force-closes (finalizing runs) past the deadline — a server-authoritative
-        // bound that does not depend on the client honoring its own abuse guard or the ephemeral token TTL.
-        const maxSessionSeconds = await this.resolveWidgetVoiceCapSeconds(userPayload, providers);
+        // Run independent authorization, voice-cap, and conversation-ownership checks in parallel.
+        const [, , maxSessionSeconds, verifiedConversationId] = await Promise.all([
+            this.assertCanRunTarget(effectiveTargetId, contextUser, provider),
+            // RUNTIME-OVERRIDE GATE: configOverridesJson and a DEVIATING explicit model both require
+            // the 'Realtime: Advanced Session Controls' authorization (structured rejection, never a
+            // silent ignore). Plain starts and within-pairing target selection are never gated here.
+            this.assertRuntimeOverridesAuthorized(coAgentID, configOverridesJson, preferredModelId, contextUser, provider),
+            // PUBLIC WEB-WIDGET VOICE CAP (public-web-widget.md W4): resolve hard duration ceiling.
+            this.resolveWidgetVoiceCapSeconds(userPayload, providers),
+            this.assertConversationOwnershipForStart(conversationId, contextUser, provider),
+        ]);
         const config: RealtimeSessionConfig = { targetAgentID: effectiveTargetId };
         if (maxSessionSeconds) {
             config.maxSessionDeadlineIso = new Date(Date.now() + maxSessionSeconds * 1000).toISOString();
@@ -819,59 +827,50 @@ export class RealtimeClientSessionResolver extends ResolverBase {
                 );
             }
         }
-        const verifiedConversationId = await this.assertConversationOwnershipForStart(
-            conversationId,
-            contextUser,
-            provider,
-        );
-        const sessionBranchId = await this.resolveSessionBranch(verifiedConversationId, conversationBranchId, contextUser, provider);
+        // Resolve the session fork and hydrate prior-leg transcripts in parallel — neither mutates state.
+        const [sessionBranchId, prior] = await Promise.all([
+            this.resolveSessionBranch(verifiedConversationId, conversationBranchId, contextUser, provider),
+            this.loadPriorTranscript(lastSessionId, contextUser, provider),
+        ]);
         if (sessionBranchId) {
             config.conversationBranchID = sessionBranchId;
         }
-        // The initial Config carries `maxSessionDeadlineIso` for capped sessions — a server-authoritative key
-        // that `MJAIAgentSessionEntityServer` refuses to let the session OWNER write, so this write (and only
-        // this one, built entirely from server-decided values) runs in the trusted scope.
-        const session = await RunWithTrustedSessionConfigWrites(() =>
-            this.sessionManager.CreateSession(
-                {
-                    agentID: coAgentID,
-                    userID: contextUser.ID,
-                    conversationID: verifiedConversationId,
-                    lastSessionID: lastSessionId,
-                    config: JSON.stringify(config),
-                },
-                contextUser,
-                provider,
-            ),
-        );
-
-        // Best-effort: stamp recording-start metadata when the browser captured (with consent) at start.
-        await this.stampRecordingStart(session, recordingConsent, recordingStartedAt, contextUser, provider);
-
         const clientTools = this.parseClientTools(clientToolsJson);
         const channelCandidates = this.parseChannelCandidates(channelCandidatesJson);
-        // Best-effort model-context hydration: the PRIOR session chain's transcript (ownership-
-        // checked, capped) is framed into the system prompt so the model REMEMBERS the last leg.
-        // Strictly tolerant — any problem yields no hydration, never a failed start.
-        const prior = await this.loadPriorTranscript(lastSessionId, contextUser, provider);
-        // ...and the TEXT conversation the call is being started from, so a voice session opened
-        // mid-thread knows what was already typed. The legs above are excluded: they are already
-        // framed as the resumed transcript, and injecting the same turns twice puts two accounts of
-        // the same exchange in one prompt.
-        const { Messages: conversationMessages, Artifacts: conversationArtifacts } =
-            await this.loadConversationHistoryAndArtifacts(
-                verifiedConversationId, prior?.LegIDs ?? [], contextUser, provider, sessionBranchId,
-            );
         const hostNarrowing = ParseRealtimeHostNarrowing(hostNarrowingJson);
+        // Run session creation + recording metadata stamp IN PARALLEL with independent read-only
+        // hydration of conversation history/artifacts and prior channel states.
+        const [session, { Messages: conversationMessages, Artifacts: conversationArtifacts }, priorChannelStatesJson] =
+            await Promise.all([
+                RunWithTrustedSessionConfigWrites(() =>
+                    this.sessionManager.CreateSession(
+                        {
+                            agentID: coAgentID,
+                            userID: contextUser.ID,
+                            conversationID: verifiedConversationId,
+                            conversationOwnershipVerified: Boolean(verifiedConversationId),
+                            lastSessionID: lastSessionId,
+                            config: JSON.stringify(config),
+                        },
+                        contextUser,
+                        provider,
+                    ),
+                ).then(async (created) => {
+                    await this.stampRecordingStart(created, recordingConsent, recordingStartedAt, contextUser, provider);
+                    return created;
+                }),
+                this.loadConversationHistoryAndArtifacts(
+                    verifiedConversationId, prior?.LegIDs ?? [], contextUser, provider, sessionBranchId,
+                ),
+                this.loadPriorChannelStatesJson(lastSessionId, contextUser, provider),
+            ]);
         const result = await this.prepareClientSessionOrClose(
             session, coAgentID, effectiveTargetId, contextUser, provider, preferredModelId, clientTools, prior?.Text,
             configOverridesJson, maxSessionSeconds, applicationId, this.parseAppContext(appContextJson), conversationMessages,
             channelCandidates, showsAgentVideo, conversationArtifacts, hostNarrowing,
         );
         await this.stampVerificationPolicy(session, result.EffectiveConfigJson, lastSessionId, contextUser, provider);
-        // Best-effort restore of the PRIOR session's persisted channel states (e.g. the whiteboard
-        // board). Strictly tolerant — any problem yields a null field, never a failed start.
-        result.PriorChannelStatesJson = (await this.loadPriorChannelStatesJson(lastSessionId, contextUser, provider)) ?? undefined;
+        result.PriorChannelStatesJson = priorChannelStatesJson ?? undefined;
         return result;
     }
 
@@ -2389,6 +2388,9 @@ export class RealtimeClientSessionResolver extends ResolverBase {
                 ShowsAgentVideo: showsAgentVideo ?? undefined,
                 // Monotonic host narrowing (channels, outputMode, toolPolicy) enforced server-side & persisted.
                 ...(hostNarrowing ? { HostNarrowing: hostNarrowing } : {}),
+                // Desktop app hosts expose `ControlDesktop` in the mint-time app context so static desktop
+                // control instructions fold directly into `systemInstruction` without a startup context note.
+                SupportsDesktopControl: Boolean(appContext?.Capabilities?.Tools?.some((t) => t.Name === 'ControlDesktop')),
             },
             // SCOPED-ANONYMOUS ELEVATION (issue #3371): the prepare creates the co-agent
             // observability AIAgentRun/AIPromptRun/run-step, which a scoped anonymous caller's role
@@ -2432,6 +2434,7 @@ export class RealtimeClientSessionResolver extends ResolverBase {
             ModelName: prep.ModelName,
             DriverClass: prep.DriverClass,
             NarrationInstructionsTemplate: prep.NarrationInstructionsTemplate,
+            DesktopControlNoteTemplate: prep.DesktopControlNoteTemplate,
             NarrationPaceMs: prep.NarrationPaceMs,
             EffectiveConfigJson: prep.EffectiveConfig ? JSON.stringify(prep.EffectiveConfig) : undefined,
             ClientPolicyJson: prep.ClientPolicy ? JSON.stringify(prep.ClientPolicy) : undefined,

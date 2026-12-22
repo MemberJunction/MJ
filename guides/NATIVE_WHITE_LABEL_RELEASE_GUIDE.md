@@ -450,3 +450,14 @@ curl -sS "https://api.acme-assoc.org/client-version-policy?platform=ios&appSlug=
 
 > [!TIP]
 > `GET /client-version-policy` fails safe (`forceUpdate: false`) on unknown platforms, malformed SemVer strings, or invalid `MJ_CLIENT_VERSION_POLICY_JSON`, and strips non-`https:`/`itms-apps:`/`market:` URL schemes so a typo cannot lock out users or inject unsafe links.
+
+---
+
+## Related Guides & Package References
+
+- [Mobile App Hosting Guide](MOBILE_APP_HOSTING_GUIDE.md) — React Native host architecture, app slots, and Maestro testing
+- [Public-Facing Architecture Guide](PUBLIC_FACING_ARCHITECTURE_GUIDE.md) — Serving `/client-version-policy` behind edge/CDN infrastructure
+- [Brand Kits and Brands Guide](BRAND_KITS_AND_BRANDS_GUIDE.md) — Shared branding tokens for white-label clients
+- [Chat Extensibility Guide](CHAT_EXTENSIBILITY_GUIDE.md) — Customizing native chat experiences per tenant/app
+- [`packages/MobileApp/README.md`](../packages/MobileApp/README.md) — Mobile host package and build scripts
+- [`packages/MJAPI/CLAUDE.md`](../packages/MJAPI/CLAUDE.md) — `ApiRoute()` rules for server policy endpoints

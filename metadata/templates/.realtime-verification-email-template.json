@@ -1,0 +1,85 @@
+{
+  "primaryKey": {
+    "ID": "7A621BBF-C1A1-4CB5-A395-DA19E2745932"
+  },
+  "fields": {
+    "Name": "Realtime Identity Verification - Email",
+    "Description": "Transactional email template (HTML and plain-text bodies) sent during realtime session identity verification. Resolved by BuildVerificationEmailAsync in @memberjunction/server.",
+    "UserID": "@lookup:MJ: Users.Name=System",
+    "IsActive": true
+  },
+  "relatedEntities": {
+    "MJ: Template Contents": [
+      {
+        "primaryKey": {
+          "ID": "41FBCA06-A576-491F-B6EC-96708FB03F9C"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "TypeID": "@lookup:MJ: Template Content Types.Name=HTML",
+          "TemplateText": "@file:templates/realtime-verification-email.html",
+          "Priority": 100,
+          "IsActive": true
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "CE90DE34-318D-473B-A836-1E6DC373AE60"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "TypeID": "@lookup:MJ: Template Content Types.Name=Text",
+          "TemplateText": "@file:templates/realtime-verification-email.txt",
+          "Priority": 200,
+          "IsActive": true
+        }
+      }
+    ],
+    "MJ: Template Params": [
+      {
+        "primaryKey": {
+          "ID": "B5619F0D-973C-4AEC-92D3-AAE2AB568B7D"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "greeting",
+          "Type": "Scalar",
+          "Description": "Sanitized single-line greeting (e.g. 'Hi Pat,' or 'Hi,')."
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "501C0739-9A2B-4A9E-9FF9-1D3576F708D7"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "linkUrl",
+          "Type": "Scalar",
+          "Description": "Verification confirmation URL (auto-escaped in HTML body)."
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "181232D0-1F82-4BC8-AC9C-CE9251986C26"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "code",
+          "Type": "Scalar",
+          "Description": "One-time verification code (auto-escaped in HTML body)."
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "7D0844E3-4C51-402C-863A-A4C37DECAE86"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "ttl",
+          "Type": "Scalar",
+          "Description": "Human-readable expiration duration (e.g. '15 minutes')."
+        }
+      }
+    ]
+  }
+}

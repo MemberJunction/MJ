@@ -112,6 +112,13 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
     }
 
     /**
+     * Returns the configured public `/comms` base URL set via {@link ConfigureDispatch}, when present.
+     */
+    public get BaseTrackingURL(): string | undefined {
+        return this._sendService.BaseTrackingURL;
+    }
+
+    /**
      * Processes due `Pending` communication logs whose `ScheduledAt` has arrived.
      */
     public async ProcessDueScheduledLogs(
@@ -520,14 +527,27 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
                             const blockMsg = gateResult.Detail ?? gateResult.Reason ?? 'Blocked by compliance gate';
                             log.Status = 'Failed';
                             log.ErrorMessage = blockMsg;
+                            // Marks the failure as a compliance block, so it is not read as a provider failure.
+                            log.ComplianceDecision = JSON.stringify({
+                                Decision: 'Blocked',
+                                ...(gateResult.Reason ? { Reason: gateResult.Reason } : {}),
+                                ...(gateResult.Detail ? { Detail: gateResult.Detail } : {}),
+                            });
                             if (!(await log.Save())) {
                                 LogError(`Failed to save blocked CommunicationLog ${log.ID}: ${log.LatestResult?.CompleteMessage ?? 'unknown error'}`);
                             }
-                            return { Success: false, Error: blockMsg, Message: processedMessage };
+                            return {
+                                Success: false,
+                                Error: blockMsg,
+                                Message: processedMessage,
+                                CommunicationLogID: log.ID,
+                                ComplianceBlocked: true,
+                            };
                         }
                     }
 
                     const sendResult = await provider.SendSingleMessage(processedMessage, credentials);
+                    sendResult.CommunicationLogID = log.ID;
                     log.Status = sendResult.Success ? 'Complete' : 'Failed';
                     log.ProviderMessageID = sendResult.ProviderMessageID ?? log.ProviderMessageID;
                     log.ErrorMessage = sendResult.Error;

@@ -259,7 +259,7 @@ export const GEMINI_LIVE_MODEL_PROFILES: readonly GeminiLiveModelProfile[] = [
         FullDuplex: true,
         SupportsThinkingLevel: true,
         AllowedThinkingLevels: ['low', 'medium', 'high'],
-        DefaultThinkingLevel: 'medium',
+        DefaultThinkingLevel: 'low',
         SupportsThoughtSummaries: false,
         Tooling: { SupportsBlockingExecution: false, SupportsScheduling: false },
         IdleSignal: 'interactionStatus',

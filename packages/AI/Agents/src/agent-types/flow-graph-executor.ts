@@ -27,6 +27,7 @@ import {
     type FlowCompileResult,
     type FlowCompilerOptions,
     type FlowCompilerPath,
+    type IFlowAgentTypeConfiguration,
     type FlowCompilerStep,
     type TaskGraphSpec,
     type TaskGraphValidationError,
@@ -97,8 +98,19 @@ export function CompileFlowAgentToTaskGraph(
 ): FlowCompileResult {
     const stepEntities = AIEngine.Instance.GetAgentSteps(agentID) ?? [];
     const pathEntities = stepEntities.flatMap((s) => AIEngine.Instance.GetPathsFromStep(s.ID) ?? []);
-    const resolvedIsolation =
-        isolation ?? AIEngine.Instance.Agents.find((a) => UUIDsEqual(a.ID, agentID))?.Isolation;
+    const agent = AIEngine.Instance.Agents.find((a) => UUIDsEqual(a.ID, agentID));
+    const resolvedIsolation = isolation ?? agent?.Isolation;
+    let config: IFlowAgentTypeConfiguration = {};
+    try {
+        if (agent?.TypeConfiguration?.trim()) config = JSON.parse(agent.TypeConfiguration);
+        if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error();
+    } catch {
+        return { Success: false, Excluded: [], Errors: [{ Code: 'UnsupportedStepType', Message: 'Invalid Flow TypeConfiguration.' }] };
+    }
+    const budget = { ...config.workflowBudget };
+    if (agent?.MaxCostPerRun != null) budget.MaxCostUsd ??= agent.MaxCostPerRun;
+    if (agent?.MaxTimePerRun != null) budget.MaxWallClockMs ??= agent.MaxTimePerRun * 1000;
+    if (Object.keys(budget).length) config.workflowBudget = budget;
 
     const options: FlowCompilerOptions = {
         WorkflowName: agentName,
@@ -110,7 +122,8 @@ export function CompileFlowAgentToTaskGraph(
         // Flows have always been walked by a single program counter, so a fan-out is an exclusive
         // choice rather than a parallel start. Compiling as 'parallel' would begin executing
         // branches these flows have never executed. See the compiler's TraversalMode doc.
-        TraversalMode: 'sequential',
+        TypeConfiguration: config,
+        TraversalMode: config.traversalMode ?? 'sequential',
     };
 
     return CompileFlowToTaskGraph(stepEntities.map(toCompilerStep), pathEntities.map(toCompilerPath), options);

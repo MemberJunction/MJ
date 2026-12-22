@@ -1,0 +1,194 @@
+[
+  {
+    "fields": {
+      "Name": "Loop Agent - Invalid JSON Retry Directive",
+      "Description": "Self-correction retry directive injected into the Loop Agent loop when the model emits invalid JSON or drifts into conversational prose instead of the LoopAgentResponse envelope.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "TemplateText": "@file:templates/system/loop-agent-invalid-json-retry.template.md",
+      "Status": "Active",
+      "ResponseFormat": "Text",
+      "PromptRole": "System",
+      "PromptPosition": "First"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": []
+    },
+    "primaryKey": {
+      "ID": "B47F8B08-B991-429C-A82D-D58A3D7F9DBA"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Agent Runtime - Stopped Run Continuation Header",
+      "Description": "Continuation-context header summarizing already-executed actions and tools when resuming a user-stopped agent turn so completed work is not re-invoked.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "TemplateText": "@file:templates/system/stopped-run-continuation-header.template.md",
+      "Status": "Active",
+      "ResponseFormat": "Text",
+      "PromptRole": "System",
+      "PromptPosition": "First"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": []
+    },
+    "primaryKey": {
+      "ID": "658D36EC-2E58-4752-9CE5-2F88309FD9DE"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Planning Designer - Research Gate Retry Instructions",
+      "Description": "Multi-section corrective prompt template used by PlanningDesignerAgent when mandatory research actions/agents (Find Candidate Agents, Find Candidate Actions, Database Research Agent) were skipped.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "TemplateText": "@file:templates/agent-manager/planning-designer-research-gate.template.md",
+      "Status": "Active",
+      "ResponseFormat": "Text",
+      "PromptRole": "System",
+      "PromptPosition": "First"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": []
+    },
+    "primaryKey": {
+      "ID": "FBE8C69D-8C29-43BF-A408-4AFDBB80F566"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Database Schema Designer - Output Incomplete Retry",
+      "Description": "Retry guidance injected by DatabaseDesignerSchemaDesigner when SchemaDesign.Tables[] entries are incomplete or missing required TableDefinition fields.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "TemplateText": "@file:templates/database-designer/schema-designer-retry.template.md",
+      "Status": "Active",
+      "ResponseFormat": "Text",
+      "PromptRole": "System",
+      "PromptPosition": "First"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": []
+    },
+    "primaryKey": {
+      "ID": "D909C0A7-EDDD-4F4B-B5AE-253AE2FA568F"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Database Designer - Subagent Schema Task Framing",
+      "Description": "Task framing message sent by DatabaseDesignerAgent to the Schema Designer sub-agent when operating in subagent mode with pre-researched table specifications.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "TemplateText": "@file:templates/database-designer/subagent-schema-designer-task.template.md",
+      "Status": "Active",
+      "ResponseFormat": "Text",
+      "PromptRole": "System",
+      "PromptPosition": "First"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": []
+    },
+    "primaryKey": {
+      "ID": "4181416C-F2A7-4493-9BAE-63E2C793A6F1"
+    }
+  },
+  {
+    "fields": {
+      "Name": "ActionSmith - Missing Fields Retry Instructions",
+      "Description": "Self-correction retry instructions injected by ActionSmithAgent when it returns Success with missing required payload fields.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "TemplateText": "@file:templates/agents/actionsmith-missing-fields-retry.template.md",
+      "Status": "Active",
+      "ResponseFormat": "Text",
+      "PromptRole": "System",
+      "PromptPosition": "First"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": []
+    },
+    "primaryKey": {
+      "ID": "0A3E55FF-332A-4EFE-BB3E-9B9062C3EF3A"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Template Engine - Inline AIPrompt System Wrapper",
+      "Description": "System instruction wrapper used by AIPromptExtension when executing inline {% AIPrompt %} tags inside messaging templates.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "TemplateText": "@file:templates/system/template-inline-ai-prompt-wrapper.template.md",
+      "Status": "Active",
+      "ResponseFormat": "Text",
+      "PromptRole": "System",
+      "PromptPosition": "First"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": []
+    },
+    "primaryKey": {
+      "ID": "CAF15E8D-9648-4F35-A62C-6AC7888DB3EA"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Content Pipeline - Untrusted Media Grounding Notice",
+      "Description": "Multimodal prompt-injection defense notice appended to untrusted media blocks by ManagedPromptConceptSynthesizer.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "TemplateText": "@file:templates/system/canon-untrusted-media-notice.template.md",
+      "Status": "Active",
+      "ResponseFormat": "Text",
+      "PromptRole": "System",
+      "PromptPosition": "First"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": []
+    },
+    "primaryKey": {
+      "ID": "02E9DC63-EF9C-49CE-A648-933879E760A1"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Content Pipeline - Answer Eval Pairwise Judge",
+      "Description": "System prompt for the cross-model both-order pairwise LLM judge comparing Answer A vs Answer B against a reference ground-truth answer and fact checklist.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "TemplateText": "@file:templates/system/answer-eval-pairwise-judge.template.md",
+      "Status": "Active",
+      "ResponseFormat": "JSON",
+      "OutputType": "object",
+      "OutputExample": "@file:output/system/answer-eval-pairwise-judge.example.json",
+      "PromptRole": "System",
+      "PromptPosition": "First"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": []
+    },
+    "primaryKey": {
+      "ID": "4617D5B3-E7A6-472E-8B9B-81C16C81F21B"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Predictive Studio - Goal Analyst Request",
+      "Description": "Task framing message handed by PredictiveStudioModelDevAgent to the Goal Analyst sub-agent to draft a prediction target from the user's request.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "TemplateText": "@file:templates/system/predictive-studio-goal-analyst-request.template.md",
+      "Status": "Active",
+      "ResponseFormat": "Text",
+      "PromptRole": "System",
+      "PromptPosition": "First"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": []
+    },
+    "primaryKey": {
+      "ID": "53964022-D624-420B-8411-AD75821F7942"
+    }
+  }
+]

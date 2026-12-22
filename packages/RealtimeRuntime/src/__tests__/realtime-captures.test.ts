@@ -3,6 +3,8 @@ import { CHANNEL_INBOUND_VIDEO_TRACK, type RealtimeTrackDescriptor } from '@memb
 import { ChannelInboundVideoBridge, VideoSourceArbiter, type MediaDevice, type SampledFrame } from '@memberjunction/ai-realtime-client';
 import {
     DEFAULT_CAMERA_MAX_DIMENSION,
+    DEFAULT_SCREEN_CAPTURE_RATE,
+    DEFAULT_SCREEN_KEEPALIVE_INTERVAL_MS,
     DEFAULT_SCREEN_MAX_DIMENSION,
     RealtimeCaptures,
     type RealtimeCaptureAdmission,
@@ -20,6 +22,7 @@ interface FakeSampler {
     MaxDimension?: number;
     MaxFrameBytes?: number | (() => number | undefined);
     Push(frame: string): void;
+    NextForcedFrame?: string;
     Running: boolean;
 }
 
@@ -27,10 +30,11 @@ function harness(
     takesVideo = true,
     requested: RealtimeTrackDescriptor[] = [],
     admit?: (kind: RealtimeCaptureKind) => RealtimeCaptureAdmission,
-    extra: Pick<RealtimeCapturesOptions, 'CameraCheck'> = {}
+    extra: Pick<RealtimeCapturesOptions, 'CameraCheck' | 'ScreenCaptureRate' | 'ScreenMaxDimension' | 'ScreenKeepaliveIntervalMs' | 'OnFrameSkipped' | 'OnFrameAccepted'> = {},
+    videoRate = 2
 ) {
     const client = new VideoClient();
-    client.Negotiate(takesVideo, requested);
+    client.Negotiate(takesVideo, requested, videoRate);
     const controller = new FakeController();
     const host = new ShareHost();
     const samplers: FakeSampler[] = [];
@@ -50,6 +54,13 @@ function harness(
             Start: () => (sampler.Running = sampling.Starts),
             Stop: () => {
                 sampler.Running = false;
+            },
+            CaptureNow: () => {
+                if (!sampler.Running) {
+                    return false;
+                }
+                sampler.Push(sampler.NextForcedFrame ?? 'forced-frame');
+                return true;
             },
         };
     };
@@ -72,7 +83,7 @@ describe('RealtimeCaptures', () => {
         expect(client.Frames).toEqual(['frame-1']);
     });
 
-    it('passes MaxDimension 1280 for screen, 640 for camera, and a live MaxFrameBytes getter', async () => {
+    it('passes MaxDimension 768 and default 1 fps for screen, 640 and negotiated rate for camera, and a live MaxFrameBytes getter', async () => {
         const { client, samplers, captures } = harness();
         let currentLimit: number | undefined = 65000;
         Object.defineProperty(client, 'MaxInboundVideoFrameBytes', {
@@ -84,7 +95,10 @@ describe('RealtimeCaptures', () => {
         await captures.Start('screen');
 
         expect(samplers[0].MaxDimension).toBe(640);
-        expect(samplers[1].MaxDimension).toBe(1280);
+        expect(samplers[0].Rate).toBe(2);
+        expect(samplers[1].MaxDimension).toBe(768);
+        expect(samplers[1].MaxDimension).toBe(DEFAULT_SCREEN_MAX_DIMENSION);
+        expect(samplers[1].Rate).toBeCloseTo(DEFAULT_SCREEN_CAPTURE_RATE, 6);
         expect(typeof samplers[0].MaxFrameBytes).toBe('function');
         expect(typeof samplers[1].MaxFrameBytes).toBe('function');
         const resolveCameraLimit = samplers[0].MaxFrameBytes as () => number | undefined;
@@ -95,6 +109,104 @@ describe('RealtimeCaptures', () => {
         currentLimit = 260000;
         expect(resolveCameraLimit()).toBe(260000);
         expect(resolveScreenLimit()).toBe(260000);
+    });
+
+    it('clamps ScreenCaptureRate by negotiated InboundVideoRate and honors ScreenMaxDimension override', async () => {
+        const clampedDefault = harness(true, [], undefined, {}, 0.2);
+        await clampedDefault.captures.Start('screen');
+        expect(clampedDefault.samplers[0].Rate).toBe(0.2);
+
+        const custom = harness(true, [], undefined, { ScreenCaptureRate: 1.5, ScreenMaxDimension: 1024 }, 1);
+        await custom.captures.Start('screen');
+        expect(custom.samplers[0].Rate).toBe(1);
+        expect(custom.samplers[0].MaxDimension).toBe(1024);
+
+        const lowerOverride = harness(true, [], undefined, { ScreenCaptureRate: 0.25 }, 2);
+        await lowerOverride.captures.Start('screen');
+        expect(lowerOverride.samplers[0].Rate).toBe(0.25);
+    });
+
+    it('skips unchanged screen frames within keepalive window, re-sends on change or keepalive, and does not dedup camera', async () => {
+        vi.useFakeTimers();
+        try {
+            const skipped: RealtimeCaptureKind[] = [];
+            const accepted: RealtimeCaptureKind[] = [];
+            const { client, samplers, captures } = harness(true, [], undefined, {
+                OnFrameSkipped: (kind) => skipped.push(kind),
+                OnFrameAccepted: (kind) => accepted.push(kind),
+            });
+
+            await captures.Start('screen');
+            samplers[0].Push('screen-A');
+            vi.advanceTimersByTime(3000);
+            samplers[0].Push('screen-A');
+            expect(client.Frames).toEqual(['screen-A']);
+            expect(skipped).toEqual(['screen']);
+            expect(accepted).toEqual(['screen']);
+
+            vi.advanceTimersByTime(3000);
+            samplers[0].Push('screen-B');
+            expect(client.Frames).toEqual(['screen-A', 'screen-B']);
+
+            // Advance past default keepalive window (18s): identical frame is re-sent
+            vi.advanceTimersByTime(DEFAULT_SCREEN_KEEPALIVE_INTERVAL_MS);
+            samplers[0].Push('screen-B');
+            expect(client.Frames).toEqual(['screen-A', 'screen-B', 'screen-B']);
+
+            // Stop resets dedup state so re-sharing sends immediately
+            captures.Stop('screen');
+            await captures.Start('screen');
+            samplers[1].Push('screen-B');
+            expect(client.Frames).toEqual(['screen-A', 'screen-B', 'screen-B', 'screen-B']);
+            captures.Stop('screen');
+
+            // Camera frames are not deduplicated (advance past arbiter spacing interval at 2 fps)
+            await captures.Start('camera');
+            samplers[2].Push('cam-same');
+            vi.advanceTimersByTime(1000);
+            samplers[2].Push('cam-same');
+            expect(client.Frames).toEqual(['screen-A', 'screen-B', 'screen-B', 'screen-B', 'cam-same', 'cam-same']);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('disables screen keepalive when ScreenKeepaliveIntervalMs is 0', async () => {
+        vi.useFakeTimers();
+        try {
+            const { client, samplers, captures } = harness(true, [], undefined, { ScreenKeepaliveIntervalMs: 0 });
+            await captures.Start('screen');
+            samplers[0].Push('idle');
+            vi.advanceTimersByTime(60_000);
+            samplers[0].Push('idle');
+            expect(client.Frames).toEqual(['idle']);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('ForceSendScreenFrame bypasses unchanged-frame dedup and returns false when screen share is off', async () => {
+        vi.useFakeTimers();
+        try {
+            const { client, samplers, captures } = harness();
+            expect(captures.ForceSendScreenFrame()).toBe(false);
+
+            await captures.Start('screen');
+            samplers[0].NextForcedFrame = 'same-frame';
+            samplers[0].Push('same-frame');
+            vi.advanceTimersByTime(1000);
+            samplers[0].Push('same-frame');
+            expect(client.Frames).toEqual(['same-frame']);
+
+            vi.advanceTimersByTime(1000);
+            expect(captures.ForceSendScreenFrame()).toBe(true);
+            expect(client.Frames).toEqual(['same-frame', 'same-frame']);
+
+            captures.Stop('screen');
+            expect(captures.ForceSendScreenFrame()).toBe(false);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('refuses on a model that takes no video, before asking for the camera', async () => {

@@ -563,7 +563,7 @@ graph LR
 | Name | Stored as | What runs | Settings it reads |
 |---|---|---|---|
 | `LLM` (default) | AIPrompt | The **Rubric Evaluator** prompt with a **judge** prompt composed into it ([below](#how-the-llm-evaluator-builds-its-prompt)). `SinglePass` asks once for the whole rubric; `PerCriterion` asks once per leaf | `PromptID` or `PromptName` (the judge), `SystemPromptID`/`Name`, `CriterionPromptID`/`Name`, `ModelID`, `ModelSelection`, `Mode`, `Samples` (at most 9) |
-| `Decision` | AIPrompt | Typed Score questions on a Decision-type model, all leaves in one call (level scales, and numeric scales mapped onto levels). **Default Decision** binds Jev and LLM Decision. Each question is the criterion as **Rubric Criterion** renders it | `PromptID` or `PromptName` (the decision prompt), `CriterionPromptID`/`Name`, `ModelID` |
+| `Decision` | AIPrompt | Typed Score questions on a Decision-type model, all leaves in one call (level scales, and numeric scales mapped onto levels). **Default Decision** binds Gemini Decision 2, Jev and LLM Decision. Each question is the criterion as **Rubric Criterion** renders it | `PromptID` or `PromptName` (the decision prompt), `CriterionPromptID`/`Name`, `ModelID` |
 | `DecisionThenLLM` | AIPrompt | The Decision pass first, then **one** LLM call for just the criteria it could not settle (evidence required, not askable, unanswered, or calibrated confidence under the threshold), merged into one score. Falls back to the LLM evaluator for the whole rubric when the decision fails | `DecisionPromptID`/`Name`, `DecisionModelID`, `DecisionConfidenceThreshold`, plus the LLM settings for the follow-up (`PromptID`/`Name` is the judge, `ModelID` its model) |
 | `Agent` | Agent | The **Rubric Evaluation Agent**, a Loop agent that can read the rubric and the subject | `AgentID` |
 | `Deterministic` | Deterministic | Each criterion's `EvaluatorConfig.Deterministic` rule. No model call | none |
@@ -1186,3 +1186,12 @@ Each agent's link names its own judge prompt, so the eight agents that share *Re
 by what a good result means for each of them: the Database Research Agent's judge checks that figures came from
 queries it ran, the Web Research Agent's that claims trace to pages it cited. The full list is in
 [The shipped judges](#the-shipped-judges).
+
+---
+
+## Related Guides & Package References
+
+- [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) — Evaluating agent outputs with structured rubrics
+- [Integration Testing Quickstart](INTEGRATION_TESTING_QUICKSTART.md) — Running automated evals and integration suites
+- [`packages/Rubrics/Base/README.md`](../packages/Rubrics/Base/README.md) — Core rubric types and evaluation contracts
+- [`packages/Rubrics/Engine/README.md`](../packages/Rubrics/Engine/README.md) — Rubric execution and scoring engine

@@ -354,6 +354,7 @@ function convertComponentRowToDiscovery(
     const selfHeaded = readOptionalBoolean(parsedJson, 'selfHeaded');
 
     return BuildWidgetDiscoveryFromSpec(parsedSpec, {
+        ComponentID: row.ID?.trim() || null,
         Icon: row.Icon?.trim() || undefined,
         SupportedSurfaces: surfaces,
         ...(defaultColSpan !== undefined ? { DefaultColSpan: defaultColSpan } : {}),
@@ -395,6 +396,7 @@ function convertCompiledComponentRow(
     const resolvedSelfHeaded = specSelfHeaded !== undefined ? specSelfHeaded : loadedCompiled?.SelfHeaded;
 
     return {
+        ComponentID: row.ID?.trim() || null,
         WidgetId: driverClass,
         Name: row.Name.trim(),
         Namespace: row.Namespace?.trim() || null,

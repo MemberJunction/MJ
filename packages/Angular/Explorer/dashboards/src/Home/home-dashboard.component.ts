@@ -507,6 +507,8 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   public FilteredWidgetCatalogItems: HomeWidgetCatalogItem[] = [];
   public HomeDataViewItems: PartGalleryBuiltInPartItem[] = [];
   public FilteredHomeDataViewItems: PartGalleryBuiltInPartItem[] = [];
+  /** WidgetIds currently placed on Home's active personal layer (bound to `<mj-widget-namespace-browser>`). */
+  public HomeAddedWidgetIds: string[] = [];
 
   // Core Home unified Part Configuration & Properties/Wires dialog state
   public HomePartDialogMode: DashboardPartDialogMode | null = null;
@@ -2264,6 +2266,16 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     await this.RemoveUserAddedWidget(targetId);
   }
 
+  /** Removes a widget by its `WidgetDiscoveryMetadata` when clicked in `<mj-widget-namespace-browser>`. */
+  public async RemoveWidgetByMetadataFromCatalog(widget: WidgetDiscoveryMetadata): Promise<void> {
+    const match = this.WidgetCatalogItems.find(
+      item => item.Metadata.WidgetId.toLowerCase() === widget.WidgetId.toLowerCase(),
+    );
+    if (match) {
+      await this.RemoveWidgetFromCatalog(match);
+    }
+  }
+
   /** Moves an unlocked Core Home Card Grid placement up or down and persists to `MJ: Dashboard User States`. */
   public MoveCardGridPlacement(placementId: string, direction: 'up' | 'down'): void {
     const activeConfig = this.HomeCardGridValidation?.Valid
@@ -2757,6 +2769,9 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       this.DiscoveredHomeWidgets,
       this.HomeCardGridOverrides,
     );
+    this.HomeAddedWidgetIds = this.WidgetCatalogItems
+      .filter(item => item.IsAdded)
+      .map(item => item.Metadata.WidgetId);
     this.applyHomeGalleryFilters();
   }
 

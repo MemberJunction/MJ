@@ -224,6 +224,7 @@ export class PromptEvalDriver extends BaseTestDriver {
             prompt,
             // #3251: never rely on the provider's CurrentUser here.
             contextUser: context.contextUser,
+            TestRunID: context.testRun?.ID,
             conversationMessages: EncodeHistoryForArm(input.conversationMessages ?? [], config.nativeToolResults === true),
             // The corpus states a starting payload; the loop templates read it as _CURRENT_PAYLOAD.
             templateData: { ...(input.templateData ?? {}), _CURRENT_PAYLOAD: input.payload ?? {} },
@@ -285,6 +286,7 @@ export class PromptEvalDriver extends BaseTestDriver {
             data: input.templateData
         } as ExecuteAgentParams);
 
+        params.TestRunID = context.testRun?.ID;
         params.timeoutMS = this.getEffectiveTimeout(context.test, config);
         if (config.systemPromptOverride) {
             params.systemPromptOverride = config.systemPromptOverride;

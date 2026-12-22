@@ -459,3 +459,14 @@ Target screenshot assets and capture instructions live in [`guides/images/user-v
 ```bash
 node scripts/capture-user-views-screenshots.mjs --url http://localhost:4201 --storage-state /path/to/auth-state.json
 ```
+
+---
+
+## Related Guides & Package References
+
+- [Data Explorer Guide](DATA_EXPLORER_GUIDE.md) — Operational UX and visual tour of Data Explorer
+- [Viewing Components API Guide](VIEWING_COMPONENTS_API_GUIDE.md) — `ViewTypeConfigJson` and `EntityViewerComponent.SelectViewTypeByName`
+- [Navigation and Routing Guide](NAVIGATION_AND_ROUTING_GUIDE.md) — Persisting active view IDs and filters in Explorer URLs
+- [Field-Level Security Guide](FIELD_LEVEL_SECURITY_GUIDE.md) — How column projections and filters respect caller FLS
+- [`packages/Angular/Generic/entity-viewer/README.md`](../packages/Angular/Generic/entity-viewer/README.md) — Generic entity viewer and view-workspace components
+- [`packages/Angular/Explorer/explorer-core/README.md`](../packages/Angular/Explorer/explorer-core/README.md) — Explorer resource wrappers for views

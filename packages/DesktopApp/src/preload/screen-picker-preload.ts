@@ -38,7 +38,7 @@ const CAPTURE_SOURCE_ID_PATTERN = /^(screen|window):/i;
 
 /** Frozen picker API installed on `window.mjScreenPicker`. */
 export interface ScreenPickerPreloadApi {
-    Share(requestId: string, sourceId: string, includeAudio: boolean): Promise<boolean>;
+    Share(requestId: string, sourceId: string, includeAudio: boolean, allowControl?: boolean): Promise<boolean>;
     Cancel(requestId: string): Promise<boolean>;
     OnDisplayPickerRequested(listener: (payload: JsonObject) => void): () => void;
     OnDisplayPickerDismissed(listener: (payload: JsonObject) => void): () => void;
@@ -116,13 +116,14 @@ export function RegisterScreenPickerPreloadBridge(params: {
 
 function createFrozenPickerApi(ipcRenderer: ElectronIpcRendererHost): ScreenPickerPreloadApi {
     const api: ScreenPickerPreloadApi = {
-        Share: async (requestId: string, sourceId: string, includeAudio: boolean) => {
+        Share: async (requestId: string, sourceId: string, includeAudio: boolean, allowControl?: boolean) => {
             const safeRequestId = expectPickerRequestId(requestId);
             const safeSourceId = expectCaptureSourceId(sourceId);
             const result = await invokePicker(ipcRenderer, DESKTOP_IPC_CHANNELS.MediaSelectDisplaySource, {
                 RequestId: safeRequestId,
                 SourceId: safeSourceId,
                 IncludeAudio: includeAudio === true,
+                ...(allowControl === true ? { AllowControl: true } : {}),
             });
             return result === true;
         },

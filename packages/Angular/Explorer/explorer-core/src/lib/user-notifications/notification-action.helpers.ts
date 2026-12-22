@@ -14,6 +14,7 @@ import {
 import { ApplicationManager, NavItem } from '@memberjunction/ng-base-application';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { NavigationService, SharedService } from '@memberjunction/ng-shared';
+import { TourSessionGuideMode, TourSignals } from '@memberjunction/tours-runtime';
 
 /** Configuration for record-type resource navigation. */
 export interface RecordResourceConfig {
@@ -42,6 +43,14 @@ export interface UserRoutineResourceConfig {
   routineId: string;
   runId?: string;
   conversationId?: string;
+}
+
+/** Configuration written by tour notifications ("What's new" / "Start Tour For User") to launch a tour. */
+export interface TourResourceConfig {
+  type: 'tour';
+  tourKey: string;
+  guideMode?: TourSessionGuideMode;
+  startAtStepKey?: string;
 }
 
 /** Result of parsing a notification URL. */
@@ -119,6 +128,68 @@ export function ParseUserRoutineNotificationConfig(
   return config;
 }
 
+/** Parses a guided tour launch notification ResourceConfiguration, or returns null when it is not one. */
+export function ParseTourNotificationConfig(
+  notification: MJUserNotificationEntity
+): TourResourceConfig | null {
+  if (!notification.ResourceConfiguration || notification.ResourceConfiguration.trim().length === 0) {
+    return null;
+  }
+  const config = SafeJSONParse<TourResourceConfig>(notification.ResourceConfiguration);
+  if (!config || config.type?.trim().toLowerCase() !== 'tour' || !config.tourKey) {
+    return null;
+  }
+  return config;
+}
+
+const COMMENT_ANCHOR_PARAM_ALIASES: ReadonlyArray<{ param: string; keys: readonly string[] }> = [
+  { param: 'conversationId', keys: ['conversationId', 'ConversationID'] },
+  { param: 'conversationDetailId', keys: ['conversationDetailId', 'ConversationDetailID'] },
+  { param: 'anchorType', keys: ['anchorType', 'AnchorType'] },
+  { param: 'anchorKey', keys: ['anchorKey', 'AnchorKey'] },
+  { param: 'suggestionId', keys: ['suggestionId', 'SuggestionID'] },
+];
+
+function readFirstNonEmptyString(
+  config: Record<string, unknown> | null | undefined,
+  keys: readonly string[]
+): string {
+  if (!config) {
+    return '';
+  }
+  for (const key of keys) {
+    const raw = config[key];
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (trimmed.length > 0) {
+        return trimmed;
+      }
+    }
+  }
+  return '';
+}
+
+/**
+ * Extracts canonical comment-anchor query parameters (`conversationId`, `conversationDetailId`,
+ * `anchorType`, `anchorKey`, `suggestionId`) from a notification `ResourceConfiguration` or
+ * deep-link config bag, accepting either camelCase or PascalCase backend keys.
+ */
+export function ExtractCommentAnchorQueryParams(
+  config: Record<string, unknown> | null | undefined
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!config) {
+    return result;
+  }
+  for (const entry of COMMENT_ANCHOR_PARAM_ALIASES) {
+    const value = readFirstNonEmptyString(config, entry.keys);
+    if (value) {
+      result[entry.param] = value;
+    }
+  }
+  return result;
+}
+
 /** Parses a notification into its legacy route segments and query string when applicable. */
 export function BuildNotificationUrl(
   notification: MJUserNotificationEntity,
@@ -136,27 +207,45 @@ export function BuildNotificationUrl(
     const routeSegment = rt ? sharedService?.mapResourceTypeNameToRouteSegment(rt.Name) : null;
 
     if (rt && routeSegment && routeSegment.trim().length > 0) {
-      url.push('resource');
-      url.push(routeSegment);
-      url.push(notification.ResourceRecordID.toString());
-      if (notification.ResourceConfiguration && notification.ResourceConfiguration.trim().length > 0) {
-        if (rt.Name.trim().toLowerCase() === 'records') {
-          const config = SafeJSONParse<RecordResourceConfig>(notification.ResourceConfiguration);
-          if (config && config.Entity) {
-            queryString = `Entity=${config.Entity}`;
+      const rtName = rt.Name.trim().toLowerCase();
+      if (rtName === 'records') {
+        const config = SafeJSONParse<RecordResourceConfig & Record<string, unknown>>(
+          notification.ResourceConfiguration || ''
+        );
+        if (config?.Entity) {
+          url.push('resource', routeSegment, notification.ResourceRecordID.toString());
+          const params = new URLSearchParams();
+          params.set('Entity', config.Entity);
+          for (const [key, value] of Object.entries(ExtractCommentAnchorQueryParams(config))) {
+            params.set(key, value);
           }
-        } else {
+          queryString = params.toString();
+        }
+      } else if (rtName === 'artifacts') {
+        url.push('resource', routeSegment, notification.ResourceRecordID.toString());
+        if (notification.ResourceConfiguration && notification.ResourceConfiguration.trim().length > 0) {
+          const config = SafeJSONParse<Record<string, unknown>>(notification.ResourceConfiguration);
+          const params = new URLSearchParams(ExtractCommentAnchorQueryParams(config));
+          queryString = params.toString();
+        }
+      } else {
+        url.push('resource', routeSegment, notification.ResourceRecordID.toString());
+        if (notification.ResourceConfiguration && notification.ResourceConfiguration.trim().length > 0) {
           queryString = notification.ResourceConfiguration;
         }
       }
     }
   } else if (notification.ResourceConfiguration && notification.ResourceConfiguration.trim().length > 0) {
-    const config = SafeJSONParse<ConversationResourceConfig>(notification.ResourceConfiguration);
+    const config = SafeJSONParse<ConversationResourceConfig & Record<string, unknown>>(
+      notification.ResourceConfiguration
+    );
     if (config && config.type?.trim().toLowerCase() === 'conversation') {
       url.push('chat');
       const queryParams: string[] = [];
-      if (config.conversationId) queryParams.push(`conversationId=${config.conversationId}`);
-      if (config.messageId) queryParams.push(`messageId=${config.messageId}`);
+      const conversationId = readFirstNonEmptyString(config, ['conversationId', 'ConversationID']);
+      const messageId = readFirstNonEmptyString(config, ['messageId', 'ConversationDetailID', 'conversationDetailId']);
+      if (conversationId) queryParams.push(`conversationId=${conversationId}`);
+      if (messageId) queryParams.push(`messageId=${messageId}`);
       if (config.artifactId) queryParams.push(`artifactId=${config.artifactId}`);
       if (config.versionNumber) queryParams.push(`versionNumber=${config.versionNumber}`);
       if (config.taskId) queryParams.push(`taskId=${config.taskId}`);
@@ -193,6 +282,9 @@ export function IsNotificationClickable(
       return true;
     }
     if (ParseUserRoutineNotificationConfig(notification)) {
+      return true;
+    }
+    if (ParseTourNotificationConfig(notification)) {
       return true;
     }
   }
@@ -274,6 +366,7 @@ export function NavigateToNotificationTarget(
   if (navigateToConversation(notification, deps)) return true;
   if (navigateToMeetRoom(notification, deps)) return true;
   if (navigateToUserRoutine(notification, deps)) return true;
+  if (navigateToTour(notification)) return true;
   if (navigateToHandoffConsole(notification, deps)) return true;
   if (navigateToMeeting(notification, deps)) return true;
   return navigateToResource(notification, deps);
@@ -431,7 +524,8 @@ function extractPushStatusObject(
 function openEntityRecordByDeepLink(
   entityName: string,
   recordId: string,
-  deps: NotificationNavigationDeps
+  deps: NotificationNavigationDeps,
+  queryParams?: Record<string, string>
 ): boolean {
   const provider = deps.Provider ?? Metadata.Provider;
   const entityInfo = provider?.EntityByName(entityName);
@@ -439,7 +533,11 @@ function openEntityRecordByDeepLink(
     return false;
   }
   const key = CompositeKey.FromURLSegment(entityInfo, recordId);
-  deps.NavigationService.OpenEntityRecord(entityInfo.Name, key);
+  if (queryParams && Object.keys(queryParams).length > 0) {
+    deps.NavigationService.OpenEntityRecord(entityInfo.Name, key, { queryParams });
+  } else {
+    deps.NavigationService.OpenEntityRecord(entityInfo.Name, key);
+  }
   return true;
 }
 
@@ -455,6 +553,7 @@ function openResourceByDeepLink(
     return false;
   }
   const rtName = rt.Name.trim().toLowerCase();
+  const queryParams = ExtractCommentAnchorQueryParams(deepLink.Config);
   if (rtName === 'dashboards') {
     deps.NavigationService.OpenDashboard(deepLink.ResourceRecordId, 'Dashboard');
     return true;
@@ -463,11 +562,19 @@ function openResourceByDeepLink(
     deps.NavigationService.OpenView(deepLink.ResourceRecordId, 'View');
     return true;
   }
+  if (rtName === 'artifacts' || rtName === 'artifact') {
+    if (Object.keys(queryParams).length > 0) {
+      deps.NavigationService.OpenArtifact(deepLink.ResourceRecordId, undefined, { queryParams });
+    } else {
+      deps.NavigationService.OpenArtifact(deepLink.ResourceRecordId);
+    }
+    return true;
+  }
   if (rtName === 'records') {
     const entityName = deepLink.EntityName
       ?? (typeof deepLink.Config?.['Entity'] === 'string' ? deepLink.Config['Entity'] : undefined);
     if (entityName) {
-      return openEntityRecordByDeepLink(entityName, deepLink.ResourceRecordId, deps);
+      return openEntityRecordByDeepLink(entityName, deepLink.ResourceRecordId, deps, queryParams);
     }
   }
   return false;
@@ -680,9 +787,13 @@ async function openResourceRouteSegments(
   }
   const routeSegment = segments[0].toLowerCase();
   const recordId = segments[1];
+  const commentQueryParams = ExtractCommentAnchorQueryParams(readSearchParamsRecord(searchParams));
+  if ((routeSegment === 'record' || routeSegment === 'records') && segments.length === 3) {
+    return openEntityRecordByDeepLink(segments[1], segments[2], deps, commentQueryParams);
+  }
   if (routeSegment === 'record' || routeSegment === 'records') {
     const entityName = searchParams.get('Entity') ?? searchParams.get('entity');
-    return entityName ? openEntityRecordByDeepLink(entityName, recordId, deps) : false;
+    return entityName ? openEntityRecordByDeepLink(entityName, recordId, deps, commentQueryParams) : false;
   }
   if (routeSegment === 'dashboard' || routeSegment === 'dashboards') {
     deps.NavigationService.OpenDashboard(recordId, 'Dashboard');
@@ -697,7 +808,11 @@ async function openResourceRouteSegments(
     return true;
   }
   if ((routeSegment === 'artifact' || routeSegment === 'artifacts') && typeof deps.NavigationService.OpenArtifact === 'function') {
-    deps.NavigationService.OpenArtifact(recordId);
+    if (Object.keys(commentQueryParams).length > 0) {
+      deps.NavigationService.OpenArtifact(recordId, undefined, { queryParams: commentQueryParams });
+    } else {
+      deps.NavigationService.OpenArtifact(recordId);
+    }
     return true;
   }
   return false;
@@ -865,14 +980,35 @@ function navigateToResource(notification: MJUserNotificationEntity, deps: Notifi
 
   switch (rtName) {
     case 'records': {
-      const config = SafeJSONParse<RecordResourceConfig>(notification.ResourceConfiguration || '');
+      const config = SafeJSONParse<RecordResourceConfig & Record<string, unknown>>(
+        notification.ResourceConfiguration || ''
+      );
       if (config?.Entity) {
         const key = new CompositeKey();
         key.SimpleLoadFromURLSegment(recordId);
-        deps.NavigationService.OpenEntityRecord(config.Entity, key);
+        const queryParams = ExtractCommentAnchorQueryParams(config);
+        deps.NavigationService.OpenEntityRecord(
+          config.Entity,
+          key,
+          Object.keys(queryParams).length > 0 ? { queryParams } : undefined
+        );
         return true;
       }
       return false;
+    }
+    case 'artifacts': {
+      const config = SafeJSONParse<Record<string, unknown>>(notification.ResourceConfiguration || '');
+      const queryParams = ExtractCommentAnchorQueryParams(config);
+      deps.NavigationService.OpenArtifact(
+        recordId,
+        undefined,
+        Object.keys(queryParams).length > 0 ? { queryParams } : undefined
+      );
+      return true;
+    }
+    case 'conversations': {
+      const config = SafeJSONParse<Record<string, unknown>>(notification.ResourceConfiguration || '');
+      return openConversationFromConfig(config, recordId, deps);
     }
     case 'user views':
     case 'mj: user views':
@@ -912,20 +1048,43 @@ function navigateToConversation(notification: MJUserNotificationEntity, deps: No
   if (!notification.ResourceConfiguration || notification.ResourceConfiguration.trim().length === 0) {
     return false;
   }
-  const config = SafeJSONParse<ConversationResourceConfig>(notification.ResourceConfiguration);
+  const config = SafeJSONParse<ConversationResourceConfig & Record<string, unknown>>(
+    notification.ResourceConfiguration
+  );
   if (!config || config.type?.trim().toLowerCase() !== 'conversation') {
     return false;
   }
+  return openConversationFromConfig(config, undefined, deps);
+}
+
+function openConversationFromConfig(
+  config: Record<string, unknown> | null | undefined,
+  fallbackConversationId: string | undefined,
+  deps: NotificationNavigationDeps
+): boolean {
   const chatApp = deps.AppManager.GetAppByName('Chat');
   if (!chatApp) {
     return false;
   }
   const navConfig: Record<string, string> = {};
-  if (config.conversationId) navConfig['conversationId'] = config.conversationId;
-  if (config.messageId) navConfig['messageId'] = config.messageId;
-  if (config.artifactId) navConfig['artifactId'] = config.artifactId;
-  if (config.versionNumber) navConfig['versionNumber'] = config.versionNumber;
-  if (config.taskId) navConfig['taskId'] = config.taskId;
+  const conversationId =
+    readFirstNonEmptyString(config, ['conversationId', 'ConversationID']) ||
+    fallbackConversationId?.trim() ||
+    '';
+  const messageId = readFirstNonEmptyString(config, [
+    'messageId',
+    'ConversationDetailID',
+    'conversationDetailId',
+  ]);
+  const artifactId = readFirstNonEmptyString(config, ['artifactId', 'ArtifactID']);
+  const versionNumber = readFirstNonEmptyString(config, ['versionNumber', 'VersionNumber']);
+  const taskId = readFirstNonEmptyString(config, ['taskId', 'TaskID']);
+
+  if (conversationId) navConfig['conversationId'] = conversationId;
+  if (messageId) navConfig['messageId'] = messageId;
+  if (artifactId) navConfig['artifactId'] = artifactId;
+  if (versionNumber) navConfig['versionNumber'] = versionNumber;
+  if (taskId) navConfig['taskId'] = taskId;
 
   deps.NavigationService.OpenNavItemByName('Conversations', navConfig, chatApp.ID, {
     queryParams: { ...navConfig },
@@ -975,4 +1134,18 @@ async function loadRoutineConversationId(
     return null;
   }
   return routine.ConversationID ?? null;
+}
+
+function navigateToTour(notification: MJUserNotificationEntity): boolean {
+  const config = ParseTourNotificationConfig(notification);
+  if (!config) {
+    return false;
+  }
+  TourSignals.Instance.Emit('core.tour.launchRequest', {
+    tourKey: config.tourKey,
+    mode: config.guideMode,
+    startAtStepKey: config.startAtStepKey,
+    launchSource: 'Notification',
+  });
+  return true;
 }

@@ -191,8 +191,7 @@ Related standing check (era alignment, PR #3241): `mj doctor` SHOULD also verify
 
 ---
 
-## References
-
+## Related Guides & Package References
 - `plans/openapp-workspace-spec.html` — the shareable architecture summary this document makes normative.
 - `plans/openapp-workspace-hand-spike-runbook.md` — the proven procedure and results ledger (hand-spike, 2026-07-26).
 - PR #3241 — the LTS process document that references this spec; source of the era platform manifest (`eras.*.platform`).
@@ -201,3 +200,7 @@ Related standing check (era alignment, PR #3241): `mj doctor` SHOULD also verify
 - `packages/ServerBootstrap/src/index.ts` — the host's `dynamicPackages` loader (§6.1).
 - `packages/Config/src/config-loader.ts` — cosmiconfig `searchPlaces` ordering (§6.1).
 - `packages/CodeGenLib/src/Manifest/GenerateClassRegistrationsManifest.ts` — the class-registration manifest generator (§5.3).
+- [Dev Workspace Quickstart](DEV_WORKSPACE_QUICKSTART.md) — Step-by-step developer workflow for `mj dev workspace`
+- [Dynamic Package Loading Guide](DYNAMIC_PACKAGE_LOADING_GUIDE.md) — Runtime loading of dev-linked Open App packages
+- [`packages/OpenApp/README.md`](../packages/OpenApp/README.md) — Open App package conventions and CLI
+- [`packages/ServerBootstrap/README.md`](../packages/ServerBootstrap/README.md) — Server startup registration of dynamic modules

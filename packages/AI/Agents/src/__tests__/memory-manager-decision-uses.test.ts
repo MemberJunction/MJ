@@ -160,6 +160,15 @@ describe('MemoryManagerAgent - dedupe and contradiction decisions', () => {
         expect(agent.Runner.Calls[0].contextUser).toBe(user);
     });
 
+    it('asks dedupe on Default Decision by default, not the calibrated prompt', async () => {
+        agent.Runner = new ScriptedRunner(decisionRun({ duplicate: 0.01 }));
+        agent.Configure('Shadow', { decisionsEnabled: true });
+
+        await agent.DedupeNote('Prefers dark mode', [storedNote('A', '2026-10-01', 5)]);
+
+        expect(agent.Runner.Calls[0].prompt?.Name).toBe('Default Decision');
+    });
+
     it('in Decision, a calibrated confident answer replaces the prompt', async () => {
         ServeDecisionCalibrations(calibrations(MEMORY_NOTE_DEDUPE_CALIBRATION_KEY));
         agent.Runner = new ScriptedRunner(decisionRun({ duplicate: 0.05 }));

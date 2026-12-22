@@ -72,10 +72,11 @@ describe('resolveIntegrationSurface', () => {
         expect(ResolveIntegrationSurface('integrations')).toBe('Connections');
     });
 
-    it('resolves the connector analytics surface by name or by its nav label', () => {
+    it('resolves the connector analytics surface by name or by its aliases', () => {
         expect(ResolveIntegrationSurface('ConnectorAnalytics')).toBe('ConnectorAnalytics');
         expect(ResolveIntegrationSurface('Connector analytics')).toBe('ConnectorAnalytics');
         expect(ResolveIntegrationSurface(' connector ANALYTICS ')).toBe('ConnectorAnalytics');
+        expect(ResolveIntegrationSurface('Connector telemetry')).toBe('ConnectorAnalytics');
     });
 
     it('returns null for unknown or non-string input', () => {
@@ -95,7 +96,8 @@ describe('navLabelForSurface', () => {
         expect(NavLabelForSurface('Connections')).toBe('Integrations');
         expect(NavLabelForSurface('Activity')).toBe('Activity');
         expect(NavLabelForSurface('Schedules')).toBe('Schedules');
-        expect(NavLabelForSurface('ConnectorAnalytics')).toBe('Connector analytics');
+        // ConnectorAnalytics is consolidated into the Activity tab (?view=telemetry).
+        expect(NavLabelForSurface('ConnectorAnalytics')).toBe('Activity');
     });
 });
 

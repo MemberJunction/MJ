@@ -100,6 +100,7 @@ export interface DesktopMediaPermissionsManagerOptions {
     readonly PickerTimeoutMs?: number;
     readonly OnDisplayPickerRequested?: (request: DesktopDisplayPickerRequestPayload) => void;
     readonly OnDisplayPickerDismissed?: (event: DesktopDisplayPickerDismissedPayload) => void;
+    readonly OnDisplaySourceSelected?: (source: RawDesktopCaptureSource) => void;
 }
 
 interface PendingDisplayPickerEntry {
@@ -240,6 +241,7 @@ export class DesktopMediaPermissionsManager {
     private readonly pickerTimeoutMs: number;
     private readonly onDisplayPickerRequested?: (request: DesktopDisplayPickerRequestPayload) => void;
     private readonly onDisplayPickerDismissed?: (event: DesktopDisplayPickerDismissedPayload) => void;
+    private readonly onDisplaySourceSelected?: (source: RawDesktopCaptureSource) => void;
 
     private readonly pendingPickers = new Map<string, PendingDisplayPickerEntry>();
     private installed = false;
@@ -255,6 +257,7 @@ export class DesktopMediaPermissionsManager {
         this.pickerTimeoutMs = options.PickerTimeoutMs ?? DEFAULT_PICKER_REQUEST_TIMEOUT_MS;
         this.onDisplayPickerRequested = options.OnDisplayPickerRequested;
         this.onDisplayPickerDismissed = options.OnDisplayPickerDismissed;
+        this.onDisplaySourceSelected = options.OnDisplaySourceSelected;
     }
 
     /** Returns `true` after {@link InstallSessionHandlers} has wired session handlers. */
@@ -363,6 +366,7 @@ export class DesktopMediaPermissionsManager {
             );
         }
         this.deletePendingPicker(requestId);
+        this.onDisplaySourceSelected?.(rawSource);
         const shouldIncludeAudio = includeAudio && entry.AudioRequested && this.supportsLoopbackAudio();
         entry.Respond({
             Video: rawSource.RawSourceHandle,
