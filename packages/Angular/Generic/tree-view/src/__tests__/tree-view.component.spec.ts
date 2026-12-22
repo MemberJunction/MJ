@@ -71,4 +71,20 @@ describe('TreeViewComponent (L1A standalone)', () => {
     comp.ResetFilter();
     expect(comp.Nodes[1].Visible).toBe(true);
   });
+
+  it('ignores keydown events originating inside .mj-tv-toolbar (F-9)', () => {
+    const fixture = renderComponentFixture(TreeViewComponent, {
+      imports: [TreeViewComponent],
+      inputs: { Nodes: makeNodes(), DefaultExpansion: 'none', ShowExpandCollapseAll: true },
+    });
+    const comp = fixture.componentInstance;
+    const toolBtn = query(fixture, '.mj-tv-toolbar button.mj-tv-tool-btn');
+    expect(toolBtn).not.toBeNull();
+
+    const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    toolBtn!.dispatchEvent(enterEvent);
+
+    expect(enterEvent.defaultPrevented).toBe(false);
+    expect(comp.GetSelectedIDs()).toEqual([]);
+  });
 });

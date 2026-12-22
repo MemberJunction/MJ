@@ -711,14 +711,18 @@ export class ClusterScatterCanvasComponent implements AfterViewInit, OnDestroy {
   @HostListener('keydown', ['$event'])
   public OnKeyDown(event: KeyboardEvent): void {
     if (!this.KeyboardNavigation) return;
-    const target = event.target as HTMLElement | null;
-    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
     this.handleKeyDown(event);
   }
 
   // ---- Private Helpers ----
 
+  private isInteractiveTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof Element)) return false;
+    return target.closest('button, select, a, input, textarea') !== null;
+  }
+
   private handleKeyDown(event: KeyboardEvent): void {
+    if (this.isInteractiveTarget(event.target)) return;
     switch (event.key) {
       case '+':
       case '=':

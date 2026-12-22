@@ -72,4 +72,32 @@ describe('ClusterScatterCanvasComponent (L1A standalone)', () => {
     fixture.detectChanges();
     expect(comp.ShowAccessibleTable).toBe(true);
   });
+
+  it('does not preventDefault on Enter dispatched from the Open Record button after arrow navigation (F-6)', () => {
+    const fixture = renderComponentFixture(ClusterScatterCanvasComponent, {
+      imports: [ClusterScatterCanvasComponent],
+      inputs: { Points: SAMPLE_POINTS, Clusters: SAMPLE_CLUSTERS },
+    });
+    const comp = fixture.componentInstance;
+
+    // Arrow navigate to first point and select it with Enter to open the detail panel
+    comp.OnKeyDown(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+    comp.OnKeyDown(new KeyboardEvent('keydown', { key: 'Enter' }));
+    fixture.detectChanges();
+    expect(comp.ShowDetailPanel).toBe(true);
+    expect(comp.SelectedPoint?.VectorKey).toBe('a');
+
+    // Move focus index to second point so a hijacked Enter would overwrite SelectedPoint
+    comp.OnKeyDown(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+    expect(comp.HighlightedKey).toBe('b');
+
+    const openBtn = query(fixture, 'button.detail-open-btn');
+    expect(openBtn).not.toBeNull();
+
+    const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    openBtn!.dispatchEvent(enterEvent);
+
+    expect(enterEvent.defaultPrevented).toBe(false);
+    expect(comp.SelectedPoint?.VectorKey).toBe('a');
+  });
 });

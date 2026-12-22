@@ -332,8 +332,10 @@ export class TreeViewComponent<TData = Record<string, unknown>> {
   @HostListener('keydown', ['$event'])
   public OnKeyDown(event: KeyboardEvent): void {
     if (!this.EnableKeyboardNavigation) return;
-    const target = event.target as HTMLElement | null;
-    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+    const target = event.target;
+    if (target instanceof Element && target.closest('.mj-tv-toolbar, button, select, a, input, textarea') !== null) {
+      return;
+    }
     const visible = this.getVisibleNodes(this._nodes);
     if (visible.length === 0) return;
 
