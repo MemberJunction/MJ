@@ -1348,6 +1348,9 @@ importers:
       '@memberjunction/credentials':
         specifier: 6.3.0-edge.6
         version: link:../../Credentials/Engine
+      '@memberjunction/document-parsing':
+        specifier: 6.3.0-edge.6
+        version: link:../../DocumentParsing
       '@memberjunction/dynamic-packages':
         specifier: 6.3.0-edge.6
         version: link:../../DynamicPackages
@@ -1360,6 +1363,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.6
         version: link:../../MJGlobal
+      '@memberjunction/network-utils':
+        specifier: 6.3.0-edge.6
+        version: link:../../NetworkUtils
       '@memberjunction/server':
         specifier: 6.3.0-edge.6
         version: link:../../MJServer
@@ -1369,6 +1375,9 @@ importers:
       '@memberjunction/sqlserver-dataprovider':
         specifier: 6.3.0-edge.6
         version: link:../../SQLServerDataProvider
+      '@memberjunction/storage':
+        specifier: 6.3.0-edge.6
+        version: link:../../MJStorage
       '@memberjunction/templates':
         specifier: 6.3.0-edge.6
         version: link:../../Templates/engine
