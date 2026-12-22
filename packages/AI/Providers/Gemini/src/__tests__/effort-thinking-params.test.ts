@@ -21,6 +21,18 @@ class RecordingGeminiLLM extends GeminiLLM {
     protected override async createClient(): Promise<GoogleGenAI> {
         return new GoogleGenAI({ apiKey: this.apiKey, httpOptions: { baseUrl: this.baseUrl } });
     }
+
+    /**
+     * Calls `createStreamingRequest` directly so tool-bearing streaming requests are not
+     * short-circuited to `nonStreamingChatCompletion` by `BaseLLM.ChatCompletion`.
+     */
+    public async RunCreateStreamingRequest(params: ChatParams): Promise<void> {
+        const stream = (await this.createStreamingRequest(params)) as AsyncIterable<unknown>;
+        const iterator = stream[Symbol.asyncIterator]();
+        while (!(await iterator.next()).done) {
+            // Drain the SSE response so the wire request completes cleanly before assertions run.
+        }
+    }
 }
 
 interface RecordedWireRequest {
@@ -95,19 +107,37 @@ async function sendChat(overrides: Partial<ChatParams> & Pick<ChatParams, 'model
     });
 }
 
+async function sendStreamingRequestDirect(overrides: Partial<ChatParams> & Pick<ChatParams, 'model'>): Promise<void> {
+    return new RecordingGeminiLLM(baseUrl).RunCreateStreamingRequest({
+        messages: [{ role: 'user', content: 'What is the weather in NYC?' }],
+        streaming: true,
+        ...overrides,
+    });
+}
+
 describe('GeminiLLM #5530 — effort, thinkingConfig, and tool params on the wire', () => {
     it.each([false, true])('sends tools, toolConfig, and thinkingConfig on the per-request wire body (streaming: %s)', async (streaming) => {
-        const result = await sendChat({
-            model: 'gemini-3.8-flash',
-            effortLevel: '90',
-            tools: [WEATHER_TOOL],
-            toolChoice: 'required',
-            streaming,
-        });
+        if (streaming) {
+            await sendStreamingRequestDirect({
+                model: 'gemini-3.8-flash',
+                effortLevel: '90',
+                tools: [WEATHER_TOOL],
+                toolChoice: 'required',
+            });
+        } else {
+            const result = await sendChat({
+                model: 'gemini-3.8-flash',
+                effortLevel: '90',
+                tools: [WEATHER_TOOL],
+                toolChoice: 'required',
+                streaming: false,
+            });
+            expect(result.success).toBe(true);
+        }
 
-        expect(result.success).toBe(true);
         expect(recordedRequests).toHaveLength(1);
         const body = recordedRequests[0].Body;
+        expect(recordedRequests[0].Path).toContain(streaming ? ':streamGenerateContent' : ':generateContent');
         expect(body.generationConfig?.thinkingConfig).toEqual({ thinkingLevel: 'HIGH', includeThoughts: true });
         expect(body.tools).toEqual([{
             functionDeclarations: [{
@@ -120,17 +150,16 @@ describe('GeminiLLM #5530 — effort, thinkingConfig, and tool params on the wir
     });
 
     it('sends named toolChoice and thinkingBudget while omitting JSON responseMimeType when streaming Gemini 2.5', async () => {
-        const result = await sendChat({
+        await sendStreamingRequestDirect({
             model: 'gemini-2.5-flash',
             effortLevel: '50',
             responseFormat: 'JSON',
             tools: [WEATHER_TOOL],
             toolChoice: { name: 'get_weather' },
-            streaming: true,
         });
 
-        expect(result.success).toBe(true);
         expect(recordedRequests).toHaveLength(1);
+        expect(recordedRequests[0].Path).toContain(':streamGenerateContent');
         const body = recordedRequests[0].Body;
         expect(body.generationConfig?.thinkingConfig).toEqual({ thinkingBudget: 8192, includeThoughts: true });
         expect(body.generationConfig?.responseMimeType).toBeUndefined();
