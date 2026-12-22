@@ -15,7 +15,7 @@ import {
     AnchoredConversationPostRunViewHook,
     AnchoredConversationPreRunViewHook
 } from '../custom/AnchoredConversationReadSecurityHook';
-import { BuildConversationReadScope, BuildReadablePredicate, ConversationScanLimits } from '../custom/AnchoredConversationReadScope';
+import { BuildCheckedPredicate, BuildConversationReadScope, BuildReadablePredicate, ConversationScanLimits } from '../custom/AnchoredConversationReadScope';
 
 /** Runs `body` with lower scan limits, so a small table reaches them; restores the limits after. */
 async function withLimits(limits: Partial<typeof ConversationScanLimits>, body: () => Promise<void>): Promise<void> {
@@ -837,6 +837,10 @@ describe('Conversation read hooks — past the scan and inline limits', () => {
                 await withLimits(limits, async () => {
                     const fixture = pastCapFixture(60);
                     installStore(fixture.Store);
+                    const logged: string[] = [];
+                    for (const method of ['log', 'warn', 'error'] as const) {
+                        vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void logged.push(args.map(String).join(' ')));
+                    }
                     for (const [entityName, readable] of [
                         ['MJ: Conversations', fixture.ReadableConversations],
                         ['MJ: Conversation Details', fixture.ReadableDetails]
@@ -848,6 +852,7 @@ describe('Conversation read hooks — past the scan and inline limits', () => {
                         // More than the caller's own chat: readable threads are on the pages.
                         expect(walk.Count).toBeGreaterThan(entityName === 'MJ: Conversations' ? 1 : 2);
                     }
+                    expect(logged.some((line) => line.includes('leaves readable rows out'))).toBe(true);
                 });
             });
         }
@@ -882,6 +887,51 @@ describe('Conversation read hooks — past the scan and inline limits', () => {
             const lookups = store.Queries.filter((q) => q.EntityName === 'MJ: Conversations' && Array.isArray(q.Fields) && q.Fields.includes('AnchorMetadata'));
             expect(lookups).toHaveLength(1);
         });
+    });
+
+    it('keeps the scan SQL the same size however many conversations are shared with the caller', async () => {
+        const metadata = { EntityByName: () => undefined } as unknown as IMetadataProvider;
+        const scopeWith = (shares: number) =>
+            BuildConversationReadScope(metadata, 'details', {
+                OwnerUserID: U1,
+                SharedConversationIds: Array.from({ length: shares }, (_v, i) => uuid('5', i)),
+                SharedFolderIds: [SHARED_FOLDER],
+                ReadableEntityIds: [EMPLOYEES_ID],
+                UnreadableEntityIds: []
+            });
+        expect(BuildCheckedPredicate(metadata, scopeWith(2000))).toBe(BuildCheckedPredicate(metadata, scopeWith(0)));
+
+        // Through the hooks: the scan pages carry no shared IDs.
+        const fixture = walkFixture(5);
+        for (let i = 0; i < 300; i++) {
+            fixture.Store.SharedWithCaller!.add(uuid('5', i));
+        }
+        installStore(fixture.Store);
+        await runThroughHooks(fixture.Store, { EntityName: 'MJ: Conversation Details', ResultType: 'count_only' }, CALLER);
+        const scan = fixture.Store.Queries.filter((q) => q.OrderBy === 'ID ASC' && q.SkipTotalRowCount);
+        expect(scan.length).toBeGreaterThan(0);
+        for (const query of scan) {
+            expect(String(query.ExtraFilter)).not.toContain(uuid('5', 0));
+        }
+    });
+
+    it('counts a shared conversation in a readable folder once, on its page and in its total', async () => {
+        const fixture = walkFixture(5);
+        // Shared with the caller and also inheriting a Public folder: both direct and checked.
+        const both = uuid('D', 7);
+        fixture.Store.SharedWithCaller!.add(both);
+        const details = addConversation(fixture.Store, { ...conversation(both, U2, null), ProjectID: PUBLIC_FOLDER, AdditionalData: INHERIT }, 2);
+        fixture.ReadableConversations.add(both);
+        details.forEach((id) => fixture.ReadableDetails.add(id));
+        installStore(fixture.Store);
+        for (const [entityName, readable] of [
+            ['MJ: Conversations', fixture.ReadableConversations],
+            ['MJ: Conversation Details', fixture.ReadableDetails]
+        ] as const) {
+            const walk = await walkPages(fixture.Store, entityName, 'ID DESC', CALLER, undefined, 7);
+            expect(walk.Count).toBe(readable.size);
+            expect(walk.Seen.sort()).toEqual([...readable].sort());
+        }
     });
 
     it('never names the unreadable set of an incomplete scan', () => {

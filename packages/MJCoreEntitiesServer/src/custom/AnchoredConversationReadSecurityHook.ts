@@ -3,6 +3,7 @@ import {
     GetDataHooks,
     IMetadataProvider,
     LogError,
+    LogWarning,
     Metadata,
     PostRunViewHook,
     PreRunViewHook,
@@ -39,6 +40,7 @@ import {
     MarkInternalAnchoredQuery,
     PickCallerScope,
     ScanCheckedConversations,
+    ScanLimitReached,
     SetAnchoredScopeState,
     type AnchoredScopeKind,
     type AnchoredScopeState,
@@ -281,6 +283,10 @@ async function countedRunScope(
     try {
         const check = readableConversationCheck(provider, contextUser);
         const scan = await ScanCheckedConversations(provider, contextUser, PickCallerScope(params), scope, check);
+        const limit = ScanLimitReached(scan);
+        if (limit) {
+            LogWarning(`AnchoredConversationPreRunViewHook: a ${scope.Kind} count for user ${contextUser.ID} leaves readable rows out: ${limit}`);
+        }
         return { predicate: BuildReadablePredicate(provider, scope, scan), state: { Mode: 'exact' } };
     } catch (error) {
         LogError(`AnchoredConversationPreRunViewHook could not scan checked conversations: ${describeError(error)}`);

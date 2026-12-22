@@ -254,14 +254,14 @@ describe('AnchoredConversationSecurity', () => {
             const entity = makeEntityInfo({ id: 'entity-emp' });
             Object.defineProperty(entity.PrimaryKeys[0], 'IsUniqueIdentifier', { value: true });
             const provider = { ProviderType: 'Database', Entities: [entity] } as unknown as IMetadataProvider;
-            const recordId = (i: number) => `${String(i).padStart(8, '0')}-0000-4000-8000-00000000000A`;
-            // Even-numbered records are readable; the read returns their keys in lower case.
+            const recordId = (i: number) => `${String(i).padStart(8, '0')}-0000-4000-8000-00000000000a`;
+            // Even-numbered records are readable; the read returns their keys in upper case, as SQL Server does.
             const runViewSpy = vi.fn().mockImplementation(async (params: { ExtraFilter: string }) => ({
                 Success: true,
                 Results: [...params.ExtraFilter.matchAll(/'([0-9A-F-]{36})'/gi)]
                     .map((m) => m[1])
                     .filter((id) => Number(id.slice(0, 8)) % 2 === 0)
-                    .map((id) => ({ ID: id.toLowerCase() }))
+                    .map((id) => ({ ID: id.toUpperCase() }))
             }));
             vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runViewSpy } as unknown as RunView);
             const conversations = Array.from({ length: 150 }, (_v, i) => ({
@@ -279,6 +279,61 @@ describe('AnchoredConversationSecurity', () => {
 
             expect(visible.map((c) => c.ID)).toEqual(Array.from({ length: 75 }, (_v, i) => `conv-${i * 2}`));
             expect(runViewSpy).toHaveBeenCalledTimes(2); // 100 records, then 50; none one by one
+        });
+
+        it('checks the records of a UUID-keyed entity one by one when its bulk read fails', async () => {
+            const entity = makeEntityInfo({ id: 'entity-emp' });
+            Object.defineProperty(entity.PrimaryKeys[0], 'IsUniqueIdentifier', { value: true });
+            const provider = { ProviderType: 'Database', Entities: [entity] } as unknown as IMetadataProvider;
+            const readable = '00000001-0000-4000-8000-00000000000a';
+            const hidden = '00000002-0000-4000-8000-00000000000a';
+            const runViewSpy = vi.fn().mockImplementation(async (params: { ExtraFilter: string }) =>
+                params.ExtraFilter.includes(' OR ')
+                    ? { Success: false, ErrorMessage: 'boom', Results: [] }
+                    : { Success: true, Results: params.ExtraFilter.includes(readable) ? [{ ID: readable }] : [] }
+            );
+            vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runViewSpy } as unknown as RunView);
+            vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            const conversations = [readable, hidden].map((rec) => ({
+                ID: `conv-${rec}`,
+                LinkedEntityID: 'entity-emp',
+                LinkedRecordID: rec,
+                AnchorType: 'Record',
+                AnchorKey: null,
+                AnchorMetadata: null,
+                AnchorMetadataObject: null
+            })) as unknown as MJConversationEntity[];
+
+            const visible = await FilterAnchoredConversationsForUser(provider, allowedUser, conversations);
+
+            expect(visible.map((c) => c.ID)).toEqual([`conv-${readable}`]);
+            expect(runViewSpy).toHaveBeenCalledTimes(3);
+        });
+
+        it('reads no records in bulk for an entity the user may not read, and shows none of its threads', async () => {
+            const entity = makeEntityInfo({ id: 'entity-emp', canRead: false });
+            Object.defineProperty(entity.PrimaryKeys[0], 'IsUniqueIdentifier', { value: true });
+            const provider = { ProviderType: 'Database', Entities: [entity] } as unknown as IMetadataProvider;
+            // A read that would return every record it is asked for.
+            const runViewSpy = vi.fn().mockImplementation(async (params: { ExtraFilter: string }) => ({
+                Success: true,
+                Results: [...params.ExtraFilter.matchAll(/'([0-9a-f-]{36})'/gi)].map((m) => ({ ID: m[1] }))
+            }));
+            vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runViewSpy } as unknown as RunView);
+            const conversations = Array.from({ length: 3 }, (_v, i) => ({
+                ID: `conv-${i}`,
+                LinkedEntityID: 'entity-emp',
+                LinkedRecordID: `0000000${i}-0000-4000-8000-00000000000a`,
+                AnchorType: 'Record',
+                AnchorKey: null,
+                AnchorMetadata: null,
+                AnchorMetadataObject: null
+            })) as unknown as MJConversationEntity[];
+
+            const visible = await FilterAnchoredConversationsForUser(provider, allowedUser, conversations);
+
+            expect(visible).toEqual([]);
+            expect(runViewSpy).not.toHaveBeenCalled();
         });
 
         it('checks records one by one when a bulk read fails', async () => {

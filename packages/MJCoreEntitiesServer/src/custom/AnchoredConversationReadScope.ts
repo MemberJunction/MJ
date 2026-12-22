@@ -39,7 +39,10 @@ export const ConversationScanLimits = {
 /** UUID literals per SQL `IN (...)` list. */
 const UUID_IN_CHUNK_SIZE = 200;
 
-/** Two disjoint predicates over `MJ: Conversations` columns; see the module comment. */
+/**
+ * Two predicates over `MJ: Conversations` columns; see the module comment. They are only ever used
+ * ORed together, or the checked one alone for the scan, so a conversation may match both.
+ */
 export interface ConversationReadScope {
     /** The entity the predicates are written for. */
     readonly Kind: AnchoredScopeKind;
@@ -256,8 +259,10 @@ export function BuildConversationReadScope(provider: IMetadataProvider, kind: An
     const sharedIn = inlineIdList(c('ID'), inputs.SharedConversationIds);
     const user = userLiteral(inputs.OwnerUserID);
     const ownOrShared = sharedIn ? `(${c('UserID')} = ${user} OR ${sharedIn})` : `${c('UserID')} = ${user}`;
-    // NULL-safe complement of ownOrShared.
-    const notOwnOrShared = `(${c('UserID')} IS NULL OR ${c('UserID')} <> ${user})${sharedIn ? ` AND NOT ${sharedIn}` : ''}`;
+    // NULL-safe "not the caller's own". Shared conversations are not left out here: the checked part
+    // is always ORed with the direct one, so a shared conversation in a folder may sit in both, and
+    // the scan's SQL stays the same size however many conversations are shared with the caller.
+    const notOwn = `(${c('UserID')} IS NULL OR ${c('UserID')} <> ${user})`;
     // When the shares do not fit inline, every other unanchored conversation goes to the check.
     const unshared = inputs.SharedConversationIds.length > ConversationScanLimits.MaxInlineIds
         ? ''
@@ -265,7 +270,7 @@ export function BuildConversationReadScope(provider: IMetadataProvider, kind: An
     return {
         Kind: kind,
         DirectSQL: `(${c('AnchorType')} IS NULL AND ${ownOrShared})`,
-        CheckedSQL: `(${anchored} OR (${c('AnchorType')} IS NULL AND ${notOwnOrShared}${unshared}))`
+        CheckedSQL: `(${anchored} OR (${c('AnchorType')} IS NULL AND ${notOwn}${unshared}))`
     };
 }
 
@@ -311,6 +316,22 @@ export function BuildReadablePredicate(provider: IMetadataProvider, scope: Conve
         return scopeToKind(provider, scope, scope.DirectSQL);
     }
     return scopeToKind(provider, scope, `${scope.DirectSQL} OR (${scope.CheckedSQL} AND ${readableIn})`);
+}
+
+/**
+ * Why a run scoped from `scan` leaves readable rows out, or null when it does not: the scan
+ * stopped at its page cap, or more readable checked conversations were found than are named.
+ */
+export function ScanLimitReached(scan: CheckedConversationScan): string | null {
+    const { PageSize, MaxPages, MaxInlineIds } = ConversationScanLimits;
+    if (!scan.Complete) {
+        return `the scan stopped after ${PageSize * MaxPages} checked rows`;
+    }
+    const namesUnreadable = scan.Unreadable.length < scan.Readable.length && scan.Unreadable.length <= MaxInlineIds;
+    if (!namesUnreadable && scan.Readable.length > MaxInlineIds) {
+        return `${scan.Readable.length} readable checked conversations were found and ${MaxInlineIds} are named`;
+    }
+    return null;
 }
 
 /** The conversation each scanned row belongs to: itself, or a detail's conversation. */
