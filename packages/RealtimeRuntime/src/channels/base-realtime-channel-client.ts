@@ -1114,6 +1114,19 @@ export abstract class BaseRealtimeChannelClient<TSurface extends object = object
     this.channelPerception?.ResetBaseline();
   }
 
+  /**
+   * Cancels any pending debounced perception note and advances the diff baseline to current state.
+   * Use when an agent-invoked verb already returns the fresh state inside its tool response so no
+   * redundant `SendContextNote` collides with or interrupts the model's spoken continuation.
+   */
+  protected SyncPerceptionBaseline(): void {
+    if (!this.channelPerception) {
+      return;
+    }
+    this.channelPerception.CancelPending();
+    this.channelPerception.SetBaseline(this.getStateChecked());
+  }
+
   /** The perception coalescer, created on first use. */
   private ensurePerception(): ChannelPerceptionCoalescer {
     if (!this.channelPerception) {

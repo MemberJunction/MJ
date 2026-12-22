@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { MJGlobal } from '@memberjunction/global';
 import { BaseRealtimeChannelClient, type RealtimeChannelContext } from '@memberjunction/realtime-runtime';
 import {
@@ -222,6 +222,7 @@ describe('TourChannel (headless Guided Tour realtime channel)', () => {
     expect(okChoice.Result).toMatchObject({
       selectedChoiceKey: 'explore-dashboards',
       visibleAnchors: [{ AnchorKey: 'core.shell.app-switcher', Strategy: 'Registered', AccessibleName: 'Application switcher' }],
+      __mj_scheduling: 'WHEN_IDLE',
     });
 
     const missingChoice = await channel.ApplyVerb('selectChoice', {}, 'agent');
@@ -237,6 +238,7 @@ describe('TourChannel (headless Guided Tour realtime channel)', () => {
     expect(advanced.Result).toMatchObject({
       advanced: true,
       visibleAnchors: [{ AnchorKey: 'core.shell.app-switcher', Strategy: 'Registered', AccessibleName: 'Application switcher' }],
+      __mj_scheduling: 'WHEN_IDLE',
     });
 
     const wentBack = await channel.ApplyVerb('goBack', {}, 'agent');
@@ -244,6 +246,7 @@ describe('TourChannel (headless Guided Tour realtime channel)', () => {
     expect(wentBack.Result).toMatchObject({
       movedBack: true,
       visibleAnchors: [{ AnchorKey: 'core.shell.app-switcher', Strategy: 'Registered', AccessibleName: 'Application switcher' }],
+      __mj_scheduling: 'WHEN_IDLE',
     });
 
     const needsConfirm = await channel.ApplyVerb('demonstrateStep', {}, 'agent');
@@ -427,7 +430,7 @@ describe('TourChannel (headless Guided Tour realtime channel)', () => {
       ],
     });
     expect(spoken).toHaveLength(1);
-    expect(spoken[0]).toContain('ChoiceKey: track-ai');
+    expect(spoken[0]).toContain('choiceKey: "track-ai"');
 
     // goToStep must emit step_entered only once and attribute author: 'agent'
     emitted.length = 0;
@@ -609,5 +612,69 @@ describe('TourChannel (headless Guided Tour realtime channel)', () => {
     expect(channel.ValidateState()).toEqual([]);
 
     channel.Dispose();
+  });
+
+  it('syncs perception baseline without firing a colliding SendContextNote on agent advanceStep', async () => {
+    vi.useFakeTimers();
+    try {
+      RegisterTourRealtimeBridge(null);
+      const notes: string[] = [];
+      const spoken: string[] = [];
+      let listenersForSync: Array<(evt: TourChannelBridgeEvent) => void> = [];
+      let currentStep: TourChannelActiveStepState = {
+        TourKey: 'core.welcome',
+        TourName: 'Welcome',
+        StepKey: 'app-switcher',
+        StepTitle: 'Switch Apps',
+        StepIndex: 1,
+        StepCount: 3,
+        Mode: 'Guide',
+        DirectorType: 'Voice',
+      };
+
+      RegisterTourRealtimeBridge({
+        GetActiveStep: () => currentStep,
+        GetVisibleAnchors: () => [],
+        Highlight: async () => ({ Success: true }),
+        GoToStep: async () => ({ Success: true }),
+        PrepareStep: async () => ({ Success: true }),
+        AdvanceStep: async () => {
+          currentStep = { ...currentStep, StepKey: 'omnibar', StepTitle: 'Omnibar', StepIndex: 2 };
+          listenersForSync.forEach((l) =>
+            l({ Kind: 'step_entered', TourKey: 'core.welcome', StepKey: 'omnibar', StepTitle: 'Omnibar' }),
+          );
+          return { Success: true };
+        },
+        SubscribeEvents: (listener) => {
+          listenersForSync.push(listener);
+          return () => {
+            listenersForSync = listenersForSync.filter((l) => l !== listener);
+          };
+        },
+      });
+
+      const channel = new TourChannel();
+      channel.Initialize({
+        ...createChannelContext(spoken),
+        SendContextNote: (text) => notes.push(text),
+      });
+      channel.OnControlChannelLive();
+      notes.length = 0;
+
+      // Agent advanceStep returns activeStep + WHEN_IDLE directly and suppresses redundant immediate/debounced notes
+      const res = await channel.ApplyVerb('advanceStep', {}, 'agent');
+      expect(res.Success).toBe(true);
+      expect(res.Result).toMatchObject({
+        advanced: true,
+        activeStep: { StepKey: 'omnibar' },
+        __mj_scheduling: 'WHEN_IDLE',
+      });
+      vi.advanceTimersByTime(2000);
+      expect(notes).toEqual([]);
+
+      channel.Dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

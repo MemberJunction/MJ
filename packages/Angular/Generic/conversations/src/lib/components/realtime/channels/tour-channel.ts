@@ -162,13 +162,15 @@ const TOUR_CHANNEL_DESCRIPTOR: RealtimeChannelDescriptor = {
   Instructions:
     'Headless Guided Tour voice-guide channel for Sage. While `activeStep` is non-null, follow the authored Guided ' +
     'Tour using these `Tour` channel verbs rather than opening ScreenShare or improvising an unscripted walkthrough. ' +
-    'When `step_entered` fires, speak naturally in 1–2 conversational sentences using `VoiceScript`, `GuideNotes`, or ' +
-    '`StepBody` rather than reading text verbatim, then pause for user questions or action. Only cite anchors ' +
-    'currently present in `visibleAnchors`. Use `highlight` to point at a visible anchor with a short caption, ' +
-    '`prepareStep` to reveal or navigate to the step target, `selectChoice` using an exact `ChoiceKey` from ' +
-    '`activeStep.Choices` when the user picks a branch by voice, `advanceStep` or `goBack` (when `activeStep.CanGoBack` ' +
-    'is true) for pacing, `goToStep` using an exact `StepKey` from `activeStep.OutgoingSteps` or previously completed ' +
-    'steps, and `demonstrateStep` when the user asks to be shown.',
+    'When the user asks to advance, go back, or pick a choice, call the matching `Tour` verb immediately without ' +
+    'speaking a filler transition sentence first, then speak 1–2 natural conversational sentences about the returned ' +
+    '`activeStep` using `VoiceScript`, `GuideNotes`, or `StepBody` rather than reading text verbatim, and pause for ' +
+    'user questions or action. Only cite anchors currently present in `visibleAnchors`. Use `highlight` (param ' +
+    '`anchorKey`) to point at a visible anchor with a short caption, `prepareStep` to reveal or navigate to the step ' +
+    'target, `selectChoice` (param `choiceKey`, using the exact value from `activeStep.Choices[].ChoiceKey`) when the ' +
+    'user picks a branch by voice, `advanceStep` or `goBack` (when `activeStep.CanGoBack` is true) for pacing, ' +
+    '`goToStep` (param `stepKey`, using an exact value from `activeStep.OutgoingSteps[].StepKey` or completed steps), ' +
+    'and `demonstrateStep` when the user asks to be shown.',
   Nouns: [
     {
       Name: 'activeStep',
@@ -436,7 +438,7 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
       if (bridge) {
         const res = await bridge.Highlight(anchorKey, caption, durationMs);
         return res.Success
-          ? { Success: true, Result: { highlighted: true, anchorKey } }
+          ? { Success: true, Result: { highlighted: true, anchorKey, __mj_scheduling: 'WHEN_IDLE' } }
           : { Success: false, ErrorCode: 'anchor_not_visible', Error: res.ErrorMessage ?? 'Anchor is not visible.' };
       }
       return this.forwardToClientTool('TourHighlight', { AnchorKey: anchorKey, Caption: caption, DurationMs: durationMs });
@@ -457,12 +459,13 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
                 this.EmitChannelEvent('step_entered', { stepKey }, changeId);
               }
             }
-            this.FlushPerception();
+            this.SyncPerceptionBaseline();
             const nextStep = bridge.GetActiveStep();
             return {
               movedToStepKey: stepKey,
               ...(nextStep ? { activeStep: toActiveStepJson(nextStep) } : {}),
               visibleAnchors: bridge.GetVisibleAnchors().map(toVisibleAnchorJson),
+              __mj_scheduling: 'WHEN_IDLE',
             };
           },
           'invalid_step_transition',
@@ -477,7 +480,7 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
       if (bridge) {
         const res = await bridge.PrepareStep(consentGranted);
         return res.Success
-          ? { Success: true, Result: { prepared: true } }
+          ? { Success: true, Result: { prepared: true, __mj_scheduling: 'WHEN_IDLE' } }
           : { Success: false, ErrorCode: 'prepare_failed', Error: res.ErrorMessage ?? 'Could not prepare step.' };
       }
       return this.forwardToClientTool('TourPrepareStep', { ConsentGranted: consentGranted });
@@ -495,12 +498,13 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
             if (!this.agentNavObservedBridgeEvent) {
               this.RecordChange({ Author: 'agent' });
             }
-            this.FlushPerception();
+            this.SyncPerceptionBaseline();
             const nextStep = bridge.GetActiveStep();
             return {
               selectedChoiceKey: choiceKey,
               ...(nextStep ? { activeStep: toActiveStepJson(nextStep) } : {}),
               visibleAnchors: bridge.GetVisibleAnchors().map(toVisibleAnchorJson),
+              __mj_scheduling: 'WHEN_IDLE',
             };
           },
           'select_choice_failed',
@@ -518,12 +522,13 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
             if (!this.agentNavObservedBridgeEvent) {
               this.RecordChange({ Author: 'agent' });
             }
-            this.FlushPerception();
+            this.SyncPerceptionBaseline();
             const nextStep = bridge.GetActiveStep();
             return {
               advanced: true,
               ...(nextStep ? { activeStep: toActiveStepJson(nextStep) } : {}),
               visibleAnchors: bridge.GetVisibleAnchors().map(toVisibleAnchorJson),
+              __mj_scheduling: 'WHEN_IDLE',
             };
           },
           'advance_failed',
@@ -541,12 +546,13 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
             if (!this.agentNavObservedBridgeEvent) {
               this.RecordChange({ Author: 'agent' });
             }
-            this.FlushPerception();
+            this.SyncPerceptionBaseline();
             const nextStep = bridge.GetActiveStep();
             return {
               movedBack: true,
               ...(nextStep ? { activeStep: toActiveStepJson(nextStep) } : {}),
               visibleAnchors: bridge.GetVisibleAnchors().map(toVisibleAnchorJson),
+              __mj_scheduling: 'WHEN_IDLE',
             };
           },
           'go_back_failed',
@@ -562,12 +568,16 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
         const res = await bridge.DemonstrateStep(false);
         if (res.Success) {
           this.RecordChange({ Author: 'agent' });
+          this.SyncPerceptionBaseline();
+          const nextStep = bridge.GetActiveStep();
           return {
             Success: true,
             Result: {
               demonstrated: true,
+              ...(nextStep ? { activeStep: toActiveStepJson(nextStep) } : {}),
               ...(res.RequiresConfirmation !== undefined ? { requiresConfirmation: res.RequiresConfirmation } : {}),
               ...(res.ConfirmationPrompt !== undefined ? { confirmationPrompt: res.ConfirmationPrompt } : {}),
+              __mj_scheduling: 'WHEN_IDLE',
             },
           };
         }
@@ -848,8 +858,8 @@ function formatChoiceHint(choices: TourChannelChoiceOption[] | undefined): strin
   if (!choices || choices.length === 0) {
     return '';
   }
-  const labels = choices.map((c) => `"${c.Label}" (ChoiceKey: ${c.ChoiceKey})`).join(', ');
-  return `Present these authored options briefly and call selectChoice with the matching ChoiceKey when the user chooses: ${labels}.`;
+  const labels = choices.map((c) => `"${c.Label}" (choiceKey: "${c.ChoiceKey}")`).join(', ');
+  return `Present these authored options briefly and call selectChoice with the matching lowercase choiceKey parameter when the user chooses: ${labels}.`;
 }
 
 function toActiveStepJson(step: TourChannelActiveStepState): JSONObject {
