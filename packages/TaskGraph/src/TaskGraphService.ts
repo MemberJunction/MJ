@@ -41,13 +41,13 @@ import {
     MJAIAgentRequestEntity,
     type MJActionEntity,
 } from '@memberjunction/core-entities';
+import { RankGraphNodes } from '@memberjunction/graph';
 import {
     BuildEnqueueCorrelationKey,
     ResolveHumanReviewAuthority,
     FormatValidationErrors,
     NormalizeDependency,
     ParseTaskSecurityEnvelope,
-    RankGraphNodes,
     SerializeTaskSecurityEnvelope,
     SanitizeInvocationEnvelope,
     TASK_GRAPH_RUNTIME_SECURITY_OPERATION,

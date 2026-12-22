@@ -131,6 +131,30 @@
           "packages/AI/Agents/src/artifact-tools/DataSnapshotToolLibrary.ts": 1008
         }
       }
+    },
+    "tour-anchors": {
+      "Severity": "error",
+      "Roots": [
+        "metadata",
+        "packages"
+      ],
+      "Options": {
+        "allowedPrefixes": [
+          "core.",
+          "admin.",
+          "builder.",
+          "ai.",
+          "kh.",
+          "testing.",
+          "ps.",
+          "video.",
+          "lists.",
+          "actions.",
+          "workflows.",
+          "scheduling.",
+          "comm."
+        ]
+      }
     }
   }
 }
