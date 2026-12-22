@@ -161,7 +161,14 @@ export abstract class RealtimeCaptureChannel extends BaseRealtimeChannelClient<R
       OwningPackage: '@memberjunction/ng-conversations',
       Instructions: text.Instructions,
       Nouns: this.nouns(text),
-      Verbs: [],
+      Verbs: [
+        {
+          Name: 'stop',
+          Description: 'Stop sharing when the user asks or the task is complete.',
+          ParametersSchema: { type: 'object', properties: {}, additionalProperties: false },
+          InvokableBy: 'both',
+        },
+      ],
       Inputs: {
         type: 'object',
         properties: { reason: { type: 'string', maxLength: 200, description: text.ReasonHint } },
@@ -202,6 +209,15 @@ export abstract class RealtimeCaptureChannel extends BaseRealtimeChannelClient<R
     const reason = typeof inputs['reason'] === 'string' ? inputs['reason'] : null;
     const asked = this.Model.Ask(reason);
     return { Success: true, Result: { asked, status: this.Model.View.Status } };
+  }
+
+  /** Lets the agent stop camera/screen sharing cleanly when the user asks or the task is finished. */
+  public override ApplyVerb(verb: string, _args: JSONObject): RealtimeChannelVerbResult {
+    if (verb.trim().toLowerCase() === 'stop') {
+      this.Context?.StopCapture?.(this.CaptureKind);
+      return { Success: true, Result: { stopped: true, status: this.Model.View.Status } };
+    }
+    return { Success: false, ErrorCode: 'unknown_verb', Error: `Unknown verb "${verb}".` };
   }
 
   public override ApplyExposure(settings: ChannelExposureSettings): void {

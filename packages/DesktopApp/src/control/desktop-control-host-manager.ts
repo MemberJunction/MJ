@@ -46,6 +46,7 @@ import type {
 } from '../contracts/electron-host.js';
 import { BuildPreloadWebPreferences, DESKTOP_IPC_CHANNELS } from '../preload/desktop-preload-bridge.js';
 import type {
+    DesktopAccessibilityNode,
     DesktopActiveWindowInfo,
     DesktopCaptureDisplayTarget,
     DesktopControlActionRequest,
@@ -295,18 +296,60 @@ export class DesktopControlHostManager {
 
     /** Records the global logical bounds of the monitor currently being shared so input & overlays stay pinned to it. */
     public SetSharedDisplayBounds(bounds: DisplayBounds | null): void {
-        this.sharedDisplayBounds = bounds
-            ? { X: bounds.X, Y: bounds.Y, Width: bounds.Width, Height: bounds.Height }
-            : null;
-        if (this.sharedDisplayBounds) {
-            const matched = this.screenHost.GetDisplayMatching(this.sharedDisplayBounds);
-            this.activeOverlayDisplayId = matched.Id;
-            this.BorderWindow?.SetBounds(matched.Bounds);
-            this.HudWindow?.SetBounds(this.computeHudBounds(matched));
-        } else {
+        if (!bounds) {
+            this.sharedDisplayBounds = null;
             this.activeOverlayDisplayId = null;
+            this.emitStateSnapshot();
+            return;
         }
+        const matched = this.findLiveDisplayForBounds(bounds);
+        const displayId = bounds.DisplayId ?? matched.Id;
+        const scaleFactor = bounds.ScaleFactor ?? matched.ScaleFactor;
+        this.sharedDisplayBounds = {
+            X: bounds.X,
+            Y: bounds.Y,
+            Width: bounds.Width,
+            Height: bounds.Height,
+            ...(displayId !== undefined ? { DisplayId: displayId } : {}),
+            ...(scaleFactor !== undefined ? { ScaleFactor: scaleFactor } : {}),
+        };
+        this.activeOverlayDisplayId = matched.Id;
+        this.BorderWindow?.SetBounds(matched.Bounds);
+        this.HudWindow?.SetBounds(this.computeHudBounds(matched));
         this.emitStateSnapshot();
+    }
+
+    /**
+     * Re-queries live display geometry from {@link ElectronScreenHost} for the currently shared display
+     * (matching by `DisplayId` first, falling back to `GetDisplayMatching`). Updates cached bounds,
+     * repositions safety overlays, and emits a state snapshot whenever logical width, height, origin,
+     * or scale factor changed (e.g. after macOS Display resolution scaling changes mid-session).
+     */
+    public RefreshSharedDisplayBounds(): DisplayBounds | null {
+        if (!this.sharedDisplayBounds) {
+            return null;
+        }
+        const live = this.findLiveDisplayForBounds(this.sharedDisplayBounds);
+        if (live.Bounds.Width <= 0 || live.Bounds.Height <= 0) {
+            return this.sharedDisplayBounds;
+        }
+        const next: DisplayBounds = {
+            X: live.Bounds.X,
+            Y: live.Bounds.Y,
+            Width: live.Bounds.Width,
+            Height: live.Bounds.Height,
+            DisplayId: live.Id,
+            ScaleFactor: live.ScaleFactor,
+        };
+        if (areDisplayBoundsEqual(this.sharedDisplayBounds, next)) {
+            return this.sharedDisplayBounds;
+        }
+        this.sharedDisplayBounds = next;
+        this.activeOverlayDisplayId = live.Id;
+        this.BorderWindow?.SetBounds(live.Bounds);
+        this.HudWindow?.SetBounds(this.computeHudBounds(live));
+        this.emitStateSnapshot();
+        return this.sharedDisplayBounds;
     }
 
     /** One-step opt-in grant invoked ONLY when the user explicitly checks "Allow desktop control" in the screen picker. */
@@ -933,6 +976,7 @@ export class DesktopControlHostManager {
     private resolveRequestPointsOnce(
         request: DesktopControlActionRequest
     ): { readonly Points: readonly DesktopCursorPoint[]; readonly Error?: string } {
+        this.RefreshSharedDisplayBounds();
         const rawPoints = extractRequestTargetPoints(request);
         const space = 'CoordinateSpace' in request ? request.CoordinateSpace : undefined;
         const resolved: DesktopCursorPoint[] = [];
@@ -955,11 +999,23 @@ export class DesktopControlHostManager {
         return { Points: resolved };
     }
 
+    private findLiveDisplayForBounds(bounds: DisplayBounds): ElectronDisplay {
+        if (bounds.DisplayId !== undefined) {
+            const all = this.screenHost.GetAllDisplays();
+            const byId = all.find((d) => String(d.Id) === String(bounds.DisplayId));
+            if (byId) {
+                return byId;
+            }
+        }
+        return this.screenHost.GetDisplayMatching(bounds);
+    }
+
     private buildCaptureDisplayTarget(): DesktopCaptureDisplayTarget | undefined {
+        this.RefreshSharedDisplayBounds();
         if (!this.sharedDisplayBounds) {
             return undefined;
         }
-        const matched = this.screenHost.GetDisplayMatching(this.sharedDisplayBounds);
+        const matched = this.findLiveDisplayForBounds(this.sharedDisplayBounds);
         return {
             DisplayId: this.sharedDisplayBounds.DisplayId ?? matched.Id,
             Bounds: {
@@ -974,6 +1030,7 @@ export class DesktopControlHostManager {
     }
 
     private resolveTargetPoint(x: number, y: number, space?: 'global' | 'shared-display'): DesktopCursorPoint {
+        this.RefreshSharedDisplayBounds();
         const bounds = this.sharedDisplayBounds;
         if (space !== 'global' && bounds && bounds.Width > 0 && bounds.Height > 0) {
             const clampedX = Math.max(bounds.X, Math.min(bounds.X + bounds.Width - 1, Math.round(bounds.X + x)));
@@ -987,6 +1044,7 @@ export class DesktopControlHostManager {
         request: DesktopControlActionRequest,
         activeWindow: DesktopActiveWindowInfo
     ): Promise<Pick<DesktopControlActionResult, 'ScreenshotBase64' | 'ActiveWindow' | 'AccessibilityTree' | 'SharedDisplayBounds'>> {
+        this.RefreshSharedDisplayBounds();
         this.syncOverlayDisplayForAction(request, activeWindow);
         switch (request.Kind) {
             case 'snapshot':
@@ -1002,7 +1060,8 @@ export class DesktopControlHostManager {
             case 'getAccessibilityTree': {
                 const rawTree = await this.inputBackend.GetAccessibilityTree(request.MaxDepth);
                 return {
-                    AccessibilityTree: rawTree ? this.sensitiveGuard.SanitizeAccessibilityTree(rawTree) : null,
+                    AccessibilityTree: rawTree ? this.sanitizeAccessibilityTreeStrict(rawTree) : null,
+                    ...(this.sharedDisplayBounds ? { SharedDisplayBounds: this.sharedDisplayBounds } : {}),
                 };
             }
             case 'moveMouse': {
@@ -1098,9 +1157,14 @@ export class DesktopControlHostManager {
         }
     }
 
+    private sanitizeAccessibilityTreeStrict(rawTree: DesktopAccessibilityNode): DesktopAccessibilityNode {
+        const sanitized = this.sensitiveGuard.SanitizeAccessibilityTree(rawTree);
+        return stripSensitiveNodeMetadata(sanitized);
+    }
+
     private getTargetOverlayDisplay(): ElectronDisplay {
         if (this.sharedDisplayBounds) {
-            return this.screenHost.GetDisplayMatching(this.sharedDisplayBounds);
+            return this.findLiveDisplayForBounds(this.sharedDisplayBounds);
         }
         return this.screenHost.GetPrimaryDisplay();
     }
@@ -1442,6 +1506,26 @@ export class DesktopControlHostManager {
             // Keep in-memory buffer intact if filesystem storage is unavailable
         }
     }
+}
+
+function areDisplayBoundsEqual(a: DisplayBounds, b: DisplayBounds): boolean {
+    return (
+        a.X === b.X &&
+        a.Y === b.Y &&
+        a.Width === b.Width &&
+        a.Height === b.Height &&
+        a.DisplayId === b.DisplayId &&
+        a.ScaleFactor === b.ScaleFactor
+    );
+}
+
+function stripSensitiveNodeMetadata(node: DesktopAccessibilityNode): DesktopAccessibilityNode {
+    const children = node.Children ? node.Children.map(stripSensitiveNodeMetadata) : undefined;
+    if (!node.IsPasswordField) {
+        return children ? { ...node, Children: children } : node;
+    }
+    const { Description: _omittedDesc, ...rest } = node;
+    return children ? { ...rest, Children: children } : rest;
 }
 
 function extractRequestTargetPoints(request: DesktopControlActionRequest): DesktopCursorPoint[] {

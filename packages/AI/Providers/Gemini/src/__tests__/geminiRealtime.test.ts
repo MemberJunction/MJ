@@ -2178,7 +2178,26 @@ describe('Gemini 4 Live: the session follows its thinking level', () => {
         const config = driver.Config(makeParams({ Model: 'gemini-4-live', Tools: [lookup], Config: { toolBehavior: 'BLOCKING' } }));
         expect(config.thinkingConfig).toBeUndefined();
         expect(behaviorsOf(config)).toEqual(['BLOCKING']);
-        expect(driver.Pact('gemini-4-live', config)).toMatchObject({ idleSignal: 'turnComplete', supportsBlocking: true, supportsInboundVideo: true });
+        expect(driver.Pact('gemini-4-live', config)).toMatchObject({
+            idleSignal: 'turnComplete',
+            supportsBlocking: true,
+            toolsNonBlocking: false,
+            supportsInboundVideo: true,
+        });
+    });
+
+    it('emits toolsNonBlocking: true on gemini-live-1 when tools carry Behavior.NON_BLOCKING by default', () => {
+        const driver = new PactProbe('k');
+        const config = driver.Config(makeParams({ Model: 'gemini-live-1', Tools: [lookup] }));
+        expect(behaviorsOf(config)).toEqual(['NON_BLOCKING']);
+        expect(driver.Pact('gemini-live-1', config)).toMatchObject({
+            idleSignal: 'turnComplete',
+            supportsBlocking: true,
+            supportsScheduling: true,
+            toolsNonBlocking: true,
+        });
+        const noToolsConfig = driver.Config(makeParams({ Model: 'gemini-live-1', Tools: [] }));
+        expect(driver.Pact('gemini-live-1', noToolsConfig)['toolsNonBlocking']).toBeUndefined();
     });
 
     it('a server-bridged session reports asynchronous reasoning when it thinks above minimal', async () => {

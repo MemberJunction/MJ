@@ -59,6 +59,8 @@ describe('PostgreSQL view regeneration: dependents removed by DROP ... CASCADE',
         const sql = block();
         expect(sql).toContain('v_target_reloptions TEXT[]');
         expect(sql).toContain('tc.relrowsecurity = TRUE');
+        expect(sql).toContain("NOT LIKE '%| PassThrough (%'");
+        expect(sql).toContain("rec.view_name NOT ILIKE '%!_Unfiltered' ESCAPE '!'");
         expect(sql).toContain('SET (security_invoker = true, security_barrier = true)');
         expect(sql).toContain('reloptions  TEXT[]');
     });

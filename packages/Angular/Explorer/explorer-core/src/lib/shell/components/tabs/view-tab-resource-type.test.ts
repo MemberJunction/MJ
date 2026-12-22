@@ -29,6 +29,8 @@ vi.mock('@angular/core', () => ({
   createComponent: vi.fn(),
   inject: vi.fn(() => ({})),
 }));
+
+vi.mock('@memberjunction/ng-auth-services', () => ({ DesktopBridgeService: class {} }));
 vi.mock('@memberjunction/ng-base-application', () => ({
   GoldenLayoutManager: class {},
   WorkspaceStateManager: class {},
