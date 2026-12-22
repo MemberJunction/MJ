@@ -259,6 +259,22 @@ jobs:
             .github/workflows/publish.yml
             .github/workflows/desktop-release.yml
             .github/workflows/mobile-ci.yml
+            # Repo-root data that package tests read, declared as `$TURBO_ROOT$` test inputs in the
+            # packages' turbo.json. root-input-packages.mjs picks the packages to test, and its suite
+            # fails when a declared input is missing here.
+            .github/scripts/root-input-packages.mjs
+            metadata/**
+            metadata-optional/**
+            migrations/**
+            migrations-pg/**
+            templates/claude-pack/**
+            Demos/BigSchemaDemo/**
+            SQL Scripts/MJ_BASE_BEFORE_SQL.sql
+            docs/limits-sweep-inventory.csv
+            plans/complete/canon/canon-slice7-answer-eval-remeasurement.json
+            plans/ui-foundation/NAMING.md
+            scripts/work-queue-scaler-login.sql
+            .mj-standards.json
           PATHS
           # Glob -> anchored ERE: escape regex metacharacters, then `**` -> `.*` and `*` -> `[^/]*`.
           RE="$(sed -e 's/^ *//' -e '/^#/d' -e '/^$/d' \
@@ -748,6 +764,9 @@ jobs:
       # Decide what to run:
       #  - pull_request: only packages changed since the base branch PLUS everything that
       #    depends on them (turbo's `...[ref]` package-dependency selection).
+      #    Packages whose tests read a changed file outside them (declared as a `$TURBO_ROOT$`
+      #    test input, e.g. ai-agents and metadata/) are added as further `--filter` arguments,
+      #    so `turbo_filter` is a space-separated list.
       #  - a change to a ROOT/global file (root package.json, lockfile, turbo.json, root
       #    vitest/tsconfig, this workflow) can affect every package but lives in no package
       #    dir, so turbo's filter would select nothing — fall back to the FULL suite there.
@@ -778,6 +797,12 @@ jobs:
               else
                 FILTER="--filter=...[$PR_BASE_SHA]"
                 echo "PR scope — affected packages + dependents: $FILTER"
+                READERS="$(node .github/scripts/root-input-packages.mjs <<< "$CHANGED")"
+                if [ -n "$READERS" ]; then
+                  echo "Also testing packages whose tests read a changed file:"
+                  echo "$READERS"
+                  FILTER="$FILTER ${READERS//$'\n'/ }"
+                fi
               fi
             fi
           else
@@ -804,7 +829,8 @@ jobs:
           TURBO_RUN_SUMMARY: 'true'
         run: |
           if [ -n "$TURBO_FILTER" ]; then
-            npx turbo run build --log-order=stream "$TURBO_FILTER"
+            read -ra FILTERS <<< "$TURBO_FILTER"
+            npx turbo run build --log-order=stream "${FILTERS[@]}"
           else
             pnpm run build
           fi
@@ -995,7 +1021,7 @@ jobs:
             # Only affected PRs have a filter. Keep it intact and retain the test seed.
             EXTRA+=("--broad-if-cold=$COLD_PR_SHARDS")
           fi
-          # The filter is itself a flag. Keep the = so the CLI parses it as one argument.
+          # Each filter is itself a flag. Keep the = so the CLI takes the whole list as one argument.
           node .github/scripts/plan-test-shards.mjs --timings=.turbo/shard-timings --restored-builds="$RUNNER_TEMP/restored-builds.txt" --shards="$SHARD_COUNT" --split-above=240 --turbo-args="$TURBO_FILTER" "${EXTRA[@]}"
 
       # A single shard cannot amortize a separate upload.
@@ -1385,7 +1411,8 @@ jobs:
           TURBO_FILTER: ${{ needs.build.outputs.turbo_filter }}
         run: |
           if [ -n "$TURBO_FILTER" ]; then
-            npx turbo run build --log-order=stream "$TURBO_FILTER"
+            read -ra FILTERS <<< "$TURBO_FILTER"
+            npx turbo run build --log-order=stream "${FILTERS[@]}"
           else
             pnpm run build
           fi
@@ -1426,7 +1453,9 @@ jobs:
         if: needs.build.outputs.turbo_filter != ''
         env:
           TURBO_FILTER: ${{ needs.build.outputs.turbo_filter }}
-        run: npx turbo run test:types "$TURBO_FILTER"
+        run: |
+          read -ra FILTERS <<< "$TURBO_FILTER"
+          npx turbo run test:types "${FILTERS[@]}"
 
       # Include type-only build dependencies (e.g. mj_explorer) and warm hits.
       # Omit the root build already carried by turbo-v1 and stale prior hashes.
