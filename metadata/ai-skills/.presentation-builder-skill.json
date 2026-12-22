@@ -1,0 +1,18 @@
+[
+  {
+    "fields": {
+      "Name": "Presentation Builder",
+      "Description": "Design, brand, and export executive presentations natively with MJ Slides, Brand Kits, live/frozen MJ data blocks, speaker notes, self-contained offline HTML, and editable PPTX",
+      "Instructions": "@file:templates/presentation-builder.skill.md",
+      "Status": "Active",
+      "ActivationMode": "Auto",
+      "Category": "Documents",
+      "IconClass": "fa-solid fa-display",
+      "Color": "#4F46E5",
+      "CreatedByUserID": "@lookup:MJ: Users.Name=System"
+    },
+    "primaryKey": {
+      "ID": "FF4FB342-E2AB-471E-85FD-B8669B543A5F"
+    }
+  }
+]

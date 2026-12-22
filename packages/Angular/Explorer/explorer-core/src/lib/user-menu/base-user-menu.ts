@@ -232,6 +232,39 @@ export class BaseUserMenu {
                 enabled: true,
                 tooltip: 'Version, diagnostics, and links'
             },
+            {
+                id: 'switch-workspace',
+                label: 'Switch Workspace...',
+                icon: 'fa-solid fa-repeat',
+                group: 'system',
+                order: 25,
+                developerOnly: false,
+                visible: this._context?.isDesktopHost === true,
+                enabled: true,
+                tooltip: 'Switch to another MemberJunction workspace'
+            },
+            {
+                id: 'manage-workspaces',
+                label: 'Manage Workspaces',
+                icon: 'fa-solid fa-layer-group',
+                group: 'system',
+                order: 26,
+                developerOnly: false,
+                visible: this._context?.isDesktopHost === true,
+                enabled: true,
+                tooltip: 'Add or remove saved workspaces'
+            },
+            {
+                id: 'check-for-updates',
+                label: 'Check for Updates...',
+                icon: 'fa-solid fa-arrows-rotate',
+                group: 'system',
+                order: 27,
+                developerOnly: false,
+                visible: this._context?.isDesktopHost === true,
+                enabled: true,
+                tooltip: 'Check for a newer version of MemberJunction Desktop'
+            },
 
             // === DANGER GROUP ===
             {
@@ -495,6 +528,54 @@ export class BaseUserMenu {
             success: true,
             closeMenu: true,
             message: 'exit-impersonation'
+        };
+    }
+
+    /** Handle "Switch Workspace..." click in MemberJunction Desktop */
+    protected async Handle_switch_workspace(): Promise<UserMenuActionResult> {
+        if (this._context?.switchWorkspace) {
+            const switched = await this._context.switchWorkspace();
+            return {
+                success: switched !== false,
+                closeMenu: true
+            };
+        }
+        return {
+            success: true,
+            closeMenu: true,
+            message: 'switch-workspace'
+        };
+    }
+
+    /** Handle "Manage Workspaces" click in MemberJunction Desktop */
+    protected async Handle_manage_workspaces(): Promise<UserMenuActionResult> {
+        if (this._context?.manageWorkspaces) {
+            const opened = await this._context.manageWorkspaces();
+            return {
+                success: opened !== false,
+                closeMenu: true
+            };
+        }
+        return {
+            success: true,
+            closeMenu: true,
+            message: 'manage-workspaces'
+        };
+    }
+
+    /** Handle "Check for Updates..." click in MemberJunction Desktop */
+    protected async Handle_check_for_updates(): Promise<UserMenuActionResult> {
+        if (this._context?.checkForUpdates) {
+            await this._context.checkForUpdates();
+            return {
+                success: true,
+                closeMenu: true
+            };
+        }
+        return {
+            success: true,
+            closeMenu: true,
+            message: 'check-for-updates'
         };
     }
 

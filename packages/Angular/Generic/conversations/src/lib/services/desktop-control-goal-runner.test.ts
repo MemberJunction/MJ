@@ -596,6 +596,9 @@ describe('RunDesktopControlGoal', () => {
           if (payload['Kind'] === 'getActiveWindowInfo') {
             return { Allowed: true, Executed: true, ActiveWindow: { AppName: 'Finder' } };
           }
+          if (payload['Kind'] === 'getAccessibilityTree') {
+            return { Allowed: true, Executed: true, AccessibilityTree: null };
+          }
           executed.push(payload);
           return { Allowed: true, Executed: true };
         }),
@@ -657,6 +660,9 @@ describe('RunDesktopControlGoal', () => {
           }
           if (payload['Kind'] === 'getActiveWindowInfo') {
             return { Allowed: true, Executed: true, ActiveWindow: { AppName: 'Finder' } };
+          }
+          if (payload['Kind'] === 'getAccessibilityTree') {
+            return { Allowed: true, Executed: true, AccessibilityTree: null };
           }
           executed.push(payload);
           leaseStatus = 'paused';
@@ -772,5 +778,45 @@ describe('RunDesktopControlGoal', () => {
       content: Array<{ content: string }>;
     }>;
     expect(messages[0].content[0].content).toContain(`Visual guidance from live observer (high priority): ${guidance}`);
+  });
+
+  it('aborts promptly mid-micro-batch and during wait without executing subsequent clicks or keystrokes', async () => {
+    const controller = new AbortController();
+    const executedMutatingKinds: string[] = [];
+    const bridge = createBridge('active');
+    const origExecute = bridge.ExecuteAction;
+    bridge.ExecuteAction = vi.fn(async (payload: Record<string, unknown>) => {
+      const kind = String(payload['Kind'] ?? '');
+      if (kind !== 'snapshot' && kind !== 'getActiveWindowInfo' && kind !== 'getAccessibilityTree') {
+        executedMutatingKinds.push(kind);
+        controller.abort();
+      }
+      return origExecute(payload);
+    });
+
+    const executeGql = vi.fn().mockResolvedValueOnce({
+      RunAIPrompt: {
+        success: true,
+        modelName: 'Gemini 3.5 Flash-Lite',
+        parsedResult: JSON.stringify({
+          summary: 'Click then type',
+          actions: [
+            { action: 'click', x: 500, y: 500, summary: 'Focus search box' },
+            { action: 'type_text', text: 'should never be typed', summary: 'Type query' },
+          ],
+        }),
+      },
+    });
+
+    const result = await RunDesktopControlGoal({
+      Goal: 'Search something',
+      Bridge: bridge,
+      Provider: { ExecuteGQL: executeGql },
+      Signal: controller.signal,
+    });
+
+    expect(result.Success).toBe(false);
+    expect(result.Status).toBe('stopped');
+    expect(executedMutatingKinds).toEqual(['click']);
   });
 });
