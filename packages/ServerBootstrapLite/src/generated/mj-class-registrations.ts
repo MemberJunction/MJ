@@ -300,7 +300,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (656 classes)
+// @memberjunction/core-entities (658 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -846,6 +846,8 @@ import {
     MJSplitTestEntity,
     MJSplitTestGoalEntity,
     MJSplitTestGroupEntity,
+    MJSplitTestRunObservationEntity,
+    MJSplitTestRunScoreEntity,
     MJSplitTestSnapshotEntity,
     MJSplitTestVariantEntity,
     MJStateProvinceEntity,
@@ -1518,7 +1520,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (162 classes)
+// @memberjunction/core-entities-server (168 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1578,6 +1580,7 @@ import {
     MJCommunicationEndpointEntityServer,
     MJCommunicationEndpointPrincipalEntityServer,
     MJCommunicationLogEntityServer,
+    MJCommunicationSendingDomainEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
     MJContentSourceEntityServer,
@@ -1618,6 +1621,7 @@ import {
     MJGraphScorecardMeasureEntityServer,
     MJGraphScorecardRunEntityServer,
     MJInteractionEventEntityServer,
+    MJJurisdictionMemberEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
     MJMLEvaluationProtocolEntityServer,
@@ -1654,6 +1658,10 @@ import {
     MJScopedNotificationConfigEntityServer,
     MJSearchScopeEntityServer,
     MJSearchScopeGraphEntityServer,
+    MJSplitTestEntityServer,
+    MJSplitTestGoalEntityServer,
+    MJSplitTestSnapshotEntityServer,
+    MJSplitTestVariantEntityServer,
     MJTagEntityServer,
     MJTagScopeEntityServer,
     MJTaskDependencyEntityServer,
@@ -2733,6 +2741,8 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJSplitTestEntity,
     MJSplitTestGoalEntity,
     MJSplitTestGroupEntity,
+    MJSplitTestRunObservationEntity,
+    MJSplitTestRunScoreEntity,
     MJSplitTestSnapshotEntity,
     MJSplitTestVariantEntity,
     MJStateProvinceEntity,
@@ -2862,12 +2872,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     PerHundredThousandTokensPriceUnitType,
     PerImagePriceUnitType,
     PerMillionTokensPriceUnitType,
-    PerThousandTokensPriceUnitType,
-    TimePerHourPriceUnitType,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    PerThousandTokensPriceUnitType,
+    TimePerHourPriceUnitType,
     TimePerMinutePriceUnitType,
     RexRecommendationsProvider,
     MJLibraryEntityExtended,
@@ -3066,12 +3076,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     SqlWhereClauseValidator,
     SubsetOfEntityFieldsValidator,
     RecordCloneDescribeServerOperation,
-    RecordCloneExecuteServerOperation,
-    RecordCloneGetLineageServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    RecordCloneExecuteServerOperation,
+    RecordCloneGetLineageServerOperation,
     RecordClonePlanServerOperation,
     RecordComparisonCompareServerOperation,
     MJScheduledJobEntityExtended,
@@ -3270,12 +3280,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAIAgentPersonaEntityServer,
     MJAIAgentProposalBlindReviewEntityServer,
     MJAIAgentRelationshipEntityServer,
-    MJAIAgentSessionBridgeEntityServer,
-    MJAIAgentSessionBridgeParticipantEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJAIAgentSessionBridgeEntityServer,
+    MJAIAgentSessionBridgeParticipantEntityServer,
     MJAIAgentSessionEntityServer,
     MJAIAgentSkillEntityServer,
     MJAIAgentStepTypeEntityServer,
@@ -3313,6 +3323,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJCommunicationEndpointEntityServer,
     MJCommunicationEndpointPrincipalEntityServer,
     MJCommunicationLogEntityServer,
+    MJCommunicationSendingDomainEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
     MJContentSourceEntityServer,
@@ -3353,6 +3364,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJGraphScorecardMeasureEntityServer,
     MJGraphScorecardRunEntityServer,
     MJInteractionEventEntityServer,
+    MJJurisdictionMemberEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
     MJMLEvaluationProtocolEntityServer,
@@ -3389,6 +3401,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJScopedNotificationConfigEntityServer,
     MJSearchScopeEntityServer,
     MJSearchScopeGraphEntityServer,
+    MJSplitTestEntityServer,
+    MJSplitTestGoalEntityServer,
+    MJSplitTestSnapshotEntityServer,
+    MJSplitTestVariantEntityServer,
     MJTagEntityServer,
     MJTagScopeEntityServer,
     MJTaskDependencyEntityServer,
@@ -3468,6 +3484,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     Create_Conversation_Record_Action,
     DataMapperAction,
     DelayAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     DeleteDirectoryAction,
     DeleteObjectAction,
     DeleteRecordAction,
@@ -3476,10 +3496,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     EnableAgentRhythmAction,
     EvaluateCanonMetricTriggersAction,
     ExcelReaderAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     ExecuteAIPromptAction,
     ExecuteAgentAction,
     ExecuteCodeAction,
@@ -3672,6 +3688,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     FeaturePipelineGoldenSetDriver,
     LLMFeaturePipelineDriver,
     StewardFeaturePipelineVersionAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     DraftEvaluationProtocolAction,
     DraftPredictionUnitAction,
     MLModelInferenceProcessor,
@@ -3680,10 +3700,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     PredictiveStudioAgentNoteSweepJobDriver,
     PredictiveStudioControlExperimentSessionServerOperation,
     PredictiveStudioCreateScoringProcessServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     PredictiveStudioGetModelEvidenceServerOperation,
     PredictiveStudioMigratePipelinesAction,
     PredictiveStudioMigratePreGateModelsServerOperation,
@@ -3767,7 +3783,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1664;
+export const CLASS_REGISTRATIONS_COUNT = 1672;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

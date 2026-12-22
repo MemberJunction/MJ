@@ -47,7 +47,8 @@ export class MJAIAgentRunFormComponent extends BaseFormComponent {
             { sectionKey: 'mJAIAgentLearningCycles', sectionName: 'AI Agent Learning Cycles', isExpanded: false },
             { sectionKey: 'mJAgentDecisionLogsSessionRunID', sectionName: 'Agent Decision Logs (Session Run)', isExpanded: false },
             { sectionKey: 'mJAgentDecisionLogsAgentRunID', sectionName: 'Agent Decision Logs (Agent Run)', isExpanded: false },
-            { sectionKey: 'mJMLBuildApprovalClaims', sectionName: 'ML Build Approval Claims', isExpanded: false }
+            { sectionKey: 'mJMLBuildApprovalClaims', sectionName: 'ML Build Approval Claims', isExpanded: false },
+            { sectionKey: 'mJSplitTestRunObservations', sectionName: 'Split Test Run Observations', isExpanded: false }
         ]);
     }
 }

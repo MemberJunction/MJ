@@ -1,102 +1,110 @@
-<div class="communication-dashboard-container">
-  <!-- TOOLBAR -->
-  <div class="studio-toolbar">
-    <div class="toolbar-brand">
-      <div class="brand-icon"><i class="fa-solid fa-satellite-dish"></i></div>
-      <span class="brand-label">Communications</span>
+<mj-page-layout>
+  <mj-page-header Title="Communications" Icon="fa-solid fa-envelopes-bulk">
+    <div actions>
+      <mj-refresh-button [Loading]="IsRefreshing" (Clicked)="OnRefresh()"></mj-refresh-button>
     </div>
-    <div class="toolbar-divider"></div>
-    <div class="toolbar-spacer"></div>
-    <button class="tb-btn" (click)="onRefresh()">
-      <i class="fa-solid fa-rotate" [class.spinning]="isRefreshing"></i> Refresh
-    </button>
-  </div>
+  </mj-page-header>
 
-  <!-- BODY -->
-  <div class="dashboard-body">
-    <!-- SIDEBAR -->
-    <div class="sidebar" data-mj-tour-anchor="comm.sidebar">
-      <div class="sidebar-section-label">Dashboard</div>
-      <div class="nav-item" [class.selected]="activeTab === 'monitor'"
-        (click)="onTabChange('monitor')">
-        <i class="fa-solid fa-chart-line"></i>
-        <span>Monitor</span>
-      </div>
-      <div class="nav-item" data-mj-tour-anchor="comm.nav.logs" [class.selected]="activeTab === 'logs'"
-        (click)="onTabChange('logs')">
-        <i class="fa-solid fa-list-ul"></i>
-        <span>Message Logs</span>
-      </div>
-
-      <div class="sidebar-section-label">Configuration</div>
-      <div class="nav-item" data-mj-tour-anchor="comm.nav.providers" [class.selected]="activeTab === 'providers'"
-        (click)="onTabChange('providers')">
-        <i class="fa-solid fa-server"></i>
-        <span>Providers</span>
-      </div>
-      <div class="nav-item" data-mj-tour-anchor="comm.nav.templates" [class.selected]="activeTab === 'templates'"
-        (click)="onTabChange('templates')">
-        <i class="fa-solid fa-file-lines"></i>
-        <span>Templates</span>
-      </div>
-
-      <div class="sidebar-section-label">Operations</div>
-      <div class="nav-item" [class.selected]="activeTab === 'runs'"
-        (click)="onTabChange('runs')">
-        <i class="fa-solid fa-play-circle"></i>
-        <span>Bulk Runs</span>
-      </div>
-
-      <div class="sidebar-footer">
-        <div class="nav-item" [class.selected]="activeTab === 'settings'"
-          (click)="onTabChange('settings')">
-          <i class="fa-solid fa-gear"></i>
-          <span>Settings</span>
-        </div>
-      </div>
-    </div>
+  <mj-page-body [Flex]="true" [Padding]="false" Direction="row">
+    <mj-left-nav
+      data-mj-tour-anchor="comm.sidebar"
+      MobileTitle="Communications"
+      [Sections]="NavSections"
+      [ActiveId]="ActiveNavId"
+      [Width]="220"
+      [Collapsible]="true"
+      [(Collapsed)]="NavCollapsed"
+      (ItemClicked)="OnNavItemClicked($event)">
+    </mj-left-nav>
 
     <!-- MAIN CONTENT -->
-    <div class="main-content" data-mj-tour-anchor="comm.workspace">
+    <mj-left-nav-content data-mj-tour-anchor="comm.workspace">
       <div class="tab-container">
-        @switch (activeTab) {
+        @switch (ActiveTab) {
+          @case ('new-message') {
+            <div class="tab-content">
+              @if (HasVisited('new-message')) {
+                <mj-communications-new-message-resource [Provider]="ProviderToUse" [Embedded]="true" [InitialTemplateId]="PendingTemplateId"></mj-communications-new-message-resource>
+              }
+            </div>
+          }
           @case ('monitor') {
             <div class="tab-content">
-              @if (hasVisited('monitor')) {
-                <mj-communication-monitor-resource></mj-communication-monitor-resource>
+              @if (HasVisited('monitor')) {
+                <mj-communication-monitor-resource [Provider]="ProviderToUse" [Embedded]="true"></mj-communication-monitor-resource>
               }
             </div>
           }
           @case ('logs') {
             <div class="tab-content">
-              @if (hasVisited('logs')) {
-                <mj-communication-logs-resource></mj-communication-logs-resource>
+              @if (HasVisited('logs')) {
+                <mj-communication-logs-resource
+                  [Provider]="ProviderToUse"
+                  [Embedded]="true"
+                  [InitialRunId]="PendingLogsRunId"
+                  [InitialProviderFilter]="PendingLogsProviderFilter">
+                </mj-communication-logs-resource>
               }
             </div>
           }
           @case ('providers') {
             <div class="tab-content">
-              @if (hasVisited('providers')) {
-                <mj-communication-providers-resource></mj-communication-providers-resource>
+              @if (HasVisited('providers')) {
+                <mj-communication-providers-resource
+                  [Provider]="ProviderToUse"
+                  [Embedded]="true"
+                  (ViewProviderLogsRequested)="OnViewProviderLogs($event)"
+                  (NavigateToComplianceTab)="OnNavigateToComplianceTab($event)">
+                </mj-communication-providers-resource>
               }
             </div>
           }
           @case ('templates') {
             <div class="tab-content">
-              @if (hasVisited('templates')) {
-                <mj-communication-templates-resource></mj-communication-templates-resource>
+              @if (HasVisited('templates')) {
+                <mj-communication-templates-resource
+                  [Provider]="ProviderToUse"
+                  [Embedded]="true"
+                  (UseInNewMessageRequested)="OnUseTemplateInNewMessage($event)">
+                </mj-communication-templates-resource>
               }
             </div>
           }
           @case ('runs') {
             <div class="tab-content">
-              @if (hasVisited('runs')) {
-                <mj-communication-runs-resource></mj-communication-runs-resource>
+              @if (HasVisited('runs')) {
+                <mj-communication-runs-resource
+                  [Provider]="ProviderToUse"
+                  [Embedded]="true"
+                  (ViewRunLogsRequested)="OnViewRunLogs($event)">
+                </mj-communication-runs-resource>
+              }
+            </div>
+          }
+          @case ('compliance') {
+            <div class="tab-content">
+              @if (HasVisited('compliance')) {
+                <mj-communications-admin-dashboard
+                  [Provider]="ProviderToUse"
+                  [Embedded]="true"
+                  [InitialTab]="PendingComplianceSubTab">
+                </mj-communications-admin-dashboard>
+              }
+            </div>
+          }
+          @case ('settings') {
+            <div class="tab-content">
+              @if (HasVisited('settings')) {
+                <mj-communications-admin-dashboard
+                  [Provider]="ProviderToUse"
+                  [Embedded]="true"
+                  [InitialTab]="PendingComplianceSubTab">
+                </mj-communications-admin-dashboard>
               }
             </div>
           }
         }
       </div>
-    </div>
-  </div>
-</div>
+    </mj-left-nav-content>
+  </mj-page-body>
+</mj-page-layout>

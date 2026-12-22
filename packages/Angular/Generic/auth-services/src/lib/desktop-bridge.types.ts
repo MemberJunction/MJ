@@ -109,6 +109,121 @@ export interface DesktopBridgeDeepLinksNamespace {
 /** Primary route targets supported by the desktop shell. */
 export type DesktopBridgePrimaryRoute = 'chat' | 'dashboards' | 'explorer';
 
+/** Menu actions dispatched from native OS application menus to the connected MJ Explorer shell. */
+export type DesktopShellMenuAction =
+  | 'new-window'
+  | 'close-tab'
+  | 'reopen-tab'
+  | 'omnibar'
+  | 'back'
+  | 'forward'
+  | 'tear-off-active-tab'
+  | 'switch-workspace'
+  | 'manage-workspaces'
+  | 'check-for-updates';
+
+/** Theme colors and optional height applied to Windows/Linux native `titleBarOverlay` controls. */
+export interface DesktopTitleBarOverlayTheme {
+  readonly Color: string;
+  readonly SymbolColor: string;
+  readonly Height?: number;
+}
+
+/** Summary descriptor of a saved MemberJunction Desktop workspace. */
+export interface DesktopWorkspaceSummary {
+  readonly Id: string;
+  readonly Name: string;
+  readonly ExplorerUrl: string;
+  readonly ApiUrl?: string;
+  readonly PartitionId?: string;
+  readonly LastUsedAt?: string;
+  readonly IsActive?: boolean;
+}
+
+/** Result returned by Electron when connecting or registering a desktop workspace URL. */
+export interface DesktopConnectWorkspaceResult {
+  readonly Success: boolean;
+  readonly Error?: string;
+  readonly Workspace?: DesktopWorkspaceSummary;
+}
+
+/** Optional client metadata sent by MJ Explorer during `Shell.Handshake()`. */
+export interface DesktopShellHandshakeInfo {
+  readonly ExplorerVersion?: string;
+  readonly UserAgent?: string;
+}
+
+/** Host acknowledgement returned by Electron in response to `Shell.Handshake()`. */
+export interface DesktopShellHandshakeResponse {
+  readonly Accepted: boolean;
+  readonly DesktopVersion?: string;
+  readonly Platform?: DesktopBridgePlatform;
+  readonly WorkspaceId?: string;
+  readonly WorkspaceName?: string;
+  readonly ExplorerUrl?: string;
+  readonly SupportsTitleBarOverlay?: boolean;
+  readonly SupportsTearOffUrl?: boolean;
+  readonly TitleBarOverlayEnabled?: boolean;
+  readonly HandshakeAt?: string;
+}
+
+/** Recent item mirrored from MJ Explorer into Electron companion overlays (Quick Summon / Tray). */
+export interface DesktopCompanionRecentItem {
+  readonly Id: string;
+  readonly Kind: 'thread' | 'record' | 'notification' | 'approval';
+  readonly Title: string;
+  readonly Subtitle?: string;
+  readonly EntityName?: string;
+  readonly RecordKey?: string;
+  readonly ConversationId?: string;
+  readonly DeepLinkUrl?: string;
+}
+
+/** Brand logo URLs mirrored into Electron companion overlays. */
+export interface DesktopCompanionBrandLogos {
+  // case-violation-ok-legacy-back-compat: canonical ThemeLogos shape from @memberjunction/theme-engine
+  readonly lightMarkURL?: string;
+  // case-violation-ok-legacy-back-compat: canonical ThemeLogos shape from @memberjunction/theme-engine
+  readonly darkMarkURL?: string;
+  // case-violation-ok-legacy-back-compat: canonical ThemeLogos shape from @memberjunction/theme-engine
+  readonly wordmarkURL?: string;
+  // case-violation-ok-legacy-back-compat: canonical ThemeLogos shape from @memberjunction/theme-engine
+  readonly monochromeURL?: string;
+}
+
+/** Agent option mirrored into Electron companion overlays. */
+export interface DesktopCompanionAgentSummary {
+  readonly Id: string;
+  readonly Name: string;
+}
+
+/** Strongly typed companion summary mirrored from MJ Explorer to Electron companion overlays. */
+export interface DesktopCompanionSummaryPayload {
+  readonly ConnectionStatus?: 'disconnected' | 'discovering' | 'connecting' | 'connected' | 'offline';
+  readonly Theme?: 'light' | 'dark';
+  readonly ServerUrl?: string;
+  readonly BrandDisplayName?: string;
+  readonly BrandLogos?: DesktopCompanionBrandLogos;
+  readonly UserName?: string;
+  readonly SelectedAgentId?: string;
+  readonly SelectedAgentName?: string;
+  readonly AvailableAgents?: readonly DesktopCompanionAgentSummary[];
+  readonly RecentThreads?: readonly DesktopCompanionRecentItem[];
+  readonly RecentNotifications?: readonly DesktopCompanionRecentItem[];
+  readonly UnreadNotificationCount?: number;
+}
+
+/** Patch payload forwarded to the Floating Realtime Mini-Bar state bridge. */
+export type DesktopMiniBarStatePatch = Record<string, string | number | boolean | null>;
+
+/** Companion overlays (Quick Summon, Tray Popover, Floating Realtime Mini-Bar) bridge exposed on `window.mjDesktopBridge.Companion`. */
+export interface DesktopBridgeCompanionNamespace {
+  UpdateSummary?(payload: DesktopCompanionSummaryPayload): Promise<Record<string, string | number | boolean | null | object>>;
+  UpdateMiniBarState?(patch: DesktopMiniBarStatePatch): Promise<Record<string, string | number | boolean | null | object>>;
+  ShowMiniBar?(initialState?: DesktopMiniBarStatePatch): Promise<Record<string, string | number | boolean | null | object>>;
+  HideMiniBar?(): Promise<void>;
+}
+
 /** Shell navigation, tear-off, widget, and native window control bridge exposed on `window.mjDesktopBridge.Shell`. */
 export interface DesktopBridgeShellNamespace {
   Navigate(route: DesktopBridgePrimaryRoute, params?: Record<string, string | number | boolean | null>): Promise<void>;
@@ -130,6 +245,15 @@ export interface DesktopBridgeShellNamespace {
   CloseWindow?(): Promise<void>;
   GetWindowState?(): Promise<DesktopWindowState>;
   OpenNewWindow?(): Promise<void>;
+  Handshake?(info?: DesktopShellHandshakeInfo): Promise<DesktopShellHandshakeResponse>;
+  TearOffUrl?(relativePath: string, title?: string): Promise<boolean>;
+  SetTitleBarOverlayTheme?(theme: DesktopTitleBarOverlayTheme): Promise<boolean>;
+  SwitchWorkspace?(workspaceId?: string): Promise<boolean>;
+  ManageWorkspaces?(): Promise<boolean>;
+  ListWorkspaces?(): Promise<readonly DesktopWorkspaceSummary[]>;
+  RemoveWorkspace?(workspaceId: string): Promise<boolean>;
+  ConnectWorkspace?(url: string): Promise<DesktopConnectWorkspaceResult>;
+  OnMenuAction?(listener: (action: DesktopShellMenuAction) => void): () => void;
 }
 
 /** Frozen preload bridge exposed by `@memberjunction/desktop-app` on `window.mjDesktopBridge`. */
@@ -142,6 +266,7 @@ export interface DesktopPreloadBridgeContract {
   readonly Notifications: Readonly<DesktopBridgeNotificationsNamespace>;
   readonly DeepLinks: Readonly<DesktopBridgeDeepLinksNamespace>;
   readonly Shell: Readonly<DesktopBridgeShellNamespace>;
+  readonly Companion?: Readonly<DesktopBridgeCompanionNamespace>;
 }
 
 /** Global window key populated by Electron's `contextBridge.exposeInMainWorld`. */

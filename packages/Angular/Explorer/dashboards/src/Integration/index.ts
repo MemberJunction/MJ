@@ -1,30 +1,45 @@
+// Constants
+export * from './integration-constants';
+
 // Services
 export * from './services/integration-data.service';
+export * from './services/integration-feedback.service';
+export * from './services/integration-overview-data.service';
 
-// Overview (default landing page)
+// Shared Components
+export * from './components/shared/integration-toast-host.component';
+export * from './components/shared/integration-error-banner.component';
+export * from './components/shared/integration-schedule-drawer.component';
+
+// Overview (composable card-grid dashboard)
 export * from './components/overview/overview.component';
 
-// Pipelines (visual SVG canvas)
-export * from './components/pipelines/pipelines.component';
-
-// Connections (connection management + wizard)
+// Connections (directory + 4-tab detail workspace)
 export * from './components/connections/connections.component';
+export * from './components/connections/schema-drift-tab.component';
+export * from './components/connections/connection-settings-tab.component';
 
-// Mapping Workspace (field mapping editor)
-export * from './components/mapping-workspace/mapping-workspace.component';
+// Visual Field Editor
+export * from './components/visual-editor/visual-editor.component';
 
 // Activity (sync history + monitoring)
 export * from './components/activity/activity.component';
 
-// Schedules (sync schedule management)
+// Schedules (compact fleet matrix + 24h timeline)
 export * from './components/schedules/schedules.component';
 
 // Connector analytics (what each connector did in its sync runs)
 export * from './components/connector-analytics/connector-analytics.component';
 
-// Widgets
-export * from './components/widgets/integration-card.component';
-export * from './components/widgets/run-history-panel.component';
+// Composable Dashboard Part Widgets
+export * from './widgets/integration-kpi-summary-widget.component';
+export * from './widgets/integration-health-grid-widget.component';
+export * from './widgets/integration-recent-activity-widget.component';
+export * from './widgets/integration-sync-volume-widget.component';
+export * from './widgets/integration-schedule-timeline-widget.component';
+export * from './widgets/integration-drift-alerts-widget.component';
+export * from './widgets/integration-connector-health-widget.component';
+export * from './widgets/integration-active-ops-widget.component';
 
 // Module
 export * from './integration.module';

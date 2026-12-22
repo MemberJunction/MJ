@@ -139,13 +139,13 @@ describe('realtime prompt metadata files', () => {
         const planner = records.find((r) => r.fields.Name === DESKTOP_CONTROL_VISION_PLANNER_PROMPT_NAME)!;
         expect(planner.fields.ResponseFormat).toBe('JSON');
         expect(planner.fields.SelectionStrategy).toBe('Specific');
-        expect(planner.fields.EffortLevel).toBe(20);
+        expect(planner.fields.EffortLevel).toBe(1);
 
         const bindings = planner.relatedEntities?.['MJ: AI Prompt Models'] ?? [];
         expect(bindings.length).toBeGreaterThanOrEqual(3);
         const sorted = [...bindings].sort((a, b) => (b.fields.Priority ?? 0) - (a.fields.Priority ?? 0));
-        expect(sorted[0].fields.ModelID).toBe('@lookup:MJ: AI Models.Name=Gemini Helium');
-        expect(sorted.some((b) => b.fields.ModelID === '@lookup:MJ: AI Models.Name=Gemini 3.5 Flash-Lite')).toBe(true);
+        expect(sorted[0].fields.ModelID).toBe('@lookup:MJ: AI Models.Name=Gemini 3.5 Flash-Lite');
+        expect(sorted.some((b) => b.fields.ModelID === '@lookup:MJ: AI Models.Name=Gemini Helium')).toBe(true);
         expect(sorted.some((b) => b.fields.ModelID === '@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen')).toBe(true);
         for (const binding of bindings) {
             expect(binding.primaryKey?.ID).toMatch(/^[0-9A-F-]{36}$/i);

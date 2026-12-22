@@ -713,7 +713,8 @@ describe('RealtimeSessionRuntime — owner-keyed app client tools', () => {
         const { runtime, ctx } = await startWithContext();
         runtime.RegisterAppClientTools([{ Name: 'ExportData', Handler: () => 1 }]);
         const out = await ctx.ExecuteClientTool!('Bogus', {});
-        expect(out.ErrorMessage).toContain('Available: ExportData.');
+        expect(out.ErrorMessage).toContain('ExportData');
+        expect(out.ErrorMessage).toContain('EndVoiceCall');
         await runtime.EndRealtimeSession();
     });
 

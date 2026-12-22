@@ -254,6 +254,21 @@ describe('FrameSampler', () => {
             expect(warn).toHaveBeenCalledTimes(1);
             warn.mockRestore();
         });
+
+        it('CaptureNow emits one frame immediately while running and returns false when stopped', () => {
+            const sampler = new FrameSampler(stream, { Rate: 1 / 3, OnFrame: (frame) => frames.push(frame) });
+            expect(sampler.CaptureNow()).toBe(false);
+            expect(frames).toHaveLength(0);
+
+            expect(sampler.Start()).toBe(true);
+            dom.Videos.at(-1)?.SetFrameSize(1280, 720);
+            expect(sampler.CaptureNow()).toBe(true);
+            expect(frames).toHaveLength(1);
+
+            sampler.Stop();
+            expect(sampler.CaptureNow()).toBe(false);
+            expect(frames).toHaveLength(1);
+        });
     });
 });
 
