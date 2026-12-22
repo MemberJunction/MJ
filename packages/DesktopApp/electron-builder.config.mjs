@@ -64,6 +64,107 @@ export function LoadDesktopBrandConfig(env = process.env, explicitPath = undefin
     };
 }
 
+const CONTROL_OR_WHITESPACE_REGEX = /[\u0000-\u001f\u007f\s]/;
+const ENCODED_WILDCARD_REGEX = /%2a/i;
+
+function isLoopbackHttpUrl(parsed) {
+    return (
+        parsed.protocol === 'http:' &&
+        (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]')
+    );
+}
+
+function rawAuthorityContainsCredentials(rawUrl) {
+    const schemeSep = rawUrl.indexOf('://');
+    if (schemeSep < 0) {
+        return false;
+    }
+    const afterScheme = rawUrl.slice(schemeSep + 3);
+    const pathStart = afterScheme.search(/[/?#]/);
+    const authority = pathStart >= 0 ? afterScheme.slice(0, pathStart) : afterScheme;
+    return authority.includes('@');
+}
+
+function stripTrailingSlashes(pathname) {
+    let end = pathname.length;
+    while (end > 0 && pathname[end - 1] === '/') {
+        end--;
+    }
+    return pathname.slice(0, end);
+}
+
+function normalizeDesktopExplorerUrl(rawUrl) {
+    if (typeof rawUrl !== 'string') {
+        return null;
+    }
+    const trimmed = rawUrl.trim();
+    if (
+        !trimmed ||
+        CONTROL_OR_WHITESPACE_REGEX.test(trimmed) ||
+        trimmed.includes('*') ||
+        trimmed.includes('?') ||
+        trimmed.includes('#') ||
+        rawAuthorityContainsCredentials(trimmed)
+    ) {
+        return null;
+    }
+    let parsed;
+    try {
+        parsed = new URL(trimmed);
+    } catch {
+        return null;
+    }
+    if (
+        parsed.username !== '' ||
+        parsed.password !== '' ||
+        parsed.search !== '' ||
+        parsed.hash !== '' ||
+        ENCODED_WILDCARD_REGEX.test(parsed.host)
+    ) {
+        return null;
+    }
+    if (parsed.protocol !== 'https:' && !isLoopbackHttpUrl(parsed)) {
+        return null;
+    }
+    const origin = parsed.origin.trim().toLowerCase();
+    if (!origin || origin === 'null' || !parsed.hostname) {
+        return null;
+    }
+    const cleanPath = stripTrailingSlashes(parsed.pathname);
+    return cleanPath.length > 0 ? `${origin}${cleanPath}` : origin;
+}
+
+function readNormalizedExplorerOrigin(value) {
+    if (typeof value !== 'string') {
+        return undefined;
+    }
+    const normalized = normalizeDesktopExplorerUrl(value);
+    if (!normalized) {
+        return undefined;
+    }
+    const parsed = new URL(normalized);
+    if (parsed.pathname !== '/' && parsed.pathname !== '') {
+        return undefined;
+    }
+    return parsed.origin.toLowerCase();
+}
+
+function readAllowedExplorerOrigins(raw) {
+    if (!Array.isArray(raw)) {
+        return undefined;
+    }
+    const seen = new Set();
+    const valid = [];
+    for (const item of raw) {
+        const origin = readNormalizedExplorerOrigin(item);
+        if (origin && !seen.has(origin)) {
+            seen.add(origin);
+            valid.push(origin);
+        }
+    }
+    return valid;
+}
+
 /**
  * Projects a loaded stamped brand payload into a strictly public, zero-secret runtime
  * fallback object suitable for `app://mj-shell/brand-config.json`.
@@ -113,6 +214,17 @@ export function BuildSafeDesktopBrandRuntimeConfig(loadedBrand = null) {
         runtimeSource?.api?.authDiscoveryMode === 'static' || runtimeSource?.api?.authDiscoveryMode === 'manual'
             ? runtimeSource.api.authDiscoveryMode
             : 'catalog';
+    const allowedExplorerOrigins = readAllowedExplorerOrigins(runtimeSource?.api?.allowedExplorerOrigins);
+    const rawExplorerUrl =
+        typeof runtimeSource?.api?.explorerUrl === 'string'
+            ? normalizeDesktopExplorerUrl(runtimeSource.api.explorerUrl)
+            : null;
+    const explorerUrl =
+        rawExplorerUrl &&
+        (allowedExplorerOrigins === undefined ||
+            allowedExplorerOrigins.includes(new URL(rawExplorerUrl).origin.toLowerCase()))
+            ? rawExplorerUrl
+            : undefined;
 
     const rawTheme =
         runtimeSource?.themeFallback && typeof runtimeSource.themeFallback === 'object'
@@ -172,6 +284,8 @@ export function BuildSafeDesktopBrandRuntimeConfig(loadedBrand = null) {
             defaultServerUrl,
             allowServerSwitching,
             authDiscoveryMode,
+            ...(explorerUrl !== undefined ? { explorerUrl } : {}),
+            ...(allowedExplorerOrigins !== undefined ? { allowedExplorerOrigins } : {}),
         },
         identity: {
             urlScheme,

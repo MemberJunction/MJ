@@ -54,6 +54,7 @@ export * from './lib/services/startup-validation.service'
 // Server connectivity
 export * from './lib/services/server-connectivity.service'
 export * from './lib/services/desktop-shell-integration.service'
+export * from './lib/services/desktop-companion-sync.service'
 export * from './lib/server-connectivity/server-connectivity-banner.component'
 export * from './lib/template-user/template-user-banner.component';
 
@@ -89,5 +90,7 @@ export * from './module';
 export * from './lib/omnibar/index';
 export * from './lib/public-guest/public-artifact-guest.component';
 export * from './lib/public-guest/public-meeting-guest.component';
+// Guided Tours Host
+export * from './lib/tours/explorer-tour-host.service';
 export * from './lib/resource-wrappers/file-browser-resource.component';
 export * from './lib/shell/components/meet-floating-pip/meet-floating-pip.component';

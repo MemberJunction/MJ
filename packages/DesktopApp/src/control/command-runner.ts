@@ -21,6 +21,13 @@ export const DEFAULT_AX_MAX_DEPTH = 4; // Bounded accessibility tree traversal d
 const DEFAULT_COMMAND_TIMEOUT_MS = 10_000; // 10s upper bound for OS accessibility/input helper commands
 const MAX_COMMAND_BUFFER_BYTES = 16 * 1024 * 1024; // 16 MB stdout cap for accessibility trees and raw binary captures
 
+/** Minimum horizontal inset in DIP when relocating an off-display window onto the shared monitor. */
+export const WINDOW_RELOCATION_MIN_SIDE_INSET_PX = 40; // Keeps relocated window edges clear of rounded corners/side chrome
+/** Minimum top inset in DIP when relocating an off-display window onto the shared monitor. */
+export const WINDOW_RELOCATION_MIN_TOP_INSET_PX = 48; // Clears macOS menu bar / notch / HUD top margin
+/** Minimum fraction of a window's area that must overlap the shared display to avoid relocating it. */
+export const WINDOW_ON_DISPLAY_MIN_OVERLAP_RATIO = 0.5; // Relocate when center is off-screen or >=50% area lies outside shared display
+
 /**
  * Production {@link DesktopControlCommandRunner} backed by `node:child_process.execFile`
  * with `shell: false` (never invokes a shell). Supports raw binary stdout via `BinaryStdout: true`.
@@ -129,14 +136,102 @@ export function ParseVisibleWindowsJson(stdout: string): DesktopActiveWindowInfo
     }
 }
 
+/**
+ * Returns `true` when `windowBounds`'s center lies outside `displayBounds` OR less than 50%
+ * of the window area intersects `displayBounds`.
+ */
+export function ShouldRelocateWindowToDisplay(windowBounds: DisplayBounds, displayBounds: DisplayBounds): boolean {
+    if (
+        windowBounds.Width <= 0 ||
+        windowBounds.Height <= 0 ||
+        displayBounds.Width <= 0 ||
+        displayBounds.Height <= 0
+    ) {
+        return false;
+    }
+    const centerX = windowBounds.X + windowBounds.Width / 2;
+    const centerY = windowBounds.Y + windowBounds.Height / 2;
+    const centerInside =
+        centerX >= displayBounds.X &&
+        centerX < displayBounds.X + displayBounds.Width &&
+        centerY >= displayBounds.Y &&
+        centerY < displayBounds.Y + displayBounds.Height;
+    if (!centerInside) {
+        return true;
+    }
+    const overlapLeft = Math.max(windowBounds.X, displayBounds.X);
+    const overlapTop = Math.max(windowBounds.Y, displayBounds.Y);
+    const overlapRight = Math.min(windowBounds.X + windowBounds.Width, displayBounds.X + displayBounds.Width);
+    const overlapBottom = Math.min(windowBounds.Y + windowBounds.Height, displayBounds.Y + displayBounds.Height);
+    const overlapW = Math.max(0, overlapRight - overlapLeft);
+    const overlapH = Math.max(0, overlapBottom - overlapTop);
+    const windowArea = windowBounds.Width * windowBounds.Height;
+    return (overlapW * overlapH) / windowArea < WINDOW_ON_DISPLAY_MIN_OVERLAP_RATIO;
+}
+
+/**
+ * Computes a centered top-left coordinate inside `displayBounds` (with menu-bar/side clearance),
+ * clamped so the window stays within `displayBounds`.
+ */
+export function ComputeWindowRelocationPoint(
+    windowBounds: DisplayBounds,
+    displayBounds: DisplayBounds
+): DesktopCursorPoint {
+    const rawX = displayBounds.X + Math.max(WINDOW_RELOCATION_MIN_SIDE_INSET_PX, Math.round((displayBounds.Width - windowBounds.Width) / 2));
+    const rawY = displayBounds.Y + Math.max(WINDOW_RELOCATION_MIN_TOP_INSET_PX, Math.round((displayBounds.Height - windowBounds.Height) / 2));
+    const maxX = Math.max(displayBounds.X, displayBounds.X + displayBounds.Width - windowBounds.Width);
+    const maxY = Math.max(displayBounds.Y, displayBounds.Y + displayBounds.Height - windowBounds.Height);
+    return {
+        X: Math.max(displayBounds.X, Math.min(maxX, rawX)),
+        Y: Math.max(displayBounds.Y, Math.min(maxY, rawY)),
+    };
+}
+
 /** Parses a JSON-encoded {@link DesktopAccessibilityNode} tree emitted by a platform helper script. */
 export function ParseAccessibilityNodeJson(stdout: string): DesktopAccessibilityNode | null {
     try {
-        const parsed = JSON.parse(stdout.trim()) as DesktopAccessibilityNode;
-        return parsed && typeof parsed === 'object' && typeof parsed.Role === 'string' ? parsed : null;
+        const parsed = JSON.parse(stdout.trim()) as RuntimeValue;
+        return mapAccessibilityNodeRecord(parsed);
     } catch {
         return null;
     }
+}
+
+function mapAccessibilityNodeRecord(raw: RuntimeValue): DesktopAccessibilityNode | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return null;
+    }
+    const rec = raw as Record<string, RuntimeValue>;
+    const role = rec['Role'];
+    if (typeof role !== 'string' || !role) {
+        return null;
+    }
+    const bounds = parseOptionalBounds(rec['Bounds']);
+    const rawChildren = rec['Children'];
+    const children: DesktopAccessibilityNode[] = [];
+    if (Array.isArray(rawChildren)) {
+        for (const child of rawChildren) {
+            const mapped = mapAccessibilityNodeRecord(child);
+            if (mapped) {
+                children.push(mapped);
+            }
+        }
+    }
+    return {
+        Role: role,
+        ...(typeof rec['Subrole'] === 'string' && rec['Subrole'] ? { Subrole: rec['Subrole'] } : {}),
+        ...(typeof rec['Name'] === 'string' && rec['Name'] ? { Name: rec['Name'] } : {}),
+        ...(typeof rec['Description'] === 'string' && rec['Description'] ? { Description: rec['Description'] } : {}),
+        ...(typeof rec['Value'] === 'string' && rec['Value'] ? { Value: rec['Value'] } : {}),
+        ...(typeof rec['MinValue'] === 'number' && Number.isFinite(rec['MinValue']) ? { MinValue: rec['MinValue'] } : {}),
+        ...(typeof rec['MaxValue'] === 'number' && Number.isFinite(rec['MaxValue']) ? { MaxValue: rec['MaxValue'] } : {}),
+        ...(typeof rec['Enabled'] === 'boolean' ? { Enabled: rec['Enabled'] } : {}),
+        ...(typeof rec['Focused'] === 'boolean' ? { Focused: rec['Focused'] } : {}),
+        ...(typeof rec['Selected'] === 'boolean' ? { Selected: rec['Selected'] } : {}),
+        ...(typeof rec['IsPasswordField'] === 'boolean' ? { IsPasswordField: rec['IsPasswordField'] } : {}),
+        ...(bounds ? { Bounds: bounds } : {}),
+        ...(children.length > 0 ? { Children: children } : {}),
+    };
 }
 
 /** Parses a JSON-encoded `{ X, Y }` cursor point emitted by a platform helper script. */

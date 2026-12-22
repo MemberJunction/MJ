@@ -250,6 +250,13 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
      */
     @Input() TopBoundaryPx: number = 0;
 
+    /**
+     * When true, suppresses the collapsed floating "Live call" pill (e.g. while a Guided Tour
+     * card already docks `<mj-realtime-session-overlay Chrome="bar">`) without hiding the
+     * expanded call panel when the user chooses to expand it.
+     */
+    @Input() SuppressLiveCallPill = false;
+
     // --- Outputs ---
 
     /** Emitted when the overlay visibility changes */
@@ -1178,7 +1185,7 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
         this.bridge.ExpandOverlayRequested$
             .pipe(takeUntil(this.destroy$))
             .subscribe(() => {
-                if (this.State === 'collapsed') {
+                if (this.IsVisible && this.State === 'collapsed') {
                     this.Expand();
                 }
             });

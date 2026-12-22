@@ -61,6 +61,12 @@ interface GrammarGaps {
     AggregateOrderBy: boolean;
     /** PostgreSQL unreserved `at` identifier (`at."ID"`) and `AT TIME ZONE '<literal>'`. */
     PostgresAtKeyword: boolean;
+    /** PostgreSQL bare `dual`-prefixed identifiers in table positions (grammar misreads them as Oracle `DUAL`). */
+    PostgresDualIdentifiers: boolean;
+    /** PostgreSQL SQL-standard `SUBSTRING(x FROM pattern)` and `SUBSTRING(x FROM a FOR b)`. */
+    PostgresSubstringFromFor: boolean;
+    /** Unparenthesized nested `JOIN ... JOIN ... ON ... ON` clauses. */
+    NestedJoins: boolean;
 }
 
 /** The gaps of each grammar the rewrites know, keyed by grammar name. */
@@ -69,11 +75,13 @@ const GRAMMAR_GAPS: Readonly<Record<string, GrammarGaps>> = {
         FunctionsAndSetOperators: true, ClauseKeywords: true, RangeFrames: true, OffsetFetch: true,
         GroupingSets: true, CteMaterialization: false, WindowSpecs: false, FilterBeforeOver: false,
         ForJsonSubqueries: true, AggregateOrderBy: false, PostgresAtKeyword: false,
+        PostgresDualIdentifiers: false, PostgresSubstringFromFor: false, NestedJoins: false,
     },
     PostgresQL: {
         FunctionsAndSetOperators: false, ClauseKeywords: false, RangeFrames: true, OffsetFetch: true,
         GroupingSets: true, CteMaterialization: true, WindowSpecs: true, FilterBeforeOver: true,
         ForJsonSubqueries: false, AggregateOrderBy: true, PostgresAtKeyword: true,
+        PostgresDualIdentifiers: true, PostgresSubstringFromFor: true, NestedJoins: true,
     },
 };
 
@@ -107,7 +115,11 @@ interface TokenEdit {
  *   `FILTER (WHERE …) OVER (…)` or `FILTER (WHERE …) OVER <name>` has its two clauses swapped, the
  *   order the grammar reads; an aggregate call's `ORDER BY` becomes additional call arguments with
  *   only `ASC`/`DESC`/`NULLS FIRST|LAST` keywords dropped (preserving every sort expression);
- *   `AT TIME ZONE '<literal>'` is dropped; and bare `at` identifiers are double-quoted as `"at"`.
+ *   `AT TIME ZONE '<literal>'` is dropped; bare `at` identifiers are double-quoted as `"at"`;
+ *   bare `dual`-prefixed identifiers in table positions are double-quoted lowercased so the
+ *   grammar does not read their `dual` prefix as Oracle's `DUAL`; `SUBSTRING(x FROM ... [FOR ...])`
+ *   becomes `SUBSTRING(x , ... [, ...])`; and unparenthesized nested `JOIN ... JOIN ... ON ... ON`
+ *   clauses are parenthesized.
  */
 export function RewriteGrammarGaps(sql: string, dialect: SQLParserDialect): string {
     const gaps = GRAMMAR_GAPS[dialect.ParserDialect];
@@ -117,7 +129,8 @@ export function RewriteGrammarGaps(sql: string, dialect: SQLParserDialect): stri
     // deleting a trailing unclosed string (e.g. `AT TIME ZONE '…` or `ESCAPE '…`) would drop the
     // remainder of the statement. Returning `sql` unchanged lets the validator fail closed.
     if (rawTokens.some(t => t.Unterminated === true)) return sql;
-    const edited = applyTokenEdits(sql, SignificantTokens(rawTokens), gaps);
+    let edited = applyTokenEdits(sql, SignificantTokens(rawTokens), gaps);
+    if (gaps.NestedJoins) edited = parenthesizeNestedJoins(edited, dialect);
     return gaps.FilterBeforeOver ? swapFilterBeforeOver(edited, dialect) : edited;
 }
 
@@ -158,6 +171,8 @@ function editAt(tokens: SQLLexToken[], k: number, gaps: GrammarGaps): TokenEdit 
         ?? (gaps.WindowSpecs ? partitionEdit(tokens, k, upper) ?? baseWindowEdit(tokens, k) : null)
         ?? (gaps.AggregateOrderBy ? aggregateOrderByEdit(tokens, k, upper) : null)
         ?? (gaps.PostgresAtKeyword ? postgresAtKeywordEdit(tokens, k, upper) : null)
+        ?? (gaps.PostgresDualIdentifiers ? postgresDualIdentifierEdit(tokens, k, upper) : null)
+        ?? (gaps.PostgresSubstringFromFor ? postgresSubstringFromForEdit(tokens, k, upper) : null)
         ?? (gaps.GroupingSets && upper === 'GROUPING' && isGroupingSetsList(tokens, k + 2) ? { From: k, To: k + 1, Text: 'ROLLUP' } : null);
 }
 
@@ -464,6 +479,118 @@ function postgresAtKeywordEdit(tokens: SQLLexToken[], k: number, upper: string):
     const padLeft = tokens[k - 1]?.Kind === 'dot' ? '' : ' ';
     const padRight = tokens[k + 1]?.Kind === 'dot' ? '' : ' ';
     return { From: k, To: k, Text: `${padLeft}"${tokens[k].Text.toLowerCase()}"${padRight}` };
+}
+
+/**
+ * Quotes bare PostgreSQL identifiers starting with `dual` (case-insensitive) in table-reference
+ * positions (`FROM`, `JOIN`, `,`, `(` and not after `.`), folded to lowercase so PostgreSQL's
+ * unquoted identifier matching is preserved. node-sql-parser's PostgreSQL grammar matches the
+ * first 4 characters of `dual...` as Oracle's `DUAL` without a word-boundary check.
+ */
+function postgresDualIdentifierEdit(tokens: SQLLexToken[], k: number, upper: string): TokenEdit | null {
+    if (!upper.startsWith('DUAL')) return null;
+    const prev = tokens[k - 1];
+    if (prev?.Kind === 'dot') return null;
+    const afterTableIntro = IsKeyword(prev, 'FROM') || IsKeyword(prev, 'JOIN') || prev?.Kind === 'comma' || prev?.Kind === 'open';
+    if (!afterTableIntro) return null;
+    const padLeft = prev?.Kind === 'open' ? '' : ' ';
+    const padRight = tokens[k + 1]?.Kind === 'dot' ? '' : ' ';
+    return { From: k, To: k, Text: `${padLeft}"${tokens[k].Text.toLowerCase()}"${padRight}` };
+}
+
+/**
+ * Rewrites `FROM` / `FOR` directly inside an unqualified PostgreSQL `SUBSTRING(...)` call to
+ * commas (`SUBSTRING(x FROM pattern)` -> `SUBSTRING(x , pattern)`, `SUBSTRING(x FROM a FOR b)` ->
+ * `SUBSTRING(x , a , b)`). Refuses to rewrite if a `SELECT` or `WITH` sits directly at argument
+ * depth, and never touches `FROM`/`FOR` inside nested calls or subqueries.
+ */
+function postgresSubstringFromForEdit(tokens: SQLLexToken[], k: number, upper: string): TokenEdit | null {
+    if (upper !== 'FROM' && upper !== 'FOR') return null;
+    const open = enclosingOpenIndex(tokens, k);
+    if (open < 1 || !IsKeyword(tokens[open - 1], 'SUBSTRING') || tokens[open - 2]?.Kind === 'dot') return null;
+    if (k <= open + 1) return null;
+    const close = matchingCloseIndex(tokens, open);
+    if (close === -1) return null;
+    const argDepth = tokens[open].Depth + 1;
+    for (let i = open + 1; i < close; i++) {
+        if (tokens[i].Depth === argDepth && (IsKeyword(tokens[i], 'SELECT') || IsKeyword(tokens[i], 'WITH'))) return null;
+    }
+    return { From: k, To: k, Text: ' , ' };
+}
+
+/** Keywords that end a FROM clause at the current parenthesis depth. */
+const FROM_CLAUSE_ENDERS = new Set<string>([
+    'SELECT', 'WHERE', 'GROUP', 'HAVING', 'WINDOW', 'ORDER', 'LIMIT', 'OFFSET', 'FETCH',
+    'UNION', 'INTERSECT', 'EXCEPT', 'FOR', 'INTO', 'VALUES', 'SET',
+]);
+
+/** Join modifier keywords skipped when checking whether a JOIN is preceded by CROSS or NATURAL. */
+const JOIN_MODIFIERS = new Set<string>(['OUTER', 'LEFT', 'RIGHT', 'FULL', 'INNER']);
+
+/** Open nested join awaiting its matching `ON` / `USING` clause. */
+interface JoinFrame {
+    RhsStart: number;
+    Wrapped: boolean;
+}
+
+/** Insertion at a character offset in `sql`. */
+interface OffsetInsertion {
+    Offset: number;
+    Text: string;
+}
+
+/** Whether the `JOIN` at `tokens[k]` requires an `ON` or `USING` clause (not `CROSS` or `NATURAL`). */
+function isConditionalJoin(tokens: SQLLexToken[], k: number): boolean {
+    let i = k - 1;
+    while (i >= 0 && tokens[i].Kind === 'word' && JOIN_MODIFIERS.has(tokens[i].Text.toUpperCase())) i--;
+    return !IsKeyword(tokens[i], 'CROSS') && !IsKeyword(tokens[i], 'NATURAL');
+}
+
+/**
+ * Parenthesizes unparenthesized nested joins (`LEFT JOIN b JOIN c ON c.id = b.c_id ON b.a_id = a.id`
+ * -> `LEFT JOIN (b JOIN c ON c.id = b.c_id ) ON b.a_id = a.id`) while leaving flat joins and
+ * already-parenthesized joins untouched. Stacks are tracked per parenthesis depth so subqueries
+ * and nested parentheses never interfere with outer joins.
+ */
+function parenthesizeNestedJoins(sql: string, dialect: SQLParserDialect): string {
+    const tokens = SignificantTokens(LexSQL(sql, dialect));
+    const stacks = new Map<number, JoinFrame[]>();
+    const insertions: OffsetInsertion[] = [];
+    for (let k = 0; k < tokens.length; k++) {
+        const token = tokens[k];
+        if (token.Kind === 'close') {
+            stacks.delete(token.Depth + 1);
+            continue;
+        }
+        if (token.Kind !== 'word') continue;
+        const upper = token.Text.toUpperCase();
+        if (FROM_CLAUSE_ENDERS.has(upper)) {
+            stacks.delete(token.Depth);
+            continue;
+        }
+        const stack = stacks.get(token.Depth);
+        if (upper === 'JOIN') {
+            const active = stack ?? [];
+            if (active.length > 0 && !active[active.length - 1].Wrapped) {
+                active[active.length - 1].Wrapped = true;
+                insertions.push({ Offset: tokens[active[active.length - 1].RhsStart].Start, Text: ' (' });
+            }
+            if (isConditionalJoin(tokens, k) && k + 1 < tokens.length) {
+                active.push({ RhsStart: k + 1, Wrapped: false });
+            }
+            if (active.length > 0) stacks.set(token.Depth, active);
+        } else if ((upper === 'ON' || upper === 'USING') && stack && stack.length > 0) {
+            const frame = stack.pop();
+            if (frame?.Wrapped) insertions.push({ Offset: token.Start, Text: ') ' });
+        }
+    }
+    if (insertions.length === 0) return sql;
+    let out = sql;
+    for (let i = insertions.length - 1; i >= 0; i--) {
+        const { Offset, Text } = insertions[i];
+        out = `${out.substring(0, Offset)}${Text}${out.substring(Offset)}`;
+    }
+    return out;
 }
 
 /** The index of the `close` token that ends the parenthesis opened at `tokens[open]`, or -1. */

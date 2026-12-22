@@ -149,6 +149,13 @@ function getMiddlewareErrorInfo(error: unknown): { status?: number; type?: strin
     return { status, type };
 }
 
+type PageBuilderKind = 'confirm' | 'success' | 'failure' | 'error';
+
+interface PageBuilderLogState {
+    LastLoggedAtMs: number;
+    SuppressedCount: number;
+}
+
 /**
  * Builds a config-free public verify-link Express router (`GET /:token` confirm + `POST /` redeem).
  *
@@ -183,13 +190,30 @@ export function CreateVerifyLinkRouter(options: VerifyLinkRouterOptions): Router
     const buildErrorHtml = options.Pages?.BuildErrorHtml ?? BuildVerifyErrorHtml;
     const logPrefix = options.LogPrefix ?? 'VerifyLinkRouter';
 
+    // Log each custom page-builder failure at most once per rate-limit window per router instance,
+    // reporting how many failures were suppressed since the previous log line so ongoing outages stay visible.
+    const pageBuilderLogStates = new Map<PageBuilderKind, PageBuilderLogState>();
+    const logPageBuilderFailure = (kind: PageBuilderKind, label: string, error: unknown): void => {
+        const nowMs = Date.now();
+        const existing = pageBuilderLogStates.get(kind);
+        if (existing && nowMs - existing.LastLoggedAtMs < windowMs) {
+            existing.SuppressedCount += 1;
+            return;
+        }
+        const suppressed = existing?.SuppressedCount ?? 0;
+        pageBuilderLogStates.set(kind, { LastLoggedAtMs: nowMs, SuppressedCount: 0 });
+        const suppressedNote =
+            suppressed > 0
+                ? ` (${suppressed} additional failure${suppressed === 1 ? '' : 's'} suppressed since last log)`
+                : '';
+        LogError(`${logPrefix}: ${label}: ${error instanceof Error ? error.message : String(error)}${suppressedNote}`);
+    };
+
     const safeBuildSuccessHtml = (): string => {
         try {
             return buildSuccessHtml();
         } catch (fallbackError) {
-            LogError(
-                `${logPrefix}: custom success page builder threw: ${fallbackError instanceof Error ? fallbackError.message : String(fallbackError)}`,
-            );
+            logPageBuilderFailure('success', 'custom success page builder threw', fallbackError);
             return BuildVerifySuccessHtml();
         }
     };
@@ -198,9 +222,7 @@ export function CreateVerifyLinkRouter(options: VerifyLinkRouterOptions): Router
         try {
             return buildErrorHtml(channel);
         } catch (fallbackError) {
-            LogError(
-                `${logPrefix}: custom error page builder threw: ${fallbackError instanceof Error ? fallbackError.message : String(fallbackError)}`,
-            );
+            logPageBuilderFailure('error', 'custom error page builder threw', fallbackError);
             return BuildVerifyErrorHtml(channel);
         }
     };
@@ -209,9 +231,7 @@ export function CreateVerifyLinkRouter(options: VerifyLinkRouterOptions): Router
         try {
             return buildFailureHtml();
         } catch (fallbackError) {
-            LogError(
-                `${logPrefix}: custom failure page builder threw: ${fallbackError instanceof Error ? fallbackError.message : String(fallbackError)}`,
-            );
+            logPageBuilderFailure('failure', 'custom failure page builder threw', fallbackError);
             return BuildVerifyFailureHtml();
         }
     };
@@ -236,9 +256,7 @@ export function CreateVerifyLinkRouter(options: VerifyLinkRouterOptions): Router
         try {
             sendPage(res, HTTP_STATUS_OK, buildConfirmHtml(token, options.ActionPath, channel));
         } catch (error) {
-            LogError(
-                `${logPrefix}: confirm page render failed: ${error instanceof Error ? error.message : String(error)}`,
-            );
+            logPageBuilderFailure('confirm', 'confirm page render failed', error);
             sendPage(res, HTTP_STATUS_INTERNAL_SERVER_ERROR, safeBuildErrorHtml(channel));
         }
     });

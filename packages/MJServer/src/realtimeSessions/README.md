@@ -174,15 +174,19 @@ Add new event types by extending `RealtimeSessionEventPayloadMap` (declaration m
 
 Server extensions and Open Apps that need a dedicated verify-link mount can import `CreateVerifyLinkRouter`
 and `EscapeHtml` from `@memberjunction/server/realtime-sessions` (config-free) and mount the router **before**
-authentication middleware (place `cors()` ahead of it if `OPTIONS` preflight should be answered by CORS):
+authentication middleware (place `cors()` ahead of it if `OPTIONS` preflight should be answered by CORS).
+Derive both the Express mount path and `ActionPath` from `context.config.RootPath` so the form action always
+matches the deployed mount prefix:
 
 ```ts
 import { CreateVerifyLinkRouter, EscapeHtml } from '@memberjunction/server/realtime-sessions';
 
-app.use(
-    '/app/verify',
+// Inside a server extension's Initialize(context) hook:
+const verifyPath = `${context.config.RootPath}/verify`;
+context.app.use(
+    verifyPath,
     CreateVerifyLinkRouter({
-        ActionPath: '/app/verify',
+        ActionPath: verifyPath,
         RedeemLink: (token, clientIp) => myVerifier.RedeemLink(token, clientIp),
         Pages: {
             BuildConfirmHtml: (token, actionPath) =>

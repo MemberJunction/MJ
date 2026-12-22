@@ -22,19 +22,21 @@
  * counts, the active filters/search, and the salient display names of visible rows.
  */
 
-/** The six navigation tabs the Communication dashboard exposes. */
-export const COMMUNICATION_TABS = ['monitor', 'logs', 'providers', 'templates', 'runs', 'settings'] as const;
+/** The navigation tabs the Communication dashboard exposes. */
+export const COMMUNICATION_TABS = ['new-message', 'monitor', 'logs', 'providers', 'templates', 'runs', 'compliance', 'settings'] as const;
 
 /** A Communication-dashboard tab id. */
 export type CommunicationTab = (typeof COMMUNICATION_TABS)[number];
 
 /** Human-readable label for each tab, in {@link COMMUNICATION_TABS} order. */
 export const COMMUNICATION_TAB_LABELS: Record<CommunicationTab, string> = {
+    'new-message': 'New Message',
     monitor: 'Monitor',
     logs: 'Logs',
     providers: 'Providers',
     templates: 'Templates',
     runs: 'Runs',
+    compliance: 'Compliance & Admin',
     settings: 'Settings',
 };
 
@@ -42,7 +44,7 @@ export const COMMUNICATION_TAB_LABELS: Record<CommunicationTab, string> = {
  * The communication-log status values the agent may filter by. `''` clears the
  * filter (all statuses). These mirror the chip options the logs resource renders.
  */
-export const COMMUNICATION_LOG_STATUSES = ['', 'Complete', 'Failed', 'Pending'] as const;
+export const COMMUNICATION_LOG_STATUSES = ['', 'Complete', 'In-Progress', 'Failed', 'Pending'] as const;
 
 /** A communication-log status filter value (empty string = no filter). */
 export type CommunicationLogStatus = (typeof COMMUNICATION_LOG_STATUSES)[number];
@@ -253,6 +255,19 @@ export interface CommunicationRunsContext extends CommunicationSelectedItem {
     VisibleRunSummaries: string[];
 }
 
+/** Compliance & Admin surface: strictly read-only governance counts and active sub-tab. */
+export interface CommunicationComplianceContext {
+    Surface: 'compliance';
+    /** Currently active sub-tab inside Compliance & Admin. */
+    ActiveAdminTab: string;
+    /** Number of configured communication senders. */
+    SenderCount: number;
+    /** Number of configured compliance regimes. */
+    RegimeCount: number;
+    /** Number of configured sending domains. */
+    SendingDomainCount: number;
+}
+
 /** A surface that the user has opened but whose child hasn't reported data yet. */
 export interface CommunicationNoSurfaceContext {
     Surface: 'none';
@@ -265,6 +280,7 @@ export type CommunicationSurfaceContext =
     | CommunicationProvidersContext
     | CommunicationTemplatesContext
     | CommunicationRunsContext
+    | CommunicationComplianceContext
     | CommunicationNoSurfaceContext;
 
 /**
@@ -376,6 +392,14 @@ function buildRunsContext(s: CommunicationRunsContext, context: Record<string, u
     appendBoundedList(context, 'VisibleRuns', 'VisibleRunCount', s.VisibleRunSummaries);
 }
 
+/** Shape the compliance & admin surface slice (read-only governance counts only). */
+function buildComplianceContext(s: CommunicationComplianceContext, context: Record<string, unknown>): void {
+    context['ComplianceActiveSubTab'] = s.ActiveAdminTab;
+    context['SenderCount'] = s.SenderCount;
+    context['RegimeCount'] = s.RegimeCount;
+    context['SendingDomainCount'] = s.SendingDomainCount;
+}
+
 /**
  * Build the agent-visible context object for the Communication dashboard.
  *
@@ -414,6 +438,9 @@ export function BuildCommunicationAgentContext(input: CommunicationAgentContextI
             break;
         case 'runs':
             buildRunsContext(input.Surface, context);
+            break;
+        case 'compliance':
+            buildComplianceContext(input.Surface, context);
             break;
         case 'none':
             break;
