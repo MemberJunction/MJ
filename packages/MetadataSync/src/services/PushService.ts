@@ -2,7 +2,7 @@ import fs from 'fs-extra';
 import path from 'path';
 import fastGlob from 'fast-glob';
 import chalk from 'chalk';
-import { BaseEntity, type BaseEntityResult, Metadata, UserInfo, EntitySaveOptions, IsVerboseLoggingEnabled, DatabaseProviderBase, IEntityDataProvider, IMetadataProvider, RelatedRecordLoadMode, RelatedRecordRemovalMode } from '@memberjunction/core';
+import { BaseEntity, type BaseEntityResult, CompositeKey, LocalCacheManager, Metadata, UserInfo, EntitySaveOptions, IsVerboseLoggingEnabled, DatabaseProviderBase, IEntityDataProvider, IMetadataProvider, RelatedRecordLoadMode, RelatedRecordRemovalMode } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { RunAsMetadataPush } from '@memberjunction/core-entities-server';
 import { IsStringSQLType } from '@memberjunction/sql-dialect';
@@ -2698,14 +2698,25 @@ export class PushService {
       : this.hostProvider();
 
     const inserted = await InsertEntityFieldRow(sqlProvider, draftEntity, explicitFieldNames, this.contextUser);
-    const loaded = await this.syncEngine.loadEntity(draftEntity.EntityInfo.Name, { ID: inserted.Id }, recordProvider);
+    // The raw INSERT bypasses BaseEntity events, so invalidate cached RunView entries for
+    // MJ: Entity Fields (including the empty existence check cached by processRecord).
+    await LocalCacheManager.Instance.InvalidateEntityCaches('MJ: Entity Fields', sqlProvider);
+
+    // Reload directly by PK via InnerLoad instead of SyncEngine.loadEntity (which reads through
+    // RunView and can receive the cached empty existence check when TrustLocalCacheCompletely is true).
+    const loadProvider = recordProvider ?? this.hostProvider();
+    const loaded = await loadProvider.GetEntityObject('MJ: Entity Fields', this.contextUser);
     if (!loaded) {
-      throw new Error(
-        `Inserted MJ: Entity Fields row ${inserted.Id} (${inserted.Name}), but failed to reload it to apply business-level columns.`
-      );
+      throw new Error(`Inserted MJ: Entity Fields row ${inserted.Id} (${inserted.Name}), but failed to create entity object to reload it.`);
     }
     if (recordProvider) {
       loaded.BindProvider(recordProvider as unknown as IEntityDataProvider);
+    }
+    const didLoad = await loaded.InnerLoad(CompositeKey.FromID(inserted.Id));
+    if (!didLoad) {
+      throw new Error(
+        `Inserted MJ: Entity Fields row ${inserted.Id} (${inserted.Name}), but failed to reload it to apply business-level columns.`
+      );
     }
     loaded.SkipEmbeddings = true;
 

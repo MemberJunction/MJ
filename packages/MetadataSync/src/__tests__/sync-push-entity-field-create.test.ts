@@ -13,12 +13,20 @@ import fs from 'fs-extra';
 import os from 'os';
 import path from 'path';
 import {
+  CompositeKey,
   EntityInfo,
+  LocalCacheManager,
+  RunView,
   type BaseEntity,
   type ExecuteSQLOptions,
+  type ILocalStorageProvider,
+  type IRunViewProvider,
+  type RunViewParams,
+  type RunViewResult,
   type UserInfo,
 } from '@memberjunction/core';
-import type { SyncEngine } from '../lib/sync-engine';
+import { GetGlobalObjectStore } from '@memberjunction/global';
+import { SyncEngine } from '../lib/sync-engine';
 
 const ENTITY_FIELDS_NAME = 'MJ: Entity Fields';
 const ENTITY_RELATIONSHIPS_NAME = 'MJ: Entity Relationships';
@@ -36,6 +44,8 @@ const entityFieldInfo = new EntityInfo({
   Status: 'Active',
   AllowCreateAPI: true,
   AllowUpdateAPI: true,
+  AllowCaching: true,
+  TrustServerCacheCompletely: true,
   Fields: [
     { ID: 'f-id', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, AllowsNull: false, AllowUpdateAPI: false, Status: 'Active' },
     { ID: 'f-eid', Name: 'EntityID', Type: 'uniqueidentifier', AllowsNull: false, AllowUpdateAPI: false, Status: 'Active' },
@@ -71,6 +81,8 @@ const entityRelationshipInfo = new EntityInfo({
   Status: 'Active',
   AllowCreateAPI: true,
   AllowUpdateAPI: true,
+  AllowCaching: true,
+  TrustServerCacheCompletely: true,
   Fields: [
     { ID: 'r-id', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, AllowsNull: false, AllowUpdateAPI: false, Status: 'Active' },
     { ID: 'r-eid', Name: 'EntityID', Type: 'uniqueidentifier', AllowsNull: false, AllowUpdateAPI: true, Status: 'Active' },
@@ -133,6 +145,7 @@ class FakeEntity {
   public LatestResult: { CompleteMessage: string; Message: string; Errors: Array<{ message: string }> } | undefined;
   private readonly saveLog: RecordedSave[];
   private readonly onInsertRow: (row: Record<string, unknown>) => void;
+  private readonly lookupRow?: (id: string) => Record<string, unknown> | undefined;
   private readonly fieldMap = new Map<string, FakeField>();
 
   constructor(
@@ -140,13 +153,15 @@ class FakeEntity {
     initialValues: Record<string, unknown>,
     isNew: boolean,
     saveLog: RecordedSave[],
-    onInsertRow: (row: Record<string, unknown>) => void
+    onInsertRow: (row: Record<string, unknown>) => void,
+    lookupRow?: (id: string) => Record<string, unknown> | undefined
   ) {
     this.EntityInfo = info;
     this.PrimaryKeys = info.PrimaryKeys;
     this.NewRecordFlag = isNew;
     this.saveLog = saveLog;
     this.onInsertRow = onInsertRow;
+    this.lookupRow = lookupRow;
     this.Fields = info.Fields.map((fi) => {
       const hasInitial = Object.prototype.hasOwnProperty.call(initialValues, fi.Name);
       const value = hasInitial ? initialValues[fi.Name] : defaultValueFor(fi);
@@ -218,6 +233,23 @@ class FakeEntity {
 
   public BindProvider(): void {}
 
+  public async InnerLoad(key: CompositeKey): Promise<boolean> {
+    const id = String(key.GetValueByFieldName('ID') ?? '').toLowerCase();
+    const row = this.lookupRow?.(id);
+    if (!row) {
+      return false;
+    }
+    this.NewRecordFlag = false;
+    for (const f of this.Fields) {
+      const hasCol = Object.prototype.hasOwnProperty.call(row, f.Name);
+      const value = hasCol ? row[f.Name] : defaultValueFor(f.EntityFieldInfo);
+      f.Value = value;
+      f.OldValue = value;
+      f.Dirty = false;
+    }
+    return true;
+  }
+
   public GetAll(): Record<string, unknown> {
     const out: Record<string, unknown> = {};
     for (const f of this.Fields) {
@@ -269,11 +301,61 @@ function defaultValueFor(fi: EntityInfo['Fields'][number]): unknown {
   return null;
 }
 
+class InMemoryCacheStorage implements ILocalStorageProvider {
+  public readonly SharesReferences = false;
+  private readonly store = new Map<string, Map<string, string>>();
+
+  private bucket(category?: string): Map<string, string> {
+    const name = category || 'Default';
+    let map = this.store.get(name);
+    if (!map) {
+      map = new Map<string, string>();
+      this.store.set(name, map);
+    }
+    return map;
+  }
+
+  public async GetItem(key: string, category?: string): Promise<string | null> {
+    return this.bucket(category).get(key) ?? null;
+  }
+
+  public async GetItems<T = unknown>(keys: string[], category?: string): Promise<Map<string, T | null>> {
+    const out = new Map<string, T | null>();
+    for (const key of new Set(keys)) {
+      const raw = await this.GetItem(key, category);
+      out.set(key, raw as unknown as T | null);
+    }
+    return out;
+  }
+
+  public async SetItem(key: string, value: string, category?: string): Promise<void> {
+    this.bucket(category).set(key, value);
+  }
+
+  public async Remove(key: string, category?: string): Promise<void> {
+    this.bucket(category).delete(key);
+  }
+
+  public async ClearCategory(category: string): Promise<void> {
+    this.store.get(category)?.clear();
+  }
+
+  public async GetKeys(category?: string): Promise<string[]> {
+    return Array.from(this.bucket(category).keys());
+  }
+
+  public async HasItem(key: string, category?: string): Promise<boolean> {
+    return this.bucket(category).has(key);
+  }
+}
+
 class FakeHostProvider {
   public PlatformKey: 'sqlserver' | 'postgresql' = 'sqlserver';
   public TransactionDepth = 0;
+  public TrustLocalCacheCompletely = true;
   public readonly executeSqlCalls: RecordedExecuteSQL[] = [];
   public readonly saveLog: RecordedSave[] = [];
+  public readonly runViewCalls: Array<{ params: RunViewParams; cacheHit: boolean }> = [];
   public readonly dbRows = new Map<string, Record<string, unknown>>();
 
   public QuoteIdentifier(name: string): string {
@@ -299,12 +381,19 @@ class FakeHostProvider {
     if (!info) {
       throw new Error(`Unknown entity: ${name}`);
     }
-    const entity = new FakeEntity(info, {}, true, this.saveLog, (row) => {
-      const id = String(row.ID ?? '');
-      if (id) {
-        this.dbRows.set(`${info.Name}:${id.toLowerCase()}`, { ...row });
-      }
-    });
+    const entity = new FakeEntity(
+      info,
+      {},
+      true,
+      this.saveLog,
+      (row) => {
+        const id = String(row.ID ?? '');
+        if (id) {
+          this.dbRows.set(`${info.Name}:${id.toLowerCase()}`, { ...row });
+        }
+      },
+      (id) => this.dbRows.get(`${info.Name}:${id}`)
+    );
     // BaseEntity.NewRecord is a method on real entities; expose it here too.
     const wrapper = entity as unknown as BaseEntity & { NewRecord: () => void };
     Object.defineProperty(wrapper, 'NewRecord', {
@@ -312,6 +401,58 @@ class FakeHostProvider {
       configurable: true,
     });
     return wrapper;
+  }
+
+  public async RunView<T = Record<string, unknown>>(params: RunViewParams): Promise<RunViewResult<T>> {
+    const info = this.EntityByName(params.EntityName);
+    const cache = LocalCacheManager.Instance;
+    const canCache = Boolean(
+      this.TrustLocalCacheCompletely &&
+      !params.BypassCache &&
+      info?.AllowCaching &&
+      cache.IsInitialized
+    );
+    const fingerprint = canCache ? cache.GenerateRunViewFingerprint(params) : '';
+    if (canCache) {
+      const cached = await cache.GetRunViewResult(fingerprint);
+      if (cached) {
+        this.runViewCalls.push({ params, cacheHit: true });
+        return {
+          Success: true,
+          Results: cached.results as T[],
+          RowCount: cached.results.length,
+          TotalRowCount: cached.results.length,
+          ExecutionTime: 0,
+          ErrorMessage: '',
+          UserViewRunID: '',
+        };
+      }
+    }
+
+    this.runViewCalls.push({ params, cacheHit: false });
+    const idMatch = /ID\s*=\s*'([^']+)'/i.exec(params.ExtraFilter ?? '');
+    const row = idMatch
+      ? this.dbRows.get(`${params.EntityName}:${idMatch[1].toLowerCase()}`)
+      : undefined;
+    const rows = row ? [row] : [];
+
+    if (canCache) {
+      await cache.SetRunViewResult(fingerprint, params, rows, '', undefined, rows.length, this as unknown as FakeHostProvider & import('@memberjunction/core').IMetadataProvider);
+    }
+
+    return {
+      Success: true,
+      Results: rows as T[],
+      RowCount: rows.length,
+      TotalRowCount: rows.length,
+      ExecutionTime: 0,
+      ErrorMessage: '',
+      UserViewRunID: '',
+    };
+  }
+
+  public async RunViews<T = Record<string, unknown>>(params: RunViewParams[]): Promise<RunViewResult<T>[]> {
+    return Promise.all(params.map((p) => this.RunView<T>(p)));
   }
 
   public async ExecuteSQL(
@@ -465,13 +606,21 @@ async function writeEntityFixture(
 
 describe('mj sync push creating MJ: Entity Fields and MJ: Entity Relationships (#4769)', () => {
   let root: string;
+  let previousRunViewProvider: IRunViewProvider | undefined;
 
   beforeEach(async () => {
+    const store = GetGlobalObjectStore() as Record<string, unknown>;
+    delete store['___SINGLETON__LocalCacheManager'];
+    previousRunViewProvider = RunView.Provider;
     host = new FakeHostProvider();
+    RunView.Provider = host as unknown as IRunViewProvider;
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'mj-sync-ef-create-'));
   });
 
   afterEach(async () => {
+    RunView.Provider = previousRunViewProvider as IRunViewProvider;
+    const store = GetGlobalObjectStore() as Record<string, unknown>;
+    delete store['___SINGLETON__LocalCacheManager'];
     await fs.remove(root);
   });
 
@@ -677,5 +826,59 @@ describe('mj sync push creating MJ: Entity Fields and MJ: Entity Relationships (
     const existingResult = await new ValidationService({ verbose: false }).validateDirectory(dir);
     const existingReadOnlyWarnings = existingResult.warnings.filter((w) => w.message.includes('is read-only: push ignores it'));
     expect(existingReadOnlyWarnings.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('reloads via InnerLoad and invalidates LocalCacheManager when RunView caching serves the empty existence check', async () => {
+    // Mirrors production CLI/server startup: LocalCacheManager is initialized,
+    // TrustLocalCacheCompletely is true, and MJ: Entity Fields has AllowCaching=1.
+    await LocalCacheManager.Instance.Initialize(new InMemoryCacheStorage(), { enabled: true });
+    const invalidateSpy = vi.spyOn(LocalCacheManager.Instance, 'InvalidateEntityCaches');
+
+    await writeEntityFixture(root, 'entity-fields', ENTITY_FIELDS_NAME, [
+      {
+        primaryKey: { ID: NEW_FIELD_ID },
+        fields: {
+          EntityID: ORDERS_ENTITY_ID,
+          Name: 'Dimension',
+          Type: 'nvarchar',
+          Length: 200,
+          AllowsNull: true,
+          IsVirtual: true,
+          DisplayName: 'Dimension Name',
+          Category: 'Dimensions',
+        },
+      },
+    ]);
+
+    // Use the REAL SyncEngine load path (LoadEntity -> loadFromDatabase -> RunView),
+    // NOT a stubbed loadEntity that reads directly from host.dbRows.
+    const realSyncEngine = new SyncEngine({ ID: 'user-1' } as UserInfo);
+    const service = new PushService(realSyncEngine, { ID: 'user-1' } as UserInfo);
+    const result = await service.push({ dir: root, noValidate: true }, {});
+
+    expect(result.errors).toBe(0);
+    expect(result.created).toBe(1);
+    expect(host.executeSqlCalls).toHaveLength(1);
+    expect(invalidateSpy).toHaveBeenCalledWith(ENTITY_FIELDS_NAME, host);
+
+    // Existence check in processRecord ran through RunView and missed (caching the empty result).
+    expect(host.runViewCalls).toHaveLength(1);
+    expect(host.runViewCalls[0].cacheHit).toBe(false);
+    expect(host.runViewCalls[0].params.EntityName).toBe(ENTITY_FIELDS_NAME);
+
+    // Business columns were saved on the row reloaded via InnerLoad.
+    expect(host.saveLog).toHaveLength(1);
+    expect(host.saveLog[0].entityName).toBe(ENTITY_FIELDS_NAME);
+    expect(host.saveLog[0].isNew).toBe(false);
+    expect(host.saveLog[0].values.DisplayName).toBe('Dimension Name');
+    expect(host.saveLog[0].values.Category).toBe('Dimensions');
+
+    // Follow-up cached SyncEngine.LoadEntity must NOT receive the stale empty result.
+    const reloaded = await realSyncEngine.LoadEntity(ENTITY_FIELDS_NAME, { ID: NEW_FIELD_ID });
+    expect(reloaded).not.toBeNull();
+    expect(reloaded?.Get('Name')).toBe('Dimension');
+    expect(reloaded?.Get('DisplayName')).toBe('Dimension Name');
+    expect(host.runViewCalls).toHaveLength(2);
+    expect(host.runViewCalls[1].cacheHit).toBe(false);
   });
 });
