@@ -584,6 +584,71 @@ describe('ExplorerTourHost — Wave 2 Sage & DemonstrateStep', () => {
     host.ngOnDestroy();
   });
 
+  it('routes agent StartTour tool calls through ExplorerTourHost.StartTour so mj-tour-host renders the tour visibly in Voice mode during a live call', async () => {
+    mocks.mockTourEngine.IsSageVoiceGuideEnabled = true;
+    active$.next(true);
+
+    const voiceTour: TourDefinition = {
+      ID: 'tour-agent-start',
+      TourKey: 'data.explorer',
+      Name: 'Explore Data & Views',
+      Status: 'Active',
+      Steps: [{ StepKey: 'welcome', Sequence: 1, StepType: 'Modal', Title: 'Welcome to Data Explorer' }],
+      Paths: [],
+    };
+    mocks.mockTourEngine.GetTourByKey.mockResolvedValue(voiceTour);
+    mocks.mockTourEngine.GetTours.mockResolvedValue([voiceTour]);
+
+    const host = new ExplorerTourHost();
+    let mountedSession: TourSession | null = null;
+    const hostStart = vi.fn(
+      async (
+        tour: string | TourDefinition,
+        opts?: { GuideMode?: 'Visual' | 'Chat' | 'Voice'; LaunchSource?: string },
+      ) => {
+        const def = typeof tour === 'string' ? voiceTour : tour;
+        mountedSession = new TourSession({
+          Tour: def,
+          Host: host,
+          GuideMode: opts?.GuideMode ?? 'Visual',
+          LaunchSource: (opts?.LaunchSource as 'Agent' | 'Launcher') ?? 'Agent',
+          ProgressStore: new MemoryProgressStore(),
+        });
+        mountedSession.AttachDirector(opts?.GuideMode ?? 'Visual');
+        return mountedSession.Start();
+      },
+    );
+    const stubHostComponent: Pick<MJTourHostComponent, 'Start' | 'Stop' | 'ActiveSession' | 'ActiveDirectorToken'> = {
+      Start: hostStart,
+      Stop: vi.fn(async (reason?: string) => {
+        await mountedSession?.Dismiss(reason);
+      }),
+      get ActiveSession() {
+        return mountedSession;
+      },
+      ActiveDirectorToken: 'dir-token-1',
+    };
+    host.AttachTourHostComponent(stubHostComponent as MJTourHostComponent);
+
+    const toolkit = await host.EnsureToolkit();
+    const startTool = toolkit.GetGlobalTools().find((t) => t.Name === 'StartTour')!;
+    const result = await startTool.Handler({ TourKey: 'data.explorer' });
+
+    expect(result['Success']).toBe(true);
+    expect(result['Mode']).toBe('Voice');
+    expect(hostStart).toHaveBeenCalledTimes(1);
+    expect(hostStart.mock.calls[0][1]).toMatchObject({
+      GuideMode: 'Voice',
+      LaunchSource: 'Agent',
+    });
+    expect(mountedSession).not.toBeNull();
+    expect(mountedSession!.SessionView.GuideMode).toBe('Voice');
+    expect(mocks.setMinimized).toHaveBeenCalledWith(true);
+
+    await host.StopActiveTour('user');
+    host.ngOnDestroy();
+  });
+
   it('emits PendingOffer$ on FirstVisit to Home, launches with Trigger on AcceptPendingOffer, and suppresses repeats on DismissPendingOffer', async () => {
     const homeFirstVisitTour: TourDefinition = {
       ID: 'tour-home-1',

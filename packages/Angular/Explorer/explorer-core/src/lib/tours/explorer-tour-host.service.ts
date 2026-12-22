@@ -930,6 +930,12 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
       DefinitionSource: engine,
       ProgressStore: engine,
       AnchorBridge: this.anchorBridgeDelegate,
+      StartTour: (request) =>
+        this.StartTour(request.TourKey, {
+          Mode: request.Mode ?? (this.isRealtimeActive ? 'Voice' : undefined),
+          LaunchSource: 'Agent',
+          StartAtStepKey: request.StartAtStepKey,
+        }),
       OnSessionChanged: (session) => this.handleSessionChanged(session),
     });
     return this.toolkit;

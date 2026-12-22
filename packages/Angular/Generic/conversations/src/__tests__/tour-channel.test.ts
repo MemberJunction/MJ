@@ -123,6 +123,14 @@ describe('TourChannel (headless Guided Tour realtime channel)', () => {
     const okHighlight = await channel.ApplyVerb('highlight', { anchorKey: 'core.shell.app-switcher' }, 'agent');
     expect(okHighlight.Success).toBe(true);
 
+    const pascalHighlight = await channel.ApplyVerb('highlight', { AnchorKey: 'core.shell.app-switcher' }, 'agent');
+    expect(pascalHighlight.Success).toBe(true);
+
+    const missingHighlight = await channel.ApplyVerb('highlight', {}, 'agent');
+    expect(missingHighlight.Success).toBe(false);
+    expect(missingHighlight.ErrorCode).toBe('invalid_params');
+    expect(missingHighlight.Error).toContain('core.shell.app-switcher');
+
     const badHighlight = await channel.ApplyVerb('highlight', { anchorKey: 'missing.anchor' }, 'agent');
     expect(badHighlight.Success).toBe(false);
     expect(badHighlight.ErrorCode).toBe('anchor_not_visible');

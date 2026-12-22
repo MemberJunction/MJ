@@ -416,11 +416,22 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
     const bridge = readTourRealtimeBridge();
 
     if (normalized === 'highlight') {
-      const anchorKey = typeof args['anchorKey'] === 'string' ? args['anchorKey'] : '';
-      const caption = typeof args['caption'] === 'string' ? args['caption'] : undefined;
-      const durationMs = typeof args['durationMs'] === 'number' ? args['durationMs'] : undefined;
+      const rawAnchorKey = args['anchorKey'] ?? args['AnchorKey'];
+      const anchorKey = typeof rawAnchorKey === 'string' ? rawAnchorKey.trim() : '';
+      const rawCaption = args['caption'] ?? args['Caption'];
+      const caption = typeof rawCaption === 'string' ? rawCaption : undefined;
+      const rawDuration = args['durationMs'] ?? args['DurationMs'];
+      const durationMs = typeof rawDuration === 'number' ? rawDuration : undefined;
       if (!anchorKey) {
-        return { Success: false, ErrorCode: 'invalid_params', Error: 'highlight requires anchorKey.' };
+        const visible = bridge?.GetVisibleAnchors() ?? [];
+        const hint =
+          visible.length > 0
+            ? ` Visible anchors: ${visible
+                .slice(0, 12)
+                .map((a) => `${a.AnchorKey} ("${a.AccessibleName}")`)
+                .join(', ')}.`
+            : '';
+        return { Success: false, ErrorCode: 'invalid_params', Error: `highlight requires anchorKey.${hint}` };
       }
       if (bridge) {
         const res = await bridge.Highlight(anchorKey, caption, durationMs);

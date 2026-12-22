@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { TourAgentToolkit } from '../agent-toolkit';
 import { InlineTourSource, MemoryProgressStore } from '../stores';
+import { TourSession } from '../tour-session';
 import type { TourDefinition } from '../types';
 import { MockAnchorBridge, MockTourHost } from './test-helpers';
 
@@ -266,5 +267,98 @@ describe('TourAgentToolkit', () => {
         const adv = await byName.get('TourAdvanceStep')!.Handler({});
         expect(adv['Success']).toBe(true);
         expect(adv['Status']).toBe('Completed');
+    });
+
+    it('delegates StartTour to host starter, defaults omitted TourHighlight AnchorKey to the active step anchor, accepts camelCase params, and returns ErrorMessage with actionable hints', async () => {
+        const { host, anchorBridge, store } = makeToolkitFixture();
+        const tour: TourDefinition = {
+            TourKey: 'sales.close-won',
+            Name: 'Closing your first deal',
+            Status: 'Active',
+            Steps: [
+                {
+                    StepKey: 'pick-stage',
+                    Sequence: 10,
+                    StepType: 'Spotlight',
+                    Title: 'Pick winning stage',
+                    Anchor: { Strategy: 'Registered', Key: 'sales.deals.stage' },
+                },
+                {
+                    StepKey: 'summary',
+                    Sequence: 20,
+                    StepType: 'Modal',
+                    Title: 'All done',
+                },
+            ],
+            Paths: [{ FromStepKey: 'pick-stage', ToStepKey: 'summary' }],
+        };
+        const source = new InlineTourSource([tour]);
+        const startStarter = vi.fn(async (req: { TourKey: string; Mode?: 'Visual' | 'Chat' | 'Voice'; StartAtStepKey?: string }) => {
+            const session = new TourSession({
+                Tour: tour,
+                Host: host,
+                ProgressStore: store,
+                AnchorBridge: anchorBridge,
+                GuideMode: req.Mode ?? 'Voice',
+                LaunchSource: 'Agent',
+                InitialStepKey: req.StartAtStepKey,
+            });
+            const token = session.AttachDirector(req.Mode ?? 'Voice');
+            await session.Start();
+            toolkit.SetActiveSession(session, token);
+            return session;
+        });
+
+        const toolkit = new TourAgentToolkit({
+            Host: host,
+            DefinitionSource: source,
+            ProgressStore: store,
+            AnchorBridge: anchorBridge,
+            StartTour: startStarter,
+        });
+
+        const startTool = toolkit.GetGlobalTools().find((t) => t.Name === 'StartTour')!;
+
+        // Empty StartTour returns both Error and ErrorMessage listing available tours
+        const missingTourRes = await startTool.Handler({});
+        expect(missingTourRes['Success']).toBe(false);
+        expect(String(missingTourRes['ErrorMessage'])).toContain('sales.close-won');
+        expect(missingTourRes['Error']).toBe(missingTourRes['ErrorMessage']);
+
+        // camelCase tourKey delegates to the host StartTour starter
+        const startedRes = await startTool.Handler({ tourKey: 'sales.close-won' });
+        expect(startedRes['Success']).toBe(true);
+        expect(startStarter).toHaveBeenCalledWith({
+            TourKey: 'sales.close-won',
+            Mode: undefined,
+            StartAtStepKey: undefined,
+        });
+
+        const sessionTools = toolkit.GetSessionTools();
+        const highlight = sessionTools.find((t) => t.Name === 'TourHighlight')!;
+        const advance = sessionTools.find((t) => t.Name === 'TourAdvanceStep')!;
+
+        // Omitting AnchorKey on an anchored step defaults to the active step's Anchor.Key and Title
+        const defaultHighlight = await highlight.Handler({});
+        expect(defaultHighlight['Success']).toBe(true);
+        expect(defaultHighlight['AnchorKey']).toBe('sales.deals.stage');
+        expect(defaultHighlight['Caption']).toBe('Pick winning stage');
+
+        // camelCase anchorKey + caption work cleanly
+        const camelHighlight = await highlight.Handler({ anchorKey: 'sales.deals.stage', caption: 'Stage picker' });
+        expect(camelHighlight['Success']).toBe(true);
+        expect(camelHighlight['Caption']).toBe('Stage picker');
+
+        // Invisible anchor includes ErrorMessage + visible anchors hint
+        const badHighlight = await highlight.Handler({ AnchorKey: 'missing.key' });
+        expect(badHighlight['Success']).toBe(false);
+        expect(String(badHighlight['ErrorMessage'])).toContain('sales.deals.stage');
+
+        // Advancing to an unanchored step and calling TourHighlight({}) returns ErrorMessage with visible anchors
+        await advance.Handler({});
+        const unanchoredHighlight = await highlight.Handler({});
+        expect(unanchoredHighlight['Success']).toBe(false);
+        expect(String(unanchoredHighlight['ErrorMessage'])).toContain('AnchorKey is required');
+        expect(String(unanchoredHighlight['ErrorMessage'])).toContain('sales.deals.stage');
     });
 });

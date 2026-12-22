@@ -422,6 +422,7 @@ function trackKeyFromJSON(raw: JSONValue): string | null {
 interface FailedClientToolHandlerResult {
   Success: false;
   ErrorMessage?: unknown;
+  Error?: unknown;
 }
 
 /** Whether a surface client tool handler's result is an object whose `Success` is `false`. */
@@ -429,10 +430,14 @@ function reportsFailure(result: unknown): result is FailedClientToolHandlerResul
   return typeof result === 'object' && result !== null && 'Success' in result && result.Success === false;
 }
 
-/** The failed result's `ErrorMessage` when it is text that is not blank, else `'Tool failed'`. */
+/** The failed result's `ErrorMessage` (or `Error`) when it is non-blank text, else `'Tool failed'`. */
 function failureMessage(result: FailedClientToolHandlerResult): string {
-  const message = result.ErrorMessage;
-  return typeof message === 'string' && message.trim() ? message : 'Tool failed';
+  const primary = result.ErrorMessage;
+  if (typeof primary === 'string' && primary.trim()) {
+    return primary;
+  }
+  const fallback = result.Error;
+  return typeof fallback === 'string' && fallback.trim() ? fallback : 'Tool failed';
 }
 
 /**
