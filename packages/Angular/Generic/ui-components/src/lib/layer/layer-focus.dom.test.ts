@@ -419,6 +419,10 @@ describe('mj-layer presentation contract', () => {
     return decl ? decl[1].replace(/\s+/g, ' ').trim() : null;
   }
 
+  it('lets a long menu or popover scroll, since their content is not wrapped in a body', () => {
+    expect(declared('.mj-layer-panel.mj-layer-kind-popover,\n.mj-layer-panel.mj-layer-kind-menu', 'overflow-y')).toBe('auto');
+  });
+
   it('treats the same width as a phone as the rest of the package', () => {
     expect(MJ_PHONE_VIEWPORT_QUERY.split(', ')[0]).toBe(PHONE_VIEWPORT_QUERY);
   });

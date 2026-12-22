@@ -146,6 +146,8 @@ mj-layer {
   gap: var(--mj-space-1-5);
   box-shadow: var(--mj-shadow-xl);
   animation: mj-layer-popover-in 120ms ease-out;
+  /* A menu or popover is rarely wrapped in mjLayerBody, so the panel itself scrolls a long one. */
+  overflow-y: auto;
 }
 
 .mj-layer-panel.mj-layer-kind-sheet.mj-layer-placement-bottom {
