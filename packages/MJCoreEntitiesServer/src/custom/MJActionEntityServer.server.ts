@@ -7,6 +7,7 @@ import { AIPromptRunner } from "@memberjunction/ai-prompts";
 import { AIPromptParams } from '@memberjunction/ai-core-plus';
 import { DocumentationEngine, MJLibraryEntityExtended, MJLibraryItemEntityExtended } from "@memberjunction/doc-utils";
 import { ActionEngineBase, MJActionEntityExtended, ActionLibrary, GeneratedCode } from "@memberjunction/actions-base";
+import { IsMetadataPushInProgress } from "./seededMetadataPush";
 
 type ActionCodeApprovalStatus = MJActionEntity['CodeApprovalStatus'];
 
@@ -143,17 +144,20 @@ export class MJActionEntityServer extends MJActionEntityExtended {
     /**
      * Enforces server-side code approval stamping and invalidation for both `'Generated'` and
      * `'Runtime'` actions:
-     * 1. Brand-new code-bearing actions (`!this.IsSaved`), freshly generated code, or any edit to
+     * 1. Metadata pushes (`IsMetadataPushInProgress`, without freshly AI-generated code) deliver
+     *    seeded framework/operator definitions and keep the pushed `CodeApprovalStatus`, while
+     *    never trusting caller-supplied `CodeApprovedByUserID` / `CodeApprovedAt` stamps.
+     * 2. Brand-new code-bearing actions (`!this.IsSaved`), freshly generated code, or any edit to
      *    `Code`, `UserPrompt`, `Type`, or `RuntimeActionConfiguration` forces
      *    `CodeApprovalStatus = 'Pending'` and clears `CodeApprovedByUserID` / `CodeApprovedAt`,
      *    taking precedence even if the caller also set `CodeApprovalStatus = 'Approved'` in the
      *    same Save().
-     * 2. A transition to `CodeApprovalStatus = 'Approved'` on an existing saved action without a
+     * 3. A transition to `CodeApprovalStatus = 'Approved'` on an existing saved action without a
      *    code/prompt/config edit refuses self-approval by the user who last modified the action's
      *    code/configuration, and stamps `CodeApprovedByUserID = ContextCurrentUser.ID` and
      *    `CodeApprovedAt = new Date()` server-side (ignoring any client-supplied stamp values and
      *    requiring an authenticated `ContextCurrentUser`).
-     * 3. Non-approval saves never trust client-supplied `CodeApprovedByUserID` or `CodeApprovedAt`.
+     * 4. Non-approval saves never trust client-supplied `CodeApprovedByUserID` or `CodeApprovedAt`.
      */
     protected async applyCodeApprovalRules(newCodeGenerated: boolean): Promise<void> {
         const codeField = this.GetFieldByName('Code');
@@ -203,6 +207,20 @@ export class MJActionEntityServer extends MJActionEntityExtended {
                 typeField?.Dirty ||
                 runtimeConfigField?.Dirty
             );
+
+        // Seeded metadata pushes deliver framework/operator definitions rather than interactive
+        // code edits: preserve the pushed approval status, clear stale human approver stamps when
+        // code/config changes or status is not Approved, and preserve stored stamps otherwise.
+        if (!newCodeGenerated && IsMetadataPushInProgress()) {
+            if (this.CodeApprovalStatus === 'Approved' && !codeOrConfigEdited) {
+                this.CodeApprovedByUserID = stored?.CodeApprovedByUserID ?? null;
+                this.CodeApprovedAt = stored?.CodeApprovedAt ? new Date(stored.CodeApprovedAt) : null;
+            } else {
+                this.CodeApprovedByUserID = null;
+                this.CodeApprovedAt = null;
+            }
+            return;
+        }
 
         if (codeOrConfigEdited) {
             this.CodeApprovalStatus = 'Pending';

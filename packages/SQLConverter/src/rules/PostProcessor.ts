@@ -657,8 +657,8 @@ function convertUpdateFromAlias(sql: string): string {
  * 2. Reconnect orphaned CTE definitions with their following DML statement
  */
 function fixCteStatements(sql: string): string {
-  // Fix ;WITH → WITH (the leading ; is a T-SQL statement terminator idiom)
-  sql = sql.replace(/;\s*WITH\b/gi, 'WITH');
+  // Fix ;WITH → WITH in SQL code only so string literals containing "; with" are preserved
+  sql = TransformCodeOnly(sql, (code) => code.replace(/;\s*WITH\b/gi, 'WITH'));
 
   // Fix CTE definitions that end with )\n; followed by DELETE/INSERT/UPDATE/SELECT.
   // The semicolon after the CTE's closing paren should not be there — the CTE
