@@ -76,4 +76,11 @@ describe('CheckSchemaSharedByOtherApps', () => {
         await CheckSchemaSharedByOtherApps(user, 'app_schema', 'app-1');
         expect(lastExtraFilter).toContain("ID <> 'app-1'");
     });
+
+    it('treats co-tenant apps still in Removing status as sharing the schema (only excludes Removed)', async () => {
+        await CheckSchemaSharedByOtherApps(user, 'app_schema', 'app-1');
+        expect(lastExtraFilter).toBeDefined();
+        expect(lastExtraFilter).not.toContain("'Removing'");
+        expect(lastExtraFilter).toContain("'Removed'");
+    });
 });

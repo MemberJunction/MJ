@@ -4,10 +4,15 @@
  * without a person. Every decision is returned as an outcome.
  * @module @memberjunction/feature-pipelines-engine
  */
-import { BaseSingleton, EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { BaseSingleton, EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { IMetadataProvider, LogWarning, RunView, UserInfo } from '@memberjunction/core';
 import type { MJProcessRunEntity, MJRecordProcessEntity, MJTestRunEntity } from '@memberjunction/core-entities';
-import { FeaturePipelineVersionService, type FeaturePipelineStewardPlan } from '@memberjunction/feature-pipelines';
+import {
+    FeaturePipelineVersionService,
+    type FeaturePipelineRederivationResult,
+    type FeaturePipelineRunResult,
+    type FeaturePipelineStewardPlan,
+} from '@memberjunction/feature-pipelines';
 import { RecordProcessExecutor } from '@memberjunction/record-set-processor';
 import type { ProcessRunResult, RecordProcessorContext } from '@memberjunction/record-set-processor-base';
 import { TestEngine } from '@memberjunction/testing-engine';
@@ -68,6 +73,8 @@ const BACKFILL_HEARTBEAT_MS = 60_000;
  * so two runs never write the same scope at once; a `Running` run not checkpointed for 30 minutes is stale and ignored.
  */
 export class FeaturePipelineVersionSteward extends BaseSingleton<FeaturePipelineVersionSteward> {
+    private readonly activeBackfills = new UUIDSet();
+
     public static get Instance(): FeaturePipelineVersionSteward {
         return super.getInstance<FeaturePipelineVersionSteward>();
     }
@@ -233,40 +240,88 @@ export class FeaturePipelineVersionSteward extends BaseSingleton<FeaturePipeline
      * on a timer while the run is awaited, so its cadence does not depend on how long a batch takes.
      */
     protected async Backfill(rp: MJRecordProcessEntity, plan: Extract<ActionablePlan, { Kind: 'backfill' }>, p: StewardRunParams): Promise<StewardOutcome> {
-        const running = await this.RunningProcessRun(rp.ID, p);
-        if (running) {
-            const started = running.StartTime ? new Date(running.StartTime).toISOString() : 'at an unknown time';
-            return {
-                ...this.Outcome(rp, plan.Version, 'held', `backfill deferred: Process Run ${running.ID} (started ${started}) is still running`),
-                ProcessRunID: running.ID,
-            };
+        if (this.activeBackfills.Has(rp.ID)) {
+            return this.Outcome(rp, plan.Version, 'held', 'backfill deferred: another backfill for this pipeline is already running');
         }
-        const heartbeat = p.Heartbeat ? setInterval(() => p.Heartbeat?.(), BACKFILL_HEARTBEAT_MS) : null;
-        let run: ProcessRunResult;
+        this.activeBackfills.Add(rp.ID);
         try {
-            run = await new RecordProcessExecutor().RunByID(rp.ID, {
-                ContextUser: p.ContextUser,
-                Provider: p.Provider,
-                TriggeredBy: 'OnDemand',
-                Scope: { Kind: 'records', RecordIDs: plan.RecordIDs },
-                SkipUnchanged: false,
-                ScheduledJobRunID: p.ScheduledJobRunID,
-                OnProgress: () => p.Heartbeat?.(),
-            });
-        } finally {
-            if (heartbeat) {
-                clearInterval(heartbeat);
+            const running = await this.RunningProcessRun(rp.ID, p);
+            if (running) {
+                const started = running.StartTime ? new Date(running.StartTime).toISOString() : 'at an unknown time';
+                return {
+                    ...this.Outcome(rp, plan.Version, 'held', `backfill deferred: Process Run ${running.ID} (started ${started}) is still running`),
+                    ProcessRunID: running.ID,
+                };
             }
+            const heartbeat = p.Heartbeat ? setInterval(() => p.Heartbeat?.(), BACKFILL_HEARTBEAT_MS) : null;
+            let run: ProcessRunResult;
+            try {
+                run = await new RecordProcessExecutor().RunByID(rp.ID, {
+                    ContextUser: p.ContextUser,
+                    Provider: p.Provider,
+                    TriggeredBy: 'OnDemand',
+                    Scope: { Kind: 'records', RecordIDs: plan.RecordIDs },
+                    SkipUnchanged: false,
+                    ScheduledJobRunID: p.ScheduledJobRunID,
+                    OnProgress: () => p.Heartbeat?.(),
+                });
+            } finally {
+                if (heartbeat) {
+                    clearInterval(heartbeat);
+                }
+            }
+            const summary = `backfill run ${run.Status}: ${run.Processed} processed, ${run.Error} failed, ${run.Skipped} skipped${run.ErrorMessage ? ` (${run.ErrorMessage})` : ''}`;
+            if (!this.AttemptedEveryRecord(run, plan.RecordIDs.length)) {
+                return { ...this.Outcome(rp, plan.Version, 'error', `${summary}; retried on the next pass`), ProcessRunID: run.ProcessRunID };
+            }
+            if (run.Error > 0) {
+                return { ...this.Outcome(rp, plan.Version, 'error', `${summary}; ${run.Error} record(s) retried on the next pass`), ProcessRunID: run.ProcessRunID };
+            }
+            const incompleteReason = this.IncompleteBackfillReason(run, plan.RecordIDs.length);
+            if (incompleteReason) {
+                return { ...this.Outcome(rp, plan.Version, 'held', `${summary}; ${incompleteReason}; remaining records continue on the next pass`), ProcessRunID: run.ProcessRunID };
+            }
+            await FeaturePipelineVersionService.Instance.MarkBackfilled(rp.ID, plan.Version, p.ContextUser, p.Provider);
+            return { ...this.Outcome(rp, plan.Version, 'backfilled', summary), ProcessRunID: run.ProcessRunID };
+        } finally {
+            this.activeBackfills.Delete(rp.ID);
         }
-        const summary = `backfill run ${run.Status}: ${run.Processed} processed, ${run.Error} failed, ${run.Skipped} skipped${run.ErrorMessage ? ` (${run.ErrorMessage})` : ''}`;
-        if (!this.AttemptedEveryRecord(run, plan.RecordIDs.length)) {
-            return { ...this.Outcome(rp, plan.Version, 'error', `${summary}; retried on the next pass`), ProcessRunID: run.ProcessRunID };
+    }
+
+    /** Returns why a completed backfill run did not finish all planned stale records, or null when complete. */
+    protected IncompleteBackfillReason(run: ProcessRunResult, plannedCount: number): string | null {
+        const rederivation = this.ExtractRederivationResult(run);
+        if (rederivation?.Yielded) {
+            return 're-derivation yielded to another run';
         }
-        if (run.Error > 0) {
-            return { ...this.Outcome(rp, plan.Version, 'error', `${summary}; ${run.Error} record(s) retried on the next pass`), ProcessRunID: run.ProcessRunID };
+        if (rederivation?.LeaseLost) {
+            return 're-derivation lease was lost';
         }
-        await FeaturePipelineVersionService.Instance.MarkBackfilled(rp.ID, plan.Version, p.ContextUser, p.Provider);
-        return { ...this.Outcome(rp, plan.Version, 'backfilled', summary), ProcessRunID: run.ProcessRunID };
+        if ((rederivation?.Remaining ?? 0) > 0) {
+            return `${rederivation!.Remaining} stale record(s) remaining`;
+        }
+        if (run.Skipped > 0) {
+            return `${run.Skipped} record(s) skipped`;
+        }
+        if (run.Success < plannedCount) {
+            return `only ${run.Success} of ${plannedCount} planned record(s) succeeded`;
+        }
+        return null;
+    }
+
+    /** Reads the optional `Rederivation` section from a run's `ResultSummary` object or JSON string. */
+    protected ExtractRederivationResult(run: ProcessRunResult): Partial<FeaturePipelineRederivationResult> | null {
+        let summary: Partial<FeaturePipelineRunResult> | null = null;
+        if (typeof run.ResultSummary === 'string') {
+            try {
+                summary = JSON.parse(run.ResultSummary) as Partial<FeaturePipelineRunResult>;
+            } catch {
+                return null;
+            }
+        } else if (run.ResultSummary && typeof run.ResultSummary === 'object') {
+            summary = run.ResultSummary as Partial<FeaturePipelineRunResult>;
+        }
+        return summary?.Rederivation && typeof summary.Rederivation === 'object' ? summary.Rederivation : null;
     }
 
     /**
