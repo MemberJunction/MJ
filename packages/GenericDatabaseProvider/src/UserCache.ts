@@ -479,6 +479,18 @@ export class UserCache extends BaseSingleton<UserCache> {
     }
 
     protected async LoadUsers(provider: DatabaseProviderBase, whereClause?: string): Promise<UserInfo[] | undefined> {
+      const loaded = await this.loadUsersWithRoleCount(provider, whereClause);
+      return loaded?.Users;
+    }
+
+    /**
+     * Loads users and their roles together with the raw `vwUserRoles` row count so full reloads
+     * can compare it against `UserDatabaseStamp.RoleCount` (which counts rows in `vwUserRoles`).
+     */
+    private async loadUsersWithRoleCount(
+      provider: DatabaseProviderBase,
+      whereClause?: string
+    ): Promise<{ Users: UserInfo[]; RoleRowCount: number } | undefined> {
       const systemUser = await this.resolveSystemUserForCacheLoad(provider);
       return RLSSessionContext.Instance.RunWithUser(systemUser, async () => {
         const where = whereClause ? ` WHERE ${whereClause}` : '';
@@ -503,17 +515,15 @@ export class UserCache extends BaseSingleton<UserCache> {
               systemUser
             );
 
-        if (!Array.isArray(roles)) {
-          // A failed/incomplete vwUserRoles read (undefined/null) must abort the load rather than
-          // silently stripping every cached user's roles to [].
-          return undefined;
-        }
-
-        const rolesByUser = GroupByUUID(roles, (role) => role.UserID);
-        return users.map((user) => {
-          user.UserRoles = rolesByUser.Get(user.ID) ?? [];
-          return new UserInfo(provider, user);
-        });
+        const roleRows = roles ?? [];
+        const rolesByUser = GroupByUUID(roleRows, (role) => role.UserID);
+        return {
+          Users: users.map((user) => {
+            user.UserRoles = rolesByUser.Get(user.ID) ?? [];
+            return new UserInfo(provider, user);
+          }),
+          RoleRowCount: roleRows.length,
+        };
       });
     }
 
@@ -1357,7 +1367,7 @@ export class UserCache extends BaseSingleton<UserCache> {
       const before = this.snapshotBeforeReload();
       const readSeq = this._readOrder.BeginRead();
       this._fullReadIssued = true; // from here on, a change committed now may be missing from this snapshot
-      const users = await this.LoadUsers(provider);
+      const users = await this.loadConsistentUsers(provider, stamp);
       if (!users) {
         return false;
       }
@@ -1368,6 +1378,45 @@ export class UserCache extends BaseSingleton<UserCache> {
       this.scheduleReconcile();
       LogStatusEx({ message: `UserCache: reloaded all ${this._users.length} users in ${Date.now() - started} ms (${caller})`, verboseOnly: false });
       return true;
+    }
+
+    /**
+     * Loads every user and guards against a torn read between the separate `vwUsers` and
+     * `vwUserRoles` SELECT statements. When `LoadUsers` returns fewer role rows than the
+     * pre-read stamp reported, re-reads the database stamp:
+     * - If the fresh stamp confirms `RoleCount <= loaded.RoleRowCount`, a role was genuinely
+     *   deleted and the result is accepted immediately.
+     * - If the fresh stamp still reports more role rows than were returned (or cannot be read),
+     *   retries once; if still inconsistent, returns `undefined` so a warm cache preserves its
+     *   existing roles and `_lastStamp` is not advanced over an incomplete snapshot.
+     */
+    private async loadConsistentUsers(
+      provider: DatabaseProviderBase,
+      stamp: UserDatabaseStamp | null
+    ): Promise<UserInfo[] | undefined> {
+      const maxAttempts = 2; // initial read + 1 retry after a torn vwUsers/vwUserRoles snapshot
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        const loaded = await this.loadUsersWithRoleCount(provider);
+        if (!loaded) {
+          return undefined;
+        }
+        if (!stamp || loaded.RoleRowCount >= stamp.RoleCount) {
+          return loaded.Users;
+        }
+        const freshStamp = await this.readDatabaseStamp(provider);
+        if (!freshStamp) {
+          return undefined;
+        }
+        if (loaded.RoleRowCount >= freshStamp.RoleCount) {
+          return loaded.Users;
+        }
+        LogWarning(
+          `UserCache: full reload read ${loaded.RoleRowCount} role row(s) while database stamp reports ${freshStamp.RoleCount} ` +
+          `(attempt ${attempt}/${maxAttempts}); ${attempt < maxAttempts ? 'retrying' : 'aborting reload to preserve complete roles'}`,
+          'Cache'
+        );
+      }
+      return undefined;
     }
 
     /**

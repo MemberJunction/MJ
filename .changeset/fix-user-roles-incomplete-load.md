@@ -2,4 +2,4 @@
 "@memberjunction/generic-database-provider": patch
 ---
 
-Fail closed in `UserCache.LoadUsers` and `DatabaseWellKnownUserSource.querySystemUser` when the `vwUserRoles` read returns a non-array (`undefined`/`null`), instead of silently constructing cached `UserInfo` objects with `UserRoles: []`. This prevents transient incomplete role reads during startup or refresh from causing `ValidateRenderedQueryForExecution` to intermittently refuse permitted catalog queries with no denied entities listed (#6173).
+Guard `UserCache` full reloads against torn reads between the separate `vwUsers` and `vwUserRoles` queries: when a `vwUserRoles` array contains fewer rows than the pre-read database stamp reported, re-check the database stamp to distinguish a genuine role deletion from an incomplete snapshot, retry once if still inconsistent, and abort without overwriting warm cached roles or advancing `_lastStamp` if the read remains incomplete (#6173).
