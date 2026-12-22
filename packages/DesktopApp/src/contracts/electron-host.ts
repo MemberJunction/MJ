@@ -120,6 +120,36 @@ export interface ElectronWebPreferences {
     readonly AllowRunningInsecureContent: false;
     readonly Preload?: string;
     readonly AdditionalArguments?: readonly string[];
+    readonly Partition?: string;
+}
+
+/** Native Windows/Linux `titleBarOverlay` visual configuration matching Electron's BrowserWindow API. */
+export interface ElectronTitleBarOverlayOptions {
+    // case-violation-ok-legacy-back-compat: mirrors Electron TitleBarOverlayOptions API
+    readonly color: string;
+    // case-violation-ok-legacy-back-compat: mirrors Electron TitleBarOverlayOptions API
+    readonly symbolColor: string;
+    // case-violation-ok-legacy-back-compat: mirrors Electron TitleBarOverlayOptions API
+    readonly height?: number;
+}
+
+/** Details emitted on `webContents` `did-fail-load` events. */
+export interface ElectronDidFailLoadDetails {
+    readonly ErrorCode: number;
+    readonly ErrorDescription: string;
+    readonly ValidatedUrl: string;
+    readonly IsMainFrame: boolean;
+}
+
+/** Context metadata emitted on `webContents` `context-menu` events. */
+export interface ElectronContextMenuParams {
+    readonly SelectionText?: string;
+    readonly IsEditable?: boolean;
+    readonly LinkUrl?: string;
+    readonly MisspelledWord?: string;
+    readonly DictionarySuggestions?: readonly string[];
+    readonly X?: number;
+    readonly Y?: number;
 }
 
 /** Native window visual style mode for custom Electron titlebars and HUDs. */
@@ -139,7 +169,9 @@ export interface ElectronBrowserWindowOptions {
     MinHeight?: number;
     Frame?: boolean;
     TitleBarStyle?: ElectronTitleBarStyle;
+    readonly TitleBarOverlay?: ElectronTitleBarOverlayOptions | boolean;
     TrafficLightPosition?: { readonly X: number; readonly Y: number };
+    readonly Partition?: string;
     Transparent?: boolean;
     AlwaysOnTop?: boolean;
     AlwaysOnTopLevel?: ElectronAlwaysOnTopLevel;
@@ -178,6 +210,13 @@ export interface ElectronBrowserWindow {
     IsFullScreen?(): boolean;
     Reload?(): void;
     ToggleDevTools?(): void;
+    GetURL?(): string;
+    SetTitleBarOverlay?(overlay: ElectronTitleBarOverlayOptions): void;
+    SetWindowButtonVisibility?(visible: boolean): void;
+    SetWindowOpenHandler?(handler: (url: string) => { readonly Action: 'allow' | 'deny' }): void;
+    OnWillNavigate?(listener: (targetUrl: string, preventDefault: () => void) => void): () => void;
+    OnDidFailLoad?(listener: (details: ElectronDidFailLoadDetails) => void): () => void;
+    OnContextMenu?(listener: (params: ElectronContextMenuParams) => void): () => void;
 }
 
 /** Factory creating native {@link ElectronBrowserWindow} instances. */
@@ -329,9 +368,10 @@ export interface ElectronAutoUpdaterHost {
     On(event: ElectronAutoUpdaterEventName, listener: (payload?: ElectronAutoUpdaterEventPayload) => void): () => void;
 }
 
-/** Metadata passed alongside incoming `ipcMain.handle` calls identifying the originating window. */
+/** Metadata passed alongside incoming `ipcMain.handle` calls identifying the originating window and frame origin. */
 export interface ElectronIpcInvokeContext {
     readonly SenderWindowId?: number;
+    readonly SenderOrigin?: string;
 }
 
 /** Typed `Electron.ipcMain` host interface. */
@@ -454,6 +494,8 @@ export interface ElectronSessionPermissionsHost {
               ) => Promise<void> | void)
             | null
     ): void;
+    EnsurePartitionHandlers?(partitionId: string): void;
+    ClearPartitionStorage?(partitionId: string): Promise<void>;
 }
 
 /** Platform-native OS loopback capture backend used by {@link ElectronAudioCaptureHost}. */
