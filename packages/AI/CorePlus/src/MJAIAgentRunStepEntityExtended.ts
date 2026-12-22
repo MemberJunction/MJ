@@ -6,11 +6,21 @@ import { MJAIAgentRunEntityExtended } from "./MJAIAgentRunEntityExtended";
 /**
  * Read-only summary of a Prompt step's `MJ: AI Prompt Runs` record, excluding heavyweight
  * `Messages` and `Result` blobs. Never exposed as a complete saveable `BaseEntity`.
+ *
+ * The optional `*Rollup` columns allow read-only token/cost rollup callers (such as checkpoint
+ * resume) to preserve prompt, completion, cache, and thinking breakdowns without fetching full
+ * prompt-run blobs.
  */
 export interface PromptRunSummary {
     readonly ID: MJAIPromptRunEntity['ID'];
     readonly TokensUsed: MJAIPromptRunEntity['TokensUsed'];
     readonly TotalCost: MJAIPromptRunEntity['TotalCost'];
+    readonly TokensUsedRollup?: MJAIPromptRunEntity['TokensUsedRollup'];
+    readonly TokensPromptRollup?: MJAIPromptRunEntity['TokensPromptRollup'];
+    readonly TokensCompletionRollup?: MJAIPromptRunEntity['TokensCompletionRollup'];
+    readonly TokensCacheReadRollup?: MJAIPromptRunEntity['TokensCacheReadRollup'];
+    readonly TokensCacheWriteRollup?: MJAIPromptRunEntity['TokensCacheWriteRollup'];
+    readonly TokensThinkingRollup?: MJAIPromptRunEntity['TokensThinkingRollup'];
 }
 
 @RegisterClass(BaseEntity, "MJ: AI Agent Run Steps")
@@ -63,8 +73,9 @@ export class MJAIAgentRunStepEntityExtended extends MJAIAgentRunStepEntity {
 
     private _promptRunSummary?: PromptRunSummary;
     /**
-     * Lightweight, read-only summary metrics (`TokensUsed`, `TotalCost`) for a Prompt step,
-     * populated without fetching heavyweight `Messages`/`Result` blobs.
+     * Lightweight, read-only summary metrics (`TokensUsed`, `TotalCost`, and optional `*Rollup`
+     * breakdown columns) for a prompt-backed step, populated without fetching heavyweight
+     * `Messages`/`Result` blobs.
      *
      * NOTE: This is intentionally a plain summary object, never a partially loaded saveable entity.
      */
