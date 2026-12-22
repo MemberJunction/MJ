@@ -692,6 +692,21 @@ export class LimitsResumePausedRunServerOperation extends LimitsResumePausedRunO
             alreadyApproved &&
             (Boolean(ActiveRunGovernanceRegistry.Instance.GetActiveRun(runId, provider)) ||
                 existingCheckpoint?.HumanApproval.ResumeClaim?.Status === 'Started');
+        if (isAlreadyActivelyRunning && existingCheckpoint) {
+            return {
+                Success: true,
+                AgentRunID: runId,
+                Status: 'Running',
+                CheckpointID: existingCheckpoint.CheckpointID,
+                ApprovalStatus: existingCheckpoint.HumanApproval.Status,
+                ExtendedBudgets: null,
+                PriorCumulativeCostUsd: existingCheckpoint.CumulativeLedger.RunCostUsd,
+                PriorCumulativeActiveWallClockMs: existingCheckpoint.CumulativeLedger.RunWallClockMs,
+                StartingStepCount: existingCheckpoint.CompletedStepCount,
+                StartingPromptTurns: existingCheckpoint.CompletedPromptTurns,
+                Message: `Run ${runId} is already actively running from checkpoint ${existingCheckpoint.CheckpointID}.`,
+            };
+        }
         const hasNewApprovalInputs =
             input.BudgetExtension !== undefined ||
             (typeof input.DecisionNotes === 'string' && input.DecisionNotes.trim().length > 0);
@@ -835,8 +850,8 @@ export class LimitsResumePausedRunServerOperation extends LimitsResumePausedRunO
             };
         }
 
-        // Only commit 'Running' after DispatchContinuation accepted ownership (and did not already complete synchronously).
-        if (!isAlreadyActivelyRunning && !dispatchResult.Completed && agentRun.Status === 'Paused') {
+        // Commit 'Running' only when this caller claimed dispatch ownership and execution did not complete synchronously.
+        if (!isAlreadyActivelyRunning && dispatchResult.Claimed !== false && !dispatchResult.Completed && agentRun.Status === 'Paused') {
             await checkpointManager.CommitResumeRunningState({
                 AgentRun: agentRun,
                 Preparation: preparation,

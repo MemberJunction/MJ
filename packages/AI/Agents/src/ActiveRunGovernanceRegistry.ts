@@ -75,6 +75,7 @@ export class ActiveRunGovernanceRegistry extends BaseSingleton<ActiveRunGovernan
     private customDispatcher: ResumeContinuationDispatcher | null = null;
     private defaultDispatcher: ResumeContinuationDispatcher | null = null;
     private readonly dispatchedCheckpointKeys = new Set<string>();
+    private readonly inFlightDispatches = new Map<string, Promise<ResumeContinuationDispatchResult | null>>();
     private readonly continuationExecutions = new Map<string, Promise<ResumeContinuationDispatchResult>>();
 
     public constructor() {
@@ -299,6 +300,7 @@ export class ActiveRunGovernanceRegistry extends BaseSingleton<ActiveRunGovernan
     public ClearContinuationDispatchers(): void {
         this.customDispatcher = null;
         this.defaultDispatcher = null;
+        this.inFlightDispatches.clear();
         this.continuationExecutions.clear();
     }
 
@@ -315,6 +317,7 @@ export class ActiveRunGovernanceRegistry extends BaseSingleton<ActiveRunGovernan
     /** Clears recorded idempotency claim keys (primarily for deterministic testing). */
     public ClearDispatchedClaims(): void {
         this.dispatchedCheckpointKeys.clear();
+        this.inFlightDispatches.clear();
         this.continuationExecutions.clear();
     }
 
@@ -346,7 +349,8 @@ export class ActiveRunGovernanceRegistry extends BaseSingleton<ActiveRunGovernan
     }
 
     /**
-     * Invokes the active continuation dispatcher idempotently for `(scope, AgentRunID, CheckpointID)`.
+     * Invokes the active continuation dispatcher idempotently for `(scope, AgentRunID, CheckpointID)`,
+     * coalescing concurrent duplicate callers onto the in-flight dispatch promise.
      * Returns `null` when no continuation dispatcher is available or configured.
      */
     public async DispatchContinuation(
@@ -358,6 +362,18 @@ export class ActiveRunGovernanceRegistry extends BaseSingleton<ActiveRunGovernan
         }
         const scopeKey = this.buildScopeKey(input.Provider, input.TenantScopeKey);
         const claimKey = `${scopeKey}::${this.normalizeId(input.AgentRunID)}:${this.normalizeId(input.CheckpointID)}`;
+        const inFlight = this.inFlightDispatches.get(claimKey);
+        if (inFlight) {
+            const primaryResult = await inFlight;
+            if (!primaryResult || !primaryResult.Dispatched) {
+                return primaryResult;
+            }
+            return {
+                ...primaryResult,
+                Claimed: false,
+                Message: primaryResult.Message ?? `Continuation for checkpoint ${input.CheckpointID} was already dispatched idempotently.`,
+            };
+        }
         if (this.dispatchedCheckpointKeys.has(claimKey)) {
             return {
                 Dispatched: true,
@@ -366,16 +382,20 @@ export class ActiveRunGovernanceRegistry extends BaseSingleton<ActiveRunGovernan
                 Message: `Continuation for checkpoint ${input.CheckpointID} was already dispatched idempotently.`,
             };
         }
-        this.dispatchedCheckpointKeys.add(claimKey);
-        try {
+        const dispatchPromise = (async (): Promise<ResumeContinuationDispatchResult | null> => {
             const result = await dispatcher(input);
-            if (!result || !result.Dispatched) {
-                this.dispatchedCheckpointKeys.delete(claimKey);
+            if (result && result.Dispatched) {
+                this.dispatchedCheckpointKeys.add(claimKey);
             }
             return result;
-        } catch (err) {
-            this.dispatchedCheckpointKeys.delete(claimKey);
-            throw err;
+        })();
+        this.inFlightDispatches.set(claimKey, dispatchPromise);
+        try {
+            return await dispatchPromise;
+        } finally {
+            if (this.inFlightDispatches.get(claimKey) === dispatchPromise) {
+                this.inFlightDispatches.delete(claimKey);
+            }
         }
     }
 

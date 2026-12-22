@@ -677,7 +677,12 @@ export class AgentRunInitializationHelper {
         ctx.AgentRun = restored.AgentRun;
         ctx.ResumedCheckpointContext = restored;
         ctx.ActiveBudgets = restored.ExtendedBudgets;
-        ctx.BudgetTracker.UpdateTreeBudgetFromExtendedBudgets(ctx.TreeBudget, restored.ExtendedBudgets);
+        ctx.BudgetTracker.UpdateTreeBudgetFromExtendedBudgets(
+            ctx.TreeBudget,
+            restored.ExtendedBudgets,
+            restored.Checkpoint.HumanApproval.BudgetExtension ?? null,
+            baseBudgets
+        );
         if (!params.routineId && restored.Checkpoint.RoutineID) {
             params.routineId = restored.Checkpoint.RoutineID;
         }

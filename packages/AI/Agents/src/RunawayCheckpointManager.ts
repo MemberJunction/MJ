@@ -560,6 +560,8 @@ export class RunawayCheckpointManager {
         MarkStarted?: boolean;
         NowMs?: number;
     }): Promise<MJAIAgentRunEntityExtended> {
+        const observedStatus = input.AgentRun.Status;
+        const observedData = input.AgentRun.Data ?? null;
         const nowISO = new Date(input.NowMs ?? Date.now()).toISOString();
         const existingClaim = input.Preparation.Checkpoint.HumanApproval.ResumeClaim;
         input.Preparation.Checkpoint.HumanApproval = {
@@ -578,7 +580,14 @@ export class RunawayCheckpointManager {
         input.AgentRun.ErrorMessage = null;
         AttachRunawayCheckpointToAgentRun(input.AgentRun, input.Preparation.Checkpoint);
 
-        const saved = await input.AgentRun.Save({ SaveReturnMode: 'datestamps_only' });
+        const saved = await input.AgentRun.Save({
+            SaveReturnMode: 'datestamps_only',
+            ConcurrencyCheck: 'enforce',
+            ConcurrencyBaseline: {
+                Status: observedStatus,
+                Data: observedData,
+            },
+        });
         if (!saved) {
             throw new Error(
                 `Failed to save resumed run ${input.AgentRun.ID}: ${input.AgentRun.LatestResult?.CompleteMessage ?? 'unspecified error'}`,
@@ -602,6 +611,8 @@ export class RunawayCheckpointManager {
         if (checkpoint.HumanApproval.ResumeClaim?.Status === 'Started') {
             return;
         }
+        const observedStatus = agentRun.Status;
+        const observedData = agentRun.Data ?? null;
         const nowISO = new Date(nowMs).toISOString();
         const existingClaim = checkpoint.HumanApproval.ResumeClaim;
         checkpoint.HumanApproval = {
@@ -615,7 +626,14 @@ export class RunawayCheckpointManager {
             },
         };
         AttachRunawayCheckpointToAgentRun(agentRun, checkpoint);
-        await agentRun.Save({ SaveReturnMode: 'datestamps_only' });
+        await agentRun.Save({
+            SaveReturnMode: 'datestamps_only',
+            ConcurrencyCheck: 'enforce',
+            ConcurrencyBaseline: {
+                Status: observedStatus,
+                Data: observedData,
+            },
+        });
     }
 
     /**
