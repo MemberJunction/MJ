@@ -1,0 +1,69 @@
+{
+  "name": "@memberjunction/display-react",
+  "version": "6.3.0-edge.6",
+  "description": "Pure L1R React / Next.js display widget library implementing all 13 display modalities (+ RecordCard & TreeView) powered by @memberjunction/display-core with zero MemberJunction runtime dependencies, strict PascalCase props, synchronous MJCancellableEventArgs, forwardRef imperative handles, and WCAG 2.1 AA accessibility.",
+  "type": "module",
+  "mjUILayer": "L1R",
+  "sideEffects": false,
+  "license": "BUSL-1.1",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "/dist",
+    "/styles",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./display-react.css": "./styles/display-react.css",
+    "./styles/*": "./styles/*"
+  },
+  "scripts": {
+    "clean": "rimraf dist",
+    "build": "pnpm run clean && tsc",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:types": "tsc --noEmit"
+  },
+  "keywords": [
+    "MemberJunction",
+    "React",
+    "NextJS",
+    "Display",
+    "DataGrid",
+    "Gantt",
+    "Kanban",
+    "Pivot",
+    "Chart",
+    "Graph",
+    "Hierarchy",
+    "WCAG"
+  ],
+  "author": "MemberJunction.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  },
+  "dependencies": {
+    "@memberjunction/display-core": "6.3.0-edge.6"
+  },
+  "peerDependencies": {
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "24.10.11",
+    "@types/react": "^19.2.13",
+    "@types/react-dom": "^19.2.3",
+    "jsdom": "^26.1.0",
+    "react": "19.1.0",
+    "react-dom": "19.1.0",
+    "rimraf": "^5.0.10",
+    "typescript": "5.9.3",
+    "vitest": "^4.0.18"
+  }
+}

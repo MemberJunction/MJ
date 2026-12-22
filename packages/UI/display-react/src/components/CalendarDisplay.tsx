@@ -1,0 +1,300 @@
+/**
+ * Pure L1R `CalendarDisplay` widget powered by `CalendarPlacementEngine`.
+ * Supports `month`, `week`, `day`, and `agenda` modes, continuous multi-day span bars,
+ * keyboard rescheduling (`Shift+ArrowLeft`/`Right`/`Up`/`Down`), quick-create slots,
+ * and synchronous `MJCancellableEventArgs`.
+ */
+
+import {
+  forwardRef,
+  useCallback,
+  useImperativeHandle,
+  useMemo,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from 'react';
+import {
+  AddDays,
+  CALENDAR_WEEK_DAYS,
+  CalendarPlacementEngine,
+  DayKey,
+  type CalendarItem,
+  type CalendarMode,
+  type CalendarViewConfigSpec,
+} from '@memberjunction/display-core';
+import { DEFAULT_CALENDAR_CONFIG } from '../core/descriptor-registry.js';
+import {
+  AfterCalendarEventMoveEventArgs,
+  AfterExportEventArgs,
+  BeforeCalendarEventClickEventArgs,
+  BeforeCalendarEventMoveEventArgs,
+  BeforeCalendarQuickCreateEventArgs,
+  BeforeExportEventArgs,
+  DisplayStateChangeEventArgs,
+  type DisplayExportFormat,
+} from '../core/events.js';
+import { ExportDataset } from '../core/export-utils.js';
+import type { CommonDisplayWidgetProps, DisplayWidgetHandle } from '../core/handle.js';
+import { ReadFieldText, ResolveDatasetSchema, ResolveRecordKey } from '../core/record-utils.js';
+import { LiveRegion, UseLiveAnnouncement } from '../core/sr-table.js';
+
+const CALENDAR_SOURCE = 'CalendarDisplay';
+
+/** Props for the pure L1R `CalendarDisplay` widget. */
+export interface CalendarDisplayProps extends CommonDisplayWidgetProps {
+  Config?: CalendarViewConfigSpec;
+  InitialDate?: Date;
+  RenderEvent?: (item: CalendarItem, eventKey: string) => ReactNode;
+  OnBeforeCalendarEventMove?: (args: BeforeCalendarEventMoveEventArgs) => void;
+  OnAfterCalendarEventMove?: (args: AfterCalendarEventMoveEventArgs) => void;
+  OnBeforeCalendarQuickCreate?: (args: BeforeCalendarQuickCreateEventArgs) => void;
+  OnBeforeCalendarEventClick?: (args: BeforeCalendarEventClickEventArgs) => void;
+}
+
+/** Pure L1R `CalendarDisplay` component. */
+export const CalendarDisplay = forwardRef<DisplayWidgetHandle, CalendarDisplayProps>(function CalendarDisplay(props, ref) {
+  const {
+    Data,
+    Schema,
+    Config,
+    InitialDate,
+    GetRecordKey,
+    RenderEvent,
+    RenderEmpty,
+    EmptyLabel = 'No dated events found.',
+    AriaLabel = 'Calendar display',
+    ClassName,
+    Style,
+    Id,
+    TestId,
+    ReadOnly = false,
+    OnBeforeCalendarEventMove,
+    OnAfterCalendarEventMove,
+    OnBeforeCalendarQuickCreate,
+    OnBeforeCalendarEventClick,
+    OnBeforeExport,
+    OnAfterExport,
+    OnStateChange,
+    OnAnnouncement,
+  } = props;
+
+  const mergedConfig = useMemo<CalendarViewConfigSpec>(
+    () => ({ ...DEFAULT_CALENDAR_CONFIG, ...(Config ?? {}) }),
+    [Config],
+  );
+  const resolvedSchema = useMemo(() => ResolveDatasetSchema(Data, Schema), [Data, Schema]);
+  const { Announcement, Announce } = UseLiveAnnouncement(OnAnnouncement);
+
+  const [mode, setMode] = useState<CalendarMode>(mergedConfig.mode ?? 'month');
+  const [anchor, setAnchor] = useState<Date>(() => InitialDate ?? new Date());
+  const [, setRefreshTick] = useState(0);
+
+  const fields = useMemo(
+    () => CalendarPlacementEngine.ResolveFields(resolvedSchema, mergedConfig.startFieldName, mergedConfig.endFieldName),
+    [resolvedSchema, mergedConfig.startFieldName, mergedConfig.endFieldName],
+  );
+  const items = useMemo(
+    () => CalendarPlacementEngine.BuildItems(Data, fields.Start, fields.End),
+    [Data, fields],
+  );
+  const titleField = mergedConfig.titleField || resolvedSchema.TitleField || resolvedSchema.Fields.find((f) => f.DataType === 'string')?.Name;
+  const visibleDays = useMemo(() => CalendarPlacementEngine.GetVisibleDays(mode, anchor), [mode, anchor]);
+  const agendaGroups = useMemo(
+    () => (mode === 'agenda' ? CalendarPlacementEngine.GroupItemsForAgenda(items, visibleDays) : []),
+    [mode, items, visibleDays],
+  );
+
+  const attemptMoveEvent = useCallback(
+    (item: CalendarItem, eventKey: string, deltaDays: number) => {
+      if (ReadOnly || mergedConfig.allowDragReschedule === false || !fields.Start) return;
+      const targetDate = AddDays(item.FirstDay, deltaDays);
+      const patch = CalendarPlacementEngine.ComputeRescheduledDatePatch(item, targetDate, fields.Start, fields.End);
+      if (Object.keys(patch).length === 0) return;
+      const before = new BeforeCalendarEventMoveEventArgs(CALENDAR_SOURCE, eventKey, item.Record, targetDate, patch);
+      OnBeforeCalendarEventMove?.(before);
+      if (before.Cancel) {
+        Announce(`Move canceled for event ${eventKey}`);
+        return;
+      }
+      OnAfterCalendarEventMove?.(new AfterCalendarEventMoveEventArgs(CALENDAR_SOURCE, eventKey, targetDate, patch));
+      Announce(`Rescheduled event ${eventKey} to ${targetDate.toDateString()}`);
+    },
+    [ReadOnly, mergedConfig.allowDragReschedule, fields, OnBeforeCalendarEventMove, OnAfterCalendarEventMove, Announce],
+  );
+
+  const handleEventClick = useCallback(
+    (item: CalendarItem, eventKey: string) => {
+      const before = new BeforeCalendarEventClickEventArgs(CALENDAR_SOURCE, eventKey, item.Record);
+      OnBeforeCalendarEventClick?.(before);
+      if (before.Cancel) return;
+      Announce(`Selected event ${ReadFieldText(item.Record, titleField, eventKey)}`);
+    },
+    [OnBeforeCalendarEventClick, titleField, Announce],
+  );
+
+  const handleQuickCreate = useCallback(
+    (date: Date) => {
+      if (ReadOnly || !mergedConfig.enableQuickCreate) return;
+      const before = new BeforeCalendarQuickCreateEventArgs(CALENDAR_SOURCE, date);
+      OnBeforeCalendarQuickCreate?.(before);
+      if (before.Cancel) return;
+      Announce(`Quick create requested for ${date.toDateString()}`);
+    },
+    [ReadOnly, mergedConfig.enableQuickCreate, OnBeforeCalendarQuickCreate, Announce],
+  );
+
+  const handleExport = useCallback(
+    (format: DisplayExportFormat): string => {
+      const before = new BeforeExportEventArgs(CALENDAR_SOURCE, format);
+      OnBeforeExport?.(before);
+      if (before.Cancel) return '';
+      const payload = ExportDataset(format, Data, resolvedSchema.Fields.map((f) => f.Name));
+      OnAfterExport?.(new AfterExportEventArgs(CALENDAR_SOURCE, format, payload));
+      return payload;
+    },
+    [Data, resolvedSchema.Fields, OnBeforeExport, OnAfterExport],
+  );
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      Refresh: () => setRefreshTick((t) => t + 1),
+      FitToView: () => setMode('month'),
+      ZoomIn: () => setMode((m) => (m === 'month' ? 'week' : m === 'week' ? 'day' : m)),
+      ZoomOut: () => setMode((m) => (m === 'day' ? 'week' : m === 'week' ? 'month' : m)),
+      SelectItems: () => undefined,
+      ClearSelection: () => undefined,
+      ExpandAll: () => setMode('agenda'),
+      CollapseAll: () => setMode('month'),
+      Export: handleExport,
+      GetState: () => ({ Mode: mode, AnchorIso: anchor.toISOString() }),
+      ApplyState: (state) => {
+        if (state['Mode'] === 'month' || state['Mode'] === 'week' || state['Mode'] === 'day' || state['Mode'] === 'agenda') {
+          setMode(state['Mode']);
+        }
+        if (typeof state['AnchorIso'] === 'string') {
+          const parsed = new Date(state['AnchorIso']);
+          if (!Number.isNaN(parsed.getTime())) setAnchor(parsed);
+        }
+        OnStateChange?.(new DisplayStateChangeEventArgs(CALENDAR_SOURCE, state));
+      },
+    }),
+    [handleExport, mode, anchor, OnStateChange],
+  );
+
+  const handlePillKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, item: CalendarItem, eventKey: string) => {
+    if (!event.shiftKey) return;
+    if (event.key === 'ArrowRight') { event.preventDefault(); attemptMoveEvent(item, eventKey, 1); }
+    else if (event.key === 'ArrowLeft') { event.preventDefault(); attemptMoveEvent(item, eventKey, -1); }
+    else if (event.key === 'ArrowDown') { event.preventDefault(); attemptMoveEvent(item, eventKey, 7); }
+    else if (event.key === 'ArrowUp') { event.preventDefault(); attemptMoveEvent(item, eventKey, -7); }
+  };
+
+  return (
+    <div id={Id} data-testid={TestId} className={`mj-display-root${ClassName ? ` ${ClassName}` : ''}`} style={Style}>
+      <LiveRegion Message={Announcement} />
+      <div className="mj-display-toolbar" role="toolbar" aria-label={`${AriaLabel} controls`}>
+        <div className="mj-display-toolbar-group">
+          <button type="button" className="mj-display-btn" onClick={() => setAnchor((d) => CalendarPlacementEngine.ShiftAnchor(mode, d, -1))}>
+            Prev
+          </button>
+          <button type="button" className="mj-display-btn" onClick={() => setAnchor(new Date())}>
+            Today
+          </button>
+          <button type="button" className="mj-display-btn" onClick={() => setAnchor((d) => CalendarPlacementEngine.ShiftAnchor(mode, d, 1))}>
+            Next
+          </button>
+          <span className="mj-display-badge">
+            {anchor.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
+          </span>
+        </div>
+        <div className="mj-display-toolbar-group">
+          {(['month', 'week', 'day', 'agenda'] as const).map((m) => (
+            <button key={m} type="button" className="mj-display-btn" aria-pressed={mode === m} onClick={() => setMode(m)}>
+              {m[0]!.toUpperCase() + m.slice(1)}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {!fields.Start ? (
+        RenderEmpty ? RenderEmpty() : <div className="mj-display-empty">{EmptyLabel}</div>
+      ) : mode === 'agenda' ? (
+        <div style={{ padding: '12px', display: 'flex', flexDirection: 'column', gap: '10px' }} role="region" aria-label={`${AriaLabel} agenda`}>
+          {agendaGroups.length === 0 ? (
+            <div className="mj-display-empty">{EmptyLabel}</div>
+          ) : (
+            agendaGroups.map((group) => (
+              <section key={group.DayKey}>
+                <h3 style={{ margin: '0 0 4px', fontSize: '0.875rem' }}>{group.Day.toDateString()}</h3>
+                {group.Items.map((it, idx) => {
+                  const key = ResolveRecordKey(it.Record, idx, resolvedSchema, GetRecordKey);
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      className="mj-calendar-pill"
+                      onClick={() => handleEventClick(it, key)}
+                      onKeyDown={(e) => handlePillKeyDown(e, it, key)}
+                    >
+                      {RenderEvent ? RenderEvent(it, key) : ReadFieldText(it.Record, titleField, key)}
+                    </button>
+                  );
+                })}
+              </section>
+            ))
+          )}
+        </div>
+      ) : (
+        <div role="grid" aria-label={AriaLabel}>
+          {mode === 'month' || mode === 'week' ? (
+            <div className="mj-calendar-grid">
+              {CALENDAR_WEEK_DAYS.map((day) => (
+                <div key={day} style={{ padding: '6px', fontWeight: 600, fontSize: '0.75rem', background: 'var(--mj-display-bg-elevated)' }}>
+                  {day}
+                </div>
+              ))}
+            </div>
+          ) : null}
+          <div className="mj-calendar-grid" style={mode === 'day' ? { gridTemplateColumns: '1fr' } : undefined}>
+            {visibleDays.map((day) => {
+              const dk = DayKey(day);
+              const dayItems = items.filter((it) => DayKey(it.FirstDay) <= dk && DayKey(it.LastDay) >= dk);
+              return (
+                <div
+                  key={dk}
+                  className="mj-calendar-cell"
+                  role="gridcell"
+                  aria-label={day.toDateString()}
+                  onDoubleClick={() => handleQuickCreate(day)}
+                >
+                  <div style={{ fontSize: '0.75rem', color: 'var(--mj-display-text-muted)' }}>{day.getDate()}</div>
+                  {dayItems.slice(0, mergedConfig.maxEventsPerDayCell ?? 3).map((it, idx) => {
+                    const key = ResolveRecordKey(it.Record, idx, resolvedSchema, GetRecordKey);
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        className="mj-calendar-pill"
+                        onClick={() => handleEventClick(it, key)}
+                        onKeyDown={(e) => handlePillKeyDown(e, it, key)}
+                      >
+                        {RenderEvent ? RenderEvent(it, key) : ReadFieldText(it.Record, titleField, key)}
+                      </button>
+                    );
+                  })}
+                  {dayItems.length > (mergedConfig.maxEventsPerDayCell ?? 3) && (
+                    <div style={{ fontSize: '0.7rem', color: 'var(--mj-display-text-muted)' }}>
+                      +{dayItems.length - (mergedConfig.maxEventsPerDayCell ?? 3)} more
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});
