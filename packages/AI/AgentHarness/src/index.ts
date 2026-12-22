@@ -29,6 +29,11 @@ export * from './sandbox/SubstrateSandboxProvider.js';
 export * from './sandbox/SubstrateExecExecutor.js';
 export * from './substrate/SubstrateControlClient.js';
 export * from './substrate/MJSubstrateCredentialProvider.js';
+export * from './egress/CompileHierarchicalEgressRules.js';
+export * from './egress/EgressQuotaTracker.js';
+export * from './egress/CrossActorCollusionDetector.js';
+export * from './egress/EgressDecisionAuditor.js';
+export * from './egress/EgressGovernanceRuntime.js';
 
 /**
  * Tree-shaking guard.

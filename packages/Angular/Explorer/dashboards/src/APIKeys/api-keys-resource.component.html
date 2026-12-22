@@ -81,6 +81,16 @@
                       {{ExpiringSoonCount}} expiring soon
                     </mj-badge>
                   }
+                  @if (NeverExpiresKeys > 0) {
+                    <mj-badge class="health-warning-text" Tone="warning" Variant="subtle" Size="sm" Pill [Interactive]="true" (Activated)="showListView('active')">
+                      {{NeverExpiresKeys === 1 ? '1 never expires' : NeverExpiresKeys + ' never expire'}}
+                    </mj-badge>
+                  }
+                  @if (NoScopesKeys > 0) {
+                    <mj-badge class="health-warning-text" Tone="warning" Variant="subtle" Size="sm" Pill [Interactive]="true" (Activated)="showListView('active')">
+                      {{NoScopesKeys}} no scopes
+                    </mj-badge>
+                  }
                   @if (NeverUsedKeys > 0) {
                     <mj-badge class="health-info-text" Tone="info" Variant="subtle" Size="sm" Pill [Interactive]="true" (Activated)="showListView('never-used')">
                       {{NeverUsedKeys}} never used
@@ -88,7 +98,7 @@
                   }
                   @if (TotalKeys === 0) {
                     <span class="health-empty-text">Health is scored once the first key is generated.</span>
-                  } @else if (ExpiredKeys === 0 && ExpiringSoonCount === 0 && NeverUsedKeys === 0) {
+                  } @else if (ExpiredKeys === 0 && ExpiringSoonCount === 0 && NeverExpiresKeys === 0 && NoScopesKeys === 0 && NeverUsedKeys === 0) {
                     <mj-badge class="health-ok" Tone="success" Variant="subtle" Size="sm" Icon="check" Pill>
                       All keys healthy
                     </mj-badge>
@@ -121,7 +131,7 @@
                   Level="elevated"
                   Elevation="sm"
                   [Interactive]="true"
-                  [BadgeText]="(TotalKeys > 0 ? (ActiveKeys / TotalKeys * 100).toFixed(0) : 100) + '%'"
+                  [BadgeText]="TotalKeys > 0 ? (ActiveKeys / TotalKeys * 100).toFixed(0) + '%' : null"
                   BadgeTone="success"
                   BadgeVariant="subtle"
                   (AfterActivate)="showListView('active')" />
@@ -371,6 +381,7 @@
 <mj-api-key-create-dialog
   [Visible]="ShowCreateDialog"
   (Created)="onKeyCreated($event)"
+  (NavigateToScopes)="SwitchTab('scopes')"
   (Closed)="onCreateDialogClosed()">
 </mj-api-key-create-dialog>
 

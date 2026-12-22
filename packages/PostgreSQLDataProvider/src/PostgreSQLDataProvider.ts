@@ -374,7 +374,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 cmds.add(row.policy_cmd);
             }
 
-            const isPassThrough = (row.comment ?? '').includes('PassThrough');
+            const isPassThrough = (row.comment ?? '').includes('| PassThrough (');
             const isSelectPolicy =
                 row.policy_cmd === 'r' || (row.policy_name ?? '').toLowerCase().endsWith('_select');
             if (isSelectPolicy && !isPassThrough) {
@@ -569,7 +569,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 INNER JOIN pg_catalog.pg_class vc ON vc.oid = dv.view_oid AND vc.relkind = 'v'
                 INNER JOIN pg_catalog.pg_namespace vn ON vn.oid = vc.relnamespace
                 WHERE vn.nspname NOT IN ('pg_catalog', 'information_schema')
-                  AND vc.relname NOT ILIKE '%_Unfiltered'`
+                  AND vc.relname NOT ILIKE '%!_Unfiltered' ESCAPE '!'`
             );
             for (const row of depViewRows ?? []) {
                 const tableKey = `${row.src_schema.toLowerCase()}.${row.src_table.toLowerCase()}`;

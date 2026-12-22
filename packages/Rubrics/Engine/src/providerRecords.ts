@@ -452,7 +452,7 @@ function RenderedOrThrow(rendered: Record<string, string>, placeholder: string, 
 
 /**
  * Asks typed Score questions with AIDecisionRunner, on the Decision-type models the prompt binds
- * (Default Decision binds Jev and LLM Decision). ModelID pins the model. Returns the prompt run it wrote.
+ * (Default Decision binds Gemini Decision 2, Jev and LLM Decision). ModelID pins the model. Returns the prompt run it wrote.
  */
 export function ProviderDecisionService(provider: unknown, user: unknown, executionScope?: AIPromptExecutionScope): RubricDecisionService {
     return {

@@ -8,7 +8,7 @@
  * @module @memberjunction/server/clientVersionPolicy
  */
 
-import { NormalizeAppSlug } from '../auth/LoginScreenEngine.js';
+import { NormalizeAppSlug, NormalizePublicExplorerUrl } from '../auth/LoginScreenEngine.js';
 import {
   ParseClientVersionPolicyFromEnv,
   SUPPORTED_CLIENT_PLATFORMS,
@@ -58,6 +58,8 @@ export interface ClientVersionPolicyResponse {
   readonly forceUpdate: boolean;
   // case-violation-ok-legacy-back-compat: canonical GET /client-version-policy wire JSON contract
   readonly message: string | null;
+  // case-violation-ok-legacy-back-compat: canonical GET /client-version-policy wire JSON contract
+  readonly explorerUrl: string | null;
 }
 
 /** Safe non-forcing response returned when unconfigured, on unknown platform, or on error. */
@@ -68,6 +70,7 @@ export const DEFAULT_CLIENT_VERSION_POLICY_RESPONSE: Readonly<ClientVersionPolic
   releaseNotesUrl: null,
   forceUpdate: false,
   message: null,
+  explorerUrl: null,
 };
 
 /** Optional external policy overrides (e.g., from `mj.config.cjs`, metadata, or env). */
@@ -159,8 +162,10 @@ export function EvaluateClientVersionPolicy(
     return { ...DEFAULT_CLIENT_VERSION_POLICY_RESPONSE };
   }
 
+  const env = options.Env ?? process.env;
+  const explorerUrl = NormalizePublicExplorerUrl(env['MJ_EXPLORER_URL']);
   const appSlug = NormalizeAppSlug(query.AppSlug);
-  const envConfig = ParseClientVersionPolicyFromEnv(options.Env);
+  const envConfig = ParseClientVersionPolicyFromEnv(env);
   const effectiveRule = mergeEffectiveRule(options.Config ?? null, envConfig, options.MetadataRule ?? null, platform, appSlug);
 
   const minSupportedVersion = normalizeValidSemVer(effectiveRule.minSupportedVersion);
@@ -197,6 +202,7 @@ export function EvaluateClientVersionPolicy(
     releaseNotesUrl,
     forceUpdate: belowMin,
     message,
+    explorerUrl,
   };
 }
 

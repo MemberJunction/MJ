@@ -26,8 +26,8 @@
  *        and the next model answers, though its message names no validation word (`ErrorAnalyzer` alone
  *        would stop the loop); Inception's documented 402 is `NoCredit`, and Mercury Decide's OpenRouter
  *        row answers.
- *   SM8  `Default Decision`'s order is unchanged: Jev, LLM Decision, then every existing power-matched
- *        fallback, and the new models' three rows last (Mercury Decide on Inception, then on OpenRouter,
+ *   SM8  `Default Decision`'s order is unchanged: Gemini Decision 2, Jev, LLM Decision, then every existing
+ *        power-matched fallback, and the new models' three rows last (Mercury Decide on Inception, then on OpenRouter,
  *        then SubQ Snap); the selection does not change when both new models' rows are bound; and with
  *        every other decision driver unavailable the run fails over to Mercury Decide on Inception.
  *
@@ -110,7 +110,7 @@ const OPENROUTER_MAX_INPUT_TOKENS = 65_536;
 const SUBQ_ENDPOINT = 'https://api.subq.ai/v1/systemone';
 const INCEPTION_ENDPOINT = 'https://api.inceptionlabs.ai/v1/decisions';
 
-/** Both unmeasured: farther from Default Decision's target rank (57) than every existing Decision model. */
+/** Both unmeasured: farther from Default Decision's target rank (60) than every existing Decision model. */
 const SUBQ_POWER_RANK = 43;
 const MERCURY_POWER_RANK = 44;
 
@@ -547,21 +547,21 @@ function isNewModel(candidate: ModelVendorCandidate): boolean {
 }
 
 /**
- * Jev, then LLM Decision, then every existing power-matched fallback, then the new models' three rows,
- * last: their PowerRanks (44, 43) are farther from `Default Decision`'s target rank (57, the
- * priority-weighted mean of Jev's 60 and LLM Decision's 50) than every other active Decision model's,
+ * Gemini Decision 2, Jev, LLM Decision, then every existing power-matched fallback, then the new models'
+ * three rows, last: their PowerRanks (44, 43) are farther from `Default Decision`'s target rank (60, the
+ * priority-weighted mean of Gemini Decision 2's 62 ×20, Jev's 60 ×10 and LLM Decision's 50 ×5) than every other active Decision model's,
  * Kev-0.8B's 45 included. The READMEs and the changeset say so; a rank change that moves either fails here.
  */
 function assertNewModelsLast(candidates: ModelVendorCandidate[], label: string): void {
-    AssertEqual(candidates[0] ? DescribeCandidate(candidates[0]) : 'none', 'Jev / OpenRouter / OpenRouterDecision', `${label}: first candidate`);
-    AssertEqual(candidates[1] ? DescribeCandidate(candidates[1]) : 'none', 'LLM Decision / MemberJunction / LLMDecision', `${label}: second candidate`);
+    AssertEqual(candidates.slice(0, 3).map(DescribeCandidate).join(', '),
+        'Gemini Decision 2 / Google / GeminiDecision, Jev / OpenRouter / OpenRouterDecision, LLM Decision / MemberJunction / LLMDecision', `${label}: the bound candidates`);
     const newOnes = candidates.filter(isNewModel);
     AssertEqual(newOnes.map(DescribeCandidate).join(', '), NEW_CANDIDATES_IN_ORDER.join(', '), `${label}: the new models' candidates`);
     AssertEqual(candidates.slice(-NEW_CANDIDATES_IN_ORDER.length).map(DescribeCandidate).join(', '), NEW_CANDIDATES_IN_ORDER.join(', '), `${label}: the last candidates`);
     for (const candidate of newOnes) {
         AssertEqual(candidate.source, 'power-match-fallback', `${label}: ${DescribeCandidate(candidate)} source`);
     }
-    Assert(candidates.length > 2 + NEW_CANDIDATES_IN_ORDER.length, `${label}: no existing fallback ahead of the new models, so the order proves nothing`);
+    Assert(candidates.length > 3 + NEW_CANDIDATES_IN_ORDER.length, `${label}: no existing fallback ahead of the new models, so the order proves nothing`);
 }
 
 /** The direct rows of the new models: the ones a bound credential reaches. */
@@ -569,7 +569,7 @@ function directCandidates(candidates: ModelVendorCandidate[]): ModelVendorCandid
     return candidates.filter(c => (c.model.Name === MERCURY_MODEL && c.vendorName === INCEPTION_VENDOR) || (c.model.Name === SUBQ_MODEL && c.vendorName === SUBQ_VENDOR));
 }
 
-/** SM8 with no credential for the new models: they are last, and Jev or LLM Decision is selected. */
+/** SM8 with no credential for the new models: they are last, and a bound model is selected. */
 async function assertSelectionWithoutCredentials(ctx: IntegrationCheckContext, probe: DecisionRunnerProbe, fixtures: DecisionFixtures): Promise<{ Candidates: ModelVendorCandidate[]; Selected: string }> {
     const label = 'SM8 no credential';
     const prompt = RequireDefaultDecisionPrompt();
@@ -582,7 +582,7 @@ async function assertSelectionWithoutCredentials(ctx: IntegrationCheckContext, p
         }
     }
     const expected = ExpectedSelection(probe, candidates, prompt, params);
-    Assert(expected === 'Jev' || expected === 'LLM Decision', `${label}: neither Jev nor LLM Decision has a credential (LLM Decision needs none): ${expected}`);
+    Assert(['Gemini Decision 2', 'Jev', 'LLM Decision'].includes(expected), `${label}: no bound model has a credential (LLM Decision needs none): ${expected}`);
     await AssertSelects(probe, params, fixtures, candidates, expected, label);
     return { Candidates: candidates, Selected: expected };
 }

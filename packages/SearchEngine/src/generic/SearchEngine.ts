@@ -82,6 +82,12 @@ import {
     EntitlementSource,
 } from './ScopeExplanation';
 import { GetSearchScopePermissionResolver } from '../permissions/SearchScopePermissionResolver';
+import {
+    HasDynamicGraphScopingConfig,
+    ReadDimensionGraphIds,
+    ReadDynamicGraphConfig,
+    ResolveTenantGraphIdsFromEngine,
+} from './dynamicGraphScoping';
 
 /**
  * Collects lane problems keyed by the lane's **row ID** instead of throwing.
@@ -1503,6 +1509,27 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         } else if (this.usesLegacyGraphNamesFallback(bundle)) {
             diagnostics.push('Graph lane is using legacy ScopeConfig.graphNames fallback; migrate to MJ: Search Scope Graphs rows (D8).');
         }
+        const rawScopeConfigForExplain = this.parseJson(scope.ScopeConfig);
+        const { GraphIdDimension: explainDimName, TenantScopedGraphs: explainTenantScoped } =
+            ReadDynamicGraphConfig(rawScopeConfigForExplain);
+        if (explainDimName.length > 0 || explainTenantScoped) {
+            if (scope.IsGlobal) {
+                diagnostics.push(
+                    'Dynamic graph scoping keys (graphIdDimension / tenantScopedGraphs) have no effect on a global scope (IsGlobal = true) because global scopes run unconstrained; configure a non-global scope to narrow graph lanes.',
+                );
+            } else {
+                if (explainDimName.length > 0 && !this.isServerDerivedGraphDimension(scope, explainDimName)) {
+                    diagnostics.push(
+                        `Graph lane refused: ScopeConfig.graphIdDimension ("${explainDimName}") must be declared with trust: "ServerDerived" (or restricts: true) in SearchContextConfig so callers cannot spoof graph IDs.`,
+                    );
+                }
+                if (explainTenantScoped) {
+                    diagnostics.push(
+                        'Graph lane selection via ScopeConfig.tenantScopedGraphs reads SearchContext.PrimaryScopeRecordID / PrimaryScopeEntityID (caller-supplied unless bound server-side); tenant isolation still relies on per-graph Read permissions and/or tenant-scoped Search Scope Permissions.',
+                    );
+                }
+            }
+        }
         const indexBackedGraphs = await this.resolveIndexBackedGraphs(bundle, contextUser, input.AudienceReaders);
 
         return {
@@ -1822,7 +1849,12 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         const principals = this.collectPrincipals(contextUser, audienceReaders);
         const lanes: LaneExplanation[] = [];
         if (graphRows.length > 0) {
+            const allowedNarrowedIds =
+                constraints.Graphs !== undefined ? new UUIDSet(constraints.Graphs.map((g) => g.GraphID).filter(Boolean)) : null;
             for (const row of graphRows) {
+                if (allowedNarrowedIds && !allowedNarrowedIds.Has(row.GraphID)) {
+                    continue;
+                }
                 const readable = await this.canAllPrincipalsReadGraph(principals, row.GraphID);
                 if (!readable) {
                     continue; // Finding 403: omit unreadable graph completely
@@ -1848,6 +1880,9 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 });
             }
         } else if (constraints.Graphs && constraints.Graphs.length > 0) {
+            const lanePrefix = HasDynamicGraphScopingConfig(constraints.ScopeConfig)
+                ? 'dynamic-scope-config-graph'
+                : 'legacy-scope-config-graph';
             for (let i = 0; i < constraints.Graphs.length; i++) {
                 const legacy = constraints.Graphs[i];
                 const lookupKey = legacy.GraphID || legacy.GraphName || '';
@@ -1872,7 +1907,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 lanes.push({
                     Kind: 'Graph',
                     Target: graphRecord.Name || legacy.GraphName || graphRecord.ID,
-                    LaneID: legacy.SearchScopeGraphID ?? `legacy-scope-config-graph-${i}`,
+                    LaneID: legacy.SearchScopeGraphID ?? `${lanePrefix}-${i}`,
                     Status: status,
                     RenderedFilter: null,
                     Reason: reason,
@@ -1924,7 +1959,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     ): Promise<LaneExplanation[]> {
         const problems: LaneProblemCollector = new Map();
         try {
-            if (!this.isScopeGraphsLoadFailed() && (this.resolveGovernedRowsForScope(bundle).length > 0 || this.usesLegacyGraphNamesFallback(bundle))) {
+            if (this.scopeNeedsGraphEngine(bundle)) {
                 await this.ensureGraphEngineLoaded(contextUser);
             }
             const constraints = this.buildScopeConstraints(bundle, effectiveContext, problems);
@@ -2151,7 +2186,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             LogStatus(`SearchEngine: scope "${bundle.Scope.Name}" — ${note}`);
         }
         const effectiveContext = dimensionResult.Context;
-        if (!this.isScopeGraphsLoadFailed() && (this.resolveGovernedRowsForScope(bundle).length > 0 || this.usesLegacyGraphNamesFallback(bundle))) {
+        if (this.scopeNeedsGraphEngine(bundle)) {
             await this.ensureGraphEngineLoaded(contextUser);
         }
         const constraints = this.buildScopeConstraints(bundle, effectiveContext);
@@ -2577,16 +2612,22 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         // For stored template IDs we need the TemplateEngine — that resolution happens in
         // Phase 1C (AgentPreExecutionRAG) before this engine is called. We still honor any
         // pre-rendered transforms that upstream callers placed in the scope config bag.
-        const scopeConfig = this.parseJson(bundle.Scope.ScopeConfig);
-        const rawTransforms = scopeConfig?.perProviderQueryTransforms;
+        const rawScopeConfig = this.parseJson(bundle.Scope.ScopeConfig);
+        const rawTransforms = rawScopeConfig?.perProviderQueryTransforms;
         const queryTransforms = rawTransforms && typeof rawTransforms === 'object'
             ? { ...rawTransforms as Record<string, string> }
             : undefined;
 
+        const hasGovernedRows = this.scopeHasGovernedGraphRows(bundle, rawScopeConfig);
+        const scopeConfig =
+            hasGovernedRows && rawScopeConfig?.[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] !== true
+                ? { ...(rawScopeConfig ?? {}), [SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY]: true }
+                : rawScopeConfig;
+
         // A NON-global scope hands every provider a defined list, even an empty one: an empty list means
         // "nothing for you", and `undefined` would read as "unscoped" — every entity, every index, no
         // filter. Only a global scope keeps the old collapse (it runs unconstrained anyway).
-        const graphs = this.buildGraphConstraints(bundle, scopeConfig);
+        const graphs = this.buildGraphConstraints(bundle, scopeConfig, searchContext);
         const lanesOrUnscoped = <T>(rows: T[]): T[] | undefined => (rows.length || !bundle.Scope.IsGlobal ? rows : undefined);
         return {
             ExternalIndexes: lanesOrUnscoped(externalIndexes),
@@ -2761,13 +2802,15 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     private buildGraphConstraints(
         bundle: ScopeBundle,
         scopeConfig: Record<string, unknown> | null,
+        searchContext?: SearchContext,
     ): ScopeGraphConstraint[] {
         if (this.isScopeGraphsLoadFailed()) {
             return [];
         }
         const governedRows = this.resolveGovernedRowsForScope(bundle);
+        let baseConstraints: ScopeGraphConstraint[] | null = null;
         if (governedRows.length > 0) {
-            return [...governedRows]
+            baseConstraints = [...governedRows]
                 .sort((a, b) => (a.Priority - b.Priority) || (a.ID < b.ID ? -1 : a.ID > b.ID ? 1 : 0))
                 .map((row) => ({
                     SearchScopeGraphID: row.ID,
@@ -2776,10 +2819,25 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                     Priority: row.Priority,
                     MaxResults: typeof row.MaxResults === 'number' && row.MaxResults > 0 ? row.MaxResults : undefined,
                 }));
-        }
-        if (this.scopeHasGovernedGraphRows(bundle, scopeConfig)) {
+        } else if (this.scopeHasGovernedGraphRows(bundle, scopeConfig)) {
             return [];
         }
+
+        const { GraphIdDimension: dimName, TenantScopedGraphs: tenantScoped } = ReadDynamicGraphConfig(scopeConfig);
+        if (!bundle.Scope.IsGlobal && (dimName.length > 0 || tenantScoped)) {
+            if (dimName.length > 0 && !this.isServerDerivedGraphDimension(bundle.Scope, dimName)) {
+                return [];
+            }
+            if (baseConstraints !== null) {
+                return this.applyDynamicGraphNarrowing(baseConstraints, scopeConfig, searchContext, dimName, tenantScoped);
+            }
+            return this.buildDynamicGraphConstraints(scopeConfig, searchContext, dimName, tenantScoped);
+        }
+
+        if (baseConstraints !== null) {
+            return baseConstraints;
+        }
+
         const legacyNames = scopeConfig?.['graphNames'];
         if (Array.isArray(legacyNames)) {
             return legacyNames
@@ -2794,12 +2852,117 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         return [];
     }
 
+    /**
+     * Returns `true` when `scope.SearchContextConfig` explicitly declares dimension `dimName` as
+     * server-derived (`trust === 'ServerDerived'` or `restricts === true`, and not `advisory: true`),
+     * guaranteeing `ScopeDimensionResolver` discarded any caller-supplied values for that key.
+     */
+    private isServerDerivedGraphDimension(scope: MJSearchScopeEntity, dimName: string): boolean {
+        const trimmed = dimName.trim();
+        if (!trimmed || !scope.SearchContextConfig?.trim()) {
+            return false;
+        }
+        const parsed = this.parseJson(scope.SearchContextConfig);
+        if (!parsed || !Array.isArray(parsed['dimensions'])) {
+            return false;
+        }
+        for (const rawDim of parsed['dimensions']) {
+            if (!rawDim || typeof rawDim !== 'object') {
+                continue;
+            }
+            const dim = rawDim as { name?: unknown; trust?: unknown; restricts?: unknown; advisory?: unknown };
+            if (typeof dim.name === 'string' && dim.name.trim() === trimmed) {
+                return dim.advisory !== true && (dim.trust === 'ServerDerived' || dim.restricts === true);
+            }
+        }
+        return false;
+    }
+
+    private scopeNeedsGraphEngine(bundle: ScopeBundle): boolean {
+        if (this.isScopeGraphsLoadFailed()) {
+            return false;
+        }
+        if (this.resolveGovernedRowsForScope(bundle).length > 0) {
+            return true;
+        }
+        if (bundle.Scope.IsGlobal) {
+            return false;
+        }
+        const scopeConfig = this.parseJson(bundle.Scope.ScopeConfig);
+        if (this.scopeHasGovernedGraphRows(bundle, scopeConfig)) {
+            return false;
+        }
+        if (HasDynamicGraphScopingConfig(scopeConfig)) {
+            return true;
+        }
+        return this.usesLegacyGraphNamesFallback(bundle);
+    }
+
+    private applyDynamicGraphNarrowing(
+        base: ScopeGraphConstraint[],
+        scopeConfig: Record<string, unknown> | null,
+        searchContext: SearchContext | undefined,
+        dimName: string,
+        tenantScoped: boolean,
+    ): ScopeGraphConstraint[] {
+        let filtered = base;
+        if (dimName.length > 0) {
+            const allowed = new UUIDSet(ReadDimensionGraphIds(searchContext, dimName));
+            if (allowed.Size === 0) return [];
+            filtered = filtered.filter((g) => g.GraphID && allowed.Has(g.GraphID));
+        }
+        if (tenantScoped) {
+            if (!GraphEngine.Instance.Loaded) {
+                return [];
+            }
+            const allowed = new UUIDSet(ResolveTenantGraphIdsFromEngine(scopeConfig, searchContext));
+            if (allowed.Size === 0) return [];
+            filtered = filtered.filter((g) => g.GraphID && allowed.Has(g.GraphID));
+        }
+        return filtered;
+    }
+
+    private buildDynamicGraphConstraints(
+        scopeConfig: Record<string, unknown> | null,
+        searchContext: SearchContext | undefined,
+        dimName: string,
+        tenantScoped: boolean,
+    ): ScopeGraphConstraint[] {
+        let ids: string[] | null = null;
+        if (dimName.length > 0) {
+            const dimIds = ReadDimensionGraphIds(searchContext, dimName);
+            if (dimIds.length === 0) return [];
+            ids = dimIds;
+        }
+        if (tenantScoped) {
+            if (!GraphEngine.Instance.Loaded) {
+                return [];
+            }
+            const tenantIds = ResolveTenantGraphIdsFromEngine(scopeConfig, searchContext);
+            if (tenantIds.length === 0) return [];
+            if (ids === null) {
+                ids = tenantIds;
+            } else {
+                const tenantSet = new UUIDSet(tenantIds);
+                ids = ids.filter((id) => tenantSet.Has(id));
+            }
+        }
+        return (ids ?? []).map((id, idx) => ({
+            GraphID: id,
+            GraphName: this.lookupGraphName(id) || undefined,
+            Priority: 100 + idx,
+        }));
+    }
+
     private usesLegacyGraphNamesFallback(bundle: ScopeBundle): boolean {
         if (this.isScopeGraphsLoadFailed()) {
             return false;
         }
         const scopeConfig = this.parseJson(bundle.Scope.ScopeConfig);
         if (this.scopeHasGovernedGraphRows(bundle, scopeConfig)) {
+            return false;
+        }
+        if (HasDynamicGraphScopingConfig(scopeConfig)) {
             return false;
         }
         const legacyNames = scopeConfig?.['graphNames'];

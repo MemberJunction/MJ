@@ -190,11 +190,8 @@ WHERE con.contype = 'f'
 
         const dpConfig = new PostgreSQLProviderConfigData(
             {
-                Host: pgConfig.Host,
+                ...pgConfig,
                 Port: pgConfig.Port ?? 5432,
-                Database: pgConfig.Database,
-                User: pgConfig.User,
-                Password: pgConfig.Password,
             },
             coreSchema,
             1, // checkRefreshIntervalSeconds: must be > 0 to trigger initial metadata load
@@ -398,7 +395,7 @@ ${this.buildBaseViewSelectSQL(context, alias)}`;
         WHERE p.polrelid = tc.oid
           AND p.polname LIKE 'pol_rls_%'
           AND p.polcmd = 'r'
-          AND COALESCE(pg_catalog.obj_description(p.oid, 'pg_policy'), '') NOT LIKE '%PassThrough%'
+          AND COALESCE(pg_catalog.obj_description(p.oid, 'pg_policy'), '') NOT LIKE '%| PassThrough (%'
       )
   ) INTO v_needs_rls_opts;
   IF v_needs_rls_opts THEN
@@ -707,7 +704,7 @@ EXCEPTION WHEN invalid_table_definition THEN
         IF rec.reloptions IS NOT NULL AND array_length(rec.reloptions, 1) > 0 THEN
           EXECUTE format('ALTER VIEW %I.%I SET (%s)', rec.schema_name, rec.view_name, array_to_string(rec.reloptions, ', '));
         END IF;
-        IF v_needs_rls_opts AND rec.view_name NOT ILIKE '%_Unfiltered' THEN
+        IF v_needs_rls_opts AND rec.view_name NOT ILIKE '%!_Unfiltered' ESCAPE '!' THEN
           EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', rec.schema_name, rec.view_name);
         END IF;
       EXCEPTION WHEN OTHERS THEN

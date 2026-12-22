@@ -1195,7 +1195,8 @@ describe('session lifecycle, driven end to end with fakes', () => {
         expect(runtime.IsActive).toBe(false);
         expect(runtime.IsActiveFor('conv-2')).toBe(false);
         expect(runtime.CurrentAgentSessionId).toBeNull();
-        expect(host.AcquireMicrophoneCalls).toBe(0);
+        // openMicrophone starts in parallel with mintSession for lower startup latency; abandoning
+        // mid-mint still closes the server row and never connects the provider client.
         expect(FakeRealtimeClient.ConnectCalls).toBe(0);
     });
 
@@ -1588,6 +1589,16 @@ describe('surface client tools run through the channel context', () => {
         await expect(executeAppClientTool(runtimeWithTool(failed), 'AddPanel')).resolves.toEqual({
             Success: false,
             ErrorMessage: 'The open dashboard changed.',
+            Result: failed,
+        });
+    });
+
+    it('falls back to Error when a failed handler result omits ErrorMessage', async () => {
+        const failed = { Success: false, Error: 'TourKey is required. Available tours: core.welcome.' };
+
+        await expect(executeAppClientTool(runtimeWithTool(failed), 'AddPanel')).resolves.toEqual({
+            Success: false,
+            ErrorMessage: 'TourKey is required. Available tours: core.welcome.',
             Result: failed,
         });
     });

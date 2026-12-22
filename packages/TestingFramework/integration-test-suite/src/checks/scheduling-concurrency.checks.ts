@@ -1,5 +1,5 @@
 /**
- * scheduling-concurrency.checks.ts — the 'scheduling-concurrency' bundle (SC1–SC3): engine-level
+ * scheduling-concurrency.checks.ts — the 'scheduling-concurrency' bundle (SC1–SC5): engine-level
  * ConcurrencyMode semantics for the Scheduled Jobs engine (Domain 5 of the integration-test
  * expansion catalog — the legs the sibling 'scheduled-jobs' bundle does NOT cover: that bundle
  * exercises the run lifecycle + lease release via `ExecuteScheduledJob`; THIS bundle exercises the
@@ -28,6 +28,11 @@
  *                        does NOT release the foreign holder's lock. SC3 is also the positive
  *                        control that retro-proves SC1/SC2 were not vacuous: identical evalTime and
  *                        lock state, only the mode differs.
+ *   - SC4 (missed run, held lock): a MissedRunPolicy=Skip job whose lock another server took
+ *                        AFTER this process cached the row is left alone — the live lock, its lease
+ *                        and NextRunAt stay as the holder has them.
+ *   - SC5 (missed run, free lock): the same job with no holder advances NextRunAt without a run,
+ *                        and its lock is free afterwards. Positive control for SC4.
  *
  * Driver economics: like the 'scheduled-jobs' bundle, the job points its 'Run Record Process'
  * driver at a missing Record Process so SC3's execution fails fast + deterministically — the
@@ -45,6 +50,7 @@ import { SchedulingEngine } from '@memberjunction/scheduling-engine';
 import { Assert, AssertEqual } from '@memberjunction/testing-integration';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import { NamedCheck, IntegrationCheckContext } from '@memberjunction/testing-integration';
+import { ExecDialectSQL, QuoteIdent, QuoteTable } from './canon-wave2-security.fixtures';
 
 const JOB_NAME = 'mj-integration-test-concurrency-job (mj-integration-test — safe to delete)';
 /** Pinned far in the past so ONLY the fixture job can ever be due at EVAL_TIME (see header). */
@@ -102,6 +108,31 @@ function assertJobDueInCache(mode: MJScheduledJobEntity['ConcurrencyMode']): MJS
     Assert(cached!.NextRunAt != null && cached!.NextRunAt.getTime() <= EVAL_TIME.getTime(),
         `fixture job is not due at EVAL_TIME (NextRunAt=${cached!.NextRunAt?.toISOString()}) — the poll below would be vacuous`);
     return cached!;
+}
+
+/** Makes the fixture job a missed, unlocked MissedRunPolicy=Skip job, in the database and the engine cache. */
+async function makeJobMissed(ctx: IntegrationCheckContext): Promise<void> {
+    const job = await loadJob(ctx);
+    job.ConcurrencyMode = 'Skip';
+    job.MissedRunPolicy = 'Skip';
+    job.NextRunAt = DUE_AT;
+    job.LockToken = null;
+    job.LockedAt = null;
+    job.LockedByInstance = null;
+    job.ExpectedCompletionAt = null;
+    Assert(await job.Save(), `making the job missed failed: ${job.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+    await SchedulingEngine.Instance.Config(true, ctx.User);
+    AssertEqual(assertJobDueInCache('Skip').LockToken, null, 'cached LockToken before the poll');
+}
+
+/** Takes the job's lock the way another server does: in the database only, with no event to this process. */
+async function takeLockFromAnotherServer(ctx: IntegrationCheckContext): Promise<void> {
+    const lease = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    const set = (column: string, value: string) => `${QuoteIdent(ctx, column)} = '${value}'`;
+    await ExecDialectSQL(ctx,
+        `UPDATE ${QuoteTable(ctx, 'ScheduledJob')} SET ${set('LockToken', FOREIGN_TOKEN)}, ` +
+        `${set('LockedByInstance', 'mj-integration-test-other-server')}, ${set('ExpectedCompletionAt', lease)} ` +
+        `WHERE ${set('ID', fx().JobID)}`);
 }
 
 export const SchedulingConcurrencyChecks: NamedCheck[] = [
@@ -205,6 +236,42 @@ export const SchedulingConcurrencyChecks: NamedCheck[] = [
                 `Concurrent mode must not release a lock it never held (got LockToken=${after.LockToken})`);
 
             console.log(`      → executed to '${run.Status}' despite the held lock; RunCount=1, NextRunAt advanced, foreign lock preserved`);
+        }
+    },
+    {
+        Id: 'scheduling-concurrency.SC4',
+        Name: 'SC4: MissedRunPolicy=Skip — a missed job locked by another server keeps its lock, lease and NextRunAt',
+        Fn: async (ctx: IntegrationCheckContext) => {
+            await makeJobMissed(ctx);
+            await takeLockFromAnotherServer(ctx);
+            const priorRuns = (await runsForJob(ctx)).length;
+
+            await SchedulingEngine.Instance.ExecuteScheduledJobs(ctx.User, EVAL_TIME);
+
+            const after = await loadJob(ctx);
+            Assert(after.LockToken != null && UUIDsEqual(after.LockToken, FOREIGN_TOKEN),
+                `the other server's lock was overwritten (got LockToken=${after.LockToken})`);
+            Assert(after.ExpectedCompletionAt != null, `the other server's lease was overwritten`);
+            AssertEqual(after.NextRunAt?.getTime(), DUE_AT.getTime(), 'NextRunAt while another server holds the lock');
+            AssertEqual((await runsForJob(ctx)).length, priorRuns, 'run rows after the skipped poll');
+            console.log(`      → missed job left to its live holder; lock, lease and NextRunAt untouched`);
+        }
+    },
+    {
+        Id: 'scheduling-concurrency.SC5',
+        Name: 'SC5: MissedRunPolicy=Skip — a missed job with a free lock advances without running, and its lock is released',
+        Fn: async (ctx: IntegrationCheckContext) => {
+            await makeJobMissed(ctx);
+            const priorRuns = (await runsForJob(ctx)).length;
+
+            await SchedulingEngine.Instance.ExecuteScheduledJobs(ctx.User, EVAL_TIME);
+
+            const after = await loadJob(ctx);
+            Assert(after.NextRunAt != null && after.NextRunAt.getTime() > EVAL_TIME.getTime(),
+                `NextRunAt must move past the missed occurrences (got ${after.NextRunAt?.toISOString()})`);
+            AssertEqual(after.LockToken, null, 'LockToken after the skip');
+            AssertEqual((await runsForJob(ctx)).length, priorRuns, 'run rows after the skipped poll');
+            console.log(`      → missed occurrences skipped; NextRunAt=${after.NextRunAt!.toISOString()}, lock free`);
         }
     }
 ];

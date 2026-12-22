@@ -1,8 +1,8 @@
 import { Component, OnInit, OnDestroy, ViewChild, ChangeDetectorRef } from '@angular/core';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
-import { RegisterClass , UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { Metadata, RunView } from '@memberjunction/core';
-import { MJAPIKeyEntity, MJAPIScopeEntity, MJAPIKeyUsageLogEntity, MJAPIApplicationEntity, ResourceData } from '@memberjunction/core-entities';
+import { MJAPIKeyEntity, MJAPIKeyScopeEntity, MJAPIScopeEntity, MJAPIKeyUsageLogEntity, MJAPIApplicationEntity, ResourceData } from '@memberjunction/core-entities';
 import { APIKeysEngineBase, parseAPIScopeUIConfig } from '@memberjunction/api-keys-base';
 import { TabConfig } from '@memberjunction/ng-ui-components';
 import { Subject } from 'rxjs';
@@ -95,6 +95,12 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
     public ExpiringSoonCount = 0;
     public ExpiredKeys = 0;
     public NeverUsedKeys = 0;
+    public NeverExpiresKeys = 0;
+    public NoScopesKeys = 0;
+
+    // Tracks which key IDs have at least one scope rule assigned (loaded fresh with keys)
+    private keysWithScopes = new UUIDSet();
+    private keyScopesLoaded = false;
 
     // Data collections
     public APIKeys: MJAPIKeyEntity[] = [];
@@ -361,17 +367,32 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
     }
 
     /**
-     * Load all API keys
+     * Load all API keys and their assigned scope rules so statistics reflect scope coverage
      */
     private async loadAPIKeys(): Promise<void> {
         const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-        const result = await rv.RunView<MJAPIKeyEntity>({
-            EntityName: 'MJ: API Keys',
-            OrderBy: '__mj_CreatedAt DESC',
-            ResultType: 'entity_object'
-        });
-        if (result.Success) {
-            this.APIKeys = result.Results;
+        const [keysResult, keyScopesResult] = await rv.RunViews([
+            {
+                EntityName: 'MJ: API Keys',
+                OrderBy: '__mj_CreatedAt DESC',
+                ResultType: 'entity_object'
+            },
+            {
+                EntityName: 'MJ: API Key Scopes',
+                Fields: ['APIKeyID'],
+                IgnoreMaxRows: true,
+                ResultType: 'simple'
+            }
+        ]);
+        if (keysResult.Success) {
+            this.APIKeys = keysResult.Results as MJAPIKeyEntity[];
+        }
+        this.keysWithScopes = new UUIDSet();
+        this.keyScopesLoaded = keyScopesResult.Success;
+        if (keyScopesResult.Success) {
+            for (const row of keyScopesResult.Results as Pick<MJAPIKeyScopeEntity, 'APIKeyID'>[]) {
+                this.keysWithScopes.Add(row.APIKeyID);
+            }
         }
     }
 
@@ -508,6 +529,16 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
             k.Status === 'Active' && !k.LastUsedAt
         ).length;
 
+        this.NeverExpiresKeys = this.APIKeys.filter(k =>
+            k.Status === 'Active' && !k.ExpiresAt
+        ).length;
+
+        this.NoScopesKeys = this.keyScopesLoaded
+            ? this.APIKeys.filter(k =>
+                k.Status === 'Active' && !this.keysWithScopes.Has(k.ID)
+            ).length
+            : 0;
+
         // Get top used keys (most recently used active keys)
         this.TopUsedKeys = this.APIKeys
             .filter(k => k.Status === 'Active' && k.LastUsedAt)
@@ -541,6 +572,7 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
         this.ListFilter = filter;
         this.CurrentView = 'list';
         this.publishAgentContext();
+        this.cdr.markForCheck();
     }
 
     /** @deprecated Use {@link ShowListView}. */
@@ -553,6 +585,7 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
      */
     public ShowOverview(): void {
         this.CurrentView = 'overview';
+        this.cdr.markForCheck();
     }
 
     /** @deprecated Use {@link ShowOverview}. */
@@ -565,6 +598,7 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
      */
     public OpenCreateDialog(): void {
         this.ShowCreateDialog = true;
+        this.cdr.markForCheck();
     }
 
     /** @deprecated Use {@link OpenCreateDialog}. */
@@ -591,6 +625,7 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
      */
     public OnCreateDialogClosed(): void {
         this.ShowCreateDialog = false;
+        this.cdr.markForCheck();
     }
 
     /** @deprecated Use {@link OnCreateDialogClosed}. */
@@ -606,6 +641,7 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
         this.SelectedKeyLabel = key.Label;
         this.ShowEditPanel = true;
         this.publishAgentContext();
+        this.cdr.markForCheck();
     }
 
     /** @deprecated Use {@link OpenEditPanel}. */
@@ -677,8 +713,14 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
         // Deduct for expired keys
         score -= (this.ExpiredKeys / this.TotalKeys) * 40;
 
+        // Deduct for keys that never expire
+        score -= (this.NeverExpiresKeys / this.TotalKeys) * 25;
+
         // Deduct for expiring soon
         score -= (this.ExpiringSoonCount / this.TotalKeys) * 20;
+
+        // Deduct for active keys with no assigned scopes (cannot perform any operations)
+        score -= (this.NoScopesKeys / this.TotalKeys) * 20;
 
         // Deduct for never used active keys (might be leaked)
         score -= (this.NeverUsedKeys / this.TotalKeys) * 10;

@@ -5,6 +5,7 @@ import { CompositeKey } from '@memberjunction/core';
 import { Subject } from 'rxjs';
 import { debounceTime } from 'rxjs/operators';
 import { SharedService } from '@memberjunction/ng-shared';
+import type { MJLeftNavItem, MJLeftNavSection } from '@memberjunction/ng-ui-components';
 import { ResourceData } from '@memberjunction/core-entities';
 import {
     BuildCommunicationAgentContext,
@@ -20,11 +21,14 @@ import {
     CommunicationItemCandidate,
 } from './communication-agent-context';
 import { ValidateEnumParam, ValidateStringParam } from '../shared/agent-tool-validation';
-import { CommunicationLogsResourceComponent } from './communication-logs-resource.component';
+import { CommunicationLogsResourceComponent, type CommunicationLogsProviderFilter } from './communication-logs-resource.component';
 import { CommunicationProvidersResourceComponent } from './communication-providers-resource.component';
 import { CommunicationTemplatesResourceComponent } from './communication-templates-resource.component';
 import { CommunicationRunsResourceComponent } from './communication-runs-resource.component';
 import { CommunicationMonitorResourceComponent } from './communication-monitor-resource.component';
+import { CommunicationsNewMessageResource } from './communication-new-message-resource.component';
+import { CommunicationsAdminDashboardComponent } from './compliance/communications-admin-dashboard.component';
+import type { CommsAdminTabId } from './compliance/communications-admin.types';
 
 interface CommunicationDashboardState {
     activeTab: string;
@@ -113,15 +117,70 @@ export class CommunicationDashboardComponent extends BaseDashboard implements Af
     private selectedTemplate: SelectedCommunicationItem | null = null;
     private selectedRun: SelectedCommunicationItem | null = null;
 
+    public PendingComplianceSubTab: CommsAdminTabId | null = null;
+    /** Run handed to the Logs child (`[InitialRunId]`) by a Bulk Runs drill-down; cleared on ordinary navigation. */
+    public PendingLogsRunId: string | null = null;
+    /** Provider handed to the Logs child (`[InitialProviderFilter]`) by a Providers drill-down; cleared on ordinary navigation. */
+    public PendingLogsProviderFilter: CommunicationLogsProviderFilter | null = null;
+    /** Template handed over from the Templates tab; bound to the New Message child's `[InitialTemplateId]`. */
+    public PendingTemplateId: string | null = null;
+    public NavCollapsed = false;
+
+    /** Stable navigation rail sections for `<mj-left-nav>`. */
+    public readonly NavSections: MJLeftNavSection[] = [
+        {
+            label: 'Compose',
+            items: [
+                { id: 'new-message', label: 'New Message', icon: 'fa-solid fa-paper-plane' },
+            ],
+        },
+        {
+            label: 'Observability',
+            items: [
+                { id: 'monitor', label: 'Monitor', icon: 'fa-solid fa-chart-line' },
+                { id: 'logs', label: 'Logs & Threads', icon: 'fa-solid fa-list-ul' },
+            ],
+        },
+        {
+            label: 'Configuration',
+            items: [
+                { id: 'providers', label: 'Providers & Ingress', icon: 'fa-solid fa-server' },
+                { id: 'templates', label: 'Templates', icon: 'fa-solid fa-file-lines' },
+            ],
+        },
+        {
+            label: 'Operations',
+            items: [
+                { id: 'runs', label: 'Bulk Runs', icon: 'fa-solid fa-play-circle' },
+            ],
+        },
+        {
+            label: 'Governance',
+            items: [
+                { id: 'compliance', label: 'Compliance & Admin', icon: 'fa-solid fa-shield-halved' },
+            ],
+        },
+    ];
+
+    public get ActiveNavId(): string {
+        return this.ActiveTab === 'settings' ? 'compliance' : this.ActiveTab;
+    }
+
+    public OnNavItemClicked(item: MJLeftNavItem): void {
+        this.OnTabChange(item.id);
+    }
+
     // Child resource components are mounted lazily (only after their tab is first
     // visited) and live inside @if blocks, so these queries resolve to a ref only
     // while their tab is the active, mounted one. They are read defensively — a null
     // ref simply means that surface's state isn't available yet.
+    @ViewChild(CommunicationsNewMessageResource) private newMessageChild?: CommunicationsNewMessageResource;
     @ViewChild(CommunicationLogsResourceComponent) private logsChild?: CommunicationLogsResourceComponent;
     @ViewChild(CommunicationProvidersResourceComponent) private providersChild?: CommunicationProvidersResourceComponent;
     @ViewChild(CommunicationTemplatesResourceComponent) private templatesChild?: CommunicationTemplatesResourceComponent;
     @ViewChild(CommunicationRunsResourceComponent) private runsChild?: CommunicationRunsResourceComponent;
     @ViewChild(CommunicationMonitorResourceComponent) private monitorChild?: CommunicationMonitorResourceComponent;
+    @ViewChild(CommunicationsAdminDashboardComponent) private complianceChild?: CommunicationsAdminDashboardComponent;
 
     constructor(private cdr: ChangeDetectorRef) {
         super();
@@ -146,7 +205,20 @@ export class CommunicationDashboardComponent extends BaseDashboard implements Af
         this.stateChangeSubject.complete();
     }
 
+    /** Ordinary tab navigation (rail click, agent tool, restored state). Drops any drill-down handoff so it is not re-applied. */
     public OnTabChange(tabId: string): void {
+        this.clearPendingHandoffs();
+        this.activateTab(tabId);
+    }
+
+    private clearPendingHandoffs(): void {
+        this.PendingLogsRunId = null;
+        this.PendingLogsProviderFilter = null;
+        this.PendingComplianceSubTab = null;
+        this.PendingTemplateId = null;
+    }
+
+    private activateTab(tabId: string): void {
         this.ActiveTab = tabId;
         const index = this.NavigationItems.indexOf(tabId);
         this.SelectedIndex = index >= 0 ? index : 0;
@@ -183,11 +255,68 @@ export class CommunicationDashboardComponent extends BaseDashboard implements Af
         this.IsRefreshing = true;
         this.cdr.markForCheck();
         this.publishAgentContext();
-        setTimeout(() => {
+        void this.refreshActiveChild().finally(() => {
             this.IsRefreshing = false;
             this.cdr.markForCheck();
             this.publishAgentContext();
-        }, 1000);
+        });
+    }
+
+    /**
+     * Cross-tab navigation: drill down from Bulk Runs into Logs filtered by run ID. The run is handed
+     * to the Logs child as an input, so its very first query is already filtered.
+     */
+    public OnViewRunLogs(runId: string): void {
+        this.clearPendingHandoffs();
+        this.PendingLogsRunId = runId;
+        this.activateTab('logs');
+    }
+
+    /** Cross-tab navigation: Logs filtered server-side to one provider (by ID) from Providers & Ingress. */
+    public OnViewProviderLogs(filter: CommunicationLogsProviderFilter): void {
+        this.clearPendingHandoffs();
+        this.PendingLogsProviderFilter = filter;
+        this.activateTab('logs');
+    }
+
+    /** Cross-tab navigation: jump from Providers & Ingress to a Compliance & Admin sub-tab (applied through `[InitialTab]`). */
+    public OnNavigateToComplianceTab(subTab: 'senders' | 'domains'): void {
+        this.clearPendingHandoffs();
+        this.PendingComplianceSubTab = subTab;
+        this.activateTab('compliance');
+    }
+
+    /** Cross-tab navigation: open New Message with a template pre-selected (applied through `[InitialTemplateId]`). */
+    public OnUseTemplateInNewMessage(templateId: string): void {
+        this.clearPendingHandoffs();
+        this.PendingTemplateId = templateId;
+        this.activateTab('new-message');
+    }
+
+    private async refreshActiveChild(): Promise<void> {
+        switch (this.ActiveTab) {
+            case 'monitor':
+                await this.monitorChild?.loadData();
+                break;
+            case 'logs':
+                await this.logsChild?.loadData();
+                break;
+            case 'providers':
+                await this.providersChild?.loadData();
+                break;
+            case 'templates':
+                await this.templatesChild?.LoadData();
+                break;
+            case 'runs':
+                await this.runsChild?.loadData();
+                break;
+            case 'compliance':
+            case 'settings':
+                await this.complianceChild?.Refresh();
+                break;
+            default:
+                break;
+        }
     }
 
     /** @deprecated Use {@link OnRefresh}. */
@@ -317,9 +446,27 @@ export class CommunicationDashboardComponent extends BaseDashboard implements Af
                 return this.harvestTemplatesSurface();
             case 'runs':
                 return this.harvestRunsSurface();
+            case 'compliance':
+            case 'settings':
+                return this.harvestComplianceSurface();
+            case 'new-message':
             default:
                 return { Surface: 'none' };
         }
+    }
+
+    private harvestComplianceSurface(): CommunicationSurfaceContext {
+        const c = this.complianceChild;
+        if (!c) {
+            return { Surface: 'none' };
+        }
+        return {
+            Surface: 'compliance',
+            ActiveAdminTab: c.ActiveTab,
+            SenderCount: c.LoadedMetadata?.Senders.length ?? 0,
+            RegimeCount: c.LoadedMetadata?.Regimes.length ?? 0,
+            SendingDomainCount: c.LoadedMetadata?.SendingDomains.length ?? 0,
+        };
     }
 
     private harvestMonitorSurface(): CommunicationSurfaceContext {
@@ -503,7 +650,7 @@ export class CommunicationDashboardComponent extends BaseDashboard implements Af
         return [
             this.buildAgentTool(
                 'SwitchCommunicationTab',
-                'Switch the active Communication dashboard tab. Valid tabs: monitor, logs, providers, templates, runs, settings.',
+                'Switch the active Communication dashboard tab. Valid tabs: new-message, monitor, logs, providers, templates, runs, compliance, settings.',
                 {
                     type: 'object',
                     properties: { tab: { type: 'string', enum: [...COMMUNICATION_TABS] } },
@@ -545,7 +692,7 @@ export class CommunicationDashboardComponent extends BaseDashboard implements Af
         return [
             this.buildAgentTool(
                 'FilterLogsBy',
-                "Filter the message-log list by delivery status. Valid statuses: Complete, Failed, Pending, or '' to clear.",
+                "Filter the message-log list by delivery status. Valid statuses: Complete, In-Progress, Failed, Pending, or '' to clear.",
                 {
                     type: 'object',
                     properties: { status: { type: 'string', enum: [...COMMUNICATION_LOG_STATUSES] } },

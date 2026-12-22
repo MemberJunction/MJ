@@ -1980,14 +1980,18 @@ export class ClientClauseScreen {
     }
 
     /**
-     * The reads of a strict parse; throws `unsafe` unless it parsed as one plain read-only SELECT,
-     * and the nested-write refusal when a write or DDL sits inside it.
+     * The reads of a strict parse; throws `unsafe` (appending the validator's refusal reason when
+     * present) unless it parsed as one plain read-only SELECT, and the nested-write refusal when a
+     * write or DDL sits inside it.
      */
     private static safeReadsOf(result: StrictValidationResult, unsafe: string, label: string): StatementReads {
         if (result.Refusal === 'NestedWrite') {
             throw new Error(`Invalid ${label}: write/DDL nested in a subquery is not permitted`);
         }
-        if (!result.IsValid || !result.Reads) throw new Error(unsafe);
+        if (!result.IsValid || !result.Reads) {
+            const reason = result.Reason?.trim();
+            throw new Error(reason ? `${unsafe} (${reason})` : unsafe);
+        }
         return result.Reads;
     }
 

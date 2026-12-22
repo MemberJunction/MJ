@@ -1872,7 +1872,9 @@ export class ResolverBase {
       throw new Error(`Invalid ${label}: write/DDL nested in a subquery is not permitted`);
     }
     if (!result.IsValid || !result.Reads) {
-      throw new Error(`Invalid ${label}: not a safe read-only statement — refusing under uncertainty`);
+      const reason = result.Reason?.trim();
+      const fallback = `Invalid ${label}: not a safe read-only statement — refusing under uncertainty`;
+      throw new Error(reason ? `${fallback} (${reason})` : fallback);
     }
     return result.Reads;
   }

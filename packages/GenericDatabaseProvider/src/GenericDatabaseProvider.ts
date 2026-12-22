@@ -43,6 +43,7 @@ import {
     GetServerSecurityPredicates,
     GetServerSecurityPredicateEntries,
     GetServerSecuritySessionScope,
+    IsUnscopedAnonymousMagicLinkUser,
     RunViewParameters,
     RunViewParameterScalar,
     RunViewParameterValue,
@@ -1406,13 +1407,90 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
+     * Returns `true` when `sql` is empty or a trivial allow-all predicate (`1 = 1`, `true`, `0 = 0`,
+     * etc., ignoring outer balanced parentheses and whitespace). Used to prevent a `PreRunView` hook
+     * from passing `ReplacesAppLayerRoleFilter: true` with a no-op predicate.
+     */
+    private isTrivialAllowAllSqlPredicate(sql: string): boolean {
+        let normalized = sql.trim().toLowerCase();
+        while (normalized.startsWith('(') && normalized.endsWith(')')) {
+            let depth = 0;
+            let wrapsEntireExpression = true;
+            for (let i = 0; i < normalized.length; i++) {
+                const ch = normalized[i];
+                if (ch === '(') {
+                    depth++;
+                } else if (ch === ')') {
+                    depth--;
+                    if (depth === 0 && i < normalized.length - 1) {
+                        wrapsEntireExpression = false;
+                        break;
+                    }
+                }
+            }
+            if (!wrapsEntireExpression) {
+                break;
+            }
+            normalized = normalized.slice(1, -1).trim();
+        }
+        const compact = normalized.replace(/\s+/g, '');
+        return (
+            compact.length === 0 ||
+            compact === '1=1' ||
+            compact === '0=0' ||
+            compact === 'true' ||
+            compact === '1'
+        );
+    }
+
+    /**
+     * Returns `true` when `user` holds at least one active role-level `ReadRLSFilter` on
+     * `entityInfo` and every such filter's normalized UUID is listed in `entries`'s
+     * `SubsumedRoleFilterIDs` allow-lists.
+     */
+    private allUserReadFiltersCoveredByEntries(
+        entityInfo: EntityInfo,
+        user: UserInfo,
+        entries: readonly { readonly SubsumedRoleFilterIDs?: readonly string[] }[],
+    ): boolean {
+        const activeUserFilters = entityInfo.GetUserRowLevelSecurityInfo(user, EntityPermissionType.Read);
+        if (activeUserFilters.length === 0) {
+            return false;
+        }
+        const allowedIds = new Set<string>();
+        for (const entry of entries) {
+            if (Array.isArray(entry.SubsumedRoleFilterIDs)) {
+                for (const id of entry.SubsumedRoleFilterIDs) {
+                    if (typeof id === 'string' && id.trim().length > 0) {
+                        allowedIds.add(NormalizeUUID(id));
+                    }
+                }
+            }
+        }
+        if (allowedIds.size === 0) {
+            return false;
+        }
+        for (const filter of activeUserFilters) {
+            if (!allowedIds.has(NormalizeUUID(filter.ID))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * Returns `true` ONLY when positive proof holds that skipping the redundant app-layer
      * role-RLS WHERE clause is safe for this `RunView` call (never skips API-key row filters):
      * - Never skips on a materialized target (`DataSource: 'Materialized'` reads a snapshot table
      *   outside native base-table RLS).
-     * - When `ServerSecurityPredicate` entries are attached, requires at least one explicit opt-in
-     *   (`SubsumesRoleFilter: true` with an explicit `SubsumedRoleFilterIDs` allow-list matching
-     *   every active `ReadRLSFilter` on `user`'s granting roles) alongside verified DB RLS health.
+     * - When `ServerSecurityPredicate` entries are attached:
+     *   1. `SubsumesRoleFilter: true` (with explicit `SubsumedRoleFilterIDs` covering every active
+     *      `ReadRLSFilter` on `user`'s granting roles) skips the app-layer role filter only when
+     *      verified native DB RLS health holds for `entityInfo`.
+     *   2. `ReplacesAppLayerRoleFilter: true` (with a non-trivial SQL predicate and explicit
+     *      `SubsumedRoleFilterIDs` covering every active `ReadRLSFilter`) replaces the app-layer
+     *      role filter ONLY when native DB RLS is NOT enabled on `entityInfo` (an app-layer
+     *      predicate cannot override a database `SECURITY POLICY`).
      * - When no server security predicates are attached, delegates to
      *   {@link shouldSkipAppLayerRoleRLSForVerifiedNativeRead}.
      *
@@ -1435,53 +1513,46 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (entries.length === 0) {
             return this.shouldSkipAppLayerRoleRLSForVerifiedNativeRead(entityInfo, user, isMaterializedTarget);
         }
+
+        const nativeRlsRolloutEnabled =
+            this.EnableRLSSessionStamping &&
+            EvaluateRLSEntityRollout(entityInfo, this.RLSEnforcementRolloutConfig, SENSITIVE_RLS_ENTITY_NAMES).Enabled;
+
+        // Path 1: Native DB RLS subsumption (`SubsumesRoleFilter: true`) — requires verified DB RLS health.
         const subsumingEntries = entries.filter((e) => e.SubsumesRoleFilter);
-        if (subsumingEntries.length === 0) {
-            return false;
-        }
-        if (!this.EnableRLSSessionStamping) {
-            return false;
-        }
-        if (!EvaluateRLSEntityRollout(entityInfo, this.RLSEnforcementRolloutConfig, SENSITIVE_RLS_ENTITY_NAMES).Enabled) {
-            return false;
-        }
-        const report = this._lastRLSEnforcementHealthReport;
-        if (
-            !report ||
-            report.Status !== 'healthy' ||
-            report.LoginExempt ||
-            report.UnstampedProbeStatus !== 'passed'
-        ) {
-            return false;
-        }
-        if (
-            report.MissingEntities.includes(entityInfo.Name) ||
-            report.DriftedEntities.includes(entityInfo.Name) ||
-            this.GetRLSEntitiesNeedingReconciliation().includes(entityInfo.Name)
-        ) {
-            return false;
-        }
-        const activeUserFilters = entityInfo.GetUserRowLevelSecurityInfo(user, EntityPermissionType.Read);
-        if (activeUserFilters.length === 0) {
-            return false;
-        }
-        const allowedIds = new Set<string>();
-        for (const entry of subsumingEntries) {
-            if (Array.isArray(entry.SubsumedRoleFilterIDs)) {
-                for (const id of entry.SubsumedRoleFilterIDs) {
-                    allowedIds.add(NormalizeUUID(id));
-                }
+        if (subsumingEntries.length > 0 && nativeRlsRolloutEnabled) {
+            const report = this._lastRLSEnforcementHealthReport;
+            const nativeHealthOk =
+                report != null &&
+                report.Status === 'healthy' &&
+                !report.LoginExempt &&
+                report.UnstampedProbeStatus === 'passed' &&
+                !report.MissingEntities.includes(entityInfo.Name) &&
+                !report.DriftedEntities.includes(entityInfo.Name) &&
+                !this.GetRLSEntitiesNeedingReconciliation().includes(entityInfo.Name);
+            if (nativeHealthOk && this.allUserReadFiltersCoveredByEntries(entityInfo, user, subsumingEntries)) {
+                return true;
             }
         }
-        if (allowedIds.size === 0) {
-            return false;
-        }
-        for (const filter of activeUserFilters) {
-            if (!allowedIds.has(NormalizeUUID(filter.ID))) {
-                return false;
+
+        // Path 2: Trusted app-layer replacement (`ReplacesAppLayerRoleFilter: true`) — requires a real
+        // (non-placeholder) SQL predicate present in the active WHERE predicate list, allow-listed
+        // role filters, native DB RLS OFF on this entity, and never bypasses unscoped anonymous
+        // magic-link fail-closed `(1=0)` protection.
+        if (!nativeRlsRolloutEnabled && !IsUnscopedAnonymousMagicLinkUser(user)) {
+            const attachedPredicateSql = new Set(GetServerSecurityPredicates(params));
+            const replacingEntries = entries.filter(
+                (e) =>
+                    e.ReplacesAppLayerRoleFilter &&
+                    attachedPredicateSql.has(e.SQL) &&
+                    !this.isTrivialAllowAllSqlPredicate(e.SQL),
+            );
+            if (replacingEntries.length > 0) {
+                return this.allUserReadFiltersCoveredByEntries(entityInfo, user, replacingEntries);
             }
         }
-        return true;
+
+        return false;
     }
 
     /** Records an enforced entity as needing RLS reconciliation after a permission/filter mutation (W5). */
@@ -7833,11 +7904,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     errorResults.push({ viewIndex: i, status: 'error', errorMessage: gateRejection });
                     continue;
                 }
-                const entityInfo = item.params.EntityName
-                    ? this.EntityByName(item.params.EntityName)
-                    : (item.params.ViewEntity && (item.params.ViewEntity as MJUserViewEntityExtended).EntityID
-                        ? this.EntityByID((item.params.ViewEntity as MJUserViewEntityExtended).EntityID)
-                        : undefined);
+                const entityInfo = this.resolveEntityInfoForCacheCheck(item.params);
                 // Read-permission gate for EVERY item whose entity is known, before any leg can answer:
                 // an item with no cache status, and an external entity, are served from the server cache
                 // on a hit WITHOUT re-entering InternalRunView, so a CanRead check that lived only on the
@@ -7912,7 +7979,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             await this.readServerCacheSlots(itemsNeedingValidation, contextUser, ({ index, item, entityInfo }, slot) => {
                 const entityLabel = item.params.EntityName || 'unknown';
                 if (slot) {
-                    const resolved = this.resolveFromServerCache(item, index, entityLabel, slot.cached);
+                    const requireLiveVerification = this.hasReadRowLevelSecurityScope(item.params, entityInfo, user);
+                    const resolved = this.resolveFromServerCache(item, index, entityLabel, slot.cached, requireLiveVerification);
                     if (resolved.status === 'evict') {
                         serverCacheMissItems.push({ index, item, entityInfo });
                         return 'evict';
@@ -8009,6 +8077,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     }
 
                     const entityLabel = item.params.EntityName || 'unknown';
+                    const hasRLSScope = this.hasReadRowLevelSecurityScope(item.params, entityInfo, user);
                     if (serverCached && fingerprint) {
                         const cachedSlotStatus = {
                             maxUpdatedAt: serverCached.maxUpdatedAt,
@@ -8022,7 +8091,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                                 currentResults.push({ viewIndex: index, status: 'current' });
                             } else if (this.IsPostRunViewProtectedEntity(entityInfo.Name)) {
                                 staleItemsNoTracking.push({ index, params: item.params });
-                            } else if (entityInfo.TrackRecordChanges) {
+                            } else if (entityInfo.TrackRecordChanges && !hasRLSScope) {
                                 queueDifferential(index, item, entityInfo, whereSQL, serverStatus, queryParameters);
                             } else {
                                 LogStatusEx({ message: `    📦 [SmartCache SERVE-FROM-VERIFIED-CACHE] "${entityLabel}" — server cache verified against DB, serving ${serverCached.rowCount} rows without full SQL query`, verboseOnly: true });
@@ -8046,21 +8115,33 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     if (!this.IsPostRunViewProtectedEntity(entityInfo.Name) && this.isCacheCurrent(item.cacheStatus!, serverStatus)) {
                         LogStatusEx({ message: `    ✅ [SmartCache CURRENT] "${entityLabel}" — client cache matches DB (server cache miss)`, verboseOnly: true });
                         currentResults.push({ viewIndex: index, status: 'current' });
-                    } else if (entityInfo.TrackRecordChanges && !this.IsPostRunViewProtectedEntity(entityInfo.Name)) {
+                    } else if (entityInfo.TrackRecordChanges && !this.IsPostRunViewProtectedEntity(entityInfo.Name) && !hasRLSScope) {
                         queueDifferential(index, item, entityInfo, whereSQL, serverStatus, queryParameters);
                     } else {
-                        LogStatusEx({ message: `    🔍 [SmartCache STALE] "${entityLabel}" — full refresh from DB (no change tracking or PostRunView-protected)`, verboseOnly: true });
+                        LogStatusEx({ message: `    🔍 [SmartCache STALE] "${entityLabel}" — full refresh from DB (no change tracking, RLS-scoped, or PostRunView-protected)`, verboseOnly: true });
                         staleItemsNoTracking.push({ index, params: item.params });
                     }
                 }
             }
 
-            // Phase 3: For items without cacheStatus (client has nothing), check server cache before hitting DB
+            // Phase 3: For items without cacheStatus (client has nothing), check server cache before hitting DB.
+            // RLS-scoped items bypass serving unverified server cache slots because access grants on related
+            // tables (e.g. attendee/membership/grant rows) do not invalidate this entity's slot or alter its
+            // filter text, so a previously cached empty result would otherwise be served indefinitely.
             const noCacheStatusServedFromCache: Array<{ index: number; params: RunViewParams; serverCached: CachedRunViewResult }> = [];
             const noCacheStatusNeedsDB: Array<{ index: number; item: RunViewWithCacheCheckParams }> = [];
+            const noCacheStatusEligibleForCache: Array<{ index: number; item: RunViewWithCacheCheckParams }> = [];
+            for (const entry of itemsWithoutCacheCheck) {
+                const entryEntity = this.resolveEntityInfoForCacheCheck(entry.item.params);
+                if (this.hasReadRowLevelSecurityScope(entry.item.params, entryEntity, user)) {
+                    noCacheStatusNeedsDB.push(entry);
+                } else {
+                    noCacheStatusEligibleForCache.push(entry);
+                }
+            }
 
             // Phase 2 may have evicted a slot requested here, so read this group only now.
-            await this.readServerCacheSlots(itemsWithoutCacheCheck, user, (entry, slot) => {
+            await this.readServerCacheSlots(noCacheStatusEligibleForCache, user, (entry, slot) => {
                 if (slot) {
                     const entityLabel = entry.item.params.EntityName || 'unknown';
                     LogStatusEx({ message: `    📦 [SmartCache SERVE-FROM-CACHE] "${entityLabel}" — client has no cache, serving ${slot.cached.rowCount} rows from server cache, no DB hit`, verboseOnly: true });
@@ -8276,7 +8357,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             '',
             rlsBinder ?? undefined,
             undefined,
-            skipAppLayerRoleRLS ? { SkipRoleClause: true } : undefined
+            {
+                ...(skipAppLayerRoleRLS ? { SkipRoleClause: true } : {}),
+                HasNativePolicy: !isMaterializedRead && this.entityHasNativeRLSPolicy(entityInfo, 'Read'),
+            },
         );
         if (rawRlsWhereClause && rawRlsWhereClause.length > 0) {
             const targetView = rawRlsWhereClause.includes('.')
@@ -8702,12 +8786,57 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
     }
 
+    /** Resolves the `EntityInfo` for a cache-check item from `EntityName` or a loaded `ViewEntity`. */
+    private resolveEntityInfoForCacheCheck(params: RunViewParams): EntityInfo | undefined {
+        if (params.EntityName) {
+            return this.EntityByName(params.EntityName);
+        }
+        const viewEntity = params.ViewEntity as MJUserViewEntityExtended | undefined;
+        return viewEntity?.EntityID ? this.EntityByID(viewEntity.EntityID) : undefined;
+    }
+
+    /**
+     * Returns true when `user`'s read access to `entityInfo` is narrowed by row-level security
+     * (a non-empty effective read filter clause, or `RecordAccessModel === 'RecordGrant'`).
+     *
+     * Row-level security predicates frequently depend on related tables (e.g. attendee,
+     * membership, or grant rows) whose mutations do not invalidate this entity's server cache
+     * slot and do not alter the predicate text, so the cache fingerprint remains identical.
+     */
+    private hasReadRowLevelSecurityScope(
+        params: RunViewParams,
+        entityInfo: EntityInfo | undefined,
+        user: UserInfo,
+    ): boolean {
+        if (!entityInfo) {
+            return false;
+        }
+        if (entityInfo.RecordAccessModel === 'RecordGrant') {
+            return true;
+        }
+        if (this.ComputeRunViewRLSWhereClause(params, user).length > 0) {
+            return true;
+        }
+        if (!params.EntityName && typeof entityInfo.GetEffectiveRowFilterWhereClause === 'function') {
+            return entityInfo.GetEffectiveRowFilterWhereClause(
+                user,
+                EntityPermissionType.Read,
+                '',
+                undefined,
+                undefined,
+                { HasNativePolicy: this.entityHasNativeRLSPolicy(entityInfo, 'Read') },
+            ).length > 0;
+        }
+        return false;
+    }
+
     /** Classify one server-cache hit against the client's status. */
     private resolveFromServerCache(
         item: RunViewWithCacheCheckParams,
         index: number,
         entityLabel: string,
         cached: CachedRunViewResult,
+        requireLiveVerification: boolean = false,
     ):
         | { status: 'current'; result: RunViewWithCacheCheckResult<never> }
         | { status: 'stale'; serverCached: CachedRunViewResult }
@@ -8736,14 +8865,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
         // 2. Bounded Server-Slot Freshness Window:
         // If the server slot has not been verified against SQL within ServerCacheVerificationTTLMs,
-        // route to Phase 2's batched SQL status check before trusting it.
+        // or the caller is subject to row-level security (whose predicates can depend on related
+        // tables whose mutations do not invalidate this entity's slot), route to Phase 2's batched
+        // SQL status check before trusting it.
         const verifiedAt = cached.lastVerifiedAt ?? cached.cachedAt;
         const needsVerification =
+            requireLiveVerification ||
             this.ServerCacheVerificationTTLMs <= 0 ||
             (verifiedAt !== undefined && (Date.now() - verifiedAt) > this.ServerCacheVerificationTTLMs);
         if (needsVerification) {
             LogStatusEx({
-                message: `    ⏱️ [SmartCache VERIFY-TTL] "${entityLabel}" — server cache slot verification TTL expired, routing to batched DB status check`,
+                message: `    ⏱️ [SmartCache VERIFY-TTL] "${entityLabel}" — server cache slot requires live DB verification, routing to batched DB status check`,
                 verboseOnly: true,
             });
             return { status: 'needs_verification', serverCached: cached };

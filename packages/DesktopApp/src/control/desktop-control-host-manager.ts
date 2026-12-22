@@ -46,6 +46,7 @@ import type {
 } from '../contracts/electron-host.js';
 import { BuildPreloadWebPreferences, DESKTOP_IPC_CHANNELS } from '../preload/desktop-preload-bridge.js';
 import type {
+    DesktopAccessibilityNode,
     DesktopActiveWindowInfo,
     DesktopCaptureDisplayTarget,
     DesktopControlActionRequest,
@@ -56,6 +57,9 @@ import type {
     DesktopCursorPoint,
     INativeDesktopInputBackend,
 } from './desktop-control-contracts.js';
+import {
+    ShouldRelocateWindowToDisplay,
+} from './command-runner.js';
 import {
     DeserializeControlAuditEntries,
     SerializeControlAuditEntry,
@@ -88,7 +92,7 @@ const DEFAULT_TAKEOVER_POLL_INTERVAL_MS = 250; // 4 Hz cursor poll interval whil
 const DEFAULT_HUD_WIDTH = 460; // Compact floating control HUD pill width in DIP
 const DEFAULT_HUD_HEIGHT = 68; // Compact floating control HUD pill height with shadow margin
 const DEFAULT_HUD_TOP_OFFSET = 14; // Vertical clearance below menu bar / top work area edge in DIP
-const DEFAULT_PICKER_CONTROL_DURATION_MS = 300_000; // Default 5-minute lease when opted in directly from the screen picker
+const DEFAULT_PICKER_CONTROL_DURATION_MS = 900_000; // Default 15-minute lease when opted in directly from the screen picker
 
 /** Configuration options for {@link DesktopControlHostManager}. */
 export interface DesktopControlHostManagerOptions {
@@ -107,6 +111,7 @@ export interface DesktopControlHostManagerOptions {
     readonly MouseTakeoverThresholdPx?: number;
     readonly TakeoverPollIntervalMs?: number;
     readonly Clock?: () => number;
+    readonly OwnProcessId?: number;
     readonly OnStateChanged?: (snapshot: DesktopControlStateSnapshot) => void;
     readonly OnConsentRequested?: (lease: ControlLease) => void;
     readonly OnAuditEntry?: (entry: ControlAuditLogEntry) => void;
@@ -130,6 +135,7 @@ export class DesktopControlHostManager {
     private readonly mouseTakeoverThresholdPx: number;
     private readonly takeoverPollIntervalMs: number;
     private readonly clock: () => number;
+    private readonly ownProcessId: number;
     private readonly onStateChanged?: (snapshot: DesktopControlStateSnapshot) => void;
     private readonly onConsentRequested?: (lease: ControlLease) => void;
     private readonly onAuditEntry?: (entry: ControlAuditLogEntry) => void;
@@ -149,6 +155,8 @@ export class DesktopControlHostManager {
     private sharedDisplayBounds: DisplayBounds | null = null;
     private accessibilityGranted = false;
     private lastAgentCursorTarget: DesktopCursorPoint | null = null;
+    private inFlightPointerActions = 0;
+    private pointerActionSeq = 0;
     private monitorTimer: ReturnType<typeof setInterval> | null = null;
     private readonly instanceNonce = Math.random().toString(36).slice(2, 8);
     private auditSeq = 0;
@@ -173,6 +181,7 @@ export class DesktopControlHostManager {
         this.mouseTakeoverThresholdPx = options.MouseTakeoverThresholdPx ?? DEFAULT_MOUSE_TAKEOVER_THRESHOLD_PX;
         this.takeoverPollIntervalMs = options.TakeoverPollIntervalMs ?? DEFAULT_TAKEOVER_POLL_INTERVAL_MS;
         this.clock = options.Clock ?? (() => Date.now());
+        this.ownProcessId = options.OwnProcessId ?? process.pid;
         this.onStateChanged = options.OnStateChanged;
         this.onConsentRequested = options.OnConsentRequested;
         this.onAuditEntry = options.OnAuditEntry;
@@ -295,18 +304,60 @@ export class DesktopControlHostManager {
 
     /** Records the global logical bounds of the monitor currently being shared so input & overlays stay pinned to it. */
     public SetSharedDisplayBounds(bounds: DisplayBounds | null): void {
-        this.sharedDisplayBounds = bounds
-            ? { X: bounds.X, Y: bounds.Y, Width: bounds.Width, Height: bounds.Height }
-            : null;
-        if (this.sharedDisplayBounds) {
-            const matched = this.screenHost.GetDisplayMatching(this.sharedDisplayBounds);
-            this.activeOverlayDisplayId = matched.Id;
-            this.BorderWindow?.SetBounds(matched.Bounds);
-            this.HudWindow?.SetBounds(this.computeHudBounds(matched));
-        } else {
+        if (!bounds) {
+            this.sharedDisplayBounds = null;
             this.activeOverlayDisplayId = null;
+            this.emitStateSnapshot();
+            return;
         }
+        const matched = this.findLiveDisplayForBounds(bounds);
+        const displayId = bounds.DisplayId ?? matched.Id;
+        const scaleFactor = bounds.ScaleFactor ?? matched.ScaleFactor;
+        this.sharedDisplayBounds = {
+            X: bounds.X,
+            Y: bounds.Y,
+            Width: bounds.Width,
+            Height: bounds.Height,
+            ...(displayId !== undefined ? { DisplayId: displayId } : {}),
+            ...(scaleFactor !== undefined ? { ScaleFactor: scaleFactor } : {}),
+        };
+        this.activeOverlayDisplayId = matched.Id;
+        this.BorderWindow?.SetBounds(matched.Bounds);
+        this.HudWindow?.SetBounds(this.computeHudBounds(matched));
         this.emitStateSnapshot();
+    }
+
+    /**
+     * Re-queries live display geometry from {@link ElectronScreenHost} for the currently shared display
+     * (matching by `DisplayId` first, falling back to `GetDisplayMatching`). Updates cached bounds,
+     * repositions safety overlays, and emits a state snapshot whenever logical width, height, origin,
+     * or scale factor changed (e.g. after macOS Display resolution scaling changes mid-session).
+     */
+    public RefreshSharedDisplayBounds(): DisplayBounds | null {
+        if (!this.sharedDisplayBounds) {
+            return null;
+        }
+        const live = this.findLiveDisplayForBounds(this.sharedDisplayBounds);
+        if (live.Bounds.Width <= 0 || live.Bounds.Height <= 0) {
+            return this.sharedDisplayBounds;
+        }
+        const next: DisplayBounds = {
+            X: live.Bounds.X,
+            Y: live.Bounds.Y,
+            Width: live.Bounds.Width,
+            Height: live.Bounds.Height,
+            DisplayId: live.Id,
+            ScaleFactor: live.ScaleFactor,
+        };
+        if (areDisplayBoundsEqual(this.sharedDisplayBounds, next)) {
+            return this.sharedDisplayBounds;
+        }
+        this.sharedDisplayBounds = next;
+        this.activeOverlayDisplayId = live.Id;
+        this.BorderWindow?.SetBounds(live.Bounds);
+        this.HudWindow?.SetBounds(this.computeHudBounds(live));
+        this.emitStateSnapshot();
+        return this.sharedDisplayBounds;
     }
 
     /** One-step opt-in grant invoked ONLY when the user explicitly checks "Allow desktop control" in the screen picker. */
@@ -551,11 +602,16 @@ export class DesktopControlHostManager {
             }
             return false;
         }
-        if (active.Status !== 'active' || !this.lastAgentCursorTarget) {
+        if (active.Status !== 'active' || !this.lastAgentCursorTarget || this.inFlightPointerActions > 0) {
             return false;
         }
+        const seqBefore = this.pointerActionSeq;
         const cursor = await this.inputBackend.GetCursorPosition();
-        if (!cursor) {
+        if (!cursor || this.inFlightPointerActions > 0 || this.pointerActionSeq !== seqBefore) {
+            return false;
+        }
+        const current = this.leaseManager.GetActiveLease();
+        if (!current || current.Status !== 'active' || !this.lastAgentCursorTarget) {
             return false;
         }
         const distance = computeEuclideanDistance(cursor, this.lastAgentCursorTarget);
@@ -679,6 +735,54 @@ export class DesktopControlHostManager {
                 Reason: 'Scroll action requires explicit grounded target coordinates.',
                 AuditId: audit.AuditId,
             };
+        }
+
+        if (request.Kind === 'setElementValue') {
+            if (!request.Role.trim() || !Number.isFinite(request.Value)) {
+                const audit = await this.recordAudit({
+                    SessionId: sessionId,
+                    LeaseId: decision.LeaseId,
+                    Actor: actor,
+                    ActorKind: actorKind,
+                    PermissionTier: decision.EffectiveLevel,
+                    ActionVerb: verb,
+                    Outcome: 'blocked',
+                    ErrorCode: 'invalid_element_value_request',
+                    Reason: 'setElementValue requires a non-empty Role and finite numeric Value.',
+                });
+                return {
+                    Allowed: false,
+                    Executed: false,
+                    ErrorCode: 'invalid_element_value_request',
+                    Reason: 'setElementValue requires a non-empty Role and finite numeric Value.',
+                    AuditId: audit.AuditId,
+                };
+            }
+            const sensitiveElement = this.sensitiveGuard.IsSensitiveFieldDescriptor({
+                Role: request.Role,
+                Name: request.Name,
+                AriaLabel: request.Name,
+            });
+            if (sensitiveElement) {
+                const audit = await this.recordAudit({
+                    SessionId: sessionId,
+                    LeaseId: decision.LeaseId,
+                    Actor: actor,
+                    ActorKind: actorKind,
+                    PermissionTier: decision.EffectiveLevel,
+                    ActionVerb: verb,
+                    Outcome: 'blocked',
+                    ErrorCode: 'sensitive_app_password-field',
+                    Reason: 'Refused setElementValue targeting a sensitive or password-like accessibility element.',
+                });
+                return {
+                    Allowed: false,
+                    Executed: false,
+                    ErrorCode: 'sensitive_app_password-field',
+                    Reason: 'Refused setElementValue targeting a sensitive or password-like accessibility element.',
+                    AuditId: audit.AuditId,
+                };
+            }
         }
 
         const translatedPoints = this.resolveRequestPointsOnce(request);
@@ -933,6 +1037,7 @@ export class DesktopControlHostManager {
     private resolveRequestPointsOnce(
         request: DesktopControlActionRequest
     ): { readonly Points: readonly DesktopCursorPoint[]; readonly Error?: string } {
+        this.RefreshSharedDisplayBounds();
         const rawPoints = extractRequestTargetPoints(request);
         const space = 'CoordinateSpace' in request ? request.CoordinateSpace : undefined;
         const resolved: DesktopCursorPoint[] = [];
@@ -955,11 +1060,23 @@ export class DesktopControlHostManager {
         return { Points: resolved };
     }
 
+    private findLiveDisplayForBounds(bounds: DisplayBounds): ElectronDisplay {
+        if (bounds.DisplayId !== undefined) {
+            const all = this.screenHost.GetAllDisplays();
+            const byId = all.find((d) => String(d.Id) === String(bounds.DisplayId));
+            if (byId) {
+                return byId;
+            }
+        }
+        return this.screenHost.GetDisplayMatching(bounds);
+    }
+
     private buildCaptureDisplayTarget(): DesktopCaptureDisplayTarget | undefined {
+        this.RefreshSharedDisplayBounds();
         if (!this.sharedDisplayBounds) {
             return undefined;
         }
-        const matched = this.screenHost.GetDisplayMatching(this.sharedDisplayBounds);
+        const matched = this.findLiveDisplayForBounds(this.sharedDisplayBounds);
         return {
             DisplayId: this.sharedDisplayBounds.DisplayId ?? matched.Id,
             Bounds: {
@@ -974,6 +1091,7 @@ export class DesktopControlHostManager {
     }
 
     private resolveTargetPoint(x: number, y: number, space?: 'global' | 'shared-display'): DesktopCursorPoint {
+        this.RefreshSharedDisplayBounds();
         const bounds = this.sharedDisplayBounds;
         if (space !== 'global' && bounds && bounds.Width > 0 && bounds.Height > 0) {
             const clampedX = Math.max(bounds.X, Math.min(bounds.X + bounds.Width - 1, Math.round(bounds.X + x)));
@@ -986,7 +1104,13 @@ export class DesktopControlHostManager {
     private async executeOnBackend(
         request: DesktopControlActionRequest,
         activeWindow: DesktopActiveWindowInfo
-    ): Promise<Pick<DesktopControlActionResult, 'ScreenshotBase64' | 'ActiveWindow' | 'AccessibilityTree' | 'SharedDisplayBounds'>> {
+    ): Promise<
+        Pick<
+            DesktopControlActionResult,
+            'ScreenshotBase64' | 'ActiveWindow' | 'AccessibilityTree' | 'SharedDisplayBounds' | 'WindowMoved' | 'ValueUpdated' | 'AppliedValue'
+        >
+    > {
+        this.RefreshSharedDisplayBounds();
         this.syncOverlayDisplayForAction(request, activeWindow);
         switch (request.Kind) {
             case 'snapshot':
@@ -1002,32 +1126,31 @@ export class DesktopControlHostManager {
             case 'getAccessibilityTree': {
                 const rawTree = await this.inputBackend.GetAccessibilityTree(request.MaxDepth);
                 return {
-                    AccessibilityTree: rawTree ? this.sensitiveGuard.SanitizeAccessibilityTree(rawTree) : null,
+                    AccessibilityTree: rawTree ? this.sanitizeAccessibilityTreeStrict(rawTree) : null,
+                    ...(this.sharedDisplayBounds ? { SharedDisplayBounds: this.sharedDisplayBounds } : {}),
                 };
             }
             case 'moveMouse': {
                 const pt = this.resolveTargetPoint(request.X, request.Y, request.CoordinateSpace);
-                await this.inputBackend.MoveMouse(pt.X, pt.Y);
-                this.lastAgentCursorTarget = pt;
+                await this.runPointerAction(pt, pt, () => this.inputBackend.MoveMouse(pt.X, pt.Y));
                 return {};
             }
             case 'click': {
                 const pt = this.resolveTargetPoint(request.X, request.Y, request.CoordinateSpace);
-                await this.inputBackend.Click(pt.X, pt.Y, request.Button);
-                this.lastAgentCursorTarget = pt;
+                await this.runPointerAction(pt, pt, () => this.inputBackend.Click(pt.X, pt.Y, request.Button));
                 return {};
             }
             case 'doubleClick': {
                 const pt = this.resolveTargetPoint(request.X, request.Y, request.CoordinateSpace);
-                await this.inputBackend.DoubleClick(pt.X, pt.Y, request.Button);
-                this.lastAgentCursorTarget = pt;
+                await this.runPointerAction(pt, pt, () => this.inputBackend.DoubleClick(pt.X, pt.Y, request.Button));
                 return {};
             }
             case 'drag': {
                 const from = this.resolveTargetPoint(request.FromX, request.FromY, request.CoordinateSpace);
                 const to = this.resolveTargetPoint(request.ToX, request.ToY, request.CoordinateSpace);
-                await this.inputBackend.Drag(from.X, from.Y, to.X, to.Y, request.Button);
-                this.lastAgentCursorTarget = to;
+                await this.runPointerAction(from, to, () =>
+                    this.inputBackend.Drag(from.X, from.Y, to.X, to.Y, request.Button)
+                );
                 return {};
             }
             case 'scroll': {
@@ -1035,10 +1158,9 @@ export class DesktopControlHostManager {
                     request.X !== undefined && request.Y !== undefined
                         ? this.resolveTargetPoint(request.X, request.Y, request.CoordinateSpace)
                         : null;
-                await this.inputBackend.Scroll(request.DeltaX, request.DeltaY, pt?.X, pt?.Y);
-                if (pt) {
-                    this.lastAgentCursorTarget = pt;
-                }
+                await this.runPointerAction(pt, pt, () =>
+                    this.inputBackend.Scroll(request.DeltaX, request.DeltaY, pt?.X, pt?.Y)
+                );
                 return {};
             }
             case 'typeText':
@@ -1047,6 +1169,87 @@ export class DesktopControlHostManager {
             case 'keyPress':
                 await this.inputBackend.KeyPress(request.Key, request.Modifiers);
                 return {};
+            case 'moveActiveWindowToDisplay': {
+                const bounds = this.sharedDisplayBounds;
+                if (!bounds || isOwnDesktopOverlayWindow(activeWindow, this.ownProcessId)) {
+                    return {
+                        ActiveWindow: activeWindow,
+                        WindowMoved: false,
+                        ...(bounds ? { SharedDisplayBounds: bounds } : {}),
+                    };
+                }
+                if (activeWindow.Bounds && !ShouldRelocateWindowToDisplay(activeWindow.Bounds, bounds)) {
+                    return {
+                        ActiveWindow: activeWindow,
+                        WindowMoved: false,
+                        SharedDisplayBounds: bounds,
+                    };
+                }
+                const moved = this.inputBackend.MoveActiveWindowToDisplay
+                    ? await this.inputBackend.MoveActiveWindowToDisplay(bounds, this.ownProcessId)
+                    : false;
+                const refreshedWin = moved ? await this.inputBackend.GetActiveWindowInfo() : activeWindow;
+                return {
+                    ActiveWindow: refreshedWin,
+                    WindowMoved: moved,
+                    SharedDisplayBounds: bounds,
+                };
+            }
+            case 'setElementValue': {
+                if (!this.inputBackend.SetElementValue) {
+                    return { ValueUpdated: false };
+                }
+                const resolvedBounds = request.Bounds
+                    ? this.resolveElementBounds(request.Bounds, request.CoordinateSpace)
+                    : undefined;
+                const res = await this.inputBackend.SetElementValue({
+                    Role: request.Role,
+                    ...(request.Name ? { Name: request.Name } : {}),
+                    ...(resolvedBounds ? { Bounds: resolvedBounds } : {}),
+                    Value: request.Value,
+                    Normalized: request.Normalized === true,
+                    CoordinateSpace: 'global',
+                });
+                return {
+                    ValueUpdated: res.Updated,
+                    ...(res.AppliedValue !== undefined ? { AppliedValue: res.AppliedValue } : {}),
+                };
+            }
+        }
+    }
+
+    private resolveElementBounds(bounds: DisplayBounds, space?: 'global' | 'shared-display'): DisplayBounds {
+        this.RefreshSharedDisplayBounds();
+        const shared = this.sharedDisplayBounds;
+        if (space !== 'global' && shared && shared.Width > 0 && shared.Height > 0) {
+            return {
+                X: Math.round(shared.X + bounds.X),
+                Y: Math.round(shared.Y + bounds.Y),
+                Width: Math.round(bounds.Width),
+                Height: Math.round(bounds.Height),
+            };
+        }
+        return bounds;
+    }
+
+    private async runPointerAction(
+        initialTarget: DesktopCursorPoint | null,
+        finalTarget: DesktopCursorPoint | null,
+        action: () => Promise<void>
+    ): Promise<void> {
+        this.inFlightPointerActions += 1;
+        this.pointerActionSeq += 1;
+        if (initialTarget) {
+            this.lastAgentCursorTarget = initialTarget;
+        }
+        try {
+            await action();
+            if (finalTarget) {
+                this.lastAgentCursorTarget = finalTarget;
+            }
+        } finally {
+            this.pointerActionSeq += 1;
+            this.inFlightPointerActions = Math.max(0, this.inFlightPointerActions - 1);
         }
     }
 
@@ -1098,9 +1301,14 @@ export class DesktopControlHostManager {
         }
     }
 
+    private sanitizeAccessibilityTreeStrict(rawTree: DesktopAccessibilityNode): DesktopAccessibilityNode {
+        const sanitized = this.sensitiveGuard.SanitizeAccessibilityTree(rawTree);
+        return stripSensitiveNodeMetadata(sanitized);
+    }
+
     private getTargetOverlayDisplay(): ElectronDisplay {
         if (this.sharedDisplayBounds) {
-            return this.screenHost.GetDisplayMatching(this.sharedDisplayBounds);
+            return this.findLiveDisplayForBounds(this.sharedDisplayBounds);
         }
         return this.screenHost.GetPrimaryDisplay();
     }
@@ -1142,7 +1350,7 @@ export class DesktopControlHostManager {
                 this.activeOverlayDisplayId = latestDisplay.Id;
                 borderWin.SetBounds(latestDisplay.Bounds);
                 borderWin.Send(DESKTOP_IPC_CHANNELS.ControlStateChanged, SerializeDesktopControlState(latest));
-                borderWin.Show();
+                showWindowWithoutActivating(borderWin);
             }
         }
 
@@ -1163,7 +1371,7 @@ export class DesktopControlHostManager {
                 const latestDisplay = this.getTargetOverlayDisplay();
                 hudWin.SetBounds(this.computeHudBounds(latestDisplay));
                 hudWin.Send(DESKTOP_IPC_CHANNELS.ControlStateChanged, SerializeDesktopControlState(latest));
-                hudWin.Show();
+                showWindowWithoutActivating(hudWin);
             }
         } else {
             if (this.hudWindow && !this.hudWindow.IsDestroyed()) {
@@ -1196,6 +1404,7 @@ export class DesktopControlHostManager {
             SkipTaskbar: true,
             Resizable: false,
             Focusable: false,
+            NonActivatingPanel: true,
             HasShadow: false,
             Show: false,
             WebPreferences: BuildPreloadWebPreferences(this.preloadScriptPath),
@@ -1237,6 +1446,7 @@ export class DesktopControlHostManager {
             SkipTaskbar: true,
             Resizable: false,
             Focusable: false,
+            NonActivatingPanel: true,
             HasShadow: false,
             Show: false,
             WebPreferences: BuildPreloadWebPreferences(this.preloadScriptPath),
@@ -1444,6 +1654,34 @@ export class DesktopControlHostManager {
     }
 }
 
+function areDisplayBoundsEqual(a: DisplayBounds, b: DisplayBounds): boolean {
+    return (
+        a.X === b.X &&
+        a.Y === b.Y &&
+        a.Width === b.Width &&
+        a.Height === b.Height &&
+        a.DisplayId === b.DisplayId &&
+        a.ScaleFactor === b.ScaleFactor
+    );
+}
+
+function stripSensitiveNodeMetadata(node: DesktopAccessibilityNode): DesktopAccessibilityNode {
+    const children = node.Children ? node.Children.map(stripSensitiveNodeMetadata) : undefined;
+    if (!node.IsPasswordField) {
+        return children ? { ...node, Children: children } : node;
+    }
+    const { Description: _omittedDesc, ...rest } = node;
+    return children ? { ...rest, Children: children } : rest;
+}
+
+function showWindowWithoutActivating(win: ElectronBrowserWindow): void {
+    if (typeof win.ShowInactive === 'function') {
+        win.ShowInactive();
+        return;
+    }
+    win.Show();
+}
+
 function extractRequestTargetPoints(request: DesktopControlActionRequest): DesktopCursorPoint[] {
     switch (request.Kind) {
         case 'moveMouse':
@@ -1457,6 +1695,10 @@ function extractRequestTargetPoints(request: DesktopControlActionRequest): Deskt
             ];
         case 'scroll':
             return request.X !== undefined && request.Y !== undefined ? [{ X: request.X, Y: request.Y }] : [];
+        case 'setElementValue':
+            return request.Bounds
+                ? [{ X: request.Bounds.X + request.Bounds.Width / 2, Y: request.Bounds.Y + request.Bounds.Height / 2 }]
+                : [];
         default:
             return [];
     }
@@ -1507,6 +1749,10 @@ function mapActionKindToVerb(kind: DesktopControlActionRequest['Kind']): string 
             return 'typeText';
         case 'keyPress':
             return 'keyPress';
+        case 'moveActiveWindowToDisplay':
+            return 'moveActiveWindowToDisplay';
+        case 'setElementValue':
+            return 'setElementValue';
     }
 }
 
@@ -1534,7 +1780,27 @@ function describeSafeAction(request: DesktopControlActionRequest): string {
             return request.Modifiers && request.Modifiers.length > 0
                 ? `Pressed ${request.Modifiers.join('+')}+${request.Key}`
                 : `Pressed key ${request.Key}`;
+        case 'moveActiveWindowToDisplay':
+            return 'Relocated active window onto shared display';
+        case 'setElementValue': {
+            const safeLabel = request.Name ? ` "${request.Name.slice(0, 40)}"` : '';
+            const mode = request.Normalized ? 'normalized' : 'raw';
+            return `Set ${request.Role}${safeLabel} value (${mode}: ${Number(request.Value.toFixed(3))})`;
+        }
     }
+}
+
+const OWN_OVERLAY_WINDOW_TITLES = new Set([
+    'memberjunction desktop control indicator',
+    'memberjunction desktop control hud',
+]);
+
+function isOwnDesktopOverlayWindow(target: DesktopActiveWindowInfo, ownProcessId: number): boolean {
+    if (typeof target.ProcessId === 'number' && ownProcessId > 0 && target.ProcessId === ownProcessId) {
+        return true;
+    }
+    const title = (target.WindowTitle ?? '').trim().toLowerCase();
+    return OWN_OVERLAY_WINDOW_TITLES.has(title);
 }
 
 const UNGROUNDED_SURFACE_APPS = new Set(['windowserver', 'dock', 'com.apple.dock', 'explorer.exe', 'desktop']);

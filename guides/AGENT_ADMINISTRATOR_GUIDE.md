@@ -8,6 +8,7 @@ This guide is the authoritative reference for **platform administrators, securit
 > - **Developers & Extension Authors:** [Agent Builder & Extension Guide](AGENT_BUILDER_EXTENSION_GUIDE.md)
 > - **Everyday Users & Personal Instances:** [Agent End-User Guide](AGENT_END_USER_GUIDE.md)
 > - **Subclass & PR Rebase Reference:** [BaseAgent Rebase Map](BASE_AGENT_REBASE_MAP.md)
+> - **Agent Computer Egress & Swarm-Collusion Governance:** [Operator Configuration Guide](AGENT_COMPUTER_EGRESS_GOVERNANCE_GUIDE.md) · [Architecture & Threat Model](AGENT_COMPUTER_EGRESS_GOVERNANCE.md)
 
 ---
 

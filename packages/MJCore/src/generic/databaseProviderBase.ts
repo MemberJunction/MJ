@@ -225,6 +225,176 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         return true;
     }
 
+    private static readonly _sensitiveConnectionKeys: ReadonlySet<string> = new Set([
+        'password',
+        'pwd',
+        'user id',
+        'userid',
+        'uid',
+        'user',
+        'username',
+        'access token',
+        'accesstoken',
+        'access_token',
+        'token',
+        'secret',
+        'client secret',
+        'clientsecret',
+        'client_secret',
+        'sharedaccesskey',
+        'accountkey',
+        'apikey',
+        'api key',
+        'api_key',
+    ]);
+
+    /**
+     * Returns a secret-free connection identifier derived from `InstanceConnectionString`,
+     * safe to embed in shared cache keys, logs, or telemetry without exposing credentials.
+     *
+     * Strips:
+     * - URI userinfo (`scheme://user:password@host...`) and credential query parameters
+     *   (`password`, `pwd`, `user`, `uid`, `access_token`, `token`, `secret`, `api_key`, etc.)
+     * - Key-value (ADO.NET / ODBC) credential pairs (`Password=...`, `Pwd=...`, `User ID=...`,
+     *   `Uid=...`, `Access Token=...`, `Secret=...`, `AccountKey=...`, etc.)
+     *
+     * Degrades safely to `''` if `InstanceConnectionString` is empty or throws before
+     * pool initialization.
+     */
+    public GetSafeConnectionIdentifier(): string {
+        let raw = '';
+        try {
+            raw = this.InstanceConnectionString ?? '';
+        } catch {
+            // Subclasses such as SQLServerDataProvider read pool config without a null guard before Config() completes.
+            raw = '';
+        }
+        const trimmed = raw.trim();
+        if (!trimmed) {
+            return '';
+        }
+        if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+            return DatabaseProviderBase.sanitizeConnectionUri(trimmed);
+        }
+        return DatabaseProviderBase.sanitizeConnectionKeyValues(trimmed);
+    }
+
+    private static sanitizeConnectionUri(uri: string): string {
+        const schemeSep = uri.indexOf('://');
+        const scheme = uri.slice(0, schemeSep + 3);
+        const rest = uri.slice(schemeSep + 3);
+
+        const hashIdx = rest.indexOf('#');
+        const beforeHash = hashIdx >= 0 ? rest.slice(0, hashIdx) : rest;
+        const queryIdx = beforeHash.indexOf('?');
+        const authorityAndPath = queryIdx >= 0 ? beforeHash.slice(0, queryIdx) : beforeHash;
+        const rawQuery = queryIdx >= 0 ? beforeHash.slice(queryIdx + 1) : '';
+
+        const pathIdx = authorityAndPath.indexOf('/');
+        const authority = pathIdx >= 0 ? authorityAndPath.slice(0, pathIdx) : authorityAndPath;
+        const path = pathIdx >= 0 ? authorityAndPath.slice(pathIdx) : '';
+        const atIdx = authority.lastIndexOf('@');
+        const safeAuthority = atIdx >= 0 ? authority.slice(atIdx + 1) : authority;
+
+        if (!rawQuery) {
+            return `${scheme}${safeAuthority}${path}`;
+        }
+        const safeParams = rawQuery
+            .split('&')
+            .filter((pair) => {
+                if (!pair) return false;
+                const eqIdx = pair.indexOf('=');
+                const rawKey = eqIdx >= 0 ? pair.slice(0, eqIdx) : pair;
+                let decodedKey = rawKey;
+                try {
+                    decodedKey = decodeURIComponent(rawKey.replace(/\+/g, ' '));
+                } catch {
+                    decodedKey = rawKey;
+                }
+                return !DatabaseProviderBase._sensitiveConnectionKeys.has(decodedKey.trim().toLowerCase());
+            });
+        return safeParams.length > 0
+            ? `${scheme}${safeAuthority}${path}?${safeParams.join('&')}`
+            : `${scheme}${safeAuthority}${path}`;
+    }
+
+    private static sanitizeConnectionKeyValues(connStr: string): string {
+        const safePairs: string[] = [];
+        let start = 0;
+        while (start < connStr.length) {
+            let end = start;
+            let quote: string | null = null;
+            while (end < connStr.length) {
+                const ch = connStr[end];
+                if (quote) {
+                    if (ch === quote) {
+                        if (connStr[end + 1] === quote) {
+                            end += 2;
+                            continue;
+                        }
+                        quote = null;
+                    }
+                } else if (ch === '"' || ch === "'") {
+                    quote = ch;
+                } else if (ch === ';') {
+                    break;
+                }
+                end += 1;
+            }
+            const segment = connStr.slice(start, end).trim();
+            start = end + 1;
+            if (!segment) continue;
+            const eqIdx = segment.indexOf('=');
+            if (eqIdx < 0) {
+                continue;
+            }
+            const key = segment.slice(0, eqIdx).trim().toLowerCase().replace(/\s+/g, ' ');
+            if (DatabaseProviderBase._sensitiveConnectionKeys.has(key)) {
+                continue;
+            }
+            safePairs.push(segment);
+        }
+        return safePairs.join(';');
+    }
+
+    /**
+     * Pure-JS isomorphic 64-bit FNV-1a-style fingerprint (two independent 32-bit lanes)
+     * so `@memberjunction/core` stays free of Node built-in `crypto` imports.
+     */
+    private static hashConnectionIdentifier(input: string): string {
+        let h1 = 0x811c9dc5;
+        let h2 = 0x050c5d1f;
+        for (let i = 0; i < input.length; i += 1) {
+            const code = input.charCodeAt(i);
+            h1 ^= code;
+            h1 = Math.imul(h1, 0x01000193);
+            h2 ^= code ^ (i & 0xff);
+            h2 = Math.imul(h2, 0x85ebca6b);
+        }
+        return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
+    }
+
+    /**
+     * Scopes local/shared storage keys — including all metadata snapshot keys
+     * (`Timestamps`, `AllMetadata`, `Format`, `DatasetMembership`, `DatasetItems`) — by this
+     * provider's secret-free database connection identity (`GetSafeConnectionIdentifier()`) plus a
+     * 64-bit fingerprint so server processes connected to different databases can share one Redis
+     * logical database without overwriting each other's snapshots or exposing credentials in keys.
+     *
+     * Mirrors `GraphQLDataProvider`'s endpoint-URL prefixing using a trailing `.` separator,
+     * while preserving collision freedom via percent-encoding (with `*` escaped so the prefix
+     * contains no Redis glob metacharacters). Degrades safely to `''` if empty or unavailable.
+     */
+    protected override get LocalStoragePrefix(): string {
+        const safeId = this.GetSafeConnectionIdentifier();
+        if (!safeId) {
+            return '';
+        }
+        const encoded = encodeURIComponent(safeId).replace(/\*/g, '%2A');
+        const fingerprint = DatabaseProviderBase.hashConnectionIdentifier(safeId);
+        return `${encoded}.${fingerprint}.`;
+    }
+
     /**
      * Server in-process transport for Remote Operations: resolves the registered operation by key
      * and runs it via `ExecuteServer`. Inherited by both SQL Server and PostgreSQL providers. The

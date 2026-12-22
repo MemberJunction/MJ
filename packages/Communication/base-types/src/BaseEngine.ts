@@ -258,12 +258,21 @@ export class CommunicationEngineBase extends BaseEngine<CommunicationEngineBase>
 
    /**
    * Ends a communication run
-   * @param run 
-   * @returns 
+   * @param run - The communication run entity to finalize
+   * @param status - Terminal status for the run (defaults to `'Complete'`)
+   * @param errorMessage - Optional error summary recorded when the run failed
+   * @returns Whether saving the run succeeded
    */
-   public async EndRun(run: MJCommunicationRunEntity): Promise<boolean> {
-      run.Status = 'Complete';
+   public async EndRun(
+      run: MJCommunicationRunEntity,
+      status: MJCommunicationRunEntity['Status'] = 'Complete',
+      errorMessage?: string
+   ): Promise<boolean> {
+      run.Status = status;
       run.EndedAt = new Date();
+      if (errorMessage !== undefined) {
+         run.ErrorMessage = errorMessage;
+      }
       return await run.Save();
    }
 
@@ -282,6 +291,11 @@ export class CommunicationEngineBase extends BaseEngine<CommunicationEngineBase>
       log.CommunicationProviderMessageTypeID = processedMessage.MessageType.ID;
       log.MessageDate = new Date();
       log.Direction = 'Sending';
+      // The column is what Monitor and Logs filter on; the marker inside MessageContent is not.
+      log.IsDryRun = Boolean(processedMessage.DryRun);
+      // The address column is what a GDPR erasure finds this log by: a classic send has no
+      // endpoint link, and the recipient would otherwise sit only inside MessageContent.
+      log.RecipientAddress = processedMessage.To?.trim() || null;
       if (processedMessage.CorrelationData && Object.keys(processedMessage.CorrelationData).length > 0) {
          log.CorrelationData = JSON.stringify(processedMessage.CorrelationData);
       }
