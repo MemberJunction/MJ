@@ -62,7 +62,7 @@ import { PUSH_STATUS_UPDATES_TOPIC, PublishStatusUpdate, StatusUpdateOwnerID } f
 import { CACHE_INVALIDATION_TOPIC, MayBroadcastRecordData } from './CacheInvalidationResolver.js';
 import { PubSubManager } from './PubSubManager.js';
 import { FieldMapper } from '@memberjunction/graphql-dataprovider';
-import { ClientSafeViewResult } from './viewQueryFailure.js';
+import { ClientSafeViewFailure, ClientSafeViewResult } from './viewQueryFailure.js';
 import { Subscription } from 'rxjs';
 
 /**
@@ -1378,7 +1378,7 @@ export class ResolverBase {
           PreserveRestrictedApiCiphertext: true,
         },
         user
-      );
+      ).catch((err: unknown) => ClientSafeViewFailure(err, viewInfo.Entity));
       result = ClientSafeViewResult(result, viewInfo.Entity);
 
       if (result && typeof result === 'object') {
@@ -1548,7 +1548,10 @@ export class ResolverBase {
       }
 
       // Fix #4: Run views in a single batch through RunViews
-      const runViewResults: RunViewResult[] = await rv.RunViews(runViewParams, contextUser);
+      const runViewResults: RunViewResult[] = await rv.RunViews(runViewParams, contextUser).catch((err: unknown) => {
+        const failed = ClientSafeViewFailure(err);
+        return runViewParams.map(() => failed);
+      });
 
       // Process results
       const mapper = new FieldMapper();

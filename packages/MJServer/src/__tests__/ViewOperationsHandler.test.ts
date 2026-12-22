@@ -89,6 +89,16 @@ describe('ViewOperationsHandler.runView', () => {
         expect(mockLogError.mock.calls.some((call) => String(call[0]).includes('provider detail 7f3a'))).toBe(true);
     });
 
+    it('returns the fixed message when the view throws and logs the provider message', async () => {
+        mockRunViewFn.mockRejectedValue(new Error('provider detail 7f3a'));
+
+        const outcome = await ViewOperationsHandler.RunView({ EntityName: 'Customers' }, makeUser());
+
+        expect(outcome.result?.ErrorMessage).toBe(VIEW_QUERY_FAILED_MESSAGE);
+        expect(JSON.stringify(outcome)).not.toContain('provider detail 7f3a');
+        expect(mockLogError.mock.calls.some((call) => String(call[0]).includes('provider detail 7f3a'))).toBe(true);
+    });
+
     it('fails when the entity does not exist — and never executes the view', async () => {
         const outcome = await ViewOperationsHandler.runView({ EntityName: 'Ghost' }, makeUser());
 
