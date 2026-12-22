@@ -4,7 +4,7 @@
  * Decisions API through `OpenRouterDecision`) from synced metadata through `AIDecisionRunner` to the wire
  * request and response, with no network.
  *
- * GD1–GD8, deterministic, server transport:
+ * GD1–GD9, deterministic, server transport:
  * - GD1: Catalog metadata — Google and OpenRouter `API Key` vendors; `Gemini Decision 1` Active, `Decision`,
  *   PowerRank 61, effective Decision limits 1,000 / 255 / 255 / 262,144; 1 Google Model Developer row; 1
  *   Google Inference Provider row (`GeminiDecision`, `gemini-decision-1`, 262,144 tokens) at higher priority
@@ -30,16 +30,21 @@
  *   decisions-service `400 invalid_request` (`"must have between 1 and 1000 questions"`), and `403
  *   PERMISSION_DENIED` each fail as a retriable `ModelError` and fail over cleanly to OpenRouter without
  *   triggering `BaseModelRunner` vendor-removal index skipping.
- * - GD8: `Default Decision` ordering & failover — `Jev` then `LLM Decision` stay first and selected;
- *   `Gemini Decision 1` on `Google` then `OpenRouter` appear in `power-match-fallback` order at distance 4
- *   from target rank 57 (ahead of `Kev-4B`, `Kev-0.8B`, `Mercury Decide`, `SubQ Snap`); binding credentials
- *   to both rows leaves order and selection unchanged; and when every other driver fails with
- *   `ServiceUnavailable`, `Default Decision` fails over to `Gemini Decision 1` on `Google`.
+ * - GD8: `Default Decision` ordering & failover — `Default Decision` binds Gemini Decision 2, Jev and LLM
+ *   Decision in that order; `Gemini Decision 1` on `Google` then `OpenRouter` are the first
+ *   `power-match-fallback` candidates, at distance 1 from target rank 60; binding credentials to both rows
+ *   leaves order and selection unchanged; and when every other driver (and every other model on
+ *   `GeminiDecision`) fails with `ServiceUnavailable`, `Default Decision` fails over to
+ *   `Gemini Decision 1` on `Google`.
+ * - GD9: the two prompts' bindings — `Default Decision` starts Gemini Decision 2, Jev, LLM Decision;
+ *   `Calibrated Decision` is an Active Decision prompt that starts Jev, LLM Decision and binds no Gemini
+ *   Decision 2; a Google credential on Gemini Decision 2 makes `Default Decision` select it and leaves
+ *   `Calibrated Decision`'s selection alone.
  */
 import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { BaseDecision, type ChoiceAnswer, type DecisionQuestion, type LikelihoodAnswer, type ScoreAnswer } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
-import type { MJAIModelEntityExtended } from '@memberjunction/ai-core-plus';
+import { CALIBRATED_DECISION_PROMPT_NAME, type MJAIModelEntityExtended, type MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import type { MJAIModelVendorEntity } from '@memberjunction/core-entities';
 import { AIDecisionRunner, type AIDecisionParams, type AIDecisionRunResult, type ModelVendorCandidate } from '@memberjunction/ai-prompts';
 import { GeminiDecision } from '@memberjunction/ai-gemini';
@@ -493,14 +498,30 @@ async function checkHttpErrorFailover(ctx: IntegrationCheckContext): Promise<voi
 
 // ─── GD8: Default Decision Candidate Order & Failover ────────────────────────────────────────────
 
+const GEMINI_2_MODEL = 'Gemini Decision 2';
+const DEFAULT_BOUND_IN_ORDER = [
+    `${GEMINI_2_MODEL} / ${GOOGLE_VENDOR} / ${GEMINI_DRIVER}`,
+    'Jev / OpenRouter / OpenRouterDecision',
+    'LLM Decision / MemberJunction / LLMDecision',
+];
+const CALIBRATED_BOUND_IN_ORDER = DEFAULT_BOUND_IN_ORDER.slice(1);
+
+/** Asserts `candidates` starts with exactly these bound (`prompt-model`) candidates, in order. */
+function assertBoundFirst(candidates: ModelVendorCandidate[], expected: string[], label: string): void {
+    const head = candidates.slice(0, expected.length);
+    AssertEqual(head.map(DescribeCandidate).join(', '), expected.join(', '), `${label}: the first candidates`);
+    for (const candidate of head) {
+        AssertEqual(candidate.source, 'prompt-model', `${label}: ${DescribeCandidate(candidate)} source`);
+    }
+}
+
 const GEMINI_CANDIDATES_IN_ORDER = [
     `${GEMINI_MODEL} / ${GOOGLE_VENDOR} / ${GEMINI_DRIVER}`,
     `${GEMINI_MODEL} / ${OPENROUTER_VENDOR} / ${OPENROUTER_DRIVER}`,
 ];
 
 function assertGeminiFallbackPlacement(candidates: ModelVendorCandidate[], label: string): void {
-    AssertEqual(candidates[0] ? DescribeCandidate(candidates[0]) : 'none', 'Jev / OpenRouter / OpenRouterDecision', `${label}: first candidate`);
-    AssertEqual(candidates[1] ? DescribeCandidate(candidates[1]) : 'none', 'LLM Decision / MemberJunction / LLMDecision', `${label}: second candidate`);
+    assertBoundFirst(candidates, DEFAULT_BOUND_IN_ORDER, label);
     const geminiOnes = candidates.filter(c => c.model.Name === GEMINI_MODEL);
     AssertEqual(geminiOnes.map(DescribeCandidate).join(', '), GEMINI_CANDIDATES_IN_ORDER.join(', '), `${label}: Gemini Decision 1 candidates`);
     for (const candidate of geminiOnes) {
@@ -509,7 +530,7 @@ function assertGeminiFallbackPlacement(candidates: ModelVendorCandidate[], label
     const googleIdx = candidates.findIndex(c => c.model.Name === GEMINI_MODEL && c.vendorName === GOOGLE_VENDOR);
     const openRouterIdx = candidates.findIndex(c => c.model.Name === GEMINI_MODEL && c.vendorName === OPENROUTER_VENDOR);
     const mercuryIdx = candidates.findIndex(c => c.model.Name === 'Mercury Decide');
-    Assert(googleIdx > 2, `${label}: expected closer fallbacks ahead of Gemini Decision 1 (got index ${googleIdx})`);
+    AssertEqual(googleIdx, 3, `${label}: Gemini Decision 1 on Google is the first fallback at target rank 60`);
     AssertEqual(openRouterIdx, googleIdx + 1, `${label}: OpenRouter route must immediately follow Google route`);
     Assert(mercuryIdx > openRouterIdx, `${label}: Mercury Decide (PowerRank 44) must sort after Gemini Decision 1 (PowerRank 61)`);
 }
@@ -525,7 +546,7 @@ async function assertUnboundDefaultDecision(
     const candidates = probe.Candidates(prompt, params);
     assertGeminiFallbackPlacement(candidates, label);
     const expected = ExpectedSelection(probe, candidates, prompt, params);
-    Assert(expected === 'Jev' || expected === 'LLM Decision', `${label}: expected Jev or LLM Decision selected, got ${expected}`);
+    Assert([GEMINI_2_MODEL, 'Jev', 'LLM Decision'].includes(expected), `${label}: expected a bound model selected, got ${expected}`);
     await AssertSelects(probe, params, fixtures, candidates, expected, label);
     return { Candidates: candidates, Selected: expected };
 }
@@ -563,6 +584,71 @@ async function checkDefaultDecisionOrder(ctx: IntegrationCheckContext): Promise<
         await assertBoundDefaultDecision(ctx, probe, fixtures, pristine);
         const target = { ModelName: GEMINI_MODEL, VendorName: GOOGLE_VENDOR, DriverClass: GEMINI_DRIVER };
         await AssertDefaultDecisionFailsOverTo(probe, geminiParams(ctx), fixtures, decider, target, 'GD8 failover');
+    } finally {
+        decider.Disarm();
+        restore();
+        await fixtures.Cleanup();
+    }
+}
+
+// ─── GD9: The Two Prompts' Bindings ──────────────────────────────────────────────────────────────
+
+function requireCalibratedDecisionPrompt(): MJAIPromptEntityExtended {
+    const prompt = AIEngine.Instance.Prompts.find(p => p.Name === CALIBRATED_DECISION_PROMPT_NAME);
+    if (!prompt) {
+        throw new Error(`The '${CALIBRATED_DECISION_PROMPT_NAME}' prompt is not in this database: sync the metadata (mj sync push --dir=metadata)`);
+    }
+    AssertEqual(prompt.Status, 'Active', `GD9: ${prompt.Name} status`);
+    AssertEqual(prompt.AIModelTypeID ? AIEngine.Instance.ModelTypes.find(t => UUIDsEqual(t.ID, prompt.AIModelTypeID!))?.Name : undefined, 'Decision', `GD9: ${prompt.Name} model type`);
+    return prompt;
+}
+
+/** Runs `prompt` and asserts it selects the first bound candidate with a credential, which is returned. */
+async function assertPromptSelects(
+    ctx: IntegrationCheckContext,
+    probe: DecisionRunnerProbe,
+    fixtures: DecisionFixtures,
+    prompt: MJAIPromptEntityExtended,
+    label: string,
+): Promise<string> {
+    const params = NewDecisionParams(ctx, prompt, GEMINI_STATE, GEMINI_QUESTIONS);
+    const candidates = probe.Candidates(prompt, params);
+    const expected = ExpectedSelection(probe, candidates, prompt, params);
+    const others = candidates.filter(c => c.source === 'prompt-model' && c.model.Name !== 'LLM Decision');
+    if (!others.some(c => probe.HasCredentials(c, prompt, params))) {
+        AssertEqual(expected, 'LLM Decision', `${label}: with no Google or OpenRouter credential`);
+    }
+    await AssertSelects(probe, params, fixtures, candidates, expected, label);
+    return expected;
+}
+
+async function checkPromptBindings(ctx: IntegrationCheckContext): Promise<void> {
+    await AIEngine.Instance.Config(false, ctx.User);
+    const probe = new DecisionRunnerProbe();
+    const fixtures = new DecisionFixtures(ctx, 'gd9');
+    const decider = new ScriptedDecision();
+    decider.Arm();
+    const restore = RegisterScriptedDecision(decider, SCRIPTED_DECISION_DRIVER_CLASSES);
+    try {
+        const defaultPrompt = RequireDefaultDecisionPrompt();
+        const calibrated = requireCalibratedDecisionPrompt();
+        assertBoundFirst(probe.Candidates(defaultPrompt), DEFAULT_BOUND_IN_ORDER, 'GD9 Default Decision');
+        const calibratedCandidates = probe.Candidates(calibrated);
+        assertBoundFirst(calibratedCandidates, CALIBRATED_BOUND_IN_ORDER, 'GD9 Calibrated Decision');
+        Assert(
+            !calibratedCandidates.some(c => c.source === 'prompt-model' && c.model.Name === GEMINI_2_MODEL),
+            `GD9: ${CALIBRATED_DECISION_PROMPT_NAME} binds ${GEMINI_2_MODEL}`,
+        );
+
+        await assertPromptSelects(ctx, probe, fixtures, defaultPrompt, 'GD9 Default Decision, no added credential');
+        await assertPromptSelects(ctx, probe, fixtures, calibrated, 'GD9 Calibrated Decision, no added credential');
+
+        const google = await fixtures.CreateCredential('API Key', 'GD9 Google', { apiKey: 'AIza-it-gd9-google' });
+        await fixtures.BindToModelVendor(google.ID, RequireInferenceRowID(GEMINI_2_MODEL, GOOGLE_VENDOR));
+        const selected = await assertPromptSelects(ctx, probe, fixtures, RequireDefaultDecisionPrompt(), 'GD9 Default Decision, Google bound');
+        AssertEqual(selected, GEMINI_2_MODEL, 'GD9: Default Decision selection with a Google credential');
+        const calibratedSelected = await assertPromptSelects(ctx, probe, fixtures, requireCalibratedDecisionPrompt(), 'GD9 Calibrated Decision, Google bound');
+        Assert(calibratedSelected !== GEMINI_2_MODEL, `GD9: ${CALIBRATED_DECISION_PROMPT_NAME} selected ${GEMINI_2_MODEL}`);
     } finally {
         decider.Disarm();
         restore();
@@ -615,8 +701,13 @@ export const GeminiDecisionsChecks: NamedCheck[] = [
     },
     {
         Id: 'gemini-decisions.GD8',
-        Name: 'GD8: Default Decision keeps Jev and LLM Decision first, places Gemini Decision 1 (Google then OpenRouter) at its PowerRank distance, preserves selection when bound, and fails over to Google when ahead drivers fail',
+        Name: 'GD8: Default Decision binds Gemini Decision 2, Jev and LLM Decision in that order; Gemini Decision 1 on Google then OpenRouter are the first power-matched fallbacks at distance 1 from target rank 60, binding them preserves selection, and it fails over to Google when the candidates ahead fail',
         Fn: checkDefaultDecisionOrder,
+    },
+    {
+        Id: 'gemini-decisions.GD9',
+        Name: 'GD9: Default Decision starts Gemini Decision 2, Jev, LLM Decision; Calibrated Decision starts Jev, LLM Decision with no Gemini Decision 2 binding; a Google credential moves only Default Decision to Gemini Decision 2',
+        Fn: checkPromptBindings,
     },
 ];
 

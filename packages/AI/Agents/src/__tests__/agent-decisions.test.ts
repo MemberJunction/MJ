@@ -152,6 +152,7 @@ describe('Agent Decisions', () => {
             expect(DEFAULT_LOOP_AGENT_PROMPT_PARAMS.includeDecisionsDocs).toBe(false);
             expect(DEFAULT_LOOP_AGENT_PROMPT_PARAMS.decisionsMaxItems).toBe(100);
             expect(DEFAULT_LOOP_AGENT_PROMPT_PARAMS.decisionPromptName).toBe('Default Decision');
+            expect(DEFAULT_LOOP_AGENT_PROMPT_PARAMS.calibratedDecisionPromptName).toBe('Calibrated Decision');
             expect(DEFAULT_LOOP_AGENT_PROMPT_PARAMS.includeResponseTypeDefinition?.decisions).toBe(true);
         });
     });
