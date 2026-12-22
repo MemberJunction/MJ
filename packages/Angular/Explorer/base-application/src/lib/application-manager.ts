@@ -1,6 +1,6 @@
 import { Injectable } from '@angular/core';
 import { BehaviorSubject, Observable } from 'rxjs';
-import { IndexByUUID, MJGlobal, MJEventType, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, MJGlobal, MJEventType, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { Metadata, ApplicationInfo, LogError, LogStatus, StartupManager, IMetadataProvider, PermissionConstrainedError } from '@memberjunction/core';
 import { InstanceConfigEngine, MJUserApplicationEntity, UserInfoEngine } from '@memberjunction/core-entities';
 import { BaseApplication } from './base-application';
@@ -39,7 +39,7 @@ export class ApplicationManager {
   private applications$ = new BehaviorSubject<BaseApplication[]>([]);
   private allApplications$ = new BehaviorSubject<BaseApplication[]>([]);
   private rawActiveApplications: BaseApplication[] = [];
-  private adoptedSessionAppIds = new Set<string>();
+  private adoptedSessionAppIds = new UUIDSet();
   private activeAppSwitchToken = 0;
   private userAppConfigs$ = new BehaviorSubject<UserAppConfig[]>([]);
   private activeApp$ = new BehaviorSubject<BaseApplication | null>(null);
@@ -528,7 +528,7 @@ export class ApplicationManager {
     if (!app) {
       return false;
     }
-    this.adoptedSessionAppIds.add(app.ID.trim().toLowerCase());
+    this.adoptedSessionAppIds.Add(app.ID);
     this.applications$.next([...this.applications$.value, app]);
     return true;
   }
@@ -537,16 +537,14 @@ export class ApplicationManager {
     activeApps: BaseApplication[],
     allApps: readonly BaseApplication[]
   ): BaseApplication[] {
-    if (this.adoptedSessionAppIds.size === 0) {
+    if (this.adoptedSessionAppIds.Size === 0) {
       return activeApps;
     }
     const result = [...activeApps];
+    const activeAppIds = new UUIDSet(activeApps.map(a => a.ID));
     const allAppsById = IndexByUUID(allApps);
     for (const adoptedId of this.adoptedSessionAppIds) {
-      if (!this.isApplicationEnabledByOrg(adoptedId)) {
-        continue;
-      }
-      if (result.some(a => UUIDsEqual(a.ID, adoptedId))) {
+      if (activeAppIds.Has(adoptedId) || !this.isApplicationEnabledByOrg(adoptedId)) {
         continue;
       }
       const adoptedApp = allAppsById.Get(adoptedId);
