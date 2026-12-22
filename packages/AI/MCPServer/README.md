@@ -247,6 +247,8 @@ A session ID routes a request to its session. It is not a credential. Every requ
 
 Users are deactivated and roles reassigned in MJAPI, which is a separate process, so before authenticating the MCP server compares its cached users and roles with the database (one small query, and the cache is reloaded only when something changed) whenever that cache is older than `mcpServerSettings.userCacheMaxAgeSeconds` (default **60**). It runs on demand and not on a timer, so an idle server sends no queries. Set `0` to turn it off.
 
+That comparison cannot name a change committed after its short lookback, so the same on-demand check also reloads every user once the last full reload is older than `mcpServerSettings.userCacheReconcileIntervalSeconds` (default **21600**, six hours; `0` turns it off). It adds no timer: an idle server still sends no queries.
+
 This covers the user's active flag and role membership. A change to what a role itself may do (entity permissions) is metadata, which this server loads at startup, so it applies after the next restart.
 
 ## CLI Options
