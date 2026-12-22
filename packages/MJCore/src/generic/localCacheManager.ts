@@ -1825,6 +1825,8 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
             await this.invalidateBatchEntities(batch);
         } catch (e) {
             LogError(`LocalCacheManager.AbandonEntityEventBatch failed: ${e instanceof Error ? e.message : String(e)}`);
+        } finally {
+            this._entityEventBatches.ReleasePending(batch);
         }
     }
 
@@ -1846,6 +1848,8 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
             await this.applyEntityEventBatch(batch);
         } catch (e) {
             LogError(`LocalCacheManager: applying an entity-event batch failed: ${e instanceof Error ? e.message : String(e)}`);
+        } finally {
+            this._entityEventBatches.ReleasePending(batch);
         }
     }
 
@@ -3870,15 +3874,16 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
 
         LogStatusEx({ message: `    🗑️ [Cache INVALIDATE] fingerprint="${fingerprint}"`, verboseOnly: true });
 
-        // Remove from entity→fingerprint index before removing the cache entry
-        this.removeFromEntityIndex(fingerprint);
-
-        try {
-            await this._storageProvider.Remove(fingerprint, CacheCategory.RunViewCache);
-            this.unregisterEntry(fingerprint);
-        } catch (e) {
-            LogError(`LocalCacheManager.InvalidateRunViewResult failed: ${e}`);
-        }
+        await this.withLocalFingerprintLock(fingerprint, async () => {
+            if (!this._storageProvider) return;
+            this.removeFromEntityIndex(fingerprint);
+            try {
+                await this._storageProvider.Remove(fingerprint, CacheCategory.RunViewCache);
+                this.unregisterEntry(fingerprint);
+            } catch (e) {
+                LogError(`LocalCacheManager.InvalidateRunViewResult failed: ${e}`);
+            }
+        });
     }
 
     /**
@@ -4068,7 +4073,8 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         }
     }
 
-    private async withFingerprintLock<T>(fingerprint: string, fn: () => Promise<T>): Promise<T> {
+    /** Serializes local in-process operations on a single RunView fingerprint. */
+    private async withLocalFingerprintLock<T>(fingerprint: string, fn: () => Promise<T>): Promise<T> {
         const existing = this._fingerprintLocks.get(fingerprint) ?? Promise.resolve();
 
         let releaseLock: () => void;
@@ -4076,22 +4082,24 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         this._fingerprintLocks.set(fingerprint, lockPromise);
 
         try {
-            await existing; // Wait for any previous operation on this fingerprint
-            // Another server may be rewriting the same shared entry right now; its write and ours
-            // would each start from the same old array, and the later SET would drop the other's
-            // row. A shared provider serializes the whole read-modify-write across processes.
+            await existing;
+            return await fn();
+        } finally {
+            releaseLock!();
+            if (this._fingerprintLocks.get(fingerprint) === lockPromise) {
+                this._fingerprintLocks.delete(fingerprint);
+            }
+        }
+    }
+
+    private async withFingerprintLock<T>(fingerprint: string, fn: () => Promise<T>): Promise<T> {
+        return this.withLocalFingerprintLock(fingerprint, async () => {
             const provider = this._storageProvider;
             if (provider?.WithKeyLock) {
                 return await provider.WithKeyLock(fingerprint, CacheCategory.RunViewCache, fn);
             }
             return await fn();
-        } finally {
-            releaseLock!();
-            // Clean up if we're the last in the chain
-            if (this._fingerprintLocks.get(fingerprint) === lockPromise) {
-                this._fingerprintLocks.delete(fingerprint);
-            }
-        }
+        });
     }
 
     /**
@@ -4529,15 +4537,18 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
 
         let removed = 0;
         for (const key of toRemove) {
-            try {
-                await this._storageProvider.Remove(key, CacheCategory.RunViewCache);
-                this._registry.delete(key);
-                this._lastVerifiedAt.delete(key);
-                this.removeFromEntityIndex(key);
-                removed++;
-            } catch (e) {
-                LogError(`LocalCacheManager.InvalidateEntityCaches failed for key ${key}: ${e}`);
-            }
+            await this.withLocalFingerprintLock(key, async () => {
+                if (!this._storageProvider) return;
+                try {
+                    await this._storageProvider.Remove(key, CacheCategory.RunViewCache);
+                    this._registry.delete(key);
+                    this._lastVerifiedAt.delete(key);
+                    this.removeFromEntityIndex(key);
+                    removed++;
+                } catch (e) {
+                    LogError(`LocalCacheManager.InvalidateEntityCaches failed for key ${key}: ${e}`);
+                }
+            });
         }
 
         // Rewriting the registry when nothing changed costs a full storage write per call.
@@ -5021,15 +5032,26 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         const category = this.getCategoryForType(type);
 
         for (const entry of entries) {
-            try {
-                await this._storageProvider.Remove(entry.key, category);
-                if (entry.type === 'dataset') {
-                    await this._storageProvider.Remove(entry.key + '_date', category);
+            const removeEntry = async (): Promise<void> => {
+                if (!this._storageProvider) return;
+                try {
+                    await this._storageProvider.Remove(entry.key, category);
+                    if (entry.type === 'dataset') {
+                        await this._storageProvider.Remove(entry.key + '_date', category);
+                    }
+                    if (entry.type === 'runview') {
+                        this.removeFromEntityIndex(entry.key);
+                    }
+                    this._registry.delete(entry.key);
+                    this._lastVerifiedAt.delete(entry.key);
+                } catch (e) {
+                    LogError(`LocalCacheManager.ClearByType failed for key ${entry.key}: ${e}`);
                 }
-                this._registry.delete(entry.key);
-                this._lastVerifiedAt.delete(entry.key);
-            } catch (e) {
-                LogError(`LocalCacheManager.ClearByType failed for key ${entry.key}: ${e}`);
+            };
+            if (entry.type === 'runview') {
+                await this.withLocalFingerprintLock(entry.key, removeEntry);
+            } else {
+                await removeEntry();
             }
         }
 
@@ -5045,21 +5067,36 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
     public async ClearAll(): Promise<number> {
         if (!this._storageProvider) return 0;
 
-        const count = this._registry.size;
-        for (const entry of this._registry.values()) {
-            try {
-                const category = this.getCategoryForType(entry.type);
-                await this._storageProvider.Remove(entry.key, category);
-                if (entry.type === 'dataset') {
-                    await this._storageProvider.Remove(entry.key + '_date', category);
+        const entries = Array.from(this._registry.values());
+        const count = entries.length;
+        for (const entry of entries) {
+            const removeEntry = async (): Promise<void> => {
+                if (!this._storageProvider) return;
+                try {
+                    const category = this.getCategoryForType(entry.type);
+                    await this._storageProvider.Remove(entry.key, category);
+                    if (entry.type === 'dataset') {
+                        await this._storageProvider.Remove(entry.key + '_date', category);
+                    }
+                    if (entry.type === 'runview') {
+                        this.removeFromEntityIndex(entry.key);
+                    }
+                    this._registry.delete(entry.key);
+                    this._lastVerifiedAt.delete(entry.key);
+                } catch (e) {
+                    LogError(`LocalCacheManager.ClearAll failed for key ${entry.key}: ${e}`);
                 }
-            } catch (e) {
-                LogError(`LocalCacheManager.ClearAll failed for key ${entry.key}: ${e}`);
+            };
+            if (entry.type === 'runview') {
+                await this.withLocalFingerprintLock(entry.key, removeEntry);
+            } else {
+                await removeEntry();
             }
         }
 
         this._registry.clear();
         this._lastVerifiedAt.clear();
+        this._entityFingerprintIndex.clear();
         this._stats = { hits: 0, misses: 0 };
         await this.persistRegistry();
         return count;
@@ -5548,13 +5585,22 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
             }
 
             for (const key of toDelete) {
-                try {
-                    const entry = this._registry.get(key);
-                    const category = this.getCategoryForType(entry?.type);
-                    await this._storageProvider.Remove(key, category);
-                    this.forgetRegistryEntry(key);
-                } catch {
-                    // Continue
+                const entry = this._registry.get(key);
+                const removeEntry = async (): Promise<void> => {
+                    if (!this._storageProvider) return;
+                    try {
+                        const current = this._registry.get(key);
+                        const category = this.getCategoryForType(current?.type ?? entry?.type);
+                        await this._storageProvider.Remove(key, category);
+                        this.forgetRegistryEntry(key);
+                    } catch {
+                        // Continue
+                    }
+                };
+                if (entry?.type === 'runview') {
+                    await this.withLocalFingerprintLock(key, removeEntry);
+                } else {
+                    await removeEntry();
                 }
             }
             for (const key of toForget) {

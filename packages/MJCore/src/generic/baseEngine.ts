@@ -709,6 +709,11 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
     private _configCommittedGeneration: Map<string, number> = new Map();
 
     /**
+     * Per-property monotonic mutation counter incremented on every in-place or keyed row mutation.
+     */
+    private _configMutationGeneration: Map<string, number> = new Map();
+
+    /**
      * Reloads started by {@link OnExternalCacheChange} and by the no-row fallback of
      * {@link HandleRemoteInvalidateEvent}, keyed by config PropertyName. While one is running,
      * further events for that property set `Again` instead of starting another, so a burst of
@@ -2283,6 +2288,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                         const removed = currentData[existingIndex];
                         currentData.splice(existingIndex, 1);
                         primaryKeyIndexRemoved(currentData, existingIndex, removed);
+                        this.bumpConfigMutationGeneration(config.PropertyName);
                         this._dataMap.set(config.PropertyName, { entityName: config.EntityName, data: currentData, loadedSuccessfully: true });
                         this.NotifyDataChange(config, currentData, 'delete', entity);
                         this.emitPropertyChange(config.PropertyName);
@@ -2301,6 +2307,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             // skip constructing + hydrating a throwaway clone altogether.
             const existsByRef = this.indexOfEntityByRefFast(currentData, entity) >= 0;
             if (existsByRef) {
+                this.bumpConfigMutationGeneration(config.PropertyName);
                 if (event.saveSubType === 'create') {
                     // Already in the array by reference (engine code pushed it manually after
                     // Save) — the array is current, but DataChange$ subscribers still need to
@@ -2327,11 +2334,13 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                     const prev = currentData[indexByKey];
                     currentData[indexByKey] = cached;
                     primaryKeyIndexReplaced(currentData, indexByKey, cached, prev);
+                    this.bumpConfigMutationGeneration(config.PropertyName);
                     this._dataMap.set(config.PropertyName, { entityName: config.EntityName, data: currentData, loadedSuccessfully: true });
                     this.NotifyDataChange(config, currentData, 'update', cached);
                 } else {
                     currentData.push(cached);
                     primaryKeyIndexAppended(currentData, cached);
+                    this.bumpConfigMutationGeneration(config.PropertyName);
                     this._dataMap.set(config.PropertyName, { entityName: config.EntityName, data: currentData, loadedSuccessfully: true });
                     this.NotifyDataChange(config, currentData, 'add', cached);
                 }
@@ -2346,6 +2355,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 const removed = currentData[index];
                 currentData.splice(index, 1);
                 primaryKeyIndexRemoved(currentData, index, removed);
+                this.bumpConfigMutationGeneration(config.PropertyName);
                 this._dataMap.set(config.PropertyName, { entityName: config.EntityName, data: currentData, loadedSuccessfully: true });
                 this.NotifyDataChange(config, currentData, 'delete', entity);
             }
@@ -2802,6 +2812,13 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
     protected beginConfigRefresh(propertyName: string): number {
         const next = (this._configRefreshGeneration.get(propertyName) ?? 0) + 1;
         this._configRefreshGeneration.set(propertyName, next);
+        return next;
+    }
+
+    /** Increments the monotonic row-mutation generation for `propertyName`. */
+    protected bumpConfigMutationGeneration(propertyName: string): number {
+        const next = (this._configMutationGeneration.get(propertyName) ?? 0) + 1;
+        this._configMutationGeneration.set(propertyName, next);
         return next;
     }
 
@@ -3558,6 +3575,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         }
 
         const generationBefore = this._configRefreshGeneration.get(config.PropertyName) ?? 0;
+        const mutationGenerationBefore = this._configMutationGeneration.get(config.PropertyName) ?? 0;
         const materializedUpserts =
             delta.upsertedRows.length > 0
                 ? await this.materializeCacheEventRows(config, delta.upsertedRows)
@@ -3575,6 +3593,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         // Re-verify heldRows did not change while materializeCacheEventRows awaited.
         const currentHeldRows = this.getHeldRowsForDelta(config);
         if (
+            (this._configMutationGeneration.get(config.PropertyName) ?? 0) !== mutationGenerationBefore ||
             currentHeldRows !== heldRows ||
             heldDeltaIndex.length !== heldRows.length ||
             heldDeltaIndex.first !== heldRows[0] ||
@@ -3592,6 +3611,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             materializedUpserts as Array<BaseEntity | Record<string, CacheRowValue>>
         );
 
+        this.bumpConfigMutationGeneration(config.PropertyName);
         this.HandleSingleViewResult(config, {
             Success: true,
             Results: nextRows,
@@ -4092,6 +4112,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         };
 
         const generationBefore = this._configRefreshGeneration.get(config.PropertyName) ?? 0;
+        const mutationGenerationBefore = this._configMutationGeneration.get(config.PropertyName) ?? 0;
         let result: RunViewResult;
         try {
             result = await new RunView(this.RunViewProviderToUse).RunView(params, this._contextUser);
@@ -4104,10 +4125,10 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             return false;
         }
 
-        // The config may have been reloaded or dropped while the read ran. A reload that began
-        // meanwhile may hold newer rows than this read, so do not write over it.
+        // The config may have been reloaded or mutated while the read ran.
         if (
             (this._configRefreshGeneration.get(config.PropertyName) ?? 0) !== generationBefore ||
+            (this._configMutationGeneration.get(config.PropertyName) ?? 0) !== mutationGenerationBefore ||
             (this._inFlightFullRefreshCount.get(config.PropertyName) ?? 0) > 0
         ) {
             return false;
@@ -4158,6 +4179,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             const [removed] = held.splice(index, 1);
             this.NotifyDataChange(config, held, 'delete', removed instanceof BaseEntity ? removed : undefined);
         }
+        this.bumpConfigMutationGeneration(config.PropertyName);
         if (config.AddToObject !== false) {
             Reflect.set(this, config.PropertyName, held);
         }
@@ -4648,6 +4670,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
      * @param propertyName - The name of the property to remove
      */
     public RemoveDynamicConfig(propertyName: string): void {
+        this.bumpConfigMutationGeneration(propertyName);
         this._dynamicConfigs.delete(propertyName);
         this._dataMap.delete(propertyName);
         if (this._expirationTimers.has(propertyName)) {
