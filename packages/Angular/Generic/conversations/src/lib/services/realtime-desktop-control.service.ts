@@ -20,6 +20,7 @@ export const FALLBACK_DESKTOP_CONTROL_NOTE =
   'open ScreenShare and request_accessibility if needed, call request_control only if ActiveLease.Status is not already "active", then prefer { operation: "run_goal", goal: "..." }. ' +
   'run_goal starts asynchronously in the background and returns immediately: acknowledge briefly right away ("On it.") and do NOT claim success yet — wait for the completion notification + fresh screen frame, visually verify the screen, and if it does not yet match the goal or reports failure/needs_user, call run_goal again with visualGuidance describing exactly what you see on screen and what was off. ' +
   'Calling ControlDesktop { operation: "run_goal", goal: "<new goal>" } automatically cancels any in-flight desktop task and starts the new one immediately — NEVER say "let me wait for the previous command to finish"; if the user changes direction, corrects you, or asks for a new task while a prior task is still running, immediately call run_goal with the new goal (or call cancel_goal if the user simply says to stop). ' +
+  'ALWAYS favor what is visibly live on the shared screen RIGHT NOW as your primary source of truth — never narrate a step as "clicking now" or "in progress" if the live screen already shows the result, and never recite stale tool-step plans that contradict the current screen. ' +
   'NEVER narrate actions you have not visibly seen happen on screen and never repeat filler phrases. ' +
   'NEVER say you stopped sharing your screen without FIRST calling ControlDesktop { operation: "stop_screen_share" } (or ContextTool { action: "StopScreenShare" }) — speech alone does NOT stop sharing! ' +
   'NEVER say goodbye or claim the call has ended without FIRST invoking ContextTool with { action: "EndVoiceCall" } (no target field) — speech alone does NOT hang up! Never tell the user you cannot hang up.';
@@ -333,7 +334,7 @@ export class RealtimeDesktopControlService implements OnDestroy {
     }
   }
 
-  private cancelActiveGoal(options?: { resumeAmbientCapture?: boolean }): boolean {
+  private cancelActiveGoal(): boolean {
     const hadActive = this.goalRunning || this.activeGoalAbort !== null;
     this.goalGeneration += 1;
     if (this.activeGoalAbort) {
@@ -342,9 +343,6 @@ export class RealtimeDesktopControlService implements OnDestroy {
     }
     this.activeGoalId = null;
     this.goalRunning = false;
-    if (hadActive && options?.resumeAmbientCapture !== false && typeof this.session.ResumeAmbientScreenCapture === 'function') {
-      this.session.ResumeAmbientScreenCapture();
-    }
     return hadActive;
   }
 
@@ -736,7 +734,7 @@ export class RealtimeDesktopControlService implements OnDestroy {
     }
 
     // Auto-preempt any in-flight goal immediately so the user's new request never waits behind a prior flow.
-    const replacedPriorGoal = this.cancelActiveGoal({ resumeAmbientCapture: false });
+    const replacedPriorGoal = this.cancelActiveGoal();
     const generation = ++this.goalGeneration;
 
     const bridgeState = await bridge.GetState();
@@ -749,9 +747,6 @@ export class RealtimeDesktopControlService implements OnDestroy {
       };
     }
     if (bridgeState['AccessibilityGranted'] === false) {
-      if (replacedPriorGoal && typeof this.session.ResumeAmbientScreenCapture === 'function') {
-        this.session.ResumeAmbientScreenCapture();
-      }
       return {
         Success: false,
         ErrorCode: 'accessibility_required',
@@ -760,9 +755,6 @@ export class RealtimeDesktopControlService implements OnDestroy {
     }
     const activeLease = bridgeState['ActiveLease'] as Record<string, unknown> | null | undefined;
     if (activeLease?.['Status'] !== 'active') {
-      if (replacedPriorGoal && typeof this.session.ResumeAmbientScreenCapture === 'function') {
-        this.session.ResumeAmbientScreenCapture();
-      }
       const pendingLease = bridgeState['PendingLease'] as Record<string, unknown> | null | undefined;
       return {
         Success: false,
@@ -788,9 +780,6 @@ export class RealtimeDesktopControlService implements OnDestroy {
     this.activeGoalAbort = controller;
     this.activeGoalId = goalId;
     this.goalRunning = true;
-    if (typeof this.session.PauseAmbientScreenCapture === 'function') {
-      this.session.PauseAmbientScreenCapture();
-    }
 
     const guardedBridge: DesktopControlBridgeLike = {
       ...bridge,
@@ -875,6 +864,11 @@ export class RealtimeDesktopControlService implements OnDestroy {
         EffortLevel: args.EffortLevel,
         PreferredModels: args.PreferredModels,
         Signal: args.Controller.signal,
+        OnStepExecuted: () => {
+          if (args.Generation === this.goalGeneration && !args.Controller.signal.aborted && typeof this.session.ForceSendScreenFrame === 'function') {
+            this.session.ForceSendScreenFrame();
+          }
+        },
       });
       if (args.Generation !== this.goalGeneration || args.Controller.signal.aborted) {
         return {
@@ -930,9 +924,6 @@ export class RealtimeDesktopControlService implements OnDestroy {
           this.activeGoalId = null;
         }
         this.goalRunning = false;
-        if (typeof this.session.ResumeAmbientScreenCapture === 'function') {
-          this.session.ResumeAmbientScreenCapture();
-        }
       }
     }
   }
@@ -961,6 +952,11 @@ export class RealtimeDesktopControlService implements OnDestroy {
         EffortLevel: args.EffortLevel,
         PreferredModels: args.PreferredModels,
         Signal: args.Controller.signal,
+        OnStepExecuted: () => {
+          if (args.Generation === this.goalGeneration && !args.Controller.signal.aborted && typeof this.session.ForceSendScreenFrame === 'function') {
+            this.session.ForceSendScreenFrame();
+          }
+        },
       });
       if (args.Generation !== this.goalGeneration || args.Controller.signal.aborted || !this.registered) {
         return;
@@ -994,9 +990,6 @@ export class RealtimeDesktopControlService implements OnDestroy {
         this.activeGoalId = null;
       }
       this.goalRunning = false;
-      if (typeof this.session.ResumeAmbientScreenCapture === 'function') {
-        this.session.ResumeAmbientScreenCapture();
-      }
     }
 
     if (args.Generation !== this.goalGeneration || !wakeInstructions || !this.registered) {

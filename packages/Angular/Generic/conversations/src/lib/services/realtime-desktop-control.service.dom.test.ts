@@ -311,8 +311,12 @@ describe('RealtimeDesktopControlService', () => {
     (globalThis as { window?: object }).window = { mjDesktopBridge: { Control: bridge } };
 
     let finishGoal!: (result: GoalRunner.DesktopControlGoalResult) => void;
+    let capturedOnStep: (() => void) | undefined;
     const goalSpy = vi.spyOn(GoalRunner, 'RunDesktopControlGoal').mockImplementation(
-      () => new Promise<GoalRunner.DesktopControlGoalResult>((resolve) => { finishGoal = resolve; })
+      (options) => {
+        capturedOnStep = options.OnStepExecuted;
+        return new Promise<GoalRunner.DesktopControlGoalResult>((resolve) => { finishGoal = resolve; });
+      }
     );
     const session = createFakeSession('Folded note.', true);
     const service = createService(session);
@@ -328,9 +332,14 @@ describe('RealtimeDesktopControlService', () => {
     expect(startRes['Success']).toBe(true);
     expect(startRes['Started']).toBe(true);
     expect(typeof startRes['GoalId']).toBe('string');
-    expect(session.PauseAmbientScreenCapture).toHaveBeenCalledTimes(1);
+    // Ambient screen-share capture stays live during run_goal (static-frame dedup keeps idle token burn near zero)
+    expect(session.PauseAmbientScreenCapture).not.toHaveBeenCalled();
     expect(session.ResumeAmbientScreenCapture).not.toHaveBeenCalled();
     expect(session.ForceSendScreenFrame).not.toHaveBeenCalled();
+
+    // Per-step callback pushes an immediate settled screen frame to the live voice session
+    capturedOnStep?.();
+    expect(session.ForceSendScreenFrame).toHaveBeenCalledTimes(1);
 
     // Complete background goal
     finishGoal({
@@ -344,8 +353,8 @@ describe('RealtimeDesktopControlService', () => {
     });
     await vi.waitFor(() => expect(session.RequestSpokenOpening).toHaveBeenCalledTimes(1));
 
-    expect(session.ResumeAmbientScreenCapture).toHaveBeenCalledTimes(1);
-    expect(session.ForceSendScreenFrame).toHaveBeenCalledTimes(1);
+    expect(session.ResumeAmbientScreenCapture).not.toHaveBeenCalled();
+    expect(session.ForceSendScreenFrame).toHaveBeenCalledTimes(2);
     expect(session.RequestSpokenOpening).toHaveBeenCalledWith(expect.stringContaining('Status=done'));
     expect(session.RequestSpokenOpening).toHaveBeenCalledWith(expect.stringContaining('StepsExecuted=3'));
     expect(session.RequestSpokenOpening).toHaveBeenCalledWith(expect.stringContaining('System Settings — Displays'));
@@ -408,8 +417,9 @@ describe('RealtimeDesktopControlService', () => {
     expect(lateAction['ErrorCode']).toBe('goal_cancelled');
     expect(bridge.ExecuteAction).not.toHaveBeenCalled();
 
-    // Even if the superseded goal resolves (or rejects) later, it must NOT resume ambient capture,
-    // force a screen frame, or send a stale wakeup while goal #2 is still running
+    // Even if the superseded goal triggers OnStepExecuted, resolves, or rejects later, it must NOT
+    // force a screen frame or send a stale wakeup while goal #2 is still running
+    calls[0].options.OnStepExecuted?.();
     calls[0].resolve({
       Success: true,
       Status: 'done',
@@ -424,7 +434,7 @@ describe('RealtimeDesktopControlService', () => {
     expect(session.ForceSendScreenFrame).not.toHaveBeenCalled();
     expect(session.RequestSpokenOpening).not.toHaveBeenCalled();
 
-    // Now goal #2 finishes cleanly -> resumes ambient capture, flushes fresh frame, and wakes Sage once
+    // Now goal #2 finishes cleanly -> flushes fresh frame and wakes Sage once
     calls[1].resolve({
       Success: true,
       Status: 'done',
@@ -434,7 +444,7 @@ describe('RealtimeDesktopControlService', () => {
       Steps: [],
     });
     await vi.waitFor(() => expect(session.RequestSpokenOpening).toHaveBeenCalledTimes(1));
-    expect(session.ResumeAmbientScreenCapture).toHaveBeenCalledTimes(1);
+    expect(session.ResumeAmbientScreenCapture).not.toHaveBeenCalled();
     expect(session.ForceSendScreenFrame).toHaveBeenCalledTimes(1);
     expect(session.RequestSpokenOpening).toHaveBeenCalledWith(expect.stringContaining('Opened Calculator.'));
 
@@ -477,7 +487,7 @@ describe('RealtimeDesktopControlService', () => {
     expect(cancelRes['Success']).toBe(true);
     expect(cancelRes['Cancelled']).toBe(true);
     expect(capturedSignal?.aborted).toBe(true);
-    expect(session.ResumeAmbientScreenCapture).toHaveBeenCalledTimes(1);
+    expect(session.ResumeAmbientScreenCapture).not.toHaveBeenCalled();
 
     // Even if the cancelled goal subsequently rejects with an error, no stale wakeup fires
     rejectGoal(new Error('Network aborted'));
@@ -485,7 +495,7 @@ describe('RealtimeDesktopControlService', () => {
     await Promise.resolve();
     expect(session.ForceSendScreenFrame).not.toHaveBeenCalled();
     expect(session.RequestSpokenOpening).not.toHaveBeenCalled();
-    expect(session.ResumeAmbientScreenCapture).toHaveBeenCalledTimes(1);
+    expect(session.ResumeAmbientScreenCapture).not.toHaveBeenCalled();
 
     goalSpy.mockRestore();
     service.ngOnDestroy();

@@ -162,6 +162,8 @@ export interface RunDesktopControlGoalOptions {
   readonly EffortLevel?: string;
   readonly MaxSteps?: number;
   readonly Signal?: AbortSignal;
+  /** Optional callback fired after each executed round settles so live voice hosts can push an immediate screen frame. */
+  readonly OnStepExecuted?: () => void;
   /** Optional image preparation and 1:1 zoom-crop processor override (defaults to DOM canvas). */
   readonly FrameProcessor?: DesktopGoalFrameProcessor;
   /** Optional egress and retention policy gating visual planner calls (G18). */
@@ -337,6 +339,7 @@ export async function RunDesktopControlGoal(
       );
     }
 
+    const stepsBeforeRound = loopState.StepsExecuted;
     const batchOutcome = await executePlannedActionBatch({
       options,
       loopState,
@@ -348,6 +351,9 @@ export async function RunDesktopControlGoal(
       currentObs: { ...obs, PreparedFrame: prepared },
     });
     if (batchOutcome.TerminalResult) {
+      if (loopState.StepsExecuted > stepsBeforeRound) {
+        options.OnStepExecuted?.();
+      }
       return batchOutcome.TerminalResult;
     }
     if (batchOutcome.SkipPostRoundSettle) {
@@ -369,6 +375,9 @@ export async function RunDesktopControlGoal(
       if (settleStop) {
         return settleStop;
       }
+    }
+    if (loopState.StepsExecuted > stepsBeforeRound) {
+      options.OnStepExecuted?.();
     }
   }
 

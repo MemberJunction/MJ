@@ -871,13 +871,16 @@ describe('RunDesktopControlGoal', () => {
         },
       });
 
+    const onStepExecuted = vi.fn();
     const result = await RunDesktopControlGoal({
       Goal: 'Scroll down in Menu Bar settings',
       Bridge: bridge,
       Provider: { ExecuteGQL: executeGql },
+      OnStepExecuted: onStepExecuted,
     });
 
     expect(result.Success).toBe(true);
+    expect(onStepExecuted).toHaveBeenCalledTimes(1);
     // Window [1200..2000, 100..700] inside display starting at X=1000 -> center is (600, 400) shared-display coords
     expect(executedScrolls[0]).toEqual({
       Kind: 'scroll',
