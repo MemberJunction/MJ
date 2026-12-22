@@ -144,4 +144,20 @@ describe('path-safety', () => {
         expect(IsPathContained('/tmp/bundle', '/tmp/bundle-other/file')).toBe(false);
         expect(IsPathContained('/tmp/bundle', '/tmp/other/file')).toBe(false);
     });
+
+    it('handles directory entries with many slashes in linear time without backtracking', () => {
+        const start = performance.now();
+        const issues = ValidateArchiveEntries(
+            [
+                { Path: 'tests///', EntryType: 'directory', UncompressedBytes: 0 },
+                { Path: '///', EntryType: 'directory', UncompressedBytes: 0 },
+                { Path: `${'/'.repeat(50_000)}x`, EntryType: 'directory', UncompressedBytes: 0 },
+            ],
+            limits,
+        );
+        const elapsedMs = performance.now() - start;
+        expect(elapsedMs).toBeLessThan(1000);
+        expect(issues).toHaveLength(1);
+        expect(issues[0].Code).toBe('PATH_TOO_LONG');
+    });
 });

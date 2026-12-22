@@ -3,6 +3,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
+import {
+    DEFAULT_HARBOR_MAX_ARCHIVE_COMPRESSED_BYTES,
+    DEFAULT_HARBOR_MAX_REWARD_BYTES,
+} from '@memberjunction/testing-harbor';
 import { HarborCommand } from '../commands/harbor';
 
 const tempDirs: string[] = [];
@@ -125,6 +129,36 @@ describe('HarborCommand', () => {
 
         const outcome = cmd.ParseReward(link);
         expect(outcome.Ok).toBe(false);
+        expect(outcome.Error).toMatch(/regular non-symlink/i);
+    });
+
+    it('rejects directories and oversized reward files and symlinked archives via opened fd', () => {
+        const work = makeTempDir('harbor-cli-fd-');
+        const subDir = path.join(work, 'reward.json');
+        fs.mkdirSync(subDir);
+        const dirOutcome = cmd.ParseReward(subDir);
+        expect(dirOutcome.Ok).toBe(false);
+        expect(dirOutcome.Error).toMatch(/regular non-symlink/i);
+
+        const hugeReward = path.join(work, 'huge-reward.txt');
+        fs.writeFileSync(hugeReward, '1'.repeat(DEFAULT_HARBOR_MAX_REWARD_BYTES + 1));
+        const hugeOutcome = cmd.ParseReward(hugeReward);
+        expect(hugeOutcome.Ok).toBe(false);
+        expect(hugeOutcome.Error).toMatch(/exceeds maximum/i);
+
+        const realTar = path.join(work, 'real.tar');
+        fs.writeFileSync(realTar, makeTarBuffer([]));
+        const symTar = path.join(work, 'link.tar');
+        fs.symlinkSync(realTar, symTar);
+        expect(() => cmd.Validate(symTar)).toThrow(/regular non-symlink/i);
+
+        const fakeTarDir = path.join(work, 'fake.tar');
+        fs.mkdirSync(fakeTarDir);
+        expect(() => cmd.Validate(fakeTarDir)).toThrow(/regular non-symlink/i);
+
+        const hugeTar = path.join(work, 'huge.tar');
+        fs.writeFileSync(hugeTar, Buffer.alloc(DEFAULT_HARBOR_MAX_ARCHIVE_COMPRESSED_BYTES + 1));
+        expect(() => cmd.Validate(hugeTar)).toThrow(/exceeds maximum/i);
     });
 
     it('preserves network policy, task title, and verifier metadata on round-trip export (F5, F6)', () => {

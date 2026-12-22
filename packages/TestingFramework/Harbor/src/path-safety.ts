@@ -205,12 +205,20 @@ function validateSingleArchiveEntryType(entry: HarborArchiveEntryMetadata): Harb
     };
 }
 
+function stripTrailingSlashes(value: string): string {
+    let end = value.length;
+    while (end > 0 && value[end - 1] === '/') {
+        end -= 1;
+    }
+    return end === value.length ? value : value.slice(0, end);
+}
+
 function normalizeArchiveEntryPath(
     entry: HarborArchiveEntryMetadata,
     limits: HarborSecurityLimits,
 ): NormalizedPathResult {
     const candidate = entry.EntryType === 'directory'
-        ? entry.Path.replace(/\/+$/, '')
+        ? stripTrailingSlashes(entry.Path)
         : entry.Path;
     if (entry.EntryType === 'directory' && (candidate === '' || candidate === '.')) {
         return { Ok: true, NormalizedPath: '.' };

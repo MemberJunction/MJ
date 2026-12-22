@@ -101,17 +101,17 @@ export class HarborCommand {
      */
     public ParseReward(filePath: string, options: HarborCliRewardOptions = {}): RewardParseOutcome {
         const resolved = path.resolve(filePath);
-        const stat = fs.lstatSync(resolved);
-        if (stat.isSymbolicLink() || !stat.isFile()) {
-            return { Ok: false, Error: 'Reward path must be a regular non-symlink file.' };
-        }
-        if (stat.size > DEFAULT_HARBOR_MAX_REWARD_BYTES) {
+        const readResult = readRegularFileWithLimit(resolved, DEFAULT_HARBOR_MAX_REWARD_BYTES);
+        if (!readResult.Ok) {
+            if (readResult.Reason === 'not_regular') {
+                return { Ok: false, Error: 'Reward path must be a regular non-symlink file.' };
+            }
             return {
                 Ok: false,
-                Error: `Reward file (${stat.size} bytes) exceeds maximum of ${DEFAULT_HARBOR_MAX_REWARD_BYTES} bytes.`,
+                Error: `Reward file (${readResult.SizeBytes} bytes) exceeds maximum of ${DEFAULT_HARBOR_MAX_REWARD_BYTES} bytes.`,
             };
         }
-        const content = fs.readFileSync(resolved, 'utf8');
+        const content = readResult.Data.toString('utf8');
         return ParseHarborReward(content, path.basename(resolved), {
             PassThreshold: options.PassThreshold,
         });
@@ -185,17 +185,77 @@ function toImportOptions(options: HarborCliInspectOptions): HarborImportOptions 
     };
 }
 
-function readArchiveFileSafely(resolvedPath: string): Uint8Array {
-    const stat = fs.lstatSync(resolvedPath);
-    if (stat.isSymbolicLink() || !stat.isFile()) {
-        throw new Error('Archive path must be a regular non-symlink file.');
+type SafeFileReadResult =
+    | { Ok: true; Data: Buffer }
+    | { Ok: false; Reason: 'not_regular' }
+    | { Ok: false; Reason: 'too_large'; SizeBytes: number };
+
+const READ_CHUNK_SIZE_BYTES = 64 * 1024; // 64 KiB streaming chunk bounds allocation while enforcing size limits
+
+function isErrnoCode(error: unknown, code: string): boolean {
+    return typeof error === 'object' && error !== null && 'code' in error && (error as NodeJS.ErrnoException).code === code;
+}
+
+function readRegularFileWithLimit(resolvedPath: string, maxBytes: number): SafeFileReadResult {
+    const flags =
+        fs.constants.O_RDONLY |
+        (fs.constants.O_NOFOLLOW ?? 0) |
+        (fs.constants.O_NONBLOCK ?? 0);
+    let fd: number;
+    try {
+        fd = fs.openSync(resolvedPath, flags);
+    } catch (error) {
+        if (isErrnoCode(error, 'ELOOP')) {
+            return { Ok: false, Reason: 'not_regular' };
+        }
+        throw error;
     }
-    if (stat.size > DEFAULT_HARBOR_MAX_ARCHIVE_COMPRESSED_BYTES) {
+    try {
+        const stat = fs.fstatSync(fd);
+        if (!stat.isFile()) {
+            return { Ok: false, Reason: 'not_regular' };
+        }
+        if (stat.size > maxBytes) {
+            return { Ok: false, Reason: 'too_large', SizeBytes: stat.size };
+        }
+        return readBoundedFromFd(fd, stat.size, maxBytes);
+    } finally {
+        fs.closeSync(fd);
+    }
+}
+
+function readBoundedFromFd(fd: number, initialSize: number, maxBytes: number): SafeFileReadResult {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    while (true) {
+        const remaining = maxBytes - totalBytes;
+        const suggested = initialSize > totalBytes ? initialSize - totalBytes + 1 : READ_CHUNK_SIZE_BYTES;
+        const allocSize = Math.min(Math.max(suggested, 1), READ_CHUNK_SIZE_BYTES, remaining + 1);
+        const chunk = Buffer.allocUnsafe(allocSize);
+        const bytesRead = fs.readSync(fd, chunk, 0, allocSize, null);
+        if (bytesRead === 0) {
+            break;
+        }
+        totalBytes += bytesRead;
+        if (totalBytes > maxBytes) {
+            return { Ok: false, Reason: 'too_large', SizeBytes: totalBytes };
+        }
+        chunks.push(bytesRead === allocSize ? chunk : chunk.subarray(0, bytesRead));
+    }
+    return { Ok: true, Data: Buffer.concat(chunks, totalBytes) };
+}
+
+function readArchiveFileSafely(resolvedPath: string): Uint8Array {
+    const readResult = readRegularFileWithLimit(resolvedPath, DEFAULT_HARBOR_MAX_ARCHIVE_COMPRESSED_BYTES);
+    if (!readResult.Ok) {
+        if (readResult.Reason === 'not_regular') {
+            throw new Error('Archive path must be a regular non-symlink file.');
+        }
         throw new Error(
-            `Archive size (${stat.size} bytes) exceeds maximum of ${DEFAULT_HARBOR_MAX_ARCHIVE_COMPRESSED_BYTES} bytes.`,
+            `Archive size (${readResult.SizeBytes} bytes) exceeds maximum of ${DEFAULT_HARBOR_MAX_ARCHIVE_COMPRESSED_BYTES} bytes.`,
         );
     }
-    return new Uint8Array(fs.readFileSync(resolvedPath));
+    return new Uint8Array(readResult.Data);
 }
 
 function parseExportInput(raw: string, networkPolicyOverride?: HarborNetworkPolicy): HarborExportInput {
