@@ -53,7 +53,10 @@ import {
     DESKTOP_IPC_CHANNELS,
     DesktopSecurityError,
     ValidateIpcChannel,
+    ValidateTearOffRelativePath,
     type DesktopIpcChannel,
+    type DesktopShellMenuAction,
+    type DesktopTitleBarOverlayTheme,
 } from '../preload/desktop-preload-bridge.js';
 import {
     SerializeControlAuditEntry,
@@ -67,7 +70,13 @@ import type {
     DesktopControlStateSnapshot,
     DesktopMouseButton,
 } from '../control/desktop-control-contracts.js';
-import type { DesktopAppShell, DesktopNavigationState, QuickSummonSubmitPayload, TearOffDashboardOptions } from './desktop-app-shell.js';
+import {
+    SerializeWorkspaceEntry,
+    type DesktopAppShell,
+    type DesktopNavigationState,
+    type QuickSummonSubmitPayload,
+    type TearOffDashboardOptions,
+} from './desktop-app-shell.js';
 import {
     SerializeCompanionSummaryState,
     SerializeRealtimeMiniBarState,
@@ -101,6 +110,9 @@ import type {
     PinnedDesktopWidgetConfig,
     PinnedDesktopWidgetsManager,
 } from './tray-and-pinned-widgets.js';
+import { ValidateWorkspaceExplorerUrl } from './workspace-registry.js';
+
+const BUNDLED_SHELL_ORIGIN = 'app://mj-shell';
 
 /** Handler function invoked by {@link RegisterDesktopIpcHandlers} for a validated invoke channel. */
 export type DesktopIpcInvokeHandler = (
@@ -132,6 +144,14 @@ export const DESKTOP_INVOKE_IPC_CHANNELS: readonly DesktopIpcChannel[] = Object.
     DESKTOP_IPC_CHANNELS.ShellNavigate,
     DESKTOP_IPC_CHANNELS.ShellTearOffDashboard,
     DESKTOP_IPC_CHANNELS.ShellRecordOpenRequested,
+    DESKTOP_IPC_CHANNELS.ShellHandshake,
+    DESKTOP_IPC_CHANNELS.ShellTearOffUrl,
+    DESKTOP_IPC_CHANNELS.ShellSetTitleBarOverlayTheme,
+    DESKTOP_IPC_CHANNELS.ShellSwitchWorkspace,
+    DESKTOP_IPC_CHANNELS.ShellConnectWorkspace,
+    DESKTOP_IPC_CHANNELS.ShellManageWorkspaces,
+    DESKTOP_IPC_CHANNELS.ShellListWorkspaces,
+    DESKTOP_IPC_CHANNELS.ShellRemoveWorkspace,
     DESKTOP_IPC_CHANNELS.WindowMinimize,
     DESKTOP_IPC_CHANNELS.WindowToggleMaximize,
     DESKTOP_IPC_CHANNELS.WindowClose,
@@ -183,6 +203,7 @@ export const DESKTOP_EVENT_IPC_CHANNELS: readonly DesktopIpcChannel[] = Object.f
     DESKTOP_IPC_CHANNELS.NotifyActionClicked,
     DESKTOP_IPC_CHANNELS.DeepLinkReceived,
     DESKTOP_IPC_CHANNELS.ShellNavigateEvent,
+    DESKTOP_IPC_CHANNELS.ShellMenuAction,
     DESKTOP_IPC_CHANNELS.NotetakerStateChanged,
     DESKTOP_IPC_CHANNELS.MediaDisplayPickerRequested,
     DESKTOP_IPC_CHANNELS.MediaDisplayPickerDismissed,
@@ -215,6 +236,10 @@ export interface DesktopIpcRouterOptions {
     readonly NotetakerController?: DesktopNotetakerController;
     /** Optional standalone consent dialog window (external `--url` launches). */
     readonly GetConsentWindow?: () => ElectronBrowserWindow | null;
+    /** Optional standalone screen-picker window ID resolver (connected remote Explorer launches). */
+    readonly GetStandaloneScreenPickerWindowId?: () => number | null;
+    /** Optional main-process handler connecting & discovering a workspace URL against brand policy. */
+    readonly OnConnectWorkspace?: (rawUrl: string) => Promise<JsonObject>;
     readonly OnWidgetIntent?: (intentName: string, payload: JsonObject) => Promise<JsonValue | void> | JsonValue | void;
     readonly BroadcastToWindows?: (channel: DesktopIpcChannel, payload: JsonValue) => void;
 }
@@ -234,6 +259,7 @@ export interface DesktopIpcRouterHandle {
     EmitUpdateSnapshot(snapshot: UpdateStateSnapshot): void;
     EmitNotificationAction(event: DesktopNotificationActionEvent): void;
     EmitDeepLinkReceived(url: string): void;
+    EmitShellMenuAction(action: DesktopShellMenuAction): void;
     EmitNotetakerStateChanged(snapshot: DesktopNotetakerStateSnapshot): void;
     EmitDisplayPickerRequested(request: DesktopDisplayPickerRequestPayload): void;
     EmitDisplayPickerDismissed(event: DesktopDisplayPickerDismissedPayload): void;
@@ -302,6 +328,12 @@ export function RegisterDesktopIpcHandlers(options: DesktopIpcRouterOptions): De
             );
         }
         broadcast(DESKTOP_IPC_CHANNELS.DeepLinkReceived, parsed.RawUrl);
+    };
+
+    const emitShellMenuAction = (action: DesktopShellMenuAction): void => {
+        if (!disposed) {
+            broadcast(DESKTOP_IPC_CHANNELS.ShellMenuAction, action);
+        }
     };
 
     const emitNotetakerStateChanged = (snapshot: DesktopNotetakerStateSnapshot): void => {
@@ -424,6 +456,7 @@ export function RegisterDesktopIpcHandlers(options: DesktopIpcRouterOptions): De
         EmitUpdateSnapshot: emitUpdateSnapshot,
         EmitNotificationAction: emitNotificationAction,
         EmitDeepLinkReceived: emitDeepLinkReceived,
+        EmitShellMenuAction: emitShellMenuAction,
         EmitNotetakerStateChanged: emitNotetakerStateChanged,
         EmitDisplayPickerRequested: emitDisplayPickerRequested,
         EmitDisplayPickerDismissed: emitDisplayPickerDismissed,
@@ -452,24 +485,30 @@ function buildInvokeHandlerMap(options: DesktopIpcRouterOptions): Map<DesktopIpc
 
     handlers.set(DESKTOP_IPC_CHANNELS.AuthGetSession, async (payload) => {
         assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.AuthGetSession);
-        const session = await options.AuthAdapter.GetSession();
+        const scopeKey = options.AppShell.ActiveWorkspacePartitionId;
+        const session = await options.AuthAdapter.GetSession(scopeKey);
         return session ? serializeShellAuthSession(session) : null;
     });
     handlers.set(DESKTOP_IPC_CHANNELS.AuthSaveSession, async (payload) => {
-        await options.AuthAdapter.SaveSession(parseAuthSessionPayload(payload));
+        const scopeKey = options.AppShell.ActiveWorkspacePartitionId;
+        await options.AuthAdapter.SaveSession(parseAuthSessionPayload(payload), scopeKey);
         void options.ControlManager?.FlushPendingAuditEntries();
     });
     handlers.set(DESKTOP_IPC_CHANNELS.AuthClearSession, async (payload) => {
         assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.AuthClearSession);
-        await options.AuthAdapter.ClearSession();
+        const scopeKey = options.AppShell.ActiveWorkspacePartitionId;
+        await options.AuthAdapter.ClearSession(scopeKey);
+        await options.AppShell.ClearActiveWorkspaceStorage();
     });
     handlers.set(DESKTOP_IPC_CHANNELS.AuthHasSession, async (payload) => {
         assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.AuthHasSession);
-        return options.AuthAdapter.IsAuthenticated();
+        const scopeKey = options.AppShell.ActiveWorkspacePartitionId;
+        return options.AuthAdapter.IsAuthenticated(scopeKey);
     });
     handlers.set(DESKTOP_IPC_CHANNELS.AuthStartPkceLogin, async (payload) => {
         const req = parsePkceStartPayload(payload);
-        const started = await options.AuthAdapter.BeginInteractivePkceLogin(req);
+        const scopeKey = options.AppShell.ActiveWorkspacePartitionId;
+        const started = await options.AuthAdapter.BeginInteractivePkceLogin(req, scopeKey);
         return options.DeepLinkRouter.OpenExternalSafeUrl(started.AuthorizationUrl);
     });
 
@@ -515,6 +554,55 @@ function buildInvokeHandlerMap(options: DesktopIpcRouterOptions): Map<DesktopIpc
     });
     handlers.set(DESKTOP_IPC_CHANNELS.ShellRecordOpenRequested, async (payload) => {
         await options.AppShell.OpenRecord(parseOpenRecordRequest(payload));
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.ShellHandshake, (payload) => {
+        const info = parseOptionalHandshakeInfo(payload);
+        return options.AppShell.RecordHandshake(info);
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.ShellTearOffUrl, async (payload) => {
+        const parsed = parseTearOffUrlPayload(payload);
+        return options.AppShell.TearOffUrl(parsed.RelativePath, parsed.Title);
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.ShellSetTitleBarOverlayTheme, (payload, context) => {
+        const theme = parseTitleBarOverlayThemePayload(payload);
+        return options.AppShell.SetTitleBarOverlayTheme(theme, context?.SenderWindowId);
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.ShellSwitchWorkspace, async (payload) => {
+        const workspaceId = parseOptionalWorkspaceIdPayload(payload, DESKTOP_IPC_CHANNELS.ShellSwitchWorkspace);
+        return options.AppShell.SwitchWorkspace(workspaceId);
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.ShellConnectWorkspace, async (payload, context) => {
+        assertConnectWorkspaceSender(context, DESKTOP_IPC_CHANNELS.ShellConnectWorkspace);
+        const rawUrl = parseConnectWorkspaceUrlPayload(payload);
+        if (options.OnConnectWorkspace) {
+            return options.OnConnectWorkspace(rawUrl);
+        }
+        const validation = ValidateWorkspaceExplorerUrl(rawUrl);
+        if (!validation.Valid) {
+            return { Success: false, Error: validation.Reason };
+        }
+        try {
+            const entry = await options.AppShell.ConnectToWorkspace(validation.Url);
+            return {
+                Success: true,
+                Workspace: SerializeWorkspaceEntry(entry, entry.Id),
+            };
+        } catch (err) {
+            const message = err instanceof Error ? err.message : 'Failed to connect to workspace.';
+            return { Success: false, Error: message };
+        }
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.ShellManageWorkspaces, async (payload) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.ShellManageWorkspaces);
+        return options.AppShell.ManageWorkspaces();
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.ShellListWorkspaces, (payload) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.ShellListWorkspaces);
+        return EnsureJsonArray(options.AppShell.ListWorkspaces());
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.ShellRemoveWorkspace, async (payload) => {
+        const workspaceId = parseRequiredWorkspaceIdPayload(payload);
+        return options.AppShell.RemoveWorkspace(workspaceId);
     });
     handlers.set(DESKTOP_IPC_CHANNELS.WindowMinimize, (payload, context) => {
         assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.WindowMinimize);
@@ -643,7 +731,8 @@ function registerMediaIpcHandlers(
         const sources = await options.MediaPermissionsManager.ListDisplaySources();
         return sources.map(serializeCaptureSourceDescriptor);
     });
-    handlers.set(DESKTOP_IPC_CHANNELS.MediaSelectDisplaySource, async (payload) => {
+    handlers.set(DESKTOP_IPC_CHANNELS.MediaSelectDisplaySource, async (payload, context) => {
+        assertDisplayPickerSender(options, context, DESKTOP_IPC_CHANNELS.MediaSelectDisplaySource);
         if (!options.MediaPermissionsManager) {
             throw new DesktopSecurityError('MediaPermissionsManager is not configured on this desktop shell.');
         }
@@ -665,7 +754,8 @@ function registerMediaIpcHandlers(
         }
         return selected;
     });
-    handlers.set(DESKTOP_IPC_CHANNELS.MediaCancelDisplaySelection, (payload) => {
+    handlers.set(DESKTOP_IPC_CHANNELS.MediaCancelDisplaySelection, (payload, context) => {
+        assertDisplayPickerSender(options, context, DESKTOP_IPC_CHANNELS.MediaCancelDisplaySelection);
         const requestId = expectNonEmptyString(payload, 'RequestId');
         return options.MediaPermissionsManager?.CancelDisplaySelection(requestId) ?? false;
     });
@@ -961,6 +1051,11 @@ function broadcastToShellWindows(
             targets.push(win);
         }
     }
+    for (const win of shell.OpenTearOffUrlWindows.values()) {
+        if (!win.IsDestroyed()) {
+            targets.push(win);
+        }
+    }
     for (const win of shell.SecondaryWindows) {
         if (!win.IsDestroyed()) {
             targets.push(win);
@@ -1173,6 +1268,8 @@ function parseNavigationState(payload: RuntimeValue): DesktopNavigationState {
         throw new DesktopSecurityError('Invalid IPC payload: "Params" must be a plain JSON object.');
     }
     const source: object = IsPlainObject(paramsRaw) ? paramsRaw : payload;
+    const rawWebPath = expectOptionalString(source, 'WebPath', 'WebPath');
+    const webPath = rawWebPath !== undefined ? ValidateTearOffRelativePath(rawWebPath) : undefined;
     return {
         Route: route,
         ChatConversationId: expectOptionalString(source, 'ChatConversationId', 'ChatConversationId'),
@@ -1181,8 +1278,115 @@ function parseNavigationState(payload: RuntimeValue): DesktopNavigationState {
         RecordKey: expectOptionalString(source, 'RecordKey', 'RecordKey'),
         ApprovalId: expectOptionalString(source, 'ApprovalId', 'ApprovalId'),
         AppSlug: expectOptionalString(source, 'AppSlug', 'AppSlug'),
+        ...(webPath !== undefined ? { WebPath: webPath } : {}),
         VoiceSessionActive: expectOptionalBoolean(source, 'VoiceSessionActive', 'VoiceSessionActive'),
     };
+}
+
+const VALID_TITLEBAR_OVERLAY_COLOR_REGEX =
+    /^(?:#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|transparent)$/;
+const MAX_TITLEBAR_OVERLAY_HEIGHT_PX = 160; // Ceiling preventing oversized native titlebar overlay obscuring viewport
+
+function parseOptionalHandshakeInfo(payload: RuntimeValue): JsonObject | undefined {
+    if (payload === undefined || payload === null) {
+        return undefined;
+    }
+    if (!IsJsonObject(payload)) {
+        throw new DesktopSecurityError('Invalid IPC payload: ShellHandshake requires a plain JSON object.');
+    }
+    return payload;
+}
+
+function parseTearOffUrlPayload(payload: RuntimeValue): { readonly RelativePath: string; readonly Title?: string } {
+    if (typeof payload === 'string') {
+        return { RelativePath: ValidateTearOffRelativePath(payload) };
+    }
+    if (!IsPlainObject(payload)) {
+        throw new DesktopSecurityError(
+            'Invalid IPC payload: ShellTearOffUrl requires a relative path string or options object.'
+        );
+    }
+    const rawPath = expectNonEmptyString(Reflect.get(payload, 'RelativePath'), 'RelativePath');
+    const title = expectOptionalString(payload, 'Title', 'Title')?.trim();
+    return {
+        RelativePath: ValidateTearOffRelativePath(rawPath),
+        ...(title ? { Title: title } : {}),
+    };
+}
+
+function parseTitleBarOverlayThemePayload(payload: RuntimeValue): DesktopTitleBarOverlayTheme {
+    if (!IsPlainObject(payload)) {
+        throw new DesktopSecurityError('Invalid IPC payload: ShellSetTitleBarOverlayTheme requires an object.');
+    }
+    const color = expectValidOverlayColor(Reflect.get(payload, 'Color'), 'Color');
+    const symbolColor = expectValidOverlayColor(Reflect.get(payload, 'SymbolColor'), 'SymbolColor');
+    const heightRaw = Reflect.get(payload, 'Height');
+    let height: number | undefined;
+    if (heightRaw !== undefined) {
+        if (
+            typeof heightRaw !== 'number' ||
+            !Number.isFinite(heightRaw) ||
+            heightRaw <= 0 ||
+            heightRaw > MAX_TITLEBAR_OVERLAY_HEIGHT_PX
+        ) {
+            throw new DesktopSecurityError(
+                `Invalid IPC payload: "Height" must be a finite number between 1 and ${MAX_TITLEBAR_OVERLAY_HEIGHT_PX}.`
+            );
+        }
+        height = Math.round(heightRaw);
+    }
+    return {
+        Color: color,
+        SymbolColor: symbolColor,
+        ...(height !== undefined ? { Height: height } : {}),
+    };
+}
+
+function expectValidOverlayColor(value: RuntimeValue, label: string): string {
+    const raw = expectNonEmptyString(value, label);
+    if (!VALID_TITLEBAR_OVERLAY_COLOR_REGEX.test(raw)) {
+        throw new DesktopSecurityError(
+            `Invalid IPC payload: "${label}" must be a valid CSS hex color or "transparent".`
+        );
+    }
+    return raw;
+}
+
+function parseOptionalWorkspaceIdPayload(payload: RuntimeValue, channel: DesktopIpcChannel): string | undefined {
+    if (payload === undefined || payload === null) {
+        return undefined;
+    }
+    if (typeof payload === 'string') {
+        const trimmed = payload.trim();
+        return trimmed.length > 0 ? trimmed : undefined;
+    }
+    if (!IsPlainObject(payload)) {
+        throw new DesktopSecurityError(`Invalid IPC payload: "${channel}" requires an object or WorkspaceId string.`);
+    }
+    const id = expectOptionalString(payload, 'WorkspaceId', 'WorkspaceId')?.trim();
+    return id && id.length > 0 ? id : undefined;
+}
+
+function parseRequiredWorkspaceIdPayload(payload: RuntimeValue): string {
+    if (typeof payload === 'string') {
+        return expectNonEmptyString(payload, 'WorkspaceId');
+    }
+    if (!IsPlainObject(payload)) {
+        throw new DesktopSecurityError(
+            'Invalid IPC payload: ShellRemoveWorkspace requires a WorkspaceId string or object.'
+        );
+    }
+    return expectNonEmptyString(Reflect.get(payload, 'WorkspaceId'), 'WorkspaceId');
+}
+
+function parseConnectWorkspaceUrlPayload(payload: RuntimeValue): string {
+    if (typeof payload === 'string') {
+        return expectNonEmptyString(payload, 'Url');
+    }
+    if (!IsPlainObject(payload)) {
+        throw new DesktopSecurityError('Invalid IPC payload: ShellConnectWorkspace requires a URL string or { Url } object.');
+    }
+    return expectNonEmptyString(Reflect.get(payload, 'Url'), 'Url');
 }
 
 function parseTearOffDashboardPayload(
@@ -1751,30 +1955,78 @@ function parseControlLeaseRequestPayload(payload: RuntimeValue): ControlLeaseReq
     };
 }
 
+function assertConnectWorkspaceSender(
+    context: ElectronIpcInvokeContext | undefined,
+    channel: string
+): void {
+    const normalizedOrigin = context?.SenderOrigin?.trim().toLowerCase();
+    if (normalizedOrigin !== BUNDLED_SHELL_ORIGIN) {
+        throw new DesktopSecurityError(
+            `IPC channel "${channel}" is restricted to trusted "${BUNDLED_SHELL_ORIGIN}" shell windows.`
+        );
+    }
+}
+
+function assertDisplayPickerSender(
+    options: DesktopIpcRouterOptions,
+    context: ElectronIpcInvokeContext | undefined,
+    channel: string
+): void {
+    const normalizedOrigin = context?.SenderOrigin?.trim().toLowerCase();
+    if (normalizedOrigin !== BUNDLED_SHELL_ORIGIN) {
+        throw new DesktopSecurityError(
+            `IPC channel "${channel}" is restricted to trusted "${BUNDLED_SHELL_ORIGIN}" picker windows.`
+        );
+    }
+    if (options.AppShell.ActiveWorkspaceOrigin) {
+        const pickerWindowId = options.GetStandaloneScreenPickerWindowId?.() ?? null;
+        if (
+            pickerWindowId === null ||
+            context?.SenderWindowId === undefined ||
+            context.SenderWindowId !== pickerWindowId
+        ) {
+            throw new DesktopSecurityError(
+                `IPC channel "${channel}" is restricted to the standalone screen-picker window while connected to a remote workspace.`
+            );
+        }
+    }
+}
+
 function assertMainWindowOrConsentSender(
     options: DesktopIpcRouterOptions,
     context: ElectronIpcInvokeContext | undefined,
     channel: string
 ): void {
-    const mainWindowId = options.AppShell.MainWindow?.Id;
+    const normalizedOrigin = context?.SenderOrigin?.trim().toLowerCase();
+    if (normalizedOrigin !== BUNDLED_SHELL_ORIGIN) {
+        throw new DesktopSecurityError(
+            `IPC channel "${channel}" requires trusted "${BUNDLED_SHELL_ORIGIN}" sender origin and is restricted to the main desktop shell or active consent window.`
+        );
+    }
     const consentWindowId = options.GetConsentWindow?.()?.Id;
-    if (context !== undefined) {
+    if (options.AppShell.ActiveWorkspaceOrigin) {
         if (
-            context.SenderWindowId !== undefined &&
-            ((mainWindowId !== undefined && context.SenderWindowId === mainWindowId) ||
-                (consentWindowId !== undefined && context.SenderWindowId === consentWindowId))
+            consentWindowId === undefined ||
+            context?.SenderWindowId === undefined ||
+            context.SenderWindowId !== consentWindowId
         ) {
-            return;
+            throw new DesktopSecurityError(
+                `IPC channel "${channel}" is restricted to the active consent window while connected to a remote workspace.`
+            );
         }
-        throw new DesktopSecurityError(
-            `IPC channel "${channel}" is restricted to the main desktop shell or active consent window.`
-        );
+        return;
     }
-    if (mainWindowId !== undefined || consentWindowId !== undefined) {
-        throw new DesktopSecurityError(
-            `IPC channel "${channel}" requires verified main-window or consent-window sender context.`
-        );
+    const mainWindowId = options.AppShell.MainWindow?.Id;
+    if (
+        context?.SenderWindowId !== undefined &&
+        ((mainWindowId !== undefined && context.SenderWindowId === mainWindowId) ||
+            (consentWindowId !== undefined && context.SenderWindowId === consentWindowId))
+    ) {
+        return;
     }
+    throw new DesktopSecurityError(
+        `IPC channel "${channel}" is restricted to the main desktop shell or active consent window.`
+    );
 }
 
 function assertMainWindowSender(
