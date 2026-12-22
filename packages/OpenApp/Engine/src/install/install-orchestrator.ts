@@ -27,6 +27,7 @@ import { CreateAppTempDir } from './temp-dir.js';
 import { RunAppMigrations, type SkywayDatabaseConfig } from './migration-runner.js';
 import { AddAppPackages, RemoveAppPackages, RunPackageInstallAsync, BumpPrefixedDependencies, PreflightAppPackages, ListPackageStepFiles, type AppPackageGroups, type PackageManagerOptions, type PackageManagerType, type VersionStrategy, type WorkspaceTarget } from './package-manager.js';
 import { RestoreFileSnapshot, SnapshotFiles } from './file-snapshot.js';
+import { ResolveClientPackagePath } from './workspace-paths.js';
 import { CheckWorkspacePackages, DetectDevWorkspaceParent, DiscoverWorkspacePackages } from './workspace-packages.js';
 import { BuildHookResolutionBases, ResolveHookModule } from './hook-module-resolver.js';
 import { AddServerDynamicPackages, AddClientDynamicPackages, AddPublicPages, CheckPublicPageSlugConflicts, RemoveServerDynamicPackages, PruneDynamicPackagesNotInManifest, ToggleServerDynamicPackages, AddEntityPackageMapping, RemoveEntityPackageMapping, AddExcludeSchema, RemoveExcludeSchema } from './config-manager.js';
@@ -1439,15 +1440,18 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
     if (!IsStepDone(UPGRADE_STEP_ORDER, resumeCheckpoint, 'PackagesInstalled')) {
       // The previous version is still installed and runnable, so when the package install fails
       // the true state is the one before this step: put the files it changed back (#5517).
-      const packageFiles = SnapshotFiles(
-        ListPackageStepFiles({
+      const clientDir = join(context.RepoRoot, ResolveClientPackagePath(context.RepoRoot, context.ClientPackagePath));
+      const packageFiles = SnapshotFiles([
+        ...ListPackageStepFiles({
           RepoRoot: context.RepoRoot,
           ServerPackagePath: context.ServerPackagePath,
           ClientPackagePath: context.ClientPackagePath,
           AdditionalTargets: context.AdditionalTargets,
           PackageManager: context.PackageManager,
         }),
-      );
+        join(clientDir, 'src', 'app', 'generated', 'class-registrations-manifest.ts'),
+        join(clientDir, 'src', 'app', 'generated', 'public-pages.generated.ts'),
+      ]);
       // The record still holds the previous version's manifest here (it is rewritten in Step 9),
       // also on a resumed attempt, so its pins can be told apart from the host's own deps.
       const replaced = await ResolveReplacedPackages(existingApp, context);
@@ -3475,9 +3479,18 @@ async function HandlePackageInstallation(
   const prefix = manifest.packages?.prefix;
   if (prefix) {
     const bareVersion = packageVersion ?? manifest.version;
-    const updatedCount = BumpPrefixedDependencies(context.RepoRoot, prefix, bareVersion);
-    if (updatedCount > 0) {
-      context.Callbacks?.OnProgress?.('Packages', `Bumped ${updatedCount} workspace package.json file(s) with prefix '${prefix}' to ${bareVersion}`);
+    try {
+      const updatedCount = BumpPrefixedDependencies(context.RepoRoot, prefix, bareVersion);
+      if (updatedCount > 0) {
+        context.Callbacks?.OnProgress?.('Packages', `Bumped ${updatedCount} workspace package.json file(s) with prefix '${prefix}' to ${bareVersion}`);
+      }
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        Success: false,
+        PackageJsonUpdated: true,
+        ErrorMessage: `Failed to update workspace dependencies with prefix '${prefix}': ${message}`,
+      };
     }
   }
 

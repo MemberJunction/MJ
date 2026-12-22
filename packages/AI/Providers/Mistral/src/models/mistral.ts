@@ -1,13 +1,14 @@
 import { BaseLLM, ChatParams, ChatResult, ChatResultChoice, ChatMessageRole, ClassifyParams, ClassifyResult, SummarizeParams, SummarizeResult, ModelUsage, ChatMessage, NormalizeFinishReason } from '@memberjunction/ai';
 import { RegisterClass, ToJSONSafe } from '@memberjunction/global';
 import { Mistral, HTTPClient } from "@mistralai/mistralai";
-import {
+import type {
     ChatCompletionChoice,
     ContentChunk,
     ResponseFormat,
     CompletionEvent,
     CompletionResponseStreamChoice,
     ChatCompletionStreamRequest,
+    MistralPromptMode,
     ThinkChunk,
 } from '@mistralai/mistralai/models/components';
 // Type-only import (elided at emit) — RequestOptions is the SDK's per-call options bag, which
@@ -158,8 +159,7 @@ export class MistralLLM extends BaseLLM {
             console.warn('Mistral provider does not support minP parameter, ignoring');
         }
         
-        // Note: Mistral doesn't have a direct equivalent to effortLevel/reasoning_effort as of current API version
-        // If/when Mistral adds this functionality, it should be added here
+        this.applyEffortLevel(params_obj, params);
 
         // An abort rejects with the SDK's RequestAbortedError, which BaseLLM reports as a
         // cancellation; the SDK's retry policy never retries one.
@@ -219,6 +219,33 @@ export class MistralLLM extends BaseLLM {
         return chatResult;
     }
     
+    /**
+     * Maps `params.effortLevel` onto Mistral SDK's `promptMode: 'reasoning'` only for `magistral-*`
+     * models. Non-Magistral reasoning models (e.g. `mistral-small-2603`, `mistral-medium-3-5`) use
+     * `reasoning_effort` and reject `prompt_mode` with HTTP 400 (code 3051), while
+     * `@mistralai/mistralai` v1.14.0's Zod outbound schema strips `reasoning_effort` — so for those
+     * models we omit `promptMode` and warn rather than sending an invalid parameter.
+     */
+    private applyEffortLevel(request: { promptMode?: MistralPromptMode | null | undefined }, params: ChatParams): void {
+        const raw = params.effortLevel?.trim().toLowerCase();
+        if (!raw || raw === 'none' || raw === '0') {
+            return;
+        }
+        const model = (params.model ?? '').trim().toLowerCase();
+        if (model.startsWith('magistral')) {
+            request.promptMode = 'reasoning';
+            console.warn(
+                `MistralLLM: mapping effortLevel='${params.effortLevel}' to promptMode='reasoning' for '${params.model}' ` +
+                `(granular reasoning_effort is not supported by @mistralai/mistralai v1.14.0 outbound schema).`
+            );
+            return;
+        }
+        console.warn(
+            `MistralLLM: omitting effortLevel='${params.effortLevel}' for '${params.model}' ` +
+            `(this model uses reasoning_effort, which @mistralai/mistralai v1.14.0 strips, and rejects prompt_mode).`
+        );
+    }
+
     /**
      * Build the per-call Mistral {@link RequestOptions}, threading the caller's cancellation token
      * through as the `fetch` request's `signal`. `RequestOptions` extends `RequestInit`, so the
@@ -287,8 +314,7 @@ export class MistralLLM extends BaseLLM {
             console.warn('Mistral provider does not support minP parameter, ignoring');
         }
         
-        // Note: Mistral doesn't have a direct equivalent to effortLevel/reasoning_effort as of current API version
-        // If/when Mistral adds this functionality, it should be added here
+        this.applyEffortLevel(params_obj, params);
         
         return this.Client.chat.stream(params_obj, this.buildRequestOptions(params.cancellationToken));
     }

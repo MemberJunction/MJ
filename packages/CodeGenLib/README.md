@@ -1316,6 +1316,38 @@ VALUES (..., (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM ...), 'SummaryID', 1,
 
 Both statements go to the CodeGen_Run capture, so a migration replays them with the same entity ID. The entity is then added to its schema's application, gets the default permissions, and joins the new-entity list so its class, GraphQL type and form are generated in the same run.
 
+### Default Entity Permissions (and Per-Schema Overrides)
+
+When CodeGen creates a new table-backed or virtual entity, it seeds `EntityPermission` rows from `newEntityDefaults.PermissionDefaults`. Out of the box the `UI` role is **read-only** (`CanRead: true`, `CanCreate: false`, `CanUpdate: false`, `CanDelete: false`), while `Developer` and `Integration` receive full CRUD access. This conservative global default protects core/system schemas (`${mj_core_schema}`) and any schema that has not opted into broader access.
+
+To give an application schema its own baseline without widening core/system entities, configure `newEntityDefaults.PermissionDefaultsBySchema` in `mj.config.cjs` (matched case-insensitively; supports the `${mj_core_schema}` placeholder):
+
+```javascript
+newEntityDefaults: {
+  PermissionDefaultsBySchema: [
+    {
+      SchemaName: 'orders',
+      Permissions: [
+        { RoleName: 'UI', CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: false },
+        { RoleName: 'Developer', CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true },
+        { RoleName: 'Integration', CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true },
+      ],
+    },
+    {
+      SchemaName: 'internal_audit',
+      AutoAddPermissionsForNewEntities: false,
+    },
+  ],
+}
+```
+
+Precedence (highest to lowest):
+1. Per-table `"AutoAddPermissions": false` in `additionalSchemaInfo` (suppresses all default permission inserts for that table)
+2. Matching entry in `newEntityDefaults.PermissionDefaultsBySchema` (omitted fields inherit from global `PermissionDefaults`)
+3. Global `newEntityDefaults.PermissionDefaults`
+
+Materialized query virtual entities honor the schema's resolved role list while remaining strictly read-only and intersected across all source entities' read permissions.
+
 If another entity already uses the `EntityName` (compared without case, like `UQ_Entity_Name`), the entry is skipped with an error before anything is written, so the capture never holds an INSERT that fails. A name derived from `ViewName` gets a `__<schema>` suffix instead, like a table-backed entity.
 
 #### 2. `manageVirtualEntities()` - Field Synchronization

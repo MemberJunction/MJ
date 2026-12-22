@@ -11,6 +11,7 @@ export type {
     ExistingTableInfo,
     ExistingColumnInfo,
     SchemaDiff,
+    SchemaDiffOptions,
     ColumnModification,
     TypeMappingEntry,
     EmittedFile,
