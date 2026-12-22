@@ -4,7 +4,7 @@ import { BaseBrowserAdapter } from '../browser/BaseBrowserAdapter.js';
 import { BrowserAction, ActionExecutionResult, CookieEntry } from '../types/browser.js';
 import { RunComputerUseParams } from '../types/params.js';
 import { AppProfile, SettleConfig } from '../types/app-profile.js';
-import { JudgePromptRequest, JudgePromptResponse } from '../types/controller.js';
+import { JudgePromptRequest, JudgePromptResponse, ControllerPromptRequest, ControllerPromptResponse } from '../types/controller.js';
 import { WallClockCeilingMs } from '../engine/step-control.js';
 
 /**
@@ -200,4 +200,102 @@ describe('Replay is bounded the same way as the LLM tier (review: non-blocking)'
         const result = await replay;
         expect(result.Status).toBe('TimeBudgetExceeded');
     }, 20_000);
+});
+
+describe('StepDeadlineError final judge signal and engine reuse orphan isolation', () => {
+    it('passes an unaborted AbortSignal to forceFinalJudge when StepDeadlineError fires mid-step', async () => {
+        vi.useFakeTimers();
+
+        let observedSignalAborted: boolean | undefined;
+        class SignalInspectingJudgeEngine extends ComputerUseEngine {
+            protected override async executeJudgePrompt(request: JudgePromptRequest): Promise<JudgePromptResponse> {
+                observedSignalAborted = request.Signal?.aborted;
+                const resp = new JudgePromptResponse();
+                resp.RawResponse = JSON.stringify({ done: false, confidence: 0.4, reason: 'scored after deadline' });
+                return resp;
+            }
+        }
+
+        const engine = new SignalInspectingJudgeEngine();
+        engine.SetBrowserAdapter(new SilentAdapter());
+
+        const run = engine.Run(hangingParams());
+        await vi.advanceTimersByTimeAsync(WallClockCeilingMs(BUDGET_MS) + 1000);
+        const result = await run;
+
+        expect(result.Status).toBe('TimeBudgetExceeded');
+        expect(observedSignalAborted).toBe(false);
+        expect(result.FinalJudgeVerdict?.Reason).toBe('scored after deadline');
+    }, 20_000);
+
+    it('keeps an orphaned step from Run 1 permanently cancelled even after the engine is reused for Run 2', async () => {
+        let resolveRun1Screenshot!: (png: string) => void;
+        let run2ControllerGate!: () => void;
+        let run2ControllerEntered!: () => void;
+        const run2EnteredPromise = new Promise<void>((resolve) => {
+            run2ControllerEntered = resolve;
+        });
+
+        let screenshotCall = 0;
+        class TwoRunAdapter extends SilentAdapter {
+            public override async CaptureScreenshot(): Promise<string> {
+                screenshotCall++;
+                if (screenshotCall === 1) {
+                    return new Promise<string>((resolve) => {
+                        resolveRun1Screenshot = resolve;
+                    });
+                }
+                return 'RUN2_FRAME';
+            }
+        }
+
+        const controllerGoalsSeen: string[] = [];
+        class ReuseTrackingEngine extends StubJudgeEngine {
+            protected override async executeControllerPrompt(
+                request: ControllerPromptRequest
+            ): Promise<ControllerPromptResponse> {
+                controllerGoalsSeen.push(request.Goal);
+                if (request.Goal === 'run-2-goal') {
+                    run2ControllerEntered();
+                    await new Promise<void>((resolve) => {
+                        run2ControllerGate = resolve;
+                    });
+                }
+                const resp = new ControllerPromptResponse();
+                resp.Reasoning = 'done';
+                resp.RequestJudgement = true;
+                return resp;
+            }
+        }
+
+        const engine = new ReuseTrackingEngine();
+        const adapter = new TwoRunAdapter();
+        engine.SetBrowserAdapter(adapter);
+
+        const p1 = hangingParams();
+        p1.Goal = 'run-1-goal';
+        p1.MaxSteps = 1;
+        const run1 = engine.Run(p1);
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        engine.Stop();
+        const res1 = await run1;
+        expect(res1.Status).toBe('Cancelled');
+
+        // Start Run 2 on the same engine instance; Run 2 resets engine-level cancelled state.
+        const p2 = hangingParams();
+        p2.Goal = 'run-2-goal';
+        p2.MaxSteps = 1;
+        const run2 = engine.Run(p2);
+        await run2EnteredPromise;
+
+        // Now release Run 1's blocked CaptureScreenshot while Run 2 is actively executing.
+        resolveRun1Screenshot('RUN1_ORPHAN_FRAME');
+        await new Promise((resolve) => setTimeout(resolve, 60));
+
+        run2ControllerGate();
+        await run2;
+
+        // Run 1's orphaned step must never reach the controller during Run 2.
+        expect(controllerGoalsSeen).toEqual(['run-2-goal']);
+    }, 10_000);
 });

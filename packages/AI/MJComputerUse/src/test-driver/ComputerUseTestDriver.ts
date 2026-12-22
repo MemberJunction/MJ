@@ -882,7 +882,15 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             // gets the whole failsafe window instead of whatever replay left over —
             // otherwise a slow replay could hard-Stop the fresh run mid-flight and
             // surface it as an unscored infra timeout rather than a graceful expiry.
-            const dispatch = await this.dispatchRun(engine, params, config, context, armFailsafe, canonicalGoal);
+            const dispatch = await this.dispatchRun(
+                engine,
+                params,
+                config,
+                context,
+                armFailsafe,
+                canonicalGoal,
+                () => timedOut
+            );
             const result = dispatch.result;
 
             // Collect browser diagnostics (console errors, network failures, crashes).
@@ -934,7 +942,8 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         config: ComputerUseTestConfig,
         context: DriverExecutionContext,
         onLlmRestart?: () => void,
-        canonicalGoal?: string
+        canonicalGoal?: string,
+        isTimedOut?: () => boolean
     ): Promise<{ result: ComputerUseResult; tier: ReplayTier; replayInfo?: ReplayInfo; fellBackToLlm: boolean }> {
         const rawTrace = LoadScript(context.test);
         const trace = rawTrace ? ApplyBaseUrlOverrideToTrace(rawTrace, params.VariableValues?.baseUrl) : null;
@@ -951,6 +960,14 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             this.logToTestRun(context, 'info', `Tier: ${decision.tier} — ${decision.reason}`);
             const replayResult = await engine.Replay(trace, params);
             if (replayResult.Status === 'Completed') {
+                return { result: replayResult, tier: decision.tier, replayInfo: replayResult.Replay, fellBackToLlm: false };
+            }
+            if (replayResult.Status === 'Cancelled' || isTimedOut?.()) {
+                this.logToTestRun(
+                    context,
+                    'warn',
+                    `Replay ${isTimedOut?.() ? 'timed out' : 'was cancelled'} — skipping LLM fallback`
+                );
                 return { result: replayResult, tier: decision.tier, replayInfo: replayResult.Replay, fellBackToLlm: false };
             }
 

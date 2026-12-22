@@ -70,6 +70,26 @@ export class RunContext {
     /** Run start timestamp (for total duration calculation) */
     public readonly StartTime: number;
 
+    /** Per-run cancellation controller scoped exclusively to this invocation. */
+    private readonly runAbortController: AbortController = new AbortController();
+
+    /** Whether this run has been permanently cancelled. */
+    public get IsCancelled(): boolean {
+        return this.runAbortController.signal.aborted;
+    }
+
+    /** AbortSignal scoped to this run's in-flight operations. */
+    public get AbortSignal(): AbortSignal {
+        return this.runAbortController.signal;
+    }
+
+    /** Permanently cancel this run and abort its in-flight operations. */
+    public Cancel(): void {
+        if (!this.runAbortController.signal.aborted) {
+            this.runAbortController.abort();
+        }
+    }
+
     /**
      * Ring buffer of recent screenshots (base64 PNG strings).
      * Bounded by ScreenshotHistoryDepth to prevent memory growth.

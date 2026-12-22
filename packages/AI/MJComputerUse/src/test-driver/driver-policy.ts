@@ -454,7 +454,7 @@ export function isSevereBrowserFault(d: BrowserDiagnosticEvent): boolean {
  * flaky agent loops and timeouts into hard failures and cratered the pass rate.
  */
 export function ClassifyFailure(s: FailureSignals): ComputerUseFailureClass | null {
-    if (s.status === 'Completed') {
+    if (s.status === 'Completed' && !s.OraclesFailed) {
         return null;
     }
     // A crashed renderer or engine-level error is the authoritative root cause.

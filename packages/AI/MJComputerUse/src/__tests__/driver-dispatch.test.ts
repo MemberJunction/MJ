@@ -247,6 +247,43 @@ describe('dispatchRun tier selection', () => {
             delete process.env.CU_FORCE_TIER;
         }
     });
+
+    it('does not fall back to the model or call onLlmRestart when Replay is Cancelled', async () => {
+        const engine = new StubEngine(result('Cancelled'), result('Completed'));
+        const onLlmRestart = vi.fn();
+        const out = await driver.dispatch(
+            engine as unknown as MJComputerUseEngine,
+            params(),
+            {},
+            ctx(fakeTest(scriptJson())),
+            onLlmRestart
+        );
+
+        expect(engine.replayCalls).toBe(1);
+        expect(engine.runCalls).toBe(0);
+        expect(onLlmRestart).not.toHaveBeenCalled();
+        expect(out.result.Status).toBe('Cancelled');
+        expect(out.fellBackToLlm).toBe(false);
+    });
+
+    it('does not fall back to the model when failsafe timeout has already fired during Replay', async () => {
+        const engine = new StubEngine(result('Failed', { diverged: 1 }), result('Completed'));
+        const onLlmRestart = vi.fn();
+        const out = await driver.dispatch(
+            engine as unknown as MJComputerUseEngine,
+            params(),
+            {},
+            ctx(fakeTest(scriptJson())),
+            onLlmRestart,
+            undefined,
+            () => true
+        );
+
+        expect(engine.replayCalls).toBe(1);
+        expect(engine.runCalls).toBe(0);
+        expect(onLlmRestart).not.toHaveBeenCalled();
+        expect(out.fellBackToLlm).toBe(false);
+    });
 });
 
 describe('maybeRecordScript gating', () => {
