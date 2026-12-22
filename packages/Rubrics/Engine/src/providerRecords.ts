@@ -294,9 +294,13 @@ export function ProviderEvaluationStore(provider: RubricProvider, user: unknown)
             let nodes: ScoredNode[] = [];
             try {
                 nodes = await loadScoredNodes(provider, user, evaluationId);
-            } catch (readError) {
-                const detail = readError instanceof Error ? readError.message : String(readError);
-                LogError(`[Rubrics] Evaluation ${evaluationId} committed as Submitted, but reading scored nodes failed: ${detail}`);
+            } catch {
+                try {
+                    nodes = await loadScoredNodes(provider, user, evaluationId);
+                } catch (retryError) {
+                    const detail = retryError instanceof Error ? retryError.message : String(retryError);
+                    LogError(`[Rubrics] Evaluation ${evaluationId} committed as Submitted, but reading scored nodes failed after retry: ${detail}`);
+                }
             }
             return {
                 normalizedScore: numberOrNull(evaluation.NormalizedScore),

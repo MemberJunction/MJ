@@ -194,6 +194,34 @@ describe('RubricEngine', () => {
         expect(done.evaluation.errorMessage).not.toMatch(/immutable/i);
     });
 
+    it('includes evaluationId in EvaluateRecord error when a Submitted evaluation fails post-commit', async () => {
+        const store: RubricEvaluationStore = {
+            async createDraft() { return { id: 'eval-corr-123', status: 'Draft' }; },
+            async submit() {
+                throw new RubricPostCommitError('post-commit read failed');
+            },
+            async fail() { throw new Error('should not fail'); },
+        };
+        const records: RubricRecords = {
+            async rows(entityName) {
+                if (entityName === 'MJ: Rubrics') return [{ ID: 'rubric', Name: 'Test Rubric' }];
+                if (entityName === 'MJ: Rubric Versions') return [{ ID: 'ver-1', RubricID: 'rubric', Status: 'Published', MajorVersion: 1, MinorVersion: 0, PatchVersion: 0, ScoreDisplayMin: 0, ScoreDisplayMax: 1 }];
+                if (entityName === 'MJ: Entities') return [{ ID: 'ent-1', Name: 'MJ: Test Runs' }];
+                return [];
+            },
+            async createDraft() { return { id: 'd', status: 'Draft' }; },
+        };
+        await expect(
+            new RubricEngine(store, records).EvaluateRecord({
+                rubricId: 'rubric',
+                subjectEntityName: 'MJ: Test Runs',
+                subjectRecordId: 'run-1',
+                evaluator: 'Deterministic',
+                content: { data: { score: 1 } },
+            })
+        ).rejects.toThrow(/eval-corr-123.*Submitted.*post-commit read failed/);
+    });
+
     it('returns rubricName on EvaluateRecord when resolved from the latest published rubric row', async () => {
         const store: RubricEvaluationStore = {
             async createDraft() { return { id: 'eval-named', status: 'Draft' }; },

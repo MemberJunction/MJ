@@ -133,12 +133,12 @@ describe('TestEngineBase', () => {
   });
 
   describe('Config', () => {
-    it('should not eagerly preload deprecated MJ: Test Rubrics', async () => {
+    it('should retain MJ: Test Rubrics preload until the next major version for deprecated API compatibility', async () => {
       loadSpy.mockClear();
       await engine.Config();
       expect(loadSpy).toHaveBeenCalledTimes(1);
       const loadedParams = loadSpy.mock.calls[0][0] as Array<{ EntityName: string }>;
-      expect(loadedParams.map((p) => p.EntityName)).not.toContain('MJ: Test Rubrics');
+      expect(loadedParams.map((p) => p.EntityName)).toContain('MJ: Test Rubrics');
     });
   });
 });

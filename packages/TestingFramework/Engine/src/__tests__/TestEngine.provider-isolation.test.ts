@@ -6,7 +6,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { RegisterClass } from '@memberjunction/global';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import type { MJTestEntity, MJTestRunEntity, MJTestTypeEntity } from '@memberjunction/core-entities';
+import type { MJTestEntity, MJTestRunEntity, MJTestSuiteEntity, MJTestSuiteRunEntity, MJTestSuiteTestEntity, MJTestTypeEntity } from '@memberjunction/core-entities';
 import { TestEngine } from '../engine/TestEngine';
 import { BaseTestDriver } from '../drivers/BaseTestDriver';
 import type { DriverExecutionContext, DriverExecutionResult, ResolvedTestVariables } from '../types';
@@ -51,9 +51,18 @@ export class ProviderIsolationProbeDriver extends BaseTestDriver {
 }
 
 interface EnginePrivates {
-    _provider: IMetadataProvider | undefined;
     _driverCache: Map<string, unknown>;
     _variableResolver: { resolveVariables: (...a: unknown[]) => ResolvedTestVariables };
+    Base: { Config: (...a: unknown[]) => Promise<void> };
+    registerBuiltInOracles: () => Promise<void>;
+    _oraclesRegistered: boolean;
+    createSuiteRun: (
+        suite: MJTestSuiteEntity,
+        user: UserInfo,
+        options?: unknown,
+        provider?: IMetadataProvider
+    ) => Promise<MJTestSuiteRunEntity>;
+    updateSuiteRun: (...a: unknown[]) => Promise<void>;
     createTestRun: (
         test: MJTestEntity,
         user: UserInfo,
@@ -72,13 +81,15 @@ interface EnginePrivates {
     ) => Promise<void>;
 }
 
-function fakeTest(): MJTestEntity {
+const SUITE_ID = 'suite-provider-iso';
+
+function fakeTest(id = TEST_ID, repeatCount = 2): MJTestEntity {
     return {
-        ID: TEST_ID,
-        Name: 'Concurrent Provider Test',
+        ID: id,
+        Name: `Concurrent Provider Test ${id}`,
         TypeID: TYPE_ID,
         Variables: null,
-        RepeatCount: 2,
+        RepeatCount: repeatCount,
         Configuration: null,
         MaxExecutionTimeMS: null,
     } as unknown as MJTestEntity;
@@ -95,7 +106,7 @@ function fakeType(): MJTestTypeEntity {
 
 const USER = { ID: 'u-1', Name: 'Tester', Email: 't@x' } as unknown as UserInfo;
 
-function wireEngine(baseProvider: IMetadataProvider | undefined): {
+function wireEngine(tests: MJTestEntity[] = [fakeTest()]): {
     engine: TestEngine;
     createTestRunProviders: Array<IMetadataProvider | undefined>;
     updateTestRunProviders: Array<IMetadataProvider | undefined>;
@@ -103,21 +114,45 @@ function wireEngine(baseProvider: IMetadataProvider | undefined): {
     const engine = TestEngine.Instance;
     const priv = engine as unknown as EnginePrivates;
     priv._driverCache.clear();
-    priv._provider = baseProvider;
+    priv._oraclesRegistered = true;
 
     const createTestRunProviders: Array<IMetadataProvider | undefined> = [];
     const updateTestRunProviders: Array<IMetadataProvider | undefined> = [];
+    const testMap = new Map(tests.map((t) => [t.ID, t]));
 
-    vi.spyOn(engine, 'GetTestByID').mockReturnValue(fakeTest());
+    vi.spyOn(engine, 'GetTestByID').mockImplementation((id: string) => testMap.get(id));
     vi.spyOn(engine, 'GetTestTypeByID').mockReturnValue(fakeType());
+    vi.spyOn(engine, 'GetTestSuiteByID').mockReturnValue({
+        ID: SUITE_ID,
+        Name: 'Provider Iso Suite',
+        Variables: null,
+        Configuration: null,
+    } as unknown as MJTestSuiteEntity);
+    vi.spyOn(engine, 'GetTestsForSuite').mockReturnValue(tests);
+    vi.spyOn(engine, 'TestSuiteTests', 'get').mockReturnValue(
+        tests.map((t, i) => ({
+            SuiteID: SUITE_ID,
+            TestID: t.ID,
+            Sequence: i + 1,
+            Status: 'Active',
+        }) as unknown as MJTestSuiteTestEntity)
+    );
     vi.spyOn(priv._variableResolver, 'resolveVariables').mockReturnValue({
         values: {},
         sources: {},
     } as unknown as ResolvedTestVariables);
-    vi.spyOn(priv, 'createTestRun').mockImplementation(async (_t, _u, _s, seq, _tags, provider) => {
+    vi.spyOn(priv, 'createSuiteRun').mockImplementation(async () => ({
+        ID: 'suite-run-1',
+        StartedAt: new Date(),
+        CompletedAt: new Date(),
+        Status: 'Running',
+        Save: vi.fn().mockResolvedValue(true),
+    } as unknown as MJTestSuiteRunEntity));
+    vi.spyOn(priv, 'updateSuiteRun').mockResolvedValue(undefined);
+    vi.spyOn(priv, 'createTestRun').mockImplementation(async (t, _u, _s, seq, _tags, provider) => {
         createTestRunProviders.push(provider);
         return {
-            ID: `run-${seq}`,
+            ID: `run-${t.ID}-${seq}`,
             StartedAt: new Date(),
             CompletedAt: new Date(),
             Status: 'Running',
@@ -138,8 +173,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-    const priv = TestEngine.Instance as unknown as EnginePrivates;
-    priv._provider = undefined;
+    vi.useRealTimers();
     vi.restoreAllMocks();
 });
 
@@ -165,11 +199,11 @@ describe('TestEngine concurrent trial provider isolation', () => {
             }),
         } as unknown as IMetadataProvider;
 
-        const { engine, createTestRunProviders, updateTestRunProviders } = wireEngine(sharedProvider);
+        const { engine, createTestRunProviders, updateTestRunProviders } = wireEngine();
 
         const results = await engine.RunTest(
             TEST_ID,
-            { verbose: false, repeatCountOverride: 2, maxConcurrency: 2 },
+            { verbose: false, repeatCountOverride: 2, maxConcurrency: 2, provider: sharedProvider },
             USER
         );
 
@@ -205,11 +239,11 @@ describe('TestEngine concurrent trial provider isolation', () => {
             }),
         } as unknown as IMetadataProvider;
 
-        const { engine } = wireEngine(sharedProvider);
+        const { engine } = wireEngine();
 
         const results = await engine.RunTest(
             TEST_ID,
-            { verbose: false, repeatCountOverride: 2, maxConcurrency: 2 },
+            { verbose: false, repeatCountOverride: 2, maxConcurrency: 2, provider: sharedProvider },
             USER
         ) as Array<{ status: string }>;
 
@@ -226,16 +260,17 @@ describe('TestEngine concurrent trial provider isolation', () => {
             }),
         } as unknown as IMetadataProvider;
 
-        const { engine } = wireEngine(sharedProvider);
+        const { engine, createTestRunProviders } = wireEngine();
 
         const results = await engine.RunTest(
             TEST_ID,
-            { verbose: false, repeatCountOverride: 2, maxConcurrency: 1 },
+            { verbose: false, repeatCountOverride: 2, maxConcurrency: 1, provider: sharedProvider },
             USER
         );
 
         expect(Array.isArray(results)).toBe(true);
         expect((sharedProvider as unknown as { CreateIndependentInstance: ReturnType<typeof vi.fn> }).CreateIndependentInstance).not.toHaveBeenCalled();
+        expect(createTestRunProviders).toEqual([sharedProvider, sharedProvider]);
     });
 
     it('falls back safely when the provider does not implement CreateIndependentInstance', async () => {
@@ -243,16 +278,95 @@ describe('TestEngine concurrent trial provider isolation', () => {
             Entities: [],
         } as unknown as IMetadataProvider;
 
-        const { engine, createTestRunProviders } = wireEngine(plainProvider);
+        const { engine, createTestRunProviders } = wireEngine();
 
         const results = await engine.RunTest(
             TEST_ID,
-            { verbose: false, repeatCountOverride: 2, maxConcurrency: 2 },
+            { verbose: false, repeatCountOverride: 2, maxConcurrency: 2, provider: plainProvider },
             USER
         ) as Array<{ status: string }>;
 
         expect(results).toHaveLength(2);
         expect(results.every((r) => r.status === 'Passed')).toBe(true);
         expect(createTestRunProviders).toEqual([plainProvider, plainProvider]);
+    });
+
+    it('does not leak a provider from an earlier Config() call into later RunTest() calls', async () => {
+        const leakedProvider = {
+            Entities: [],
+            CreateIndependentInstance: vi.fn(async () => {
+                throw new Error('stale providerA must never be used');
+            }),
+        } as unknown as IMetadataProvider;
+        const fallbackProvider = {
+            Entities: [],
+        } as unknown as IMetadataProvider;
+
+        const { engine, createTestRunProviders, updateTestRunProviders } = wireEngine();
+        const priv = engine as unknown as EnginePrivates;
+        vi.spyOn(priv.Base, 'Config').mockResolvedValue(undefined);
+
+        await engine.Config(false, USER, leakedProvider);
+        await engine.Config(false, USER);
+
+        // Single-run path without options.provider
+        await engine.RunTest(TEST_ID, { verbose: false, repeatCountOverride: 1 }, USER);
+        // Repeated-run path without options.provider
+        await engine.RunTest(TEST_ID, { verbose: false, repeatCountOverride: 2, maxConcurrency: 2 }, USER);
+
+        expect(leakedProvider.CreateIndependentInstance).not.toHaveBeenCalled();
+        expect(createTestRunProviders.every((p) => p !== leakedProvider)).toBe(true);
+        expect(updateTestRunProviders.every((p) => p !== leakedProvider)).toBe(true);
+        expect(executions.every((e) => e.provider !== leakedProvider)).toBe(true);
+
+        // Explicit per-call options.provider still works cleanly for single-run
+        await engine.RunTest(TEST_ID, { verbose: false, repeatCountOverride: 1, provider: fallbackProvider }, USER);
+        expect(executions.at(-1)?.provider).toBe(fallbackProvider);
+    });
+
+    it('mints and releases an independent provider per worker in RunSuite({ parallel: true }) for single-run tests and sequential repeats', async () => {
+        vi.useFakeTimers();
+        const released: string[] = [];
+        const minted: IMetadataProvider[] = [];
+        let idSeq = 0;
+
+        const sharedProvider = {
+            Entities: [],
+            CreateIndependentInstance: vi.fn(async () => {
+                const label = `worker-${++idSeq}`;
+                const child = {
+                    Entities: [],
+                    __label: label,
+                    ReleaseIndependentInstance: vi.fn(async () => {
+                        released.push(label);
+                    }),
+                } as unknown as IMetadataProvider;
+                minted.push(child);
+                return child;
+            }),
+        } as unknown as IMetadataProvider;
+
+        const testA = fakeTest('test-a', 1);
+        const testB = fakeTest('test-b', 2);
+        const { engine, createTestRunProviders, updateTestRunProviders } = wireEngine([testA, testB]);
+
+        const suitePromise = engine.RunSuite(
+            SUITE_ID,
+            { verbose: false, parallel: true, maxParallel: 2, maxConcurrency: 1, provider: sharedProvider },
+            USER
+        );
+        await vi.runAllTimersAsync();
+        const suiteResult = await suitePromise;
+
+        expect(suiteResult.totalTests).toBe(3);
+        expect(suiteResult.passedTests).toBe(3);
+        expect((sharedProvider as unknown as { CreateIndependentInstance: ReturnType<typeof vi.fn> }).CreateIndependentInstance).toHaveBeenCalledTimes(2);
+        expect(minted).toHaveLength(2);
+        expect(minted[0]).not.toBe(minted[1]);
+        expect(new Set(executions.map((e) => e.provider)).size).toBe(2);
+        expect(executions.every((e) => e.provider !== sharedProvider)).toBe(true);
+        expect(createTestRunProviders.every((p) => p !== sharedProvider && p !== undefined)).toBe(true);
+        expect(updateTestRunProviders.every((p) => p !== sharedProvider && p !== undefined)).toBe(true);
+        expect(released.sort()).toEqual(['worker-1', 'worker-2']);
     });
 });

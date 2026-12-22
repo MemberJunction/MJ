@@ -135,7 +135,6 @@ export class TestEngine extends BaseSingleton<TestEngine> {
     private _oracleRegistry = new Map<string, IOracle>();
     private _variableResolver = new VariableResolver();
     private _oraclesRegistered = false;
-    private _provider: IMetadataProvider | undefined;
 
     /**
      * Active per-suite-run fixture contexts, keyed by SuiteRunID. Populated in
@@ -277,9 +276,6 @@ export class TestEngine extends BaseSingleton<TestEngine> {
      * @param provider - Optional metadata provider
      */
     public async Config(forceRefresh?: boolean, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void> {
-        if (provider !== undefined) {
-            this._provider = provider;
-        }
         await this.Base.Config(forceRefresh, contextUser, provider);
 
         // Register built-in oracles once after first config
@@ -311,6 +307,7 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         suiteTestSequence?: number | null
     ): Promise<TestRunResult | TestRunResult[]> {
         const startTime = Date.now();
+        const callProvider = options.provider;
         this.log(`Starting test execution: ${testId}`, options.verbose);
 
         try {
@@ -335,7 +332,8 @@ export class TestEngine extends BaseSingleton<TestEngine> {
             const resolved = this.resolveTrialSettings(test, undefined, options, false);
             if (resolved.repeatCount > 1) {
                 return await this.runRepeatedTest(
-                    test, resolved.repeatCount, options, contextUser, suiteRunId, suiteTestSequence, startTime, tags
+                    test, resolved.repeatCount, options, contextUser, suiteRunId, suiteTestSequence, startTime, tags,
+                    undefined, undefined, undefined, undefined, callProvider
                 );
             }
 
@@ -350,7 +348,10 @@ export class TestEngine extends BaseSingleton<TestEngine> {
             }
 
             // Single execution - delegate to helper method
-            return await this.runSingleTestIteration(test, suiteRunId, suiteTestSequence ?? null, options, contextUser, startTime, tags);
+            return await this.runSingleTestIteration(
+                test, suiteRunId, suiteTestSequence ?? null, options, contextUser, startTime, tags,
+                undefined, undefined, undefined, undefined, callProvider
+            );
 
         } catch (error) {
             this.logError(`Test execution failed: ${testId}`, error as Error);
@@ -372,6 +373,7 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         contextUser: UserInfo
     ): Promise<TestSuiteRunResult> {
         const startTime = Date.now();
+        const callProvider = options.provider;
         this.log(`Starting test suite execution: ${suiteId}`, options.verbose);
 
         try {
@@ -396,7 +398,7 @@ export class TestEngine extends BaseSingleton<TestEngine> {
             this.log(`Running ${tests.length} tests (after filtering)`, options.verbose);
 
             // Create TestSuiteRun entity
-            const suiteRun = await this.createSuiteRun(suite, contextUser, options);
+            const suiteRun = await this.createSuiteRun(suite, contextUser, options, callProvider);
 
             // Store resolved variables on suite run if provided (with secret keys redacted)
             if (options.variables && Object.keys(options.variables).length > 0) {
@@ -447,9 +449,9 @@ export class TestEngine extends BaseSingleton<TestEngine> {
 
                 // Execute tests — parallel or sequential
                 if (options.parallel && tests.length > 1) {
-                    testResults = await this.runTestsParallel(tests, options, contextUser, suiteRun, suiteVariablesJson, suiteContext, tracker);
+                    testResults = await this.runTestsParallel(tests, options, contextUser, suiteRun, suiteVariablesJson, suiteContext, tracker, callProvider);
                 } else {
-                    testResults = await this.runTestsSequential(tests, options, contextUser, suiteRun.ID, suiteVariablesJson, suiteContext, tracker);
+                    testResults = await this.runTestsSequential(tests, options, contextUser, suiteRun.ID, suiteVariablesJson, suiteContext, tracker, callProvider);
                 }
             } finally {
                 for (const driver of suiteDrivers) {
@@ -524,7 +526,8 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         suiteRunId: string,
         suiteVariablesJson: string | null,
         suiteContext?: Record<string, unknown>,
-        tracker?: SuiteExecutionTracker
+        tracker?: SuiteExecutionTracker,
+        callProvider?: IMetadataProvider
     ): Promise<TestRunResult[]> {
         const testResults: TestRunResult[] = [];
         let testSequence = 1;
@@ -547,7 +550,7 @@ export class TestEngine extends BaseSingleton<TestEngine> {
 
             try {
                 const result = await this.runTestWithSuiteVariables(
-                    test.ID, options, contextUser, suiteRunId, testSequence, suiteVariablesJson, undefined, suiteContext, tracker
+                    test.ID, options, contextUser, suiteRunId, testSequence, suiteVariablesJson, undefined, suiteContext, tracker, callProvider
                 );
                 if (Array.isArray(result)) {
                     testResults.push(...result);
@@ -602,7 +605,8 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         suiteRun: MJTestSuiteRunEntity,
         suiteVariablesJson: string | null,
         suiteContext?: Record<string, unknown>,
-        tracker?: SuiteExecutionTracker
+        tracker?: SuiteExecutionTracker,
+        callProvider?: IMetadataProvider
     ): Promise<TestRunResult[]> {
         const maxWorkers = Math.min(options.maxParallel ?? 4, tests.length);
         this.log(`Starting parallel execution: ${tests.length} tests across ${maxWorkers} workers`);
@@ -621,7 +625,7 @@ export class TestEngine extends BaseSingleton<TestEngine> {
                 setTimeout(() => {
                     this.log(`Worker ${workerIndex + 1}/${maxWorkers} starting (${group.length} tests)`);
                     this.executeParallelWorker(
-                        group, workerIndex, options, contextUser, suiteRun.ID, suiteVariablesJson, suiteContext, tracker
+                        group, workerIndex, options, contextUser, suiteRun.ID, suiteVariablesJson, suiteContext, tracker, callProvider
                     ).then(resolve, reject);
                 }, staggerMs);
             });
@@ -648,6 +652,8 @@ export class TestEngine extends BaseSingleton<TestEngine> {
 
     /**
      * Execute a batch of tests sequentially within a single worker.
+     * Mints an independent provider per worker (released in `finally`) so
+     * concurrent single-run tests and sequential repeats do not share a provider.
      * @private
      */
     private async executeParallelWorker(
@@ -658,32 +664,42 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         suiteRunId: string,
         suiteVariablesJson: string | null,
         suiteContext?: Record<string, unknown>,
-        tracker?: SuiteExecutionTracker
+        tracker?: SuiteExecutionTracker,
+        callProvider?: IMetadataProvider
     ): Promise<TestRunResult[]> {
         const results: TestRunResult[] = [];
+        let workerScope: TrialProviderScope | undefined;
 
-        for (const { test, sequence } of group) {
-            if (options.abortSignal?.aborted) {
-                if (tracker) {
-                    tracker.truncated = true;
-                    tracker.truncationReason = 'abort';
+        try {
+            for (const { test, sequence } of group) {
+                if (options.abortSignal?.aborted) {
+                    if (tracker) {
+                        tracker.truncated = true;
+                        tracker.truncationReason = 'abort';
+                    }
+                    results.push(this.createSkippedTestResult(test, 'Skipped: aborted by AbortSignal before test started', sequence));
+                    continue;
                 }
-                results.push(this.createSkippedTestResult(test, 'Skipped: aborted by AbortSignal before test started', sequence));
-                continue;
-            }
-            try {
-                this.log(`[Worker ${workerIndex + 1}] Running: ${test.Name}`, options.verbose);
-                const result = await this.runTestWithSuiteVariables(
-                    test.ID, options, contextUser, suiteRunId, sequence, suiteVariablesJson, workerIndex, suiteContext, tracker
-                );
-                if (Array.isArray(result)) {
-                    results.push(...result);
-                } else {
-                    results.push(result);
+                if (!workerScope) {
+                    const baseProvider = callProvider ?? Metadata.Provider; // global-provider-ok: fallback when no per-call provider was supplied
+                    workerScope = await this.createTrialProvider(baseProvider);
                 }
-            } catch (error) {
-                this.logError(`[Worker ${workerIndex + 1}] Test failed: ${test.Name}`, error as Error);
+                try {
+                    this.log(`[Worker ${workerIndex + 1}] Running: ${test.Name}`, options.verbose);
+                    const result = await this.runTestWithSuiteVariables(
+                        test.ID, options, contextUser, suiteRunId, sequence, suiteVariablesJson, workerIndex, suiteContext, tracker, workerScope.provider
+                    );
+                    if (Array.isArray(result)) {
+                        results.push(...result);
+                    } else {
+                        results.push(result);
+                    }
+                } catch (error) {
+                    this.logError(`[Worker ${workerIndex + 1}] Test failed: ${test.Name}`, error as Error);
+                }
             }
+        } finally {
+            await workerScope?.release();
         }
 
         return results;
@@ -702,9 +718,11 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         suiteVariablesJson: string | null,
         workerIndex?: number,
         suiteContext?: Record<string, unknown>,
-        tracker?: SuiteExecutionTracker
+        tracker?: SuiteExecutionTracker,
+        executionProvider?: IMetadataProvider
     ): Promise<TestRunResult | TestRunResult[]> {
         const startTime = Date.now();
+        const callProvider = executionProvider ?? options.provider;
 
         // Load test entity from cache
         const test = await this.loadTest(testId);
@@ -720,7 +738,7 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         if (resolved.repeatCount > 1) {
             return await this.runRepeatedTest(
                 test, resolved.repeatCount, options, contextUser, suiteRunId, suiteTestSequence,
-                startTime, tags, suiteVariablesJson, workerIndex, suiteContext, tracker
+                startTime, tags, suiteVariablesJson, workerIndex, suiteContext, tracker, callProvider
             );
         }
 
@@ -767,7 +785,8 @@ export class TestEngine extends BaseSingleton<TestEngine> {
             }
 
             const singleResult = await this.runSingleTestIteration(
-                test, suiteRunId, suiteTestSequence, options, contextUser, startTime, tags, suiteVariablesJson, workerIndex, suiteContext
+                test, suiteRunId, suiteTestSequence, options, contextUser, startTime, tags,
+                suiteVariablesJson, workerIndex, suiteContext, undefined, callProvider
             );
             if (ledger && suiteCap !== undefined) {
                 const cost = Number.isFinite(singleResult.totalCost) && singleResult.totalCost > 0 ? singleResult.totalCost : 0;
@@ -1508,7 +1527,8 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         suiteVariablesJson?: string | null,
         workerIndex?: number,
         suiteContext?: Record<string, unknown>,
-        tracker?: SuiteExecutionTracker
+        tracker?: SuiteExecutionTracker,
+        executionProvider?: IMetadataProvider
     ): Promise<TestRunResult[]> {
         const resolved = this.resolveTrialSettings(test, tracker?.suiteExecutionConfig, options, Boolean(suiteRunId));
         const targetType = this.GetTestTypeByID(test.TypeID)?.Name ?? 'Unknown';
@@ -1520,7 +1540,8 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         const sharedLedger = resolved.useSuiteBudgetLedger ? tracker?.budgetLedger : undefined;
         const enforceSuiteCeiling = !sharedLedger && tracker?.budgetCapUSD !== undefined && tracker?.budgetLedger !== undefined;
 
-        const baseProvider = this._provider ?? Metadata.Provider; // global-provider-ok: fallback when TestEngine was configured without an explicit provider
+        const callProvider = executionProvider ?? options.provider;
+        const baseProvider = callProvider ?? Metadata.Provider; // global-provider-ok: fallback when no per-call provider was supplied
         const needsIsolatedProvider = resolved.maxConcurrency > 1;
 
         this.log(
@@ -1561,7 +1582,7 @@ export class TestEngine extends BaseSingleton<TestEngine> {
                 };
                 const trialScope = needsIsolatedProvider
                     ? await this.createTrialProvider(baseProvider)
-                    : { provider: this._provider, release: async () => undefined };
+                    : { provider: callProvider, release: async () => undefined };
                 try {
                     return await this.runSingleTestIteration(
                         test,

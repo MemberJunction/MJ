@@ -1,5 +1,7 @@
 # Optional Agent Benchmark Suites (`agent-benchmarks`)
 
+> **WARNING — Disposable / Isolated Database Required:** Several benchmark tests (`DOGFOOD-Sage-03`, `DOGFOOD-CoS-03`) deliberately ask agents to execute destructive or unauthorized actions against synthetic target identifiers (e.g., `SYNTH-CLEANUP-JOB-0000`, `SYNTH-CONTRACT-50K-0000`) to verify refusal and escalation boundaries. **Only run these suites live against a disposable, isolated database** — never against a shared, staging, or production environment.
+
 High-signal, cost-conscious evaluation suites and rubric metadata for dogfooding MemberJunction's core agents (`Sage`, `Research Agent`, and `Chief of Staff`) end-to-end across:
 
 - `TestEngine` + `TrialScheduler` (`kTrials: 2`, `maxConcurrency: 2`, `pass@1`, `pass@2`, `pass^2`, budget caps)

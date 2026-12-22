@@ -118,6 +118,12 @@ export class TestEngineBase extends BaseEngine<TestEngineBase> {
                 CacheLocal: true
             },
             {
+                // @deprecated Retained until the next major version to preserve TestRubrics / GetTestRubricByID / GetTestRubricByName.
+                PropertyName: '_testRubrics',
+                EntityName: 'MJ: Test Rubrics',
+                CacheLocal: true
+            },
+            {
                 PropertyName: '_testSuiteTests',
                 EntityName: 'MJ: Test Suite Tests',
                 CacheLocal: true

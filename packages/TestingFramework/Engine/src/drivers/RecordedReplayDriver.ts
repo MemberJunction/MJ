@@ -217,7 +217,7 @@ export class RecordedReplayDriver extends BaseTestDriver {
             ? 'Passed'
             : 'Failed';
         const score = this.calculateScore(oracleResults, config.scoringWeights);
-        const targetEntityInfo = this.Provider.EntityByName(tape.SourceEntity);
+        const targetEntityInfo = (context.provider ?? this.Provider).EntityByName(tape.SourceEntity);
         const outputs = replayResult.RedactionVerifiedClean ? this.buildOutputs(tape, replayResult) : [];
 
         return {
@@ -385,7 +385,7 @@ export class RecordedReplayDriver extends BaseTestDriver {
         const loaded = await LoadAndBuildRunTape({
             SourceEntity: replayCfg.sourceEntity,
             SourceRunId: replayCfg.sourceRunId,
-            Provider: this.Provider,
+            Provider: context.provider ?? this.Provider,
             ContextUser: context.contextUser,
             RedactionProfileId: replayCfg.redactionProfileId,
             IncludeSteps: true,
@@ -470,7 +470,7 @@ export class RecordedReplayDriver extends BaseTestDriver {
                 actualOutput: adaptReplayOutputForOracle(oracleCfg.type, replayResult.FinalOutput, tape),
                 targetEntity: tape,
                 contextUser: context.contextUser,
-                provider: this.Provider,
+                provider: context.provider ?? this.Provider,
             };
             try {
                 const outcome = await oracle.evaluate(oracleInput, oracleCfg.config ?? {});

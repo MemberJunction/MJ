@@ -291,9 +291,7 @@ export class AgentEvalDriver extends BaseTestDriver {
     private getAIAgentRunsEntityId(provider?: IMetadataProvider): string | null {
         if (this._aiAgentRunsEntityId === null) {
             const md = provider ?? this.Provider;
-            const entityInfo = md.EntityByName
-                ? md.EntityByName(AgentEvalDriver.AI_AGENT_RUNS_ENTITY_NAME)
-                : md.Entities.find(e => e.Name === AgentEvalDriver.AI_AGENT_RUNS_ENTITY_NAME);
+            const entityInfo = md.EntityByName(AgentEvalDriver.AI_AGENT_RUNS_ENTITY_NAME);
             this._aiAgentRunsEntityId = entityInfo?.ID || null;
             if (!this._aiAgentRunsEntityId) {
                 this.logError(`Could not find Entity ID for ${AgentEvalDriver.AI_AGENT_RUNS_ENTITY_NAME}`);

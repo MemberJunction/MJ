@@ -306,8 +306,12 @@ export class RubricEngine {
                 return rows[0];
             },
         });
-        if (done.evaluation.status === 'Failed' || (done.evaluation.status === 'Submitted' && !done.output && done.evaluation.errorMessage)) {
+        if (done.evaluation.status === 'Failed') {
             throw new Error(done.evaluation.errorMessage || 'The evaluation failed.');
+        }
+        if (done.evaluation.status === 'Submitted' && !done.output && done.evaluation.errorMessage) {
+            const evalRef = done.evaluation.id ? `Evaluation ${done.evaluation.id}` : 'Evaluation';
+            throw new Error(`${evalRef} committed as Submitted, but post-commit processing failed: ${done.evaluation.errorMessage}`);
         }
         const result = done.output?.result;
         const answers = done.output?.answers ?? [];

@@ -3,6 +3,7 @@
  * These types are UI-safe and do not depend on execution logic
  */
 
+import type { IMetadataProvider } from '@memberjunction/core';
 import type { TrialSummaryStats } from './trial-metrics.types';
 
 /**
@@ -196,6 +197,12 @@ export interface TestRunOptions {
    * Optional identifier grouping sibling trial runs (persisted in `TestRun.ConfigurationObject.trial.parentTrialGroupId`).
    */
   parentTrialGroupId?: string;
+
+  /**
+   * Optional per-call metadata provider scoped to this `RunTest` or `RunSuite` invocation.
+   * Captured once at execution entry and never stored on the `TestEngine` singleton.
+   */
+  provider?: IMetadataProvider;
 }
 
 /**
