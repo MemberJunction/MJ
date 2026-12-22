@@ -134,7 +134,7 @@ export class OpenAILLM extends BaseLLM {
 
         if (typeof systemMsg.content === 'string') {
             if (existingDirectivePattern.test(systemMsg.content)) {
-                updatedContent = systemMsg.content.replace(existingDirectivePattern, `$1${directive}`);
+                updatedContent = systemMsg.content.replace(existingDirectivePattern, (_match, prefix: string) => `${prefix}${directive}`);
             } else {
                 updatedContent = systemMsg.content.length > 0
                     ? `${systemMsg.content}\n\n${directive}`
@@ -147,7 +147,7 @@ export class OpenAILLM extends BaseLLM {
                     replaced = true;
                     return {
                         ...block,
-                        content: block.content.replace(existingDirectivePattern, `$1${directive}`),
+                        content: block.content.replace(existingDirectivePattern, (_match, prefix: string) => `${prefix}${directive}`),
                     };
                 }
                 return block;
