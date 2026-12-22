@@ -1,0 +1,40 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const { mockRunViewFn, mockLogError } = vi.hoisted(() => ({
+    mockRunViewFn: vi.fn(),
+    mockLogError: vi.fn(),
+}));
+
+vi.mock('@memberjunction/core', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
+    class MockMetadata {
+        public get Entities() {
+            return [{ Name: 'Customers', GetUserPermisions: () => ({ CanRead: true }) }];
+        }
+    }
+    class MockRunView {
+        public RunView(params: unknown, contextUser?: unknown): Promise<unknown> {
+            return mockRunViewFn(params, contextUser);
+        }
+    }
+    return { ...actual, Metadata: MockMetadata, RunView: MockRunView, LogError: mockLogError };
+});
+
+import type { UserInfo } from '@memberjunction/core';
+import { ViewOperationsHandler } from '../rest/ViewOperationsHandler.js';
+import { VIEW_QUERY_FAILED_MESSAGE } from '../generic/viewQueryFailure.js';
+
+beforeEach(() => {
+    vi.clearAllMocks();
+});
+
+describe('ViewOperationsHandler — failed view query message', () => {
+    it('returns the fixed message for a failed view and logs the provider message', async () => {
+        mockRunViewFn.mockResolvedValue({ Success: false, Results: [], ErrorMessage: 'provider detail 7f3a' });
+
+        const outcome = await ViewOperationsHandler.runView({ EntityName: 'Customers' }, { ID: 'user-1', Name: 'Reader' } as unknown as UserInfo);
+
+        expect(outcome.result?.ErrorMessage).toBe(VIEW_QUERY_FAILED_MESSAGE);
+        expect(mockLogError.mock.calls.some((call) => String(call[0]).includes('provider detail 7f3a'))).toBe(true);
+    });
+});

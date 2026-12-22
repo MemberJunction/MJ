@@ -48,6 +48,7 @@ import { PUSH_STATUS_UPDATES_TOPIC, publishStatusUpdate } from './PushStatusReso
 import { CACHE_INVALIDATION_TOPIC, MayBroadcastRecordData } from './CacheInvalidationResolver.js';
 import { PubSubManager } from './PubSubManager.js';
 import { FieldMapper } from '@memberjunction/graphql-dataprovider';
+import { ClientSafeViewResult } from './viewQueryFailure.js';
 import { Subscription } from 'rxjs';
 
 /**
@@ -1105,7 +1106,7 @@ export class ResolverBase {
         LogStatus(`[ResolverBase] RunViewGenericInternal with aggregates: entityName=${viewInfo.Entity}, viewName=${viewInfo.Name}, aggregateCount=${aggregates.length}, aggregates=${JSON.stringify(aggregates.map(a => ({ expression: a.expression, alias: a.alias })))}`);
       }
 
-      const result = await rv.RunView(
+      let result = await rv.RunView(
         {
           ViewID: viewInfo.ID,
           ViewName: viewInfo.Name,
@@ -1130,6 +1131,7 @@ export class ResolverBase {
         },
         user
       );
+      result = ClientSafeViewResult(result, viewInfo.Entity);
 
       // Log aggregate results for debugging
       if (aggregates?.length) {
@@ -1282,6 +1284,7 @@ export class ResolverBase {
       // Process results
       const mapper = new FieldMapper();
       for (let i = 0; i < runViewResults.length; i++) {
+        runViewResults[i] = ClientSafeViewResult(runViewResults[i], params[i]?.viewInfo?.Entity);
         const runViewResult = runViewResults[i];
         if (runViewResult?.Success && runViewResult.Results?.length) {
           // Copy-then-map, same reason as the single-view path above: these rows
