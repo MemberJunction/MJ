@@ -270,6 +270,28 @@ describe('inbound calls', () => {
         expect(h.sip.RemoveParticipant).not.toHaveBeenCalledWith('call-abc', 'user-9');
         h.service.Dispose();
     });
+
+    it('hangs up the phone leg at the maximum call length when stopping the agent runs the session-ended callback', async () => {
+        vi.useFakeTimers();
+        const h = harness();
+        const started = { SessionBridgeID: 'SB1', AgentSessionID: 'AS1', ConversationID: 'CONV1' };
+        let onEnded: (() => void) | undefined;
+        const start = async (args: { OnEnded: () => void }) => {
+            onEnded = args.OnEnded;
+            return started;
+        };
+        h.starter.Start.mockImplementationOnce(start as never);
+        h.coordinator.StopAgentRoomSession.mockImplementationOnce(async () => {
+            onEnded?.();
+            return true;
+        });
+        const result = await h.service.HandleWebhookEvent(inboundEvent(), USER, dbProvider());
+        await result.Started;
+        await vi.advanceTimersByTimeAsync(61_000);
+        expect(h.coordinator.StopAgentRoomSession).toHaveBeenCalledTimes(1);
+        expect(h.sip.RemoveParticipant).toHaveBeenCalledWith('call-abc', 'sip_+14155550123');
+        h.service.Dispose();
+    });
 });
 
 describe('outbound calls', () => {

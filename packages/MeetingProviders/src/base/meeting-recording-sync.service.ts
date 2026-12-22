@@ -621,6 +621,10 @@ export class MeetingRecordingSyncService {
                     params.StorageOptions.MaxFileSizeBytes
                 );
 
+                // An object already at the path is not this run's to delete when registration fails.
+                const objectExisted =
+                    registerMJFile && (await params.StorageTarget.Driver.ObjectExists(resolvedPath.FullPath));
+
                 const uploaded = await params.StorageTarget.Driver.PutObject(
                     resolvedPath.FullPath,
                     downloaded.Buffer,
@@ -651,7 +655,7 @@ export class MeetingRecordingSyncService {
                             MetadataProvider: params.MetadataProvider,
                         });
                     } catch (registerErr) {
-                        if (typeof params.StorageTarget.Driver.DeleteObject === 'function') {
+                        if (!objectExisted && typeof params.StorageTarget.Driver.DeleteObject === 'function') {
                             try {
                                 await params.StorageTarget.Driver.DeleteObject(resolvedPath.FullPath);
                             } catch (cleanupErr) {

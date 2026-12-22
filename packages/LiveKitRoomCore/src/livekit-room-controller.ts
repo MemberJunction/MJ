@@ -627,7 +627,9 @@ export class LiveKitRoomController implements ILiveKitRoomController {
     const wasConnecting = this.connectingRoom === room;
     this.connectingRoom = null;
     this.room = null;
-    this.disconnectingRoom = wasConnecting ? null : room;
+    if (room) {
+      this.disconnectingRoom = wasConnecting && !userInitiated ? null : room;
+    }
     this.stopDeviceHotSwapMonitor();
     this.mutedSpeechDetector.Dispose();
     this.lastStatsCursor = undefined;
@@ -639,15 +641,24 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       } catch (err) {
         this.emitError('disconnect', 'Error while disconnecting.', toErrorCause(err));
       } finally {
-        if (this.disconnectingRoom === room) {
-          this.disconnectingRoom = null;
-        }
+        this.finishDisconnecting(room, userInitiated);
       }
     }
     if (this.room === null) {
       this.patchState({ ...this.initialState(), Status: 'disconnected' });
     }
     return true;
+  }
+
+  /** Ends the wait for `room`'s own disconnect event, and raises `disconnected` for a user's leave it did not report. */
+  private finishDisconnecting(room: ILiveKitRoomSdk, userInitiated: boolean): void {
+    if (this.disconnectingRoom !== room) {
+      return;
+    }
+    if (userInitiated && this.room === null) {
+      this.handleDisconnected(DisconnectReason.CLIENT_INITIATED, room);
+    }
+    this.disconnectingRoom = null;
   }
 
   /** Resets per-room effect, moderation, and E2EE tracking fields to defaults. */

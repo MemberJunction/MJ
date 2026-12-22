@@ -1008,7 +1008,10 @@ export class DatabaseLiveKitRoomRegistryStore implements ILiveKitRoomRegistrySto
     }
   }
 
-  /** Updates `RoomStateJSON` using optimistic compare-and-set with optional SQL-level sticky `E2EEEnabled`. */
+  /**
+   * Updates `RoomStateJSON` using optimistic compare-and-set with optional SQL-level sticky `E2EEEnabled`.
+   * @throws When every compare-and-set attempt loses to another writer.
+   */
   private async upsertRoomStateWithCas(
     sqlProvider: LiveKitSqlCapableProvider,
     schema: string,
@@ -1054,7 +1057,7 @@ export class DatabaseLiveKitRoomRegistryStore implements ILiveKitRoomRegistrySto
         }
 
         const roomStateExpr = stickyE2EE
-          ? `CASE WHEN "RoomStateJSON" IS NOT NULL AND ("RoomStateJSON"::jsonb ->> 'E2EEEnabled') = 'true' THEN (($4::jsonb) || '{"E2EEEnabled":true}'::jsonb)::text ELSE $4 END`
+          ? `CASE WHEN "RoomStateJSON" IS NOT NULL AND ("RoomStateJSON"::jsonb ->> 'E2EEEnabled') = 'true' THEN ($4::text::jsonb || '{"E2EEEnabled":true}'::jsonb)::text ELSE $4::text END`
           : '$4';
         const rows = await sqlProvider.ExecuteSQL<RawRegistryRow>(
           `UPDATE ${schema}."LiveKitRoomRegistry"
@@ -1128,7 +1131,9 @@ export class DatabaseLiveKitRoomRegistryStore implements ILiveKitRoomRegistrySto
       }
     }
 
-    return null;
+    throw new Error(
+      `LiveKitRoomRegistry: the room state of '${roomName}' was not saved; other writers won all ${MAX_ROOM_STATE_CAS_RETRIES + 1} attempts.`,
+    );
   }
 }
 

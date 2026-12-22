@@ -120,9 +120,9 @@ export class LiveKitSipTelephonyService {
     private inboundHandler?: ILiveKitSipInboundHandler;
     /** In-flight and locally claimed rooms on this process to dedupe same-instance webhooks alongside DB CAS. */
     private readonly handledRooms = new Set<string>();
-    /** Monotonic per-room claim generation used to fence concurrent claim and release transitions. */
+    /** Monotonic per-room claim generation. It fences concurrent claim and release transitions in this process only. */
     private readonly roomEpochs = new Map<string, number>();
-    /** Active claim generation for each currently admitted room key. */
+    /** Active claim generation for each room key admitted by this process. */
     private readonly activeClaims = new Map<string, number>();
     private nextClaimEpoch = 0;
     private disposed = false;
@@ -547,8 +547,8 @@ export class LiveKitSipTelephonyService {
 
     /** The call hit its cap (or was ended from outside): stop the agent and hang up the phone leg(s). */
     private async stopCall(session: TrackedSession, reason: BridgeDisconnectReason): Promise<boolean> {
-        const stopped = await this.coordinator.StopAgentRoomSession(session.SessionBridgeID, reason, session.ContextUser, session.Provider);
         const room = this.roomByBridge.get(session.SessionBridgeID);
+        const stopped = await this.coordinator.StopAgentRoomSession(session.SessionBridgeID, reason, session.ContextUser, session.Provider);
         this.roomByBridge.delete(session.SessionBridgeID);
         if (room) {
             await this.hangUpPhoneLegs(room);
@@ -796,7 +796,7 @@ export class LiveKitSipTelephonyService {
         }
     }
 
-    /** Fences any in-flight start, requests teardown of the active call, and releases the room claim. */
+    /** Fences any in-flight start in this process, requests teardown of the active call, and releases the room claim. */
     private async endActiveClaim(roomName: string, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void> {
         const key = roomKey(roomName);
         const activeEpoch = this.activeClaims.get(key);

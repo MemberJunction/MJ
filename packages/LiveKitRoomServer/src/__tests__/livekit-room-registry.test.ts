@@ -301,6 +301,21 @@ class SimulatedSqlRegistryProvider extends ProviderBase implements LiveKitSqlCap
   }
 }
 
+function makeRow(roomName: string): SimRow {
+  return {
+    ID: `row-${roomName}`,
+    RoomName: roomName,
+    HostInstanceID: null,
+    OwnerUserID: null,
+    SessionBridgeCount: 0,
+    SipClaimedBy: null,
+    SipClaimExpiresAt: null,
+    TurnStateJSON: null,
+    RoomStateJSON: null,
+    UpdatedAt: new Date(),
+  };
+}
+
 describe('DatabaseLiveKitRoomRegistryStore RoomStateJSON concurrency', () => {
   let store: DatabaseLiveKitRoomRegistryStore;
 
@@ -533,5 +548,41 @@ describe('DatabaseLiveKitRoomRegistryStore RoomStateJSON concurrency', () => {
     } finally {
       LiveKitRoomRegistryService.Instance.SetStore(prevStore);
     }
+  });
+
+  it('PostgreSQL: gives every state parameter in the sticky E2EE expression an explicit text cast', async () => {
+    const provider = new SimulatedSqlRegistryProvider('postgresql');
+    provider.Rows.set('room-casts', makeRow('room-casts'));
+    const updates: string[] = [];
+    provider.OnBeforeUpdate = async (query) => {
+      updates.push(query);
+    };
+
+    await store.UpsertRoomHost(
+      { RoomName: 'room-casts', HostInstanceID: null, OwnerUserID: null, RoomStatePatch: { E2EEEnabled: true } },
+      undefined,
+      provider,
+    );
+
+    const caseExpression = /CASE WHEN .* END/.exec(updates[0])?.[0] ?? '';
+    const parameters = caseExpression.match(/\$\d+(::\w+)?/g) ?? [];
+    expect(parameters).toEqual(['$4::text', '$4::text']);
+  });
+
+  it.each(['postgresql', 'sqlserver'] as const)('%s: rejects with the room name when every compare-and-set round is lost', async (platform) => {
+    const provider = new SimulatedSqlRegistryProvider(platform);
+    provider.Rows.set('room-contended', makeRow('room-contended'));
+    let writes = 0;
+    provider.OnBeforeSelectReturn = async (roomName) => {
+      provider.Rows.get(roomName)!.RoomStateJSON = JSON.stringify({ ProcessedEgressIDs: [`EG_${writes++}`] });
+    };
+
+    await expect(
+      store.UpsertRoomHost(
+        { RoomName: 'room-contended', HostInstanceID: null, OwnerUserID: null, RoomStatePatch: { E2EEEnabled: true } },
+        undefined,
+        provider,
+      ),
+    ).rejects.toThrow(/room-contended/);
   });
 });

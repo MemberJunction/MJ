@@ -626,4 +626,79 @@ describe('MeetingRecordingSyncService & Platform Connectors', () => {
         expect(storageAdapter.RegisteredFiles).toHaveLength(1);
         expect(storageAdapter.PutObjectCalls).toBe(0);
     });
+
+    it('keeps a recording that was already registered at the path when re-registering fails with SkipExisting=false', async () => {
+        const zoomProvider = makeProvider(MEETING_PROVIDER_IDS.ZOOM, 'Zoom', 'Zoom', 'ZoomTranscriptSource');
+        const userCred: ResolvedMeetingCredential = {
+            Mode: 'UserOAuth',
+            Provider: zoomProvider,
+            UserAccessToken: 'zoom-token-orphan-1',
+        };
+        const audioBytes = Buffer.from('AUDIO_ORPHAN_TEST');
+
+        const fetchMock = vi.fn(async (input: string | URL) => {
+            const url = String(input);
+            if (url.includes('/v2/meetings/zoom-occ-orphan/recordings')) {
+                return new Response(
+                    JSON.stringify({
+                        id: 88811122244,
+                        uuid: 'zoom-occ-orphan',
+                        topic: 'Orphan Test',
+                        recording_files: [
+                            {
+                                id: 'rec-audio-orphan',
+                                file_type: 'M4A',
+                                recording_type: 'audio_only',
+                                status: 'completed',
+                                file_size: audioBytes.byteLength,
+                                download_url: 'https://us02web.zoom.us/rec/download/orphan-audio',
+                                recording_start: '2026-12-09T15:00:00Z',
+                                recording_end: '2026-12-09T15:30:00Z',
+                            },
+                        ],
+                    }),
+                    { status: 200 }
+                );
+            }
+            if (url === 'https://us02web.zoom.us/rec/download/orphan-audio') {
+                return new Response(audioBytes, { status: 200, headers: { 'content-type': 'audio/mp4' } });
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const storageAdapter = new InMemoryStorageAdapter();
+
+        const service = new MeetingRecordingSyncService(storageAdapter);
+        const zoomDriver = new ZoomTranscriptSource();
+        const session = {
+            Status: 'Authorized' as const,
+            Credential: userCred,
+            CredentialMode: 'UserOAuth' as const,
+            PinnedInstance: { InstanceID: 'zoom-occ-orphan', Title: 'Orphan Test' },
+            MeetingProviderID: zoomProvider.ID,
+            Attempts: 1,
+            Message: 'ok',
+        };
+        const storageOpts = {
+            MediaSelection: 'audio' as const,
+            StorageAccountID: 'STORAGE-ACCT-001',
+            BaseDirectory: 'meetings/zoom',
+            CreateMeetingDirectory: true,
+            RegisterMJFile: true,
+            SkipExisting: false,
+        };
+
+        const run = () => service.SyncRecordings(
+            { JoinUrl: 'https://us02web.zoom.us/j/88811122244', Title: 'Orphan Test' },
+            caller,
+            { SourceDriver: zoomDriver, PreAuthorizedSession: session, Storage: storageOpts }
+        );
+        expect((await run()).Status).toBe('Synced');
+        const path = storageAdapter.RegisteredFiles[0].StoragePath;
+        storageAdapter.FailRegisterCount = 1;
+        await run();
+        expect(storageAdapter.RegisteredFiles).toHaveLength(1);
+        expect(storageAdapter.Uploaded.has(path)).toBe(true);
+    });
 });
