@@ -345,6 +345,14 @@ interface TestAlert {
     }
 
     /* ===== KPI Row ===== */
+    .testing-kpi-surface {
+      display: block;
+      width: 100%;
+      min-width: 0;
+      container-type: inline-size;
+      container-name: testing-kpi;
+    }
+
     .kpi-row {
       display: grid;
       grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -352,9 +360,48 @@ interface TestAlert {
       margin-bottom: 16px;
     }
 
-    @media (max-width: 1200px) {
+    .kpi-row mj-stat-tile {
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    :host ::ng-deep .kpi-row .mj-stat-tile-header {
+      min-width: 0;
+    }
+
+    :host ::ng-deep .kpi-row .mj-stat-tile-badge {
+      min-width: 0;
+      max-width: 100%;
+      overflow: hidden;
+    }
+
+    :host ::ng-deep .kpi-row .mj-stat-tile-badge .mj-badge {
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    :host ::ng-deep .kpi-row .mj-stat-tile-badge .mj-badge-label {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    @container testing-kpi (max-width: 1080px) {
       .kpi-row {
-        grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+    }
+
+    @container testing-kpi (max-width: 680px) {
+      .kpi-row {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @container testing-kpi (max-width: 440px) {
+      .kpi-row {
+        grid-template-columns: minmax(0, 1fr);
       }
     }
 
@@ -698,7 +745,6 @@ interface TestAlert {
         padding: 16px;
         padding-bottom: 96px;
       }
-      .kpi-row { grid-template-columns: minmax(0, 1fr); }
       .section-header { padding: 14px 16px; }
       .run-row {
         flex-wrap: wrap;

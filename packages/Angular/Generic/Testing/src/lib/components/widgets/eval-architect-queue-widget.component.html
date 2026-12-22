@@ -1,32 +1,35 @@
 <div class="eaq-shell">
   <div class="eaq-header">
-    <div class="eaq-title-group">
-      <h3 class="eaq-title">
-        <i class="fa-solid fa-wand-magic-sparkles eaq-title-icon"></i>
-        <span>{{ Title }}</span>
-      </h3>
-      <span class="eaq-badge eaq-badge-info">{{ PendingCount }} Pending</span>
-      <span class="eaq-badge eaq-badge-muted">{{ FilteredProposals.length }} Shown</span>
-    </div>
+    <h3 class="eaq-title">
+      <i class="fa-solid fa-wand-magic-sparkles eaq-title-icon"></i>
+      <span>{{ Title }}</span>
+    </h3>
 
-    <div class="eaq-header-actions">
-      @if (SelectedEligibleIds.length > 0) {
+    <div class="eaq-header-meta">
+      <div class="eaq-status-badges">
+        <span class="eaq-badge eaq-badge-info">{{ PendingCount }} Pending</span>
+        <span class="eaq-badge eaq-badge-muted">{{ FilteredProposals.length }} Shown</span>
+      </div>
+
+      <div class="eaq-header-actions">
+        @if (SelectedEligibleIds.length > 0) {
+          <button
+            mjButton
+            variant="success"
+            size="sm"
+            (click)="TriggerApproveBatch()">
+            <i class="fa-solid fa-check-double"></i>
+            Review Batch ({{ SelectedEligibleIds.length }})
+          </button>
+        }
         <button
           mjButton
-          variant="success"
+          variant="outline"
           size="sm"
-          (click)="TriggerApproveBatch()">
-          <i class="fa-solid fa-check-double"></i>
-          Review Batch ({{ SelectedEligibleIds.length }})
+          (click)="ResetFilters()">
+          Reset
         </button>
-      }
-      <button
-        mjButton
-        variant="outline"
-        size="sm"
-        (click)="ResetFilters()">
-        Reset
-      </button>
+      </div>
     </div>
   </div>
 
