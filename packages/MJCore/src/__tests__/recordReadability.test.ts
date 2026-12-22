@@ -5,9 +5,10 @@ import type { IMetadataProvider } from '../generic/interfaces';
 import {
     ClearAllDataHooks,
     RegisterDataHook,
+    RegisterEntityScopedPostRunViewHook,
     type PostRunViewHook,
 } from '../generic/dataHooks';
-import { RecordPassesReadHooks, UserReadsEveryRecord } from '../generic/recordReadability';
+import { ReadHooksApplyTo, RecordPassesReadHooks, UserReadsEveryRecord } from '../generic/recordReadability';
 import { Metadata } from '../generic/metadata';
 
 function makeEntity(
@@ -91,6 +92,18 @@ describe('UserReadsEveryRecord', () => {
         RegisterDataHook('PostRunView', ((_params, results) => results) as PostRunViewHook);
 
         expect(UserReadsEveryRecord(child, makeUser())).toBe(false);
+    });
+
+    it('applies an entity-scoped read hook to its own entities only', () => {
+        RegisterEntityScopedPostRunViewHook(((_params, results) => results) as PostRunViewHook, ['Guarded Items']);
+
+        expect(ReadHooksApplyTo('guarded items')).toBe(true);
+        expect(ReadHooksApplyTo('Other Items')).toBe(false);
+        expect(UserReadsEveryRecord(makeEntity('e-other', 'Other Items'), makeUser())).toBe(true);
+        expect(UserReadsEveryRecord(makeEntity('e-guarded', 'Guarded Items'), makeUser())).toBe(false);
+
+        RegisterDataHook('PostRunView', ((_params, results) => results) as PostRunViewHook);
+        expect(ReadHooksApplyTo('Other Items')).toBe(true);
     });
 
     it('returns false when the entity or an IS-A ancestor is in the hardcoded row-restricted entity list', () => {
