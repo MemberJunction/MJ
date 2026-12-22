@@ -129,7 +129,7 @@ All changes strictly follow:
 
 ### Phase 4 — Keychain Auth Bridge (`safeStorage`) & Multi-Workspace Polish
 - **`packages/Angular/Generic/auth-services`**:
-  - Add optional desktop keychain token hydration/storage hook (`DesktopKeychainAuthProvider` / optional adapter integration) so OIDC/PKCE providers use `KeychainAuthAdapter` (`safeStorage` + OS browser + `<scheme>://auth/callback`) when running in Electron, while non-OIDC providers (Magic Link, WorkOS, custom SAML) seamlessly use the isolated Electron session partition.
+  - Add optional desktop keychain token hydration/storage hook (`DesktopKeychainAuthService` with `ResolveDesktopAuthStrategy`, `HydrateSession`, `PersistSession`, `ClearSession`, `StartOidcPkceLogin`) so OIDC/PKCE providers can adopt `KeychainAuthAdapter` (`safeStorage` + OS browser + `<scheme>://auth/callback`) incrementally per provider while non-OIDC providers (Magic Link, WorkOS, custom SAML) seamlessly use the isolated Electron session partition. *(Current PR ships the tested opt-in service hook; Auth0/MSAL/Okta SDK internals are intentionally left untouched pending live-IdP verification.)*
   - Ensure all tokens/secrets follow least privilege and clear cleanly on sign-out.
 - **`packages/Angular/Explorer/explorer-core` / `BaseUserMenu`**:
   - Add `"Switch Workspace..."` and `"Manage Workspaces"` menu items to `BaseUserMenu` (visible only when `IsDesktopHost`).
@@ -148,7 +148,7 @@ All changes strictly follow:
     - `renderer-app/generated/class-registrations.ts`
     - Redundant L2 workspace deps from `packages/DesktopApp/package.json` (`ag-grid`, `golden-layout`, `ng-conversations`, `ng-dashboard-viewer`, `ng-entity-viewer`, `ng-artifacts`, `ng-mj-livekit-room` — retaining only what companion overlays genuinely require).
   - Trim `DesktopShellAppComponent` & `DesktopShellStateService` to serve only local `app://mj-shell` companion/connect/offline/security surfaces.
-  - Measure and record exact before/after `dist/renderer` bundle size.
+  - Measure and record exact before/after `dist/renderer` bundle size (`136M` → `17M` unminified / `2.02 MB` transfer; `optimization.scripts: false` retained intentionally to preserve `@RegisterClass` class names).
   - Retain optional `MJ_DESKTOP_BUNDLED_EXPLORER_DIR` hook in `prepare-package.mjs` for air-gapped / white-label single-binary builds.
 - **Verification & Tests:**
   - Unit tests across `MJServer`, `ng-auth-services`, `ng-explorer-core`, `ng-explorer-app`, and `DesktopApp`.

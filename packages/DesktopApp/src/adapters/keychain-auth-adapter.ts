@@ -86,6 +86,24 @@ export interface PkceAuthorizationResult {
     CodeChallenge: string;
 }
 
+/** Sanitizes a workspace partition identifier into a filesystem-safe keychain scope suffix. */
+export function SanitizeKeychainScopeKey(rawScopeKey: string): string {
+    const trimmed = typeof rawScopeKey === 'string' ? rawScopeKey.trim() : '';
+    const sanitized = trimmed.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+    if (!sanitized) {
+        throw new KeychainAuthError(`Invalid workspace keychain scope key "${rawScopeKey}".`);
+    }
+    return sanitized;
+}
+
+/** Builds the deterministic workspace-scoped state-store key for encrypted keychain sessions. */
+export function BuildScopedKeychainSessionKey(
+    scopeKey: string,
+    baseKey: string = DEFAULT_KEYCHAIN_SESSION_KEY
+): string {
+    return `${baseKey}.${SanitizeKeychainScopeKey(scopeKey)}`;
+}
+
 /** Callback parameters for completing an OAuth 2.0 PKCE code exchange. */
 export interface PkceExchangeParams {
     TokenEndpoint: string;
@@ -97,6 +115,8 @@ export interface PkceExchangeParams {
     ReceivedState: string;
     Provider: DesktopAuthProvider;
     ServerUrl?: string;
+    /** Optional workspace partition scope key captured in main process (never renderer input). */
+    ScopeKey?: string | null;
 }
 
 /** Minimal fetch seam for PKCE token exchange without requiring live network calls in tests. */
@@ -128,6 +148,8 @@ export interface KeychainAuthAdapterOptions {
     readonly SafeStorage: ElectronSafeStorageHost;
     readonly StateStore: DesktopStateStore;
     readonly StorageKey?: string;
+    /** Optional initial workspace partition scope key for credential isolation. */
+    readonly InitialScopeKey?: string | null;
     /** Active brand URL protocol scheme for OAuth 2.0 PKCE callbacks (`<scheme>://auth/callback`); defaults to `'mj'`. */
     readonly ProtocolScheme?: string;
     readonly Now?: () => number;
@@ -172,6 +194,7 @@ interface PendingPkceFlow {
     readonly RedirectUri: string;
     readonly Provider: DesktopAuthProvider;
     readonly ServerUrl: string;
+    readonly ScopeKey: string | null;
     readonly CreatedAtEpochMs: number;
 }
 
@@ -198,6 +221,7 @@ export class KeychainAuthAdapter implements ShellAuthAdapter {
     private readonly httpClient: AuthHttpClient;
     private readonly discoveryHttpClient: AuthDiscoveryHttpClient;
     private readonly pendingPkceFlows = new Map<string, PendingPkceFlow>();
+    private activeScopeKey: string | null = null;
 
     constructor(options: KeychainAuthAdapterOptions) {
         this.safeStorage = options.SafeStorage;
@@ -207,6 +231,24 @@ export class KeychainAuthAdapter implements ShellAuthAdapter {
         this.now = options.Now ?? (() => Date.now());
         this.httpClient = options.HttpClient ?? defaultAuthHttpClient;
         this.discoveryHttpClient = options.DiscoveryHttpClient ?? defaultAuthDiscoveryHttpClient;
+        if (options.InitialScopeKey !== undefined) {
+            this.SetActiveScope(options.InitialScopeKey);
+        }
+    }
+
+    /** Active workspace partition scope key currently isolating keychain reads/writes, or `null` for the legacy unscoped key. */
+    public get ActiveScope(): string | null {
+        return this.activeScopeKey;
+    }
+
+    /** Sets the active workspace partition scope key in main process (never accepts untrusted renderer keys). */
+    public SetActiveScope(scopeKey: string | null): void {
+        if (scopeKey === null) {
+            this.activeScopeKey = null;
+            return;
+        }
+        const trimmed = scopeKey.trim();
+        this.activeScopeKey = trimmed.length > 0 ? SanitizeKeychainScopeKey(trimmed) : null;
     }
 
     /** Active OAuth 2.0 PKCE callback URI expected for this desktop shell build (`<scheme>://auth/callback`). */
@@ -214,9 +256,10 @@ export class KeychainAuthAdapter implements ShellAuthAdapter {
         return this.expectedPkceRedirectUri;
     }
 
-    /** Decrypts and validates the persisted PKCE session from OS keychain storage. */
-    public async GetSession(): Promise<ShellAuthSession | null> {
-        const encodedCiphertext = await this.stateStore.ReadItem(this.storageKey);
+    /** Decrypts and validates the persisted PKCE session from OS keychain storage for the active or explicit workspace scope. */
+    public async GetSession(scopeKey?: string | null): Promise<ShellAuthSession | null> {
+        const key = this.resolveStorageKey(scopeKey);
+        const encodedCiphertext = await this.stateStore.ReadItem(key);
         if (!encodedCiphertext) {
             return null;
         }
@@ -234,14 +277,14 @@ export class KeychainAuthAdapter implements ShellAuthAdapter {
             return null;
         }
         if (parsed.ExpiresAtEpochMs <= this.now() + DEFAULT_CLOCK_SKEW_MS) {
-            await this.ClearSession();
+            await this.ClearSession(scopeKey);
             return null;
         }
         return parsed;
     }
 
-    /** Encrypts and persists a PKCE session exclusively via Electron `safeStorage`. */
-    public async SaveSession(session: ShellAuthSession): Promise<void> {
+    /** Encrypts and persists a PKCE session exclusively via Electron `safeStorage` under the active or explicit workspace scope. */
+    public async SaveSession(session: ShellAuthSession, scopeKey?: string | null): Promise<void> {
         if (!isValidShellAuthSession(session)) {
             throw new KeychainAuthError('Cannot persist malformed ShellAuthSession.');
         }
@@ -249,17 +292,17 @@ export class KeychainAuthAdapter implements ShellAuthAdapter {
         const serialized = JSON.stringify(session);
         const encryptedBytes = this.safeStorage.EncryptString(serialized);
         const encodedCiphertext = Buffer.from(encryptedBytes).toString('base64');
-        await this.stateStore.WriteItem(this.storageKey, encodedCiphertext);
+        await this.stateStore.WriteItem(this.resolveStorageKey(scopeKey), encodedCiphertext);
     }
 
-    /** Removes any persisted session from keychain storage. */
-    public async ClearSession(): Promise<void> {
-        await this.stateStore.DeleteItem(this.storageKey);
+    /** Removes any persisted session from keychain storage for the active or explicit workspace scope. */
+    public async ClearSession(scopeKey?: string | null): Promise<void> {
+        await this.stateStore.DeleteItem(this.resolveStorageKey(scopeKey));
     }
 
-    /** Returns `true` iff a non-expired encrypted PKCE session exists in keychain storage. */
-    public async IsAuthenticated(): Promise<boolean> {
-        const session = await this.GetSession();
+    /** Returns `true` iff a non-expired encrypted PKCE session exists in keychain storage for the active or explicit workspace scope. */
+    public async IsAuthenticated(scopeKey?: string | null): Promise<boolean> {
+        const session = await this.GetSession(scopeKey);
         return session !== null;
     }
 
@@ -293,7 +336,10 @@ export class KeychainAuthAdapter implements ShellAuthAdapter {
      * and retains the ephemeral `CodeVerifier` strictly inside main-process memory until
      * {@link HandleAuthCallback} completes the code exchange.
      */
-    public async BeginInteractivePkceLogin(request: DesktopPkceStartRequest): Promise<InteractivePkceStartResult> {
+    public async BeginInteractivePkceLogin(
+        request: DesktopPkceStartRequest,
+        scopeKey?: string | null
+    ): Promise<InteractivePkceStartResult> {
         this.pruneExpiredPkceFlows();
         const clientId = request.ClientId.trim();
         if (!clientId) {
@@ -316,6 +362,7 @@ export class KeychainAuthAdapter implements ShellAuthAdapter {
             Audience: request.Audience,
         });
 
+        const resolvedScope = this.normalizeEffectiveScope(scopeKey);
         this.pendingPkceFlows.set(pkce.State, {
             State: pkce.State,
             CodeVerifier: pkce.CodeVerifier,
@@ -324,6 +371,7 @@ export class KeychainAuthAdapter implements ShellAuthAdapter {
             RedirectUri: redirectUri,
             Provider: request.Provider,
             ServerUrl: serverUrl,
+            ScopeKey: resolvedScope,
             CreatedAtEpochMs: this.now(),
         });
 
@@ -373,6 +421,7 @@ export class KeychainAuthAdapter implements ShellAuthAdapter {
             ReceivedState: state,
             Provider: pending.Provider,
             ServerUrl: pending.ServerUrl,
+            ScopeKey: pending.ScopeKey,
         });
     }
 
@@ -428,8 +477,24 @@ export class KeychainAuthAdapter implements ShellAuthAdapter {
             ...(validatedServerUrl ? { ServerUrl: validatedServerUrl } : {}),
             IssuedAtEpochMs: issuedAt,
         };
-        await this.SaveSession(session);
+        await this.SaveSession(session, params.ScopeKey);
         return session;
+    }
+
+    private normalizeEffectiveScope(scopeKey?: string | null): string | null {
+        if (scopeKey === null) {
+            return null;
+        }
+        if (scopeKey !== undefined) {
+            const trimmed = scopeKey.trim();
+            return trimmed.length > 0 ? SanitizeKeychainScopeKey(trimmed) : null;
+        }
+        return this.activeScopeKey;
+    }
+
+    private resolveStorageKey(scopeKey?: string | null): string {
+        const effectiveScope = this.normalizeEffectiveScope(scopeKey);
+        return effectiveScope ? BuildScopedKeychainSessionKey(effectiveScope, this.storageKey) : this.storageKey;
     }
 
     private async resolveOidcEndpoints(
