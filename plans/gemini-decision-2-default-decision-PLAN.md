@@ -190,7 +190,7 @@ print nothing.
 ## 3. Review focus (what reviewers will check first)
 
 1. **Every calibrated consumer with a fit asks `Calibrated Decision`**: routing, discovery, memory note
-   gate, duplicate detection. Prove each with a unit test that asserts the prompt name it sends.
+   gate, duplicate detection. Plus one downstream: Collaboration's space chat routing (Task 9b). Prove each with a unit test that asserts the prompt name it sends.
 2. **Nothing else moved**: `RunDecisionResolver`, `AgentDecisionService`, the Loop `decisionPromptName`
    default, inline decisions, finishIf, flow steps, TaskGraph, rubrics, tagging, reranker still ask
    `Default Decision`.
@@ -630,6 +630,30 @@ Grep afterwards; each of these must return only intentional hits:
 ```bash
 grep -rn "Jev and LLM Decision first\|tries \`Jev\` and \`LLM Decision\` first\|target rank 57\|target rank (57" --include=*.md --include=*.ts --include=*.json . | grep -v node_modules | grep -v /dist/ | grep -v CHANGELOG
 ```
+
+### Task 9b — Downstream: `bizapps-collaboration` server-side space chat routing (separate PR in that repo)
+
+`packages/CoreEntitiesServer/src/space-chat-decision-routing.ts` in
+[bizapps-collaboration](https://github.com/MemberJunction/bizapps-collaboration) is a **fifth calibrated
+consumer, outside this repo**. It calls `new AgentDecisionService().Ask({ State, Questions, ContextUser, … })`
+with no `PromptName`, so it asks `Default Decision`, then applies `ROUTING_CONTINUES_CALIBRATION_KEY`.
+Once Gemini Decision 2 answers `Default Decision`, that lookup finds no fit and space chat stops
+routing messages to an agent on any host with a Google credential. Nothing errors.
+
+- [ ] Open a PR there that passes `PromptName: CALIBRATED_DECISION_PROMPT_NAME` to `Ask`. If that repo
+  must still run on an MJ version without the new prompt, use it only when
+  `AIEngine.Instance.Prompts` contains it, and otherwise pass nothing: `Ask` returns
+  `success: false` for a prompt it cannot find.
+- [ ] Update the comments there that say routing uses `Default Decision`.
+- [ ] Look at the hardcoded credential list in the same file (≈ lines 52-66): it has no
+  `AI_VENDOR_API_KEY__GEMINIDECISION`. The calibrated prompt does not bind Gemini, so leave it out
+  until Phase 2, then add it.
+- [ ] **Release order:** no host may take the MJ release carrying this plan before the Collaboration
+  release carrying this change. Say so in both PR descriptions and in the changeset.
+- [ ] Before merging, repeat the search in every downstream repo for other consumers:
+  `grep -rnE "AgentDecisionService|RunDecision|ExecuteDecision|FindDecisionCalibration|Default Decision" --include=*.ts`.
+  As of 2026-12-22, a grep of every BizApps repo, Skip, Izzy, SaaS, AIDP and the Learning Hub found
+  only this one.
 
 ### Task 10 — Changeset
 
