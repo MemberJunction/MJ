@@ -256,9 +256,11 @@ const DEFAULT_TTL_SECONDS = 3600;
 /** Read timeout applied when the configuration does not set `readTimeoutMs`. @internal */
 const DEFAULT_READ_TIMEOUT_MS = 2000;
 
-/** Default upper bounds for pending offline invalidation tracking. @internal */
+/** Max dirty keys tracked per category during a Redis outage before escalating to a category clear. @internal */
 const DEFAULT_MAX_PENDING_INVALIDATION_KEYS = 1000;
+/** Max dirty index groups tracked during a Redis outage before escalating to a category clear. @internal */
 const DEFAULT_MAX_PENDING_INVALIDATION_GROUPS = 256;
+/** Max dirty categories tracked during a Redis outage before escalating to a namespace-wide flush. @internal */
 const DEFAULT_MAX_PENDING_INVALIDATION_CATEGORIES = 64;
 
 /** Retry delay when a reconnect invalidation replay fails while connected. @internal */
