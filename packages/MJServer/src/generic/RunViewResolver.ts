@@ -2,7 +2,7 @@ import { performance } from 'node:perf_hooks';
 import { Arg, Ctx, Field, InputType, Int, ObjectType, PubSubEngine, Query, Resolver } from 'type-graphql';
 import { AppContext } from '../types.js';
 import { ResolverBase, type RunViewResultWithResolvedView } from './ResolverBase.js';
-import { VIEW_QUERY_FAILED_MESSAGE } from './viewQueryFailure.js';
+import { ClientSafeViewFailure, VIEW_QUERY_FAILED_MESSAGE } from './viewQueryFailure.js';
 import { LogError, LogStatus, EntityInfo, FieldSecurityError, RunViewParameters, RunViewWithCacheCheckResult, RunViewsWithCacheCheckResponse, RunViewWithCacheCheckParams, AggregateResult, CompositeKey, ViewPropertyValues, CanonicalFieldsKey } from '@memberjunction/core';
 import { GraphQLJSONObject } from 'graphql-type-json';
 
@@ -1587,7 +1587,11 @@ export class RunViewResolver extends ResolverBase {
       }
 
       const response = this.clientSafeCacheCheckResponse(
-        await sqlProvider.RunViewsWithCacheCheck(validCoreParams, userPayload.userRecord)
+        await sqlProvider.RunViewsWithCacheCheck(validCoreParams, userPayload.userRecord).catch((err: unknown) => ({
+          success: false,
+          results: [],
+          errorMessage: ClientSafeViewFailure(err).ErrorMessage,
+        }))
       );
 
       // Transform results to include processed data rows (applying API encryption policy on copies)
@@ -1750,7 +1754,7 @@ export class RunViewResolver extends ResolverBase {
   /** Replaces provider error text with {@link VIEW_QUERY_FAILED_MESSAGE} after logging it. */
   private clientSafeCacheCheckResponse(response: RunViewsWithCacheCheckResponse): RunViewsWithCacheCheckResponse {
     const safe = (message: string | undefined): string | undefined => {
-      if (!message) return message;
+      if (!message || message === VIEW_QUERY_FAILED_MESSAGE) return message;
       LogError(`RunViewsWithCacheCheck failed: ${message}`);
       return VIEW_QUERY_FAILED_MESSAGE;
     };
