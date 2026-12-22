@@ -462,17 +462,24 @@ describe('AnthropicLLM', () => {
             return (instance as ReturnType<typeof Object.create>)['processStreamingChunk'](chunk);
         };
 
-        it('should handle thinking_delta chunks by accumulating thinking content', () => {
+        it('should handle content_block_delta thinking_delta chunks by accumulating delta.thinking', () => {
             // Reset streaming state first
             (instance as ReturnType<typeof Object.create>)['resetStreamingState']();
 
-            const chunk = {
-                type: 'thinking_delta',
-                delta: { text: 'Thinking about it...' }
-            };
-            const result = callMethod(chunk);
-            expect(result.content).toBe('');
-            expect(result.usage).toBeNull();
+            const first = callMethod({
+                type: 'content_block_delta',
+                index: 0,
+                delta: { type: 'thinking_delta', thinking: 'Thinking ' }
+            });
+            const second = callMethod({
+                type: 'content_block_delta',
+                index: 0,
+                delta: { type: 'thinking_delta', thinking: 'about it...' }
+            });
+            expect(first.content).toBe('');
+            expect(first.usage).toBeNull();
+            expect(second.content).toBe('');
+            expect(second.usage).toBeNull();
 
             const state = (instance as ReturnType<typeof Object.create>)['_streamingState'];
             expect(state.accumulatedThinking).toBe('Thinking about it...');
@@ -1436,12 +1443,23 @@ describe('AnthropicLLM — native tool calling', () => {
             expect(JSON.stringify(sent)).not.toContain('budget_tokens');
         });
 
-        it('Claude 4.5 + effort level + budget → budget-form thinking on the streaming path (unchanged)', async () => {
+        it('Claude 4.5 + effort level + budget → budget-form thinking on the streaming path (with max_tokens > budget_tokens)', async () => {
             mockCreate.mockResolvedValue({});
             await (instance as ReturnType<typeof Object.create>)['createStreamingRequest']({ ...base, model: 'claude-haiku-4-5-20251001', effortLevel: '50', reasoningBudgetTokens: 4096 });
 
             const sent = mockCreate.mock.calls[0][0];
             expect(sent.thinking).toEqual({ type: 'enabled', budget_tokens: 4096 });
+            expect(sent.max_tokens).toBe(5096);
+            expect(sent.output_config).toBeUndefined();
+        });
+
+        it('Claude 4.5 + effort level without reasoningBudgetTokens → defaults budget_tokens on streaming like non-streaming', async () => {
+            mockCreate.mockResolvedValue({});
+            await (instance as ReturnType<typeof Object.create>)['createStreamingRequest']({ ...base, model: 'claude-haiku-4-5-20251001', effortLevel: '50' });
+
+            const sent = mockCreate.mock.calls[0][0];
+            expect(sent.thinking).toEqual({ type: 'enabled', budget_tokens: 31000 });
+            expect(sent.max_tokens).toBe(32000);
             expect(sent.output_config).toBeUndefined();
         });
 
