@@ -1,5 +1,5 @@
 /**
- * layered-base-views.checks.ts — the 'layered-base-views' bundle (LBV1–LBV7).
+ * layered-base-views.checks.ts — the 'layered-base-views' bundle (LBV1–LBV8).
  *
  * Proves the LAYERED base view arrangement against a live database, rather than against a
  * hand-built `EntityInfo`. When `Entity.GeneratedBaseViewName` is set, CodeGen writes its full
@@ -45,6 +45,9 @@
  *        non-g alias, preserves reloptions on the normal path, and on 42P16 CASCADE restores a
  *        two-level dependent view chain, a dependent function, and non-PUBLIC grants without
  *        leaking PUBLIC EXECUTE
+ *   LBV8 (PostgreSQL only) every registered layered outer view (Entity.BaseView over
+ *        GeneratedBaseViewName) and registered alternate outer view (EntityAlternateBaseView)
+ *        carries every reloption (e.g. security_invoker, security_barrier) its inner view carries
  */
 import type { EntityInfo } from '@memberjunction/core';
 import { RunView } from '@memberjunction/core';
@@ -576,8 +579,309 @@ export const LayeredBaseViewChecks: NamedCheck[] = [
                 await access!.run(`DROP SCHEMA IF EXISTS ${qSchema} CASCADE`);
             }
         }
+    },
+    {
+        Id: 'layered-base-views.LBV8',
+        Name: 'LBV8: PostgreSQL registered layered and alternate views retain inner reloptions and harden views over RLS-protected tables',
+        Fn: async (ctx): Promise<void> => {
+            const access = catalogAccess(ctx);
+            if (!access || access.kind !== 'postgresql') {
+                SkipCheck('PostgreSQL view reloptions (security_invoker/security_barrier) do not exist on SQL Server.');
+            }
+            const qCore = `"${access!.coreSchema}"`;
+
+            const layeredRows = await access!.run<LayeredReloptionSqlRow>(`
+                SELECT DISTINCT
+                    'layered' AS kind,
+                    ov.oid::text AS outer_oid,
+                    iv.oid::text AS inner_oid,
+                    ns.nspname AS schema_name,
+                    ov.relname AS outer_view,
+                    iv.relname AS inner_view,
+                    coalesce(array_to_string(ov.reloptions, ','), '') AS outer_opts,
+                    coalesce(array_to_string(iv.reloptions, ','), '') AS inner_opts
+                FROM ${qCore}."Entity" e
+                JOIN pg_catalog.pg_namespace ns ON ns.nspname = e."SchemaName"
+                JOIN pg_catalog.pg_class ov
+                  ON ov.relnamespace = ns.oid
+                 AND ov.relname = e."BaseView"
+                 AND ov.relkind = 'v'
+                JOIN pg_catalog.pg_class iv
+                  ON iv.relnamespace = ns.oid
+                 AND iv.relname = e."GeneratedBaseViewName"
+                 AND iv.relkind = 'v'
+                JOIN pg_catalog.pg_rewrite rw ON rw.ev_class = ov.oid
+                JOIN pg_catalog.pg_depend d
+                  ON d.classid = 'pg_catalog.pg_rewrite'::regclass
+                 AND d.objid = rw.oid
+                 AND d.refclassid = 'pg_catalog.pg_class'::regclass
+                 AND d.deptype = 'n'
+                 AND d.refobjid = iv.oid
+                WHERE e."GeneratedBaseViewName" IS NOT NULL
+                  AND btrim(e."GeneratedBaseViewName") <> ''
+                  AND lower(e."GeneratedBaseViewName") <> lower(e."BaseView")
+                ORDER BY 4, 5, 6
+            `);
+
+            Assert(
+                layeredRows.length > 0,
+                'No registered layered outer/inner view pairs found in pg_catalog — expected at least one core layered entity.'
+            );
+
+            const altExists = await access!.run<{ exists: boolean }>(
+                `SELECT to_regclass('${qCore}."EntityAlternateBaseView"') IS NOT NULL AS exists`
+            );
+            const alternateRows: LayeredReloptionSqlRow[] = altExists[0]?.exists
+                ? await access!.run<LayeredReloptionSqlRow>(`
+                    SELECT DISTINCT
+                        'alternate' AS kind,
+                        av.oid::text AS outer_oid,
+                        iv.oid::text AS inner_oid,
+                        av_ns.nspname AS schema_name,
+                        av.relname AS outer_view,
+                        iv.relname AS inner_view,
+                        coalesce(array_to_string(av.reloptions, ','), '') AS outer_opts,
+                        coalesce(array_to_string(iv.reloptions, ','), '') AS inner_opts
+                    FROM ${qCore}."EntityAlternateBaseView" abv
+                    JOIN ${qCore}."Entity" e ON e."ID" = abv."EntityID"
+                    LEFT JOIN ${qCore}."EntityAlternateBaseView" pabv ON pabv."ID" = abv."ParentID"
+                    JOIN pg_catalog.pg_namespace av_ns ON av_ns.nspname = coalesce(abv."SchemaName", e."SchemaName")
+                    JOIN pg_catalog.pg_class av
+                      ON av.relnamespace = av_ns.oid
+                     AND av.relname = abv."ViewName"
+                     AND av.relkind = 'v'
+                    JOIN pg_catalog.pg_rewrite rw ON rw.ev_class = av.oid
+                    JOIN pg_catalog.pg_depend d
+                      ON d.classid = 'pg_catalog.pg_rewrite'::regclass
+                     AND d.objid = rw.oid
+                     AND d.refclassid = 'pg_catalog.pg_class'::regclass
+                     AND d.deptype = 'n'
+                     AND d.refobjid <> av.oid
+                    JOIN pg_catalog.pg_class iv ON iv.oid = d.refobjid AND iv.relkind = 'v'
+                    JOIN pg_catalog.pg_namespace iv_ns ON iv_ns.oid = iv.relnamespace
+                    WHERE (iv_ns.nspname = e."SchemaName" AND iv.relname = e."BaseView")
+                       OR (
+                           e."GeneratedBaseViewName" IS NOT NULL
+                           AND btrim(e."GeneratedBaseViewName") <> ''
+                           AND iv_ns.nspname = e."SchemaName"
+                           AND iv.relname = e."GeneratedBaseViewName"
+                       )
+                       OR (
+                           pabv."ID" IS NOT NULL
+                           AND iv_ns.nspname = coalesce(pabv."SchemaName", e."SchemaName")
+                           AND iv.relname = pabv."ViewName"
+                       )
+                    ORDER BY 4, 5, 6
+                `)
+                : [];
+
+            const allSqlRows = [...layeredRows, ...alternateRows];
+            const allPairs: LayeredReloptionPair[] = allSqlRows.map((row) => ({
+                Kind: row.kind,
+                SchemaName: row.schema_name,
+                OuterView: row.outer_view,
+                InnerView: row.inner_view,
+                OuterOpts: row.outer_opts,
+                InnerOpts: row.inner_opts,
+            }));
+            const parityViolations = FindMissingInnerReloptions(allPairs);
+
+            // Rule 2: every view in the pair set (both outer and inner) that transitively reads an
+            // RLS-protected table with a non-PassThrough pol_rls_* SELECT policy (polcmd = 'r',
+            // matching PostgreSQLCodeGenProvider.ts) must carry security_invoker=true and security_barrier=true.
+            const kindByOid = new Map<string, string>();
+            for (const row of allSqlRows) {
+                if (/^\d+$/.test(row.outer_oid) && !kindByOid.has(row.outer_oid)) {
+                    kindByOid.set(row.outer_oid, row.kind);
+                }
+                if (/^\d+$/.test(row.inner_oid) && !kindByOid.has(row.inner_oid)) {
+                    kindByOid.set(row.inner_oid, `${row.kind}-inner`);
+                }
+            }
+            const viewOids = Array.from(kindByOid.keys());
+            const rlsRows: RLSLayeredViewSqlRow[] = viewOids.length > 0
+                ? await access!.run<RLSLayeredViewSqlRow>(`
+                    WITH RECURSIVE ref_objs(start_oid, obj_oid) AS (
+                        SELECT DISTINCT vc.oid, d.refobjid
+                        FROM pg_catalog.pg_class vc
+                        JOIN pg_catalog.pg_rewrite rw ON rw.ev_class = vc.oid
+                        JOIN pg_catalog.pg_depend d ON d.objid = rw.oid
+                        WHERE vc.oid IN (${viewOids.join(', ')})
+                          AND vc.relkind = 'v'
+                          AND d.classid = 'pg_catalog.pg_rewrite'::regclass
+                          AND d.refclassid = 'pg_catalog.pg_class'::regclass
+                          AND d.deptype = 'n'
+                          AND d.refobjid <> vc.oid
+                        UNION
+                        SELECT DISTINCT ro.start_oid, d.refobjid
+                        FROM ref_objs ro
+                        JOIN pg_catalog.pg_rewrite rw ON rw.ev_class = ro.obj_oid
+                        JOIN pg_catalog.pg_depend d ON d.objid = rw.oid
+                        WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass
+                          AND d.refclassid = 'pg_catalog.pg_class'::regclass
+                          AND d.deptype = 'n'
+                          AND d.refobjid <> ro.obj_oid
+                    )
+                    SELECT DISTINCT
+                        vc.oid::text AS view_oid,
+                        vn.nspname AS view_schema,
+                        vc.relname AS view_name,
+                        coalesce(array_to_string(vc.reloptions, ','), '') AS view_opts,
+                        tn.nspname AS rls_table_schema,
+                        tc.relname AS rls_table_name
+                    FROM ref_objs ro
+                    JOIN pg_catalog.pg_class vc ON vc.oid = ro.start_oid
+                    JOIN pg_catalog.pg_namespace vn ON vn.oid = vc.relnamespace
+                    JOIN pg_catalog.pg_class tc ON tc.oid = ro.obj_oid
+                    JOIN pg_catalog.pg_namespace tn ON tn.oid = tc.relnamespace
+                    WHERE tc.relkind IN ('r', 'p')
+                      AND tc.relrowsecurity = TRUE
+                      AND EXISTS (
+                          SELECT 1
+                          FROM pg_catalog.pg_policy p
+                          WHERE p.polrelid = tc.oid
+                            AND p.polname LIKE 'pol_rls_%'
+                            AND p.polcmd = 'r'
+                            AND coalesce(pg_catalog.obj_description(p.oid, 'pg_policy'), '') NOT LIKE '%| PassThrough (%'
+                      )
+                    ORDER BY 2, 3, 5, 6
+                `)
+                : [];
+
+            const rlsEntries: RLSLayeredViewEntry[] = rlsRows.map((row) => ({
+                Kind: kindByOid.get(row.view_oid) ?? 'layered',
+                ViewSchema: row.view_schema,
+                ViewName: row.view_name,
+                ViewOpts: row.view_opts,
+                RLSTableSchema: row.rls_table_schema,
+                RLSTableName: row.rls_table_name,
+            }));
+            const rlsViolations = FindUnprotectedRLSLayeredViews(rlsEntries);
+
+            const violations = [...parityViolations, ...rlsViolations];
+            AssertEqual(
+                violations.length,
+                0,
+                `Found ${violations.length} PostgreSQL layered/alternate view reloption violation(s):\n  - ${violations.join('\n  - ')}`
+            );
+
+            console.log(`      → Verified reloption parity across ${layeredRows.length} layered and ${alternateRows.length} alternate PostgreSQL view pair(s), plus ${rlsRows.length} RLS-backed view dependency check(s)`);
+        }
     }
 ];
+
+interface LayeredReloptionSqlRow {
+    kind: string;
+    outer_oid: string;
+    inner_oid: string;
+    schema_name: string;
+    outer_view: string;
+    inner_view: string;
+    outer_opts: string;
+    inner_opts: string;
+}
+
+interface RLSLayeredViewSqlRow {
+    view_oid: string;
+    view_schema: string;
+    view_name: string;
+    view_opts: string;
+    rls_table_schema: string;
+    rls_table_name: string;
+}
+
+export interface LayeredReloptionPair {
+    Kind: string;
+    SchemaName: string;
+    OuterView: string;
+    InnerView: string;
+    OuterOpts: string;
+    InnerOpts: string;
+}
+
+export interface RLSLayeredViewEntry {
+    Kind: string;
+    ViewSchema: string;
+    ViewName: string;
+    ViewOpts: string;
+    RLSTableSchema: string;
+    RLSTableName: string;
+}
+
+export function ParsePGReloptionFlags(raw: string): Set<string> {
+    const result = new Set<string>();
+    for (const token of raw.split(',')) {
+        const norm = token.trim().toLowerCase();
+        if (!norm) {
+            continue;
+        }
+        const eqIdx = norm.indexOf('=');
+        if (eqIdx < 0) {
+            result.add(norm);
+            continue;
+        }
+        const key = norm.slice(0, eqIdx).trim();
+        const val = norm.slice(eqIdx + 1).trim();
+        if (val === 'on' || val === '1' || val === 'true') {
+            result.add(`${key}=true`);
+        } else if (val === 'off' || val === '0' || val === 'false') {
+            result.add(`${key}=false`);
+        } else {
+            result.add(`${key}=${val}`);
+        }
+    }
+    return result;
+}
+
+export function FindMissingInnerReloptions(pairs: readonly LayeredReloptionPair[]): string[] {
+    const violations: string[] = [];
+    for (const pair of pairs) {
+        if (
+            pair.OuterView.toLowerCase().endsWith('_unfiltered') ||
+            pair.InnerView.toLowerCase().endsWith('_unfiltered')
+        ) {
+            continue;
+        }
+        const innerOpts = ParsePGReloptionFlags(pair.InnerOpts);
+        const outerOpts = ParsePGReloptionFlags(pair.OuterOpts);
+        const missing = [...innerOpts].filter((opt) => !outerOpts.has(opt));
+        if (missing.length > 0) {
+            violations.push(
+                `${pair.Kind} ${pair.SchemaName}.${pair.OuterView} (over ${pair.InnerView}) is missing [${missing.join(', ')}] (outer=[${pair.OuterOpts}], inner=[${pair.InnerOpts}])`
+            );
+        }
+    }
+    return violations;
+}
+
+export function FindUnprotectedRLSLayeredViews(entries: readonly RLSLayeredViewEntry[]): string[] {
+    const violations: string[] = [];
+    const seen = new Set<string>();
+    for (const entry of entries) {
+        if (entry.ViewName.toLowerCase().endsWith('_unfiltered')) {
+            continue;
+        }
+        const dedupeKey = `${entry.ViewSchema}.${entry.ViewName}->${entry.RLSTableSchema}.${entry.RLSTableName}`;
+        if (seen.has(dedupeKey)) {
+            continue;
+        }
+        seen.add(dedupeKey);
+        const opts = ParsePGReloptionFlags(entry.ViewOpts);
+        const missing: string[] = [];
+        if (!opts.has('security_invoker=true')) {
+            missing.push('security_invoker=true');
+        }
+        if (!opts.has('security_barrier=true')) {
+            missing.push('security_barrier=true');
+        }
+        if (missing.length > 0) {
+            violations.push(
+                `${entry.Kind} ${entry.ViewSchema}.${entry.ViewName} (reads RLS table ${entry.RLSTableSchema}.${entry.RLSTableName}) is missing [${missing.join(', ')}] (opts=[${entry.ViewOpts}])`
+            );
+        }
+    }
+    return violations;
+}
 
 for (const check of LayeredBaseViewChecks) {
     IntegrationCheckRegistry.Instance.Register(check);
