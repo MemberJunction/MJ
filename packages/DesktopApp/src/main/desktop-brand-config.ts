@@ -9,6 +9,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { IsLoopbackHttpUrl } from '../preload/desktop-preload-bridge.js';
 import { IsSafeDesktopLogoUrl } from './desktop-runtime-policy.js';
 
 /** Default brand-neutral desktop runtime identity constants. */
@@ -68,6 +69,10 @@ export interface DesktopSafeRuntimeBrandConfig {
         readonly allowServerSwitching: boolean;
         // case-violation-ok-legacy-back-compat: canonical JSON contract
         readonly authDiscoveryMode: 'catalog' | 'static' | 'manual';
+        // case-violation-ok-legacy-back-compat: canonical JSON contract
+        readonly explorerUrl?: string;
+        // case-violation-ok-legacy-back-compat: canonical JSON contract
+        readonly allowedExplorerOrigins?: readonly string[];
     };
     // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
     readonly identity: {
@@ -135,6 +140,8 @@ const VALID_HEX_REGEX = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 const BRAND_SLUG_REGEX = /^(?:[a-z0-9][a-z0-9-]{1,62}[a-z0-9]|[a-z0-9]{2})$/;
 const URL_SCHEME_REGEX = /^[a-z][a-z0-9+.-]{1,63}$/;
 const SAFE_CSS_FONT_STACK_REGEX = /^[A-Za-z0-9 ,'"._-]{1,200}$/;
+const CONTROL_OR_WHITESPACE_REGEX = /[\u0000-\u001f\u007f\s]/;
+const ENCODED_WILDCARD_REGEX = /%2a/i;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -173,6 +180,104 @@ function readValidHttpUrl(value: unknown): string | undefined {
     } catch {
         return undefined;
     }
+}
+
+function rawAuthorityContainsCredentials(rawUrl: string): boolean {
+    const schemeSep = rawUrl.indexOf('://');
+    if (schemeSep < 0) {
+        return false;
+    }
+    const afterScheme = rawUrl.slice(schemeSep + 3);
+    const pathStart = afterScheme.search(/[/?#]/);
+    const authority = pathStart >= 0 ? afterScheme.slice(0, pathStart) : afterScheme;
+    return authority.includes('@');
+}
+
+function stripTrailingSlashes(pathname: string): string {
+    let end = pathname.length;
+    while (end > 0 && pathname[end - 1] === '/') {
+        end--;
+    }
+    return pathname.slice(0, end);
+}
+
+/**
+ * Normalizes and validates a desktop MJ Explorer URL under the strict origin policy:
+ * - Only `https://` or loopback `http://` (`localhost`, `127.0.0.1`, `[::1]`)
+ * - Rejects embedded credentials, wildcards, query strings, fragments, control chars, and opaque origins
+ * Returns `null` (fail-closed) when invalid.
+ */
+export function NormalizeDesktopExplorerUrl(rawUrl: string): string | null {
+    if (typeof rawUrl !== 'string') {
+        return null;
+    }
+    const trimmed = rawUrl.trim();
+    if (
+        !trimmed ||
+        CONTROL_OR_WHITESPACE_REGEX.test(trimmed) ||
+        trimmed.includes('*') ||
+        trimmed.includes('?') ||
+        trimmed.includes('#') ||
+        rawAuthorityContainsCredentials(trimmed)
+    ) {
+        return null;
+    }
+    let parsed: URL;
+    try {
+        parsed = new URL(trimmed);
+    } catch {
+        return null;
+    }
+    if (
+        parsed.username !== '' ||
+        parsed.password !== '' ||
+        parsed.search !== '' ||
+        parsed.hash !== '' ||
+        ENCODED_WILDCARD_REGEX.test(parsed.host)
+    ) {
+        return null;
+    }
+    if (parsed.protocol !== 'https:' && !IsLoopbackHttpUrl(parsed)) {
+        return null;
+    }
+    const origin = parsed.origin.trim().toLowerCase();
+    if (!origin || origin === 'null' || !parsed.hostname) {
+        return null;
+    }
+    const cleanPath = stripTrailingSlashes(parsed.pathname);
+    return cleanPath.length > 0 ? `${origin}${cleanPath}` : origin;
+}
+
+function readNormalizedExplorerOrigin(value: unknown): string | undefined {
+    if (typeof value !== 'string') {
+        return undefined;
+    }
+    const normalized = NormalizeDesktopExplorerUrl(value);
+    if (!normalized) {
+        return undefined;
+    }
+    const parsed = new URL(normalized);
+    // An allowlisted origin must not carry a non-root path segment
+    if (parsed.pathname !== '/' && parsed.pathname !== '') {
+        return undefined;
+    }
+    return parsed.origin.toLowerCase();
+}
+
+function readAllowedExplorerOrigins(raw: unknown): readonly string[] | undefined {
+    if (!Array.isArray(raw)) {
+        return undefined;
+    }
+    const seen = new Set<string>();
+    const valid: string[] = [];
+    for (const item of raw) {
+        const origin = readNormalizedExplorerOrigin(item);
+        if (origin && !seen.has(origin)) {
+            seen.add(origin);
+            valid.push(origin);
+        }
+    }
+    return valid;
 }
 
 function sanitizeOpenApps(raw: unknown): DesktopRuntimeOpenAppEntry[] {
@@ -236,6 +341,16 @@ export function SanitizeDesktopRuntimeBrandConfig(raw: unknown): DesktopSafeRunt
     const authDiscoveryMode: 'catalog' | 'static' | 'manual' =
         rawAuthMode === 'static' || rawAuthMode === 'manual' ? rawAuthMode : 'catalog';
 
+    const allowedExplorerOrigins = readAllowedExplorerOrigins(apiRaw['allowedExplorerOrigins']);
+    const rawExplorerUrl =
+        typeof apiRaw['explorerUrl'] === 'string' ? NormalizeDesktopExplorerUrl(apiRaw['explorerUrl']) : null;
+    const explorerUrl =
+        rawExplorerUrl &&
+        (allowedExplorerOrigins === undefined ||
+            allowedExplorerOrigins.includes(new URL(rawExplorerUrl).origin.toLowerCase()))
+            ? rawExplorerUrl
+            : undefined;
+
     const urlScheme = readValidUrlScheme(identityRaw['urlScheme']) ?? DEFAULT_DESKTOP_BRAND_SCHEME;
     const associatedDomains = Array.isArray(identityRaw['associatedDomains'])
         ? identityRaw['associatedDomains']
@@ -273,6 +388,8 @@ export function SanitizeDesktopRuntimeBrandConfig(raw: unknown): DesktopSafeRunt
             allowServerSwitching:
                 typeof apiRaw['allowServerSwitching'] === 'boolean' ? apiRaw['allowServerSwitching'] : true,
             authDiscoveryMode,
+            ...(explorerUrl !== undefined ? { explorerUrl } : {}),
+            ...(allowedExplorerOrigins !== undefined ? { allowedExplorerOrigins } : {}),
         },
         identity: {
             urlScheme,
