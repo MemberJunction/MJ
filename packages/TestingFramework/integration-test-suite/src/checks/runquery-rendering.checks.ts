@@ -25,6 +25,7 @@ import { QueryEngine } from '@memberjunction/core-entities';
 import type { MJQueryPermissionEntity } from '@memberjunction/core-entities';
 import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
+import { QueryCompositionEngine } from '@memberjunction/generic-database-provider';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
 import {
     BuildRenderItems,
@@ -36,7 +37,8 @@ import {
     RefreshRenderQueries,
     RenderCategoryPath,
     RenderPlatform,
-    RENDER_TABLE
+    RENDER_TABLE,
+    RequireDatabaseProvider
 } from './runquery-rendering-fixture';
 import type { RenderFixtures, RenderItem, RenderQueryDefinition } from './runquery-rendering-fixture';
 import { DescribeRowMismatch, FailOnMismatches, ProjectRows, RunCapAndPagingMatrix } from './runquery-rendering-matrix';
@@ -984,6 +986,24 @@ export const RunQueryRenderingChecks: NamedCheck[] = [
             const result = await new RunQuery().RunQuery({ QueryID: query.ID, Parameters: { MaxId: 9 } }, ctx.User);
             failures.push(...compareRows('run with MaxId 9', result, ids(BuildRenderItems().filter(i => i.ID <= 9)), ['ID'], true));
             FailOnMismatches('RR13', failures, 1);
+        }
+    },
+    {
+        Id: 'runquery-rendering.RR14',
+        Name: 'RR14: a dependency read twice is not materialized on PostgreSQL, so the outer filters reach its table; SQL Server SQL is unmarked',
+        Fn: async (ctx): Promise<void> => {
+            const provider = RequireDatabaseProvider(ctx.Provider);
+            const savedSQL = QueryEngine.Instance.Queries.find(q => UUIDsEqual(q.ID, savedQueryID('RR Comp Same Dependency Twice')))?.SQL;
+            if (!savedSQL) throw new Error('RR14: the saved query RR Comp Same Dependency Twice was not found in QueryEngine.');
+            const composed = new QueryCompositionEngine().ResolveComposition(savedSQL, provider.PlatformKey, ctx.User).ResolvedSQL;
+            if (provider.PlatformKey !== 'postgresql') {
+                Assert(!/MATERIALIZED/i.test(composed), `RR14: composed SQL Server SQL carries a materialization keyword:\n${composed}`);
+                return;
+            }
+            const plan = await provider.ExecuteSQL<{ 'QUERY PLAN': string }>(`EXPLAIN ${composed}`, undefined, { description: 'runquery-rendering RR14 plan' }, ctx.User);
+            const lines = plan.map(row => row['QUERY PLAN']);
+            const cteScans = lines.filter(line => /CTE Scan on "?__cte_|^\s*CTE "?__cte_/.test(line));
+            Assert(cteScans.length === 0, `RR14: the composed dependency is materialized (${cteScans.length} CTE plan nodes). Plan:\n${lines.join('\n')}`);
         }
     }
 ];
