@@ -791,7 +791,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'runview-features': 12,
         'runview-matrix': 19,
         'scheduled-jobs': 2,
-        'scheduling-concurrency': 3,
+        'scheduling-concurrency': 5,
         'scope-enforcement': 6,
         'scoped-anon-elevation': 7,
         'search': 8,
