@@ -1049,7 +1049,7 @@ The `/notes` skill ([`.claude/commands/notes.md`](.claude/commands/notes.md)) bu
 | `changes.yml` | PR to `next` or `main` | Validate migration naming & changesets |
 | `publish.yml` (Edge path) | Push to `main`, or dispatch from `main` with `confirm_branch: main` | Version (pre-mode aware), grammar guard, build, publish to npm on the channel dist-tag, GitHub Release, merge-back |
 | `publish.yml` (LTS path) | Manual dispatch **from `next`** with `line_branch: lts/N` + `confirm_branch: lts/N` | Line patch release: the job checks out the line itself, then version → build → publish `--tag lts-<line>` → tag + GitHub Release (never latest). Auto-detects npm (`lts/5`) vs pnpm (6.x-era lines) |
-| `backport.yml` | `backport lts/*` label on a merged `next` PR | Opens the cherry-pick PR against the line branch (conflicts → draft PR) |
+| `backport.yml` | `backport lts/*` label on a merged `next` PR, or manual dispatch with the PR number | Opens the cherry-pick PR against the line branch (conflicts → draft PR). The label trigger needs a repository setting, see [Backport workflow setting](#backport-workflow-setting) |
 | `release-lines-guard.yml` | PRs touching, and pushes changing, `release-lines.json` | Status-transition legality; direct pushes may change mechanical fields only |
 | `release-test.yml` | Manual dispatch | Release validation suite against a chosen branch |
 | `docker.yml` | After `publish.yml` | Build & push Docker images |
@@ -1057,6 +1057,28 @@ The `/notes` skill ([`.claude/commands/notes.md`](.claude/commands/notes.md)) bu
 | `docs-site-ci.yml` | PR touching a docs source | Fast (~2 min) "does the docs site still build" check |
 | `generate-release-notes.yml` | PR to `main` | Auto-generate PR description |
 | `integration.yml` | PR to `next` + push to `next` | Deterministic integration tier against a fresh SQL Server |
+
+### Backport workflow setting
+
+GitHub blocks the `pull_request_target` event on public repositories by default. `backport.yml` needs it, because backports are often labeled after the merge. A repository admin allows it for that one workflow with an Actions policy (**Settings → Actions → Policies**, or the command below). Keep the policy limited to that file, so no other workflow is allowed to use the event.
+
+```bash
+gh api -X POST repos/MemberJunction/MJ/actions/policies --input - <<'JSON'
+{
+  "name": "Allow label-driven backports",
+  "enforcement": "active",
+  "conditions": { "workflow_path": { "include": [".github/workflows/backport.yml"], "exclude": [] } },
+  "rules": [
+    {
+      "type": "restrict_action_events",
+      "parameters": { "allowed_events": ["pull_request_target", "workflow_dispatch"] }
+    }
+  ]
+}
+JSON
+```
+
+If the policy is missing, every label-driven run ends in `startup_failure` and no backport PR is opened. To backport a PR in the meantime, run `backport.yml` from the Actions tab with its number.
 
 ### Where release information lives
 
