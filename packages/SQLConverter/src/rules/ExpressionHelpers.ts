@@ -7,6 +7,62 @@
 import { ResolveInlineType } from './TypeResolver.js';
 import { GAP_MARKER_NEEDS_HAND_AUTHORING } from './types.js';
 
+/** Cross-line SQL lexical state for line-by-line scanners. */
+export interface SqlScanState {
+  InString: boolean;
+  InBlockComment: boolean;
+}
+
+/**
+ * Advance SQL lexical state (single-quoted string literal and block comment) across one line.
+ * Respects `''` escaped quotes inside strings, skips `--` line comments outside strings and
+ * block comments, and ignores quote delimiters inside comments.
+ */
+export function AdvanceSqlScanState(line: string, state: SqlScanState): SqlScanState {
+  let inString = state.InString;
+  let inBlockComment = state.InBlockComment;
+  let i = 0;
+
+  while (i < line.length) {
+    if (inBlockComment) {
+      if (line[i] === '*' && line[i + 1] === '/') {
+        inBlockComment = false;
+        i += 2;
+      } else {
+        i++;
+      }
+      continue;
+    }
+
+    if (inString) {
+      if (line[i] === "'") {
+        if (line[i + 1] === "'") {
+          i += 2;
+          continue;
+        }
+        inString = false;
+      }
+      i++;
+      continue;
+    }
+
+    if (line[i] === '-' && line[i + 1] === '-') {
+      return { InString: inString, InBlockComment: inBlockComment };
+    }
+    if (line[i] === '/' && line[i + 1] === '*') {
+      inBlockComment = true;
+      i += 2;
+      continue;
+    }
+    if (line[i] === "'") {
+      inString = true;
+    }
+    i++;
+  }
+
+  return { InString: inString, InBlockComment: inBlockComment };
+}
+
 /**
  * Split SQL into segments of code, string literals, and comments.
  * String literals (single-quoted, with '' escaping) and comments (-- and block)

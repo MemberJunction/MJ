@@ -22,7 +22,7 @@
  */
 import { GAP_MARKER_EXEC_SKIPPED, type IConversionRule, type ConversionContext, type StatementType } from './types.js';
 import { ResolveType } from './TypeResolver.js';
-import { ConvertIdentifiers, RemoveNPrefix } from './ExpressionHelpers.js';
+import { AdvanceSqlScanState, ConvertIdentifiers, RemoveNPrefix, type SqlScanState } from './ExpressionHelpers.js';
 import { POSTGRESQL_PROCEDURE_PARAM_LIMIT } from './ProcedureToFunctionRule.js';
 import { CrudCallPerformLines, type CrudCallArg } from './CrudCallEmitter.js';
 
@@ -88,25 +88,26 @@ export class ExecBlockRule implements IConversionRule {
     const lines = sql.split('\n');
     const blocks: string[] = [];
     let current: string[] = [];
-    let inString = false;
+    let state: SqlScanState = { InString: false, InBlockComment: false };
 
     for (const line of lines) {
       const trimmed = line.trim();
+      const inCode = !state.InString && !state.InBlockComment;
 
       // A second EXEC at line start begins a new statement. `findExecPosition`
       // scans the accumulated block (not just this line) so its own string-literal
-      // tracking decides whether the earlier EXEC was real code or prompt text.
+      // and comment tracking decides whether the earlier EXEC was real code.
       // An EXEC that opens an IF branch (`… END ELSE BEGIN` / `EXEC`) is the second half of a
       // create-or-update block, not a new statement — only a standalone call starts a block.
       const previousLine = [...current].reverse().find(l => l.trim() !== '')?.trim() ?? '';
       const startsNewExec =
-        !inString &&
+        inCode &&
         /^EXEC\s/i.test(trimmed) &&
         current.length > 0 &&
         !/^BEGIN$/i.test(previousLine) &&
         this.findExecPosition(current.join('\n')) >= 0;
 
-      if (!inString && (/^DECLARE\s+@/i.test(trimmed) || startsNewExec) && current.length > 0) {
+      if (inCode && (/^DECLARE\s+@/i.test(trimmed) || startsNewExec) && current.length > 0) {
         // Move trailing blank/comment lines from current block to new block
         const trailingComments = this.takeTrailingComments(current);
         const block = current.join('\n').trim();
@@ -116,13 +117,13 @@ export class ExecBlockRule implements IConversionRule {
         current.push(line);
       }
 
-      // Track single-quote string state
-      inString = this.updateStringState(line, inString);
+      // Track single-quote string and block-comment state (ignoring -- line comments)
+      state = AdvanceSqlScanState(line, state);
     }
 
     // With no next block to move them to, trailing comments (a session's closing footer) stand
     // alone, so a block always ends at its own last statement.
-    const footer = inString ? [] : this.takeTrailingComments(current);
+    const footer = state.InString || state.InBlockComment ? [] : this.takeTrailingComments(current);
     for (const lines of [current, footer]) {
       const block = lines.join('\n').trim();
       if (block) blocks.push(block);
@@ -275,35 +276,58 @@ export class ExecBlockRule implements IConversionRule {
     };
   }
 
-  /** Offset of the first match of sticky `re` outside string literals, or -1. */
+  /** Index just past a `--` line comment or `/* ... *\/` block comment starting at `i`, or `i` if none. */
+  private skipComment(text: string, i: number): number {
+    if (text[i] === '-' && text[i + 1] === '-') {
+      const nl = text.indexOf('\n', i + 2);
+      return nl < 0 ? text.length : nl;
+    }
+    if (text[i] === '/' && text[i + 1] === '*') {
+      const close = text.indexOf('*/', i + 2);
+      return close < 0 ? text.length : close + 2;
+    }
+    return i;
+  }
+
+  /** Offset of the first match of sticky `re` outside string literals and comments, or -1. */
   private findOutsideStrings(text: string, re: RegExp): number {
     let inString = false;
     for (let i = 0; i < text.length; i++) {
-      if (text[i] === "'") {
-        if (inString && text[i + 1] === "'") { i++; continue; }
-        inString = !inString;
+      if (inString) {
+        if (text[i] === "'") {
+          if (text[i + 1] === "'") { i++; continue; }
+          inString = false;
+        }
         continue;
       }
-      if (inString || (i > 0 && /\w/.test(text[i - 1]))) continue;
+      const afterComment = this.skipComment(text, i);
+      if (afterComment !== i) { i = afterComment - 1; continue; }
+      if (text[i] === "'") { inString = true; continue; }
+      if (i > 0 && /\w/.test(text[i - 1])) continue;
       re.lastIndex = i;
       if (re.test(text)) return i;
     }
     return -1;
   }
 
-  /** Index of the `)` closing the `(` at `open`, respecting string literals; -1 if unbalanced. */
+  /** Index of the `)` closing the `(` at `open`, respecting string literals and comments; -1 if unbalanced. */
   private findMatchingParen(text: string, open: number): number {
     let depth = 0;
     let inString = false;
     for (let i = open; i < text.length; i++) {
-      const ch = text[i];
-      if (ch === "'") {
-        if (inString && text[i + 1] === "'") { i++; continue; }
-        inString = !inString;
-      } else if (!inString) {
-        if (ch === '(') depth++;
-        else if (ch === ')' && --depth === 0) return i;
+      if (inString) {
+        if (text[i] === "'") {
+          if (text[i + 1] === "'") { i++; continue; }
+          inString = false;
+        }
+        continue;
       }
+      const afterComment = this.skipComment(text, i);
+      if (afterComment !== i) { i = afterComment - 1; continue; }
+      const ch = text[i];
+      if (ch === "'") inString = true;
+      else if (ch === '(') depth++;
+      else if (ch === ')' && --depth === 0) return i;
     }
     return -1;
   }
@@ -418,38 +442,12 @@ export class ExecBlockRule implements IConversionRule {
   }
 
   /**
-   * Find the character position of the EXEC keyword outside string literals.
+   * Find the character position of the EXEC keyword outside string literals and comments.
    * Returns the offset into `text`, or -1 if not found.
    * Handles EXEC mid-line (e.g., after a SET value on the same line).
    */
   private findExecPosition(text: string): number {
-    let inString = false;
-    for (let i = 0; i < text.length; i++) {
-      if (text[i] === "'") {
-        if (inString) {
-          if (i + 1 < text.length && text[i + 1] === "'") {
-            i++; // skip escaped quote
-            continue;
-          }
-          inString = false;
-        } else {
-          inString = true;
-        }
-        continue;
-      }
-      if (inString) continue;
-
-      // Check for EXEC as a standalone word (case-insensitive)
-      const ch = text[i];
-      if ((ch === 'E' || ch === 'e') && (i === 0 || !/\w/.test(text[i - 1]))) {
-        if (i + 4 <= text.length &&
-            /^EXEC$/i.test(text.substring(i, i + 4)) &&
-            (i + 4 >= text.length || !/\w/.test(text[i + 4]))) {
-          return i;
-        }
-      }
-    }
-    return -1;
+    return this.findOutsideStrings(text, /EXEC\b/iy);
   }
 
   // ─── SET parsing ──────────────────────────────────────────────────
@@ -465,12 +463,12 @@ export class ExecBlockRule implements IConversionRule {
     const lines = setSection.split('\n');
     const setBlocks: string[] = [];
     let current: string[] = [];
-    let inString = false;
+    let state: SqlScanState = { InString: false, InBlockComment: false };
 
     for (const line of lines) {
       const trimmed = line.trim();
 
-      if (!inString && /^SET\b/i.test(trimmed)) {
+      if (!state.InString && !state.InBlockComment && /^SET\b/i.test(trimmed)) {
         if (current.length > 0) {
           setBlocks.push(current.join('\n'));
         }
@@ -479,7 +477,7 @@ export class ExecBlockRule implements IConversionRule {
         current.push(line);
       }
 
-      inString = this.updateStringState(line, inString);
+      state = AdvanceSqlScanState(line, state);
     }
     if (current.length > 0) {
       setBlocks.push(current.join('\n'));
@@ -743,37 +741,29 @@ export class ExecBlockRule implements IConversionRule {
 
   // ─── Utility methods ──────────────────────────────────────────────
 
-  /** Check if a line ends with a semicolon outside of string literals */
+  /** Check if a line ends with a semicolon outside of string literals and comments */
   private lineEndsSemicolon(line: string): boolean {
     let inStr = false;
+    let inBlock = false;
     let lastNonSpace = '';
     for (let i = 0; i < line.length; i++) {
-      if (inStr) {
-        if (line[i] === "'" && i + 1 < line.length && line[i + 1] === "'") {
-          i++;
-          continue;
-        }
-        if (line[i] === "'") inStr = false;
-      } else {
-        if (line[i] === "'") inStr = true;
-        else if (line[i] !== ' ' && line[i] !== '\t') lastNonSpace = line[i];
+      if (inBlock) {
+        if (line[i] === '*' && line[i + 1] === '/') { inBlock = false; i++; }
+        continue;
       }
+      if (inStr) {
+        if (line[i] === "'") {
+          if (line[i + 1] === "'") { i++; continue; }
+          inStr = false;
+        }
+        continue;
+      }
+      if (line[i] === '-' && line[i + 1] === '-') break;
+      if (line[i] === '/' && line[i + 1] === '*') { inBlock = true; i++; continue; }
+      if (line[i] === "'") inStr = true;
+      else if (line[i] !== ' ' && line[i] !== '\t' && line[i] !== '\r') lastNonSpace = line[i];
     }
     return lastNonSpace === ';';
-  }
-
-  /** Track single-quote string literal state across a line */
-  private updateStringState(line: string, inString: boolean): boolean {
-    for (let i = 0; i < line.length; i++) {
-      if (line[i] === "'") {
-        if (i + 1 < line.length && line[i + 1] === "'") {
-          i++;
-          continue;
-        }
-        inString = !inString;
-      }
-    }
-    return inString;
   }
 
   /** Split string on delimiter at top level (respecting parens and strings) */

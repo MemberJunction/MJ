@@ -12,9 +12,8 @@ import { dirname } from 'node:path';
 import { ClassifyBatch, SP_REFRESHVIEW_CALL, DescribeRefreshView } from './StatementClassifier.js';
 import { SubSplitCompoundBatch } from './SubSplitter.js';
 import { InlineScalarSelectVariables } from './ScalarVariableInliner.js';
-import { StripComments } from './ExpressionHelpers.js';
+import { AdvanceSqlScanState, StripComments, FindBracketIdentifiersInDollarBlocks, type SqlScanState } from './ExpressionHelpers.js';
 import { PostProcess } from './PostProcessor.js';
-import { FindBracketIdentifiersInDollarBlocks } from './ExpressionHelpers.js';
 import { GetHeaderBuilder } from './DialectHeaderBuilder.js';
 import { CollectTSQLBitColumns, MergeTableColumns } from './BitColumnRegistry.js';
 import type { TableColumnRegistry } from './BitColumnRegistry.js';
@@ -380,15 +379,20 @@ function endsWithSaveAnnouncement(lines: string[]): boolean {
   return false;
 }
 
-/** Split SQL on GO batch separators */
+/** Split SQL on GO batch separators outside string literals and block comments */
 function splitOnGo(sql: string): string[] {
   const batches: string[] = [];
   const lines = sql.split('\n');
   let currentBatch: string[] = [];
+  let state: SqlScanState = { InString: false, InBlockComment: false };
 
   for (const line of lines) {
     const stripped = line.trim().toUpperCase();
-    if (stripped === 'GO' || /^GO\s*(--.*)?$/i.test(stripped)) {
+    const isGo =
+      !state.InString &&
+      !state.InBlockComment &&
+      (stripped === 'GO' || /^GO\s*(--.*)?$/i.test(stripped));
+    if (isGo) {
       // Older mj-sync logs put a `GO` between a `-- Save` line and its block. Keep that
       // comment-only batch with the next one, so the save stays above the block it announces.
       if (endsWithSaveAnnouncement(currentBatch)) continue;
@@ -397,6 +401,7 @@ function splitOnGo(sql: string): string[] {
       currentBatch = [];
     } else {
       currentBatch.push(line);
+      state = AdvanceSqlScanState(line, state);
     }
   }
 
