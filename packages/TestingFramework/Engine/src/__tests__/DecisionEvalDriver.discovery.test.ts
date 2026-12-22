@@ -58,7 +58,7 @@ const LEGAL = agent('E1000000-0000-4000-8000-000000000005', 'Legal Agent');
 /** Four discoverable agents: over an option cap of 3, and still at production's floor of 3 once narrowed. */
 const WIDE = [...RUNNABLE, LEGAL];
 
-const PROMPT = { ID: 'prompt-1', Name: 'Default Decision' } satisfies Pick<MJAIPromptEntityExtended, 'ID' | 'Name'>;
+const PROMPT = { ID: 'prompt-1', Name: 'Calibrated Decision' } satisfies Pick<MJAIPromptEntityExtended, 'ID' | 'Name'>;
 
 /** Moves the faked clock on, as if `ms` passed. Only `Date` is faked (see the timeout tests). */
 function takes(ms: number): void {
@@ -260,7 +260,7 @@ describe('DecisionEvalDriver — agent discovery', () => {
             const { result } = await run({ config: { modelId: PINNED_MODEL } });
             const actual = actualOf(result);
             expect(actual).toMatchObject({
-                Decision: 'agent-discovery', Arm: 'decision', PromptName: 'Default Decision',
+                Decision: 'agent-discovery', Arm: 'decision', PromptName: 'Calibrated Decision',
                 ChosenAgentId: BILLING.ID, ChosenAgentName: 'Billing Agent', Confidence: 0.9, AnyApplies: 0.9,
                 // The raw answers are recorded; production judges them calibrated for the answering
                 // model, and Jev's calibrated confidence for a raw 0.9 is about 0.81.

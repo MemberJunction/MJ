@@ -14,6 +14,7 @@ import {
     type MJAIAgentRunStepEntityExtended,
     type SecondaryScopeConfig,
     type SecondaryScopeValue,
+    CALIBRATED_DECISION_PROMPT_NAME
 } from '@memberjunction/ai-core-plus';
 import type { ChatMessage } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
@@ -427,9 +428,9 @@ export class AgentPromptContextAndDiscoveryHelper {
         rawEdgeHint?: unknown
     ): Promise<DecisionDiscoveryOutcome> {
         const promptName =
-            typeof promptParams.decisionPromptName === 'string'
-                ? promptParams.decisionPromptName
-                : AgentDecisionService.DEFAULT_PROMPT_NAME;
+            typeof promptParams.calibratedDecisionPromptName === 'string' && promptParams.calibratedDecisionPromptName.trim().length > 0
+                ? promptParams.calibratedDecisionPromptName
+                : CALIBRATED_DECISION_PROMPT_NAME;
         const step = await this.StartDecisionDiscoveryStep(ctx, contextUser, promptName);
         const outcome = await this.BoundDecisionDiscovery(
             ctx,

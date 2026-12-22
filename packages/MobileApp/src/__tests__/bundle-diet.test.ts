@@ -474,6 +474,15 @@ describe('ADR-3 Hermes Bundle Diet', () => {
         ).toBe(bundleDiet.CORE_ENTITIES_NOOP_STUB);
         expect(
             bundleDiet.ResolveMobileBundleDietStub(
+                './engines/tours.js',
+                '/repo/packages/MJCoreEntities/dist/engines/tours.js',
+            ),
+        ).toBe(bundleDiet.CORE_ENTITIES_NOOP_STUB);
+        expect(bundleDiet.ResolveMobileBundleDietStub('@memberjunction/tours-runtime', null)).toBe(
+            bundleDiet.EMPTY_MODULE_STUB,
+        );
+        expect(
+            bundleDiet.ResolveMobileBundleDietStub(
                 './AgentUserPolicyChannelResolver.js',
                 '/repo/packages/AI/CorePlus/dist/AgentUserPolicyChannelResolver.js',
             ),

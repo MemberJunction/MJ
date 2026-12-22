@@ -89,7 +89,7 @@ const DEFAULT_TAKEOVER_POLL_INTERVAL_MS = 250; // 4 Hz cursor poll interval whil
 const DEFAULT_HUD_WIDTH = 460; // Compact floating control HUD pill width in DIP
 const DEFAULT_HUD_HEIGHT = 68; // Compact floating control HUD pill height with shadow margin
 const DEFAULT_HUD_TOP_OFFSET = 14; // Vertical clearance below menu bar / top work area edge in DIP
-const DEFAULT_PICKER_CONTROL_DURATION_MS = 300_000; // Default 5-minute lease when opted in directly from the screen picker
+const DEFAULT_PICKER_CONTROL_DURATION_MS = 900_000; // Default 15-minute lease when opted in directly from the screen picker
 
 /** Configuration options for {@link DesktopControlHostManager}. */
 export interface DesktopControlHostManagerOptions {
@@ -150,6 +150,8 @@ export class DesktopControlHostManager {
     private sharedDisplayBounds: DisplayBounds | null = null;
     private accessibilityGranted = false;
     private lastAgentCursorTarget: DesktopCursorPoint | null = null;
+    private inFlightPointerActions = 0;
+    private pointerActionSeq = 0;
     private monitorTimer: ReturnType<typeof setInterval> | null = null;
     private readonly instanceNonce = Math.random().toString(36).slice(2, 8);
     private auditSeq = 0;
@@ -594,11 +596,16 @@ export class DesktopControlHostManager {
             }
             return false;
         }
-        if (active.Status !== 'active' || !this.lastAgentCursorTarget) {
+        if (active.Status !== 'active' || !this.lastAgentCursorTarget || this.inFlightPointerActions > 0) {
             return false;
         }
+        const seqBefore = this.pointerActionSeq;
         const cursor = await this.inputBackend.GetCursorPosition();
-        if (!cursor) {
+        if (!cursor || this.inFlightPointerActions > 0 || this.pointerActionSeq !== seqBefore) {
+            return false;
+        }
+        const current = this.leaseManager.GetActiveLease();
+        if (!current || current.Status !== 'active' || !this.lastAgentCursorTarget) {
             return false;
         }
         const distance = computeEuclideanDistance(cursor, this.lastAgentCursorTarget);
@@ -1066,27 +1073,25 @@ export class DesktopControlHostManager {
             }
             case 'moveMouse': {
                 const pt = this.resolveTargetPoint(request.X, request.Y, request.CoordinateSpace);
-                await this.inputBackend.MoveMouse(pt.X, pt.Y);
-                this.lastAgentCursorTarget = pt;
+                await this.runPointerAction(pt, pt, () => this.inputBackend.MoveMouse(pt.X, pt.Y));
                 return {};
             }
             case 'click': {
                 const pt = this.resolveTargetPoint(request.X, request.Y, request.CoordinateSpace);
-                await this.inputBackend.Click(pt.X, pt.Y, request.Button);
-                this.lastAgentCursorTarget = pt;
+                await this.runPointerAction(pt, pt, () => this.inputBackend.Click(pt.X, pt.Y, request.Button));
                 return {};
             }
             case 'doubleClick': {
                 const pt = this.resolveTargetPoint(request.X, request.Y, request.CoordinateSpace);
-                await this.inputBackend.DoubleClick(pt.X, pt.Y, request.Button);
-                this.lastAgentCursorTarget = pt;
+                await this.runPointerAction(pt, pt, () => this.inputBackend.DoubleClick(pt.X, pt.Y, request.Button));
                 return {};
             }
             case 'drag': {
                 const from = this.resolveTargetPoint(request.FromX, request.FromY, request.CoordinateSpace);
                 const to = this.resolveTargetPoint(request.ToX, request.ToY, request.CoordinateSpace);
-                await this.inputBackend.Drag(from.X, from.Y, to.X, to.Y, request.Button);
-                this.lastAgentCursorTarget = to;
+                await this.runPointerAction(from, to, () =>
+                    this.inputBackend.Drag(from.X, from.Y, to.X, to.Y, request.Button)
+                );
                 return {};
             }
             case 'scroll': {
@@ -1094,10 +1099,9 @@ export class DesktopControlHostManager {
                     request.X !== undefined && request.Y !== undefined
                         ? this.resolveTargetPoint(request.X, request.Y, request.CoordinateSpace)
                         : null;
-                await this.inputBackend.Scroll(request.DeltaX, request.DeltaY, pt?.X, pt?.Y);
-                if (pt) {
-                    this.lastAgentCursorTarget = pt;
-                }
+                await this.runPointerAction(pt, pt, () =>
+                    this.inputBackend.Scroll(request.DeltaX, request.DeltaY, pt?.X, pt?.Y)
+                );
                 return {};
             }
             case 'typeText':
@@ -1106,6 +1110,27 @@ export class DesktopControlHostManager {
             case 'keyPress':
                 await this.inputBackend.KeyPress(request.Key, request.Modifiers);
                 return {};
+        }
+    }
+
+    private async runPointerAction(
+        initialTarget: DesktopCursorPoint | null,
+        finalTarget: DesktopCursorPoint | null,
+        action: () => Promise<void>
+    ): Promise<void> {
+        this.inFlightPointerActions += 1;
+        this.pointerActionSeq += 1;
+        if (initialTarget) {
+            this.lastAgentCursorTarget = initialTarget;
+        }
+        try {
+            await action();
+            if (finalTarget) {
+                this.lastAgentCursorTarget = finalTarget;
+            }
+        } finally {
+            this.pointerActionSeq += 1;
+            this.inFlightPointerActions = Math.max(0, this.inFlightPointerActions - 1);
         }
     }
 
@@ -1206,7 +1231,7 @@ export class DesktopControlHostManager {
                 this.activeOverlayDisplayId = latestDisplay.Id;
                 borderWin.SetBounds(latestDisplay.Bounds);
                 borderWin.Send(DESKTOP_IPC_CHANNELS.ControlStateChanged, SerializeDesktopControlState(latest));
-                borderWin.Show();
+                showWindowWithoutActivating(borderWin);
             }
         }
 
@@ -1227,7 +1252,7 @@ export class DesktopControlHostManager {
                 const latestDisplay = this.getTargetOverlayDisplay();
                 hudWin.SetBounds(this.computeHudBounds(latestDisplay));
                 hudWin.Send(DESKTOP_IPC_CHANNELS.ControlStateChanged, SerializeDesktopControlState(latest));
-                hudWin.Show();
+                showWindowWithoutActivating(hudWin);
             }
         } else {
             if (this.hudWindow && !this.hudWindow.IsDestroyed()) {
@@ -1260,6 +1285,7 @@ export class DesktopControlHostManager {
             SkipTaskbar: true,
             Resizable: false,
             Focusable: false,
+            NonActivatingPanel: true,
             HasShadow: false,
             Show: false,
             WebPreferences: BuildPreloadWebPreferences(this.preloadScriptPath),
@@ -1301,6 +1327,7 @@ export class DesktopControlHostManager {
             SkipTaskbar: true,
             Resizable: false,
             Focusable: false,
+            NonActivatingPanel: true,
             HasShadow: false,
             Show: false,
             WebPreferences: BuildPreloadWebPreferences(this.preloadScriptPath),
@@ -1526,6 +1553,14 @@ function stripSensitiveNodeMetadata(node: DesktopAccessibilityNode): DesktopAcce
     }
     const { Description: _omittedDesc, ...rest } = node;
     return children ? { ...rest, Children: children } : rest;
+}
+
+function showWindowWithoutActivating(win: ElectronBrowserWindow): void {
+    if (typeof win.ShowInactive === 'function') {
+        win.ShowInactive();
+        return;
+    }
+    win.Show();
 }
 
 function extractRequestTargetPoints(request: DesktopControlActionRequest): DesktopCursorPoint[] {

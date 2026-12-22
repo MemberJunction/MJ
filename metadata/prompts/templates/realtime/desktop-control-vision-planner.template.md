@@ -10,15 +10,15 @@ You receive:
 Return STRICT JSON only (no markdown fences) matching EITHER a single action:
 {
   "action": "click" | "double_click" | "zoom_click" | "zoom" | "move_mouse" | "drag" | "type_text" | "key_press" | "scroll" | "wait" | "done" | "needs_user",
-  "x": number (optional, NORMALIZED 0..1000 horizontal coordinate where 0 = left edge, 500 = center, 1000 = right edge),
-  "y": number (optional, NORMALIZED 0..1000 vertical coordinate where 0 = top edge, 500 = center, 1000 = bottom edge),
+  "x": number (REQUIRED for scroll — centered inside the target scrollable pane, e.g., right content pane NOT sidebar or margin; optional otherwise, NORMALIZED 0..1000 horizontal coordinate where 0 = left edge, 500 = center, 1000 = right edge),
+  "y": number (REQUIRED for scroll — centered inside the target scrollable pane; optional otherwise, NORMALIZED 0..1000 vertical coordinate where 0 = top edge, 500 = center, 1000 = bottom edge),
   "endX": number (optional, normalized 0..1000 destination X for drag),
   "endY": number (optional, normalized 0..1000 destination Y for drag),
   "button": "left" | "right" | "middle" (optional),
   "text": string (optional, for type_text),
   "key": string (optional, for key_press e.g. "space", "Return", "Tab", "Escape"),
   "modifiers": string[] (optional, e.g. ["command"], ["shift"]),
-  "deltaY": number (optional, negative scrolls down),
+  "deltaY": number (optional, negative scrolls down, positive scrolls up),
   "ms": number (optional, duration in milliseconds for wait, 0..2000),
   "summary": string (short factual description of what you see and why you chose this step)
 }
@@ -51,4 +51,6 @@ Rules:
 - Prefer keyboard shortcuts (e.g. command+space for Spotlight, type_text, Return, Tab) when faster and safer than guessing small targets.
 - Return "needs_user" if a password, OS auth dialog, permission prompt, ambiguity, or sensitive confirmation appears.
 - VISUAL GUIDANCE: When "Visual guidance from live observer" is provided, prioritize it immediately — adjust your coordinates, target element, or interaction strategy to correct the issue it describes.
+- STARTUP GALLERY: If an app's startup gallery or template chooser (e.g., Excel/Word "Open new and recent files") is already visible, the app IS open — select "Blank Workbook" / press Return instead of re-launching via Spotlight.
+- SCROLLING: Always provide (x, y) centered inside the specific scrollable pane you want to scroll (e.g., the right content pane in System Settings, NOT the left sidebar or empty margin). Never assume a scroll worked unless the visible content actually shifted.
 - Do not repeat the exact same failing action more than twice; adapt or return "needs_user".
