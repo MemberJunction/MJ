@@ -9,7 +9,7 @@ import {
 } from '@memberjunction/core';
 import { MJQueryEntityExtended, MJViewTypeEntity } from '@memberjunction/core-entities';
 import { AgentUserPolicyEngine, TypedActionPolicyGuard, type OpenResourceCommand } from '@memberjunction/ai-core-plus';
-import { SQLExpressionValidator, type SQLScreeningDialect, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { ScanSQLForScreening, SQLExpressionValidator, type SQLScreeningDialect, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { NormalizeBuiltInViewTypeName } from '@memberjunction/viewing-core';
 import type { UserViewJsonValue } from '../views/user-view-validation';
 import type { CanonicalQueryDisplayState } from './query-display-validation';
@@ -54,6 +54,9 @@ export type SavedQueryOutputValue =
     | SavedQueryDraftSpec
     | Record<string, unknown>
     | readonly unknown[];
+
+/** Complete Nunjucks expression, block, or comment tag that may expand SQL at render time. */
+const NUNJUCKS_TEMPLATE_TAG_RE = /(?:\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\{#[\s\S]*?#\})/;
 
 /**
  * Shared base class for `Create Saved Query`, `Update Saved Query`, and `Get Query Display Schema`.
@@ -268,8 +271,11 @@ export abstract class BaseSavedQueryAction extends BaseAction {
     }
 
     /**
-     * Validates that query SQL is a safe read-only statement and does not access any
-     * entity or field denied to `contextUser` under FLS / entity permissions.
+     * Validates that query SQL is a safe read-only statement and passes field-level security
+     * screening (`FieldSecuritySQLGate.AssertStatementAllowed`) for `contextUser`.
+     * Fails closed on comments, string literals, unparseable template syntax, and unknown relations
+     * whenever the user carries field denials. Note: this gate checks FLS field denials only; it
+     * does not check entity-level `CanRead` permissions.
      */
     protected ValidateQuerySqlForUser(
         sql: string,
@@ -288,13 +294,29 @@ export abstract class BaseSavedQueryAction extends BaseAction {
         }
 
         const catalog = provider.Entities ?? [];
-        if (catalog.length > 0 && !sql.includes('{{')) {
+        if (catalog.length > 0) {
             try {
                 const platform = 'PlatformKey' in provider && typeof provider.PlatformKey === 'string' ? provider.PlatformKey : '';
                 const screeningDialect: SQLScreeningDialect = /postgres/i.test(platform || provider.constructor?.name || '')
                     ? 'postgresql'
                     : 'sqlserver';
                 FieldSecuritySQLGate.AssertStatementAllowed(sql, contextUser, catalog, screeningDialect);
+                if (FieldSecuritySQLGate.CatalogHasDenialsForUser(catalog, contextUser)) {
+                    const scan = ScanSQLForScreening(sql, screeningDialect);
+                    if (
+                        !scan.Classified ||
+                        scan.Code.includes('{{') ||
+                        scan.Code.includes('{%') ||
+                        NUNJUCKS_TEMPLATE_TAG_RE.test(sql)
+                    ) {
+                        return {
+                            Success: false,
+                            ResultCode: 'PERMISSION_DENIED',
+                            Message: 'Query SQL is not permitted for the current user: templated SQL cannot be verified against field-level security at save time.',
+                            Params: params.Params,
+                        };
+                    }
+                }
             } catch (err) {
                 const msg = err instanceof Error ? err.message : String(err);
                 return {

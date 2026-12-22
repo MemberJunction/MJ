@@ -98,12 +98,32 @@ The `{{query:"..."}}` syntax is stored as-is in the database. The composition en
 
 After exploring the schema (Step 2), decide two things: (a) whether the request fits an **`MJ: User View`** vs an **`MJ: Query`**, and (b) if an **`MJ: Query`** is needed, whether it is **simple** or **complex**.
 
-#### `MJ: User View` vs `MJ: Query` Routing
+#### `MJ: User View` vs `MJ: Query` Decision Matrix
 
-Follow the **`Data Views & Visualizations`** skill (`MJ: AI Skills`) for choosing between a single-entity **`MJ: User View`** and a multi-entity/analytical **`MJ: Query`**, selecting among all **13 built-in View Types** (`Grid`, `Cards`, `Kanban`, `Chart`, `Pivot`, `Timeline`, `Gantt`, `Calendar`, `Map`, `Cluster`, `TagCloud`, `Graph`, `Hierarchy`), and authoring canonical camelCase **`DisplayState`** (`IDisplayConfiguration`).
+| Signal | Recommend **`MJ: User View`** | Build **`MJ: Query`** |
+|---|---|---|
+| **Entities Involved** | Single entity (no multi-table `JOIN`s needed) | Two or more entities requiring `JOIN`s, CTEs, or UNIONs |
+| **Aggregations / Analytics** | Single-entity filtering, sorting, grouping, and interactive display modes across all 13 built-in View Types (`Grid`, `Cards`, `Kanban`, `Chart`, `Pivot`, `Timeline`, `Gantt`, `Calendar`, `Map`, `Cluster`, `TagCloud`, `Graph`, `Hierarchy`) | Multi-table `JOIN` aggregations (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `GROUP BY`, `HAVING`), window functions, or computed SQL KPIs |
+| **Interactive Goal** | User wants a saved Data Explorer view they can reopen, sort, edit inline, or share | User wants an analytical dataset, chartable multi-table summary, or composable reusable query (`{% raw %}{{query:"..."}}{% endraw %}`) |
 
-- Before authoring fresh SQL for a single-entity request, check **`Search User Views`** / **`List User Views`**, verify readable fields with **`Get Entity Details`**, and inspect smart defaults or config enums with **`Get View Type Schema`** (or **`Get Query Display Schema`** for saved queries).
-- When a single-entity request is clearly intended as a saved interactive view, return the recommended single-entity view parameters (`EntityName`, `Columns`, `FilterStateJson`, `SortBy`, `ViewTypeName`, and `ViewTypeConfigJson` / `DisplayStateJson`) **without** emitting a competing `source: "query"` SQL result payload, so the **Query Builder** parent agent persists it via **`Create User View`** or **`Update User View`** (never raw `Create Record` / `Update Record` on `MJ: User Views`).
+- Before authoring fresh SQL for a single-entity request, check **`Search User Views`** / **`List User Views`**, verify readable fields with **`Get Entity Details`** (including `DefaultInView` fields), and inspect exact config keys, enums, and smart defaults with **`Get View Type Schema`** (or **`Get Query Display Schema`** for saved queries).
+- When a single-entity request is clearly intended as a saved interactive view, return the recommended single-entity view parameters (`EntityName`, `Columns`, `FilterStateJson`, `SortBy`, `ViewTypeName`, and canonical camelCase **`ViewTypeConfigJson`** / **`DisplayStateJson`**) **without** emitting a competing `source: "query"` SQL result payload, so the **Query Builder** parent agent persists it via **`Create User View`** or **`Update User View`** and renders it directly as a live `"source": "view"` artifact.
+- **Canonical camelCase `DisplayState` note:** `DisplayState` uses camelCase keys (`enabledViewTypeIds`, `universalSettings: { searchText, clientFilter, sort, fieldOverrides, conditionalFormatRules }`, and `viewTypeConfigs: [{ viewTypeId, config }]`). Prefer **`Gantt`** over `Timeline` with `layoutMode: 'gantt'` for new project-schedule views/queries.
+- **Typed `ViewTypeConfigJson` quick reference (all 13 built-in View Types):**
+  - `Grid`: `{ density, showToolbar, showPager, pageSize, rowHeight, enableInlineEdit, enableQuickAddRow, showTotalsFooter, columnSummaries, conditionalFormatRules, pinnedLeftFields, pinnedRightFields, masterDetail }`
+  - `Cards`: `{ layout: 'magazine'|'masonry'|'compact', coverField, titleField, subtitleField, descriptionField, metricField, metricFormat, badgeField, footerFields, groupByField, showQuickActions, enableMultiSelect }`
+  - `Kanban`: `{ groupByField, swimlaneField, summaryField, summaryOp, summaryFormat, titleField, subtitleField, badgeField, avatarField, dueDateField, priorityField, progressField, wipLimits, columnOrder, enableQuickAdd, allowCardDrag }`
+  - `Chart`: `{ chartType: 'bar'|'line'|'area'|'pie'|'donut'|'scatter'|'combo', categoryField, valueField, op, secondaryValueField, secondaryOp, seriesField, dateBucket, sortBy, topN, groupOther, stacked, orientation, showDataLabels, showTrendline, legendPosition, valueFormat }`
+  - `Pivot`: `{ rowFields, columnFields, values: [{ field, op, label?, showAs?, format?, currencyCode?, decimals? }], showGrandTotals, showSubtotals, cellVisualization, dateBuckets, sortDirection }`
+  - `Timeline`: `{ layoutMode: 'feed'|'gantt', dateFieldName, endDateFieldName, swimlaneField, colorByField, progressField, segmentGrouping, zoomLevel, orientation, sortOrder, allowDragReschedule, showTodayMarker }`
+  - `Gantt`: `{ startDateField, endDateField, baselineStartField, baselineEndField, titleField, parentField, dependencyField, swimlaneField, assigneeField, statusField, progressField, effortField, colorByField, zoomLevel, showCriticalPath, showBaselines, showDependencies, showTodayMarker, showResourceLoad, autoSchedule, allowDragReschedule, allowDragResize, allowLinkEditing, workingDays, holidays, leftColumns }`
+  - `Calendar`: `{ startFieldName, endFieldName, mode: 'month'|'week'|'day'|'agenda', colorByField, titleField, showMiniMonth, allowDragReschedule, enableQuickCreate, maxEventsPerDayCell }`
+  - `Map`: `{ renderMode: 'point'|'cluster'|'choropleth'|'heatmap', colorByField, labelField, metricField, latitudeField, longitudeField, regionField, clusterEnabled, showUnmappedIndicator, spatialBoundsFilter }`
+  - `Cluster`: `{ algorithm: 'kmeans'|'dbscan', k, dimensions, colorBy, maxRecords, nameClusters, showConvexHulls, showOutlierCallouts, showSemanticLabels }`
+  - `TagCloud`: `{ sourceMode: 'field'|'tagged_items', fieldName, weightField, weightOp, maxTags, minFrequency, colorScheme, splitDelimiters }`
+  - `Graph`: `{ layoutMode: 'force'|'circular'|'hierarchy'|'grid', sourceField, targetField, edgeLabelField, edgeWeightField, nodeCategoryField, nodeLabelField, nodeWeightField, focusNodeId, maxHops, hiddenCategories, showEdgeLabels, directedEdges }`
+  - `Hierarchy`: `{ parentField, nameField, subtitleField, iconField, colorField, orientation: 'top-to-bottom'|'left-to-right'|'radial', nodeStyle: 'card'|'compact', initialExpandDepth, focusRecordId, allowDragDropReparent, showSearch }`
+- **Never** propose raw `Create Record` / `Update Record` on `MJ: User Views` — view persistence is always handled by the parent agent via `Create User View` / `Update User View` (and saved queries via `Create Saved Query` / `Update Saved Query`) so FLS, RLS, typed `ViewTypeConfigJson` / `DisplayState` validation, and dry-run execution run automatically.
 
 **Simple** (proceed directly — no plan approval needed):
 - Single entity or one obvious JOIN

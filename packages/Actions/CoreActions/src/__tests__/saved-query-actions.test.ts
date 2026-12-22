@@ -325,6 +325,115 @@ describe('Symmetric Saved Query Actions & Hardened Search Query Catalog', () => 
             expect(stub.Save).not.toHaveBeenCalled();
         });
 
+        it('does not skip FLS screening when SQL contains "{{" in a comment, string literal, or template expression (F-1)', async () => {
+            const stub = makeMockQueryEntity();
+            const provider = makeProvider([makeQueriesEntityInfo(), makeEmployeesEntityInfo()], () => stub);
+            const action = new CreateSavedQueryAction();
+
+            // Comment smuggling form
+            const commentBypass = await action.Run(
+                makeParams(
+                    'Create Saved Query',
+                    intern,
+                    [
+                        { Name: 'Name', Type: 'Input', Value: 'Comment Bypass' },
+                        { Name: 'SQL', Type: 'Input', Value: 'SELECT Name, Salary FROM dbo.vwEmployees -- {{' },
+                    ],
+                    provider
+                )
+            );
+            expect(commentBypass.Success).toBe(false);
+            expect(commentBypass.ResultCode).toBe('PERMISSION_DENIED');
+
+            // String-literal smuggling form
+            const literalBypass = await action.Run(
+                makeParams(
+                    'Create Saved Query',
+                    intern,
+                    [
+                        { Name: 'Name', Type: 'Input', Value: 'Literal Bypass' },
+                        { Name: 'SQL', Type: 'Input', Value: "SELECT Name, Salary, '{{' AS Tag FROM dbo.vwEmployees" },
+                    ],
+                    provider
+                )
+            );
+            expect(literalBypass.Success).toBe(false);
+            expect(literalBypass.ResultCode).toBe('PERMISSION_DENIED');
+
+            // Real templated query (unparseable Nunjucks expression) fails closed for restricted users
+            const templatedDenied = await action.Run(
+                makeParams(
+                    'Create Saved Query',
+                    intern,
+                    [
+                        { Name: 'Name', Type: 'Input', Value: 'Templated Query' },
+                        { Name: 'SQL', Type: 'Input', Value: 'SELECT Name FROM dbo.vwEmployees WHERE Department = {{dept}}' },
+                    ],
+                    provider
+                )
+            );
+            expect(templatedDenied.Success).toBe(false);
+            expect(templatedDenied.ResultCode).toBe('PERMISSION_DENIED');
+
+            // Quoted Nunjucks expression and block tag also fail closed for restricted users
+            const quotedTemplateDenied = await action.Run(
+                makeParams(
+                    'Create Saved Query',
+                    intern,
+                    [
+                        { Name: 'Name', Type: 'Input', Value: 'Quoted Templated Query' },
+                        { Name: 'SQL', Type: 'Input', Value: "SELECT Name FROM dbo.vwEmployees WHERE Department = '{{dept}}'" },
+                    ],
+                    provider
+                )
+            );
+            expect(quotedTemplateDenied.Success).toBe(false);
+            expect(quotedTemplateDenied.ResultCode).toBe('PERMISSION_DENIED');
+
+            const blockTagDenied = await action.Run(
+                makeParams(
+                    'Create Saved Query',
+                    intern,
+                    [
+                        { Name: 'Name', Type: 'Input', Value: 'Block Tag Query' },
+                        { Name: 'SQL', Type: 'Input', Value: "SELECT Name FROM dbo.vwEmployees WHERE 1 = 1 {% if dept %}AND Department = 'HR'{% endif %}" },
+                    ],
+                    provider
+                )
+            );
+            expect(blockTagDenied.Success).toBe(false);
+            expect(blockTagDenied.ResultCode).toBe('PERMISSION_DENIED');
+
+            // Real templated query inside string literal referencing only allowed fields is permitted
+            const safeLiteralRes = await action.Run(
+                makeParams(
+                    'Create Saved Query',
+                    intern,
+                    [
+                        { Name: 'Name', Type: 'Input', Value: 'Safe Literal Query' },
+                        { Name: 'SQL', Type: 'Input', Value: "SELECT Name, '{{' AS Tag FROM dbo.vwEmployees" },
+                    ],
+                    provider
+                )
+            );
+            expect(safeLiteralRes.Success).toBe(true);
+
+            // Unrestricted user (HR) can still save a real templated query
+            const hrTemplatedRes = await action.Run(
+                makeParams(
+                    'Create Saved Query',
+                    hr,
+                    [
+                        { Name: 'Name', Type: 'Input', Value: 'HR Templated Query' },
+                        { Name: 'SQL', Type: 'Input', Value: 'SELECT Name FROM dbo.vwEmployees WHERE Department = {{dept}}' },
+                    ],
+                    provider
+                )
+            );
+            expect(hrTemplatedRes.Success).toBe(true);
+            expect(stub.Save).toHaveBeenCalledTimes(2);
+        });
+
         it('blocks save and emits DraftQuerySpec under read-only ToolPolicy', async () => {
             const stub = makeMockQueryEntity();
             const provider = makeProvider([makeQueriesEntityInfo(), makeEmployeesEntityInfo()], () => stub);
@@ -382,6 +491,87 @@ describe('Symmetric Saved Query Actions & Hardened Search Query Catalog', () => 
             expect(ownerOk.Success).toBe(true);
             expect(ownedByHr.Status).toBe('Approved');
             expect(ownedByHr.ViewTypeID).toBe(HIERARCHY_VT_ID);
+        });
+
+        it('does not skip FLS screening on SQL update when SQL contains "{{" in a comment, string literal, or template expression (F-1)', async () => {
+            const ownedByIntern = makeMockQueryEntity({ ID: 'Q-INTERN', OwnerUserID: intern.ID, Status: 'Pending' });
+            const provider = makeProvider([makeQueriesEntityInfo(), makeEmployeesEntityInfo()], () => ownedByIntern);
+            const action = new UpdateSavedQueryAction();
+
+            // Comment smuggling form
+            const commentBypass = await action.Run(
+                makeParams(
+                    'Update Saved Query',
+                    intern,
+                    [
+                        { Name: 'QueryID', Type: 'Input', Value: 'Q-INTERN' },
+                        { Name: 'SQL', Type: 'Input', Value: 'SELECT Name, Salary FROM dbo.vwEmployees -- {{' },
+                    ],
+                    provider
+                )
+            );
+            expect(commentBypass.Success).toBe(false);
+            expect(commentBypass.ResultCode).toBe('PERMISSION_DENIED');
+
+            // String-literal smuggling form
+            const literalBypass = await action.Run(
+                makeParams(
+                    'Update Saved Query',
+                    intern,
+                    [
+                        { Name: 'QueryID', Type: 'Input', Value: 'Q-INTERN' },
+                        { Name: 'SQL', Type: 'Input', Value: "SELECT Name, Salary, '{{' AS Tag FROM dbo.vwEmployees" },
+                    ],
+                    provider
+                )
+            );
+            expect(literalBypass.Success).toBe(false);
+            expect(literalBypass.ResultCode).toBe('PERMISSION_DENIED');
+
+            // Real templated query fails closed for restricted users
+            const templatedDenied = await action.Run(
+                makeParams(
+                    'Update Saved Query',
+                    intern,
+                    [
+                        { Name: 'QueryID', Type: 'Input', Value: 'Q-INTERN' },
+                        { Name: 'SQL', Type: 'Input', Value: 'SELECT Name FROM dbo.vwEmployees WHERE Department = {{dept}}' },
+                    ],
+                    provider
+                )
+            );
+            expect(templatedDenied.Success).toBe(false);
+            expect(templatedDenied.ResultCode).toBe('PERMISSION_DENIED');
+
+            const quotedTemplateDenied = await action.Run(
+                makeParams(
+                    'Update Saved Query',
+                    intern,
+                    [
+                        { Name: 'QueryID', Type: 'Input', Value: 'Q-INTERN' },
+                        { Name: 'SQL', Type: 'Input', Value: "SELECT Name FROM dbo.vwEmployees WHERE Department = '{{dept}}'" },
+                    ],
+                    provider
+                )
+            );
+            expect(quotedTemplateDenied.Success).toBe(false);
+            expect(quotedTemplateDenied.ResultCode).toBe('PERMISSION_DENIED');
+            expect(ownedByIntern.Save).not.toHaveBeenCalled();
+
+            // Owner/unrestricted user can still update with a real templated query
+            const ownerTemplatedOk = await action.Run(
+                makeParams(
+                    'Update Saved Query',
+                    owner,
+                    [
+                        { Name: 'QueryID', Type: 'Input', Value: 'Q-INTERN' },
+                        { Name: 'SQL', Type: 'Input', Value: 'SELECT Name FROM dbo.vwEmployees WHERE Department = {{dept}}' },
+                    ],
+                    provider
+                )
+            );
+            expect(ownerTemplatedOk.Success).toBe(true);
+            expect(ownedByIntern.Save).toHaveBeenCalledTimes(1);
         });
     });
 
