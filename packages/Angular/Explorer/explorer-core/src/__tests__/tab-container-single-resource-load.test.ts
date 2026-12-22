@@ -100,6 +100,7 @@ vi.mock('@memberjunction/core', () => ({
 }));
 
 vi.mock('@memberjunction/ng-notifications', () => ({ MJNotificationService: class {} }));
+vi.mock('@memberjunction/ng-auth-services', () => ({ DesktopBridgeService: class {} }));
 vi.mock('@memberjunction/ng-base-types', () => ({ BaseAngularComponent: class {} }));
 vi.mock('../lib/shell/components/record-open/record-origin-crumb.component', () => ({ RecordOriginCrumbComponent: class {} }));
 vi.mock('../lib/shell/components/record-open/record-switcher.service', () => ({ RecordSwitcherService: class {} }));
