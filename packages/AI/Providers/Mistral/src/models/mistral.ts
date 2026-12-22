@@ -220,20 +220,29 @@ export class MistralLLM extends BaseLLM {
     }
     
     /**
-     * Maps `params.effortLevel` onto Mistral SDK's `promptMode: 'reasoning'` on both streaming and
-     * non-streaming requests. `@mistralai/mistralai` v1.14.0's Zod outbound schema strips unknown
-     * fields such as `reasoning_effort`, so `promptMode: 'reasoning'` is the only reasoning control
-     * that survives serialization.
+     * Maps `params.effortLevel` onto Mistral SDK's `promptMode: 'reasoning'` only for `magistral-*`
+     * models. Non-Magistral reasoning models (e.g. `mistral-small-2603`, `mistral-medium-3-5`) use
+     * `reasoning_effort` and reject `prompt_mode` with HTTP 400 (code 3051), while
+     * `@mistralai/mistralai` v1.14.0's Zod outbound schema strips `reasoning_effort` — so for those
+     * models we omit `promptMode` and warn rather than sending an invalid parameter.
      */
     private applyEffortLevel(request: { promptMode?: MistralPromptMode | null | undefined }, params: ChatParams): void {
         const raw = params.effortLevel?.trim().toLowerCase();
         if (!raw || raw === 'none' || raw === '0') {
             return;
         }
-        request.promptMode = MistralPromptMode.Reasoning;
+        const model = (params.model ?? '').trim().toLowerCase();
+        if (model.startsWith('magistral')) {
+            request.promptMode = MistralPromptMode.Reasoning;
+            console.warn(
+                `MistralLLM: mapping effortLevel='${params.effortLevel}' to promptMode='reasoning' for '${params.model}' ` +
+                `(granular reasoning_effort is not supported by @mistralai/mistralai v1.14.0 outbound schema).`
+            );
+            return;
+        }
         console.warn(
-            `MistralLLM: mapping effortLevel='${params.effortLevel}' to promptMode='reasoning' for '${params.model}' ` +
-            `(granular reasoning_effort is not supported by @mistralai/mistralai v1.14.0 outbound schema).`
+            `MistralLLM: omitting effortLevel='${params.effortLevel}' for '${params.model}' ` +
+            `(this model uses reasoning_effort, which @mistralai/mistralai v1.14.0 strips, and rejects prompt_mode).`
         );
     }
 

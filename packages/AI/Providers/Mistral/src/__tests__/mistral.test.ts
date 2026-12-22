@@ -745,7 +745,7 @@ describe('MistralLLM', () => {
             effortLevel,
         });
 
-        it('maps non-none effortLevel to promptMode: "reasoning" on both non-streaming and streaming requests', async () => {
+        it('omits promptMode and warns for non-Magistral models that use reasoning_effort', async () => {
             const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
             mockComplete.mockResolvedValueOnce({
                 id: 'resp-effort',
@@ -760,13 +760,35 @@ describe('MistralLLM', () => {
                 await (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion'](
                     buildParams('mistral-small-2603', 'high')
                 );
-                expect(mockComplete.mock.calls[0][0].promptMode).toBe('reasoning');
+                expect(mockComplete.mock.calls[0][0].promptMode).toBeUndefined();
 
                 await (instance as ReturnType<typeof Object.create>)['createStreamingRequest'](
                     buildParams('mistral-medium-3-5', '50')
                 );
-                expect(mockStream.mock.calls[0][0].promptMode).toBe('reasoning');
+                expect(mockStream.mock.calls[0][0].promptMode).toBeUndefined();
                 expect(warnSpy).toHaveBeenCalledTimes(2);
+                expect(String(warnSpy.mock.calls[0][0])).toContain('rejects prompt_mode');
+            } finally {
+                warnSpy.mockRestore();
+            }
+        });
+
+        it('maps non-none effortLevel to promptMode: "reasoning" for magistral-* models', async () => {
+            const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            mockComplete.mockResolvedValueOnce({
+                id: 'resp-magistral',
+                object: 'chat.completion',
+                model: 'magistral-medium-latest',
+                created: 1,
+                choices: [{ index: 0, finishReason: 'stop', message: { role: 'assistant', content: 'ok' } }],
+                usage: { promptTokens: 5, completionTokens: 2 },
+            });
+            try {
+                await (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion'](
+                    buildParams('magistral-medium-latest', 'high')
+                );
+                expect(mockComplete.mock.calls[0][0].promptMode).toBe('reasoning');
+                expect(warnSpy).toHaveBeenCalledTimes(1);
             } finally {
                 warnSpy.mockRestore();
             }
