@@ -17,14 +17,16 @@
  */
 import { randomUUID } from 'node:crypto';
 import { RunView, ServerOperationScopeManager, UserInfo } from '@memberjunction/core';
+import type { BaseEntity } from '@memberjunction/core';
 import type {
+    MJAIPromptRunEntity,
     MJSplitTestEntity,
     MJSplitTestGoalEntity,
     MJSplitTestRunObservationEntity,
     MJTestSuiteEntity,
     MJTestSuiteRunEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     AIExperimentScoringService,
     LoadAIExperimentScoring,
@@ -48,6 +50,7 @@ interface CanaryScoringFixtureState {
     Suffix: string;
     SuiteId?: string;
     SuiteRunId?: string;
+    PromptRunId?: string;
     TargetPromptId?: string;
     SplitTestId?: string;
     ControlVariantId?: string;
@@ -60,12 +63,26 @@ interface CanaryScoringFixtureState {
     ClaimToken?: string;
 }
 
+interface SqlCapableProvider {
+    PlatformKey?: string;
+    MJCoreSchemaName?: string;
+    QuoteIdentifier?(name: string): string;
+    BuildParameterPlaceholder?(index: number): string;
+    ExecuteSQL<T>(
+        sql: string,
+        parameters?: unknown[],
+        options?: { isMutation?: boolean; description?: string },
+        contextUser?: UserInfo,
+    ): Promise<T[]>;
+}
+
 const state: CanaryScoringFixtureState = { Suffix: '' };
 
 function resetState(): void {
     state.Suffix = randomUUID().slice(0, 8);
     state.SuiteId = undefined;
     state.SuiteRunId = undefined;
+    state.PromptRunId = undefined;
     state.TargetPromptId = undefined;
     state.SplitTestId = undefined;
     state.ControlVariantId = undefined;
@@ -78,6 +95,24 @@ function resetState(): void {
     state.ClaimToken = undefined;
 }
 
+function isSqlCapableProvider(provider: IntegrationCheckContext['Provider']): provider is IntegrationCheckContext['Provider'] & SqlCapableProvider {
+    return 'ExecuteSQL' in provider && typeof (provider as { ExecuteSQL?: unknown }).ExecuteSQL === 'function';
+}
+
+function quoteIdent(provider: SqlCapableProvider, name: string): string {
+    if (typeof provider.QuoteIdentifier === 'function') {
+        return provider.QuoteIdentifier(name);
+    }
+    return provider.PlatformKey === 'postgresql' ? `"${name}"` : `[${name}]`;
+}
+
+function paramPlaceholder(provider: SqlCapableProvider, index: number): string {
+    if (typeof provider.BuildParameterPlaceholder === 'function') {
+        return provider.BuildParameterPlaceholder(index);
+    }
+    return provider.PlatformKey === 'postgresql' ? `$${index + 1}` : `@p${index}`;
+}
+
 function requireDefined<T>(value: T | undefined | null, message: string): T {
     if (value === undefined || value === null) {
         throw new Error(message);
@@ -85,16 +120,57 @@ function requireDefined<T>(value: T | undefined | null, message: string): T {
     return value;
 }
 
-async function ensureEligibilityFixture(ctx: IntegrationCheckContext): Promise<{ SuiteRunId: string; TargetPromptId: string }> {
-    if (state.SuiteRunId && state.TargetPromptId) {
-        return { SuiteRunId: state.SuiteRunId, TargetPromptId: state.TargetPromptId };
-    }
+async function resolvePromptModelVendor(
+    ctx: IntegrationCheckContext,
+): Promise<{ PromptId: string; ModelId: string; VendorId: string }> {
     const rv = RunView.FromMetadataProvider(ctx.Provider);
     const promptRes = await rv.RunView<{ ID: string }>(
         { EntityName: 'MJ: AI Prompts', Fields: ['ID'], MaxRows: 1, ResultType: 'simple' },
         ctx.User,
     );
-    const promptId = promptRes.Results?.[0]?.ID ?? randomUUID();
+    Assert(
+        promptRes.Success && Boolean(promptRes.Results?.length),
+        `Failed to resolve an MJ: AI Prompts fixture row: ${promptRes.ErrorMessage ?? 'no rows found'}`,
+    );
+    const promptId = requireDefined(promptRes.Results?.[0]?.ID, 'Missing MJ: AI Prompts ID.');
+
+    const mvRes = await rv.RunView<{ ModelID: string; VendorID: string }>(
+        { EntityName: 'MJ: AI Model Vendors', Fields: ['ModelID', 'VendorID'], MaxRows: 1, ResultType: 'simple' },
+        ctx.User,
+    );
+    if (mvRes.Success && mvRes.Results && mvRes.Results.length > 0) {
+        return { PromptId: promptId, ModelId: mvRes.Results[0].ModelID, VendorId: mvRes.Results[0].VendorID };
+    }
+
+    const [modelRes, vendorRes] = await rv.RunViews<{ ID: string }>(
+        [
+            { EntityName: 'MJ: AI Models', Fields: ['ID'], MaxRows: 1, ResultType: 'simple' },
+            { EntityName: 'MJ: AI Vendors', Fields: ['ID'], MaxRows: 1, ResultType: 'simple' },
+        ],
+        ctx.User,
+    );
+    Assert(
+        modelRes.Success && Boolean(modelRes.Results?.length),
+        `Failed to resolve an MJ: AI Models fixture row: ${modelRes.ErrorMessage ?? 'no rows found'}`,
+    );
+    Assert(
+        vendorRes.Success && Boolean(vendorRes.Results?.length),
+        `Failed to resolve an MJ: AI Vendors fixture row: ${vendorRes.ErrorMessage ?? 'no rows found'}`,
+    );
+    return {
+        PromptId: promptId,
+        ModelId: requireDefined(modelRes.Results?.[0]?.ID, 'Missing MJ: AI Models ID.'),
+        VendorId: requireDefined(vendorRes.Results?.[0]?.ID, 'Missing MJ: AI Vendors ID.'),
+    };
+}
+
+async function ensureEligibilityFixture(
+    ctx: IntegrationCheckContext,
+): Promise<{ SuiteRunId: string; TargetPromptId: string; PromptRunId: string }> {
+    if (state.SuiteRunId && state.TargetPromptId && state.PromptRunId) {
+        return { SuiteRunId: state.SuiteRunId, TargetPromptId: state.TargetPromptId, PromptRunId: state.PromptRunId };
+    }
+    const { PromptId: promptId, ModelId: modelId, VendorId: vendorId } = await resolvePromptModelVendor(ctx);
 
     const suite = await ctx.Provider.GetEntityObject<MJTestSuiteEntity>('MJ: Test Suites', ctx.User);
     suite.NewRecord();
@@ -106,20 +182,134 @@ async function ensureEligibilityFixture(ctx: IntegrationCheckContext): Promise<{
     const suiteRun = await ctx.Provider.GetEntityObject<MJTestSuiteRunEntity>('MJ: Test Suite Runs', ctx.User);
     suiteRun.NewRecord();
     suiteRun.SuiteID = suite.ID;
+    suiteRun.RunByUserID = ctx.User.ID;
     suiteRun.Status = 'Completed';
     suiteRun.StartedAt = new Date();
     suiteRun.CompletedAt = new Date();
     Assert(await suiteRun.Save(), `Failed to create eligibility suite run: ${suiteRun.LatestResult?.CompleteMessage ?? 'unknown'}`);
     state.SuiteRunId = suiteRun.ID;
+
+    const promptRun = await ctx.Provider.GetEntityObject<MJAIPromptRunEntity>('MJ: AI Prompt Runs', ctx.User);
+    promptRun.NewRecord();
+    promptRun.PromptID = promptId;
+    promptRun.ModelID = modelId;
+    promptRun.VendorID = vendorId;
+    promptRun.RunAt = new Date();
+    promptRun.CompletedAt = new Date();
+    promptRun.ExecutionTimeMS = 450;
+    promptRun.Cost = 0.015;
+    promptRun.TotalCost = 0.015;
+    promptRun.Success = true;
+    promptRun.RunType = 'Single';
+    promptRun.Status = 'Completed';
+    Assert(await promptRun.Save(), `Failed to create canary fixture prompt run: ${promptRun.LatestResult?.CompleteMessage ?? 'unknown'}`);
+    state.PromptRunId = promptRun.ID;
     state.TargetPromptId = promptId;
-    return { SuiteRunId: suiteRun.ID, TargetPromptId: promptId };
+    return { SuiteRunId: suiteRun.ID, TargetPromptId: promptId, PromptRunId: promptRun.ID };
+}
+
+async function deleteEntitiesWhere(
+    ctx: IntegrationCheckContext,
+    entityName: string,
+    extraFilter: string,
+): Promise<void> {
+    const rv = RunView.FromMetadataProvider(ctx.Provider);
+    const res = await rv.RunView<BaseEntity>(
+        {
+            EntityName: entityName,
+            ExtraFilter: extraFilter,
+            ResultType: 'entity_object',
+            BypassCache: true,
+            IgnoreMaxRows: true,
+        },
+        ctx.User,
+    );
+    if (!res.Success) {
+        console.error(`[${BUNDLE}] Cleanup load failed for ${entityName} (${extraFilter}): ${res.ErrorMessage ?? 'unknown'}`);
+        return;
+    }
+    for (const row of res.Results ?? []) {
+        try {
+            if (!(await row.Delete())) {
+                console.error(
+                    `[${BUNDLE}] Cleanup delete failed for ${entityName}: ${row.LatestResult?.CompleteMessage ?? 'unknown'}`,
+                );
+            }
+        } catch (err) {
+            console.error(`[${BUNDLE}] Cleanup delete threw for ${entityName}:`, err);
+        }
+    }
+}
+
+async function deleteProtectedCanaryRows(ctx: IntegrationCheckContext, splitTestId: string): Promise<void> {
+    if (!isSqlCapableProvider(ctx.Provider)) {
+        console.error(`[${BUNDLE}] Provider lacks ExecuteSQL; skipping cleanup of non-deletable SplitTestRunScore/Observation rows.`);
+        return;
+    }
+    const sqlProvider = ctx.Provider;
+    const schema = quoteIdent(sqlProvider, sqlProvider.MJCoreSchemaName ?? '__mj');
+    const q = (name: string): string => quoteIdent(sqlProvider, name);
+    const p = (index: number): string => paramPlaceholder(sqlProvider, index);
+
+    // SplitTestRunScore and SplitTestRunObservation have AllowDeleteAPI=false, so test teardown
+    // deletes only the rows belonging to this run's SplitTestID in FK order via parameterized SQL.
+    const deleteScoresSql =
+        `DELETE FROM ${schema}.${q('SplitTestRunScore')} ` +
+        `WHERE ${q('ObservationID')} IN (SELECT ${q('ID')} FROM ${schema}.${q('SplitTestRunObservation')} WHERE ${q('SplitTestID')} = ${p(0)}) ` +
+        `OR ${q('SplitTestGoalID')} IN (SELECT ${q('ID')} FROM ${schema}.${q('SplitTestGoal')} WHERE ${q('SplitTestID')} = ${p(1)})`;
+    const deleteObsSql =
+        `DELETE FROM ${schema}.${q('SplitTestRunObservation')} WHERE ${q('SplitTestID')} = ${p(0)}`;
+
+    try {
+        await sqlProvider.ExecuteSQL(
+            deleteScoresSql,
+            [splitTestId, splitTestId],
+            { isMutation: true, description: 'Cleanup integration test SplitTestRunScore rows' },
+            ctx.User,
+        );
+    } catch (err) {
+        console.error(`[${BUNDLE}] Cleanup failed for SplitTestRunScore:`, err);
+    }
+
+    try {
+        await sqlProvider.ExecuteSQL(
+            deleteObsSql,
+            [splitTestId],
+            { isMutation: true, description: 'Cleanup integration test SplitTestRunObservation rows' },
+            ctx.User,
+        );
+    } catch (err) {
+        console.error(`[${BUNDLE}] Cleanup failed for SplitTestRunObservation:`, err);
+    }
+}
+
+async function cleanupFixture(ctx: IntegrationCheckContext): Promise<void> {
+    if (state.SplitTestId && IsValidUUID(state.SplitTestId)) {
+        const splitTestFilter = `SplitTestID='${EscapeSQLString(state.SplitTestId)}'`;
+        await deleteProtectedCanaryRows(ctx, state.SplitTestId);
+        await deleteEntitiesWhere(ctx, 'MJ: Split Test Snapshots', splitTestFilter);
+        await deleteEntitiesWhere(ctx, 'MJ: Split Test Assignments', splitTestFilter);
+        await deleteEntitiesWhere(ctx, 'MJ: Split Test Goals', splitTestFilter);
+        await deleteEntitiesWhere(ctx, 'MJ: Split Test Variants', splitTestFilter);
+        await deleteEntitiesWhere(ctx, 'MJ: Split Tests', `ID='${EscapeSQLString(state.SplitTestId)}'`);
+    }
+    if (state.PromptRunId && IsValidUUID(state.PromptRunId)) {
+        await deleteEntitiesWhere(ctx, 'MJ: AI Prompt Runs', `ID='${EscapeSQLString(state.PromptRunId)}'`);
+    }
+    if (state.SuiteRunId && IsValidUUID(state.SuiteRunId)) {
+        await deleteEntitiesWhere(ctx, 'MJ: Test Suite Runs', `ID='${EscapeSQLString(state.SuiteRunId)}'`);
+    }
+    if (state.SuiteId && IsValidUUID(state.SuiteId)) {
+        await deleteEntitiesWhere(ctx, 'MJ: Test Suites', `ID='${EscapeSQLString(state.SuiteId)}'`);
+    }
 }
 
 IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
     Setup: async (): Promise<void> => {
         resetState();
     },
-    Teardown: async (): Promise<void> => {
+    Teardown: async (ctx: IntegrationCheckContext): Promise<void> => {
+        await cleanupFixture(ctx);
         resetState();
     },
 });
@@ -130,7 +320,7 @@ export const AICanaryScoringChecks: NamedCheck[] = [
         Name: 'CS1: Create canary draft, activate, intercept root observation, and block unscoped writes',
         Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
             resetState();
-            const { SuiteRunId, TargetPromptId } = await ensureEligibilityFixture(ctx);
+            const { SuiteRunId, TargetPromptId, PromptRunId } = await ensureEligibilityFixture(ctx);
 
             const createOp = new TestingCreateCanaryDraftOperation();
             const created = await createOp.ExecuteServer(
@@ -214,11 +404,35 @@ export const AICanaryScoringChecks: NamedCheck[] = [
                 ObservationId: obs1Id,
                 InvocationId: inv1,
                 Outcome: 'Completed',
+                PromptRunId,
                 DurationMS: 450,
                 CostUSD: 0.015,
                 Provider: ctx.Provider,
                 ContextUser: ctx.User,
             });
+
+            // Confirm observation reached Completed (CompleteObservation logs & swallows errors)
+            const rv = RunView.FromMetadataProvider(ctx.Provider);
+            const completedObsRes = await rv.RunView<{ ID: string; Status: MJSplitTestRunObservationEntity['Status'] }>(
+                {
+                    EntityName: 'MJ: Split Test Run Observations',
+                    ExtraFilter: `ID='${EscapeSQLString(obs1Id)}'`,
+                    Fields: ['ID', 'Status'],
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+                ctx.User,
+            );
+            Assert(
+                completedObsRes.Success && completedObsRes.Results?.length === 1,
+                `Failed to reload completed observation '${obs1Id}': ${completedObsRes.ErrorMessage ?? 'not found'}`,
+            );
+            AssertEqual(
+                completedObsRes.Results?.[0]?.Status,
+                'Completed',
+                'First observation must transition to Completed after CompleteObservation.',
+            );
 
             // Record second open observation for CS4 kill-switch cancellation
             const decision2 = await interceptor.ResolveAndReserve({
