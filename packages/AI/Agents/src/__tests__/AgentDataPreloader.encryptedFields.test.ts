@@ -4,7 +4,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ENCRYPTED_SENTINEL } from '@memberjunction/global';
-import { EntityInfo, UserInfo } from '@memberjunction/core';
+import { EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
 
 const ROW = { ID: 'row-1', Name: 'Primary', SecretValue: 'sample-plain-secret' };
 
@@ -57,11 +57,11 @@ function encryptedEntity(): EntityInfo {
 const caller = new UserInfo(null, { ID: '11111111-1111-4111-8111-111111111111', Name: 'Caller', Email: 'c@example.com', IsActive: true });
 
 type RunViewSource = { Name: string; EntityName: string; ResultType: string };
-type ExecuteRunView = (source: RunViewSource, user: UserInfo) => Promise<Record<string, string>[]>;
+type ExecuteRunView = (source: RunViewSource, user: UserInfo, provider?: IMetadataProvider) => Promise<Record<string, string>[]>;
 
-function executeRunView(source: RunViewSource): Promise<Record<string, string>[]> {
+function executeRunView(source: RunViewSource, provider?: IMetadataProvider): Promise<Record<string, string>[]> {
     const preloader = AgentDataPreloader.Instance as unknown as { executeRunView: ExecuteRunView };
-    return preloader.executeRunView(source, caller);
+    return preloader.executeRunView(source, caller, provider);
 }
 
 describe('agent data preloading and encrypted fields', () => {
@@ -81,6 +81,19 @@ describe('agent data preloading and encrypted fields', () => {
         const rows = await executeRunView({ Name: 'Connections', EntityName: ENTITY_NAME, ResultType: 'entity_object' });
 
         expect(state.resultTypes).toEqual(['simple']);
+        expect(rows[0].SecretValue).toBe(ENCRYPTED_SENTINEL);
+    });
+
+    it('reads entity metadata from the provider the caller passes', async () => {
+        const entity = encryptedEntity();
+        state.entity = null;
+        const provider = {
+            EntityByName: (name: string) => (name === ENTITY_NAME ? entity : undefined),
+            EntityByID: (id: string) => (id === ENTITY_ID ? entity : undefined),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const rows = await executeRunView({ Name: 'Connections', EntityName: ENTITY_NAME, ResultType: 'simple' }, provider);
+
         expect(rows[0].SecretValue).toBe(ENCRYPTED_SENTINEL);
     });
 });

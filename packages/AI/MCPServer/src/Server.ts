@@ -14,6 +14,7 @@
  */
 
 import { BaseEntity, CompositeKey, EntityFieldInfo, EntityInfo, LoadRecordPassingReadHooks, Metadata, ProjectEntityValueRowsForUser, ProjectEntityValuesForUser, RunView, RunQuery, UserInfo } from "@memberjunction/core";
+import { ClientClauseScreen } from "@memberjunction/generic-database-provider";
 import { EscapeSQLString, IsValidUUID, UUIDsEqual } from "@memberjunction/global";
 import { setupSQLServerClient, SQLServerProviderConfigData, UserCache } from "@memberjunction/sqlserver-dataprovider";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -2854,11 +2855,17 @@ export function addEntityRunViewTool(addToolWithFilter: AddToolFn, entity: Entit
         scopeInfo: { scopePath: 'view:run', resource: entity.Name },
         async execute(props, sessionContext) {
             const sessionUser = sessionContext.user;
+            const extraFilter = props.extraFilter ? props.extraFilter as string : undefined;
+            const orderBy = props.orderBy ? props.orderBy as string : undefined;
+            const refusal = clientClauseRefusal(extraFilter, orderBy, sessionUser);
+            if (refusal) {
+                return JSON.stringify({ Success: false, Results: [], ErrorMessage: refusal });
+            }
             const rv = new RunView();
             const result = await rv.RunView({
                 EntityName: entity.Name,
-                ExtraFilter: props.extraFilter ? props.extraFilter as string : undefined,
-                OrderBy: props.orderBy ? props.orderBy as string : undefined,
+                ExtraFilter: extraFilter,
+                OrderBy: orderBy,
                 Fields: props.fields ? props.fields as string[] : undefined,
             }, sessionUser);
             const md = new Metadata(); // global-provider-ok: MCP server bootstrap
@@ -2866,6 +2873,25 @@ export function addEntityRunViewTool(addToolWithFilter: AddToolFn, entity: Entit
             return JSON.stringify(rows === result.Results ? result : { ...result, Results: rows });
         }
     });
+}
+
+/**
+ * Screens a caller's filter and sort as the GraphQL and REST view routes do. Returns the refusal
+ * message, or null when both clauses pass.
+ */
+function clientClauseRefusal(extraFilter: string | undefined, orderBy: string | undefined, user: UserInfo): string | null {
+    const md = new Metadata(); // global-provider-ok: MCP server bootstrap
+    try {
+        ClientClauseScreen.ScreenViewClauses(
+            { ExtraFilter: extraFilter, OrderBy: orderBy },
+            md.Entities,
+            ClientClauseScreen.DialectFor(Metadata.Provider), // global-provider-ok: MCP server bootstrap
+            user,
+        );
+        return null;
+    } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+    }
 }
 
 /**
