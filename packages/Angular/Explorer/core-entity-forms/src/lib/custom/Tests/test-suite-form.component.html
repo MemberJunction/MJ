@@ -211,9 +211,9 @@
     @if (activeTab === 'rubric') {
       <div class="suite-v5-tab" data-testid="suite-form-rubric-tab">
         <div class="suite-v5-toolbar">
-          <div class="suite-v5-badge">
+          <div class="suite-v5-badge" [attr.title]="record.RubricID ? 'Rubric ID: ' + record.RubricID : null">
             <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
-            <span>Suite Default Rubric: {{ record.RubricID || 'Not pinned yet' }}</span>
+            <span>Suite Default Rubric: {{ SuiteDefaultRubricLabel }}</span>
           </div>
           <div class="suite-v5-actions">
             <button type="button" mjButton size="sm" variant="outline" (click)="ShowSuiteRubricDiff = !ShowSuiteRubricDiff">

@@ -459,6 +459,7 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
   public SuiteRubricLoaded = false;
   public SuiteRubricLoading = false;
   public SuiteRubricLoadError: string | null = null;
+  public SuiteRubricName: string | null = null;
   public SuiteRubricVersionCards: RubricVersionCard[] = [];
   public SuiteRubricNodes: RubricNodeSnapshot[] = [];
   public SuiteRubricScales: RubricScaleSnapshot[] = [];
@@ -942,8 +943,22 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
     }
   }
 
+  /** Human-readable label for the suite's default rubric (never shows a raw UUID). */
+  public get SuiteDefaultRubricLabel(): string {
+    const rubricId = this.record?.RubricID;
+    if (!rubricId) {
+      return 'Not pinned yet';
+    }
+    if (this.SuiteRubricName) {
+      return this.SuiteRubricName;
+    }
+    const matched = this.RubricOptions.find((opt) => UUIDsEqual(opt.id, rubricId));
+    return matched?.name ?? 'Linked Rubric';
+  }
+
   public OnSuiteRubricIDChange(rubricId: string | null): void {
     this.record.RubricID = rubricId || null;
+    this.SuiteRubricName = null;
     this.SuiteRubricLoaded = false;
     if (this.ActiveTab === 'rubric') {
       void this.LoadSuiteRubricData();
@@ -961,6 +976,7 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
       if (seq !== this.suiteRubricLoadSeq) {
         return;
       }
+      this.SuiteRubricName = workspace.RubricName;
       this.SuiteRubricNodes = workspace.Nodes;
       this.SuiteRubricScales = workspace.Scales;
       this.SuiteRubricBands = workspace.Bands;

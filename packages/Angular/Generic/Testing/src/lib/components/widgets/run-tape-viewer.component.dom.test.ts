@@ -405,4 +405,38 @@ describe('RunTapeViewerComponent (DOM)', () => {
       expect.stringContaining('"SplitPct":45'),
     );
   });
+
+  it('shows a calm informational notice without raw UUID when access is denied or run is not found', async () => {
+    const restrictedUuid = '99999999-8888-4777-8666-555555555555';
+    const execSpy = vi
+      .spyOn(TestingInspectEvidenceOperation.prototype, 'Execute')
+      .mockResolvedValue({
+        Success: false,
+        ErrorMessage: `Access denied for MJ: AI Agent Runs record ${restrictedUuid}`,
+      } as never);
+
+    try {
+      TestBed.configureTestingModule({
+        imports: [RunTapeViewerComponent],
+      });
+      const fixture = TestBed.createComponent(RunTapeViewerComponent);
+      const comp = fixture.componentInstance;
+      comp.Provider = { CurrentUser: { ID: 'u-1' } } as never;
+      comp.SourceEntity = 'MJ: AI Agent Runs';
+      comp.SourceRunId = restrictedUuid;
+      fixture.detectChanges();
+      await comp.LoadEvidence();
+      fixture.detectChanges();
+
+      expect(comp.ErrorVariant).toBe('info');
+      expect(comp.ErrorTitle).toBe('Run tape unavailable');
+      expect(comp.ErrorMessage).not.toContain(restrictedUuid);
+      expect(comp.ErrorDetail).toContain(restrictedUuid);
+      const text = fixture.nativeElement.textContent as string;
+      expect(text).toContain('Run tape unavailable');
+      expect(text).not.toContain(restrictedUuid);
+    } finally {
+      execSpy.mockRestore();
+    }
+  });
 });

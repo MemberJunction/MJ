@@ -1,10 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const evaluateRecord = vi.hoisted(() => vi.fn(async () => ({ evaluationId: 'new-eval' })));
+const engineProviders = vi.hoisted(() => [] as unknown[]);
+const viewProviders = vi.hoisted(() => [] as unknown[]);
 const views = vi.hoisted(() => [] as { EntityName: string }[]);
 
 vi.mock('@memberjunction/rubrics', () => ({
-    ProviderRubricEngine: () => ({ evaluateRecord, EvaluateRecord: evaluateRecord }),
+    ProviderRubricEngine: (provider: unknown) => {
+        engineProviders.push(provider);
+        return { evaluateRecord, EvaluateRecord: evaluateRecord };
+    },
     RegisterRubricAgentRunner: () => undefined,
 }));
 
@@ -14,11 +19,15 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     return {
         ...actual,
         RunView: class {
-            public static FromMetadataProvider(): InstanceType<typeof this> {
+            public static FromMetadataProvider(provider: unknown): InstanceType<typeof this> {
+                viewProviders.push(provider);
                 return new this();
             }
             async RunView(params: { EntityName: string }) {
                 views.push(params);
+                if (params.EntityName === 'MJ: Documents') {
+                    return { Success: true, Results: [{ ID: 'subject' }] };
+                }
                 if (params.EntityName === 'MJ: Rubric Evaluations') {
                     evaluationReads += 1;
                     const human = { ID: 'human', SubjectRecordID: 'subject', RubricVersionID: 'version', EvaluatorType: 'Human', Status: 'Submitted' };
@@ -50,6 +59,8 @@ import { CalibrationEvaluatorConfig, RubricCalibrationTestDriver } from '../driv
 describe('RubricCalibrationTestDriver', () => {
     beforeEach(() => {
         evaluateRecord.mockClear();
+        engineProviders.length = 0;
+        viewProviders.length = 0;
         views.length = 0;
     });
 
@@ -76,6 +87,33 @@ describe('RubricCalibrationTestDriver', () => {
             subjectRecordId: 'subject',
         });
         expect(result.oracleResults[0].details).toMatchObject({ meanAbsoluteError: 1, sampleSize: 1 });
+    });
+
+    it('threads context.provider instead of driver.Provider to RunView reads and ProviderRubricEngine', async () => {
+        const driverProvider = { tag: 'driver-provider' };
+        const contextProvider = { tag: 'context-provider' };
+        const driver = new RubricCalibrationTestDriver();
+        driver.Provider = driverProvider as never;
+
+        await driver.Execute({
+            test: {
+                ID: 'test-provider-thread',
+                InputDefinition: JSON.stringify({
+                    rubricId: 'rubric',
+                    goldSet: { subjectEntity: 'MJ: Documents' },
+                    evaluator: { type: 'Deterministic' },
+                }),
+                ExpectedOutcomes: JSON.stringify({ minSampleSize: 0 }),
+            },
+            contextUser: { ID: 'user' },
+            provider: contextProvider,
+        } as never);
+
+        expect(viewProviders.length).toBeGreaterThan(0);
+        expect(viewProviders.every((p) => p === contextProvider)).toBe(true);
+        expect(viewProviders.includes(driverProvider)).toBe(false);
+        expect(engineProviders.length).toBeGreaterThan(0);
+        expect(engineProviders.every((p) => p === contextProvider)).toBe(true);
     });
 });
 

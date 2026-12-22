@@ -263,10 +263,18 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px 12px 96px;
+  padding: 12px 12px 120px;
+  scroll-padding-bottom: 120px;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.copilot-body::after {
+  content: '';
+  display: block;
+  flex: 0 0 80px;
 }
 
 /* Active Runs Banner */

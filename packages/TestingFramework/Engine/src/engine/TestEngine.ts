@@ -671,7 +671,8 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         let workerScope: TrialProviderScope | undefined;
 
         try {
-            for (const { test, sequence } of group) {
+            for (let i = 0; i < group.length; i++) {
+                const { test, sequence } = group[i];
                 if (options.abortSignal?.aborted) {
                     if (tracker) {
                         tracker.truncated = true;
@@ -682,7 +683,17 @@ export class TestEngine extends BaseSingleton<TestEngine> {
                 }
                 if (!workerScope) {
                     const baseProvider = callProvider ?? Metadata.Provider; // global-provider-ok: fallback when no per-call provider was supplied
-                    workerScope = await this.createTrialProvider(baseProvider);
+                    try {
+                        workerScope = await this.createTrialProvider(baseProvider);
+                    } catch (mintError) {
+                        const err = mintError instanceof Error ? mintError : new Error(String(mintError));
+                        this.logError(`[Worker ${workerIndex + 1}] Failed to mint independent provider`, err);
+                        for (let j = i; j < group.length; j++) {
+                            const remaining = group[j];
+                            results.push(this.createErrorTestResult(remaining.test, `Failed to mint independent provider for worker ${workerIndex + 1}: ${err.message}`, remaining.sequence));
+                        }
+                        return results;
+                    }
                 }
                 try {
                     this.log(`[Worker ${workerIndex + 1}] Running: ${test.Name}`, options.verbose);
@@ -1480,6 +1491,34 @@ export class TestEngine extends BaseSingleton<TestEngine> {
     }
 
     /**
+     * Builds an explicit `'Error'` `TestRunResult` for a worker test that could not start.
+     * @private
+     */
+    private createErrorTestResult(test: MJTestEntity, errorMessage: string, sequence?: number): TestRunResult {
+        const now = new Date();
+        const targetType = this.GetTestTypeByID(test.TypeID)?.Name ?? 'Unknown';
+        return {
+            testRunId: '',
+            testId: test.ID,
+            testName: test.Name,
+            status: 'Error',
+            score: 0,
+            passedChecks: 0,
+            failedChecks: 0,
+            totalChecks: 0,
+            oracleResults: [],
+            targetType,
+            targetLogId: '',
+            durationMs: 0,
+            totalCost: 0,
+            startedAt: now,
+            completedAt: now,
+            errorMessage,
+            ...(sequence && sequence > 1 ? { sequence } : {}),
+        };
+    }
+
+    /**
      * Mint an independent provider instance for a concurrent trial so parallel
      * `EntityTransactionScope`s do not interleave on a shared database provider.
      * Falls back safely to `baseProvider` when it does not implement `CreateIndependentInstance()`.
@@ -1496,7 +1535,14 @@ export class TestEngine extends BaseSingleton<TestEngine> {
                 provider: independent,
                 release: async () => {
                     if (typeof independent.ReleaseIndependentInstance === 'function') {
-                        await independent.ReleaseIndependentInstance();
+                        try {
+                            await independent.ReleaseIndependentInstance();
+                        } catch (releaseErr) {
+                            this.logError(
+                                'Failed to release independent trial provider',
+                                releaseErr instanceof Error ? releaseErr : new Error(String(releaseErr))
+                            );
+                        }
                     }
                 },
             };

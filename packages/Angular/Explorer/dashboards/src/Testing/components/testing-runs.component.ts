@@ -606,12 +606,24 @@ interface FilteredStats {
       background: var(--mj-border-default);
     }
 
-    /* Stats Row */
+    /* Stats Row — always 4x1 or 2x2 (never 3+1 orphan wrap) */
     .stats-row {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+      grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: 12px;
       margin-bottom: 16px;
+    }
+
+    @container runs-pane (max-width: 720px) {
+      .stats-row {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @container runs-pane (max-width: 340px) {
+      .stats-row {
+        grid-template-columns: minmax(0, 1fr);
+      }
     }
 
     .stat-card {
@@ -1111,7 +1123,7 @@ interface FilteredStats {
 
     @media (max-width: 768px) {
       .stats-row {
-        grid-template-columns: 1fr;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
       }
 
       .detail-panel {

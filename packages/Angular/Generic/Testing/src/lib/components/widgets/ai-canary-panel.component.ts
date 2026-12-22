@@ -57,8 +57,21 @@ import { CanaryPreferencesService } from '../../services/canary-preferences.serv
               {{ Report.Name }}
             </h2>
             <p class="cp-subtitle">
-              Eligibility Run: <code>{{ Report.EligibilitySuiteRunID }}</code> ·
-              Stickiness: <code>{{ Report.StickinessScope }}</code> ·
+              Eligibility Run:
+              <span
+                class="cp-elig-ref"
+                [attr.title]="'Eligibility Suite Run ID: ' + Report.EligibilitySuiteRunID">
+                {{ EligibilitySuiteRunLabel || 'Linked Suite Run' }}
+              </span>
+              <button
+                type="button"
+                class="cp-copy-id-btn"
+                [attr.title]="CopiedEligibilityId ? 'Copied Suite Run ID' : 'Copy Suite Run ID'"
+                [attr.aria-label]="'Copy Eligibility Suite Run ID'"
+                (click)="CopyEligibilityRunId()">
+                <i class="fa-solid" [class.fa-check]="CopiedEligibilityId" [class.fa-copy]="!CopiedEligibilityId" aria-hidden="true"></i>
+              </button>
+              · Stickiness: <code>{{ Report.StickinessScope }}</code> ·
               {{ Report.ExcludedSharedConversationCount }} shared conversations excluded
             </p>
           </div>
@@ -115,7 +128,7 @@ import { CanaryPreferencesService } from '../../services/canary-preferences.serv
               size="sm"
               [variant]="ActivePolicy === 'Evaluated Only' ? 'primary' : 'outline'"
               (click)="SetDenominatorPolicy('Evaluated Only')">
-              EvaluatedDenominator (WorkQueue Scored)
+              Evaluated (WorkQueue Scored)
             </button>
             <button
               mjButton
@@ -292,6 +305,33 @@ import { CanaryPreferencesService } from '../../services/canary-preferences.serv
       margin: 0;
       font-size: 12px;
       color: var(--mj-text-muted);
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .cp-elig-ref {
+      font-weight: 600;
+      color: var(--mj-text-secondary);
+      border-bottom: 1px dotted var(--mj-border-strong);
+      cursor: help;
+    }
+    .cp-copy-id-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 2px 4px;
+      border: 1px solid transparent;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--mj-text-muted);
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .cp-copy-id-btn:hover {
+      color: var(--mj-text-primary);
+      background: var(--mj-bg-surface-hover);
+      border-color: var(--mj-border-subtle);
     }
     .cp-header-actions {
       display: flex;
@@ -568,6 +608,23 @@ export class AICanaryPanelComponent extends BaseAngularComponent implements OnIn
 
   @Input() public Loading = false;
   @Input() public ErrorMessage: string | null = null;
+  @Input() public EligibilitySuiteRunLabel: string | null = null;
+
+  public CopiedEligibilityId = false;
+
+  public CopyEligibilityRunId(): void {
+    const id = this._report?.EligibilitySuiteRunID;
+    if (!id) return;
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(id);
+    }
+    this.CopiedEligibilityId = true;
+    this.cdr.markForCheck();
+    setTimeout(() => {
+      this.CopiedEligibilityId = false;
+      this.cdr.markForCheck();
+    }, 1500);
+  }
 
   @Output() public readonly DenominatorPolicyChange = new EventEmitter<CanaryDenominatorPolicy>();
   @Output() public readonly ControlRequested = new EventEmitter<CanaryControlRequestEvent>();

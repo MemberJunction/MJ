@@ -231,20 +231,6 @@
             @if (CanaryErrorMessage) {
               <mj-alert Variant="error" Size="sm" [Message]="CanaryErrorMessage"></mj-alert>
             }
-            <div class="canary-summary-row">
-              <mj-canary-health-widget
-                [Provider]="ProviderToUse"
-                [SplitTestId]="ActiveCanarySplitTestId"
-                [Report]="ActiveCanaryReport"
-                [Loading]="CanaryLoading"
-                [ErrorMessage]="CanaryErrorMessage"
-                [DenominatorPolicy]="WorkbenchFilters.Canary.DenominatorMode"
-                (DenominatorPolicyChange)="OnCanaryDenominatorChange($event)"
-                (KillSwitchRequested)="OnCanaryControlRequested($event)"
-                (PromoteRun)="OnPromoteCanaryRun($event)"
-                (OpenDiagnostics)="OnTabChange('canaries')">
-              </mj-canary-health-widget>
-            </div>
             <section class="worksurface-card">
               <mj-ai-canary-panel
                 [Provider]="ProviderToUse"

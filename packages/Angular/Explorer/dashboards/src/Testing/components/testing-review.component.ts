@@ -137,6 +137,9 @@ interface ReviewFormState {
                         </span>
                         <app-score-indicator [score]="item.automatedScore" [showBar]="true"></app-score-indicator>
                         <app-test-status-badge [status]="$any(item.automatedStatus)"></app-test-status-badge>
+                        @if (item.automatedStatus === 'Failed' && item.automatedScore >= 0.8) {
+                          <span class="meta-failure-hint" title="Score met threshold, but an assertion or gate failed">{{ item.failureHint || 'check failed' }}</span>
+                        }
                       </div>
                     </div>
                   </ng-template>
@@ -433,12 +436,24 @@ interface ReviewFormState {
       cursor: not-allowed;
     }
 
-    /* KPI Row */
+    /* KPI Row — always 4x1 or 2x2 (never 3+1 orphan wrap) */
     .kpi-row {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: 12px;
       margin-bottom: 16px;
+    }
+
+    @container review-pane (max-width: 720px) {
+      .kpi-row {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @container review-pane (max-width: 340px) {
+      .kpi-row {
+        grid-template-columns: minmax(0, 1fr);
+      }
     }
 
     .kpi-card {
@@ -579,6 +594,12 @@ interface ReviewFormState {
       display: flex;
       align-items: center;
       gap: 5px;
+    }
+
+    .meta-failure-hint {
+      font-size: 11px;
+      color: var(--mj-status-warning-text);
+      font-style: italic;
     }
 
     /* .item-actions-area removed — the reason badge now lives in the accordion's

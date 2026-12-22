@@ -279,10 +279,12 @@ export class ParetoFrontierWidgetComponent extends BaseAngularComponent implemen
     const plotW = CHART_WIDTH - PAD_LEFT - PAD_RIGHT;
     const plotH = CHART_HEIGHT - PAD_TOP - PAD_BOTTOM;
 
+    const xTickStep = (maxCost - minCost) / DEFAULT_TICKS;
+    const xTickDecimals = xTickStep < 0.001 ? 4 : xTickStep < 0.1 ? 3 : 2;
     this.XTicks = Array.from({ length: DEFAULT_TICKS + 1 }, (_, i) => {
       const ratio = i / DEFAULT_TICKS;
       const val = minCost + (maxCost - minCost) * ratio;
-      return { X: Math.round(PAD_LEFT + ratio * plotW), Label: `$${val.toFixed(val < 0.1 ? 3 : 2)}` };
+      return { X: Math.round(PAD_LEFT + ratio * plotW), Label: `$${val.toFixed(xTickDecimals)}` };
     });
 
     this.YTicks = Array.from({ length: DEFAULT_TICKS + 1 }, (_, i) => {

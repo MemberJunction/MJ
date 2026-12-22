@@ -267,8 +267,15 @@ describe('TestingDashboardComponent wiring, bindings, deep-links, PR-1, PR-2, PR
     expect(panelBlock).toContain('(PromoteRunToTest)="OnPromoteCanaryRun($event)"');
     expect(panelBlock).not.toContain('(PromoteRun)="');
     expect(panelBlock).toContain('(ControlRequested)="OnCanaryControlRequested($event)"');
-    expect(html).toContain('(KillSwitchRequested)="OnCanaryControlRequested($event)"');
-    expect(html).toContain('[SplitTestId]="ActiveCanarySplitTestId"');
+    // Canaries tab must render a single canary summary (no duplicate mj-canary-health-widget stacked above mj-ai-canary-panel).
+    const canariesTabStart = html.indexOf("activeTab === 'canaries'");
+    const canariesTabEnd = html.indexOf("activeTab === 'review'", canariesTabStart);
+    const canariesTabBlock = html.slice(canariesTabStart, canariesTabEnd);
+    expect(canariesTabBlock).not.toContain('<mj-canary-health-widget');
+    expect(canariesTabBlock).toContain('<mj-ai-canary-panel');
+    // Overview tab keeps the compact health widget wired to KillSwitchRequested.
+    const overviewHtml = readFileSync(resolve(__dirname, 'components/testing-dashboard-tab.component.ts'), 'utf8');
+    expect(overviewHtml).toContain('(KillSwitchRequested)="CanaryControlRequested.emit($event)"');
     expect(html).toContain('[SourceEntity]="SelectedEvidenceEntity"');
     expect(html).toContain('[SourceRunId]="SelectedEvidenceRunId"');
     expect(html).toContain('data-testid="evidence-run-picker"');

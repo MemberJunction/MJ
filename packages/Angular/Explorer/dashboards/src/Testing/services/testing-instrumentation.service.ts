@@ -84,6 +84,7 @@ export interface FeedbackPending {
   automatedStatus: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   runDateTime: Date;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   reason: 'no-feedback' | 'high-score-failed' | 'low-score-passed';  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  failureHint?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
 export interface TestAnalytics {
@@ -935,19 +936,44 @@ export class TestingInstrumentationService {
     };
   }
 
+  private extractFailureHint(resultDetails: string | null | undefined): string {
+    if (!resultDetails) return 'check failed';
+    try {
+      const parsed = JSON.parse(resultDetails) as unknown;
+      if (!Array.isArray(parsed)) return 'check failed';
+      const failed = parsed.filter(
+        (entry): entry is { oracleType?: unknown; isGate?: unknown; message?: unknown } =>
+          typeof entry === 'object' && entry !== null && (entry as { passed?: unknown }).passed === false
+      );
+      if (failed.length === 0) return 'check failed';
+      const hasGate = failed.some(
+        (entry) =>
+          entry.isGate === true ||
+          /gate/i.test(String(entry.oracleType ?? '')) ||
+          /gate/i.test(String(entry.message ?? ''))
+      );
+      if (hasGate) return 'gate failed';
+      const oracleType = String(failed[0].oracleType ?? '').trim();
+      if (oracleType) return `${oracleType} failed`;
+      return 'check failed';
+    } catch {
+      return 'check failed';
+    }
+  }
+
   private async loadPendingFeedback(): Promise<FeedbackPending[]> {
     const { start, end } = this._dateRange$.value;
     const rv = RunView.FromMetadataProvider(this.Provider);
 
     // Use simple result types with only needed fields
-    type FeedbackTestRun = {ID: string; Test: string; Score: number; Status: string; StartedAt: string | Date};
+    type FeedbackTestRun = {ID: string; Test: string; Score: number; Status: string; StartedAt: string | Date; ResultDetails?: string | null};
     type FeedbackItem = {TestRunID: string};
 
     const [testRunsResult, feedbackResult] = await rv.RunViews([
       {
         EntityName: 'MJ: Test Runs',
         ExtraFilter: `StartedAt >= '${start.toISOString()}' AND StartedAt <= '${end.toISOString()}'`,
-        Fields: ['ID', 'Test', 'Score', 'Status', 'StartedAt'],
+        Fields: ['ID', 'Test', 'Score', 'Status', 'StartedAt', 'ResultDetails'],
         ResultType: 'simple',
         CacheLocal: true
       },
@@ -970,6 +996,8 @@ export class TestingInstrumentationService {
     testRuns.forEach(run => {
       const hasFeedback = feedbackTestRunIDs.has(run.ID);
       const runDateTime = run.StartedAt instanceof Date ? run.StartedAt : new Date(run.StartedAt);
+      const isHighScoreFailed = run.Status === 'Failed' && run.Score != null && run.Score >= 0.8;
+      const failureHint = isHighScoreFailed ? this.extractFailureHint(run.ResultDetails) : undefined;
 
       if (!hasFeedback) {
         pending.push({
@@ -978,18 +1006,20 @@ export class TestingInstrumentationService {
           automatedScore: run.Score || 0,
           automatedStatus: run.Status,
           runDateTime,
-          reason: 'no-feedback'
+          reason: 'no-feedback',
+          ...(failureHint ? { failureHint } : {})
         });
       } else {
         // Check for discrepancies
-        if (run.Status === 'Failed' && run.Score != null && run.Score >= 0.8) {
+        if (isHighScoreFailed) {
           pending.push({
             testRunID: run.ID,
             testName: run.Test || 'Unknown',
             automatedScore: run.Score,
             automatedStatus: run.Status,
             runDateTime,
-            reason: 'high-score-failed'
+            reason: 'high-score-failed',
+            failureHint
           });
         } else if (run.Status === 'Passed' && run.Score != null && run.Score < 0.5) {
           pending.push({

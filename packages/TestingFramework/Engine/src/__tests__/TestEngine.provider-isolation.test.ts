@@ -369,4 +369,54 @@ describe('TestEngine concurrent trial provider isolation', () => {
         expect(updateTestRunProviders.every((p) => p !== sharedProvider && p !== undefined)).toBe(true);
         expect(released.sort()).toEqual(['worker-1', 'worker-2']);
     });
+
+    it('preserves completed trial results when ReleaseIndependentInstance throws', async () => {
+        const sharedProvider = {
+            Entities: [],
+            CreateIndependentInstance: vi.fn(async () => ({
+                Entities: [],
+                ReleaseIndependentInstance: vi.fn(async () => {
+                    throw new Error('connection already closed');
+                }),
+            } as unknown as IMetadataProvider)),
+        } as unknown as IMetadataProvider;
+
+        const { engine } = wireEngine();
+
+        const results = await engine.RunTest(
+            TEST_ID,
+            { verbose: false, repeatCountOverride: 2, maxConcurrency: 2, provider: sharedProvider },
+            USER
+        ) as Array<{ status: string }>;
+
+        expect(results).toHaveLength(2);
+        expect(results.every((r) => r.status === 'Passed')).toBe(true);
+    });
+
+    it('records Error results for each test in a parallel worker group when minting an independent provider fails', async () => {
+        vi.useFakeTimers();
+        const sharedProvider = {
+            Entities: [],
+            CreateIndependentInstance: vi.fn(async () => {
+                throw new Error('pool exhausted');
+            }),
+        } as unknown as IMetadataProvider;
+
+        const testA = fakeTest('test-mint-a', 1);
+        const testB = fakeTest('test-mint-b', 1);
+        const { engine } = wireEngine([testA, testB]);
+
+        const suitePromise = engine.RunSuite(
+            SUITE_ID,
+            { verbose: false, parallel: true, maxParallel: 1, maxConcurrency: 1, provider: sharedProvider },
+            USER
+        );
+        await vi.runAllTimersAsync();
+        const suiteResult = await suitePromise;
+
+        expect(suiteResult.totalTests).toBe(2);
+        expect(suiteResult.testResults).toHaveLength(2);
+        expect(suiteResult.testResults.every((r) => r.status === 'Error')).toBe(true);
+        expect(suiteResult.testResults.every((r) => (r.errorMessage ?? '').includes('pool exhausted'))).toBe(true);
+    });
 });

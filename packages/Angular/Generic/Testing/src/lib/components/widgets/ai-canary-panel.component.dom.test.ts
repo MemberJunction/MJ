@@ -216,8 +216,14 @@ describe('AICanaryPanelComponent (DOM)', () => {
     const fixture = renderComponentFixture(AICanaryPanelComponent, {
       inputs: { Report: makeSampleReport() },
     });
+    expect(text(fixture, '.cp-policy-toggle')).toContain('Evaluated (WorkQueue Scored)');
+    expect(text(fixture, '.cp-policy-toggle')).not.toContain('EvaluatedDenominator');
     expect(text(fixture, '.cp-policy-toggle')).toContain('All Exposed');
     expect(text(fixture, '.cp-policy-toggle')).not.toContain('All Assigned');
+    const subtitle = text(fixture, '.cp-subtitle');
+    expect(subtitle).toContain('Linked Suite Run');
+    expect(subtitle).not.toContain('33333333-3333-4333-8333-333333333333');
+    expect(query(fixture, '.cp-elig-ref')?.getAttribute('title')).toContain('33333333-3333-4333-8333-333333333333');
   });
 
   it('updates variant evaluated count and coverage when switching to a secondary goal (PR-6)', () => {

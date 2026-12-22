@@ -198,4 +198,24 @@ describe('ParetoFrontierWidgetComponent (DOM)', () => {
     expect(svg.getAttribute('aria-label')).toContain('pass@1');
     expect(setSettingDebouncedSpy).not.toHaveBeenCalled();
   });
+
+  it('formats all Pareto X-axis ticks with uniform decimal places', () => {
+    TestBed.configureTestingModule({
+      imports: [ParetoFrontierWidgetComponent],
+    });
+    const fixture = TestBed.createComponent(ParetoFrontierWidgetComponent);
+    const comp = fixture.componentInstance;
+    comp.Candidates = [
+      { Id: 'a', Label: 'A', CostUSD: 0.059, Accuracy: 0.8 },
+      { Id: 'b', Label: 'B', CostUSD: 0.12, Accuracy: 0.9 },
+    ];
+    fixture.detectChanges();
+
+    const decimalCounts = comp.XTicks.map((tick) => {
+      const match = tick.Label.match(/\.(\d+)$/);
+      return match ? match[1].length : 0;
+    });
+    expect(new Set(decimalCounts).size).toBe(1);
+    expect(decimalCounts[0]).toBe(3);
+  });
 });

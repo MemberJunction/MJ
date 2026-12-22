@@ -824,4 +824,25 @@ describe('Wave 2 UI-1 final polish regressions (PR-1, PR-2, PR-3, PR-4, PR-5)', 
       loaderSpy.mockRestore();
     }
   });
+
+  it('resolves SuiteDefaultRubricLabel to human-readable name without exposing raw UUIDs', () => {
+    const rubricUuid = '12345678-1234-4123-8123-123456789abc';
+    const form = Object.assign(Object.create(MJTestSuiteFormComponentExtended.prototype) as MJTestSuiteFormComponentExtended, {
+      record: { RubricID: null },
+      SuiteRubricName: null,
+      RubricOptions: [{ id: rubricUuid.toUpperCase(), name: 'Executive Brief' }],
+    });
+    expect(form.SuiteDefaultRubricLabel).toBe('Not pinned yet');
+
+    form.record.RubricID = rubricUuid;
+    expect(form.SuiteDefaultRubricLabel).toBe('Executive Brief');
+
+    form.SuiteRubricName = 'Loaded Workspace Rubric';
+    expect(form.SuiteDefaultRubricLabel).toBe('Loaded Workspace Rubric');
+
+    form.SuiteRubricName = null;
+    form.RubricOptions = [];
+    expect(form.SuiteDefaultRubricLabel).toBe('Linked Rubric');
+    expect(form.SuiteDefaultRubricLabel).not.toContain(rubricUuid);
+  });
 });
