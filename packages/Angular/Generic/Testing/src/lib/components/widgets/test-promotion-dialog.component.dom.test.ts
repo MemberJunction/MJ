@@ -270,4 +270,54 @@ describe('TestPromotionDialogComponent (DOM)', () => {
     expect(footerButtons[0].getAttribute('data-testid')).toBe('confirm-promote-btn');
     expect(footerButtons[1].getAttribute('data-testid')).toBe('cancel-btn');
   });
+
+  it('ignores out-of-order stale preview responses and finally resets (PR-4)', async () => {
+    let resolveFirst!: (val: { Success: boolean; Output: PromotionPreviewResult }) => void;
+    let resolveSecond!: (val: { Success: boolean; Output: PromotionPreviewResult }) => void;
+    const firstPromise = new Promise<{ Success: boolean; Output: PromotionPreviewResult }>((r) => {
+      resolveFirst = r;
+    });
+    const secondPromise = new Promise<{ Success: boolean; Output: PromotionPreviewResult }>((r) => {
+      resolveSecond = r;
+    });
+
+    const previewSpy = vi
+      .spyOn(TestingPreviewPromotionOperation.prototype, 'Execute')
+      .mockReturnValueOnce(firstPromise)
+      .mockReturnValueOnce(secondPromise);
+
+    const fixture = TestBed.createComponent(TestPromotionDialogComponent);
+    const comp = fixture.componentInstance;
+    comp.SourceEntity = 'MJ: AI Agent Runs';
+    comp.SourceRunId = '11111111-1111-4111-8111-111111111111';
+    fixture.detectChanges();
+    expect(previewSpy).toHaveBeenCalledTimes(1);
+    expect(comp.IsLoadingPreview).toBe(true);
+
+    // Switch source before first request settles.
+    comp.SourceRunId = '99999999-9999-4999-8999-999999999999';
+    await Promise.resolve();
+    expect(previewSpy).toHaveBeenCalledTimes(2);
+    expect(comp.IsLoadingPreview).toBe(true);
+
+    const previewA = makePreview();
+    previewA.Draft!.Name = 'Run A (STALE)';
+    const previewB = makePreview();
+    previewB.Draft!.Name = 'Run B (CURRENT)';
+
+    // First (stale) settles BEFORE second: must NOT clear IsLoadingPreview or overwrite preview.
+    resolveFirst({ Success: true, Output: previewA });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(comp.IsLoadingPreview).toBe(true);
+    expect(comp.Preview).toBeNull();
+    expect(comp.DraftName).toBe('');
+
+    // Now second settles: UI adopts Run B and clears loading state.
+    resolveSecond({ Success: true, Output: previewB });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(comp.IsLoadingPreview).toBe(false);
+    expect(comp.DraftName).toBe('Run B (CURRENT)');
+  });
 });

@@ -45,6 +45,7 @@ import type {
     RunTape,
     RunTapeValue,
 } from '@memberjunction/testing-engine-base';
+import { ReconstructAndVerifyForkedTape } from '../replay/decision-fork-runner';
 import { DEFAULT_REDACTION_PROFILE_ID, EmptyRedactionHits } from '../replay/pii-scrubber';
 import { ReplayInterpreter } from '../replay/replay-interpreter';
 import { LoadAndBuildRunTape } from '../replay/run-tape-builder';
@@ -70,7 +71,6 @@ const PROMOTION_SCHEMA_VERSION = 1; // Initial schemaVersion written to promoted
 const DEFAULT_SUITE_SEQUENCE = 100; // Default sequence assigned when appending a promoted test to a suite
 const MAX_DUPLICATE_SCAN_ROWS = 50; // Bounded duplicate check query limit for matching source digest/idempotency key
 
-const SHA256_DIGEST_REGEX = /^sha256:[0-9a-f]{64}$/;
 const LIVE_SOURCE_ENTITIES: ReadonlySet<string> = new Set([
     'MJ: AI Agent Runs',
     'MJ: AI Prompt Runs',
@@ -99,7 +99,11 @@ interface ResolvedTapeResult {
     EmbedTape: boolean;
 }
 
-/** Per-process serialization map keyed by idempotency key; entries deleted in finally. */
+/**
+ * Per-process serialization map keyed by `SourceDigestSha256` (matching duplicate detection);
+ * entries are deleted in `finally`. Cross-instance concurrent applies are serialized by the
+ * database primary-key constraint using the digest-derived deterministic `MJ: Tests.ID`.
+ */
 const inFlightPromotionLocks = new Map<string, Promise<void>>();
 
 async function withPromotionKeyLock<T>(key: string, work: () => Promise<T>): Promise<T> {
@@ -202,11 +206,29 @@ function buildDefaultDescription(tape: RunTape, origin: PromotionOrigin): string
     return `Promoted from ${tape.SourceEntity} (${tape.SourceRunId}) via ${origin}. Digest ${tape.SourceDigestSha256}; ${tape.Steps.length} step(s).`;
 }
 
+function mapTestStatusToSuiteMembershipStatus(status: PromotionTestStatus): MJTestSuiteTestEntity['Status'] {
+    if (status === 'Active') {
+        return 'Active';
+    }
+    if (status === 'Disabled') {
+        return 'Disabled';
+    }
+    return 'Skip';
+}
+
 function buildDefaultTags(tape: RunTape, origin: PromotionOrigin, extraTags?: string[]): string[] {
+    const effectiveSource = tape.SourceEntity === 'Import' && typeof tape.Metadata?.baseSourceEntity === 'string'
+        ? tape.Metadata.baseSourceEntity
+        : tape.SourceEntity;
+    const sourceTag = effectiveSource === 'MJ: AI Agent Runs'
+        ? 'agent-run'
+        : effectiveSource === 'MJ: AI Prompt Runs'
+            ? 'prompt-run'
+            : 'import';
     const tags = new Set<string>([
         'promoted',
         origin.toLowerCase(),
-        tape.SourceEntity === 'MJ: AI Agent Runs' ? 'agent-run' : 'prompt-run',
+        sourceTag,
     ]);
     if (Array.isArray(extraTags)) {
         for (const t of extraTags) {
@@ -331,7 +353,7 @@ export class TestPromotionService {
         const draft = preview.Draft;
         const allowDuplicate = request.AllowDuplicate === true;
 
-        return withPromotionKeyLock(allowDuplicate ? '' : draft.IdempotencyKey, async () => {
+        return withPromotionKeyLock(allowDuplicate ? '' : draft.SourceDigestSha256, async () => {
             const typeId = await this.resolveTestTypeId(draft.TypeName, context);
             const audit: PromotionAuditMetadata = {
                 PromotedByUserId: context.ContextUser.ID,
@@ -383,7 +405,7 @@ export class TestPromotionService {
                 const testEntity = await context.Provider.GetEntityObject<MJTestEntity>('MJ: Tests', context.ContextUser);
                 testEntity.NewRecord();
                 if (!allowDuplicate) {
-                    testEntity.ID = DeriveDeterministicPromotionTestId(draft.IdempotencyKey);
+                    testEntity.ID = DeriveDeterministicPromotionTestId(draft.SourceDigestSha256);
                 }
                 testEntity.TypeID = typeId;
                 testEntity.Name = draft.Name;
@@ -499,7 +521,7 @@ export class TestPromotionService {
         suiteTest.SuiteID = suiteId;
         suiteTest.TestID = testId;
         suiteTest.Sequence = await this.resolveNextSuiteSequence(suiteId, context);
-        suiteTest.Status = draft.Status === 'Disabled' ? 'Disabled' : 'Active';
+        suiteTest.Status = mapTestStatusToSuiteMembershipStatus(draft.Status);
         const suiteTestConfig: MJTestSuiteTestEntity_ITestSuiteTestConfiguration = {
             schemaVersion: PROMOTION_SCHEMA_VERSION,
             cohort: requestedCohort,
@@ -639,9 +661,28 @@ export class TestPromotionService {
             return { Tape: null, FlsRedactedFields: [], Issues: issues, EmbedTape: false };
         }
 
+        if (tape.Metadata?.truncated === true) {
+            issues.push({
+                Code: 'TRUNCATED_TAPE_UNSUPPORTED',
+                Field: 'Tape.Metadata.truncated',
+                Severity: 'error',
+                Message: 'Truncated Run Tapes cannot be promoted into Recorded Replay tests because omitted steps would fail integrity verification.',
+            });
+            return { Tape: null, FlsRedactedFields: [], Issues: issues, EmbedTape: false };
+        }
+
         if (!isLiveSourceEntity(tape.SourceEntity)) {
             const rescrubbed = RescrubRunTape(tape, request.RedactionProfileId);
             const snapshot = snapshotAsEmbeddedReplayTape(rescrubbed.Tape, tape.SourceEntity, tape.SourceRunId);
+            if (!this.interpreter.VerifyTapeDigest(snapshot)) {
+                issues.push({
+                    Code: 'TAPE_DIGEST_INVALID',
+                    Field: 'Tape.SourceDigestSha256',
+                    Severity: 'error',
+                    Message: 'Embedded replay snapshot failed SHA-256 integrity verification.',
+                });
+                return { Tape: null, FlsRedactedFields: [], Issues: issues, EmbedTape: false };
+            }
             return {
                 Tape: snapshot,
                 FlsRedactedFields: snapshot.Redaction.FlsRedactedFields,
@@ -669,20 +710,26 @@ export class TestPromotionService {
         }
 
         if (tape.Fidelity === 'DecisionFork') {
-            const baseDigest = typeof tape.Metadata?.baseDigestSha256 === 'string'
-                ? tape.Metadata.baseDigestSha256
-                : '';
-            if (!SHA256_DIGEST_REGEX.test(baseDigest) || baseDigest !== loaded.Tape.SourceDigestSha256) {
+            const verified = await ReconstructAndVerifyForkedTape(tape, loaded.Tape);
+            if (!verified.Verified || !verified.ServerForkedTape) {
                 issues.push({
                     Code: 'TAPE_PROVENANCE_MISMATCH',
-                    Field: 'Tape.Metadata.baseDigestSha256',
+                    Field: 'Tape.SourceDigestSha256',
                     Severity: 'error',
-                    Message: 'Forked tape baseDigestSha256 does not match the authoritative server-built source run.',
+                    Message: verified.Reason ?? 'Forked tape does not match the authoritative server-reconstructed decision fork.',
                 });
                 return { Tape: null, FlsRedactedFields: [], Issues: issues, EmbedTape: false };
             }
-            const rescrubbed = RescrubRunTape(tape, request.RedactionProfileId);
-            const snapshot = snapshotAsEmbeddedReplayTape(rescrubbed.Tape, tape.SourceEntity, tape.SourceRunId);
+            const snapshot = snapshotAsEmbeddedReplayTape(verified.ServerForkedTape, tape.SourceEntity, tape.SourceRunId);
+            if (!this.interpreter.VerifyTapeDigest(snapshot)) {
+                issues.push({
+                    Code: 'TAPE_DIGEST_INVALID',
+                    Field: 'Tape.SourceDigestSha256',
+                    Severity: 'error',
+                    Message: 'Embedded forked replay snapshot failed SHA-256 integrity verification.',
+                });
+                return { Tape: null, FlsRedactedFields: [], Issues: issues, EmbedTape: false };
+            }
             return {
                 Tape: snapshot,
                 FlsRedactedFields: Array.from(new Set([
@@ -865,7 +912,7 @@ export class TestPromotionService {
         context: PromotionExecutionContext,
     ): Promise<DuplicateMatch> {
         const rv = RunView.FromMetadataProvider(context.Provider);
-        const deterministicId = DeriveDeterministicPromotionTestId(idempotencyKey);
+        const deterministicId = DeriveDeterministicPromotionTestId(sourceDigestSha256);
         const safeId = EscapeSQLString(deterministicId);
         const safeKey = EscapeSQLString(idempotencyKey);
         const safeDigest = EscapeSQLString(sourceDigestSha256);

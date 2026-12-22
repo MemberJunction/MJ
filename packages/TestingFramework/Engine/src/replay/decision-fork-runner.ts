@@ -29,6 +29,8 @@ import { CreateDefaultRedactionProfile, DEFAULT_REDACTION_PROFILE_ID, PIIScrubbe
 import { ReplayInterpreter, VerifyRunTapeClean } from './replay-interpreter';
 import { ComputeStepDigest, ComputeTapeDigest } from './run-tape-builder';
 
+const SHA256_DIGEST_REGEX = /^sha256:[0-9a-f]{64}$/;
+
 /** Mutating verb markers indicating an action/tool step could cause external side effects. */
 const MUTATING_ACTION_PATTERN =
     /\b(create|add|update|updates|modify|edit|delete|remove|insert|upsert|drop|truncate|alter|save|write|upload|send|email|notify|post|put|patch|publish|deploy|execute|run\s?sql|apply|mutate|refund|charge|pay|grant|revoke|set|cancel|kill|pause|resume|promote|archive|purge|transfer|submit)\b/i;
@@ -72,6 +74,30 @@ export interface DecisionForkOptions {
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isAgentRunOutputWrapper(value: RunTapeValue): value is Record<string, RunTapeValue> {
+    return isPlainRecord(value)
+        && 'finalPayload' in value
+        && 'message' in value
+        && 'errorMessage' in value;
+}
+
+function buildOverridesMetadata(overrides: DecisionForkSwappedOverrides): Record<string, RunTapeValue> {
+    const metadata: Record<string, RunTapeValue> = {};
+    if (overrides.modelId) {
+        metadata.modelId = overrides.modelId;
+    }
+    if (overrides.promptId) {
+        metadata.promptId = overrides.promptId;
+    }
+    if (overrides.policyId) {
+        metadata.policyId = overrides.policyId;
+    }
+    if (overrides.skillIds) {
+        metadata.skillIds = [...overrides.skillIds];
+    }
+    return metadata;
 }
 
 function hasMutatingFlag(value: RunTapeValue): boolean {
@@ -427,12 +453,27 @@ export class DecisionForkRunner {
         }
 
         const lastForkedStep = forkedSteps[forkedSteps.length - 1];
+        const lastOutcome = stepOutcomes[stepOutcomes.length - 1];
+        const terminalStepChangedByEvaluator = Boolean(
+            lastForkedStep
+            && lastOutcome
+            && lastOutcome.ExecutionMode === 'EvaluatedOverride'
+            && lastOutcome.ForkedDigestSha256 !== lastOutcome.OriginalDigestSha256,
+        );
+        const outputSummary: RunTapeValue = terminalStepChangedByEvaluator && lastForkedStep
+            ? (isAgentRunOutputWrapper(baseTape.OutputSummary)
+                ? {
+                    ...baseTape.OutputSummary,
+                    finalPayload: lastForkedStep.Output,
+                }
+                : lastForkedStep.Output)
+            : baseTape.OutputSummary;
         const forkedDigest = ComputeTapeDigest(
             baseTape.SourceEntity,
             baseTape.SourceRunId,
             baseTape.RedactionProfileId,
             baseTape.InputSummary,
-            lastForkedStep ? lastForkedStep.Output : baseTape.OutputSummary,
+            outputSummary,
             forkedSteps,
         );
 
@@ -442,12 +483,13 @@ export class DecisionForkRunner {
             Fidelity: 'DecisionFork',
             ModelId: normalizedOverrides.modelId ?? baseTape.ModelId,
             PromptId: normalizedOverrides.promptId ?? baseTape.PromptId,
-            OutputSummary: lastForkedStep ? lastForkedStep.Output : baseTape.OutputSummary,
+            OutputSummary: outputSummary,
             Steps: forkedSteps,
             Metadata: {
                 ...baseTape.Metadata,
                 forkedFromStep,
                 baseDigestSha256: baseTape.SourceDigestSha256,
+                swappedOverrides: buildOverridesMetadata(normalizedOverrides),
                 simulatedOnly: !options?.Evaluator,
                 blockedMutatingActionsCount: blockedSteps.length,
                 liveMutatingActionsInvoked: 0,
@@ -497,4 +539,97 @@ export class DecisionForkRunner {
             ExternalSideEffectsCount: 0,
         };
     }
+}
+
+/** Result returned by {@link ReconstructAndVerifyForkedTape}. */
+export interface ForkedTapeVerificationResult {
+    Verified: boolean;
+    ServerForkedTape: RunTape | null;
+    Reason: string | null;
+}
+
+/**
+ * Verifies a client-supplied `DecisionFork` tape against an authoritative server-loaded base tape
+ * by re-running {@link DecisionForkRunner.Fork} server-side with the declared `forkedFromStep`
+ * and `swappedOverrides` (no client evaluator). Never trusts client step or summary content.
+ */
+export async function ReconstructAndVerifyForkedTape(
+    candidateForkTape: RunTape,
+    authoritativeBaseTape: RunTape,
+): Promise<ForkedTapeVerificationResult> {
+    const baseDigest = typeof candidateForkTape.Metadata?.baseDigestSha256 === 'string'
+        ? candidateForkTape.Metadata.baseDigestSha256
+        : '';
+    if (!SHA256_DIGEST_REGEX.test(baseDigest) || baseDigest !== authoritativeBaseTape.SourceDigestSha256) {
+        return {
+            Verified: false,
+            ServerForkedTape: null,
+            Reason: 'Forked tape baseDigestSha256 does not match the authoritative server-built source run.',
+        };
+    }
+
+    const rawForkStep = candidateForkTape.Metadata?.forkedFromStep;
+    if (typeof rawForkStep !== 'number' || !Number.isInteger(rawForkStep) || rawForkStep < 1) {
+        return {
+            Verified: false,
+            ServerForkedTape: null,
+            Reason: 'Forked tape is missing a valid Metadata.forkedFromStep integer.',
+        };
+    }
+
+    const rawOverrides = candidateForkTape.Metadata?.swappedOverrides;
+    if (!isPlainRecord(rawOverrides)) {
+        return {
+            Verified: false,
+            ServerForkedTape: null,
+            Reason: 'Forked tape is missing Metadata.swappedOverrides required for server-side verification.',
+        };
+    }
+
+    const declaredOverrides: DecisionForkSwappedOverrides = {
+        ...(typeof rawOverrides.modelId === 'string' ? { modelId: rawOverrides.modelId } : {}),
+        ...(typeof rawOverrides.promptId === 'string' ? { promptId: rawOverrides.promptId } : {}),
+        ...(typeof rawOverrides.policyId === 'string' ? { policyId: rawOverrides.policyId } : {}),
+        ...(Array.isArray(rawOverrides.skillIds)
+            ? { skillIds: rawOverrides.skillIds.filter((id): id is string => typeof id === 'string') }
+            : {}),
+    };
+    const normalized = normalizeOverrides(declaredOverrides);
+    if (!hasAnyOverride(normalized)) {
+        return {
+            Verified: false,
+            ServerForkedTape: null,
+            Reason: 'Forked tape Metadata.swappedOverrides must declare at least one override.',
+        };
+    }
+
+    const runner = new DecisionForkRunner();
+    const serverFork = await runner.Fork(authoritativeBaseTape, rawForkStep, normalized);
+    if (!serverFork.Success) {
+        return {
+            Verified: false,
+            ServerForkedTape: null,
+            Reason: serverFork.ErrorMessage ?? 'Server-side decision fork reconstruction failed.',
+        };
+    }
+
+    const expected = serverFork.ForkedTape;
+    if (
+        candidateForkTape.SourceDigestSha256 !== expected.SourceDigestSha256
+        || candidateForkTape.ModelId !== expected.ModelId
+        || candidateForkTape.PromptId !== expected.PromptId
+        || candidateForkTape.Steps.length !== expected.Steps.length
+    ) {
+        return {
+            Verified: false,
+            ServerForkedTape: null,
+            Reason: 'Forked tape content does not match the authoritative server-reconstructed decision fork.',
+        };
+    }
+
+    return {
+        Verified: true,
+        ServerForkedTape: expected,
+        Reason: null,
+    };
 }

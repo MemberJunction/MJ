@@ -131,6 +131,8 @@ export class TestPromotionDialogComponent extends BaseAngularComponent implement
 
   @Input() set InitialPreview(value: PromotionPreviewResult | null) {
     if (value) {
+      this.previewRequestSeq++;
+      this.IsLoadingPreview = false;
       this.applyPreviewState(value);
     }
   }
@@ -163,6 +165,7 @@ export class TestPromotionDialogComponent extends BaseAngularComponent implement
   private _tape: RunTape | null = null;
   private initialized = false;
   private reloadScheduled = false;
+  private previewRequestSeq = 0;
 
   public ngOnInit(): void {
     this.initialized = true;
@@ -195,6 +198,7 @@ export class TestPromotionDialogComponent extends BaseAngularComponent implement
 
   /** Runs write-free `Testing.PreviewPromotion` via `this.ProviderToUse`. */
   public async LoadPreview(): Promise<void> {
+    const requestSeq = ++this.previewRequestSeq;
     this.ErrorMessage = null;
     this.IsLoadingPreview = true;
     this.cdr.markForCheck();
@@ -204,6 +208,9 @@ export class TestPromotionDialogComponent extends BaseAngularComponent implement
       const result = await op.Execute(this.buildRequestPayload(), {
         provider: this.ProviderToUse,
       });
+      if (requestSeq !== this.previewRequestSeq) {
+        return;
+      }
       if (!result.Success || !result.Output) {
         this.ErrorMessage = result.ErrorMessage ?? 'Failed to build promotion preview.';
         this.Preview = null;
@@ -212,10 +219,15 @@ export class TestPromotionDialogComponent extends BaseAngularComponent implement
       this.applyPreviewState(result.Output);
       this.PreviewLoaded.emit(result.Output);
     } catch (error) {
+      if (requestSeq !== this.previewRequestSeq) {
+        return;
+      }
       this.ErrorMessage = error instanceof Error ? error.message : 'Unexpected error loading promotion preview.';
     } finally {
-      this.IsLoadingPreview = false;
-      this.cdr.markForCheck();
+      if (requestSeq === this.previewRequestSeq) {
+        this.IsLoadingPreview = false;
+        this.cdr.markForCheck();
+      }
     }
   }
 
@@ -300,6 +312,8 @@ export class TestPromotionDialogComponent extends BaseAngularComponent implement
     if (!this.initialized) {
       return;
     }
+    this.previewRequestSeq++;
+    this.IsLoadingPreview = false;
     this.Preview = null;
     this.ErrorMessage = null;
     this.DraftName = '';

@@ -97,9 +97,38 @@ function formatPreviewJson(value: RunTapeValue): string {
 export class ReplayDiffTimelineComponent extends BaseAngularComponent implements OnInit {
   private readonly cdr = inject(ChangeDetectorRef);
 
-  @Input() SourceEntity: InspectableRunEntity | null = null;
-  @Input() SourceRunId: string | null = null;
-  @Input() BaseTape: RunTape | null = null;
+  @Input() set SourceEntity(value: InspectableRunEntity | null) {
+    if (this._sourceEntity === value) {
+      return;
+    }
+    this._sourceEntity = value;
+    this.onSourceChanged();
+  }
+  get SourceEntity(): InspectableRunEntity | null {
+    return this._sourceEntity;
+  }
+
+  @Input() set SourceRunId(value: string | null) {
+    if (this._sourceRunId === value) {
+      return;
+    }
+    this._sourceRunId = value;
+    this.onSourceChanged();
+  }
+  get SourceRunId(): string | null {
+    return this._sourceRunId;
+  }
+
+  @Input() set BaseTape(value: RunTape | null) {
+    if (this._baseTape === value) {
+      return;
+    }
+    this._baseTape = value;
+    this.onSourceChanged();
+  }
+  get BaseTape(): RunTape | null {
+    return this._baseTape;
+  }
 
   @Input() set ForkResult(value: DecisionForkResult | null) {
     this._forkResult = value;
@@ -132,12 +161,18 @@ export class ReplayDiffTimelineComponent extends BaseAngularComponent implements
   public EventFilter: ReplayDiffTimelinePreferences['EventFilter'] = DEFAULT_PREFS.EventFilter;
   public PrefsStatusLabel = '';
 
+  private _sourceEntity: InspectableRunEntity | null = null;
+  private _sourceRunId: string | null = null;
+  private _baseTape: RunTape | null = null;
   private _forkResult: DecisionForkResult | null = null;
+  private initialized = false;
+  private forkRequestSeq = 0;
 
   public ngOnInit(): void {
+    this.initialized = true;
     this.loadPreferences();
-    if (this.BaseTape && this.BaseTape.Steps.length > 0) {
-      this.ForkedFromStep = this.BaseTape.Steps[0].StepNumber;
+    if (this._baseTape && this._baseTape.Steps.length > 0) {
+      this.ForkedFromStep = this.AvailableStepNumbers[0] ?? 1;
     }
   }
 
@@ -198,6 +233,7 @@ export class ReplayDiffTimelineComponent extends BaseAngularComponent implements
     if (!this.CanRunFork) {
       return;
     }
+    const requestSeq = ++this.forkRequestSeq;
     this.ErrorMessage = null;
     this.IsForking = true;
     this.cdr.markForCheck();
@@ -216,6 +252,9 @@ export class ReplayDiffTimelineComponent extends BaseAngularComponent implements
         },
         { provider: this.ProviderToUse },
       );
+      if (requestSeq !== this.forkRequestSeq) {
+        return;
+      }
       if (!result.Success || !result.Output) {
         this.ErrorMessage = result.ErrorMessage ?? 'Decision fork failed.';
         return;
@@ -223,10 +262,15 @@ export class ReplayDiffTimelineComponent extends BaseAngularComponent implements
       this.ForkResult = result.Output;
       this.ForkCompleted.emit(result.Output);
     } catch (error) {
+      if (requestSeq !== this.forkRequestSeq) {
+        return;
+      }
       this.ErrorMessage = error instanceof Error ? error.message : 'Unexpected error executing decision fork.';
     } finally {
-      this.IsForking = false;
-      this.cdr.markForCheck();
+      if (requestSeq === this.forkRequestSeq) {
+        this.IsForking = false;
+        this.cdr.markForCheck();
+      }
     }
   }
 
@@ -285,6 +329,19 @@ export class ReplayDiffTimelineComponent extends BaseAngularComponent implements
       default:
         return 'Unchanged';
     }
+  }
+
+  private onSourceChanged(): void {
+    if (!this.initialized) {
+      return;
+    }
+    this.forkRequestSeq++;
+    this._forkResult = null;
+    this.SelectedStepNumber = null;
+    this.ErrorMessage = null;
+    this.IsForking = false;
+    this.ForkedFromStep = this.AvailableStepNumbers[0] ?? 1;
+    this.cdr.markForCheck();
   }
 
   private buildOverrides(): DecisionForkSwappedOverrides {

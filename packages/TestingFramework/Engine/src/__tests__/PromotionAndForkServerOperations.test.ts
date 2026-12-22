@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { RunTape } from '@memberjunction/testing-engine-base';
+import { BuildAgentRunTape } from '../replay/run-tape-builder';
+import { DecisionForkRunner } from '../replay/decision-fork-runner';
 import { TestingPreviewPromotionServerOperation } from '../operations/TestingPreviewPromotionServerOperation';
 import { TestingApplyProposalServerOperation } from '../operations/TestingApplyProposalServerOperation';
 import { TestingForkDecisionServerOperation } from '../operations/TestingForkDecisionServerOperation';
@@ -173,5 +175,73 @@ describe('Promotion and Fork Server Operations (Auth & Fail-Closed)', () => {
         );
         expect(pRes.ResultCode).toBe('INVALID_INPUT');
         expect(fRes.ResultCode).toBe('INVALID_INPUT');
+    });
+
+    it('rejects a forged live-source DecisionFork tape in TestingForkDecisionServerOperation (PR-2)', async () => {
+        const runRow = {
+            ID: RUN_ID,
+            AgentID: '55555555-5555-4555-8555-555555555555',
+            Status: 'Completed' as const,
+            Success: true,
+            Message: 'ok',
+            FinalPayload: JSON.stringify({ answer: 'real' }),
+        };
+        const stepRows = [
+            {
+                ID: '66666666-6666-4666-8666-666666666661',
+                AgentRunID: RUN_ID,
+                StepNumber: 1,
+                StepType: 'Prompt' as const,
+                StepName: 'Step 1',
+                Status: 'Completed' as const,
+                Success: true,
+                InputData: JSON.stringify({ q: 'hi' }),
+                OutputData: JSON.stringify({ a: 'real' }),
+            },
+        ];
+        const realTape = BuildAgentRunTape({ Run: runRow, Steps: stepRows });
+        const realFork = await new DecisionForkRunner().Fork(realTape, 1, { modelId: 'model-b' });
+        const spoofedTape = BuildAgentRunTape({
+            Run: runRow,
+            Steps: [{ ...stepRows[0], OutputData: JSON.stringify({ a: 'forged' }) }],
+        });
+        const forgedFork: RunTape = {
+            ...spoofedTape,
+            Fidelity: 'DecisionFork',
+            ModelId: 'model-b',
+            Metadata: {
+                ...realFork.ForkedTape.Metadata,
+                baseDigestSha256: realTape.SourceDigestSha256,
+            },
+        };
+
+        const provider = {
+            EntityByName: vi.fn((name: string) => {
+                if (name === 'MJ: AI Agent Runs' || name === 'MJ: AI Agent Run Steps') {
+                    return { GetUserPermisions: () => ({ CanRead: true }) };
+                }
+                return undefined;
+            }),
+            RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: AI Agent Runs') {
+                    return { Success: true, Results: [runRow] };
+                }
+                if (params.EntityName === 'MJ: AI Agent Run Steps') {
+                    return { Success: true, Results: stepRows };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as IMetadataProvider;
+
+        const res = await forkOp.ExecuteServer(
+            {
+                Tape: forgedFork,
+                ForkedFromStep: 1,
+                SwappedOverrides: { modelId: 'model-c' },
+            },
+            { provider, user: makeUser(), emitProgress: () => undefined },
+        );
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('FORK_FAILED');
     });
 });

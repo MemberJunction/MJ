@@ -2,7 +2,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { MJTestEntity } from '@memberjunction/core-entities';
 import type { RunTape, RunTapeStep } from '@memberjunction/testing-engine-base';
-import { BuildAgentRunTape, ComputeTapeDigest } from '../replay/run-tape-builder';
+import { BuildAgentRunTape, ComputeTapeDigest, ComputeTapeDigestWithStepDigests } from '../replay/run-tape-builder';
 import { DecisionForkRunner, DetectMutatingActionStep } from '../replay/decision-fork-runner';
 import { ReplayInterpreter } from '../replay/replay-interpreter';
 import { RecordedReplayDriver } from '../drivers/RecordedReplayDriver';
@@ -232,6 +232,90 @@ describe('DecisionForkRunner', () => {
         expect(result.ForkedTape.Metadata.simulatedOnly).toBe(false);
         expect(result.DiffEvents[0].EventKind).toBe('overridden');
         expect(JSON.stringify(result.ForkedTape.Steps[0].Output)).not.toContain('bob@example.com');
+    });
+
+    it('preserves base OutputSummary on unevaluated fork and when the last step is blocked (PR-1)', async () => {
+        const twoStepAgentTape = BuildAgentRunTape({
+            Run: {
+                ID: RUN_ID,
+                AgentID: '55555555-5555-4555-8555-555555555555',
+                Status: 'Completed',
+                Success: true,
+                Message: 'done',
+                FinalPayload: JSON.stringify({ answer: 'FINAL' }),
+            },
+            Steps: [
+                {
+                    ID: '66666666-6666-4666-8666-666666666671',
+                    AgentRunID: RUN_ID,
+                    StepNumber: 1,
+                    StepType: 'Prompt',
+                    StepName: 'Plan',
+                    Status: 'Completed',
+                    Success: true,
+                    InputData: JSON.stringify({ q: 'hi' }),
+                    OutputData: JSON.stringify({ plan: 'pick' }),
+                },
+                {
+                    ID: '66666666-6666-4666-8666-666666666672',
+                    AgentRunID: RUN_ID,
+                    StepNumber: 2,
+                    StepType: 'Prompt',
+                    StepName: 'Decide',
+                    Status: 'Completed',
+                    Success: true,
+                    InputData: JSON.stringify({ plan: 'pick' }),
+                    OutputData: JSON.stringify({ raw: 'Pick' }),
+                },
+            ],
+        });
+        const runner = new DecisionForkRunner();
+        const interpreter = new ReplayInterpreter();
+
+        // 1) Unevaluated fork must NEVER replace OutputSummary with last step output.
+        const unevaluated = await runner.Fork(twoStepAgentTape, 2, { modelId: 'model-b' });
+        expect(unevaluated.Success).toBe(true);
+        expect(unevaluated.ForkedTape.OutputSummary).toEqual({
+            finalPayload: { answer: 'FINAL' },
+            message: 'done',
+            errorMessage: null,
+        });
+        expect(unevaluated.ForkedTape.SourceDigestSha256).toBe(twoStepAgentTape.SourceDigestSha256);
+        expect(interpreter.VerifyTapeDigest(unevaluated.ForkedTape)).toBe(true);
+
+        // 2) Fork whose last step is blocked must NEVER promote the blocked placeholder to OutputSummary.
+        const blockedTailTape = makeAgentTape();
+        const blockedResult = await runner.Fork(blockedTailTape, 2, { modelId: 'model-b' });
+        expect(blockedResult.Success).toBe(true);
+        expect(blockedResult.BlockedSteps).toEqual([3]);
+        expect(blockedResult.ForkedTape.OutputSummary).toEqual(blockedTailTape.OutputSummary);
+        expect(JSON.stringify(blockedResult.ForkedTape.OutputSummary)).not.toContain('"blocked":true');
+        expect(interpreter.VerifyTapeDigest(blockedResult.ForkedTape)).toBe(true);
+
+        // 3) Evaluated fork changing the terminal step preserves the agent-run wrapper shape.
+        const evaluated = await runner.Fork(
+            twoStepAgentTape,
+            2,
+            { modelId: 'model-b' },
+            { Evaluator: () => ({ Output: { raw: 'NewPick' }, Success: true }) },
+        );
+        expect(evaluated.Success).toBe(true);
+        expect(evaluated.ForkedTape.OutputSummary).toEqual({
+            finalPayload: { raw: 'NewPick' },
+            message: 'done',
+            errorMessage: null,
+        });
+        expect(interpreter.VerifyTapeDigest(evaluated.ForkedTape)).toBe(true);
+
+        // 4) Evaluated fork returning identical terminal output keeps OutputSummary unchanged.
+        const unchangedEval = await runner.Fork(
+            twoStepAgentTape,
+            2,
+            { modelId: 'model-b' },
+            { Evaluator: () => ({ Output: { raw: 'Pick' }, Success: true }) },
+        );
+        expect(unchangedEval.Success).toBe(true);
+        expect(unchangedEval.ForkedTape.OutputSummary).toEqual(twoStepAgentTape.OutputSummary);
     });
 });
 
@@ -727,47 +811,71 @@ describe('TestPromotionValidator & TestPromotionService', () => {
         expect(rescrubbed.Hits.Total).toBe(1);
     });
 
-    it('serializes concurrent ApplyProposal calls with deterministic test ID (PR-8)', async () => {
+    it('serializes concurrent ApplyProposal calls with deterministic test ID across different target suites (PR-6, PR-8)', async () => {
+        const suiteA = '22222222-2222-4222-8222-222222222221';
+        const suiteB = '22222222-2222-4222-8222-222222222222';
         const tape = makeImportTape();
         const storedTests = new Map<string, { ID: string; Status: string; Configuration: string }>();
-        const expectedId = DeriveDeterministicPromotionTestId(
-            ComputePromotionIdempotencyKey({
-                SourceEntity: tape.SourceEntity,
-                SourceRunId: tape.SourceRunId,
-                SourceDigestSha256: tape.SourceDigestSha256,
-                Origin: 'Manual',
-                TargetSuiteId: null,
-            }),
-        );
+        const storedLinks: Array<{ ID: string; SuiteID: string; TestID: string; Status: string; Configuration: string }> = [];
+        const expectedId = DeriveDeterministicPromotionTestId(tape.SourceDigestSha256);
 
         const provider = {
             GetEntityObject: vi.fn().mockImplementation(async (entityName: string) => {
-                expect(entityName).toBe('MJ: Tests');
-                const obj: Record<string, unknown> = {
-                    ID: '',
-                    Status: '',
-                    Configuration: '',
-                    NewRecord: () => undefined,
-                    Save: async () => {
-                        await new Promise((r) => setTimeout(r, 10));
-                        const id = String(obj.ID);
-                        if (storedTests.has(id)) {
-                            return false;
-                        }
-                        storedTests.set(id, {
-                            ID: id,
-                            Status: String(obj.Status),
-                            Configuration: String(obj.Configuration),
-                        });
-                        return true;
-                    },
-                };
-                return obj;
+                if (entityName === 'MJ: Tests') {
+                    const obj: Record<string, unknown> = {
+                        ID: '',
+                        Status: '',
+                        Configuration: '',
+                        NewRecord: () => undefined,
+                        Save: async () => {
+                            await new Promise((r) => setTimeout(r, 10));
+                            const id = String(obj.ID);
+                            if (storedTests.has(id)) {
+                                return false;
+                            }
+                            storedTests.set(id, {
+                                ID: id,
+                                Status: String(obj.Status),
+                                Configuration: String(obj.Configuration),
+                            });
+                            return true;
+                        },
+                    };
+                    return obj;
+                }
+                if (entityName === 'MJ: Test Suite Tests') {
+                    const obj: Record<string, unknown> = {
+                        ID: `77777777-7777-4777-8777-77777777777${storedLinks.length + 1}`,
+                        SuiteID: '',
+                        TestID: '',
+                        Status: '',
+                        Configuration: '',
+                        NewRecord: () => undefined,
+                        Save: async () => {
+                            storedLinks.push({
+                                ID: String(obj.ID),
+                                SuiteID: String(obj.SuiteID),
+                                TestID: String(obj.TestID),
+                                Status: String(obj.Status),
+                                Configuration: String(obj.Configuration),
+                            });
+                            return true;
+                        },
+                    };
+                    return obj;
+                }
+                throw new Error(`Unexpected entity ${entityName}`);
             }),
             EntityByName: vi.fn(() => undefined),
             RunView: makeSourceBackedRunView((params) => {
                 if (params.EntityName === 'MJ: Tests') {
                     return { Success: true, Results: Array.from(storedTests.values()) };
+                }
+                if (params.EntityName === 'MJ: Test Suite Tests') {
+                    const matched = params.ExtraFilter
+                        ? storedLinks.filter((l) => params.ExtraFilter!.includes(l.SuiteID))
+                        : storedLinks;
+                    return { Success: true, Results: matched };
                 }
                 return undefined;
             }),
@@ -775,8 +883,14 @@ describe('TestPromotionValidator & TestPromotionService', () => {
 
         const service = new TestPromotionService();
         const [first, second] = await Promise.all([
-            service.ApplyProposal({ Tape: tape, Origin: 'Manual' }, { Provider: provider, ContextUser: user }),
-            service.ApplyProposal({ Tape: tape, Origin: 'Manual' }, { Provider: provider, ContextUser: user }),
+            service.ApplyProposal(
+                { Tape: tape, Origin: 'Manual', TargetSuiteId: suiteA, Cohort: 'Active' },
+                { Provider: provider, ContextUser: user },
+            ),
+            service.ApplyProposal(
+                { Tape: tape, Origin: 'CanaryLoss', TargetSuiteId: suiteB, Cohort: 'HeldOut' },
+                { Provider: provider, ContextUser: user },
+            ),
         ]);
 
         expect(storedTests.size).toBe(1);
@@ -784,5 +898,176 @@ describe('TestPromotionValidator & TestPromotionService', () => {
         expect(first.TestId).toBe(expectedId);
         expect(second.TestId).toBe(expectedId);
         expect([first.IsDuplicate, second.IsDuplicate].sort()).toEqual([false, true]);
+        expect(storedLinks.map((l) => l.SuiteID).sort()).toEqual([suiteA, suiteB]);
+    });
+
+    it('rejects forged live-source DecisionFork tapes whose prefix or suffix diverges from server reconstruction (PR-2)', async () => {
+        const tape = makeAgentTape();
+        const realFork = await new DecisionForkRunner().Fork(tape, 2, { modelId: 'model-b' });
+        expect(realFork.Success).toBe(true);
+
+        // Recompute real per-step and tape digests so VerifyTapeDigest passes while provenance fails.
+        const rebuilt = BuildAgentRunTape({
+            Run: AGENT_RUN_ROW,
+            Steps: [
+                { ...AGENT_STEP_ROWS[0], OutputData: JSON.stringify({ category: 'forged-prefix' }) },
+                AGENT_STEP_ROWS[1],
+                AGENT_STEP_ROWS[2],
+            ],
+        });
+        const spoofedFork: RunTape = {
+            ...rebuilt,
+            Fidelity: 'DecisionFork',
+            ModelId: 'model-b',
+            Metadata: {
+                ...realFork.ForkedTape.Metadata,
+                baseDigestSha256: tape.SourceDigestSha256,
+            },
+        };
+
+        const provider = {
+            GetEntityObject: vi.fn(),
+            EntityByName: vi.fn(() => undefined),
+            RunView: makeSourceBackedRunView(),
+        } as unknown as IMetadataProvider;
+
+        const preview = await new TestPromotionService().PreviewPromotion(
+            { Tape: spoofedFork },
+            { Provider: provider, ContextUser: user },
+        );
+        expect(preview.Valid).toBe(false);
+        expect(preview.Issues.some((i) => i.Code === 'TAPE_PROVENANCE_MISMATCH')).toBe(true);
+    });
+
+    it('maps suite membership Status strictly: Pending->Skip, Active->Active, Disabled->Disabled (PR-3)', async () => {
+        const tape = makeImportTape();
+        const savedLinks: Array<{ Status: string }> = [];
+        const provider = {
+            GetEntityObject: vi.fn().mockImplementation(async (entityName: string) => {
+                if (entityName === 'MJ: Tests') {
+                    const obj: Record<string, unknown> = {
+                        ID: '',
+                        NewRecord: () => undefined,
+                        Save: async () => true,
+                    };
+                    return obj;
+                }
+                if (entityName === 'MJ: Test Suite Tests') {
+                    const obj: Record<string, unknown> = {
+                        ID: `77777777-7777-4777-8777-77777777778${savedLinks.length}`,
+                        Status: '',
+                        NewRecord: () => undefined,
+                        Save: async () => {
+                            savedLinks.push({ Status: String(obj.Status) });
+                            return true;
+                        },
+                    };
+                    return obj;
+                }
+                throw new Error(`Unexpected entity ${entityName}`);
+            }),
+            EntityByName: vi.fn(() => undefined),
+            RunView: makeSourceBackedRunView(),
+        } as unknown as IMetadataProvider;
+
+        const service = new TestPromotionService();
+        for (const status of ['Pending', 'Active', 'Disabled'] as const) {
+            const res = await service.ApplyProposal(
+                {
+                    Tape: tape,
+                    Status: status,
+                    TargetSuiteId: SUITE_ID,
+                    AllowDuplicate: true,
+                },
+                { Provider: provider, ContextUser: user },
+            );
+            expect(res.Applied).toBe(true);
+        }
+        expect(savedLinks.map((l) => l.Status)).toEqual(['Skip', 'Active', 'Disabled']);
+    });
+
+    it('tags agent-run forks as agent-run, prompt-run forks as prompt-run, and imports as import (PR-7)', async () => {
+        const provider = {
+            GetEntityObject: vi.fn(),
+            EntityByName: vi.fn(() => undefined),
+            RunView: makeSourceBackedRunView(),
+        } as unknown as IMetadataProvider;
+        const service = new TestPromotionService();
+
+        const agentFork = await new DecisionForkRunner().Fork(makeAgentTape(), 1, { modelId: 'm2' });
+        const agentPreview = await service.PreviewPromotion(
+            { Tape: agentFork.ForkedTape },
+            { Provider: provider, ContextUser: user },
+        );
+        expect(agentPreview.Draft?.Tags).toContain('agent-run');
+        expect(agentPreview.Draft?.Tags).not.toContain('prompt-run');
+
+        const promptImport: RunTape = {
+            ...makeImportTape(),
+            Metadata: { baseSourceEntity: 'MJ: AI Prompt Runs' },
+        };
+        const promptPreview = await service.PreviewPromotion(
+            { Tape: promptImport },
+            { Provider: provider, ContextUser: user },
+        );
+        expect(promptPreview.Draft?.Tags).toContain('prompt-run');
+
+        const trueImportPreview = await service.PreviewPromotion(
+            { Tape: makeImportTape() },
+            { Provider: provider, ContextUser: user },
+        );
+        expect(trueImportPreview.Draft?.Tags).toContain('import');
+        expect(trueImportPreview.Draft?.Tags).not.toContain('prompt-run');
+    });
+
+    it('rejects truncated Import tapes so broken snapshots cannot be promoted (PR-8)', async () => {
+        const full = makeImportTape();
+        const retained = full.Steps.slice(0, 1);
+        const omittedDigest = full.Steps[1].StepDigestSha256;
+        const omittedDigest2 = full.Steps[2].StepDigestSha256;
+        const truncated: RunTape = {
+            ...full,
+            Steps: retained,
+            SourceDigestSha256: ComputeTapeDigestWithStepDigests(
+                'Import',
+                full.SourceRunId,
+                full.RedactionProfileId,
+                full.InputSummary,
+                full.OutputSummary,
+                [retained[0].StepDigestSha256, omittedDigest, omittedDigest2],
+            ),
+            Metadata: {
+                truncated: true,
+                totalStepCount: 3,
+                omittedStepDigests: [omittedDigest, omittedDigest2],
+            },
+        };
+        expect(new ReplayInterpreter().VerifyTapeDigest(truncated)).toBe(true);
+
+        const provider = {
+            GetEntityObject: vi.fn(),
+            EntityByName: vi.fn(() => undefined),
+            RunView: makeSourceBackedRunView(),
+        } as unknown as IMetadataProvider;
+        const preview = await new TestPromotionService().PreviewPromotion(
+            { Tape: truncated },
+            { Provider: provider, ContextUser: user },
+        );
+        expect(preview.Valid).toBe(false);
+        expect(preview.Issues.some((i) => i.Code === 'TRUNCATED_TAPE_UNSUPPORTED')).toBe(true);
+    });
+
+    it('rejects non-replay TypeName overrides (PR-9)', async () => {
+        const provider = {
+            GetEntityObject: vi.fn(),
+            EntityByName: vi.fn(() => undefined),
+            RunView: makeSourceBackedRunView(),
+        } as unknown as IMetadataProvider;
+        const preview = await new TestPromotionService().PreviewPromotion(
+            { Tape: makeImportTape(), TypeName: 'Agent Eval' },
+            { Provider: provider, ContextUser: user },
+        );
+        expect(preview.Valid).toBe(false);
+        expect(preview.Issues.some((i) => i.Code === 'INVALID_TYPE')).toBe(true);
     });
 });

@@ -31,7 +31,7 @@ import {
     type TestingForkDecisionOutput,
 } from '@memberjunction/testing-engine-base';
 import { RescrubRunTape } from '../promotion/test-promotion-validator';
-import { DecisionForkRunner } from '../replay/decision-fork-runner';
+import { DecisionForkRunner, ReconstructAndVerifyForkedTape } from '../replay/decision-fork-runner';
 import { ReplayInterpreter } from '../replay/replay-interpreter';
 import { LoadAndBuildRunTape } from '../replay/run-tape-builder';
 
@@ -199,15 +199,14 @@ export class TestingForkDecisionServerOperation extends TestingForkDecisionOpera
                     );
                 }
                 if (baseTape.Fidelity === 'DecisionFork') {
-                    const baseDigest = typeof baseTape.Metadata?.baseDigestSha256 === 'string'
-                        ? baseTape.Metadata.baseDigestSha256
-                        : '';
-                    if (!baseDigest || baseDigest !== loaded.Tape.SourceDigestSha256) {
+                    const verified = await ReconstructAndVerifyForkedTape(baseTape, loaded.Tape);
+                    if (!verified.Verified || !verified.ServerForkedTape) {
                         throw new RemoteOperationError(
                             'FORK_FAILED',
-                            'Forked tape baseDigestSha256 does not match the authoritative server-built run tape.',
+                            verified.Reason ?? 'Forked tape content does not match the authoritative server-reconstructed decision fork.',
                         );
                     }
+                    baseTape = verified.ServerForkedTape;
                 } else if (baseTape.SourceDigestSha256 !== loaded.Tape.SourceDigestSha256) {
                     throw new RemoteOperationError(
                         'FORK_FAILED',

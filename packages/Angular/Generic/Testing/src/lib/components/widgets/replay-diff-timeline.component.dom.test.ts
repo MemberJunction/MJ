@@ -231,4 +231,44 @@ describe('ReplayDiffTimelineComponent (DOM)', () => {
     expect(el.querySelector('[data-testid="simulated-only-alert"]')?.textContent).toContain('Not evaluated');
     expect(el.querySelector('[data-testid="diff-step-1"]')?.textContent).toContain('Not evaluated');
   });
+
+  it('clears previous fork state and discards in-flight fork responses when source inputs change (PR-5)', async () => {
+    let resolveFork!: (val: { Success: boolean; Output: DecisionForkResult }) => void;
+    const forkPromise = new Promise<{ Success: boolean; Output: DecisionForkResult }>((r) => {
+      resolveFork = r;
+    });
+    vi.spyOn(TestingForkDecisionOperation.prototype, 'Execute').mockReturnValueOnce(forkPromise);
+
+    const fixture = TestBed.createComponent(ReplayDiffTimelineComponent);
+    const comp = fixture.componentInstance;
+    const completedSpy = vi.fn();
+    comp.ForkCompleted.subscribe(completedSpy);
+    comp.SourceEntity = 'MJ: AI Agent Runs';
+    comp.SourceRunId = '11111111-1111-4111-8111-111111111111';
+    comp.BaseTape = makeTape();
+    comp.ForkResult = makeForkResult();
+    fixture.detectChanges();
+
+    expect(comp.SelectedStepNumber).toBe(1);
+    comp.ForkedFromStep = 2;
+    comp.ModelOverride = 'model-b';
+    const runPromise = comp.RunFork();
+    expect(comp.IsForking).toBe(true);
+
+    // Switch source to another run while fork is in flight.
+    comp.SourceRunId = '99999999-9999-4999-8999-999999999999';
+    fixture.detectChanges();
+
+    expect(comp.ForkResult).toBeNull();
+    expect(comp.SelectedStepNumber).toBeNull();
+    expect(comp.ErrorMessage).toBeNull();
+    expect(comp.ForkedFromStep).toBe(1);
+    expect(comp.IsForking).toBe(false);
+
+    // Late resolution for the old run must be discarded.
+    resolveFork({ Success: true, Output: makeForkResult() });
+    await runPromise;
+    expect(comp.ForkResult).toBeNull();
+    expect(completedSpy).not.toHaveBeenCalled();
+  });
 });

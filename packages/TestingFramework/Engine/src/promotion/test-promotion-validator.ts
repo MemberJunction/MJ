@@ -51,6 +51,11 @@ const ALLOWED_COHORTS: ReadonlySet<PromotionCohort> = new Set([
     'Calibration',
 ]);
 
+/** Explicit allow-list of replay-safe `MJ: Test Types` names permitted during promotion. */
+export const ALLOWED_PROMOTION_TYPE_NAMES: ReadonlySet<string> = new Set([
+    'Recorded Replay',
+]);
+
 const ALLOWED_STATUSES: ReadonlySet<PromotionTestStatus> = new Set([
     'Pending',
     'Active',
@@ -131,13 +136,14 @@ export function SubtractRedactionHits(after: RedactionHitsSummary, before: Redac
 }
 
 /**
- * Derives a deterministic RFC 4122 v5 UUID from a canonical promotion idempotency key so
- * concurrent `ApplyProposal` calls serialize on the `MJ: Tests` primary key constraint.
+ * Derives a deterministic RFC 4122 v5 UUID from a canonical promotion deduplication key
+ * (`SourceDigestSha256`) so concurrent `ApplyProposal` calls serialize on the `MJ: Tests`
+ * primary key constraint.
  */
-export function DeriveDeterministicPromotionTestId(idempotencyKey: string): string {
+export function DeriveDeterministicPromotionTestId(dedupeKey: string): string {
     const digest = ComputeSha256Digest({
         kind: 'mj-test-promotion-id-v1',
-        idempotencyKey,
+        idempotencyKey: dedupeKey,
     });
     const hex = digest.slice('sha256:'.length, 'sha256:'.length + 32);
     const variantNibble = ((Number.parseInt(hex[16], 16) & 0x3) | 0x8).toString(16);
@@ -410,12 +416,20 @@ function validateMetadataFields(
             Message: `Invalid sourceAttribution.origin '${String(input.Origin)}'.`,
         });
     }
-    if (!input.TypeName || input.TypeName.trim().length === 0) {
+    const normalizedTypeName = typeof input.TypeName === 'string' ? input.TypeName.trim() : '';
+    if (!normalizedTypeName) {
         issues.push({
             Code: 'MISSING_TYPE',
             Field: 'TypeName',
             Severity: 'error',
             Message: 'Test TypeName is required.',
+        });
+    } else if (!ALLOWED_PROMOTION_TYPE_NAMES.has(normalizedTypeName)) {
+        issues.push({
+            Code: 'INVALID_TYPE',
+            Field: 'TypeName',
+            Severity: 'error',
+            Message: `Test TypeName '${normalizedTypeName}' is not permitted for promotion. Allowed types: ${Array.from(ALLOWED_PROMOTION_TYPE_NAMES).join(', ')}.`,
         });
     }
     if (input.TargetSuiteId !== null && !IsValidUUID(input.TargetSuiteId)) {
