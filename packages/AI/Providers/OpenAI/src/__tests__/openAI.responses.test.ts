@@ -443,4 +443,266 @@ describe('OpenAILLM — Responses API fallback & normalization', () => {
         expect(result.success).toBe(true);
         expect(result.data.choices[0].message.toolCalls?.[0]?.arguments).toEqual({ city: 'NYC' });
     });
+
+    it('does NOT route to /v1/responses or remember model when error rejects xhigh while listing none in Supported values', async () => {
+        const xhighError = make400(
+            "'reasoning_effort' does not support 'xhigh' with this model. " +
+            "Supported values are: 'none', 'low', 'medium', and 'high'."
+        );
+        chatCreate.mockRejectedValueOnce(xhighError);
+
+        const params = new ChatParams();
+        params.model = 'gpt-ordinary-xhigh-reject';
+        params.messages = [{ role: ChatMessageRole.user, content: 'Weather in Chicago?' }];
+        params.tools = [WEATHER_TOOL];
+        params.effortLevel = 'xhigh';
+
+        await expect(llm.ChatCompletion(params)).rejects.toThrow(/does not support 'xhigh'/);
+        expect(chatCreate).toHaveBeenCalledTimes(1);
+        expect(responsesCreate).not.toHaveBeenCalled();
+
+        // Prove the model was NOT added to toolsRequireResponsesModels: a subsequent tool call
+        // with a supported effort level still goes directly to Chat Completions.
+        chatCreate.mockResolvedValueOnce({
+            id: 'chatcmpl_ordinary_ok',
+            object: 'chat.completion',
+            created: 1700000003,
+            model: 'gpt-ordinary-xhigh-reject',
+            choices: [{ index: 0, message: { role: 'assistant', content: 'Sunny' }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 10, completion_tokens: 5 },
+        });
+        params.effortLevel = 'medium';
+        const second = await llm.ChatCompletion(params);
+        expect(chatCreate).toHaveBeenCalledTimes(2);
+        expect(responsesCreate).not.toHaveBeenCalled();
+        expect(second.success).toBe(true);
+        expect(second.data.choices[0].message.content).toBe('Sunny');
+    });
+
+    it('does NOT remember model in toolsWithoutReasoningModels if the reasoning_effort=none retry fails with a non-fallback error', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        chatCreate
+            .mockRejectedValueOnce(makeToolsConflictError())
+            .mockRejectedValueOnce(new Error('ECONNRESET: socket hang up'));
+
+        const params = new ChatParams();
+        params.model = 'luna-transient-retry-fail';
+        params.messages = [{ role: ChatMessageRole.user, content: 'Weather?' }];
+        params.tools = [WEATHER_TOOL];
+        params.effortLevel = 'high';
+
+        await expect(llm.ChatCompletion(params)).rejects.toThrow(/ECONNRESET/);
+        expect(chatCreate).toHaveBeenCalledTimes(2);
+        expect((chatCreate.mock.calls[0][0] as Record<string, unknown>).reasoning_effort).toBe('high');
+        expect((chatCreate.mock.calls[1][0] as Record<string, unknown>).reasoning_effort).toBe('none');
+        expect(responsesCreate).not.toHaveBeenCalled();
+
+        // Subsequent call must still attempt with the caller's requested reasoning_effort ('high'),
+        // proving the failed retry did NOT memoize the model into toolsWithoutReasoningModels.
+        chatCreate.mockResolvedValueOnce({
+            id: 'chatcmpl_recovered',
+            object: 'chat.completion',
+            created: 1700000004,
+            model: 'luna-transient-retry-fail',
+            choices: [{ index: 0, message: { role: 'assistant', content: 'Recovered' }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 15, completion_tokens: 5 },
+        });
+        const second = await llm.ChatCompletion(params);
+        expect(chatCreate).toHaveBeenCalledTimes(3);
+        expect((chatCreate.mock.calls[2][0] as Record<string, unknown>).reasoning_effort).toBe('high');
+        expect(second.success).toBe(true);
+        warn.mockRestore();
+    });
+
+    it('returns a failed ChatResult with structured ErrorAnalyzer metadata when Responses API returns status=failed with error payload', async () => {
+        chatCreate.mockRejectedValueOnce(
+            make400('This model is only supported in v1/responses and not in v1/chat/completions.')
+        );
+        responsesCreate.mockResolvedValueOnce(makeResponsesSuccess({
+            status: 'failed',
+            error: {
+                code: 'server_error',
+                message: 'The server had an error while processing your request.',
+            },
+            output: [],
+        }));
+
+        const params = new ChatParams();
+        params.model = 'gpt-responses-failed-payload';
+        params.messages = [{ role: ChatMessageRole.user, content: 'Hello' }];
+
+        const result = await llm.ChatCompletion(params);
+        expect(result.success).toBe(false);
+        expect(result.statusText).toBe('error');
+        expect(result.errorMessage).toContain('server_error');
+        expect(result.errorMessage).toContain('The server had an error while processing your request.');
+        expect(result.errorInfo).toBeDefined();
+        expect(result.errorInfo?.errorType).toBe('InternalServerError');
+        expect(result.errorInfo?.canFailover).toBe(true);
+        expect(result.errorInfo?.providerErrorCode).toBe('server_error');
+        expect(result.data.choices).toEqual([]);
+        expect(result.modelSpecificResponseDetails).toMatchObject({
+            provider: 'openai',
+            api: 'responses',
+            status: 'failed',
+            error: {
+                code: 'server_error',
+                message: 'The server had an error while processing your request.',
+            },
+        });
+    });
+
+    it('maps incomplete_details.reason=content_filter to finish_reason=content_filter and extracts refusal content blocks cleanly', async () => {
+        chatCreate.mockRejectedValueOnce(
+            make400('This model is only supported in v1/responses and not in v1/chat/completions.')
+        );
+        responsesCreate.mockResolvedValueOnce(makeResponsesSuccess({
+            status: 'incomplete',
+            incomplete_details: { reason: 'content_filter' },
+            output: [
+                {
+                    type: 'message',
+                    role: 'assistant',
+                    status: 'incomplete',
+                    content: [{ type: 'output_text', text: 'Partial before filter' }],
+                },
+            ],
+        }));
+
+        const params = new ChatParams();
+        params.model = 'gpt-responses-content-filter';
+        params.messages = [{ role: ChatMessageRole.user, content: 'Test filter' }];
+
+        const filtered = await llm.ChatCompletion(params);
+        expect(filtered.success).toBe(true);
+        expect(filtered.data.choices[0].finish_reason).toBe('content_filter');
+        expect(filtered.data.choices[0].message.content).toBe('Partial before filter');
+
+        // Refusal content block inside completed output message
+        responsesCreate.mockResolvedValueOnce(makeResponsesSuccess({
+            status: 'completed',
+            output: [
+                {
+                    type: 'message',
+                    role: 'assistant',
+                    status: 'completed',
+                    content: [{ type: 'refusal', refusal: 'I cannot assist with that request.' }],
+                },
+            ],
+        }));
+
+        const refused = await llm.ChatCompletion(params);
+        expect(refused.success).toBe(true);
+        expect(refused.data.choices[0].finish_reason).toBe('content_filter');
+        expect(refused.data.choices[0].message.content).toBe('I cannot assist with that request.');
+        expect(refused.data.choices[0].finishMessage).toBe('I cannot assist with that request.');
+        expect(refused.modelSpecificResponseDetails).toMatchObject({
+            refusal: 'I cannot assist with that request.',
+        });
+    });
+
+    it('flattens Chat Completions nested json_schema response_format into flat Responses API text.format shape', async () => {
+        chatCreate.mockRejectedValueOnce(
+            make400('This model is only supported in v1/responses and not in v1/chat/completions.')
+        );
+        responsesCreate.mockResolvedValueOnce(makeResponsesSuccess({
+            output: [{ type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: '{"city":"Chicago"}' }] }],
+        }));
+
+        const schema = {
+            type: 'object',
+            properties: { city: { type: 'string' } },
+            required: ['city'],
+            additionalProperties: false,
+        };
+        const params = new ChatParams();
+        params.model = 'gpt-responses-json-schema';
+        params.messages = [{ role: ChatMessageRole.user, content: 'Return city JSON' }];
+        params.responseFormat = 'ModelSpecific';
+        params.modelSpecificResponseFormat = {
+            type: 'json_schema',
+            json_schema: {
+                name: 'city_payload',
+                description: 'City output schema',
+                schema,
+                strict: true,
+            },
+        };
+
+        await llm.ChatCompletion(params);
+
+        const req = responsesCreate.mock.calls[0][0] as Record<string, unknown>;
+        expect(req.text).toEqual({
+            format: {
+                type: 'json_schema',
+                name: 'city_payload',
+                description: 'City output schema',
+                schema,
+                strict: true,
+            },
+        });
+        expect((req.text as { format: Record<string, unknown> }).format.json_schema).toBeUndefined();
+    });
+
+    it('applies GPT-OSS system-prompt reasoning without mutating caller messages, handling array blocks and deduplicating repeated calls', async () => {
+        chatCreate.mockResolvedValue({
+            id: 'chatcmpl_gptoss',
+            object: 'chat.completion',
+            created: 1700000005,
+            model: 'gpt-oss-120b',
+            choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 10, completion_tokens: 5 },
+        });
+
+        // 1. String system message: caller message object is never mutated and repeated calls do not duplicate Reasoning:
+        const stringSystemMsg = { role: ChatMessageRole.system, content: 'You are concise.' };
+        const stringParams = new ChatParams();
+        stringParams.model = 'gpt-oss-120b';
+        stringParams.effortLevel = 'medium';
+        stringParams.messages = [
+            stringSystemMsg,
+            { role: ChatMessageRole.user, content: 'Hi' },
+        ];
+
+        await llm.ChatCompletion(stringParams);
+        await llm.ChatCompletion(stringParams);
+
+        expect(stringSystemMsg.content).toBe('You are concise.');
+        const firstSentMsgs = (chatCreate.mock.calls[0][0] as { messages: Array<{ role: string; content: unknown }> }).messages;
+        const secondSentMsgs = (chatCreate.mock.calls[1][0] as { messages: Array<{ role: string; content: unknown }> }).messages;
+        expect(firstSentMsgs[0].content).toBe('You are concise.\n\nReasoning: medium');
+        expect(secondSentMsgs[0].content).toBe('You are concise.\n\nReasoning: medium');
+
+        // 2. Existing Reasoning directive in system message is replaced rather than duplicated
+        const preTaggedParams = new ChatParams();
+        preTaggedParams.model = 'gpt-oss-120b';
+        preTaggedParams.effortLevel = 'high';
+        preTaggedParams.messages = [
+            { role: ChatMessageRole.system, content: 'Base prompt.\n\nReasoning: low' },
+            { role: ChatMessageRole.user, content: 'Hi' },
+        ];
+        await llm.ChatCompletion(preTaggedParams);
+        const preTaggedSent = (chatCreate.mock.calls[2][0] as { messages: Array<{ role: string; content: unknown }> }).messages;
+        expect(preTaggedSent[0].content).toBe('Base prompt.\n\nReasoning: high');
+
+        // 3. Array content blocks on system message: appends text block cleanly without [object Object] or mutation
+        const arrayBlocks = [{ type: 'text' as const, content: 'Block system prompt.' }];
+        const arraySystemMsg = { role: ChatMessageRole.system, content: arrayBlocks };
+        const arrayParams = new ChatParams();
+        arrayParams.model = 'gpt-oss-120b';
+        arrayParams.effortLevel = 'low';
+        arrayParams.messages = [
+            arraySystemMsg,
+            { role: ChatMessageRole.user, content: 'Hi' },
+        ];
+        await llm.ChatCompletion(arrayParams);
+
+        expect(arrayBlocks).toHaveLength(1);
+        expect(arraySystemMsg.content).toBe(arrayBlocks);
+        const arraySent = (chatCreate.mock.calls[3][0] as { messages: Array<{ role: string; content: unknown }> }).messages;
+        expect(arraySent[0].content).toEqual([
+            { type: 'text', text: 'Block system prompt.' },
+            { type: 'text', text: 'Reasoning: low' },
+        ]);
+    });
 });

@@ -14,12 +14,14 @@ describe('FireworksLLM', () => {
     it('should create instance with default base URL', () => {
       expect(fireworks).toBeInstanceOf(FireworksLLM);
       expect(fireworks.Client).toBeDefined();
+      expect(fireworks.Client.baseURL).toBe('https://api.fireworks.ai/inference/v1');
     });
 
     it('should create instance with custom base URL', () => {
       const customURL = 'https://custom.fireworks.ai/v1';
       const customFireworks = new FireworksLLM(apiKey, customURL);
       expect(customFireworks).toBeInstanceOf(FireworksLLM);
+      expect(customFireworks.Client.baseURL).toBe(customURL);
     });
 
     it('should support streaming', () => {
