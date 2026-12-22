@@ -865,10 +865,14 @@ function run(argv) {
   const upType = isRight ? $.kCGEventRightMouseUp : isMid ? $.kCGEventOtherMouseUp : $.kCGEventLeftMouseUp;
   const dragType = isRight ? $.kCGEventRightMouseDragged : isMid ? $.kCGEventOtherMouseDragged : $.kCGEventLeftMouseDragged;
   const btnConst = isRight ? $.kCGMouseButtonRight : isMid ? $.kCGMouseButtonCenter : $.kCGMouseButtonLeft;
+  function warpAndMove(targetPt) {
+    $.CGWarpMouseCursorPosition(targetPt);
+    $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, targetPt, btnConst));
+  }
   if (action === 'move') {
-    const ev = $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, pt, btnConst);
-    $.CGEventPost($.kCGHIDEventTap, ev);
+    warpAndMove(pt);
   } else if (action === 'click' || action === 'doubleClick') {
+    warpAndMove(pt);
     const count = action === 'doubleClick' ? 2 : 1;
     for (let c = 1; c <= count; c++) {
       const down = $.CGEventCreateMouseEvent(null, downType, pt, btnConst);
@@ -880,9 +884,11 @@ function run(argv) {
     }
   } else if (action === 'drag') {
     const toPt = $.CGPointMake(Number(argv[4] || x), Number(argv[5] || y));
+    warpAndMove(pt);
     $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, downType, pt, btnConst));
     $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, dragType, toPt, btnConst));
     $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, upType, toPt, btnConst));
+    $.CGWarpMouseCursorPosition(toPt);
   }
 }
 `.trim();
@@ -899,6 +905,7 @@ function run(argv) {
   const totalDy = clamp(Number(argv[1] || 0), 2400);
   if (argv[2] !== '' && argv[3] !== '') {
     const pt = $.CGPointMake(Number(argv[2]), Number(argv[3]));
+    $.CGWarpMouseCursorPosition(pt);
     $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, pt, $.kCGMouseButtonLeft));
     delay(0.03);
   }

@@ -525,9 +525,37 @@ describe('Part 1: Cross-platform scroll sign parity (negative deltaY scrolls DOW
         expect(capturedArgs).toEqual(['0', '-400', '650', '420']);
         expect(capturedScript).toContain('CGEventCreateScrollWheelEvent(null, $.kCGScrollEventUnitPixel, 2, stepY, stepX)');
         expect(capturedScript).not.toContain('-dy, -dx');
+        expect(capturedScript).toContain('CGWarpMouseCursorPosition(pt)');
         expect(capturedScript).toContain('delay(0.03)');
         expect(capturedScript).toContain('delay(0.015)');
         expect(capturedScript).toContain('Math.min(8, Math.max(6');
+    });
+
+    it('macOS mouse helper warps and moves OS cursor before click, doubleClick, and drag so screen.getCursorScreenPoint() stays aligned', async () => {
+        const sysPrefs = new FakeSystemPreferencesHost();
+        sysPrefs.AccessibilityTrusted = true;
+        const scripts: Array<{ Action: string; Script: string }> = [];
+        const mac = new MacOSDesktopInputBackend({
+            SystemPreferencesHost: sysPrefs,
+            CommandRunner: {
+                Run: async (_cmd, args) => {
+                    scripts.push({ Action: args[4] ?? '', Script: args[3] ?? '' });
+                    return { ExitCode: 0, Stdout: '', Stderr: '' };
+                },
+            },
+        });
+
+        await mac.Click(420, 310);
+        await mac.DoubleClick(420, 310);
+        await mac.Drag(100, 120, 300, 320);
+
+        expect(scripts.map((s) => s.Action)).toEqual(['click', 'doubleClick', 'drag']);
+        for (const entry of scripts) {
+            expect(entry.Script).toContain('$.CGWarpMouseCursorPosition(targetPt)');
+            expect(entry.Script).toContain('$.kCGEventMouseMoved');
+        }
+        expect(scripts[0]?.Script).toMatch(/else if \(action === 'click' \|\| action === 'doubleClick'\) \{\s*warpAndMove\(pt\);/);
+        expect(scripts[2]?.Script).toContain('$.CGWarpMouseCursorPosition(toPt);');
     });
 
     it('Windows scroll passes positive-up / negative-down wheel delta directly without negation', async () => {

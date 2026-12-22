@@ -150,6 +150,8 @@ export class DesktopControlHostManager {
     private sharedDisplayBounds: DisplayBounds | null = null;
     private accessibilityGranted = false;
     private lastAgentCursorTarget: DesktopCursorPoint | null = null;
+    private inFlightPointerActions = 0;
+    private pointerActionSeq = 0;
     private monitorTimer: ReturnType<typeof setInterval> | null = null;
     private readonly instanceNonce = Math.random().toString(36).slice(2, 8);
     private auditSeq = 0;
@@ -594,11 +596,16 @@ export class DesktopControlHostManager {
             }
             return false;
         }
-        if (active.Status !== 'active' || !this.lastAgentCursorTarget) {
+        if (active.Status !== 'active' || !this.lastAgentCursorTarget || this.inFlightPointerActions > 0) {
             return false;
         }
+        const seqBefore = this.pointerActionSeq;
         const cursor = await this.inputBackend.GetCursorPosition();
-        if (!cursor) {
+        if (!cursor || this.inFlightPointerActions > 0 || this.pointerActionSeq !== seqBefore) {
+            return false;
+        }
+        const current = this.leaseManager.GetActiveLease();
+        if (!current || current.Status !== 'active' || !this.lastAgentCursorTarget) {
             return false;
         }
         const distance = computeEuclideanDistance(cursor, this.lastAgentCursorTarget);
@@ -1066,27 +1073,25 @@ export class DesktopControlHostManager {
             }
             case 'moveMouse': {
                 const pt = this.resolveTargetPoint(request.X, request.Y, request.CoordinateSpace);
-                await this.inputBackend.MoveMouse(pt.X, pt.Y);
-                this.lastAgentCursorTarget = pt;
+                await this.runPointerAction(pt, pt, () => this.inputBackend.MoveMouse(pt.X, pt.Y));
                 return {};
             }
             case 'click': {
                 const pt = this.resolveTargetPoint(request.X, request.Y, request.CoordinateSpace);
-                await this.inputBackend.Click(pt.X, pt.Y, request.Button);
-                this.lastAgentCursorTarget = pt;
+                await this.runPointerAction(pt, pt, () => this.inputBackend.Click(pt.X, pt.Y, request.Button));
                 return {};
             }
             case 'doubleClick': {
                 const pt = this.resolveTargetPoint(request.X, request.Y, request.CoordinateSpace);
-                await this.inputBackend.DoubleClick(pt.X, pt.Y, request.Button);
-                this.lastAgentCursorTarget = pt;
+                await this.runPointerAction(pt, pt, () => this.inputBackend.DoubleClick(pt.X, pt.Y, request.Button));
                 return {};
             }
             case 'drag': {
                 const from = this.resolveTargetPoint(request.FromX, request.FromY, request.CoordinateSpace);
                 const to = this.resolveTargetPoint(request.ToX, request.ToY, request.CoordinateSpace);
-                await this.inputBackend.Drag(from.X, from.Y, to.X, to.Y, request.Button);
-                this.lastAgentCursorTarget = to;
+                await this.runPointerAction(from, to, () =>
+                    this.inputBackend.Drag(from.X, from.Y, to.X, to.Y, request.Button)
+                );
                 return {};
             }
             case 'scroll': {
@@ -1094,10 +1099,9 @@ export class DesktopControlHostManager {
                     request.X !== undefined && request.Y !== undefined
                         ? this.resolveTargetPoint(request.X, request.Y, request.CoordinateSpace)
                         : null;
-                await this.inputBackend.Scroll(request.DeltaX, request.DeltaY, pt?.X, pt?.Y);
-                if (pt) {
-                    this.lastAgentCursorTarget = pt;
-                }
+                await this.runPointerAction(pt, pt, () =>
+                    this.inputBackend.Scroll(request.DeltaX, request.DeltaY, pt?.X, pt?.Y)
+                );
                 return {};
             }
             case 'typeText':
@@ -1106,6 +1110,27 @@ export class DesktopControlHostManager {
             case 'keyPress':
                 await this.inputBackend.KeyPress(request.Key, request.Modifiers);
                 return {};
+        }
+    }
+
+    private async runPointerAction(
+        initialTarget: DesktopCursorPoint | null,
+        finalTarget: DesktopCursorPoint | null,
+        action: () => Promise<void>
+    ): Promise<void> {
+        this.inFlightPointerActions += 1;
+        this.pointerActionSeq += 1;
+        if (initialTarget) {
+            this.lastAgentCursorTarget = initialTarget;
+        }
+        try {
+            await action();
+            if (finalTarget) {
+                this.lastAgentCursorTarget = finalTarget;
+            }
+        } finally {
+            this.pointerActionSeq += 1;
+            this.inFlightPointerActions = Math.max(0, this.inFlightPointerActions - 1);
         }
     }
 
