@@ -18,6 +18,7 @@ import {
     RunCpuCalibrationLoop,
     SelectBaselineProfile,
     SettleCalibratedMetric,
+    SettleTiming,
     type CalibratedMetricBaseline,
     type CalibratedTimingSample,
 } from '../checks/benchmark-timing';
@@ -644,5 +645,38 @@ describe('PB18 runner-speed adjustment and re-measurement', () => {
         const slow = { ...good, SuiteMs: 1000 };
         expect(await settle(pb13, 1.6, slow, [{ ...good, CalibrationSamplesMs: [Number.NaN] }, good])).toMatchObject({ status: 'FAIL', taken: 1 });
         await expect(settle(pb13, 1.6, slow)).rejects.toThrow('unexpected re-measurement');
+    });
+});
+
+describe('SettleTiming', () => {
+    const settle = async (firstMs: number, limitMs: number, repeats: number[] = []) => {
+        let taken = 0;
+        const settled = await SettleTiming(firstMs, (ms) => ms <= limitMs, async () => {
+            if (taken >= repeats.length) throw new Error('unexpected re-measurement');
+            return repeats[taken++];
+        });
+        return { ...settled, taken };
+    };
+
+    it('does not repeat a timing within its limit', async () => {
+        expect(await settle(100, 100)).toEqual({ WithinLimit: true, SamplesMs: [100], taken: 0 });
+    });
+
+    it.each([
+        ['one stalled read (TPG3, job 157430889158)', 269.2, 100, [43.1], 1],
+        ['one slow compile (TPG6, job 157348149594)', 394, 300, [222], 1],
+        ['a slow moment that lasts into the first repeat', 394, 300, [352, 190], 2],
+    ])('clears %s', async (_name, firstMs, limitMs, repeats, taken) => {
+        expect(await settle(firstMs, limitMs, repeats)).toEqual({ WithinLimit: true, SamplesMs: [firstMs, ...repeats], taken });
+    });
+
+    it('still fails the regressions the limits were set for, and stops after two repeats', async () => {
+        expect(await settle(1400, 100, [1450, 1380, 40])).toEqual({ WithinLimit: false, SamplesMs: [1400, 1450, 1380], taken: 2 });
+        expect(await settle(2000, 300, [2100, 1900])).toMatchObject({ WithinLimit: false, taken: 2 });
+    });
+
+    it('fails closed when a timing is missing', async () => {
+        expect(await settle(Number.NaN, 100, [40])).toMatchObject({ WithinLimit: false, taken: 0 });
+        expect(await settle(400, 300, [0, Number.NaN])).toMatchObject({ WithinLimit: false, taken: 2 });
     });
 });
