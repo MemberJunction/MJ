@@ -50,6 +50,12 @@ export interface DialectGrammar {
      * keyword.
      */
     readonly InlineCTEKeyword: string | null;
+    /**
+     * The keyword written between a CTE's `AS` and its body that makes the planner compute the CTE
+     * once and share the result between every query that reads it, such as PostgreSQL's
+     * `'MATERIALIZED'`. `null` when the dialect has no such keyword.
+     */
+    readonly MaterializeCTEKeyword: string | null;
     /** The keyword that opens a statement's trailing query-hint clause, such as `'OPTION'`; `null` when there is none. */
     readonly QueryHintKeyword: string | null;
     /** Trailing clauses that make a SELECT return a document rather than rows, such as `'FOR JSON'` and `'FOR XML'`. */

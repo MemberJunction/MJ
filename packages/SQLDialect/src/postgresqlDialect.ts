@@ -50,8 +50,8 @@ const POSTGRESQL_CALLER_SQL_FORBIDDEN_FUNCTIONS: readonly string[] = [
 
 /**
  * PostgreSQL grammar facts: `LIMIT … OFFSET` and `FETCH FIRST` row caps, ORDER BY allowed in
- * CTEs and derived tables, nested WITH, `WITH RECURSIVE`, `NOT MATERIALIZED` CTEs, no hint clause,
- * `LATERAL`.
+ * CTEs and derived tables, nested WITH, `WITH RECURSIVE`, `[NOT] MATERIALIZED` CTEs, no hint
+ * clause, `LATERAL`.
  */
 export const POSTGRESQL_GRAMMAR: DialectGrammar = Object.freeze({
     ...ANSI_GRAMMAR,
@@ -59,6 +59,7 @@ export const POSTGRESQL_GRAMMAR: DialectGrammar = Object.freeze({
     DefaultSchema: 'public',
     RowCapForms: Object.freeze<RowCapForm[]>(['limit-offset', 'offset-fetch']),
     InlineCTEKeyword: 'NOT MATERIALIZED',
+    MaterializeCTEKeyword: 'MATERIALIZED',
     WriteStatementKeywords: Object.freeze([
         ...ANSI_WRITE_STATEMENT_KEYWORDS,
         'COPY', 'DO', 'VACUUM', 'REINDEX', 'CLUSTER', 'REFRESH', 'LOCK', 'COMMENT', 'IMPORT', 'SECURITY',
