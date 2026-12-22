@@ -1,0 +1,158 @@
+<section class="rdt-shell" aria-label="Replay Decision Fork Diff Timeline">
+  <header class="rdt-header">
+    <div class="rdt-heading">
+      <div class="rdt-title-row">
+        <i class="fa-solid fa-code-branch rdt-title-icon" aria-hidden="true"></i>
+        <h3 class="rdt-title">Replay Decision-Fork Diff Timeline</h3>
+        @if (ForkResult) {
+          <span class="rdt-safety-badge" data-testid="safety-badge">
+            <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+            0 side effects · {{ ForkResult.BlockedMutatingActionsCount }} blocked
+          </span>
+        }
+      </div>
+      <p class="rdt-subtitle">
+        Non-destructive step-K fork compares original vs overridden outcomes while blocking mutating actions.
+        @if (PrefsStatusLabel) {
+          <span class="rdt-prefs-note">{{ PrefsStatusLabel }}</span>
+        }
+      </p>
+    </div>
+    @if (ForkResult) {
+      <button mjButton variant="outline" size="sm" (click)="RequestPromoteFork()" data-testid="promote-fork-btn">
+        <i class="fa-solid fa-arrow-up-from-bracket" aria-hidden="true"></i>
+        Promote Fork
+      </button>
+    }
+  </header>
+
+  <div class="rdt-controls" data-testid="fork-controls">
+    <label class="rdt-control">
+      <span class="rdt-label">Fork at step</span>
+      @if (AvailableStepNumbers.length > 0) {
+        <select class="rdt-select" [(ngModel)]="ForkedFromStep" data-testid="fork-step-select">
+          @for (stepNum of AvailableStepNumbers; track stepNum) {
+            <option [ngValue]="stepNum">Step {{ stepNum }}</option>
+          }
+        </select>
+      } @else {
+        <input type="number" min="1" class="rdt-input" [(ngModel)]="ForkedFromStep" data-testid="fork-step-input" />
+      }
+    </label>
+
+    <label class="rdt-control">
+      <span class="rdt-label">Model Override ID</span>
+      <input type="text" class="rdt-input" [(ngModel)]="ModelOverride" placeholder="modelId" data-testid="override-model-input" />
+    </label>
+
+    <label class="rdt-control">
+      <span class="rdt-label">Prompt Override ID</span>
+      <input type="text" class="rdt-input" [(ngModel)]="PromptOverride" placeholder="promptId" data-testid="override-prompt-input" />
+    </label>
+
+    <label class="rdt-control">
+      <span class="rdt-label">Policy Override ID</span>
+      <input type="text" class="rdt-input" [(ngModel)]="PolicyOverride" placeholder="policyId" data-testid="override-policy-input" />
+    </label>
+
+    <label class="rdt-control">
+      <span class="rdt-label">Skill IDs (comma)</span>
+      <input type="text" class="rdt-input" [(ngModel)]="SkillIdsText" placeholder="skill-1, skill-2" data-testid="override-skills-input" />
+    </label>
+
+    <div class="rdt-control-action">
+      <button mjButton variant="primary" size="sm" [disabled]="!CanRunFork" (click)="RunFork()" data-testid="run-fork-btn">
+        @if (IsForking) {
+          <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+          Forking…
+        } @else {
+          <i class="fa-solid fa-play" aria-hidden="true"></i>
+          Run Decision Fork
+        }
+      </button>
+    </div>
+  </div>
+
+  @if (ErrorMessage) {
+    <mj-alert variant="error">{{ ErrorMessage }}</mj-alert>
+  }
+
+  @if (!ForkResult) {
+    <mj-empty-state
+      icon="fa-solid fa-code-compare"
+      title="No fork comparison yet"
+      message="Select a step and enter at least one override to compare original vs forked execution safely."
+    ></mj-empty-state>
+  } @else {
+    <div class="rdt-toolbar">
+      <label class="rdt-toggle">
+        <input
+          type="checkbox"
+          [ngModel]="ShowUnchanged"
+          (ngModelChange)="OnShowUnchangedChange($event)"
+          data-testid="show-unchanged-toggle"
+        />
+        <span>Show unchanged steps</span>
+      </label>
+
+      <label class="rdt-filter">
+        <span class="rdt-label">Filter</span>
+        <select
+          class="rdt-select"
+          [ngModel]="EventFilter"
+          (ngModelChange)="OnEventFilterChange($event)"
+          data-testid="event-filter-select"
+        >
+          @for (filter of EventFilters; track filter) {
+            <option [value]="filter">{{ filter }}</option>
+          }
+        </select>
+      </label>
+    </div>
+
+    <div class="rdt-body">
+      <div class="rdt-timeline" data-testid="diff-timeline-list">
+        @for (event of VisibleDiffEvents; track event.StepNumber) {
+          <button
+            type="button"
+            class="rdt-step-row"
+            [class.rdt-step-selected]="SelectedStepNumber === event.StepNumber"
+            [class.rdt-kind-blocked]="event.EventKind === 'blocked_side_effect'"
+            [class.rdt-kind-overridden]="event.EventKind === 'overridden'"
+            [class.rdt-kind-diverged]="event.EventKind === 'diverged' || event.EventKind === 'downstream_impacted'"
+            (click)="SelectEvent(event)"
+            [attr.data-testid]="'diff-step-' + event.StepNumber"
+          >
+            <div class="rdt-step-main">
+              <span class="rdt-step-num">#{{ event.StepNumber }}</span>
+              <span class="rdt-step-name">{{ event.StepName }}</span>
+            </div>
+            <span class="rdt-kind-pill">{{ EventKindLabel(event.EventKind) }}</span>
+          </button>
+        }
+      </div>
+
+      @if (SelectedEvent; as selected) {
+        <div class="rdt-detail" data-testid="diff-detail-panel">
+          <div class="rdt-detail-head">
+            <span class="rdt-detail-title">Step {{ selected.StepNumber }}: {{ selected.StepName }}</span>
+            <span class="rdt-kind-pill">{{ EventKindLabel(selected.EventKind) }}</span>
+          </div>
+          @if (selected.BlockedReason) {
+            <mj-alert variant="warning" data-testid="blocked-reason-alert">{{ selected.BlockedReason }}</mj-alert>
+          }
+          <div class="rdt-diff-columns">
+            <div class="rdt-diff-col">
+              <div class="rdt-col-title">Original Output</div>
+              <pre class="rdt-pre">{{ FormatOutput(selected.OriginalOutput) }}</pre>
+            </div>
+            <div class="rdt-diff-col">
+              <div class="rdt-col-title">Forked Output</div>
+              <pre class="rdt-pre">{{ FormatOutput(selected.ForkedOutput) }}</pre>
+            </div>
+          </div>
+        </div>
+      }
+    </div>
+  }
+</section>

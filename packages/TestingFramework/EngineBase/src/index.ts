@@ -8,3 +8,5 @@ export * from './TestEngineBase';
 export * from './types';
 export * from './run-tape.types';
 export * from './inspect-evidence-operation';
+export * from './promotion-and-fork.types';
+export * from './promotion-and-fork-operations';

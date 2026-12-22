@@ -23,8 +23,14 @@ export * from './drivers/calibration';
 // Replay & Run Tape
 export * from './replay';
 
+// Test Promotion
+export * from './promotion';
+
 // Remote Operations
 export * from './operations/TestingInspectEvidenceServerOperation';
+export * from './operations/TestingPreviewPromotionServerOperation';
+export * from './operations/TestingApplyProposalServerOperation';
+export * from './operations/TestingForkDecisionServerOperation';
 
 // Oracle interface and implementations
 export * from './oracles/IOracle';

@@ -594,6 +594,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'entity-server-invariants': 9,
         'entity-status-fanout-client': 3,
         'entity-writes': 13,
+        'eval-promotion-fork': 5,
         'feature-pipeline-core': 9,
         'feature-value-only': 5,
         'field-rules-bulk-update': 3,
@@ -863,7 +864,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(355);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(356);
     });
 });
 

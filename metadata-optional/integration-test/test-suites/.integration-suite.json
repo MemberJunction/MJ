@@ -3169,6 +3169,17 @@
           "primaryKey": {
             "ID": "60A1C989-A562-4F2B-B3F5-3206BAA23319"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT246 - Eval Promotion, Schema Validation and Decision Fork",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "1B6E2831-6939-4B2A-8AA5-795DBB41EE38"
+          }
         }
       ]
     },
