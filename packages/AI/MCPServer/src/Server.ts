@@ -14,6 +14,7 @@
  */
 
 import { BaseEntity, CompositeKey, EntityFieldInfo, EntityInfo, LoadRecordPassingReadHooks, Metadata, ProjectEntityValueRowsForUser, ProjectEntityValuesForUser, RunView, RunQuery, UserInfo } from "@memberjunction/core";
+import { RunViewForClient } from "./tools/viewQueryFailure.js";
 import { EscapeSQLString, IsValidUUID, UUIDsEqual } from "@memberjunction/global";
 import { setupSQLServerClient, SQLServerProviderConfigData } from "@memberjunction/sqlserver-dataprovider";
 import { ClientClauseScreen, UserCache } from "@memberjunction/generic-database-provider";
@@ -2039,13 +2040,13 @@ export function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessio
                 filter += ` AND Status = '${status}'`;
             }
 
-            const result = await rv.RunView({
+            const result = await RunViewForClient(rv.RunView({
                 EntityName: 'MJ: AI Agent Runs',
                 ExtraFilter: filter,
                 OrderBy: 'StartedAt DESC',
                 MaxRows: props.limit as number,
                 Fields: ['ID', 'AgentID', 'Agent', 'Status', 'StartedAt', 'CompletedAt', 'TotalTokensUsed', 'TotalCost', 'ErrorMessage']
-            }, sessionUser);
+            }, sessionUser), 'MJ: AI Agent Runs');
 
             if (!result.Success) {
                 return JSON.stringify({ error: result.ErrorMessage });
@@ -2079,13 +2080,13 @@ export function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessio
 
             // Load all steps for this run
             const rv = new RunView();
-            const stepsResult = await rv.RunView<MJAIAgentRunStepEntityExtended>({
+            const stepsResult = await RunViewForClient(rv.RunView<MJAIAgentRunStepEntityExtended>({
                 EntityName: 'MJ: AI Agent Run Steps',
                 ExtraFilter: `AgentRunID = '${runId}'`,
                 OrderBy: 'StepNumber',
                 Fields: ['ID', 'StepNumber', 'StepName', 'StepType', 'Status', 'StartedAt', 'CompletedAt', 'ErrorMessage'],
                 ResultType: 'entity_object'
-            }, sessionUser);
+            }, sessionUser), 'MJ: AI Agent Run Steps');
 
             if (!stepsResult.Success) {
                 return JSON.stringify({ error: stepsResult.ErrorMessage });
@@ -2148,12 +2149,12 @@ export function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessio
             }
             const sessionUser = sessionContext.user;
             const rv = new RunView();
-            const stepsResult = await rv.RunView<MJAIAgentRunStepEntityExtended>({
+            const stepsResult = await RunViewForClient(rv.RunView<MJAIAgentRunStepEntityExtended>({
                 EntityName: 'MJ: AI Agent Run Steps',
                 ExtraFilter: `AgentRunID = '${runId}'`,
                 OrderBy: 'StepNumber',
                 ResultType: 'entity_object'
-            }, sessionUser);
+            }, sessionUser), 'MJ: AI Agent Run Steps');
 
             if (!stepsResult.Success) {
                 return JSON.stringify({ error: stepsResult.ErrorMessage });
@@ -2213,12 +2214,12 @@ export function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessio
             }
             const sessionUser = sessionContext.user;
             const rv = new RunView();
-            const stepsResult = await rv.RunView<MJAIAgentRunStepEntityExtended>({
+            const stepsResult = await RunViewForClient(rv.RunView<MJAIAgentRunStepEntityExtended>({
                 EntityName: 'MJ: AI Agent Run Steps',
                 ExtraFilter: `AgentRunID = '${runId}'`,
                 OrderBy: 'StepNumber',
                 ResultType: 'entity_object'
-            }, sessionUser);
+            }, sessionUser), 'MJ: AI Agent Run Steps');
 
             if (!stepsResult.Success) {
                 return JSON.stringify({ error: stepsResult.ErrorMessage });
@@ -2649,11 +2650,11 @@ function loadCommunicationTools(addToolWithFilter: AddToolFn, sessionContext: MC
             async execute() {
                 const sessionUser = sessionContext.user;
                 const rv = new RunView();
-                const result = await rv.RunView({
+                const result = await RunViewForClient(rv.RunView({
                     EntityName: 'MJ: Communication Providers',
                     OrderBy: 'Name',
                     Fields: ['ID', 'Name', 'Description', 'Status', 'SupportsSending']
-                }, sessionUser);
+                }, sessionUser), 'MJ: Communication Providers');
 
                 if (!result.Success) {
                     return JSON.stringify({ error: result.ErrorMessage });
@@ -2862,12 +2863,12 @@ export function addEntityRunViewTool(addToolWithFilter: AddToolFn, entity: Entit
                 return JSON.stringify({ Success: false, Results: [], ErrorMessage: refusal });
             }
             const rv = new RunView();
-            const result = await rv.RunView({
+            const result = await RunViewForClient(rv.RunView({
                 EntityName: entity.Name,
                 ExtraFilter: extraFilter,
                 OrderBy: orderBy,
                 Fields: props.fields ? props.fields as string[] : undefined,
-            }, sessionUser);
+            }, sessionUser), entity.Name);
             const md = new Metadata(); // global-provider-ok: MCP server bootstrap
             const rows = ProjectEntityValueRowsForUser(md, entity, result.Results, sessionUser) ?? result.Results;
             return JSON.stringify(rows === result.Results ? result : { ...result, Results: rows });
