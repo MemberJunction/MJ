@@ -13,7 +13,7 @@
  * generator, so a change to it runs the full suite instead (see "Determine test scope" in
  * test.yml). When no owner is in scope, there is nothing to check and nothing is built.
  *
- * Usage: node .github/scripts/regenerate-manifests-in-scope.mjs '--filter=...[<base sha>]'
+ * Usage: node .github/scripts/regenerate-manifests-in-scope.mjs '--filter=...[<base sha>] --filter=<package>'
  * Writes `regenerated=true|false` to $GITHUB_OUTPUT.
  */
 
@@ -57,11 +57,12 @@ function run(command, args, options = {}) {
    return result;
 }
 
-function main(filter) {
-   if (!filter?.startsWith('--filter=')) {
-      throw new Error('Expected the turbo filter for this PR, for example --filter=...[<base sha>]');
+function main(turboFilter = '') {
+   const filters = turboFilter.split(/\s+/).filter(Boolean);
+   if (filters.length === 0 || !filters.every(filter => filter.startsWith('--filter='))) {
+      throw new Error('Expected the turbo filters for this PR, for example --filter=...[<base sha>]');
    }
-   const dryRun = run('npx', ['turbo', 'run', 'build', filter, '--dry=json'], {
+   const dryRun = run('npx', ['turbo', 'run', 'build', ...filters, '--dry=json'], {
       stdio: ['ignore', 'pipe', 'inherit'],
       encoding: 'utf8',
       maxBuffer: 256 * 1024 * 1024,
