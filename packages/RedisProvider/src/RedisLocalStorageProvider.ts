@@ -1520,7 +1520,8 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
                     );
                     // Flush even if a failed attempt already did. Entries cached since then may have missed
                     // peer events. Everything up to the epoch advanced above is dropped here.
-                    this._caughtUpEpoch = nextEpoch;
+                    // A counter that did not move past what was seen before has restarted, so it replaces ours.
+                    this._caughtUpEpoch = nextEpoch > prevEpoch ? Math.max(this._caughtUpEpoch, nextEpoch) : nextEpoch;
                     this.requestLocalFlush();
                 } else {
                     this.dispatchTargetedLocalInvalidations(broadcastPlan);
@@ -1608,9 +1609,10 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
                 this.endPeerEventGap(peerEventsAtStart);
                 LogError(`[Redis] reconciliation could not read the epoch (${(err as Error).message}) — flushing local cache to be safe`);
                 this.requestLocalFlush();
-            } else if (this._hadDisconnectSinceLastReconcile) {
+            } else if (this._hadDisconnectSinceLastReconcile || this._peerEvents !== 'live') {
                 if (!this._localFlushSentForOutage) {
                     this._localFlushSentForOutage = true;
+                    this.endPeerEventGap(peerEventsAtStart);
                     LogError(`[Redis] reconciliation failed (${(err as Error).message}) — flushing local cache to be safe`);
                     this.requestLocalFlush();
                 } else if (this._enableLogging) {
@@ -1646,7 +1648,9 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
         }
         try {
             await sub.subscribe(this._pubSubChannel);
-            this._peerEvents = 'resubscribed';
+            if (this._subscriber === sub && this._subscriberConnected) {
+                this._peerEvents = 'resubscribed';
+            }
         } catch {
             // Reconcile anyway; if Redis is unavailable, reconciliation flushes locally.
         }
