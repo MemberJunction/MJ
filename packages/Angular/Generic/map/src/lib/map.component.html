@@ -1,0 +1,129 @@
+<div
+  class="mj-map-view-wrapper"
+  role="region"
+  [attr.aria-label]="AriaLabel"
+  tabindex="0">
+  <div class="mj-sr-only" aria-live="polite" aria-atomic="true">{{ LiveAnnouncement }}</div>
+
+  @if (ShowToolbar) {
+    <div class="mj-map-toolbar" role="toolbar" aria-label="Map display controls">
+      <div class="mj-map-mode-buttons">
+        <button
+          type="button"
+          class="mj-map-mode-btn"
+          [class.active]="RenderMode === 'point'"
+          [attr.aria-pressed]="RenderMode === 'point'"
+          (click)="SetRenderMode('point')">
+          <i class="fa-solid fa-location-dot" aria-hidden="true"></i> Points
+        </button>
+        @if (HasBoundaryField) {
+          <button
+            type="button"
+            class="mj-map-mode-btn"
+            [class.active]="RenderMode === 'boundary'"
+            [attr.aria-pressed]="RenderMode === 'boundary'"
+            (click)="SetRenderMode('boundary')">
+            <i class="fa-solid fa-draw-polygon" aria-hidden="true"></i> Boundary
+          </button>
+        }
+        <button
+          type="button"
+          class="mj-map-mode-btn"
+          [class.active]="RenderMode === 'choropleth'"
+          [attr.aria-pressed]="RenderMode === 'choropleth'"
+          (click)="SetRenderMode('choropleth')">
+          <i class="fa-solid fa-map" aria-hidden="true"></i> Regions
+        </button>
+        <button
+          type="button"
+          class="mj-map-mode-btn"
+          [class.active]="RenderMode === 'heatmap'"
+          [attr.aria-pressed]="RenderMode === 'heatmap'"
+          (click)="SetRenderMode('heatmap')">
+          <i class="fa-solid fa-fire" aria-hidden="true"></i> Heat Map
+        </button>
+      </div>
+
+      <div class="mj-map-toolbar-right">
+        @if (EffectiveToolbarActionsTemplate) {
+          <ng-container *ngTemplateOutlet="EffectiveToolbarActionsTemplate; context: ToolbarSlotContext"></ng-container>
+        }
+
+        <div class="mj-map-info">
+          {{ MarkerCount }} location{{ MarkerCount !== 1 ? 's' : '' }} mapped
+          @if (IsTruncated) {
+            <span
+              class="mj-map-truncated"
+              [title]="'Not all records are displayed. Showing ' + (Records.length | number) + ' of ' + (TotalRecordCount | number) + ' total records.'">
+              <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+              Showing {{ Records.length | number }} of {{ TotalRecordCount | number }}
+            </span>
+          }
+        </div>
+
+        @if (ShowDataTableAlternative) {
+          <button
+            type="button"
+            class="mj-map-mode-btn mj-map-table-toggle"
+            [class.active]="ShowAccessibleTable"
+            [attr.aria-pressed]="ShowAccessibleTable"
+            aria-label="Toggle accessible map data table"
+            (click)="ToggleAccessibleTable()">
+            <i class="fa-solid fa-table" aria-hidden="true"></i> Table
+          </button>
+        }
+      </div>
+    </div>
+  }
+
+  @if (IsLoading) {
+    <div class="mj-map-loading" role="status" aria-live="polite">
+      @if (EffectiveLoadingTemplate) {
+        <ng-container *ngTemplateOutlet="EffectiveLoadingTemplate"></ng-container>
+      } @else {
+        <div class="mj-map-spinner" aria-hidden="true"></div>
+        <span>Loading map...</span>
+      }
+    </div>
+  }
+
+  @if (!IsLoading && Records.length === 0 && EffectiveEmptyTemplate) {
+    <div class="mj-map-empty">
+      <ng-container *ngTemplateOutlet="EffectiveEmptyTemplate"></ng-container>
+    </div>
+  }
+
+  <div #mapContainer class="mj-map-container" [attr.aria-hidden]="ShowAccessibleTable"></div>
+
+  @if (ShowDataTableAlternative && AccessibleRows.length > 0) {
+    <div [class.mj-sr-only]="!ShowAccessibleTable" [class.mj-map-data-table-panel]="ShowAccessibleTable">
+      <table class="mj-map-data-table" aria-label="Mapped locations data table">
+        <thead>
+          <tr>
+            <th scope="col">Name</th>
+            <th scope="col">Latitude</th>
+            <th scope="col">Longitude</th>
+            <th scope="col">Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (row of AccessibleRows; track row.RecordID) {
+            <tr [class.selected]="SelectedRecordID === row.RecordID">
+              <td>{{ row.Name }}</td>
+              <td>{{ row.Latitude !== null ? (row.Latitude | number:'1.2-4') : '—' }}</td>
+              <td>{{ row.Longitude !== null ? (row.Longitude | number:'1.2-4') : '—' }}</td>
+              <td>
+                <button
+                  type="button"
+                  class="mj-map-table-select-btn"
+                  (click)="OnAccessibleRowActivate(row)">
+                  Select
+                </button>
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  }
+</div>

@@ -238,11 +238,15 @@
         <div class="tooltip"
              [style.left.px]="TooltipX"
              [style.top.px]="TooltipY">
-            <mj-entity-card
-                [EntityName]="EntityName"
-                [Record]="HoveredPoint.Metadata"
-                Variant="compact">
-            </mj-entity-card>
+            @if (TooltipTemplate) {
+                <ng-container *ngTemplateOutlet="TooltipTemplate; context: { $implicit: HoveredPoint, EntityName: EntityName }"></ng-container>
+            } @else {
+                <mj-entity-card
+                    [EntityName]="EntityName"
+                    [Record]="HoveredPoint.Metadata"
+                    Variant="compact">
+                </mj-entity-card>
+            }
             <div class="tt-cluster">
                 <i class="fa-solid fa-circle" style="font-size: 7px; vertical-align: middle"></i>
                 {{ GetClusterLabel(HoveredPoint) }}
@@ -283,13 +287,17 @@
                 {{ GetClusterLabel(SelectedPoint) }}
             </div>
 
-            <!-- Metadata fields via entity card -->
-            <mj-entity-card
-                [EntityName]="EntityName"
-                [Record]="SelectedPoint.Metadata"
-                Variant="detail"
-                CssClass="detail-entity-card">
-            </mj-entity-card>
+            <!-- Metadata fields via slot or default entity card -->
+            @if (DetailCardTemplate) {
+                <ng-container *ngTemplateOutlet="DetailCardTemplate; context: { $implicit: SelectedPoint, EntityName: EntityName }"></ng-container>
+            } @else {
+                <mj-entity-card
+                    [EntityName]="EntityName"
+                    [Record]="SelectedPoint.Metadata"
+                    Variant="detail"
+                    CssClass="detail-entity-card">
+                </mj-entity-card>
+            }
 
             <!-- Cluster Members -->
             <div class="detail-members-section">

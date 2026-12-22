@@ -995,7 +995,46 @@ mj-timeline {
 @media (prefers-reduced-motion: reduce) {
   .mj-timeline__card,
   .mj-timeline__marker,
-  .mj-timeline__segment-toggle {
+  .mj-timeline__segment-toggle,
+  .mj-timeline__segment-content,
+  .mj-timeline__action {
     transition: none;
   }
+  .mj-timeline__loading-spinner,
+  .mj-timeline__event--focused .mj-timeline__marker::after {
+    animation: none;
+  }
+}
+
+.mj-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.mj-timeline__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 48px 24px;
+  color: var(--mj-timeline-text-muted);
+  text-align: center;
+}
+
+.mj-timeline__empty i {
+  font-size: 2rem;
+}
+
+.mj-timeline__empty-title {
+  margin: 0;
+  font-size: var(--mj-text-sm);
+  color: var(--mj-timeline-text-secondary);
 }

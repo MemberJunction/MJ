@@ -669,7 +669,7 @@ export class TimelineViewRendererComponent
   }
 
   public OnTimelineEventClick(event: AfterEventClickArgs): void {
-    const record = event.event.entity as Record<string, unknown> | undefined;
+    const record = event.Event.entity as Record<string, unknown> | undefined;
     if (record) {
       this.recordSelected.emit(record);
     }

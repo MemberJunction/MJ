@@ -1,0 +1,225 @@
+:host {
+  display: block;
+  width: 100%;
+  height: 100%;
+  isolation: isolate;
+}
+
+.mj-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.mj-map-view-wrapper {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  position: relative;
+}
+
+.mj-map-view-wrapper:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: -2px;
+}
+
+.mj-map-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--mj-bg-surface-card);
+  border-bottom: 1px solid var(--mj-border-default);
+  flex-shrink: 0;
+  z-index: 1000;
+  flex-wrap: wrap;
+}
+
+.mj-map-mode-buttons,
+.mj-map-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mj-map-mode-btn {
+  padding: 6px 12px;
+  border: 1px solid var(--mj-border-default);
+  border-radius: 4px;
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-secondary);
+  cursor: pointer;
+  font-size: 13px;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.mj-map-mode-btn:hover {
+  background: var(--mj-bg-surface-hover);
+  color: var(--mj-text-primary);
+}
+
+.mj-map-mode-btn:focus-visible,
+.mj-map-table-select-btn:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 2px;
+}
+
+.mj-map-mode-btn.active {
+  background: var(--mj-brand-primary);
+  color: var(--mj-brand-on-primary, var(--mj-text-inverse));
+  border-color: var(--mj-brand-primary);
+}
+
+.mj-map-info {
+  font-size: 13px;
+  color: var(--mj-text-muted);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mj-map-truncated {
+  color: var(--mj-status-warning-text);
+  font-size: 12px;
+}
+
+.mj-map-loading,
+.mj-map-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  position: absolute;
+  inset: 0;
+  z-index: 500;
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-secondary);
+  font-size: 13px;
+}
+
+.mj-map-spinner {
+  width: 24px;
+  height: 24px;
+  border: 3px solid var(--mj-border-default);
+  border-top-color: var(--mj-brand-primary);
+  border-radius: 50%;
+  animation: mj-map-spin 0.8s linear infinite;
+}
+
+@keyframes mj-map-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.mj-map-container {
+  flex: 1;
+  min-height: 400px;
+  width: 100%;
+}
+
+.mj-map-data-table-panel {
+  position: absolute;
+  inset: 48px 0 0 0;
+  z-index: 600;
+  overflow: auto;
+  background: var(--mj-bg-surface);
+  padding: 12px;
+  border-top: 1px solid var(--mj-border-default);
+}
+
+.mj-map-data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  color: var(--mj-text-primary);
+}
+
+.mj-map-data-table th,
+.mj-map-data-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--mj-border-subtle);
+  text-align: left;
+}
+
+.mj-map-data-table tr.selected {
+  background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
+}
+
+.mj-map-table-select-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--mj-border-default);
+  border-radius: 4px;
+  background: var(--mj-bg-surface-card);
+  color: var(--mj-text-primary);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+:host ::ng-deep .leaflet-popup-content-wrapper {
+  border-radius: 6px;
+  background: var(--mj-bg-surface-card);
+  color: var(--mj-text-primary);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+}
+
+:host ::ng-deep .leaflet-popup-tip {
+  background: var(--mj-bg-surface-card);
+}
+
+:host ::ng-deep .leaflet-popup-content {
+  color: var(--mj-text-primary);
+  font-size: 13px;
+  margin: 10px 14px;
+}
+
+:host ::ng-deep .leaflet-container {
+  width: 100% !important;
+  height: 100% !important;
+}
+
+:host ::ng-deep .leaflet-control-attribution {
+  font-size: 9px;
+  padding: 1px 5px;
+  background: color-mix(in srgb, var(--mj-bg-surface) 80%, transparent);
+  color: var(--mj-text-muted);
+}
+
+:host ::ng-deep .leaflet-control-attribution a {
+  color: var(--mj-text-muted);
+}
+
+:host ::ng-deep .mj-map-cluster-icon {
+  background: transparent;
+  border: none;
+}
+
+:host ::ng-deep .mj-map-cluster-badge {
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+:host ::ng-deep .mj-map-cluster-badge:hover {
+  transform: scale(1.08);
+  box-shadow:
+    0 0 0 7px color-mix(in srgb, var(--mj-brand-primary) 32%, transparent),
+    0 4px 14px color-mix(in srgb, var(--mj-text-primary) 24%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mj-map-mode-btn,
+  :host ::ng-deep .mj-map-cluster-badge {
+    transition: none;
+  }
+  .mj-map-spinner {
+    animation: none;
+  }
+}

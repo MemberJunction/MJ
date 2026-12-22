@@ -30,6 +30,7 @@
     "@memberjunction/core-entities": "6.3.0-edge.6",
     "@memberjunction/global": "6.3.0-edge.6",
     "@memberjunction/geo-maps": "6.3.0-edge.6",
+    "@memberjunction/ng-map": "6.3.0-edge.6",
     "@memberjunction/ng-shared-generic": "6.3.0-edge.6",
     "leaflet": "^1.9.4",
     "@types/leaflet": "^1.9.17",
@@ -41,5 +42,5 @@
     "type": "git",
     "url": "https://github.com/MemberJunction/MJ"
   },
-  "mjUILayer": "widgets"
+  "mjUILayer": "L2A"
 }

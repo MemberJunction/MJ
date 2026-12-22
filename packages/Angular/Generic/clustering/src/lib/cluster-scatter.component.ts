@@ -41,6 +41,7 @@ import {
     SimpleChanges,
     ViewChild,
     ViewEncapsulation,
+    TemplateRef,
     inject,
 } from '@angular/core';
 import {
@@ -223,6 +224,12 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
      * to prioritize fields by IsNameField and DefaultInView.
      */
     @Input() EntityName: string | null = null;
+
+    /** Optional custom template slot replacing `<mj-entity-card>` in hover tooltips. */
+    @Input() TooltipTemplate?: TemplateRef<{ $implicit: ClusterPoint; EntityName: string | null }>;
+
+    /** Optional custom template slot replacing `<mj-entity-card>` in the detail drawer. */
+    @Input() DetailCardTemplate?: TemplateRef<{ $implicit: ClusterPoint; EntityName: string | null }>;
 
     /**
      * Override the default cluster color palette.
