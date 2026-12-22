@@ -2,6 +2,7 @@ import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
+  ElementRef,
   EventEmitter,
   Input,
   OnInit,
@@ -81,6 +82,7 @@ const CALENDAR_COLOR_PALETTE: readonly string[] = [
 })
 export class MJCalendarComponent implements OnInit {
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
 
   private records: DisplayRecord[] = [];
   private schema: IDatasetSchema | null = null;
@@ -94,6 +96,7 @@ export class MJCalendarComponent implements OnInit {
   private miniMonthAnchor: Date = StartOfDay(new Date());
   private maxVisibleLanes = DEFAULT_MAX_VISIBLE_LANES;
   private selectedEventKey: string | null = null;
+  private focusedDayKey: number | null = null;
   private draggingEventKey: string | null = null;
   private colorMap = new Map<string, string>();
   private itemKeyMap = new WeakMap<CalendarItem, string>();
@@ -192,8 +195,8 @@ export class MJCalendarComponent implements OnInit {
   @Input()
   public set AnchorDate(value: Date | string | null | undefined) {
     if (!value) return;
-    const parsed = value instanceof Date ? value : new Date(value);
-    if (Number.isNaN(parsed.getTime())) return;
+    const parsed = value instanceof Date ? value : ToCalendarDate(value, true);
+    if (!parsed || Number.isNaN(parsed.getTime())) return;
     this.anchorDate = StartOfDay(parsed);
     this.miniMonthAnchor = new Date(this.anchorDate.getFullYear(), this.anchorDate.getMonth(), 1);
     this.rebuildView();
@@ -395,18 +398,55 @@ export class MJCalendarComponent implements OnInit {
     if (event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
       event.preventDefault();
       event.stopPropagation();
-      this.MoveEventByDays(key, event.key === 'ArrowLeft' ? -1 : 1);
+      if (this.MoveEventByDays(key, event.key === 'ArrowLeft' ? -1 : 1)) {
+        this.restoreEventFocus(key);
+      }
       return;
     }
     if (event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
       event.preventDefault();
       event.stopPropagation();
-      this.ResizeEventByDays(key, event.key === 'ArrowLeft' ? -1 : 1);
+      if (this.ResizeEventByDays(key, event.key === 'ArrowLeft' ? -1 : 1)) {
+        this.restoreEventFocus(key);
+      }
       return;
     }
     if (event.key === 'Escape') {
       this.CloseOverflow();
     }
+  }
+
+  /** Handles roving tabindex arrow-key navigation across calendar gridcells. */
+  public OnGridCellKeyDown(event: KeyboardEvent, day: Date): void {
+    const target = event.target as HTMLElement | null;
+    if (target && target !== event.currentTarget) return;
+
+    let nextDay: Date | null = null;
+    if (event.key === 'ArrowLeft') {
+      nextDay = AddDays(day, -1);
+    } else if (event.key === 'ArrowRight') {
+      nextDay = AddDays(day, 1);
+    } else if (event.key === 'ArrowUp' && this.mode === 'month') {
+      nextDay = AddDays(day, -7);
+    } else if (event.key === 'ArrowDown' && this.mode === 'month') {
+      nextDay = AddDays(day, 7);
+    } else if (event.key === 'Home') {
+      nextDay = this.mode === 'month' ? AddDays(day, -day.getDay()) : (this.VisibleDays[0] ?? day);
+    } else if (event.key === 'End') {
+      nextDay =
+        this.mode === 'month'
+          ? AddDays(day, 6 - day.getDay())
+          : (this.VisibleDays[this.VisibleDays.length - 1] ?? day);
+    }
+    if (!nextDay) return;
+
+    event.preventDefault();
+    this.focusGridCell(nextDay);
+  }
+
+  /** Updates the active roving-tabindex gridcell when a user focuses or clicks a day cell. */
+  public OnGridCellFocus(day: Date): void {
+    this.focusedDayKey = DayKey(day);
   }
 
   public OnEventDragStart(event: DragEvent, item: CalendarItem): void {
@@ -520,6 +560,30 @@ export class MJCalendarComponent implements OnInit {
   public GetItemsForDay(day: Date): CalendarItem[] {
     const d = StartOfDay(day);
     return this.Items.filter((it) => it.FirstDay <= d && it.LastDay >= d);
+  }
+
+  public GetSegmentsStartingOnDay(row: CalendarWeekRenderRow, colIndex: number): CalendarWeekSpanSegment[] {
+    return row.Layout.VisibleSegments.filter((seg) => seg.StartCol === colIndex);
+  }
+
+  public GetCellTabIndex(day: Date): number {
+    return DayKey(day) === this.getEffectiveFocusedDayKey() ? 0 : -1;
+  }
+
+  public GetDayCellAriaLabel(day: Date, eventCount: number): string {
+    const formatted = new Intl.DateTimeFormat('en-US', {
+      weekday: 'long',
+      month: 'long',
+      day: 'numeric',
+      year: 'numeric',
+    }).format(day);
+    return eventCount === 0
+      ? formatted
+      : `${formatted}, ${eventCount} event${eventCount === 1 ? '' : 's'}`;
+  }
+
+  public GetDayColumnHeaderLabel(day: Date): string {
+    return new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric' }).format(day);
   }
 
   public GetSegmentGridColumn(seg: CalendarWeekSpanSegment): string {
@@ -646,10 +710,59 @@ export class MJCalendarComponent implements OnInit {
     return this.Items.find((item) => this.GetEventKey(item) === eventKey) ?? null;
   }
 
+  private restoreEventFocus(eventKey: string): void {
+    this.cdr.detectChanges();
+    const escaped = EscapeAttrValue(eventKey);
+    const target = this.hostRef.nativeElement.querySelector(
+      `.mj-cal-main button[data-event-key="${escaped}"]`,
+    ) as HTMLElement | null;
+    target?.focus();
+  }
+
+  private focusGridCell(targetDay: Date): void {
+    const normalized = StartOfDay(targetDay);
+    this.focusedDayKey = DayKey(normalized);
+    this.cdr.detectChanges();
+    const iso = FormatIsoDateLocal(normalized);
+    const cell = this.hostRef.nativeElement.querySelector(
+      `.mj-cal-main [role="gridcell"][data-date="${iso}"]`,
+    ) as HTMLElement | null;
+    if (cell) {
+      cell.focus();
+      return;
+    }
+    if (this.mode === 'month' || this.mode === 'week' || this.mode === 'day') {
+      this.navigateTo(normalized);
+      this.cdr.detectChanges();
+      const shiftedCell = this.hostRef.nativeElement.querySelector(
+        `.mj-cal-main [role="gridcell"][data-date="${iso}"]`,
+      ) as HTMLElement | null;
+      shiftedCell?.focus();
+    }
+  }
+
+  private getEffectiveFocusedDayKey(): number | null {
+    const visibleDays =
+      this.mode === 'month'
+        ? this.MonthWeekRows.flatMap((row) => row.Days)
+        : this.VisibleDays;
+    if (visibleDays.length === 0) return null;
+    const keys = new Set(visibleDays.map((d) => DayKey(d)));
+    if (this.focusedDayKey !== null && keys.has(this.focusedDayKey)) {
+      return this.focusedDayKey;
+    }
+    const anchorKey = DayKey(this.anchorDate);
+    return keys.has(anchorKey) ? anchorKey : DayKey(visibleDays[0]!);
+  }
+
   private announce(message: string): void {
     this.LiveAnnouncement = message;
     this.cdr.markForCheck();
   }
+}
+
+function EscapeAttrValue(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
 function IsSameCalendarDay(a: Date, b: Date): boolean {

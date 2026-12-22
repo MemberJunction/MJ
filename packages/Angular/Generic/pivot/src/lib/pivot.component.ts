@@ -216,6 +216,7 @@ export class MJPivotComponent implements OnInit {
   @Output() public readonly AfterVisualizationChange = new EventEmitter<AfterPivotVisualizationChangeEventArgs>();
   @Output() public readonly CollapsedRowKeysChange = new EventEmitter<string[]>();
   @Output() public readonly ExportRequested = new EventEmitter<PivotExportMatrix>();
+  @Output() public readonly CsvExportRequested = new EventEmitter<string>();
 
   public get AriaSortValue(): 'ascending' | 'descending' {
     return this.sortDirection === 'asc' ? 'ascending' : 'descending';
@@ -311,11 +312,19 @@ export class MJPivotComponent implements OnInit {
     const matrix = this.ExportMatrix();
     const escapeCsv = (cell: string | number | null): string => {
       if (cell === null || cell === undefined) return '';
-      const raw = String(cell);
-      const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      if (typeof cell === 'number') {
+        return String(cell);
+      }
+      const neutralized = /^[=+\-@\t\r]/.test(cell) ? `'${cell}` : cell;
       return /[",\n\r]/.test(neutralized) ? `"${neutralized.replace(/"/g, '""')}"` : neutralized;
     };
-    return [matrix.Headers.map(escapeCsv).join(','), ...matrix.Rows.map((row) => row.map(escapeCsv).join(','))].join('\n');
+    const csv = [
+      matrix.Headers.map(escapeCsv).join(','),
+      ...matrix.Rows.map((row) => row.map(escapeCsv).join(',')),
+    ].join('\n');
+    this.CsvExportRequested.emit(csv);
+    this.announce('CSV exported');
+    return csv;
   }
 
   public GetState(): PivotComponentState {

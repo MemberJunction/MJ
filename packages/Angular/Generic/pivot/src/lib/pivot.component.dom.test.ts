@@ -86,7 +86,10 @@ describe('MJPivotComponent (L1A)', () => {
 
   it('omits FLS-denied fields and neutralizes formula injection on CSV export', () => {
     const { fixture, comp } = createPivot();
-    comp.Records = [{ Region: '=SUM(A1)', Rep: 'Alice', Quarter: 'Q1', Revenue: 42 }];
+    comp.Records = [
+      { Region: '=SUM(A1)', Rep: 'Alice', Quarter: 'Q1', Revenue: -50 },
+      { Region: 'South', Rep: 'Bob', Quarter: 'Q1', Revenue: 42 },
+    ];
     comp.DeniedFields = ['Rep'];
     fixture.detectChanges();
 
@@ -94,5 +97,27 @@ describe('MJPivotComponent (L1A)', () => {
     expect(notice.textContent).toContain('Rep');
     const csv = comp.ExportCsv();
     expect(csv).toContain("'=SUM(A1)");
+    // F-13: negative numeric cells remain plain numbers, not prefixed with apostrophe
+    expect(csv).toContain(',-50');
+    expect(csv).not.toContain("'-50");
+  });
+
+  it('F-13: emits escaped CSV string via CsvExportRequested when toolbar Export CSV button is clicked', () => {
+    const { fixture, comp } = createPivot();
+    comp.Records = [{ Region: '=CMD()', Rep: 'Alice', Quarter: 'Q1', Revenue: -50 }];
+    fixture.detectChanges();
+
+    let emittedCsv: string | null = null;
+    comp.CsvExportRequested.subscribe((csv) => {
+      emittedCsv = csv;
+    });
+
+    const btn = fixture.nativeElement.querySelector('[data-testid="pivot-export-btn"]') as HTMLButtonElement;
+    btn.click();
+
+    expect(emittedCsv).not.toBeNull();
+    expect(emittedCsv).toContain("'=CMD()");
+    expect(emittedCsv).toContain(',-50');
+    expect(emittedCsv).not.toContain("'-50");
   });
 });

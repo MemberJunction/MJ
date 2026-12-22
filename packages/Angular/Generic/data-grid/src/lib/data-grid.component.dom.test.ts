@@ -3,7 +3,22 @@ import { Component, Input, TemplateRef, ViewChild } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { MJCancellableEventArgs, type DisplayRecord, type IDatasetSchema } from '@memberjunction/display-core';
 import { AgGridAngular } from 'ag-grid-angular';
-import type { CellKeyDownEvent, CellValueChangedEvent, GridApi, IsFullWidthRowParams, RowHeightParams } from 'ag-grid-community';
+import type {
+  CellKeyDownEvent,
+  CellValueChangedEvent,
+  ColDef,
+  Column,
+  ColumnMovedEvent,
+  ColumnResizedEvent,
+  ColumnState,
+  GridApi,
+  IRowNode,
+  IsFullWidthRowParams,
+  PostSortRowsParams,
+  RowHeightParams,
+  SelectionChangedEvent,
+  SortChangedEvent,
+} from 'ag-grid-community';
 import { MJDataGridComponent } from './data-grid.component';
 import { MJDataGridDetailCellRendererComponent } from './data-grid-detail-cell-renderer.component';
 import { MJDataGridExpanderCellRendererComponent } from './data-grid-expander-cell-renderer.component';
@@ -30,6 +45,7 @@ class AgGridStubComponent {
   @Input() getRowId: unknown;
   @Input() getRowHeight: unknown;
   @Input() isFullWidthRow: unknown;
+  @Input() postSortRows: unknown;
   @Input() fullWidthCellRenderer: unknown;
   @Input() fullWidthCellRendererParams: unknown;
   @Input() suppressCellFocus: unknown;
@@ -328,6 +344,290 @@ describe('MJDataGridComponent (L1A)', () => {
       comp.ApplyState({ ...saved, SearchText: '', ExpandedRowKeys: ['3'] });
       expect(comp.MasterRowCount).toBe(3);
       expect(comp.IsRowExpanded('3')).toBe(true);
+    });
+  });
+
+  describe('Cycle 2 regression tests (F-1 to F-5)', () => {
+    it('F-1: keeps detail sentinel attached after PostSortRows and evaluates filterValueGetter from parent', () => {
+      const { comp } = createGrid();
+      const rows: DisplayRecord[] = [
+        { ID: '1', Name: 'Alpha', Amount: 100, Status: 'Open' },
+        { ID: '2', Name: 'Bravo', Amount: 200, Status: 'Closed' },
+        { ID: '3', Name: 'Charlie', Amount: 300, Status: 'Open' },
+      ];
+      comp.Rows = rows;
+      comp.ExpandRow('1');
+
+      const detailRow = comp.DisplayedRows.find((r) => IsDataGridDetailRow(r))!;
+      const makeNode = (data: DataGridInternalRow) => ({ data }) as IRowNode<DataGridInternalRow>;
+      const nodes = [
+        makeNode(detailRow),
+        makeNode(rows[2]!),
+        makeNode(rows[1]!),
+        makeNode(rows[0]!),
+      ];
+      comp.PostSortRows({ nodes } as PostSortRowsParams<DataGridInternalRow>);
+      expect(nodes.map((n) => (IsDataGridDetailRow(n.data) ? `DETAIL(${n.data.__mjParentKey})` : n.data?.['Name']))).toEqual([
+        'Charlie',
+        'Bravo',
+        'Alpha',
+        'DETAIL(1)',
+      ]);
+
+      const nameCol = comp.ColumnDefs.find((c) => c.field === 'Name') as ColDef<DataGridInternalRow>;
+      expect(typeof nameCol.filterValueGetter).toBe('function');
+      const filterFn = nameCol.filterValueGetter as (params: { data: DataGridInternalRow }) => unknown;
+      expect(filterFn({ data: detailRow })).toBe('Alpha');
+      expect(filterFn({ data: rows[2]! })).toBe('Charlie');
+    });
+
+    it('F-1 (real AgGridAngular): keeps detail row attached on header sort and matching on column filter', async () => {
+      const fixture = TestBed.createComponent(MJDataGridComponent);
+      const comp = fixture.componentInstance;
+      let api: GridApi<DataGridInternalRow> | null = null;
+      const origOnGridReady = comp.OnGridReady.bind(comp);
+      vi.spyOn(comp, 'OnGridReady').mockImplementation((e) => {
+        api = e.api;
+        origOnGridReady(e);
+      });
+
+      comp.Schema = SAMPLE_SCHEMA;
+      comp.Rows = [
+        { ID: '1', Name: 'Alpha', Amount: 100, Status: 'Open' },
+        { ID: '2', Name: 'Bravo', Amount: 200, Status: 'Closed' },
+        { ID: '3', Name: 'Charlie', Amount: 300, Status: 'Open' },
+      ];
+      comp.RowExpandable = true;
+      comp.ExpandRow('1');
+
+      fixture.detectChanges();
+      await vi.waitFor(
+        () => {
+          fixture.detectChanges();
+          expect(api).not.toBeNull();
+        },
+        { timeout: 2000 },
+      );
+      const gridApi = api!;
+
+      // Sort descending by Name: Charlie | Bravo | Alpha | DETAIL(1)
+      gridApi.applyColumnState({ state: [{ colId: 'Name', sort: 'desc' }], defaultState: { sort: null } });
+      const sortedLabels: string[] = [];
+      gridApi.forEachNodeAfterFilterAndSort((node) => {
+        if (!node.data) return;
+        sortedLabels.push(IsDataGridDetailRow(node.data) ? `DETAIL(${node.data.__mjParentKey})` : String(node.data['Name']));
+      });
+      expect(sortedLabels).toEqual(['Charlie', 'Bravo', 'Alpha', 'DETAIL(1)']);
+
+      // Filter Name = 'Charlie': DETAIL(1) must be excluded
+      await gridApi.setFilterModel({ Name: { filterType: 'text', type: 'equals', filter: 'Charlie' } });
+      const charlieFiltered: string[] = [];
+      gridApi.forEachNodeAfterFilterAndSort((node) => {
+        if (!node.data) return;
+        charlieFiltered.push(IsDataGridDetailRow(node.data) ? `DETAIL(${node.data.__mjParentKey})` : String(node.data['Name']));
+      });
+      expect(charlieFiltered).toEqual(['Charlie']);
+
+      // Filter Name = 'Alpha': Alpha AND DETAIL(1) must both remain visible
+      await gridApi.setFilterModel({ Name: { filterType: 'text', type: 'equals', filter: 'Alpha' } });
+      const alphaFiltered: string[] = [];
+      gridApi.forEachNodeAfterFilterAndSort((node) => {
+        if (!node.data) return;
+        alphaFiltered.push(IsDataGridDetailRow(node.data) ? `DETAIL(${node.data.__mjParentKey})` : String(node.data['Name']));
+      });
+      expect(alphaFiltered).toEqual(['Alpha', 'DETAIL(1)']);
+    });
+
+    it('F-2: caches FullWidthCellRendererParams until DetailRowTemplate or AriaLabel changes', () => {
+      const { fixture, comp } = createGrid();
+      const initial = comp.FullWidthCellRendererParams;
+      fixture.detectChanges();
+      expect(comp.FullWidthCellRendererParams).toBe(initial);
+
+      comp.ExpandRow('1');
+      fixture.detectChanges();
+      expect(comp.FullWidthCellRendererParams).toBe(initial);
+
+      comp.ExpandRow('2');
+      fixture.detectChanges();
+      expect(comp.FullWidthCellRendererParams).toBe(initial);
+
+      comp.AriaLabel = 'Renamed grid';
+      expect(comp.FullWidthCellRendererParams).not.toBe(initial);
+      expect(comp.FullWidthCellRendererParams.AriaLabelPrefix).toBe('Renamed grid');
+    });
+
+    it('F-3: reverts column state on canceled sort/resize/move and emits/cancels user BeforeRowSelect', () => {
+      const { comp } = createGrid((c) => {
+        c.SelectionMode = 'single';
+      });
+      let state: ColumnState[] = [
+        { colId: 'Name', width: 150, sort: null },
+        { colId: 'Amount', width: 120, sort: null },
+      ];
+      const applyColumnState = vi.fn((params: { state?: ColumnState[] }) => {
+        if (params.state) {
+          state = params.state.map((s) => ({ ...s }));
+        }
+        return true;
+      });
+      const node1Selected = { setSelected: vi.fn(), data: SAMPLE_ROWS[0]!, rowIndex: 0 } as unknown as IRowNode<DataGridInternalRow>;
+      const node2Selected = { setSelected: vi.fn(), data: SAMPLE_ROWS[1]!, rowIndex: 1 } as unknown as IRowNode<DataGridInternalRow>;
+      let selectedNodes: IRowNode<DataGridInternalRow>[] = [];
+      const mockApi = {
+        getColumnState: () => state.map((s) => ({ ...s })),
+        applyColumnState,
+        getSelectedNodes: () => selectedNodes,
+        forEachNode: (cb: (node: IRowNode<DataGridInternalRow>) => void) => {
+          cb(node1Selected);
+          cb(node2Selected);
+        },
+        deselectAll: vi.fn(),
+      } as unknown as GridApi<DataGridInternalRow>;
+
+      comp.OnGridReady({ api: mockApi } as Parameters<typeof comp.OnGridReady>[0]);
+
+      // Canceled sort restores previous column state
+      state = [
+        { colId: 'Name', width: 150, sort: 'asc', sortIndex: 0 },
+        { colId: 'Amount', width: 120, sort: null },
+      ];
+      const sortSub = comp.BeforeSortChange.subscribe((args) => {
+        args.Cancel = true;
+      });
+      comp.OnSortChanged({} as SortChangedEvent<DataGridInternalRow>);
+      expect(state[0]?.sort).toBeNull();
+      expect(applyColumnState).toHaveBeenCalledTimes(1);
+      sortSub.unsubscribe();
+
+      // Canceled resize restores previous width
+      state = [
+        { colId: 'Name', width: 320, sort: null },
+        { colId: 'Amount', width: 120, sort: null },
+      ];
+      const resizeSub = comp.BeforeColumnResize.subscribe((args) => {
+        args.Cancel = true;
+      });
+      comp.OnColumnResized({
+        finished: true,
+        column: { getColId: () => 'Name', getActualWidth: () => 320 } as Column,
+      } as ColumnResizedEvent<DataGridInternalRow>);
+      expect(state[0]?.width).toBe(150);
+      resizeSub.unsubscribe();
+
+      // Canceled move restores previous order
+      state = [
+        { colId: 'Amount', width: 120, sort: null },
+        { colId: 'Name', width: 150, sort: null },
+      ];
+      const moveSub = comp.BeforeColumnMove.subscribe((args) => {
+        args.Cancel = true;
+      });
+      comp.OnColumnMoved({
+        finished: true,
+        toIndex: 0,
+        column: { getColId: () => 'Amount' } as Column,
+      } as ColumnMovedEvent<DataGridInternalRow>);
+      expect(state.map((s) => s.colId)).toEqual(['Name', 'Amount']);
+      moveSub.unsubscribe();
+
+      // User selection emits BeforeRowSelect and cancels selection
+      const seenSelects: string[] = [];
+      comp.BeforeRowSelect.subscribe((args) => {
+        seenSelects.push(args.RowKey);
+        if (args.RowKey === '2') args.Cancel = true;
+      });
+      selectedNodes = [node1Selected];
+      comp.OnSelectionChanged({} as SelectionChangedEvent<DataGridInternalRow>);
+      expect(comp.SelectedRowKeys).toEqual(['1']);
+
+      selectedNodes = [node2Selected];
+      comp.OnSelectionChanged({} as SelectionChangedEvent<DataGridInternalRow>);
+      expect(seenSelects).toEqual(['1', '2']);
+      expect(comp.SelectedRowKeys).toEqual(['1']);
+      expect(node2Selected.setSelected).toHaveBeenCalledWith(false);
+    });
+
+    it('F-4: emits BeforeRowClick and AfterRowClick once per click with Field populated', async () => {
+      const fixture = TestBed.createComponent(MJDataGridComponent);
+      const comp = fixture.componentInstance;
+      let api: GridApi<DataGridInternalRow> | null = null;
+      const origOnGridReady = comp.OnGridReady.bind(comp);
+      vi.spyOn(comp, 'OnGridReady').mockImplementation((e) => {
+        api = e.api;
+        origOnGridReady(e);
+      });
+      comp.Schema = SAMPLE_SCHEMA;
+      comp.Rows = SAMPLE_ROWS;
+      const beforeClicks: Array<string | undefined> = [];
+      const afterClicks: Array<string | undefined> = [];
+      comp.BeforeRowClick.subscribe((args) => beforeClicks.push(args.Field));
+      comp.AfterRowClick.subscribe((args) => afterClicks.push(args.Field));
+      fixture.detectChanges();
+      await vi.waitFor(
+        () => {
+          fixture.detectChanges();
+          expect(api).not.toBeNull();
+        },
+        { timeout: 2000 },
+      );
+
+      const cell = fixture.nativeElement.querySelector('.ag-cell[col-id="Name"]') as HTMLElement | null;
+      expect(cell).not.toBeNull();
+      // Dispatch real cellClicked + rowClicked through AG Grid's event bus to verify only cellClicked emits Before/AfterRowClick
+      const rowNode = api!.getDisplayedRowAtIndex(0)!;
+      const nameCol = api!.getColumn('Name')!;
+      api!.dispatchEvent({
+        type: 'cellClicked',
+        api: api!,
+        context: undefined,
+        column: nameCol,
+        colDef: nameCol.getColDef(),
+        value: 'Alpha',
+        data: rowNode.data,
+        node: rowNode,
+        rowIndex: 0,
+        rowPinned: null,
+        event: new MouseEvent('click', { bubbles: true }),
+      } as Parameters<GridApi<DataGridInternalRow>['dispatchEvent']>[0]);
+      api!.dispatchEvent({
+        type: 'rowClicked',
+        api: api!,
+        context: undefined,
+        data: rowNode.data,
+        node: rowNode,
+        rowIndex: 0,
+        rowPinned: null,
+        event: new MouseEvent('click', { bubbles: true }),
+      } as Parameters<GridApi<DataGridInternalRow>['dispatchEvent']>[0]);
+
+      await vi.waitFor(
+        () => {
+          fixture.detectChanges();
+          expect(beforeClicks).toEqual(['Name']);
+          expect(afterClicks).toEqual(['Name']);
+        },
+        { timeout: 2000 },
+      );
+    });
+
+    it('F-5: infers columns in Rows setter when neither Columns nor Schema is set', () => {
+      TestBed.overrideComponent(MJDataGridComponent, {
+        remove: { imports: [AgGridAngular] },
+        add: { imports: [AgGridStubComponent] },
+      });
+      const fixture = TestBed.createComponent(MJDataGridComponent);
+      const comp = fixture.componentInstance;
+      fixture.detectChanges();
+      expect(comp.ColumnDefs).toHaveLength(0);
+
+      // Simulate async load after init
+      comp.Rows = [
+        { ID: '1', Title: 'First', Score: 10 },
+        { ID: '2', Title: 'Second', Score: 20 },
+      ];
+      fixture.detectChanges();
+      expect(comp.ColumnDefs.map((c) => c.field)).toEqual(['ID', 'Title', 'Score']);
     });
   });
 });

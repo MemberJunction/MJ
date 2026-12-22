@@ -22,11 +22,14 @@ import {
   type ColDef,
   type ColumnMovedEvent,
   type ColumnResizedEvent,
+  type ColumnState,
   type FullWidthCellKeyDownEvent,
   type GetRowIdParams,
   type GridApi,
   type GridReadyEvent,
+  type IRowNode,
   type IsFullWidthRowParams,
+  type PostSortRowsParams,
   type RowClickedEvent,
   type RowDoubleClickedEvent,
   type RowHeightParams,
@@ -134,9 +137,21 @@ export class MJDataGridComponent implements OnInit {
   private readOnly = false;
   private editable = false;
   private keyboardNavigation = true;
+  private ariaLabel = 'Data grid';
   private gridApi: GridApi<DataGridInternalRow> | null = null;
   private isInitialized = false;
+  private lastColumnState: ColumnState[] = [];
+  private restoringColumnState = false;
+  private reconcilingSelection = false;
   private fieldBounds = new Map<string, { Min: number; Max: number }>();
+  private readonly onDetailCollapse = (key: string): void => {
+    this.CollapseRow(key);
+  };
+  private cachedFullWidthParams: DataGridDetailRendererParams = {
+    Template: null,
+    OnCollapse: this.onDetailCollapse,
+    AriaLabelPrefix: this.ariaLabel,
+  };
 
   // ── Public view models & AG Grid bindings ──────────────────────────────────
 
@@ -176,15 +191,43 @@ export class MJDataGridComponent implements OnInit {
     return this.resolveRowKey(params.data, 0);
   };
 
-  /** Parameters handed to {@link MJDataGridDetailCellRendererComponent}. */
+  /** MIT AG Grid Community callback keeping every detail sentinel row attached beneath its parent after sorting. */
+  public readonly PostSortRows = (params: PostSortRowsParams<DataGridInternalRow>): void => {
+    const detailsByParent = new Map<string, IRowNode<DataGridInternalRow>[]>();
+    const masterNodes: IRowNode<DataGridInternalRow>[] = [];
+    for (const node of params.nodes) {
+      if (IsDataGridDetailRow(node.data)) {
+        const list = detailsByParent.get(node.data.__mjParentKey);
+        if (list) {
+          list.push(node);
+        } else {
+          detailsByParent.set(node.data.__mjParentKey, [node]);
+        }
+      } else {
+        masterNodes.push(node);
+      }
+    }
+    if (detailsByParent.size === 0) return;
+
+    const reordered: IRowNode<DataGridInternalRow>[] = [];
+    for (let i = 0; i < masterNodes.length; i++) {
+      const node = masterNodes[i]!;
+      reordered.push(node);
+      if (node.data && !IsDataGridDetailRow(node.data)) {
+        const key = this.resolveRowKey(node.data, i);
+        const sentinels = detailsByParent.get(key);
+        if (sentinels) {
+          reordered.push(...sentinels);
+          detailsByParent.delete(key);
+        }
+      }
+    }
+    params.nodes.splice(0, params.nodes.length, ...reordered);
+  };
+
+  /** Stable cached parameters handed to {@link MJDataGridDetailCellRendererComponent}. */
   public get FullWidthCellRendererParams(): DataGridDetailRendererParams {
-    return {
-      Template: this.detailRowTemplate,
-      OnCollapse: (key: string) => {
-        this.CollapseRow(key);
-      },
-      AriaLabelPrefix: this.AriaLabel,
-    };
+    return this.cachedFullWidthParams;
   }
 
   // ── Inputs (strict PascalCase, setter-driven) ──────────────────────────────
@@ -192,6 +235,9 @@ export class MJDataGridComponent implements OnInit {
   @Input()
   public set Rows(value: DisplayRecord[] | null | undefined) {
     this.rows = value ? [...value] : [];
+    if (this.shouldInferColumnsFromRows()) {
+      this.rebuildColumns();
+    }
     this.rebuildProjection();
   }
   public get Rows(): DisplayRecord[] {
@@ -272,7 +318,18 @@ export class MJDataGridComponent implements OnInit {
   @Input() public ShowFooterTotals = false;
   @Input() public Loading = false;
   @Input() public EmptyMessage = 'No records to display.';
-  @Input() public AriaLabel = 'Data grid';
+
+  @Input()
+  public set AriaLabel(value: string) {
+    const next = value ?? 'Data grid';
+    if (next === this.ariaLabel) return;
+    this.ariaLabel = next;
+    this.refreshFullWidthParams();
+    this.cdr.markForCheck();
+  }
+  public get AriaLabel(): string {
+    return this.ariaLabel;
+  }
 
   @Input()
   public set SearchText(value: string) {
@@ -369,7 +426,9 @@ export class MJDataGridComponent implements OnInit {
 
   @Input()
   public set DetailRowTemplate(value: TemplateRef<DataGridDetailRowContext> | null) {
+    if (value === this.detailRowTemplate) return;
     this.detailRowTemplate = value;
+    this.refreshFullWidthParams();
     this.gridApi?.redrawRows();
     this.cdr.markForCheck();
   }
@@ -564,7 +623,9 @@ export class MJDataGridComponent implements OnInit {
   /** Clears all selected rows. */
   public ClearSelection(): void {
     this.selectedKeys.clear();
-    this.gridApi?.deselectAll();
+    this.runWithSelectionGuard(() => {
+      this.gridApi?.deselectAll();
+    });
     this.SelectionChanged.emit([]);
     this.announce('Selection cleared');
     this.emitStateChanged();
@@ -646,7 +707,13 @@ export class MJDataGridComponent implements OnInit {
   public OnGridReady(event: GridReadyEvent<DataGridInternalRow>): void {
     this.gridApi = event.api;
     this.syncAgGridSelection();
+    this.captureColumnState();
     this.cdr.markForCheck();
+  }
+
+  public OnGridColumnsChanged(): void {
+    if (this.restoringColumnState) return;
+    this.captureColumnState();
   }
 
   public OnRowClicked(event: RowClickedEvent<DataGridInternalRow>): void {
@@ -744,6 +811,7 @@ export class MJDataGridComponent implements OnInit {
   }
 
   public OnSortChanged(_event: SortChangedEvent<DataGridInternalRow>): void {
+    if (this.restoringColumnState) return;
     const colStates = this.gridApi?.getColumnState() ?? [];
     const nextSort: SortState[] = colStates
       .filter((c) => c.sort === 'asc' || c.sort === 'desc')
@@ -752,43 +820,102 @@ export class MJDataGridComponent implements OnInit {
     const beforeArgs = new BeforeDataGridSortChangeEventArgs(this, nextSort);
     this.BeforeSortChange.emit(beforeArgs);
     if (beforeArgs.Cancel) {
+      this.restoreColumnState();
+      this.announce('Sort change canceled');
       return;
     }
     this.sortState = nextSort;
+    this.captureColumnState();
     this.AfterSortChange.emit(new AfterDataGridSortChangeEventArgs(this, nextSort));
     this.announce(nextSort.length > 0 ? `Sorted by ${nextSort.map((s) => `${s.field} ${s.direction}`).join(', ')}` : 'Sort cleared');
     this.emitStateChanged();
   }
 
   public OnColumnResized(event: ColumnResizedEvent<DataGridInternalRow>): void {
-    if (!event.finished || !event.column) return;
+    if (this.restoringColumnState || !event.finished || !event.column) return;
     const field = event.column.getColId();
     const width = event.column.getActualWidth();
     const beforeArgs = new BeforeDataGridColumnResizeEventArgs(this, field, width);
     this.BeforeColumnResize.emit(beforeArgs);
-    if (beforeArgs.Cancel) return;
+    if (beforeArgs.Cancel) {
+      this.restoreColumnState();
+      this.announce(`Resize canceled for ${field}`);
+      return;
+    }
+    this.captureColumnState();
     this.AfterColumnResize.emit(new AfterDataGridColumnResizeEventArgs(this, field, width));
     this.emitStateChanged();
   }
 
   public OnColumnMoved(event: ColumnMovedEvent<DataGridInternalRow>): void {
-    if (!event.finished || !event.column || event.toIndex === undefined) return;
+    if (this.restoringColumnState || !event.finished || !event.column || event.toIndex === undefined) return;
     const field = event.column.getColId();
     const beforeArgs = new BeforeDataGridColumnMoveEventArgs(this, field, event.toIndex);
     this.BeforeColumnMove.emit(beforeArgs);
-    if (beforeArgs.Cancel) return;
+    if (beforeArgs.Cancel) {
+      this.restoreColumnState();
+      this.announce(`Column move canceled for ${field}`);
+      return;
+    }
+    this.captureColumnState();
     this.AfterColumnMove.emit(new AfterDataGridColumnMoveEventArgs(this, field, event.toIndex));
     this.emitStateChanged();
   }
 
   public OnSelectionChanged(_event: SelectionChangedEvent<DataGridInternalRow>): void {
-    const selected = this.gridApi?.getSelectedRows() ?? [];
-    const nextKeys = selected
-      .filter((r): r is DisplayRecord => !IsDataGridDetailRow(r))
-      .map((r, i) => this.resolveRowKey(r, i));
-    this.selectedKeys = new Set(nextKeys);
-    this.SelectionChanged.emit(nextKeys);
-    this.announce(`${nextKeys.length} row(s) selected`);
+    if (this.reconcilingSelection) return;
+    const selectedNodes = this.gridApi?.getSelectedNodes() ?? [];
+    const prevKeys = new Set(this.selectedKeys);
+    const nextKeys = new Set<string>();
+    const acceptedAfter: Array<{ Row: DisplayRecord; Key: string; Index: number }> = [];
+    const canceledNodes: IRowNode<DataGridInternalRow>[] = [];
+
+    for (const node of selectedNodes) {
+      const data = node.data;
+      if (!data || IsDataGridDetailRow(data)) continue;
+      const key = this.resolveRowKey(data, node.rowIndex ?? 0);
+      if (prevKeys.has(key)) {
+        nextKeys.add(key);
+        continue;
+      }
+      const idx = this.resolveMasterIndex(key, node.rowIndex ?? 0);
+      const beforeArgs = new BeforeDataGridRowSelectEventArgs(this, data, key, idx, nextKeys.size > 0);
+      this.BeforeRowSelect.emit(beforeArgs);
+      if (beforeArgs.Cancel) {
+        canceledNodes.push(node);
+        continue;
+      }
+      nextKeys.add(key);
+      acceptedAfter.push({ Row: data, Key: key, Index: idx });
+    }
+
+    if (canceledNodes.length > 0) {
+      const restorePrevious = nextKeys.size === 0 && prevKeys.size > 0;
+      this.runWithSelectionGuard(() => {
+        for (const node of canceledNodes) {
+          node.setSelected(false);
+        }
+        if (restorePrevious) {
+          this.selectedKeys = prevKeys;
+          this.syncAgGridSelectionNodes();
+        }
+      });
+      if (restorePrevious) {
+        this.announce('Selection canceled');
+        this.cdr.markForCheck();
+        return;
+      }
+    }
+
+    const finalKeys = Array.from(nextKeys);
+    this.selectedKeys = nextKeys;
+    for (const entry of acceptedAfter) {
+      this.AfterRowSelect.emit(
+        new AfterDataGridRowSelectEventArgs(this, entry.Row, entry.Key, entry.Index, finalKeys),
+      );
+    }
+    this.SelectionChanged.emit(finalKeys);
+    this.announce(`${finalKeys.length} row(s) selected`);
     this.emitStateChanged();
   }
 
@@ -908,6 +1035,11 @@ export class MJDataGridComponent implements OnInit {
       pinned: col.Pinned ?? undefined,
       sortable: col.Sortable !== false,
       filter: col.Filterable !== false,
+      filterValueGetter: (params) => {
+        const data = params.data;
+        if (!data) return undefined;
+        return IsDataGridDetailRow(data) ? data.__mjParentRow[col.Field] : data[col.Field];
+      },
       resizable: col.Resizable !== false,
       editable: !this.readOnly && (col.Editable ?? this.editable),
       cellClass: (params) => this.buildConditionalCellClass(col.Field, params.value),
@@ -945,14 +1077,72 @@ export class MJDataGridComponent implements OnInit {
   }
 
   private buildRowSelection(mode: DataGridSelectionMode): RowSelectionOptions<DataGridInternalRow> | undefined {
+    const isRowSelectable = (node: IRowNode<DataGridInternalRow>): boolean =>
+      Boolean(node.data) && !IsDataGridDetailRow(node.data);
     if (mode === 'none') return undefined;
     if (mode === 'single') {
-      return { mode: 'singleRow', checkboxes: false, enableClickSelection: true };
+      return { mode: 'singleRow', checkboxes: false, enableClickSelection: true, isRowSelectable };
     }
     if (mode === 'multiple') {
-      return { mode: 'multiRow', checkboxes: false, enableClickSelection: true };
+      return { mode: 'multiRow', checkboxes: false, enableClickSelection: true, isRowSelectable };
     }
-    return { mode: 'multiRow', checkboxes: true, headerCheckbox: true, enableClickSelection: true };
+    return { mode: 'multiRow', checkboxes: true, headerCheckbox: true, enableClickSelection: true, isRowSelectable };
+  }
+
+  private shouldInferColumnsFromRows(): boolean {
+    return (
+      (!this.columns || this.columns.length === 0) &&
+      (!this.schema || this.schema.Fields.length === 0)
+    );
+  }
+
+  private refreshFullWidthParams(): void {
+    if (
+      this.cachedFullWidthParams.Template === this.detailRowTemplate &&
+      this.cachedFullWidthParams.AriaLabelPrefix === this.ariaLabel
+    ) {
+      return;
+    }
+    this.cachedFullWidthParams = {
+      Template: this.detailRowTemplate,
+      OnCollapse: this.onDetailCollapse,
+      AriaLabelPrefix: this.ariaLabel,
+    };
+  }
+
+  private captureColumnState(): void {
+    if (!this.gridApi) return;
+    this.lastColumnState = this.gridApi.getColumnState().map((col) => ({ ...col }));
+  }
+
+  private restoreColumnState(): void {
+    if (!this.gridApi) return;
+    this.restoringColumnState = true;
+    try {
+      if (this.lastColumnState.length > 0) {
+        this.gridApi.applyColumnState({ state: this.lastColumnState, applyOrder: true });
+      } else {
+        this.gridApi.applyColumnState({
+          defaultState: { sort: null },
+          state: this.sortState.map((s, idx) => ({
+            colId: s.field,
+            sort: s.direction,
+            sortIndex: idx,
+          })),
+        });
+      }
+    } finally {
+      this.restoringColumnState = false;
+    }
+  }
+
+  private runWithSelectionGuard(action: () => void): void {
+    this.reconcilingSelection = true;
+    try {
+      action();
+    } finally {
+      this.reconcilingSelection = false;
+    }
   }
 
   private resolveColumns(): DataGridColumnDef[] {
@@ -1050,6 +1240,13 @@ export class MJDataGridComponent implements OnInit {
   }
 
   private syncAgGridSelection(): void {
+    if (!this.gridApi) return;
+    this.runWithSelectionGuard(() => {
+      this.syncAgGridSelectionNodes();
+    });
+  }
+
+  private syncAgGridSelectionNodes(): void {
     if (!this.gridApi) return;
     this.gridApi.forEachNode((node) => {
       if (!node.data || IsDataGridDetailRow(node.data)) return;

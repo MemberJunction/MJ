@@ -202,23 +202,39 @@ mj-calendar {
 
 .mj-cal-week-row {
   position: relative;
-  min-height: 112px;
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  min-height: 124px;
   border-bottom: 1px solid var(--mj-border-subtle);
 }
 
-.mj-cal-week-cells {
-  display: grid;
-  grid-template-columns: repeat(7, 1fr);
-  height: 100%;
-  min-height: 112px;
-}
-
 .mj-cal-day-cell {
+  position: relative;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  min-height: 124px;
   padding: 4px 6px;
   border-right: 1px solid var(--mj-border-subtle);
+}
+
+.mj-cal-day-cell:focus-visible,
+.mj-cal-strip-col:focus-visible {
+  outline: 2px solid var(--mj-border-focus, var(--mj-brand-primary));
+  outline-offset: -2px;
+}
+
+.mj-cal-cell-events {
+  pointer-events: none;
+}
+
+.mj-cal-span-pill {
+  position: absolute;
+  left: 4px;
+  height: 22px;
+  z-index: 2;
+  box-sizing: border-box;
 }
 
 .mj-cal-day-cell.is-other-month {
@@ -255,16 +271,6 @@ mj-calendar {
   color: var(--mj-text-link, var(--mj-brand-primary));
   font-size: 11px;
   cursor: pointer;
-}
-
-.mj-cal-span-layer {
-  position: absolute;
-  inset: 26px 4px 20px 4px;
-  display: grid;
-  grid-template-columns: repeat(7, 1fr);
-  grid-auto-rows: 22px;
-  gap: 3px;
-  pointer-events: none;
 }
 
 .mj-cal-event-pill {
@@ -327,23 +333,37 @@ mj-calendar {
 }
 
 .mj-cal-strip {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  display: flex;
+  flex-direction: column;
   min-height: 260px;
 }
 
-.mj-cal-strip-col {
-  border-right: 1px solid var(--mj-border-subtle);
-  padding: 8px;
+.mj-cal-strip-headers,
+.mj-cal-strip-row {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(160px, 1fr);
+}
+
+.mj-cal-strip-row {
+  flex: 1 1 auto;
 }
 
 .mj-cal-strip-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 8px;
+  padding: 8px;
+  border-right: 1px solid var(--mj-border-subtle);
+  border-bottom: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface-elevated);
   font-size: 12px;
   font-weight: 600;
+}
+
+.mj-cal-strip-col {
+  border-right: 1px solid var(--mj-border-subtle);
+  padding: 8px;
 }
 
 .mj-cal-strip-events {

@@ -103,79 +103,81 @@
             </div>
             @for (row of MonthWeekRows; track $index) {
               <div class="mj-cal-week-row" role="row" data-testid="cal-week-row">
-                <div class="mj-cal-week-cells">
-                  @for (day of row.Days; track day.getTime()) {
-                    <div
-                      class="mj-cal-day-cell"
-                      role="gridcell"
-                      [class.is-other-month]="day.getMonth() !== AnchorDate.getMonth()"
-                      [class.is-today]="IsToday(day)"
-                      [class.is-drop-target]="DragOverDayKey === GetDayKey(day)"
-                      [attr.data-date]="FormatDayIso(day)"
-                      (dragover)="OnDayDragOver($event, day)"
-                      (dragleave)="OnDayDragLeave(day)"
-                      (drop)="OnDayDrop($event, day)">
-                      <div class="mj-cal-day-header">
-                        <span class="mj-cal-day-num">{{ day.getDate() }}</span>
-                        @if (EnableQuickCreate && !ReadOnly) {
-                          <button
-                            type="button"
-                            class="mj-cal-add-btn"
-                            [attr.aria-label]="'Add event on ' + FormatDayIso(day)"
-                            data-testid="cal-quick-create-btn"
-                            (click)="OnQuickCreateClick($event, day)">
-                            +
-                          </button>
-                        }
-                      </div>
-                      @if (GetOverflowForDay(row, day).length > 0) {
+                @for (day of row.Days; track day.getTime(); let colIdx = $index) {
+                  <div
+                    class="mj-cal-day-cell"
+                    role="gridcell"
+                    [attr.tabindex]="GetCellTabIndex(day)"
+                    [attr.aria-label]="GetDayCellAriaLabel(day, GetItemsForDay(day).length)"
+                    [class.is-other-month]="day.getMonth() !== AnchorDate.getMonth()"
+                    [class.is-today]="IsToday(day)"
+                    [class.is-drop-target]="DragOverDayKey === GetDayKey(day)"
+                    [attr.data-date]="FormatDayIso(day)"
+                    (focus)="OnGridCellFocus(day)"
+                    (keydown)="OnGridCellKeyDown($event, day)"
+                    (dragover)="OnDayDragOver($event, day)"
+                    (dragleave)="OnDayDragLeave(day)"
+                    (drop)="OnDayDrop($event, day)">
+                    <div class="mj-cal-day-header">
+                      <span class="mj-cal-day-num">{{ day.getDate() }}</span>
+                      @if (EnableQuickCreate && !ReadOnly) {
                         <button
                           type="button"
-                          class="mj-cal-overflow-btn"
-                          data-testid="cal-overflow-btn"
-                          (click)="OpenOverflow(day, GetOverflowForDay(row, day), $event)">
-                          +{{ GetOverflowForDay(row, day).length }} more
+                          class="mj-cal-add-btn"
+                          [attr.aria-label]="'Add event on ' + FormatDayIso(day)"
+                          data-testid="cal-quick-create-btn"
+                          (click)="OnQuickCreateClick($event, day)">
+                          +
                         </button>
                       }
                     </div>
-                  }
-                </div>
-                <div class="mj-cal-span-layer">
-                  @for (seg of row.Layout.VisibleSegments; track GetEventKey(seg.Item) + ':' + seg.StartCol) {
-                    <button
-                      type="button"
-                      class="mj-cal-event-pill"
-                      [class.is-selected]="SelectedEventKey === GetEventKey(seg.Item)"
-                      [class.continues-before]="seg.ContinuesBefore"
-                      [class.continues-after]="seg.ContinuesAfter"
-                      [style.grid-column]="GetSegmentGridColumn(seg)"
-                      [style.grid-row]="seg.LaneIndex + 1"
-                      [style.border-left-color]="GetEventColor(seg.Item)"
-                      [attr.draggable]="CanMutateEvents && AllowDragReschedule"
-                      [attr.aria-pressed]="SelectedEventKey === GetEventKey(seg.Item)"
-                      [attr.aria-label]="GetEventAriaLabel(seg.Item)"
-                      [attr.data-event-key]="GetEventKey(seg.Item)"
-                      data-testid="cal-event-pill"
-                      (dragstart)="OnEventDragStart($event, seg.Item)"
-                      (click)="SelectEvent(GetEventKey(seg.Item))"
-                      (keydown)="OnEventKeyDown($event, seg.Item)">
-                      @if (EventTemplate) {
-                        <ng-container
-                          [ngTemplateOutlet]="EventTemplate"
-                          [ngTemplateOutletContext]="{
-                            $implicit: seg.Item,
-                            Item: seg.Item,
-                            Record: seg.Item.Record,
-                            Title: GetEventTitle(seg.Item),
-                            ColorToken: GetEventColor(seg.Item),
-                            EventKey: GetEventKey(seg.Item)
-                          }" />
-                      } @else {
-                        <span class="mj-cal-event-title">{{ GetEventTitle(seg.Item) }}</span>
+                    <div class="mj-cal-cell-events">
+                      @for (seg of GetSegmentsStartingOnDay(row, colIdx); track GetEventKey(seg.Item) + ':' + seg.StartCol) {
+                        <button
+                          type="button"
+                          class="mj-cal-event-pill mj-cal-span-pill"
+                          [class.is-selected]="SelectedEventKey === GetEventKey(seg.Item)"
+                          [class.continues-before]="seg.ContinuesBefore"
+                          [class.continues-after]="seg.ContinuesAfter"
+                          [style.top.px]="26 + seg.LaneIndex * 25"
+                          [style.width]="'calc(' + seg.SpanCols + ' * 100% - 8px)'"
+                          [style.border-left-color]="GetEventColor(seg.Item)"
+                          [attr.draggable]="CanMutateEvents && AllowDragReschedule"
+                          [attr.aria-pressed]="SelectedEventKey === GetEventKey(seg.Item)"
+                          [attr.aria-label]="GetEventAriaLabel(seg.Item)"
+                          [attr.data-event-key]="GetEventKey(seg.Item)"
+                          data-testid="cal-event-pill"
+                          (dragstart)="OnEventDragStart($event, seg.Item)"
+                          (click)="SelectEvent(GetEventKey(seg.Item))"
+                          (keydown)="OnEventKeyDown($event, seg.Item)">
+                          @if (EventTemplate) {
+                            <ng-container
+                              [ngTemplateOutlet]="EventTemplate"
+                              [ngTemplateOutletContext]="{
+                                $implicit: seg.Item,
+                                Item: seg.Item,
+                                Record: seg.Item.Record,
+                                Title: GetEventTitle(seg.Item),
+                                ColorToken: GetEventColor(seg.Item),
+                                EventKey: GetEventKey(seg.Item)
+                              }" />
+                          } @else {
+                            <span class="mj-cal-event-title">{{ GetEventTitle(seg.Item) }}</span>
+                          }
+                        </button>
                       }
-                    </button>
-                  }
-                </div>
+                    </div>
+                    @if (GetOverflowForDay(row, day).length > 0) {
+                      <button
+                        type="button"
+                        class="mj-cal-overflow-btn"
+                        data-testid="cal-overflow-btn"
+                        (click)="OpenOverflow(day, GetOverflowForDay(row, day), $event)">
+                        +{{ GetOverflowForDay(row, day).length }} more
+                      </button>
+                    }
+                  </div>
+                }
               </div>
             }
           </div>
@@ -196,6 +198,7 @@
                         [style.border-left-color]="GetEventColor(item)"
                         [attr.aria-pressed]="SelectedEventKey === GetEventKey(item)"
                         [attr.aria-label]="GetEventAriaLabel(item)"
+                        [attr.data-event-key]="GetEventKey(item)"
                         data-testid="cal-agenda-item"
                         (click)="SelectEvent(GetEventKey(item))"
                         (keydown)="OnEventKeyDown($event, item)">
@@ -222,40 +225,59 @@
           </div>
         } @else {
           <div class="mj-cal-strip" role="grid" [attr.aria-label]="Title" data-testid="cal-day-week-grid">
-            @for (day of VisibleDays; track day.getTime()) {
-              <div
-                class="mj-cal-strip-col"
-                role="gridcell"
-                [class.is-today]="IsToday(day)"
-                [class.is-drop-target]="DragOverDayKey === GetDayKey(day)"
-                (dragover)="OnDayDragOver($event, day)"
-                (dragleave)="OnDayDragLeave(day)"
-                (drop)="OnDayDrop($event, day)">
-                <div class="mj-cal-strip-header">
-                  <span>{{ FormatAgendaDayHeading(day) }}</span>
+            <div class="mj-cal-strip-headers" role="row">
+              @for (day of VisibleDays; track day.getTime()) {
+                <div class="mj-cal-strip-header" role="columnheader" [class.is-today]="IsToday(day)">
+                  <span>{{ GetDayColumnHeaderLabel(day) }}</span>
                   @if (EnableQuickCreate && !ReadOnly) {
-                    <button type="button" class="mj-cal-add-btn" (click)="OnQuickCreateClick($event, day)">+</button>
-                  }
-                </div>
-                <div class="mj-cal-strip-events">
-                  @for (item of GetItemsForDay(day); track GetEventKey(item)) {
                     <button
                       type="button"
-                      class="mj-cal-event-pill"
-                      [class.is-selected]="SelectedEventKey === GetEventKey(item)"
-                      [style.border-left-color]="GetEventColor(item)"
-                      [attr.draggable]="CanMutateEvents && AllowDragReschedule"
-                      [attr.aria-label]="GetEventAriaLabel(item)"
-                      data-testid="cal-event-pill"
-                      (dragstart)="OnEventDragStart($event, item)"
-                      (click)="SelectEvent(GetEventKey(item))"
-                      (keydown)="OnEventKeyDown($event, item)">
-                      {{ GetEventTitle(item) }}
+                      class="mj-cal-add-btn"
+                      [attr.aria-label]="'Add event on ' + FormatDayIso(day)"
+                      (click)="OnQuickCreateClick($event, day)">
+                      +
                     </button>
                   }
                 </div>
-              </div>
-            }
+              }
+            </div>
+            <div class="mj-cal-strip-row" role="row">
+              @for (day of VisibleDays; track day.getTime()) {
+                <div
+                  class="mj-cal-strip-col"
+                  role="gridcell"
+                  [attr.tabindex]="GetCellTabIndex(day)"
+                  [attr.aria-label]="GetDayCellAriaLabel(day, GetItemsForDay(day).length)"
+                  [attr.data-date]="FormatDayIso(day)"
+                  [class.is-today]="IsToday(day)"
+                  [class.is-drop-target]="DragOverDayKey === GetDayKey(day)"
+                  (focus)="OnGridCellFocus(day)"
+                  (keydown)="OnGridCellKeyDown($event, day)"
+                  (dragover)="OnDayDragOver($event, day)"
+                  (dragleave)="OnDayDragLeave(day)"
+                  (drop)="OnDayDrop($event, day)">
+                  <div class="mj-cal-strip-events">
+                    @for (item of GetItemsForDay(day); track GetEventKey(item)) {
+                      <button
+                        type="button"
+                        class="mj-cal-event-pill"
+                        [class.is-selected]="SelectedEventKey === GetEventKey(item)"
+                        [style.border-left-color]="GetEventColor(item)"
+                        [attr.draggable]="CanMutateEvents && AllowDragReschedule"
+                        [attr.aria-pressed]="SelectedEventKey === GetEventKey(item)"
+                        [attr.aria-label]="GetEventAriaLabel(item)"
+                        [attr.data-event-key]="GetEventKey(item)"
+                        data-testid="cal-event-pill"
+                        (dragstart)="OnEventDragStart($event, item)"
+                        (click)="SelectEvent(GetEventKey(item))"
+                        (keydown)="OnEventKeyDown($event, item)">
+                        {{ GetEventTitle(item) }}
+                      </button>
+                    }
+                  </div>
+                </div>
+              }
+            </div>
           </div>
         }
       </div>

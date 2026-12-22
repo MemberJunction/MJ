@@ -111,4 +111,95 @@ describe('MJCalendarComponent (L1A)', () => {
     comp.OnQuickCreateClick(new MouseEvent('click'), new Date(2026, 11, 15));
     expect(afterCreate).not.toHaveBeenCalled();
   });
+
+  it('F-9: parses date-only AnchorDate strings in local time across GetState/ApplyState round-trips', () => {
+    const { comp } = createCalendar();
+    comp.AnchorDate = '2026-12-01';
+    expect(comp.AnchorDate.getFullYear()).toBe(2026);
+    expect(comp.AnchorDate.getMonth()).toBe(11);
+    expect(comp.AnchorDate.getDate()).toBe(1);
+    expect(comp.Title).toContain('December 2026');
+
+    const saved = comp.GetState();
+    expect(saved.AnchorDateIso).toBe('2026-12-01');
+    comp.ApplyState({ ...saved, AnchorDateIso: '2026-12-01' });
+    expect(comp.AnchorDate.getFullYear()).toBe(2026);
+    expect(comp.AnchorDate.getMonth()).toBe(11);
+    expect(comp.AnchorDate.getDate()).toBe(1);
+    expect(comp.Title).toContain('December 2026');
+  });
+
+  it('F-10: restores focus to the moved/resized event pill so consecutive keypresses work', () => {
+    const { fixture, comp } = createCalendar();
+    const pill = fixture.nativeElement.querySelector('[data-event-key="e1"]') as HTMLButtonElement;
+    pill.focus();
+    expect(document.activeElement).toBe(pill);
+
+    // First keyboard move
+    pill.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true }));
+    expect(comp.Records.find((r) => r['ID'] === 'e1')?.['StartDate']).toBe('2026-12-09');
+    expect((document.activeElement as HTMLElement | null)?.getAttribute('data-event-key')).toBe('e1');
+
+    // Second consecutive keyboard move sent to document.activeElement
+    (document.activeElement as HTMLElement).dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true }),
+    );
+    expect(comp.Records.find((r) => r['ID'] === 'e1')?.['StartDate']).toBe('2026-12-10');
+    expect((document.activeElement as HTMLElement | null)?.getAttribute('data-event-key')).toBe('e1');
+
+    // Resize preserves focus as well
+    (document.activeElement as HTMLElement).dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true }),
+    );
+    expect(comp.Records.find((r) => r['ID'] === 'e1')?.['EndDate']).toBe('2026-12-13');
+    expect((document.activeElement as HTMLElement | null)?.getAttribute('data-event-key')).toBe('e1');
+  });
+
+  it('F-12: uses valid ARIA grid semantics with roving tabindex and arrow-key navigation in month and week views', () => {
+    const { fixture, comp } = createCalendar();
+    const monthGrid = fixture.nativeElement.querySelector('[role="grid"]') as HTMLElement;
+    expect(monthGrid).not.toBeNull();
+
+    // Every event pill sits inside a role="gridcell", never directly under role="row"
+    const weekRows = Array.from(monthGrid.querySelectorAll('[data-testid="cal-week-row"]')) as HTMLElement[];
+    expect(weekRows.length).toBeGreaterThan(0);
+    for (const row of weekRows) {
+      const directChildren = Array.from(row.children);
+      expect(directChildren.every((el) => el.getAttribute('role') === 'gridcell')).toBe(true);
+    }
+    const pills = Array.from(monthGrid.querySelectorAll('[data-testid="cal-event-pill"]')) as HTMLElement[];
+    expect(pills.every((p) => p.closest('[role="gridcell"]') !== null)).toBe(true);
+
+    // Exactly one gridcell has tabindex="0"
+    const monthCells = Array.from(monthGrid.querySelectorAll('[role="gridcell"]')) as HTMLElement[];
+    const tabbableMonth = monthCells.filter((c) => c.getAttribute('tabindex') === '0');
+    expect(tabbableMonth).toHaveLength(1);
+    expect(tabbableMonth[0]?.getAttribute('data-date')).toBe('2026-12-01');
+
+    // Arrow navigation moves focus and roving tabindex
+    tabbableMonth[0]!.focus();
+    tabbableMonth[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    expect((document.activeElement as HTMLElement | null)?.getAttribute('data-date')).toBe('2026-12-02');
+    expect(monthGrid.querySelectorAll('[role="gridcell"][tabindex="0"]')).toHaveLength(1);
+
+    (document.activeElement as HTMLElement).dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }),
+    );
+    expect((document.activeElement as HTMLElement | null)?.getAttribute('data-date')).toBe('2026-12-09');
+
+    // Week view wraps gridcells inside role="row" and supports roving tabindex
+    expect(comp.SetMode('week')).toBe(true);
+    fixture.detectChanges();
+    const weekGrid = fixture.nativeElement.querySelector('[data-testid="cal-day-week-grid"]') as HTMLElement;
+    const weekCells = Array.from(weekGrid.querySelectorAll('[role="gridcell"]')) as HTMLElement[];
+    expect(weekCells.length).toBe(7);
+    expect(weekCells.every((c) => c.parentElement?.getAttribute('role') === 'row')).toBe(true);
+    expect(weekGrid.querySelectorAll('[role="gridcell"][tabindex="0"]')).toHaveLength(1);
+    const activeWeekCell = weekGrid.querySelector('[role="gridcell"][tabindex="0"]') as HTMLElement;
+    const startDate = activeWeekCell.getAttribute('data-date');
+    activeWeekCell.focus();
+    activeWeekCell.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    expect((document.activeElement as HTMLElement | null)?.getAttribute('data-date')).not.toBe(startDate);
+    expect(weekGrid.querySelectorAll('[role="gridcell"][tabindex="0"]')).toHaveLength(1);
+  });
 });
