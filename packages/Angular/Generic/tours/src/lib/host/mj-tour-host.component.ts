@@ -183,6 +183,8 @@ export class MJTourHostComponent
   @Input() public VoiceGuideAvailable = false;
   /** Whether Sage Voice Guide is currently active for the session. */
   @Input() public VoiceGuideActive = false;
+  /** Whether Sage Voice Guide is currently connecting. */
+  @Input() public VoiceGuideConnecting = false;
   /** Optional proactive non-modal tour offer displayed when no tour is running. */
   @Input() public PendingOffer: TourPendingOffer | null = null;
 
@@ -254,7 +256,12 @@ export class MJTourHostComponent
         void this.Start(this.AutoStartTourKey);
       }
     }
-    if ('VoiceBarTemplate' in changes || 'VoiceGuideAvailable' in changes || 'VoiceGuideActive' in changes) {
+    if (
+      'VoiceBarTemplate' in changes ||
+      'VoiceGuideAvailable' in changes ||
+      'VoiceGuideActive' in changes ||
+      'VoiceGuideConnecting' in changes
+    ) {
       this.syncPresenterInputs();
     }
   }
@@ -560,6 +567,7 @@ export class MJTourHostComponent
     this.presenterRef.setInput('VoiceBarTemplate', this.VoiceBarTemplate);
     this.presenterRef.setInput('VoiceGuideAvailable', this.VoiceGuideAvailable);
     this.presenterRef.setInput('VoiceGuideActive', this.VoiceGuideActive);
+    this.presenterRef.setInput('VoiceGuideConnecting', this.VoiceGuideConnecting);
     this.presenterRef.setInput('EstimatedMinutes', this.activeSession?.Tour.EstimatedMinutes);
     this.presenterRef.setInput('AvailableTourKeys', this.availableTourKeys);
     this.presenterRef.changeDetectorRef.detectChanges();
@@ -676,17 +684,36 @@ export class MJTourHostComponent
         if (!view || !step) {
           return null;
         }
+        const cfg = step.Configuration as { Options?: Array<{ Key?: string; Label?: string; Description?: string }> } | undefined;
+        const choices = Array.isArray(cfg?.Options)
+          ? cfg.Options
+              .filter((o): o is { Key: string; Label: string; Description?: string } => typeof o?.Key === 'string' && typeof o?.Label === 'string')
+              .map((o) => ({
+                ChoiceKey: o.Key,
+                Label: o.Label,
+                ...(o.Description ? { Description: o.Description } : {}),
+              }))
+          : undefined;
+        const outgoingSteps = this.activeSession?.GetOutgoingSteps() ?? [];
+        const anchorKey = step.Anchor?.Key?.trim() || undefined;
         return {
           TourKey: view.TourKey,
           TourName: view.TourName,
           StepKey: step.StepKey,
           StepTitle: step.Title,
+          ...(anchorKey ? { AnchorKey: anchorKey } : {}),
+          StepBody: step.Body,
+          StepType: step.StepType,
           StepIndex: step.StepIndex,
           StepCount: view.StepCount,
+          CanGoBack: view.CanGoBack,
+          IsLastStep: Boolean(step.IsLastStep),
           Mode: step.Mode,
           DirectorType: view.DirectorType,
           GuideNotes: step.GuideNotes,
           VoiceScript: step.VoiceScript,
+          ...(choices && choices.length > 0 ? { Choices: choices } : {}),
+          ...(outgoingSteps.length > 0 ? { OutgoingSteps: outgoingSteps } : {}),
         };
       },
       GetVisibleAnchors: () => AnchorRegistry.Instance.GetVisibleAnchors(),

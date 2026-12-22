@@ -34,6 +34,12 @@ import type {
     TourStepDefinition,
 } from './types';
 
+export interface TourAgentToolkitStartRequest {
+    TourKey: string;
+    Mode?: TourSessionGuideMode;
+    StartAtStepKey?: string;
+}
+
 export interface TourAgentToolkitOptions {
     Host: ITourHost;
     DefinitionSource: ITourDefinitionSource;
@@ -43,6 +49,11 @@ export interface TourAgentToolkitOptions {
     MutationConfirmer?: ITourMutationConfirmer;
     ActionExecutor?: ITourAgentActionExecutor;
     EligibilityEvaluator?: TourEligibilityEvaluator;
+    /**
+     * Optional host-level tour starter (e.g. `ExplorerTourHost.StartTour`) so agent-initiated
+     * `StartTour` mounts the tour in the host's visual presenter instead of running headlessly.
+     */
+    StartTour?: (request: TourAgentToolkitStartRequest) => Promise<TourSession | null>;
     OnSessionChanged?: (session: TourSession | null) => void;
 }
 
@@ -55,6 +66,7 @@ export class TourAgentToolkit {
     private readonly _mutationConfirmer?: ITourMutationConfirmer;
     private readonly _actionExecutor?: ITourAgentActionExecutor;
     private readonly _eligibilityEvaluator: TourEligibilityEvaluator;
+    private readonly _startTour?: (request: TourAgentToolkitStartRequest) => Promise<TourSession | null>;
     private readonly _onSessionChanged?: (session: TourSession | null) => void;
 
     private _activeSession: TourSession | null = null;
@@ -69,6 +81,7 @@ export class TourAgentToolkit {
         this._mutationConfirmer = options.MutationConfirmer;
         this._actionExecutor = options.ActionExecutor;
         this._eligibilityEvaluator = options.EligibilityEvaluator ?? new TourEligibilityEvaluator();
+        this._startTour = options.StartTour;
         this._onSessionChanged = options.OnSessionChanged;
     }
 
@@ -195,16 +208,15 @@ export class TourAgentToolkit {
             {
                 Name: 'TourHighlight',
                 Description:
-                    'Spotlight a visible anchor on screen with a secondary Sage pointer ring and optional caption. Fails loudly if the anchor is not currently visible.',
+                    'Spotlight a visible anchor on screen with a secondary Sage pointer ring and optional caption. Defaults to the current step anchor when AnchorKey is omitted. Fails loudly if the anchor is not currently visible.',
                 Category: 'tours',
                 InputSchema: {
                     type: 'object',
                     properties: {
-                        AnchorKey: { type: 'string' },
+                        AnchorKey: { type: 'string', description: 'Optional AnchorKey from TourGetVisibleAnchors; defaults to the active step anchor when omitted.' },
                         Caption: { type: 'string' },
                         DurationMs: { type: 'number', description: 'Optional auto-clear duration in milliseconds.' },
                     },
-                    required: ['AnchorKey'],
                 },
                 Handler: async (params) => this.handleTourHighlight(params),
             },
@@ -419,19 +431,41 @@ export class TourAgentToolkit {
     // Tool Handlers
     // ========================================================================
 
+    private fail(message: string, extra?: Record<string, unknown>): Record<string, unknown> {
+        return {
+            Success: false,
+            Error: message,
+            ErrorMessage: message,
+            ...(extra ?? {}),
+        };
+    }
+
+    private async formatAvailableToursHint(): Promise<string> {
+        const location = this._host.GetCurrentLocation?.() ?? {};
+        const tours = (await this._definitionSource.GetTours(location))
+            .filter((t) => t.Status === 'Active')
+            .slice(0, 12)
+            .map((t) => `${t.TourKey} ("${t.Name}")`);
+        return tours.length > 0 ? ` Available tours: ${tours.join(', ')}.` : '';
+    }
+
     private async handleStartTour(params: Record<string, unknown>): Promise<Record<string, unknown>> {
-        const tourKey = typeof params['TourKey'] === 'string' ? params['TourKey'].trim() : '';
+        const rawTourKey = params['TourKey'] ?? params['tourKey'];
+        const tourKey = typeof rawTourKey === 'string' ? rawTourKey.trim() : '';
         if (!tourKey) {
-            return { Success: false, Error: 'TourKey is required.' };
+            return this.fail(`TourKey is required.${await this.formatAvailableToursHint()}`);
         }
 
-        const modeRaw = params['Mode'];
-        const mode: TourSessionGuideMode =
+        const modeRaw = params['Mode'] ?? params['mode'];
+        const requestedMode: TourSessionGuideMode | undefined =
             modeRaw === 'Chat' || modeRaw === 'Voice' || modeRaw === 'Visual'
                 ? modeRaw
-                : 'Visual';
+                : undefined;
+        const rawStartAtStepKey = params['StartAtStepKey'] ?? params['startAtStepKey'];
         const startAtStepKey =
-            typeof params['StartAtStepKey'] === 'string' ? params['StartAtStepKey'] : undefined;
+            typeof rawStartAtStepKey === 'string' && rawStartAtStepKey.trim()
+                ? rawStartAtStepKey.trim()
+                : undefined;
 
         const location = this._host.GetCurrentLocation?.() ?? {};
         const tour =
@@ -440,16 +474,35 @@ export class TourAgentToolkit {
             null;
 
         if (!tour) {
-            return { Success: false, Error: `Tour '${tourKey}' not found.` };
+            return this.fail(`Tour '${tourKey}' not found.${await this.formatAvailableToursHint()}`);
         }
 
         if (startAtStepKey && !tour.Steps.some((s) => s.StepKey === startAtStepKey)) {
+            return this.fail(`StartAtStepKey '${startAtStepKey}' does not exist in tour '${tourKey}'.`);
+        }
+
+        if (this._startTour) {
+            const session = await this._startTour({
+                TourKey: tour.TourKey,
+                Mode: requestedMode,
+                StartAtStepKey: startAtStepKey,
+            });
+            if (!session) {
+                return this.fail(`Tour '${tour.TourKey}' could not be started on the current screen.`);
+            }
+            if (this._activeSession !== session) {
+                this.SetActiveSession(session, undefined);
+            }
             return {
-                Success: false,
-                Error: `StartAtStepKey '${startAtStepKey}' does not exist in tour '${tourKey}'.`,
+                Success: true,
+                RunID: session.RunID,
+                TourKey: tour.TourKey,
+                Mode: session.GuideMode,
+                CurrentStepKey: session.CurrentStepKey,
             };
         }
 
+        const mode: TourSessionGuideMode = requestedMode ?? 'Visual';
         const session = new TourSession({
             Tour: tour,
             Host: this._host,
@@ -466,10 +519,7 @@ export class TourAgentToolkit {
         const directorToken = session.AttachDirector(mode);
         const started = await session.Start();
         if (!started) {
-            return {
-                Success: false,
-                Error: session.SessionView.LastError ?? 'Tour start was canceled.',
-            };
+            return this.fail(session.SessionView.LastError ?? 'Tour start was canceled.');
         }
 
         this.SetActiveSession(session, directorToken);
@@ -525,7 +575,7 @@ export class TourAgentToolkit {
 
     private async handlePauseTour(): Promise<Record<string, unknown>> {
         if (!this._activeSession) {
-            return { Success: false, Error: 'No active tour session.' };
+            return this.fail('No active tour session.');
         }
         await this._activeSession.Pause();
         return { Success: true, Status: this._activeSession.Status, IsPaused: true };
@@ -533,7 +583,7 @@ export class TourAgentToolkit {
 
     private async handleResumeTour(): Promise<Record<string, unknown>> {
         if (!this._activeSession) {
-            return { Success: false, Error: 'No active tour session.' };
+            return this.fail('No active tour session.');
         }
         await this._activeSession.Resume();
         return { Success: true, Status: this._activeSession.Status, IsPaused: false };
@@ -541,9 +591,10 @@ export class TourAgentToolkit {
 
     private async handleStopTour(params: Record<string, unknown>): Promise<Record<string, unknown>> {
         if (!this._activeSession) {
-            return { Success: false, Error: 'No active tour session.' };
+            return this.fail('No active tour session.');
         }
-        const reason = typeof params['Reason'] === 'string' ? params['Reason'] : undefined;
+        const rawReason = params['Reason'] ?? params['reason'];
+        const reason = typeof rawReason === 'string' ? rawReason : undefined;
         await this._activeSession.Dismiss(reason);
         return { Success: true, Status: this._activeSession.Status };
     }
@@ -551,7 +602,7 @@ export class TourAgentToolkit {
     private async handleTourGetState(): Promise<Record<string, unknown>> {
         const session = this._activeSession;
         if (!session) {
-            return { Success: false, Error: 'No active tour session.' };
+            return this.fail('No active tour session.');
         }
         const view = session.SessionView;
         const compiled = CompileTourGraph(session.Tour);
@@ -592,36 +643,52 @@ export class TourAgentToolkit {
     }
 
     private async handleTourHighlight(params: Record<string, unknown>): Promise<Record<string, unknown>> {
-        const anchorKey = typeof params['AnchorKey'] === 'string' ? params['AnchorKey'].trim() : '';
-        const caption = typeof params['Caption'] === 'string' ? params['Caption'] : undefined;
-        const durationMs = typeof params['DurationMs'] === 'number' ? params['DurationMs'] : undefined;
+        const rawAnchorParam = params['AnchorKey'] ?? params['anchorKey'];
+        const explicitAnchorKey = typeof rawAnchorParam === 'string' ? rawAnchorParam.trim() : '';
+        const activeStep = this._activeSession?.SessionView.CurrentStep ?? null;
+        const stepAnchorKey = activeStep?.Anchor?.Key?.trim() ?? '';
+        const anchorKey = explicitAnchorKey || stepAnchorKey;
 
-        if (!anchorKey) {
-            return { Success: false, Error: 'TourHighlight failed: AnchorKey is required.' };
-        }
+        const rawCaptionParam = params['Caption'] ?? params['caption'];
+        const caption =
+            typeof rawCaptionParam === 'string'
+                ? rawCaptionParam
+                : !explicitAnchorKey && stepAnchorKey && activeStep?.Title
+                  ? activeStep.Title
+                  : undefined;
+        const rawDurationParam = params['DurationMs'] ?? params['durationMs'];
+        const durationMs = typeof rawDurationParam === 'number' ? rawDurationParam : undefined;
+
         if (!this._anchorBridge) {
-            return {
-                Success: false,
-                Error: `TourHighlight failed: no anchor bridge is attached to verify '${anchorKey}'.`,
-            };
+            return this.fail(
+                `TourHighlight failed: no anchor bridge is attached to verify '${anchorKey || 'target anchor'}'.`,
+            );
         }
 
         const visible = this._anchorBridge.GetVisibleAnchors().filter((a) => a.IsVisible);
+        const visibleHint =
+            visible.length > 0
+                ? ` Visible anchors: ${visible
+                      .slice(0, 12)
+                      .map((a) => `${a.AnchorKey} ("${a.AccessibleName}")`)
+                      .join(', ')}.`
+                : ' No registered anchors are currently visible on screen.';
+
+        if (!anchorKey) {
+            return this.fail(`TourHighlight failed: AnchorKey is required.${visibleHint}`);
+        }
+
         const found = visible.find((a) => a.AnchorKey === anchorKey);
         if (!found) {
-            return {
-                Success: false,
-                Error: `TourHighlight failed: anchor '${anchorKey}' is not currently visible on screen. Call TourGetVisibleAnchors to see visible anchors.`,
-            };
+            return this.fail(
+                `TourHighlight failed: anchor '${anchorKey}' is not currently visible on screen. Call TourGetVisibleAnchors to see visible anchors.${visibleHint}`,
+            );
         }
 
         if (this._anchorBridge.HighlightAnchor) {
             const hl = await this._anchorBridge.HighlightAnchor(anchorKey, caption);
             if (!hl.Success) {
-                return {
-                    Success: false,
-                    Error: hl.ErrorMessage ?? `TourHighlight failed for '${anchorKey}'.`,
-                };
+                return this.fail(hl.ErrorMessage ?? `TourHighlight failed for '${anchorKey}'.`);
             }
         }
 
@@ -640,15 +707,22 @@ export class TourAgentToolkit {
     private async handleTourSelectChoice(params: Record<string, unknown>): Promise<Record<string, unknown>> {
         const session = this._activeSession;
         if (!session) {
-            return { Success: false, Error: 'No active tour session.' };
+            return this.fail('No active tour session.');
         }
-        const choiceKey = typeof params['ChoiceKey'] === 'string' ? params['ChoiceKey'].trim() : '';
+        const rawChoiceKey = params['ChoiceKey'] ?? params['choiceKey'];
+        const choiceKey = typeof rawChoiceKey === 'string' ? rawChoiceKey.trim() : '';
         if (!choiceKey) {
-            return { Success: false, Error: 'ChoiceKey is required.' };
+            return this.fail('ChoiceKey is required.');
         }
         const advanced = await session.SelectChoice(choiceKey);
+        if (!advanced) {
+            return this.fail(`Choice '${choiceKey}' could not be selected on the current step.`, {
+                ChoiceKey: choiceKey,
+                CurrentStepKey: session.CurrentStepKey,
+            });
+        }
         return {
-            Success: advanced,
+            Success: true,
             ChoiceKey: choiceKey,
             CurrentStepKey: session.CurrentStepKey,
         };
@@ -657,11 +731,17 @@ export class TourAgentToolkit {
     private async handleTourAdvanceStep(): Promise<Record<string, unknown>> {
         const session = this._activeSession;
         if (!session) {
-            return { Success: false, Error: 'No active tour session.' };
+            return this.fail('No active tour session.');
         }
         const moved = await session.Next();
+        if (!moved) {
+            return this.fail('Could not advance from the current tour step.', {
+                CurrentStepKey: session.CurrentStepKey,
+                Status: session.Status,
+            });
+        }
         return {
-            Success: moved,
+            Success: true,
             CurrentStepKey: session.CurrentStepKey,
             Status: session.Status,
         };
@@ -670,11 +750,16 @@ export class TourAgentToolkit {
     private async handleTourGoBack(): Promise<Record<string, unknown>> {
         const session = this._activeSession;
         if (!session) {
-            return { Success: false, Error: 'No active tour session.' };
+            return this.fail('No active tour session.');
         }
         const moved = await session.Back();
+        if (!moved) {
+            return this.fail('No previous tour step to revisit.', {
+                CurrentStepKey: session.CurrentStepKey,
+            });
+        }
         return {
-            Success: moved,
+            Success: true,
             CurrentStepKey: session.CurrentStepKey,
         };
     }
@@ -682,19 +767,25 @@ export class TourAgentToolkit {
     private async handleTourDemonstrateStep(): Promise<Record<string, unknown>> {
         const session = this._activeSession;
         if (!session) {
-            return { Success: false, Error: 'No active tour session.' };
+            return this.fail('No active tour session.');
         }
         // Mutation confirmation is strictly UI-enforced via the presenter's Confirm button;
         // model-invoked tool calls can never self-confirm a mutating demonstration.
         const result = await session.DemonstrateCurrentStep({
             ConfirmedMutation: false,
         });
+        const errorMsg =
+            result.ErrorMessage ??
+            (result.RequiresConfirmation
+                ? result.ConfirmationPrompt ?? 'User confirmation is required to demonstrate this step.'
+                : null);
         return {
             Success: result.Success,
             ErrorCode: result.ErrorCode ?? null,
             RequiresConfirmation: result.RequiresConfirmation ?? false,
             ConfirmationPrompt: result.ConfirmationPrompt ?? null,
-            ErrorMessage: result.ErrorMessage ?? null,
+            Error: errorMsg,
+            ErrorMessage: errorMsg,
             CurrentStepKey: session.CurrentStepKey,
         };
     }
@@ -705,39 +796,41 @@ export class TourAgentToolkit {
     ): Promise<Record<string, unknown>> {
         const session = this._activeSession;
         if (!session) {
-            return { Success: false, Error: 'No active tour session.' };
+            return this.fail('No active tour session.');
         }
-        const stepKey = typeof params['StepKey'] === 'string' ? params['StepKey'].trim() : '';
+        const rawStepKey = params['StepKey'] ?? params['stepKey'];
+        const stepKey = typeof rawStepKey === 'string' ? rawStepKey.trim() : '';
         if (!stepKey) {
-            return { Success: false, Error: 'StepKey is required.' };
+            return this.fail('StepKey is required.');
         }
         try {
             const moved = await session.GoToStep(directorToken, stepKey);
+            if (!moved) {
+                return this.fail(`Could not move to step '${stepKey}'.`, {
+                    CurrentStepKey: session.CurrentStepKey,
+                });
+            }
             return {
-                Success: moved,
+                Success: true,
                 CurrentStepKey: session.CurrentStepKey,
             };
         } catch (err) {
-            return {
-                Success: false,
-                Error: err instanceof Error ? err.message : String(err),
-            };
+            return this.fail(err instanceof Error ? err.message : String(err));
         }
     }
 
     private async handleTourPrepareStep(params: Record<string, unknown>): Promise<Record<string, unknown>> {
         const session = this._activeSession;
         if (!session || !session.CurrentStepKey) {
-            return { Success: false, Error: 'No active tour step to prepare.' };
+            return this.fail('No active tour step to prepare.');
         }
-        const consentGranted = params['ConsentGranted'] === true;
+        const consentGranted = params['ConsentGranted'] === true || params['consentGranted'] === true;
         const result = await session.PrepareCurrentStep(consentGranted);
         if (!result.Success) {
-            return {
-                Success: false,
-                ...(result.RequiresConsent ? { RequiresConsent: true } : {}),
-                Error: result.ErrorMessage ?? 'Failed to prepare current step.',
-            };
+            return this.fail(
+                result.ErrorMessage ?? 'Failed to prepare current step.',
+                result.RequiresConsent ? { RequiresConsent: true } : undefined,
+            );
         }
         return {
             Success: true,
@@ -752,7 +845,7 @@ export class TourAgentToolkit {
     ): Promise<Record<string, unknown>> {
         const session = this._activeSession;
         if (!session) {
-            return { Success: false, Error: 'No active tour session.' };
+            return this.fail('No active tour session.');
         }
         try {
             const res = await session.PerformStep(directorToken, {
@@ -768,13 +861,11 @@ export class TourAgentToolkit {
             return {
                 Success: res.Success,
                 Error: res.ErrorMessage ?? null,
+                ErrorMessage: res.ErrorMessage ?? null,
                 Data: res.Data ?? null,
             };
         } catch (err) {
-            return {
-                Success: false,
-                Error: err instanceof Error ? err.message : String(err),
-            };
+            return this.fail(err instanceof Error ? err.message : String(err));
         }
     }
 
@@ -784,16 +875,18 @@ export class TourAgentToolkit {
     ): Promise<Record<string, unknown>> {
         const session = this._activeSession;
         if (!session) {
-            return { Success: false, Error: 'No active tour session.' };
+            return this.fail('No active tour session.');
         }
         try {
             const ok = await session.MarkStepKnown(directorToken, params['UserConfirmed'] === true);
-            return { Success: ok, CurrentStepKey: session.CurrentStepKey };
+            if (!ok) {
+                return this.fail('Could not mark the current step as known.', {
+                    CurrentStepKey: session.CurrentStepKey,
+                });
+            }
+            return { Success: true, CurrentStepKey: session.CurrentStepKey };
         } catch (err) {
-            return {
-                Success: false,
-                Error: err instanceof Error ? err.message : String(err),
-            };
+            return this.fail(err instanceof Error ? err.message : String(err));
         }
     }
 
