@@ -17,6 +17,7 @@ import {
 import {
     FakeApplicationMenuHost,
     FakeAutoUpdaterHost,
+    FakeBrowserWindow,
     FakeBrowserWindowFactory,
     FakeElectronAppHost,
     FakeGlobalShortcutHost,
@@ -27,6 +28,7 @@ import {
     FakeShellExternalHost,
     FakeTrayHost,
 } from './test-fakes.js';
+import type { ElectronBrowserWindowOptions } from '../contracts/electron-host.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(here, '..', '..');
@@ -257,6 +259,119 @@ describe('DesktopAppShell orchestration, shortcuts, tear-offs & repository compl
         for (const file of allPackageAndSpecFiles) {
             const content = readFileSync(file, 'utf8');
             expect(content, `Trademark match in ${file}`).not.toMatch(forbiddenTrademarkRegex);
+        }
+    });
+
+    it('coalesces concurrent EnsureMainWindow, TearOffDashboard, and ToggleQuickSummon calls and guards closed callbacks', async () => {
+        const pendingLoads: Array<() => void> = [];
+        class DeferredWindowFactory extends FakeBrowserWindowFactory {
+            public override CreateWindow(options: ElectronBrowserWindowOptions): FakeBrowserWindow {
+                const win = super.CreateWindow(options);
+                win.LoadURL = (url: string) => {
+                    win.LoadedUrls.push(url);
+                    return new Promise<void>((resolve) => {
+                        pendingLoads.push(resolve);
+                    });
+                };
+                return win;
+            }
+        }
+
+        const appHost = new FakeElectronAppHost('darwin', '6.3.0-edge.6');
+        const windowFactory = new DeferredWindowFactory();
+        const shell = new DesktopAppShell({
+            AppHost: appHost,
+            WindowFactory: windowFactory,
+            ScreenHost: new FakeScreenHost(),
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+        });
+
+        // Concurrent EnsureMainWindow calls must create only a single main window.
+        const mainP1 = shell.EnsureMainWindow();
+        const mainP2 = shell.EnsureMainWindow();
+        expect(windowFactory.CreatedWindows).toHaveLength(1);
+        pendingLoads.shift()!();
+        const [main1, main2] = await Promise.all([mainP1, mainP2]);
+        expect(main1).toBe(main2);
+        expect(shell.MainWindow).toBe(main1);
+
+        // Concurrent TearOffDashboard calls for the same dashboardId must coalesce.
+        const dashP1 = shell.TearOffDashboard('dash-concurrent');
+        const dashP2 = shell.TearOffDashboard('dash-concurrent');
+        expect(windowFactory.CreatedWindows).toHaveLength(2);
+        pendingLoads.shift()!();
+        const [dash1, dash2] = await Promise.all([dashP1, dashP2]);
+        expect(dash1).toBe(dash2);
+        expect(shell.OpenDashboardWindows.size).toBe(1);
+
+        // Concurrent ToggleQuickSummon calls must create only a single quick-summon window.
+        const qsP1 = shell.ToggleQuickSummon(true);
+        const qsP2 = shell.ToggleQuickSummon(true);
+        expect(windowFactory.CreatedWindows).toHaveLength(3);
+        pendingLoads.shift()!();
+        const [qs1, qs2] = await Promise.all([qsP1, qsP2]);
+        expect(qs1).toBe(qs2);
+        expect(shell.QuickSummonWindow).toBe(qs1);
+
+        // Closing a stale window after a replacement main window is active must not null MainWindow.
+        main1.Destroy();
+        expect(shell.MainWindow).toBeNull();
+        const mainP3 = shell.EnsureMainWindow();
+        pendingLoads.shift()!();
+        const main3 = await mainP3;
+        expect(shell.MainWindow).toBe(main3);
+        (main1 as FakeBrowserWindow).Emit('closed');
+        expect(shell.MainWindow).toBe(main3);
+
+        shell.Dispose();
+    });
+
+    it('destroys in-flight windows that finish LoadURL after Dispose() instead of showing or retaining them', async () => {
+        const pendingLoads: Array<() => void> = [];
+        class DeferredWindowFactory extends FakeBrowserWindowFactory {
+            public override CreateWindow(options: ElectronBrowserWindowOptions): FakeBrowserWindow {
+                const win = super.CreateWindow(options);
+                win.LoadURL = (url: string) => {
+                    win.LoadedUrls.push(url);
+                    return new Promise<void>((resolve) => {
+                        pendingLoads.push(resolve);
+                    });
+                };
+                return win;
+            }
+        }
+
+        const appHost = new FakeElectronAppHost('darwin', '6.3.0-edge.6');
+        const windowFactory = new DeferredWindowFactory();
+        const shell = new DesktopAppShell({
+            AppHost: appHost,
+            WindowFactory: windowFactory,
+            ScreenHost: new FakeScreenHost(),
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+        });
+
+        const mainP = shell.EnsureMainWindow();
+        const dashP = shell.TearOffDashboard('dash-dispose-race');
+        const qsP = shell.ToggleQuickSummon(true);
+        expect(windowFactory.CreatedWindows).toHaveLength(3);
+
+        // Dispose while all three LoadURL calls are still in flight.
+        shell.Dispose();
+
+        // Resolve all LoadURL promises after Dispose().
+        while (pendingLoads.length > 0) {
+            pendingLoads.shift()!();
+        }
+        await Promise.all([mainP, dashP, qsP]);
+
+        expect(shell.MainWindow).toBeNull();
+        expect(shell.QuickSummonWindow).toBeNull();
+        expect(shell.OpenDashboardWindows.size).toBe(0);
+        for (const win of windowFactory.CreatedWindows) {
+            expect(win.IsDestroyed()).toBe(true);
+            expect(win.IsVisible()).toBe(false);
         }
     });
 });

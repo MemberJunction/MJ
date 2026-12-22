@@ -81,10 +81,13 @@ export const DEFAULT_ENTITY_SEARCH_DEBOUNCE_MS = 250; // Debounce keystrokes so 
  */
 export class EntityRecordsRequestGuard {
     private epoch = 0;
+    private committedEpoch: number | null = null;
+    private refreshing = false;
 
     /** Begin a new query epoch (invalidating all earlier in-flight refreshes and loadMore calls). */
     public NextEpoch(): number {
         this.epoch += 1;
+        this.refreshing = true;
         return this.epoch;
     }
 
@@ -93,9 +96,46 @@ export class EntityRecordsRequestGuard {
         return this.epoch;
     }
 
+    /** Epoch of the last committed page-1 refresh, or `null` before any refresh commits. */
+    public get CommittedEpoch(): number | null {
+        return this.committedEpoch;
+    }
+
+    /** Whether a `refresh()` for the current epoch is still in flight. */
+    public get IsRefreshing(): boolean {
+        return this.refreshing;
+    }
+
     /** Returns `true` iff `token` still matches the latest active epoch. */
     public IsCurrent(token: number): boolean {
         return token === this.epoch;
+    }
+
+    /** Marks the given refresh epoch as committed if it still matches the active epoch. */
+    public CommitRefresh(token: number): boolean {
+        if (token !== this.epoch) {
+            return false;
+        }
+        this.committedEpoch = token;
+        return true;
+    }
+
+    /** Clears the in-flight refresh flag if `token` still matches the active epoch. */
+    public FinishRefresh(token: number): void {
+        if (token === this.epoch) {
+            this.refreshing = false;
+        }
+    }
+
+    /**
+     * Returns the active epoch when `loadMore()` may safely use the committed cursor,
+     * or `null` while a refresh is in flight or has not committed for the current epoch.
+     */
+    public TryBeginLoadMore(): number | null {
+        if (this.refreshing || this.committedEpoch !== this.epoch) {
+            return null;
+        }
+        return this.epoch;
     }
 }
 
@@ -111,16 +151,24 @@ export function UseEntityRecords(entityName: string | undefined, searchString?: 
     const { status } = useMJ();
     const normalizedSearch = searchString?.trim() || '';
     const [debouncedSearch, setDebouncedSearch] = useState(normalizedSearch);
-    const [data, setData] = useState<EntityRecordsLoad | null>(null);
+    const [dataState, setDataState] = useState<{ data: EntityRecordsLoad | null; epoch: number | null }>({
+        data: null,
+        epoch: null,
+    });
     const [loading, setLoading] = useState(false);
     const [loadingMore, setLoadingMore] = useState(false);
     const [error, setError] = useState<Error | null>(null);
     const dataRef = useRef<EntityRecordsLoad | null>(null);
+    const dataEpochRef = useRef<number | null>(null);
+    const dataQueryKeyRef = useRef<string | null>(null);
+    const loadingRef = useRef(false);
     const loadingMoreRef = useRef(false);
     const guardRef = useRef<EntityRecordsRequestGuard | null>(null);
     if (!guardRef.current) {
         guardRef.current = new EntityRecordsRequestGuard();
     }
+    const data = dataState.data;
+    const activeQueryKey = `${entityName ?? ''}\0${debouncedSearch}`;
     dataRef.current = data;
 
     // Debounce live search edits (immediate when cleared or matching current debounced value).
@@ -140,6 +188,7 @@ export function UseEntityRecords(entityName: string | undefined, searchString?: 
         if (status !== 'ready' || !entityName) return;
         const guard = guardRef.current!;
         const epoch = guard.NextEpoch();
+        loadingRef.current = true;
         loadingMoreRef.current = false;
         setLoadingMore(false);
         setLoading(true);
@@ -149,25 +198,40 @@ export function UseEntityRecords(entityName: string | undefined, searchString?: 
                 StartRow: 0,
                 UserSearchString: debouncedSearch || null,
             });
-            if (!guard.IsCurrent(epoch)) return;
-            setData(firstPage);
+            if (!guard.CommitRefresh(epoch)) return;
+            dataEpochRef.current = epoch;
+            dataQueryKeyRef.current = activeQueryKey;
+            dataRef.current = firstPage;
+            setDataState({ data: firstPage, epoch });
         } catch (e) {
             if (!guard.IsCurrent(epoch)) return;
             setError(e instanceof Error ? e : new Error(String(e)));
         } finally {
+            guard.FinishRefresh(epoch);
             if (guard.IsCurrent(epoch)) {
+                loadingRef.current = false;
                 setLoading(false);
             }
         }
-    }, [status, entityName, debouncedSearch]);
+    }, [status, entityName, debouncedSearch, activeQueryKey]);
 
     const loadMore = useCallback(async () => {
         const current = dataRef.current;
-        if (status !== 'ready' || !entityName || !current || !current.HasMore || loadingMoreRef.current) {
+        const guard = guardRef.current!;
+        const epoch = guard.TryBeginLoadMore();
+        if (
+            status !== 'ready' ||
+            !entityName ||
+            !current ||
+            !current.HasMore ||
+            loadingRef.current ||
+            loadingMoreRef.current ||
+            epoch === null ||
+            dataEpochRef.current !== epoch ||
+            dataQueryKeyRef.current !== activeQueryKey
+        ) {
             return;
         }
-        const guard = guardRef.current!;
-        const epoch = guard.CurrentEpoch;
         loadingMoreRef.current = true;
         setLoadingMore(true);
         try {
@@ -177,16 +241,24 @@ export function UseEntityRecords(entityName: string | undefined, searchString?: 
                 PreviousCountFingerprint: current.CountFingerprint,
                 PreviousTotalRowCount: current.TotalRowCount,
             });
-            if (!guard.IsCurrent(epoch)) return;
+            if (!guard.IsCurrent(epoch) || dataEpochRef.current !== epoch) return;
             if (nextPage) {
-                setData((prev) => {
-                    if (!prev) return nextPage;
-                    const seen = new Set(prev.Rows.map((r) => r.id));
-                    const mergedRows = [...prev.Rows, ...nextPage.Rows.filter((r) => !seen.has(r.id))];
+                setDataState((prev) => {
+                    if (!guard.IsCurrent(epoch) || prev.epoch !== epoch) {
+                        return prev;
+                    }
+                    if (!prev.data) {
+                        return { data: nextPage, epoch };
+                    }
+                    const seen = new Set(prev.data.Rows.map((r) => r.id));
+                    const mergedRows = [...prev.data.Rows, ...nextPage.Rows.filter((r) => !seen.has(r.id))];
                     return {
-                        ...nextPage,
-                        Rows: mergedRows,
-                        TotalShown: mergedRows.length,
+                        epoch,
+                        data: {
+                            ...nextPage,
+                            Rows: mergedRows,
+                            TotalShown: mergedRows.length,
+                        },
                     };
                 });
             }
@@ -199,7 +271,7 @@ export function UseEntityRecords(entityName: string | undefined, searchString?: 
                 setLoadingMore(false);
             }
         }
-    }, [status, entityName, debouncedSearch]);
+    }, [status, entityName, debouncedSearch, activeQueryKey]);
 
     // Invalidate any in-flight work on unmount so late resolutions cannot update state.
     useEffect(() => {

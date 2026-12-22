@@ -223,4 +223,155 @@ describe('DesktopNotetakerController & mj://notetaker deep links (Wave 7 §8)', 
         expect(h.trayTitles[h.trayTitles.length - 1]).toBe('');
         h.controller.Dispose();
     });
+
+    it('rejects concurrent StartCapture during CheckPermissions and preserves active disclosure guard on rollback', async () => {
+        const h = createHarness();
+        let resolveFirstPerms!: (perms: { MicGranted: boolean; SystemAudioGranted: boolean }) => void;
+        let permsCalls = 0;
+        h.audioHost.CheckPermissions = vi.fn(() => {
+            permsCalls += 1;
+            if (permsCalls === 1) {
+                return new Promise<{ MicGranted: boolean; SystemAudioGranted: boolean }>((resolve) => {
+                    resolveFirstPerms = resolve;
+                });
+            }
+            return Promise.resolve({ MicGranted: true, SystemAudioGranted: true });
+        });
+
+        let startCalls = 0;
+        let firstCaptureOpts: ElectronAudioCaptureStartOptions | null = null;
+        h.audioHost.StartCapture = vi.fn(async (opts) => {
+            startCalls += 1;
+            if (startCalls === 1) {
+                firstCaptureOpts = opts;
+                return;
+            }
+            throw new Error('simulated second audio start failure');
+        });
+
+        const baseDisclosure = {
+            DisclosureMethod: 'Posted To Meeting' as const,
+            DisclosureNoticeText: 'Capturing private notes.',
+            DisclosurePostedAt: new Date('2026-12-05T14:00:00.000Z'),
+        };
+
+        const p1 = h.controller.StartCapture({
+            SessionId: 'sess-1',
+            Title: 'First Session',
+            Disclosure: baseDisclosure,
+        });
+        const p2 = h.controller.StartCapture({
+            SessionId: 'sess-2',
+            Title: 'Concurrent Duplicate',
+            Disclosure: baseDisclosure,
+        });
+
+        await expect(p2).rejects.toThrow(/already active/i);
+        resolveFirstPerms({ MicGranted: true, SystemAudioGranted: true });
+        const state = await p1;
+
+        expect(permsCalls).toBe(1);
+        expect(startCalls).toBe(1);
+        expect(state.Status).toBe('recording');
+        expect(state.SessionId).toBe('sess-1');
+        expect(state.DisclosurePostedAtIso).toBe('2026-12-05T14:00:00.000Z');
+
+        // Pre-disclosure shard must still be refused while recording.
+        await expect(
+            firstCaptureOpts!.OnShard({
+                SessionId: 'sess-1',
+                Track: 'Mic',
+                ShardIndex: 0,
+                StartSample: 0,
+                SampleCount: 960,
+                ShardBytes: new Uint8Array([1]),
+                RecordedAt: new Date('2026-12-05T13:59:59.000Z'),
+            })
+        ).rejects.toThrow(/before mandatory disclosure/i);
+        h.controller.Dispose();
+    });
+
+    it('prevents PauseCapture and ResumeCapture from setting stale status after start rollback or StopCapture', async () => {
+        const h = createHarness();
+        let rejectAudioStart!: (err: Error) => void;
+        h.audioHost.StartCapture = vi.fn(
+            () =>
+                new Promise<void>((_resolve, reject) => {
+                    rejectAudioStart = reject;
+                })
+        );
+
+        let resolvePause: (() => void) | undefined;
+        h.audioHost.PauseCapture = vi.fn(
+            () =>
+                new Promise<void>((resolve) => {
+                    resolvePause = resolve;
+                })
+        );
+
+        const startPromise = h.controller.StartCapture({
+            SessionId: 'sess-race-1',
+            Title: 'Start Race',
+            Disclosure: {
+                DisclosureMethod: 'Posted To Meeting',
+                DisclosureNoticeText: 'Recording.',
+                DisclosurePostedAt: new Date('2026-12-05T14:00:00.000Z'),
+            },
+        });
+        await Promise.resolve();
+
+        // PauseCapture must not enter audioHost.PauseCapture while audio start has not settled.
+        const pauseDuringStart = h.controller.PauseCapture();
+        rejectAudioStart(new Error('audio device busy'));
+        await expect(startPromise).rejects.toThrow('audio device busy');
+        resolvePause?.();
+        await expect(pauseDuringStart).rejects.toThrow(/Cannot pause capture/);
+        expect(h.audioHost.PauseCapture).not.toHaveBeenCalled();
+        expect(h.controller.GetState().Status).toBe('idle');
+
+        // Now test PauseCapture racing with StopCapture on an established recording.
+        h.audioHost.StartCapture = vi.fn(async () => {});
+        await h.controller.StartCapture({
+            SessionId: 'sess-race-2',
+            Title: 'Pause/Stop Race',
+            Disclosure: {
+                DisclosureMethod: 'Posted To Meeting',
+                DisclosureNoticeText: 'Recording.',
+                DisclosurePostedAt: new Date('2026-12-05T14:00:00.000Z'),
+            },
+        });
+
+        const pausePending = h.controller.PauseCapture();
+        await h.controller.StopCapture();
+        resolvePause!();
+        await expect(pausePending).rejects.toThrow(/Cannot pause capture/i);
+        expect(h.controller.GetState().Status).toBe('idle');
+
+        // Test ResumeCapture racing with StopCapture while paused.
+        let resolveResume!: () => void;
+        h.audioHost.PauseCapture = vi.fn(async () => {});
+        h.audioHost.ResumeCapture = vi.fn(
+            () =>
+                new Promise<void>((resolve) => {
+                    resolveResume = resolve;
+                })
+        );
+        await h.controller.StartCapture({
+            SessionId: 'sess-race-3',
+            Title: 'Resume/Stop Race',
+            Disclosure: {
+                DisclosureMethod: 'Posted To Meeting',
+                DisclosureNoticeText: 'Recording.',
+                DisclosurePostedAt: new Date('2026-12-05T14:00:00.000Z'),
+            },
+        });
+        await h.controller.PauseCapture();
+
+        const resumePending = h.controller.ResumeCapture();
+        await h.controller.StopCapture();
+        resolveResume();
+        await expect(resumePending).rejects.toThrow(/Cannot resume capture/i);
+        expect(h.controller.GetState().Status).toBe('idle');
+        h.controller.Dispose();
+    });
 });
