@@ -2422,8 +2422,9 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (46 classes)
+// @memberjunction/server (48 classes)
 import {
+    AIExperimentScoringWorkHandler,
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
     ArtifactEvaluateAiFormulaServerOperation,
@@ -2469,6 +2470,7 @@ import {
     SynthesizeArtifactFromSourcesServerOperation,
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
+    TestingGetCanaryReportOperation,
     WorkflowEnrollmentWorkHandler,
 } from '@memberjunction/server';
 
@@ -4400,6 +4402,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     WorkQueueListPartitionsServerOperation,
     WorkQueueReplayDeadLetterServerOperation,
     WorkQueueValidateBindingsServerOperation,
+    AIExperimentScoringWorkHandler,
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
     ArtifactEvaluateAiFormulaServerOperation,
@@ -4445,6 +4448,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     SynthesizeArtifactFromSourcesServerOperation,
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
+    TestingGetCanaryReportOperation,
     WorkflowEnrollmentWorkHandler,
     DiagnosticRetentionScheduledJobDriver,
     DiagnosticsBuildBundleServerOperation,
@@ -4482,7 +4486,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1917;
+export const CLASS_REGISTRATIONS_COUNT = 1919;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

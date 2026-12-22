@@ -5359,6 +5359,9 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       snap.SplitTestGoalID = goal.ID;
       snap.AssignedCount = stat.AssignedCount;
       snap.ExposedCount = stat.ExposedCount;
+      if (stat.EvaluatedDenominator !== undefined) {
+        snap.EvaluatedDenominator = stat.EvaluatedDenominator;
+      }
       snap.ConversionsCount = stat.ConversionsCount;
       snap.ValueSum = stat.ValueSum;
       snap.ConversionRate = stat.ConversionRate;
@@ -5379,6 +5382,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         GoalRole: goal.GoalRole,
         AssignedCount: stat.AssignedCount,
         ExposedCount: stat.ExposedCount,
+        ...(stat.EvaluatedDenominator !== undefined ? { EvaluatedDenominator: stat.EvaluatedDenominator } : {}),
         ConversionsCount: stat.ConversionsCount,
         ValueSum: stat.ValueSum,
         ConversionRate: stat.ConversionRate,

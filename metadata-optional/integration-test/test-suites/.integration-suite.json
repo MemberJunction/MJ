@@ -3191,6 +3191,17 @@
           "primaryKey": {
             "ID": "3865498D-A5A2-41E4-9AA4-9CD525C79C7B"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT245 - Live AI Canary Async Scoring and Report",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C71AEB1A-DEF9-4446-B52A-013B02C1DE8D"
+          }
         }
       ]
     },

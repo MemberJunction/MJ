@@ -60,6 +60,22 @@
       "types": "./dist/operations/MessagingAppOperations.d.ts",
       "default": "./dist/operations/MessagingAppOperations.js"
     },
+    "./canary-operations": {
+      "types": "./dist/operations/CanaryOperations.d.ts",
+      "default": "./dist/operations/CanaryOperations.js"
+    },
+    "./get-canary-report-operation": {
+      "types": "./dist/operations/GetCanaryReportOperation.d.ts",
+      "default": "./dist/operations/GetCanaryReportOperation.js"
+    },
+    "./ai-experiment-scoring-service": {
+      "types": "./dist/services/AIExperimentScoringService.d.ts",
+      "default": "./dist/services/AIExperimentScoringService.js"
+    },
+    "./ai-experiment-interceptor": {
+      "types": "./dist/experiments/AIExperimentInterceptor.d.ts",
+      "default": "./dist/experiments/AIExperimentInterceptor.js"
+    },
     "./realtime-sessions": {
       "types": "./dist/realtimeSessions/core.d.ts",
       "default": "./dist/realtimeSessions/core.js"

@@ -13,6 +13,8 @@ import { ParetoFrontierWidgetComponent } from './components/widgets/pareto-front
 import { JudgeCalibrationWidgetComponent } from './components/widgets/judge-calibration-widget.component';
 import { EvalProposalReviewComponent } from './components/widgets/eval-proposal-review.component';
 import { EvalArchitectQueueWidgetComponent } from './components/widgets/eval-architect-queue-widget.component';
+import { CanaryHealthWidgetComponent } from './components/widgets/canary-health-widget.component';
+import { AICanaryPanelComponent } from './components/widgets/ai-canary-panel.component';
 
 // Components
 import { TestFeedbackDialogComponent } from './components/test-feedback-dialog.component';
@@ -53,7 +55,9 @@ import { ExecutionContextComponent } from './components/widgets/execution-contex
     ParetoFrontierWidgetComponent,
     JudgeCalibrationWidgetComponent,
     EvalProposalReviewComponent,
-    EvalArchitectQueueWidgetComponent
+    EvalArchitectQueueWidgetComponent,
+    CanaryHealthWidgetComponent,
+    AICanaryPanelComponent
   ],
   exports: [
     TestFeedbackDialogComponent,
@@ -70,7 +74,9 @@ import { ExecutionContextComponent } from './components/widgets/execution-contex
     ParetoFrontierWidgetComponent,
     JudgeCalibrationWidgetComponent,
     EvalProposalReviewComponent,
-    EvalArchitectQueueWidgetComponent
+    EvalArchitectQueueWidgetComponent,
+    CanaryHealthWidgetComponent,
+    AICanaryPanelComponent
   ],
   providers: [
     // TestingDialogService, TestingExecutionService, and EvaluationPreferencesService

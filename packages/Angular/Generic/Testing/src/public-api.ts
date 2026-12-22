@@ -9,6 +9,7 @@ export * from './lib/testing.module';
 export * from './lib/models/testing.models';
 export * from './lib/models/evaluation.types';
 export * from './lib/models/testing-rubrics';
+export * from './lib/models/canary-stats';
 
 // Components
 export * from './lib/components/test-feedback-dialog.component';
@@ -27,8 +28,11 @@ export * from './lib/components/widgets/review-status-indicator.component';
 export * from './lib/components/widgets/execution-context.component';
 export * from './lib/components/widgets/run-tape-viewer.component';
 export * from './lib/components/testing-rubric-result.component';
+export * from './lib/components/widgets/canary-health-widget.component';
+export * from './lib/components/widgets/ai-canary-panel.component';
 
 // Services
 export * from './lib/services/testing-dialog.service';
 export * from './lib/services/testing-execution.service';
 export * from './lib/services/evaluation-preferences.service';
+export * from './lib/services/canary-preferences.service';

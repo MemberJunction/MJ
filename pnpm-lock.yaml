@@ -6524,6 +6524,9 @@ importers:
       '@memberjunction/ng-rubrics':
         specifier: 6.3.0-edge.6
         version: link:../rubrics
+      '@memberjunction/ng-shared-generic':
+        specifier: 6.3.0-edge.6
+        version: link:../shared
       '@memberjunction/ng-ui-components':
         specifier: 6.3.0-edge.6
         version: link:../ui-components
