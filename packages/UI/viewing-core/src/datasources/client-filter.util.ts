@@ -115,6 +115,54 @@ export function MatchesCompositeFilter(
 }
 
 /**
+ * Returns `true` when `descriptor` contains at least one leaf filter predicate.
+ * Nested composite groups containing no leaf predicates evaluate to `false`.
+ */
+export function HasActiveClientFilter(
+  descriptor: CompositeFilterDescriptor | null | undefined,
+): boolean {
+  if (!descriptor || !Array.isArray(descriptor.filters) || descriptor.filters.length === 0) {
+    return false;
+  }
+  return descriptor.filters.some((entry) =>
+    isCompositeFilter(entry) ? HasActiveClientFilter(entry) : true,
+  );
+}
+
+/**
+ * Returns `true` when any requested client-side refinement (search, composite filter,
+ * or non-denied sort) is active.
+ */
+export function HasActiveClientRefinement(options: {
+  SearchText?: string;
+  ClientFilter?: CompositeFilterDescriptor | null;
+  Sort?: readonly SortState[];
+  DeniedFields?: ReadonlySet<string>;
+  CheckSearch?: boolean;
+  CheckClientFilter?: boolean;
+  CheckSort?: boolean;
+}): boolean {
+  const denied = options.DeniedFields ?? new Set<string>();
+  if (options.CheckSearch !== false && Boolean(options.SearchText?.trim())) {
+    return true;
+  }
+  if (options.CheckClientFilter !== false && HasActiveClientFilter(options.ClientFilter)) {
+    return true;
+  }
+  if (
+    options.CheckSort !== false &&
+    Boolean(
+      options.Sort?.some(
+        (s) => Boolean(s.field && s.direction && !denied.has(s.field.trim().toLowerCase())),
+      ),
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Applies optional case-insensitive search, composite client filter, and multi-column sort
  * immutably without modifying the input array.
  */
@@ -142,7 +190,7 @@ export function ApplyClientRefinements<TRow extends Record<string, unknown>>(
     );
   }
 
-  if (options.ClientFilter && options.ClientFilter.filters.length > 0) {
+  if (HasActiveClientFilter(options.ClientFilter)) {
     result = result.filter((row) => MatchesCompositeFilter(row, options.ClientFilter!));
   }
 

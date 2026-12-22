@@ -15,7 +15,11 @@ import type { IDisplayConfiguration, SortState } from '@memberjunction/display-c
 import { EntitySchemaAdapter } from '../schema/entity-schema.adapter.js';
 import type { IMJDatasetSchema } from '../schema/mj-dataset-schema.js';
 import type { ViewingRecord } from '../types/view-metadata.types.js';
-import { ApplyClientRefinements } from './client-filter.util.js';
+import {
+  ApplyClientPagination,
+  ApplyClientRefinements,
+  HasActiveClientFilter,
+} from './client-filter.util.js';
 import type {
   IViewingDataSource,
   ViewingDataLoadRequest,
@@ -117,7 +121,8 @@ export class EntityViewDataSource<TRow extends ViewingRecord = ViewingRecord>
       };
     }
 
-    const params = this.buildRunViewParams(request);
+    const hasClientFilter = HasActiveClientFilter(request?.ClientFilter);
+    const params = this.buildRunViewParams(request, hasClientFilter);
     const runner = this.resolveRunner();
     const result = await runner(params, this.user);
     if (!result.Success) {
@@ -131,21 +136,19 @@ export class EntityViewDataSource<TRow extends ViewingRecord = ViewingRecord>
       };
     }
 
-    let rows = result.Results ?? [];
-    if (request?.ClientFilter && request.ClientFilter.filters.length > 0) {
-      rows = ApplyClientRefinements(rows, {
-        ClientFilter: request.ClientFilter,
-        DeniedFields: this.buildDeniedSet(),
-      });
+    const rawRows = result.Results ?? [];
+    if (!hasClientFilter) {
+      return {
+        Success: true,
+        Rows: rawRows,
+        RowCount: rawRows.length,
+        TotalRowCount: result.TotalRowCount ?? rawRows.length,
+        ...(result.TotalRowCountIsLowerBound === true ? { TotalRowCountIsLowerBound: true } : {}),
+        Schema: this.Schema,
+      };
     }
 
-    return {
-      Success: true,
-      Rows: rows,
-      RowCount: rows.length,
-      TotalRowCount: request?.ClientFilter ? rows.length : (result.TotalRowCount ?? rows.length),
-      Schema: this.Schema,
-    };
+    return this.buildRefinedLoadResult(rawRows, result, request);
   }
 
   /** Re-runs the most recent load request with `ForceRefresh: true`. */
@@ -193,7 +196,42 @@ export class EntityViewDataSource<TRow extends ViewingRecord = ViewingRecord>
     return (params, contextUser) => rv.RunView<TRow>(params, contextUser);
   }
 
-  private buildRunViewParams(request?: ViewingDataLoadRequest): RunViewParams {
+  private buildRefinedLoadResult(
+    rawRows: readonly TRow[],
+    result: RunViewResult<TRow>,
+    request?: ViewingDataLoadRequest,
+  ): ViewingDataLoadResult<TRow> {
+    const refined = ApplyClientRefinements(rawRows, {
+      ClientFilter: request?.ClientFilter,
+      DeniedFields: this.buildDeniedSet(),
+    });
+    const paged = ApplyClientPagination(refined, request?.StartRow, request?.MaxRows);
+    const serverTotal = typeof result.TotalRowCount === 'number' ? result.TotalRowCount : undefined;
+    const isServerCapped =
+      result.TotalRowCountIsLowerBound === true ||
+      (serverTotal !== undefined && serverTotal > rawRows.length);
+
+    const warningMessage = isServerCapped
+      ? serverTotal !== undefined && serverTotal > rawRows.length
+        ? `Server returned ${rawRows.length} of ${serverTotal} rows for entity '${this.entity.Name}'; client-side filter and TotalRowCount reflect only the returned subset.`
+        : `Server returned a partial/bounded row set (${rawRows.length} rows) for entity '${this.entity.Name}'; client-side filter and TotalRowCount reflect only the returned subset.`
+      : undefined;
+
+    return {
+      Success: true,
+      Rows: paged,
+      RowCount: paged.length,
+      TotalRowCount: refined.length,
+      ...(isServerCapped ? { IsTruncated: true, TotalRowCountIsLowerBound: true } : {}),
+      ...(warningMessage ? { WarningMessage: warningMessage } : {}),
+      Schema: this.Schema,
+    };
+  }
+
+  private buildRunViewParams(
+    request?: ViewingDataLoadRequest,
+    omitPagination = false,
+  ): RunViewParams {
     const denied = this.buildDeniedSet();
     const extraFilter = request?.ExtraFilter ?? this.defaultExtraFilter;
     const orderBy = this.buildOrderBy(request?.Sort, denied) ?? this.defaultOrderBy;
@@ -210,8 +248,8 @@ export class EntityViewDataSource<TRow extends ViewingRecord = ViewingRecord>
       ...(orderBy ? { OrderBy: orderBy } : {}),
       ...(request?.SearchText ? { UserSearchString: request.SearchText } : {}),
       ...(fields && fields.length > 0 ? { Fields: fields } : {}),
-      ...(typeof request?.StartRow === 'number' ? { StartRow: request.StartRow } : {}),
-      ...(typeof request?.MaxRows === 'number' ? { MaxRows: request.MaxRows } : {}),
+      ...(!omitPagination && typeof request?.StartRow === 'number' ? { StartRow: request.StartRow } : {}),
+      ...(!omitPagination && typeof request?.MaxRows === 'number' ? { MaxRows: request.MaxRows } : {}),
       ...(request?.ForceRefresh ? { BypassCache: true } : {}),
     };
   }

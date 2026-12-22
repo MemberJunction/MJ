@@ -17,7 +17,11 @@ import type { IDisplayConfiguration } from '@memberjunction/display-core';
 import type { IMJDatasetSchema } from '../schema/mj-dataset-schema.js';
 import { QuerySchemaAdapter } from '../schema/query-schema.adapter.js';
 import type { ViewingRecord } from '../types/view-metadata.types.js';
-import { ApplyClientRefinements } from './client-filter.util.js';
+import {
+  ApplyClientPagination,
+  ApplyClientRefinements,
+  HasActiveClientRefinement,
+} from './client-filter.util.js';
 import type {
   IViewingDataSource,
   ViewingDataLoadRequest,
@@ -116,7 +120,15 @@ export class SavedQueryDataSource<TRow extends ViewingRecord = ViewingRecord>
       };
     }
 
-    const params = this.buildRunQueryParams(request);
+    const initialDenied = this.buildDeniedSet();
+    const hasClientRefinement = HasActiveClientRefinement({
+      SearchText: request?.SearchText,
+      ClientFilter: request?.ClientFilter,
+      Sort: request?.Sort,
+      DeniedFields: initialDenied,
+    });
+
+    const params = this.buildRunQueryParams(request, hasClientRefinement);
     const runner = this.resolveRunner();
     const result = await runner(params, this.user);
     if (!result.Success) {
@@ -145,30 +157,19 @@ export class SavedQueryDataSource<TRow extends ViewingRecord = ViewingRecord>
       });
     }
 
-    const hasClientRefinement = Boolean(
-      request?.SearchText?.trim() ||
-      (request?.ClientFilter && request.ClientFilter.filters.length > 0) ||
-      (request?.Sort && request.Sort.length > 0),
-    );
+    if (!hasClientRefinement) {
+      return {
+        Success: true,
+        Rows: rawRows,
+        RowCount: rawRows.length,
+        TotalRowCount: result.TotalRowCount ?? rawRows.length,
+        Schema: this.schema,
+        ExecutionTimeMs: result.ExecutionTime,
+        CacheHit: result.CacheHit,
+      };
+    }
 
-    const rows = hasClientRefinement
-      ? ApplyClientRefinements(rawRows, {
-          SearchText: request?.SearchText,
-          ClientFilter: request?.ClientFilter,
-          Sort: request?.Sort,
-          DeniedFields: new Set((this.schema.DeniedFieldNames ?? []).map((n) => n.trim().toLowerCase())),
-        })
-      : rawRows;
-
-    return {
-      Success: true,
-      Rows: rows,
-      RowCount: rows.length,
-      TotalRowCount: hasClientRefinement ? rows.length : (result.TotalRowCount ?? rows.length),
-      Schema: this.schema,
-      ExecutionTimeMs: result.ExecutionTime,
-      CacheHit: result.CacheHit,
-    };
+    return this.buildRefinedLoadResult(rawRows, result, request);
   }
 
   /** Re-runs the most recent load request with `ForceRefresh: true`. */
@@ -208,7 +209,50 @@ export class SavedQueryDataSource<TRow extends ViewingRecord = ViewingRecord>
     return (params, contextUser) => rq.RunQuery(params, contextUser);
   }
 
-  private buildRunQueryParams(request?: ViewingDataLoadRequest): RunQueryParams {
+  private buildRefinedLoadResult(
+    rawRows: readonly TRow[],
+    result: RunQueryResult,
+    request?: ViewingDataLoadRequest,
+  ): ViewingDataLoadResult<TRow> {
+    const refined = ApplyClientRefinements(rawRows, {
+      SearchText: request?.SearchText,
+      ClientFilter: request?.ClientFilter,
+      Sort: request?.Sort,
+      DeniedFields: this.buildDeniedSet(),
+    });
+    const paged = ApplyClientPagination(refined, request?.StartRow, request?.MaxRows);
+    const serverTotal = typeof result.TotalRowCount === 'number' ? result.TotalRowCount : undefined;
+    const isServerCapped =
+      (serverTotal !== undefined && serverTotal > rawRows.length) ||
+      (typeof result.PageNumber === 'number' && result.PageNumber > 1);
+
+    const warningMessage = isServerCapped
+      ? serverTotal !== undefined && serverTotal > rawRows.length
+        ? `Server returned ${rawRows.length} of ${serverTotal} rows for query '${this.query.Name}'; client-side refinement and TotalRowCount reflect only the returned subset.`
+        : `Server returned a partial page (${rawRows.length} rows) for query '${this.query.Name}'; client-side refinement and TotalRowCount reflect only the returned subset.`
+      : undefined;
+
+    return {
+      Success: true,
+      Rows: paged,
+      RowCount: paged.length,
+      TotalRowCount: refined.length,
+      ...(isServerCapped ? { IsTruncated: true, TotalRowCountIsLowerBound: true } : {}),
+      ...(warningMessage ? { WarningMessage: warningMessage } : {}),
+      Schema: this.schema,
+      ExecutionTimeMs: result.ExecutionTime,
+      CacheHit: result.CacheHit,
+    };
+  }
+
+  private buildDeniedSet(): Set<string> {
+    return new Set((this.schema.DeniedFieldNames ?? []).map((n) => n.trim().toLowerCase()));
+  }
+
+  private buildRunQueryParams(
+    request?: ViewingDataLoadRequest,
+    omitPagination = false,
+  ): RunQueryParams {
     const mergedParameters: Record<string, unknown> = {
       ...(this.defaultParameters ?? {}),
       ...(request?.Parameters ?? {}),
@@ -216,8 +260,8 @@ export class SavedQueryDataSource<TRow extends ViewingRecord = ViewingRecord>
     return {
       QueryID: this.query.ID,
       ...(Object.keys(mergedParameters).length > 0 ? { Parameters: mergedParameters } : {}),
-      ...(typeof request?.StartRow === 'number' ? { StartRow: request.StartRow } : {}),
-      ...(typeof request?.MaxRows === 'number' ? { MaxRows: request.MaxRows } : {}),
+      ...(!omitPagination && typeof request?.StartRow === 'number' ? { StartRow: request.StartRow } : {}),
+      ...(!omitPagination && typeof request?.MaxRows === 'number' ? { MaxRows: request.MaxRows } : {}),
       ...(request?.ForceRefresh ? { BypassCache: true } : {}),
     };
   }

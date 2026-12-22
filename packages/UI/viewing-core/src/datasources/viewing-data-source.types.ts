@@ -45,6 +45,17 @@ export interface ViewingDataLoadResult<TRow = ViewingRecord> {
   RowCount: number;
   /** Total matching row count before pagination. */
   TotalRowCount: number;
+  /**
+   * True when client-side refinement ran against a capped/partial server result
+   * (so not all matching server rows could be inspected).
+   */
+  IsTruncated?: boolean;
+  /**
+   * True when {@link TotalRowCount} is a guaranteed lower bound rather than an exact total.
+   */
+  TotalRowCountIsLowerBound?: boolean;
+  /** Optional informational warning (e.g. when a server cap truncated client refinement). */
+  WarningMessage?: string;
   /** Active enriched schema (may be updated with server-inferred `RunQueryResult.Fields`). */
   Schema: IMJDatasetSchema;
   /** Error message when {@link Success} is `false`. */

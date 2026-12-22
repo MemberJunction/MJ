@@ -283,6 +283,195 @@ describe('IViewingDataSource implementations (L3 ./datasources)', () => {
     expect(failed.Success).toBe(false);
     expect(failed.ErrorMessage).toContain('upstream failure');
   });
+
+  it('SavedQueryDataSource fetches all rows before client sort/filter/search, then paginates and flags server caps', async () => {
+    const allRows = Array.from({ length: 500 }, (_, i) => ({
+      N: i,
+      Label: i % 10 === 0 ? `Special-${i}` : `Item-${i}`,
+    }));
+    const query = new QueryInfo({ ID: 'q-paged', Name: 'Paged Items', Fields: [] });
+    const capturedParams: Array<{ StartRow?: number; MaxRows?: number }> = [];
+
+    const fullRunner = vi.fn(async (params: { StartRow?: number; MaxRows?: number }): Promise<RunQueryResult> => {
+      capturedParams.push(params);
+      const start = params.StartRow ?? 0;
+      const slice = typeof params.MaxRows === 'number'
+        ? allRows.slice(start, start + params.MaxRows)
+        : allRows.slice(start);
+      return {
+        QueryID: 'q-paged',
+        QueryName: 'Paged Items',
+        Success: true,
+        Results: slice,
+        RowCount: slice.length,
+        TotalRowCount: allRows.length,
+        ExecutionTime: 5,
+        ErrorMessage: '',
+      };
+    });
+
+    const ds = new SavedQueryDataSource({ Query: query, RunQueryRunner: fullRunner });
+
+    // Reviewer probe: 500 rows, MaxRows 50, sort N desc -> TotalRowCount 500 and first row 499
+    const sortedPage1 = await ds.Load({ MaxRows: 50, Sort: [{ field: 'N', direction: 'desc' }] });
+    expect(capturedParams[0].StartRow).toBeUndefined();
+    expect(capturedParams[0].MaxRows).toBeUndefined();
+    expect(sortedPage1.TotalRowCount).toBe(500);
+    expect(sortedPage1.RowCount).toBe(50);
+    expect(sortedPage1.Rows[0]['N']).toBe(499);
+    expect(sortedPage1.Rows[49]['N']).toBe(450);
+    expect(sortedPage1.IsTruncated).toBeUndefined();
+
+    // Page 2 of sorted results
+    const sortedPage2 = await ds.Load({ StartRow: 50, MaxRows: 50, Sort: [{ field: 'N', direction: 'desc' }] });
+    expect(sortedPage2.TotalRowCount).toBe(500);
+    expect(sortedPage2.RowCount).toBe(50);
+    expect(sortedPage2.Rows[0]['N']).toBe(449);
+
+    // Search finds matches beyond page 1 (Special-40 plus Special-400..490 => 11 matches)
+    const searched = await ds.Load({ StartRow: 0, MaxRows: 10, SearchText: 'Special-4' });
+    expect(searched.TotalRowCount).toBe(11);
+    expect(searched.RowCount).toBe(10);
+    expect(searched.Rows[0]['N']).toBe(40);
+    expect(searched.Rows[1]['N']).toBe(400);
+
+    // Empty refinement preserves server pagination and server TotalRowCount
+    const unrefined = await ds.Load({
+      StartRow: 50,
+      MaxRows: 50,
+      SearchText: '   ',
+      ClientFilter: { logic: 'and', filters: [] },
+      Sort: [],
+    });
+    expect(capturedParams[3].StartRow).toBe(50);
+    expect(capturedParams[3].MaxRows).toBe(50);
+    expect(unrefined.TotalRowCount).toBe(500);
+    expect(unrefined.RowCount).toBe(50);
+    expect(unrefined.Rows[0]['N']).toBe(50);
+
+    // Server cap during client refinement flags truncation instead of reporting subset count as exact total
+    const cappedRunner = vi.fn(async (): Promise<RunQueryResult> => ({
+      QueryID: 'q-paged',
+      QueryName: 'Paged Items',
+      Success: true,
+      Results: allRows.slice(0, 100),
+      RowCount: 100,
+      TotalRowCount: 500,
+      ExecutionTime: 5,
+      ErrorMessage: '',
+    }));
+    const cappedDs = new SavedQueryDataSource({ Query: query, RunQueryRunner: cappedRunner });
+    const cappedRes = await cappedDs.Load({ MaxRows: 50, Sort: [{ field: 'N', direction: 'desc' }] });
+    expect(cappedRes.IsTruncated).toBe(true);
+    expect(cappedRes.TotalRowCountIsLowerBound).toBe(true);
+    expect(cappedRes.WarningMessage).toContain('100');
+    expect(cappedRes.WarningMessage).toContain('500');
+    expect(cappedRes.RowCount).toBe(50);
+    expect(cappedRes.TotalRowCount).toBe(100);
+  });
+
+  it('EntityViewDataSource fetches unpaged rows when ClientFilter has predicates, handles empty ClientFilter, and flags capped fetches', async () => {
+    const allRows = Array.from({ length: 5000 }, (_, i) => ({
+      ID: String(i),
+      Bucket: i % 10 === 0 ? 'Match' : 'Other',
+      N: i,
+    }));
+    const entity = new EntityInfo({
+      ID: 'ent-big',
+      Name: 'BigItems',
+      AllowAllRowsAPI: true,
+      Fields: [
+        new EntityFieldInfo({ ID: 'b1', Name: 'ID', Type: 'nvarchar', IsPrimaryKey: true }),
+        new EntityFieldInfo({ ID: 'b2', Name: 'Bucket', Type: 'nvarchar' }),
+        new EntityFieldInfo({ ID: 'b3', Name: 'N', Type: 'int' }),
+      ],
+    });
+    const capturedParams: RunViewParams[] = [];
+
+    const fullRunner = vi.fn(async (params: RunViewParams): Promise<RunViewResult<Record<string, unknown>>> => {
+      capturedParams.push(params);
+      const start = params.StartRow ?? 0;
+      const slice = typeof params.MaxRows === 'number'
+        ? allRows.slice(start, start + params.MaxRows)
+        : allRows.slice(start);
+      return {
+        Success: true,
+        Results: slice,
+        RowCount: slice.length,
+        TotalRowCount: allRows.length,
+        ExecutionTime: 7,
+        ErrorMessage: '',
+      };
+    });
+
+    const ds = new EntityViewDataSource({ Entity: entity, RunViewRunner: fullRunner });
+
+    // Reviewer probe: 5000 rows, ClientFilter matches 500 rows (1 in 10), MaxRows 50
+    const filteredPage1 = await ds.Load({
+      StartRow: 0,
+      MaxRows: 50,
+      ClientFilter: {
+        logic: 'and',
+        filters: [{ field: 'Bucket', operator: 'eq', value: 'Match' }],
+      },
+    });
+    expect(capturedParams[0].StartRow).toBeUndefined();
+    expect(capturedParams[0].MaxRows).toBeUndefined();
+    expect(filteredPage1.TotalRowCount).toBe(500);
+    expect(filteredPage1.RowCount).toBe(50);
+    expect(filteredPage1.Rows[0]['N']).toBe(0);
+    expect(filteredPage1.Rows[49]['N']).toBe(490);
+    expect(filteredPage1.IsTruncated).toBeUndefined();
+
+    // Page 2 of filtered results
+    const filteredPage2 = await ds.Load({
+      StartRow: 50,
+      MaxRows: 50,
+      ClientFilter: {
+        logic: 'and',
+        filters: [{ field: 'Bucket', operator: 'eq', value: 'Match' }],
+      },
+    });
+    expect(filteredPage2.TotalRowCount).toBe(500);
+    expect(filteredPage2.RowCount).toBe(50);
+    expect(filteredPage2.Rows[0]['N']).toBe(500);
+
+    // Non-null empty ClientFilter (and nested empty group) preserves server paging and TotalRowCount 5000
+    const emptyFilter = await ds.Load({
+      StartRow: 0,
+      MaxRows: 50,
+      ClientFilter: { logic: 'and', filters: [{ logic: 'or', filters: [] }] },
+    });
+    expect(capturedParams[2].StartRow).toBe(0);
+    expect(capturedParams[2].MaxRows).toBe(50);
+    expect(emptyFilter.RowCount).toBe(50);
+    expect(emptyFilter.TotalRowCount).toBe(5000);
+
+    // Server cap (e.g. UserViewMaxRows) during ClientFilter flags truncation instead of reporting exact total
+    const cappedRunner = vi.fn(async (): Promise<RunViewResult<Record<string, unknown>>> => ({
+      Success: true,
+      Results: allRows.slice(0, 1000),
+      RowCount: 1000,
+      TotalRowCount: 5000,
+      ExecutionTime: 9,
+      ErrorMessage: '',
+    }));
+    const cappedDs = new EntityViewDataSource({ Entity: entity, RunViewRunner: cappedRunner });
+    const cappedRes = await cappedDs.Load({
+      StartRow: 0,
+      MaxRows: 50,
+      ClientFilter: {
+        logic: 'and',
+        filters: [{ field: 'Bucket', operator: 'eq', value: 'Match' }],
+      },
+    });
+    expect(cappedRes.IsTruncated).toBe(true);
+    expect(cappedRes.TotalRowCountIsLowerBound).toBe(true);
+    expect(cappedRes.TotalRowCount).toBe(100);
+    expect(cappedRes.RowCount).toBe(50);
+    expect(cappedRes.WarningMessage).toContain('1000');
+    expect(cappedRes.WarningMessage).toContain('5000');
+  });
 });
 
 describe('ViewTypeRegistryCore 13-modality schema-driven availability', () => {
