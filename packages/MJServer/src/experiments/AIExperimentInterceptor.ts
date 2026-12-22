@@ -519,23 +519,47 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
             );
             if (shouldPublishScores && completedSplitTestId) {
                 try {
-                    const publishResult = await AIExperimentScoringService.Instance.PublishObservationScores(
+                    // Keep only the durable Pending-row insert on the user-facing request path;
+                    // publish asynchronously so WorkQueue latency never blocks completion.
+                    const enqueued = await AIExperimentScoringService.Instance.EnqueueObservationScores(
                         provider,
                         writeUser,
                         event.ObservationId,
                         completedSplitTestId,
                         { RefreshSnapshots: true },
                     );
-                    if (publishResult.FailedCount > 0) {
+                    if (enqueued.FailedCount > 0) {
                         LogError(
-                            `ServerAIExperimentInterceptor.CompleteObservation: ${publishResult.FailedCount} scoring message(s) failed to publish for observation '${event.ObservationId}' (Pending score rows retained for reconciler sweep).`,
+                            `ServerAIExperimentInterceptor.CompleteObservation: ${enqueued.FailedCount} score row(s) failed to enqueue for observation '${event.ObservationId}'.`,
                         );
                     }
-                } catch (pubErr) {
+                    if (enqueued.PendingMessages.length > 0) {
+                        void AIExperimentScoringService.Instance.DispatchScoreMessages(
+                            provider,
+                            writeUser,
+                            enqueued.PendingMessages,
+                            completedSplitTestId,
+                        )
+                            .then((dispatchResult) => {
+                                if (dispatchResult.FailedCount > 0) {
+                                    LogError(
+                                        `ServerAIExperimentInterceptor.CompleteObservation: ${dispatchResult.FailedCount} scoring message(s) failed to publish for observation '${event.ObservationId}' (Pending score rows retained for reconciler sweep).`,
+                                    );
+                                }
+                            })
+                            .catch((pubErr: unknown) => {
+                                LogError(
+                                    `ServerAIExperimentInterceptor.CompleteObservation scoring publish failed: ${pubErr instanceof Error ? pubErr.message : String(pubErr)}`,
+                                    undefined,
+                                    pubErr,
+                                );
+                            });
+                    }
+                } catch (enqErr) {
                     LogError(
-                        `ServerAIExperimentInterceptor.CompleteObservation scoring publish failed: ${pubErr instanceof Error ? pubErr.message : String(pubErr)}`,
+                        `ServerAIExperimentInterceptor.CompleteObservation scoring enqueue failed: ${enqErr instanceof Error ? enqErr.message : String(enqErr)}`,
                         undefined,
-                        pubErr,
+                        enqErr,
                     );
                 }
             }

@@ -259,7 +259,7 @@ describe('AIExperimentScoringService (ClaimToken fencing, queue pipeline, stats 
                 }
                 if (entityName === 'MJ: Split Test Run Scores') {
                     const draft: FakeScoreRow = {
-                        ID: `aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa0${nextScoreSeq++}`,
+                        ID: `aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa${String(nextScoreSeq++).padStart(2, '0')}`,
                         ObservationID: '',
                         SplitTestGoalID: '',
                         ScorerHash: '',
@@ -418,14 +418,22 @@ describe('AIExperimentScoringService (ClaimToken fencing, queue pipeline, stats 
                         return [{ ID: row.ID, AttemptCount: row.AttemptCount }];
                     }
                     if (sql.includes('MAX_ATTEMPTS_EXCEEDED')) {
-                        const [maxAttempts, errorCode, id, claimToken] = params as [number, string, string, string];
+                        const [maxAttempts, details, id, claimToken] = params as [number, string | null, string, string];
                         const row = scoreStore.get(id);
                         if (!row || row.Status !== 'Running' || !UUIDsEqual(row.ClaimToken, claimToken)) return [];
                         const exhausted = row.AttemptCount >= maxAttempts;
                         row.Status = exhausted ? 'Unavailable' : 'Pending';
                         row.ClaimToken = null;
                         row.ClaimedAt = null;
-                        row.ErrorCode = exhausted ? 'MAX_ATTEMPTS_EXCEEDED' : errorCode;
+                        row.ErrorCode = exhausted ? 'MAX_ATTEMPTS_EXCEEDED' : 'RETRY_RELEASED';
+                        row.Details = details;
+                        return [{ ID: row.ID }];
+                    }
+                    if (sql.includes('SET [ClaimedAt] =') || sql.includes('SET "ClaimedAt" =')) {
+                        const [claimedAtIso, id, claimToken] = params as [string, string, string];
+                        const row = scoreStore.get(id);
+                        if (!row || row.Status !== 'Running' || !UUIDsEqual(row.ClaimToken, claimToken)) return [];
+                        row.ClaimedAt = new Date(claimedAtIso);
                         return [{ ID: row.ID }];
                     }
                     if (sql.includes("'SCORER_HASH_CHANGED'")) {
@@ -634,7 +642,7 @@ describe('AIExperimentScoringService (ClaimToken fencing, queue pipeline, stats 
         expect(scoreStore.size).toBe(1);
         expect([...scoreStore.values()][0].Status).toBe('Pending');
 
-        expect(published).toHaveLength(1);
+        await vi.waitFor(() => expect(published).toHaveLength(1));
         const scoreMsg = published[0];
         expect(scoreMsg.Topic).toBe(AI_EXPERIMENT_SCORE_TOPIC);
         const scorePayload = scoreMsg.Payload as AIExperimentScoreMessagePayload;
@@ -1610,6 +1618,265 @@ describe('AIExperimentScoringService (ClaimToken fencing, queue pipeline, stats 
             vi.useRealTimers();
         }
     });
+
+    it('scores fast failed Latency runs and zero-cost failed Cost runs as non-converting failures in snapshots (Wave 2 PR-1)', async () => {
+        const fastFailedObs = { Status: 'Failed', DurationMS: 300, CostUSD: 0 } as never;
+        const latencyGoalConfig = {
+            schemaVersion: 1,
+            managedBy: 'AIExperimentScoring' as const,
+            oracleScoring: { oracleType: 'Latency' as const, passThreshold: 1000, direction: 'LowerIsBetter' as const },
+        };
+        const costGoalConfig = {
+            schemaVersion: 1,
+            managedBy: 'AIExperimentScoring' as const,
+            oracleScoring: { oracleType: 'Cost' as const, passThreshold: 0.05, direction: 'LowerIsBetter' as const },
+        };
+
+        const latencyResult = EvaluateDeterministicGoal(fastFailedObs, latencyGoalConfig);
+        expect(latencyResult).toMatchObject({
+            Status: 'Scored',
+            Passed: false,
+            Score: 0,
+            RawValue: 300,
+            ErrorCode: 'EXECUTION_FAILED',
+        });
+
+        const costResult = EvaluateDeterministicGoal(fastFailedObs, costGoalConfig);
+        expect(costResult).toMatchObject({
+            Status: 'Scored',
+            Passed: false,
+            Score: 0,
+            RawValue: 0,
+            ErrorCode: 'EXECUTION_FAILED',
+        });
+
+        // Verify snapshot rollup for both Latency and Cost goals keeps the failed run in the denominator with 0 conversions.
+        const user = makeUser('owner');
+        const provider = createProvider();
+        const costGoalId = HUMAN_GOAL_ID;
+        const latencyCfgStr = JSON.stringify(latencyGoalConfig);
+        const costCfgStr = JSON.stringify(costGoalConfig);
+        goalStore.set(AI_GOAL_ID, {
+            ID: AI_GOAL_ID,
+            SplitTestID: SPLIT_TEST_ID,
+            Name: 'Latency Gate',
+            Direction: 'Minimize',
+            GoalRole: 'Primary',
+            Configuration: latencyCfgStr,
+        });
+        goalStore.set(costGoalId, {
+            ID: costGoalId,
+            SplitTestID: SPLIT_TEST_ID,
+            Name: 'Cost Gate',
+            Direction: 'Minimize',
+            GoalRole: 'Secondary',
+            Configuration: costCfgStr,
+        });
+        obsStore.clear();
+        obsStore.set(OBS_1_ID, {
+            ID: OBS_1_ID,
+            SplitTestID: SPLIT_TEST_ID,
+            SplitTestVariantID: VARIANT_A_ID,
+            SplitTestAssignmentID: ASSIGN_1_ID,
+            IsPrimarySubjectObservation: true,
+            Status: 'Completed',
+            DurationMS: 450,
+            CostUSD: 0.02,
+            ExposedAt: new Date(),
+            SamplingDisposition: 'Full Cohort',
+        });
+        obsStore.set(OBS_2_ID, {
+            ID: OBS_2_ID,
+            SplitTestID: SPLIT_TEST_ID,
+            SplitTestVariantID: VARIANT_B_ID,
+            SplitTestAssignmentID: ASSIGN_2_ID,
+            IsPrimarySubjectObservation: true,
+            Status: 'Failed',
+            DurationMS: 300,
+            CostUSD: 0,
+            ExposedAt: new Date(),
+            SamplingDisposition: 'Full Cohort',
+        });
+
+        for (const [obsId, gId] of [
+            [OBS_1_ID, AI_GOAL_ID],
+            [OBS_2_ID, AI_GOAL_ID],
+            [OBS_1_ID, costGoalId],
+            [OBS_2_ID, costGoalId],
+        ] as const) {
+            const res = await AIExperimentScoringService.Instance.ProcessScoreWorkItem(provider, user, {
+                ObservationID: obsId,
+                SplitTestGoalID: gId,
+                RefreshSnapshots: false,
+            });
+            expect(res.Handled).toBe(true);
+        }
+
+        const failedLatencyScore = [...scoreStore.values()].find(
+            (s) => s.ObservationID === OBS_2_ID && s.SplitTestGoalID === AI_GOAL_ID,
+        )!;
+        const failedCostScore = [...scoreStore.values()].find(
+            (s) => s.ObservationID === OBS_2_ID && s.SplitTestGoalID === costGoalId,
+        )!;
+        expect(failedLatencyScore).toMatchObject({ Status: 'Scored', Passed: false, Score: 0, ErrorCode: 'EXECUTION_FAILED' });
+        expect(failedCostScore).toMatchObject({ Status: 'Scored', Passed: false, Score: 0, ErrorCode: 'EXECUTION_FAILED' });
+
+        await AIExperimentScoringService.Instance.RefreshCanarySnapshots(provider, user, SPLIT_TEST_ID);
+        for (const gId of [AI_GOAL_ID, costGoalId]) {
+            const snapA = savedSnapshots.find((s) => s.SplitTestGoalID === gId && s.SplitTestVariantID === VARIANT_A_ID)!;
+            const snapB = savedSnapshots.find((s) => s.SplitTestGoalID === gId && s.SplitTestVariantID === VARIANT_B_ID)!;
+            expect(snapA.EvaluatedDenominator).toBe(1);
+            expect(snapA.ConversionsCount).toBe(1);
+            expect(snapB.EvaluatedDenominator).toBe(1);
+            expect(snapB.ConversionsCount).toBe(0);
+            expect(snapB.ConversionRate).toBe(0);
+            expect(Number(snapB.BayesianProbBeatBest)).toBeLessThan(Number(snapA.BayesianProbBeatBest));
+        }
+    });
+
+    it('CompleteObservation returns without waiting on slow publisher while keeping Pending row durable (Wave 2 PR-2)', async () => {
+        let releasePublish!: () => void;
+        let publishStarted = false;
+        let publishFinished = false;
+        AIExperimentScoringService.Instance.SetPublisher(async () => {
+            publishStarted = true;
+            await new Promise<void>((resolve) => {
+                releasePublish = resolve;
+            });
+            publishFinished = true;
+            return 'Accepted';
+        });
+
+        const provider = createProvider();
+        const interceptor = new ServerAIExperimentInterceptor();
+        await interceptor.CompleteObservation({
+            SplitTestId: SPLIT_TEST_ID,
+            ObservationId: OBS_1_ID,
+            InvocationId: OBS_1_ID,
+            Outcome: 'Completed',
+            DurationMS: 420,
+            CostUSD: 0.012,
+            ContextUser: makeUser('owner'),
+            Provider: provider,
+        });
+
+        expect(scoreStore.size).toBe(1);
+        expect([...scoreStore.values()][0].Status).toBe('Pending');
+        expect(publishFinished).toBe(false);
+
+        await vi.waitFor(() => expect(publishStarted).toBe(true));
+        releasePublish();
+        await vi.waitFor(() => expect(publishFinished).toBe(true));
+    });
+
+    it('writes fixed ErrorCode and sanitized Details on ReleaseClaim for both SQL and entity paths (Wave 2 PR-3)', async () => {
+        const user = makeUser('owner');
+        const claimToken = '99999999-9999-4999-8999-999999999944';
+        const rawErr = 'DB error:\n\tconnection reset\x00now';
+        const expectedDetails = 'DB error: connection reset now';
+
+        for (const withAtomicSql of [true, false]) {
+            scoreStore.clear();
+            scoreStore.set(SCORE_1_ID, {
+                ID: SCORE_1_ID,
+                ObservationID: OBS_1_ID,
+                SplitTestGoalID: AI_GOAL_ID,
+                ScorerHash: ComputeScorerHash(AI_GOAL_ID, aiGoalConfig),
+                Status: 'Running',
+                ClaimToken: claimToken,
+                ClaimedAt: new Date(),
+                Passed: null,
+                Score: null,
+                RawValue: null,
+                RubricEvaluationID: null,
+                JudgePromptRunID: null,
+                JudgeCostUSD: null,
+                AttemptCount: 1,
+                ScoredAt: null,
+                Details: null,
+                ErrorCode: null,
+                ConfigurationObject: null,
+            });
+            const provider = createProvider({ withAtomicSql });
+            const released = await AIExperimentScoringService.Instance.ReleaseClaim(
+                provider,
+                user,
+                SCORE_1_ID,
+                claimToken,
+                rawErr,
+                { MaxAttempts: 3 },
+            );
+            expect(released).toBe(true);
+            const row = scoreStore.get(SCORE_1_ID)!;
+            expect(row.Status).toBe('Pending');
+            expect(row.ErrorCode).toBe('RETRY_RELEASED');
+            expect(row.Details).toBe(expectedDetails);
+        }
+    });
+
+    it('renews ClaimedAt with ClaimToken fencing during slow injected evaluator (Wave 2 PR-4)', async () => {
+        const user = makeUser('owner');
+        const provider = createProvider({ withAtomicSql: true });
+        let initialClaimedAtMs = 0;
+        AIExperimentScoringService.Instance.SetEvaluator({
+            Evaluate: async () => {
+                const runningRow = [...scoreStore.values()][0];
+                initialClaimedAtMs = runningRow.ClaimedAt ? runningRow.ClaimedAt.getTime() : 0;
+                await new Promise((r) => setTimeout(r, 35));
+                return { Status: 'Scored', Passed: true, Score: 0.9, RawValue: 1 };
+            },
+        });
+
+        const res = await AIExperimentScoringService.Instance.ProcessScoreWorkItem(
+            provider,
+            user,
+            { ObservationID: OBS_1_ID, SplitTestGoalID: AI_GOAL_ID, RefreshSnapshots: false },
+            { LeaseHeartbeatIntervalMs: 10 },
+        );
+        expect(res.Handled).toBe(true);
+        const row = [...scoreStore.values()][0];
+        expect(row.ClaimedAt ? row.ClaimedAt.getTime() : 0).toBeGreaterThan(initialClaimedAtMs);
+
+        // Wrong ClaimToken cannot renew a running lease.
+        row.Status = 'Running';
+        row.ClaimToken = '99999999-9999-4999-8999-999999999955';
+        const wrongTokenRenewed = await AIExperimentScoringService.Instance.RenewClaimLease(
+            provider,
+            user,
+            row.ID,
+            '99999999-9999-4999-8999-999999999966',
+        );
+        expect(wrongTokenRenewed).toBe(false);
+    });
+
+    it('retries work item when snapshot-refresh publish is rejected and republishes on AlreadyTerminal (Wave 2 PR-5)', async () => {
+        const user = makeUser('owner');
+        const provider = createProvider();
+        let publishAttempts = 0;
+        AIExperimentScoringService.Instance.SetPublisher(async () => {
+            publishAttempts += 1;
+            return publishAttempts === 1 ? 'Rejected' : 'Accepted';
+        });
+
+        const handler = new AIExperimentScoringWorkHandler();
+        handler.BindExecutionContext({ Provider: provider, ContextUser: user });
+        const msg = {
+            MessageID: '00000000-0000-4000-8000-00000000m055',
+            Topic: AI_EXPERIMENT_SCORE_TOPIC,
+            Payload: { ObservationID: OBS_1_ID, SplitTestGoalID: AI_GOAL_ID, RefreshSnapshots: true },
+            PublishedAt: new Date().toISOString(),
+            Attributes: {},
+        };
+
+        const first = await handler.Handle(msg, makeWorkContext(1, 5));
+        expect(first.Kind).toBe('Retry');
+        expect([...scoreStore.values()][0].Status).toBe('Scored');
+        expect(publishAttempts).toBe(1);
+
+        const second = await handler.Handle(msg, makeWorkContext(2, 5));
+        expect(second.Kind).toBe('Complete');
+        expect(publishAttempts).toBe(2);
+    });
 });
 
 describe('Testing.GetCanaryReport (100% write-free, fail-closed, primary-subject stats & LosingRuns ranking)', () => {
@@ -1996,5 +2263,108 @@ describe('Testing.GetCanaryReport (100% write-free, fail-closed, primary-subject
         );
         expect(res.Success).toBe(true);
         expect(res.Output?.LosingRuns.map((r) => r.ObservationID)).toEqual([OBS_2_ID]);
+    });
+
+    it('keeps fast failed Latency and zero-cost failed Cost runs out of conversions and in LosingRuns (Wave 2 PR-1)', async () => {
+        const op = new TestingGetCanaryReportOperation();
+        const provider = createReadOnlyProvider(true);
+        const caller = makeUser('reader');
+        const latencyGoalConfig = JSON.stringify({
+            schemaVersion: 1,
+            managedBy: 'AIExperimentScoring',
+            oracleScoring: { oracleType: 'Latency', passThreshold: 1000, direction: 'LowerIsBetter' },
+        });
+        const costGoalConfig = JSON.stringify({
+            schemaVersion: 1,
+            managedBy: 'AIExperimentScoring',
+            oracleScoring: { oracleType: 'Cost', passThreshold: 0.05, direction: 'LowerIsBetter' },
+        });
+        const observations = [
+            { ID: OBS_1_ID, SplitTestVariantID: VARIANT_A_ID, SplitTestAssignmentID: ASSIGN_1_ID, IsPrimarySubjectObservation: true, AgentRunID: null, PromptRunID: OBS_1_ID, SamplingDisposition: 'Full Cohort', Status: 'Completed', ExposedAt: new Date(), CompletedAt: new Date('2026-12-22T01:00:00Z'), DurationMS: 450, CostUSD: 0.02, ErrorCode: null, Configuration: null },
+            { ID: OBS_2_ID, SplitTestVariantID: VARIANT_B_ID, SplitTestAssignmentID: ASSIGN_2_ID, IsPrimarySubjectObservation: true, AgentRunID: null, PromptRunID: OBS_2_ID, SamplingDisposition: 'Full Cohort', Status: 'Failed', ExposedAt: new Date(), CompletedAt: new Date('2026-12-22T01:05:00Z'), DurationMS: 300, CostUSD: 0, ErrorCode: 'PROVIDER_TIMEOUT', Configuration: null },
+        ];
+        const scores = [
+            { ID: SCORE_1_ID, ObservationID: OBS_1_ID, SplitTestGoalID: AI_GOAL_ID, ScorerHash: ComputeScorerHash(AI_GOAL_ID, latencyGoalConfig), Status: 'Scored', Passed: true, Score: 0.985, ScoredAt: new Date() },
+            { ID: SCORE_2_ID, ObservationID: OBS_2_ID, SplitTestGoalID: AI_GOAL_ID, ScorerHash: ComputeScorerHash(AI_GOAL_ID, latencyGoalConfig), Status: 'Scored', Passed: false, Score: 0, ScoredAt: new Date() },
+            { ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3', ObservationID: OBS_1_ID, SplitTestGoalID: HUMAN_GOAL_ID, ScorerHash: ComputeScorerHash(HUMAN_GOAL_ID, costGoalConfig), Status: 'Scored', Passed: true, Score: 0.98, ScoredAt: new Date() },
+            { ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4', ObservationID: OBS_2_ID, SplitTestGoalID: HUMAN_GOAL_ID, ScorerHash: ComputeScorerHash(HUMAN_GOAL_ID, costGoalConfig), Status: 'Scored', Passed: false, Score: 0, ScoredAt: new Date() },
+        ];
+
+        vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(async function (this: RunView, paramsList: RunViewParams[]) {
+            return paramsList.map((p) => {
+                if (p.EntityName === 'MJ: Split Tests') {
+                    return {
+                        Success: true,
+                        Results: [{
+                            ID: SPLIT_TEST_ID,
+                            Name: 'Failed Execution Canary',
+                            Slug: 'failed-execution-canary',
+                            Status: 'Running',
+                            KillReason: null,
+                            StartedAt: new Date(),
+                            EndedAt: null,
+                            ConfidenceThreshold: 0.95,
+                            MinSampleSizePerVariant: 100,
+                            Configuration: JSON.stringify({
+                                schemaVersion: 1,
+                                aiExperiment: {
+                                    targetType: 'Prompt',
+                                    targetId: TARGET_ID,
+                                    eligibilitySuiteRunId: SUITE_RUN_ID,
+                                    sampleRatePct: 100,
+                                    stickinessScope: 'User',
+                                    excludeSharedConversations: true,
+                                    authoritativeKillCheck: true,
+                                },
+                            }),
+                        }],
+                    };
+                }
+                if (p.EntityName === 'MJ: Split Test Variants') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: VARIANT_A_ID, VariantKey: 'control', Name: 'Control', IsControl: true, IsHoldout: false, TrafficWeight: 50 },
+                            { ID: VARIANT_B_ID, VariantKey: 'challenger', Name: 'Challenger', IsControl: false, IsHoldout: false, TrafficWeight: 50 },
+                        ],
+                    };
+                }
+                if (p.EntityName === 'MJ: Split Test Goals') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: AI_GOAL_ID, Name: 'Latency Gate', GoalRole: 'Primary', Direction: 'Minimize', Configuration: latencyGoalConfig },
+                            { ID: HUMAN_GOAL_ID, Name: 'Cost Gate', GoalRole: 'Secondary', Direction: 'Minimize', Configuration: costGoalConfig },
+                        ],
+                    };
+                }
+                if (p.EntityName === 'MJ: Split Test Run Observations') {
+                    return { Success: true, Results: observations };
+                }
+                return { Success: true, Results: [] };
+            }) as never;
+        });
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async function (this: RunView) {
+            return { Success: true, Results: scores } as never;
+        });
+
+        const res = await op.ExecuteServer(
+            { SplitTestID: SPLIT_TEST_ID, DenominatorPolicy: 'Evaluated Only' },
+            { provider, user: caller, emitProgress: () => undefined },
+        );
+        expect(res.Success).toBe(true);
+        for (const goal of res.Output!.Goals) {
+            const statA = goal.EvaluatedStats.find((s) => s.VariantID === VARIANT_A_ID)!;
+            const statB = goal.EvaluatedStats.find((s) => s.VariantID === VARIANT_B_ID)!;
+            expect(statA.EvaluatedDenominator).toBe(1);
+            expect(statA.ConversionsCount).toBe(1);
+            expect(statB.EvaluatedDenominator).toBe(1);
+            expect(statB.ConversionsCount).toBe(0);
+            expect(statB.ConversionRate).toBe(0);
+            expect(Number(statB.BayesianProbBeatBest)).toBeLessThan(Number(statA.BayesianProbBeatBest));
+        }
+        expect(res.Output!.LosingRuns.map((r) => r.ObservationID)).toEqual([OBS_2_ID]);
+        expect(res.Output!.LosingRuns[0].Passed).toBe(false);
+        expect(res.Output!.LosingRuns[0].Score).toBe(0);
     });
 });

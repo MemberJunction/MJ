@@ -20,6 +20,7 @@ import {
   inject,
 } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import {
   type CanaryControlRequestEvent,
@@ -36,12 +37,14 @@ import { CanaryPreferencesService } from '../../services/canary-preferences.serv
 @Component({
   standalone: true,
   selector: 'mj-ai-canary-panel',
-  imports: [MJButtonDirective],
+  imports: [MJButtonDirective, SharedGenericModule],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="canary-panel">
       @if (Loading) {
-        <div class="cp-empty">Loading live canary report…</div>
+        <div class="cp-empty">
+          <mj-loading Text="Loading live canary report..." Size="small"></mj-loading>
+        </div>
       } @else if (ErrorMessage) {
         <div class="cp-empty cp-empty--error" role="alert">{{ ErrorMessage }}</div>
       } @else if (!Report) {

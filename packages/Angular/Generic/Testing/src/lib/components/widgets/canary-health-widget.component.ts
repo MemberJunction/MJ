@@ -18,6 +18,7 @@ import {
 } from '@angular/core';
 import type { IRemoteOperationProvider } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import {
   type CanaryControlRequestEvent,
@@ -32,7 +33,7 @@ import { CanaryPreferencesService } from '../../services/canary-preferences.serv
 @Component({
   standalone: true,
   selector: 'mj-canary-health-widget',
-  imports: [MJButtonDirective],
+  imports: [MJButtonDirective, SharedGenericModule],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <section class="canary-health-card" [class.canary-health-card--srm]="Report?.SRM?.AlertTriggered">
@@ -58,7 +59,9 @@ import { CanaryPreferencesService } from '../../services/canary-preferences.serv
       </header>
 
       @if (Loading) {
-        <div class="chw-state">Loading canary telemetry…</div>
+        <div class="chw-state">
+          <mj-loading Text="Loading canary telemetry..." Size="small"></mj-loading>
+        </div>
       } @else if (ErrorMessage) {
         <div class="chw-state chw-state--error" role="alert">{{ ErrorMessage }}</div>
       } @else if (!Report) {

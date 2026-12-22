@@ -187,6 +187,13 @@ describe('CanaryHealthWidgetComponent (DOM)', () => {
     vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
   });
 
+  it('renders mj-loading while Loading is true (Wave 2 PR-6)', () => {
+    const fixture = renderComponentFixture(CanaryHealthWidgetComponent, {
+      inputs: { Loading: true },
+    });
+    expect(query(fixture, 'mj-loading')).not.toBeNull();
+  });
+
   it('renders SRM banner, WorkQueue lag, and persists denominator policy via UserInfoEngine', () => {
     const fixture = renderComponentFixture(CanaryHealthWidgetComponent, {
       inputs: { Report: makeSampleReport() },

@@ -185,6 +185,13 @@ describe('AICanaryPanelComponent (DOM)', () => {
     vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
   });
 
+  it('renders mj-loading while Loading is true (Wave 2 PR-6)', () => {
+    const fixture = renderComponentFixture(AICanaryPanelComponent, {
+      inputs: { Loading: true },
+    });
+    expect(query(fixture, 'mj-loading')).not.toBeNull();
+  });
+
   it('renders variant telemetry cards, SRM banner, and losing-run promotion hook', () => {
     const fixture = renderComponentFixture(AICanaryPanelComponent, {
       inputs: { Report: makeSampleReport() },
