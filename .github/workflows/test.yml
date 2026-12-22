@@ -205,6 +205,8 @@ jobs:
             # root-bin removal from silently breaking manifest regeneration, so a PR weakening the
             # guard must run it.
             .github/scripts/check-mj-cli-resolution.mjs
+            # Same again for the PR-scope manifest regeneration (Build job).
+            .github/scripts/regenerate-manifests-in-scope.mjs
             # And again for the App-token-never-merges guard (guards job). It encodes an agreement
             # the platform cannot enforce — the release bot is a `next-protect` bypass actor, so a
             # workflow that both mints its token and merges a PR writes to next unreviewed — which
@@ -339,8 +341,7 @@ jobs:
       # package.json) also removes the workspace-root node_modules/.bin/mj that several package
       # scripts resolved bare `mj` through. Those call sites are prebuild/postbuild hooks ending
       # in `|| echo 'Warning: ...'`, so a lost CLI exits 0 and the build silently proceeds
-      # against a STALE class-registration manifest — and the manifest freshness gate runs only
-      # on the FULL-suite path, so a PR run cannot catch it.
+      # against a STALE class-registration manifest.
       - name: MJ CLI resolution guard
         if: ${{ !cancelled() }}
         run: node .github/scripts/check-mj-cli-resolution.mjs packages
@@ -538,15 +539,13 @@ jobs:
       # developer who introduces it usually cannot see it. Codifies the hand-run grep that
       # packages/Angular/Bootstrap/CLAUDE.md used to ask contributors to remember.
       #
-      # Unconditional, unlike the freshness gate below: leakage is introduced on PRs, and PR
-      # runs are exactly where the freshness gate is skipped. Reads four committed files, no
-      # build, no node_modules — costs milliseconds, so it sits with the other pure-file guards.
+      # Unconditional, unlike the post-build gates below, which need the manifests regenerated.
+      # Reads four committed files, no build, no node_modules — costs milliseconds, so it sits
+      # with the other pure-file guards.
       - name: Browser manifest server-leakage gate
         # `!cancelled()` for the same reason as its neighbours above: a step's default
-        # `if: success()` skips it when any EARLIER guard failed, and this is the ONLY
-        # leakage check that fires on a filtered PR run (the post-build re-run below is
-        # gated on the full-suite path). Without this, an unrelated DOM ratchet failure
-        # defers the leak hunt to the next push.
+        # `if: success()` skips it when any EARLIER guard failed. Without this, an unrelated
+        # DOM ratchet failure hides a leak.
         if: ${{ !cancelled() }}
         run: node .github/scripts/check-browser-manifest-leakage.mjs
 
@@ -562,17 +561,14 @@ jobs:
       # subclass missing from the committed manifests compiles, tests green and merges — then the app
       # instantiates the BASE class, so whatever the subclass overrode never runs.
       #
-      # The freshness gate below cannot catch it on a PR: it regenerates the manifests and diffs them,
-      # which needs a fully built tree, so it is gated on the full-suite path and every filtered PR run
-      # skips it. That is how `next` stayed red on this for most of 2026-10-22 (#5973 and #4412, fixed
-      # by #6009), and how #5997 and #6022 reached review with a class in no manifest. This gate is
-      # static — committed source against committed manifests, no build and no dist — so it belongs
-      # with the other pure-file guards and runs on every PR.
+      # The freshness gate below also catches it, but only after the build. This gate is static —
+      # committed source against committed manifests, no build and no dist — so it reports in
+      # seconds, names the missing class, and runs with the other pure-file guards.
       #
       # Monitors all concrete bootstrap `@RegisterClass` families (excluding non-bootstrap families
       # loaded by other mechanisms — see `EXCLUDED_BASE_CLASSES` in the script). Catching missing
-      # entries here fails PRs in seconds; ordering/whitespace and `lazy-feature-config.ts` drift
-      # remain covered by the full-suite freshness gate.
+      # entries here fails PRs in seconds; ordering, grouping and `lazy-feature-config.ts` drift are
+      # covered by the freshness gate.
       - name: Class-registration manifest gate
         # `!cancelled()` for the same reason as its neighbours: a step's default `if: success()` would
         # skip it whenever an earlier guard failed.
@@ -757,6 +753,8 @@ jobs:
       #    dir, so turbo's filter would select nothing — fall back to the FULL suite there.
       #    (Root package.json matters: editing `workspaces` globs or root `scripts` reshapes
       #    the whole build without necessarily touching pnpm-lock.yaml.)
+      #  - a change to the class-manifest generator can rewrite every committed manifest, but
+      #    three of the packages that own one don't depend on it, so the filter would miss them.
       #  - push to next / schedule / manual dispatch: always FULL (the backstop).
       #
       # NB: on a PR that touches @memberjunction/core or /global, `...[base]` selects
@@ -775,7 +773,7 @@ jobs:
                ! CHANGED="$(git diff --name-only --no-renames "$PR_BASE_SHA" HEAD)"; then
               echo "::warning::Cannot confirm the PR base. Running the full suite."
             else
-              if grep -qE '^(scripts/run-class-manifests\.mjs|package\.json|pnpm-lock\.yaml|turbo\.json|vitest\.[^/]+|tsconfig[^/]*\.json|\.github/workflows/test\.yml|\.github/actions/(mj-setup|restore-pr-build-cache)/.*|\.github/scripts/pr-build-cache\.mjs)$' <<< "$CHANGED"; then
+              if grep -qE '^(scripts/run-class-manifests\.mjs|packages/CodeGenLib/src/Manifest/.*|packages/MJCLI/src/commands/codegen/manifest\.ts|package\.json|pnpm-lock\.yaml|turbo\.json|vitest\.[^/]+|tsconfig[^/]*\.json|\.github/workflows/test\.yml|\.github/actions/(mj-setup|restore-pr-build-cache)/.*|\.github/scripts/pr-build-cache\.mjs)$' <<< "$CHANGED"; then
                 echo "Root/global change detected — running the FULL suite."
               else
                 FILTER="--filter=...[$PR_BASE_SHA]"
@@ -811,6 +809,16 @@ jobs:
             pnpm run build
           fi
 
+      # The full-suite build regenerates the manifests in the root postbuild. A filtered PR build
+      # never runs that, so regenerate the ones this PR can affect here; otherwise the two gates
+      # below have nothing to compare and a stale manifest only fails after it merges (#8062).
+      - name: Regenerate the class manifests in PR scope
+        id: pr_manifests
+        if: steps.scope.outputs.turbo_filter != ''
+        env:
+          TURBO_FILTER: ${{ steps.scope.outputs.turbo_filter }}
+        run: node .github/scripts/regenerate-manifests-in-scope.mjs "$TURBO_FILTER"
+
       # Re-run leakage AFTER the build regenerated the manifests, and BEFORE the freshness
       # gate below. Ordering is deliberate: a PR can introduce a poisoned dependency edge while
       # leaving the committed manifest stale-but-clean, so the pre-build pass goes green. Once
@@ -825,7 +833,7 @@ jobs:
       # fixed the build. A failed build means the manifests were not regenerated, so there is
       # nothing to compare; each gate now fails with "could not verify" instead of vanishing.
       - name: Browser manifest server-leakage gate (regenerated)
-        if: ${{ !cancelled() && steps.scope.outputs.turbo_filter == '' }}
+        if: ${{ !cancelled() && (steps.scope.outputs.turbo_filter == '' || steps.pr_manifests.outputs.regenerated == 'true') }}
         env:
           BUILD_OUTCOME: ${{ steps.build.outcome }}
         run: |
@@ -837,15 +845,13 @@ jobs:
 
       # Class-registration manifest freshness gate. The committed manifests (the anti-tree-
       # shaking import lists wiring 100+ packages of @RegisterClass classes) demonstrably go
-      # stale and get hand-patched (commit 4e00e67fd). On the FULL-suite path, `pnpm run build`
-      # has just regenerated them via the mj:manifest postbuild — so any diff against the
-      # committed files means a package added/removed a registered class and the manifest
-      # commit was forgotten. Fail loudly with the exact fix. (PR-filtered runs skip this:
-      # `npx turbo run build` doesn't run the root postbuild, so there's nothing regenerated
-      # to compare — the merge backstop catches it, and a failed build on that backstop now
-      # fails this gate as "could not verify" rather than skipping it; see the leakage gate above.)
+      # stale and get hand-patched (commit 4e00e67fd). They have just been regenerated, by the
+      # mj:manifest postbuild on the full-suite path or by the PR-scope step above — so any diff
+      # against the committed files means the manifest commit was forgotten. Fail loudly with the
+      # exact fix. (Skipped on a PR only when no manifest's owning package is in scope, or when the
+      # build or the PR-scope step has already failed the job.)
       - name: Class-registration manifest freshness gate
-        if: ${{ !cancelled() && steps.scope.outputs.turbo_filter == '' }}
+        if: ${{ !cancelled() && (steps.scope.outputs.turbo_filter == '' || steps.pr_manifests.outputs.regenerated == 'true') }}
         env:
           BUILD_OUTCOME: ${{ steps.build.outcome }}
         run: |
@@ -855,7 +861,7 @@ jobs:
           fi
           MANIFESTS=$(git ls-files '*mj-class-registrations.ts' '*class-registrations-manifest.ts' '*lazy-feature-config.ts')
           if ! git diff --exit-code -- $MANIFESTS; then
-            echo "::error::Committed class-registration manifests are STALE — a @RegisterClass class was added/removed without regenerating them. Fix: run 'pnpm run mj:manifest' locally and commit the result. A stale manifest lets tree-shaking silently drop the class in bundled apps."
+            echo "::error::Committed class-registration manifests are STALE — a @RegisterClass class was added, moved or removed (here or on the base branch) without regenerating them. Fix: merge the base branch, run 'pnpm run build' (or 'pnpm run mj:manifest' on a fully built tree) and commit the changed manifests. A stale manifest can let tree-shaking silently drop the class in bundled apps."
             exit 1
           fi
           echo "Class-registration manifests are fresh."
