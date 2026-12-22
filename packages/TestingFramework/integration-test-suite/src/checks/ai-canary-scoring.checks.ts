@@ -27,16 +27,22 @@ import type {
     MJTestSuiteRunEntity,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
+// Subpath imports avoid loading the `@memberjunction/server` barrel, which eagerly runs
+// `LoadConfig()` at module load time and crashes config-free unit-test shards.
+import {
+    LoadCanaryOperations,
+    TestingControlCanaryOperation,
+    TestingCreateCanaryDraftOperation,
+} from '@memberjunction/server/canary-operations';
+import {
+    LoadGetCanaryReportOperation,
+    TestingGetCanaryReportOperation,
+} from '@memberjunction/server/get-canary-report-operation';
 import {
     AIExperimentScoringService,
     LoadAIExperimentScoring,
-    LoadCanaryOperations,
-    LoadGetCanaryReportOperation,
-    ServerAIExperimentInterceptor,
-    TestingControlCanaryOperation,
-    TestingCreateCanaryDraftOperation,
-    TestingGetCanaryReportOperation,
-} from '@memberjunction/server';
+} from '@memberjunction/server/ai-experiment-scoring-service';
+import { ServerAIExperimentInterceptor } from '@memberjunction/server/ai-experiment-interceptor';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
 
