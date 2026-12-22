@@ -77,6 +77,8 @@ interface ActiveLayerEntry {
   OverlayRef: OverlayRef | null;
   Portal: DomPortal<HTMLElement> | null;
   PreviousFocus: HTMLElement | null;
+  /** Where focus goes when `PreviousFocus` was inside another layer that has since closed. */
+  FocusFallbacks: HTMLElement[];
   RestoreFocus: boolean;
   FocusGuards: MJLayerFocusGuards | null;
   /** What the anchor's `aria-expanded` and `aria-controls` were before opening set them, or `null` when it did not. */
@@ -182,6 +184,7 @@ export class MJLayerService implements OnDestroy {
       OverlayRef: overlayRef,
       Portal: portal,
       PreviousFocus: previousFocus,
+      FocusFallbacks: this.returnTargetsOfLayerHolding(previousFocus),
       RestoreFocus: restoreFocus,
       FocusGuards: focusGuards,
       AnchorStateBefore: anchorStateBefore,
@@ -210,6 +213,7 @@ export class MJLayerService implements OnDestroy {
       OverlayRef: null,
       Portal: null,
       PreviousFocus: null,
+      FocusFallbacks: [],
       RestoreFocus: false,
       FocusGuards: null,
       AnchorStateBefore: null,
@@ -375,7 +379,7 @@ export class MJLayerService implements OnDestroy {
 
     removed.Subscriptions?.unsubscribe();
     if (removed.AnchorElement && removed.AnchorStateBefore) {
-      this.restoreAnchorState(removed.AnchorElement, removed.AnchorStateBefore);
+      this.restoreAnchorState(removed.AnchorElement, removed.AnchorStateBefore, removed.Portal?.element.id);
     }
     removed.FocusGuards?.Destroy();
     // BringToFront switches the open animation off. The panel is reused, so let it play next time.
@@ -416,24 +420,43 @@ export class MJLayerService implements OnDestroy {
   /**
    * Where focus goes on close: the element that had it at open, or the anchor when that element was
    * removed, disabled or hidden while the layer was open. Focusing such an element does nothing,
-   * which would leave focus on the body.
+   * which would leave focus on the body. Last come the fallbacks: a dialog opened from a menu item
+   * has no anchor, and the item is gone once the menu closes.
    */
   private focusReturnTarget(removed: ActiveLayerEntry): HTMLElement | undefined {
-    return [removed.PreviousFocus, removed.AnchorElement].find(
+    return [removed.PreviousFocus, removed.AnchorElement, ...removed.FocusFallbacks].find(
       (el): el is HTMLElement => el !== null && el.isConnected && CanTakeFocus(el)
     );
   }
 
-  private restoreAnchorState(anchorEl: HTMLElement, before: AnchorAriaState): void {
-    const restore = (name: string, value: string | null): void => {
+  /** The return targets of the open layer that holds `el`, in the order that layer would try them. */
+  private returnTargetsOfLayerHolding(el: HTMLElement | null): HTMLElement[] {
+    const holder = el && this.stack.find((entry) => this.paneOf(entry)?.contains(el));
+    if (!holder) {
+      return [];
+    }
+    return [holder.PreviousFocus, holder.AnchorElement, ...holder.FocusFallbacks].filter(
+      (target): target is HTMLElement => target !== null
+    );
+  }
+
+  /**
+   * Puts back what the layer overwrote, and only that. An anchor that binds its own `aria-expanded`
+   * has usually set it to "false" already by the time the layer closes, and that value stands.
+   */
+  private restoreAnchorState(anchorEl: HTMLElement, before: AnchorAriaState, panelId: string | undefined): void {
+    const restore = (name: string, written: string | undefined, value: string | null): void => {
+      if (anchorEl.getAttribute(name) !== written) {
+        return;
+      }
       if (value === null) {
         anchorEl.removeAttribute(name);
       } else {
         anchorEl.setAttribute(name, value);
       }
     };
-    restore('aria-expanded', before.Expanded);
-    restore('aria-controls', before.Controls);
+    restore('aria-expanded', 'true', before.Expanded);
+    restore('aria-controls', panelId, before.Controls);
   }
 
   private syncAfterStackChange(): void {
@@ -448,14 +471,21 @@ export class MJLayerService implements OnDestroy {
       if (!entry.OverlayRef) {
         continue;
       }
+      // CDK may already have disposed this overlay (navigation) while its entry is still being
+      // removed: a layer anchored inside it is closed first. A disposed overlay has no elements.
+      const host: HTMLElement | null | undefined = entry.OverlayRef.hostElement;
+      const pane = this.paneOf(entry);
+      if (!host || !pane) {
+        continue;
+      }
       const backdropZ = entry.BaseZIndex + i * MJLayerService.Z_INDEX_STEP;
       const panelZ = backdropZ + 1;
       const backdropEl = entry.OverlayRef.backdropElement;
       if (backdropEl) {
         backdropEl.style.zIndex = String(backdropZ);
       }
-      entry.OverlayRef.hostElement.style.zIndex = String(panelZ);
-      entry.OverlayRef.overlayElement.style.zIndex = String(panelZ);
+      host.style.zIndex = String(panelZ);
+      pane.style.zIndex = String(panelZ);
     }
   }
 
@@ -678,40 +708,40 @@ export class MJLayerService implements OnDestroy {
       })
     );
 
-    subs.add(
-      overlayRef.keydownEvents().subscribe((event) => {
-        if (!this.IsTopmost(request.Id)) {
-          return;
-        }
-        const unhandledEscape =
-          event.key === 'Escape' &&
-          !event.defaultPrevented &&
-          !event.isComposing &&
-          !this.handledEscapeEvents.has(event);
-        if (unhandledEscape && this.isCloseable(request.Id)) {
-          this.handledEscapeEvents.add(event);
-          event.preventDefault();
-          event.stopPropagation();
-          request.OnRequestClose('escape');
-        }
-      })
-    );
+    subs.add(overlayRef.keydownEvents().subscribe((event) => this.closeOnEscape(event, request)));
 
     if (!request.Modal) {
       subs.add(
-        overlayRef.outsidePointerEvents().subscribe((event) => {
-          const target = event.target instanceof Element ? event.target : null;
-          if ((anchorEl && target && anchorEl.contains(target)) || this.isInChildOverlay(target)) {
-            return;
-          }
-          if (this.isCloseable(request.Id) && this.IsTopmost(request.Id)) {
-            request.OnRequestClose('backdrop');
-          }
-        })
+        overlayRef.outsidePointerEvents().subscribe((event) => this.closeOnOutsidePointer(event, request, anchorEl))
       );
     }
 
     return subs;
+  }
+
+  private closeOnEscape(event: KeyboardEvent, request: MJLayerOpenRequest): void {
+    if (!this.IsTopmost(request.Id)) {
+      return;
+    }
+    const unhandledEscape =
+      event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && !this.handledEscapeEvents.has(event);
+    if (unhandledEscape && this.isCloseable(request.Id)) {
+      this.handledEscapeEvents.add(event);
+      event.preventDefault();
+      event.stopPropagation();
+      request.OnRequestClose('escape');
+    }
+  }
+
+  /** A press on the anchor is left to the anchor, and one in a list this layer opened is not outside. */
+  private closeOnOutsidePointer(event: MouseEvent, request: MJLayerOpenRequest, anchorEl: HTMLElement | null): void {
+    const target = event.target instanceof Element ? event.target : null;
+    if ((anchorEl && target && anchorEl.contains(target)) || this.isInChildOverlay(target)) {
+      return;
+    }
+    if (this.isCloseable(request.Id) && this.IsTopmost(request.Id)) {
+      request.OnRequestClose('backdrop');
+    }
   }
 
   /**

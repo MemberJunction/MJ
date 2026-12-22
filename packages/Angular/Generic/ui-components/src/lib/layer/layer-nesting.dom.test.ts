@@ -1,6 +1,7 @@
 import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ClearOverlayContainers } from '@memberjunction/ng-test-utils';
+import { OverlayRef } from '@angular/cdk/overlay';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MJLayerKind } from './layer-events';
 import { MJLayerCloseDirective, MJLayerComponent, MJLayerTitleDirective } from './layer.component';
@@ -48,6 +49,23 @@ import { MJLayerService } from './layer.service';
       <button type="button" id="b-btn">In B</button>
     </mj-layer>
 
+    <button type="button" id="menu-trigger">Actions</button>
+    <mj-layer [Open]="ConfirmOpen()" Kind="dialog" Label="Confirm">
+      <button type="button" id="confirm-ok">OK</button>
+    </mj-layer>
+    <mj-layer [Open]="MenuOpen()" Kind="menu" Anchor="#menu-trigger" Label="Actions">
+      <button type="button" role="menuitem" id="menu-delete" (click)="ConfirmOpen.set(true); MenuOpen.set(false)">
+        Delete
+      </button>
+    </mj-layer>
+
+    <button type="button" id="bound-trigger" [attr.aria-expanded]="BoundOpen()" (click)="BoundOpen.set(!BoundOpen())">
+      Filters
+    </button>
+    <mj-layer [Open]="BoundOpen()" Kind="popover" Anchor="#bound-trigger" Label="Filters" (AfterClose)="BoundOpen.set(false)">
+      <button type="button">Apply</button>
+    </mj-layer>
+
     <mj-layer [Open]="OuterOpen()" Kind="dialog" Anchor="#trigger">
       <p id="outer-body">Outer body</p>
       <mj-layer [Open]="false" Kind="dialog">
@@ -67,6 +85,9 @@ class NestingHostComponent {
   public readonly AKind = signal<MJLayerKind>('dialog');
   public readonly BOpen = signal(false);
   public readonly OuterOpen = signal(false);
+  public readonly BoundOpen = signal(false);
+  public readonly MenuOpen = signal(false);
+  public readonly ConfirmOpen = signal(false);
   public readonly Events: string[] = [];
 }
 
@@ -179,6 +200,24 @@ describe('MJLayerComponent with other layers and a changing page', () => {
     });
   });
 
+  describe('a dialog opened from a menu item', () => {
+    it('returns focus to the menu trigger, since the menu item is gone by the time it closes', async () => {
+      const fixture = create();
+      byId('menu-trigger').focus();
+      fixture.componentInstance.MenuOpen.set(true);
+      await settle(fixture);
+      byId('menu-delete').focus();
+      byId('menu-delete').click();
+      await settle(fixture);
+      expect(byId('confirm-ok').closest('.cdk-overlay-pane')).not.toBeNull();
+
+      fixture.componentInstance.ConfirmOpen.set(false);
+      await settle(fixture);
+
+      expect(document.activeElement).toBe(byId('menu-trigger'));
+    });
+  });
+
   describe('a layer anchored inside another layer', () => {
     it('closes with the layer that holds its anchor, and focus returns to the page', async () => {
       const fixture = create();
@@ -194,6 +233,25 @@ describe('MJLayerComponent with other layers and a changing page', () => {
       expect(fixture.componentInstance.Events).toEqual(['B:programmatic', 'A:programmatic']);
       expect(byId('a-btn').getAttribute('aria-expanded')).not.toBe('true');
       expect(document.activeElement).toBe(byId('trigger'));
+    });
+  });
+
+  describe('navigation while a popover is open inside a layer', () => {
+    it('closes both when CDK disposes the outer layer first', async () => {
+      const fixture = create();
+      const service = TestBed.inject(MJLayerService);
+      const open = vi.spyOn(service, 'Open');
+      await openA(fixture, 'trigger');
+      byId('a-btn').focus();
+      fixture.componentInstance.BOpen.set(true);
+      await settle(fixture);
+
+      (open.mock.results[0].value as OverlayRef).dispose();
+      await settle(fixture);
+
+      expect(service.ActiveCount).toBe(0);
+      expect(service.HasOpenModal).toBe(false);
+      expect(fixture.componentInstance.Events).toEqual(['B:programmatic', 'A:programmatic']);
     });
   });
 
@@ -262,6 +320,19 @@ describe('MJLayerComponent with other layers and a changing page', () => {
 
       expect(trigger.hasAttribute('aria-expanded')).toBe(false);
       expect(trigger.getAttribute('aria-controls')).toBe('consumer-region');
+    });
+
+    it('leaves an anchor that binds its own aria-expanded as the binding set it', async () => {
+      const fixture = create();
+      const trigger = byId('bound-trigger');
+
+      trigger.click();
+      await settle(fixture);
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+      trigger.click();
+      await settle(fixture);
+
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
     });
 
     it('keeps aria-expanded="false" on an anchor that declared it', async () => {
