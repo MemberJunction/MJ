@@ -46,6 +46,7 @@ import { SharedTabKernelStorageProvider } from "./SharedTabKernelStorageProvider
 import {
     CanonicalizeKernelRequestKey,
     CloneKernelValue,
+    GetJwtIdentityKey,
     type SharedTabKernelEnvironment,
     type SharedTabKernelStats,
 } from "./SharedTabKernelProtocol";
@@ -6483,10 +6484,18 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
 
     private _shouldSubscribeCacheInvalidation = false;
 
+    /**
+     * Tabs with the same scope key share one token. Until `CurrentUser` loads, the key uses the
+     * token's issuer and subject so that two users never share a scope.
+     */
     private computeSharedTabKernelScopeKey(): string {
         const wsOrHttpUrl = this.ConfigData?.WSURL || this.ConfigData?.URL || 'default';
-        const userId = this.CurrentUser?.ID ?? 'anon';
-        return `${wsOrHttpUrl}|${userId}`;
+        return `${wsOrHttpUrl}|${this.CurrentUser?.ID ?? this.computeAnonymousScopeId()}`;
+    }
+
+    private computeAnonymousScopeId(): string {
+        const identity = GetJwtIdentityKey(this.ConfigData?.Token ?? '');
+        return identity ? `anon:${identity}` : 'anon';
     }
 
     private shouldUseSharedTabKernel(): boolean {
@@ -6510,6 +6519,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             return;
         }
 
+        const replacesKernel = this._sharedTabKernel !== null;
         if (this._sharedTabKernel) {
             this.closeCacheInvalidationSubscription();
             void this._sharedTabKernel.Dispose();
@@ -6586,6 +6596,9 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         this._sharedTabKernel = kernel;
         this._sharedTabKernelScopeKey = scopeKey;
         this.ExecuteInBackgroundScope(() => kernel.Start());
+        if (replacesKernel && this._shouldSubscribeCacheInvalidation) {
+            this.SubscribeToCacheInvalidation();
+        }
     }
 
     private openKernelCacheInvalidationSubscription(kernel: SharedTabKernelClient): void {
