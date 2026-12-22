@@ -116,9 +116,10 @@ import {
     OllamaLLM,
 } from '@memberjunction/ai-ollama';
 
-// @memberjunction/ai-openai (7 classes)
+// @memberjunction/ai-openai (8 classes)
 import {
     OpenAIAudioGenerator,
+    OpenAICompatibleLLM,
     OpenAIDecision,
     OpenAIEmbedding,
     OpenAIImageGenerator,
@@ -2519,6 +2520,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     OllamaEmbedding,
     OllamaLLM,
     OpenAIAudioGenerator,
+    OpenAICompatibleLLM,
     OpenAIDecision,
     OpenAIEmbedding,
     OpenAIImageGenerator,
@@ -2684,11 +2686,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentLearningCycleProposalSourceEntity,
     MJAIAgentModalityEntity,
     MJAIAgentModelEntity,
-    MJAIAgentNoteEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAIAgentNoteEntity,
     MJAIAgentNoteSourceEntity,
     MJAIAgentNoteTypeEntity,
     MJAIAgentPermissionEntity,
@@ -2888,11 +2890,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJConversationTypeEntity,
     MJConversationWidgetInstanceEntity,
     MJCountryEntity,
-    MJCredentialCategoryEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJCredentialCategoryEntity,
     MJCredentialEntity,
     MJCredentialTypeEntity,
     MJDashboardCategoryEntity,
@@ -3092,11 +3094,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJPhoneNumberEntity,
     MJPrincipalGroupMemberEntity,
     MJProcessRunDetailEntity,
-    MJProcessRunEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJProcessRunEntity,
     MJProjectEntity,
     MJProjectEntityExtended,
     MJPublicEndpointEntity,
@@ -3296,11 +3298,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJEntityActionEntityExtended,
     LiveKitBridge,
     RingCentralBridge,
-    TeamsBridge,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    TeamsBridge,
     TwilioBridge,
     VonageBridge,
     MJAIAgentEntityExtended,
@@ -3500,11 +3502,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     LiveEntityCrudProbe,
     MetadataCacheParityProbe,
     OpenAppFleetStatusProbe,
-    QueueWorkerHeartbeatProbe,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    QueueWorkerHeartbeatProbe,
     SchemaMigrationParityProbe,
     TelemetryGetConsentServerOperation,
     TelemetrySetConsentServerOperation,
@@ -3704,11 +3706,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     RetryStepHandler,
     SearchResultSetToolLibrary,
     SkillStepHandler,
-    SlackSurface,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    SlackSurface,
     SlideDeckToolLibrary,
     SpreadsheetToolLibrary,
     StandardNotetaker,
@@ -3908,11 +3910,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJCommunicationEndpointEntityServer,
     MJCommunicationEndpointPrincipalEntityServer,
     MJCommunicationLogEntityServer,
-    MJCompanyIntegrationEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
     MJContentSourceEntityServer,
     MJContentSourceTypeEntityServer,
@@ -4112,11 +4114,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     AddViewResultsToListAction,
     AggregateDataAction,
     AssembleMyBriefingAction,
-    AssignUserRolesAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    AssignUserRolesAction,
     BettyAction,
     BraveSearchAction,
     BulkUpdateListItemStatusAction,
@@ -4316,11 +4318,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     ShareListAction,
     SlackWebhookAction,
     SuggestFieldChangeAction,
-    SummarizeContentAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    SummarizeContentAction,
     SyncMCPToolsAction,
     SyncMeetingRecordingsAction,
     TavilySearchAction,
@@ -4438,7 +4440,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1897;
+export const CLASS_REGISTRATIONS_COUNT = 1898;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

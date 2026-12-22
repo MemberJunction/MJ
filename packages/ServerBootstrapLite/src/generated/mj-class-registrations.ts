@@ -116,9 +116,10 @@ import {
     OllamaLLM,
 } from '@memberjunction/ai-ollama';
 
-// @memberjunction/ai-openai (7 classes)
+// @memberjunction/ai-openai (8 classes)
 import {
     OpenAIAudioGenerator,
+    OpenAICompatibleLLM,
     OpenAIDecision,
     OpenAIEmbedding,
     OpenAIImageGenerator,
@@ -2085,6 +2086,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     OllamaEmbedding,
     OllamaLLM,
     OpenAIAudioGenerator,
+    OpenAICompatibleLLM,
     OpenAIDecision,
     OpenAIEmbedding,
     OpenAIImageGenerator,
@@ -2250,11 +2252,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentRunEntity,
     MJAIAgentRunMediaEntity,
     MJAIAgentRunStepEntity,
-    MJAIAgentSearchScopeEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAIAgentSearchScopeEntity,
     MJAIAgentSessionBridgeEntity,
     MJAIAgentSessionBridgeParticipantEntity,
     MJAIAgentSessionChannelEntity,
@@ -2454,11 +2456,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJDashboardUserStateEntity,
     MJDataContextEntity,
     MJDataContextItemEntity,
-    MJDatasetEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJDatasetEntity,
     MJDatasetItemEntity,
     MJDiagnosticBundleEntity,
     MJDiagnosticSenderRegistrationEntity,
@@ -2658,11 +2660,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJQueryPermissionEntity,
     MJQuerySQLEntity,
     MJQueueEntity,
-    MJQueueTaskEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJQueueTaskEntity,
     MJQueueTypeEntity,
     MJRSUPendingWorkEntity,
     MJRecommendationEntity,
@@ -2862,11 +2864,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     PerMillionTokensPriceUnitType,
     PerThousandTokensPriceUnitType,
     TimePerHourPriceUnitType,
-    TimePerMinutePriceUnitType,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    TimePerMinutePriceUnitType,
     RexRecommendationsProvider,
     MJLibraryEntityExtended,
     MJLibraryItemEntityExtended,
@@ -3066,11 +3068,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     RecordCloneDescribeServerOperation,
     RecordCloneExecuteServerOperation,
     RecordCloneGetLineageServerOperation,
-    RecordClonePlanServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    RecordClonePlanServerOperation,
     RecordComparisonCompareServerOperation,
     MJScheduledJobEntityExtended,
     TagEngineBase,
@@ -3270,11 +3272,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAIAgentRelationshipEntityServer,
     MJAIAgentSessionBridgeEntityServer,
     MJAIAgentSessionBridgeParticipantEntityServer,
-    MJAIAgentSessionEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJAIAgentSessionEntityServer,
     MJAIAgentSkillEntityServer,
     MJAIAgentStepTypeEntityServer,
     MJAIAgentTypeEntityServer,
@@ -3474,11 +3476,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     EnableAgentRhythmAction,
     EvaluateCanonMetricTriggersAction,
     ExcelReaderAction,
-    ExecuteAIPromptAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    ExecuteAIPromptAction,
     ExecuteAgentAction,
     ExecuteCodeAction,
     ExecuteMCPToolAction,
@@ -3678,11 +3680,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     PredictiveStudioAgentNoteSweepJobDriver,
     PredictiveStudioControlExperimentSessionServerOperation,
     PredictiveStudioCreateScoringProcessServerOperation,
-    PredictiveStudioGetModelEvidenceServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    PredictiveStudioGetModelEvidenceServerOperation,
     PredictiveStudioMigratePipelinesAction,
     PredictiveStudioMigratePreGateModelsServerOperation,
     PredictiveStudioModelDevAgent,
@@ -3765,7 +3767,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1663;
+export const CLASS_REGISTRATIONS_COUNT = 1664;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
