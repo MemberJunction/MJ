@@ -1,17 +1,11 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { OverlayQuery, ClearOverlayContainers } from '@memberjunction/ng-test-utils';
-import { LogError } from '@memberjunction/core';
 import { FallbackWidth, KeyToCommand, MJChartFrameComponent, ResolveOuterHeight } from './chart-frame.component';
 import { ChartSurface, ChartTableModel, LegendItem } from './geometry.types';
 import { TypeMetrics } from './scales';
 import { CreateTextMeasure } from './text-measure';
 import type { CdkConnectedOverlay } from '@angular/cdk/overlay';
-
-vi.mock('@memberjunction/core', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@memberjunction/core')>();
-    return { ...actual, LogError: vi.fn() };
-});
 
 vi.mock('./text-measure', async (importOriginal) => {
     const actual = await importOriginal<typeof import('./text-measure')>();
@@ -75,10 +69,11 @@ async function render(inputs: Record<string, unknown> = {}, hostBox: HostBoxStub
 }
 
 const original = window.ResizeObserver;
+let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
     FakeResizeObserver.Instances = [];
     window.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver;
-    vi.mocked(LogError).mockClear();
+    consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.mocked(CreateTextMeasure).mockClear();
 });
 afterEach(() => { window.ResizeObserver = original; ClearOverlayContainers(); vi.restoreAllMocks(); });
@@ -242,7 +237,7 @@ describe('MJChartFrameComponent — aspect ratio, fill height and font size', ()
         const { fixture } = await render({ Height: 'fill' }, new HostBoxStub({ Width: 800, Height: 480 }));
         expect(chartEl(fixture).style.height).toBe('480px');
         expect((fixture.nativeElement as HTMLElement).classList.contains('mj-chart-frame-fill')).toBe(true);
-        expect(vi.mocked(LogError)).not.toHaveBeenCalled();
+        expect(consoleErrorSpy).not.toHaveBeenCalled();
     });
 
     it("reads the fill height with the chart box out of flow, then restores its display", async () => {
@@ -271,8 +266,8 @@ describe('MJChartFrameComponent — aspect ratio, fill height and font size', ()
         const { fixture } = await render({ Height: 'fill', AriaLabel: 'Revenue by region' }, new HostBoxStub({ Width: 800, Height: 0 }));
         await refresh(fixture, 900);
         expect(chartEl(fixture).style.height).toBe('300px');
-        expect(vi.mocked(LogError)).toHaveBeenCalledTimes(1);
-        const message = String(vi.mocked(LogError).mock.calls[0][0]);
+        expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+        const message = String(consoleErrorSpy.mock.calls[0][0]);
         expect(message).toContain('fill');
         expect(message).toContain('Revenue by region');
     });
@@ -284,13 +279,13 @@ describe('MJChartFrameComponent — aspect ratio, fill height and font size', ()
         stub.Set({ Width: 0, Height: 0 });
         await refresh(fixture, 0, 0);
         expect(chartEl(fixture).style.height).toBe('480px');
-        expect(vi.mocked(LogError)).not.toHaveBeenCalled();
+        expect(consoleErrorSpy).not.toHaveBeenCalled();
     });
 
     it('a host that starts hidden uses the fallback height silently', async () => {
         const { fixture } = await render({ Height: 'fill' }, new HostBoxStub({ Width: 0, Height: 0 }));
         expect(chartEl(fixture).style.height).toBe('300px');
-        expect(vi.mocked(LogError)).not.toHaveBeenCalled();
+        expect(consoleErrorSpy).not.toHaveBeenCalled();
     });
 
     it("switching Height from 500 to 'fill' in a parent with no height uses 300px, not the old 500px", async () => {
@@ -313,7 +308,7 @@ describe('MJChartFrameComponent — aspect ratio, fill height and font size', ()
 
     it('a numeric Height never logs the fill hint', async () => {
         await render({ Height: 250 });
-        expect(vi.mocked(LogError)).not.toHaveBeenCalled();
+        expect(consoleErrorSpy).not.toHaveBeenCalled();
     });
 
     it('measures the chart root\'s computed font size, publishes it, and scales the legend rows with it', async () => {

@@ -1,15 +1,9 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { ComponentFixture } from '@angular/core/testing';
-import { LogError } from '@memberjunction/core';
 import { ClearOverlayContainers, ExpectNoAxeViolations, OverlayQuery } from '@memberjunction/ng-test-utils';
 import { ChartSeries, ChartSeriesToggleEvent, ComboChartPointEvent } from '../chart.types';
 import { ChartSvg, RenderChart, Settle } from '../internal/testing/chart-test-utils';
 import { MJComboChartComponent } from './combo-chart.component';
-
-vi.mock('@memberjunction/core', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@memberjunction/core')>();
-    return { ...actual, LogError: vi.fn() };
-});
 
 const barSeries: ChartSeries[] = [
     { Name: 'Enterprise', Values: [150, 170, 210] },
@@ -29,7 +23,8 @@ const defaults = {
 const render = (inputs: Record<string, unknown> = {}): Promise<ComponentFixture<MJComboChartComponent>> =>
     RenderChart(MJComboChartComponent, defaults, inputs);
 
-beforeEach(() => vi.mocked(LogError).mockClear());
+let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
+beforeEach(() => { consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {}); });
 afterEach(() => ClearOverlayContainers());
 
 describe('MJComboChartComponent (DOM)', () => {

@@ -490,4 +490,46 @@ describe('MjKanbanBoardComponent (DOM)', () => {
         expect(queryAll(f, '.custom-col-footer')).toHaveLength(2);
         expect(query(f, '.custom-empty')?.textContent?.trim()).toBe('Nothing in Done');
     });
+
+    // --- Pure L1A MJCancellableEventArgs, imperative API & WCAG 2.1 AA -----
+
+    it('extends L0 MJCancellableEventArgs and supports cancelable column/swimlane collapse', async () => {
+        const { MJCancellableEventArgs } = await import('@memberjunction/display-core');
+        const f = render({ Columns: COLUMNS, Cards: CARDS });
+        const beforeMoves = capture(f.componentInstance.BeforeCardMove);
+
+        f.componentInstance.BeforeColumnCollapse.subscribe((e) => {
+            expect(e).toBeInstanceOf(MJCancellableEventArgs);
+            e.Cancel = true;
+        });
+        f.componentInstance.ToggleColumnCollapsed('done');
+        expect(f.componentInstance.CollapsedColumns).toEqual([]);
+
+        const moved = f.componentInstance.MoveCard('c1', 'done');
+        expect(moved).toBe(true);
+        expect(beforeMoves[0]).toBeInstanceOf(MJCancellableEventArgs);
+        expect(f.componentInstance.LiveAnnouncement).toContain('Moved First');
+    });
+
+    it('supports imperative SelectCards, ExpandAll/CollapseAll, GetState/ApplyState, and aria-describedby', () => {
+        const f = render({ Columns: COLUMNS, Cards: CARDS, EnableSelection: true });
+        f.componentInstance.SelectCards(['c1']);
+        f.componentInstance.CollapseAll();
+        const state = f.componentInstance.GetState();
+        expect(state.SelectedIDs).toEqual(['c1']);
+        expect(state.CollapsedColumns).toEqual(['todo', 'done']);
+
+        f.componentInstance.ClearSelection();
+        f.componentInstance.ExpandAll();
+        expect(f.componentInstance.SelectedIDs).toEqual([]);
+        expect(f.componentInstance.CollapsedColumns).toEqual([]);
+
+        f.componentInstance.ApplyState(state);
+        expect(f.componentInstance.SelectedIDs).toEqual(['c1']);
+        expect(f.componentInstance.CollapsedColumns).toEqual(['todo', 'done']);
+
+        const shell = query(f, '.mj-kanban-shell') as HTMLElement;
+        expect(shell.getAttribute('aria-describedby')).toBe(f.componentInstance.KeyboardHelpId);
+        expect(query(f, '[aria-live="polite"]')).not.toBeNull();
+    });
 });

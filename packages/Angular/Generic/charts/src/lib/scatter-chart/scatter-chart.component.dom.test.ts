@@ -1,15 +1,9 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { ComponentFixture } from '@angular/core/testing';
-import { LogError } from '@memberjunction/core';
 import { ClearOverlayContainers, ExpectNoAxeViolations, OverlayQuery } from '@memberjunction/ng-test-utils';
 import { ScatterChartPoint, ScatterChartPointEvent, ScatterChartTrendline } from '../chart.types';
 import { ChartSvg, RenderChart, Settle } from '../internal/testing/chart-test-utils';
 import { MJScatterChartComponent } from './scatter-chart.component';
-
-vi.mock('@memberjunction/core', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@memberjunction/core')>();
-    return { ...actual, LogError: vi.fn() };
-});
 
 const points: ScatterChartPoint[] = [
     { X: 10, Y: 25, Series: 'Enterprise', Label: 'Deal A' },
@@ -37,7 +31,8 @@ const defaults = {
 const render = (inputs: Record<string, unknown> = {}): Promise<ComponentFixture<MJScatterChartComponent>> =>
     RenderChart(MJScatterChartComponent, defaults, inputs);
 
-beforeEach(() => vi.mocked(LogError).mockClear());
+let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
+beforeEach(() => { consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {}); });
 afterEach(() => ClearOverlayContainers());
 
 describe('MJScatterChartComponent (DOM)', () => {

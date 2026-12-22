@@ -1,16 +1,10 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { LogError } from '@memberjunction/core';
 import { OverlayQuery, ClearOverlayContainers, ExpectNoAxeViolations } from '@memberjunction/ng-test-utils';
 import { MJBarChartComponent } from './bar-chart.component';
 import { MJChartFrameComponent } from '../internal/chart-frame.component';
 import { ChartPointEvent, ChartSeries } from '../chart.types';
 import { ChartSvg, CreateTouchEvent, RenderChart, Settle } from '../internal/testing/chart-test-utils';
-
-vi.mock('@memberjunction/core', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@memberjunction/core')>();
-    return { ...actual, LogError: vi.fn() };
-});
 
 const series: ChartSeries[] = [{ Name: 'Healthy', Values: [3, 2] }, { Name: 'Critical', Values: [1, 4], Color: 'var(--mj-status-error)' }];
 
@@ -23,7 +17,8 @@ const centerOf = (f: ComponentFixture<MJBarChartComponent>, key: string): { x: n
     return { x: seg.X + seg.Width / 2, y: seg.Y + seg.Height / 2 };
 };
 
-beforeEach(() => vi.mocked(LogError).mockClear());
+let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
+beforeEach(() => { consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {}); });
 afterEach(() => ClearOverlayContainers());
 
 describe('MJBarChartComponent', () => {
@@ -40,7 +35,7 @@ describe('MJBarChartComponent', () => {
         expect(marks(f).every((m) => m.style.fill === 'var(--mj-viz-1)')).toBe(true);
         f.componentInstance.Controller.MarkDirty();
         await Settle(f);
-        expect(vi.mocked(LogError).mock.calls.filter((c) => String(c[0]).includes('#16a34a'))).toHaveLength(1);
+        expect(consoleErrorSpy.mock.calls.filter((c) => String(c[0]).includes('#16a34a'))).toHaveLength(1);
     });
 
     it('replacing Categories and Series together logs nothing', async () => {
@@ -48,7 +43,7 @@ describe('MJBarChartComponent', () => {
         f.componentRef.setInput('Categories', ['A', 'B', 'C']);
         f.componentRef.setInput('Series', [{ Name: 'X', Values: [1, 2, 3] }]);
         await Settle(f);
-        expect(LogError).not.toHaveBeenCalled();
+        expect(consoleErrorSpy).not.toHaveBeenCalled();
         expect(marks(f)).toHaveLength(3);
     });
 
@@ -56,7 +51,7 @@ describe('MJBarChartComponent', () => {
         const f = await render({ Series: [{ Name: 'X', Values: [1] }] });
         expect(f.nativeElement.querySelector('.mj-chart-state-invalid')).not.toBeNull();
         await Settle(f);
-        expect(vi.mocked(LogError).mock.calls.filter((c) => String(c[0]).includes('length-mismatch'))).toHaveLength(1);
+        expect(consoleErrorSpy.mock.calls.filter((c) => String(c[0]).includes('length-mismatch'))).toHaveLength(1);
     });
 
     it('an unset (undefined) Orientation and Stacked render vertical and grouped', async () => {
@@ -197,13 +192,13 @@ describe('MJBarChartComponent', () => {
     it('clamps a too-small Height and logs once', async () => {
         const f = await render({ Height: 10 });
         expect((f.nativeElement.querySelector('.mj-chart') as HTMLElement).style.height).toBe('120px');
-        expect(vi.mocked(LogError).mock.calls.filter((c) => String(c[0]).includes('Height'))).toHaveLength(1);
+        expect(consoleErrorSpy.mock.calls.filter((c) => String(c[0]).includes('Height'))).toHaveLength(1);
     });
 
     it('an unset (undefined) Height falls back to the default silently', async () => {
         const f = await render({ Height: undefined });
         expect((f.nativeElement.querySelector('.mj-chart') as HTMLElement).style.height).toBe('300px');
-        expect(vi.mocked(LogError).mock.calls.filter((c) => String(c[0]).includes('Height'))).toHaveLength(0);
+        expect(consoleErrorSpy.mock.calls.filter((c) => String(c[0]).includes('Height'))).toHaveLength(0);
     });
 
     it('horizontal stacked: categories run top to bottom, segments grow rightward', async () => {
@@ -240,7 +235,7 @@ describe('MJBarChartComponent', () => {
 
     it('logs a missing AriaLabel once', async () => {
         await render({ AriaLabel: '' });
-        expect(vi.mocked(LogError).mock.calls.filter((c) => String(c[0]).includes('AriaLabel'))).toHaveLength(1);
+        expect(consoleErrorSpy.mock.calls.filter((c) => String(c[0]).includes('AriaLabel'))).toHaveLength(1);
     });
 
     it('has no axe violations', async () => {
@@ -271,7 +266,7 @@ describe('MJBarChartComponent', () => {
         f.componentRef.setInput('AspectRatio', -1);
         await Settle(f);
         expect((f.nativeElement.querySelector('.mj-chart') as HTMLElement).style.height).toBe('250px');
-        expect(vi.mocked(LogError).mock.calls.filter((c) => String(c[0]).includes('AspectRatio'))).toHaveLength(1);
+        expect(consoleErrorSpy.mock.calls.filter((c) => String(c[0]).includes('AspectRatio'))).toHaveLength(1);
     });
 
     it('an out-of-range AspectRatio is clamped to [0.25, 8] and logged once', async () => {
@@ -279,7 +274,7 @@ describe('MJBarChartComponent', () => {
         expect(f.componentInstance.AspectRatio).toBe(8);
         f.componentRef.setInput('AspectRatio', 100);
         await Settle(f);
-        expect(vi.mocked(LogError).mock.calls.filter((c) => String(c[0]).includes('AspectRatio'))).toHaveLength(1);
+        expect(consoleErrorSpy.mock.calls.filter((c) => String(c[0]).includes('AspectRatio'))).toHaveLength(1);
         f.componentRef.setInput('AspectRatio', 0.01);
         expect(f.componentInstance.AspectRatio).toBe(0.25);
     });
@@ -289,7 +284,7 @@ describe('MJBarChartComponent', () => {
         expect(f.componentInstance.AspectRatio).toBeNull();
         expect(f.componentInstance.Height).toBe(300);
         expect((f.nativeElement.querySelector('.mj-chart') as HTMLElement).style.height).toBe('300px');
-        expect(LogError).not.toHaveBeenCalled();
+        expect(consoleErrorSpy).not.toHaveBeenCalled();
     });
 
     it('changing AspectRatio at runtime re-lays out without a resize', async () => {
@@ -357,7 +352,7 @@ describe('MJBarChartComponent', () => {
 });
 
 describe('MJBarChartComponent — clamp warnings (PR #5368 review)', () => {
-    const logs = (needle: string): string[] => vi.mocked(LogError).mock.calls.map((c) => String(c[0])).filter((m) => m.includes(needle));
+    const logs = (needle: string): string[] => consoleErrorSpy.mock.calls.map((c) => String(c[0])).filter((m) => m.includes(needle));
 
     it('names the chart even when Height is bound before AriaLabel', async () => {
         const f = TestBed.createComponent(MJBarChartComponent);
@@ -393,5 +388,30 @@ describe('MJBarChartComponent — clamp warnings (PR #5368 review)', () => {
         expect(btns).toHaveLength(2);
         btns[0].click();
         expect(toggles).toEqual([{ SeriesName: 'Healthy', Visible: false }]);
+    });
+
+    it('supports L1A MJCancellableEventArgs veto on BeforePointSelect/BeforeSeriesToggle and imperative API', async () => {
+        const { MJCancellableEventArgs } = await import('@memberjunction/display-core');
+        const f = await render({ InteractiveLegend: true });
+        const segClicks = vi.fn();
+        const afterPts = vi.fn();
+        f.componentInstance.SegmentClick.subscribe(segClicks);
+        f.componentInstance.AfterPointSelect.subscribe(afterPts);
+        f.componentInstance.BeforePointSelect.subscribe((e) => {
+            expect(e).toBeInstanceOf(MJCancellableEventArgs);
+            e.Cancel = true;
+        });
+
+        expect(f.componentInstance.SelectPointAt(0)).toBe(true);
+        expect(segClicks).not.toHaveBeenCalled();
+        expect(afterPts).not.toHaveBeenCalled();
+
+        const state = f.componentInstance.GetState();
+        f.componentInstance.SetHiddenSeries(['Healthy']);
+        expect(f.componentInstance.HiddenSeries).toEqual(['Healthy']);
+        f.componentInstance.ApplyState(state);
+        expect(f.componentInstance.HiddenSeries).toEqual([]);
+        expect(f.componentInstance.ExportCsv()).toContain('Model A');
+        f.componentInstance.ClearActive();
     });
 });

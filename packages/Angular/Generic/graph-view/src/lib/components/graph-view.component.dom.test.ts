@@ -1,15 +1,26 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ChangeDetectorRef } from '@angular/core';
+import { MJCancellableEventArgs, MJEventArgs } from '@memberjunction/display-core';
 import { QueryAll, RenderComponentFixture } from '@memberjunction/ng-test-utils';
 import type { GraphEdge, GraphNode } from '../models/graph-models';
 import { GraphViewComponent } from './graph-view.component';
+import {
+    BeforeCategoryFilterEventArgs,
+    BeforeEdgeSelectEventArgs,
+    BeforeHopExpandEventArgs,
+    BeforeLayoutChangeEventArgs,
+    BeforeNodeActionEventArgs,
+    BeforeNodeSelectEventArgs,
+    LayoutChangedEventArgs,
+    NodeSelectedEventArgs,
+} from '../events/graph-events';
 
-function node(id: string, category = 'person'): GraphNode {
-    return { ID: id, Label: id, Category: category };
+function node(id: string, category = 'person', label = id): GraphNode {
+    return { ID: id, Label: label, Category: category };
 }
 
-function edge(id: string, source: string, target: string): GraphEdge {
-    return { ID: id, SourceID: source, TargetID: target, Label: id };
+function edge(id: string, source: string, target: string, label = id): GraphEdge {
+    return { ID: id, SourceID: source, TargetID: target, Label: label };
 }
 
 function graph(nodes: GraphNode[], edges: GraphEdge[]) {
@@ -20,6 +31,7 @@ function graph(nodes: GraphNode[], edges: GraphEdge[]) {
         element => attributes.map(name => Number(element.getAttribute(name)))
     );
     return {
+        fixture,
         view: fixture.componentInstance,
         refresh: () => {
             fixture.componentRef.injector.get(ChangeDetectorRef).markForCheck();
@@ -41,7 +53,6 @@ describe('GraphViewComponent edge geometry', () => {
         expect(chart.lines()).toEqual([[0, 16, 20, 44], [0, 16, 0, 0]]);
         expect(chart.labels()).toEqual([[10, 26], [0, 4]]);
 
-        // A new check must reflect both coordinate updates and an in-place reorder.
         nodes.reverse();
         nodes[0].Y = 12;
         chart.refresh();
@@ -117,5 +128,99 @@ describe('GraphViewComponent edge geometry', () => {
         expect(chart.lines()).toHaveLength(edges.length);
         expect(reads).toBeGreaterThan(0);
         expect(reads).toBeLessThan(nodes.length * edges.length);
+    });
+});
+
+describe('GraphViewComponent pure L1A engine, events & WCAG 2.1 AA', () => {
+    it('wires L0 GraphLayoutEngine across all 4 layouts and populates graph stats', () => {
+        const nodes = [node('n1', 'person', 'Alice'), node('n2', 'organization', 'Acme'), node('n3', 'group', 'Board')];
+        const edges = [edge('e1', 'n1', 'n2', 'WorksAt'), edge('e2', 'n2', 'n3', 'ReportsTo'), edge('e3', 'n3', 'n1', 'Chairs')];
+        const chart = graph(nodes, edges);
+        for (const mode of ['force', 'circular', 'hierarchy', 'grid'] as const) {
+            chart.view.SetLayoutMode(mode);
+            expect(chart.view.LayoutMode).toBe(mode);
+            expect(nodes.every((n) => Number.isFinite(n.X) && Number.isFinite(n.Y))).toBe(true);
+        }
+        expect(chart.view.ConnectedComponentCount).toBe(1);
+        expect(chart.view.HasCycles).toBe(true);
+    });
+
+    it('filters N-hop neighborhood via L0 GraphLayoutEngine and clears cleanly', () => {
+        const nodes = [node('a'), node('b'), node('c'), node('d')];
+        const edges = [edge('e1', 'a', 'b'), edge('e2', 'b', 'c'), edge('e3', 'c', 'd')];
+        const chart = graph(nodes, edges);
+        chart.view.FilterByNeighborhood('a', 1);
+        expect(chart.view.FilteredNodes.map((n) => n.ID)).toEqual(['a', 'b']);
+        expect(chart.view.NeighborhoodFocusNodeId).toBe('a');
+        chart.view.ClearNeighborhoodFilter();
+        expect(chart.view.FilteredNodes).toHaveLength(4);
+        expect(chart.view.NeighborhoodFocusNodeId).toBeNull();
+    });
+
+    it('emits canonical L0 MJCancellableEventArgs subclasses and supports synchronous veto', () => {
+        const nodes = [node('n1', 'person', 'Alice'), node('n2', 'group', 'Core')];
+        const edges = [edge('e1', 'n1', 'n2', 'MemberOf')];
+        const chart = graph(nodes, edges);
+
+        const selected = vi.fn();
+        chart.view.NodeSelected.subscribe(selected);
+        chart.view.BeforeNodeSelect.subscribe((e: BeforeNodeSelectEventArgs) => {
+            expect(e).toBeInstanceOf(MJCancellableEventArgs);
+            e.Cancel = true;
+            e.CancelReason = 'locked';
+        });
+        chart.view.OnNodeClick(nodes[0], new MouseEvent('click'));
+        expect(selected).not.toHaveBeenCalled();
+
+        const layoutAfter: LayoutChangedEventArgs[] = [];
+        chart.view.LayoutChanged.subscribe((e) => {
+            expect(e).toBeInstanceOf(MJEventArgs);
+            layoutAfter.push(e);
+        });
+        chart.view.BeforeLayoutChange.subscribe((e: BeforeLayoutChangeEventArgs) => {
+            expect(e).toBeInstanceOf(MJCancellableEventArgs);
+            e.Cancel = true;
+        });
+        chart.view.SetLayoutMode('circular');
+        expect(layoutAfter).toHaveLength(0);
+        expect(chart.view.LayoutMode).toBe('grid');
+
+        expect(new BeforeEdgeSelectEventArgs(edges[0])).toBeInstanceOf(MJCancellableEventArgs);
+        expect(new BeforeHopExpandEventArgs(nodes[0], 2, 1)).toBeInstanceOf(MJCancellableEventArgs);
+        expect(new BeforeNodeActionEventArgs(nodes[0], 'approve')).toBeInstanceOf(MJCancellableEventArgs);
+        expect(new BeforeCategoryFilterEventArgs('person', null)).toBeInstanceOf(MJCancellableEventArgs);
+        expect(new NodeSelectedEventArgs(nodes[0])).toBeInstanceOf(MJEventArgs);
+    });
+
+    it('supports keyboard interaction, screen-reader tables, and state export/restore', () => {
+        const nodes = [node('n1', 'person', 'Alice'), node('n2', 'group', 'Core')];
+        const edges = [edge('e1', 'n1', 'n2', 'MemberOf')];
+        const chart = graph(nodes, edges);
+        chart.refresh();
+
+        const srTables = QueryAll(chart.fixture, '.mj-sr-only table');
+        expect(srTables.length).toBe(2);
+
+        const selected = vi.fn();
+        chart.view.NodeSelected.subscribe(selected);
+        chart.view.OnNodeKeyDown(nodes[0], new KeyboardEvent('keydown', { key: 'Enter' }));
+        expect(selected).toHaveBeenCalledTimes(1);
+        expect(chart.view.LiveAnnouncement).toContain('Alice');
+
+        chart.view.OnNodeKeyDown(nodes[0], new KeyboardEvent('keydown', { key: 'f' }));
+        expect(chart.view.NeighborhoodFocusNodeId).toBe('n1');
+
+        const state = chart.view.GetState();
+        chart.view.ClearNeighborhoodFilter();
+        chart.view.ClearSelection();
+        chart.view.ApplyState(state);
+        expect(chart.view.SelectedNode?.ID).toBe('n1');
+        expect(chart.view.NeighborhoodFocusNodeId).toBe('n1');
+
+        const csv = chart.view.Export('csv');
+        expect(csv).toContain('Type,ID,Label,CategoryOrSource,StatusOrTarget');
+        const json = JSON.parse(chart.view.Export('json')) as { Nodes: unknown[]; Edges: unknown[] };
+        expect(json.Nodes).toHaveLength(2);
+        expect(json.Edges).toHaveLength(1);
     });
 });

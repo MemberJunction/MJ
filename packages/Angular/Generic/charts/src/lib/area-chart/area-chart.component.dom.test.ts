@@ -1,15 +1,9 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { LogError } from '@memberjunction/core';
 import { OverlayQuery, ClearOverlayContainers, ExpectNoAxeViolations } from '@memberjunction/ng-test-utils';
 import { MJAreaChartComponent } from './area-chart.component';
 import { ChartPointEvent } from '../chart.types';
 import { ChartSvg, CreateTouchEvent, RenderChart, Settle } from '../internal/testing/chart-test-utils';
-
-vi.mock('@memberjunction/core', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@memberjunction/core')>();
-    return { ...actual, LogError: vi.fn() };
-});
 
 const defaults = {
     Categories: ['Jan', 'Feb', 'Mar'],
@@ -24,7 +18,8 @@ const janHealthy = (f: ComponentFixture<MJAreaChartComponent>): { x: number; y: 
     const g = f.componentInstance.Controller.View.Geometry!;
     return { x: g.CategoryX[0], y: ((g.Layers[0].Y0[0] ?? 0) + (g.Layers[0].Y1[0] ?? 0)) / 2 };
 };
-beforeEach(() => vi.mocked(LogError).mockClear());
+let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
+beforeEach(() => { consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {}); });
 afterEach(() => ClearOverlayContainers());
 
 describe('MJAreaChartComponent', () => {
@@ -42,20 +37,20 @@ describe('MJAreaChartComponent', () => {
     it('applies FillOpacity and logs + clamps an out-of-range value', async () => {
         const f = await render({ FillOpacity: 2 });
         expect(areas(f)[0].getAttribute('fill-opacity')).toBe('1');
-        expect(vi.mocked(LogError).mock.calls.filter((c) => String(c[0]).includes('FillOpacity'))).toHaveLength(1);
+        expect(consoleErrorSpy.mock.calls.filter((c) => String(c[0]).includes('FillOpacity'))).toHaveLength(1);
     });
 
     it('an unset (undefined) FillOpacity or Height falls back to the defaults silently', async () => {
         const f = await render({ FillOpacity: undefined, Height: undefined });
         expect(areas(f)[0].getAttribute('fill-opacity')).toBe('0.85');
         expect((f.nativeElement.querySelector('.mj-chart') as HTMLElement).style.height).toBe('300px');
-        expect(vi.mocked(LogError).mock.calls.filter((c) => /FillOpacity|Height/.test(String(c[0])))).toHaveLength(0);
+        expect(consoleErrorSpy.mock.calls.filter((c) => /FillOpacity|Height/.test(String(c[0])))).toHaveLength(0);
     });
 
     it('clamps a too-small Height and logs once', async () => {
         const f = await render({ Height: 10 });
         expect((f.nativeElement.querySelector('.mj-chart') as HTMLElement).style.height).toBe('120px');
-        expect(vi.mocked(LogError).mock.calls.filter((c) => String(c[0]).includes('Height'))).toHaveLength(1);
+        expect(consoleErrorSpy.mock.calls.filter((c) => String(c[0]).includes('Height'))).toHaveLength(1);
     });
 
     it('percent mode labels the value axis in percent and emits raw value + share', async () => {
@@ -82,7 +77,7 @@ describe('MJAreaChartComponent', () => {
     it('negative values in percent mode are invalid and logged once', async () => {
         const f = await render({ StackMode: 'percent', Series: [{ Name: 'A', Values: [1, -1, 2] }] });
         expect(f.nativeElement.querySelector('.mj-chart-state-invalid')).not.toBeNull();
-        expect(vi.mocked(LogError).mock.calls.filter((c) => String(c[0]).includes('negative-in-percent'))).toHaveLength(1);
+        expect(consoleErrorSpy.mock.calls.filter((c) => String(c[0]).includes('negative-in-percent'))).toHaveLength(1);
     });
 
     it('touch: first tap shows the tooltip, second tap emits once even with a touch pointerleave between', async () => {
@@ -243,7 +238,7 @@ describe('MJAreaChartComponent', () => {
         f.componentRef.setInput('AspectRatio', -1);
         await Settle(f);
         expect((f.nativeElement.querySelector('.mj-chart') as HTMLElement).style.height).toBe('250px');
-        expect(vi.mocked(LogError).mock.calls.filter((c) => String(c[0]).includes('AspectRatio'))).toHaveLength(1);
+        expect(consoleErrorSpy.mock.calls.filter((c) => String(c[0]).includes('AspectRatio'))).toHaveLength(1);
     });
 
     it('an out-of-range AspectRatio is clamped to [0.25, 8] and logged once', async () => {
@@ -251,7 +246,7 @@ describe('MJAreaChartComponent', () => {
         expect(f.componentInstance.AspectRatio).toBe(8);
         f.componentRef.setInput('AspectRatio', 100);
         await Settle(f);
-        expect(vi.mocked(LogError).mock.calls.filter((c) => String(c[0]).includes('AspectRatio'))).toHaveLength(1);
+        expect(consoleErrorSpy.mock.calls.filter((c) => String(c[0]).includes('AspectRatio'))).toHaveLength(1);
         f.componentRef.setInput('AspectRatio', 0.01);
         expect(f.componentInstance.AspectRatio).toBe(0.25);
     });
@@ -261,7 +256,7 @@ describe('MJAreaChartComponent', () => {
         expect(f.componentInstance.AspectRatio).toBeNull();
         expect(f.componentInstance.Height).toBe(300);
         expect((f.nativeElement.querySelector('.mj-chart') as HTMLElement).style.height).toBe('300px');
-        expect(LogError).not.toHaveBeenCalled();
+        expect(consoleErrorSpy).not.toHaveBeenCalled();
     });
 
     it('changing AspectRatio at runtime re-lays out without a resize', async () => {
@@ -331,7 +326,7 @@ describe('MJAreaChartComponent — clamp warnings (PR #5368 review)', () => {
         f.componentRef.setInput('Categories', ['A', 'B']);
         f.componentRef.setInput('Series', [{ Name: 's', Values: [1, 2] }]);
         await Settle(f);
-        const fillLogs = vi.mocked(LogError).mock.calls.map((c) => String(c[0])).filter((m) => m.includes('FillOpacity'));
+        const fillLogs = consoleErrorSpy.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('FillOpacity'));
         expect(fillLogs).toEqual([expect.stringContaining('area chart "Mix"')]);
     });
 });

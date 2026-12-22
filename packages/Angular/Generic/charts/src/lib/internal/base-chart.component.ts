@@ -1,5 +1,14 @@
 import { ChangeDetectorRef, Directive, EventEmitter, HostBinding, inject, Input, OnDestroy, Output } from '@angular/core';
-import { ChartSeriesToggleEvent, ChartValueFormatter, DefaultValueFormatter } from '../chart.types';
+import {
+    AfterChartPointSelectEventArgs,
+    AfterChartSeriesToggleEventArgs,
+    BeforeChartPointSelectEventArgs,
+    BeforeChartSeriesToggleEventArgs,
+    ChartSeriesToggleEvent,
+    ChartValueFormatter,
+    ChartViewState,
+    DefaultValueFormatter,
+} from '../chart.types';
 import { ChartController } from './chart-controller';
 import { ActivePoint, ChartFrameKey, LegendItem } from './geometry.types';
 import { DeferredInput, ResolveAspectRatioInput, ResolveHeightInput } from './inputs';
@@ -62,6 +71,10 @@ export abstract class MJBaseChartComponent<TGeometry> implements OnDestroy {
     }
     get HiddenSeries(): ReadonlyArray<string> { return this.hiddenSeries; }
 
+    @Output() BeforePointSelect = new EventEmitter<BeforeChartPointSelectEventArgs<MJBaseChartComponent<TGeometry>>>();
+    @Output() AfterPointSelect = new EventEmitter<AfterChartPointSelectEventArgs<MJBaseChartComponent<TGeometry>>>();
+    @Output() BeforeSeriesToggle = new EventEmitter<BeforeChartSeriesToggleEventArgs<MJBaseChartComponent<TGeometry>>>();
+    @Output() AfterSeriesToggle = new EventEmitter<AfterChartSeriesToggleEventArgs<MJBaseChartComponent<TGeometry>>>();
     @Output() SeriesToggle = new EventEmitter<ChartSeriesToggleEvent>();
 
     protected get HeightValue(): number | 'fill' { return this.height.Value; }
@@ -108,11 +121,82 @@ export abstract class MJBaseChartComponent<TGeometry> implements OnDestroy {
         return this.hiddenSeries.some((h) => h.trim().toLowerCase() === needle);
     }
 
+    /** Forces layout & view recomputation. */
+    public Refresh(): void {
+        this.Controller.MarkDirty();
+    }
+
+    /** Clears active keyboard/hover selection and dismisses any open tooltip. */
+    public ClearActive(): void {
+        this.Controller.Interaction.Reset();
+        this.Controller.MarkDirty();
+    }
+
+    /** Programmatically selects and activates the point at `index` in the current view. */
+    public SelectPointAt(index: number): boolean {
+        const points = this.Controller.View.Points;
+        const target = points[index];
+        if (!target) {
+            return false;
+        }
+        this.Controller.Interaction.Navigate(target);
+        this.emitIfAny(target);
+        this.cdr.markForCheck();
+        return true;
+    }
+
+    /** Updates the list of hidden series names and recomputes layout. */
+    public SetHiddenSeries(series: ReadonlyArray<string>): void {
+        this.hiddenSeries = [...series];
+        this.Controller.MarkDirty();
+    }
+
+    /** Exports the chart's accessible data table as formula-neutralized CSV. */
+    public ExportCsv(): string {
+        const table = this.Controller.View.Table;
+        if (!table) {
+            return '';
+        }
+        const esc = (v: string): string => {
+            const safe = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+            return `"${safe.replace(/"/g, '""')}"`;
+        };
+        const header = [esc(table.Caption || 'Category'), ...table.ColumnHeaders.map(esc)].join(',');
+        const rows = table.Rows.map((row) => [esc(row.Header), ...row.Cells.map(esc)].join(','));
+        return [header, ...rows].join('\n');
+    }
+
+    /** Captures serializable chart display state. */
+    public GetState(): ChartViewState {
+        return {
+            HiddenSeries: [...this.hiddenSeries],
+            ShowLegend: this.ShowLegend,
+            ShowDataLabels: this.showDataLabels,
+            ShowTooltip: this.ShowTooltip,
+        };
+    }
+
+    /** Restores serializable chart display state. */
+    public ApplyState(state: Partial<ChartViewState>): void {
+        if (state.HiddenSeries !== undefined) this.hiddenSeries = [...state.HiddenSeries];
+        if (state.ShowLegend !== undefined) this.ShowLegend = state.ShowLegend;
+        if (state.ShowDataLabels !== undefined) this.showDataLabels = state.ShowDataLabels;
+        if (state.ShowTooltip !== undefined) this.ShowTooltip = state.ShowTooltip;
+        this.Controller.MarkDirty();
+    }
+
     protected EmitLegendToggle(item: LegendItem, seriesIndex: number): void {
+        const nextVisible = Boolean(item.Muted);
+        const before = new BeforeChartSeriesToggleEventArgs(item.Label, seriesIndex, nextVisible, this);
+        this.BeforeSeriesToggle.emit(before);
+        if (before.Cancel) {
+            return;
+        }
+        this.AfterSeriesToggle.emit(new AfterChartSeriesToggleEventArgs(item.Label, seriesIndex, nextVisible, this));
         this.SeriesToggle.emit({
             SeriesName: item.Label,
             SeriesIndex: seriesIndex,
-            Visible: Boolean(item.Muted),
+            Visible: nextVisible,
         });
     }
 
@@ -126,8 +210,15 @@ export abstract class MJBaseChartComponent<TGeometry> implements OnDestroy {
     }
 
     private emitIfAny(point: ActivePoint | null): void {
-        if (point !== null) {
-            this.EmitPoint(point);
+        if (point === null) {
+            return;
         }
+        const before = new BeforeChartPointSelectEventArgs(point.SeriesIndex, point.CategoryIndex, this.ChartKind, this);
+        this.BeforePointSelect.emit(before);
+        if (before.Cancel) {
+            return;
+        }
+        this.EmitPoint(point);
+        this.AfterPointSelect.emit(new AfterChartPointSelectEventArgs(point.SeriesIndex, point.CategoryIndex, this.ChartKind, this));
     }
 }

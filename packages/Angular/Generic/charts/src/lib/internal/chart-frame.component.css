@@ -159,3 +159,9 @@
     margin-left: auto;
     font-variant-numeric: tabular-nums;
 }
+
+@media (prefers-reduced-motion: reduce) {
+    .mj-chart-legend-btn {
+        transition: none;
+    }
+}
