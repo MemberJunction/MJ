@@ -157,7 +157,7 @@ export interface CanaryPromoteRunEvent {
 /** Event emitted when an operator requests a lifecycle control action on a canary. */
 export interface CanaryControlRequestEvent {
   SplitTestID: string;
-  Action: 'Pause' | 'Resume' | 'Kill' | 'Complete' | 'Promote';
+  Action: 'Activate' | 'Pause' | 'Resume' | 'Kill' | 'Complete' | 'Promote';
 }
 
 const DEFAULT_SRM_ALPHA = 0.01; // Standard strict SRM alert threshold (p < 0.01)

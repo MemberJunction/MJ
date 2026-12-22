@@ -18,6 +18,9 @@ import {
   TestingExecutionService,
   ActiveRun,
   TestingDialogService,
+  type CanaryControlRequestEvent,
+  type CanaryDenominatorPolicy,
+  type CanaryPromoteRunEvent,
   type CanaryReportDTO,
   type CalibrationQueueItem,
   type EvalFlywheelMetrics,
@@ -71,14 +74,16 @@ interface TestAlert {
     } @else {
       <div class="dashboard-container">
 
-        <!-- Option B Closed-Loop Flywheel Pill Bar -->
-        <mj-eval-flywheel-widget
-          class="overview-flywheel"
-          [Metrics]="FlywheelMetrics"
-          [TopologyExpanded]="TopologyExpanded"
-          (StageSelected)="StageSelected.emit($event)"
-          (TopologyExpandedChange)="TopologyExpandedChange.emit($event)">
-        </mj-eval-flywheel-widget>
+        @if (ShowWorkbenchIntelligence) {
+          <!-- Option B Closed-Loop Flywheel Pill Bar -->
+          <mj-eval-flywheel-widget
+            class="overview-flywheel"
+            [Metrics]="FlywheelMetrics"
+            [TopologyExpanded]="TopologyExpanded"
+            (StageSelected)="StageSelected.emit($event)"
+            (TopologyExpandedChange)="TopologyExpandedChange.emit($event)">
+          </mj-eval-flywheel-widget>
+        }
 
         <!-- KPI Row -->
         <mj-surface class="testing-kpi-surface" Level="bare" [Frameless]="true" Padding="none" aria-label="Testing key metrics">
@@ -100,37 +105,46 @@ interface TestAlert {
           </div>
         </mj-surface>
 
-        <!-- Overview Closed-Loop Intelligence Grid (Pareto + Canary + Calibration + Architect Queue) -->
-        <div class="intelligence-grid">
-          <mj-card class="card intelligence-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
-            <mj-pareto-frontier-widget
-              [Candidates]="ParetoCandidates"
-              [TrialsCount]="FlywheelMetrics.TrialsCount ?? null"
-              (PointSelected)="ParetoPointSelected.emit($event.Candidate.Id)">
-            </mj-pareto-frontier-widget>
-          </mj-card>
+        @if (ShowWorkbenchIntelligence) {
+          <!-- Overview Closed-Loop Intelligence Grid (Pareto + Canary + Calibration + Architect Queue) -->
+          <div class="intelligence-grid">
+            <mj-card class="card intelligence-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
+              <mj-pareto-frontier-widget
+                [Candidates]="ParetoCandidates"
+                [TrialsCount]="FlywheelMetrics.TrialsCount ?? null"
+                (PointSelected)="ParetoPointSelected.emit($event.Candidate.Id)">
+              </mj-pareto-frontier-widget>
+            </mj-card>
 
-          <mj-card class="card intelligence-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
-            <mj-canary-health-widget
-              [Report]="ActiveCanaryReport"
-              (OpenDiagnostics)="StageSelected.emit('deploy')">
-            </mj-canary-health-widget>
-          </mj-card>
+            <mj-card class="card intelligence-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
+              <mj-canary-health-widget
+                [Report]="ActiveCanaryReport"
+                [DenominatorPolicy]="CanaryDenominatorPolicy"
+                [ShowKillSwitch]="ShowCanaryKillSwitch"
+                (DenominatorPolicyChange)="CanaryDenominatorChange.emit($event)"
+                (KillSwitchRequested)="CanaryControlRequested.emit($event)"
+                (PromoteRun)="PromoteCanaryRun.emit($event)"
+                (OpenDiagnostics)="StageSelected.emit('deploy')">
+              </mj-canary-health-widget>
+            </mj-card>
 
-          <mj-card class="card intelligence-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
-            <mj-judge-calibration-widget
-              [Samples]="CalibrationSamples"
-              (ConflictSelected)="StageSelected.emit('calibrate')">
-            </mj-judge-calibration-widget>
-          </mj-card>
+            <mj-card class="card intelligence-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
+              <mj-judge-calibration-widget
+                [Samples]="CalibrationSamples"
+                [DecisionLabel]="CalibrationDecisionLabel"
+                [ReferenceLabel]="CalibrationReferenceLabel"
+                (ConflictSelected)="StageSelected.emit('calibrate')">
+              </mj-judge-calibration-widget>
+            </mj-card>
 
-          <mj-card class="card intelligence-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
-            <mj-eval-architect-queue-widget
-              [Proposals]="ArchitectProposals"
-              (OpenProposal)="ProposalOpened.emit($event)">
-            </mj-eval-architect-queue-widget>
-          </mj-card>
-        </div>
+            <mj-card class="card intelligence-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
+              <mj-eval-architect-queue-widget
+                [Proposals]="ArchitectProposals"
+                (OpenProposal)="ProposalOpened.emit($event)">
+              </mj-eval-architect-queue-widget>
+            </mj-card>
+          </div>
+        }
 
         <!-- Live Activity Section -->
         <mj-card class="live-activity-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
@@ -711,15 +725,27 @@ export class TestingDashboardTabComponent implements OnInit, OnDestroy {
   }
   /** When true, the inner bespoke .page-header is hidden — the parent shell owns the chrome. */
   @Input() HideToolbar = false;
+  /**
+   * When true, renders the flywheel bar and 4-card closed-loop intelligence grid.
+   * Defaults to false so standalone `<app-testing-dashboard-tab>` hosts never show empty cards or dead controls.
+   */
+  @Input() ShowWorkbenchIntelligence = false;
   @Input() FlywheelMetrics: EvalFlywheelMetrics = {};
   @Input() TopologyExpanded = false;
   @Input() ParetoCandidates: readonly ParetoWidgetCandidate[] = [];
   @Input() ActiveCanaryReport: CanaryReportDTO | null = null;
+  @Input() CanaryDenominatorPolicy: CanaryDenominatorPolicy | null = null;
+  @Input() ShowCanaryKillSwitch = true;
   @Input() CalibrationSamples: readonly CalibrationQueueItem[] = [];
+  @Input() CalibrationDecisionLabel = 'DecisionJudge';
+  @Input() CalibrationReferenceLabel = 'LLMJudge';
   @Input() ArchitectProposals: readonly EvalProposal[] = [];
   @Output() StageSelected = new EventEmitter<EvalFlywheelStageKey>();
   @Output() TopologyExpandedChange = new EventEmitter<boolean>();
   @Output() ParetoPointSelected = new EventEmitter<string>();
+  @Output() CanaryControlRequested = new EventEmitter<CanaryControlRequestEvent>();
+  @Output() PromoteCanaryRun = new EventEmitter<CanaryPromoteRunEvent>();
+  @Output() CanaryDenominatorChange = new EventEmitter<CanaryDenominatorPolicy>();
   @Output() ProposalOpened = new EventEmitter<string>();
   @Output() StateChange = new EventEmitter<Record<string, unknown>>();
 

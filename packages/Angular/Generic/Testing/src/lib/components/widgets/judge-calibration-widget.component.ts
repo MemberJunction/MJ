@@ -90,7 +90,9 @@ export class JudgeCalibrationWidgetComponent extends BaseAngularComponent implem
 
   /** Paired judge evaluations comparing DecisionJudge vs reference scores. */
   @Input() Samples: readonly CalibrationQueueItem[] = [];
-  /** Display label for the reference evaluator (`LLMJudge`, `Human Rubric`, etc.). */
+  /** Display label for the primary/automated evaluator (`DecisionJudge`, `Automated Score`, etc.). */
+  @Input() DecisionLabel = 'DecisionJudge';
+  /** Display label for the reference evaluator (`LLMJudge`, `Human Feedback`, etc.). */
   @Input() ReferenceLabel = 'LLMJudge';
   /** Pass threshold applied to DecisionJudge scores (0..1). */
   @Input() DecisionThreshold: number = DEFAULT_CALIBRATION_PASS_THRESHOLD;
@@ -170,6 +172,11 @@ export class JudgeCalibrationWidgetComponent extends BaseAngularComponent implem
     if (this.Metrics) {
       this.ReCalibrateRequested.emit(this.Metrics);
     }
+  }
+
+  /** Short label used inside compact confusion-matrix headers and queue rows. */
+  public get DecisionShortLabel(): string {
+    return this.DecisionLabel === 'DecisionJudge' ? 'DJ' : this.DecisionLabel;
   }
 
   /** Health status badge text derived from Cohen's kappa. */

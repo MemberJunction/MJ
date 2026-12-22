@@ -78,15 +78,22 @@
           <app-testing-dashboard-tab
             [initialState]="dashboardState"
             [HideToolbar]="true"
+            [ShowWorkbenchIntelligence]="true"
             [FlywheelMetrics]="FlywheelMetrics"
             [TopologyExpanded]="WorkbenchPrefs.TopologyExpanded"
             [ParetoCandidates]="ParetoCandidates"
             [ActiveCanaryReport]="ActiveCanaryReport"
+            [CanaryDenominatorPolicy]="WorkbenchFilters.Canary.DenominatorMode"
             [CalibrationSamples]="CalibrationSamples"
+            [CalibrationDecisionLabel]="CalibrationDecisionLabel"
+            [CalibrationReferenceLabel]="CalibrationReferenceLabel"
             [ArchitectProposals]="ArchitectProposals"
             (StageSelected)="OnFlywheelStageSelected($event)"
             (TopologyExpandedChange)="OnTopologyExpandedChange($event)"
             (ParetoPointSelected)="OnParetoPointSelected($event)"
+            (CanaryControlRequested)="OnCanaryControlRequested($event)"
+            (PromoteCanaryRun)="OnPromoteCanaryRun($event)"
+            (CanaryDenominatorChange)="OnCanaryDenominatorChange($event)"
             (ProposalOpened)="OnOpenProposal($event)"
             (stateChange)="onDashboardStateChange($event)">
           </app-testing-dashboard-tab>
@@ -278,6 +285,8 @@
               <section class="worksurface-card">
                 <mj-judge-calibration-widget
                   [Samples]="CalibrationSamples"
+                  [DecisionLabel]="CalibrationDecisionLabel"
+                  [ReferenceLabel]="CalibrationReferenceLabel"
                   (ThresholdChange)="OnCalibrationThresholdChange($event)">
                 </mj-judge-calibration-widget>
               </section>
@@ -331,7 +340,7 @@
               </div>
               <mj-harbor-import-preview
                 [Preview]="HarborPreview"
-                [ShowActions]="true">
+                [ShowActions]="false">
               </mj-harbor-import-preview>
             </section>
           </div>

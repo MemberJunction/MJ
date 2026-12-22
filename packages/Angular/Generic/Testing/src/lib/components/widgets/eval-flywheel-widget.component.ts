@@ -70,6 +70,8 @@ export interface EvalFlywheelMetrics {
   EnabledModelCount?: number | null;
   BenchmarkEligible?: boolean | null;
   OpenConflicts?: number | null;
+  CalibrationSampleCount?: number | null;
+  CalibrateComparisonLabel?: string;
   JudgeKappa?: number | null;
   CanaryName?: string | null;
   CanaryStatus?: CanaryReportDTO['Status'] | null;
@@ -319,7 +321,11 @@ export class EvalFlywheelWidgetComponent extends BaseAngularComponent implements
     let calibrateStat = 'Unavailable';
     let calibrateBadge = 'Unknown';
     let calibrateHealth: EvalFlywheelHealth = 'unknown';
-    if (openConflicts != null) {
+    if (m?.CalibrationSampleCount === 0) {
+      calibrateStat = 'No samples';
+      calibrateBadge = 'No Data';
+      calibrateHealth = 'unknown';
+    } else if (openConflicts != null) {
       calibrateStat = `${openConflicts} open · ${kappaText}`;
       calibrateBadge = openConflicts > 0 ? `${openConflicts} Open` : 'Aligned';
       calibrateHealth = openConflicts > 0 ? 'warn' : 'ok';
@@ -387,7 +393,10 @@ export class EvalFlywheelWidgetComponent extends BaseAngularComponent implements
         StatLabel: `${testCount} tests · ${passRateText}`,
         KpiValue: passRateText,
         BadgeText: benchmarkBadge,
-        FootText: `trials: ${m?.TrialsCount ?? 1}${m?.EnabledModelCount != null ? ` · ${m.EnabledModelCount} models` : ''}`,
+        FootText: [
+          m?.TrialsCount != null ? `trials: ${m.TrialsCount}` : null,
+          m?.EnabledModelCount != null ? `${m.EnabledModelCount} models` : null,
+        ].filter(Boolean).join(' · ') || 'No trial data yet',
         Health: benchmarkHealth,
         Tooltip: 'Jump to Model Matrix & Suites',
       },
@@ -399,7 +408,7 @@ export class EvalFlywheelWidgetComponent extends BaseAngularComponent implements
         StatLabel: calibrateStat,
         KpiValue: kappaText,
         BadgeText: calibrateBadge,
-        FootText: 'DecisionJudge ↔ LLMJudge',
+        FootText: m?.CalibrateComparisonLabel ?? 'DecisionJudge ↔ LLMJudge',
         Health: calibrateHealth,
         Tooltip: 'Jump to Judges & Calibration',
       },

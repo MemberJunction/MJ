@@ -115,11 +115,22 @@ import { CanaryPreferencesService } from '../../services/canary-preferences.serv
         </div>
 
         <footer class="chw-footer">
-          @if (ShowKillSwitch && Report.Status === 'Running') {
+          @if (ShowKillSwitch && (Report.Status === 'Draft' || Report.Status === 'Scheduled')) {
+            <button
+              mjButton
+              size="sm"
+              variant="primary"
+              data-testid="canary-activate-btn"
+              (click)="RequestControl('Activate')">
+              <i class="fa-solid fa-play"></i>
+              Activate
+            </button>
+          } @else if (ShowKillSwitch && Report.Status === 'Running') {
             <button
               mjButton
               size="sm"
               variant="danger"
+              data-testid="canary-pause-btn"
               (click)="RequestControl('Pause')">
               <i class="fa-solid fa-power-off"></i>
               Pause
@@ -129,6 +140,7 @@ import { CanaryPreferencesService } from '../../services/canary-preferences.serv
               mjButton
               size="sm"
               variant="success"
+              data-testid="canary-resume-btn"
               (click)="RequestControl('Resume')">
               <i class="fa-solid fa-play"></i>
               Resume

@@ -11,7 +11,7 @@
         "Label": "Overview",
         "Icon": "fa-solid fa-gauge-high",
         "ResourceType": "Custom",
-        "DriverClass": "TestingDashboardTabResource",
+        "DriverClass": "TestingDashboard",
         "isDefault": true
       },
       {

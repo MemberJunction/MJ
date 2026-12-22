@@ -191,4 +191,21 @@ describe('JudgeCalibrationWidgetComponent (DOM)', () => {
     expect(comp.Metrics?.Confusion.TrueNegative).toBe(1);
     expect(comp.QueueRows[0].VerdictMismatch).toBe(false);
   });
+
+  it('renders custom DecisionLabel and ReferenceLabel truthfully (PR-3)', () => {
+    TestBed.configureTestingModule({
+      imports: [JudgeCalibrationWidgetComponent],
+    });
+    const fixture = TestBed.createComponent(JudgeCalibrationWidgetComponent);
+    const comp = fixture.componentInstance;
+    comp.Samples = makeSamples();
+    comp.DecisionLabel = 'Automated Score';
+    comp.ReferenceLabel = 'Human Feedback';
+    fixture.detectChanges();
+
+    const content = fixture.nativeElement.textContent as string;
+    expect(content).toContain('Automated Score vs. Human Feedback');
+    expect(content).toContain('Automated Score Pass');
+    expect(content).not.toContain('DecisionJudge vs. LLMJudge');
+  });
 });

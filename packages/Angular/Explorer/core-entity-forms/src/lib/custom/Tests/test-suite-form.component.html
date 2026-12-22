@@ -167,10 +167,35 @@
           <input type="text" class="config-input" [(ngModel)]="CanaryDraftTargetId" placeholder="UUID" />
         </label>
         <label class="suite-policy-field">
-          <span>Eligibility Suite Run ID</span>
-          <input type="text" class="config-input" [(ngModel)]="CanaryDraftSuiteRunId" placeholder="UUID" />
+          <span>Eligibility Suite Run ID (Completed)</span>
+          <input type="text" class="config-input" [(ngModel)]="CanaryDraftSuiteRunId" placeholder="UUID of a Completed suite run" />
+        </label>
+        <label class="suite-policy-field">
+          <span>Challenger Model ID</span>
+          <input type="text" class="config-input" [(ngModel)]="CanaryDraftChallengerModelId" placeholder="UUID (optional)" />
+        </label>
+        <label class="suite-policy-field">
+          <span>Challenger Vendor ID</span>
+          <input type="text" class="config-input" [(ngModel)]="CanaryDraftChallengerVendorId" placeholder="UUID (optional)" />
+        </label>
+        <label class="suite-policy-field">
+          <span>Challenger Configuration ID</span>
+          <input type="text" class="config-input" [(ngModel)]="CanaryDraftChallengerConfigId" placeholder="UUID (optional)" />
+        </label>
+        <label class="suite-policy-field">
+          <span>Challenger Effort Level</span>
+          <input type="number" class="config-input" [(ngModel)]="CanaryDraftChallengerEffortLevel" placeholder="Optional" />
+        </label>
+        <label class="suite-policy-field">
+          <span>Challenger Max Tokens</span>
+          <input type="number" min="1" class="config-input" [(ngModel)]="CanaryDraftChallengerMaxTokens" placeholder="Optional" />
+        </label>
+        <label class="suite-policy-field">
+          <span>Challenger Policy Overrides (JSON)</span>
+          <input type="text" class="config-input" [(ngModel)]="CanaryDraftChallengerPolicyJson" placeholder='e.g. {"temperature": 0.2}' />
         </label>
       </div>
+      <p class="suite-v5-muted">At least one challenger override is required. Created canaries start in <strong>Draft</strong>; activate them from <strong>Testing Workbench → Live Canaries</strong>.</p>
       <div class="suite-v5-actions">
         <button type="button" mjButton size="sm" variant="primary" [disabled]="IsCreatingCanary" (click)="OnCreateCanaryDraft()">
           <i class="fa-solid fa-rocket" aria-hidden="true"></i> {{ IsCreatingCanary ? 'Creating…' : 'Create Canary Draft' }}
@@ -352,10 +377,11 @@
                     </span>
                     <select
                       class="config-input suite-rubric-select"
-                      [attr.aria-label]="'Rubric override for ' + (row.Test || row.TestID)"
+                      title="Test-level rubric (updates MJ: Tests.RubricID across all suites and standalone runs)"
+                      [attr.aria-label]="'Test-level rubric for ' + (row.Test || row.TestID) + ' (affects all suites)'"
                       [ngModel]="GetMemberRubricId(row)"
                       (ngModelChange)="OnSetMemberRubricOverride(row, $event)">
-                      <option [ngValue]="null">Inherit Suite Default</option>
+                      <option [ngValue]="null">Inherit Suite Default (clears test-level rubric)</option>
                       @for (rubric of RubricOptions; track rubric.id) {
                         <option [ngValue]="rubric.id">{{ rubric.name }}</option>
                       }
@@ -400,7 +426,7 @@
             }
             <mj-harbor-import-preview
               [Preview]="HarborPreview"
-              [ShowActions]="true">
+              [ShowActions]="false">
             </mj-harbor-import-preview>
           </section>
         }

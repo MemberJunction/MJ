@@ -327,4 +327,19 @@ describe('CanaryHealthWidgetComponent (DOM)', () => {
     expect(fixture.componentInstance.Report?.SplitTestID).toBe(reportB.SplitTestID);
     expect(text(fixture, '.chw-title')).toBe('Canary B');
   });
+
+  it('renders Activate button for Draft canaries and emits Activate control action (PR-4)', () => {
+    const draft = makeSampleReport({ Status: 'Draft' });
+    const fixture = renderComponentFixture(CanaryHealthWidgetComponent, {
+      inputs: { Report: draft },
+    });
+    const activateBtn = query(fixture, '[data-testid="canary-activate-btn"]') as HTMLButtonElement | null;
+    expect(activateBtn).not.toBeNull();
+    expect(query(fixture, '[data-testid="canary-pause-btn"]')).toBeNull();
+
+    const actions: Array<{ SplitTestID: string; Action: string }> = [];
+    fixture.componentInstance.KillSwitchRequested.subscribe((ev) => actions.push(ev));
+    activateBtn!.click();
+    expect(actions).toEqual([{ SplitTestID: draft.SplitTestID, Action: 'Activate' }]);
+  });
 });

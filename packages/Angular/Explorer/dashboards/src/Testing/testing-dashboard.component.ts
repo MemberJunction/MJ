@@ -1,6 +1,5 @@
 import { Component, AfterViewInit, OnDestroy, ChangeDetectorRef, ChangeDetectionStrategy, inject } from '@angular/core';
-import { BaseDashboard } from '@memberjunction/ng-shared';
-import { SharedService } from '@memberjunction/ng-shared';
+import { BaseDashboard, BaseResourceComponent, SharedService } from '@memberjunction/ng-shared';
 import type { IRemoteOperationProvider } from '@memberjunction/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { Subject, firstValueFrom } from 'rxjs';
@@ -11,6 +10,7 @@ import {
   TestingDialogService,
   TestingExecutionService,
   ActiveRun,
+  ResolveInspectableRunEntity,
   type CanaryControlRequestEvent,
   type CanaryDenominatorPolicy,
   type CanaryPromoteRunEvent,
@@ -24,15 +24,16 @@ import {
   type TestResultsMatrixData,
 } from '@memberjunction/ng-testing';
 import type { MatrixColumn, RubricVersionCard } from '@memberjunction/ng-rubrics';
-import type {
-  EvalProposal,
-  EvalProposalReviewActionEvent,
-  InspectableRunEntity,
+import {
+  ComputeJudgeCalibrationMetrics,
+  TestEngineBase,
+  type EvalProposal,
+  type EvalProposalReviewActionEvent,
+  type InspectableRunEntity,
 } from '@memberjunction/testing-engine-base';
 import {
   FetchCanaryReport,
   LoadTestingWorkbenchSnapshot,
-  ResolveInspectableRunEntity,
   type AICanaryOption,
 } from './testing-workbench-data';
 import {
@@ -66,7 +67,6 @@ import {
   TestingReviewSurfaceState,
 } from './testing-agent-context';
 import { ValidateStringParam, AgentToolResult } from '../shared/agent-tool-validation';
-import { TestEngineBase } from '@memberjunction/testing-engine-base';
 
 /**
  * Local alias for the client-tool shape `NavigationService.SetAgentClientTools`
@@ -96,6 +96,7 @@ interface TestingDashboardState {
   changeDetection: ChangeDetectionStrategy.OnPush
 })
 @RegisterClass(BaseDashboard, 'TestingDashboard')
+@RegisterClass(BaseResourceComponent, 'TestingDashboard')
 export class TestingDashboardComponent extends BaseDashboard implements AfterViewInit, OnDestroy {
 
   public isLoading = false;
@@ -214,7 +215,11 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
   public CanaryLoading = false;
   public CanaryErrorMessage: string | null = null;
   public CalibrationSamples: readonly CalibrationQueueItem[] = [];
+  public CalibrationDecisionLabel = 'DecisionJudge';
+  public CalibrationReferenceLabel = 'LLMJudge';
   public CalibrationAvailable = false;
+  public ObservedModelCount: number | null = null;
+  public MaxExecutedTrials: number | null = null;
   public ComparisonKeys: string[] = [];
   public ComparisonColumns: MatrixColumn[] = [];
   public RubricVersionCards: RubricVersionCard[] = [];
@@ -237,6 +242,7 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
   private hasTabQueryParam = false;
   private activeCopilotDragCleanup: (() => void) | null = null;
   private workbenchLoadSeq = 0;
+  private canaryLoadSeq = 0;
 
   public get SelectedEvidenceKey(): string {
     if (!this.SelectedEvidenceEntity || !this.SelectedEvidenceRunId) {
@@ -247,6 +253,18 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
 
   public get FlywheelMetrics(): EvalFlywheelMetrics {
     const k = this.latestKPIs;
+    const hasCalibrationSamples = this.CalibrationAvailable && this.CalibrationSamples.length > 0;
+    const openConflicts = hasCalibrationSamples
+      ? this.CalibrationSamples.filter(s => s.Status === 'Open').length
+      : null;
+    const judgeKappa = hasCalibrationSamples
+      ? ComputeJudgeCalibrationMetrics(this.CalibrationSamples).CohensKappa
+      : null;
+    const benchmarkEligible = this.MatrixData?.rows.some(
+      (r) => r.passAtK != null && Object.keys(r.passAtK).length > 0,
+    )
+      ? true
+      : null;
     return {
       TotalRuns: k?.TotalTestRuns ?? 0,
       FailedRuns: k?.FailedTests ?? 0,
@@ -256,12 +274,13 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
         : null,
       TestCount: this.computeActiveTestCount(k),
       PassRatePct: k ? k.PassRateThisMonth : null,
-      TrialsCount: this.WorkbenchFilters.Matrix.Trials,
-      EnabledModelCount: this.ParetoCandidates.length > 0 ? this.ParetoCandidates.length : null,
-      BenchmarkEligible: this.MatrixData && this.MatrixData.columns.length > 0 ? true : null,
-      OpenConflicts: this.CalibrationAvailable
-        ? this.CalibrationSamples.filter(s => s.Status !== 'Resolved').length
-        : null,
+      TrialsCount: this.MaxExecutedTrials,
+      EnabledModelCount: this.ObservedModelCount,
+      BenchmarkEligible: benchmarkEligible,
+      OpenConflicts: openConflicts,
+      CalibrationSampleCount: this.CalibrationAvailable ? this.CalibrationSamples.length : null,
+      CalibrateComparisonLabel: `${this.CalibrationDecisionLabel} ↔ ${this.CalibrationReferenceLabel}`,
+      JudgeKappa: judgeKappa,
       CanaryName: this.ActiveCanaryReport?.Name ?? null,
       CanaryStatus: this.ActiveCanaryReport?.Status ?? null,
       CanarySrmTriggered: this.ActiveCanaryReport?.SRM?.AlertTriggered ?? false,
@@ -322,6 +341,10 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
 
   async GetResourceDisplayName(data: ResourceData): Promise<string> {
     return 'Testing';
+  }
+
+  override async GetResourceIconClass(_data: ResourceData): Promise<string> {
+    return 'fa-solid fa-gauge-high';
   }
 
   ngAfterViewInit(): void {
@@ -458,11 +481,13 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
   }
 
   public OnSelectCanary(splitTestId: string): void {
+    this.canaryLoadSeq += 1;
     this.ActiveCanarySplitTestId = splitTestId || null;
     this.WorkbenchFilters.Canary.SelectedCanaryId = this.ActiveCanarySplitTestId;
     SaveTestingWorkbenchFilters(this.WorkbenchFilters);
     this.ActiveCanaryReport = null;
     this.CanaryErrorMessage = null;
+    this.CanaryLoading = false;
     if (this.ActiveCanarySplitTestId) {
       void this.loadCanaryReport(this.ActiveCanarySplitTestId);
     }
@@ -824,7 +849,11 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
       this.MatrixData = snapshot.MatrixData;
       this.CanaryOptions = snapshot.CanaryOptions;
       this.CalibrationSamples = snapshot.CalibrationSamples;
+      this.CalibrationDecisionLabel = snapshot.CalibrationDecisionLabel;
+      this.CalibrationReferenceLabel = snapshot.CalibrationReferenceLabel;
       this.CalibrationAvailable = snapshot.CalibrationAvailable;
+      this.ObservedModelCount = snapshot.ObservedModelCount;
+      this.MaxExecutedTrials = snapshot.MaxExecutedTrials;
       this.ComparisonKeys = snapshot.ComparisonKeys;
       this.ComparisonColumns = snapshot.ComparisonColumns;
       this.RubricVersionCards = snapshot.RubricVersionCards;
@@ -839,8 +868,10 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
       if (this.ActiveCanarySplitTestId) {
         await this.loadCanaryReport(this.ActiveCanarySplitTestId);
       } else {
+        this.canaryLoadSeq += 1;
         this.ActiveCanaryReport = null;
         this.CanaryErrorMessage = null;
+        this.CanaryLoading = false;
       }
     } catch (error) {
       if (seq === this.workbenchLoadSeq) {
@@ -854,6 +885,7 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
   }
 
   private async loadCanaryReport(splitTestId: string): Promise<void> {
+    const seq = ++this.canaryLoadSeq;
     this.CanaryLoading = true;
     this.CanaryErrorMessage = null;
     this.cdr.markForCheck();
@@ -863,12 +895,12 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
         splitTestId,
         this.WorkbenchFilters.Canary.DenominatorMode,
       );
-      if (UUIDsEqual(this.ActiveCanarySplitTestId, splitTestId)) {
+      if (seq === this.canaryLoadSeq && UUIDsEqual(this.ActiveCanarySplitTestId, splitTestId)) {
         this.ActiveCanaryReport = res.Report;
         this.CanaryErrorMessage = res.ErrorMessage;
       }
     } finally {
-      if (UUIDsEqual(this.ActiveCanarySplitTestId, splitTestId)) {
+      if (seq === this.canaryLoadSeq && UUIDsEqual(this.ActiveCanarySplitTestId, splitTestId)) {
         this.CanaryLoading = false;
         this.cdr.markForCheck();
       }

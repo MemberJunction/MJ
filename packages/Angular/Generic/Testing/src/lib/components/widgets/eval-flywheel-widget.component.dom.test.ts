@@ -169,4 +169,28 @@ describe('EvalFlywheelWidgetComponent (DOM)', () => {
     expect(comp.TopologyExpanded).toBe(false);
     expect(fixture.nativeElement.querySelector('[data-testid="eval-flywheel-topology"]')).toBeNull();
   });
+
+  it('reports No Data instead of Aligned when CalibrationSampleCount is 0 and hides proxy trials count (PR-3, PR-10)', () => {
+    TestBed.configureTestingModule({
+      imports: [EvalFlywheelWidgetComponent],
+    });
+    const fixture = TestBed.createComponent(EvalFlywheelWidgetComponent);
+    const comp = fixture.componentInstance;
+    comp.Mode = 'topology';
+    comp.Metrics = {
+      TotalRuns: 10,
+      FailedRuns: 1,
+      OpenConflicts: 0,
+      CalibrationSampleCount: 0,
+      TrialsCount: null,
+      EnabledModelCount: null,
+    };
+    fixture.detectChanges();
+
+    const content = fixture.nativeElement.textContent as string;
+    expect(content).toContain('No samples');
+    expect(content).toContain('No Data');
+    expect(content).not.toContain('Aligned');
+    expect(content).not.toContain('trials: 1');
+  });
 });

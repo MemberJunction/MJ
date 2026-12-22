@@ -23,7 +23,8 @@ import {
   ComputeLatencyQuantile,
   ComputePassAtK,
   ComputePassHatK,
-  type InspectableRunEntity,
+  DEFAULT_CALIBRATION_PASS_THRESHOLD,
+  DEFAULT_ORACLE_DISAGREEMENT_THRESHOLD,
 } from '@memberjunction/testing-engine-base';
 
 /** Minimal row shape for an AI-managed canary Split Test record. */
@@ -34,13 +35,25 @@ export interface AICanaryOption {
   Status: string;
 }
 
+/** Calibration pair dataset with truthful provenance labels. */
+export interface CalibrationDataset {
+  Samples: CalibrationQueueItem[];
+  Mode: 'oracle' | 'human-feedback' | 'none';
+  DecisionLabel: string;
+  ReferenceLabel: string;
+}
+
 /** Loaded snapshot for the Testing Workbench intelligence widgets. */
 export interface TestingWorkbenchSnapshot {
   ParetoCandidates: ParetoWidgetCandidate[];
   MatrixData: TestResultsMatrixData | null;
   CanaryOptions: AICanaryOption[];
   CalibrationSamples: CalibrationQueueItem[];
+  CalibrationDecisionLabel: string;
+  CalibrationReferenceLabel: string;
   CalibrationAvailable: boolean;
+  ObservedModelCount: number | null;
+  MaxExecutedTrials: number | null;
   ComparisonKeys: string[];
   ComparisonColumns: MatrixColumn[];
   RubricVersionCards: RubricVersionCard[];
@@ -49,7 +62,7 @@ export interface TestingWorkbenchSnapshot {
 }
 
 /** Minimal simple-projection rows returned by `RunView`. */
-interface SuiteRunRow {
+export interface SuiteRunRow {
   ID: string;
   SuiteID: string;
   Suite: string | null;
@@ -65,7 +78,7 @@ interface SuiteRunRow {
   Configuration: string | null;
 }
 
-interface TestRunMatrixRow {
+export interface TestRunMatrixRow {
   ID: string;
   TestID: string;
   Test: string | null;
@@ -79,7 +92,7 @@ interface TestRunMatrixRow {
   Configuration: string | null;
 }
 
-interface FeedbackRow {
+export interface FeedbackRow {
   ID: string;
   TestRunID: string;
   Rating: number | null;
@@ -97,8 +110,7 @@ interface SplitTestRow {
 }
 
 const DEFAULT_SUITE_RUN_MAX = 40; // Recent suite runs shown in Matrix and Pareto calculations
-const DEFAULT_TEST_RUN_MAX = 400; // Corresponding test run slice fetched for matrix/calibration
-const DEFAULT_FEEDBACK_MAX = 400; // Feedback slice paired with test runs for calibration
+const DEFAULT_ID_CHUNK_SIZE = 40; // Chunk size for SQL IN(...) queries scoped to loaded IDs
 const DEFAULT_RUBRIC_VERSIONS_MAX = 50; // Recent rubric versions shown on the Version Board
 const DEFAULT_EVAL_MAX = 100; // Recent submitted rubric evaluations for comparison matrix
 const DEFAULT_SCORE_MAX = 1000; // Evaluation score rows joined onto loaded evaluations
@@ -108,21 +120,6 @@ const MS_PER_SECOND = 1000; // Unit conversion from DurationSeconds to milliseco
 const P50_QUANTILE = 0.5; // Median latency quantile
 const P95_QUANTILE = 0.95; // Tail latency quantile
 const MAX_FEEDBACK_RATING = 10; // Human feedback Rating scale denominator (1..10)
-
-/** Resolves an inspectable entity literal accepted by `mj-run-tape-viewer` and promotion dialog. */
-export function ResolveInspectableRunEntity(targetType: string | null | undefined): InspectableRunEntity | null {
-  if (!targetType) {
-    return null;
-  }
-  const normalized = targetType.trim().toLowerCase();
-  if (normalized === 'mj: ai agent runs' || normalized === 'ai agent run' || normalized === 'agent' || normalized === 'ai agent') {
-    return 'MJ: AI Agent Runs';
-  }
-  if (normalized === 'mj: ai prompt runs' || normalized === 'ai prompt run' || normalized === 'prompt' || normalized === 'ai prompt') {
-    return 'MJ: AI Prompt Runs';
-  }
-  return null;
-}
 
 function parseTagsArray(raw: string | null): string[] {
   if (!raw) {
@@ -156,6 +153,23 @@ function parseJsonRecord(raw: string | null): Record<string, unknown> | null {
   }
 }
 
+function suiteRunCandidateKey(sr: SuiteRunRow): string {
+  const versionPart = sr.AgentVersion?.trim() || sr.GitCommit?.trim()?.slice(0, 7) || '';
+  return versionPart ? `${sr.SuiteID}::${versionPart}` : sr.SuiteID;
+}
+
+function hasOracleDisagreementFlag(run: TestRunMatrixRow): boolean {
+  const cfg = parseJsonRecord(run.Configuration);
+  const od = cfg?.['oracleDisagreement'];
+  return Boolean(od && typeof od === 'object' && (od as Record<string, unknown>)['hasDisagreement'] === true);
+}
+
+function computeIsCalibrationConflict(decisionScore: number, referenceScore: number): boolean {
+  const dPass = decisionScore >= DEFAULT_CALIBRATION_PASS_THRESHOLD;
+  const rPass = referenceScore >= DEFAULT_CALIBRATION_PASS_THRESHOLD;
+  return dPass !== rPass || Math.abs(decisionScore - referenceScore) >= DEFAULT_ORACLE_DISAGREEMENT_THRESHOLD;
+}
+
 /** Filters `MJ: Split Tests` rows to those configured with `Configuration.aiExperiment`. */
 export function ParseAICanaryOptions(rows: readonly SplitTestRow[]): AICanaryOption[] {
   const options: AICanaryOption[] = [];
@@ -173,7 +187,13 @@ export function ParseAICanaryOptions(rows: readonly SplitTestRow[]): AICanaryOpt
   return options;
 }
 
-/** Builds a real `TestResultsMatrixData` structure from suite runs and their test runs. */
+/**
+ * Builds a real `TestResultsMatrixData` structure from suite runs and their test runs.
+ * - Aggregates ALL trials per `(suiteRunId, testId)` cell (latest trial wins for status/score;
+ *   cost and duration are summed/averaged across trials; retries and disagreements are counted).
+ * - Scopes `pass@k` / `pass^k` per `(SuiteID, candidateVersion)` so unrelated suites or agent
+ *   versions are never pooled together.
+ */
 export function BuildTestResultsMatrixData(
   suiteRuns: readonly SuiteRunRow[],
   testRuns: readonly TestRunMatrixRow[],
@@ -182,36 +202,83 @@ export function BuildTestResultsMatrixData(
     return null;
   }
 
+  const suiteRunById = new Map<string, SuiteRunRow>();
+  for (const sr of suiteRuns) {
+    suiteRunById.set(sr.ID.toLowerCase(), sr);
+  }
+
   const runsBySuiteRun = new Map<string, TestRunMatrixRow[]>();
-  const testMeta = new Map<string, { name: string; runs: TestRunMatrixRow[] }>();
+  const testNames = new Map<string, string>();
+  const scopedRunsByTest = new Map<string, Map<string, TestRunMatrixRow[]>>();
+  const testLatestScope = new Map<string, string>();
 
   for (const run of testRuns) {
-    if (run.TestSuiteRunID) {
-      const list = runsBySuiteRun.get(run.TestSuiteRunID) ?? [];
-      list.push(run);
-      runsBySuiteRun.set(run.TestSuiteRunID, list);
+    if (!testNames.has(run.TestID)) {
+      testNames.set(run.TestID, run.Test || run.TestID);
     }
-    const existing = testMeta.get(run.TestID) ?? { name: run.Test || run.TestID, runs: [] };
-    existing.runs.push(run);
-    testMeta.set(run.TestID, existing);
+    if (!run.TestSuiteRunID) {
+      continue;
+    }
+    const srKey = run.TestSuiteRunID.toLowerCase();
+    const list = runsBySuiteRun.get(srKey) ?? [];
+    list.push(run);
+    runsBySuiteRun.set(srKey, list);
+
+    const sr = suiteRunById.get(srKey);
+    if (!sr) {
+      continue;
+    }
+    const scopeKey = suiteRunCandidateKey(sr);
+    if (!testLatestScope.has(run.TestID)) {
+      testLatestScope.set(run.TestID, scopeKey);
+    }
+    let byScope = scopedRunsByTest.get(run.TestID);
+    if (!byScope) {
+      byScope = new Map<string, TestRunMatrixRow[]>();
+      scopedRunsByTest.set(run.TestID, byScope);
+    }
+    const scoped = byScope.get(scopeKey) ?? [];
+    scoped.push(run);
+    byScope.set(scopeKey, scoped);
   }
 
   const columns: MatrixColumnData[] = suiteRuns.map((sr) => {
     const cellMap = new Map<string, MatrixCellData>();
-    const children = runsBySuiteRun.get(sr.ID) ?? [];
+    const children = runsBySuiteRun.get(sr.ID.toLowerCase()) ?? [];
+    const groupedByTest = new Map<string, TestRunMatrixRow[]>();
     for (const child of children) {
-      cellMap.set(child.TestID, {
-        testRunId: child.ID,
-        testId: child.TestID,
-        testName: child.Test || child.TestID,
-        status: child.Status,
-        score: child.Score,
-        duration: child.DurationSeconds,
-        cost: child.CostUSD,
+      const bucket = groupedByTest.get(child.TestID) ?? [];
+      bucket.push(child);
+      groupedByTest.set(child.TestID, bucket);
+    }
+
+    let passedTestsCount = 0;
+    for (const [testId, trials] of groupedByTest.entries()) {
+      // Queries are ordered StartedAt DESC so trials[0] is the most recent trial.
+      const latest = trials[0];
+      if (latest.Status === 'Passed') {
+        passedTestsCount++;
+      }
+      const validScores = trials.map((t) => t.Score).filter((s): s is number => s != null && Number.isFinite(s));
+      const validDurations = trials.map((t) => t.DurationSeconds).filter((d): d is number => d != null && Number.isFinite(d));
+      const validCosts = trials.map((t) => t.CostUSD).filter((c): c is number => c != null && Number.isFinite(c));
+      const anyDisagreement = trials.some((t) => hasOracleDisagreementFlag(t));
+      cellMap.set(testId, {
+        testRunId: latest.ID,
+        testId: latest.TestID,
+        testName: latest.Test || latest.TestID,
+        status: latest.Status,
+        score: validScores.length > 0 ? validScores.reduce((sum, v) => sum + v, 0) / validScores.length : null,
+        duration: validDurations.length > 0 ? validDurations.reduce((sum, v) => sum + v, 0) / validDurations.length : null,
+        cost: validCosts.length > 0 ? validCosts.reduce((sum, v) => sum + v, 0) : null,
+        retryCount: trials.length > 1 ? trials.length - 1 : undefined,
+        hasDisagreement: anyDisagreement || undefined,
+        trialTotal: trials.length > 1 ? trials.length : undefined,
       });
     }
-    const total = sr.TotalTests ?? children.length;
-    const passed = sr.PassedTests ?? children.filter((c) => c.Status === 'Passed').length;
+
+    const total = sr.TotalTests ?? groupedByTest.size;
+    const passed = sr.PassedTests ?? passedTestsCount;
     return {
       suiteRunId: sr.ID,
       date: sr.StartedAt ? new Date(sr.StartedAt) : new Date(),
@@ -222,9 +289,11 @@ export function BuildTestResultsMatrixData(
     };
   });
 
-  const rows: MatrixRowData[] = Array.from(testMeta.entries()).map(([testId, meta]) => {
-    const n = meta.runs.length;
-    const c = meta.runs.filter((r) => r.Status === 'Passed').length;
+  const rows: MatrixRowData[] = Array.from(testNames.entries()).map(([testId, testName]) => {
+    const scopeKey = testLatestScope.get(testId);
+    const scopedRuns = scopeKey ? (scopedRunsByTest.get(testId)?.get(scopeKey) ?? []) : [];
+    const n = scopedRuns.length;
+    const c = scopedRuns.filter((r) => r.Status === 'Passed').length;
     const passAtK: Record<number, number> = {};
     const passHatK: Record<number, number> = {};
     for (const k of DEFAULT_PASS_KS) {
@@ -235,40 +304,70 @@ export function BuildTestResultsMatrixData(
         if (hatK != null) passHatK[k] = hatK;
       }
     }
-    const latenciesMs = meta.runs
+    const latenciesMs = scopedRuns
       .map((r) => r.DurationSeconds != null ? r.DurationSeconds * MS_PER_SECOND : null)
       .filter((v): v is number => v != null && Number.isFinite(v));
-    const costs = meta.runs
+    const costs = scopedRuns
       .map((r) => r.CostUSD)
       .filter((v): v is number => v != null && Number.isFinite(v));
+    const disagreementCount = scopedRuns.filter((r) => hasOracleDisagreementFlag(r)).length;
     return {
       testId,
-      testName: meta.name,
+      testName,
       passAtK: Object.keys(passAtK).length > 0 ? passAtK : undefined,
       passHatK: Object.keys(passHatK).length > 0 ? passHatK : undefined,
       totalCostUSD: costs.length > 0 ? costs.reduce((sum, v) => sum + v, 0) : null,
       medianLatencyMs: ComputeLatencyQuantile(latenciesMs, P50_QUANTILE),
       p95LatencyMs: ComputeLatencyQuantile(latenciesMs, P95_QUANTILE),
+      disagreementCount: disagreementCount > 0 ? disagreementCount : undefined,
     };
   });
 
   return { columns, rows };
 }
 
-/** Builds real Pareto frontier candidates grouped by suite + agent version from suite runs. */
-export function BuildParetoCandidates(suiteRuns: readonly SuiteRunRow[]): ParetoWidgetCandidate[] {
+/**
+ * Builds real Pareto frontier candidates grouped by suite + agent version from suite runs.
+ * When `testRuns` are supplied, populates `PassAtKByK` per candidate so switching `pass@k`
+ * dynamically updates the plotted frontier.
+ */
+export function BuildParetoCandidates(
+  suiteRuns: readonly SuiteRunRow[],
+  testRuns: readonly TestRunMatrixRow[] = [],
+): ParetoWidgetCandidate[] {
   if (suiteRuns.length === 0) {
     return [];
   }
+  const suiteRunKeyById = new Map<string, string>();
   const grouped = new Map<string, { label: string; runs: SuiteRunRow[] }>();
   for (const sr of suiteRuns) {
     const versionPart = sr.AgentVersion?.trim() || sr.GitCommit?.trim()?.slice(0, 7) || '';
     const suiteLabel = sr.Suite?.trim() || sr.SuiteID.slice(0, 8);
-    const key = versionPart ? `${sr.SuiteID}::${versionPart}` : sr.SuiteID;
+    const key = suiteRunCandidateKey(sr);
     const label = versionPart ? `${suiteLabel} (${versionPart})` : suiteLabel;
+    suiteRunKeyById.set(sr.ID.toLowerCase(), key);
     const entry = grouped.get(key) ?? { label, runs: [] };
     entry.runs.push(sr);
     grouped.set(key, entry);
+  }
+
+  const runsByCandidateAndTest = new Map<string, Map<string, TestRunMatrixRow[]>>();
+  for (const run of testRuns) {
+    if (!run.TestSuiteRunID) {
+      continue;
+    }
+    const candidateKey = suiteRunKeyById.get(run.TestSuiteRunID.toLowerCase());
+    if (!candidateKey) {
+      continue;
+    }
+    let byTest = runsByCandidateAndTest.get(candidateKey);
+    if (!byTest) {
+      byTest = new Map<string, TestRunMatrixRow[]>();
+      runsByCandidateAndTest.set(candidateKey, byTest);
+    }
+    const list = byTest.get(run.TestID) ?? [];
+    list.push(run);
+    byTest.set(run.TestID, list);
   }
 
   const candidates: ParetoWidgetCandidate[] = [];
@@ -281,27 +380,94 @@ export function BuildParetoCandidates(suiteRuns: readonly SuiteRunRow[]): Pareto
       .filter((v): v is number => v != null && Number.isFinite(v));
     const avgCost = entry.runs.length > 0 ? totalCost / entry.runs.length : 0;
     const accuracy = totalTests > 0 ? passedTests / totalTests : 0;
+
+    const passAtKByK: Record<number, number> = {};
+    const byTest = runsByCandidateAndTest.get(id);
+    if (byTest && byTest.size > 0) {
+      for (const k of DEFAULT_PASS_KS) {
+        const vals: number[] = [];
+        for (const trials of byTest.values()) {
+          if (k <= trials.length) {
+            const passed = trials.filter((t) => t.Status === 'Passed').length;
+            const p = ComputePassAtK(trials.length, passed, k);
+            if (p != null) {
+              vals.push(p);
+            }
+          }
+        }
+        if (vals.length > 0) {
+          passAtKByK[k] = vals.reduce((sum, v) => sum + v, 0) / vals.length;
+        }
+      }
+    }
+
     candidates.push({
       Id: id,
       Label: entry.label,
       Accuracy: accuracy,
       CostUSD: avgCost,
       LatencyMs: ComputeLatencyQuantile(durationsMs, P50_QUANTILE) ?? undefined,
+      PassAtKByK: Object.keys(passAtKByK).length > 0 ? passAtKByK : undefined,
     });
   }
   return candidates;
 }
 
-/** Pairs real test run automated scores with submitted human feedback ratings (0..1 scale). */
-export function BuildCalibrationSamples(
+/**
+ * Builds truthful calibration pairs:
+ * 1. Prefers true `DecisionJudge` vs `LLMJudge` pairs stored in `Configuration.oracleDisagreement`.
+ * 2. Otherwise pairs automated `TestRun.Score` with human `Feedback.Rating / 10` and labels both
+ *    sides truthfully (`'Automated Score'` vs `'Human Feedback'`).
+ * 3. Marks `Status: 'Open'` ONLY when verdicts differ or `|delta| >= DEFAULT_ORACLE_DISAGREEMENT_THRESHOLD`;
+ *    agreeing pairs are `'Resolved'` so they never inflate open conflict counts.
+ */
+export function BuildCalibrationDataset(
   testRuns: readonly TestRunMatrixRow[],
   feedbacks: readonly FeedbackRow[],
-): CalibrationQueueItem[] {
+): CalibrationDataset {
+  const oracleSamples: CalibrationQueueItem[] = [];
+  for (const run of testRuns) {
+    const cfg = parseJsonRecord(run.Configuration);
+    const od = cfg?.['oracleDisagreement'];
+    if (!od || typeof od !== 'object') {
+      continue;
+    }
+    const payload = od as Record<string, unknown>;
+    const decisionScore = payload['decisionScore'];
+    const llmJudgeScore = payload['llmJudgeScore'];
+    if (
+      typeof decisionScore !== 'number' || !Number.isFinite(decisionScore) ||
+      typeof llmJudgeScore !== 'number' || !Number.isFinite(llmJudgeScore)
+    ) {
+      continue;
+    }
+    const hasDisagreement = typeof payload['hasDisagreement'] === 'boolean'
+      ? payload['hasDisagreement']
+      : computeIsCalibrationConflict(decisionScore, llmJudgeScore);
+    oracleSamples.push({
+      Id: `oracle::${run.ID}`,
+      RunId: run.ID,
+      CriterionKey: run.Test || run.TestID,
+      DecisionScore: decisionScore,
+      ReferenceScore: llmJudgeScore,
+      Status: hasDisagreement ? 'Open' : 'Resolved',
+    });
+  }
+
+  if (oracleSamples.length > 0) {
+    return {
+      Samples: oracleSamples,
+      Mode: 'oracle',
+      DecisionLabel: 'DecisionJudge',
+      ReferenceLabel: 'LLMJudge',
+    };
+  }
+
   const byRunId = new Map<string, TestRunMatrixRow>();
   for (const run of testRuns) {
     byRunId.set(run.ID.toLowerCase(), run);
   }
-  const samples: CalibrationQueueItem[] = [];
+  const humanSamples: CalibrationQueueItem[] = [];
   for (const fb of feedbacks) {
     if (fb.Rating == null || !Number.isFinite(fb.Rating)) {
       continue;
@@ -310,17 +476,42 @@ export function BuildCalibrationSamples(
     if (!run || run.Score == null || !Number.isFinite(run.Score)) {
       continue;
     }
-    samples.push({
+    const referenceScore = Math.max(0, Math.min(1, fb.Rating / MAX_FEEDBACK_RATING));
+    const isConflict = computeIsCalibrationConflict(run.Score, referenceScore);
+    humanSamples.push({
       Id: fb.ID,
       RunId: run.ID,
       CriterionKey: run.Test || run.TestID,
       DecisionScore: run.Score,
-      ReferenceScore: Math.max(0, Math.min(1, fb.Rating / MAX_FEEDBACK_RATING)),
+      ReferenceScore: referenceScore,
       ReferenceRationale: fb.CorrectionSummary || fb.Comments || undefined,
-      Status: 'Open',
+      Status: isConflict ? 'Open' : 'Resolved',
     });
   }
-  return samples;
+
+  if (humanSamples.length > 0) {
+    return {
+      Samples: humanSamples,
+      Mode: 'human-feedback',
+      DecisionLabel: 'Automated Score',
+      ReferenceLabel: 'Human Feedback',
+    };
+  }
+
+  return {
+    Samples: [],
+    Mode: 'none',
+    DecisionLabel: 'DecisionJudge',
+    ReferenceLabel: 'LLMJudge',
+  };
+}
+
+/** @deprecated Prefer {@link BuildCalibrationDataset} for truthful provenance labels. */
+export function BuildCalibrationSamples(
+  testRuns: readonly TestRunMatrixRow[],
+  feedbacks: readonly FeedbackRow[],
+): CalibrationQueueItem[] {
+  return BuildCalibrationDataset(testRuns, feedbacks).Samples;
 }
 
 function buildVersionCards(
@@ -354,12 +545,48 @@ function sqlIdList(ids: readonly string[]): string {
   return ids.filter(Boolean).map((id) => `'${EscapeSQLString(id)}'`).join(', ');
 }
 
+function chunkIds(ids: readonly string[], size: number = DEFAULT_ID_CHUNK_SIZE): string[][] {
+  const chunks: string[][] = [];
+  for (let i = 0; i < ids.length; i += size) {
+    chunks.push(ids.slice(i, i + size));
+  }
+  return chunks;
+}
+
+function computeObservedModelCount(suiteRuns: readonly SuiteRunRow[]): number | null {
+  const versions = new Set<string>();
+  for (const sr of suiteRuns) {
+    const v = sr.AgentVersion?.trim();
+    if (v) {
+      versions.add(v.toLowerCase());
+    }
+  }
+  return versions.size > 0 ? versions.size : null;
+}
+
+function computeMaxExecutedTrials(testRuns: readonly TestRunMatrixRow[]): number | null {
+  const counts = new Map<string, number>();
+  let max = 0;
+  for (const run of testRuns) {
+    if (!run.TestSuiteRunID) {
+      continue;
+    }
+    const key = `${run.TestSuiteRunID.toLowerCase()}::${run.TestID.toLowerCase()}`;
+    const next = (counts.get(key) ?? 0) + 1;
+    counts.set(key, next);
+    if (next > max) {
+      max = next;
+    }
+  }
+  return max > 0 ? max : null;
+}
+
 /** Loads real data for all wired Testing Workbench surfaces using `provider`. */
 export async function LoadTestingWorkbenchSnapshot(provider: IMetadataProvider): Promise<TestingWorkbenchSnapshot> {
   const rv = RunView.FromMetadataProvider(provider);
   const loadErrors: string[] = [];
 
-  const [suitesRes, suiteRunsRes, testRunsRes, feedbacksRes, splitTestsRes, rubricVersionsRes, evaluationsRes] = await Promise.all([
+  const [suitesRes, suiteRunsRes, splitTestsRes, rubricVersionsRes, evaluationsRes] = await Promise.all([
     rv.RunView<{ ID: string; Name: string }>({
       EntityName: 'MJ: Test Suites',
       Fields: ['ID', 'Name'],
@@ -373,19 +600,6 @@ export async function LoadTestingWorkbenchSnapshot(provider: IMetadataProvider):
       OrderBy: 'StartedAt DESC',
       ResultType: 'simple',
       MaxRows: DEFAULT_SUITE_RUN_MAX,
-    }, provider.CurrentUser),
-    rv.RunView<TestRunMatrixRow>({
-      EntityName: 'MJ: Test Runs',
-      Fields: ['ID', 'TestID', 'Test', 'TestSuiteRunID', 'Status', 'Score', 'CostUSD', 'DurationSeconds', 'TargetType', 'TargetLogID', 'Configuration'],
-      OrderBy: 'StartedAt DESC',
-      ResultType: 'simple',
-      MaxRows: DEFAULT_TEST_RUN_MAX,
-    }, provider.CurrentUser),
-    rv.RunView<FeedbackRow>({
-      EntityName: 'MJ: Test Run Feedbacks',
-      Fields: ['ID', 'TestRunID', 'Rating', 'Comments', 'CorrectionSummary', 'IsCorrect'],
-      ResultType: 'simple',
-      MaxRows: DEFAULT_FEEDBACK_MAX,
     }, provider.CurrentUser),
     rv.RunView<SplitTestRow>({
       EntityName: 'MJ: Split Tests',
@@ -410,18 +624,64 @@ export async function LoadTestingWorkbenchSnapshot(provider: IMetadataProvider):
   ]);
 
   if (!suiteRunsRes.Success) loadErrors.push(suiteRunsRes.ErrorMessage || 'Failed to load test suite runs.');
-  if (!testRunsRes.Success) loadErrors.push(testRunsRes.ErrorMessage || 'Failed to load test runs.');
-  if (!feedbacksRes.Success) loadErrors.push(feedbacksRes.ErrorMessage || 'Failed to load test run feedback.');
   if (!splitTestsRes.Success) loadErrors.push(splitTestsRes.ErrorMessage || 'Failed to load AI canary split tests.');
   if (!rubricVersionsRes.Success) loadErrors.push(rubricVersionsRes.ErrorMessage || 'Failed to load rubric versions.');
   if (!evaluationsRes.Success) loadErrors.push(evaluationsRes.ErrorMessage || 'Failed to load rubric evaluations.');
 
   const suiteRuns = suiteRunsRes.Success ? (suiteRunsRes.Results ?? []) : [];
-  const testRuns = testRunsRes.Success ? (testRunsRes.Results ?? []) : [];
-  const feedbacks = feedbacksRes.Success ? (feedbacksRes.Results ?? []) : [];
   const splitTests = splitTestsRes.Success ? (splitTestsRes.Results ?? []) : [];
   const versions = rubricVersionsRes.Success ? (rubricVersionsRes.Results ?? []) : [];
   const evaluations = evaluationsRes.Success ? (evaluationsRes.Results ?? []) : [];
+
+  // Load test runs scoped strictly to the loaded TestSuiteRunIDs so older columns are never blank.
+  let testRunsSuccess = true;
+  const testRuns: TestRunMatrixRow[] = [];
+  if (suiteRuns.length > 0) {
+    const suiteRunChunks = chunkIds(suiteRuns.map((sr) => sr.ID));
+    const runResponses = await Promise.all(suiteRunChunks.map((chunk) =>
+      rv.RunView<TestRunMatrixRow>({
+        EntityName: 'MJ: Test Runs',
+        Fields: ['ID', 'TestID', 'Test', 'TestSuiteRunID', 'Status', 'Score', 'CostUSD', 'DurationSeconds', 'TargetType', 'TargetLogID', 'Configuration'],
+        ExtraFilter: `TestSuiteRunID IN (${sqlIdList(chunk)})`,
+        OrderBy: 'StartedAt DESC',
+        ResultType: 'simple',
+        IgnoreMaxRows: true,
+      }, provider.CurrentUser),
+    ));
+    for (const res of runResponses) {
+      if (!res.Success) {
+        testRunsSuccess = false;
+        loadErrors.push(res.ErrorMessage || 'Failed to load test runs.');
+      } else if (res.Results) {
+        testRuns.push(...res.Results);
+      }
+    }
+  }
+
+  // Load human feedbacks scoped to the loaded TestRunIDs and ordered by recency.
+  let feedbacksSuccess = true;
+  const feedbacks: FeedbackRow[] = [];
+  if (testRuns.length > 0) {
+    const runIdChunks = chunkIds(testRuns.map((r) => r.ID));
+    const fbResponses = await Promise.all(runIdChunks.map((chunk) =>
+      rv.RunView<FeedbackRow>({
+        EntityName: 'MJ: Test Run Feedbacks',
+        Fields: ['ID', 'TestRunID', 'Rating', 'Comments', 'CorrectionSummary', 'IsCorrect'],
+        ExtraFilter: `TestRunID IN (${sqlIdList(chunk)})`,
+        OrderBy: '__mj_CreatedAt DESC',
+        ResultType: 'simple',
+        IgnoreMaxRows: true,
+      }, provider.CurrentUser),
+    ));
+    for (const res of fbResponses) {
+      if (!res.Success) {
+        feedbacksSuccess = false;
+        loadErrors.push(res.ErrorMessage || 'Failed to load test run feedback.');
+      } else if (res.Results) {
+        feedbacks.push(...res.Results);
+      }
+    }
+  }
 
   let rubricVersionCards: RubricVersionCard[] = [];
   if (versions.length > 0) {
@@ -463,12 +723,18 @@ export async function LoadTestingWorkbenchSnapshot(provider: IMetadataProvider):
     }
   }
 
+  const calibration = BuildCalibrationDataset(testRuns, feedbacks);
+
   return {
-    ParetoCandidates: BuildParetoCandidates(suiteRuns),
+    ParetoCandidates: BuildParetoCandidates(suiteRuns, testRuns),
     MatrixData: BuildTestResultsMatrixData(suiteRuns, testRuns),
     CanaryOptions: ParseAICanaryOptions(splitTests),
-    CalibrationSamples: BuildCalibrationSamples(testRuns, feedbacks),
-    CalibrationAvailable: testRunsRes.Success && feedbacksRes.Success,
+    CalibrationSamples: calibration.Samples,
+    CalibrationDecisionLabel: calibration.DecisionLabel,
+    CalibrationReferenceLabel: calibration.ReferenceLabel,
+    CalibrationAvailable: testRunsSuccess && feedbacksSuccess,
+    ObservedModelCount: computeObservedModelCount(suiteRuns),
+    MaxExecutedTrials: computeMaxExecutedTrials(testRuns),
     ComparisonKeys: comparisonKeys,
     ComparisonColumns: comparisonColumns,
     RubricVersionCards: rubricVersionCards,

@@ -9,6 +9,7 @@ import { SharedService, NavigationService } from '@memberjunction/ng-shared';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
 import { MJTestFormComponent } from '../../generated/Entities/MJTest/mjtest.form.component';
 import {
+  ResolveInspectableRunEntity,
   TestingDialogService,
   TagsHelper,
   EvaluationPreferencesService,
@@ -26,12 +27,13 @@ import type {
   RubricFormAnswer,
   RubricVersionCard,
 } from '@memberjunction/ng-rubrics';
-import type {
-  RubricBandSnapshot,
-  RubricNodeSnapshot,
-  RubricScaleSnapshot,
-  RubricScoreResult,
-  RubricVersionSnapshot,
+import {
+  RubricScoring,
+  type RubricBandSnapshot,
+  type RubricNodeSnapshot,
+  type RubricScaleSnapshot,
+  type RubricScoreResult,
+  type RubricVersionSnapshot,
 } from '@memberjunction/rubrics-base';
 import { createCopyOnlyToolbar, ToolbarConfig } from '@memberjunction/ng-code-editor';
 import { MJConfirmService, SectionPickerItem } from '@memberjunction/ng-ui-components';
@@ -355,6 +357,7 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
   public RubricPublishSummary = '';
   public ReplaySourceEntity: TestReplaySourceEntity | null = null;
   public ReplaySourceRunId: string | null = null;
+  private rubricLoadSeq = 0;
 
   // Service injections
   private navigationService = inject(NavigationService);
@@ -718,10 +721,14 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
     this.cdr.markForCheck();
   }
 
+  public get ReplaySuiteOptions(): Array<{ ID: string; Name: string }> {
+    return this.SuiteTests
+      .filter((st) => Boolean(st.SuiteID))
+      .map((st) => ({ ID: st.SuiteID, Name: st.Suite || st.SuiteID }));
+  }
+
   public async LoadRubricData(): Promise<void> {
-    if (this.RubricLoading) {
-      return;
-    }
+    const seq = ++this.rubricLoadSeq;
     this.RubricLoading = true;
     this.RubricLoadError = null;
     this.cdr.markForCheck();
@@ -734,6 +741,9 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
         if (!this.SuiteTestsLoaded) {
           await this.loadSuiteTests();
         }
+        if (seq !== this.rubricLoadSeq) {
+          return;
+        }
         const suiteIds = this.SuiteTests.map((st) => st.SuiteID).filter(Boolean);
         if (suiteIds.length > 0) {
           const rv = RunView.FromMetadataProvider(this.ProviderToUse);
@@ -744,6 +754,9 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
             ExtraFilter: `ID IN (${inClause}) AND RubricID IS NOT NULL`,
             ResultType: 'simple',
           }, this.ProviderToUse.CurrentUser);
+          if (seq !== this.rubricLoadSeq) {
+            return;
+          }
           if (suitesRes.Success && (suitesRes.Results?.length ?? 0) > 0) {
             const inherited = suitesRes.Results![0];
             targetRubricId = inherited.RubricID;
@@ -752,9 +765,12 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
         }
       }
 
+      const workspace = await LoadRubricWorkspace(this.ProviderToUse, targetRubricId ?? '');
+      if (seq !== this.rubricLoadSeq) {
+        return;
+      }
       this.EffectiveRubricId = targetRubricId;
       this.RubricSourceLabel = sourceLabel;
-      const workspace = await LoadRubricWorkspace(this.ProviderToUse, targetRubricId ?? '');
       this.RubricNodes = workspace.Nodes;
       this.RubricScales = workspace.Scales;
       this.RubricBands = workspace.Bands;
@@ -772,12 +788,45 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
       } else if (this.RubricSourceLabel.startsWith('Inherited from suite:') && workspace.RubricName) {
         this.RubricSourceLabel = `${this.RubricSourceLabel} (${workspace.RubricName})`;
       }
+      this.recomputeRubricScoreResult();
       this.syncReplaySourceFromConfig();
     } catch (error) {
-      this.RubricLoadError = error instanceof Error ? error.message : 'Failed to load rubric workspace.';
+      if (seq === this.rubricLoadSeq) {
+        this.RubricLoadError = error instanceof Error ? error.message : 'Failed to load rubric workspace.';
+      }
     } finally {
-      this.RubricLoading = false;
-      this.cdr.markForCheck();
+      if (seq === this.rubricLoadSeq) {
+        this.RubricLoading = false;
+        this.cdr.markForCheck();
+      }
+    }
+  }
+
+  public OnRubricAnswersChange(answers: RubricFormAnswer[]): void {
+    this.RubricSampleAnswers = answers;
+    this.recomputeRubricScoreResult();
+    this.cdr.markForCheck();
+  }
+
+  private recomputeRubricScoreResult(): void {
+    if (!this.RubricPublishedVersion) {
+      this.RubricScoreResult = null;
+      return;
+    }
+    try {
+      this.RubricScoreResult = RubricScoring.Compute({
+        version: this.RubricPublishedVersion,
+        answers: this.RubricSampleAnswers
+          .filter((item) => Boolean(item.scaleLevelId) || item.rawValue != null || item.isNotApplicable === true)
+          .map((item) => ({
+            criterionId: item.criterionId,
+            scaleLevelId: item.scaleLevelId ?? null,
+            rawValue: item.rawValue ?? null,
+            isNotApplicable: item.isNotApplicable === true,
+          })),
+      });
+    } catch {
+      this.RubricScoreResult = null;
     }
   }
 
@@ -839,30 +888,43 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
 
   public OnToggleReplayHooks(): void {
     this.ShowReplayHooks = !this.ShowReplayHooks;
-    if (this.ShowReplayHooks && !this.TestRunsLoaded) {
-      void this.loadTestRuns().then(() => {
+    if (this.ShowReplayHooks) {
+      const pending: Promise<void>[] = [];
+      if (!this.TestRunsLoaded) {
+        pending.push(this.loadTestRuns());
+      }
+      if (!this.SuiteTestsLoaded) {
+        pending.push(this.loadSuiteTests());
+      }
+      if (pending.length > 0) {
+        void Promise.all(pending).then(() => {
+          this.syncReplaySourceFromConfig();
+          this.cdr.markForCheck();
+        });
+      } else {
         this.syncReplaySourceFromConfig();
-        this.cdr.markForCheck();
-      });
-    } else {
-      this.syncReplaySourceFromConfig();
+      }
     }
     this.cdr.markForCheck();
   }
 
   private syncReplaySourceFromConfig(): void {
     const replay = this.record?.ConfigurationObject?.replay;
-    if (replay?.sourceRunId && (replay.sourceEntity === 'MJ: AI Agent Runs' || replay.sourceEntity === 'MJ: AI Prompt Runs')) {
-      this.ReplaySourceEntity = replay.sourceEntity;
+    const configEntity = ResolveInspectableRunEntity(replay?.sourceEntity);
+    if (replay?.sourceRunId && configEntity) {
+      this.ReplaySourceEntity = configEntity;
       this.ReplaySourceRunId = replay.sourceRunId;
       return;
     }
     const inspectable = this.TestRuns.find(
-      (r) => (r.TargetType === 'MJ: AI Agent Runs' || r.TargetType === 'MJ: AI Prompt Runs') && Boolean(r.TargetLogID),
+      (r) => ResolveInspectableRunEntity(r.TargetType) !== null && Boolean(r.TargetLogID),
     );
     if (inspectable && inspectable.TargetLogID) {
-      this.ReplaySourceEntity = inspectable.TargetType as TestReplaySourceEntity;
-      this.ReplaySourceRunId = inspectable.TargetLogID;
+      const resolved = ResolveInspectableRunEntity(inspectable.TargetType);
+      if (resolved) {
+        this.ReplaySourceEntity = resolved;
+        this.ReplaySourceRunId = inspectable.TargetLogID;
+      }
     }
   }
 
@@ -921,6 +983,7 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
 
   SetJsonView(view: 'input' | 'expected' | 'config' | 'tags') {
     this.ActiveJsonView = view;
+    this.persistFormPrefs();
     this.cdr.markForCheck();
   }
 
@@ -1380,6 +1443,7 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
   SetHistoryTimeRange(range: '7d' | '30d' | '90d' | 'all'): void {
     this.HistoryTimeRange = range;
     this.HistoryLoaded = false;
+    this.persistFormPrefs();
     this.LoadHistory();
   }
 
@@ -1554,6 +1618,7 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
    */
   async ToggleShortcuts(): Promise<void> {
     this.ShowShortcuts = !this.ShowShortcuts;
+    this.persistFormPrefs();
     this.cdr.markForCheck();
 
     try {
@@ -1682,6 +1747,12 @@ export class MJTestFormComponentExtended extends MJTestFormComponent implements 
     this.record.Revert();
     this.TagDraft = '';
     this.parseJsonFields();
+    this.RubricWorkspaceLoaded = false;
+    this.RubricScoreResult = null;
+    this.rubricLoadSeq += 1;
+    if (this.ActiveTab === 'rubrics') {
+      void this.LoadRubricData();
+    }
     this.cdr.markForCheck();
   }
 

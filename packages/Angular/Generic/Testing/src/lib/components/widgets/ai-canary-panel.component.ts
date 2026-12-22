@@ -71,13 +71,18 @@ import { CanaryPreferencesService } from '../../services/canary-preferences.serv
               <i class="fa-solid" [class.fa-shield]="Report.Status === 'Running'" [class.fa-ban]="Report.Status !== 'Running'"></i>
               {{ Report.Status === 'Running' ? 'Kill-Switch Armed (BypassCache: true)' : Report.Status }}
             </span>
-            @if (Report.Status === 'Running') {
-              <button mjButton size="sm" variant="danger" (click)="EmitControl('Pause')">
+            @if (Report.Status === 'Draft' || Report.Status === 'Scheduled') {
+              <button mjButton size="sm" variant="primary" data-testid="canary-panel-activate-btn" (click)="EmitControl('Activate')">
+                <i class="fa-solid fa-play"></i>
+                Activate Canary
+              </button>
+            } @else if (Report.Status === 'Running') {
+              <button mjButton size="sm" variant="danger" data-testid="canary-panel-pause-btn" (click)="EmitControl('Pause')">
                 <i class="fa-solid fa-power-off"></i>
                 Pause &amp; Fallback
               </button>
             } @else if (Report.Status === 'Paused') {
-              <button mjButton size="sm" variant="success" (click)="EmitControl('Resume')">
+              <button mjButton size="sm" variant="success" data-testid="canary-panel-resume-btn" (click)="EmitControl('Resume')">
                 <i class="fa-solid fa-play"></i>
                 Resume Canary
               </button>

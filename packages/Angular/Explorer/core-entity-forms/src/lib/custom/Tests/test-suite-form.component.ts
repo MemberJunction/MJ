@@ -475,8 +475,15 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
   public CanaryDraftTargetType: 'Prompt' | 'Agent' = 'Agent';
   public CanaryDraftTargetId = '';
   public CanaryDraftSuiteRunId = '';
+  public CanaryDraftChallengerModelId = '';
+  public CanaryDraftChallengerVendorId = '';
+  public CanaryDraftChallengerConfigId = '';
+  public CanaryDraftChallengerEffortLevel: number | string | null = null;
+  public CanaryDraftChallengerMaxTokens: number | string | null = null;
+  public CanaryDraftChallengerPolicyJson = '';
   public CanaryDraftError: string | null = null;
   public IsCreatingCanary = false;
+  private suiteRubricLoadSeq = 0;
   public MemberRubricByTestId = new Map<string, string | null>();
   public readonly EvalArchitectCadenceOptions: ReadonlyArray<'manual' | 'weekly' | 'on-failure-spike'> = [
     'manual',
@@ -936,14 +943,15 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
   }
 
   public async LoadSuiteRubricData(): Promise<void> {
-    if (this.SuiteRubricLoading) {
-      return;
-    }
+    const seq = ++this.suiteRubricLoadSeq;
     this.SuiteRubricLoading = true;
     this.SuiteRubricLoadError = null;
     this.cdr.markForCheck();
     try {
       const workspace = await LoadRubricWorkspace(this.ProviderToUse, this.record?.RubricID ?? '');
+      if (seq !== this.suiteRubricLoadSeq) {
+        return;
+      }
       this.SuiteRubricNodes = workspace.Nodes;
       this.SuiteRubricScales = workspace.Scales;
       this.SuiteRubricBands = workspace.Bands;
@@ -953,10 +961,14 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
       this.SuiteRubricLoadError = workspace.ErrorMessage;
       this.SuiteRubricLoaded = true;
     } catch (error) {
-      this.SuiteRubricLoadError = error instanceof Error ? error.message : 'Failed to load suite rubric.';
+      if (seq === this.suiteRubricLoadSeq) {
+        this.SuiteRubricLoadError = error instanceof Error ? error.message : 'Failed to load suite rubric.';
+      }
     } finally {
-      this.SuiteRubricLoading = false;
-      this.cdr.markForCheck();
+      if (seq === this.suiteRubricLoadSeq) {
+        this.SuiteRubricLoading = false;
+        this.cdr.markForCheck();
+      }
     }
   }
 
@@ -1007,21 +1019,70 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
     }
   }
 
+  private defaultEligibilitySuiteRunId(): string {
+    return this.SuiteRuns.find((r) => r.Status === 'Completed')?.ID ?? '';
+  }
+
   public OpenCanaryDraftDialog(): void {
     this.CanaryDraftError = null;
     this.CanaryDraftName = `${this.record?.Name ?? 'Suite'} Canary`;
     if (!this.RunsLoaded) {
       void this.loadRuns().then(() => {
-        if (!this.CanaryDraftSuiteRunId && this.SuiteRuns[0]?.ID) {
-          this.CanaryDraftSuiteRunId = this.SuiteRuns[0].ID;
+        if (!this.CanaryDraftSuiteRunId) {
+          this.CanaryDraftSuiteRunId = this.defaultEligibilitySuiteRunId();
         }
         this.cdr.markForCheck();
       });
-    } else if (!this.CanaryDraftSuiteRunId && this.SuiteRuns[0]?.ID) {
-      this.CanaryDraftSuiteRunId = this.SuiteRuns[0].ID;
+    } else if (!this.CanaryDraftSuiteRunId) {
+      this.CanaryDraftSuiteRunId = this.defaultEligibilitySuiteRunId();
     }
     this.ShowCanaryDraftDialog = true;
     this.cdr.markForCheck();
+  }
+
+  private buildChallengerOverrides(): {
+    overrides: Record<string, unknown>;
+    hasAny: boolean;
+    error: string | null;
+  } {
+    const overrides: Record<string, unknown> = {};
+    const modelId = this.CanaryDraftChallengerModelId.trim();
+    const vendorId = this.CanaryDraftChallengerVendorId.trim();
+    const configId = this.CanaryDraftChallengerConfigId.trim();
+    if (modelId) overrides['ChallengerModelID'] = modelId;
+    if (vendorId) overrides['ChallengerVendorID'] = vendorId;
+    if (configId) overrides['ChallengerConfigurationID'] = configId;
+
+    if (this.CanaryDraftChallengerEffortLevel !== '' && this.CanaryDraftChallengerEffortLevel != null) {
+      const effort = Number(this.CanaryDraftChallengerEffortLevel);
+      if (!Number.isFinite(effort)) {
+        return { overrides, hasAny: false, error: 'Challenger Effort Level must be a valid number.' };
+      }
+      overrides['ChallengerEffortLevel'] = effort;
+    }
+    if (this.CanaryDraftChallengerMaxTokens !== '' && this.CanaryDraftChallengerMaxTokens != null) {
+      const maxTokens = Number(this.CanaryDraftChallengerMaxTokens);
+      if (!Number.isFinite(maxTokens) || maxTokens <= 0) {
+        return { overrides, hasAny: false, error: 'Challenger Max Tokens must be a positive number.' };
+      }
+      overrides['ChallengerMaxTokens'] = Math.floor(maxTokens);
+    }
+    const policyRaw = this.CanaryDraftChallengerPolicyJson.trim();
+    if (policyRaw) {
+      try {
+        const parsed = JSON.parse(policyRaw) as unknown;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return { overrides, hasAny: false, error: 'Challenger Policy Overrides must be a JSON object.' };
+        }
+        const keys = Object.keys(parsed as Record<string, unknown>);
+        if (keys.length > 0) {
+          overrides['ChallengerPolicyOverrides'] = parsed;
+        }
+      } catch {
+        return { overrides, hasAny: false, error: 'Challenger Policy Overrides JSON is invalid.' };
+      }
+    }
+    return { overrides, hasAny: Object.keys(overrides).length > 0, error: null };
   }
 
   public async OnCreateCanaryDraft(): Promise<void> {
@@ -1032,7 +1093,18 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
     const targetId = this.CanaryDraftTargetId.trim();
     const suiteRunId = this.CanaryDraftSuiteRunId.trim();
     if (!this.CanaryDraftName.trim() || !targetId || !suiteRunId) {
-      this.CanaryDraftError = 'Name, Target ID, and Eligibility Suite Run ID are required.';
+      this.CanaryDraftError = 'Name, Target ID, and a Completed Eligibility Suite Run ID are required.';
+      this.cdr.markForCheck();
+      return;
+    }
+    const { overrides, hasAny, error: overrideError } = this.buildChallengerOverrides();
+    if (overrideError) {
+      this.CanaryDraftError = overrideError;
+      this.cdr.markForCheck();
+      return;
+    }
+    if (!hasAny) {
+      this.CanaryDraftError = 'Provide at least one challenger override (model, vendor, configuration, effort level, max tokens, or policy override) so the canary differs from control.';
       this.cdr.markForCheck();
       return;
     }
@@ -1059,11 +1131,16 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
           SampleRatePct: 100,
           StickinessScope: 'Conversation',
           MinSampleSizePerVariant: tpl?.minSamplePerVariant,
+          ...overrides,
         },
         { provider: this.ProviderToUse },
       );
       if (result.Success && result.Output?.SplitTestID) {
-        SharedService.Instance.CreateSimpleNotification('Canary draft created via Split Test.', 'success', 2500);
+        SharedService.Instance.CreateSimpleNotification(
+          'Canary draft created. Activate it from Testing Workbench → Live Canaries.',
+          'success',
+          4000,
+        );
         this.ShowCanaryDraftDialog = false;
         SharedService.Instance.OpenEntityRecord('MJ: Split Tests', CompositeKey.FromID(result.Output.SplitTestID));
       } else {
@@ -1106,30 +1183,57 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
   public async OnSetMemberRubricOverride(row: MJTestSuiteTestEntity, rubricId: string | null): Promise<void> {
     const nextId = rubricId || null;
     const prevId = this.GetMemberRubricId(row);
+    if (nextId === prevId) {
+      return;
+    }
+    const testLabel = row.Test || row.TestID;
+    const actionText = nextId
+      ? 'set a test-level rubric on'
+      : 'clear the test-level rubric on';
+    const confirmed = await this.confirmService.Confirm(
+      `This will ${actionText} "${testLabel}" (MJ: Tests.RubricID), which affects every suite and standalone run of this test. Continue?`,
+    );
+    if (!confirmed) {
+      const reverted = new Map(this.MemberRubricByTestId);
+      reverted.set(row.TestID.toLowerCase(), prevId);
+      this.MemberRubricByTestId = reverted;
+      this.cdr.markForCheck();
+      return;
+    }
     try {
       const test = await this.ProviderToUse.GetEntityObject<MJTestEntity>('MJ: Tests', this.ProviderToUse.CurrentUser);
       const loaded = await test.InnerLoad(CompositeKey.FromID(row.TestID));
       if (!loaded) {
         SharedService.Instance.CreateSimpleNotification('Member test could not be loaded.', 'error', 4000);
+        const reverted = new Map(this.MemberRubricByTestId);
+        reverted.set(row.TestID.toLowerCase(), prevId);
+        this.MemberRubricByTestId = reverted;
         return;
       }
       test.RubricID = nextId;
       const saved = await test.Save();
       if (!saved) {
-        const msg = test.LatestResult?.CompleteMessage || 'Failed to update member rubric override.';
+        const msg = test.LatestResult?.CompleteMessage || 'Failed to update test-level rubric.';
         SharedService.Instance.CreateSimpleNotification(msg, 'error', 4000);
-        this.MemberRubricByTestId.set(row.TestID.toLowerCase(), prevId);
+        const reverted = new Map(this.MemberRubricByTestId);
+        reverted.set(row.TestID.toLowerCase(), prevId);
+        this.MemberRubricByTestId = reverted;
       } else {
-        this.MemberRubricByTestId.set(row.TestID.toLowerCase(), nextId);
+        const updated = new Map(this.MemberRubricByTestId);
+        updated.set(row.TestID.toLowerCase(), nextId);
+        this.MemberRubricByTestId = updated;
         SharedService.Instance.CreateSimpleNotification(
-          nextId ? 'Member rubric override saved.' : 'Member reset to inherit suite default.',
+          nextId ? 'Test-level rubric saved across all suites.' : 'Test-level rubric cleared; test now inherits suite default.',
           'success',
-          2000,
+          2500,
         );
       }
     } catch (error) {
+      const reverted = new Map(this.MemberRubricByTestId);
+      reverted.set(row.TestID.toLowerCase(), prevId);
+      this.MemberRubricByTestId = reverted;
       SharedService.Instance.CreateSimpleNotification(
-        error instanceof Error ? error.message : 'Failed to update member rubric override.',
+        error instanceof Error ? error.message : 'Failed to update test-level rubric.',
         'error',
         4000,
       );
@@ -1227,6 +1331,9 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
       if (typeof parsed['showShortcuts'] === 'boolean') {
         this.ShowShortcuts = parsed['showShortcuts'];
       }
+      if (Array.isArray(parsed['selectedTags'])) {
+        this.SelectedTags = parsed['selectedTags'].filter((t): t is string => typeof t === 'string');
+      }
       this.cdr.markForCheck();
     } catch {
       // Ignore malformed stored preferences
@@ -1246,6 +1353,7 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
           matrixSortBy: this.MatrixSortBy,
           matrixSortAsc: this.MatrixSortAsc,
           showShortcuts: this.ShowShortcuts,
+          selectedTags: this.SelectedTags,
         })
       );
     } catch {
@@ -1627,6 +1735,7 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
 
   SetTimeRange(range: '7d' | '30d' | '90d' | 'all') {
     this.AnalyticsTimeRange = range;
+    this.persistSuiteFormPrefs();
     // Reload matrix data when time range changes (if currently viewing matrix or chart)
     if (this.AnalyticsView === 'matrix' || this.AnalyticsView === 'chart') {
       this.reloadMatrixData();
@@ -1656,6 +1765,7 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
         this.SelectedTags = [...this.SelectedTags, tag];
       }
     }
+    this.persistSuiteFormPrefs();
     // Reload matrix data when tag filter changes (if currently viewing matrix or chart)
     if (this.AnalyticsView === 'matrix' || this.AnalyticsView === 'chart') {
       this.reloadMatrixData();
@@ -1682,6 +1792,7 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
 
   SetAnalyticsView(view: 'summary' | 'matrix' | 'chart') {
     this.AnalyticsView = view;
+    this.persistSuiteFormPrefs();
     if ((view === 'matrix' || view === 'chart') && !this.MatrixLoaded) {
       this.loadMatrixData();
     }
@@ -1885,6 +1996,7 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
       this.MatrixSortBy = column;
       this.MatrixSortAsc = true;
     }
+    this.persistSuiteFormPrefs();
     this.cdr.markForCheck();
   }
 
@@ -3245,6 +3357,7 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
    */
   ToggleFilters(): void {
     this.FiltersCollapsed = !this.FiltersCollapsed;
+    this.persistSuiteFormPrefs();
     this.cdr.markForCheck();
   }
 
@@ -3260,6 +3373,7 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
    */
   OnFiltersExpandedChange(expanded: boolean): void {
     this.FiltersCollapsed = !expanded;
+    this.persistSuiteFormPrefs();
     this.cdr.markForCheck();
   }
 
@@ -3273,6 +3387,7 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
    */
   async ToggleShortcuts(): Promise<void> {
     this.ShowShortcuts = !this.ShowShortcuts;
+    this.persistSuiteFormPrefs();
     this.cdr.markForCheck();
 
     try {
@@ -3411,6 +3526,11 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
     if (!(await this.confirmService.Confirm('Discard your unsaved changes?'))) return;
     this.record.Revert();
     this.TagDraft = '';
+    this.SuiteRubricLoaded = false;
+    this.suiteRubricLoadSeq += 1;
+    if (this.ActiveTab === 'rubric') {
+      void this.LoadSuiteRubricData();
+    }
     this.cdr.markForCheck();
   }
 

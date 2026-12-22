@@ -6,7 +6,7 @@
         <span>{{ Title }}</span>
       </h3>
       <span class="jcw-health-badge" [ngClass]="HealthToneClass">{{ HealthLabel }}</span>
-      <span class="jcw-ref-label">DecisionJudge vs. {{ ReferenceLabel }}</span>
+      <span class="jcw-ref-label">{{ DecisionLabel }} vs. {{ ReferenceLabel }}</span>
     </div>
 
     <div class="jcw-actions">
@@ -61,7 +61,7 @@
     <!-- Threshold control -->
     <div class="jcw-threshold-bar">
       <label class="jcw-threshold-label" for="jcw-threshold-slider">
-        Decision Pass Threshold:
+        {{ DecisionShortLabel }} Pass Threshold:
         <strong>{{ DecisionThreshold.toFixed(2) }}</strong>
       </label>
       <input
@@ -89,7 +89,7 @@
             <div class="jcw-cm-head">{{ ReferenceLabel }} Pass</div>
             <div class="jcw-cm-head">{{ ReferenceLabel }} Fail</div>
 
-            <div class="jcw-cm-head">DJ Pass</div>
+            <div class="jcw-cm-head">{{ DecisionShortLabel }} Pass</div>
             <div class="jcw-cm-cell jcw-cm-good">
               <span class="jcw-cm-num">{{ Metrics.Confusion.TruePositive }}</span>
               <span class="jcw-cm-tag">TP</span>
@@ -99,7 +99,7 @@
               <span class="jcw-cm-tag">FP</span>
             </div>
 
-            <div class="jcw-cm-head">DJ Fail</div>
+            <div class="jcw-cm-head">{{ DecisionShortLabel }} Fail</div>
             <div class="jcw-cm-cell jcw-cm-warn">
               <span class="jcw-cm-num">{{ Metrics.Confusion.FalseNegative }}</span>
               <span class="jcw-cm-tag">FN</span>
@@ -142,7 +142,7 @@
                   }
                 </div>
                 <div class="jcw-row-scores">
-                  <span>DJ {{ row.Item.DecisionScore.toFixed(2) }}</span>
+                  <span>{{ DecisionShortLabel }} {{ row.Item.DecisionScore.toFixed(2) }}</span>
                   <span>{{ ReferenceLabel }} {{ row.Item.ReferenceScore.toFixed(2) }}</span>
                   <span
                     class="jcw-delta-pill"

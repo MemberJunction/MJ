@@ -260,7 +260,7 @@
             <mj-rubric-scoring-form
               [Version]="RubricPublishedVersion"
               [Answers]="RubricSampleAnswers"
-              (AnswersChange)="RubricSampleAnswers = $event">
+              (AnswersChange)="OnRubricAnswersChange($event)">
             </mj-rubric-scoring-form>
           </section>
 
@@ -299,7 +299,9 @@
                 [Provider]="ProviderToUse"
                 [SourceEntity]="ReplaySourceEntity"
                 [SourceRunId]="ReplaySourceRunId"
-                [Open]="true">
+                [Suites]="ReplaySuiteOptions"
+                [Open]="true"
+                (Cancelled)="ShowReplayHooks = false">
               </mj-test-promotion-dialog>
             </section>
           </div>

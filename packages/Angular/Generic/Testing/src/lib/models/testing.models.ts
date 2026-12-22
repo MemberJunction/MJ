@@ -1,3 +1,24 @@
+import type { InspectableRunEntity } from '@memberjunction/testing-engine-base';
+
+/**
+ * Normalizes a `MJ: Test Runs.TargetType` value (including eval-driver literals like
+ * `'AI Agent'` / `'AI Prompt'`) into the entity name accepted by Run Tape Viewer and
+ * Test Promotion Dialog.
+ */
+export function ResolveInspectableRunEntity(targetType: string | null | undefined): InspectableRunEntity | null {
+  if (!targetType) {
+    return null;
+  }
+  const normalized = targetType.trim().toLowerCase();
+  if (normalized === 'mj: ai agent runs' || normalized === 'ai agent run' || normalized === 'agent' || normalized === 'ai agent') {
+    return 'MJ: AI Agent Runs';
+  }
+  if (normalized === 'mj: ai prompt runs' || normalized === 'ai prompt run' || normalized === 'prompt' || normalized === 'ai prompt') {
+    return 'MJ: AI Prompt Runs';
+  }
+  return null;
+}
+
 /**
  * Testing Framework Models
  * Shared interfaces and types for the testing framework
