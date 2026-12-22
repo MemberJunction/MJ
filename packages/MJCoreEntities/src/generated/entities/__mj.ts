@@ -164515,6 +164515,24 @@ export class MJUserViewEntity extends BaseEntity<MJUserViewEntityType> {
     get EntityBaseView(): string {
         return this.Get('EntityBaseView');
     }
+
+    /**
+    * * Field Name: Category
+    * * Display Name: Category
+    * * SQL Data Type: nvarchar(100)
+    */
+    get Category(): string | null {
+        return this.Get('Category');
+    }
+
+    /**
+    * * Field Name: ViewType
+    * * Display Name: View Type
+    * * SQL Data Type: nvarchar(100)
+    */
+    get ViewType(): string | null {
+        return this.Get('ViewType');
+    }
 }
 
 

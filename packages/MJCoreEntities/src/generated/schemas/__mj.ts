@@ -56929,6 +56929,14 @@ export const MJUserViewSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Field Name: EntityBaseView
         * * Display Name: Entity Base View
         * * SQL Data Type: nvarchar(255)`),
+    Category: z.string().nullable().describe(`
+        * * Field Name: Category
+        * * Display Name: Category
+        * * SQL Data Type: nvarchar(100)`),
+    ViewType: z.string().nullable().describe(`
+        * * Field Name: ViewType
+        * * Display Name: View Type
+        * * SQL Data Type: nvarchar(100)`),
   });
 });
 
