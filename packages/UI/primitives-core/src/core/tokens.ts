@@ -372,16 +372,24 @@ export const MJ_TOKENS_LIGHT = {
   "--mj-viz-seq-6": "var(--mj-color-brand-600)",
   "--mj-viz-seq-7": "var(--mj-color-brand-700)",
   "--mj-z-base": "0",
+  "--mj-z-confirm-service": "20000",
   "--mj-z-dialog": "1200",
+  "--mj-z-dialog-service": "10001",
   "--mj-z-drawer": "1000",
   "--mj-z-dropdown": "100",
   "--mj-z-fixed": "300",
+  "--mj-z-mobile-chrome": "9999",
   "--mj-z-modal": "500",
   "--mj-z-modal-backdrop": "400",
+  "--mj-z-notification-toast": "100000",
+  "--mj-z-omnibar": "99999",
   "--mj-z-popover": "600",
   "--mj-z-sticky": "200",
   "--mj-z-toast": "800",
-  "--mj-z-tooltip": "700"
+  "--mj-z-tooltip": "700",
+  "--mj-z-tour-modal": "50000",
+  "--mj-z-tour-popover": "1150",
+  "--mj-z-window": "10000"
 } as const;
 
 export const MJ_TOKENS_DARK = {
@@ -889,16 +897,24 @@ export const MJ_RESOLVED_TOKENS_LIGHT = {
   "--mj-viz-seq-6": "#006aa3",
   "--mj-viz-seq-7": "#005a8a",
   "--mj-z-base": "0",
+  "--mj-z-confirm-service": "20000",
   "--mj-z-dialog": "1200",
+  "--mj-z-dialog-service": "10001",
   "--mj-z-drawer": "1000",
   "--mj-z-dropdown": "100",
   "--mj-z-fixed": "300",
+  "--mj-z-mobile-chrome": "9999",
   "--mj-z-modal": "500",
   "--mj-z-modal-backdrop": "400",
+  "--mj-z-notification-toast": "100000",
+  "--mj-z-omnibar": "99999",
   "--mj-z-popover": "600",
   "--mj-z-sticky": "200",
   "--mj-z-toast": "800",
-  "--mj-z-tooltip": "700"
+  "--mj-z-tooltip": "700",
+  "--mj-z-tour-modal": "50000",
+  "--mj-z-tour-popover": "1150",
+  "--mj-z-window": "10000"
 } as const;
 
 export const MJ_RESOLVED_TOKENS_DARK = {
@@ -1272,16 +1288,24 @@ export const MJ_RESOLVED_TOKENS_DARK = {
   "--mj-viz-seq-6": "#2699cc",
   "--mj-viz-seq-7": "#4dabd5",
   "--mj-z-base": "0",
+  "--mj-z-confirm-service": "20000",
   "--mj-z-dialog": "1200",
+  "--mj-z-dialog-service": "10001",
   "--mj-z-drawer": "1000",
   "--mj-z-dropdown": "100",
   "--mj-z-fixed": "300",
+  "--mj-z-mobile-chrome": "9999",
   "--mj-z-modal": "500",
   "--mj-z-modal-backdrop": "400",
+  "--mj-z-notification-toast": "100000",
+  "--mj-z-omnibar": "99999",
   "--mj-z-popover": "600",
   "--mj-z-sticky": "200",
   "--mj-z-toast": "800",
-  "--mj-z-tooltip": "700"
+  "--mj-z-tooltip": "700",
+  "--mj-z-tour-modal": "50000",
+  "--mj-z-tour-popover": "1150",
+  "--mj-z-window": "10000"
 } as const;
 
 export const MJ_CONTROL_HEIGHTS = {

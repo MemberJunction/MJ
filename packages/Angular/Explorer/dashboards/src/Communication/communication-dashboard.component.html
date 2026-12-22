@@ -7,6 +7,7 @@
 
   <mj-page-body [Flex]="true" [Padding]="false" Direction="row">
     <mj-left-nav
+      data-mj-tour-anchor="comm.sidebar"
       MobileTitle="Communications"
       [Sections]="NavSections"
       [ActiveId]="ActiveNavId"
@@ -17,7 +18,7 @@
     </mj-left-nav>
 
     <!-- MAIN CONTENT -->
-    <mj-left-nav-content>
+    <mj-left-nav-content data-mj-tour-anchor="comm.workspace">
       <div class="tab-container">
         @switch (ActiveTab) {
           @case ('new-message') {
