@@ -45,6 +45,27 @@ type CacheableBlock = { type: string; cache_control?: { type: string } | null };
 /** A tool declaration with the optional breakpoint Anthropic accepts on tools. */
 type CacheableTool = Tool & { cache_control?: { type: 'ephemeral' } };
 
+/**
+ * Narrow extension of Anthropic's `Usage` shape carrying `output_tokens_details.thinking_tokens`
+ * (returned by the Messages API on non-streaming responses, `message_start.message.usage`, and
+ * `message_delta.usage`, though not yet declared in `@anthropic-ai/sdk` 0.73.0).
+ */
+interface AnthropicUsageWithDetails {
+    input_tokens?: number;
+    output_tokens?: number;
+    cache_read_input_tokens?: number | null;
+    cache_creation_input_tokens?: number | null;
+    output_tokens_details?: {
+        thinking_tokens?: number | null;
+    } | null;
+}
+
+/** Reads `usage.output_tokens_details.thinking_tokens` when present and finite numeric. */
+function readAnthropicThinkingTokens(usage: AnthropicUsageWithDetails | null | undefined): number | undefined {
+    const raw = usage?.output_tokens_details?.thinking_tokens;
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
+}
+
 @RegisterClass(BaseLLM, 'AnthropicLLM')
 export class AnthropicLLM extends BaseLLM {
     /**
@@ -68,6 +89,7 @@ export class AnthropicLLM extends BaseLLM {
         outputTokens: number;
         cacheReadTokens: number;
         cacheWriteTokens: number;
+        thinkingTokens: number | undefined;
         /** The `stop_reason` from the stream's `message_delta` event, when one arrived. */
         stopReason: string | null;
     } = {
@@ -79,6 +101,7 @@ export class AnthropicLLM extends BaseLLM {
         outputTokens: 0,
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
+        thinkingTokens: undefined,
         stopReason: null
     };
 
@@ -944,11 +967,13 @@ export class AnthropicLLM extends BaseLLM {
             // captured.)
             const cacheReadTokens = result.usage.cache_read_input_tokens ?? 0;
             const cacheWriteTokens = result.usage.cache_creation_input_tokens ?? 0;
+            const thinkingOutputTokens = readAnthropicThinkingTokens(result.usage as AnthropicUsageWithDetails);
             const usage = this.BuildNormalizedModelUsage({
                 rawPromptTokens: result.usage.input_tokens,
                 completionTokens: result.usage.output_tokens,
                 cacheReadTokens,
                 cacheWriteTokens,
+                thinkingTokens: thinkingOutputTokens,
                 promptTokensAlreadyExcludesCache: true,
             });
 
@@ -1001,7 +1026,7 @@ export class AnthropicLLM extends BaseLLM {
                 usage: {
                     cache_read_input_tokens: cacheReadTokens,
                     cache_creation_input_tokens: cacheWriteTokens,
-                    thinking_tokens: result.thinking_usage?.output_tokens,
+                    ...(thinkingOutputTokens !== undefined ? { thinking_tokens: thinkingOutputTokens } : {}),
                     thinking_budget_tokens: result.thinking_usage?.budget_tokens
                 },
                 // Full native Anthropic response (circular-safe) for review/audit.
@@ -1051,6 +1076,7 @@ export class AnthropicLLM extends BaseLLM {
             outputTokens: 0,
             cacheReadTokens: 0,
             cacheWriteTokens: 0,
+            thinkingTokens: undefined,
             stopReason: null
         };
     }
@@ -1164,14 +1190,26 @@ export class AnthropicLLM extends BaseLLM {
         // chunk was last. (cache_read/cache_creation are disjoint from input_tokens, matching the
         // non-streaming path and the ModelUsage normalization contract.)
         if (chunk && chunk.type === 'message_start' && chunk.message?.usage) {
-            const u = chunk.message.usage;
+            const u = chunk.message.usage as AnthropicUsageWithDetails;
             this._streamingState.inputTokens = u.input_tokens ?? 0;
             this._streamingState.outputTokens = u.output_tokens ?? 0;
             this._streamingState.cacheReadTokens = u.cache_read_input_tokens ?? 0;
             this._streamingState.cacheWriteTokens = u.cache_creation_input_tokens ?? 0;
+            const startThinkingTokens = readAnthropicThinkingTokens(u);
+            if (startThinkingTokens !== undefined) {
+                this._streamingState.thinkingTokens = Math.max(0, startThinkingTokens);
+            }
         }
-        if (chunk && chunk.type === 'message_delta' && chunk.usage?.output_tokens != null) {
-            this._streamingState.outputTokens = chunk.usage.output_tokens;
+        if (chunk && chunk.type === 'message_delta' && chunk.usage) {
+            const deltaUsage = chunk.usage as AnthropicUsageWithDetails;
+            if (deltaUsage.output_tokens != null) {
+                this._streamingState.outputTokens = deltaUsage.output_tokens;
+            }
+            const deltaThinkingTokens = readAnthropicThinkingTokens(deltaUsage);
+            if (deltaThinkingTokens !== undefined) {
+                // `message_delta.usage` is cumulative — overwrite when numeric.
+                this._streamingState.thinkingTokens = Math.max(0, deltaThinkingTokens);
+            }
         }
         if (chunk && chunk.type === 'message_delta' && typeof chunk.delta?.stop_reason === 'string') {
             this._streamingState.stopReason = chunk.delta.stop_reason;
@@ -1311,6 +1349,7 @@ export class AnthropicLLM extends BaseLLM {
         const completionTokens = this._streamingState.outputTokens;
         const cacheReadTokens = this._streamingState.cacheReadTokens;
         const cacheWriteTokens = this._streamingState.cacheWriteTokens;
+        const thinkingTokens = this._streamingState.thinkingTokens;
 
         // Create dates (will be overridden by base class)
         const now = new Date();
@@ -1327,6 +1366,7 @@ export class AnthropicLLM extends BaseLLM {
             completionTokens,
             cacheReadTokens,
             cacheWriteTokens,
+            thinkingTokens,
             promptTokensAlreadyExcludesCache: true,
         });
 
@@ -1353,6 +1393,17 @@ export class AnthropicLLM extends BaseLLM {
             cacheHit: cacheReadTokens > 0,
             cachedTokenCount: cacheReadTokens
         };
+        if (thinkingTokens !== undefined) {
+            result.modelSpecificResponseDetails = {
+                provider: 'anthropic',
+                streaming: true,
+                usage: {
+                    cache_read_input_tokens: cacheReadTokens,
+                    cache_creation_input_tokens: cacheWriteTokens,
+                    thinking_tokens: thinkingTokens,
+                },
+            };
+        }
         
         return result;
     }

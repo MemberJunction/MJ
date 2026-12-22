@@ -28,7 +28,7 @@ export interface ComputerUseGoalProgress {
  */
 export interface ComputerUseGoalRun {
   /** Inject the live, CDP-attached adapter the loop should drive. */
-  SetBrowserAdapter(adapter: BaseBrowserAdapter): void;
+  SetBrowserAdapter(adapter: BaseBrowserAdapter, ownership?: 'owned' | 'borrowed' | 'pooled'): void;
   /** Run the goal loop to completion. */
   Run(params: RunComputerUseParams): Promise<ComputerUseResult>;
   /** Cooperatively stop the loop (barge-in). */

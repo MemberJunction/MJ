@@ -7,7 +7,7 @@ access, payload contracts, HITL, cost control and run-level audit.
 > **Design principle: the harness is a substrate, not a peer.** MJ owns the run record, the
 > credentials, the tool surface and the approval flow. The harness owns the reasoning inside a turn.
 
-Design plan: [`plans/external-agent-harness.md`](../../../plans/external-agent-harness.md)
+Design plan: [`plans/external-agent-harness.md`](../../../plans/external-agent-harness.md) · Egress Governance & Collusion Guard: [`guides/AGENT_COMPUTER_EGRESS_GOVERNANCE.md`](../../../guides/AGENT_COMPUTER_EGRESS_GOVERNANCE.md) · Admin Operator Guide: [`guides/AGENT_COMPUTER_EGRESS_GOVERNANCE_GUIDE.md`](../../../guides/AGENT_COMPUTER_EGRESS_GOVERNANCE_GUIDE.md)
 
 ---
 

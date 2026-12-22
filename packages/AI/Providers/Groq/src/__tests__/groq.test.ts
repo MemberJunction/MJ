@@ -66,6 +66,7 @@ vi.mock('@memberjunction/ai', () => {
             completionTokens: number;
             cacheReadTokens?: number;
             cacheWriteTokens?: number;
+            thinkingTokens?: number;
             cost?: number;
             costCurrency?: string;
             promptTokensAlreadyExcludesCache?: boolean;
@@ -78,6 +79,7 @@ vi.mock('@memberjunction/ai', () => {
             const u = new ModelUsage(netPrompt, Math.max(0, p.completionTokens ?? 0));
             u.cacheReadTokens = cacheRead;
             u.cacheWriteTokens = cacheWrite;
+            if (p.thinkingTokens !== undefined) u.thinkingTokens = Math.max(0, p.thinkingTokens);
             return u;
         }
         protected FormatOpenAICompatibleTools(p: { tools?: unknown[] }) {
@@ -698,6 +700,54 @@ describe('GroqLLM', () => {
             expect(sentBody().response_format).toBeUndefined();
             expect(sentBody().tools).toBeDefined();
             warn.mockRestore();
+        });
+    });
+
+    describe('thinkingTokens extraction', () => {
+        it('extracts completion_tokens_details.reasoning_tokens on non-streaming and leaves undefined when absent', async () => {
+            mockCreate.mockResolvedValueOnce({
+                choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+                usage: {
+                    prompt_tokens: 50,
+                    completion_tokens: 120,
+                    completion_tokens_details: { reasoning_tokens: 80 },
+                },
+            });
+            const callNonStreaming = (instance as unknown as Record<string, (p: unknown) => Promise<{ data: { usage: { completionTokens: number; thinkingTokens?: number } } }>>)['nonStreamingChatCompletion'].bind(instance);
+            const withReasoning = await callNonStreaming({
+                model: 'deepseek-r1-distill-llama-70b',
+                messages: [{ role: ChatMessageRole.user, content: 'hi' }],
+            });
+            expect(withReasoning.data.usage.completionTokens).toBe(120);
+            expect(withReasoning.data.usage.thinkingTokens).toBe(80);
+
+            mockCreate.mockResolvedValueOnce({
+                choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+                usage: { prompt_tokens: 50, completion_tokens: 30 },
+            });
+            const withoutReasoning = await callNonStreaming({
+                model: 'llama-3.3-70b-versatile',
+                messages: [{ role: ChatMessageRole.user, content: 'hi' }],
+            });
+            expect(withoutReasoning.data.usage.completionTokens).toBe(30);
+            expect(withoutReasoning.data.usage.thinkingTokens).toBeUndefined();
+        });
+
+        it('extracts reasoning_tokens on streaming when x_groq.usage or usage is present', () => {
+            const processChunk = (instance as unknown as Record<string, (c: unknown) => { usage: Record<string, unknown> | null }>)['processStreamingChunk'].bind(instance);
+            const finalize = (instance as unknown as Record<string, (c: string, l: unknown, u: unknown) => { data: { usage: { completionTokens: number; thinkingTokens?: number } } }>)['finalizeStreamingResponse'].bind(instance);
+
+            const processed = processChunk({
+                choices: [{ delta: { content: '' }, finish_reason: 'stop' }],
+                x_groq: { usage: { prompt_tokens: 20, completion_tokens: 70, completion_tokens_details: { reasoning_tokens: 45 } } },
+            });
+            const finalized = finalize('done', { choices: [{ finish_reason: 'stop' }] }, processed.usage);
+            expect(finalized.data.usage.completionTokens).toBe(70);
+            expect(finalized.data.usage.thinkingTokens).toBe(45);
+
+            const noUsage = processChunk({ choices: [{ delta: { content: 'hi' } }] });
+            expect(noUsage.usage).toBeNull();
+            expect(finalize('hi', { choices: [] }, undefined).data.usage.thinkingTokens).toBeUndefined();
         });
     });
 });

@@ -59,6 +59,10 @@
     "./messaging-app-operations": {
       "types": "./dist/operations/MessagingAppOperations.d.ts",
       "default": "./dist/operations/MessagingAppOperations.js"
+    },
+    "./realtime-sessions": {
+      "types": "./dist/realtimeSessions/core.d.ts",
+      "default": "./dist/realtimeSessions/core.js"
     }
   },
   "scripts": {

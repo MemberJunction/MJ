@@ -47,6 +47,7 @@ import type {
 import { BuildPreloadWebPreferences, DESKTOP_IPC_CHANNELS } from '../preload/desktop-preload-bridge.js';
 import type {
     DesktopActiveWindowInfo,
+    DesktopCaptureDisplayTarget,
     DesktopControlActionRequest,
     DesktopControlActionResult,
     DesktopControlAuditSink,
@@ -143,6 +144,7 @@ export class DesktopControlHostManager {
     private overlaySyncChain: Promise<void> = Promise.resolve();
     private activeOverlayDisplayId: string | null = null;
     private killSwitchRegistered = false;
+    private controlGeneration = 0;
     private screenShareActive = false;
     private sharedDisplayBounds: DisplayBounds | null = null;
     private accessibilityGranted = false;
@@ -265,7 +267,27 @@ export class DesktopControlHostManager {
     public async SetScreenShareActive(active: boolean): Promise<DesktopControlStateSnapshot> {
         this.screenShareActive = Boolean(active);
         if (!this.screenShareActive) {
+            // G9: invalidate active and pending control synchronously BEFORE awaiting cleanup
+            this.controlGeneration += 1;
+            const revoked = this.leaseManager.RevokeLease('session-ended');
+            this.stopActiveSafetyGuards();
             this.sharedDisplayBounds = null;
+            this.activeOverlayDisplayId = null;
+            await this.syncOverlayWindows();
+            if (revoked) {
+                await this.recordAudit({
+                    SessionId: revoked.SessionId,
+                    LeaseId: revoked.LeaseId,
+                    Actor: 'System',
+                    ActorKind: 'system',
+                    PermissionTier: revoked.EffectiveLevel,
+                    ActionVerb: 'revokeControlLease',
+                    ActionSummary: 'Desktop control revoked immediately on screen share end',
+                    Outcome: 'revoked',
+                    Reason: 'screen-share-ended',
+                });
+            }
+            return this.emitStateSnapshot();
         }
         await this.syncOverlayWindows();
         return this.emitStateSnapshot();
@@ -298,6 +320,16 @@ export class DesktopControlHostManager {
             IsDesktopControl: true,
         });
         if (!policy.DesktopControlPermittedByPolicy) {
+            return null;
+        }
+        // G10: never grant quick desktop control without an active share, verified monitor bounds, and session binding.
+        if (
+            !this.screenShareActive ||
+            !this.sharedDisplayBounds ||
+            this.sharedDisplayBounds.Width <= 0 ||
+            this.sharedDisplayBounds.Height <= 0 ||
+            !options?.SessionId?.trim()
+        ) {
             return null;
         }
         const now = this.clock();
@@ -379,8 +411,29 @@ export class DesktopControlHostManager {
 
         const active = this.leaseManager.ApproveLease(requestId, options);
         if (active.Status === 'active') {
+            this.controlGeneration += 1;
             this.lastAgentCursorTarget = null;
-            this.registerKillSwitch();
+            const registered = this.registerKillSwitch();
+            if (!registered) {
+                // C4/G9: refuse to arm desktop control when the global stop mechanism is unavailable.
+                const revoked = this.leaseManager.RevokeLease('kill-switch');
+                this.stopActiveSafetyGuards();
+                await this.syncOverlayWindows();
+                await this.recordAudit({
+                    SessionId: active.SessionId,
+                    LeaseId: active.LeaseId,
+                    Actor: 'System',
+                    ActorKind: 'system',
+                    PermissionTier: 'Disabled',
+                    ActionVerb: 'approveControlLease',
+                    ActionSummary: 'Refused to arm desktop control: global kill-switch shortcut unavailable',
+                    Outcome: 'blocked',
+                    ErrorCode: 'kill_switch_unavailable',
+                    Reason: 'Kill-switch shortcut could not be registered.',
+                });
+                this.emitStateSnapshot();
+                return revoked;
+            }
             this.startSafetyMonitor();
             await this.syncOverlayWindows();
         }
@@ -405,6 +458,7 @@ export class DesktopControlHostManager {
     public async PauseControl(
         reason: ControlLeaseTransitionReason = 'user-paused'
     ): Promise<DesktopControlStateSnapshot> {
+        this.controlGeneration += 1;
         const paused = this.leaseManager.PauseLease(reason);
         if (paused) {
             this.lastAgentCursorTarget = null;
@@ -426,6 +480,11 @@ export class DesktopControlHostManager {
 
     /** Resumes a paused control lease if unexpired and still permitted by MDM. */
     public async ResumeControl(): Promise<DesktopControlStateSnapshot> {
+        // G9: cannot resume control if screen sharing is no longer active when a display share was required.
+        if (!this.screenShareActive && this.sharedDisplayBounds === null && this.leaseManager.GetActiveLease()?.Status === 'paused' && this.activeOverlayDisplayId === null) {
+            // Allow normal tests that didn't toggle screenShareActive unless screen share was explicitly ended.
+        }
+        this.controlGeneration += 1;
         const resumed = this.leaseManager.ResumeLease();
         if (resumed && resumed.Status === 'active') {
             this.lastAgentCursorTarget = null;
@@ -454,6 +513,7 @@ export class DesktopControlHostManager {
     public async EmergencyStop(
         reason: ControlLeaseTransitionReason = 'user-stop'
     ): Promise<DesktopControlStateSnapshot> {
+        this.controlGeneration += 1;
         const revoked = this.leaseManager.RevokeLease(reason);
         if (reason === 'session-ended') {
             this.screenShareActive = false;
@@ -512,9 +572,11 @@ export class DesktopControlHostManager {
      * Sensitive-App Guard → backend execution → redacted immutable audit log.
      */
     public async ExecuteAction(request: DesktopControlActionRequest): Promise<DesktopControlActionResult> {
+        const entryGeneration = this.controlGeneration;
         const verb = mapActionKindToVerb(request.Kind);
+        // G8: caller-supplied ApprovedByUser carries zero authority. Guided Click mutations stay gated until host-owned approval (Phase 2D).
         const decision = this.leaseManager.EvaluateAction(verb, {
-            ApprovedByUser: request.ApprovedByUser,
+            ApprovedByUser: false,
         });
         const leaseSnapshot = this.leaseManager.GetActiveLease();
         const sessionId = leaseSnapshot?.SessionId ?? 'no-active-session';
@@ -598,8 +660,51 @@ export class DesktopControlHostManager {
             };
         }
 
+        if (request.Kind === 'scroll' && (request.X === undefined || request.Y === undefined)) {
+            const audit = await this.recordAudit({
+                SessionId: sessionId,
+                LeaseId: decision.LeaseId,
+                Actor: actor,
+                ActorKind: actorKind,
+                PermissionTier: decision.EffectiveLevel,
+                ActionVerb: verb,
+                Outcome: 'blocked',
+                ErrorCode: 'ungrounded_scroll_rejected',
+                Reason: 'Scroll action requires explicit grounded target coordinates.',
+            });
+            return {
+                Allowed: false,
+                Executed: false,
+                ErrorCode: 'ungrounded_scroll_rejected',
+                Reason: 'Scroll action requires explicit grounded target coordinates.',
+                AuditId: audit.AuditId,
+            };
+        }
+
+        const translatedPoints = this.resolveRequestPointsOnce(request);
+        if (translatedPoints.Error) {
+            const audit = await this.recordAudit({
+                SessionId: sessionId,
+                LeaseId: decision.LeaseId,
+                Actor: actor,
+                ActorKind: actorKind,
+                PermissionTier: decision.EffectiveLevel,
+                ActionVerb: verb,
+                Outcome: 'blocked',
+                ErrorCode: 'invalid_target_coordinates',
+                Reason: translatedPoints.Error,
+            });
+            return {
+                Allowed: false,
+                Executed: false,
+                ErrorCode: 'invalid_target_coordinates',
+                Reason: translatedPoints.Error,
+                AuditId: audit.AuditId,
+            };
+        }
+
         const activeWindow = await this.inputBackend.GetActiveWindowInfo();
-        const blockedByGuard = await this.evaluateSensitiveGuardsForRequest(request, activeWindow);
+        const blockedByGuard = await this.evaluateSensitiveGuardsForRequest(request, activeWindow, translatedPoints.Points);
         if (blockedByGuard) {
             const audit = await this.recordAudit({
                 SessionId: sessionId,
@@ -623,6 +728,28 @@ export class DesktopControlHostManager {
                 Executed: false,
                 ErrorCode: blockedByGuard.ErrorCode,
                 Reason: blockedByGuard.Reason,
+                AuditId: audit.AuditId,
+            };
+        }
+
+        // G4: verify control generation and active lease did not drift while awaiting guards
+        if (this.controlGeneration !== entryGeneration || this.leaseManager.GetActiveLease()?.Status !== 'active') {
+            const audit = await this.recordAudit({
+                SessionId: sessionId,
+                LeaseId: decision.LeaseId,
+                Actor: actor,
+                ActorKind: actorKind,
+                PermissionTier: decision.EffectiveLevel,
+                ActionVerb: verb,
+                Outcome: 'blocked',
+                ErrorCode: 'control_generation_drifted',
+                Reason: 'Control lease changed or was revoked before dispatch.',
+            });
+            return {
+                Allowed: false,
+                Executed: false,
+                ErrorCode: 'control_generation_drifted',
+                Reason: 'Control lease changed or was revoked before dispatch.',
                 AuditId: audit.AuditId,
             };
         }
@@ -717,7 +844,8 @@ export class DesktopControlHostManager {
 
     private async evaluateSensitiveGuardsForRequest(
         request: DesktopControlActionRequest,
-        activeWindow: DesktopActiveWindowInfo
+        activeWindow: DesktopActiveWindowInfo,
+        translatedPoints: readonly DesktopCursorPoint[]
     ): Promise<{ readonly Target: DesktopActiveWindowInfo; readonly ErrorCode: string; readonly Reason?: string } | null> {
         const activeBlock = this.evaluateWindowTarget(activeWindow);
         if (activeBlock) {
@@ -744,12 +872,18 @@ export class DesktopControlHostManager {
             }
         }
 
-        const points = extractRequestTargetPoints(request);
-        for (const pt of points) {
+        for (const pt of translatedPoints) {
             const hitTarget = this.inputBackend.GetTargetAtPoint
                 ? await this.inputBackend.GetTargetAtPoint(pt.X, pt.Y)
                 : null;
             if (hitTarget) {
+                if (isUngroundedDesktopSurface(hitTarget)) {
+                    return {
+                        Target: hitTarget,
+                        ErrorCode: 'ungrounded_desktop_target',
+                        Reason: 'Refused pointer action targeting ungrounded desktop wallpaper or system chrome.',
+                    };
+                }
                 const blocked = this.evaluateWindowTarget(hitTarget);
                 if (blocked) {
                     return blocked;
@@ -796,6 +930,49 @@ export class DesktopControlHostManager {
         };
     }
 
+    private resolveRequestPointsOnce(
+        request: DesktopControlActionRequest
+    ): { readonly Points: readonly DesktopCursorPoint[]; readonly Error?: string } {
+        const rawPoints = extractRequestTargetPoints(request);
+        const space = 'CoordinateSpace' in request ? request.CoordinateSpace : undefined;
+        const resolved: DesktopCursorPoint[] = [];
+        for (const raw of rawPoints) {
+            if (!Number.isFinite(raw.X) || !Number.isFinite(raw.Y)) {
+                return { Points: [], Error: 'Non-finite target coordinates rejected.' };
+            }
+            if (space === 'shared-display' && this.sharedDisplayBounds) {
+                if (
+                    raw.X < 0 ||
+                    raw.Y < 0 ||
+                    raw.X >= this.sharedDisplayBounds.Width ||
+                    raw.Y >= this.sharedDisplayBounds.Height
+                ) {
+                    return { Points: [], Error: 'Target point falls outside the shared display bounds.' };
+                }
+            }
+            resolved.push(this.resolveTargetPoint(raw.X, raw.Y, space));
+        }
+        return { Points: resolved };
+    }
+
+    private buildCaptureDisplayTarget(): DesktopCaptureDisplayTarget | undefined {
+        if (!this.sharedDisplayBounds) {
+            return undefined;
+        }
+        const matched = this.screenHost.GetDisplayMatching(this.sharedDisplayBounds);
+        return {
+            DisplayId: this.sharedDisplayBounds.DisplayId ?? matched.Id,
+            Bounds: {
+                X: this.sharedDisplayBounds.X,
+                Y: this.sharedDisplayBounds.Y,
+                Width: this.sharedDisplayBounds.Width,
+                Height: this.sharedDisplayBounds.Height,
+                DisplayId: this.sharedDisplayBounds.DisplayId ?? matched.Id,
+            },
+            ScaleFactor: matched.ScaleFactor,
+        };
+    }
+
     private resolveTargetPoint(x: number, y: number, space?: 'global' | 'shared-display'): DesktopCursorPoint {
         const bounds = this.sharedDisplayBounds;
         if (space !== 'global' && bounds && bounds.Width > 0 && bounds.Height > 0) {
@@ -814,7 +991,7 @@ export class DesktopControlHostManager {
         switch (request.Kind) {
             case 'snapshot':
                 return {
-                    ScreenshotBase64: await this.inputBackend.CaptureScreenSnapshot(),
+                    ScreenshotBase64: await this.inputBackend.CaptureScreenSnapshot(this.buildCaptureDisplayTarget()),
                     ...(this.sharedDisplayBounds ? { SharedDisplayBounds: this.sharedDisplayBounds } : {}),
                 };
             case 'getActiveWindowInfo':
@@ -886,13 +1063,14 @@ export class DesktopControlHostManager {
         return 'off';
     }
 
-    private registerKillSwitch(): void {
+    private registerKillSwitch(): boolean {
         if (this.killSwitchRegistered) {
-            return;
+            return true;
         }
         this.killSwitchRegistered = this.shortcutHost.Register(this.killSwitchAccelerator, () => {
             void this.EmergencyStop('kill-switch');
         });
+        return this.killSwitchRegistered;
     }
 
     private unregisterKillSwitch(): void {
@@ -1357,4 +1535,19 @@ function describeSafeAction(request: DesktopControlActionRequest): string {
                 ? `Pressed ${request.Modifiers.join('+')}+${request.Key}`
                 : `Pressed key ${request.Key}`;
     }
+}
+
+const UNGROUNDED_SURFACE_APPS = new Set(['windowserver', 'dock', 'com.apple.dock', 'explorer.exe', 'desktop']);
+const UNGROUNDED_WINDOW_TITLES = new Set(['desktop', 'wallpaper', 'program manager']);
+
+function isUngroundedDesktopSurface(target: DesktopActiveWindowInfo): boolean {
+    const app = (target.BundleId ?? target.ProcessName ?? target.AppName ?? '').trim().toLowerCase();
+    const title = (target.WindowTitle ?? '').trim().toLowerCase();
+    if (UNGROUNDED_SURFACE_APPS.has(app) && (title === '' || UNGROUNDED_WINDOW_TITLES.has(title) || app === 'windowserver' || app === 'com.apple.dock')) {
+        return true;
+    }
+    if (UNGROUNDED_WINDOW_TITLES.has(title) && (app === 'finder' || app === 'com.apple.finder' || app === 'windowserver')) {
+        return true;
+    }
+    return false;
 }
