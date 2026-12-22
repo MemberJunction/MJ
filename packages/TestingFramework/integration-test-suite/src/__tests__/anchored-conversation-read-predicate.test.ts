@@ -47,14 +47,25 @@ const DETAILS = {
     Fields: ['ID', 'ConversationID', 'Role'].map((Name) => ({ Name, TSType: 'string' }))
 } as unknown as EntityInfo;
 
-const METADATA = {
-    EntityByName: (name: string) => [CONVERSATIONS, DETAILS].find((e) => e.Name === name)
-} as unknown as IMetadataProvider;
+/** Entity metadata as the predicates read it, on one platform. */
+function metadataFor(platformKey: string): IMetadataProvider {
+    return {
+        PlatformKey: platformKey,
+        EntityByName: (name: string) => [CONVERSATIONS, DETAILS].find((e) => e.Name === name)
+    } as unknown as IMetadataProvider;
+}
 
-const PROVIDERS: Array<[string, () => ExtraFilterSurface, RegExp]> = [
-    ['SQL Server', () => new SQLServerDataProvider() as unknown as ExtraFilterSurface, /\[__mj\]\.\[vwConversations\]/],
-    ['PostgreSQL', () => new PostgreSQLDataProvider() as unknown as ExtraFilterSurface, /"__mj"\."vwConversations"/]
+const PROVIDERS: Array<[string, () => ExtraFilterSurface, RegExp, IMetadataProvider]> = [
+    ['SQL Server', () => new SQLServerDataProvider() as unknown as ExtraFilterSurface, /\[__mj\]\.\[vwConversations\]/, metadataFor('sqlserver')],
+    ['PostgreSQL', () => new PostgreSQLDataProvider() as unknown as ExtraFilterSurface, /"__mj"\."vwConversations"/, metadataFor('postgresql')]
 ];
+
+/** The readable IDs as the readable predicate names them: one JSON array literal per platform. */
+const READABLE_JSON = JSON.stringify(READABLE_IDS);
+const READABLE_SOURCE: Record<string, string> = {
+    'SQL Server': `_mj_c.[ID] IN (SELECT _mj_r.[ID] FROM OPENJSON(N'${READABLE_JSON}') WITH ([ID] UNIQUEIDENTIFIER '$') _mj_r)`,
+    PostgreSQL: `_mj_c."ID" IN (SELECT CAST(_mj_r."value" AS UUID) FROM jsonb_array_elements_text(CAST('${READABLE_JSON}' AS JSONB)) _mj_r)`
+};
 
 const CASES: Array<[AnchoredScopeKind, EntityInfo, string]> = [
     ['conversations', CONVERSATIONS, "UserID='U1'"],
@@ -62,7 +73,7 @@ const CASES: Array<[AnchoredScopeKind, EntityInfo, string]> = [
 ];
 
 describe('anchored conversation read predicates through the database providers', () => {
-    for (const [platform, create, viewPattern] of PROVIDERS) {
+    for (const [platform, create, viewPattern, METADATA] of PROVIDERS) {
         for (const [kind, entity, callerFilter] of CASES) {
             for (const [label, predicate] of OWNERS.flatMap((owner) => {
                 const who = owner ? 'owner' : 'every owner';
@@ -74,10 +85,10 @@ describe('anchored conversation read predicates through the database providers',
                     UnreadableEntityIds: [OWNER_ID, SHARED_ID]
                 });
                 const readable = BuildReadablePredicate(METADATA, scope, { Readable: READABLE_IDS, Unreadable: UNREADABLE_IDS, Complete: true });
-                const unreadable = BuildReadablePredicate(METADATA, scope, { Readable: UNREADABLE_IDS, Unreadable: READABLE_IDS, Complete: true });
+                const incomplete = BuildReadablePredicate(METADATA, scope, { Readable: READABLE_IDS, Unreadable: UNREADABLE_IDS, Complete: false });
                 return [
                     [`readable (${who})`, readable],
-                    [`readable by exclusion (${who})`, unreadable],
+                    [`readable from an incomplete scan (${who})`, incomplete],
                     [`candidate (${who})`, BuildCandidatePredicate(METADATA, scope)],
                     [`checked (${who})`, BuildCheckedPredicate(METADATA, scope)],
                     [`direct (${who})`, BuildDirectPredicate(METADATA, scope)]
@@ -90,7 +101,8 @@ describe('anchored conversation read predicates through the database providers',
                     expect(() => provider.AssertClauseFragmentIsSingleStatement(prepared, 'ExtraFilter')).not.toThrow();
                     expect(provider.ValidateUserProvidedSQLClause(prepared)).toBe(true);
                     if (platform === 'PostgreSQL') {
-                        expect(prepared).not.toMatch(/\[/);
+                        // No bracket identifiers left; the JSON array literal is data.
+                        expect(prepared.replace(READABLE_JSON, '')).not.toMatch(/\[/);
                         expect(prepared).toMatch(/"AnchorType" IS (NOT )?NULL/);
                         if (kind === 'details') {
                             expect(prepared).toMatch(/_mj_c\."AnchorType"/);
@@ -107,9 +119,13 @@ describe('anchored conversation read predicates through the database providers',
                         expect(prepared).toContain(`'${OWNER_ID}'`);
                     }
                     if (label.startsWith('readable')) {
-                        expect(prepared).toContain(`'${READABLE_IDS[1]}'`);
+                        // The readable IDs survive preparation byte for byte; the unreadable ones are never named.
+                        expect(prepared).toContain(READABLE_SOURCE[platform]);
+                        for (const id of UNREADABLE_IDS) {
+                            expect(prepared).not.toContain(id);
+                        }
                     }
-                    if (label.includes('(owner)') && !label.startsWith('direct')) {
+                    if (label.includes('(owner)') && !label.startsWith('direct') && !label.startsWith('readable')) {
                         expect(prepared).toMatch(/vwProjects/);
                     }
                 });

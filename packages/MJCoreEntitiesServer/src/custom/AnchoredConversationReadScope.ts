@@ -17,8 +17,8 @@ import { INHERIT_FOLDER_ACCESS_TRUE_SPELLINGS } from '@memberjunction/core-entit
  * - and every other conversation, which the rule never lets the caller read.
  * A conversation detail follows its conversation.
  *
- * Every SQL fragment here uses bracket-quoted identifiers, which the PostgreSQL provider rewrites
- * to double quotes along with the rest of the filter.
+ * Identifiers are quoted the way the provider's platform reads them ({@link quoterFor}), so the
+ * field-security check reads a subquery alias's columns as that alias's, on either platform.
  */
 
 /** Which of the two guarded entities a run targets. */
@@ -33,8 +33,10 @@ export const ConversationScanLimits = {
     PageSize: 2000,
     /** Keyset pages read per scan, at most (500,000 rows). Past this the scan is incomplete. */
     MaxPages: 250,
-    /** Conversation IDs inlined into one predicate, at most, per ID list (in `IN` lists of 200). */
-    MaxInlineIds: 25000
+    /** Shared conversation and folder IDs inlined into one predicate, at most, per list (in `IN` lists of 200). */
+    MaxInlineIds: 25000,
+    /** Readable checked conversations a counted run names, at most (as one JSON array literal). */
+    MaxReadableIds: 100000
 };
 /** UUID literals per SQL `IN (...)` list. */
 const UUID_IN_CHUNK_SIZE = 200;
@@ -48,6 +50,8 @@ export interface ConversationReadScope {
     readonly Kind: AnchoredScopeKind;
     readonly DirectSQL: string;
     readonly CheckedSQL: string;
+    /** {@link DirectSQL} over a `MJ: Conversations` subquery's alias, for {@link BuildReadablePredicate}. */
+    readonly DirectSubquerySQL: string;
 }
 
 /** What the caller's scope is built from. */
@@ -162,6 +166,20 @@ export function BuildChunkedUuidInClause(column: string, ids: readonly string[])
     return chunks.length === 1 ? chunks[0] : `(${chunks.join(' OR ')})`;
 }
 
+/** Quotes one identifier. */
+type Quote = (name: string) => string;
+
+/** From the provider's `PlatformKey`, else its class name, as `ClientClauseScreen.DialectFor` reads it. */
+function isPostgres(provider: IMetadataProvider): boolean {
+    const platform = (provider as { PlatformKey?: unknown }).PlatformKey;
+    return /postgres/i.test(typeof platform === 'string' ? platform : provider.constructor?.name ?? '');
+}
+
+/** Double quotes on PostgreSQL, brackets elsewhere. */
+function quoterFor(provider: IMetadataProvider): Quote {
+    return isPostgres(provider) ? (name) => `"${name}"` : (name) => `[${name}]`;
+}
+
 function entityViewSQL(provider: IMetadataProvider, entityName: string, defaultView: string): string {
     const entity = provider.EntityByName?.(entityName);
     const schema = entity?.SchemaName?.trim() || '__mj';
@@ -169,7 +187,8 @@ function entityViewSQL(provider: IMetadataProvider, entityName: string, defaultV
     if (!/^\w+$/.test(schema) || !/^\w+$/.test(view)) {
         throw new Error(`Unexpected schema or view name for ${entityName}: ${schema}.${view}`);
     }
-    return `[${schema}].[${view}]`;
+    const q = quoterFor(provider);
+    return `${q(schema)}.${q(view)}`;
 }
 
 /** Alias of the `MJ: Conversations` view inside a details subquery. */
@@ -181,8 +200,8 @@ const PROJECT_ALIAS = '_mj_p';
  * A `MJ: Conversations` column as `kind`'s predicate names it: bare for conversations, qualified by
  * the subquery alias for details, so the field-security check binds it to `MJ: Conversations` only.
  */
-function columnFor(kind: AnchoredScopeKind): (name: string) => string {
-    return kind === 'conversations' ? (name) => `[${name}]` : (name) => `${CONVERSATION_ALIAS}.[${name}]`;
+function columnFor(kind: AnchoredScopeKind, q: Quote): (name: string) => string {
+    return kind === 'conversations' ? q : (name) => `${CONVERSATION_ALIAS}.${q(name)}`;
 }
 
 /** Applies a predicate over `scope`'s conversation columns to the entity it was built for. */
@@ -191,7 +210,8 @@ function scopeToKind(provider: IMetadataProvider, scope: ConversationReadScope, 
         return conversationWhere;
     }
     const view = entityViewSQL(provider, 'MJ: Conversations', 'vwConversations');
-    return `[ConversationID] IN (SELECT ${CONVERSATION_ALIAS}.[ID] FROM ${view} ${CONVERSATION_ALIAS} WHERE ${conversationWhere})`;
+    const q = quoterFor(provider);
+    return `${q('ConversationID')} IN (SELECT ${CONVERSATION_ALIAS}.${q('ID')} FROM ${view} ${CONVERSATION_ALIAS} WHERE ${conversationWhere})`;
 }
 
 function userLiteral(userId: string): string {
@@ -241,7 +261,8 @@ function folderCandidateSQL(provider: IMetadataProvider, c: (name: string) => st
         return `(${inherits})`;
     }
     const projects = entityViewSQL(provider, 'MJ: Projects', 'vwProjects');
-    const p = (name: string): string => `${PROJECT_ALIAS}.[${name}]`;
+    const q = quoterFor(provider);
+    const p = (name: string): string => `${PROJECT_ALIAS}.${q(name)}`;
     const ownOrPublic =
         `${c('ProjectID')} IN (SELECT ${p('ID')} FROM ${projects} ${PROJECT_ALIAS} ` +
         `WHERE ${p('OwnerUserID')} IS NULL OR ${p('OwnerUserID')} = ${userLiteral(ownerUserId)})`;
@@ -249,16 +270,27 @@ function folderCandidateSQL(provider: IMetadataProvider, c: (name: string) => st
     return `(${inherits} AND (${sharedIn ? `${ownOrPublic} OR ${sharedIn}` : ownOrPublic}))`;
 }
 
-/** The caller's {@link ConversationReadScope} for runs of `kind`. */
-export function BuildConversationReadScope(provider: IMetadataProvider, kind: AnchoredScopeKind, inputs: ConversationReadScopeInputs): ConversationReadScope {
-    const c = columnFor(kind);
-    const anchored = anchoredCandidateSQL(c, inputs);
+/** Unanchored conversations the caller may always read: their own or shared with them, or every one when the owner rule does not apply. */
+function directSQL(c: (name: string) => string, inputs: ConversationReadScopeInputs): string {
     if (inputs.OwnerUserID === null) {
-        return { Kind: kind, DirectSQL: `${c('AnchorType')} IS NULL`, CheckedSQL: anchored };
+        return `${c('AnchorType')} IS NULL`;
     }
     const sharedIn = inlineIdList(c('ID'), inputs.SharedConversationIds);
     const user = userLiteral(inputs.OwnerUserID);
     const ownOrShared = sharedIn ? `(${c('UserID')} = ${user} OR ${sharedIn})` : `${c('UserID')} = ${user}`;
+    return `(${c('AnchorType')} IS NULL AND ${ownOrShared})`;
+}
+
+/** The caller's {@link ConversationReadScope} for runs of `kind`. */
+export function BuildConversationReadScope(provider: IMetadataProvider, kind: AnchoredScopeKind, inputs: ConversationReadScopeInputs): ConversationReadScope {
+    const q = quoterFor(provider);
+    const c = columnFor(kind, q);
+    const anchored = anchoredCandidateSQL(c, inputs);
+    const direct = { Kind: kind, DirectSQL: directSQL(c, inputs), DirectSubquerySQL: directSQL(columnFor('details', q), inputs) };
+    if (inputs.OwnerUserID === null) {
+        return { ...direct, CheckedSQL: anchored };
+    }
+    const user = userLiteral(inputs.OwnerUserID);
     // NULL-safe "not the caller's own". Shared conversations are not left out here: the checked part
     // is always ORed with the direct one, so a shared conversation in a folder may sit in both, and
     // the scan's SQL stays the same size however many conversations are shared with the caller.
@@ -268,8 +300,7 @@ export function BuildConversationReadScope(provider: IMetadataProvider, kind: An
         ? ''
         : ` AND ${folderCandidateSQL(provider, c, inputs.OwnerUserID, inputs.SharedFolderIds)}`;
     return {
-        Kind: kind,
-        DirectSQL: `(${c('AnchorType')} IS NULL AND ${ownOrShared})`,
+        ...direct,
         CheckedSQL: `(${anchored} OR (${c('AnchorType')} IS NULL AND ${notOwn}${unshared}))`
     };
 }
@@ -292,30 +323,49 @@ export function BuildCheckedPredicate(provider: IMetadataProvider, scope: Conver
 /** A predicate no row matches: what a run whose check cannot finish is limited to. */
 export const NO_ROWS_PREDICATE = '1 = 0';
 
+/** Alias of the JSON array of readable conversation IDs inside {@link BuildReadablePredicate}'s subquery. */
+const READABLE_ALIAS = '_mj_r';
+
 /**
- * Rows the caller may read, given a scan of the run's checked conversations: the direct ones plus
- * readable checked ones. Every row it matches is readable, so a run's pages and its SQL total
- * describe the same rows.
- * - A complete scan whose unreadable set is the smaller and fits inline names that set: exactly the
- *   readable rows.
- * - Otherwise it names the readable checked conversations: all of them when they fit inline, else
- *   the first {@link ConversationScanLimits.MaxInlineIds} by ID. An incomplete scan names only the
- *   readable ones it reached, never the unreadable ones, so rows it did not check are left out.
+ * A `SELECT` of `ids` from one JSON array literal, typed as the ID column: `OPENJSON ... WITH` on
+ * SQL Server, `jsonb_array_elements_text` on PostgreSQL. The type matters: an untyped `OPENJSON`
+ * leaves SQL Server a plan that does not finish on large tables.
+ */
+function idsFromJsonSQL(provider: IMetadataProvider, ids: readonly string[]): string {
+    if (!ids.every((id) => IsValidUUID(id))) {
+        throw new Error('Expected conversation IDs');
+    }
+    const json = EscapeSQLString(JSON.stringify(ids));
+    return isPostgres(provider)
+        ? `SELECT CAST(${READABLE_ALIAS}."value" AS UUID) FROM jsonb_array_elements_text(CAST('${json}' AS JSONB)) ${READABLE_ALIAS}`
+        : `SELECT ${READABLE_ALIAS}.[ID] FROM OPENJSON(N'${json}') WITH ([ID] UNIQUEIDENTIFIER '$') ${READABLE_ALIAS}`;
+}
+
+/**
+ * Rows the caller may read, given a scan of the run's checked conversations: rows of the direct
+ * conversations and of the readable checked conversations the scan found, named by ID. Counts
+ * name only readable conversations, never the unreadable ones, so a run's pages and its SQL total
+ * match only rows the rule's check passed, and describe the same rows. Both parts sit in one
+ * subquery over conversations, with the readable IDs as one typed JSON array:
+ * `ID IN (SELECT ID FROM conversations WHERE <direct> OR ID IN (<readable IDs from JSON>))`.
+ * Plain `IN` lists of that many IDs, or the JSON array ORed outside the subquery, are much slower
+ * on SQL Server; filters may not use `UNION`.
+ *
+ * The named IDs need no checked-conversation condition: each one passed the rule's check. At most
+ * {@link ConversationScanLimits.MaxReadableIds} are named, the first by ID; past that, and past an
+ * incomplete scan, the rest are left out ({@link ScanLimitReached}).
  */
 export function BuildReadablePredicate(provider: IMetadataProvider, scope: ConversationReadScope, scan: CheckedConversationScan): string {
-    const id = columnFor(scope.Kind)('ID');
-    const limit = ConversationScanLimits.MaxInlineIds;
-    if (scan.Complete && scan.Unreadable.length < scan.Readable.length && scan.Unreadable.length <= limit) {
-        const unreadableIn = BuildChunkedUuidInClause(id, scan.Unreadable);
-        const checked = unreadableIn ? `(${scope.CheckedSQL} AND NOT ${unreadableIn})` : scope.CheckedSQL;
-        return scopeToKind(provider, scope, `${scope.DirectSQL} OR ${checked}`);
-    }
-    const named = [...scan.Readable].map((r) => NormalizeUUID(r)).sort().slice(0, limit);
-    const readableIn = BuildChunkedUuidInClause(id, named);
-    if (!readableIn) {
+    const named = [...new Set(scan.Readable.map((r) => NormalizeUUID(r)))].sort().slice(0, ConversationScanLimits.MaxReadableIds);
+    if (named.length === 0) {
         return scopeToKind(provider, scope, scope.DirectSQL);
     }
-    return scopeToKind(provider, scope, `${scope.DirectSQL} OR (${scope.CheckedSQL} AND ${readableIn})`);
+    const view = entityViewSQL(provider, 'MJ: Conversations', 'vwConversations');
+    const q = quoterFor(provider);
+    const id = `${CONVERSATION_ALIAS}.${q('ID')}`;
+    const where = `${scope.DirectSubquerySQL} OR ${id} IN (${idsFromJsonSQL(provider, named)})`;
+    const column = q(scope.Kind === 'conversations' ? 'ID' : 'ConversationID');
+    return `${column} IN (SELECT ${id} FROM ${view} ${CONVERSATION_ALIAS} WHERE ${where})`;
 }
 
 /**
@@ -323,13 +373,12 @@ export function BuildReadablePredicate(provider: IMetadataProvider, scope: Conve
  * stopped at its page cap, or more readable checked conversations were found than are named.
  */
 export function ScanLimitReached(scan: CheckedConversationScan): string | null {
-    const { PageSize, MaxPages, MaxInlineIds } = ConversationScanLimits;
+    const { PageSize, MaxPages, MaxReadableIds } = ConversationScanLimits;
     if (!scan.Complete) {
         return `the scan stopped after ${PageSize * MaxPages} checked rows`;
     }
-    const namesUnreadable = scan.Unreadable.length < scan.Readable.length && scan.Unreadable.length <= MaxInlineIds;
-    if (!namesUnreadable && scan.Readable.length > MaxInlineIds) {
-        return `${scan.Readable.length} readable checked conversations were found and ${MaxInlineIds} are named`;
+    if (scan.Readable.length > MaxReadableIds) {
+        return `${scan.Readable.length} readable checked conversations were found and ${MaxReadableIds} are named`;
     }
     return null;
 }

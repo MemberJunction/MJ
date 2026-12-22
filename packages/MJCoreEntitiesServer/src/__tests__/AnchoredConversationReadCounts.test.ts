@@ -112,6 +112,7 @@ function toExpression(sql: string, alias: string, consts: unknown[]): string {
     return sql
         .replace(/\b\w+\.\[/g, '[') // a subquery alias: its columns are the row's own
         .replace(/\b1 = 0\b/g, 'false')
+        .replace(/\b1 = 1\b/g, 'true')
         .replace(/\[?(\w+)\]?\s+LIKE\s+'%([^']*)%'/gi, (_m, c: string, text: string) => {
             consts.push(text);
             return `String(${alias}.${c} ?? '').includes(consts[${consts.length - 1}])`;
@@ -132,6 +133,12 @@ function toExpression(sql: string, alias: string, consts: unknown[]): string {
 
 /** `[Column] IN (SELECT a.[ID] FROM [__mj].[vwView] a WHERE ...)`, the only subquery shape the hooks write. */
 const SUBQUERY = /(?:\w+\.)?\[(\w+)\] IN \(SELECT (\w+)\.\[ID\] FROM \[__mj\]\.\[(\w+)\] \2 WHERE /;
+/** `IN (SELECT a.[ID] FROM OPENJSON(N'[...]') WITH (...) a)`: readable IDs as one JSON array, read as an `IN` list. */
+const JSON_IDS = /IN \(SELECT (\w+)\.\[ID\] FROM OPENJSON\(N'(\[[^']*\])'\) WITH \(\[ID\] UNIQUEIDENTIFIER '\$'\) \1\)/g;
+
+/** A filter term the store reads as false, then true, in turn, one statement at a time. */
+const ALTERNATE = 'ALTERNATE()';
+let alternateRuns = 0;
 
 /**
  * Compiles `sql` over `alias` against `tables`. Each subquery is run once, over its table, into a
@@ -139,7 +146,7 @@ const SUBQUERY = /(?:\w+\.)?\[(\w+)\] IN \(SELECT (\w+)\.\[ID\] FROM \[__mj\]\.\
  */
 function compileExpression(sql: string, tables: Tables): (row: Row) => boolean {
     const consts: unknown[] = [];
-    let rest = sql;
+    let rest = sql.replace(JSON_IDS, (_m, _alias: string, json: string) => `IN (${(JSON.parse(json) as string[]).map((id) => `'${id}'`).join(',')})`);
     for (let i = 0, match = SUBQUERY.exec(rest); match; i++, match = SUBQUERY.exec(rest)) {
         expect(i).toBeLessThan(10);
         let open = 1;
@@ -150,6 +157,9 @@ function compileExpression(sql: string, tables: Tables): (row: Row) => boolean {
         const inner = compileExpression(rest.slice(match.index + match[0].length, end - 1), tables);
         consts.push(new Set((tables[match[3]] ?? []).filter(inner).map((r) => String(r.ID).toUpperCase())));
         rest = `${rest.slice(0, match.index)}__SUB${consts.length - 1}_${match[1]}__${rest.slice(end)}`;
+    }
+    if (rest.includes(ALTERNATE)) {
+        rest = rest.split(ALTERNATE).join(alternateRuns++ % 2 === 0 ? '1 = 0' : '1 = 1');
     }
     const body = toExpression(rest, 'row', consts).replace(
         /__SUB(\d+)_(\w+)__/g,
@@ -460,15 +470,15 @@ describe('Anchored conversation read hooks — work done per run', () => {
     });
 });
 
-describe('Anchored conversation read hooks — readable sets above the inline cap', () => {
-    const inlineLimit = 50;
-    const readableCount = inlineLimit + 1;
+describe('Anchored conversation read hooks — readable sets above the named cap', () => {
+    const namedLimit = 50;
+    const readableCount = namedLimit + 1;
     let store: Store;
-    let savedLimit = ConversationScanLimits.MaxInlineIds;
+    let savedLimit = ConversationScanLimits.MaxReadableIds;
 
     beforeEach(() => {
-        savedLimit = ConversationScanLimits.MaxInlineIds;
-        ConversationScanLimits.MaxInlineIds = inlineLimit;
+        savedLimit = ConversationScanLimits.MaxReadableIds;
+        ConversationScanLimits.MaxReadableIds = namedLimit;
         const conversations: Row[] = [conversation(N1, U1, null), conversation(A2, U1, HIDDEN_RECORD)];
         const details: Row[] = [
             { ID: 'D1000000-0000-4000-8000-000000000001', ConversationID: N1 },
@@ -484,33 +494,41 @@ describe('Anchored conversation read hooks — readable sets above the inline ca
     });
 
     afterEach(() => {
-        ConversationScanLimits.MaxInlineIds = savedLimit;
+        ConversationScanLimits.MaxReadableIds = savedLimit;
         vi.restoreAllMocks();
         ClearPostRunViewProtectedEntities();
     });
 
-    it('count_only stays exact on both entities', async () => {
+    it('count_only names the first readable conversations on both entities, with a warning', async () => {
+        const logged: string[] = [];
+        for (const method of ['log', 'warn', 'error'] as const) {
+            vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void logged.push(args.map(String).join(' ')));
+        }
         const conversations = await runThroughHooks(store, { EntityName: 'MJ: Conversations', ResultType: 'count_only' }, CALLER);
         const details = await runThroughHooks(store, { EntityName: 'MJ: Conversation Details', ResultType: 'count_only' }, CALLER);
-        expect(conversations.TotalRowCount).toBe(readableCount + 1);
-        expect(details.TotalRowCount).toBe(readableCount + 1);
+        // The caller's own chat plus the first `namedLimit` readable threads.
+        expect(conversations.TotalRowCount).toBe(namedLimit + 1);
+        expect(details.TotalRowCount).toBe(namedLimit + 1);
+        expect(logged.some((line) => line.includes('leaves readable rows out'))).toBe(true);
     });
 
-    it('paged reads report the readable total and return only readable rows', async () => {
+    it('paged reads report the same total as count_only and return only readable rows', async () => {
         const first = await runThroughHooks(store, { EntityName: 'MJ: Conversations', StartRow: 0, MaxRows: 1 }, CALLER);
-        const wider = await runThroughHooks(store, { EntityName: 'MJ: Conversations', StartRow: 0, MaxRows: 50 }, CALLER);
+        const wider = await runThroughHooks(store, { EntityName: 'MJ: Conversations', StartRow: 0, MaxRows: 100 }, CALLER);
         expect(first.Results).toEqual([expect.objectContaining({ ID: N1 })]);
-        expect(first.TotalRowCount).toBe(readableCount + 1);
-        expect(wider.TotalRowCount).toBe(readableCount + 1);
+        expect(first.TotalRowCount).toBe(namedLimit + 1);
+        expect(wider.TotalRowCount).toBe(namedLimit + 1);
+        expect(wider.Results).toHaveLength(namedLimit + 1);
         expect((wider.Results as Row[]).some((row) => row.ID === A2)).toBe(false);
     });
 
-    it('names the smaller unreadable set and adds no view-run or audit logging to its own queries', async () => {
+    it('names only readable conversations and adds no view-run or audit logging to its own queries', async () => {
         const params: RunViewParams = { EntityName: 'MJ: Conversation Details', StartRow: 0, MaxRows: 10, SaveViewResults: true, ForceAuditLog: true, AuditLogDescription: 'caller audit' };
         const result = await runThroughHooks(store, params, CALLER);
-        expect(result.TotalRowCount).toBe(readableCount + 1);
+        expect(result.TotalRowCount).toBe(namedLimit + 1);
         const main = store.Queries.filter((q) => q.EntityName === 'MJ: Conversation Details' && q.StartRow === 0).pop();
-        expect(String(main?.ExtraFilter)).toContain(`AND NOT _mj_c.[ID] IN ('${A2}')`);
+        expect(String(main?.ExtraFilter)).toContain("OR _mj_c.[ID] IN (SELECT _mj_r.[ID] FROM OPENJSON(N'[");
+        expect(String(main?.ExtraFilter).toUpperCase()).not.toContain(A2.toUpperCase());
         const own = store.Queries.filter((q) => q !== main);
         expect(own.length).toBeGreaterThan(0);
         for (const query of own) {
@@ -830,7 +848,7 @@ describe('Conversation read hooks — past the scan and inline limits', () => {
 
     for (const [label, limits] of [
         ['a scan that stops at its page cap', { PageSize: 10, MaxPages: 3 }],
-        ['readable and unreadable sets both above the inline cap', { MaxInlineIds: 5 }]
+        ['more readable conversations than it names', { MaxReadableIds: 5 }]
     ] as const) {
         for (const orderBy of ['ID ASC', 'ID DESC']) {
             it(`pages and count_only describe the same readable rows, threads included, past ${label} (${orderBy})`, async () => {
@@ -934,7 +952,7 @@ describe('Conversation read hooks — past the scan and inline limits', () => {
         }
     });
 
-    it('never names the unreadable set of an incomplete scan', () => {
+    it('never names the unreadable set, whether or not the scan is complete', () => {
         const metadata = { EntityByName: () => undefined } as unknown as IMetadataProvider;
         const scope = BuildConversationReadScope(metadata, 'conversations', {
             OwnerUserID: U1,
@@ -944,10 +962,31 @@ describe('Conversation read hooks — past the scan and inline limits', () => {
             UnreadableEntityIds: []
         });
         const readable = [uuid('7', 0), uuid('7', 2)];
-        const predicate = BuildReadablePredicate(metadata, scope, { Readable: readable, Unreadable: [uuid('7', 1)], Complete: false });
-        expect(predicate).not.toContain('NOT [ID] IN');
-        expect(predicate).toContain(`'${readable[1].toLowerCase()}'`);
-        const complete = BuildReadablePredicate(metadata, scope, { Readable: readable, Unreadable: [uuid('7', 1)], Complete: true });
-        expect(complete).toContain('NOT [ID] IN');
+        for (const complete of [false, true]) {
+            const predicate = BuildReadablePredicate(metadata, scope, { Readable: readable, Unreadable: [uuid('7', 1)], Complete: complete });
+            expect(predicate).not.toContain('NOT ');
+            expect(predicate.toUpperCase()).not.toContain(uuid('7', 1).toUpperCase());
+            expect(predicate).toContain(`"${readable[1].toLowerCase()}"`);
+        }
+    });
+
+    it('counts name only readable conversations', async () => {
+        alternateRuns = 0;
+        const filters: Record<string, string> = {
+            'MJ: Conversations': `[ID] = '${A1}' OR ([ID] = '${A2}' AND ${ALTERNATE})`,
+            'MJ: Conversation Details': `[ConversationID] = '${A1}' OR ([ConversationID] = '${A2}' AND ${ALTERNATE})`
+        };
+        for (const [entityName, filter] of Object.entries(filters)) {
+            const store = smallStore();
+            installStore(store);
+            for (let run = 0; run < 6; run++) {
+                const count = await runThroughHooks(store, { EntityName: entityName, ExtraFilter: filter, ResultType: 'count_only' }, CALLER);
+                const page = await runThroughHooks(store, { EntityName: entityName, ExtraFilter: filter, StartRow: 0, MaxRows: 5 }, CALLER);
+                expect(count.TotalRowCount).toBe(1);
+                expect(page.TotalRowCount).toBe(1);
+                expect(page.Results).toHaveLength(1);
+            }
+            vi.restoreAllMocks();
+        }
     });
 });

@@ -73,8 +73,8 @@ const scope = BuildConversationReadScope(provider, 'details', {
     UnreadableEntityIds: [DETAILS_ID, PROJECTS_ID]
 });
 
-function violationFor(sql: string): string | null {
-    const context = { User: userWith(OTHER_ROLE), Dialect: 'sqlserver' as const, Catalog: catalog, TargetEntity: details };
+function violationFor(sql: string, dialect: 'sqlserver' | 'postgresql' = 'sqlserver', target: EntityInfo = details): string | null {
+    const context = { User: userWith(OTHER_ROLE), Dialect: dialect, Catalog: catalog, TargetEntity: target };
     return FieldSecuritySQLGate.FindViolation(sql, context)?.Kind ?? null;
 }
 
@@ -89,6 +89,27 @@ describe('Conversation read predicates and field security', () => {
         });
         expect(violationFor(candidates)).toBeNull();
         expect(violationFor(`([Message] LIKE '%x%') AND (${exact})`)).toBeNull();
+    });
+
+    it('passes the readable-ID and candidate subqueries on both platforms and both entities', () => {
+        const scan = { Readable: ['C1000000-0000-4000-8000-000000000001'], Unreadable: [], Complete: true };
+        const pg = { ...provider, PlatformKey: 'postgresql' } as unknown as IMetadataProvider;
+        for (const [platform, dialect] of [[provider, 'sqlserver'], [pg, 'postgresql']] as const) {
+            for (const [kind, target] of [['details', details], ['conversations', conversations]] as const) {
+                const readableScope = BuildConversationReadScope(platform, kind, {
+                    OwnerUserID: USER_ID,
+                    SharedConversationIds: [],
+                    SharedFolderIds: [],
+                    ReadableEntityIds: [CONVERSATIONS_ID],
+                    UnreadableEntityIds: [DETAILS_ID, PROJECTS_ID]
+                });
+                const predicate = BuildReadablePredicate(platform, readableScope, scan);
+                expect(predicate).toContain(dialect === 'postgresql' ? 'jsonb_array_elements_text' : 'OPENJSON');
+                for (const sql of [predicate, BuildCandidatePredicate(platform, readableScope)]) {
+                    expect([dialect, kind, violationFor(sql, dialect, target)]).toEqual([dialect, kind, null]);
+                }
+            }
+        }
     });
 
     it('still refuses a detail filter that names the hidden field', () => {
