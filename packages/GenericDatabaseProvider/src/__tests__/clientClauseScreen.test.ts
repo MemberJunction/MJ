@@ -402,6 +402,26 @@ describe('ClientClauseScreen — functions whose reads the screen cannot see', (
         expect(screen(`lower([Name]) = 'table_to_xml(' AND length([Name]) > 0 AND [lo_size] > 0`, 'ExtraFilter', PG)).not.toThrow();
         expect(screen(`LOWER([Name]) = 'OPENQUERY(' AND LEN([Name]) > 0`)).not.toThrow();
     });
+
+    const ESCAPED_CALLS = [
+        String.raw`position('x' in CAST(U&"\0071uery_to_xml"('select 1', true, true, '') AS text)) > 0`,
+        String.raw`length(pg_catalog.u&"\+000070g_read_file"('x')) > 0`,
+        String.raw`position('x' in CAST(U&"!0071uery_to_xml" UESCAPE '!' ('select 1', true, true, '') AS text)) > 0`,
+    ];
+
+    it('decodes escaped identifiers before checking function names in a filter on PostgreSQL', () => {
+        for (const clause of ESCAPED_CALLS) {
+            expect(screen(clause, 'ExtraFilter', PG)).toThrow(/may not call (query_to_xml|pg_read_file)/);
+        }
+    });
+
+    it('refuses a filter that calls set_config on PostgreSQL', () => {
+        expect(screen(`set_config('mj.user_id', 'x', true) = 'x'`, 'ExtraFilter', PG)).toThrow(/may not call set_config/);
+    });
+
+    it('still allows quoted names that are not calls on PostgreSQL', () => {
+        expect(screen(`"Name" = 'query_to_xml(' AND "query_to_xml" > 0`, 'ExtraFilter', PG)).not.toThrow();
+    });
 });
 
 describe('ClientClauseScreen.AssertTableRefReadable — a schema written is the schema read', () => {
