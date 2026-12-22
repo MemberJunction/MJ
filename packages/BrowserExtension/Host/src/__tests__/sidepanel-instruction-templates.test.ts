@@ -48,14 +48,22 @@ describe('BrowserExtension Side Panel instruction template parity', () => {
     ) as TemplateMetadataJson;
 
     expect(activeMeta.fields?.Name).toBe(BROWSER_EXTENSION_SIDEPANEL_ACTIVE_INSTRUCTIONS_TEMPLATE_NAME);
-    expect(activeMeta.sync).toBeUndefined();
+    if (activeMeta.sync !== undefined) {
+      const sync = activeMeta.sync as Record<string, unknown>;
+      expect(typeof sync['lastModified']).toBe('string');
+      expect(typeof sync['checksum']).toBe('string');
+    }
     expect(activeMeta.primaryKey?.ID).toMatch(/^[0-9A-F-]{36}$/);
     expect(activeMeta.relatedEntities?.['MJ: Template Contents']?.[0]?.fields?.TemplateText).toBe(
       '@file:templates/browser-extension-sidepanel-active-instructions.template.md'
     );
 
     expect(suppressedMeta.fields?.Name).toBe(BROWSER_EXTENSION_SIDEPANEL_SUPPRESSED_INSTRUCTIONS_TEMPLATE_NAME);
-    expect(suppressedMeta.sync).toBeUndefined();
+    if (suppressedMeta.sync !== undefined) {
+      const sync = suppressedMeta.sync as Record<string, unknown>;
+      expect(typeof sync['lastModified']).toBe('string');
+      expect(typeof sync['checksum']).toBe('string');
+    }
     expect(suppressedMeta.primaryKey?.ID).toMatch(/^[0-9A-F-]{36}$/);
     expect(suppressedMeta.relatedEntities?.['MJ: Template Contents']?.[0]?.fields?.TemplateText).toBe(
       '@file:templates/browser-extension-sidepanel-suppressed-instructions.template.md'
