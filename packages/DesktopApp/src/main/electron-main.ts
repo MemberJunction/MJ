@@ -194,6 +194,8 @@ export interface RawElectronBrowserWindow {
     // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
     show(): void;
     // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    showInactive?(): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
     hide(): void;
     // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
     focus(): void;
@@ -2441,6 +2443,7 @@ function mapBrowserWindowOptions(options: ElectronBrowserWindowOptions): object 
         skipTaskbar: options.SkipTaskbar ?? false,
         resizable: options.Resizable ?? true,
         ...(options.Focusable !== undefined ? { focusable: options.Focusable } : {}),
+        ...(options.NonActivatingPanel && process.platform === 'darwin' ? { type: 'panel' } : {}),
         ...(options.HasShadow !== undefined ? { hasShadow: options.HasShadow } : {}),
         show: options.Show ?? true,
         webPreferences: {
@@ -2649,6 +2652,7 @@ function wrapRawBrowserWindow(rawWin: RawElectronBrowserWindow): ElectronBrowser
         Id: rawWin.id,
         LoadURL: (url: string) => rawWin.loadURL(url),
         Show: () => rawWin.show(),
+        ShowInactive: rawWin.showInactive ? () => rawWin.showInactive!() : undefined,
         Hide: () => rawWin.hide(),
         Focus: () => rawWin.focus(),
         Close: () => rawWin.close(),
