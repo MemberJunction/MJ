@@ -74,15 +74,6 @@ export class EntityAIActionParams extends AIActionParams {
 }
 
 /**
- * Server-side AI Engine that wraps AIEngineBase and adds server-only capabilities.
- *
- * This class uses composition (containment) rather than inheritance to avoid duplicate
- * data loading. It delegates all base functionality to AIEngineBase.Instance while
- * adding server-specific features like embeddings, vector search, and LLM execution.
- *
- * @description ONLY USE ON SERVER-SIDE. For metadata only, use the AIEngineBase class which can be used anywhere.
- */
-/**
  * Resolves a registered `BaseLLM` subclass for `driverClass` via `ClassFactory.CreateInstance`
  * (preserving compatibility with test harnesses such as `TestLLM` that intercept `CreateInstance`)
  * and fails fast with an actionable configuration error when the factory returns `null` or falls
@@ -139,6 +130,15 @@ export function CreateRegisteredLLMInstance(
     throw error;
 }
 
+/**
+ * Server-side AI Engine that wraps AIEngineBase and adds server-only capabilities.
+ *
+ * This class uses composition (containment) rather than inheritance to avoid duplicate
+ * data loading. It delegates all base functionality to AIEngineBase.Instance while
+ * adding server-specific features like embeddings, vector search, and LLM execution.
+ *
+ * @description ONLY USE ON SERVER-SIDE. For metadata only, use the AIEngineBase class which can be used anywhere.
+ */
 @RegisterForStartup({
     deferred: true,
     deferredDelay: 15000,

@@ -735,13 +735,13 @@ export function ResolveFinishIfMode(value: unknown): FinishIfMode {
     return IsFinishIfMode(value) ? value : 'off';
 }
 
+export const DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS = 10000; // 10s fallback so live Calibrated Decision / LLM Decision calls complete without mid-flight cancellation
+
 /**
  * Default values for LoopAgentTypePromptParams.
  * Section flags default to true (include) and the prompt-content limits to -1 (include all); the
  * TSDoc on each property gives its own default.
  */
-export const DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS = 10000; // 10s fallback so live Calibrated Decision / LLM Decision calls complete without mid-flight cancellation
-
 export const DEFAULT_LOOP_AGENT_PROMPT_PARAMS: Required<LoopAgentTypePromptParams> = {
     includeResponseTypeDefinition: { ...DEFAULT_RESPONSE_TYPE_INCLUSION_RULES },
     includeForEachDocs: true,
