@@ -1,8 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+const loadSpy = vi.fn().mockResolvedValue(undefined);
+
 vi.mock('@memberjunction/core', () => ({
   BaseEngine: class {
-    protected async Load() {}
+    protected async Load(...args: unknown[]) {
+      return loadSpy(...args);
+    }
     static getInstance<T>(): T {
       return new (this as unknown as new () => T)();
     }
@@ -125,6 +129,16 @@ describe('TestEngineBase', () => {
   describe('GetActiveTestSuites', () => {
     it('should return empty array when no suites loaded', () => {
       expect(engine.GetActiveTestSuites()).toEqual([]);
+    });
+  });
+
+  describe('Config', () => {
+    it('should not eagerly preload deprecated MJ: Test Rubrics', async () => {
+      loadSpy.mockClear();
+      await engine.Config();
+      expect(loadSpy).toHaveBeenCalledTimes(1);
+      const loadedParams = loadSpy.mock.calls[0][0] as Array<{ EntityName: string }>;
+      expect(loadedParams.map((p) => p.EntityName)).not.toContain('MJ: Test Rubrics');
     });
   });
 });

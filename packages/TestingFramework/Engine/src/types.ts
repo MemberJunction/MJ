@@ -138,6 +138,15 @@ export interface DriverExecutionContext {
    * wherever nothing retries.
    */
   priorAttempts?: PriorAttemptSummary[];
+
+  /**
+   * Optional per-execution metadata provider (for example, an independent provider
+   * instance created via `CreateIndependentInstance()` during concurrent trials so
+   * parallel `EntityTransactionScope`s do not interleave on a shared provider).
+   * Drivers should prefer `context.provider ?? this.Provider` instead of mutating
+   * `this.Provider` on a shared cached driver instance.
+   */
+  provider?: IMetadataProvider;
 }
 
 /**

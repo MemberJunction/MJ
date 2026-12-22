@@ -3,7 +3,7 @@
  * @module @memberjunction/testing-engine
  */
 
-import { UserInfo, Metadata, EntityInfo, RunView } from '@memberjunction/core';
+import { UserInfo, Metadata, EntityInfo, IMetadataProvider, RunView } from '@memberjunction/core';
 import { MJLruCache, RegisterClass, SafeJSONParse } from '@memberjunction/global';
 import { MJAIAgentEntity, MJAIAgentRunEntity, MJTestEntity, MJTestRunEntity } from '@memberjunction/core-entities';
 import { AgentRunner } from '@memberjunction/ai-agents';
@@ -288,11 +288,12 @@ export class AgentEvalDriver extends BaseTestDriver {
      * Caches the result after first lookup.
      * @private
      */
-    private getAIAgentRunsEntityId(): string | null {
+    private getAIAgentRunsEntityId(provider?: IMetadataProvider): string | null {
         if (this._aiAgentRunsEntityId === null) {
-            const entityInfo = this._metadata.Entities.find(
-                e => e.Name === AgentEvalDriver.AI_AGENT_RUNS_ENTITY_NAME
-            );
+            const md = provider ?? this.Provider;
+            const entityInfo = md.EntityByName
+                ? md.EntityByName(AgentEvalDriver.AI_AGENT_RUNS_ENTITY_NAME)
+                : md.Entities.find(e => e.Name === AgentEvalDriver.AI_AGENT_RUNS_ENTITY_NAME);
             this._aiAgentRunsEntityId = entityInfo?.ID || null;
             if (!this._aiAgentRunsEntityId) {
                 this.logError(`Could not find Entity ID for ${AgentEvalDriver.AI_AGENT_RUNS_ENTITY_NAME}`);
@@ -325,7 +326,7 @@ export class AgentEvalDriver extends BaseTestDriver {
             const expected = this.parseExpectedOutcomes<AgentEvalExpectedOutcomes>(context.test);
 
             // Load agent
-            const agent = await this.loadAgent(config.agentId, context.contextUser);
+            const agent = await this.loadAgent(config.agentId, context.contextUser, context.provider);
 
             // Normalize input to multi-turn format
             const turns = this.normalizeTurns(input);
@@ -351,7 +352,7 @@ export class AgentEvalDriver extends BaseTestDriver {
                 // Build timeout result with partial data if available
                 const result: DriverExecutionResult = {
                     targetType: 'AI Agent',
-                    targetLogEntityId: this.getAIAgentRunsEntityId() || undefined,
+                    targetLogEntityId: this.getAIAgentRunsEntityId(context.provider) || undefined,
                     targetLogId: agentRuns.length > 0 ? agentRuns[agentRuns.length - 1].ID : '',
                     status: 'Timeout',
                     score: 0,
@@ -414,7 +415,7 @@ export class AgentEvalDriver extends BaseTestDriver {
             // Build result
             const result: DriverExecutionResult = {
                 targetType: 'AI Agent',
-                targetLogEntityId: this.getAIAgentRunsEntityId() || undefined,
+                targetLogEntityId: this.getAIAgentRunsEntityId(context.provider) || undefined,
                 targetLogId: finalAgentRun.ID,
                 status,
                 score,
@@ -578,8 +579,9 @@ export class AgentEvalDriver extends BaseTestDriver {
      * Load agent entity.
      * @private
      */
-    private async loadAgent(agentId: string, contextUser: UserInfo): Promise<MJAIAgentEntity> {
-        const agent = await this._metadata.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', contextUser);
+    private async loadAgent(agentId: string, contextUser: UserInfo, provider?: IMetadataProvider): Promise<MJAIAgentEntity> {
+        const md = provider ?? this.Provider;
+        const agent = await md.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', contextUser);
         await agent.Load(agentId);
         return agent;
     }
@@ -659,7 +661,8 @@ export class AgentEvalDriver extends BaseTestDriver {
                     test,
                     testRun,
                     cancellationToken: abortController.signal,
-                    resolvedVariables: context.resolvedVariables
+                    resolvedVariables: context.resolvedVariables,
+                    provider: context.provider ?? this.Provider
                 });
 
                 agentRuns.push(turnResult.agentRun);
@@ -699,8 +702,9 @@ export class AgentEvalDriver extends BaseTestDriver {
         testRun: MJTestRunEntity;
         cancellationToken?: AbortSignal;
         resolvedVariables?: { values: Record<string, unknown>; sources: Record<string, string> };
+        provider?: IMetadataProvider;
     }): Promise<TurnResult> {
-        const runner = new AgentRunner();
+        const runner = new AgentRunner(params.provider);
 
         // Build conversation messages (only for first turn with priorMessages)
         const conversationMessages: ChatMessage[] = [];
@@ -733,7 +737,7 @@ export class AgentEvalDriver extends BaseTestDriver {
         );
 
         // Get Entity ID for AI Agent Runs for proper FK linkage
-        const aiAgentRunsEntityId = this.getAIAgentRunsEntityId();
+        const aiAgentRunsEntityId = this.getAIAgentRunsEntityId(params.provider);
 
         // Build override from turn execution params and resolved variables
         const override = this.buildExecutionOverride(params.turn.executionParams, params.resolvedVariables);
@@ -743,6 +747,7 @@ export class AgentEvalDriver extends BaseTestDriver {
             agent: params.agent as any,
             conversationMessages,
             contextUser: params.contextUser,
+            provider: params.provider,
             payload: params.inputPayload,  // Pass payload from previous turn
             override,
             cancellationToken: params.cancellationToken,  // Pass cancellation token to agent
@@ -1057,7 +1062,7 @@ export class AgentEvalDriver extends BaseTestDriver {
     }
 
     protected async ReadMany(context: DriverExecutionContext, entityName: string, filter: string, maxRows = 100): Promise<Record<string, unknown>[]> {
-        const provider = this.Provider;
+        const provider = context.provider ?? this.Provider;
         if (!provider) throw new Error(`Could not read ${entityName}.`);
         const view = RunView.FromMetadataProvider(provider);
         const found = await view.RunView({ EntityName: entityName, ExtraFilter: filter, ResultType: 'simple', MaxRows: maxRows }, context.contextUser);
@@ -1191,7 +1196,7 @@ export class AgentEvalDriver extends BaseTestDriver {
                     targetEntity: turnResults[turnResults.length - 1].agentRun,
                     contextUser: context.contextUser,
                     testRunId: context.testRun.ID,
-                    provider: this.Provider ?? undefined,
+                    provider: context.provider ?? this.Provider ?? undefined,
                     judgeEvidence,
                 };
 
@@ -1256,7 +1261,7 @@ export class AgentEvalDriver extends BaseTestDriver {
                     targetEntity: turnResult.agentRun,
                     contextUser: context.contextUser,
                     testRunId: context.testRun.ID,
-                    provider: this.Provider ?? undefined,
+                    provider: context.provider ?? this.Provider ?? undefined,
                     judgeEvidence,
                 };
 
@@ -1308,7 +1313,7 @@ export class AgentEvalDriver extends BaseTestDriver {
         }
         try {
             const agentRun = turnResult.agentRun;
-            const provider = this.Provider;
+            const provider = context.provider ?? this.Provider;
             const artifacts = settings.includeArtifacts === false || !provider
                 ? []
                 : await LoadJudgeArtifacts(

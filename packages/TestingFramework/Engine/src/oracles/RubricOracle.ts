@@ -1,4 +1,6 @@
 import '@memberjunction/ai-agents';
+import { RunView } from '@memberjunction/core';
+import { EscapeSQLString } from '@memberjunction/global';
 import { ProviderRubricEngine, RubricContentRegistry } from '@memberjunction/rubrics';
 import type { OracleConfig, OracleInput, OracleResult } from '../types';
 import type { IOracle } from './IOracle';
@@ -20,6 +22,7 @@ export interface RubricOracleEngine {
         content?: { text?: string; data?: Record<string, unknown> };
     }): Promise<{
         evaluationId: string;
+        rubricName?: string;
         score: number | null;
         outcome: string | null;
         displayScore?: number | null;
@@ -43,6 +46,7 @@ export class RubricOracle implements IOracle {
     public async evaluate(input: OracleInput, config: OracleConfig): Promise<OracleResult> {
         const settings = config as {
             rubricId?: string;
+            rubricName?: string;
             rubricVersionId?: string;
             passThreshold?: number;
             versionLabel?: string;
@@ -93,7 +97,8 @@ export class RubricOracle implements IOracle {
         const passed = result.outcome === 'Passed' || result.outcome === 'Scored';
         const label = settings.versionLabel ?? settings.rubricVersionId ?? 'published';
         const shown = result.displayScore ?? result.score ?? 0;
-        const resultRecord = result as { costUSD?: number | null; metadata?: Record<string, unknown> };
+        const resultRecord = result as { rubricName?: string; costUSD?: number | null; metadata?: Record<string, unknown> };
+        const rubricLabel = await resolveRubricLabel(settings, resultRecord, provider, input.contextUser);
         const judgeCostUSD = typeof resultRecord.costUSD === 'number'
             ? resultRecord.costUSD
             : typeof resultRecord.metadata?.CostUSD === 'number'
@@ -103,7 +108,7 @@ export class RubricOracle implements IOracle {
             oracleType: this.type,
             passed,
             score: result.score ?? 0,
-            message: `${settings.rubricId ?? 'rubric'} v${label}: ${result.outcome} (${shown})`,
+            message: `${rubricLabel} v${label}: ${result.outcome} (${shown})`,
             details: {
                 RubricEvaluationID: result.evaluationId,
                 RubricVersionLabel: label,
@@ -163,4 +168,39 @@ export function RubricOracleContent(
             actualOutput: input.actualOutput,
         },
     };
+}
+
+/**
+ * Resolves a human-readable rubric name for the oracle message without failing evaluation
+ * if the name lookup is unavailable.
+ */
+async function resolveRubricLabel(
+    settings: { rubricId?: string; rubricName?: string },
+    result: { rubricName?: string },
+    provider: OracleInput['provider'],
+    contextUser: OracleInput['contextUser'],
+): Promise<string> {
+    const explicit = settings.rubricName?.trim();
+    if (explicit) return explicit;
+    const fromResult = result.rubricName?.trim();
+    if (fromResult) return fromResult;
+    const rubricId = settings.rubricId?.trim();
+    if (rubricId && provider && typeof (provider as { RunView?: unknown }).RunView === 'function') {
+        try {
+            const view = RunView.FromMetadataProvider(provider);
+            const found = await view.RunView<{ Name?: string }>({
+                EntityName: 'MJ: Rubrics',
+                Fields: ['Name'],
+                ExtraFilter: `ID='${EscapeSQLString(rubricId)}'`,
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+            }, contextUser);
+            const name = found.Success ? found.Results?.[0]?.Name?.trim() : undefined;
+            if (name) return name;
+        } catch {
+            // Best-effort display label; fall back to rubricId below.
+        }
+    }
+    return rubricId || 'rubric';
 }

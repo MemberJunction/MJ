@@ -75,6 +75,17 @@ import { AssignTestsToShard, EstimateTestWeightSeconds, FilterTestsByTransport }
 /** Floating-point epsilon for suite-level budget cap comparisons. */
 const SUITE_BUDGET_EPSILON = 1e-12; // Prevents IEEE-754 rounding noise from falsely tripping caps
 
+/** Structural shape for providers that can mint isolated transaction-scoped instances. */
+interface IndependentProviderCapable extends IMetadataProvider {
+    CreateIndependentInstance(): Promise<IMetadataProvider & { ReleaseIndependentInstance?: () => Promise<void> }>;
+}
+
+/** Handle for a per-trial provider instance and its cleanup hook. */
+interface TrialProviderScope {
+    provider: IMetadataProvider | undefined;
+    release: () => Promise<void>;
+}
+
 /** Mutable per-suite-run tracking for truncation, shared budget ledger, and trial summaries. */
 interface SuiteExecutionTracker {
     truncated: boolean;
@@ -124,6 +135,7 @@ export class TestEngine extends BaseSingleton<TestEngine> {
     private _oracleRegistry = new Map<string, IOracle>();
     private _variableResolver = new VariableResolver();
     private _oraclesRegistered = false;
+    private _provider: IMetadataProvider | undefined;
 
     /**
      * Active per-suite-run fixture contexts, keyed by SuiteRunID. Populated in
@@ -265,6 +277,9 @@ export class TestEngine extends BaseSingleton<TestEngine> {
      * @param provider - Optional metadata provider
      */
     public async Config(forceRefresh?: boolean, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void> {
+        if (provider !== undefined) {
+            this._provider = provider;
+        }
         await this.Base.Config(forceRefresh, contextUser, provider);
 
         // Register built-in oracles once after first config
@@ -1129,7 +1144,8 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         result: DriverExecutionResult,
         startTime: number,
         contextUser: UserInfo,
-        logMessages?: TestLogMessage[]
+        logMessages?: TestLogMessage[],
+        provider?: IMetadataProvider
     ): Promise<void> {
         testRun.Status = result.status;
         testRun.Score = result.score;
@@ -1171,7 +1187,7 @@ export class TestEngine extends BaseSingleton<TestEngine> {
 
         // Persist structured outputs if the driver emitted any
         if (result.outputs && result.outputs.length > 0) {
-            await this.persistOutputs(testRun, result.outputs, contextUser);
+            await this.persistOutputs(testRun, result.outputs, contextUser, provider);
         }
     }
 
@@ -1445,6 +1461,36 @@ export class TestEngine extends BaseSingleton<TestEngine> {
     }
 
     /**
+     * Mint an independent provider instance for a concurrent trial so parallel
+     * `EntityTransactionScope`s do not interleave on a shared database provider.
+     * Falls back safely to `baseProvider` when it does not implement `CreateIndependentInstance()`.
+     * @private
+     */
+    private async createTrialProvider(baseProvider: IMetadataProvider | undefined): Promise<TrialProviderScope> {
+        const candidate = baseProvider as IndependentProviderCapable | undefined;
+        if (!candidate || typeof candidate.CreateIndependentInstance !== 'function') {
+            return { provider: baseProvider, release: async () => undefined };
+        }
+        try {
+            const independent = await candidate.CreateIndependentInstance();
+            return {
+                provider: independent,
+                release: async () => {
+                    if (typeof independent.ReleaseIndependentInstance === 'function') {
+                        await independent.ReleaseIndependentInstance();
+                    }
+                },
+            };
+        } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            if (message.includes('does not implement CreateIndependentInstance')) {
+                return { provider: baseProvider, release: async () => undefined };
+            }
+            throw err;
+        }
+    }
+
+    /**
      * Run a test multiple times using bounded-parallel {@link TrialScheduler}.
      * Honors `maxConcurrency`, `passAtKValues`, `budgetCapUSD` (runtime -> test -> suite -> default),
      * deterministic provenance `seed`, and `abortSignal`.
@@ -1473,6 +1519,9 @@ export class TestEngine extends BaseSingleton<TestEngine> {
             : undefined;
         const sharedLedger = resolved.useSuiteBudgetLedger ? tracker?.budgetLedger : undefined;
         const enforceSuiteCeiling = !sharedLedger && tracker?.budgetCapUSD !== undefined && tracker?.budgetLedger !== undefined;
+
+        const baseProvider = this._provider ?? Metadata.Provider; // global-provider-ok: fallback when TestEngine was configured without an explicit provider
+        const needsIsolatedProvider = resolved.maxConcurrency > 1;
 
         this.log(
             `Running test ${repeatCount} times via TrialScheduler (maxConcurrency=${resolved.maxConcurrency})`,
@@ -1510,19 +1559,27 @@ export class TestEngine extends BaseSingleton<TestEngine> {
                         trial: trialCtx.TrialMetadata,
                     },
                 };
-                return await this.runSingleTestIteration(
-                    test,
-                    suiteRunId,
-                    trialCtx.Index,
-                    trialOptions,
-                    contextUser,
-                    Date.now(), // Each iteration gets its own start time
-                    tags,
-                    suiteVariablesJson,
-                    workerIndex,
-                    suiteContext,
-                    trialCtx.TrialMetadata
-                );
+                const trialScope = needsIsolatedProvider
+                    ? await this.createTrialProvider(baseProvider)
+                    : { provider: this._provider, release: async () => undefined };
+                try {
+                    return await this.runSingleTestIteration(
+                        test,
+                        suiteRunId,
+                        trialCtx.Index,
+                        trialOptions,
+                        contextUser,
+                        Date.now(), // Each iteration gets its own start time
+                        tags,
+                        suiteVariablesJson,
+                        workerIndex,
+                        suiteContext,
+                        trialCtx.TrialMetadata,
+                        trialScope.provider
+                    );
+                } finally {
+                    await trialScope.release();
+                }
             }
         );
 
@@ -1582,7 +1639,8 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         suiteVariablesJson?: string | null,
         workerIndex?: number,
         suiteContext?: Record<string, unknown>,
-        trialMetadata?: TrialRunMetadata
+        trialMetadata?: TrialRunMetadata,
+        trialProvider?: IMetadataProvider
     ): Promise<TestRunResult> {
         // Get test type
         const testType = this.GetTestTypeByID(test.TypeID);
@@ -1645,7 +1703,7 @@ export class TestEngine extends BaseSingleton<TestEngine> {
             suiteRunId,
             sequence,
             tags,
-            undefined,
+            trialProvider,
             options.RunContextExtras,
             trialMetadata
         );
@@ -1699,7 +1757,8 @@ export class TestEngine extends BaseSingleton<TestEngine> {
                     resolvedVariables,
                     workerIndex,
                     suiteContext,
-                    fixtures
+                    fixtures,
+                    provider: trialProvider
                 });
             } catch (execErr) {
                 const message = (execErr as Error)?.message ?? 'Unknown error thrown from driver.Execute';
@@ -1755,7 +1814,7 @@ export class TestEngine extends BaseSingleton<TestEngine> {
             }
 
             // Update TestRun entity with results and logs
-            await this.updateTestRun(testRun, driverResult, startTime, contextUser, logMessages);
+            await this.updateTestRun(testRun, driverResult, startTime, contextUser, logMessages, trialProvider);
             testRunFinalized = true;
 
             // Convert to TestRunResult

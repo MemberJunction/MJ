@@ -18,6 +18,21 @@ export interface RubricEvaluationRecord {
 }
 
 /**
+ * Thrown by a {@link RubricEvaluationStore.submit} implementation when the
+ * evaluation already committed `Status = 'Submitted'` before a follow-up step
+ * failed. {@link RubricEngine.Evaluate} preserves the original error message
+ * without calling `fail()` on the immutable submitted evaluation.
+ */
+export class RubricPostCommitError extends Error {
+    public readonly Committed = true;
+
+    public constructor(message: string, options?: { cause?: unknown }) {
+        super(message, options);
+        this.name = 'RubricPostCommitError';
+    }
+}
+
+/**
  * Persistence the engine needs. Tests pass fakes. Production wraps the entity server.
  * submit must call the entity server's submit, which calls RubricScoring.
  */
@@ -105,6 +120,8 @@ export interface EvaluateRecordInput {
 
 export interface EvaluateRecordResult {
     evaluationId: string;
+    /** Human-readable name of the rubric when known without an extra lookup. */
+    rubricName?: string;
     score: number | null;
     outcome: RubricScoreResult['outcome'] | null;
     criteria: { key: string; normalizedScore: number | null; rationale?: string }[];
@@ -184,10 +201,27 @@ export class RubricEngine {
             return { evaluation: { ...draft, status: 'Submitted' }, output: { ...output, result } };
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
-            const failed = draft
-                ? await this.evaluations.fail(draft.id, message)
-                : await this.evaluations.createDraft(this.draftInput(params, evaluator)).then(created => this.evaluations.fail(created.id, message));
-            return { evaluation: { ...failed, status: 'Failed', errorMessage: message } };
+            if (isPostCommitError(error)) {
+                const committed: RubricEvaluationRecord = draft
+                    ? { ...draft, status: 'Submitted', errorMessage: message }
+                    : { id: '', status: 'Submitted', errorMessage: message };
+                return { evaluation: committed };
+            }
+            let record: RubricEvaluationRecord;
+            try {
+                record = draft
+                    ? await this.evaluations.fail(draft.id, message)
+                    : await this.evaluations.createDraft(this.draftInput(params, evaluator)).then(created => this.evaluations.fail(created.id, message));
+            } catch (failError) {
+                if (draft && isSubmittedImmutableError(failError)) {
+                    return { evaluation: { ...draft, status: 'Submitted', errorMessage: message } };
+                }
+                throw error;
+            }
+            if (record.status === 'Submitted') {
+                return { evaluation: { ...record, status: 'Submitted', errorMessage: message } };
+            }
+            return { evaluation: { ...record, status: 'Failed', errorMessage: message } };
         }
     }
 
@@ -240,9 +274,15 @@ export class RubricEngine {
             ...(input.promptMode ? { Mode: input.promptMode } : {}),
             ...(input.settings ?? {}),
         };
-        const version = input.versionId
-            ? await this.GetRubric({ versionId: input.versionId })
-            : await this.latestPublished(input);
+        let version: RubricVersionSnapshot | null;
+        let rubricName = input.rubricName?.trim() || undefined;
+        if (input.versionId) {
+            version = await this.GetRubric({ versionId: input.versionId });
+        } else {
+            const published = await this.latestPublishedWithName(input);
+            version = published.version;
+            rubricName = rubricName ?? published.rubricName;
+        }
         if (!version) throw new Error(input.versionId ? 'That rubric version was not found.' : 'No published version of that rubric.');
         const scored = input.passThreshold === undefined || input.passThreshold === null
             ? version
@@ -266,7 +306,7 @@ export class RubricEngine {
                 return rows[0];
             },
         });
-        if (done.evaluation.status === 'Failed') {
+        if (done.evaluation.status === 'Failed' || (done.evaluation.status === 'Submitted' && !done.output && done.evaluation.errorMessage)) {
             throw new Error(done.evaluation.errorMessage || 'The evaluation failed.');
         }
         const result = done.output?.result;
@@ -275,6 +315,7 @@ export class RubricEngine {
         const costUSD = typeof runCost === 'number' && Number.isFinite(runCost) && runCost > 0 ? runCost : undefined;
         return {
             evaluationId: done.evaluation.id,
+            ...(rubricName ? { rubricName } : {}),
             score: result?.normalizedScore ?? null,
             outcome: result?.outcome ?? null,
             criteria: (result?.nodes ?? []).map(node => {
@@ -393,10 +434,15 @@ export class RubricEngine {
 
     /** Highest Major.Minor.Patch among Published versions. Not a call to Get Rubric. */
     private async latestPublished(input: { rubricId?: string; rubricName?: string }): Promise<RubricVersionSnapshot | null> {
+        return (await this.latestPublishedWithName(input)).version;
+    }
+
+    private async latestPublishedWithName(input: { rubricId?: string; rubricName?: string }): Promise<{ version: RubricVersionSnapshot | null; rubricName?: string }> {
         const rubric = await this.rubricRow(input);
+        const rubricName = text(rubric.Name).trim() || undefined;
         const versions = await this.records.rows('MJ: Rubric Versions', `RubricID=${sqlLiteral(text(rubric.ID))} AND Status='Published'`);
         const latest = [...versions].sort((a, b) => versionRank(b) - versionRank(a))[0];
-        return latest ? this.snapshot(latest) : null;
+        return { version: latest ? await this.snapshot(latest) : null, rubricName };
     }
 
     private async rubricRow(input: { rubricId?: string; rubricName?: string }): Promise<Record<string, unknown>> {
@@ -510,6 +556,16 @@ function numberOrNull(value: unknown): number | null {
 
 function bit(value: unknown): boolean {
     return value === true || value === 1 || value === '1';
+}
+
+function isPostCommitError(error: unknown): boolean {
+    if (error instanceof RubricPostCommitError) return true;
+    return typeof error === 'object' && error !== null && (error as { Committed?: unknown }).Committed === true;
+}
+
+function isSubmittedImmutableError(error: unknown): boolean {
+    const message = error instanceof Error ? error.message : String(error);
+    return /submitted.*immutable/i.test(message);
 }
 
 export { RubricEvaluator };

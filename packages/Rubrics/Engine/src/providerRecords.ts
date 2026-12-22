@@ -4,7 +4,7 @@ import type { EvaluationAgentRunner } from './AgentRubricEvaluator.js';
 import type { RubricDecisionOutput, RubricDecisionService, RubricPromptRef, RubricPromptRequest, RubricPromptService } from './evaluatorServices.js';
 import { RUBRIC_JUDGE_PLACEHOLDER } from './LLMRubricEvaluator.js';
 import type { RubricCriterionTemplateData, RubricPromptData } from './promptData.js';
-import { RunInEntityTransaction, RunView, type EntityTransactionScope } from '@memberjunction/core';
+import { LogError, RunInEntityTransaction, RunView, type EntityTransactionScope } from '@memberjunction/core';
 import { EscapeSQLString } from '@memberjunction/global';
 import { ConversationEngine, MJAIPromptEntity, MJRubricBandEntity, MJRubricCriterionEntity, MJRubricCriterionLevelEntity, MJRubricEntity, MJRubricEvaluationEntity, MJRubricEvaluationScoreEntity, MJRubricVersionEntity } from '@memberjunction/core-entities';
 import { EvidenceJson, HighestNonDraftVersion, type RubricNodeSnapshot, type ScoredNode } from '@memberjunction/rubrics-base';
@@ -291,6 +291,13 @@ export function ProviderEvaluationStore(provider: RubricProvider, user: unknown)
             await evaluation.Load(evaluationId);
             evaluation.Status = 'Submitted';
             if (!await evaluation.Save()) throw new Error(evaluation.LatestResult?.CompleteMessage || evaluation.LatestResult?.Message || 'Could not submit the evaluation.');
+            let nodes: ScoredNode[] = [];
+            try {
+                nodes = await loadScoredNodes(provider, user, evaluationId);
+            } catch (readError) {
+                const detail = readError instanceof Error ? readError.message : String(readError);
+                LogError(`[Rubrics] Evaluation ${evaluationId} committed as Submitted, but reading scored nodes failed: ${detail}`);
+            }
             return {
                 normalizedScore: numberOrNull(evaluation.NormalizedScore),
                 completeness: numberOrNull(evaluation.Completeness),
@@ -303,13 +310,17 @@ export function ProviderEvaluationStore(provider: RubricProvider, user: unknown)
                 scoredCriteriaCount: numberOrNull(evaluation.ScoredCriteriaCount) ?? 0,
                 applicableCriteriaCount: numberOrNull(evaluation.ApplicableCriteriaCount) ?? 0,
                 totalCriteriaCount: numberOrNull(evaluation.TotalCriteriaCount) ?? 0,
-                nodes: await loadScoredNodes(provider, user, evaluationId),
+                nodes,
                 scoringEngineVersion: '1.0',
             };
         },
         async fail(evaluationId, errorMessage) {
             const evaluation = await provider.GetEntityObject('MJ: Rubric Evaluations', user);
             await evaluation.Load(evaluationId);
+            // A Submitted evaluation is immutable; never overwrite it with Failed.
+            if (evaluation.Status === 'Submitted') {
+                return { id: evaluationId, status: 'Submitted', errorMessage };
+            }
             evaluation.Status = 'Failed';
             evaluation.ErrorMessage = errorMessage;
             if (!await evaluation.Save()) throw new Error(evaluation.LatestResult?.CompleteMessage || evaluation.LatestResult?.Message || 'Could not record the failure.');

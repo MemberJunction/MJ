@@ -4,7 +4,7 @@ import { ConversationEngine } from '@memberjunction/core-entities';
 import type { RubricVersionSnapshot } from '@memberjunction/rubrics-base';
 import { FallbackContent, ShapeContent, TestRunContent } from '../content.js';
 import { DeterministicRubricEvaluator } from '../DeterministicRubricEvaluator.js';
-import { RubricEngine, type RubricEvaluationStore, type RubricRecords } from '../RubricEngine.js';
+import { RubricEngine, RubricPostCommitError, type RubricEvaluationStore, type RubricRecords } from '../RubricEngine.js';
 import { GetAgreement, GetConsensus, GetDiagnostics, KrippendorffAlpha, QuadraticKappa } from '../statistics.js';
 import { FakePromptService } from './fakePromptService.js';
 
@@ -146,6 +146,84 @@ describe('RubricEngine', () => {
         expect(done.evaluation.status).toBe('Failed');
         expect(done.evaluation.errorMessage).toMatch(/agent/);
         expect(failed[0]).toMatch(/eval-2:An Agent evaluation requires an agent runner/);
+    });
+
+    it('does not call fail() or mask the original error when submit() throws RubricPostCommitError', async () => {
+        let failCalled = false;
+        const store: RubricEvaluationStore = {
+            async createDraft() { return { id: 'eval-committed', status: 'Draft' }; },
+            async submit() {
+                throw new RubricPostCommitError('The ambient transaction ended before this query ran.');
+            },
+            async fail() {
+                failCalled = true;
+                throw new Error('A submitted rubric evaluation is immutable. To correct it, create a new evaluation that supersedes it.');
+            },
+        };
+        const engine = new RubricEngine(store);
+        const done = await engine.Evaluate({
+            version: version(),
+            subject: { entityName: 'MJ: Test Runs', recordId: '1', entityId: 'entity' },
+            content: { data: { score: 1 } },
+            evaluator: 'Deterministic',
+        });
+        expect(failCalled).toBe(false);
+        expect(done.evaluation.status).toBe('Submitted');
+        expect(done.evaluation.errorMessage).toBe('The ambient transaction ended before this query ran.');
+    });
+
+    it('preserves the original error message if fail() hits an immutable submitted evaluation', async () => {
+        const store: RubricEvaluationStore = {
+            async createDraft() { return { id: 'eval-committed-2', status: 'Draft' }; },
+            async submit() {
+                throw new Error('The ambient transaction ended before this query ran.');
+            },
+            async fail() {
+                throw new Error('A submitted rubric evaluation is immutable. To correct it, create a new evaluation that supersedes it.');
+            },
+        };
+        const engine = new RubricEngine(store);
+        const done = await engine.Evaluate({
+            version: version(),
+            subject: { entityName: 'MJ: Test Runs', recordId: '1', entityId: 'entity' },
+            content: { data: { score: 1 } },
+            evaluator: 'Deterministic',
+        });
+        expect(done.evaluation.status).toBe('Submitted');
+        expect(done.evaluation.errorMessage).toBe('The ambient transaction ended before this query ran.');
+        expect(done.evaluation.errorMessage).not.toMatch(/immutable/i);
+    });
+
+    it('returns rubricName on EvaluateRecord when resolved from the latest published rubric row', async () => {
+        const store: RubricEvaluationStore = {
+            async createDraft() { return { id: 'eval-named', status: 'Draft' }; },
+            async submit() {
+                return {
+                    normalizedScore: 0.75, completeness: 1, outcome: 'Passed', passed: true,
+                    gateFailed: false, passThresholdApplied: 0.5, bandId: null, confidence: null,
+                    scoredCriteriaCount: 1, applicableCriteriaCount: 1, totalCriteriaCount: 1,
+                    nodes: [], scoringEngineVersion: '1.0',
+                };
+            },
+            async fail() { throw new Error('should not fail'); },
+        };
+        const records: RubricRecords = {
+            async rows(entityName) {
+                if (entityName === 'MJ: Rubrics') return [{ ID: 'rubric', Name: 'CoS Executive Brief' }];
+                if (entityName === 'MJ: Rubric Versions') return [{ ID: 'ver-1', RubricID: 'rubric', Status: 'Published', MajorVersion: 1, MinorVersion: 0, PatchVersion: 0, ScoreDisplayMin: 0, ScoreDisplayMax: 1 }];
+                if (entityName === 'MJ: Entities') return [{ ID: 'ent-1', Name: 'MJ: Test Runs' }];
+                return [];
+            },
+            async createDraft() { return { id: 'd', status: 'Draft' }; },
+        };
+        const res = await new RubricEngine(store, records).EvaluateRecord({
+            rubricId: 'rubric',
+            subjectEntityName: 'MJ: Test Runs',
+            subjectRecordId: 'run-1',
+            evaluator: 'Deterministic',
+            content: { data: { score: 1 } },
+        });
+        expect(res.rubricName).toBe('CoS Executive Brief');
     });
 
     it('runs LLM SinglePass once, submits, and returns the scored draft', async () => {
