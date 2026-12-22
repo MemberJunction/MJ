@@ -112,6 +112,12 @@ describe('migration gate forward-only blind spot coverage (#4384)', () => {
         expect(audit).not.toMatch(/check-(?:migration|codegen)[^\n]*\|\s*(?:tail|head|grep)\b/);
         expect(audit).not.toMatch(/validate-migration-filenames\.sh[^\n]*\|\s*(?:tail|head|grep)\b/);
 
+        // Advisory ID-determinism script must isolate GITHUB_OUTPUT/GITHUB_STEP_SUMMARY so hits
+        // are reported accurately as findings and appended after the summary table.
+        expect(audit).toContain('GITHUB_OUTPUT="$det_gh_out"');
+        expect(audit).toContain('GITHUB_STEP_SUMMARY="$det_summary"');
+        expect(audit).toContain("grep -qx 'found=true' \"$det_gh_out\"");
+
         const blocks = extractRunBlocks(audit);
         expect(blocks.length).toBeGreaterThanOrEqual(2);
         for (const block of blocks) {

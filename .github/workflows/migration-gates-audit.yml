@@ -141,4 +141,31 @@ jobs:
 
           run_audit "EntityField Sequence (main..HEAD)" node .github/scripts/check-migration-entityfield-sequence.mjs "$BASE" "$HEAD"
           run_audit "spDeleteUnneededEntityFields (main..HEAD)" node .github/scripts/check-migration-no-prune.mjs "$BASE" "$HEAD"
-          run_audit "Migration ID determinism (main..HEAD)" .github/scripts/check-migration-id-determinism.sh "$BASE" "$HEAD"
+
+          # check-migration-id-determinism.sh is advisory (always exits 0) and appends
+          # markdown blocks directly to GITHUB_STEP_SUMMARY. Isolate its output/summary
+          # files so it neither breaks the markdown table above nor reports a hit as pass.
+          det_out=$(mktemp)
+          det_gh_out=$(mktemp)
+          det_summary=$(mktemp)
+          if GITHUB_OUTPUT="$det_gh_out" GITHUB_STEP_SUMMARY="$det_summary" \
+            .github/scripts/check-migration-id-determinism.sh "$BASE" "$HEAD" >"$det_out" 2>&1; then
+            det_rc=0
+          else
+            det_rc=$?
+          fi
+          cat "$det_out"
+          if [ "$det_rc" -ne 0 ]; then
+            echo "::warning::Migration ID determinism (main..HEAD) failed (exit ${det_rc})"
+            echo "| Migration ID determinism (main..HEAD) | findings | ${det_rc} |" >> "$summary"
+          elif grep -qx 'found=true' "$det_gh_out"; then
+            echo "::warning::Migration ID determinism (main..HEAD) reported advisory findings (exit 0)"
+            echo "| Migration ID determinism (main..HEAD) | findings | 0 (advisory) |" >> "$summary"
+          else
+            echo "| Migration ID determinism (main..HEAD) | pass | 0 |" >> "$summary"
+          fi
+          if [ -s "$det_summary" ]; then
+            echo "" >> "$summary"
+            cat "$det_summary" >> "$summary"
+          fi
+          rm -f "$det_out" "$det_gh_out" "$det_summary"
