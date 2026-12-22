@@ -146,7 +146,7 @@ function extractManifest(
     }
 
     const verifier = extractVerifierSection(rawVerifier, limits, issues);
-    const sandbox = extractSandboxSection(rawSandbox, rawEnvironment, rawVerifier, issues, options);
+    const sandbox = extractSandboxSection(rawSandbox, rawEnvironment, rawAgent, rawVerifier, issues, options);
     const metadata = extractMetadataSection(rawMetadata);
 
     const manifest: HarborTaskManifest = { Task: task, Sandbox: sandbox, Verifier: verifier, Metadata: metadata };
@@ -260,12 +260,16 @@ function resolveTaskIdAndTitle(
 function extractSandboxSection(
     raw: TomlTable | undefined,
     rawEnvironment: TomlTable | undefined,
+    rawAgent: TomlTable | undefined,
     rawVerifier: TomlTable | undefined,
     issues: HarborValidationIssue[],
     options?: HarborImportOptions,
 ): HarborSandboxSection | undefined {
     const verifierEnvMode = getString(rawVerifier, 'environment_mode');
-    if (!raw && !rawEnvironment && verifierEnvMode === undefined) {
+    const hasPhaseNetworkOverride =
+        getString(rawAgent, 'network_mode') !== undefined
+        || getString(rawVerifier, 'network_mode') !== undefined;
+    if (!raw && !rawEnvironment && verifierEnvMode === undefined && !hasPhaseNetworkOverride) {
         return undefined;
     }
 
@@ -281,7 +285,7 @@ function extractSandboxSection(
         });
     }
 
-    const networkPolicy = resolveNetworkPolicy(raw, rawEnvironment, issues, options);
+    const networkPolicy = resolveNetworkPolicy(raw, rawEnvironment, rawAgent, rawVerifier, issues, options);
     const allowLocalFallback = getBoolean(raw, 'allow_local_fallback');
     if (allowLocalFallback === true) {
         issues.push({
@@ -333,63 +337,129 @@ function enforceStrictSandboxPolicies(
     }
 }
 
+const NETWORK_POLICY_RANK: Readonly<Record<HarborNetworkPolicy, number>> = {
+    none: 0,
+    restricted: 1,
+    allow: 2,
+};
+
+interface ResolvedPolicyEntry {
+    Source: string;
+    Policy: HarborNetworkPolicy;
+}
+
 function resolveNetworkPolicy(
     rawSandbox: TomlTable | undefined,
     rawEnvironment: TomlTable | undefined,
+    rawAgent: TomlTable | undefined,
+    rawVerifier: TomlTable | undefined,
     issues: HarborValidationIssue[],
     options?: HarborImportOptions,
 ): HarborNetworkPolicy | undefined {
+    const baseline = resolveBaselineNetworkPolicy(rawSandbox, rawEnvironment, issues);
+    const agent = resolveUpstreamPhaseNetworkPolicy(rawAgent, 'agent', issues);
+    const verifier = resolveUpstreamPhaseNetworkPolicy(rawVerifier, 'verifier', issues);
+
+    const declared: ResolvedPolicyEntry[] = [];
+    if (baseline) declared.push(baseline);
+    if (agent) declared.push(agent);
+    if (verifier) declared.push(verifier);
+
+    if (declared.length === 0) {
+        return undefined;
+    }
+
+    let effective = declared[0].Policy;
+    for (const entry of declared) {
+        if (NETWORK_POLICY_RANK[entry.Policy] > NETWORK_POLICY_RANK[effective]) {
+            effective = entry.Policy;
+        }
+    }
+
+    if (effective !== 'none') {
+        const offendingSources = declared.filter(entry => entry.Policy !== 'none').map(entry => entry.Source);
+        issues.push({
+            Severity: options?.RequireAirGappedNetwork ? 'error' : 'warning',
+            Code: 'NETWORK_NOT_AIR_GAPPED',
+            Message: `Sandbox network policy is "${effective}" (${offendingSources.join(', ')}); Contract C recommends "none".`,
+            Path: 'task.toml',
+        });
+    }
+
+    // Fail closed when only one phase explicitly declares air-gapped networking and no baseline exists.
+    if (!baseline && (!agent || !verifier) && effective === 'none') {
+        return undefined;
+    }
+
+    return effective;
+}
+
+function resolveBaselineNetworkPolicy(
+    rawSandbox: TomlTable | undefined,
+    rawEnvironment: TomlTable | undefined,
+    issues: HarborValidationIssue[],
+): ResolvedPolicyEntry | undefined {
     const rawPolicy = getString(rawSandbox, 'network_policy');
     if (rawPolicy !== undefined) {
-        return validateNetworkPolicyValue(rawPolicy, issues, options);
-    }
-    const rawMode = getString(rawEnvironment, 'network_mode');
-    if (rawMode !== undefined) {
-        if (rawMode === 'none') return 'none';
-        if (rawMode === 'allowlist') {
-            return validateNetworkPolicyValue('restricted', issues, options);
-        }
-        if (rawMode === 'public') {
-            return validateNetworkPolicyValue('allow', issues, options);
+        if (rawPolicy === 'none' || rawPolicy === 'restricted' || rawPolicy === 'allow') {
+            return { Source: `sandbox.network_policy="${rawPolicy}"`, Policy: rawPolicy };
         }
         issues.push({
             Severity: 'error',
             Code: 'INVALID_NETWORK_POLICY',
-            Message: `Invalid environment network_mode "${rawMode}". Expected "none", "allowlist", or "public".`,
+            Message: `Invalid sandbox network_policy "${rawPolicy}". Expected "none", "restricted", or "allow".`,
             Path: 'task.toml',
         });
         return undefined;
     }
+    const envOverride = resolveUpstreamPhaseNetworkPolicy(rawEnvironment, 'environment', issues);
+    if (envOverride) {
+        return envOverride;
+    }
     const allowInternet = getBoolean(rawEnvironment, 'allow_internet');
     if (allowInternet === false) {
-        return 'none';
+        return { Source: 'environment.allow_internet=false', Policy: 'none' };
     }
     if (allowInternet === true) {
-        return validateNetworkPolicyValue('allow', issues, options);
+        return { Source: 'environment.allow_internet=true', Policy: 'allow' };
     }
     return undefined;
 }
 
-function validateNetworkPolicyValue(
-    rawPolicy: string,
+function resolveUpstreamPhaseNetworkPolicy(
+    section: TomlTable | undefined,
+    sectionName: 'environment' | 'agent' | 'verifier',
     issues: HarborValidationIssue[],
-    options?: HarborImportOptions,
+): ResolvedPolicyEntry | undefined {
+    const rawMode = getString(section, 'network_mode');
+    if (rawMode === undefined) {
+        return undefined;
+    }
+    const normalized = normalizeUpstreamNetworkMode(rawMode, sectionName, issues);
+    if (!normalized) {
+        return undefined;
+    }
+    return { Source: `${sectionName}.network_mode="${rawMode}"`, Policy: normalized };
+}
+
+function normalizeUpstreamNetworkMode(
+    rawMode: string,
+    sectionName: 'environment' | 'agent' | 'verifier',
+    issues: HarborValidationIssue[],
 ): HarborNetworkPolicy | undefined {
-    if (rawPolicy === 'none' || rawPolicy === 'restricted' || rawPolicy === 'allow') {
-        if (rawPolicy !== 'none') {
-            issues.push({
-                Severity: options?.RequireAirGappedNetwork ? 'error' : 'warning',
-                Code: 'NETWORK_NOT_AIR_GAPPED',
-                Message: `Sandbox network_policy is "${rawPolicy}"; Contract C recommends "none".`,
-                Path: 'task.toml',
-            });
-        }
-        return rawPolicy;
+    if (rawMode === 'no-network' || rawMode === 'none') {
+        return 'none';
+    }
+    if (rawMode === 'allowlist') {
+        return 'restricted';
+    }
+    if (rawMode === 'public') {
+        return 'allow';
     }
     issues.push({
         Severity: 'error',
         Code: 'INVALID_NETWORK_POLICY',
-        Message: `Invalid sandbox network_policy "${rawPolicy}". Expected "none", "restricted", or "allow".`,
+        Message: `Invalid ${sectionName} network_mode "${rawMode}". Expected "no-network", "none", "allowlist", or "public".`,
         Path: 'task.toml',
     });
     return undefined;

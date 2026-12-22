@@ -529,4 +529,173 @@ describe('validator / importer / exporter', () => {
         });
         expect(exactMatch.Warnings).toEqual([]);
     });
+
+    it('maps upstream network_mode = "no-network" to air-gapped "none" and imports cleanly (MR-1)', () => {
+        const files: HarborBundleFile[] = [
+            {
+                Path: 'task.toml',
+                Content: enc([
+                    '[task]',
+                    'name = "org/airgapped-task"',
+                    '[environment]',
+                    `docker_image = "${PINNED_IMAGE}"`,
+                    'network_mode = "no-network"',
+                    '',
+                ].join('\n')),
+            },
+            { Path: 'instruction.md', Content: enc('# Air-gapped upstream task\n') },
+        ];
+
+        const defaultReport = ValidateHarborBundleFiles(files);
+        expect(defaultReport.IsValid).toBe(true);
+        expect(defaultReport.Manifest?.Sandbox?.NetworkPolicy).toBe('none');
+        expect(defaultReport.Issues.some(i => i.Code === 'INVALID_NETWORK_POLICY')).toBe(false);
+        expect(defaultReport.Issues.some(i => i.Code === 'NETWORK_NOT_AIR_GAPPED')).toBe(false);
+
+        const strictImport = ImportHarborBundleFromFiles(files, { RequireAirGappedNetwork: true });
+        expect(strictImport.Validation.IsValid).toBe(true);
+        expect(strictImport.Validation.Manifest?.Sandbox?.NetworkPolicy).toBe('none');
+        expect(strictImport.Mapping).not.toBeNull();
+        expect(strictImport.Mapping?.Configuration.harbor?.taskId).toBe('org--airgapped-task');
+
+        // Invalid network_mode error message lists "no-network"
+        const invalidReport = ValidateHarborBundleFiles([
+            {
+                Path: 'task.toml',
+                Content: enc('[task]\nname = "org/x"\n[environment]\nnetwork_mode = "bogus"\n'),
+            },
+            { Path: 'instruction.md', Content: enc('# Invalid\n') },
+        ]);
+        expect(invalidReport.IsValid).toBe(false);
+        const invalidIssue = invalidReport.Issues.find(i => i.Code === 'INVALID_NETWORK_POLICY');
+        expect(invalidIssue?.Message).toContain('"no-network"');
+    });
+
+    it('checks [agent] and [verifier] network_mode overrides under RequireAirGappedNetwork (MR-2)', () => {
+        const agentPublicFiles: HarborBundleFile[] = [
+            {
+                Path: 'task.toml',
+                Content: enc([
+                    '[task]',
+                    'name = "org/agent-public"',
+                    '[environment]',
+                    'allow_internet = false',
+                    '[agent]',
+                    'network_mode = "public"',
+                    '',
+                ].join('\n')),
+            },
+            { Path: 'instruction.md', Content: enc('# Agent public\n') },
+        ];
+        const agentWarn = ValidateHarborBundleFiles(agentPublicFiles);
+        expect(agentWarn.IsValid).toBe(true);
+        expect(agentWarn.Manifest?.Sandbox?.NetworkPolicy).toBe('allow');
+        expect(agentWarn.Issues.some(i => i.Severity === 'warning' && i.Code === 'NETWORK_NOT_AIR_GAPPED')).toBe(true);
+
+        const agentStrict = ValidateHarborBundleFiles(agentPublicFiles, { RequireAirGappedNetwork: true });
+        expect(agentStrict.IsValid).toBe(false);
+        expect(agentStrict.Manifest?.Sandbox?.NetworkPolicy).toBe('allow');
+        expect(agentStrict.Issues.some(i => i.Severity === 'error' && i.Code === 'NETWORK_NOT_AIR_GAPPED')).toBe(true);
+
+        const verifierPublicFiles: HarborBundleFile[] = [
+            {
+                Path: 'task.toml',
+                Content: enc([
+                    '[task]',
+                    'name = "org/verifier-public"',
+                    '[environment]',
+                    'network_mode = "no-network"',
+                    '[verifier]',
+                    'network_mode = "public"',
+                    '',
+                ].join('\n')),
+            },
+            { Path: 'instruction.md', Content: enc('# Verifier public\n') },
+        ];
+        const verifierStrict = ValidateHarborBundleFiles(verifierPublicFiles, { RequireAirGappedNetwork: true });
+        expect(verifierStrict.IsValid).toBe(false);
+        expect(verifierStrict.Manifest?.Sandbox?.NetworkPolicy).toBe('allow');
+        expect(verifierStrict.Issues.some(i => i.Severity === 'error' && i.Code === 'NETWORK_NOT_AIR_GAPPED')).toBe(true);
+
+        const verifierAllowlistFiles: HarborBundleFile[] = [
+            {
+                Path: 'task.toml',
+                Content: enc([
+                    '[task]',
+                    'name = "org/verifier-allowlist"',
+                    '[environment]',
+                    'network_mode = "no-network"',
+                    '[verifier]',
+                    'network_mode = "allowlist"',
+                    '',
+                ].join('\n')),
+            },
+            { Path: 'instruction.md', Content: enc('# Verifier allowlist\n') },
+        ];
+        const verifierAllowlistStrict = ValidateHarborBundleFiles(verifierAllowlistFiles, { RequireAirGappedNetwork: true });
+        expect(verifierAllowlistStrict.IsValid).toBe(false);
+        expect(verifierAllowlistStrict.Manifest?.Sandbox?.NetworkPolicy).toBe('restricted');
+        expect(verifierAllowlistStrict.Issues.some(i => i.Severity === 'error' && i.Code === 'NETWORK_NOT_AIR_GAPPED')).toBe(true);
+
+        // Agent override alone with no [sandbox] or [environment] still triggers NETWORK_NOT_AIR_GAPPED
+        const agentOnlyStrict = ValidateHarborBundleFiles(
+            [
+                {
+                    Path: 'task.toml',
+                    Content: enc('[task]\nname = "org/agent-only"\n[agent]\nnetwork_mode = "public"\n'),
+                },
+                { Path: 'instruction.md', Content: enc('# Agent only\n') },
+            ],
+            { RequireAirGappedNetwork: true },
+        );
+        expect(agentOnlyStrict.IsValid).toBe(false);
+        expect(agentOnlyStrict.Manifest?.Sandbox?.NetworkPolicy).toBe('allow');
+        expect(agentOnlyStrict.Issues.some(i => i.Severity === 'error' && i.Code === 'NETWORK_NOT_AIR_GAPPED')).toBe(true);
+
+        // Single phase declaring no-network without a baseline fails closed under RequireAirGappedNetwork
+        const agentAirGapOnlyStrict = ValidateHarborBundleFiles(
+            [
+                {
+                    Path: 'task.toml',
+                    Content: enc('[task]\nname = "org/agent-airgap-only"\n[agent]\nnetwork_mode = "no-network"\n'),
+                },
+                { Path: 'instruction.md', Content: enc('# Agent airgap only\n') },
+            ],
+            { RequireAirGappedNetwork: true },
+        );
+        expect(agentAirGapOnlyStrict.IsValid).toBe(false);
+        expect(agentAirGapOnlyStrict.Issues.some(i => i.Severity === 'error' && i.Code === 'NETWORK_NOT_AIR_GAPPED')).toBe(true);
+
+        // Both agent and verifier explicitly no-network (no baseline) passes strict air-gapped check
+        const bothPhasesAirGap = ValidateHarborBundleFiles(
+            [
+                {
+                    Path: 'task.toml',
+                    Content: enc([
+                        '[task]',
+                        'name = "org/both-airgap"',
+                        '[agent]',
+                        'network_mode = "no-network"',
+                        '[verifier]',
+                        'network_mode = "no-network"',
+                        '',
+                    ].join('\n')),
+                },
+                { Path: 'instruction.md', Content: enc('# Both airgap\n') },
+            ],
+            { RequireAirGappedNetwork: true },
+        );
+        expect(bothPhasesAirGap.IsValid).toBe(true);
+        expect(bothPhasesAirGap.Manifest?.Sandbox?.NetworkPolicy).toBe('none');
+    });
+
+    it('rejects 5,000 nested TOML array brackets cleanly with INVALID_TASK_TOML and no stack overflow (MR-3)', () => {
+        const nested = `${'['.repeat(5000)}${']'.repeat(5000)}`;
+        const report = ValidateHarborBundleFiles([
+            { Path: 'task.toml', Content: enc(`[task]\nid = "deep-arr"\nx = ${nested}\n`) },
+            { Path: 'instruction.md', Content: enc('# Deep array\n') },
+        ]);
+        expect(report.IsValid).toBe(false);
+        expect(report.Issues.some(i => i.Code === 'INVALID_TASK_TOML')).toBe(true);
+    });
 });

@@ -119,13 +119,16 @@ export class HarborCommand {
 
     /**
      * Formats a concise human-readable summary of a validation/import result.
+     * Escapes control characters in untrusted bundle strings before printing.
      */
     public FormatReport(result: HarborImportResult): string {
         const v = result.Validation;
+        const taskId = v.Manifest?.Task.Id ? sanitizeTerminalText(v.Manifest.Task.Id) : '(none)';
+        const digest = v.TaskDigestSha256 ? sanitizeTerminalText(v.TaskDigestSha256) : '(unavailable)';
         const lines: string[] = [
-            `Harbor Bundle Validation (${result.SourceFormat}): ${v.IsValid ? 'VALID' : 'INVALID'}`,
-            `  Task ID:       ${v.Manifest?.Task.Id ?? '(none)'}`,
-            `  Digest:        ${v.TaskDigestSha256 ?? '(unavailable)'}`,
+            `Harbor Bundle Validation (${sanitizeTerminalText(result.SourceFormat)}): ${v.IsValid ? 'VALID' : 'INVALID'}`,
+            `  Task ID:       ${taskId}`,
+            `  Digest:        ${digest}`,
             `  Files:         ${v.FileCount} (${v.TotalBytes} bytes)`,
             `  Pinned Image:  ${v.HasPinnedImage ? 'yes' : 'no'}`,
         ];
@@ -133,8 +136,10 @@ export class HarborCommand {
             lines.push(`  Reward:        ${v.Reward.Aggregate} (${v.Reward.Passed ? 'PASSED' : 'FAILED'}, ${v.Reward.Format})`);
         }
         for (const issue of v.Issues) {
-            const loc = issue.Path ? ` [${issue.Path}]` : '';
-            lines.push(`  ${issue.Severity.toUpperCase()} ${issue.Code}${loc}: ${issue.Message}`);
+            const loc = issue.Path ? ` [${sanitizeTerminalText(issue.Path)}]` : '';
+            const code = sanitizeTerminalText(issue.Code);
+            const message = sanitizeTerminalText(issue.Message);
+            lines.push(`  ${issue.Severity.toUpperCase()} ${code}${loc}: ${message}`);
         }
         return lines.join('\n');
     }
@@ -152,6 +157,23 @@ export class HarborCommand {
         }
         return ImportHarborBundleFromDirectory(resolved, options);
     }
+}
+
+/**
+ * Escapes C0 (0x00–0x1F), DEL (0x7F), and C1 (0x80–0x9F) control characters as `\xNN`
+ * so untrusted bundle text cannot inject ANSI escape sequences into terminal output.
+ */
+function sanitizeTerminalText(value: string): string {
+    let output = '';
+    for (let i = 0; i < value.length; i++) {
+        const code = value.charCodeAt(i);
+        if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
+            output += `\\x${code.toString(16).padStart(2, '0')}`;
+        } else {
+            output += value[i];
+        }
+    }
+    return output;
 }
 
 function toImportOptions(options: HarborCliInspectOptions): HarborImportOptions {

@@ -206,4 +206,43 @@ describe('HarborCommand', () => {
         expect(revalidated.Validation.IsValid).toBe(true);
         expect(revalidated.Validation.TaskDigestSha256).toBe(exported.TaskDigestSha256);
     });
+
+    it('escapes C0, DEL, and C1 control characters in FormatReport output (MR-5)', () => {
+        const work = makeTempDir('harbor-cli-ctrl-');
+        const srcDir = path.join(work, 'src');
+        fs.mkdirSync(srcDir, { recursive: true });
+        fs.writeFileSync(path.join(srcDir, 'task.toml'), '[task]\nbad = \x1b[2J\n');
+        fs.writeFileSync(path.join(srcDir, 'instruction.md'), '# Control Char Test\n');
+
+        const result = cmd.Validate(srcDir);
+        expect(result.Validation.IsValid).toBe(false);
+        expect(result.Validation.Issues.some(i => i.Code === 'INVALID_TASK_TOML')).toBe(true);
+
+        const formatted = cmd.FormatReport(result);
+        expect(formatted).not.toContain('\x1b');
+        expect(formatted).toContain('\\x1b[2J');
+
+        // Verify path, DEL (0x7f), C1 CSI (0x9b), and CR/LF inside FormatReport are escaped too
+        const synthetic = {
+            ...result,
+            Validation: {
+                ...result.Validation,
+                Issues: [
+                    {
+                        Severity: 'error' as const,
+                        Code: 'PATH_CONTROL_CHAR',
+                        Path: 'dir/bad\x1b[31m\x7f\x9bname',
+                        Message: 'Injected\r\x1b[2Jline',
+                    },
+                ],
+            },
+        };
+        const sanitized = cmd.FormatReport(synthetic);
+        expect(sanitized).not.toContain('\x1b');
+        expect(sanitized).not.toContain('\x7f');
+        expect(sanitized).not.toContain('\x9b');
+        expect(sanitized).not.toContain('\r');
+        expect(sanitized).toContain('\\x1b[31m\\x7f\\x9bname');
+        expect(sanitized).toContain('Injected\\x0d\\x1b[2Jline');
+    });
 });

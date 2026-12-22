@@ -198,7 +198,7 @@ function parseKeyValueLine(
         return parseMultilineBasicString(rawKey, rawValue, table, lines, currentIndex, lineNumber);
     }
     if (rawValue.startsWith('[')) {
-        const collected = collectMultilineArray(rawValue, lines, currentIndex, lineNumber);
+        const collected = collectMultilineArray(rawValue, lines, currentIndex, lineNumber, limits);
         if (!collected.Ok || collected.Value === undefined) {
             return { Ok: false, NextIndex: currentIndex, Error: collected.Error };
         }
@@ -217,7 +217,7 @@ function parseKeyValueLine(
         table[rawKey] = parsedTable.Value;
         return { Ok: true, NextIndex: currentIndex };
     }
-    const parsed = parseTomlValue(rawValue, lineNumber);
+    const parsed = parseTomlValue(rawValue, lineNumber, limits, 0);
     if (!parsed.Ok || parsed.Value === undefined) {
         return { Ok: false, NextIndex: currentIndex, Error: parsed.Error };
     }
@@ -230,8 +230,9 @@ function collectMultilineArray(
     lines: string[],
     startIndex: number,
     lineNumber: number,
+    limits: HarborSecurityLimits,
 ): { Ok: boolean; Value?: string; NextIndex: number; Error?: string } {
-    const check = scanBracketDepth(initialValue);
+    const check = scanBracketDepth(initialValue, 0, limits.MaxTomlDepth);
     if (check.Error) {
         return { Ok: false, NextIndex: startIndex, Error: `Malformed array on line ${lineNumber}: ${check.Error}` };
     }
@@ -249,7 +250,7 @@ function collectMultilineArray(
             continue;
         }
         parts.push(piece);
-        const step = scanBracketDepth(piece, depth);
+        const step = scanBracketDepth(piece, depth, limits.MaxTomlDepth);
         if (step.Error) {
             return { Ok: false, NextIndex: startIndex, Error: `Malformed array on line ${next + 1}: ${step.Error}` };
         }
@@ -267,6 +268,7 @@ function collectMultilineArray(
 function scanBracketDepth(
     fragment: string,
     initialDepth = 0,
+    maxDepth = Infinity,
 ): { Depth: number; EndedAt: number; Error?: string } {
     let depth = initialDepth;
     let quote: '"' | "'" | null = null;
@@ -295,6 +297,9 @@ function scanBracketDepth(
         }
         if (ch === '[') {
             depth += 1;
+            if (depth > maxDepth) {
+                return { Depth: depth, EndedAt: i, Error: `array nesting depth exceeds limit of ${maxDepth}` };
+            }
         } else if (ch === ']') {
             depth -= 1;
             if (depth < 0) {
@@ -347,6 +352,8 @@ function parseMultilineBasicString(
 function parseTomlValue(
     raw: string,
     lineNumber: number,
+    limits: HarborSecurityLimits,
+    depth: number,
 ): { Ok: boolean; Value?: TomlValue; Error?: string } {
     if (raw === 'true') return { Ok: true, Value: true };
     if (raw === 'false') return { Ok: true, Value: false };
@@ -361,7 +368,7 @@ function parseTomlValue(
         return { Ok: true, Value: inner };
     }
     if (raw.startsWith('[') && raw.endsWith(']')) {
-        return parseScalarArray(raw.slice(1, -1), lineNumber);
+        return parseScalarArray(raw.slice(1, -1), lineNumber, limits, depth + 1);
     }
     if (INTEGER_REGEX.test(raw)) {
         const num = Number(raw.replace(/_/g, ''));
@@ -442,9 +449,12 @@ function parseArrayValue(
         if (tables.length > 0) {
             return { Ok: false, Error: `Mixed inline tables and scalars in array on line ${lineNumber}.` };
         }
-        const parsed = parseTomlValue(clean, lineNumber);
+        const parsed = parseTomlValue(clean, lineNumber, limits, depth);
         if (!parsed.Ok || parsed.Value === undefined || Array.isArray(parsed.Value)) {
-            return { Ok: false, Error: `Invalid array element "${clean}" on line ${lineNumber}.` };
+            return {
+                Ok: false,
+                Error: parsed.Ok ? `Invalid array element "${clean}" on line ${lineNumber}.` : parsed.Error,
+            };
         }
         scalars.push(parsed.Value);
     }
@@ -494,7 +504,7 @@ function parseInlineTable(
             }
             table[rawKey] = arr.Value;
         } else {
-            const parsed = parseTomlValue(rawValue, lineNumber);
+            const parsed = parseTomlValue(rawValue, lineNumber, limits, depth);
             if (!parsed.Ok || parsed.Value === undefined) {
                 return { Ok: false, Error: parsed.Error };
             }
@@ -507,7 +517,12 @@ function parseInlineTable(
 function parseScalarArray(
     inner: string,
     lineNumber: number,
+    limits: HarborSecurityLimits,
+    depth: number,
 ): { Ok: boolean; Value?: TomlScalar[]; Error?: string } {
+    if (depth > limits.MaxTomlDepth) {
+        return { Ok: false, Error: `Array nesting depth exceeds limit on line ${lineNumber}.` };
+    }
     const trimmed = inner.trim();
     if (trimmed.length === 0) {
         return { Ok: true, Value: [] };
@@ -517,9 +532,12 @@ function parseScalarArray(
     for (const item of items) {
         const clean = item.trim();
         if (clean.length === 0) continue;
-        const parsed = parseTomlValue(clean, lineNumber);
+        const parsed = parseTomlValue(clean, lineNumber, limits, depth);
         if (!parsed.Ok || parsed.Value === undefined || Array.isArray(parsed.Value)) {
-            return { Ok: false, Error: `Invalid array element "${clean}" on line ${lineNumber}.` };
+            return {
+                Ok: false,
+                Error: parsed.Ok ? `Invalid array element "${clean}" on line ${lineNumber}.` : parsed.Error,
+            };
         }
         result.push(parsed.Value);
     }

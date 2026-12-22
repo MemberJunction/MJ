@@ -143,4 +143,24 @@ describe('toml-parser', () => {
         expect(ParseTomlSafe('[env]\nbad = { __proto__ = "x" }', limits).Ok).toBe(false);
         expect(ParseTomlSafe('[[__proto__.items]]\nx = 1', limits).Ok).toBe(false);
     });
+
+    it('rejects deeply nested TOML arrays at MaxTomlDepth without stack overflow (MR-3)', () => {
+        const deep5000 = `${'['.repeat(5000)}${']'.repeat(5000)}`;
+        const resTop = ParseTomlSafe(`x = ${deep5000}`, limits);
+        expect(resTop.Ok).toBe(false);
+        expect(resTop.Error).toMatch(/depth/i);
+
+        const resInline = ParseTomlSafe(`t = { x = ${deep5000} }`, limits);
+        expect(resInline.Ok).toBe(false);
+        expect(resInline.Error).toMatch(/depth/i);
+
+        const deep30000 = `${'['.repeat(30000)}${']'.repeat(30000)}`;
+        const resHuge = ParseTomlSafe(`x = ${deep30000}`, limits);
+        expect(resHuge.Ok).toBe(false);
+        expect(resHuge.Error).toMatch(/depth/i);
+
+        // Shallow nested arrays within MaxTomlDepth are still rejected cleanly
+        const resShallowNested = ParseTomlSafe('x = [[1], [2]]', limits);
+        expect(resShallowNested.Ok).toBe(false);
+    });
 });
