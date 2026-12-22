@@ -27,6 +27,7 @@ export class SqsTransportConsumer<TPayload extends WorkJson = WorkJson> implemen
     private readonly config: AwsSubscriptionConfig;
     private readonly now: () => number;
     private readonly onAdoptError: (message: SqsReceivedMessage, error: Error) => void;
+    /** Keyed by DeliveryID and LeaseToken so each receipt handle tracks its own delivery metadata. */
     private readonly tracked = new Map<string, Tracked>();
 
     constructor(private readonly gateway: SqsGateway, private readonly binding: SubscriptionBinding, options: SqsConsumerOptions = {}) {
@@ -71,7 +72,7 @@ export class SqsTransportConsumer<TPayload extends WorkJson = WorkJson> implemen
             return null;
         }
         const receivedAt = this.now();
-        this.tracked.set(message.MessageId, { Raw: message, ReceivedAt: receivedAt });
+        this.tracked.set(this.trackingKey(message.MessageId, message.ReceiptHandle), { Raw: message, ReceivedAt: receivedAt });
         return {
             // Trust boundary: the envelope shape is validated; the payload's shape is the handler's to validate.
             Message: envelope as WorkMessage<TPayload>,
@@ -115,7 +116,7 @@ export class SqsTransportConsumer<TPayload extends WorkJson = WorkJson> implemen
      * `mj_source_message_id`, and the operator listing shows one of them (#5143).
      */
     public async DeadLetter(delivery: ReceivedDelivery<TPayload>, reason: string, error: string | null): Promise<SettleResult> {
-        const tracked = this.tracked.get(delivery.DeliveryID);
+        const tracked = this.tracked.get(this.trackingKey(delivery.DeliveryID, delivery.LeaseToken));
         if (!tracked) {
             return { Kind: 'Failed', DeliveryID: delivery.DeliveryID, Error: 'Delivery is not tracked by this consumer' };
         }
@@ -159,15 +160,19 @@ export class SqsTransportConsumer<TPayload extends WorkJson = WorkJson> implemen
         });
     }
 
+    private trackingKey(deliveryID: string, leaseToken: string): string {
+        return `${deliveryID.length}:${deliveryID}:${leaseToken}`;
+    }
+
     private windowLeftSeconds(delivery: ReceivedDelivery<TPayload>): number {
-        const receivedAt = this.tracked.get(delivery.DeliveryID)?.ReceivedAt ?? this.now();
+        const receivedAt = this.tracked.get(this.trackingKey(delivery.DeliveryID, delivery.LeaseToken))?.ReceivedAt ?? this.now();
         return SQS_MAX_INVISIBLE_SECONDS - Math.floor((this.now() - receivedAt) / 1000);
     }
 
     private async settle(delivery: ReceivedDelivery<TPayload>, status: 'Completed' | 'Pending' | 'DeadLettered', write: () => Promise<boolean>): Promise<SettleResult> {
         try {
             const owned = await write();
-            this.tracked.delete(delivery.DeliveryID);
+            this.tracked.delete(this.trackingKey(delivery.DeliveryID, delivery.LeaseToken));
             return owned
                 ? { Kind: 'Settled', DeliveryID: delivery.DeliveryID, Status: status }
                 : { Kind: 'LeaseLost', DeliveryID: delivery.DeliveryID };

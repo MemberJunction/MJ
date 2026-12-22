@@ -141,4 +141,77 @@ describe('AwsTransportOperator.Discard and unsupported operations', () => {
     it('has no partitions', async () => {
         expect(await operator.ListPartitions(binding, 'Blocked', null, 50)).toBeNull();
     });
+
+    it('reports Changed: false on Discard when a concurrent peek invalidates the receipt handle', async () => {
+        class StaleDeleteSqs extends FakeSqsGateway {
+            public BeforeDelete: (() => Promise<void>) | null = null;
+            public override async Delete(queueUrl: string, receiptHandle: string): Promise<boolean> {
+                if (this.BeforeDelete) {
+                    const hook = this.BeforeDelete;
+                    this.BeforeDelete = null;
+                    await hook();
+                }
+                return super.Delete(queueUrl, receiptHandle);
+            }
+        }
+        const racing = new StaleDeleteSqs().AddQueue(r.QueueUrl, { Fifo: true }).AddQueue(r.DeadLetterQueueUrl, { Fifo: true });
+        sqs = racing;
+        operator = new AwsTransportOperator(racing, { Now: () => racing.Now });
+        await deadLetter(1, runtimeAttributes('Fatal', '1'));
+        racing.BeforeDelete = async () => {
+            racing.Advance(31);
+            await operator.ListDeadLetters(binding, null, 50);
+        };
+
+        expect(await operator.Discard(binding, TestMessage(1).MessageID, 'stale race', 'user-1')).toEqual({ Supported: true, Changed: false });
+        expect(racing.Messages(r.DeadLetterQueueUrl)).toHaveLength(1);
+        expect(racing.Messages(r.DeadLetterQueueUrl)[0].VisibleAt).toBeLessThanOrEqual(racing.Now);
+    });
+
+    it('reports Changed: false on Replay when the DLQ receipt handle is stale at delete time', async () => {
+        class StaleDeleteSqs extends FakeSqsGateway {
+            public BeforeDelete: (() => Promise<void>) | null = null;
+            public override async Delete(queueUrl: string, receiptHandle: string): Promise<boolean> {
+                if (this.BeforeDelete) {
+                    const hook = this.BeforeDelete;
+                    this.BeforeDelete = null;
+                    await hook();
+                }
+                return super.Delete(queueUrl, receiptHandle);
+            }
+        }
+        const racing = new StaleDeleteSqs().AddQueue(r.QueueUrl, { Fifo: true }).AddQueue(r.DeadLetterQueueUrl, { Fifo: true });
+        sqs = racing;
+        operator = new AwsTransportOperator(racing, { Now: () => racing.Now });
+        await deadLetter(1, runtimeAttributes('Fatal', '1'));
+        racing.BeforeDelete = async () => {
+            racing.Advance(31);
+            await operator.ListDeadLetters(binding, null, 50);
+        };
+
+        expect(await operator.Replay(binding, TestMessage(1).MessageID, 'user-1', 'retry')).toEqual({ Supported: true, Changed: false });
+        expect(racing.Messages(r.DeadLetterQueueUrl)).toHaveLength(1);
+    });
+
+    it('keeps restoring remaining items and preserves Discard and Replay outcomes when one visibility restore fails', async () => {
+        await deadLetter(1, runtimeAttributes('Fatal', '1'));
+        await deadLetter(2, runtimeAttributes('Fatal', '1'));
+        await deadLetter(3, runtimeAttributes('Fatal', '1'));
+        sqs.FailNext('ChangeVisibility', new Error('transient SQS error'));
+
+        expect(await operator.Discard(binding, TestMessage(3).MessageID, 'bad data', 'user-1')).toEqual({ Supported: true, Changed: true });
+        const remainingAfterDiscard = sqs.Messages(r.DeadLetterQueueUrl);
+        expect(remainingAfterDiscard).toHaveLength(2);
+        const restoredAfterDiscard = remainingAfterDiscard.filter((m) => m.VisibleAt <= sqs.Now);
+        expect(restoredAfterDiscard).toHaveLength(1);
+
+        sqs.Advance(31);
+        await deadLetter(4, runtimeAttributes('Fatal', '1'));
+        sqs.FailNext('ChangeVisibility', new Error('transient SQS error'));
+        expect(await operator.Replay(binding, TestMessage(4).MessageID, 'user-1', 'replay')).toEqual({ Supported: true, Changed: true });
+        const remainingAfterReplay = sqs.Messages(r.DeadLetterQueueUrl);
+        expect(remainingAfterReplay).toHaveLength(2);
+        const restoredAfterReplay = remainingAfterReplay.filter((m) => m.VisibleAt <= sqs.Now);
+        expect(restoredAfterReplay).toHaveLength(1);
+    });
 });
