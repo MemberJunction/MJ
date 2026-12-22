@@ -1276,6 +1276,8 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     async Dispose(): Promise<void> {
+        // A refresh armed by a recent metadata write must not run against the closed connection.
+        await this.StopBackgroundMetadataRefreshes();
         await this._connectionManager.Close();
     }
 

@@ -22,11 +22,15 @@
 "@memberjunction/ng-dashboards": minor
 "@memberjunction/ng-entity-viewer": minor
 "@memberjunction/ng-react": minor
+"@memberjunction/postgresql-dataprovider": minor
 "@memberjunction/react-runtime": minor
 "@memberjunction/search-engine": minor
 "@memberjunction/server": minor
+"@memberjunction/sqlserver-dataprovider": minor
 "@memberjunction/task-graph": minor
 "@memberjunction/viewing-core": minor
 ---
 
 Add entity `RecordNameTemplate` support so entities without a single-column name field can define display-name templates (e.g. `{ApplicationID} · {RoleID}`) across CodeGen, runtime record-name lookup, field security, caching, and Predictive Studio. CodeGen compiles templates into virtual `RecordName`/`RecordName_Virtual` columns pinned as `IsNameField`, inlines same-schema templates into referencing views, syncs `VirtualEntities[].RecordNameTemplate`, and validates templates pre-flight. Runtime `GetEntityRecordNames` evaluates templates set-based behind per-relation row filters and field security, `GraphQLDataProvider` caches record names coherently with dependent invalidation and `FORBIDDEN` classification, and ten core junction entities plus the Predictive Studio grid adopt the feature. Every read enforcement and hand-off point (actions, communications, search, data contexts, the sandbox bridge, viewing-core projections, entity-viewer and form surfaces, Excel and mobile clients) now withholds a record-name template column exactly like a field-security-denied field, through `EffectiveReadFieldSecurityApplies` / `GetEffectiveDeniedReadFields`.
+
+Database providers now stop their timer-driven metadata refreshes in `Dispose()` (`ProviderBase.StopBackgroundMetadataRefreshes`): pending member-change, retry and peer-notice refreshes are cancelled and a running one is awaited, so a CLI command that writes metadata just before exiting (`mj sync push`) no longer runs a reload against the pool it has already closed.
