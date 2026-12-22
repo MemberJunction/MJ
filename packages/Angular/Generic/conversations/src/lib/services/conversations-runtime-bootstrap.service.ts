@@ -16,6 +16,7 @@
  */
 
 import { Injectable, Optional } from '@angular/core';
+import { Subscription } from 'rxjs';
 import { JSONObject } from '@memberjunction/ai';
 import { ConversationsRuntime } from '@memberjunction/conversations-runtime';
 import { AgentClientService } from '@memberjunction/ng-agent-client';
@@ -66,9 +67,17 @@ const CHAT_TOKENS_CSS = `
 
 /** Marker on the <style> element so we don't double-inject if the bootstrap is constructed more than once. */
 const CHAT_TOKENS_STYLE_ID = 'mj-chat-tokens';
+const END_VOICE_CALL_OWNER = 'realtime.voice-call';
+const END_VOICE_CALL_TOOL = 'EndVoiceCall';
+const END_CALL_DRAIN_GRACE_MS = 350; // Brief audio tail after speaking transitions back to listening before hanging up
+const END_CALL_MAX_WAIT_MS = 4_500; // Bounded fallback timeout so EndVoiceCall never hangs if no speech event arrives
 
 @Injectable({ providedIn: 'root' })
 export class ConversationsRuntimeBootstrap {
+    private endCallPending = false;
+    private endCallTimer: ReturnType<typeof setTimeout> | null = null;
+    private endCallStateSub: Subscription | null = null;
+
     constructor(
         activeTasks: ActiveTasksService,
         voice: RealtimeSessionService,
@@ -108,6 +117,81 @@ export class ConversationsRuntimeBootstrap {
         // Wire bidirectional session & conversation handoff with the MJ Browser Extension
         // content script via shared DOM attributes and CustomEvents on `document`.
         this.wireBrowserExtensionBridge(runtime, voice, agentClient);
+
+        // Wire agent-initiated EndVoiceCall across ALL realtime voice sessions (Web + Desktop).
+        this.wireEndVoiceCallTool(voice);
+    }
+
+    private wireEndVoiceCallTool(voice: RealtimeSessionService): void {
+        if (!voice.Active$ || typeof voice.RegisterAppClientTools !== 'function') {
+            return;
+        }
+        let registered = false;
+        voice.Active$.subscribe((active) => {
+            if (active && !registered) {
+                registered = true;
+                voice.RegisterAppClientTools(
+                    [
+                        {
+                            Name: END_VOICE_CALL_TOOL,
+                            Description:
+                                'End and hang up the active voice call cleanly after saying a brief goodbye. ' +
+                                'Only invoke ContextTool with { action: "EndVoiceCall" } (no target field) when the user explicitly asks to end or hang up the audio call.',
+                            InputSchema: { type: 'object', properties: {}, additionalProperties: false },
+                            IncludeInSurfaceSnapshot: true,
+                            Handler: (_params?: Record<string, unknown>) => this.requestEndVoiceCall(voice),
+                        },
+                    ],
+                    END_VOICE_CALL_OWNER
+                );
+            } else if (!active && registered) {
+                registered = false;
+                this.clearPendingEndCall();
+                voice.UnregisterAppClientTools(END_VOICE_CALL_OWNER);
+            }
+        });
+    }
+
+    private requestEndVoiceCall(voice: RealtimeSessionService): Record<string, unknown> {
+        if (!this.endCallPending) {
+            this.endCallPending = true;
+            let sawSpeaking = false;
+            const finish = (): void => {
+                if (!this.endCallPending) {
+                    return;
+                }
+                this.clearPendingEndCall();
+                void voice.EndRealtimeSession('explicit');
+            };
+            if (voice.ConnectionState$) {
+                this.endCallStateSub = voice.ConnectionState$.subscribe((state) => {
+                    if (state === 'speaking') {
+                        sawSpeaking = true;
+                    } else if (sawSpeaking && state === 'listening') {
+                        if (this.endCallTimer) {
+                            clearTimeout(this.endCallTimer);
+                        }
+                        this.endCallTimer = setTimeout(finish, END_CALL_DRAIN_GRACE_MS);
+                    }
+                });
+            }
+            this.endCallTimer = setTimeout(finish, END_CALL_MAX_WAIT_MS);
+        }
+        return {
+            Success: true,
+            EndingCall: true,
+            Message: 'Say a brief goodbye; the call will end as soon as you finish speaking.',
+        };
+    }
+
+    private clearPendingEndCall(): void {
+        this.endCallPending = false;
+        if (this.endCallTimer) {
+            clearTimeout(this.endCallTimer);
+            this.endCallTimer = null;
+        }
+        this.endCallStateSub?.unsubscribe();
+        this.endCallStateSub = null;
     }
 
     private wireBrowserExtensionBridge(

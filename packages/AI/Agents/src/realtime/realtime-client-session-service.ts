@@ -4832,7 +4832,7 @@ export class RealtimeClientSessionService {
             }
             const propSchema: JSONObject = {
                 type: schemaType,
-                description: p.Description || p.Name
+                ...(p.Description?.trim() ? { description: p.Description.trim() } : {})
             };
             if (p.IsArray) {
                 const lowerName = p.Name.trim().toLowerCase();

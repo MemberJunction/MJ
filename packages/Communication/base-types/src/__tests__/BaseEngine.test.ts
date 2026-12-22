@@ -192,6 +192,27 @@ describe('CommunicationEngineBase', () => {
     });
 
     describe('StartLog', () => {
+        it.each([
+            [true, true],
+            [false, false],
+            [undefined, false],
+        ])('records a DryRun of %s on the log as IsDryRun %s', async (dryRun, expected) => {
+            const mockLog = { IsDryRun: null as boolean | null, MessageContent: '', Save: mockSave.mockResolvedValue(true) };
+            mockGetEntityObject.mockResolvedValue(mockLog);
+
+            await (engine as unknown as Record<string, Function>)['StartLog']({
+                MessageType: { CommunicationProviderID: 'prov-1', ID: 'pmt-1' },
+                To: 'user@example.com',
+                From: 'sender@example.com',
+                ProcessedSubject: 'Subject',
+                ProcessedHTMLBody: '',
+                ProcessedBody: 'Hello',
+                DryRun: dryRun,
+            });
+
+            expect(mockLog.IsDryRun).toBe(expected);
+        });
+
         it('should create and save a communication log', async () => {
             const mockLog = {
                 CommunicationRunID: '',
@@ -208,7 +229,7 @@ describe('CommunicationEngineBase', () => {
             const processedMessage = {
                 MessageType: { CommunicationProviderID: 'prov-1', ID: 'pmt-1' },
                 To: 'user@test.com',
-                From: 'sender@test.com',
+                From: 'sender@example.com',
                 ProcessedSubject: 'Subject',
                 ProcessedHTMLBody: '<p>Hello</p>',
                 ProcessedBody: 'Hello',
@@ -225,11 +246,47 @@ describe('CommunicationEngineBase', () => {
             expect(mockLog.CommunicationProviderMessageTypeID).toBe('pmt-1');
             expect(JSON.parse(mockLog.MessageContent)).toEqual({
                 To: 'user@test.com',
-                From: 'sender@test.com',
+                From: 'sender@example.com',
                 Subject: 'Subject',
                 HTMLBody: '<p>Hello</p>',
                 TextBody: 'Hello',
             });
+        });
+
+        it('records the recipient address on the log, so erasure can find a classic send by address', async () => {
+            const mockLog = {
+                RecipientAddress: null as string | null,
+                MessageContent: '',
+                Save: mockSave.mockResolvedValue(true),
+            };
+            mockGetEntityObject.mockResolvedValue(mockLog);
+
+            await (engine as unknown as Record<string, Function>)['StartLog']({
+                MessageType: { CommunicationProviderID: 'prov-1', ID: 'pmt-1' },
+                To: '  User@Test.com ',
+                From: 'sender@example.com',
+                ProcessedSubject: 'Subject',
+                ProcessedBody: 'Hello',
+            });
+
+            expect(mockLog.RecipientAddress).toBe('User@Test.com');
+        });
+
+        it('leaves the recipient address empty when the message has no To', async () => {
+            const mockLog = {
+                RecipientAddress: null as string | null,
+                MessageContent: '',
+                Save: mockSave.mockResolvedValue(true),
+            };
+            mockGetEntityObject.mockResolvedValue(mockLog);
+
+            await (engine as unknown as Record<string, Function>)['StartLog']({
+                MessageType: { CommunicationProviderID: 'prov-1', ID: 'pmt-1' },
+                To: '   ',
+                From: 'sender@example.com',
+            });
+
+            expect(mockLog.RecipientAddress).toBeNull();
         });
 
         it('should handle log without a run', async () => {
@@ -248,7 +305,7 @@ describe('CommunicationEngineBase', () => {
             const processedMessage = {
                 MessageType: { CommunicationProviderID: 'prov-1', ID: 'pmt-1' },
                 To: 'user@test.com',
-                From: 'sender@test.com',
+                From: 'sender@example.com',
                 ProcessedSubject: 'Subject',
                 ProcessedHTMLBody: '',
                 ProcessedBody: 'Hello',
@@ -276,7 +333,7 @@ describe('CommunicationEngineBase', () => {
             const processedMessage = {
                 MessageType: { CommunicationProviderID: 'prov-1', ID: 'pmt-1' },
                 To: 'user@test.com',
-                From: 'sender@test.com',
+                From: 'sender@example.com',
                 ProcessedSubject: 'Your link',
                 ProcessedHTMLBody: '<a href="https://x.test/redeem?token=marker-123">Open</a>',
                 ProcessedBody: 'https://x.test/redeem?token=marker-123',
@@ -307,7 +364,7 @@ describe('CommunicationEngineBase', () => {
             const processedMessage = {
                 MessageType: { CommunicationProviderID: 'prov-1', ID: 'pmt-1' },
                 To: 'user@test.com',
-                From: 'sender@test.com',
+                From: 'sender@example.com',
                 ProcessedSubject: 'Subject',
                 ProcessedHTMLBody: '',
                 ProcessedBody: '',

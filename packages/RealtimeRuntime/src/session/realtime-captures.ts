@@ -148,6 +148,22 @@ export interface RealtimeCapturesOptions {
     Admit?: (kind: RealtimeCaptureKind) => RealtimeCaptureAdmission;
     /** Only emitted for frames accepted by the connected driver. */
     OnFrameAccepted?: (kind: RealtimeCaptureKind) => void;
+    /** Emitted when a sampled frame is intentionally skipped as unchanged (keeps stall detection from firing on idle screens). */
+    OnFrameSkipped?: (kind: RealtimeCaptureKind) => void;
+    /**
+     * Desired sampling rate in frames per second for screen-share captures; still clamped by the provider's
+     * negotiated `InboundVideoRate`. Defaults to {@link DEFAULT_SCREEN_CAPTURE_RATE} (~0.33 fps, 1 frame / 3s).
+     */
+    ScreenCaptureRate?: number;
+    /**
+     * Cap on a shared screen frame's longer side, in pixels. Defaults to {@link DEFAULT_SCREEN_MAX_DIMENSION} (768 px).
+     */
+    ScreenMaxDimension?: number;
+    /**
+     * Interval in milliseconds after which an unchanged shared-screen frame is re-sent as a keepalive.
+     * Defaults to {@link DEFAULT_SCREEN_KEEPALIVE_INTERVAL_MS} (18s). Pass `0` (or negative) to disable keepalives.
+     */
+    ScreenKeepaliveIntervalMs?: number;
     /**
      * Hold the first camera start for the user's check: the camera opens, and reaches the agent only after
      * {@link RealtimeCaptures.ConfirmCamera}. Later starts skip the check. Default: off.
@@ -175,8 +191,12 @@ export const REALTIME_CAPTURE_SOURCE_IDS: Readonly<Record<RealtimeCaptureKind, s
 
 /** Default cap on a camera frame's longer side, in pixels: faces read well at this size (matches LiveKitNative). */
 export const DEFAULT_CAMERA_MAX_DIMENSION = 640;
-/** Default cap on a shared screen's longer side, in pixels: large enough that on-screen text stays legible (matches LiveKitNative). */
-export const DEFAULT_SCREEN_MAX_DIMENSION = 1280;
+/** Default cap on a shared screen's longer side, in pixels: legible for ambient context with ~64% fewer pixels than 1280px (on-demand vision planning captures its own 1280px frame). */
+export const DEFAULT_SCREEN_MAX_DIMENSION = 768;
+/** Default screen-share sampling rate (frames/sec): 1 frame every 3s (~0.33 fps) to curb continuous token burn while clamped by provider InboundVideoRate. */
+export const DEFAULT_SCREEN_CAPTURE_RATE = 1 / 3;
+/** Default keepalive interval (ms) for unchanged shared-screen frames so an idle screen re-sends at most every 18s. */
+export const DEFAULT_SCREEN_KEEPALIVE_INTERVAL_MS = 18_000;
 
 /** The names the model is told it is looking at, and the "agent can see" list shows. A shared panel goes by its own. */
 const LABELS: Record<RealtimeCaptureKind, string> = { camera: 'Camera', screen: 'Shared screen' };
@@ -227,6 +247,12 @@ export class RealtimeCaptures {
     private addedVideoTrack = false;
     /** Whether the user has confirmed the camera check; later camera starts skip it. */
     private cameraChecked = false;
+    /** Last sent screen-share frame and timestamp, used to skip redundant static frames until changed or keepalive elapses. */
+    private screenDedup: { LastData: string; LastMimeType: string; LastSentAtMs: number } | null = null;
+    /** Set synchronously during {@link ForceSendScreenFrame} so the forced frame bypasses unchanged-frame deduplication. */
+    private forceNextScreenFrame = false;
+    /** Tracks whether the most recent synchronous forced screen capture was accepted by the arbiter. */
+    private lastForcedScreenAccepted = false;
     private disposed = false;
     /** How each capture is shown to the agent: set at its start, kept up to date by {@link SetVisibleToAgent}. */
     private readonly showing: Record<RealtimeCaptureKind, { ChannelKey?: string; VisibleToAgent: boolean }> = {
@@ -352,9 +378,33 @@ export class RealtimeCaptures {
         }
     }
 
+    /**
+     * Immediately captures and sends one fresh screen-share frame without waiting for the next 3s
+     * interval tick, bypassing unchanged-frame deduplication (still subject to provider rate pacing).
+     *
+     * @returns `true` if a frame was accepted by the arbiter; `false` if screen sharing is off or the sampler lacks `CaptureNow`.
+     */
+    public ForceSendScreenFrame(): boolean {
+        const sampler = this.live.screen?.Sampler;
+        if (this.disposed || !sampler?.CaptureNow) {
+            return false;
+        }
+        this.forceNextScreenFrame = true;
+        this.lastForcedScreenAccepted = false;
+        try {
+            sampler.CaptureNow();
+            return this.lastForcedScreenAccepted;
+        } finally {
+            this.forceNextScreenFrame = false;
+        }
+    }
+
     /** Stops a capture: no more frames, out of the arbiter, the device or share released. Safe when it is off. */
     public Stop(kind: RealtimeCaptureKind): void {
         this.generation[kind]++;
+        if (kind === 'screen') {
+            this.screenDedup = null;
+        }
         const live = this.live[kind];
         this.live[kind] = null;
         if (live) {
@@ -468,16 +518,13 @@ export class RealtimeCaptures {
         const sourceId = REALTIME_CAPTURE_SOURCE_IDS[kind];
         const create = this.options.CreateSampler ?? createDomSampler;
         const generation = this.generation[kind];
-        const maxDimension = kind === 'screen' ? DEFAULT_SCREEN_MAX_DIMENSION : DEFAULT_CAMERA_MAX_DIMENSION;
+        const maxDimension = kind === 'screen' ? this.resolveScreenMaxDimension() : DEFAULT_CAMERA_MAX_DIMENSION;
+        const rate = kind === 'screen' ? this.resolveScreenRate() : (this.options.Client.InboundVideoRate ?? 1);
         const sampler = create(stream, {
-            Rate: this.options.Client.InboundVideoRate ?? 1,
+            Rate: rate,
             MaxDimension: maxDimension,
             MaxFrameBytes: () => this.options.Client.MaxInboundVideoFrameBytes,
-            OnFrame: (frame) => {
-                if (this.generation[kind] === generation && arbiter.PushFrame(sourceId, frame.Data, frame.MimeType)) {
-                    this.options.OnFrameAccepted?.(kind);
-                }
-            },
+            OnFrame: (frame) => this.handleSampledFrame(kind, generation, arbiter, sourceId, frame.Data, frame.MimeType),
         });
         if (!sampler.Start()) {
             sampler.Stop();
@@ -486,6 +533,75 @@ export class RealtimeCaptures {
         const { ChannelKey, VisibleToAgent } = this.showing[kind];
         arbiter.RegisterSource({ SourceID: sourceId, Label: label, Kind: kind, Enabled: VisibleToAgent, ...(ChannelKey ? { ChannelKey } : {}) });
         return sampler;
+    }
+
+    /** Handles a sampled frame, applying unchanged-frame deduplication + keepalive to screen shares. */
+    private handleSampledFrame(
+        kind: RealtimeCaptureKind,
+        generation: number,
+        arbiter: VideoSourceArbiter,
+        sourceId: string,
+        data: string,
+        mimeType: string
+    ): void {
+        if (this.generation[kind] !== generation) {
+            return;
+        }
+        const now = Date.now();
+        if (kind === 'screen' && this.shouldSkipUnchangedScreenFrame(data, mimeType, now)) {
+            this.options.OnFrameSkipped?.(kind);
+            return;
+        }
+        const accepted = arbiter.PushFrame(sourceId, data, mimeType);
+        if (kind === 'screen' && this.forceNextScreenFrame) {
+            this.lastForcedScreenAccepted = accepted;
+        }
+        if (accepted) {
+            if (kind === 'screen') {
+                this.screenDedup = { LastData: data, LastMimeType: mimeType, LastSentAtMs: now };
+            }
+            this.options.OnFrameAccepted?.(kind);
+        }
+    }
+
+    /** True when a screen-share frame matches the last sent frame inside the keepalive window and is not forced. */
+    private shouldSkipUnchangedScreenFrame(data: string, mimeType: string, now: number): boolean {
+        if (this.forceNextScreenFrame || !this.screenDedup) {
+            return false;
+        }
+        if (this.screenDedup.LastMimeType !== mimeType || this.screenDedup.LastData !== data) {
+            return false;
+        }
+        const keepaliveMs = this.resolveScreenKeepaliveMs();
+        return keepaliveMs <= 0 || now - this.screenDedup.LastSentAtMs < keepaliveMs;
+    }
+
+    /** Resolves screen-share fps: caller override or default (1/3 fps), always clamped by negotiated InboundVideoRate. */
+    private resolveScreenRate(): number {
+        const negotiated = this.options.Client.InboundVideoRate;
+        const hasNegotiated = typeof negotiated === 'number' && Number.isFinite(negotiated) && negotiated > 0;
+        const override = this.options.ScreenCaptureRate;
+        const desired =
+            typeof override === 'number' && Number.isFinite(override) && override > 0
+                ? override
+                : DEFAULT_SCREEN_CAPTURE_RATE;
+        return hasNegotiated ? Math.min(desired, negotiated) : desired;
+    }
+
+    /** Resolves the max dimension cap for screen-share frames. */
+    private resolveScreenMaxDimension(): number {
+        const override = this.options.ScreenMaxDimension;
+        return typeof override === 'number' && Number.isFinite(override) && override > 0
+            ? override
+            : DEFAULT_SCREEN_MAX_DIMENSION;
+    }
+
+    /** Resolves the keepalive interval (ms) for unchanged screen-share frames (`<= 0` disables keepalives). */
+    private resolveScreenKeepaliveMs(): number {
+        const override = this.options.ScreenKeepaliveIntervalMs;
+        return typeof override === 'number' && Number.isFinite(override)
+            ? override
+            : DEFAULT_SCREEN_KEEPALIVE_INTERVAL_MS;
     }
 
     /** Opens the camera through the host's controller, and stops the capture if the camera goes away. */
