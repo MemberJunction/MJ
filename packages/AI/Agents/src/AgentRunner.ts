@@ -33,6 +33,7 @@ import { ResolveHandoffTarget, HandoffRefusalReasonText } from './handoff-target
 import { SafeResolveEffectiveAgentProperties } from './helpers/AgentHelperResolver';
 import { IsUntrustedExternalSenderRun } from './helpers/actions/AgentActionPolicyHelper';
 import { ApplyTurnSourceProvenanceToRun, StampConversationDetailSourceProvenance, type TurnSourceProvenance } from './turn-source-provenance';
+import { ExecuteWithAgentExperimentInterceptor } from './agent-experiment-hook';
 import {
     MJConversationEntity, MJConversationDetailEntity, MJConversationDetailEntityExtended, MJArtifactEntity, MJArtifactVersionEntity,
     MJArtifactPermissionEntity, MJConversationDetailArtifactEntity, MJAIAgentRunMediaEntity, MJAIAgentConfigurationEntity,
@@ -382,13 +383,19 @@ export class AgentRunner {
 
             // Execute the agent and return the result directly, threading the isolated provider.
             // Favor provider already in params (caller-supplied) over the instance-level provider.
-            try {
-                return await agentInstance.Execute({ ...runParams, provider: runParams.provider || this._provider }) as ExecuteAgentResult<R>;
-            } finally {
-                if (agentInstance.TreeBudget) {
-                    params.treeBudget = agentInstance.TreeBudget;
-                }
-            }
+            return await ExecuteWithAgentExperimentInterceptor<C, R>(
+                runParams,
+                runParams.provider || this._provider,
+                async (effectiveParams) => {
+                    try {
+                        return await agentInstance.Execute(effectiveParams) as ExecuteAgentResult<R>;
+                    } finally {
+                        if (agentInstance.TreeBudget) {
+                            params.treeBudget = agentInstance.TreeBudget;
+                        }
+                    }
+                },
+            );
             
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
@@ -772,6 +779,7 @@ export class AgentRunner {
             const turnProvenance = ApplyTurnSourceProvenanceToRun(params.conversationMessages, options);
             const modifiedParams: ExecuteAgentParams<C> = {
                 ...params,
+                ...(options.testRunId ? { testRunId: options.testRunId } : {}),
                 conversationMessages: turnProvenance.messages,
                 // First-class conversationId gates the cross-turn context features
                 // (persistent summary compaction + history retrieval tools) in BaseAgent.
