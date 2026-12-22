@@ -262,6 +262,50 @@ describe('ElevenLabsRealtimeClient', () => {
             await connect(client);
             expect(() => client.Fake.EmitRaw('not json')).not.toThrow();
         });
+
+        it('rejects Connect instead of hanging when Disconnect runs while awaiting socket open', async () => {
+            const promise = client.Connect(makeConfig(), new FakeMediaStream([new FakeTrack()]));
+            await client.Disconnect();
+            await expect(promise).rejects.toThrow('disconnected during connect');
+        });
+
+        it('rejects Connect instead of hanging when Disconnect runs while awaiting initiation metadata', async () => {
+            const promise = client.Connect(makeConfig(), new FakeMediaStream([new FakeTrack()]));
+            client.Fake.Open();
+            await flushAsync();
+            await client.Disconnect();
+            await expect(promise).rejects.toThrow('disconnected during connect');
+        });
+
+        it('stops mic capture and does not resurrect closed client when Disconnect runs during createMicCapture', async () => {
+            let resolveMic!: (capture: IPcmMicCapture) => void;
+            const deferredMic = new Promise<IPcmMicCapture>((resolve) => {
+                resolveMic = resolve;
+            });
+            const lateCapture = new FakeMicCapture();
+            class DeferredMicElevenLabsClient extends TestElevenLabsClient {
+                protected override createMicCapture(): Promise<IPcmMicCapture> {
+                    return deferredMic;
+                }
+            }
+            const deferredClient = new DeferredMicElevenLabsClient();
+            const { states } = collect(deferredClient);
+
+            const connectPromise = deferredClient.Connect(makeConfig(), new FakeMediaStream([new FakeTrack()]));
+            deferredClient.Fake.Open();
+            deferredClient.Fake.EmitServer(metadataEvent());
+            await flushAsync();
+
+            await deferredClient.Disconnect();
+            expect(states.at(-1)).toBe('closed');
+
+            resolveMic(lateCapture);
+            await connectPromise;
+
+            expect(lateCapture.Stopped).toBe(true);
+            expect(states.at(-1)).toBe('closed');
+            expect(states).not.toContain('listening');
+        });
     });
 
     describe('transcript translation (FINAL-only on this provider)', () => {
@@ -827,6 +871,92 @@ describe('tool-result nudge — result lands after the turn closed', () => {
         client.Emit({ type: 'interruption', interruption_event: { event_id: 9 } });
         vi.advanceTimersByTime(2000);
         expect(userMessages()).toHaveLength(0);
+    });
+
+    it('does NOT nudge after CancelActiveResponse', () => {
+        client.SendToolResult('tc1', '{"success":true}');
+        client.CancelActiveResponse();
+        vi.advanceTimersByTime(2000);
+        expect(userMessages()).toHaveLength(0);
+    });
+
+    it('does NOT nudge after SendText', () => {
+        client.SendToolResult('tc1', '{"success":true}');
+        client.SendText('never mind');
+        vi.advanceTimersByTime(2000);
+        expect(userMessages()).toHaveLength(1);
+        expect((userMessages()[0] as { text: string }).text).toBe('never mind');
+    });
+
+    it('does NOT nudge after agent_response_complete or client_tool_call', () => {
+        client.SendToolResult('tc1', '{"success":true}');
+        client.Emit({ type: 'agent_response_complete' });
+        vi.advanceTimersByTime(2000);
+        expect(userMessages()).toHaveLength(0);
+
+        client.Emit({
+            type: 'client_tool_call',
+            client_tool_call: { tool_name: 'invoke-target-agent', tool_call_id: 'tc2', parameters: {} },
+        });
+        client.SendToolResult('tc2', '{"success":true}');
+        client.Emit({
+            type: 'client_tool_call',
+            client_tool_call: { tool_name: 'invoke-target-agent', tool_call_id: 'tc3', parameters: {} },
+        });
+        vi.advanceTimersByTime(2000);
+        expect(userMessages()).toHaveLength(0);
+    });
+
+    it('does NOT nudge on a closed or errored socket', () => {
+        client.SendToolResult('tc1', '{"success":true}');
+        client.Fake.onclose?.();
+        vi.advanceTimersByTime(2000);
+        expect(userMessages()).toHaveLength(0);
+        expect(client.IsBusy).toBe(false);
+    });
+
+    it('does NOT fire a stale nudge across Reconnect', async () => {
+        const nextSocket = new FakeElevenSocket();
+        class ReconnectTestElevenLabsClient extends TestElevenLabsClient {
+            public SocketsCreated = 0;
+            protected override createSocket(signedUrl: string): IElevenLabsClientSocket {
+                this.SocketsCreated++;
+                this.LastSignedUrl = signedUrl;
+                return this.SocketsCreated === 1 ? this.Fake : nextSocket;
+            }
+            public async TriggerManualReconnect(): Promise<void> {
+                const controller = new AbortController();
+                const promise = this.Reconnect({
+                    Reason: 'duration-limit',
+                    Credential: {
+                        EphemeralToken: 'wss://api.elevenlabs.io/v1/convai/conversation?token=fresh',
+                        ExpiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+                    },
+                    ResumptionHandle: null,
+                    ConversationSeed: null,
+                    Seed: { Entries: [], EstimatedTokens: 0 },
+                    Signal: controller.signal,
+                    Abandoned: false,
+                });
+                nextSocket.Open();
+                await Promise.resolve();
+                nextSocket.EmitServer(metadataEvent());
+                await promise;
+            }
+        }
+
+        const reconnectClient = new ReconnectTestElevenLabsClient();
+        await connect(reconnectClient);
+        reconnectClient.Emit({
+            type: 'client_tool_call',
+            client_tool_call: { tool_name: 'invoke-target-agent', tool_call_id: 'tc_r', parameters: {} },
+        });
+        reconnectClient.SendToolResult('tc_r', '{"success":true}');
+        await reconnectClient.TriggerManualReconnect();
+
+        vi.advanceTimersByTime(2000);
+        const nextUserMessages = nextSocket.SentFrames().filter((f) => f.type === 'user_message');
+        expect(nextUserMessages).toHaveLength(0);
     });
 });
 
