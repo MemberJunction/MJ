@@ -215,7 +215,7 @@ describe('VisualPerceptionPump', () => {
         });
     });
 
-    it('CancelPending cancels the settle but keeps the dedupe frame; Dispose forgets both', async () => {
+    it('CancelPending cancels the settle but keeps the dedupe frame; Dispose stops future pushes', async () => {
         vi.setSystemTime(10_000);
         const h = makeHarness();
         await h.pump.OnChange();
@@ -225,10 +225,243 @@ describe('VisualPerceptionPump', () => {
         await vi.advanceTimersByTimeAsync(5000);
         expect(h.pushed).toEqual(['f1']);
 
-        h.pump.Dispose();
-        vi.setSystemTime(30_000);
+        vi.setSystemTime(20_000);
         h.state.frame = 'f1';
-        await h.pump.OnChange(); // dedupe frame forgotten, so f1 is pushed again
-        expect(h.pushed).toEqual(['f1', 'f1']);
+        await h.pump.OnChange(); // dedupe frame kept across CancelPending
+        expect(h.pushed).toEqual(['f1']);
+
+        h.state.frame = 'f2';
+        await h.pump.OnChange(); // pushes f2 at t=20_000
+        h.state.frame = 'f3';
+        await h.pump.OnChange(); // inside cadence: arms trailing settle
+        h.pump.Dispose();
+        await vi.advanceTimersByTimeAsync(5000);
+        vi.setSystemTime(30_000);
+        await h.pump.OnChange();
+        expect(h.pushed).toEqual(['f1', 'f2']);
+    });
+
+    describe('in-flight capture ordering, cadence pacing, and lifecycle checks', () => {
+        function createDeferred<T>() {
+            let resolve!: (value: T) => void;
+            const promise = new Promise<T>((r) => {
+                resolve = r;
+            });
+            return { promise, resolve };
+        }
+
+        it('paces overlapping OnChange calls during an in-flight capture into one trailing settle', async () => {
+            vi.setSystemTime(10_000);
+            const pending: Array<ReturnType<typeof createDeferred<string | null>>> = [];
+            const h = makeHarness({
+                CaptureFrame: () => {
+                    h.captures.count++;
+                    const d = createDeferred<string | null>();
+                    pending.push(d);
+                    return d.promise;
+                },
+            });
+
+            const first = h.pump.OnChange();
+            expect(h.captures.count).toBe(1);
+
+            h.state.frame = 'f2';
+            h.state.changeId = 2;
+            vi.setSystemTime(10_200);
+            const second = h.pump.OnChange();
+
+            // Second change during an active capture must not launch a second concurrent capture.
+            expect(h.captures.count).toBe(1);
+            await second;
+
+            pending[0].resolve('f1');
+            await first;
+            expect(h.pushed).toEqual(['f1']);
+
+            // Advancing past the cadence triggers the trailing settle with the latest state.
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(h.captures.count).toBe(2);
+            pending[1].resolve('f2');
+            await Promise.resolve();
+            expect(h.pushed).toEqual(['f1', 'f2']);
+            expect(h.reports[1]).toEqual({ frame: 'f2', reason: 'settle', changeId: 2 });
+        });
+
+        it('discards an older OnChange capture when Confirm supersedes it and completes first', async () => {
+            vi.setSystemTime(10_000);
+            const pending: Array<ReturnType<typeof createDeferred<string | null>>> = [];
+            const h = makeHarness({
+                CaptureFrame: () => {
+                    h.captures.count++;
+                    const d = createDeferred<string | null>();
+                    pending.push(d);
+                    return d.promise;
+                },
+            });
+
+            const changePromise = h.pump.OnChange();
+            h.state.frame = 'f2';
+            h.state.changeId = 2;
+            const confirmPromise = h.pump.Confirm();
+
+            expect(pending).toHaveLength(2);
+            pending[1].resolve('f2');
+            await confirmPromise;
+            expect(h.pushed).toEqual(['f2']);
+            expect(h.notes).toEqual([2]);
+
+            // Older capture resolves after Confirm and must not overwrite the newer frame.
+            pending[0].resolve('f1');
+            await changePromise;
+            expect(h.pushed).toEqual(['f2']);
+            expect(h.reports).toEqual([{ frame: 'f2', reason: 'confirmation', changeId: 2 }]);
+        });
+
+        it('discards an older Confirm capture when a newer Confirm supersedes it', async () => {
+            vi.setSystemTime(10_000);
+            const pending: Array<ReturnType<typeof createDeferred<string | null>>> = [];
+            const h = makeHarness({
+                CaptureFrame: () => {
+                    h.captures.count++;
+                    const d = createDeferred<string | null>();
+                    pending.push(d);
+                    return d.promise;
+                },
+            });
+
+            const firstConfirm = h.pump.Confirm();
+            h.state.frame = 'f2';
+            h.state.changeId = 2;
+            const secondConfirm = h.pump.Confirm();
+
+            pending[1].resolve('f2');
+            await secondConfirm;
+            pending[0].resolve('f1');
+            await firstConfirm;
+
+            expect(h.pushed).toEqual(['f2']);
+            expect(h.notes).toEqual([2]);
+        });
+
+        it('skips pushing when permission is disabled while CaptureFrame is in flight', async () => {
+            vi.setSystemTime(10_000);
+            let permitted = true;
+            const pending: Array<ReturnType<typeof createDeferred<string | null>>> = [];
+            const h = makeHarness({
+                IsPermitted: () => permitted,
+                CaptureFrame: () => {
+                    const d = createDeferred<string | null>();
+                    pending.push(d);
+                    return d.promise;
+                },
+            });
+
+            const changePromise = h.pump.OnChange();
+            permitted = false;
+            pending[0].resolve('f1');
+            await changePromise;
+
+            permitted = true;
+            h.state.changeId = 2;
+            const confirmPromise = h.pump.Confirm();
+            permitted = false;
+            pending[1].resolve('f2');
+            await confirmPromise;
+
+            expect(h.pushed).toEqual([]);
+            expect(h.reports).toEqual([]);
+            expect(h.notes).toEqual([]);
+        });
+
+        it('skips pushing when the inbound video track drops while CaptureFrame is in flight', async () => {
+            vi.setSystemTime(10_000);
+            const pending: Array<ReturnType<typeof createDeferred<string | null>>> = [];
+            const h = makeHarness({
+                CaptureFrame: () => {
+                    const d = createDeferred<string | null>();
+                    pending.push(d);
+                    return d.promise;
+                },
+            });
+
+            const changePromise = h.pump.OnChange();
+            h.state.videoUp = false;
+            pending[0].resolve('f1');
+            await changePromise;
+
+            expect(h.pushed).toEqual([]);
+            expect(h.reports).toEqual([]);
+        });
+
+        it('skips pushing in-flight captures and ignores future calls after Dispose', async () => {
+            vi.setSystemTime(10_000);
+            const pending: Array<ReturnType<typeof createDeferred<string | null>>> = [];
+            const h = makeHarness({
+                CaptureFrame: () => {
+                    h.captures.count++;
+                    const d = createDeferred<string | null>();
+                    pending.push(d);
+                    return d.promise;
+                },
+            });
+
+            const changePromise = h.pump.OnChange();
+            h.pump.Dispose();
+            pending[0].resolve('f1');
+            await changePromise;
+
+            vi.setSystemTime(20_000);
+            const afterChange = h.pump.OnChange();
+            const afterConfirm = h.pump.Confirm();
+            const afterRefresh = h.pump.Refresh();
+            expect(h.captures.count).toBe(1);
+            await Promise.all([afterChange, afterConfirm, afterRefresh]);
+            expect(h.pushed).toEqual([]);
+            expect(h.reports).toEqual([]);
+            expect(h.notes).toEqual([]);
+        });
+
+        it('skips an in-flight Confirm capture and confirmation note when disposed mid-capture', async () => {
+            vi.setSystemTime(10_000);
+            const deferred = createDeferred<string | null>();
+            const h = makeHarness({
+                CaptureFrame: () => deferred.promise,
+            });
+
+            const confirmPromise = h.pump.Confirm();
+            h.pump.Dispose();
+            deferred.resolve('f1');
+            await confirmPromise;
+
+            expect(h.pushed).toEqual([]);
+            expect(h.notes).toEqual([]);
+        });
+
+        it('cancels an in-flight capture on CancelPending while allowing subsequent captures', async () => {
+            vi.setSystemTime(10_000);
+            const pending: Array<ReturnType<typeof createDeferred<string | null>>> = [];
+            const h = makeHarness({
+                CaptureFrame: () => {
+                    h.captures.count++;
+                    const d = createDeferred<string | null>();
+                    pending.push(d);
+                    return d.promise;
+                },
+            });
+
+            const first = h.pump.OnChange();
+            h.pump.CancelPending();
+            pending[0].resolve('f1');
+            await first;
+            expect(h.pushed).toEqual([]);
+
+            h.state.frame = 'f2';
+            h.state.changeId = 2;
+            const second = h.pump.OnChange();
+            expect(h.captures.count).toBe(2);
+            pending[1].resolve('f2');
+            await second;
+            expect(h.pushed).toEqual(['f2']);
+        });
     });
 });
