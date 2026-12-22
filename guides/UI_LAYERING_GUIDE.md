@@ -525,6 +525,64 @@ not have to be clean to start; it has to stop getting dirtier.
 
 ---
 
+## 12. Desktop & Electron Unified Shell Compatibility
+
+MemberJunction Desktop runs an **Option C Hybrid Dual-Mode** architecture: the main and
+tear-off windows load the deployed MJ Explorer SPA (including every installed OpenApp and
+custom entity form) inside a per-workspace isolated Chromium session partition
+(`persist:ws-<hash>`), while a lean local `app://mj-shell` bundle owns the pre-auth connect
+screen, offline fallback, instant companion overlays (`⌥Space` Quick Summon, Tray Popover,
+Floating Mini-Bar, Pinned Widgets), and tamper-proof security dialogs.
+
+Following the L0–L3 rules above gives every core surface and OpenApp **zero-rewrite
+compatibility** with MJ Desktop:
+
+| Layer | Desktop responsibility | Required discipline |
+|---|---|---|
+| **L0** (`packages/DesktopApp/src/**`) | Electron main/preload host, workspace registry, origin trust, native menus, OS notifications, deep links, tear-off windows, companion windows | Pure TypeScript — zero Angular imports |
+| **L1 / L2** (`*-ng-widgets`, `@memberjunction/ng-auth-services`, `@memberjunction/ng-notifications`) | Optional desktop capability detection via `DesktopBridgeService` (`IsElectron`) | Feature-detect only (graceful browser no-op); **never** import `electron`, `@angular/router`, or `@memberjunction/ng-shared` |
+| **L3** (Explorer surfaces & OpenApps) | `BaseResourceComponent` / `BaseDashboard` / entity forms, plus `DesktopShellIntegrationService` (`IsDesktopHost`) | Navigate exclusively via `NavigationService`, always call `NotifyLoadComplete()`, and round-trip tab state through query params |
+
+### Zero-rewrite checklist for Explorer surfaces and OpenApps
+
+1. **Navigation & state round-trip:** Always route through `NavigationService`, call
+   `NotifyLoadComplete()`, and mirror restorable tab state into query parameters. That
+   single contract makes `mj://` deep links, OS Back/Forward (`Cmd+[` / `Cmd+]`),
+   Universal Tab Tear-Off (`?mjWindowMode=tearoff`), and post-update restart restore work
+   automatically for every OpenApp tab.
+2. **User preferences:** Store preferences in `UserInfoEngine.Instance` (`MJ: User Settings`) —
+   never `localStorage` or `sessionStorage`. Desktop isolates each workspace in its own
+   session partition, and `UserInfoEngine` keeps preferences consistent across web, main
+   desktop windows, and torn-off windows.
+3. **External links & printable output:** Open external URLs with
+   `window.open(url, '_blank', 'noopener,noreferrer')`, which Desktop's `setWindowOpenHandler`
+   routes safely to the OS default browser. Never open blank popups (`window.open('', '_blank')`)
+   to print or inject HTML — blank popups are denied by Electron's navigation lockdown. For
+   printable reports, render into an off-screen `0×0`, `visibility: hidden` `<iframe srcdoc>`
+   with a `script-src 'none'` CSP and invoke print on that frame.
+4. **Custom top-region chrome:** Apps supplying a custom top bar via
+   `BaseApplication.GetShellLayout()` (`TopRegionType`) automatically inherit
+   `--mj-desktop-titlebar-inset-left` (`84px` on macOS for traffic lights; `0px` elsewhere),
+   `--mj-desktop-titlebar-inset-right` (`140px` on Windows/Linux for native `titleBarOverlay`
+   controls; `0px` elsewhere), and the `.mj-desktop-drag-region` utility class
+   (`-webkit-app-region: drag`, with interactive controls automatically set to `no-drag`).
+5. **Progressive desktop enhancement (zero Electron imports):** Never import `electron` or
+   access Electron IPC directly from an OpenApp or widget. Inject `DesktopBridgeService`
+   (L1/L2, from `@memberjunction/ng-auth-services`) or `DesktopShellIntegrationService`
+   (L3, from `@memberjunction/ng-explorer-core`, checking `IsDesktopHost`) when adding
+   optional desktop-only enhancements. `DesktopKeychainAuthService` is also available in
+   `@memberjunction/ng-auth-services` as an opt-in, tested hook ready for incremental
+   per-provider OIDC/PKCE adoption (existing Auth0/MSAL/Okta SDK internals remain unchanged
+   and continue to operate inside the workspace's isolated session partition).
+6. **Non-negotiable security boundaries:** `window.mjDesktopBridge` is injected fail-closed
+   into the main frame of `app://mj-shell` and the single verified workspace origin only (no
+   wildcards, no subframes). Untrusted embedded iframes (such as ComponentSpec previews) stay
+   opaque-origin (`sandbox="allow-scripts"`) with zero bridge access, and tamper-proof
+   security dialogs (`screen-picker.html`, `control-consent.html`, control border/HUD) remain
+   local on `app://mj-shell` and are never served from remote Explorer DOM.
+
+---
+
 ## Related
 
 - [Navigation & Routing Guide](NAVIGATION_AND_ROUTING_GUIDE.md) — why `NavigationService`, never `Router`
