@@ -18,7 +18,7 @@ import {
     RunView,
     UserInfo
 } from "@memberjunction/core";
-import type { CompositeKey } from "@memberjunction/core";
+import type { CompositeKey, EntityInfo } from "@memberjunction/core";
 import type { MJFileEntity, MJFileEntityRecordLinkEntity } from "@memberjunction/core-entities";
 import { ParsePdf, ParseSpreadsheet, ParseWord, SheetsToText } from "@memberjunction/document-parsing";
 import { EscapeSQLString, IsValidUUID } from "@memberjunction/global";
@@ -37,6 +37,12 @@ const LINKS_ENTITY = 'MJ: File Entity Record Links';
 /** One answer for a file that is missing, unreadable, not uploaded or in a category that is not allowed, so a caller cannot tell them apart. */
 const FILE_NOT_FOUND = 'File not found';
 const RECORD_NOT_FOUND = 'Record not found';
+
+/** Content types that say nothing about the file; S3 uses the second when an upload names none. */
+const GENERIC_TYPES = ['application/octet-stream', 'binary/octet-stream'];
+
+/** How a zip, and so an .xlsx workbook, begins. */
+const ZIP_SIGNATURE = Buffer.from('PK\x03\x04', 'latin1');
 
 /** The fields of a file a caller is shown. The storage provider and key are left out. */
 type ListedFile = Pick<MJFileEntity, 'ID' | 'Name' | 'Description' | 'Category' | 'ContentType' | 'Status'>;
@@ -74,7 +80,11 @@ function addListRecordFilesTool(addToolWithFilter: AddToolFn, settings: MCPServe
             entityName: z.string().describe("The exact name of the record's entity, as Get_Entity_List returns it"),
             recordID: z.string().describe("The record's primary key: the bare value, or Field|Value (joined with ||) for a composite key"),
         }),
-        scopeInfo: { scopePath: 'entity:read', resource: FILES_ENTITY },
+        // Both: the listing also tells the caller that the record exists.
+        scopeInfo: (props) => [
+            { scopePath: 'entity:read', resource: canonicalEntityName(String(props.entityName)) },
+            { scopePath: 'entity:read', resource: FILES_ENTITY },
+        ],
         async execute(props, sessionContext) {
             return answer('List_Record_Files', async () => ({
                 files: await listRecordFiles(String(props.entityName), String(props.recordID), settings, sessionContext.user),
@@ -120,6 +130,17 @@ async function answer(toolName: string, body: () => Promise<object>): Promise<st
     }
 }
 
+/** The entity with this name, matched as the metadata matches it; undefined for a blank name, which the lookup throws on. */
+function entityNamed(md: Metadata, entityName: string): EntityInfo | undefined {
+    return entityName.trim() ? md.EntityByName(entityName) : undefined;
+}
+
+/** The name an API key's entity rules are written against, so another spelling of it cannot miss a deny rule. */
+function canonicalEntityName(entityName: string): string {
+    const md = new Metadata(); // global-provider-ok: MCP server bootstrap
+    return entityNamed(md, entityName)?.Name ?? entityName;
+}
+
 async function listRecordFiles(
     entityName: string, recordID: string, settings: MCPServerFileToolInfo, user: UserInfo
 ): Promise<Record<string, unknown>[]> {
@@ -156,7 +177,7 @@ async function listRecordFiles(
 async function readableRecord(
     md: Metadata, entityName: string, recordID: string, user: UserInfo
 ): Promise<{ entityID: string; key: CompositeKey }> {
-    const entity = md.EntityByName(entityName);
+    const entity = entityNamed(md, entityName);
     const key = ParseStoredRecordKey(entity, recordID);
     if (!entity || !key || !entity.GetUserPermisions(user).CanRead) {
         throw new FileToolError(RECORD_NOT_FOUND);
@@ -185,7 +206,7 @@ async function linkedFileIDs(entityID: string, key: CompositeKey, user: UserInfo
     if (!result.Success) {
         throw new Error(`reading file links: ${result.ErrorMessage}`);
     }
-    return result.Results.map((link) => link.FileID);
+    return [...new Set(result.Results.map((link) => link.FileID))];
 }
 
 async function getFileText(fileID: string, offset: number, settings: MCPServerFileToolInfo, user: UserInfo): Promise<object> {
@@ -203,7 +224,7 @@ async function getFileText(fileID: string, offset: number, settings: MCPServerFi
         totalCharacters: text.length,
         nextOffset: end < text.length ? end : null,
         ...(text.length === 0
-            ? { warning: 'No text was found. The document may be a scan. Do not conclude anything about its content from this result.' }
+            ? { warning: 'No text was found. The document may be empty or a scan. Do not conclude anything about its content from this result.' }
             : {}),
     };
 }
@@ -224,17 +245,37 @@ async function readableFile(fileID: string, settings: MCPServerFileToolInfo, use
     return file;
 }
 
-/** The object's bytes and content type, after the storage gate and the size limit. */
+/** The object's bytes and content type, after the storage gate, the type check and the size limit. */
 async function readBytes(
     file: MJFileEntity, settings: MCPServerFileToolInfo, user: UserInfo
 ): Promise<{ bytes: Buffer; contentType: string }> {
     const resolved = await resolveObject(file, user);
     const stored = await resolved.Driver.GetObjectMetadata({ fullPath: resolved.ObjectKey });
-    if (stored.size > settings.maxFileBytes) {
-        throw new FileToolError(`The file is ${stored.size} bytes; this server reads files up to ${settings.maxFileBytes} bytes.`);
+    const contentType = specificType(file.ContentType) || specificType(stored.contentType);
+    if (!hasTextParser(contentType)) {
+        throw new FileToolError(`Text cannot be read from a file of type '${contentType || 'unknown'}'.`);
     }
-    const contentType = (file.ContentType || stored.contentType || '').split(';')[0].trim().toLowerCase();
-    return { bytes: await resolved.Driver.GetObject({ fullPath: resolved.ObjectKey }), contentType };
+    assertSize(stored.size, settings);
+    const bytes = await resolved.Driver.GetObject({ fullPath: resolved.ObjectKey });
+    // Again on the bytes: most storage drivers report 0 when they do not know the size.
+    assertSize(bytes.length, settings);
+    return { bytes, contentType };
+}
+
+function assertSize(size: number, settings: MCPServerFileToolInfo): void {
+    if (size > settings.maxFileBytes) {
+        throw new FileToolError(`The file is ${size} bytes; this server reads files up to ${settings.maxFileBytes} bytes.`);
+    }
+}
+
+/** A content type without its parameters, or '' when it is missing or only says "some bytes". */
+function specificType(contentType: string | null | undefined): string {
+    const type = (contentType ?? '').split(';')[0].trim().toLowerCase();
+    return GENERIC_TYPES.includes(type) ? '' : type;
+}
+
+function hasTextParser(contentType: string): boolean {
+    return [IsPdfContentType, IsWordContentType, IsSpreadsheetContentType, IsTextContentType].some((is) => is(contentType));
 }
 
 async function resolveObject(file: MJFileEntity, user: UserInfo) {
@@ -260,12 +301,13 @@ async function extractText(bytes: Buffer, contentType: string): Promise<Extracte
         return ParseWord(bytes);
     }
     if (IsSpreadsheetContentType(contentType)) {
+        // By the bytes: the old Excel type is also put on .xlsx files, and an encrypted .xlsx is not a zip.
+        if (!bytes.subarray(0, ZIP_SIGNATURE.length).equals(ZIP_SIGNATURE)) {
+            throw new FileToolError('Text cannot be read from this spreadsheet: it is not an .xlsx workbook, or it is password-protected.');
+        }
         return { Text: SheetsToText(await ParseSpreadsheet(bytes)) };
     }
-    if (IsTextContentType(contentType)) {
-        return { Text: bytes.toString('utf8') };
-    }
-    throw new FileToolError(`Text cannot be read from a file of type '${contentType || 'unknown'}'.`);
+    return { Text: bytes.toString('utf8') };
 }
 
 /** Whether the configuration lets files of this category through. With a list set, a file with no category is refused. */

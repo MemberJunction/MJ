@@ -169,6 +169,9 @@ mcpServerSettings: {
   hooks on `MJ: Files` decide which files exist for that user, and the storage access check runs before any
   bytes are read. A file the user may not read, one outside `allowedCategories` and one that does not exist
   all get the same answer.
+- With an API key, `List_Record_Files` needs `entity:read` on both `MJ: Files` and the record's entity;
+  `Get_File_Text` needs it on `MJ: Files`.
+- Old binary `.xls` and password-protected workbooks are refused; old `.doc` files are read.
 - They return text, never a storage key or a download URL.
 - Storage account permissions are read through the server's query cache, so a change made in MJAPI may not apply
   here until this server restarts. Role, row-filter and file changes apply at once.

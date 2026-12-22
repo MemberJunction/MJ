@@ -39,6 +39,7 @@ import * as path from 'path';
 import { AIEngine } from "@memberjunction/aiengine";
 import { ChatMessage } from "@memberjunction/ai";
 import { CredentialEngine } from "@memberjunction/credentials";
+import { FileStorageEngine } from "@memberjunction/storage";
 import { GetAPIKeyEngine } from "@memberjunction/api-keys";
 import * as http from 'http';
 import { MJActionEntityExtended, RunActionParams } from "@memberjunction/actions-base";
@@ -493,6 +494,29 @@ async function authorizeToolCall(
 }
 
 /**
+ * Authorizes a tool call that needs every one of `scopes`.
+ *
+ * @param sessionContext - The authenticated session context
+ * @param scopes - The scopes the call needs; an empty list is refused, since it would check nothing
+ * @returns The first scope refused and why, or null when all are allowed
+ */
+async function firstDeniedScope(
+    sessionContext: MCPSessionContext,
+    scopes: ToolScopeInfo[]
+): Promise<{ scopeInfo?: ToolScopeInfo; error?: string } | null> {
+    if (scopes.length === 0) {
+        return { error: 'The tool declares no scope to authorize' };
+    }
+    for (const scopeInfo of scopes) {
+        const result = await authorizeToolCall(sessionContext, scopeInfo);
+        if (!result.allowed) {
+            return { scopeInfo, error: result.error };
+        }
+    }
+    return null;
+}
+
+/**
  * Authorizes an API key-authenticated tool call against the key's scope permissions.
  * Uses the two-level scope evaluation (application ceiling + key scopes).
  *
@@ -775,9 +799,10 @@ export interface ToolConfig {
      * Scope information for authorization. Can be:
      * - Static object: { scopePath: 'action:execute', resource: 'MyAction' }
      * - Function: (props) => ({ scopePath: 'entity:read', resource: props.entityName })
+     * - An array, static or returned by the function: the caller needs every scope in it
      * If not provided, no authorization check is performed.
      */
-    scopeInfo?: ToolScopeInfo | ((props: Record<string, unknown>) => ToolScopeInfo);
+    scopeInfo?: ToolScopeInfo | ToolScopeInfo[] | ((props: Record<string, unknown>) => ToolScopeInfo | ToolScopeInfo[]);
 }
 
 /**
@@ -957,14 +982,14 @@ export function CreateSessionToolRegistrar(
                             ? config.scopeInfo(params)
                             : config.scopeInfo;
 
-                        const authResult = await authorizeToolCall(sessionContext, scopeInfo);
-                        if (!authResult.allowed) {
+                        const denial = await firstDeniedScope(sessionContext, Array.isArray(scopeInfo) ? scopeInfo : [scopeInfo]);
+                        if (denial) {
                             return {
                                 content: [{ type: "text" as const, text: JSON.stringify({
                                     error: 'Authorization denied',
-                                    reason: authResult.error,
-                                    scope: scopeInfo.scopePath,
-                                    resource: scopeInfo.resource
+                                    reason: denial.error,
+                                    scope: denial.scopeInfo?.scopePath,
+                                    resource: denial.scopeInfo?.resource
                                 }) }]
                             };
                         }
@@ -1115,6 +1140,12 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
         console.log('Loading credentials into cache...');
         await CredentialEngine.Instance.Config(false, systemUser);
         console.log('Credentials loaded successfully.');
+
+        // The file tools read storage through this engine, which otherwise loads its accounts and
+        // starts every driver as whichever user calls first, on that user's request.
+        if (_config.mcpServerSettings?.fileTools?.enabled) {
+            await FileStorageEngine.Instance.Config(false, systemUser);
+        }
 
         // Initialize API Key engine for scope-based authorization
         console.log('Initializing API Key engine...');

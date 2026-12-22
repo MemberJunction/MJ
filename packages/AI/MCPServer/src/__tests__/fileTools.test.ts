@@ -26,6 +26,7 @@ const { state, StorageAccountAccessDeniedError, TrackedFileAccessDeniedError } =
         loadUsers: [] as (UserInfo | undefined)[],
         resolve: vi.fn(),
         getObject: vi.fn(),
+        parseSpreadsheet: vi.fn(),
         size: 100,
         storedType: 'text/plain',
     },
@@ -41,13 +42,18 @@ vi.mock('@memberjunction/storage', () => ({
     TrackedFileAccessDeniedError,
 }));
 
+vi.mock('@memberjunction/document-parsing', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@memberjunction/document-parsing')>()),
+    ParseSpreadsheet: state.parseSpreadsheet,
+}));
+
 vi.mock('@memberjunction/core', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/core')>();
     return {
         ...actual,
         Metadata: class {
             get Entities() { return state.entities; }
-            EntityByName(name: string) { return state.entities.find((e) => e.Name === name); }
+            EntityByName(name: string) { return state.entities.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()); }
             EntityByID(id: string) { return state.entities.find((e) => e.ID === id); }
             async GetEntityObject(name: string, user?: UserInfo) {
                 state.loadUsers.push(user);
@@ -157,16 +163,30 @@ describe('registration', () => {
         expect(tools(settings({ enabled: false })).size).toBe(0);
     });
 
-    it('registers exactly the listed names, under the entity read scope of MJ: Files', () => {
-        const found = tools(settings());
-        expect([...found.keys()]).toEqual([...FILE_TOOL_NAMES]);
-        for (const tool of found.values()) {
-            expect(tool.scopeInfo).toEqual({ scopePath: 'entity:read', resource: 'MJ: Files' });
-        }
+    it('registers exactly the listed names', () => {
+        expect([...tools(settings()).keys()]).toEqual([...FILE_TOOL_NAMES]);
+    });
+
+    it('needs entity read on MJ: Files, and for a listing on the entity of the record too', () => {
+        const scopes = (name: string, props: Record<string, unknown>) => {
+            const scopeInfo = tools(settings()).get(name)?.scopeInfo;
+            return typeof scopeInfo === 'function' ? scopeInfo(props) : scopeInfo;
+        };
+        const files = { scopePath: 'entity:read', resource: 'MJ: Files' };
+        expect(scopes('Get_File_Text', { fileID: FILE_ID })).toEqual(files);
+        expect(scopes('List_Record_Files', { entityName: 'Contracts' })).toEqual([{ scopePath: 'entity:read', resource: 'Contracts' }, files]);
+        // The name the lookup resolves to, so a key's deny rule for the entity cannot be missed by spelling.
+        expect(scopes('List_Record_Files', { entityName: ' payroll ' })).toEqual([{ scopePath: 'entity:read', resource: 'Payroll' }, files]);
+        expect(scopes('List_Record_Files', { entityName: 'No Such Entity' })).toEqual([{ scopePath: 'entity:read', resource: 'No Such Entity' }, files]);
     });
 });
 
 describe('List_Record_Files', () => {
+    it('does not throw on a blank entity name while working out the scopes', () => {
+        const scopeInfo = tools(settings()).get('List_Record_Files')?.scopeInfo;
+        expect(() => typeof scopeInfo === 'function' && scopeInfo({ entityName: '' })).not.toThrow();
+    });
+
     it('lists the files linked to the record, read as the caller, without storage details', async () => {
         const result = await list();
         expect(result.success).toBe(true);
@@ -191,8 +211,15 @@ describe('List_Record_Files', () => {
             await list({ entityName: 'Payroll' }),
             await list({ entityName: 'No Such Entity' }),
         ];
+        answers.push(await list({ entityName: ' ' }));
         for (const result of answers) expect(result).toEqual({ success: false, errorMessage: 'Record not found' });
         expect(state.views).toHaveLength(0);
+    });
+
+    it('asks for each linked file once', async () => {
+        state.links = [{ FileID: FILE_ID }, { FileID: FILE_ID }];
+        await list();
+        expect(state.views[1].ExtraFilter.split(FILE_ID)).toHaveLength(2);
     });
 
     it('escapes a quote in the record ID', async () => {
@@ -270,8 +297,14 @@ describe('Get_File_Text', () => {
         expect(state.getObject).not.toHaveBeenCalled();
     });
 
-    it('reads a PDF, using the stored content type when the row has none', async () => {
-        Object.assign(state.records['MJ: Files'][FILE_ID], { ContentType: null });
+    it.each([0, NaN])('refuses a file over the size limit after download when storage reports its size as %s', async (size) => {
+        state.size = size;
+        state.getObject.mockResolvedValue(Buffer.alloc(1001, 'a'));
+        expect((await read()).errorMessage).toContain('up to 1000 bytes');
+    });
+
+    it.each([null, 'application/octet-stream', 'binary/octet-stream'])('reads a PDF by its stored content type when the row says %s', async (ContentType) => {
+        Object.assign(state.records['MJ: Files'][FILE_ID], { ContentType });
         state.storedType = 'application/pdf';
         state.getObject.mockResolvedValue(pdf('Net thirty days'));
         expect(await read()).toMatchObject({ success: true, contentType: 'application/pdf', pages: 1, text: 'Net thirty days' });
@@ -288,5 +321,24 @@ describe('Get_File_Text', () => {
     it('says so when the type has no text', async () => {
         Object.assign(state.records['MJ: Files'][FILE_ID], { ContentType: 'image/png' });
         expect((await read()).errorMessage).toContain("type 'image/png'");
+        expect(state.getObject).not.toHaveBeenCalled();
+    });
+
+    it('says so when a spreadsheet is not an .xlsx workbook, whatever its type claims', async () => {
+        const oldWorkbook = Buffer.concat([Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.alloc(100)]);
+        state.getObject.mockResolvedValue(oldWorkbook);
+        for (const ContentType of ['application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']) {
+            Object.assign(state.records['MJ: Files'][FILE_ID], { ContentType });
+            expect((await read()).errorMessage).toContain('not an .xlsx workbook');
+        }
+    });
+
+    it('reads an .xlsx workbook labelled with the old Excel type', async () => {
+        const workbook = Buffer.from('PK\x03\x04rest of the zip', 'latin1');
+        state.getObject.mockResolvedValue(workbook);
+        state.parseSpreadsheet.mockResolvedValue([]);
+        Object.assign(state.records['MJ: Files'][FILE_ID], { ContentType: 'application/vnd.ms-excel' });
+        expect((await read()).success).toBe(true);
+        expect(state.parseSpreadsheet).toHaveBeenCalledWith(workbook);
     });
 });
