@@ -6,8 +6,9 @@
  *   — ZERO AG Grid Enterprise dependency!
  * - Master-detail row-expansion slot hook (`Slots.RenderDetailRow`)
  * - Conditional formatting, sticky column totals footer, sorting, inline editing
- * - Full WCAG 2.1 AA keyboard nav (`ArrowUp`/`ArrowDown`/`Home`/`End`, `Enter`/`Space` select,
- *   `ArrowRight`/`ArrowLeft` expand/collapse detail row, `Escape` clear selection)
+ * - Full WCAG 2.1 AA keyboard nav (`ArrowUp`/`ArrowDown`/`Home`/`End` row roving,
+ *   `ArrowRight`/`ArrowLeft` expand/collapse detail row or cell-level roving between cells,
+ *   `Escape` cell→row or clear selection, `Enter`/`Space` select, `F2`/`Enter` inline edit)
  */
 
 import { GridFormattingEngine } from '../engines/grid-formatting.engine.js';
@@ -400,7 +401,10 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       const td = CreateHtmlElement(doc, 'td', {
         role: 'gridcell',
         'data-field': field.Name,
-        ...(editable ? { 'data-editable': 'true', 'data-mj-cell-key': cellKey, tabindex: '-1' } : {}),
+        'data-mj-cell-key': cellKey,
+        'data-mj-roving-group': 'grid-cells',
+        tabindex: '-1',
+        ...(editable ? { 'data-editable': 'true' } : {}),
       });
       if (rules.length > 0) {
         const evalResult = GridFormattingEngine.EvaluateCell(field.Name, val, rules, bounds);
@@ -420,17 +424,20 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
           e.stopPropagation();
           this.openInlineEditor(doc, td, rowKey, field, val, displayVal);
         });
-        this.Listen(td, 'keydown', (ev) => {
-          if (!this.keyboardNavigation) return;
-          const ke = ev as KeyboardEvent;
-          if (ke.target !== ke.currentTarget) return;
-          if (ke.key === 'F2' || ke.key === 'Enter') {
-            ke.preventDefault();
-            ke.stopPropagation();
-            this.openInlineEditor(doc, td, rowKey, field, val, displayVal);
-          }
-        });
       }
+      this.Listen(td, 'keydown', (ev) => {
+        this.handleCellKeydown(
+          ev as KeyboardEvent,
+          rowKey,
+          field,
+          val,
+          displayVal,
+          editable,
+          rowElements,
+          tr,
+          td,
+        );
+      });
       tr.appendChild(td);
     }
 
@@ -573,19 +580,23 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
         return;
       case 'ArrowDown':
         ev.preventDefault();
+        this.clearGridCellTabIndex(currentRow.closest('table'));
         MoveRovingFocus(rowElements, idx, 1);
         return;
       case 'ArrowUp':
         ev.preventDefault();
+        this.clearGridCellTabIndex(currentRow.closest('table'));
         MoveRovingFocus(rowElements, idx, -1);
         return;
       case 'Home':
         ev.preventDefault();
+        this.clearGridCellTabIndex(currentRow.closest('table'));
         SetRovingTabIndex(rowElements, 0);
         rowElements[0]?.focus();
         return;
       case 'End':
         ev.preventDefault();
+        this.clearGridCellTabIndex(currentRow.closest('table'));
         SetRovingTabIndex(rowElements, rowElements.length - 1);
         rowElements[rowElements.length - 1]?.focus();
         return;
@@ -593,6 +604,14 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
         if (this.rowExpandable && !this.IsKeyExpanded(rowKey)) {
           ev.preventDefault();
           this.ExpandRow(rowKey);
+          return;
+        }
+        if (this.config.allowCellFocus !== false) {
+          const firstCell = currentRow.querySelector('td[data-mj-cell-key]') as HTMLTableCellElement | null;
+          if (firstCell) {
+            ev.preventDefault();
+            this.focusGridCell(rowElements, firstCell);
+          }
         }
         return;
       case 'ArrowLeft':
@@ -611,6 +630,108 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
         this.ClearSelection();
         return;
     }
+  }
+
+  private handleCellKeydown(
+    ev: KeyboardEvent,
+    rowKey: string,
+    field: IDataFieldSchema,
+    val: DisplayFieldValue,
+    displayVal: string,
+    editable: boolean,
+    rowElements: HTMLTableRowElement[],
+    currentRow: HTMLTableRowElement,
+    currentCell: HTMLTableCellElement,
+  ): void {
+    if (!this.keyboardNavigation || ShouldIgnoreItemKeydown(ev)) return;
+    if (editable && (ev.key === 'F2' || ev.key === 'Enter')) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.openInlineEditor(currentRow.ownerDocument, currentCell, rowKey, field, val, displayVal);
+      return;
+    }
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.focusGridRow(rowElements, currentRow);
+      return;
+    }
+    if (this.config.allowCellFocus === false) return;
+    this.moveGridCellFocus(ev, rowElements, currentRow, currentCell, field.Name);
+  }
+
+  private moveGridCellFocus(
+    ev: KeyboardEvent,
+    rowElements: HTMLTableRowElement[],
+    currentRow: HTMLTableRowElement,
+    currentCell: HTMLTableCellElement,
+    fieldName: string,
+  ): void {
+    const rowCells = Array.from(currentRow.querySelectorAll('td[data-mj-cell-key]')) as HTMLTableCellElement[];
+    const colIdx = rowCells.indexOf(currentCell);
+    const rowIdx = rowElements.indexOf(currentRow);
+    if (colIdx < 0 || rowIdx < 0) return;
+
+    switch (ev.key) {
+      case 'ArrowRight':
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (colIdx < rowCells.length - 1) {
+          this.focusGridCell(rowElements, rowCells[colIdx + 1]!);
+        }
+        return;
+      case 'ArrowLeft':
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (colIdx > 0) {
+          this.focusGridCell(rowElements, rowCells[colIdx - 1]!);
+        } else {
+          this.focusGridRow(rowElements, currentRow);
+        }
+        return;
+      case 'ArrowDown':
+      case 'ArrowUp': {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const nextRowIdx = ev.key === 'ArrowDown' ? rowIdx + 1 : rowIdx - 1;
+        const targetRow = rowElements[nextRowIdx];
+        const targetCell = targetRow?.querySelector(`td[data-field="${fieldName}"]`) as HTMLTableCellElement | null;
+        if (targetCell) {
+          this.focusGridCell(rowElements, targetCell);
+        }
+        return;
+      }
+      case 'Home':
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (rowCells[0]) this.focusGridCell(rowElements, rowCells[0]);
+        return;
+      case 'End':
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (rowCells[rowCells.length - 1]) this.focusGridCell(rowElements, rowCells[rowCells.length - 1]!);
+        return;
+    }
+  }
+
+  private focusGridCell(rowElements: HTMLTableRowElement[], targetCell: HTMLTableCellElement): void {
+    rowElements.forEach((row) => row.setAttribute('tabindex', '-1'));
+    this.clearGridCellTabIndex(targetCell.closest('table'));
+    targetCell.setAttribute('tabindex', '0');
+    targetCell.focus();
+  }
+
+  private focusGridRow(rowElements: HTMLTableRowElement[], targetRow: HTMLTableRowElement): void {
+    this.clearGridCellTabIndex(targetRow.closest('table'));
+    SetRovingTabIndex(rowElements, rowElements.indexOf(targetRow));
+    targetRow.focus();
+  }
+
+  private clearGridCellTabIndex(table: Element | null): void {
+    if (!table) return;
+    table.querySelectorAll('td[data-mj-roving-group="grid-cells"]').forEach((cell) => {
+      cell.setAttribute('tabindex', '-1');
+    });
   }
 
   private resolveOrderedFields(): IDataFieldSchema[] {
