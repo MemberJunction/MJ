@@ -22,7 +22,44 @@ const USER_DATA_DIR =
 
 const HEADED = process.env.PW_HEADED === '1' || process.env.PWDEBUG === '1';
 
-export const test = base.extend<{ context: BrowserContext; page: Page }>({
+/** Minimal EventEmitter surface needed to monitor uncaught `pageerror` events. */
+export interface PageErrorEmitter {
+  on(event: 'pageerror', listener: (error: Error) => void): this;
+  off(event: 'pageerror', listener: (error: Error) => void): this;
+}
+
+/**
+ * Runs a Playwright fixture `use` callback while capturing uncaught runtime `pageerror` events.
+ * Always removes its listener in `finally` so persistent-context pages never accumulate handlers
+ * or bleed errors across tests, and fails in teardown unless `allowPageErrors` is true.
+ */
+export async function RunWithPageErrorGuard<TPage extends PageErrorEmitter>(
+  page: TPage,
+  allowPageErrors: boolean,
+  use: (page: TPage) => Promise<void>
+): Promise<void> {
+  const pageErrors: string[] = [];
+  const onPageError = (error: Error): void => {
+    pageErrors.push(error.stack || error.message);
+  };
+  page.on('pageerror', onPageError);
+  try {
+    await use(page);
+  } finally {
+    page.off('pageerror', onPageError);
+  }
+  if (!allowPageErrors && pageErrors.length > 0) {
+    expect(pageErrors, 'Uncaught runtime pageerror(s) during test').toEqual([]);
+  }
+}
+
+export const test = base.extend<{
+  context: BrowserContext;
+  page: Page;
+  /** Opt-out for a test that intentionally triggers uncaught runtime page errors. */
+  allowPageErrors: boolean;
+}>({
+  allowPageErrors: [false, { option: true }],
   // Replace the default ephemeral context with a persistent one bound to the signed-in profile.
   context: async ({ playwright }, use) => {
     const context = await playwright.chromium.launchPersistentContext(USER_DATA_DIR, {
@@ -34,9 +71,9 @@ export const test = base.extend<{ context: BrowserContext; page: Page }>({
     await context.close();
   },
   // Use the first page from the persistent context (or open one) instead of a fresh context page.
-  page: async ({ context }, use) => {
+  page: async ({ context, allowPageErrors }, use) => {
     const page = context.pages()[0] ?? (await context.newPage());
-    await use(page);
+    await RunWithPageErrorGuard(page, allowPageErrors, use);
   },
 });
 
