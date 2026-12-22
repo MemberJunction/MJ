@@ -4,18 +4,24 @@ import type { MJTestEntity, MJTestRunEntity } from '@memberjunction/core-entitie
 import { RecordedReplayDriver } from '../drivers/RecordedReplayDriver';
 import { BuildAgentRunTape, BuildPromptRunTape } from '../replay/run-tape-builder';
 import { AgentDecisionOracle, ResponseWellFormedOracle } from '../oracles/AgentDecisionOracle';
+import { ExactMatchOracle } from '../oracles/ExactMatchOracle';
+import { SchemaValidatorOracle } from '../oracles/SchemaValidatorOracle';
 import type { DriverExecutionContext } from '../types';
 import type { IOracle } from '../oracles/IOracle';
 
 const RUN_ID = '11111111-1111-4111-8111-111111111111';
 
-function buildContext(config: Record<string, unknown>, oracleRegistry = new Map<string, IOracle>()): DriverExecutionContext {
+function buildContext(
+    config: Record<string, unknown>,
+    oracleRegistry = new Map<string, IOracle>(),
+    expectedOutcomes = '{"ok":true}',
+): DriverExecutionContext {
     return {
         test: {
             ID: 'test-1',
             Name: 'Replay test',
             InputDefinition: '{}',
-            ExpectedOutcomes: '{"ok":true}',
+            ExpectedOutcomes: expectedOutcomes,
             Configuration: JSON.stringify(config),
             MaxExecutionTimeMS: 10000,
         } as MJTestEntity,
@@ -27,9 +33,19 @@ function buildContext(config: Record<string, unknown>, oracleRegistry = new Map<
 }
 
 describe('RecordedReplayDriver', () => {
-    it('replays an inline tape with zero cost, zero side effects, and emits a Data output tagged artifactKind=Tape', async () => {
+    it('replays an inline agent tape with real ExactMatchOracle and SchemaValidatorOracle, zero cost, and emits a Data output tagged artifactKind=Tape', async () => {
+        const expectedPayload = { status: 'ok', count: 3, name: 'alpha' };
+        const expectedOutcomes = {
+            ...expectedPayload,
+        };
         const tape = BuildAgentRunTape({
-            Run: { ID: RUN_ID, Status: 'Completed', Success: true, StartingPayload: '{}', FinalPayload: '{"ok":true}' },
+            Run: {
+                ID: RUN_ID,
+                Status: 'Completed',
+                Success: true,
+                StartingPayload: '{}',
+                FinalPayload: JSON.stringify(expectedPayload),
+            },
             Steps: [
                 {
                     ID: '22222222-2222-4222-8222-222222222221',
@@ -38,7 +54,7 @@ describe('RecordedReplayDriver', () => {
                     StepType: 'Actions',
                     Status: 'Completed',
                     Success: true,
-                    OutputData: '{"ok":true}',
+                    OutputData: JSON.stringify(expectedPayload),
                 },
             ],
         });
@@ -47,17 +63,12 @@ describe('RecordedReplayDriver', () => {
             EntityByName: (name: string) => (name === 'MJ: AI Agent Runs' ? { ID: 'entity-agent-runs' } : undefined),
         } as unknown as IMetadataProvider;
 
-        const oracleEvaluate = vi.fn().mockResolvedValue({
-            oracleType: 'exact-match',
-            passed: true,
-            score: 1,
-            message: 'matched',
-        });
         const registry = new Map<string, IOracle>([
-            ['exact-match', { type: 'exact-match', evaluate: oracleEvaluate } as IOracle],
+            ['exact-match', new ExactMatchOracle()],
+            ['schema-validate', new SchemaValidatorOracle()],
         ]);
 
-        const result = await driver.Execute(
+        const exactResult = await driver.Execute(
             buildContext(
                 {
                     tape,
@@ -65,18 +76,44 @@ describe('RecordedReplayDriver', () => {
                     oracles: [{ type: 'exact-match' }],
                 },
                 registry,
+                JSON.stringify(expectedOutcomes),
             ),
         );
 
-        expect(result.status).toBe('Passed');
-        expect(result.totalCost).toBe(0);
-        expect(result.tier).toBe('replay');
-        expect(result.replay?.fellBackToLlm).toBe(false);
-        expect(result.targetLogEntityId).toBe('entity-agent-runs');
-        expect(result.outputs).toHaveLength(1);
-        expect(result.outputs?.[0].outputTypeName).toBe('Data');
-        expect(result.outputs?.[0].metadata?.artifactKind).toBe('Tape');
-        expect(oracleEvaluate).toHaveBeenCalledTimes(1);
+        expect(exactResult.status).toBe('Passed');
+        expect(exactResult.oracleResults.find((r) => r.oracleType === 'exact-match')?.passed).toBe(true);
+        expect(exactResult.totalCost).toBe(0);
+        expect(exactResult.tier).toBe('replay');
+        expect(exactResult.replay?.fellBackToLlm).toBe(false);
+        expect(exactResult.targetLogEntityId).toBe('entity-agent-runs');
+        expect(exactResult.outputs).toHaveLength(1);
+        expect(exactResult.outputs?.[0].outputTypeName).toBe('Data');
+        expect(exactResult.outputs?.[0].metadata?.artifactKind).toBe('Tape');
+
+        const schemaResult = await driver.Execute(
+            buildContext(
+                {
+                    tape,
+                    replay: { mode: 'RecordedReplay', sourceDigestSha256: tape.SourceDigestSha256 },
+                    oracles: [{ type: 'schema-validate', config: { strict: true } }],
+                },
+                registry,
+                JSON.stringify({
+                    responseSchema: {
+                        type: 'object',
+                        required: ['status', 'count', 'name'],
+                        properties: {
+                            status: { type: 'string' },
+                            count: { type: 'integer' },
+                            name: { type: 'string' },
+                        },
+                    },
+                }),
+            ),
+        );
+
+        expect(schemaResult.status).toBe('Passed');
+        expect(schemaResult.oracleResults.find((r) => r.oracleType === 'schema-validate')?.passed).toBe(true);
     });
 
     it('refuses to invoke side-effecting or non-allowlisted oracles in Execute() and Validate()', async () => {
@@ -306,5 +343,93 @@ describe('RecordedReplayDriver', () => {
         expect(wf?.passed).toBe(false);
         expect(wf?.message).not.toMatch(/no output received/i);
         expect(wf?.message).toMatch(/not a LoopAgentResponse/i);
+    });
+
+    it('unwraps agent-run wrapper cleanly for generic oracles on full replay and does not unwrap step outputs on stopAtStep (F1)', async () => {
+        const stepOutputWithWrapperShape = {
+            finalPayload: { inner: true },
+            message: 'step-note',
+            errorMessage: null,
+        };
+        const agentTape = BuildAgentRunTape({
+            Run: {
+                ID: RUN_ID,
+                Status: 'Completed',
+                Success: true,
+                StartingPayload: '{}',
+                FinalPayload: JSON.stringify({ z: 1, a: 2 }),
+                Message: 'completed run',
+            },
+            Steps: [
+                {
+                    ID: '22222222-2222-4222-8222-222222222221',
+                    StepNumber: 1,
+                    StepName: 'First',
+                    StepType: 'Actions',
+                    Status: 'Completed',
+                    Success: true,
+                    OutputData: JSON.stringify(stepOutputWithWrapperShape),
+                },
+                {
+                    ID: '22222222-2222-4222-8222-222222222222',
+                    StepNumber: 2,
+                    StepName: 'Second',
+                    StepType: 'Actions',
+                    Status: 'Completed',
+                    Success: true,
+                    OutputData: JSON.stringify({ done: true }),
+                },
+            ],
+        });
+        const driver = new RecordedReplayDriver();
+        driver.Provider = { EntityByName: () => undefined } as unknown as IMetadataProvider;
+        const registry = new Map<string, IOracle>([
+            ['exact-match', new ExactMatchOracle()],
+            ['schema-validate', new SchemaValidatorOracle()],
+        ]);
+
+        // Full replay: unwraps finalPayload with original key order { z: 1, a: 2 }
+        const fullResult = await driver.Execute(
+            buildContext(
+                { tape: agentTape, oracles: [{ type: 'exact-match' }] },
+                registry,
+                JSON.stringify({ z: 1, a: 2 }),
+            ),
+        );
+        expect(fullResult.status).toBe('Passed');
+        expect(fullResult.oracleResults.find((r) => r.oracleType === 'exact-match')?.passed).toBe(true);
+
+        // Partial replay (stopAtStep: 1): preserves step output verbatim even if it shares wrapper keys
+        const partialResult = await driver.Execute(
+            buildContext(
+                { tape: agentTape, stopAtStep: 1, oracles: [{ type: 'exact-match' }] },
+                registry,
+                JSON.stringify(stepOutputWithWrapperShape),
+            ),
+        );
+        expect(partialResult.status).toBe('Passed');
+        expect(partialResult.oracleResults.find((r) => r.oracleType === 'exact-match')?.passed).toBe(true);
+
+        // Message-only agent run falls back to message for generic oracles
+        const messageOnlyTape = BuildAgentRunTape({
+            Run: {
+                ID: RUN_ID,
+                Status: 'Completed',
+                Success: true,
+                StartingPayload: '{}',
+                FinalPayload: null,
+                Message: 'All done',
+            },
+            Steps: [],
+        });
+        const messageOnlyResult = await driver.Execute(
+            buildContext(
+                { tape: messageOnlyTape, oracles: [{ type: 'exact-match' }] },
+                registry,
+                JSON.stringify('All done'),
+            ),
+        );
+        expect(messageOnlyResult.status).toBe('Passed');
+        expect(messageOnlyResult.oracleResults.find((r) => r.oracleType === 'exact-match')?.passed).toBe(true);
     });
 });

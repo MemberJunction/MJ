@@ -323,4 +323,80 @@ describe('PIIScrubber', () => {
         expect(result.Hits.CreditCards).toBe(0);
         expect(result.Value).toEqual(payload);
     });
+
+    it('preserves original object key order so default exact-match JSON comparison succeeds (F2)', () => {
+        const scrubber = new PIIScrubber();
+        const input = {
+            status: 'ok',
+            count: 3,
+            name: 'alpha',
+            nested: {
+                zeta: true,
+                alpha: 'value',
+            },
+            blob: JSON.stringify({
+                zebra: 'last',
+                aardvark: 'first',
+                contact: 'ops@example.com',
+            }),
+        };
+
+        const result = scrubber.ScrubValue(input);
+        const value = result.Value as Record<string, unknown>;
+        expect(result.VerifiedClean).toBe(true);
+        expect(Object.keys(value)).toEqual(['status', 'count', 'name', 'nested', 'blob']);
+        expect(Object.keys(value.nested as Record<string, unknown>)).toEqual(['zeta', 'alpha']);
+        const parsedBlob = JSON.parse(String(value.blob)) as Record<string, unknown>;
+        expect(Object.keys(parsedBlob)).toEqual(['zebra', 'aardvark', 'contact']);
+        expect(parsedBlob.contact).toBe('__EMAIL_1__');
+
+        // Plain objects with no PII serialize identically to the original
+        const cleanInput = { status: 'ok', count: 3, name: 'alpha' };
+        expect(JSON.stringify(scrubber.ScrubValue(cleanInput).Value)).toBe(JSON.stringify(cleanInput));
+    });
+
+    it('redacts E.164 phone numbers and fails VerifyClean when unredacted (F3)', () => {
+        const scrubber = new PIIScrubber();
+        const usE164 = '+14155551234';
+        const ukE164 = '+447911123456';
+        const frE164 = '+33142685300';
+        const deE164 = '+4915112345678';
+        const shortIntl = '+6831234';
+
+        expect(scrubber.VerifyClean({ phone: usE164 })).toBe(false);
+        expect(scrubber.VerifyClean({ note: `Dial tel:${ukE164} now.` })).toBe(false);
+        expect(scrubber.VerifyClean({ note: `FR ${frE164}, DE ${deE164}, NU ${shortIntl}.` })).toBe(false);
+
+        const payload = {
+            us: usE164,
+            uk: `tel:${ukE164}`,
+            note: `Reach ${frE164} or ${deE164} or ${shortIntl}.`,
+            safeOffset: '2026-12-22T08:49:32+00:00',
+            safeDelta: '+100',
+            safeDecimal: '+12345678.90',
+            safeLabel: 'abc+19995550000',
+            safeEpoch: 1766400000000,
+        };
+
+        const result = scrubber.ScrubValue(payload);
+        const value = result.Value as Record<string, unknown>;
+        const serialized = JSON.stringify(result.Value);
+
+        expect(result.VerifiedClean).toBe(true);
+        expect(serialized).not.toContain(usE164);
+        expect(serialized).not.toContain(ukE164);
+        expect(serialized).not.toContain(frE164);
+        expect(serialized).not.toContain(deE164);
+        expect(serialized).not.toContain(shortIntl);
+        expect(result.Hits.Phones).toBe(5);
+        expect(result.Hits.CreditCards).toBe(0);
+        expect(value.note).not.toContain('+__CARD_');
+
+        // Non-phone values remain intact
+        expect(value.safeOffset).toBe('2026-12-22T08:49:32+00:00');
+        expect(value.safeDelta).toBe('+100');
+        expect(value.safeDecimal).toBe('+12345678.90');
+        expect(value.safeLabel).toBe('abc+19995550000');
+        expect(value.safeEpoch).toBe(1766400000000);
+    });
 });

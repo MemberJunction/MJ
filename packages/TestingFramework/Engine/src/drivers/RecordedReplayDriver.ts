@@ -56,27 +56,62 @@ function wrapValueAsPromptEvalOutput(value: unknown, executionError: string | nu
     return { turn: { text: '' }, executionError };
 }
 
+function isAgentRunOutputWrapper(value: unknown): value is {
+    finalPayload: unknown;
+    message: unknown;
+    errorMessage: unknown;
+} {
+    if (!isPlainRecord(value)) {
+        return false;
+    }
+    const keys = Object.keys(value);
+    return keys.length === 3
+        && 'finalPayload' in value
+        && 'message' in value
+        && 'errorMessage' in value;
+}
+
+function unwrapAgentRunOutput(
+    tape: RunTape,
+    finalOutput: unknown,
+): { hasWrapper: true; payload: unknown; message: string | null; errorMessage: string | null } | { hasWrapper: false } {
+    if (tape.SourceEntity !== 'MJ: AI Agent Runs' || finalOutput !== tape.OutputSummary || !isAgentRunOutputWrapper(finalOutput)) {
+        return { hasWrapper: false };
+    }
+    const errorMessage = typeof finalOutput.errorMessage === 'string' && finalOutput.errorMessage.trim().length > 0
+        ? finalOutput.errorMessage
+        : null;
+    const message = typeof finalOutput.message === 'string' ? finalOutput.message : null;
+    return {
+        hasWrapper: true,
+        payload: finalOutput.finalPayload,
+        message,
+        errorMessage,
+    };
+}
+
 function adaptReplayOutputForOracle(
     oracleType: string,
     finalOutput: unknown,
     tape: RunTape,
 ): unknown {
+    const unwrapped = unwrapAgentRunOutput(tape, finalOutput);
     if (!PROMPT_EVAL_SHAPE_ORACLES.has(oracleType)) {
+        if (unwrapped.hasWrapper) {
+            return unwrapped.payload !== null && unwrapped.payload !== undefined
+                ? unwrapped.payload
+                : unwrapped.message;
+        }
         return finalOutput;
     }
     const stepError = tape.SourceEntity === 'MJ: AI Prompt Runs'
         ? (tape.Steps[0]?.ErrorMessage ?? null)
         : null;
-    if (tape.SourceEntity === 'MJ: AI Agent Runs' && isPlainRecord(finalOutput) && 'finalPayload' in finalOutput) {
-        const errorMessage = typeof finalOutput.errorMessage === 'string' && finalOutput.errorMessage.trim().length > 0
-            ? finalOutput.errorMessage
-            : null;
-        const payload = finalOutput.finalPayload;
-        if (payload !== null && payload !== undefined) {
-            return wrapValueAsPromptEvalOutput(payload, errorMessage);
+    if (unwrapped.hasWrapper) {
+        if (unwrapped.payload !== null && unwrapped.payload !== undefined) {
+            return wrapValueAsPromptEvalOutput(unwrapped.payload, unwrapped.errorMessage);
         }
-        const message = typeof finalOutput.message === 'string' ? finalOutput.message : '';
-        return { turn: { text: message }, executionError: errorMessage };
+        return { turn: { text: unwrapped.message ?? '' }, executionError: unwrapped.errorMessage };
     }
     return wrapValueAsPromptEvalOutput(finalOutput, stepError);
 }

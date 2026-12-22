@@ -563,6 +563,12 @@ export function CreateDefaultRedactionRules(): RedactionRule[] {
             Pattern: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
         },
         {
+            Id: 'phone-e164',
+            Category: 'phone',
+            PlaceholderPrefix: 'PHONE',
+            Pattern: /(?<![A-Za-z0-9+])\+[1-9]\d{6,14}(?![A-Za-z0-9]|\.\d)/g,
+        },
+        {
             Id: 'credit-card',
             Category: 'credit_card',
             PlaceholderPrefix: 'CARD',
@@ -819,20 +825,33 @@ export class PIIScrubber {
         seen: WeakSet<object>,
         depth: number,
     ): { [key: string]: RunTapeValue } {
-        const out: { [key: string]: RunTapeValue } = {};
         const pair = findNamedValuePair(record);
-        const keys = Object.keys(record).sort();
-        for (const key of keys) {
+        const originalKeys = Object.keys(record);
+        const sortedKeys = [...originalKeys].sort();
+        const scrubbedEntries = new Map<string, { key: string; value: RunTapeValue }>();
+        const usedKeys = new Set<string>();
+
+        // Scrub in sorted key order so placeholder numbering and digests stay
+        // invariant across key reorderings, then emit in original order so
+        // default exact-match JSON comparison still matches identical content.
+        for (const key of sortedKeys) {
             const rawChild = record[key];
             const isSensitive = this.isSensitiveKey(key, rawChild)
                 || (pair !== undefined && key === pair.valueKey && this.isSensitiveKey(pair.name, rawChild));
-            const scrubbedKey = this.scrubObjectKey(key, `${path}.$key`, out);
+            const scrubbedKey = this.scrubObjectKey(key, `${path}.$key`, usedKeys);
+            usedKeys.add(scrubbedKey);
             const childPath = `${path}.${scrubbedKey}`;
-            if (isSensitive && rawChild !== null && rawChild !== undefined && rawChild !== '') {
-                const secretLabel = pair !== undefined && key === pair.valueKey ? pair.name : key;
-                out[scrubbedKey] = this.redactSecretField(secretLabel, rawChild, childPath);
-            } else {
-                out[scrubbedKey] = this.scrubRecursive(rawChild, childPath, seen, depth + 1);
+            const scrubbedValue = isSensitive && rawChild !== null && rawChild !== undefined && rawChild !== ''
+                ? this.redactSecretField(pair !== undefined && key === pair.valueKey ? pair.name : key, rawChild, childPath)
+                : this.scrubRecursive(rawChild, childPath, seen, depth + 1);
+            scrubbedEntries.set(key, { key: scrubbedKey, value: scrubbedValue });
+        }
+
+        const out: { [key: string]: RunTapeValue } = {};
+        for (const key of originalKeys) {
+            const entry = scrubbedEntries.get(key);
+            if (entry) {
+                out[entry.key] = entry.value;
             }
         }
         return out;
@@ -888,14 +907,14 @@ export class PIIScrubber {
     private scrubObjectKey(
         rawKey: string,
         keyPath: string,
-        target: { [key: string]: RunTapeValue },
+        usedKeys: Set<string>,
     ): string {
         const scrubbed = this.ScrubString(rawKey, keyPath);
-        if (scrubbed === rawKey || !Object.prototype.hasOwnProperty.call(target, scrubbed)) {
+        if (scrubbed === rawKey || !usedKeys.has(scrubbed)) {
             return scrubbed;
         }
         let suffix = 2;
-        while (Object.prototype.hasOwnProperty.call(target, `${scrubbed}#${suffix}`)) {
+        while (usedKeys.has(`${scrubbed}#${suffix}`)) {
             suffix++;
         }
         return `${scrubbed}#${suffix}`;

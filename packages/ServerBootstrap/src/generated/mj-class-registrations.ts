@@ -4048,12 +4048,12 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GammaGeneratePresentationAction,
     GenerateImageAction,
     GenerateIntegrationActionAction,
-    GenerateVideoAction,
-    GeocodeAddressAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GenerateVideoAction,
+    GeocodeAddressAction,
     GetActiveFormForEntityAction,
     GetAgentChannelAction,
     GetArchitectureDiagramReferenceAction,
@@ -4252,12 +4252,12 @@ const CLASS_REGISTRATIONS_8: any[] = [
     CommsTransitionPrincipalPreferenceServerOperation,
     CommsVerifySendingDomainServerOperation,
     CommunicationSubscriptionRenewalDriver,
-    CreateGuestShareLinkServerOperation,
-    CreatePageFromBriefAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    CreateGuestShareLinkServerOperation,
+    CreatePageFromBriefAction,
     EngagementIngestWorkHandler,
     GCPPubSubBroadcastProvider,
     GetPageMetricsAction,
@@ -4312,7 +4312,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1834;
+export const CLASS_REGISTRATIONS_COUNT = 1836;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
