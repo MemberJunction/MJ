@@ -21,6 +21,7 @@ export abstract class BaseTourPresenter extends BaseAngularComponent {
   @Input() public VoiceBarTemplate: TemplateRef<TourVoiceBarContext> | null = null;
   @Input() public VoiceGuideAvailable = false;
   @Input() public VoiceGuideActive = false;
+  @Input() public VoiceGuideConnecting = false;
   @Input() public EstimatedMinutes: number | undefined = undefined;
   @Input() public AvailableTourKeys: ReadonlySet<string> | null = null;
 

@@ -33,7 +33,7 @@
  *        answers in place of the model, but renders the real composed prompt first; the
  *        evaluation is Submitted and records the evaluator, judge and criterion prompts.
  *   R14 — a Decision evaluation runs end to end through AIDecisionRunner on Default Decision,
- *        with the scripted decision stand-in in place of Jev or LLM Decision. Each question
+ *        with the scripted decision stand-in in place of Gemini Decision 2, Jev or LLM Decision. Each question
  *        carries the criterion text the Rubric Criterion prompt rendered.
  */
 import { randomUUID } from 'node:crypto';

@@ -1,0 +1,11 @@
+{
+  "fields": {
+    "Name": "Recorded Replay",
+    "Description": "Deterministic, zero-side-effect playback of a PII-redacted Run Tape extracted from an MJ: AI Agent Run or MJ: AI Prompt Run. Verifies SHA-256 tape integrity and evaluates pure deterministic oracles only (no live LLM calls, SQL execution, or external write tools).",
+    "DriverClass": "RecordedReplayDriver",
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "16456BBF-E11E-40B3-A866-52BB4B9ED1E5"
+  }
+}

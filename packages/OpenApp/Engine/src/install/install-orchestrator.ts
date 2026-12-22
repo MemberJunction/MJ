@@ -18,7 +18,7 @@ import type { GitHubClientOptions, ManifestFetchResult, MigrationDownloadResult 
 import { ResolveAppSource, SubpathFromLocator, type OpenAppSource, type SourceContext } from '../source/open-app-source.js';
 import { IsLocalAppLocator } from '../source/local-app-source.js';
 import semver from 'semver';
-import { CheckCanMigrateAppSchema, CreateAppSchema, DropAppSchema, SchemaExists, ValidateSchemaName, MJ_APP_SCHEMA_PREFIX, type SchemaNameValidation, type SchemaOperationResult, type ValidateSchemaNameOptions } from './schema-manager.js';
+import { CheckCanMigrateAppSchema, CreateAppSchema, DropAppSchema, EnsurePostgreSQLAppSchemaPrivileges, SchemaExists, ValidateSchemaName, MJ_APP_SCHEMA_PREFIX, type SchemaNameValidation, type SchemaOperationResult, type ValidateSchemaNameOptions } from './schema-manager.js';
 import { RunFkGraphTeardown, BuildRootDoomedPredicate } from './entity-teardown.js';
 import { OfferTemplateUser } from './template-user.js';
 import { ExtractApplicationIds } from './migration-application-ids.js';
@@ -1349,6 +1349,12 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
 
     // Step 4: Run migrations (Skyway applies only new ones — always safe to re-run)
     if (!IsStepDone(UPGRADE_STEP_ORDER, resumeCheckpoint, 'MigrationsApplied') && manifest.migrations && manifest.schema) {
+      // The app already runs without these grants, so a failure is reported and does not block the upgrade.
+      const grantResult = await EnsurePostgreSQLAppSchemaPrivileges(manifest.schema.name, context.DatabaseProvider);
+      const grantIssue = grantResult.Success ? grantResult.Warning : grantResult.ErrorMessage;
+      if (grantIssue) {
+        context.Callbacks?.OnWarn?.('Schema', grantIssue);
+      }
       const migrationResult = await HandleMigrations(manifest, context, appSource);
       if (!migrationResult.Success) {
         // OpenApp migrations are forward-only — there is no automatic down/rollback, so the
@@ -2842,6 +2848,13 @@ async function HandleSchemaCreation(manifest: MJAppManifest, context: Orchestrat
         if (!migratable.Success) {
           return { Success: false, ErrorMessage: migratable.ErrorMessage, Created: false };
         }
+      }
+      const grantResult = await EnsurePostgreSQLAppSchemaPrivileges(canonicalSchemaName, context.DatabaseProvider);
+      if (!grantResult.Success) {
+        return { Success: false, ErrorMessage: grantResult.ErrorMessage, Created: false };
+      }
+      if (grantResult.Warning) {
+        context.Callbacks?.OnWarn?.('Schema', grantResult.Warning);
       }
       return { Success: true, Created: false };
     }

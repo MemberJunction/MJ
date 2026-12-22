@@ -60,11 +60,12 @@ export const REALTIME_APP_CONTROL_GUIDANCE =
 /** Opt-in OS desktop control guidance. Include ONLY when the host explicitly enables desktop control (e.g. desktop app). */
 export const REALTIME_DESKTOP_CONTROL_GUIDANCE =
     `If the user asks you to control or change something on their computer outside MemberJunction, ` +
-    `use 'ControlDesktop' when available: always pass params.operation (never empty {}), never set target, ` +
+    `use 'ControlDesktop' when available: always pass params.operation (required, never empty {}), never set target, ` +
     `and rely on pushed live desktop state (ScreenShareActive, AccessibilityGranted, ActiveLease.Status) instead of redundant pre-speech { operation: "status" } calls (only call status when state is unknown). ` +
     `Open channel 'ScreenShare' if needed, call { operation: "request_accessibility" } inside ControlDesktop if not granted, ` +
     `and call { operation: "request_control", level: "ActSupervised" } only when ActiveLease.Status is not already "active". ` +
-    `Once control is active, prefer { operation: "run_goal", goal: "..." } — it starts asynchronously in the background and returns immediately: ` +
+    `NEVER invoke { operation: "run_goal" } to guess unrequested actions — if the user has already asked for a specific desktop action, proceed with run_goal; if they have not yet specified what they want to change after control is approved, confirm control is ready and ask what they would like to do (and respect it if the user asks to start fresh). ` +
+    `Once control is active and the user has requested an action, prefer { operation: "run_goal", goal: "..." } — it starts asynchronously in the background and returns immediately: ` +
     `acknowledge briefly right away ("On it.") with no dead air, do NOT claim completion yet, and wait for the completion notification plus fresh screen frame to visually verify the outcome before confirming or retrying with visualGuidance. `;
 
 /** Builds app-control guidance, appending desktop-control instructions only when explicitly enabled by the host context. */
@@ -211,6 +212,7 @@ export function BuildRealtimeAgentFraming(
             Disclosure: c.disclosure,
         })),
         InteractiveSurfaceClause: interactiveSurfaceClause,
+        HasActiveTour: hasActiveTour,
     });
     if (fromMetadata !== null) {
         return fromMetadata;
@@ -246,14 +248,22 @@ export function BuildRealtimeAgentFraming(
 export function BuildTourGuidanceClause(hasActiveTour = false): string {
     if (hasActiveTour) {
         return (
-            ` ACTIVE GUIDED TOUR: A scripted Guided Tour session is currently active. Defer to the Guided Tour ` +
-            `skill and use the active tour session tools (such as TourGetState, TourGetVisibleAnchors, ` +
-            `TourHighlight, and TourGoToStep) rather than improvising an unscripted walkthrough.`
+            ` ACTIVE GUIDED TOUR: While a scripted Guided Tour session is active (the \`Tour\` channel's ` +
+            `\`activeStep\` is non-null or \`appContext.ActiveTour\` is present), defer to the Guided Tour ` +
+            `channel (\`Tour\`) verbs (\`advanceStep\`, \`goBack\`, \`selectChoice\`, \`goToStep\`, \`highlight\`, ` +
+            `\`prepareStep\`, \`demonstrateStep\`) and active tour session tools (such as TourGetState, ` +
+            `TourGetVisibleAnchors, TourHighlight, and TourGoToStep) rather than opening ScreenShare or ` +
+            `improvising an unscripted walkthrough. Once the guided tour ends (\`activeStep\` is null), ` +
+            `resume normal conversation and unscripted guidance if asked.`
         );
     }
     return (
-        ` GIVING A TOUR: When the user asks for a tour, a walkthrough, a demo, or to be "shown around" ` +
-        `(one app or several), become a guide and PACE YOURSELF — never rush or zip through. ` +
+        ` GIVING A TOUR: If a scripted Guided Tour session is active (the \`Tour\` channel's \`activeStep\` ` +
+        `is non-null or \`appContext.ActiveTour\` is present), defer to the Guided Tour channel (\`Tour\`) ` +
+        `verbs (\`advanceStep\`, \`goBack\`, \`selectChoice\`, \`goToStep\`, \`highlight\`, \`prepareStep\`, ` +
+        `\`demonstrateStep\`) and active tour session tools rather than opening ScreenShare or improvising ` +
+        `an unscripted walkthrough. Otherwise, when the user asks for a tour, a walkthrough, a demo, or to ` +
+        `be "shown around" (one app or several), become a guide and PACE YOURSELF — never rush or zip through. ` +
         `If you have ContextTool, call it with action "get_workspace_state" before starting and after each ` +
         `navigation or demonstration. Use appContext to verify the current page and its available actions ` +
         `before describing it. At the start only, if surfaceSnapshot.ScreenShare.CanRequest is true and ` +
