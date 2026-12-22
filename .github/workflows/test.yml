@@ -205,6 +205,8 @@ jobs:
             # root-bin removal from silently breaking manifest regeneration, so a PR weakening the
             # guard must run it.
             .github/scripts/check-mj-cli-resolution.mjs
+            # Same again for the PR-scope manifest regeneration (Build job).
+            .github/scripts/regenerate-manifests-in-scope.mjs
             # And again for the App-token-never-merges guard (guards job). It encodes an agreement
             # the platform cannot enforce — the release bot is a `next-protect` bypass actor, so a
             # workflow that both mints its token and merges a PR writes to next unreviewed — which
@@ -751,6 +753,8 @@ jobs:
       #    dir, so turbo's filter would select nothing — fall back to the FULL suite there.
       #    (Root package.json matters: editing `workspaces` globs or root `scripts` reshapes
       #    the whole build without necessarily touching pnpm-lock.yaml.)
+      #  - a change to the class-manifest generator can rewrite every committed manifest, but
+      #    three of the packages that own one don't depend on it, so the filter would miss them.
       #  - push to next / schedule / manual dispatch: always FULL (the backstop).
       #
       # NB: on a PR that touches @memberjunction/core or /global, `...[base]` selects
@@ -769,7 +773,7 @@ jobs:
                ! CHANGED="$(git diff --name-only --no-renames "$PR_BASE_SHA" HEAD)"; then
               echo "::warning::Cannot confirm the PR base. Running the full suite."
             else
-              if grep -qE '^(scripts/run-class-manifests\.mjs|package\.json|pnpm-lock\.yaml|turbo\.json|vitest\.[^/]+|tsconfig[^/]*\.json|\.github/workflows/test\.yml|\.github/actions/(mj-setup|restore-pr-build-cache)/.*|\.github/scripts/pr-build-cache\.mjs)$' <<< "$CHANGED"; then
+              if grep -qE '^(scripts/run-class-manifests\.mjs|packages/CodeGenLib/src/Manifest/.*|packages/MJCLI/src/commands/codegen/manifest\.ts|package\.json|pnpm-lock\.yaml|turbo\.json|vitest\.[^/]+|tsconfig[^/]*\.json|\.github/workflows/test\.yml|\.github/actions/(mj-setup|restore-pr-build-cache)/.*|\.github/scripts/pr-build-cache\.mjs)$' <<< "$CHANGED"; then
                 echo "Root/global change detected — running the FULL suite."
               else
                 FILTER="--filter=...[$PR_BASE_SHA]"

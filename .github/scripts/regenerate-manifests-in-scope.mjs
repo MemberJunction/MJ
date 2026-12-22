@@ -7,10 +7,11 @@
  * `turbo run build` directly and never reaches it, so both gates used to be skipped on PRs and a
  * stale manifest only failed after it had merged (#8062).
  *
- * A manifest can only change when something its owning package depends on changes. Turbo's
- * `...[base]` filter selects dependents, so the owner is in scope whenever that happens, and
- * building the owner builds everything the generator reads. When no owner is in scope, there is
- * nothing to check and nothing is built.
+ * A manifest changes when something its owning package depends on changes, or when the generator
+ * does. Turbo's `...[base]` filter selects dependents, so the owner is in scope in the first case,
+ * and building the owner builds everything the generator reads. Not every owner depends on the
+ * generator, so a change to it runs the full suite instead (see "Determine test scope" in
+ * test.yml). When no owner is in scope, there is nothing to check and nothing is built.
  *
  * Usage: node .github/scripts/regenerate-manifests-in-scope.mjs '--filter=...[<base sha>]'
  * Writes `regenerated=true|false` to $GITHUB_OUTPUT.

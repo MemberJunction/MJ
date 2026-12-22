@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { MANIFEST_SCRIPTS, packagesFromDryRun, scriptsInScope } from '../regenerate-manifests-in-scope.mjs';
 
 const read = path => readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8');
@@ -34,6 +34,19 @@ describe('PR-scope manifest regeneration', () => {
       expect(packagesFromDryRun('• turbo 2.x\n{"packages":["a","b"],"tasks":[]}')).toEqual(['a', 'b']);
       expect(() => packagesFromDryRun('{"tasks":[]}')).toThrow('no package list');
       expect(() => packagesFromDryRun('')).toThrow('no package list');
+   });
+
+   it('keeps the generator paths in the full-suite trigger pointing at real files', () => {
+      const scope = read('.github/workflows/test.yml').split('- name: Determine test scope')[1];
+      const trigger = new RegExp(scope.match(/grep -qE '([^']+)'/)[1]);
+      for (const path of [
+         'packages/CodeGenLib/src/Manifest/GenerateClassRegistrationsManifest.ts',
+         'packages/MJCLI/src/commands/codegen/manifest.ts',
+      ]) {
+         expect(existsSync(new URL(`../../../${path}`, import.meta.url)), path).toBe(true);
+         expect(trigger.test(path), path).toBe(true);
+      }
+      expect(trigger.test('packages/CodeGenLib/src/index.ts')).toBe(false);
    });
 
    it('gates PR runs on the regenerated manifests', () => {
