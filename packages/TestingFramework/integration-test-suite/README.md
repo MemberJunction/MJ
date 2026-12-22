@@ -151,6 +151,9 @@ catalog: `ModelConfiguration.Decision.Calibrations` on the answering model's `MJ
 4. **Paste** each model's entries from `calibrations.json` into `Decision.Calibrations` on its
    `metadata/ai-models/` record, replacing any entry with the same `Use`, `Question` and
    `ResolvedModel`. Then set the consumer's threshold on calibrated values, and re-measure.
+5. **Bind**, if the model should answer the calibrated uses: once it has fits for conversation
+   routing, both agent discovery questions, the memory note gate and duplicate detection, it may be
+   bound to the `Calibrated Decision` prompt (`metadata/prompts/.calibrated-decision-prompt.json`).
 
 Refit whenever a model, its pinned version, the question's wording or the state's layout changes.
 

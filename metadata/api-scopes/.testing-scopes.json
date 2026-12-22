@@ -1,0 +1,34 @@
+[
+  {
+    "fields": {
+      "Name": "testing",
+      "FullPath": "testing",
+      "ParentID": null,
+      "Category": "Testing",
+      "Description": "Parent scope for Testing and Evaluation operations (inspecting Run Tapes and execution evidence).",
+      "ResourceType": null,
+      "IsActive": true,
+      "UIConfig": {
+        "icon": "fa-solid fa-flask-vial",
+        "color": "#2563eb"
+      }
+    },
+    "primaryKey": {
+      "ID": "83292919-25D6-42B5-A927-F6E94429C4D1"
+    }
+  },
+  {
+    "fields": {
+      "Name": "read",
+      "FullPath": "testing:read",
+      "ParentID": "@lookup:MJ: API Scopes.FullPath=testing",
+      "Category": "Testing",
+      "Description": "Inspect redacted Run Tapes and execution evidence — the Testing.InspectEvidence Remote Operation.",
+      "ResourceType": null,
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "31B98819-C490-43E3-937A-2805A3BD3BD8"
+    }
+  }
+]
