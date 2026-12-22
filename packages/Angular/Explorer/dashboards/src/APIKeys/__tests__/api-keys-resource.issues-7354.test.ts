@@ -63,21 +63,46 @@ function makeKey(overrides: Partial<MockKeyRow> = {}): MockKeyRow {
     };
 }
 
-function mockRunViewData(keys: MockKeyRow[], keyScopes: MockKeyScopeRow[]): void {
-    const resolveEntity = (params: { EntityName?: string }) => {
+interface MockRunViewParams {
+    EntityName?: string;
+    Fields?: string[];
+    IgnoreMaxRows?: boolean;
+    MaxRows?: number;
+    ResultType?: string;
+}
+
+/** Matches MJ: API Key Scopes UserViewMaxRows metadata cap. */
+const ENTITY_USER_VIEW_MAX_ROWS = 1000;
+
+function mockRunViewData(
+    keys: MockKeyRow[],
+    keyScopes: MockKeyScopeRow[],
+): { runViewsCalls: MockRunViewParams[][] } {
+    const runViewsCalls: MockRunViewParams[][] = [];
+    const resolveEntity = (params: MockRunViewParams) => {
         if (params.EntityName === 'MJ: API Keys') {
             return { Success: true, Results: keys as unknown as MJAPIKeyEntity[], ErrorMessage: '' };
         }
         if (params.EntityName === 'MJ: API Key Scopes') {
-            return { Success: true, Results: keyScopes as unknown as MJAPIKeyScopeEntity[], ErrorMessage: '' };
+            const limit = params.IgnoreMaxRows ? keyScopes.length : (params.MaxRows ?? ENTITY_USER_VIEW_MAX_ROWS);
+            return {
+                Success: true,
+                Results: keyScopes.slice(0, limit) as unknown as MJAPIKeyScopeEntity[],
+                ErrorMessage: '',
+            };
         }
         return { Success: true, Results: [], ErrorMessage: '' };
     };
 
     vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-        RunView: vi.fn(async (params: { EntityName?: string }) => resolveEntity(params)),
-        RunViews: vi.fn(async (paramsList: Array<{ EntityName?: string }>) => paramsList.map(resolveEntity)),
+        RunView: vi.fn(async (params: MockRunViewParams) => resolveEntity(params)),
+        RunViews: vi.fn(async (paramsList: MockRunViewParams[]) => {
+            runViewsCalls.push(paramsList);
+            return paramsList.map(resolveEntity);
+        }),
     } as unknown as RunView);
+
+    return { runViewsCalls };
 }
 
 function createComponent(): APIKeysResourceComponent {
@@ -207,6 +232,34 @@ describe('Issue #7354: API Keys admin defects', () => {
 
             await comp.loadData();
 
+            expect(comp.GetHealthScore()).toBe(100);
+            expect(comp.GetHealthLabel()).toBe('Excellent Security');
+        });
+
+        it('requests MJ: API Key Scopes with IgnoreMaxRows: true so keys beyond the 1000-row cap keep their scopes', async () => {
+            const future = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000);
+            const keyId = '22222222-2222-2222-2222-222222222222';
+            const fillerScopes: MockKeyScopeRow[] = Array.from({ length: ENTITY_USER_VIEW_MAX_ROWS }, (_, i) => ({
+                ID: `ks-filler-${i}`,
+                APIKeyID: '11111111-1111-1111-1111-111111111111',
+                ScopeID: `s-${i}`,
+            }));
+            const targetScope: MockKeyScopeRow = {
+                ID: 'ks-target',
+                APIKeyID: keyId,
+                ScopeID: 's-target',
+            };
+            const { runViewsCalls } = mockRunViewData(
+                [makeKey({ ID: keyId, ExpiresAt: future, LastUsedAt: new Date() })],
+                [...fillerScopes, targetScope],
+            );
+            const comp = createComponent();
+
+            await comp.loadData();
+
+            const keyScopesCall = runViewsCalls.flat().find(p => p.EntityName === 'MJ: API Key Scopes');
+            expect(keyScopesCall, 'Expected RunViews call for MJ: API Key Scopes').toBeDefined();
+            expect(keyScopesCall?.IgnoreMaxRows).toBe(true);
             expect(comp.GetHealthScore()).toBe(100);
             expect(comp.GetHealthLabel()).toBe('Excellent Security');
         });

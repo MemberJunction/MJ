@@ -380,6 +380,7 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
             {
                 EntityName: 'MJ: API Key Scopes',
                 Fields: ['APIKeyID'],
+                IgnoreMaxRows: true,
                 ResultType: 'simple'
             }
         ]);
