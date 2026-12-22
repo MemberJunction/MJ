@@ -1085,11 +1085,20 @@ export abstract class BaseRealtimeClient {
      */
     private refreshedInActiveCycle = false;
     /**
-     * The pre-reconnect credential refresh still in flight, if any, and when it started. A later attempt joins it
-     * instead of minting a second credential (the refresh outlives the attempt that started it when that attempt's
-     * preparation timed out), but only while it is younger than {@link SHARED_REFRESH_MAX_JOIN_AGE_MS}.
+     * In-flight credential refresh entry shared across proactive and reconnect refreshes within the same session
+     * while younger than {@link SHARED_REFRESH_MAX_JOIN_AGE_MS}.
      */
-    private reconnectCredentialRefresh: { readonly Promise: Promise<void>; readonly StartedAtMs: number } | null = null;
+    private reconnectCredentialRefresh: {
+        readonly Promise: Promise<RefreshedRealtimeClientCredential>;
+        readonly StartedAtMs: number;
+        readonly SessionEpoch: number;
+    } | null = null;
+    /** Monotonic session counter incremented on session config application and timer disposal. */
+    private credentialSessionEpoch = 0;
+    /** Monotonic sequence assigned to each credential refresh invocation. */
+    private credentialRefreshSeq = 0;
+    /** Sequence of the most recently applied credential snapshot. */
+    private appliedCredentialSeq = 0;
     /** Connections opened on {@link currentCredential}, counted against {@link CredentialConnectionLimit}. */
     private connectionsOnCredential = 0;
     /**
@@ -1142,6 +1151,10 @@ export abstract class BaseRealtimeClient {
             this.reconnectController.Reset();
             this.endReconnectCycle();
         }
+        this.credentialSessionEpoch++;
+        this.credentialRefreshSeq++;
+        this.appliedCredentialSeq = this.credentialRefreshSeq;
+        this.reconnectCredentialRefresh = null;
         this.currentCredential = {
             Kind: config.Transport === 'relay' ? 'relay' : 'token',
             EphemeralToken: config.EphemeralToken,
@@ -1329,10 +1342,20 @@ export abstract class BaseRealtimeClient {
     protected async refreshCredentialForReconnect(
         options?: RealtimeClientTokenRefreshOptions
     ): Promise<RefreshedRealtimeClientCredential> {
-        if (!this.tokenRefreshCallback) {
+        if (!this.tokenRefreshCallback || this.reconnectController.IsDisposed) {
             return this.currentCredential;
         }
+        const sessionEpoch = this.credentialSessionEpoch;
+        const refreshSeq = ++this.credentialRefreshSeq;
         const refreshed = await this.tokenRefreshCallback(options);
+        if (
+            this.reconnectController.IsDisposed ||
+            sessionEpoch !== this.credentialSessionEpoch ||
+            refreshSeq < this.appliedCredentialSeq
+        ) {
+            return this.currentCredential;
+        }
+        this.appliedCredentialSeq = refreshSeq;
         this.applyTimingFields(refreshed);
         // A new token starts with all its uses; a relay grant extended in place (no token) keeps the count.
         if (refreshed.EphemeralToken && refreshed.EphemeralToken !== this.currentCredential.EphemeralToken) {
@@ -1367,12 +1390,16 @@ export abstract class BaseRealtimeClient {
         if (this.reconnectController.IsDisposed || !this.tokenRefreshCallback) {
             return;
         }
+        const sessionEpoch = this.credentialSessionEpoch;
         try {
-            await this.refreshCredentialForReconnect();
+            await this.joinOrStartCredentialRefresh();
         } catch (err) {
             RealtimeDiagLog(
                 `[${this.constructor.name}] proactive credential refresh failed: ${err instanceof Error ? err.message : String(err)}`
             );
+            return;
+        }
+        if (this.reconnectController.IsDisposed || sessionEpoch !== this.credentialSessionEpoch) {
             return;
         }
         this.armMoveBeforeConnectionCredentialExpires();
@@ -1424,6 +1451,8 @@ export abstract class BaseRealtimeClient {
 
     /** Cancels all reconnect and duration timers when the session is disconnected. */
     protected DisposeReconnectTimers(): void {
+        this.credentialSessionEpoch++;
+        this.reconnectCredentialRefresh = null;
         this.endReconnectCycle();
         this.reconnectController.InvalidateHandle();
         this.reconnectController.Dispose();
@@ -1557,31 +1586,47 @@ export abstract class BaseRealtimeClient {
     }
 
     /**
-     * The refresh in flight when it is young enough to join, else a new one. The attempt that started a refresh times
-     * out at its preparation limit, and the next attempt starts within a retry delay of that, so it still joins: a slow
-     * server gets about two preparation limits to answer, and is not asked twice (F5). Any later attempt sends a new
-     * request, so one that never returns costs the cycle two attempts, not all of them.
+     * Joins an active credential refresh for the current session when younger than
+     * {@link SHARED_REFRESH_MAX_JOIN_AGE_MS}, or starts a new refresh otherwise.
      */
-    private joinOrStartReconnectRefresh(): Promise<void> {
+    private joinOrStartCredentialRefresh(): Promise<RefreshedRealtimeClientCredential> {
+        const sessionEpoch = this.credentialSessionEpoch;
         const inFlight = this.reconnectCredentialRefresh;
-        if (inFlight && Date.now() - inFlight.StartedAtMs < SHARED_REFRESH_MAX_JOIN_AGE_MS) {
+        if (
+            inFlight &&
+            inFlight.SessionEpoch === sessionEpoch &&
+            Date.now() - inFlight.StartedAtMs < SHARED_REFRESH_MAX_JOIN_AGE_MS
+        ) {
             return inFlight.Promise;
         }
-        if (inFlight) {
+        if (inFlight && inFlight.SessionEpoch === sessionEpoch) {
             RealtimeDiagLog(
                 `[${this.constructor.name}] the credential refresh in flight for ${Date.now() - inFlight.StartedAtMs} ms has not returned; sending a new one`
             );
         }
-        const entry = {
-            Promise: this.refreshCredentialBeforeReconnect().finally(() => {
+        const entry: {
+            readonly Promise: Promise<RefreshedRealtimeClientCredential>;
+            readonly StartedAtMs: number;
+            readonly SessionEpoch: number;
+        } = {
+            Promise: this.refreshCredentialForReconnect().finally(() => {
                 if (this.reconnectCredentialRefresh === entry) {
                     this.reconnectCredentialRefresh = null;
                 }
             }),
             StartedAtMs: Date.now(),
+            SessionEpoch: sessionEpoch,
         };
         this.reconnectCredentialRefresh = entry;
         return entry.Promise;
+    }
+
+    /**
+     * Joins an active refresh or starts one for a reconnect attempt, applying reconnect error
+     * handling and cycle bookkeeping when it completes in the same session.
+     */
+    private joinOrStartReconnectRefresh(): Promise<void> {
+        return this.refreshCredentialBeforeReconnect();
     }
 
     /**
@@ -1602,9 +1647,13 @@ export abstract class BaseRealtimeClient {
     }
 
     private async refreshCredentialBeforeReconnect(): Promise<void> {
+        const sessionEpoch = this.credentialSessionEpoch;
         try {
-            await this.refreshCredentialForReconnect();
+            await this.joinOrStartCredentialRefresh();
         } catch (refreshErr) {
+            if (this.reconnectController.IsDisposed || sessionEpoch !== this.credentialSessionEpoch) {
+                return;
+            }
             if (this.RequiresFreshTokenPerReconnect || this.isCredentialNearExpiry(0) || this.isCredentialSpent()) {
                 throw refreshErr instanceof Error ? refreshErr : new Error(String(refreshErr));
             }
@@ -1614,6 +1663,9 @@ export abstract class BaseRealtimeClient {
                 }`
             );
             this.recordReconnectRefresh();
+            return;
+        }
+        if (this.reconnectController.IsDisposed || sessionEpoch !== this.credentialSessionEpoch) {
             return;
         }
         this.recordReconnectRefresh();

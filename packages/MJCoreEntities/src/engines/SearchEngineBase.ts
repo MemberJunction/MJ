@@ -10,7 +10,7 @@ import {
     UserInfo,
     WellKnownUserSource,
 } from "@memberjunction/core";
-import { IsBrowser, UUIDsEqual } from "@memberjunction/global";
+import { IsBrowser, NormalizeUUID, UUIDsEqual } from "@memberjunction/global";
 import {
     MJSearchProviderEntity,
     MJSearchScopeEntity,
@@ -96,7 +96,7 @@ export class SearchEngineBase extends BaseEngine<SearchEngineBase> {
     private _lastScopeGraphsLoadFailed = false;
     private _agentScopes: MJAIAgentSearchScopeEntity[] = [];
     private agentScopeSummaryCache = new WeakMap<IMetadataProvider, AgentSearchScopeSummary[]>();
-    private agentScopeSummaryInFlight = new WeakMap<IMetadataProvider, Promise<AgentSearchScopeSummary[] | null>>();
+    private agentScopeSummaryInFlight = new WeakMap<IMetadataProvider, Map<string, Promise<AgentSearchScopeSummary[] | null>>>();
     private agentScopeProbeGeneration = 0;
 
     protected override async Load(
@@ -147,12 +147,35 @@ export class SearchEngineBase extends BaseEngine<SearchEngineBase> {
             return cached.some(row => this.matchesAgentScopeRow(row, agentID, phase, now));
         }
 
-        let pending = this.agentScopeSummaryInFlight.get(resolvedProvider);
-        if (!pending) {
-            pending = this.probeAgentScopeSummaries(resolvedProvider, contextUser).finally(() => {
-                this.agentScopeSummaryInFlight.delete(resolvedProvider);
-            });
-            this.agentScopeSummaryInFlight.set(resolvedProvider, pending);
+        const agentScopesMeta = resolvedProvider.EntityByName(AI_AGENT_SEARCH_SCOPES_ENTITY);
+        if (!agentScopesMeta) {
+            return false;
+        }
+        const rlsExempt = !contextUser || agentScopesMeta.UserExemptFromRowLevelSecurity(contextUser, EntityPermissionType.Read);
+        const probeKey = rlsExempt ? '__exempt__' : contextUser?.ID ? `user:${NormalizeUUID(contextUser.ID)}` : null;
+
+        let pending: Promise<AgentSearchScopeSummary[] | null>;
+        if (probeKey === null) {
+            pending = this.probeAgentScopeSummaries(resolvedProvider, contextUser);
+        } else {
+            let providerInFlight = this.agentScopeSummaryInFlight.get(resolvedProvider);
+            const existing = providerInFlight?.get(probeKey);
+            if (existing) {
+                pending = existing;
+            } else {
+                if (!providerInFlight) {
+                    providerInFlight = new Map<string, Promise<AgentSearchScopeSummary[] | null>>();
+                    this.agentScopeSummaryInFlight.set(resolvedProvider, providerInFlight);
+                }
+                const inFlightMap = providerInFlight;
+                const probe = this.probeAgentScopeSummaries(resolvedProvider, contextUser).finally(() => {
+                    if (inFlightMap.get(probeKey) === probe) {
+                        inFlightMap.delete(probeKey);
+                    }
+                });
+                inFlightMap.set(probeKey, probe);
+                pending = probe;
+            }
         }
 
         const rows = await pending;
@@ -201,6 +224,7 @@ export class SearchEngineBase extends BaseEngine<SearchEngineBase> {
     private invalidateAgentScopeSummaryCache(): void {
         this.agentScopeProbeGeneration++;
         this.agentScopeSummaryCache = new WeakMap<IMetadataProvider, AgentSearchScopeSummary[]>();
+        this.agentScopeSummaryInFlight = new WeakMap<IMetadataProvider, Map<string, Promise<AgentSearchScopeSummary[] | null>>>();
     }
 
     /**
