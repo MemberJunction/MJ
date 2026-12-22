@@ -1091,6 +1091,10 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
             MaxAgeMs: userCacheMaxAgeSeconds === undefined ? UserCacheFreshness.DEFAULT_MAX_AGE_MS : userCacheMaxAgeSeconds * 1000,
             Refresh: () => UserCache.Instance.RefreshIfChangedInDatabase(true),
         });
+        // That comparison cannot name a change committed after its lookback; a full reload at most
+        // this often, run by the same on-demand check, bounds how long such a change stays cached.
+        const userCacheReconcileSeconds = _config.mcpServerSettings?.userCacheReconcileIntervalSeconds ?? UserCacheFreshness.DEFAULT_RECONCILE_INTERVAL_SECONDS;
+        UserCache.Instance.SetReconcileInterval(userCacheReconcileSeconds * 1000);
 
         // Use system user for server initialization tasks (loading credentials, discovering agents)
         // Note: Individual tool executions use the authenticated session user, not this system user

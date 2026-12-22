@@ -2,7 +2,7 @@ import { JwtHeader, SigningKeyCallback, JwtPayload } from 'jsonwebtoken';
 import { configInfo } from '../config.js';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import sql from 'mssql';
-import { DatabaseProviderBase, LogError, Metadata, RoleInfo, UserInfo } from '@memberjunction/core';
+import { DatabaseProviderBase, LogError, LogStatus, Metadata, RoleInfo, UserInfo } from '@memberjunction/core';
 import { NewUserBase } from './newUsers.js';
 import { MJGlobal } from '@memberjunction/global';
 import { MJUserEntity, MJUserEntityType } from '@memberjunction/core-entities';
@@ -52,6 +52,29 @@ const refreshUserCache = async () => {
   console.log(
     `   UserCache updated in ${elapsed}ms, total elapsed time of ${finalElapsed}ms including delay of ${delay}ms (if needed). Attempting to find the user again via recursive call`
   );
+};
+
+/**
+ * Hard ceiling (30 s) on `updateCacheWhenNotFoundDelay` so a misconfigured host cannot stall
+ * authentication requests indefinitely while throttling miss retries.
+ */
+const MAX_NOT_FOUND_DELAY_MS = 30000;
+
+/**
+ * Checks the database for a single user by e-mail before `VerifyUserRecord` provisions a new user,
+ * instead of reloading the entire user cache via {@link refreshUserCache}. Uses `IgnoreRecentMiss`
+ * because the caller creates the user if nothing is found, and honours `updateCacheWhenNotFoundDelay`
+ * up to {@link MAX_NOT_FOUND_DELAY_MS}.
+ */
+const findUserBeforeProvisioning = async (email: string): Promise<void> => {
+  const startTime = Date.now();
+  await UserCache.Instance.FindUser({ Email: email }, { IgnoreRecentMiss: true });
+  const configured = configInfo.userHandling.updateCacheWhenNotFoundDelay;
+  const delay = configured ? Math.min(configured, MAX_NOT_FOUND_DELAY_MS) : 0;
+  const elapsed = Date.now() - startTime;
+  if (elapsed < delay) {
+    await new Promise((resolve) => setTimeout(resolve, delay - elapsed));
+  }
 };
 
 /**
@@ -251,28 +274,40 @@ export const VerifyUserRecord = async (
 ): Promise<UserInfo | undefined> => {
   if (!email) return undefined;
 
-  // Collect ALL matches rather than taking .find()'s first hit. Two User rows can share an email
-  // case-insensitively (see the duplicate-provisioning path below), and .find() then resolved to
-  // whichever row happened to sit earlier in UserCache.Instance.Users — i.e. database row order.
-  // That order changes when the cache is rebuilt, so an MJAPI restart silently moved a user onto a
-  // different record: their conversations, artifacts, items shared with them and their profile
-  // picture (UserImageURL lives on the User row) all vanished at once, and came back if the order
-  // flipped again. Observed in production 2026-09-15. Resolution must not depend on row order.
-  const emailMatches = UserCache.Instance.Users.filter((u) => {
-    if (!u.Email || u.Email.trim() === '') {
-      // this condition should never occur. If it doesn throw a console error including the user id
-      // DB requires non-null but this is just an extra check and we could in theory have a blank string in the DB
-      console.error(`SYSTEM METADATA ISSUE: User ${u.ID} has no email address`);
-      return false;
-    } else return u.Email.toLowerCase().trim() === email.toLowerCase().trim();
-  });
+  let emailMatches: readonly UserInfo[];
+  const cacheInstance = UserCache.Instance;
+  if (cacheInstance && typeof cacheInstance.UsersByEmail === 'function') {
+    for (const blankId of cacheInstance.BlankEmailUserIDs) {
+      console.error(`SYSTEM METADATA ISSUE: User ${blankId} has no email address`);
+    }
+    // O(1) lookup via pre-indexed, ID-sorted email buckets on UserCache so resolution never depends
+    // on database row order (see production duplicate-email incident 2026-09-15).
+    emailMatches = cacheInstance.UsersByEmail(email);
+  } else {
+    // Fallback for unit-test mocks that stub only UserCache.Users / UserCache.Instance.Users
+    const fallbackUsers = cacheInstance?.Users ?? UserCache.Users ?? [];
+    const normalizedTarget = email.trim().toLowerCase();
+    const mutableMatches: UserInfo[] = [];
+    for (const candidate of fallbackUsers) {
+      if (!candidate.Email) {
+        console.error(`SYSTEM METADATA ISSUE: User ${candidate.ID} has no email address`);
+        continue;
+      }
+      if (candidate.Email.trim().toLowerCase() === normalizedTarget) {
+        mutableMatches.push(candidate);
+      }
+    }
+    if (mutableMatches.length > 1) {
+      mutableMatches.sort((a, b) => a.ID.localeCompare(b.ID));
+    }
+    emailMatches = mutableMatches;
+  }
 
   if (emailMatches.length > 1) {
     // Deterministic tie-break by ID so every process and every restart agrees, and a LOUD error
     // because this is a data problem an operator has to resolve — silently picking a row is what
     // made it look like data loss to the customer. Sorting by ID is arbitrary but stable; the point
     // is that it never changes, not that it picks the "right" one.
-    emailMatches.sort((a, b) => a.ID.localeCompare(b.ID));
     LogError(
       `AMBIGUOUS LOGIN: ${emailMatches.length} User records share the email '${email}' ` +
         `(case-insensitively): ${emailMatches.map((u) => `${u.ID} (${u.Email})`).join(', ')}. ` +
@@ -301,9 +336,9 @@ export const VerifyUserRecord = async (
     // to auto-create if the refreshed cache still has no match. Auto-provisioning of genuinely new
     // users is therefore unchanged — it just no longer runs before we have looked properly.
     if (configInfo.userHandling.updateCacheWhenNotFound && dataSource && attemptCacheUpdateIfNeeded) {
-      console.warn(`User ${email} not found in cache. Updating cache in attempt to find the user...`);
+      LogStatus(`User ${email} not found in cache. Checking database for user...`);
 
-      await refreshUserCache();
+      await findUserBeforeProvisioning(email);
 
       return VerifyUserRecord(email, firstName, lastName, requestDomain, dataSource, false);
     }

@@ -1,5 +1,29 @@
 # @memberjunction/ng-testing
 
+## 6.2.7
+
+### Patch Changes
+
+- Updated dependencies [28a448c]
+- Updated dependencies [c654894]
+- Updated dependencies [0bae0ca]
+- Updated dependencies [db39fe0]
+- Updated dependencies [37680c5]
+- Updated dependencies [0da53d6]
+- Updated dependencies [561bb66]
+  - @memberjunction/core-entities@6.2.7
+  - @memberjunction/core@6.2.7
+  - @memberjunction/ng-code-editor@6.2.7
+  - @memberjunction/ng-base-types@6.2.7
+  - @memberjunction/ng-notifications@6.2.7
+  - @memberjunction/ng-rubrics@6.2.7
+  - @memberjunction/graphql-dataprovider@6.2.7
+  - @memberjunction/testing-engine-base@6.2.7
+  - @memberjunction/ng-container-directives@6.2.7
+  - @memberjunction/rubrics-base@6.2.7
+  - @memberjunction/ng-ui-components@6.2.7
+  - @memberjunction/global@6.2.7
+
 ## 6.2.6
 
 ### Patch Changes

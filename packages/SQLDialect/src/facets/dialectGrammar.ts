@@ -42,6 +42,20 @@ export interface DialectGrammar {
     readonly SupportsNestedWith: boolean;
     /** The keyword after WITH that marks a recursive CTE, such as `'RECURSIVE'`; `null` when plain WITH is used. */
     readonly RecursiveKeyword: string | null;
+    /**
+     * The keyword written between a CTE's `AS` and its body that makes the planner expand the CTE
+     * into each query that reads it, so the outer query's filters reach its source tables, such as
+     * PostgreSQL's `'NOT MATERIALIZED'` (without it, a CTE read more than once is computed in full
+     * and stored without indexes). `null` when the dialect always expands CTEs or has no such
+     * keyword.
+     */
+    readonly InlineCTEKeyword: string | null;
+    /**
+     * The keyword written between a CTE's `AS` and its body that makes the planner compute the CTE
+     * once and share the result between every query that reads it, such as PostgreSQL's
+     * `'MATERIALIZED'`. `null` when the dialect has no such keyword.
+     */
+    readonly MaterializeCTEKeyword: string | null;
     /** The keyword that opens a statement's trailing query-hint clause, such as `'OPTION'`; `null` when there is none. */
     readonly QueryHintKeyword: string | null;
     /** Trailing clauses that make a SELECT return a document rather than rows, such as `'FOR JSON'` and `'FOR XML'`. */
