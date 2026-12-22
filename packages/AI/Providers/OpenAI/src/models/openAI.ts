@@ -113,6 +113,57 @@ export class OpenAILLM extends BaseLLM {
     }
 
     /**
+     * Returns a new message array with GPT-OSS's `Reasoning: <level>` system directive applied
+     * without mutating the caller's `messages` array, message objects, or content-block arrays.
+     * Replaces an existing `Reasoning: <level>` line if already present so retries / repeated calls
+     * never duplicate the directive.
+     */
+    private applySystemPromptReasoning(
+        messages: ChatMessage[],
+        reasoningLevel: 'low' | 'medium' | 'high'
+    ): ChatMessage[] {
+        const directive = `Reasoning: ${reasoningLevel}`;
+        const existingDirectivePattern = /(^|\n)Reasoning:\s*(?:low|medium|high)\b/i;
+        const systemIndex = messages.findIndex(m => m.role === 'system');
+
+        if (systemIndex === -1) {
+            return [{ role: ChatMessageRole.system, content: directive }, ...messages];
+        }
+
+        const systemMsg = messages[systemIndex];
+        let updatedContent: ChatMessage['content'];
+
+        if (typeof systemMsg.content === 'string') {
+            if (existingDirectivePattern.test(systemMsg.content)) {
+                updatedContent = systemMsg.content.replace(existingDirectivePattern, `$1${directive}`);
+            } else {
+                updatedContent = systemMsg.content.length > 0
+                    ? `${systemMsg.content}\n\n${directive}`
+                    : directive;
+            }
+        } else if (Array.isArray(systemMsg.content)) {
+            let replaced = false;
+            const copiedBlocks = systemMsg.content.map(block => {
+                if (!replaced && block.type === 'text' && typeof block.content === 'string' && existingDirectivePattern.test(block.content)) {
+                    replaced = true;
+                    return {
+                        ...block,
+                        content: block.content.replace(existingDirectivePattern, `$1${directive}`),
+                    };
+                }
+                return block;
+            });
+            updatedContent = replaced
+                ? copiedBlocks
+                : [...copiedBlocks, { type: 'text' as const, content: directive }];
+        } else {
+            updatedContent = directive;
+        }
+
+        return messages.map((m, idx) => (idx === systemIndex ? { ...m, content: updatedContent } : m));
+    }
+
+    /**
      * Converts MJ's effort level to an OpenAI `reasoning_effort` value.
      *
      * Two input forms, deliberately not unified. **Numeric** 1-100 is MJ's cross-provider scale and
@@ -268,18 +319,7 @@ export class OpenAILLM extends BaseLLM {
 
         if (params.effortLevel && supportsReasoningInSystemPrompt) {
             const reasoningLevel = this.clampToSystemPromptLevel(this.getReasoningLevel(params.effortLevel));
-            // Add or append to system message
-            const systemMsg = messages.find(m => m.role === 'system');
-            if (systemMsg) {
-                // Append to existing system message
-                systemMsg.content = `${systemMsg.content}\n\nReasoning: ${reasoningLevel}`;
-            } else {
-                // Prepend new system message
-                messages = [
-                    { role: 'system', content: `Reasoning: ${reasoningLevel}` },
-                    ...messages
-                ];
-            }
+            messages = this.applySystemPromptReasoning(messages, reasoningLevel);
         }
 
         const formattedMessages = this.ConvertMJToOpenAIChatMessages(messages);
@@ -565,15 +605,24 @@ export class OpenAILLM extends BaseLLM {
     }
 
     /**
-     * Whether an error is OpenAI rejecting `reasoning_effort: 'none'` on a reasoning-only model
-     * (e.g. `400 Unsupported value: 'reasoning_effort' does not support 'none' with this model`).
+     * Whether an error is OpenAI rejecting `reasoning_effort: 'none'` specifically on a
+     * reasoning-only model (e.g. `400 Unsupported value: 'reasoning_effort' does not support 'none'
+     * with this model`). Matches `'none'` as the rejected value rather than anywhere in the string,
+     * so errors like `'reasoning_effort' does not support 'xhigh' ... Supported values are: 'none',
+     * 'low', ...` do not falsely trigger `/v1/responses` promotion.
      */
     private isReasoningNoneUnsupportedError(error: unknown): boolean {
         if (!(error instanceof Error)) {
             return false;
         }
         const status = (error as Error & { status?: number }).status;
-        return status === 400 && /reasoning_effort/i.test(error.message) && /\bnone\b/i.test(error.message);
+        if (status !== 400 || !/reasoning_effort/i.test(error.message)) {
+            return false;
+        }
+        return /does not support ['"]?\bnone\b['"]?/i.test(error.message)
+            || /['"]?\bnone\b['"]?\s+is not supported/i.test(error.message)
+            || /(?:unsupported|invalid)\s+(?:value(?:\s+for\s+['"]?reasoning_effort['"]?)?|['"]?reasoning_effort['"]?)(?:\s*:\s*|\s+)['"]?\bnone\b['"]?/i.test(error.message)
+            || /reasoning_effort['"]?\s+(?:cannot|can not|must not)\s+be\s+['"]?\bnone\b['"]?/i.test(error.message);
     }
 
     /**
@@ -814,11 +863,78 @@ export class OpenAILLM extends BaseLLM {
             );
             return undefined;
         }
-        return {
-            format: format === 'JSON'
-                ? { type: 'json_object' }
-                : params.modelSpecificResponseFormat,
-        };
+        if (format === 'JSON') {
+            return { format: { type: 'json_object' } };
+        }
+        const rawFormat = params.modelSpecificResponseFormat as Record<string, unknown> | undefined;
+        if (!rawFormat) {
+            return undefined;
+        }
+        return { format: this.convertResponseFormatForResponsesAPI(rawFormat) };
+    }
+
+    /**
+     * Converts a Chat Completions `response_format` object into the Responses API `text.format`
+     * shape. Chat Completions nests `json_schema` fields under `{ type: 'json_schema', json_schema:
+     * { name, schema, strict?, description? } }`, whereas `/v1/responses` expects those fields flat
+     * directly on `text.format`.
+     */
+    private convertResponseFormatForResponsesAPI(
+        rawFormat: Record<string, unknown>
+    ): OpenAI.Responses.ResponseFormatTextConfig {
+        if (
+            rawFormat.type === 'json_schema'
+            && rawFormat.json_schema != null
+            && typeof rawFormat.json_schema === 'object'
+        ) {
+            const nested = rawFormat.json_schema as Record<string, unknown>;
+            const flattened: Record<string, unknown> = {
+                type: 'json_schema',
+                name: nested.name,
+                schema: nested.schema,
+            };
+            if (nested.strict !== undefined) {
+                flattened.strict = nested.strict;
+            }
+            if (nested.description !== undefined) {
+                flattened.description = nested.description;
+            }
+            return flattened as unknown as OpenAI.Responses.ResponseFormatTextConfig;
+        }
+        return rawFormat as unknown as OpenAI.Responses.ResponseFormatTextConfig;
+    }
+
+    /** Maps known OpenAI Responses API error codes to HTTP statuses for {@link ErrorAnalyzer}. */
+    private responsesErrorCodeToHttpStatus(code?: string | null): number | undefined {
+        if (!code) {
+            return undefined;
+        }
+        switch (code) {
+            case 'server_error':
+                return 500;
+            case 'rate_limit_exceeded':
+                return 429;
+            case 'vector_store_timeout':
+                return 504;
+            case 'invalid_prompt':
+            case 'invalid_image':
+            case 'invalid_image_format':
+            case 'invalid_base64_image':
+            case 'invalid_image_url':
+            case 'image_too_large':
+            case 'image_too_small':
+            case 'image_parse_error':
+            case 'image_content_policy_violation':
+            case 'invalid_image_mode':
+            case 'image_file_too_large':
+            case 'unsupported_image_media_type':
+            case 'empty_image_file':
+            case 'failed_to_download_image':
+            case 'image_file_not_found':
+                return 400;
+            default:
+                return undefined;
+        }
     }
 
     /** Normalizes a `/v1/responses` {@link OpenAI.Responses.Response} into a {@link ChatResult}. */
@@ -827,8 +943,77 @@ export class OpenAILLM extends BaseLLM {
         startTime: Date,
         endTime: Date
     ): ChatResult {
+        // OpenAI Responses API `usage.input_tokens` INCLUDES both `cached_tokens` AND
+        // `cache_write_tokens` (when present on extended caching tiers). Subtract BOTH so
+        // `ModelUsage.promptTokens` stays strictly disjoint (uncached input only).
+        const rawUsage = resp?.usage as (OpenAI.Responses.ResponseUsage & {
+            input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
+            output_tokens_details?: { reasoning_tokens?: number };
+        }) | undefined;
+        const cacheReadTokens = rawUsage?.input_tokens_details?.cached_tokens ?? 0;
+        const cacheWriteTokens = rawUsage?.input_tokens_details?.cache_write_tokens ?? 0;
+        const netPromptTokens = Math.max(0, (rawUsage?.input_tokens ?? 0) - cacheReadTokens - cacheWriteTokens);
+        const completionTokens = rawUsage?.output_tokens ?? 0;
+        const reasoningTokens = rawUsage?.output_tokens_details?.reasoning_tokens;
+
+        const usage = this.BuildNormalizedModelUsage({
+            rawPromptTokens: netPromptTokens,
+            completionTokens,
+            cacheReadTokens,
+            cacheWriteTokens,
+            thinkingTokens: typeof reasoningTokens === 'number' ? reasoningTokens : undefined,
+            promptTokensAlreadyExcludesCache: true,
+        });
+
+        // Responses API can return HTTP 200 with `status: 'failed'` and/or a non-null `error`
+        // payload. Convert that into a failed ChatResult with structured ErrorAnalyzer metadata so
+        // callers and AIPromptRunner failover handle it cleanly instead of treating it as success.
+        if (!resp || resp.status === 'failed' || resp.error != null) {
+            const errCode = resp?.error?.code;
+            const errMsg = resp?.error?.message;
+            const errorMessage = errCode && errMsg
+                ? (errMsg.includes(errCode) ? errMsg : `${errCode}: ${errMsg}`)
+                : errMsg
+                    || (errCode ? `OpenAI Responses API error: ${errCode}` : `OpenAI Responses API returned status '${resp?.status ?? 'failed'}'`);
+            const httpStatus = this.responsesErrorCodeToHttpStatus(errCode);
+            const failureError = Object.assign(new Error(errorMessage), {
+                ...(errCode ? { code: errCode } : {}),
+                ...(httpStatus !== undefined ? { status: httpStatus } : {}),
+            });
+
+            const failedResult = new ChatResult(false, startTime, endTime);
+            failedResult.data = { choices: [], usage };
+            failedResult.statusText = 'error';
+            failedResult.errorMessage = errorMessage;
+            failedResult.exception = failureError;
+            failedResult.errorInfo = ErrorAnalyzer.analyzeError(failureError, this.constructor.name);
+            failedResult.cacheInfo = {
+                cacheHit: cacheReadTokens > 0,
+                cachedTokenCount: cacheReadTokens,
+            };
+            failedResult.modelSpecificResponseDetails = {
+                provider: 'openai',
+                api: 'responses',
+                model: resp?.model,
+                created: resp?.created_at,
+                id: resp?.id,
+                status: resp?.status,
+                error: resp?.error ?? null,
+                usage_details: {
+                    reasoning_tokens: reasoningTokens,
+                    cached_tokens: cacheReadTokens,
+                    cache_write_tokens: cacheWriteTokens,
+                    input_tokens_details: rawUsage?.input_tokens_details,
+                    output_tokens_details: rawUsage?.output_tokens_details,
+                },
+                raw: ToJSONSafe(resp),
+            };
+            return failedResult;
+        }
+
         const timeElapsed = endTime.getTime() - startTime.getTime();
         const textParts: string[] = [];
+        const refusalParts: string[] = [];
         const thinkingParts: string[] = [];
         const rawFunctionCalls: ChatCompletionMessageToolCall[] = [];
 
@@ -837,6 +1022,8 @@ export class OpenAILLM extends BaseLLM {
                 for (const part of item.content) {
                     if (part.type === 'output_text' && typeof part.text === 'string') {
                         textParts.push(part.text);
+                    } else if (part.type === 'refusal' && typeof part.refusal === 'string') {
+                        refusalParts.push(part.refusal);
                     }
                 }
             } else if (item.type === 'reasoning') {
@@ -866,53 +1053,40 @@ export class OpenAILLM extends BaseLLM {
         const read = this.extractToolCalls(rawFunctionCalls.length > 0 ? rawFunctionCalls : undefined);
         const toolCalls = read.Calls;
 
-        // OpenAI Responses API `usage.input_tokens` INCLUDES both `cached_tokens` AND
-        // `cache_write_tokens` (when present on extended caching tiers). Subtract BOTH so
-        // `ModelUsage.promptTokens` stays strictly disjoint (uncached input only).
-        const rawUsage = resp.usage as (OpenAI.Responses.ResponseUsage & {
-            input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
-            output_tokens_details?: { reasoning_tokens?: number };
-        }) | undefined;
-        const cacheReadTokens = rawUsage?.input_tokens_details?.cached_tokens ?? 0;
-        const cacheWriteTokens = rawUsage?.input_tokens_details?.cache_write_tokens ?? 0;
-        const netPromptTokens = Math.max(0, (rawUsage?.input_tokens ?? 0) - cacheReadTokens - cacheWriteTokens);
-        const completionTokens = rawUsage?.output_tokens ?? 0;
-        const reasoningTokens = rawUsage?.output_tokens_details?.reasoning_tokens;
-
-        const usage = this.BuildNormalizedModelUsage({
-            rawPromptTokens: netPromptTokens,
-            completionTokens,
-            cacheReadTokens,
-            cacheWriteTokens,
-            thinkingTokens: typeof reasoningTokens === 'number' ? reasoningTokens : undefined,
-            promptTokensAlreadyExcludesCache: true,
-        });
+        const hasRefusal = refusalParts.length > 0;
+        const combinedContent = hasRefusal
+            ? [...textParts, ...refusalParts].join('\n')
+            : textParts.join('\n');
 
         const finishReason = toolCalls
             ? CHAT_FINISH_REASON_TOOL_CALLS
             : read.Malformed
                 ? CHAT_FINISH_REASON_MALFORMED_TOOL_CALL
                 : resp.status === 'incomplete'
-                    ? 'length'
-                    : 'stop';
+                    ? (resp.incomplete_details?.reason === 'content_filter' ? 'content_filter' : 'length')
+                    : hasRefusal
+                        ? 'content_filter'
+                        : 'stop';
+
+        const finishMessage = read.Malformed ?? (hasRefusal ? refusalParts.join('\n') : undefined);
 
         const chatResult: ChatResult = {
             data: {
                 choices: [{
                     message: {
                         role: ChatMessageRole.assistant,
-                        content: textParts.join('\n'),
+                        content: combinedContent,
                         thinking: thinkingParts.length > 0 ? thinkingParts.join('\n').trim() : undefined,
                         toolCalls,
                     },
                     finish_reason: finishReason,
-                    ...(read.Malformed ? { finishMessage: read.Malformed } : {}),
+                    ...(finishMessage ? { finishMessage } : {}),
                     index: 0,
                     logprobs: null,
                 }],
                 usage,
             },
-            success: !!resp,
+            success: true,
             statusText: 'success',
             startTime,
             endTime,
@@ -933,6 +1107,8 @@ export class OpenAILLM extends BaseLLM {
             created: resp.created_at,
             id: resp.id,
             status: resp.status,
+            ...(resp.incomplete_details ? { incomplete_details: resp.incomplete_details } : {}),
+            ...(hasRefusal ? { refusal: refusalParts.join('\n') } : {}),
             usage_details: {
                 reasoning_tokens: reasoningTokens,
                 cached_tokens: cacheReadTokens,
@@ -967,18 +1143,7 @@ export class OpenAILLM extends BaseLLM {
         // Handle reasoning for GPT-OSS models via system prompt
         if (params.effortLevel && this.supportsReasoningViaSystemPrompt(params.model)) {
             const reasoningLevel = this.clampToSystemPromptLevel(this.getReasoningLevel(params.effortLevel));
-            // Add or append to system message
-            const systemMsg = messages.find(m => m.role === 'system');
-            if (systemMsg) {
-                // Append to existing system message
-                systemMsg.content = `${systemMsg.content}\n\nReasoning: ${reasoningLevel}`;
-            } else {
-                // Prepend new system message
-                messages = [
-                    { role: 'system', content: `Reasoning: ${reasoningLevel}` },
-                    ...messages
-                ];
-            }
+            messages = this.applySystemPromptReasoning(messages, reasoningLevel);
         }
 
         const formattedMessages = this.ConvertMJToOpenAIChatMessages(messages);
