@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { BaseLLM, ChatParams, ChatResult, ChatMessageRole, ChatMessage, ChatMessageContentBlock, ErrorAnalyzer, AIErrorInfo, ResolveFileInputStrategy, AIPromptConfiguration, EncodeToolTurnsAsText, AIModelConfiguration, CredentialScopeAllows, ResolveEffectiveModelConfiguration, CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL, type AICredentialScope } from '@memberjunction/ai';
 import {
   BaseModelRunner,
@@ -10,7 +11,7 @@ import { GetToolCallingDecision, GetToolCallingMode, NativeToolCallingDecision, 
 import { AIModelRunner } from './AIModelRunner';
 import { RecordSentPrefixFingerprint, ReplayedReasoningPrefixFingerprint, WithoutReplayedReasoning } from './replayedReasoningPrefix';
 import { ValidationAttempt, AIPromptRunResult, AIModelSelectionInfo, PickPromptExecutionScope, type StrippedMediaAttachment } from '@memberjunction/ai-core-plus';
-import { LogError, LogStatus, IsVerboseLoggingEnabled, Metadata, UserInfo, TelemetryManager } from '@memberjunction/core';
+import { LogError, LogStatus, IsVerboseLoggingEnabled, Metadata, UserInfo, TelemetryManager, type IMetadataProvider } from '@memberjunction/core';
 import { CleanJSON, RepairJSONEscaping, MJGlobal, JSONValidator, ValidationResult, ValidationErrorInfo, ValidationErrorType, UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
 import { MJAIConfigurationEntity, MJAIVendorEntity, MJTemplateEntityExtended } from '@memberjunction/core-entities';
 import { MJAIModelEntityExtended, MJAIPromptEntityExtended, MJAIPromptRunEntityExtended } from "@memberjunction/ai-core-plus";
@@ -31,6 +32,18 @@ import {
     ResolvePromptRunUserID,
     type StoredParallelExecutionInfo,
     type TemplateDataCaptureMode,
+    AI_EXPERIMENT_UNSUPPORTED_OVERRIDE_ERROR_CODE,
+    AIExperimentContextManager,
+    AIExperimentInterceptorRegistry,
+    DetermineExperimentOriginExclusion,
+    GetUnsupportedExperimentOverrides,
+    SanitizeExperimentErrorCode,
+    type AIExperimentContext,
+    type AIExperimentExecutionOutcome,
+    type AIExperimentExposureResult,
+    type AIExperimentOriginExclusionReason,
+    type AIExperimentRoutingDecision,
+    type IAIExperimentInterceptor,
 } from '@memberjunction/ai-core-plus';
 import {
   BuildCaptureFailedPromptRunMessages,
@@ -411,11 +424,6 @@ export class AIPromptRunner extends BaseModelRunner {
    */
   public async ExecutePrompt<T = unknown>(params: AIPromptParams): Promise<AIPromptRunResult<T>> {
     const startTime = new Date();
-    let promptRun: MJAIPromptRunEntityExtended | null = null;
-    const trackPromptRun = (run: MJAIPromptRunEntityExtended): void => {
-      promptRun = run;
-    };
-    let telemetryEventId: string | null = null;
 
     // AIEngineBase is registered as deferred — its initial load runs in the background
     // after server boot. Make sure the cached metadata (Models, Vendors, ModelVendors,
@@ -438,6 +446,296 @@ export class AIPromptRunner extends BaseModelRunner {
       };
       return result;
     }
+
+    const interceptor = AIExperimentInterceptorRegistry.Instance.Interceptor;
+    if (!interceptor || !params.prompt?.ID) {
+      return await this.executePromptCore<T>(params, startTime);
+    }
+
+    const hasExplicitCallerOverride =
+      Boolean(params.override?.modelId?.trim()) ||
+      Boolean(params.override?.vendorId?.trim()) ||
+      Boolean(params.configurationId?.trim()) ||
+      params.effortLevel !== undefined ||
+      params.additionalParameters?.maxOutputTokens !== undefined;
+    const exclusion = DetermineExperimentOriginExclusion({
+      HasActiveExperimentContext: AIExperimentContextManager.Instance.IsInsideExperimentContext(),
+      TestRunId: params.TestRunID,
+      AgentId: params.agentId,
+      ParentPromptRunId: params.parentPromptRunId,
+      PromptRunType: params.RunType,
+      HasExplicitCallerOverride: hasExplicitCallerOverride,
+    });
+    if (exclusion !== null) {
+      if (!AIExperimentContextManager.Instance.IsInsideExperimentContext()) {
+        const excludedContext: AIExperimentContext = {
+          EntryPoint: 'AIPromptRunner',
+          RootRunId: randomUUID(),
+          TargetType: 'Prompt',
+          TargetId: params.prompt.ID,
+          Enrolled: false,
+          OriginExcludedReason: exclusion,
+          UserId: params.contextUser?.ID ?? params.UserID,
+        };
+        return await AIExperimentContextManager.Instance.RunInContext(
+          excludedContext,
+          () => this.executePromptCore<T>(params, startTime),
+        );
+      }
+      return await this.executePromptCore<T>(params, startTime);
+    }
+
+    return await this.executePromptWithExperimentInterceptor<T>(params, startTime, interceptor);
+  }
+
+  /**
+   * Resolves the metadata provider passed to the experiment interceptor, honoring explicit
+   * per-request `params.provider`, then runner `this._provider`, then the global fallback.
+   */
+  private resolveExperimentProvider(params: AIPromptParams): IMetadataProvider | undefined {
+    return params.provider ?? this._provider ?? (typeof Metadata === 'function' ? Metadata.Provider : undefined); // global-provider-ok: explicit fallback when both params.provider and this._provider are unset
+  }
+
+  /**
+   * Resolves an optional root AI canary experiment for prompt execution, validates challenger
+   * overrides, confirms exposure (honoring mid-flight kill switches), propagates
+   * {@link AIExperimentContext}, and records completion telemetry without ever throwing.
+   */
+  private async executePromptWithExperimentInterceptor<T>(
+    params: AIPromptParams,
+    startTime: Date,
+    interceptor: IAIExperimentInterceptor,
+  ): Promise<AIPromptRunResult<T>> {
+    const provider = this.resolveExperimentProvider(params);
+    const invocationId = randomUUID();
+    const rootRunId = randomUUID();
+    const decision = await this.safeResolveExperiment(interceptor, {
+      EntryPoint: 'AIPromptRunner',
+      TargetType: 'Prompt',
+      TargetId: params.prompt.ID,
+      RootRunId: rootRunId,
+      InvocationId: invocationId,
+      ContextUser: params.contextUser,
+      Provider: provider,
+    });
+
+    const outcome = await this.preparePromptExperimentExecution(
+      params,
+      provider,
+      interceptor,
+      decision,
+      invocationId,
+    );
+
+    const context: AIExperimentContext = {
+      EntryPoint: 'AIPromptRunner',
+      RootRunId: rootRunId,
+      TargetType: 'Prompt',
+      TargetId: params.prompt.ID,
+      SplitTestId: decision?.SplitTestId,
+      SplitTestAssignmentId: decision?.SplitTestAssignmentId,
+      SplitTestVariantId: decision?.SplitTestVariantId,
+      ObservationId: decision?.ObservationId,
+      InvocationId: decision?.InvocationId ?? invocationId,
+      IsControl: outcome.IsControl,
+      Enrolled: outcome.Enrolled,
+      OriginExcludedReason: outcome.OriginExcludedReason,
+      UserId: params.contextUser?.ID ?? params.UserID,
+    };
+
+    return await AIExperimentContextManager.Instance.RunInContext(context, async () => {
+      const result = await this.executePromptCore<T>(outcome.EffectiveParams, startTime);
+      if (outcome.Enrolled && decision?.SplitTestId && decision.ObservationId) {
+        // Wait for the fire-and-forget prompt-run INSERT to settle before referencing PromptRunID
+        // (hard FK to AIPromptRun). If it did not save, omit PromptRunId and record 'Unresolved'
+        // to satisfy CK_SplitTestRunObservation_CompletedHasRun.
+        if (result.promptRun) {
+          await this._promptRunQueue.Settled(result.promptRun);
+        }
+        const promptRunSaved = Boolean(result.promptRun?.IsSaved);
+        const execOutcome: AIExperimentExecutionOutcome = result.cancelled
+          ? 'Cancelled'
+          : result.success
+            ? (promptRunSaved ? 'Completed' : 'Unresolved')
+            : 'Failed';
+        await this.safeCompleteExperimentObservation(interceptor, {
+          SplitTestId: decision.SplitTestId,
+          ObservationId: decision.ObservationId,
+          InvocationId: decision.InvocationId ?? invocationId,
+          Outcome: execOutcome,
+          ContextUser: params.contextUser,
+          Provider: provider,
+          PromptRunId: promptRunSaved ? result.promptRun?.ID : undefined,
+          DurationMS: result.executionTimeMS ?? Math.max(0, Date.now() - startTime.getTime()),
+          CostUSD: typeof result.cost === 'number' ? result.cost : undefined,
+          ResolvedModelId: result.modelInfo?.modelId ?? outcome.EffectiveParams.override?.modelId,
+          ResolvedVendorId: result.modelInfo?.vendorId ?? outcome.EffectiveParams.override?.vendorId,
+          ErrorCode: result.success ? undefined : SanitizeExperimentErrorCode(result.errorMessage),
+        });
+      }
+      return result;
+    });
+  }
+
+  private async preparePromptExperimentExecution(
+    params: AIPromptParams,
+    provider: IMetadataProvider | undefined,
+    interceptor: IAIExperimentInterceptor,
+    decision: AIExperimentRoutingDecision | null,
+    invocationId: string,
+  ): Promise<{
+    EffectiveParams: AIPromptParams;
+    Enrolled: boolean;
+    IsControl: boolean | undefined;
+    OriginExcludedReason: AIExperimentOriginExclusionReason | undefined;
+  }> {
+    if (!decision?.Enrolled || !decision.SplitTestId || !decision.ObservationId) {
+      return {
+        EffectiveParams: params,
+        Enrolled: false,
+        IsControl: decision?.IsControl,
+        OriginExcludedReason: decision?.OriginExcludedReason,
+      };
+    }
+
+    const unsupported = decision.IsControl
+      ? []
+      : GetUnsupportedExperimentOverrides('AIPromptRunner', decision.Override);
+    if (unsupported.length > 0) {
+      LogError(
+        `AIPromptRunner: refusing challenger enrollment for split test ${decision.SplitTestId} due to unsupported override field(s): ${unsupported.join(', ')}`,
+      );
+      await this.safeCompleteExperimentObservation(interceptor, {
+        SplitTestId: decision.SplitTestId,
+        ObservationId: decision.ObservationId,
+        InvocationId: decision.InvocationId ?? invocationId,
+        Outcome: 'Cancelled',
+        ContextUser: params.contextUser,
+        Provider: provider,
+        ErrorCode: AI_EXPERIMENT_UNSUPPORTED_OVERRIDE_ERROR_CODE,
+      });
+      return {
+        EffectiveParams: params,
+        Enrolled: false,
+        IsControl: true,
+        OriginExcludedReason: 'NoActiveExperiment',
+      };
+    }
+
+    const isChallenger = decision.IsControl !== true;
+    if (decision.SplitTestAssignmentId && decision.SplitTestVariantId) {
+      const exposure = await this.safeConfirmExperimentExposure(interceptor, {
+        SplitTestId: decision.SplitTestId,
+        SplitTestAssignmentId: decision.SplitTestAssignmentId,
+        SplitTestVariantId: decision.SplitTestVariantId,
+        ObservationId: decision.ObservationId,
+        InvocationId: decision.InvocationId ?? invocationId,
+        IsControl: !isChallenger,
+        ContextUser: params.contextUser,
+        Provider: provider,
+      });
+      if (exposure?.KillSwitchTriggered) {
+        return {
+          EffectiveParams: params,
+          Enrolled: false,
+          IsControl: true,
+          OriginExcludedReason: 'KillSwitchActive',
+        };
+      }
+      if (isChallenger && exposure?.Confirmed !== true) {
+        return {
+          EffectiveParams: params,
+          Enrolled: false,
+          IsControl: true,
+          OriginExcludedReason: 'InterceptorUnavailable',
+        };
+      }
+    } else if (isChallenger) {
+      return {
+        EffectiveParams: params,
+        Enrolled: false,
+        IsControl: true,
+        OriginExcludedReason: 'InterceptorUnavailable',
+      };
+    }
+
+    return {
+      EffectiveParams: this.applyExperimentOverrideToPromptParams(params, decision),
+      Enrolled: true,
+      IsControl: decision.IsControl,
+      OriginExcludedReason: decision.OriginExcludedReason,
+    };
+  }
+
+  private applyExperimentOverrideToPromptParams(
+    params: AIPromptParams,
+    decision: AIExperimentRoutingDecision | null,
+  ): AIPromptParams {
+    if (!decision?.Enrolled || !decision.Override) {
+      return params;
+    }
+    const ov = decision.Override;
+    const nextOverride = ov.ModelId || ov.VendorId
+      ? {
+          ...(params.override ?? {}),
+          ...(ov.ModelId ? { modelId: ov.ModelId } : {}),
+          ...(ov.VendorId ? { vendorId: ov.VendorId } : {}),
+        }
+      : params.override;
+    const nextAdditionalParameters = ov.MaxTokens !== undefined
+      ? { ...(params.additionalParameters ?? {}), maxOutputTokens: ov.MaxTokens }
+      : params.additionalParameters;
+    return {
+      ...params,
+      override: nextOverride,
+      configurationId: ov.ConfigurationId ?? params.configurationId,
+      effortLevel: ov.EffortLevel !== undefined ? ov.EffortLevel : params.effortLevel,
+      additionalParameters: nextAdditionalParameters,
+    };
+  }
+
+  private async safeResolveExperiment(
+    interceptor: IAIExperimentInterceptor,
+    request: Parameters<IAIExperimentInterceptor['ResolveAndReserve']>[0],
+  ): Promise<AIExperimentRoutingDecision | null> {
+    try {
+      return await interceptor.ResolveAndReserve(request);
+    } catch (err) {
+      LogError(`AIPromptRunner: AI experiment ResolveAndReserve failed (continuing un-enrolled): ${err instanceof Error ? err.message : String(err)}`, undefined, err);
+      return null;
+    }
+  }
+
+  private async safeConfirmExperimentExposure(
+    interceptor: IAIExperimentInterceptor,
+    event: Parameters<IAIExperimentInterceptor['ConfirmExposure']>[0],
+  ): Promise<AIExperimentExposureResult | null> {
+    try {
+      const result = await interceptor.ConfirmExposure(event);
+      return result ? result : null;
+    } catch (err) {
+      LogError(`AIPromptRunner: AI experiment ConfirmExposure failed (continuing execution): ${err instanceof Error ? err.message : String(err)}`, undefined, err);
+      return null;
+    }
+  }
+
+  private async safeCompleteExperimentObservation(
+    interceptor: IAIExperimentInterceptor,
+    event: Parameters<IAIExperimentInterceptor['CompleteObservation']>[0],
+  ): Promise<void> {
+    try {
+      await interceptor.CompleteObservation(event);
+    } catch (err) {
+      LogError(`AIPromptRunner: AI experiment CompleteObservation failed (continuing execution): ${err instanceof Error ? err.message : String(err)}`, undefined, err);
+    }
+  }
+
+  private async executePromptCore<T = unknown>(params: AIPromptParams, startTime: Date): Promise<AIPromptRunResult<T>> {
+    let promptRun: MJAIPromptRunEntityExtended | null = null;
+    const trackPromptRun = (run: MJAIPromptRunEntityExtended): void => {
+      promptRun = run;
+    };
+    let telemetryEventId: string | null = null;
 
     try {
       // Use the prompt entity directly from params
@@ -2607,6 +2905,14 @@ export class AIPromptRunner extends BaseModelRunner {
       if (resolvedParams.seed !== undefined) chatParams.seed = resolvedParams.seed;
       if (resolvedParams.includeLogProbs !== undefined) chatParams.includeLogProbs = resolvedParams.includeLogProbs;
       if (resolvedParams.topLogProbs !== undefined) chatParams.topLogProbs = resolvedParams.topLogProbs;
+      const requestedMaxOutputTokens = params.additionalParameters?.maxOutputTokens;
+      if (
+        typeof requestedMaxOutputTokens === 'number' &&
+        Number.isFinite(requestedMaxOutputTokens) &&
+        requestedMaxOutputTokens > 0
+      ) {
+        chatParams.maxOutputTokens = Math.round(requestedMaxOutputTokens);
+      }
 
       // Stop sequences are handled separately: the prompt value is comma-delimited and gated by
       // driver support; additionalParameters supplies a ready-made array that overrides it.

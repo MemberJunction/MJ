@@ -55,6 +55,8 @@ export interface IdentityFramingTemplateContext {
     }>;
     /** Optional pre-rendered interactive-surface clause appended at the end. */
     InteractiveSurfaceClause: string;
+    /** Whether a scripted Guided Tour session is active at session start (suppresses unscripted ScreenShare tour prompt). */
+    HasActiveTour?: boolean;
 }
 
 /** Template variables for rendering {@link INTERACTIVE_SURFACE_FRAMING_PROMPT_NAME}. */
@@ -136,6 +138,7 @@ export function RenderIdentityFramingFromMetadata(context: IdentityFramingTempla
             disclosure: c.Disclosure,
         })),
         interactiveSurfaceClause: context.InteractiveSurfaceClause,
+        hasActiveTour: context.HasActiveTour === true,
     });
 }
 

@@ -3899,7 +3899,14 @@ export class RealtimeClientSessionService {
 
         // Identity framing comes from BuildRealtimeAgentFraming; interactive-surface clause is host-specific.
         const colleagues = this.buildColleaguesFromConfig(effectiveConfig, input.TargetAgentID);
-        const framing = BuildRealtimeAgentFraming(targetName, this.buildInteractiveSurfaceFraming(input.ExtraTools, input.SupportsDesktopControl === true), colleagues, hasDirectTools);
+        const hasActiveTour = Boolean(input.AppContext?.ActiveTour);
+        const framing = BuildRealtimeAgentFraming(
+            targetName,
+            this.buildInteractiveSurfaceFraming(input.ExtraTools, input.SupportsDesktopControl === true),
+            colleagues,
+            hasDirectTools,
+            hasActiveTour
+        );
 
         const meetingFraming = this.buildMeetingFraming(input);
         const hostFraming = input.HostFraming?.trim() ?? '';
