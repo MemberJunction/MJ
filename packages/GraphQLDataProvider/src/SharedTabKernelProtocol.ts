@@ -221,6 +221,8 @@ export interface KernelTokenSyncedMessage {
     Token: string;
     Generation: number;
     OriginTabId: string;
+    /** True when the token is a refresh result that expires sooner than the token it replaces. */
+    AcceptEarlierExpiry?: boolean;
 }
 
 export interface KernelRefreshTokenRequestMessage {
@@ -827,10 +829,14 @@ function canonicalSerialize(value: unknown): string {
     return JSON.stringify(String(value));
 }
 
-/**
- * Returns the `exp` claim (epoch seconds) of a JWT, or `null` when the token is not a readable JWT.
- */
-export function ReadJwtExpiry(token: string): number | null {
+interface JwtClaims {
+    exp?: number;
+    iss?: string;
+    sub?: string;
+}
+
+/** Returns the claims of a JWT, or `null` when the token is not a readable JWT. */
+function readJwtClaims(token: string): JwtClaims | null {
     const payload = token.split('.')[1];
     if (!payload) {
         return null;
@@ -838,11 +844,31 @@ export function ReadJwtExpiry(token: string): number | null {
     try {
         const base64 = payload.replace(/-/g, '+').replace(/_/g, '/');
         const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
-        const claims: { exp?: number } = JSON.parse(atob(padded));
-        return typeof claims.exp === 'number' && Number.isFinite(claims.exp) ? claims.exp : null;
+        return JSON.parse(atob(padded)) as JwtClaims | null;
     } catch {
         return null;
     }
+}
+
+/**
+ * Returns the `exp` claim (epoch seconds) of a JWT, or `null` when the token is not a readable JWT.
+ */
+export function ReadJwtExpiry(token: string): number | null {
+    const expiry = readJwtClaims(token)?.exp;
+    return typeof expiry === 'number' && Number.isFinite(expiry) ? expiry : null;
+}
+
+/**
+ * Returns `true` when both tokens are readable JWTs whose issuer or subject differ.
+ */
+export function AreJwtsForDifferentUsers(first: string, second: string): boolean {
+    const firstClaims = readJwtClaims(first);
+    const secondClaims = readJwtClaims(second);
+    return (
+        firstClaims !== null &&
+        secondClaims !== null &&
+        (firstClaims.iss !== secondClaims.iss || firstClaims.sub !== secondClaims.sub)
+    );
 }
 
 /**

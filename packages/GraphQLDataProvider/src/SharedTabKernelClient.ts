@@ -974,7 +974,7 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
                 if (!tokenMsg.Token) {
                     break;
                 }
-                if (this._token && IsJwtOlderThan(tokenMsg.Token, this._token)) {
+                if (this._token && !tokenMsg.AcceptEarlierExpiry && IsJwtOlderThan(tokenMsg.Token, this._token)) {
                     break;
                 }
                 if (typeof tokenMsg.Generation === 'number') {

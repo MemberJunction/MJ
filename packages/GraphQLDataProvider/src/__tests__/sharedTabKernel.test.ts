@@ -1020,8 +1020,8 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         hostsToDispose.push(host);
 
         const nowSeconds = Math.floor(Date.now() / 1000);
-        const olderToken = makeTestJwt(nowSeconds + 300, 'older');
-        const newerToken = makeTestJwt(nowSeconds + 3600, 'newer');
+        const olderToken = makeTestJwt(nowSeconds + 300, 'user');
+        const newerToken = makeTestJwt(nowSeconds + 3600, 'user');
 
         const tabAPort = createPortPair();
         host.AttachPort(tabAPort.HostPort);
@@ -1084,7 +1084,7 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         // A newly joining Tab C must receive newerToken from the host handshake
         const tabC = createTestTabProvider({
             sessionId: 'rollback-tab-c',
-            token: makeTestJwt(nowSeconds + 60, 'oldest'),
+            token: makeTestJwt(nowSeconds + 60, 'user'),
             kernelEnv: createKernelWorkerEnv(host),
         });
         providersToDispose.push(tabC);
@@ -1092,6 +1092,71 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         await tabC.SharedTabKernel!.WaitUntilReady();
         await flushMicrotasksAndTimers(20);
         expect(tabC.ConfigData.Token).toBe(newerToken);
+    });
+
+    it('adopts a refreshed token that expires sooner than the token the server rejected, on every tab', async () => {
+        const host = new SharedTabKernelHost({
+            CreateWsClient: new FakeWsServerRegistry().CreateFactory(),
+            CreateStorageProvider: () => new InstrumentedStorageProvider(),
+        });
+        hostsToDispose.push(host);
+
+        const nowSeconds = Math.floor(Date.now() / 1000);
+        const rejectedToken = makeTestJwt(nowSeconds + 5400, 'user');
+        const refreshedToken = makeTestJwt(nowSeconds + 3600, 'user');
+        const connectTab = async (sessionId: string, token: string) => {
+            const tab = createTestTabProvider({
+                sessionId,
+                token,
+                refreshTokenFn: async () => refreshedToken,
+                kernelEnv: createKernelWorkerEnv(host),
+            });
+            providersToDispose.push(tab);
+            tab.SubscribeToCacheInvalidation();
+            await tab.SharedTabKernel!.WaitUntilReady();
+            return tab;
+        };
+
+        const refreshingTab = await connectTab('shorter-refresh-tab-a', rejectedToken);
+        const initiatingTab = await connectTab('shorter-refresh-tab-b', rejectedToken);
+        const idleTab = await connectTab('shorter-refresh-tab-c', rejectedToken);
+        await initiatingTab.RefreshToken();
+        await flushMicrotasksAndTimers(20);
+        const newTab = await connectTab('shorter-refresh-tab-d', makeTestJwt(nowSeconds + 60, 'user'));
+        await flushMicrotasksAndTimers(20);
+
+        for (const tab of [refreshingTab, initiatingTab, idleTab, newTab]) {
+            expect(tab.ConfigData.Token).toBe(refreshedToken);
+        }
+    });
+
+    it('uses a different user\'s token for the shared WebSocket even when it expires sooner', async () => {
+        const wsRegistry = new FakeWsServerRegistry();
+        const host = new SharedTabKernelHost({
+            CreateWsClient: wsRegistry.CreateFactory(),
+            CreateStorageProvider: () => new InstrumentedStorageProvider(),
+        });
+        hostsToDispose.push(host);
+
+        const nowSeconds = Math.floor(Date.now() / 1000);
+        const guestToken = makeTestJwt(nowSeconds + 86_400, 'guest');
+        const loginToken = makeTestJwt(nowSeconds + 3600, 'login-user');
+        const tab = createTestTabProvider({
+            sessionId: 'login-upgrade-tab',
+            token: guestToken,
+            kernelEnv: createKernelWorkerEnv(host),
+        });
+        providersToDispose.push(tab);
+        tab.SubscribeToCacheInvalidation();
+        await tab.SharedTabKernel!.WaitUntilReady();
+        await flushMicrotasksAndTimers(20);
+
+        tab.SharedTabKernel!.UpdateAuthToken(loginToken);
+        await flushMicrotasksAndTimers(20);
+
+        expect(wsRegistry.GetLatestClient()!.Config.ConnectionParams()).toMatchObject({
+            Authorization: `Bearer ${loginToken}`,
+        });
     });
 
     it('ignores stale JWT and out-of-order generation kernel_token_synced messages on the client', async () => {

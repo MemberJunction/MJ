@@ -11,6 +11,7 @@ import {
 } from './wsConstants';
 import { BrowserIndexedDBStorageProvider, BrowserStorageProviderBase } from './storage-providers';
 import {
+    AreJwtsForDifferentUsers,
     AttachTabPortMessageListener,
     CloneKernelValue,
     IsJwtOlderThan,
@@ -103,6 +104,8 @@ interface InFlightRunViewEntry {
 
 interface RefreshInFlightState {
     Generation: number;
+    /** Scope token when the refresh started. */
+    StartToken: string;
     OwnerTabId: string | null;
     RequestId: string | null;
     Promise: Promise<string>;
@@ -1274,7 +1277,8 @@ export class SharedTabKernelHost {
         if (!scope || !msg.Token) {
             return;
         }
-        if (scope.Token && IsJwtOlderThan(msg.Token, scope.Token)) {
+        // Expiry orders tokens of one user only; a token for another user is a new login.
+        if (scope.Token && IsJwtOlderThan(msg.Token, scope.Token) && !AreJwtsForDifferentUsers(msg.Token, scope.Token)) {
             return;
         }
         if (scope.Token !== msg.Token) {
@@ -1343,6 +1347,7 @@ export class SharedTabKernelHost {
 
         const state: RefreshInFlightState = {
             Generation: generation,
+            StartToken: scope.Token,
             OwnerTabId: null,
             RequestId: null,
             Promise: promise,
@@ -1420,7 +1425,9 @@ export class SharedTabKernelHost {
         scope.RefreshInFlight = null;
 
         if (msg.Success && msg.Token) {
-            if (scope.Token && IsJwtOlderThan(msg.Token, scope.Token)) {
+            const expiresEarlier = Boolean(scope.Token) && IsJwtOlderThan(msg.Token, scope.Token);
+            // Another tab supplied a later token during this refresh, so keep that one.
+            if (expiresEarlier && scope.Token !== state.StartToken) {
                 state.Resolve(scope.Token);
                 return;
             }
@@ -1432,6 +1439,7 @@ export class SharedTabKernelHost {
                 Token: msg.Token,
                 Generation: scope.TokenGeneration,
                 OriginTabId: msg.TabId,
+                AcceptEarlierExpiry: expiresEarlier,
             });
             state.Resolve(msg.Token);
         } else {
