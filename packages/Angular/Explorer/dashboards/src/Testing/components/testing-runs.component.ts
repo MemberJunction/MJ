@@ -682,10 +682,10 @@ interface FilteredStats {
 
     .table-header {
       display: grid;
-      grid-template-columns: minmax(170px, 2fr) minmax(108px, 124px) 136px 76px 88px 96px 76px;
+      grid-template-columns: minmax(170px, 2fr) minmax(138px, 156px) 136px 76px 88px 96px 76px;
       gap: 10px;
       padding: 12px 16px;
-      min-width: 810px;
+      min-width: 850px;
       box-sizing: border-box;
       background: var(--mj-bg-surface-card);
       border-bottom: 1px solid var(--mj-border-default);
@@ -698,10 +698,10 @@ interface FilteredStats {
 
     .table-row {
       display: grid;
-      grid-template-columns: minmax(170px, 2fr) minmax(108px, 124px) 136px 76px 88px 96px 76px;
+      grid-template-columns: minmax(170px, 2fr) minmax(138px, 156px) 136px 76px 88px 96px 76px;
       gap: 10px;
       padding: 12px 16px;
-      min-width: 810px;
+      min-width: 850px;
       box-sizing: border-box;
       border-bottom: 1px solid var(--mj-bg-surface-sunken);
       cursor: pointer;
@@ -751,6 +751,7 @@ interface FilteredStats {
       overflow: hidden;
     }
 
+    .col-eval,
     .col-duration,
     .col-cost,
     .col-time,

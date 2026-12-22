@@ -75,6 +75,21 @@ import { AssignTestsToShard, EstimateTestWeightSeconds, FilterTestsByTransport }
 /** Floating-point epsilon for suite-level budget cap comparisons. */
 const SUITE_BUDGET_EPSILON = 1e-12; // Prevents IEEE-754 rounding noise from falsely tripping caps
 
+/**
+ * Pure helper that merges structured MJ Bench / AI Configuration provenance fields
+ * from {@link TestRunOptions} into a new `RunContextExtras` object without mutating the input.
+ */
+export function BuildBenchmarkContextExtras(options?: TestRunOptions): Record<string, unknown> | undefined {
+    const base = options?.RunContextExtras;
+    const extras: Record<string, unknown> = base ? { ...base } : {};
+    if (options?.aiConfigurationId) extras['aiConfigurationId'] = options.aiConfigurationId;
+    if (options?.aiConfigurationName) extras['aiConfigurationName'] = options.aiConfigurationName;
+    if (options?.mjVersion) extras['mjVersion'] = options.mjVersion;
+    if (options?.gitSha) extras['gitSha'] = options.gitSha;
+    if (options?.benchmarkRunId) extras['benchmarkRunId'] = options.benchmarkRunId;
+    return Object.keys(extras).length > 0 ? extras : undefined;
+}
+
 /** Structural shape for providers that can mint isolated transaction-scoped instances. */
 interface IndependentProviderCapable extends IMetadataProvider {
     CreateIndependentInstance(): Promise<IMetadataProvider & { ReleaseIndependentInstance?: () => Promise<void> }>;
@@ -1124,6 +1139,15 @@ export class TestEngine extends BaseSingleton<TestEngine> {
     }
 
     /**
+     * Merges structured MJ Bench / AI Configuration provenance fields from `options`
+     * into `RunContextExtras` so `TestRun` and `TestSuiteRun` persist matrix metadata
+     * inside `RunContextDetails` JSON without requiring a schema migration.
+     */
+    private mergeBenchmarkContextExtras(options?: TestRunOptions): Record<string, unknown> | undefined {
+        return BuildBenchmarkContextExtras(options);
+    }
+
+    /**
      * Create TestSuiteRun entity.
      * @private
      */
@@ -1154,7 +1178,9 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         suiteRun.MachineID = GetMachineIdentifier() || null;
         suiteRun.RunByUserName = contextUser.Name;
         suiteRun.RunByUserEmail = contextUser.Email;
-        suiteRun.RunContextDetails = JSON.stringify(GatherExecutionContext(options?.RunContextExtras));
+        suiteRun.RunContextDetails = JSON.stringify(
+            GatherExecutionContext(this.mergeBenchmarkContextExtras(options))
+        );
 
         const saved = await suiteRun.Save();
         if (!saved) {
@@ -1771,7 +1797,7 @@ export class TestEngine extends BaseSingleton<TestEngine> {
             sequence,
             tags,
             trialProvider,
-            options.RunContextExtras,
+            this.mergeBenchmarkContextExtras(options),
             trialMetadata
         );
 

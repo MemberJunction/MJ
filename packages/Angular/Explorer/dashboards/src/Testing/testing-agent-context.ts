@@ -14,7 +14,7 @@
  */
 
 /** The tabs the Testing Integrated Workbench supports. */
-export const TESTING_TABS = ['dashboard', 'runs', 'analytics', 'matrix', 'canaries', 'review', 'harbor'] as const;
+export const TESTING_TABS = ['dashboard', 'runs', 'analytics', 'matrix', 'mj-bench', 'canaries', 'review', 'harbor'] as const;
 export type TestingTab = (typeof TESTING_TABS)[number];
 
 /** The five status filters the Runs surface supports. */

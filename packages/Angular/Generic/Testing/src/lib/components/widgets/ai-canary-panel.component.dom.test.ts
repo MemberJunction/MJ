@@ -286,4 +286,19 @@ describe('AICanaryPanelComponent (DOM)', () => {
     expect(text(fixture, '.cp-variant-grid')).toContain('40 / 10');
     expect(text(fixture, '.cp-variant-grid')).not.toContain('160 / 120');
   });
+
+  it('displays an em-dash instead of 100% when AssignedCount is 0', () => {
+    const report = makeSampleReport();
+    report.Variants[0].AssignedCount = 0;
+    report.Variants[0].EvaluatedDenominator = 0;
+    report.Goals[0].EvaluatedStats[0].AssignedCount = 0;
+    report.Goals[0].EvaluatedStats[0].EvaluatedDenominator = 0;
+
+    const fixture = renderComponentFixture(AICanaryPanelComponent, {
+      inputs: { Report: report },
+    });
+    expect(fixture.componentInstance.FormatCoverage(report.Variants[0])).toBe('—');
+    expect(text(fixture, '.cp-variant-grid')).toContain('0 / 0');
+    expect(text(fixture, '.cp-variant-grid')).toContain('(—)');
+  });
 });

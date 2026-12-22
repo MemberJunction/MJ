@@ -10,3 +10,4 @@ export * from './testing-dashboard-tab.component';
 export * from './testing-runs.component';
 export * from './testing-analytics.component';
 export * from './testing-review.component';
+export * from './testing-mj-bench.component';

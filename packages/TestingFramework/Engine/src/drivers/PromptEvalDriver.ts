@@ -228,7 +228,7 @@ export class PromptEvalDriver extends BaseTestDriver {
             conversationMessages: EncodeHistoryForArm(input.conversationMessages ?? [], config.nativeToolResults === true),
             // The corpus states a starting payload; the loop templates read it as _CURRENT_PAYLOAD.
             templateData: { ...(input.templateData ?? {}), _CURRENT_PAYLOAD: input.payload ?? {} },
-            configurationId: config.configurationId,
+            configurationId: context.options.aiConfigurationId ?? config.configurationId,
             effortLevel: config.effortLevel,
             systemPromptOverride: config.systemPromptOverride,
             timeoutMS: this.getEffectiveTimeout(context.test, config)
@@ -314,8 +314,9 @@ export class PromptEvalDriver extends BaseTestDriver {
         if (config.effortLevel !== undefined) {
             params.effortLevel = config.effortLevel;
         }
-        if (config.configurationId) {
-            params.configurationId = config.configurationId;
+        const effectiveConfigurationId = context.options.aiConfigurationId ?? config.configurationId;
+        if (effectiveConfigurationId) {
+            params.configurationId = effectiveConfigurationId;
         }
         this.applyToolCallingMode(params, config, context);
         return params;

@@ -1,0 +1,237 @@
+<div class="mjb-shell" data-testid="mj-bench-worksurface">
+  <header class="mjb-header">
+    <div class="mjb-title-block">
+      <h2 class="mjb-title">
+        <i class="fa-solid fa-ranking-star mjb-title-icon" aria-hidden="true"></i>
+        <span>MJ Bench</span>
+      </h2>
+      <p class="mjb-subtitle">
+        Cross-configuration benchmark leaderboard, target heatmap, and MJ release regression trends ·
+        <span class="mjb-source-pill">{{ DataSourceLabel }}</span>
+      </p>
+    </div>
+    <div class="mjb-actions">
+      <button type="button" mjButton size="sm" variant="outline" (click)="ToggleJsonLoader()">
+        <i class="fa-solid fa-file-import" aria-hidden="true"></i>
+        <span>Load Leaderboard JSON</span>
+      </button>
+      <button type="button" mjButton size="sm" variant="flat" (click)="LoadLiveBenchmarkRuns()">
+        <i class="fa-solid fa-rotate" aria-hidden="true"></i>
+        <span>Refresh</span>
+      </button>
+    </div>
+  </header>
+
+  @if (JsonLoaderOpen) {
+    <section class="mjb-card">
+      <textarea
+        class="mjb-json-input"
+        rows="4"
+        placeholder="Paste contents of mj-bench/leaderboard/latest.json here..."
+        [(ngModel)]="JsonDraft">
+      </textarea>
+      <div class="mjb-loader-actions">
+        <button type="button" mjButton size="sm" variant="primary" (click)="ApplyJsonPayload()">
+          Apply JSON
+        </button>
+        <button type="button" mjButton size="sm" variant="flat" (click)="ToggleJsonLoader()">
+          Cancel
+        </button>
+      </div>
+      @if (JsonParseError) {
+        <mj-alert Variant="error" Size="sm" [Message]="JsonParseError"></mj-alert>
+      }
+    </section>
+  }
+
+  @if (LoadError) {
+    <mj-alert Variant="warning" Size="sm" [Message]="LoadError"></mj-alert>
+  }
+
+  @if (IsLoading) {
+    <div class="mjb-loading">
+      <mj-loading text="Loading MJ Bench results..." size="small"></mj-loading>
+    </div>
+  } @else if (SortedEntries.length === 0) {
+    <section class="mjb-card mjb-empty-card" data-testid="mj-bench-empty-state">
+      <mj-empty-state
+        Icon="fa-solid fa-ranking-star"
+        Title="No MJ Bench Runs Recorded Yet"
+        Message="Run mj test bench run --configs &quot;Fast,Standard,High Power&quot; --k 3 and regenerate leaderboards with mj test bench leaderboard, or load mj-bench/leaderboard/latest.json above." />
+    </section>
+  } @else {
+    <!-- 1. Overall Leaderboard -->
+    <section class="mjb-card">
+      <div class="mjb-card-head">
+        <h3><i class="fa-solid fa-trophy" aria-hidden="true"></i> Overall Leaderboard</h3>
+        <span class="mjb-meta">{{ SortedEntries.length }} configuration{{ SortedEntries.length === 1 ? '' : 's' }}</span>
+      </div>
+      <div class="mjb-table-wrap">
+        <table class="mjb-table" data-testid="mj-bench-leaderboard-table">
+          <thead>
+            <tr>
+              <th><button type="button" class="mjb-sort-btn" (click)="ToggleSort('rank')">Rank <i [class]="SortIcon('rank')"></i></button></th>
+              <th><button type="button" class="mjb-sort-btn" (click)="ToggleSort('aiConfigurationName')">Configuration <i [class]="SortIcon('aiConfigurationName')"></i></button></th>
+              <th><button type="button" class="mjb-sort-btn" (click)="ToggleSort('mjVersion')">MJ Version <i [class]="SortIcon('mjVersion')"></i></button></th>
+              <th class="mjb-num"><button type="button" class="mjb-sort-btn" (click)="ToggleSort('intelligenceIndex')">Intelligence <i [class]="SortIcon('intelligenceIndex')"></i></button></th>
+              <th class="mjb-num"><button type="button" class="mjb-sort-btn" (click)="ToggleSort('reliabilityPassK')">Pass^k <i [class]="SortIcon('reliabilityPassK')"></i></button></th>
+              <th class="mjb-num"><button type="button" class="mjb-sort-btn" (click)="ToggleSort('latencyP50Ms')">p50 <i [class]="SortIcon('latencyP50Ms')"></i></button></th>
+              <th class="mjb-num"><button type="button" class="mjb-sort-btn" (click)="ToggleSort('latencyP95Ms')">p95 <i [class]="SortIcon('latencyP95Ms')"></i></button></th>
+              <th class="mjb-num"><button type="button" class="mjb-sort-btn" (click)="ToggleSort('totalCostUsd')">Cost <i [class]="SortIcon('totalCostUsd')"></i></button></th>
+              <th class="mjb-num"><button type="button" class="mjb-sort-btn" (click)="ToggleSort('valueScore')">Value <i [class]="SortIcon('valueScore')"></i></button></th>
+              <th>Pareto</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (entry of SortedEntries; track entry.benchmarkRunId) {
+              <tr>
+                <td class="mjb-rank">#{{ entry.rank }}</td>
+                <td class="mjb-config-name">{{ entry.aiConfigurationName }}</td>
+                <td><code>{{ entry.mjVersion }}</code></td>
+                <td class="mjb-num mjb-score-strong">{{ entry.intelligenceIndex.toFixed(1) }}</td>
+                <td class="mjb-num">{{ entry.reliabilityPassK.toFixed(1) }}%</td>
+                <td class="mjb-num">{{ FormatLatency(entry.latencyP50Ms) }}</td>
+                <td class="mjb-num">{{ FormatLatency(entry.latencyP95Ms) }}</td>
+                <td class="mjb-num">{{ FormatCost(entry.totalCostUsd) }}</td>
+                <td class="mjb-num">{{ entry.valueScore.toFixed(1) }}</td>
+                <td>
+                  <span class="mjb-pareto-badge" [class.mjb-pareto-badge--optimal]="entry.paretoOptimal">
+                    {{ entry.paretoOptimal ? 'Optimal' : 'Rank ' + entry.paretoRank }}
+                  </span>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 2. AI Configuration × Agent/Prompt Heatmap -->
+    <section class="mjb-card">
+      <div class="mjb-card-head">
+        <h3><i class="fa-solid fa-table-cells" aria-hidden="true"></i> AI Configuration × Agent / Prompt Heatmap</h3>
+        @if (PillarOptions.length > 0) {
+          <select
+            class="mjb-select"
+            aria-label="Filter heatmap by pillar"
+            [ngModel]="SelectedPillar"
+            (ngModelChange)="OnSelectPillar($event)">
+            <option value="all">All Pillars</option>
+            @for (pillar of PillarOptions; track pillar.Id) {
+              <option [value]="pillar.Id">{{ pillar.Name }}</option>
+            }
+          </select>
+        }
+      </div>
+      @if (HeatmapRows.length === 0) {
+        <p class="mjb-empty-inline">Target-level scores appear once exported run artifacts include <code>targetScores</code>.</p>
+      } @else {
+        <div class="mjb-table-wrap">
+          <table class="mjb-heatmap" data-testid="mj-bench-heatmap-table">
+            <thead>
+              <tr>
+                <th>Target</th>
+                <th>Kind</th>
+                @for (cfg of HeatmapConfigs; track cfg.Slug) {
+                  <th class="mjb-num">{{ cfg.Name }}</th>
+                }
+              </tr>
+            </thead>
+            <tbody>
+              @for (row of HeatmapRows; track row.TargetId) {
+                <tr>
+                  <td class="mjb-target-name">{{ row.TargetName }}</td>
+                  <td><span class="mjb-kind-pill">{{ row.Kind }}</span></td>
+                  @for (cfg of HeatmapConfigs; track cfg.Slug) {
+                    <td class="mjb-heat-cell" [ngStyle]="HeatCellStyle(row.ScoresByConfig[cfg.Slug])">
+                      {{ row.ScoresByConfig[cfg.Slug] !== null ? row.ScoresByConfig[cfg.Slug]!.toFixed(1) : '—' }}
+                    </td>
+                  }
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      }
+    </section>
+
+    <!-- 3. MJ Version Regression Trendline -->
+    <section class="mjb-card">
+      <div class="mjb-card-head">
+        <h3><i class="fa-solid fa-chart-line" aria-hidden="true"></i> MJ Version Regression Trendline</h3>
+        <div class="mjb-metric-toggle">
+          <button
+            type="button"
+            mjButton
+            size="sm"
+            [variant]="TrendMetric === 'intelligenceIndex' ? 'primary' : 'outline'"
+            (click)="SetTrendMetric('intelligenceIndex')">
+            Intelligence
+          </button>
+          <button
+            type="button"
+            mjButton
+            size="sm"
+            [variant]="TrendMetric === 'reliabilityPassK' ? 'primary' : 'outline'"
+            (click)="SetTrendMetric('reliabilityPassK')">
+            Pass^k
+          </button>
+        </div>
+      </div>
+      @if (TrendSeries.length === 0) {
+        <p class="mjb-empty-inline">Add runs across MJ versions to render the regression trendline.</p>
+      } @else {
+        <div class="mjb-chart-wrap">
+          <svg
+            class="mjb-chart"
+            data-testid="mj-bench-trend-svg"
+            [attr.viewBox]="'0 0 ' + ChartWidth + ' ' + ChartHeight"
+            role="img"
+            aria-label="MJ Bench version regression trendline">
+            @for (tick of [0, 25, 50, 75, 100]; track tick) {
+              <line
+                class="mjb-grid-line"
+                [attr.x1]="ChartPadX"
+                [attr.x2]="ChartWidth - ChartPadX"
+                [attr.y1]="AxisTickY(tick)"
+                [attr.y2]="AxisTickY(tick)">
+              </line>
+              <text class="mjb-axis-label" [attr.x]="ChartPadX - 8" [attr.y]="AxisTickY(tick) + 4" text-anchor="end">
+                {{ tick }}
+              </text>
+            }
+            @for (version of TrendVersions; track version; let idx = $index) {
+              <text class="mjb-axis-label" [attr.x]="VersionTickX(idx)" [attr.y]="ChartHeight - 6" text-anchor="middle">
+                {{ version }}
+              </text>
+            }
+            @for (series of TrendSeries; track series.ConfigSlug) {
+              <polyline
+                class="mjb-trend-line"
+                [attr.stroke]="series.Color"
+                [attr.points]="series.Polyline">
+              </polyline>
+              @for (point of series.Points; track point.Version) {
+                <circle
+                  [attr.cx]="point.X"
+                  [attr.cy]="point.Y"
+                  r="4"
+                  [attr.fill]="series.Color">
+                  <title>{{ series.ConfigName }} · {{ point.Version }}: {{ point.Value.toFixed(1) }}</title>
+                </circle>
+              }
+            }
+          </svg>
+          <div class="mjb-legend">
+            @for (series of TrendSeries; track series.ConfigSlug) {
+              <span class="mjb-legend-item">
+                <span class="mjb-legend-swatch" [style.background]="series.Color"></span>
+                <span>{{ series.ConfigName }}</span>
+              </span>
+            }
+          </div>
+        </div>
+      }
+    </section>
+  }
+</div>

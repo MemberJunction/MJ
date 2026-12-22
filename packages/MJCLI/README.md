@@ -1461,6 +1461,25 @@ mj test scripts --test "T042 - Filter Grid" --discard
 mj test scripts --promote --yes --format=md --output=drift.md
 ```
 
+#### mj test bench
+
+Cross-configuration **MJ Bench** evaluation suite (`mj test bench` prints the subcommand overview). Run matrix benchmarks against `MJ: AI Configurations`, export database runs into `mj-bench/runs/<mj-version>/`, regenerate Pareto-ranked leaderboards, and enforce release regression gates.
+
+```bash
+# Run matrix across AI configurations with k=3 trials per target
+mj test bench run --configs "Fast,Standard,High Power" --k 3
+mj test bench run --configs "gemini-frontier,claude-frontier" --k 1 --dry-run
+
+# Export existing database benchmark suite runs into mj-bench/runs/<mj-version>/
+mj test bench export --mj-version 6.2.0
+
+# Regenerate mj-bench/leaderboard/{latest,history}.json and display leaderboard
+mj test bench leaderboard --format table
+
+# Compare candidate run against baseline and exit non-zero on regression threshold failure
+mj test bench compare --baseline mj-bench/leaderboard/latest.json --candidate mj-bench/runs/6.2.0/run.json
+```
+
 #### mj test regression
 
 Docker-based LLM-driven browser regression testing for MJ Explorer and external web apps (`mj test regression` prints subcommand overview).

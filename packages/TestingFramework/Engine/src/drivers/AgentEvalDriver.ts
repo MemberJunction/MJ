@@ -660,7 +660,8 @@ export class AgentEvalDriver extends BaseTestDriver {
                     testRun,
                     cancellationToken: abortController.signal,
                     resolvedVariables: context.resolvedVariables,
-                    provider: context.provider ?? this.Provider
+                    provider: context.provider ?? this.Provider,
+                    configurationId: context.options.aiConfigurationId
                 });
 
                 agentRuns.push(turnResult.agentRun);
@@ -701,6 +702,7 @@ export class AgentEvalDriver extends BaseTestDriver {
         cancellationToken?: AbortSignal;
         resolvedVariables?: { values: Record<string, unknown>; sources: Record<string, string> };
         provider?: IMetadataProvider;
+        configurationId?: string;
     }): Promise<TurnResult> {
         const runner = new AgentRunner(params.provider);
 
@@ -748,6 +750,7 @@ export class AgentEvalDriver extends BaseTestDriver {
             provider: params.provider,
             payload: params.inputPayload,  // Pass payload from previous turn
             override,
+            ...(params.configurationId ? { configurationId: params.configurationId } : {}),
             cancellationToken: params.cancellationToken,  // Pass cancellation token to agent
             // Callback to immediately link TestRun <-> AgentRun when AgentRun is created
             onAgentRunCreated: async (agentRunId: string) => {

@@ -762,7 +762,7 @@ export class AICanaryPanelComponent extends BaseAngularComponent implements OnIn
   }
 
   public FormatCoverage(variant: CanaryVariantSummaryDTO): string {
-    if (variant.AssignedCount <= 0) return '100%';
+    if (variant.AssignedCount <= 0) return '—';
     return `${Math.round((this.EvaluatedCountForVariant(variant) / variant.AssignedCount) * 100)}%`;
   }
 

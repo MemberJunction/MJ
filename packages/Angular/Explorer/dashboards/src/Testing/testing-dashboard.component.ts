@@ -182,7 +182,7 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
   private visitedTabs = new Set<string>();
 
   // Navigation items
-  public NavigationItems: string[] = ['dashboard', 'runs', 'analytics', 'matrix', 'canaries', 'review', 'harbor'];
+  public NavigationItems: string[] = ['dashboard', 'runs', 'analytics', 'matrix', 'mj-bench', 'canaries', 'review', 'harbor'];
 
   /** @deprecated Use {@link NavigationItems}. */
   public get navigationItems(): string[] {
@@ -198,6 +198,7 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
     { text: 'Runs & Evidence', icon: 'fa-solid fa-play-circle', selected: false },
     { text: 'Analytics', icon: 'fa-solid fa-chart-bar', selected: false },
     { text: 'Matrix', icon: 'fa-solid fa-table-cells', selected: false },
+    { text: 'MJ Bench', icon: 'fa-solid fa-ranking-star', selected: false },
     { text: 'Live Canaries', icon: 'fa-solid fa-heart-pulse', selected: false },
     { text: 'Judges & Calibration', icon: 'fa-solid fa-scale-balanced', selected: false },
     { text: 'Harbor', icon: 'fa-solid fa-box-archive', selected: false }
@@ -319,6 +320,7 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
       },
       { key: 'analytics', label: 'Analytics', icon: 'fa-solid fa-chart-bar' },
       { key: 'matrix', label: 'Matrix', icon: 'fa-solid fa-table-cells' },
+      { key: 'mj-bench', label: 'MJ Bench', icon: 'fa-solid fa-ranking-star' },
       { key: 'canaries', label: 'Live Canaries', icon: 'fa-solid fa-heart-pulse' },
       { key: 'review', label: 'Judges & Calibration', icon: 'fa-solid fa-scale-balanced' },
       { key: 'harbor', label: 'Harbor', icon: 'fa-solid fa-box-archive' }

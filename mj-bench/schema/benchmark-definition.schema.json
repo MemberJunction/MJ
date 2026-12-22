@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://memberjunction.org/schemas/mj-bench/benchmark-definition.schema.json",
+  "title": "MJ Bench Definition Manifest",
+  "description": "Immutable pillar weights, target catalog, fixed judge config, and regression gate thresholds for an MJ Bench release.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "benchmarkVersion",
+    "name",
+    "description",
+    "judgeConfigName",
+    "thresholds",
+    "pillars"
+  ],
+  "properties": {
+    "$schema": { "type": "string" },
+    "benchmarkVersion": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "name": { "type": "string", "minLength": 1 },
+    "description": { "type": "string", "minLength": 1 },
+    "createdAt": { "type": "string" },
+    "judgeConfigName": { "type": "string", "minLength": 1 },
+    "thresholds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["maxHeadlineDropPoints", "failOnTier1Critical"],
+      "properties": {
+        "maxHeadlineDropPoints": { "type": "number", "minimum": 0 },
+        "failOnTier1Critical": { "type": "boolean" }
+      }
+    },
+    "pillars": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "weight", "tier", "targets"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "name": { "type": "string", "minLength": 1 },
+          "description": { "type": "string" },
+          "weight": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+          "tier": { "type": "integer", "minimum": 1, "maximum": 4 },
+          "targets": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "name", "kind", "weight"],
+              "properties": {
+                "id": { "type": "string", "minLength": 1 },
+                "name": { "type": "string", "minLength": 1 },
+                "kind": { "type": "string", "enum": ["agent", "prompt", "service"] },
+                "weight": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+                "critical": { "type": "boolean" },
+                "suiteName": { "type": "string" },
+                "serviceClass": { "type": "string" },
+                "notes": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

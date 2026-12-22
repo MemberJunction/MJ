@@ -206,6 +206,10 @@
           </div>
         }
 
+        @if (activeTab === 'mj-bench' && hasVisited('mj-bench')) {
+          <app-testing-mj-bench [Provider]="ProviderToUse"></app-testing-mj-bench>
+        }
+
         @if (activeTab === 'canaries' && hasVisited('canaries')) {
           <div class="worksurface-scroll" data-testid="canaries-worksurface">
             @if (CanaryOptions.length > 0) {

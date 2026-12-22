@@ -99,6 +99,32 @@ export interface TestRunOptions {
   agentVersion?: string;
 
   /**
+   * Optional AI Configuration ID (`MJ: AI Configurations.ID`) for matrix evaluation runs.
+   * Threaded directly into `AgentRunner` and `AIPromptRunner` (`configurationId`).
+   */
+  aiConfigurationId?: string;
+
+  /**
+   * Optional AI Configuration display name stamped into run context metadata JSON.
+   */
+  aiConfigurationName?: string;
+
+  /**
+   * Optional MemberJunction release version stamped into benchmark run metadata JSON.
+   */
+  mjVersion?: string;
+
+  /**
+   * Optional git commit SHA stamped into benchmark run metadata JSON.
+   */
+  gitSha?: string;
+
+  /**
+   * Optional correlation ID grouping runs from a single MJ Bench matrix invocation.
+   */
+  benchmarkRunId?: string;
+
+  /**
    * Override test configuration
    */
   configOverride?: Record<string, unknown>;
@@ -771,6 +797,36 @@ export interface RunContextDetails {
    * Full machine capability & calibration fingerprint captured for benchmark runs.
    */
   MachineProfile?: Record<string, unknown>;
+
+  /**
+   * AI Configuration ID (`MJ: AI Configurations.ID`) used for matrix benchmark runs.
+   */
+  aiConfigurationId?: string;
+
+  /**
+   * AI Configuration display name used for matrix benchmark runs.
+   */
+  aiConfigurationName?: string;
+
+  /**
+   * Resolved AI model IDs / names recorded for benchmark provenance.
+   */
+  resolvedModels?: string[];
+
+  /**
+   * MemberJunction release version for benchmark provenance.
+   */
+  mjVersion?: string;
+
+  /**
+   * Git commit SHA for benchmark provenance.
+   */
+  gitSha?: string;
+
+  /**
+   * Correlation ID grouping runs from a single MJ Bench invocation.
+   */
+  benchmarkRunId?: string;
 
   /**
    * Additional custom properties for extensibility

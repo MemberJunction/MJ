@@ -1,0 +1,54 @@
+{
+  "version": "1.0.0",
+  "judgeConfigName": "MJ Bench Judge",
+  "configs": [
+    {
+      "slug": "fast",
+      "aiConfigurationName": "Fast",
+      "family": "tier",
+      "tier": "fast"
+    },
+    {
+      "slug": "standard",
+      "aiConfigurationName": "Standard",
+      "family": "tier",
+      "tier": "standard"
+    },
+    {
+      "slug": "high-power",
+      "aiConfigurationName": "High Power",
+      "family": "tier",
+      "tier": "frontier"
+    },
+    {
+      "slug": "gemini-frontier",
+      "aiConfigurationName": "MJ Bench: Gemini Frontier",
+      "family": "google",
+      "tier": "frontier"
+    },
+    {
+      "slug": "claude-frontier",
+      "aiConfigurationName": "MJ Bench: Claude Frontier",
+      "family": "anthropic",
+      "tier": "frontier"
+    },
+    {
+      "slug": "openai-frontier",
+      "aiConfigurationName": "MJ Bench: OpenAI Frontier",
+      "family": "openai",
+      "tier": "frontier"
+    },
+    {
+      "slug": "gemini-fast",
+      "aiConfigurationName": "MJ Bench: Gemini Fast",
+      "family": "google",
+      "tier": "fast"
+    },
+    {
+      "slug": "claude-balanced",
+      "aiConfigurationName": "MJ Bench: Claude Balanced",
+      "family": "anthropic",
+      "tier": "balanced"
+    }
+  ]
+}

@@ -1,0 +1,123 @@
+name: MJ Bench Release Gate
+
+# Triggered on published releases or manual dispatch — intentionally NOT per-PR.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      configs:
+        description: 'Comma-separated AI configuration names or slugs'
+        required: false
+        default: 'Fast,Standard,High Power'
+        type: string
+      k_trials:
+        description: 'Number of trials per target (pass^k)'
+        required: false
+        default: '3'
+        type: string
+      baseline_path:
+        description: 'Path to baseline leaderboard or run JSON'
+        required: false
+        default: 'mj-bench/leaderboard/latest.json'
+        type: string
+      dry_run:
+        description: 'Print execution plan without calling live models'
+        required: false
+        default: false
+        type: boolean
+      open_pr:
+        description: 'Optional: open a PR with the new run JSON and regenerated leaderboards'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  mj-bench-gate:
+    name: Run MJ Bench Matrix & Enforce Regression Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build MJ Bench engine and CLI packages
+        run: |
+          pnpm --filter @memberjunction/testing-engine-base build
+          pnpm --filter @memberjunction/testing-engine build
+          pnpm --filter @memberjunction/testing-cli build
+          pnpm --filter @memberjunction/cli build
+
+      - name: Run MJ Bench matrix
+        env:
+          CONFIGS: ${{ inputs.configs || 'Fast,Standard,High Power' }}
+          K_TRIALS: ${{ inputs.k_trials || '3' }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+        run: |
+          ARGS=(--configs "$CONFIGS" --k "$K_TRIALS")
+          if [ "$DRY_RUN" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          node packages/MJCLI/bin/run.js test bench run "${ARGS[@]}"
+
+      - name: Compare candidate runs against baseline
+        if: ${{ !inputs.dry_run }}
+        env:
+          BASELINE_PATH: ${{ inputs.baseline_path || 'mj-bench/leaderboard/latest.json' }}
+        run: |
+          if [ ! -f "$BASELINE_PATH" ]; then
+            echo "Baseline file $BASELINE_PATH not found; skipping compare."
+            exit 0
+          fi
+          ENTRY_COUNT=$(node -e "const d = JSON.parse(require('fs').readFileSync(process.env.BASELINE_PATH,'utf8')); console.log(Array.isArray(d.entries) ? d.entries.length : 1);")
+          if [ "$ENTRY_COUNT" -eq 0 ]; then
+            echo "Baseline leaderboard has 0 entries; skipping regression gate on initial seed run."
+            exit 0
+          fi
+          CANDIDATE=$(find mj-bench/runs -name '*.json' -type f | sort | tail -n 1)
+          if [ -z "$CANDIDATE" ]; then
+            echo "No candidate run JSON found under mj-bench/runs/."
+            exit 1
+          fi
+          node packages/MJCLI/bin/run.js test bench compare \
+            --baseline "$BASELINE_PATH" \
+            --candidate "$CANDIDATE"
+
+      - name: Upload MJ Bench run artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mj-bench-runs-${{ github.run_id }}
+          path: |
+            mj-bench/runs/
+            mj-bench/leaderboard/
+          if-no-files-found: warn
+          retention-days: 90
+
+      # Optional automated PR creation when running release cuts with open_pr=true:
+      # Configure contents: write on the job or use a bot token secret when enabling.
+      - name: Document optional PR update
+        if: ${{ inputs.open_pr && !inputs.dry_run }}
+        run: |
+          echo "To persist updated mj-bench/runs/ and mj-bench/leaderboard/{latest,history}.json:"
+          echo "  1. Download artifact mj-bench-runs-${{ github.run_id }}"
+          echo "  2. Commit new files under mj-bench/ on a branch and open a PR against next"

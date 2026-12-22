@@ -30,6 +30,9 @@ export * from './eval-architect';
 // Test Promotion
 export * from './promotion';
 
+// MJ Bench composite scoring, Pareto ranking, export, leaderboard, and compare engine
+export * from './mj-bench';
+
 // Remote Operations
 export * from './operations/TestingInspectEvidenceServerOperation';
 export * from './operations/TestingPreviewPromotionServerOperation';

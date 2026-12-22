@@ -1,0 +1,96 @@
+{
+  "$schema": "../schema/benchmark-definition.schema.json",
+  "benchmarkVersion": "1.0.0",
+  "name": "MJ Bench v1.0",
+  "description": "MemberJunction cross-configuration benchmark suite covering flagship user-facing agents, platform builder agents, system/ops agents, and standalone general-purpose AI prompts.",
+  "createdAt": "2026-12-22T00:00:00Z",
+  "judgeConfigName": "MJ Bench Judge",
+  "thresholds": {
+    "maxHeadlineDropPoints": 3,
+    "failOnTier1Critical": true
+  },
+  "pillars": [
+    {
+      "id": "flagship-agents",
+      "name": "Flagship User-Facing Agents",
+      "description": "End-user conversational, research, and orchestration agents that represent core MJ product quality.",
+      "weight": 0.4,
+      "tier": 1,
+      "targets": [
+        { "id": "agent-sage", "name": "Sage", "kind": "agent", "weight": 0.25, "critical": true },
+        { "id": "agent-research", "name": "Research Agent", "kind": "agent", "weight": 0.15, "critical": true },
+        { "id": "agent-file-research", "name": "File Research Agent", "kind": "agent", "weight": 0.12, "critical": false },
+        { "id": "agent-kb-research", "name": "Knowledge Base Research Agent", "kind": "agent", "weight": 0.12, "critical": false },
+        { "id": "agent-web-research", "name": "Web Research Agent", "kind": "agent", "weight": 0.12, "critical": false },
+        { "id": "agent-research-report-writer", "name": "Research Report Writer", "kind": "agent", "weight": 0.12, "critical": false },
+        { "id": "agent-chief-of-staff", "name": "Chief of Staff", "kind": "agent", "weight": 0.12, "critical": true }
+      ]
+    },
+    {
+      "id": "platform-builder-agents",
+      "name": "Platform & Builder Agents",
+      "description": "Developer, architect, analytics, and studio agents that build and extend MemberJunction applications.",
+      "weight": 0.25,
+      "tier": 2,
+      "targets": [
+        { "id": "agent-query-builder", "name": "Query Builder", "kind": "agent", "weight": 0.12 },
+        { "id": "agent-codesmith", "name": "Codesmith Agent", "kind": "agent", "weight": 0.12 },
+        { "id": "agent-dashboards-expert", "name": "Dashboards Expert", "kind": "agent", "weight": 0.1 },
+        { "id": "agent-actionsmith", "name": "ActionSmith", "kind": "agent", "weight": 0.1 },
+        { "id": "agent-skillsmith", "name": "SkillSmith", "kind": "agent", "weight": 0.1 },
+        { "id": "agent-agent-manager", "name": "Agent Manager", "kind": "agent", "weight": 0.1 },
+        { "id": "agent-database-designer", "name": "Database Designer", "kind": "agent", "weight": 0.1 },
+        { "id": "agent-knowledge", "name": "Knowledge Agent", "kind": "agent", "weight": 0.1 },
+        { "id": "agent-model-development", "name": "Model Development Agent", "kind": "agent", "weight": 0.08 },
+        { "id": "agent-video-studio", "name": "Video Studio", "kind": "agent", "weight": 0.08 }
+      ]
+    },
+    {
+      "id": "system-ops-agents",
+      "name": "System & Ops Agents",
+      "description": "Background memory, deduplication, evaluation, onboarding, and realtime co-agent services.",
+      "weight": 0.1,
+      "tier": 3,
+      "targets": [
+        { "id": "agent-memory-manager", "name": "Memory Manager", "kind": "agent", "weight": 0.12 },
+        { "id": "agent-memory-cleanup", "name": "Memory Cleanup Agent", "kind": "agent", "weight": 0.1 },
+        { "id": "agent-duplicate-resolution", "name": "Duplicate Resolution Agent", "kind": "agent", "weight": 0.12 },
+        { "id": "agent-infographic", "name": "Infographic Agent", "kind": "agent", "weight": 0.1 },
+        { "id": "agent-rubric-architect", "name": "Rubric Architect", "kind": "agent", "weight": 0.12 },
+        { "id": "agent-rubric-evaluation", "name": "Rubric Evaluation Agent", "kind": "agent", "weight": 0.12 },
+        { "id": "agent-realtime-co-agent", "name": "Realtime Co-Agent", "kind": "agent", "weight": 0.11 },
+        { "id": "agent-user-onboarding-flow", "name": "User Onboarding Flow Agent", "kind": "agent", "weight": 0.1 },
+        {
+          "id": "service-eval-architect",
+          "name": "Eval Architect",
+          "kind": "service",
+          "serviceClass": "EvalArchitectOrchestrator",
+          "weight": 0.11,
+          "notes": "Service target (EvalArchitectOrchestrator), not an MJ: AI Agents row."
+        }
+      ]
+    },
+    {
+      "id": "standalone-prompts",
+      "name": "Standalone General-Purpose MJ Prompts",
+      "description": "Reusable single-shot AI prompts powering SQL generation, JSON repair, graph extraction, summarization, intent routing, and reranking.",
+      "weight": 0.25,
+      "tier": 2,
+      "targets": [
+        { "id": "prompt-sql-query-writer", "name": "SQL Query Writer", "kind": "prompt", "weight": 0.09 },
+        { "id": "prompt-sql-query-fixer", "name": "SQL Query Fixer", "kind": "prompt", "weight": 0.08 },
+        { "id": "prompt-smart-filter-generation", "name": "Smart Filter Generation", "kind": "prompt", "weight": 0.08 },
+        { "id": "prompt-analyze-query-data", "name": "Analyze Query Data", "kind": "prompt", "weight": 0.08 },
+        { "id": "prompt-repair-json", "name": "Repair JSON", "kind": "prompt", "weight": 0.07 },
+        { "id": "prompt-graph-concept-extraction", "name": "Graph Concept Extraction", "kind": "prompt", "weight": 0.08 },
+        { "id": "prompt-graph-concept-resolution", "name": "Graph Concept Resolution", "kind": "prompt", "weight": 0.08 },
+        { "id": "prompt-summarize-content", "name": "Summarize Content", "kind": "prompt", "weight": 0.07 },
+        { "id": "prompt-summarize-conversation-range", "name": "Summarize Conversation Range", "kind": "prompt", "weight": 0.07 },
+        { "id": "prompt-notetaker-enhance", "name": "Notetaker: Enhance Meeting Notes", "kind": "prompt", "weight": 0.07 },
+        { "id": "prompt-check-sage-intent", "name": "Check Sage Intent", "kind": "prompt", "weight": 0.08 },
+        { "id": "prompt-llm-decision", "name": "LLM Decision", "kind": "prompt", "weight": 0.08 },
+        { "id": "prompt-rerank-documents", "name": "Rerank Documents", "kind": "prompt", "weight": 0.07 }
+      ]
+    }
+  ]
+}

@@ -47,6 +47,7 @@ import { TestingDashboardTabComponent } from './Testing/components/testing-dashb
 import { TestingRunsComponent } from './Testing/components/testing-runs.component';
 import { TestingAnalyticsComponent } from './Testing/components/testing-analytics.component';
 import { TestingReviewComponent } from './Testing/components/testing-review.component';
+import { TestingMJBenchComponent } from './Testing/components/testing-mj-bench.component';
 import { TestingDashboardTabResourceComponent } from './Testing/components/testing-dashboard-tab-resource.component';
 import { TestingRunsResourceComponent } from './Testing/components/testing-runs-resource.component';
 import { TestingAnalyticsResourceComponent } from './Testing/components/testing-analytics-resource.component';
@@ -69,6 +70,7 @@ import { TestingInstrumentationService } from './Testing/services/testing-instru
     TestingRunsComponent,
     TestingAnalyticsComponent,
     TestingReviewComponent,
+    TestingMJBenchComponent,
     TestingDashboardTabResourceComponent,
     TestingRunsResourceComponent,
     TestingAnalyticsResourceComponent,
