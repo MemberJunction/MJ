@@ -83,7 +83,7 @@ describe('RealtimeCaptures', () => {
         expect(client.Frames).toEqual(['frame-1']);
     });
 
-    it('passes MaxDimension 768 and default 1/3 fps for screen, 640 and negotiated rate for camera, and a live MaxFrameBytes getter', async () => {
+    it('passes MaxDimension 768 and default 1 fps for screen, 640 and negotiated rate for camera, and a live MaxFrameBytes getter', async () => {
         const { client, samplers, captures } = harness();
         let currentLimit: number | undefined = 65000;
         Object.defineProperty(client, 'MaxInboundVideoFrameBytes', {
