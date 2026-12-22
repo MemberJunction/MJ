@@ -1245,6 +1245,23 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 return;
             }
 
+            // Direct flat-file upload runs cannot be resumed via a connector sync because the
+            // uploaded payload only exists in memory during the action/wizard request. Mark lapsed
+            // direct runs Failed and release ownership instead of running a bogus connector sync.
+            if (isDirectFlatFileRunConfig(run.ConfigData)) {
+                console.log(`[IntegrationEngine] Marking lapsed direct flat-file run ${runID.substring(0, 8)} as Failed`);
+                run.EndedAt = new Date();
+                run.Status = 'Failed';
+                run.Comments = 'Direct flat-file import did not finish before its lease expired. Re-upload the file and retry to complete idempotently.';
+                ownership.SyncEntityOwnershipFields(run, run.ProgressJSON ?? undefined);
+                const saved = await run.Save();
+                if (!saved) {
+                    console.warn(`[IntegrationEngine] Failed to mark lapsed direct flat-file run ${runID.substring(0, 8)} as Failed: ${run.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                }
+                await ownership.Release('Failed');
+                return;
+            }
+
             // Find which entity MAPS already completed SUCCESSFULLY in this run. We correlate
             // by EntityMapID (parsed from the detail's RecordID, stamped by CreateRunDetail),
             // not EntityID — two maps can target the same MJ Entity, so keying on EntityID
@@ -8682,4 +8699,25 @@ interface ValidationResult {
 /** Shape of a single validation error */
 interface ValidationError {
     Message: string;
+}
+
+/**
+ * Returns true when a CompanyIntegrationRun.ConfigData JSON payload marks a direct
+ * flat-file upload run (which cannot be resumed via a connector sync after lease expiry).
+ */
+function isDirectFlatFileRunConfig(configData: string | null | undefined): boolean {
+    if (!configData || configData.trim().length === 0) {
+        return false;
+    }
+    try {
+        const parsed: unknown = JSON.parse(configData);
+        return (
+            parsed !== null &&
+            typeof parsed === 'object' &&
+            !Array.isArray(parsed) &&
+            (parsed as Record<string, unknown>)['RunType'] === 'flat-file-direct'
+        );
+    } catch {
+        return false;
+    }
 }

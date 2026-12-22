@@ -1217,9 +1217,10 @@ import {
     TelemetrySetConsentServerOperation,
 } from '@memberjunction/health';
 
-// @memberjunction/integration-engine (2 classes)
+// @memberjunction/integration-engine (3 classes)
 import {
     ConnectorRunsTelemetryProvider,
+    FlatFileIntegrationConnector,
     MemberJunctionConnector,
 } from '@memberjunction/integration-engine';
 
@@ -3045,6 +3046,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     TelemetryGetConsentServerOperation,
     TelemetrySetConsentServerOperation,
     ConnectorRunsTelemetryProvider,
+    FlatFileIntegrationConnector,
     MemberJunctionConnector,
     CreateBusinessCentralJournalEntryAction,
     CreateJournalEntryAction,
@@ -3077,11 +3079,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     RequiredWhenValidator,
     SqlWhereClauseValidator,
     SubsetOfEntityFieldsValidator,
-    RecordCloneDescribeServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    RecordCloneDescribeServerOperation,
     RecordCloneExecuteServerOperation,
     RecordCloneGetLineageServerOperation,
     RecordClonePlanServerOperation,
@@ -3281,11 +3283,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAIAgentNoteEntityServer,
     MJAIAgentPersonaEntityServer,
     MJAIAgentProposalBlindReviewEntityServer,
-    MJAIAgentRelationshipEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJAIAgentRelationshipEntityServer,
     MJAIAgentSessionBridgeEntityServer,
     MJAIAgentSessionBridgeParticipantEntityServer,
     MJAIAgentSessionEntityServer,
@@ -3485,11 +3487,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CreateUserViewAction,
     Create_Conversation_Record_Action,
     DataMapperAction,
-    DelayAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    DelayAction,
     DeleteDirectoryAction,
     DeleteObjectAction,
     DeleteRecordAction,
@@ -3689,11 +3691,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     RubricCalibrationTestDriver,
     TestingInspectEvidenceServerOperation,
     DecisionFeaturePipelineDriver,
-    FeaturePipelineGoldenSetDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    FeaturePipelineGoldenSetDriver,
     LLMFeaturePipelineDriver,
     StewardFeaturePipelineVersionAction,
     DraftEvaluationProtocolAction,
@@ -3787,7 +3789,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1674;
+export const CLASS_REGISTRATIONS_COUNT = 1675;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

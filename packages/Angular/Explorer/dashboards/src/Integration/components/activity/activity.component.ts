@@ -594,7 +594,7 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
     this.navigationService.SetAgentClientTools(this, [
       {
         Name: 'SwitchIntegrationSurface',
-        Description: 'Switch to a different Integration surface. Valid surfaces: Overview, Connections, Activity, Schedules, ConnectorAnalytics.',
+        Description: 'Switch to a different Integration surface. Valid surfaces: Overview, Connections, Activity, Schedules, ConnectorAnalytics, FlatFileImport.',
         ParameterSchema: { type: 'object', properties: { surface: { type: 'string' } }, required: ['surface'] },
         Handler: async (params: Record<string, unknown>) => this.toolSwitchSurface(params),
       },
@@ -659,7 +659,7 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
   private async toolSwitchSurface(params: Record<string, unknown>): Promise<AgentToolResult> {
     const surface = ResolveIntegrationSurface(params['surface']);
     if (!surface) {
-      return { Success: false, ErrorMessage: 'Invalid surface. Expected one of: Overview, Connections, Activity, Schedules, ConnectorAnalytics.' };
+      return { Success: false, ErrorMessage: 'Invalid surface. Expected one of: Overview, Connections, Activity, Schedules, ConnectorAnalytics, FlatFileImport.' };
     }
     if (surface === 'ConnectorAnalytics') {
       if (!this.HasTelemetryAccess) {

@@ -1362,9 +1362,10 @@ import {
     TelemetrySetConsentServerOperation,
 } from '@memberjunction/health';
 
-// @memberjunction/integration-engine (2 classes)
+// @memberjunction/integration-engine (3 classes)
 import {
     ConnectorRunsTelemetryProvider,
+    FlatFileIntegrationConnector,
     MemberJunctionConnector,
 } from '@memberjunction/integration-engine';
 
@@ -1392,11 +1393,6 @@ import {
     GetSalesInvoicesAction,
     GetVendorBillsAction,
 } from '@memberjunction/actions-bizapps-accounting';
-
-// @memberjunction/integration-actions (1 classes)
-import {
-    RunSyncAction,
-} from '@memberjunction/integration-actions';
 
 // @memberjunction/queue (2 classes)
 import {
@@ -1563,6 +1559,13 @@ import {
     AutotagUpload,
     AutotagWebsite,
 } from '@memberjunction/content-autotagging';
+
+// @memberjunction/integration-actions (3 classes)
+import {
+    PreviewFlatFileImportAction,
+    RunFlatFileImportAction,
+    RunSyncAction,
+} from '@memberjunction/integration-actions';
 
 // @memberjunction/rubrics (12 classes)
 import {
@@ -3537,6 +3540,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     TelemetryGetConsentServerOperation,
     TelemetrySetConsentServerOperation,
     ConnectorRunsTelemetryProvider,
+    FlatFileIntegrationConnector,
     MemberJunctionConnector,
     CreateBusinessCentralJournalEntryAction,
     CreateJournalEntryAction,
@@ -3559,7 +3563,6 @@ const CLASS_REGISTRATIONS_5: any[] = [
     GetQuickBooksTransactionsAction,
     GetSalesInvoicesAction,
     GetVendorBillsAction,
-    RunSyncAction,
     AIActionQueue,
     EntityAIActionQueue,
     DatabaseWellKnownUserSource,
@@ -3638,6 +3641,9 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AutotagRSSFeed,
     AutotagUpload,
     AutotagWebsite,
+    PreviewFlatFileImportAction,
+    RunFlatFileImportAction,
+    RunSyncAction,
     AgentRubricEvaluator,
     CreateRubricDraftAction,
     DecisionRubricEvaluator,
@@ -3726,13 +3732,13 @@ const CLASS_REGISTRATIONS_5: any[] = [
     NotetakerPublishNoteToArtifactOperation,
     NotetakerStartSessionOperation,
     PDFToolLibrary,
-    PlanStepHandler,
-    QueryBuilderAgent,
-    RealtimeAgentType,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    PlanStepHandler,
+    QueryBuilderAgent,
+    RealtimeAgentType,
     RetryStepHandler,
     SearchResultSetToolLibrary,
     SkillStepHandler,
@@ -3930,13 +3936,13 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJAuthorizationRoleEntityServer,
     MJBrandKitEntityServer,
     MJCollectionArtifactEntityServer,
-    MJCollectionEntityServer,
-    MJCollectionPermissionEntityServer,
-    MJCommentEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJCollectionEntityServer,
+    MJCollectionPermissionEntityServer,
+    MJCommentEntityServer,
     MJCommunicationEndpointEntityServer,
     MJCommunicationEndpointPrincipalEntityServer,
     MJCommunicationLogEntityServer,
@@ -4134,13 +4140,13 @@ const CLASS_REGISTRATIONS_7: any[] = [
     BraveWebSearchProvider,
     DuckDuckGoWebSearchProvider,
     GoogleCustomSearchWebSearchProvider,
-    PerplexityWebSearchProvider,
-    TavilyWebSearchProvider,
-    WebSearchQueryServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    PerplexityWebSearchProvider,
+    TavilyWebSearchProvider,
+    WebSearchQueryServerOperation,
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
     AcceptSuggestionGroupAction,
@@ -4338,13 +4344,13 @@ const CLASS_REGISTRATIONS_8: any[] = [
     RunDecisionAction,
     RunRecordProcessAction,
     RunStoredQueryAction,
-    ScheduleNextAgentWakeAction,
-    ScheduledGeocodingAction,
-    ScopedSearchAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    ScheduleNextAgentWakeAction,
+    ScheduledGeocodingAction,
+    ScopedSearchAction,
     SearchAction,
     SearchEntityAction,
     SearchQueryCatalogAction,
@@ -4482,7 +4488,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1917;
+export const CLASS_REGISTRATIONS_COUNT = 1920;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
@@ -4574,7 +4580,6 @@ export const CLASS_REGISTRATIONS_PACKAGES = [
     '@memberjunction/health',
     '@memberjunction/integration-engine',
     '@memberjunction/actions-bizapps-accounting',
-    '@memberjunction/integration-actions',
     '@memberjunction/queue',
     '@memberjunction/generic-database-provider',
     '@memberjunction/postgresql-dataprovider',
@@ -4597,6 +4602,7 @@ export const CLASS_REGISTRATIONS_PACKAGES = [
     '@memberjunction/clustering-engine',
     '@memberjunction/communication-engine',
     '@memberjunction/content-autotagging',
+    '@memberjunction/integration-actions',
     '@memberjunction/rubrics',
     '@memberjunction/search-engine',
     '@memberjunction/ai-agents',
