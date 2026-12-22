@@ -468,4 +468,62 @@ describe('RunDesktopControlGoal', () => {
     expect(executeGql).not.toHaveBeenCalled();
     expect(bridge.ExecuteAction).not.toHaveBeenCalled();
   });
+
+  it('forwards optional VisualGuidance into the vision planner prompt as high-priority corrective context', async () => {
+    const bridge = createBridge('active');
+    const executeGql = vi.fn().mockResolvedValueOnce({
+      RunAIPrompt: {
+        success: true,
+        modelName: 'Gemini 3.5 Flash-Lite',
+        output: JSON.stringify({ action: 'done', summary: 'Selected Larger Text.' }),
+      },
+    });
+    const guidance = 'Displays is open, but clicks landed too far right — Larger Text is the leftmost preview icon.';
+    const result = await RunDesktopControlGoal({
+      Goal: 'Select Larger Text',
+      VisualGuidance: guidance,
+      Bridge: bridge,
+      Provider: { ExecuteGQL: executeGql },
+    });
+    expect(result.Success).toBe(true);
+    const messages = JSON.parse((executeGql.mock.calls[0][1] as Record<string, unknown>)['messages'] as string) as Array<{
+      content: Array<{ content: string }>;
+    }>;
+    expect(messages[0].content[0].content).toContain(`Visual guidance from live observer (high priority): ${guidance}`);
+  });
+
+  it('terminates promptly when Signal aborts during step execution without starting a subsequent step', async () => {
+    const controller = new AbortController();
+    const mutatingKinds: string[] = [];
+    const bridge = createBridge('active');
+    const origExecute = bridge.ExecuteAction;
+    bridge.ExecuteAction = vi.fn(async (payload: Record<string, unknown>) => {
+      const kind = String(payload['Kind'] ?? '');
+      if (kind !== 'snapshot' && kind !== 'getActiveWindowInfo') {
+        mutatingKinds.push(kind);
+        controller.abort();
+      }
+      return origExecute(payload);
+    });
+    const executeGql = vi.fn().mockResolvedValue({
+      RunAIPrompt: {
+        success: true,
+        modelName: 'Gemini 3.5 Flash-Lite',
+        parsedResult: JSON.stringify({ action: 'click', x: 500, y: 500, summary: 'Click target' }),
+      },
+    });
+
+    const result = await RunDesktopControlGoal({
+      Goal: 'Multi-step goal',
+      Bridge: bridge,
+      Provider: { ExecuteGQL: executeGql },
+      Signal: controller.signal,
+      MaxSteps: 5,
+    });
+
+    expect(result.Success).toBe(false);
+    expect(result.Status).toBe('stopped');
+    expect(mutatingKinds).toEqual(['click']);
+    expect(executeGql).toHaveBeenCalledTimes(1);
+  });
 });

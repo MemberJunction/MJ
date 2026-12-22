@@ -121,6 +121,8 @@ export function IsDesktopGoalPromptProvider(candidate: object | null | undefined
 /** Options controlling a single `run_goal` execution. */
 export interface RunDesktopControlGoalOptions {
   readonly Goal: string;
+  /** Optional corrective context from the live realtime observer describing what is visibly on screen or off-target. */
+  readonly VisualGuidance?: string;
   readonly Bridge: DesktopGoalBridge;
   readonly Provider: DesktopGoalPromptProvider;
   /** Optional explicit `MJ: AI Prompts.ID` override; defaults to resolving `Desktop Control - Vision Planner` from metadata. */
@@ -183,6 +185,7 @@ export async function RunDesktopControlGoal(
     typeof options.MaxSteps === 'number' && Number.isFinite(options.MaxSteps) ? Math.floor(options.MaxSteps) : DEFAULT_MAX_STEPS;
   const maxSteps = Math.max(1, Math.min(HARD_MAX_STEPS, requestedSteps));
   const effortLevel = options.EffortLevel?.trim() || DEFAULT_EFFORT_LEVEL;
+  const visualGuidance = options.VisualGuidance?.trim() || undefined;
   const promptId = await ResolveDesktopVisionPlannerPromptId(options.PromptId);
   const overrideModelId = resolveOverrideModelId(options.PreferredModels);
 
@@ -206,6 +209,17 @@ export async function RunDesktopControlGoal(
       };
     }
     const state = await options.Bridge.GetState();
+    if (options.Signal?.aborted) {
+      return {
+        Success: false,
+        Status: 'stopped',
+        StepsExecuted: step - 1,
+        ModelName: lastModelName,
+        Summary: 'Desktop control goal cancelled.',
+        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
+        Steps: history,
+      };
+    }
     const activeLease = state['ActiveLease'] as Record<string, unknown> | null | undefined;
     const leaseStatus = typeof activeLease?.['Status'] === 'string' ? activeLease['Status'] : null;
     if (leaseStatus !== 'active') {
@@ -225,6 +239,17 @@ export async function RunDesktopControlGoal(
     }
 
     const snap = await options.Bridge.ExecuteAction({ Kind: 'snapshot' });
+    if (options.Signal?.aborted) {
+      return {
+        Success: false,
+        Status: 'stopped',
+        StepsExecuted: step - 1,
+        ModelName: lastModelName,
+        Summary: 'Desktop control goal cancelled.',
+        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
+        Steps: history,
+      };
+    }
     if (snap['Allowed'] !== true || snap['Executed'] !== true || typeof snap['ScreenshotBase64'] !== 'string') {
       return {
         Success: false,
@@ -238,6 +263,17 @@ export async function RunDesktopControlGoal(
     }
 
     const activeWinRes = await options.Bridge.ExecuteAction({ Kind: 'getActiveWindowInfo' });
+    if (options.Signal?.aborted) {
+      return {
+        Success: false,
+        Status: 'stopped',
+        StepsExecuted: step - 1,
+        ModelName: lastModelName,
+        Summary: 'Desktop control goal cancelled.',
+        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
+        Steps: history,
+      };
+    }
     if (activeWinRes['ActiveWindow'] && typeof activeWinRes['ActiveWindow'] === 'object') {
       lastActiveWindow = activeWinRes['ActiveWindow'] as Record<string, unknown>;
     }
@@ -247,6 +283,17 @@ export async function RunDesktopControlGoal(
       | null
       | undefined;
     const resized = await preparePlannerScreenshot(snap['ScreenshotBase64']);
+    if (options.Signal?.aborted) {
+      return {
+        Success: false,
+        Status: 'stopped',
+        StepsExecuted: step - 1,
+        ModelName: lastModelName,
+        Summary: 'Desktop control goal cancelled.',
+        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
+        Steps: history,
+      };
+    }
     const logicalWidth = typeof bounds?.Width === 'number' && bounds.Width > 0 ? bounds.Width : resized.Width;
     const logicalHeight = typeof bounds?.Height === 'number' && bounds.Height > 0 ? bounds.Height : resized.Height;
 
@@ -256,6 +303,7 @@ export async function RunDesktopControlGoal(
       overrideModelId,
       effortLevel,
       goal,
+      visualGuidance,
       step,
       maxSteps,
       logicalWidth,
@@ -319,7 +367,18 @@ export async function RunDesktopControlGoal(
 
     if (action.action === 'wait') {
       history.push(`Step ${step}: wait`);
-      await delay(STEP_SETTLE_DELAY_MS);
+      await delay(STEP_SETTLE_DELAY_MS, options.Signal);
+      if (options.Signal?.aborted) {
+        return {
+          Success: false,
+          Status: 'stopped',
+          StepsExecuted: step - 1,
+          ModelName: lastModelName,
+          Summary: 'Desktop control goal cancelled.',
+          ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
+          Steps: history,
+        };
+      }
       continue;
     }
 
@@ -356,11 +415,33 @@ export async function RunDesktopControlGoal(
       };
     }
 
+    if (options.Signal?.aborted) {
+      return {
+        Success: false,
+        Status: 'stopped',
+        StepsExecuted: step - 1,
+        ModelName: lastModelName,
+        Summary: 'Desktop control goal cancelled.',
+        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
+        Steps: history,
+      };
+    }
     const outcome = await options.Bridge.ExecuteAction(payload);
     const ok = outcome['Allowed'] === true && outcome['Executed'] === true;
     const detail = ok ? 'ok' : String(outcome['Reason'] ?? outcome['ErrorCode'] ?? 'blocked');
     console.warn(`[ControlDesktop:run_goal] step ${step}/${maxSteps} ${spec} (${detail})`);
     history.push(`Step ${step}: ${spec} (${detail})`);
+    if (options.Signal?.aborted) {
+      return {
+        Success: false,
+        Status: 'stopped',
+        StepsExecuted: step,
+        ModelName: lastModelName,
+        Summary: 'Desktop control goal cancelled.',
+        ...(lastActiveWindow ? { LastActiveWindow: lastActiveWindow } : {}),
+        Steps: history,
+      };
+    }
     if (!ok && (outcome['ErrorCode'] === 'lease_paused' || outcome['ErrorCode'] === 'mouse_takeover_paused')) {
       return {
         Success: false,
@@ -372,7 +453,7 @@ export async function RunDesktopControlGoal(
         Steps: history,
       };
     }
-    await delay(STEP_SETTLE_DELAY_MS);
+    await delay(STEP_SETTLE_DELAY_MS, options.Signal);
   }
 
   return {
@@ -616,6 +697,7 @@ async function requestNextAction(params: {
   overrideModelId?: string;
   effortLevel: string;
   goal: string;
+  visualGuidance?: string;
   step: number;
   maxSteps: number;
   logicalWidth: number;
@@ -627,6 +709,7 @@ async function requestNextAction(params: {
 }): Promise<{ Action: DesktopPlannerAction | null; ModelName: string | null; Error?: string }> {
   const promptText = [
     `Goal: ${params.goal}`,
+    ...(params.visualGuidance ? [`Visual guidance from live observer (high priority): ${params.visualGuidance}`] : []),
     `Step: ${params.step} of ${params.maxSteps}`,
     'Coordinate space: return NORMALIZED 0..1000 x/y coordinates for the attached screenshot (0,0 top-left, 500,500 center, 1000,1000 bottom-right). Do NOT return raw monitor pixels.',
     `Active window: ${params.activeWindow ? JSON.stringify(params.activeWindow) : 'unknown'}`,
@@ -746,6 +829,19 @@ async function preparePlannerScreenshot(pngOrJpegBase64: string): Promise<{ Base
   });
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted || ms <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }

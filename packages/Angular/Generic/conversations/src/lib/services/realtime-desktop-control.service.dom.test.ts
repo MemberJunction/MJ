@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import { BehaviorSubject } from 'rxjs';
+import * as GoalRunner from './desktop-control-goal-runner';
 import {
   FALLBACK_DESKTOP_CONTROL_NOTE,
   RealtimeDesktopControlService,
@@ -16,13 +17,20 @@ interface FakeSessionHarness {
   CurrentAgentSessionId: string | null;
   CurrentAgentName: string;
   DesktopControlNoteTemplate: string | null;
+  DesktopControlNoteFoldedAtMint: boolean;
+  Provider: unknown;
   RegisterAppClientTools: ReturnType<typeof vi.fn>;
   UnregisterAppClientTools: ReturnType<typeof vi.fn>;
   SendContextNote: ReturnType<typeof vi.fn>;
+  RequestSpokenOpening: ReturnType<typeof vi.fn>;
+  StopScreenShare: ReturnType<typeof vi.fn>;
+  PauseAmbientScreenCapture: ReturnType<typeof vi.fn>;
+  ResumeAmbientScreenCapture: ReturnType<typeof vi.fn>;
+  ForceSendScreenFrame: ReturnType<typeof vi.fn>;
   GetHandler: () => (params: Record<string, unknown>) => Promise<Record<string, unknown>>;
 }
 
-function createFakeSession(desktopControlNoteTemplate: string | null = null): FakeSessionHarness {
+function createFakeSession(desktopControlNoteTemplate: string | null = null, foldedAtMint = false): FakeSessionHarness {
   let handler: ((params: Record<string, unknown>) => Promise<Record<string, unknown>>) | null = null;
   const register = vi.fn((tools: ReadonlyArray<{ Name: string; Handler: (p: Record<string, unknown>) => Promise<Record<string, unknown>> }>) => {
     handler = tools[0]?.Handler ?? null;
@@ -37,9 +45,16 @@ function createFakeSession(desktopControlNoteTemplate: string | null = null): Fa
     CurrentAgentSessionId: 'session-123',
     CurrentAgentName: 'Support Agent',
     DesktopControlNoteTemplate: desktopControlNoteTemplate,
+    DesktopControlNoteFoldedAtMint: foldedAtMint,
+    Provider: { ExecuteGQL: vi.fn() },
     RegisterAppClientTools: register,
     UnregisterAppClientTools: vi.fn(),
     SendContextNote: vi.fn(),
+    RequestSpokenOpening: vi.fn(() => true),
+    StopScreenShare: vi.fn(),
+    PauseAmbientScreenCapture: vi.fn(),
+    ResumeAmbientScreenCapture: vi.fn(),
+    ForceSendScreenFrame: vi.fn(() => true),
     GetHandler: () => {
       if (!handler) throw new Error('Tool handler was not registered');
       return handler;
@@ -186,6 +201,292 @@ describe('RealtimeDesktopControlService', () => {
     session.ConnectionState$.next('listening');
 
     expect(session.SendContextNote).toHaveBeenCalledWith(FALLBACK_DESKTOP_CONTROL_NOTE, { StateKey: 'desktop-control' });
+    service.ngOnDestroy();
+  });
+
+  it('wakes the live realtime session once per LeaseId on pending -> active approval and handles pending -> denied', async () => {
+    let stateListener: ((snapshot: Record<string, unknown>) => void) | null = null;
+    const bridge = {
+      ...createFakeBridge(),
+      OnStateChanged: vi.fn((listener: (snapshot: Record<string, unknown>) => void) => {
+        stateListener = listener;
+        return () => {
+          stateListener = null;
+        };
+      }),
+    };
+    (globalThis as { window?: object }).window = { mjDesktopBridge: { Control: bridge } };
+    const session = createFakeSession();
+    const service = createService(session);
+
+    session.Active$.next(true);
+    session.Captures$.next({ Camera: { Status: 'off' }, Screen: { Status: 'on' } });
+    // Flush the async screen-share wakeup before asserting lease transition notifications below
+    await vi.waitFor(() => expect(session.RequestSpokenOpening).toHaveBeenCalledTimes(1));
+    expect(session.RequestSpokenOpening).toHaveBeenCalledWith(expect.stringContaining('Desktop state: ScreenShareActive=true'));
+    session.RequestSpokenOpening.mockClear();
+    const call = session.GetHandler();
+
+    // Agent calls request_control -> transitions UI state to 'pending'
+    await call({ operation: 'request_control', level: 'ActSupervised', reason: 'Open Displays' });
+    expect(session.RequestSpokenOpening).not.toHaveBeenCalled();
+
+    // User clicks Allow -> bridge emits active lease
+    stateListener?.({ ActiveLease: { LeaseId: 'lease-approved-1', Status: 'active' } });
+    expect(session.RequestSpokenOpening).toHaveBeenCalledTimes(1);
+    expect(session.RequestSpokenOpening).toHaveBeenCalledWith(expect.stringContaining('run_goal'));
+
+    // Duplicate pending -> active for the same LeaseId does NOT re-fire
+    stateListener?.({ PendingLease: { LeaseId: 'lease-approved-1', Status: 'pending' } });
+    stateListener?.({ ActiveLease: { LeaseId: 'lease-approved-1', Status: 'active' } });
+    expect(session.RequestSpokenOpening).toHaveBeenCalledTimes(1);
+
+    // New lease approved with a new LeaseId DOES notify
+    stateListener?.({ PendingLease: { LeaseId: 'lease-approved-2', Status: 'pending' } });
+    stateListener?.({ ActiveLease: { LeaseId: 'lease-approved-2', Status: 'active' } });
+    expect(session.RequestSpokenOpening).toHaveBeenCalledTimes(2);
+
+    // Denial notifies gracefully so the agent can respond instead of hanging
+    stateListener?.({ PendingLease: { LeaseId: 'lease-denied-1', Status: 'pending' } });
+    stateListener?.({ PendingLease: { LeaseId: 'lease-denied-1', Status: 'denied' } });
+    expect(session.RequestSpokenOpening).toHaveBeenCalledTimes(3);
+    expect(session.RequestSpokenOpening).toHaveBeenLastCalledWith(expect.stringContaining('declined desktop control'));
+
+    // Ending session resets dedupe tracking
+    session.Active$.next(false);
+    session.Active$.next(true);
+    session.Captures$.next({ Camera: { Status: 'off' }, Screen: { Status: 'on' } });
+    stateListener?.({ PendingLease: { LeaseId: 'lease-approved-2', Status: 'pending' } });
+    stateListener?.({ ActiveLease: { LeaseId: 'lease-approved-2', Status: 'active' } });
+    expect(session.RequestSpokenOpening).toHaveBeenCalledTimes(4);
+
+    service.ngOnDestroy();
+  });
+
+  it('supports stop_screen_share by stopping bridge control and calling session.StopScreenShare()', async () => {
+    const bridge = createFakeBridge();
+    (globalThis as { window?: object }).window = { mjDesktopBridge: { Control: bridge } };
+    const session = createFakeSession();
+    const service = createService(session);
+
+    session.Active$.next(true);
+    session.Captures$.next({ Camera: { Status: 'off' }, Screen: { Status: 'on' } });
+    // Flush the async screen-share wakeup before asserting lease transition notifications below
+    await vi.waitFor(() => expect(session.RequestSpokenOpening).toHaveBeenCalledTimes(1));
+    expect(session.RequestSpokenOpening).toHaveBeenCalledWith(expect.stringContaining('Desktop state: ScreenShareActive=true'));
+    session.RequestSpokenOpening.mockClear();
+    const call = session.GetHandler();
+
+    const res = await call({ operation: 'stop_screen_share' });
+    expect(res['Success']).toBe(true);
+    expect(res['ScreenShareActive']).toBe(false);
+    expect(bridge.Stop).toHaveBeenCalledWith('screen-share-stopped');
+    expect(session.StopScreenShare).toHaveBeenCalledTimes(1);
+
+    service.ngOnDestroy();
+  });
+
+  it('skips startup SendContextNote when DesktopControlNoteFoldedAtMint is true', () => {
+    const bridge = createFakeBridge();
+    (globalThis as { window?: object }).window = { mjDesktopBridge: { Control: bridge } };
+    const session = createFakeSession('Folded note.', true);
+    const service = createService(session);
+
+    session.Active$.next(true);
+    session.ConnectionState$.next('listening');
+
+    expect(session.SendContextNote).not.toHaveBeenCalled();
+    service.ngOnDestroy();
+  });
+
+  it('starts run_goal asynchronously, pauses ambient frames, resumes + ForceSendScreenFrame on completion, and wakes live session', async () => {
+    const bridge = createFakeBridge();
+    bridge.GetState.mockResolvedValue({
+      Platform: 'darwin',
+      AccessibilityGranted: true,
+      OverlayState: 'active',
+      ActiveLease: { LeaseId: 'lease-1', Status: 'active' },
+    });
+    (globalThis as { window?: object }).window = { mjDesktopBridge: { Control: bridge } };
+
+    let finishGoal!: (result: GoalRunner.DesktopControlGoalResult) => void;
+    const goalSpy = vi.spyOn(GoalRunner, 'RunDesktopControlGoal').mockImplementation(
+      () => new Promise<GoalRunner.DesktopControlGoalResult>((resolve) => { finishGoal = resolve; })
+    );
+    const session = createFakeSession('Folded note.', true);
+    const service = createService(session);
+
+    session.Active$.next(true);
+    session.Captures$.next({ Camera: { Status: 'off' }, Screen: { Status: 'on' } });
+    // Clear the screen-share wakeup call so we assert only the goal completion wakeup below
+    await Promise.resolve();
+    session.RequestSpokenOpening.mockClear();
+
+    const call = session.GetHandler();
+    const startRes = await call({ operation: 'run_goal', goal: 'Switch display to Larger Text' });
+    expect(startRes['Success']).toBe(true);
+    expect(startRes['Started']).toBe(true);
+    expect(typeof startRes['GoalId']).toBe('string');
+    expect(session.PauseAmbientScreenCapture).toHaveBeenCalledTimes(1);
+    expect(session.ResumeAmbientScreenCapture).not.toHaveBeenCalled();
+    expect(session.ForceSendScreenFrame).not.toHaveBeenCalled();
+
+    // Complete background goal
+    finishGoal({
+      Success: true,
+      Status: 'done',
+      StepsExecuted: 3,
+      ModelName: 'Gemini Helium',
+      Summary: 'Selected Larger Text in Displays settings.',
+      LastActiveWindow: { AppName: 'System Settings — Displays' },
+      Steps: ['click Displays', 'click Larger Text'],
+    });
+    await vi.waitFor(() => expect(session.RequestSpokenOpening).toHaveBeenCalledTimes(1));
+
+    expect(session.ResumeAmbientScreenCapture).toHaveBeenCalledTimes(1);
+    expect(session.ForceSendScreenFrame).toHaveBeenCalledTimes(1);
+    expect(session.RequestSpokenOpening).toHaveBeenCalledWith(expect.stringContaining('Status=done'));
+    expect(session.RequestSpokenOpening).toHaveBeenCalledWith(expect.stringContaining('StepsExecuted=3'));
+    expect(session.RequestSpokenOpening).toHaveBeenCalledWith(expect.stringContaining('System Settings — Displays'));
+
+    goalSpy.mockRestore();
+    service.ngOnDestroy();
+  });
+
+  it('auto-preempts an in-flight run_goal when a new run_goal arrives, aborts the prior goal, blocks stale bridge actions, and suppresses stale completion/error wakeups', async () => {
+    const bridge = createFakeBridge();
+    bridge.GetState.mockResolvedValue({
+      Platform: 'darwin',
+      AccessibilityGranted: true,
+      OverlayState: 'active',
+      ActiveLease: { LeaseId: 'lease-1', Status: 'active' },
+    });
+    (globalThis as { window?: object }).window = { mjDesktopBridge: { Control: bridge } };
+
+    const calls: Array<{
+      options: GoalRunner.RunDesktopControlGoalOptions;
+      resolve: (result: GoalRunner.DesktopControlGoalResult) => void;
+      reject: (err: Error) => void;
+    }> = [];
+    const goalSpy = vi.spyOn(GoalRunner, 'RunDesktopControlGoal').mockImplementation(
+      (options) =>
+        new Promise<GoalRunner.DesktopControlGoalResult>((resolve, reject) => {
+          calls.push({ options, resolve, reject });
+        })
+    );
+
+    const session = createFakeSession('Folded note.', true);
+    const service = createService(session);
+    session.Active$.next(true);
+    session.Captures$.next({ Camera: { Status: 'off' }, Screen: { Status: 'on' } });
+    await vi.waitFor(() => expect(session.RequestSpokenOpening).toHaveBeenCalledTimes(1));
+    session.RequestSpokenOpening.mockClear();
+
+    const call = session.GetHandler();
+    const firstStart = await call({ operation: 'run_goal', goal: 'Open System Settings' });
+    expect(firstStart['Success']).toBe(true);
+    expect(firstStart['Started']).toBe(true);
+    expect(firstStart['ReplacedPriorGoal']).toBeUndefined();
+    expect(calls).toHaveLength(1);
+    expect(calls[0].options.Signal?.aborted).toBe(false);
+
+    // Second run_goal arrives while first is still running -> auto-preempts immediately
+    const secondStart = await call({ operation: 'run_goal', goal: 'Open Calculator instead' });
+    expect(secondStart['Success']).toBe(true);
+    expect(secondStart['Started']).toBe(true);
+    expect(secondStart['ReplacedPriorGoal']).toBe(true);
+    expect(String(secondStart['Message'])).toContain('Cancelled the previous desktop task');
+    expect(calls).toHaveLength(2);
+    expect(calls[0].options.Signal?.aborted).toBe(true);
+    expect(calls[1].options.Signal?.aborted).toBe(false);
+
+    // Any late ExecuteAction attempt from the cancelled goal's bridge wrapper is blocked synchronously
+    const lateAction = await calls[0].options.Bridge.ExecuteAction({ Kind: 'click', X: 10, Y: 10 });
+    expect(lateAction['Allowed']).toBe(false);
+    expect(lateAction['Executed']).toBe(false);
+    expect(lateAction['ErrorCode']).toBe('goal_cancelled');
+    expect(bridge.ExecuteAction).not.toHaveBeenCalled();
+
+    // Even if the superseded goal resolves (or rejects) later, it must NOT resume ambient capture,
+    // force a screen frame, or send a stale wakeup while goal #2 is still running
+    calls[0].resolve({
+      Success: true,
+      Status: 'done',
+      StepsExecuted: 1,
+      ModelName: 'Gemini Helium',
+      Summary: 'Stale completion from cancelled goal 1',
+      Steps: [],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(session.ResumeAmbientScreenCapture).not.toHaveBeenCalled();
+    expect(session.ForceSendScreenFrame).not.toHaveBeenCalled();
+    expect(session.RequestSpokenOpening).not.toHaveBeenCalled();
+
+    // Now goal #2 finishes cleanly -> resumes ambient capture, flushes fresh frame, and wakes Sage once
+    calls[1].resolve({
+      Success: true,
+      Status: 'done',
+      StepsExecuted: 2,
+      ModelName: 'Gemini Helium',
+      Summary: 'Opened Calculator.',
+      Steps: [],
+    });
+    await vi.waitFor(() => expect(session.RequestSpokenOpening).toHaveBeenCalledTimes(1));
+    expect(session.ResumeAmbientScreenCapture).toHaveBeenCalledTimes(1);
+    expect(session.ForceSendScreenFrame).toHaveBeenCalledTimes(1);
+    expect(session.RequestSpokenOpening).toHaveBeenCalledWith(expect.stringContaining('Opened Calculator.'));
+
+    goalSpy.mockRestore();
+    service.ngOnDestroy();
+  });
+
+  it('stops a running goal on explicit cancel_goal and suppresses stale completion or failure wakeups', async () => {
+    const bridge = createFakeBridge();
+    bridge.GetState.mockResolvedValue({
+      Platform: 'darwin',
+      AccessibilityGranted: true,
+      OverlayState: 'active',
+      ActiveLease: { LeaseId: 'lease-1', Status: 'active' },
+    });
+    (globalThis as { window?: object }).window = { mjDesktopBridge: { Control: bridge } };
+
+    let capturedSignal: AbortSignal | undefined;
+    let rejectGoal!: (err: Error) => void;
+    const goalSpy = vi.spyOn(GoalRunner, 'RunDesktopControlGoal').mockImplementation(
+      (options) =>
+        new Promise<GoalRunner.DesktopControlGoalResult>((_resolve, reject) => {
+          capturedSignal = options.Signal;
+          rejectGoal = reject;
+        })
+    );
+
+    const session = createFakeSession('Folded note.', true);
+    const service = createService(session);
+    session.Active$.next(true);
+    session.Captures$.next({ Camera: { Status: 'off' }, Screen: { Status: 'on' } });
+    await vi.waitFor(() => expect(session.RequestSpokenOpening).toHaveBeenCalledTimes(1));
+    session.RequestSpokenOpening.mockClear();
+
+    const call = session.GetHandler();
+    await call({ operation: 'run_goal', goal: 'Long running task' });
+    expect(capturedSignal?.aborted).toBe(false);
+
+    const cancelRes = await call({ operation: 'cancel_goal' });
+    expect(cancelRes['Success']).toBe(true);
+    expect(cancelRes['Cancelled']).toBe(true);
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(session.ResumeAmbientScreenCapture).toHaveBeenCalledTimes(1);
+
+    // Even if the cancelled goal subsequently rejects with an error, no stale wakeup fires
+    rejectGoal(new Error('Network aborted'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(session.ForceSendScreenFrame).not.toHaveBeenCalled();
+    expect(session.RequestSpokenOpening).not.toHaveBeenCalled();
+    expect(session.ResumeAmbientScreenCapture).toHaveBeenCalledTimes(1);
+
+    goalSpy.mockRestore();
     service.ngOnDestroy();
   });
 });
