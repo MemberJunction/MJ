@@ -2265,8 +2265,16 @@ answered as a cache miss when they lose, logged at most once per ten seconds. Wr
 invalidations are not timed out; that is also why this is not ioredis's client-wide `commandTimeout`.
 `GetIndexGroupKeys` is asked by saves to find the slots peer servers wrote, so when it times out the
 command is left running and the slots it returns are removed once Redis answers: a stall delays that
-invalidation rather than dropping it. A command that fails outright answers "none", and those peer
-slots last until their TTL.
+invalidation rather than dropping it. When a mutation or index-group lookup fails while disconnected
+or due to a transient Redis error, the provider tracks bounded dirty keys, index groups, and
+categories (default caps: 1,000 keys, 256 groups, 64 categories — escalating to a category clear or
+cache-category flush on overflow) and replays those deletions to Redis before allowing affected reads
+to hit again; other keys keep answering. A notification that fails to publish is replayed the same
+way. Connected transient failures retry with exponential backoff and issue surgical
+invalidations without dropping the full local cache. After a disconnect, a replay that Redis refuses
+flushes the local cache once, however often it is retried, and the replay that succeeds flushes it
+again, because entries cached in between may have missed peer events. That replay also advances the
+shared epoch and broadcasts peer invalidations.
 
 **Reconnection never gives up.** The ceiling is on the delay between attempts
 (`maxRetryDelayMs`, default 30s), not on the number of attempts. Setting `maxRetries` reinstates a
@@ -2284,10 +2292,10 @@ provider.OnConnectionRestored(() => health.markCacheUp());
 provider.OnReconciliationRequired(() => myEngine.flushEverythingItHolds());
 ```
 
-These are the primary signal **because logging cannot carry it in production**: `LogStatus` and
-`LogStatusEx` are both suppressed when `GetProductionStatus()` is true, so the lifecycle messages
-never reach a deployed log pipeline. Loss and recovery are therefore also logged on the error
-channel, which does survive.
+These are the primary signal because `LogStatus` and default `LogStatusEx` calls are suppressed
+when `GetProductionStatus()` is true (unless `includeInProduction: true` is passed explicitly), so
+ordinary status messages do not reach a deployed log pipeline. Loss and recovery are therefore also
+logged on the error channel, which does survive.
 
 ### Immediately after a reconnect
 
@@ -2302,6 +2310,7 @@ shared-cache mutation, carried on every `CacheChangedEvent` as `Epoch`, and comp
 | On reconnect | What happens |
 |---|---|
 | Epoch unchanged | **The local cache is KEPT.** Nothing was invalidated anywhere while this process was away, so what it holds is still valid. |
+| Epoch unchanged, but a refused replay already flushed during this outage | **Flush again.** This process's own writes may have moved the epoch it remembers, so a match proves nothing. |
 | Epoch advanced | **Everything local is dropped** and re-warmed — this process cannot know *what* it missed. |
 | This process mutated while disconnected | The epoch is bumped so **siblings** flush too, and this process flushes as well. |
 | The epoch cannot be read | **Flush.** If correctness cannot be established, the safe answer is the expensive one. |
