@@ -19,7 +19,7 @@
  * check is gated on RequiresMutation.
  */
 import { RunQuery, RunView } from '@memberjunction/core';
-import type { DatabasePlatform, IMetadataProvider, QueryDependencySpec, RunQueryResult, UserInfo } from '@memberjunction/core';
+import type { DatabasePlatform, DatabaseProviderBase, IMetadataProvider, QueryDependencySpec, RunQueryResult, UserInfo } from '@memberjunction/core';
 import { Assert, AssertEqual } from '@memberjunction/testing-integration';
 import { QueryEngine } from '@memberjunction/core-entities';
 import type { MJQueryPermissionEntity } from '@memberjunction/core-entities';
@@ -1011,23 +1011,44 @@ export const RunQueryRenderingChecks: NamedCheck[] = [
     },
     {
         Id: 'runquery-rendering.RR14',
-        Name: 'RR14: a dependency read twice is not materialized on PostgreSQL, so the outer filters reach its table; SQL Server SQL is unmarked',
+        Name: 'RR14: on PostgreSQL a dependency read twice is not materialized, so the outer filters reach its table, unless it caps its rows, when it is computed once; SQL Server SQL is unmarked',
         Fn: async (ctx): Promise<void> => {
             const provider = RequireDatabaseProvider(ctx.Provider);
-            const savedSQL = QueryEngine.Instance.Queries.find(q => UUIDsEqual(q.ID, savedQueryID('RR Comp Same Dependency Twice')))?.SQL;
-            if (!savedSQL) throw new Error('RR14: the saved query RR Comp Same Dependency Twice was not found in QueryEngine.');
-            const composed = new QueryCompositionEngine().ResolveComposition(savedSQL, provider.PlatformKey, ctx.User).ResolvedSQL;
+            const path = RenderCategoryPath(requireFixtures());
+            const inline = composeQuery(savedSQL('RR Comp Same Dependency Twice'), provider, ctx.User);
+            const capped = composeQuery(`SELECT a.ID FROM {{query:"${path}/RR Dep Own Cap"}} a WHERE a.ID IN (SELECT b.ID FROM {{query:"${path}/RR Dep Own Cap"}} b)`, provider, ctx.User);
             if (provider.PlatformKey !== 'postgresql') {
-                Assert(!/MATERIALIZED/i.test(composed), `RR14: composed SQL Server SQL carries a materialization keyword:\n${composed}`);
+                for (const sql of [inline, capped]) Assert(!/MATERIALIZED/i.test(sql), `RR14: composed SQL Server SQL carries a materialization keyword:\n${sql}`);
                 return;
             }
-            const plan = await provider.ExecuteSQL<{ 'QUERY PLAN': string }>(`EXPLAIN ${composed}`, undefined, { description: 'runquery-rendering RR14 plan' }, ctx.User);
-            const lines = plan.map(row => row['QUERY PLAN']);
-            const cteScans = lines.filter(line => /CTE Scan on "?__cte_|^\s*CTE "?__cte_/.test(line));
-            Assert(cteScans.length === 0, `RR14: the composed dependency is materialized (${cteScans.length} CTE plan nodes). Plan:\n${lines.join('\n')}`);
+            const inlinePlan = await planLines(inline, provider, ctx.User);
+            const inlineCTEs = inlinePlan.filter(line => /CTE Scan on "?__cte_|^\s*CTE "?__cte_/.test(line));
+            Assert(inlineCTEs.length === 0, `RR14: the dependency read twice is materialized (${inlineCTEs.length} CTE plan nodes). Plan:\n${inlinePlan.join('\n')}`);
+            const cappedPlan = await planLines(capped, provider, ctx.User);
+            const computed = cappedPlan.filter(line => /^\s*CTE "?__cte_RR_Dep_Own_Cap_/.test(line));
+            Assert(computed.length === 1, `RR14: the capped dependency read twice must be computed once (found ${computed.length} CTE nodes). Plan:\n${cappedPlan.join('\n')}`);
         }
     }
 ];
+
+
+/** The SQL of a saved fixture query, as QueryEngine holds it. */
+function savedSQL(name: string): string {
+    const sql = QueryEngine.Instance.Queries.find(q => UUIDsEqual(q.ID, savedQueryID(name)))?.SQL;
+    if (!sql) throw new Error(`The saved query ${name} was not found in QueryEngine.`);
+    return sql;
+}
+
+/** `sql` with its compositions assembled for the provider's platform. */
+function composeQuery(sql: string, provider: DatabaseProviderBase, user: UserInfo): string {
+    return new QueryCompositionEngine().ResolveComposition(sql, provider.PlatformKey, user).ResolvedSQL;
+}
+
+/** The lines of PostgreSQL's plan for `sql`. */
+async function planLines(sql: string, provider: DatabaseProviderBase, user: UserInfo): Promise<string[]> {
+    const plan = await provider.ExecuteSQL<{ 'QUERY PLAN': string }>(`EXPLAIN ${sql}`, undefined, { description: 'runquery-rendering plan' }, user);
+    return plan.map(row => row['QUERY PLAN']);
+}
 
 /**
  * Restricts a dependency to a role the caller does not hold, then expects a query composing it to
