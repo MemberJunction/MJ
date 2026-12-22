@@ -4,8 +4,8 @@ import type {
     DesktopBridgeAuthSessionChangedEvent,
     DesktopBridgePkceStartRequest,
     DesktopBridgeUpdateSnapshot,
+    DesktopWorkspaceSummary,
 } from '@memberjunction/ng-auth-services';
-import type { ParsedExplorerDesktopDeepLink } from '@memberjunction/ng-explorer-core';
 
 // Shared mock state hoisted for Vitest module mocks
 const mocks = vi.hoisted(() => {
@@ -32,7 +32,7 @@ const mocks = vi.hoisted(() => {
 
     const updateSnapshotSubject = createSimpleSubject<DesktopBridgeUpdateSnapshot>();
     const authSessionChangedSubject = createSimpleSubject<DesktopBridgeAuthSessionChangedEvent>();
-    const deepLinkIntentSubject = createSimpleSubject<ParsedExplorerDesktopDeepLink>();
+    const deepLinkSubject = createSimpleSubject<string>();
     const mainNavigateSubject = createSimpleSubject<{
         Route: 'chat' | 'dashboards' | 'explorer';
         ChatConversationId?: string;
@@ -151,13 +151,65 @@ const mocks = vi.hoisted(() => {
         async (_route: string, _params?: Record<string, string | number | boolean | null>) => true
     );
     const openExternalUrlSpy = vi.fn(async (_url: string) => true);
+    let savedWorkspaces: DesktopWorkspaceSummary[] = [];
+    const switchWorkspaceSpy = vi.fn(async (_workspaceId?: string) => true);
+    const removeWorkspaceSpy = vi.fn(async (workspaceId: string) => {
+        const before = savedWorkspaces.length;
+        savedWorkspaces = savedWorkspaces.filter((w) => w.Id !== workspaceId);
+        return savedWorkspaces.length < before;
+    });
+    const connectWorkspaceSpy = vi.fn(
+        async (
+            url: string
+        ): Promise<{ Success: boolean; Error?: string; Workspace?: DesktopWorkspaceSummary }> => {
+            const entry: DesktopWorkspaceSummary = {
+                Id: 'ws-connected',
+                Name: 'Acme Connected',
+                ExplorerUrl: url,
+                ApiUrl: `${url.replace(/\/+$/, '')}/graphql`,
+                IsActive: true,
+            };
+            savedWorkspaces = [entry, ...savedWorkspaces.filter((w) => w.Id !== entry.Id)];
+            return { Success: true, Workspace: entry };
+        }
+    );
 
-    const bridgeService = {
+    const bridgeService: {
+        IsElectron: boolean;
+        Platform: 'darwin';
+        BridgeVersion: string;
+        Bridge?: { Shell?: { ConnectWorkspace?: typeof connectWorkspaceSpy } } | null;
+        UpdateSnapshot$: ReturnType<typeof updateSnapshotSubject.asObservable>;
+        AuthSessionChanged$: ReturnType<typeof authSessionChangedSubject.asObservable>;
+        DeepLink$: ReturnType<typeof deepLinkSubject.asObservable>;
+        Navigate$: ReturnType<typeof mainNavigateSubject.asObservable>;
+        HasAuthSession: () => Promise<boolean>;
+        GetAuthSession: () => Promise<DesktopBridgeAuthSession | null>;
+        SaveAuthSession: (session: DesktopBridgeAuthSession) => Promise<boolean>;
+        ClearAuthSession: () => Promise<boolean>;
+        StartPkceLogin: (req: DesktopBridgePkceStartRequest) => Promise<boolean>;
+        GetUpdateSnapshot: () => Promise<{ status: 'idle'; currentVersion: string }>;
+        GetWindowState: () => Promise<{ IsMaximized: boolean; IsFullScreen: boolean; Platform: 'darwin' }>;
+        MinimizeWindow: () => Promise<boolean>;
+        ToggleMaximizeWindow: () => Promise<boolean>;
+        CloseWindow: () => Promise<boolean>;
+        ApplyUpdate: typeof applyUpdateSpy;
+        TearOffDashboard: () => Promise<boolean>;
+        OpenExternalUrl: typeof openExternalUrlSpy;
+        NavigateMain: typeof notifyRouteChangedSpy;
+        ListWorkspaces: () => Promise<DesktopWorkspaceSummary[]>;
+        SwitchWorkspace: typeof switchWorkspaceSpy;
+        RemoveWorkspace: typeof removeWorkspaceSpy;
+        ConnectWorkspace?: typeof connectWorkspaceSpy;
+    } = {
         IsElectron: true,
         Platform: 'darwin' as const,
         BridgeVersion: '1.0.0',
+        Bridge: null,
         UpdateSnapshot$: updateSnapshotSubject.asObservable(),
         AuthSessionChanged$: authSessionChangedSubject.asObservable(),
+        DeepLink$: deepLinkSubject.asObservable(),
+        Navigate$: mainNavigateSubject.asObservable(),
         HasAuthSession: async () => storedSession !== null,
         GetAuthSession: async () => storedSession,
         SaveAuthSession: async (session: DesktopBridgeAuthSession) => {
@@ -179,24 +231,26 @@ const mocks = vi.hoisted(() => {
         ToggleMaximizeWindow: async () => true,
         CloseWindow: async () => true,
         ApplyUpdate: applyUpdateSpy,
-    };
-
-    const desktopIntegrationService = {
-        DeepLinkIntent$: deepLinkIntentSubject.asObservable(),
-        MainNavigate$: mainNavigateSubject.asObservable(),
         TearOffDashboard: async () => true,
         OpenExternalUrl: openExternalUrlSpy,
-        NotifyRouteChanged: notifyRouteChangedSpy,
+        NavigateMain: notifyRouteChangedSpy,
+        ListWorkspaces: async () => [...savedWorkspaces],
+        SwitchWorkspace: switchWorkspaceSpy,
+        RemoveWorkspace: removeWorkspaceSpy,
+        ConnectWorkspace: connectWorkspaceSpy,
     };
 
     return {
         updateSnapshotSubject,
         authSessionChangedSubject,
-        deepLinkIntentSubject,
+        deepLinkSubject,
         mainNavigateSubject,
         getStoredSession: () => storedSession,
         setStoredSession: (s: DesktopBridgeAuthSession | null) => {
             storedSession = s;
+        },
+        setSavedWorkspaces: (list: DesktopWorkspaceSummary[]) => {
+            savedWorkspaces = [...list];
         },
         savedSessions,
         startedPkceRequests,
@@ -219,17 +273,18 @@ const mocks = vi.hoisted(() => {
         MockPermissionConstrainedError,
         createEngineFactory,
         bridgeService,
-        desktopIntegrationService,
         applyUpdateSpy,
         notifyRouteChangedSpy,
         openExternalUrlSpy,
+        switchWorkspaceSpy,
+        removeWorkspaceSpy,
+        connectWorkspaceSpy,
     };
 });
 
 vi.mock('@angular/core', () => ({
     Injectable: () => (target: unknown) => target,
-    inject: (token: { name?: string }) =>
-        token?.name === 'DesktopShellIntegrationService' ? mocks.desktopIntegrationService : mocks.bridgeService,
+    inject: () => mocks.bridgeService,
 }));
 
 vi.mock('@memberjunction/core', () => {
@@ -325,10 +380,6 @@ vi.mock('@memberjunction/ng-auth-services', () => ({
     LoginScreenLoader: { Fetch: async () => null },
 }));
 
-vi.mock('@memberjunction/ng-explorer-core', () => ({
-    DesktopShellIntegrationService: class DesktopShellIntegrationService {},
-}));
-
 vi.mock('@memberjunction/realtime-runtime', () => ({
     ReleaseRecordingShardsAtLogout: async (provider: object) => {
         mocks.releasedShardProviders.push(provider);
@@ -353,6 +404,13 @@ describe('DesktopShellStateService (P1-1, P1-2, P1-4, P2-2 renderer regressions)
         mocks.applyUpdateSpy.mockClear();
         mocks.notifyRouteChangedSpy.mockClear();
         mocks.openExternalUrlSpy.mockClear();
+        mocks.switchWorkspaceSpy.mockClear();
+        mocks.removeWorkspaceSpy.mockClear();
+        mocks.connectWorkspaceSpy.mockClear();
+        mocks.bridgeService.IsElectron = true;
+        mocks.bridgeService.Bridge = null;
+        mocks.bridgeService.ConnectWorkspace = mocks.connectWorkspaceSpy;
+        mocks.setSavedWorkspaces([]);
 
         vi.stubGlobal('window', {
             location: { hash: '' },
@@ -520,7 +578,7 @@ describe('DesktopShellStateService (P1-1, P1-2, P1-4, P2-2 renderer regressions)
         expect(svc.Snapshot.SelectedRecordId).toBe('OrderCode|ORD-991');
 
         // Incoming tearOff=true dashboard deep link does NOT alter main window active section
-        mocks.deepLinkIntentSubject.next({ Kind: 'dashboard', DashboardId: 'dash-readonly', TearOff: true });
+        mocks.deepLinkSubject.next('mj://dashboard/dash-readonly?tearOff=true');
         expect(svc.Snapshot.ActiveSection).toBe('explorer');
         expect(svc.Snapshot.SelectedEntityName).toBe('CustomOrders');
 
@@ -648,7 +706,7 @@ describe('DesktopShellStateService (P1-1, P1-2, P1-4, P2-2 renderer regressions)
 
         // Main-originated deep links must NOT echo back to NotifyRouteChanged
         mocks.notifyRouteChangedSpy.mockClear();
-        mocks.deepLinkIntentSubject.next({ Kind: 'chat', ConversationId: 'conv-from-main' });
+        mocks.deepLinkSubject.next('mj://chat/conv-from-main');
         expect(mocks.notifyRouteChangedSpy).not.toHaveBeenCalled();
 
         service.ngOnDestroy();
@@ -1025,6 +1083,180 @@ describe('DesktopShellStateService (P1-1, P1-2, P1-4, P2-2 renderer regressions)
         } finally {
             service.ngOnDestroy();
             globalThis.fetch = origFetch;
+        }
+    });
+
+    it('loads SavedWorkspaces on Initialize and supports SwitchWorkspace and RemoveWorkspace', async () => {
+        mocks.setSavedWorkspaces([
+            {
+                Id: 'ws-acme',
+                Name: 'Acme Production',
+                ExplorerUrl: 'https://app.acme.example',
+                ApiUrl: 'https://api.acme.example/graphql',
+                IsActive: true,
+            },
+            {
+                Id: 'ws-staging',
+                Name: 'Acme Staging',
+                ExplorerUrl: 'https://staging.acme.example',
+                ApiUrl: 'https://api-staging.acme.example/graphql',
+                IsActive: false,
+            },
+        ]);
+
+        const service = new DesktopShellStateService();
+        try {
+            await service.Initialize();
+            expect(service.Snapshot.SavedWorkspaces).toHaveLength(2);
+            expect(service.Snapshot.SavedWorkspaces[0]?.Name).toBe('Acme Production');
+
+            expect(await service.SwitchWorkspace('ws-staging')).toBe(true);
+            expect(mocks.switchWorkspaceSpy).toHaveBeenCalledWith('ws-staging');
+
+            expect(await service.RemoveWorkspace('ws-staging')).toBe(true);
+            expect(mocks.removeWorkspaceSpy).toHaveBeenCalledWith('ws-staging');
+            expect(service.Snapshot.SavedWorkspaces).toHaveLength(1);
+            expect(service.Snapshot.SavedWorkspaces[0]?.Id).toBe('ws-acme');
+        } finally {
+            service.ngOnDestroy();
+        }
+    });
+
+    it('tracks IsWorkspacePickerMode on #/workspaces and #/connect even when already connected, and updates on hashchange (H3)', async () => {
+        const listeners = new Map<string, Set<() => void>>();
+        const mockLocation = { hash: '#/workspaces?mode=manage' };
+        vi.stubGlobal('window', {
+            location: mockLocation,
+            addEventListener: (event: string, fn: () => void) => {
+                if (!listeners.has(event)) {
+                    listeners.set(event, new Set());
+                }
+                listeners.get(event)!.add(fn);
+            },
+            removeEventListener: (event: string, fn: () => void) => {
+                listeners.get(event)?.delete(fn);
+            },
+            matchMedia: () => ({ matches: false }),
+        });
+
+        mocks.setStoredSession({
+            AccessToken: 'restored-keychain-token',
+            ExpiresAtEpochMs: Date.now() + 600_000,
+            Provider: 'oidc',
+            ServerUrl: 'https://api.northstar.example/graphql',
+        });
+
+        const service = new DesktopShellStateService();
+        try {
+            expect(service.Snapshot.IsWorkspacePickerMode).toBe(true);
+            await service.Initialize();
+
+            // Restored keychain session transitioned to connected, yet workspace picker mode stays true
+            expect(service.Snapshot.ConnectionStatus).toBe('connected');
+            expect(service.Snapshot.IsWorkspacePickerMode).toBe(true);
+
+            // Navigating hash to #/chat exits workspace picker mode
+            mockLocation.hash = '#/chat';
+            for (const fn of listeners.get('hashchange') ?? []) {
+                fn();
+            }
+            expect(service.Snapshot.IsWorkspacePickerMode).toBe(false);
+
+            // Navigating hash to #/connect re-enters workspace picker mode
+            mockLocation.hash = '#/connect';
+            for (const fn of listeners.get('hashchange') ?? []) {
+                fn();
+            }
+            expect(service.Snapshot.IsWorkspacePickerMode).toBe(true);
+
+            // Empty hash clears workspace picker mode
+            mockLocation.hash = '';
+            for (const fn of listeners.get('hashchange') ?? []) {
+                fn();
+            }
+            expect(service.Snapshot.IsWorkspacePickerMode).toBe(false);
+
+            // OpenWorkspacePicker routes back into picker mode and sets hash
+            service.OpenWorkspacePicker();
+            expect(service.Snapshot.IsWorkspacePickerMode).toBe(true);
+            expect(mockLocation.hash).toBe('#/workspaces');
+        } finally {
+            service.ngOnDestroy();
+        }
+    });
+
+    it('connects and persists workspaces via ConnectWorkspace with validation, refresh, and error handling (H3)', async () => {
+        const service = new DesktopShellStateService();
+        try {
+            await service.Initialize();
+
+            // Blank URL fails validation without calling bridge
+            const emptyRes = await service.ConnectWorkspace('   ');
+            expect(emptyRes.Success).toBe(false);
+            expect(emptyRes.Error).toMatch(/Enter a workspace/i);
+            expect(service.Snapshot.ErrorMessage).toMatch(/Enter a workspace/i);
+            expect(mocks.connectWorkspaceSpy).not.toHaveBeenCalled();
+
+            // Valid URL calls desktop bridge, refreshes SavedWorkspaces, and sets status message
+            const okRes = await service.ConnectWorkspace('  https://app.acme.example  ');
+            expect(okRes).toEqual({ Success: true });
+            expect(mocks.connectWorkspaceSpy).toHaveBeenCalledWith('https://app.acme.example');
+            expect(service.Snapshot.SavedWorkspaces).toHaveLength(1);
+            expect(service.Snapshot.SavedWorkspaces[0]?.ExplorerUrl).toBe('https://app.acme.example');
+            expect(service.Snapshot.StatusMessage).toMatch(/Acme Connected/i);
+            expect(service.Snapshot.ErrorMessage).toBeNull();
+            expect(service.Snapshot.IsConnectingWorkspace).toBe(false);
+
+            // Bridge failure response sets ErrorMessage cleanly and preserves connected session if signed in
+            await service.SignInWithBearerToken('https://api.northstar.example/graphql', 'tok-connected');
+            expect(service.Snapshot.ConnectionStatus).toBe('connected');
+            mocks.connectWorkspaceSpy.mockResolvedValueOnce({
+                Success: false,
+                Error: 'Origin blocked by policy',
+            });
+            const failRes = await service.ConnectWorkspace('https://blocked.example');
+            expect(failRes).toEqual({ Success: false, Error: 'Origin blocked by policy' });
+            expect(service.Snapshot.ErrorMessage).toBe('Origin blocked by policy');
+            expect(service.Snapshot.StatusMessage).toBeNull();
+            expect(service.Snapshot.ConnectionStatus).toBe('connected');
+
+            // Thrown bridge error surfaces cleanly
+            mocks.connectWorkspaceSpy.mockRejectedValueOnce(new Error('IPC timeout'));
+            const throwRes = await service.ConnectWorkspace('https://timeout.example');
+            expect(throwRes.Success).toBe(false);
+            expect(throwRes.Error).toMatch(/IPC timeout/);
+            expect(service.Snapshot.ErrorMessage).toMatch(/IPC timeout/);
+
+            // Fallback to raw window.mjDesktopBridge.Shell.ConnectWorkspace when service wrapper is absent
+            const shellConnectSpy = vi.fn(async () => ({
+                Success: true,
+                Workspace: {
+                    Id: 'ws-shell-direct',
+                    Name: 'Shell Direct Workspace',
+                    ExplorerUrl: 'https://shell.acme.example',
+                },
+            }));
+            mocks.bridgeService.ConnectWorkspace = undefined;
+            mocks.bridgeService.Bridge = { Shell: { ConnectWorkspace: shellConnectSpy } };
+            const shellRes = await service.ConnectWorkspace('https://shell.acme.example');
+            expect(shellRes).toEqual({ Success: true });
+            expect(shellConnectSpy).toHaveBeenCalledWith('https://shell.acme.example');
+
+            // Older host without ConnectWorkspace returns informative fallback error
+            mocks.bridgeService.Bridge = null;
+            const unsupportedRes = await service.ConnectWorkspace('https://older-host.example');
+            expect(unsupportedRes.Success).toBe(false);
+            expect(unsupportedRes.Error).toMatch(/does not support direct workspace connection/i);
+            expect(service.Snapshot.ErrorMessage).toMatch(/does not support direct workspace connection/i);
+
+            // Browser preview mode returns informative fallback error
+            mocks.bridgeService.IsElectron = false;
+            const browserRes = await service.ConnectWorkspace('https://preview.example');
+            expect(browserRes.Success).toBe(false);
+            expect(browserRes.Error).toMatch(/browser preview mode/i);
+            expect(service.Snapshot.ErrorMessage).toMatch(/browser preview mode/i);
+        } finally {
+            service.ngOnDestroy();
         }
     });
 });

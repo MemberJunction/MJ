@@ -7,9 +7,15 @@ import {
   IsValidPageSlug,
   ParsePublicPagePath as CoreParsePublicPagePath,
   PUBLIC_PAGE_PATH_PREFIX as CORE_PUBLIC_PAGE_PATH_PREFIX,
+  FindHostnamePublicPageRoute as CoreFindHostnamePublicPageRoute,
+  ResolveHostnameAppPath as CoreResolveHostnameAppPath,
+  ResolveHostnamePublicPagePath as CoreResolveHostnamePublicPagePath,
   ResolvePublicMJAPIURL as CoreResolvePublicMJAPIURL,
+  type BuildSignInURLOptions,
+  type HostnamePublicPageRoute,
   type PublicHostEnvironmentLike,
   type PublicPagePath as CorePublicPagePath,
+  type PublicPageLocationLike,
 } from '@memberjunction/public-pages-core';
 
 /** One public page from an installed Open App, as listed in the host's generated `PUBLIC_PAGES`. */
@@ -49,6 +55,18 @@ export interface PublicHostEnvironment extends PublicHostEnvironmentLike {
 export interface PublicHostConfig {
   Environment: PublicHostEnvironment;
   PublicPages: readonly PublicPageEntry[];
+  /**
+   * Optional bare-root (`/`) hostname-to-public-page routes (e.g. mapping `example.com` and
+   * `*.example.com` to `/p/catalog`). Skipped for OAuth callbacks, `?signin=1`, and when
+   * {@link HasCachedSession} returns true. A route's optional `AppPath` (e.g. `/app/catalog`)
+   * is where a skipped `?signin=1` or cached-session visit goes in Explorer.
+   */
+  HostnameRoutes?: readonly HostnamePublicPageRoute[];
+  /**
+   * Optional pre-auth session check. When provided and returning true, bare-root visits skip
+   * {@link HostnameRoutes} so signed-in users proceed directly to Explorer.
+   */
+  HasCachedSession?: () => boolean;
 }
 
 /**
@@ -151,21 +169,24 @@ export function BuildLoginScreenURL(environment: PublicHostEnvironment): string 
 }
 
 /** Explorer's root. A visitor with no session sees the sign-in screen there. */
-export function BuildSignInURL(): string {
-  return CoreBuildSignInURL();
+export function BuildSignInURL(options?: BuildSignInURLOptions): string {
+  return CoreBuildSignInURL(options);
 }
 
 /**
- * Starts the public host when the address is a public page (`/p/<slug>`). When it returns true,
- * the caller must not start Explorer. An address with capital letters in its slug is sent to its
- * lowercase form. Its only static dependency is the zero-dependency, side-effect-free
+ * Starts the public host when the address is a public page (`/p/<slug>`), or when a bare-root
+ * visit matches {@link PublicHostConfig.HostnameRoutes} (unless an OAuth callback, explicit
+ * `?signin` opt-out, or cached session is present). When it returns true, the caller must not
+ * start Explorer. An address with capital letters in its slug is sent to its lowercase form.
+ * Its only static dependency is the zero-dependency, side-effect-free
  * `@memberjunction/public-pages-core` path helpers (tree-shaken to a few hundred bytes).
  */
 export async function TryStartPublicPage(config: PublicHostConfig): Promise<boolean> {
-  if (!IsPublicPagePath(window.location.pathname)) {
+  const pathname = IsPublicPagePath(window.location.pathname) ? window.location.pathname : applyHostnameRoute(config);
+  if (!IsPublicPagePath(pathname)) {
     return false;
   }
-  const lowercasePath = BuildLowercaseSlugPath(window.location.pathname);
+  const lowercasePath = BuildLowercaseSlugPath(pathname);
   if (lowercasePath) {
     window.location.replace(lowercasePath + window.location.search + window.location.hash);
     return true;
@@ -178,4 +199,49 @@ export async function TryStartPublicPage(config: PublicHostConfig): Promise<bool
     console.error('The public page could not start.', error);
   }
   return true;
+}
+
+/** The parts of the current address that hostname routing reads. */
+function currentLocation(): PublicPageLocationLike {
+  return {
+    Hostname: window.location.hostname ?? '',
+    Pathname: window.location.pathname,
+    Search: window.location.search ?? '',
+    Hash: window.location.hash ?? '',
+  };
+}
+
+/** True when the host reports a cached session. A check that throws counts as no session. */
+function hasCachedSession(config: PublicHostConfig): boolean {
+  try {
+    return Boolean(config.HasCachedSession?.());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Applies {@link PublicHostConfig.HostnameRoutes} to an address that is not a public page, and
+ * returns the path now in the address bar. A bare-root visit goes to the route's `/p/<slug>`;
+ * one that belongs to Explorer (`?signin=1`, a cached session) goes to the route's `AppPath`.
+ */
+function applyHostnameRoute(config: PublicHostConfig): string {
+  const routes = config.HostnameRoutes;
+  if (!routes || routes.length === 0) {
+    return window.location.pathname;
+  }
+  const location = currentLocation();
+  const target =
+    (hasCachedSession(config) ? null : CoreResolveHostnamePublicPagePath(location, routes)) ??
+    CoreResolveHostnameAppPath(location, routes);
+  if (!target) {
+    return location.Pathname;
+  }
+  window.history?.replaceState?.(null, '', target);
+  return target.split(/[?#]/)[0] ?? location.Pathname;
+}
+
+/** True when {@link PublicHostConfig.HostnameRoutes} sends this hostname's root to a public page. */
+export function IsHostnameRoutedToPublicPage(config: PublicHostConfig, hostname: string): boolean {
+  return CoreFindHostnamePublicPageRoute(hostname, config.HostnameRoutes ?? []) !== null;
 }

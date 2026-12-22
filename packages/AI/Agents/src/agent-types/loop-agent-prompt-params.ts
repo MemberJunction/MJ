@@ -20,6 +20,7 @@
  * @since 2.131.0
  */
 
+import { CALIBRATED_DECISION_PROMPT_NAME } from '@memberjunction/ai-core-plus';
 import { CODE_FALLBACK_LIMITS } from '@memberjunction/core';
 
 
@@ -385,6 +386,15 @@ export interface LoopAgentTypePromptParams {
     includeScratchpadDocs?: boolean;
 
     /**
+     * When `true`, appends a compact state-only `## Runtime Meter` readout (turn number,
+     * current conversation context tokens, cumulative tree tokens, cumulative workflow/run
+     * cost, remaining effective cost budget, and elapsed wall-clock seconds) to the trailing
+     * `<mj-runtime-state>` fragment.
+     * @default false
+     */
+    includeRuntimeMeter?: boolean;
+
+    /**
      * Where the child prompt goes: `'auto'` relocates it into the trailing runtime-state message only
      * when its template is volatile; `'systemPrompt'` never; `'trailingMessage'` always.
      * See {@link SpecializationPlacement}.
@@ -488,10 +498,20 @@ export interface LoopAgentTypePromptParams {
     decisionsMaxCallsPerTurn?: number;
 
     /**
-     * Name of the decision prompt used for evaluating decisions.
+     * Name of the decision prompt used for evaluating decisions. It does not drive agent discovery or
+     * the Memory Manager note gate, which act on fitted calibrations: see
+     * `calibratedDecisionPromptName`.
      * @default 'Default Decision'
      */
     decisionPromptName?: string;
+
+    /**
+     * Name of the decision prompt for the decisions that act on a fitted calibration: agent discovery
+     * and the Memory Manager note gate. It must bind only models with fits for those uses.
+     * `decisionPromptName` does not affect them.
+     * @default 'Calibrated Decision'
+     */
+    calibratedDecisionPromptName?: string;
 
     /**
      * Whether this agent writes finishIf gates, and whether they act. See {@link FinishIfMode}.
@@ -725,6 +745,7 @@ export const DEFAULT_LOOP_AGENT_PROMPT_PARAMS: Required<LoopAgentTypePromptParam
     includePayloadInPrompt: true,
     includeDateTimeInPrompt: true,
     includeScratchpadDocs: true,
+    includeRuntimeMeter: false,
     specializationPlacement: 'auto',
     trailingStateMode: 'auto',
     scratchpadMaxTasks: CODE_FALLBACK_LIMITS.Tuning.ScratchpadMaxTasks,
@@ -738,6 +759,7 @@ export const DEFAULT_LOOP_AGENT_PROMPT_PARAMS: Required<LoopAgentTypePromptParam
     decisionsMaxRequests: MAX_DECISION_REQUESTS_PER_TURN,
     decisionsMaxCallsPerTurn: MAX_DECISION_CALLS_PER_TURN,
     decisionPromptName: 'Default Decision',
+    calibratedDecisionPromptName: CALIBRATED_DECISION_PROMPT_NAME,
     finishIfMode: 'off',
     includeFinishIfDocs: true,
     finishIfThreshold: 0.9,

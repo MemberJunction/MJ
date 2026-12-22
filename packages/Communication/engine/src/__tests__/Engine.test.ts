@@ -536,6 +536,15 @@ describe('CommunicationEngine', () => {
                     EntityCommunicationFields: [],
                 };
 
+                const blockedLog = {
+                    ID: 'log-1',
+                    Status: 'Pending',
+                    ErrorMessage: null as string | null,
+                    ComplianceDecision: null as string | null,
+                    Save: vi.fn().mockResolvedValue(true),
+                };
+                ((engine as unknown as { base: Record<string, unknown> }).base)['StartLog'] = vi.fn().mockResolvedValue(blockedLog);
+
                 const result = await engine.SendSingleMessage(
                     'P',
                     'T',
@@ -546,6 +555,12 @@ describe('CommunicationEngine', () => {
                 expect(mockProvider.SendSingleMessage).not.toHaveBeenCalled();
                 expect(result.Success).toBe(false);
                 expect(result.Error).toContain('Suppressed address');
+                // The log says the gate blocked it, so it is not counted as a provider failure.
+                expect(JSON.parse(blockedLog.ComplianceDecision ?? 'null')).toEqual({
+                    Decision: 'Blocked',
+                    Reason: 'Hard Bounce',
+                    Detail: 'Suppressed address',
+                });
             } finally {
                 if (prevEnv === undefined) {
                     delete process.env.MJ_COMMS_COMPLIANCE_GATE;

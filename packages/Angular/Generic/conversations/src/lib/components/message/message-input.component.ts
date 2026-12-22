@@ -696,7 +696,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
    * routing.
    *
    * What goes to the model: each qualifying message sends these to the model behind the
-   * `Default Decision` prompt, which can be a different vendor from the agents' own: the first
+   * `Calibrated Decision` prompt, which can be a different vendor from the agents' own: the first
    * 1,000 characters of the new message, the last 6 turns (150 characters each), each participant's
    * name, description and last reply, and the names of their artifact versions. Each call writes an
    * `MJ: AI Prompt Runs` row, even when the answer comes too late to be used.

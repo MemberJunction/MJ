@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Default Decision",
-      "Description": "The decision prompt used when no other is named, by the Run Decision action and by loop agents. Its bindings choose the decision model. Callers normally pass the state explicitly, so the template only renders a state passed as template data.",
+      "Description": "The decision prompt used when no other is named: by the Run Decision action, by loop agents' inline decisions, flow Decision steps, rubric evaluators, content tagging, the decision reranker and the scheduler's wake gate. Its bindings choose the decision model: Gemini Decision 2 on Google first, then Jev, then LLM Decision. Consumers that act on a fitted calibration (conversation routing, agent discovery, the Memory Manager note gate, duplicate detection) ask Calibrated Decision instead, because Gemini Decision 2 has no calibrations yet. Callers normally pass the state explicitly, so the template only renders a state passed as template data.",
       "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
       "TemplateText": "@file:templates/system/default-decision.template.md",
       "Status": "Active",
@@ -20,6 +20,17 @@
     },
     "relatedEntities": {
       "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini Decision 2",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 20
+          },
+          "primaryKey": {
+            "ID": "0EEEDF8F-254F-440C-9F8B-84E604DFCABF"
+          }
+        },
         {
           "fields": {
             "PromptID": "@parent:ID",

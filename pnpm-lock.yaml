@@ -549,6 +549,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.6
         version: link:../../MJGlobal
+      '@memberjunction/graph':
+        specifier: 6.3.0-edge.6
+        version: link:../../Graph
       '@memberjunction/rubrics':
         specifier: 6.3.0-edge.6
         version: link:../../Rubrics/Engine
@@ -813,6 +816,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.6
         version: link:../../MJGlobal
+      '@memberjunction/graph':
+        specifier: 6.3.0-edge.6
+        version: link:../../Graph
       '@memberjunction/templates-base-types':
         specifier: 6.3.0-edge.6
         version: link:../../Templates/base-types
@@ -970,6 +976,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.6
         version: link:../../MJCoreEntities
+      '@memberjunction/credentials':
+        specifier: 6.3.0-edge.6
+        version: link:../../Credentials/Engine
       '@memberjunction/dynamic-packages':
         specifier: 6.3.0-edge.6
         version: link:../../DynamicPackages
@@ -1345,6 +1354,9 @@ importers:
       '@memberjunction/credentials':
         specifier: 6.3.0-edge.6
         version: link:../../Credentials/Engine
+      '@memberjunction/document-parsing':
+        specifier: 6.3.0-edge.6
+        version: link:../../DocumentParsing
       '@memberjunction/dynamic-packages':
         specifier: 6.3.0-edge.6
         version: link:../../DynamicPackages
@@ -1357,6 +1369,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.6
         version: link:../../MJGlobal
+      '@memberjunction/network-utils':
+        specifier: 6.3.0-edge.6
+        version: link:../../NetworkUtils
       '@memberjunction/server':
         specifier: 6.3.0-edge.6
         version: link:../../MJServer
@@ -1366,6 +1381,9 @@ importers:
       '@memberjunction/sqlserver-dataprovider':
         specifier: 6.3.0-edge.6
         version: link:../../SQLServerDataProvider
+      '@memberjunction/storage':
+        specifier: 6.3.0-edge.6
+        version: link:../../MJStorage
       '@memberjunction/templates':
         specifier: 6.3.0-edge.6
         version: link:../../Templates/engine
@@ -4852,12 +4870,18 @@ importers:
       '@memberjunction/ng-shared-generic':
         specifier: 6.3.0-edge.6
         version: link:../Generic/shared
+      '@memberjunction/ng-tours':
+        specifier: 6.3.0-edge.6
+        version: link:../Generic/tours
       '@memberjunction/rubrics-base':
         specifier: 6.3.0-edge.6
         version: link:../../Rubrics/Base
       '@memberjunction/tag-engine-base':
         specifier: 6.3.0-edge.6
         version: link:../../AI/Knowledge/TagEngineBase
+      '@memberjunction/tours-runtime':
+        specifier: 6.3.0-edge.6
+        version: link:../../Tours/Runtime
       rxjs:
         specifier: ^7.8.2
         version: 7.8.2
@@ -4971,9 +4995,15 @@ importers:
       '@memberjunction/ng-shared-generic':
         specifier: 6.3.0-edge.6
         version: link:../Generic/shared
+      '@memberjunction/ng-tours':
+        specifier: 6.3.0-edge.6
+        version: link:../Generic/tours
       '@memberjunction/rubrics-base':
         specifier: 6.3.0-edge.6
         version: link:../../Rubrics/Base
+      '@memberjunction/tours-runtime':
+        specifier: 6.3.0-edge.6
+        version: link:../../Tours/Runtime
       rxjs:
         specifier: ^7.8.2
         version: 7.8.2
@@ -5316,6 +5346,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.6
         version: link:../../../MJGlobal
+      '@memberjunction/graph':
+        specifier: 6.3.0-edge.6
+        version: link:../../../Graph
       '@memberjunction/graphql-dataprovider':
         specifier: 6.3.0-edge.6
         version: link:../../../GraphQLDataProvider
@@ -5469,6 +5502,9 @@ importers:
       '@memberjunction/ng-testing':
         specifier: 6.3.0-edge.6
         version: link:../../Generic/Testing
+      '@memberjunction/ng-tours':
+        specifier: 6.3.0-edge.6
+        version: link:../../Generic/tours
       '@memberjunction/ng-trees':
         specifier: 6.3.0-edge.6
         version: link:../../Generic/trees
@@ -5508,6 +5544,9 @@ importers:
       '@memberjunction/theme-engine':
         specifier: 6.3.0-edge.6
         version: link:../../../ThemeEngine
+      '@memberjunction/tours-runtime':
+        specifier: 6.3.0-edge.6
+        version: link:../../../Tours/Runtime
       '@memberjunction/ui-primitives-core':
         specifier: 6.3.0-edge.6
         version: link:../../../UI/primitives-core
@@ -5733,6 +5772,9 @@ importers:
       '@memberjunction/theme-engine':
         specifier: 6.3.0-edge.6
         version: link:../../../ThemeEngine
+      '@memberjunction/tours-runtime':
+        specifier: 6.3.0-edge.6
+        version: link:../../../Tours/Runtime
       '@memberjunction/ui-primitives-core':
         specifier: 6.3.0-edge.6
         version: link:../../../UI/primitives-core
@@ -5938,6 +5980,9 @@ importers:
       '@memberjunction/ng-shared-generic':
         specifier: 6.3.0-edge.6
         version: link:../../Generic/shared
+      '@memberjunction/ng-tours':
+        specifier: 6.3.0-edge.6
+        version: link:../../Generic/tours
       '@memberjunction/ng-ui-components':
         specifier: 6.3.0-edge.6
         version: link:../../Generic/ui-components
@@ -5953,6 +5998,9 @@ importers:
       '@memberjunction/theme-engine':
         specifier: 6.3.0-edge.6
         version: link:../../../ThemeEngine
+      '@memberjunction/tours-runtime':
+        specifier: 6.3.0-edge.6
+        version: link:../../../Tours/Runtime
       '@memberjunction/viewing-core':
         specifier: 6.3.0-edge.6
         version: link:../../../UI/viewing-core
@@ -10775,6 +10823,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.6
         version: link:../../../MJGlobal
+      '@memberjunction/graph':
+        specifier: 6.3.0-edge.6
+        version: link:../../../Graph
       '@memberjunction/ng-base-types':
         specifier: 6.3.0-edge.6
         version: link:../base-types
@@ -10920,6 +10971,100 @@ importers:
       vitest:
         specifier: ^4.0.18
         version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
+
+  packages/Angular/Generic/tours:
+    dependencies:
+      '@memberjunction/core':
+        specifier: 6.3.0-edge.6
+        version: link:../../../MJCore
+      '@memberjunction/core-entities':
+        specifier: 6.3.0-edge.6
+        version: link:../../../MJCoreEntities
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.6
+        version: link:../../../MJGlobal
+      '@memberjunction/graphql-dataprovider':
+        specifier: 6.3.0-edge.6
+        version: link:../../../GraphQLDataProvider
+      '@memberjunction/interactive-component-types':
+        specifier: 6.3.0-edge.6
+        version: link:../../../InteractiveComponents
+      '@memberjunction/ng-base-forms':
+        specifier: 6.3.0-edge.6
+        version: link:../base-forms
+      '@memberjunction/ng-base-types':
+        specifier: 6.3.0-edge.6
+        version: link:../base-types
+      '@memberjunction/ng-react':
+        specifier: 6.3.0-edge.6
+        version: link:../react
+      '@memberjunction/ng-shared-generic':
+        specifier: 6.3.0-edge.6
+        version: link:../shared
+      '@memberjunction/ng-ui-components':
+        specifier: 6.3.0-edge.6
+        version: link:../ui-components
+      '@memberjunction/tours-runtime':
+        specifier: 6.3.0-edge.6
+        version: link:../../../Tours/Runtime
+      rxjs:
+        specifier: ^7.8.2
+        version: 7.8.2
+      tslib:
+        specifier: ^2.8.1
+        version: 2.8.1
+    devDependencies:
+      '@angular/animations':
+        specifier: 21.2.22
+        version: 21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))
+      '@angular/cdk':
+        specifier: 21.2.14
+        version: 21.2.14(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(@angular/platform-browser@21.2.22(@angular/animations@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(rxjs@7.8.2)
+      '@angular/common':
+        specifier: 21.2.22
+        version: 21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2)
+      '@angular/compiler':
+        specifier: 21.2.22
+        version: 21.2.22
+      '@angular/compiler-cli':
+        specifier: 21.2.22
+        version: 21.2.22(@angular/compiler@21.2.22)(typescript@5.9.3)
+      '@angular/core':
+        specifier: 21.2.22
+        version: 21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)
+      '@angular/elements':
+        specifier: 21.2.22
+        version: 21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2)
+      '@angular/forms':
+        specifier: 21.2.22
+        version: 21.2.22(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(@angular/platform-browser@21.2.22(@angular/animations@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(rxjs@7.8.2)
+      '@angular/platform-browser':
+        specifier: 21.2.22
+        version: 21.2.22(@angular/animations@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))
+      '@babel/core':
+        specifier: 7.29.7
+        version: 7.29.7
+      '@memberjunction/ng-test-utils':
+        specifier: 6.3.0-edge.6
+        version: link:../test-utils
+      axe-core:
+        specifier: ^4.12.1
+        version: 4.12.1
+      esbuild:
+        specifier: 0.28.1
+        version: 0.28.1
+      jsdom:
+        specifier: 26.1.0
+        version: 26.1.0
+      sass:
+        specifier: ^1.97.3
+        version: 1.97.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
+      zone.js:
+        specifier: ^0.16.0
+        version: 0.16.0
 
   packages/Angular/Generic/trees:
     dependencies:
@@ -12061,6 +12206,34 @@ importers:
         specifier: ^5.9.3
         version: 5.9.3
 
+  packages/Communication/providers/postmark:
+    dependencies:
+      '@memberjunction/communication-types':
+        specifier: 6.3.0-edge.6
+        version: link:../../base-types
+      '@memberjunction/core':
+        specifier: 6.3.0-edge.6
+        version: link:../../../MJCore
+      '@memberjunction/core-entities':
+        specifier: 6.3.0-edge.6
+        version: link:../../../MJCoreEntities
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.6
+        version: link:../../../MJGlobal
+      '@memberjunction/network-utils':
+        specifier: 6.3.0-edge.6
+        version: link:../../../NetworkUtils
+      dotenv:
+        specifier: ^17.2.4
+        version: 17.2.4
+    devDependencies:
+      ts-node-dev:
+        specifier: ^2.0.0
+        version: 2.0.0(@types/node@24.10.11)(typescript@5.9.3)
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
   packages/Communication/providers/sendgrid:
     dependencies:
       '@memberjunction/communication-types':
@@ -12644,39 +12817,21 @@ importers:
       '@fortawesome/fontawesome-free':
         specifier: 6.7.2
         version: 6.7.2
-      '@memberjunction/ai-agent-client':
-        specifier: 6.3.0-edge.6
-        version: link:../AI/AgentsClient
       '@memberjunction/ai-control-security-core':
         specifier: 6.3.0-edge.6
         version: link:../AI/ControlSecurityCore
-      '@memberjunction/ai-core-plus':
-        specifier: 6.3.0-edge.6
-        version: link:../AI/CorePlus
       '@memberjunction/ai-engine-base':
         specifier: 6.3.0-edge.6
         version: link:../AI/BaseAIEngine
-      '@memberjunction/ai-realtime-client':
-        specifier: 6.3.0-edge.6
-        version: link:../AI/RealtimeClient
-      '@memberjunction/ai-vectors-memory':
-        specifier: 6.3.0-edge.6
-        version: link:../AI/Vectors/Memory
       '@memberjunction/computer-use':
         specifier: 6.3.0-edge.6
         version: link:../AI/ComputerUse
-      '@memberjunction/conversations-runtime':
-        specifier: 6.3.0-edge.6
-        version: link:../ConversationsRuntime
       '@memberjunction/core':
         specifier: 6.3.0-edge.6
         version: link:../MJCore
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.6
         version: link:../MJCoreEntities
-      '@memberjunction/dashboards-core':
-        specifier: 6.3.0-edge.6
-        version: link:../UI/dashboards-core
       '@memberjunction/global':
         specifier: 6.3.0-edge.6
         version: link:../MJGlobal
@@ -12686,42 +12841,9 @@ importers:
       '@memberjunction/interactive-component-types':
         specifier: 6.3.0-edge.6
         version: link:../InteractiveComponents
-      '@memberjunction/livekit-room-core':
-        specifier: 6.3.0-edge.6
-        version: link:../LiveKitRoomCore
-      '@memberjunction/mj-livekit-core':
-        specifier: 6.3.0-edge.6
-        version: link:../MJLiveKitCore
-      '@memberjunction/ng-agent-client':
-        specifier: 6.3.0-edge.6
-        version: link:../Angular/Generic/agent-client
-      '@memberjunction/ng-artifacts':
-        specifier: 6.3.0-edge.6
-        version: link:../Angular/Generic/artifacts
       '@memberjunction/ng-auth-services':
         specifier: 6.3.0-edge.6
         version: link:../Angular/Generic/auth-services
-      '@memberjunction/ng-base-types':
-        specifier: 6.3.0-edge.6
-        version: link:../Angular/Generic/base-types
-      '@memberjunction/ng-conversations':
-        specifier: 6.3.0-edge.6
-        version: link:../Angular/Generic/conversations
-      '@memberjunction/ng-dashboard-viewer':
-        specifier: 6.3.0-edge.6
-        version: link:../Angular/Generic/dashboard-viewer
-      '@memberjunction/ng-entity-viewer':
-        specifier: 6.3.0-edge.6
-        version: link:../Angular/Generic/entity-viewer
-      '@memberjunction/ng-explorer-core':
-        specifier: 6.3.0-edge.6
-        version: link:../Angular/Explorer/explorer-core
-      '@memberjunction/ng-mj-livekit-room':
-        specifier: 6.3.0-edge.6
-        version: link:../Angular/Generic/mj-livekit-room
-      '@memberjunction/ng-notifications':
-        specifier: 6.3.0-edge.6
-        version: link:../Angular/Generic/notifications
       '@memberjunction/ng-shared-generic':
         specifier: 6.3.0-edge.6
         version: link:../Angular/Generic/shared
@@ -12740,21 +12862,9 @@ importers:
       '@memberjunction/ui-primitives-core':
         specifier: 6.3.0-edge.6
         version: link:../UI/primitives-core
-      '@memberjunction/viewing-core':
-        specifier: 6.3.0-edge.6
-        version: link:../UI/viewing-core
-      ag-grid-angular:
-        specifier: ^35.0.1
-        version: 35.0.1(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))
-      ag-grid-community:
-        specifier: ^35.0.1
-        version: 35.0.1
       electron-updater:
         specifier: 6.8.12
         version: 6.8.12
-      golden-layout:
-        specifier: ^2.6.0
-        version: 2.6.0
       rxjs:
         specifier: ^7.8.2
         version: 7.8.2
@@ -13512,6 +13622,18 @@ importers:
         specifier: ^3.1.1
         version: 3.2.6(@types/debug@4.1.12)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
 
+  packages/Graph:
+    devDependencies:
+      tsc-alias:
+        specifier: ^1.8.16
+        version: 1.8.16
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
+
   packages/GraphQLDataProvider:
     dependencies:
       '@memberjunction/actions-base':
@@ -13963,6 +14085,9 @@ importers:
       '@memberjunction/ai-bridge-livekit-native':
         specifier: 6.3.0-edge.6
         version: link:../AI/RealtimeBridge/Providers/LiveKitNative
+      '@memberjunction/communication-postmark':
+        specifier: 6.3.0-edge.6
+        version: link:../Communication/providers/postmark
       '@memberjunction/communication-sendgrid':
         specifier: 6.3.0-edge.6
         version: link:../Communication/providers/sendgrid
@@ -14330,6 +14455,9 @@ importers:
       '@memberjunction/theme-engine':
         specifier: 6.3.0-edge.6
         version: link:../ThemeEngine
+      '@memberjunction/tours-runtime':
+        specifier: 6.3.0-edge.6
+        version: link:../Tours/Runtime
       rxjs:
         specifier: ^7.8.2
         version: 7.8.2
@@ -15208,6 +15336,9 @@ importers:
       '@memberjunction/communication-ms-graph':
         specifier: 6.3.0-edge.6
         version: link:../Communication/providers/MSGraph
+      '@memberjunction/communication-postmark':
+        specifier: 6.3.0-edge.6
+        version: link:../Communication/providers/postmark
       '@memberjunction/communication-sendgrid':
         specifier: 6.3.0-edge.6
         version: link:../Communication/providers/sendgrid
@@ -15400,6 +15531,9 @@ importers:
       '@memberjunction/theme-engine':
         specifier: 6.3.0-edge.6
         version: link:../ThemeEngine
+      '@memberjunction/tours-server':
+        specifier: 6.3.0-edge.6
+        version: link:../Tours/Server
       '@memberjunction/version-history':
         specifier: 6.3.0-edge.6
         version: link:../VersionHistory
@@ -17505,6 +17639,9 @@ importers:
       '@memberjunction/communication-ms-graph':
         specifier: 6.3.0-edge.6
         version: link:../Communication/providers/MSGraph
+      '@memberjunction/communication-postmark':
+        specifier: 6.3.0-edge.6
+        version: link:../Communication/providers/postmark
       '@memberjunction/communication-sendgrid':
         specifier: 6.3.0-edge.6
         version: link:../Communication/providers/sendgrid
@@ -17700,6 +17837,12 @@ importers:
       '@memberjunction/testing-integration':
         specifier: 6.3.0-edge.6
         version: link:../TestingFramework/testing-integration
+      '@memberjunction/tours-runtime':
+        specifier: 6.3.0-edge.6
+        version: link:../Tours/Runtime
+      '@memberjunction/tours-server':
+        specifier: 6.3.0-edge.6
+        version: link:../Tours/Server
       '@memberjunction/video-studio':
         specifier: 6.3.0-edge.6
         version: link:../AI/VideoStudio/Engine
@@ -18007,6 +18150,12 @@ importers:
       '@memberjunction/testing-engine':
         specifier: 6.3.0-edge.6
         version: link:../TestingFramework/Engine
+      '@memberjunction/tours-runtime':
+        specifier: 6.3.0-edge.6
+        version: link:../Tours/Runtime
+      '@memberjunction/tours-server':
+        specifier: 6.3.0-edge.6
+        version: link:../Tours/Server
       '@memberjunction/video-studio':
         specifier: 6.3.0-edge.6
         version: link:../AI/VideoStudio/Engine
@@ -18136,6 +18285,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.6
         version: link:../MJGlobal
+      '@memberjunction/graph':
+        specifier: 6.3.0-edge.6
+        version: link:../Graph
       '@memberjunction/notifications':
         specifier: 6.3.0-edge.6
         version: link:../Communication/notifications
@@ -18778,6 +18930,12 @@ importers:
       '@memberjunction/testing-integration':
         specifier: 6.3.0-edge.6
         version: link:../testing-integration
+      '@memberjunction/tours-runtime':
+        specifier: 6.3.0-edge.6
+        version: link:../../Tours/Runtime
+      '@memberjunction/tours-server':
+        specifier: 6.3.0-edge.6
+        version: link:../../Tours/Server
       '@memberjunction/unit-testing':
         specifier: 6.3.0-edge.6
         version: link:../../UnitTesting
@@ -18888,6 +19046,90 @@ importers:
     devDependencies:
       typescript:
         specifier: ^5.9.3
+        version: 5.9.3
+
+  packages/Tours/Runtime:
+    dependencies:
+      '@memberjunction/core':
+        specifier: 6.3.0-edge.6
+        version: link:../../MJCore
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.6
+        version: link:../../MJGlobal
+      '@memberjunction/graph':
+        specifier: 6.3.0-edge.6
+        version: link:../../Graph
+      rxjs:
+        specifier: ^7.8.2
+        version: 7.8.2
+    devDependencies:
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
+
+  packages/Tours/Server:
+    dependencies:
+      '@memberjunction/actions':
+        specifier: 6.3.0-edge.6
+        version: link:../../Actions/Engine
+      '@memberjunction/actions-base':
+        specifier: 6.3.0-edge.6
+        version: link:../../Actions/Base
+      '@memberjunction/core':
+        specifier: 6.3.0-edge.6
+        version: link:../../MJCore
+      '@memberjunction/core-entities':
+        specifier: 6.3.0-edge.6
+        version: link:../../MJCoreEntities
+      '@memberjunction/generic-database-provider':
+        specifier: 6.3.0-edge.6
+        version: link:../../GenericDatabaseProvider
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.6
+        version: link:../../MJGlobal
+      '@memberjunction/graph':
+        specifier: 6.3.0-edge.6
+        version: link:../../Graph
+      '@memberjunction/tours-runtime':
+        specifier: 6.3.0-edge.6
+        version: link:../Runtime
+    devDependencies:
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
+
+  packages/Tours/examples/angular-host:
+    dependencies:
+      '@angular/common':
+        specifier: ^21.2.22
+        version: 21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2)
+      '@angular/core':
+        specifier: ^21.2.22
+        version: 21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)
+      '@angular/platform-browser':
+        specifier: ^21.2.22
+        version: 21.2.22(@angular/animations@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))
+      '@memberjunction/ng-tours':
+        specifier: 6.3.0-edge.6
+        version: link:../../../Angular/Generic/tours
+      '@memberjunction/tours-runtime':
+        specifier: 6.3.0-edge.6
+        version: link:../../Runtime
+      rxjs:
+        specifier: ^7.8.2
+        version: 7.8.2
+    devDependencies:
+      '@angular/compiler-cli':
+        specifier: 21.2.22
+        version: 21.2.22(@angular/compiler@21.2.22)(typescript@5.9.3)
+      typescript:
+        specifier: 5.9.3
         version: 5.9.3
 
   packages/UI/dashboards-core:

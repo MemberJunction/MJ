@@ -162,6 +162,13 @@ import {
     ResolveDesktopControlNoteTemplate,
 } from './realtime-prompts';
 import {
+    CombineRealtimeAbortSignals,
+    MintSessionWithParallelObservability,
+    ParseRealtimeDelegateRequestText,
+    RenderCoAgentPromptText,
+    SessionIncludesWhiteboard,
+} from './realtime-session-startup-helpers';
+import {
     BuildVoiceMannerSection,
     BuildAppRealtimeOverridesJson,
     DeepMergeConfigs,
@@ -1214,13 +1221,24 @@ export class RealtimeClientSessionService {
             };
         }
 
-        let clientConfig: ClientRealtimeSessionConfig;
-        try {
-            clientConfig = await resolution.Model.CreateClientSession(sessionParams);
-        } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            return { Success: false, ErrorMessage: `Failed to mint client realtime session: ${message}` };
+        const promptID = this.resolveCoAgentSystemPrompt(coAgent).PromptID;
+        const mintResult = await MintSessionWithParallelObservability({
+            Mint: () => resolution.Model.CreateClientSession(sessionParams),
+            CreateObservability: () => this.createCoAgentObservabilityRun(
+                coAgent, promptID, resolution.ModelID, resolution.VendorID,
+                input.UserID || contextUser?.ID, input.AgentSessionID,
+                contextUser, provider, input.ConversationID,
+            ),
+            OnMintFailedWithObs: (failedObs, errorMessage) => this.FinalizeCoAgentRun(
+                failedObs.CoAgentRunID!, failedObs.PromptRunID ?? null,
+                contextUser, provider, false, failedObs.CoAgentRunStepID ?? null, errorMessage,
+            ).then(() => undefined),
+        });
+        if (!mintResult.Ok || !mintResult.ClientConfig) {
+            return { Success: false, ErrorMessage: mintResult.ErrorMessage ?? 'Failed to mint client realtime session.' };
         }
+        const clientConfig = mintResult.ClientConfig;
+        const obs = mintResult.Obs ?? null;
         this.stampClientConfigTiming(clientConfig, sessionParams, resolution.Model);
         const avatarStatus = this.resolveMintedAvatarStatus(prep, clientConfig);
 
@@ -1229,15 +1247,7 @@ export class RealtimeClientSessionService {
             RealtimeMintSnapshotRegistry.Instance.Set(input.AgentSessionID, mintSnapshot);
         }
 
-        // Best-effort observability: create a server-side co-agent run (+ prompt run) so the voice
-        // session is visible in the agent-run timeline and delegated runs can nest under it. A
-        // failure here never fails the prepare — we just omit the ids.
-        const promptID = this.resolveCoAgentSystemPrompt(coAgent).PromptID;
-        const obs = await this.createCoAgentObservabilityRun(
-            coAgent, promptID, resolution.ModelID, resolution.VendorID,
-            input.UserID || contextUser?.ID, input.AgentSessionID,
-            contextUser, provider, input.ConversationID,
-        );
+        // Best-effort observability log when no prompt run was created (ran in parallel with CreateClientSession above).
         this.logMissingCoAgentObservability(coAgent, promptID, obs, input.AgentSessionID, 'PrepareClientSession');
 
         return {
@@ -1975,8 +1985,13 @@ export class RealtimeClientSessionService {
         // Effective config via the surface-agnostic cascade: type DefaultConfiguration < co-agent
         // TypeConfiguration < TARGET agent TypeConfiguration < APP (Application.AgentSettings.Realtime) <
         // runtime overrides (authorization-gated upstream). This is the identical precedence on every host.
+        // Memoize `loadAppAgentSettings` across this prepare call so `resolveAppRealtimeOverrides` and
+        // `resolveSessionClientToolTiers` share a single `MJ: Applications` read, and start memory
+        // assembly in parallel with model resolution + channel scoping.
+        const appSettingsCache = new Map<string, Promise<IAgentSettings | null>>();
         const targetAgent = this.resolveTargetAgent(input.TargetAgentID);
-        const appSettingsJson = await this.resolveAppRealtimeOverrides(input.ApplicationID, contextUser, provider);
+        const memoryPromise = this.assembleMemoryContext(input, coAgent, contextUser, provider).catch(() => '');
+        const appSettingsJson = await this.resolveAppRealtimeOverrides(input.ApplicationID, contextUser, provider, appSettingsCache);
         const effectiveConfig = this.resolveEffectiveConfig(coAgent, input.ConfigOverridesJson, targetAgent, appSettingsJson);
         this.logDeprecatedVideoKeys(effectiveConfig, coAgent, targetAgent);
 
@@ -2015,7 +2030,10 @@ export class RealtimeClientSessionService {
         // Channel scoping + client-tool tiers: narrows the declared tools to the scope's decision and
         // folds the app tier into the capability manifest the prompt renders. The scoped input is what
         // the prompt/tool builders see, so a vetoed channel is absent from the framing as well as the tools.
-        const scoped = await this.scopeSessionInput(effectiveInput, effectiveConfig, contextUser, provider, zeroDataRetention);
+        const [scoped, preloadedMemory] = await Promise.all([
+            this.scopeSessionInput(effectiveInput, effectiveConfig, contextUser, provider, zeroDataRetention, appSettingsCache),
+            memoryPromise,
+        ]);
         // A session nobody would see an avatar in (a phone call, an app without agent video, or listen-only) asks the driver for none
         // and keeps the persona's voice.
         const avatar =
@@ -2028,7 +2046,7 @@ export class RealtimeClientSessionService {
         const sessionParams: RealtimeSessionParams = {
             ...(await this.buildSessionParams(
                 scoped.Input, coAgent, resolution.APIName, contextUser, provider, effectiveConfig, resolution.DriverClass,
-                resolution.ModelID, resolution.ModelVendorID, avatar,
+                resolution.ModelID, resolution.ModelVendorID, avatar, preloadedMemory, scoped.ClientPolicy,
             )),
             ZeroDataRetention: zeroDataRetention,
             OutputMode: effectiveOutputMode,
@@ -2066,10 +2084,11 @@ export class RealtimeClientSessionService {
         effectiveConfig: RealtimeCoAgentConfig,
         contextUser: UserInfo,
         provider: IMetadataProvider,
-        modelHasZeroDataRetention = false
+        modelHasZeroDataRetention = false,
+        appSettingsCache?: Map<string, Promise<IAgentSettings | null>>
     ): Promise<{ Input: PrepareClientSessionInput; ClientPolicy?: RealtimeSessionClientPolicy }> {
         const isReadOnly = MinRealtimeToolPolicy(input.ToolPolicy, input.HostNarrowing?.ToolPolicy) === 'read-only';
-        const rawTiers = await this.resolveSessionClientToolTiers(input.ApplicationID, input.TargetAgentID, contextUser);
+        const rawTiers = await this.resolveSessionClientToolTiers(input.ApplicationID, input.TargetAgentID, contextUser, appSettingsCache);
         const tiers: RealtimeSessionClientTools = isReadOnly
             ? {
                   ...(rawTiers.App ? { App: rawTiers.App.filter(t => t.ReadOnly === true) } : {}),
@@ -2172,11 +2191,12 @@ export class RealtimeClientSessionService {
     protected async resolveSessionClientToolTiers(
         applicationId: string | undefined,
         targetAgentId: string,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        appSettingsCache?: Map<string, Promise<IAgentSettings | null>>
     ): Promise<RealtimeSessionClientTools> {
         const tiers: RealtimeSessionClientTools = {};
         try {
-            const settings = await this.loadAppAgentSettings(applicationId, contextUser);
+            const settings = await this.loadAppAgentSettingsCached(applicationId, contextUser, appSettingsCache);
             const definitions = AIEngine.Instance.ClientToolDefinitions ?? [];
             const app = ResolveAppClientToolMetadata(settings?.ClientTools, definitions, ref =>
                 LogStatus(`RealtimeClientSessionService: the app's client tool '${ref.Name ?? ref.ClientToolDefinitionID}' matches no tool definition — skipping it.`));
@@ -2263,9 +2283,10 @@ export class RealtimeClientSessionService {
         applicationId: string | undefined,
         contextUser: UserInfo,
         // eslint-disable-next-line @typescript-eslint/no-unused-vars
-        provider: IMetadataProvider
+        provider: IMetadataProvider,
+        appSettingsCache?: Map<string, Promise<IAgentSettings | null>>
     ): Promise<string | null> {
-        const settings = await this.loadAppAgentSettings(applicationId, contextUser);
+        const settings = await this.loadAppAgentSettingsCached(applicationId, contextUser, appSettingsCache);
         if (!settings) {
             return null;
         }
@@ -2280,6 +2301,25 @@ export class RealtimeClientSessionService {
             return entry;
         });
         return BuildAppRealtimeOverridesJson(settings.Realtime ?? null, relevantAgents);
+    }
+
+    /** Per-prepare memoization around {@link loadAppAgentSettings} so one session mint hits `MJ: Applications` at most once. */
+    private loadAppAgentSettingsCached(
+        applicationId: string | undefined,
+        contextUser: UserInfo,
+        cache?: Map<string, Promise<IAgentSettings | null>>
+    ): Promise<IAgentSettings | null> {
+        const key = applicationId?.trim() ?? '';
+        if (!cache || !key) {
+            return this.loadAppAgentSettings(applicationId, contextUser);
+        }
+        const existing = cache.get(key);
+        if (existing) {
+            return existing;
+        }
+        const pending = this.loadAppAgentSettings(applicationId, contextUser);
+        cache.set(key, pending);
+        return pending;
     }
 
     /**
@@ -3663,12 +3703,16 @@ export class RealtimeClientSessionService {
         driverClass?: string,
         modelID?: string,
         modelVendorID?: string,
-        resolvedAvatar?: RealtimeAvatarResolution
+        resolvedAvatar?: RealtimeAvatarResolution,
+        preloadedMemoryContext?: string,
+        clientPolicy?: RealtimeSessionClientPolicy
     ): Promise<RealtimeSessionParams> {
         const directTools = this.projectDirectActions(input, effectiveConfig, driverClass);
         const hasDirectTools = directTools.length > 0 || (input.ExtraTools != null && input.ExtraTools.length > 0);
-        const memoryContext = await this.assembleMemoryContext(input, coAgent, contextUser, provider);
-        const systemPrompt = await this.buildCompanionSystemPrompt(input, coAgent, contextUser, provider, effectiveConfig, hasDirectTools, memoryContext);
+        const memoryContext = preloadedMemoryContext ?? await this.assembleMemoryContext(input, coAgent, contextUser, provider);
+        const systemPrompt = await this.buildCompanionSystemPrompt(
+            input, coAgent, contextUser, provider, effectiveConfig, hasDirectTools, memoryContext, clientPolicy,
+        );
         const combinedExtra = directTools.length > 0
             ? [...(input.ExtraTools ?? []), ...directTools]
             : input.ExtraTools;
@@ -3847,18 +3891,30 @@ export class RealtimeClientSessionService {
         provider: IMetadataProvider,
         effectiveConfig?: RealtimeCoAgentConfig,
         hasDirectTools = false,
-        memoryContext?: string
+        memoryContext?: string,
+        clientPolicy?: RealtimeSessionClientPolicy
     ): Promise<string> {
         const target = this.resolveTargetAgent(input.TargetAgentID);
         const targetName = target?.Name ?? 'the configured target agent';
 
         // Identity framing comes from BuildRealtimeAgentFraming; interactive-surface clause is host-specific.
         const colleagues = this.buildColleaguesFromConfig(effectiveConfig, input.TargetAgentID);
-        const framing = BuildRealtimeAgentFraming(targetName, this.buildInteractiveSurfaceFraming(input.ExtraTools, input.SupportsDesktopControl === true), colleagues, hasDirectTools);
+        const hasActiveTour = Boolean(input.AppContext?.ActiveTour);
+        const framing = BuildRealtimeAgentFraming(
+            targetName,
+            this.buildInteractiveSurfaceFraming(input.ExtraTools, input.SupportsDesktopControl === true),
+            colleagues,
+            hasDirectTools,
+            hasActiveTour
+        );
 
         const meetingFraming = this.buildMeetingFraming(input);
         const hostFraming = input.HostFraming?.trim() ?? '';
-        const coAgentPrompt = this.getCoAgentSystemPromptText(coAgent);
+        const desktopControlNote = input.SupportsDesktopControl === true
+            ? (this.resolveDesktopControlNoteTemplate()?.trim() ?? '')
+            : '';
+        const hasWhiteboard = SessionIncludesWhiteboard(input.ExtraTools, clientPolicy, input.ChannelCandidates);
+        const coAgentPrompt = RenderCoAgentPromptText(this.getCoAgentSystemPromptText(coAgent), hasWhiteboard);
         const voiceManner = BuildVoiceMannerSection(effectiveConfig);
         const targetIdentity = this.formatTargetIdentity(target);
         const appContextSection = this.buildAppContextSection(input.AppContext);
@@ -3867,7 +3923,7 @@ export class RealtimeClientSessionService {
         const artifacts = this.formatConversationArtifacts(input.ConversationArtifacts);
         const memory = memoryContext ?? await this.assembleMemoryContext(input, coAgent, contextUser, provider);
 
-        return [framing, meetingFraming, hostFraming, coAgentPrompt, voiceManner, targetIdentity, appContextSection, priorTranscript, history, artifacts, memory]
+        return [framing, meetingFraming, hostFraming, desktopControlNote, coAgentPrompt, voiceManner, targetIdentity, appContextSection, priorTranscript, history, artifacts, memory]
             .filter(part => part && part.trim().length > 0)
             .join('\n\n');
     }
@@ -4832,7 +4888,7 @@ export class RealtimeClientSessionService {
             }
             const propSchema: JSONObject = {
                 type: schemaType,
-                description: p.Description || p.Name
+                ...(p.Description?.trim() ? { description: p.Description.trim() } : {})
             };
             if (p.IsArray) {
                 const lowerName = p.Name.trim().toLowerCase();
@@ -5124,55 +5180,15 @@ export class RealtimeClientSessionService {
         throw new ToolArgumentsError(`Tool arguments must be a JSON object, but received ${Array.isArray(parsed) ? 'an array' : typeof parsed}. Please format arguments as a JSON object.`);
     }
 
-    /**
-     * Parses the natural-language request text out of an `invoke-target-agent` call's arguments.
-     * Falls back to the raw argument string when it is not the expected `{ request: string }` JSON.
-     *
-     * @param argumentsJson The raw arguments string emitted by the model.
-     * @returns The request text to hand to the target agent.
-     */
     private parseDelegateRequestText(argumentsJson: string): string {
-        try {
-            const parsed = JSON.parse(argumentsJson) as { request?: RealtimeJsonValue };
-            if (typeof parsed.request === 'string') {
-                return parsed.request;
-            }
-        } catch {
-            /* not JSON — fall through to raw */
-        }
-        return argumentsJson;
+        return ParseRealtimeDelegateRequestText(argumentsJson);
     }
 
-    /**
-     * Combines the broker's per-call abort signal with an optional caller-supplied signal so either
-     * source can cancel the delegated run, paired with a `Dispose` callback that removes the
-     * forwarding listeners when the call finishes so a long-lived caller signal does not retain one
-     * closure per relayed tool call. Short-circuits when no distinct caller signal is present.
-     *
-     * @param brokerSignal The broker-owned per-call abort signal (always present).
-     * @param callerSignal An optional caller signal (e.g. a request-scoped or session-scoped barge-in).
-     * @returns The combined abort signal and a disposer that removes its forwarding listeners.
-     */
     private combineSignals(
         brokerSignal: AbortSignal,
         callerSignal?: AbortSignal
     ): { Signal: AbortSignal; Dispose: () => void } {
-        if (!callerSignal || callerSignal === brokerSignal) {
-            return { Signal: brokerSignal, Dispose: () => undefined };
-        }
-        const controller = new AbortController();
-        const abort = () => controller.abort();
-        if (brokerSignal.aborted || callerSignal.aborted) {
-            controller.abort();
-            return { Signal: controller.signal, Dispose: () => undefined };
-        }
-        brokerSignal.addEventListener('abort', abort, { once: true });
-        callerSignal.addEventListener('abort', abort, { once: true });
-        const dispose = () => {
-            brokerSignal.removeEventListener('abort', abort);
-            callerSignal.removeEventListener('abort', abort);
-        };
-        return { Signal: controller.signal, Dispose: dispose };
+        return CombineRealtimeAbortSignals(brokerSignal, callerSignal);
     }
 
     /**

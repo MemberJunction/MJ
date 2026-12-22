@@ -46,6 +46,26 @@ export interface ISplitTestConfiguration {
     AutoPromoteWinner?: boolean;
     /** Whether to automatically trigger kill-switch when any Guardrail goal breaches GuardrailKillThreshold. */
     AutoKillOnGuardrailBreach?: boolean;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional live production AI canary experiment configuration. */
+    aiExperiment?: {
+        targetType: 'Prompt' | 'Agent';
+        targetId: string;
+        eligibilitySuiteRunId: string;
+        baselineModelId?: string;
+        challengerModelId?: string;
+        sampleRatePct: number;
+        stickinessScope: 'User' | 'Conversation' | 'Run';
+        excludeSharedConversations: boolean;
+        authoritativeKillCheck: true;
+        budgetCapUSD?: number;
+        stopConditions?: {
+            maxErrorRatePct?: number;
+            maxLatencyP95MS?: number;
+            maxCostIncreasePct?: number;
+        };
+    };
     /** Extensible split test settings. */
     Custom?: Record<string, unknown>;
 }
@@ -62,6 +82,18 @@ export interface ISplitTestVariantConfiguration {
     PromptID?: string;
     /** Optional `MJ: Page Versions` ID or block override map for page tests. */
     PageVersionID?: string;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional AI model/vendor/policy override for canary arms. */
+    aiOverride?: {
+        modelId?: string;
+        vendorId?: string;
+        configurationId?: string;
+        promptVersionHash?: string;
+        effortLevel?: number;
+        maxTokens?: number;
+        policyOverrides?: Record<string, string | number | boolean>;
+    };
     /** Extensible variant configuration. */
     Custom?: Record<string, unknown>;
 }
@@ -84,6 +116,135 @@ export interface ISplitTestGoalConfiguration {
     EntityFilter?: string;
     /** Optional JSON property path extracting a numeric conversion value (for example revenue). */
     ValuePropertyPath?: string;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional marker identifying goals owned by asynchronous AI experiment scoring. */
+    managedBy?: 'AIExperimentScoring';
+    /** Optional oracle scoring configuration for AI canary goals. */
+    oracleScoring?: {
+        oracleType: 'Rubric' | 'DecisionJudge' | 'LLMJudge' | 'Cost' | 'Latency' | 'UserFeedback';
+        rubricVersionId?: string;
+        passThreshold?: number;
+        sampleRatePct?: number;
+        evaluatorConfigurationId?: string;
+        direction: 'HigherIsBetter' | 'LowerIsBetter';
+    };
     /** Extensible goal matching configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestSnapshot.Configuration` — denominator policy, SRM diagnostics, and AI canary metrics. */
+export interface ISplitTestSnapshotConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Denominator policy applied when computing conversion rates and hypothesis tests. */
+    denominatorPolicy?: 'Full Cohort' | 'Evaluated Only';
+    /** Pre-sampling Sample-Ratio Mismatch diagnostics over assignments. */
+    srm?: {
+        preSamplingChiSquare?: number;
+        pValue?: number;
+        alertTriggered?: boolean;
+    };
+    /** Aggregate AI canary telemetry for the snapshot window. */
+    aiMetrics?: {
+        meanCostUSD?: number;
+        p50LatencyMS?: number;
+        p95LatencyMS?: number;
+        errorRatePct?: number;
+        judgeDisagreementRatePct?: number;
+    };
+    /** Content hash of the frozen score cohort used to build this snapshot. */
+    frozenScoreCohortHash?: string;
+    /** Marker identifying snapshots owned by asynchronous AI experiment scoring. */
+    managedBy?: 'AIExperimentScoring';
+    /** Extensible snapshot configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestAssignment.Configuration` — stickiness, assignment rationale, and eligibility provenance. */
+export interface ISplitTestAssignmentConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Stickiness scope and conversation isolation metadata. */
+    stickiness?: {
+        scope: 'User' | 'Conversation' | 'Run';
+        conversationId?: string;
+        sharedConversationExcluded?: boolean;
+    };
+    /** Reason this variant assignment was chosen or fell back. */
+    assignmentReason?: 'HashBucket' | 'StickyReuse' | 'AuthoritativeFallbackBaseline' | 'KillSwitchFallback';
+    /** Snapshot of the eligibility check performed at assignment time. */
+    eligibilityCheck?: {
+        passed: boolean;
+        checkedAt: string;
+        lifecycleState?: string;
+    };
+    /** Extensible assignment configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestRunObservation.Configuration` — routing, execution, and sampling metadata. */
+export interface ISplitTestRunObservationConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Root execution entry point and run lineage. */
+    routing?: {
+        entryPoint: 'AgentRunner' | 'AIPromptRunner';
+        rootRunId: string;
+        parentRunId?: string;
+        originExcludedReason?: string;
+    };
+    /** Observed runtime resolution and outcome summary. */
+    execution?: {
+        resolvedModelId?: string;
+        resolvedVendorId?: string;
+        costUSD?: number;
+        durationMS?: number;
+        outcome?: string;
+    };
+    /** Sampling decision details. */
+    sampling?: {
+        bucketValue?: number;
+        ruleId?: string;
+    };
+    /** Extensible observation configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestRunScore.Configuration` — evaluator provenance, lease timing, reconciliation, and evidence. */
+export interface ISplitTestRunScoreConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Evaluator configuration and calibration fit used for scoring. */
+    evaluator?: {
+        oracleType: string;
+        rubricVersionId?: string;
+        modelName?: string;
+        resolvedModel?: string;
+        calibrationFitId?: string;
+    };
+    /** Queue/execution timing and attempt count. */
+    timing?: {
+        queuedAt?: string;
+        startedAt?: string;
+        finishedAt?: string;
+        attemptCount?: number;
+    };
+    /** Crash/lease reconciliation metadata for ambiguous paid dispatches. */
+    reconciliation?: {
+        ambiguousDispatch?: boolean;
+        reconciledBy?: string;
+        reconciledAt?: string;
+    };
+    /** Criterion-level normalized evidence and concise rationale. */
+    evidence?: {
+        criterionScores?: Array<{
+            key: string;
+            normalizedScore: number;
+            gateFailed?: boolean;
+        }>;
+        rationale?: string;
+    };
+    /** Extensible score configuration. */
     Custom?: Record<string, unknown>;
 }

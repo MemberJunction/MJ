@@ -48,6 +48,8 @@ export * from './custom/MJAIAgentUserPolicyCommunicationChannelEntityServer.serv
 export * from './custom/MJCommunicationEndpointPrincipalEntityServer.server';
 export * from './custom/MJCommunicationEndpointEntityServer.server';
 export * from './custom/MJCommunicationLogEntityServer.server';
+export * from './custom/MJCommunicationSendingDomainEntityServer.server';
+export * from './custom/MJJurisdictionMemberEntityServer.server';
 export * from './custom/MJAIAgentExampleEntityServer.server';
 export * from './custom/MJVectorIndexEntityServer.server';
 export * from './custom/MJTagEntityServer.server';
@@ -159,6 +161,7 @@ export * from './custom/MJInteractionEventEntityServer.server';
 export * from './custom/MJFileEntityServer.server';
 export * from './custom/MJMLPredictionUnitEntityServer.server';
 export * from './custom/MJMLEvaluationProtocolEntityServer.server';
+export * from './custom/MJSplitTestAIGuards.server';
 export * from './custom/MJMLTrainingSnapshotEntityServer.server';
 export * from './custom/MJMLModelPublishRecordEntityServer.server';
 export * from './custom/MJMLOutputBindingEntityServer.server';
