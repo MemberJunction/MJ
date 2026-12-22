@@ -392,18 +392,25 @@ export {
     AI_EXPERIMENT_RECORD_SCORE_OP,
     AI_EXPERIMENT_RECONCILE_SCORE_OP,
     AI_EXPERIMENT_SCORE_TOPIC,
+    AI_EXPERIMENT_SCORE_RECONCILE_INTERVAL_MS,
     AIExperimentScoringService,
     AIExperimentScoringWorkHandler,
+    AIExperimentScoreReconciler,
+    StartAIExperimentScoreReconciler,
+    StopAIExperimentScoreReconciler,
     ComputeScorerHash,
     ComputeFrozenScoreCohortHash,
     EvaluateDeterministicGoal,
     LoadAIExperimentScoring,
     type AIExperimentScoreMessagePayload,
+    type AIExperimentScorePublisher,
+    type PublishObservationScoresResult,
     type EnqueueScoreResult,
     type ClaimScoreResult,
     type AIExperimentEvaluationOutput,
     type RecordScoreResult,
     type ReconcileScoreResult,
+    type ReconcileSweepResult,
     type AIExperimentScoreEvaluator,
     type RefreshCanarySnapshotsResult,
 } from './services/AIExperimentScoringService.js';
@@ -518,7 +525,7 @@ import { LoadToursServer } from '@memberjunction/tours-server';
 import { LoadMessagingAppOperations } from './operations/MessagingAppOperations.js';
 import { LoadCanaryOperations } from './operations/CanaryOperations.js';
 import { LoadGetCanaryReportOperation } from './operations/GetCanaryReportOperation.js';
-import { LoadAIExperimentScoring } from './services/AIExperimentScoringService.js';
+import { LoadAIExperimentScoring, StartAIExperimentScoreReconciler } from './services/AIExperimentScoringService.js';
 import { InstallAIExperimentRuntime } from './experiments/AIExperimentInterceptor.js';
 import { MessagingAppServerContext } from './operations/messaging-app-server-context.js';
 import {
@@ -2603,6 +2610,9 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     const providerSource = new MJServerWorkQueueProviderSource(workQueuePool instanceof sql.ConnectionPool ? workQueuePool : null, workQueueProvider);
     StartWorkQueueHost(configInfo.workQueue, workQueueProvider, providerSource)
       .catch(error => console.error('❌ Failed to start the work queue host:', error));
+    if (resumeUser) {
+      StartAIExperimentScoreReconciler(providerSource, resumeUser);
+    }
   }
 
 

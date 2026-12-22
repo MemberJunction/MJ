@@ -114,7 +114,7 @@ import { CanaryPreferencesService } from '../../services/canary-preferences.serv
               size="sm"
               [variant]="ActivePolicy === 'Full Cohort' ? 'primary' : 'outline'"
               (click)="SetDenominatorPolicy('Full Cohort')">
-              Full Cohort (All Assigned)
+              Full Cohort (All Exposed)
             </button>
           </div>
 

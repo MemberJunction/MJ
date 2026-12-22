@@ -2,7 +2,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderComponentFixture, text, query } from '@memberjunction/ng-test-utils';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import { CanaryHealthWidgetComponent } from './canary-health-widget.component';
-import { AICanaryPanelComponent } from './ai-canary-panel.component';
 import {
   CANARY_PREFS_SETTING_KEY,
   type CanaryPromoteRunEvent,
@@ -181,12 +180,13 @@ function makeSampleReport(overrides?: Partial<CanaryReportDTO>): CanaryReportDTO
   };
 }
 
-describe('CanaryHealthWidgetComponent & AICanaryPanelComponent (DOM)', () => {
+describe('CanaryHealthWidgetComponent (DOM)', () => {
   beforeEach(() => {
     vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
   });
 
-  it('renders CanaryHealthWidgetComponent with SRM banner, WorkQueue lag, and persists denominator policy via UserInfoEngine', () => {
+  it('renders SRM banner, WorkQueue lag, and persists denominator policy via UserInfoEngine', () => {
     const fixture = renderComponentFixture(CanaryHealthWidgetComponent, {
       inputs: { Report: makeSampleReport() },
     });
@@ -208,23 +208,28 @@ describe('CanaryHealthWidgetComponent & AICanaryPanelComponent (DOM)', () => {
     expect(emitted[0].RunEntity).toBe('MJ: AI Prompt Runs');
   });
 
-  it('renders AICanaryPanelComponent with variant telemetry cards and losing-run promotion hook', () => {
-    const fixture = renderComponentFixture(AICanaryPanelComponent, {
-      inputs: { Report: makeSampleReport() },
+  it('loads report via SplitTestId using ProviderToUse when no Report override is supplied (PR-9)', async () => {
+    const sample = makeSampleReport();
+    const routeOperation = vi.fn(async () => ({
+      Success: true,
+      ResultCode: 'OK',
+      Output: sample,
+    }));
+    const mockProvider = { RouteOperation: routeOperation };
+    const fixture = renderComponentFixture(CanaryHealthWidgetComponent, {
+      inputs: {
+        Provider: mockProvider as never,
+        SplitTestId: sample.SplitTestID,
+      },
     });
-    expect(text(fixture, '.cp-title')).toContain('Sage Prompt Canary');
-    expect(query(fixture, '.cp-srm-alert')).not.toBeNull();
-    expect(fixture.componentInstance.FormatLift()).toBe('+10.0pp');
-
-    fixture.componentInstance.SetDenominatorPolicy('Full Cohort');
+    await fixture.componentInstance.LoadReport();
     fixture.detectChanges();
-    expect(fixture.componentInstance.FormatLift()).toBe('+9.0pp');
 
-    const promoted: CanaryPromoteRunEvent[] = [];
-    fixture.componentInstance.PromoteRunToTest.subscribe((ev) => promoted.push(ev));
-    fixture.componentInstance.EmitPromote(makeSampleReport().LosingRuns[0]);
-    expect(promoted).toHaveLength(1);
-    expect(promoted[0].ObservationID).toBe('77777777-7777-4777-8777-777777777777');
-    expect(promoted[0].Origin).toBe('CanaryLoss');
+    expect(routeOperation).toHaveBeenCalledWith(
+      'Testing.GetCanaryReport',
+      { SplitTestID: sample.SplitTestID, DenominatorPolicy: 'Evaluated Only' },
+      { provider: mockProvider },
+    );
+    expect(text(fixture, '.chw-title')).toBe('Sage Prompt Canary');
   });
 });

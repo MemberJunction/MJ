@@ -12,8 +12,8 @@ import type { MJSplitTestEntity, MJSplitTestGoalEntity, MJSplitTestRunObservatio
 /** Denominator policy matching `Testing.GetCanaryReport` and `ISplitTestSnapshotConfiguration`. */
 export type CanaryDenominatorPolicy = 'Evaluated Only' | 'Full Cohort';
 
-/** `MJ: User Settings` key storing live canary panel preferences via `UserInfoEngine.Instance`. */
-export const CANARY_PREFS_SETTING_KEY = 'mj.testing.canary.prefs.v1' as const;
+/** `MJ: User Settings` key matching PARITY_AUDIT.md §5 (`mj.testing.workbench.filters.v1`). */
+export const CANARY_PREFS_SETTING_KEY = 'mj.testing.workbench.filters.v1' as const;
 
 /** Persisted per-user canary UI preferences (never stored in `localStorage`/`sessionStorage`). */
 export interface CanaryUserPreferences {

@@ -16,6 +16,7 @@ import {
   Output,
   inject,
 } from '@angular/core';
+import type { IRemoteOperationProvider } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import {
@@ -302,11 +303,27 @@ export class CanaryHealthWidgetComponent extends BaseAngularComponent implements
   private readonly cdr = inject(ChangeDetectorRef);
 
   private _report: CanaryReportDTO | null = null;
+  private _reportOverride = false;
+  private _splitTestId: string | null = null;
   private _denominatorPolicy: CanaryDenominatorPolicy | null = null;
+
+  @Input()
+  public set SplitTestId(value: string | null) {
+    const changed = value !== this._splitTestId;
+    this._splitTestId = value;
+    if (changed && value && !this._reportOverride) {
+      void this.LoadReport();
+    }
+    this.cdr.markForCheck();
+  }
+  public get SplitTestId(): string | null {
+    return this._splitTestId;
+  }
 
   @Input()
   public set Report(value: CanaryReportDTO | null) {
     this._report = value;
+    this._reportOverride = value !== null;
     this.cdr.markForCheck();
   }
   public get Report(): CanaryReportDTO | null {
@@ -335,6 +352,48 @@ export class CanaryHealthWidgetComponent extends BaseAngularComponent implements
     const prefs = this.prefsService.Load();
     if (!this._denominatorPolicy) {
       this._denominatorPolicy = prefs.DenominatorPolicy;
+    }
+    if (this._splitTestId && !this._reportOverride && !this._report) {
+      void this.LoadReport();
+    }
+  }
+
+  /**
+   * Loads `Testing.GetCanaryReport` through `this.ProviderToUse` when embedded with `SplitTestId`
+   * (drop-in widget contract per `PARITY_AUDIT.md` §4). No-op when `SplitTestId` is unset.
+   */
+  public async LoadReport(): Promise<void> {
+    if (!this._splitTestId) {
+      return;
+    }
+    const provider = this.ProviderToUse as Partial<IRemoteOperationProvider> | null | undefined;
+    if (!provider || typeof provider.RouteOperation !== 'function') {
+      this.ErrorMessage = 'Provider does not support remote operations (Testing.GetCanaryReport).';
+      this.cdr.markForCheck();
+      return;
+    }
+    this.Loading = true;
+    this.ErrorMessage = null;
+    this.cdr.markForCheck();
+    try {
+      const result = await provider.RouteOperation<
+        { SplitTestID: string; DenominatorPolicy: CanaryDenominatorPolicy },
+        CanaryReportDTO
+      >(
+        'Testing.GetCanaryReport',
+        { SplitTestID: this._splitTestId, DenominatorPolicy: this.ActivePolicy },
+        { provider: this.ProviderToUse },
+      );
+      if (result.Success && result.Output) {
+        this._report = result.Output;
+      } else {
+        this.ErrorMessage = result.ErrorMessage ?? 'Failed to load live canary report.';
+      }
+    } catch (err) {
+      this.ErrorMessage = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.Loading = false;
+      this.cdr.markForCheck();
     }
   }
 
@@ -369,12 +428,43 @@ export class CanaryHealthWidgetComponent extends BaseAngularComponent implements
     this._denominatorPolicy = policy;
     this.prefsService.Update({ DenominatorPolicy: policy });
     this.DenominatorPolicyChange.emit(policy);
+    if (this._splitTestId && !this._reportOverride) {
+      void this.LoadReport();
+    }
     this.cdr.markForCheck();
   }
 
   public RequestControl(action: CanaryControlRequestEvent['Action']): void {
     if (!this.Report) return;
-    this.KillSwitchRequested.emit({ SplitTestID: this.Report.SplitTestID, Action: action });
+    const event: CanaryControlRequestEvent = { SplitTestID: this.Report.SplitTestID, Action: action };
+    this.KillSwitchRequested.emit(event);
+    if (this.KillSwitchRequested.observed === false && this._splitTestId && !this._reportOverride) {
+      void this.executeControlCanary(action);
+    }
+  }
+
+  private async executeControlCanary(action: CanaryControlRequestEvent['Action']): Promise<void> {
+    if (!this._splitTestId) return;
+    const provider = this.ProviderToUse as Partial<IRemoteOperationProvider> | null | undefined;
+    if (!provider || typeof provider.RouteOperation !== 'function') {
+      return;
+    }
+    try {
+      const result = await provider.RouteOperation<{ SplitTestID: string; Action: CanaryControlRequestEvent['Action'] }, unknown>(
+        'Testing.ControlCanary',
+        { SplitTestID: this._splitTestId, Action: action },
+        { provider: this.ProviderToUse },
+      );
+      if (result.Success) {
+        await this.LoadReport();
+      } else {
+        this.ErrorMessage = result.ErrorMessage ?? `Failed to ${action} canary.`;
+        this.cdr.markForCheck();
+      }
+    } catch (err) {
+      this.ErrorMessage = err instanceof Error ? err.message : String(err);
+      this.cdr.markForCheck();
+    }
   }
 
   public PromoteFirstLoss(): void {

@@ -51,6 +51,7 @@ import {
     type SampleRatioMismatchResult,
     type VariantGoalStatisticsOutput,
 } from '@memberjunction/split-tests';
+import { ComputeScorerHash } from '../services/AIExperimentScoringService.js';
 
 /** Canonical Remote Operation key for the read-only live AI canary report. */
 export const TESTING_GET_CANARY_REPORT_KEY = 'Testing.GetCanaryReport' as const;
@@ -195,6 +196,8 @@ interface ReportGoalRow {
 interface ReportObservationRow {
     ID: string;
     SplitTestVariantID: string;
+    SplitTestAssignmentID: string;
+    IsPrimarySubjectObservation: boolean;
     AgentRunID: string | null;
     PromptRunID: string | null;
     SamplingDisposition: MJSplitTestRunObservationEntity['SamplingDisposition'];
@@ -211,9 +214,11 @@ interface ReportScoreRow {
     ID: string;
     ObservationID: string;
     SplitTestGoalID: string;
+    ScorerHash?: string | null;
     Status: MJSplitTestRunScoreEntity['Status'];
     Passed: boolean | null;
     Score: number | null;
+    ScoredAt?: Date | string | null;
 }
 
 interface ReportSnapshotRow {
@@ -347,6 +352,67 @@ function buildVariantSummaries(
     });
 }
 
+function toTimestampMs(value: Date | string | null | undefined): number {
+    if (!value) {
+        return 0;
+    }
+    const ms = value instanceof Date ? value.getTime() : new Date(value).getTime();
+    return Number.isFinite(ms) ? ms : 0;
+}
+
+function isPermissionDeniedError(message: string | null | undefined): boolean {
+    if (!message) {
+        return false;
+    }
+    return /permission|denied|forbidden|not authorized|unauthorized/i.test(message);
+}
+
+function assertQuerySucceeded(result: { Success: boolean; ErrorMessage?: string | null }, entityLabel: string): void {
+    if (!result.Success) {
+        const msg = result.ErrorMessage ?? `Failed to read ${entityLabel}.`;
+        throw new RemoteOperationError(isPermissionDeniedError(msg) ? 'FORBIDDEN' : 'QUERY_FAILED', msg);
+    }
+}
+
+function isNewerScoreRow(candidate: ReportScoreRow, current: ReportScoreRow): boolean {
+    const candMs = toTimestampMs(candidate.ScoredAt);
+    const currMs = toTimestampMs(current.ScoredAt);
+    if (candMs !== currMs) {
+        return candMs > currMs;
+    }
+    return candidate.ID.toLowerCase() > current.ID.toLowerCase();
+}
+
+function selectCurrentScoredByObservation(
+    goalScores: readonly ReportScoreRow[],
+    expectedScorerHash: string,
+): Map<string, ReportScoreRow> {
+    const scoredByObs = new Map<string, ReportScoreRow>();
+    for (const sc of goalScores) {
+        if (sc.Status !== 'Scored') {
+            continue;
+        }
+        if (sc.ScorerHash && sc.ScorerHash !== expectedScorerHash) {
+            continue;
+        }
+        const key = sc.ObservationID.toLowerCase();
+        const prev = scoredByObs.get(key);
+        if (!prev || isNewerScoreRow(sc, prev)) {
+            scoredByObs.set(key, sc);
+        }
+    }
+    return scoredByObs;
+}
+
+function isWorseScore(candidate: ReportScoreRow, current: ReportScoreRow): boolean {
+    const candFailed = candidate.Passed === false;
+    const currFailed = current.Passed === false;
+    if (candFailed !== currFailed) {
+        return candFailed;
+    }
+    return (candidate.Score ?? 1) < (current.Score ?? 1);
+}
+
 function buildGoalComparisons(
     splitTestId: string,
     confidenceThreshold: number,
@@ -357,19 +423,19 @@ function buildGoalComparisons(
 ): CanaryReportGoalComparison[] {
     const scoresByGoal = GroupByUUID(scores, (s) => s.SplitTestGoalID);
     return goals.map((goal) => {
+        const isAIManaged = IsAIManagedGoalConfigJSON(goal.Configuration);
+        const expectedScorerHash = ComputeScorerHash(goal.ID, goal.Configuration);
         const goalScores = scoresByGoal.Get(goal.ID) ?? [];
-        const scoredByObs = new Map<string, ReportScoreRow>();
-        for (const sc of goalScores) {
-            if (sc.Status === 'Scored') {
-                scoredByObs.set(sc.ObservationID.toLowerCase(), sc);
-            }
-        }
+        const scoredByObs = selectCurrentScoredByObservation(goalScores, expectedScorerHash);
         const evaluatedInputs = variants.map((variant) => {
             const vObs = obsByVariant.Get(variant.ID) ?? [];
+            const distinctAssignments = new Set(vObs.map((o) => (o.SplitTestAssignmentID || o.ID).toLowerCase())).size;
+            // Conversion denominators, posteriors, and z-tests use exposed primary-subject observations only.
+            const primaryExposedObs = vObs.filter((o) => o.IsPrimarySubjectObservation === true && o.ExposedAt !== null);
             let evaluatedCount = 0;
             let conversionsCount = 0;
             let valueSum = 0;
-            for (const obs of vObs) {
+            for (const obs of primaryExposedObs) {
                 const sc = scoredByObs.get(obs.ID.toLowerCase());
                 if (!sc) {
                     continue;
@@ -387,16 +453,18 @@ function buildGoalComparisons(
                 VariantKey: variant.VariantKey,
                 IsControl: variant.IsControl,
                 IsHoldout: variant.IsHoldout,
-                AssignedCount: vObs.length,
-                ExposedCount: vObs.filter((o) => o.ExposedAt !== null).length,
+                AssignedCount: distinctAssignments,
+                ExposedCount: primaryExposedObs.length,
                 EvaluatedDenominator: evaluatedCount,
                 ConversionsCount: conversionsCount,
                 ValueSum: RoundToSixDecimals(valueSum),
             };
         });
         const fullInputs = evaluatedInputs.map(({ EvaluatedDenominator: _ignored, ...rest }) => rest);
+        // Pass/fail AI-managed goals already apply oracle.direction when computing Passed, so pass-rate
+        // statistics must always maximize pass rate rather than inverting a 'Minimize' latency/cost goal.
         const statsOptions = {
-            Direction: goal.Direction,
+            Direction: isAIManaged ? ('Maximize' as const) : goal.Direction,
             CredibleLevel: confidenceThreshold,
             Seed: HashStringToSeed(`${splitTestId}:${goal.ID}`),
         };
@@ -405,7 +473,7 @@ function buildGoalComparisons(
             GoalName: goal.Name,
             GoalRole: goal.GoalRole,
             Direction: goal.Direction,
-            IsAIManaged: IsAIManagedGoalConfigJSON(goal.Configuration),
+            IsAIManaged: isAIManaged,
             EvaluatedStats: ComputeGoalStatisticsDetailed(evaluatedInputs, statsOptions).Variants,
             FullCohortStats: ComputeGoalStatisticsDetailed(fullInputs, statsOptions).Variants,
         };
@@ -429,13 +497,22 @@ function buildLosingRuns(
         }
         const key = sc.ObservationID.toLowerCase();
         const prev = worstScoreByObs.get(key);
-        if (!prev || (sc.Passed === false && prev.Passed !== false) || (sc.Score ?? 1) < (prev.Score ?? 1)) {
+        if (!prev || isWorseScore(sc, prev)) {
             worstScoreByObs.set(key, sc);
         }
     }
 
+    // Order observations by CompletedAt descending (nulls last, ID ascending tie-break) before applying cap.
+    const orderedObservations = [...observations].sort((a, b) => {
+        const diff = toTimestampMs(b.CompletedAt) - toTimestampMs(a.CompletedAt);
+        if (diff !== 0) {
+            return diff;
+        }
+        return a.ID.toLowerCase().localeCompare(b.ID.toLowerCase());
+    });
+
     const losing: CanaryLosingRunItem[] = [];
-    for (const obs of observations) {
+    for (const obs of orderedObservations) {
         const sc = worstScoreByObs.get(obs.ID.toLowerCase());
         const isFailure = obs.Status === 'Failed' || sc?.Passed === false;
         if (!isFailure) {
@@ -550,7 +627,7 @@ export class TestingGetCanaryReportOperation extends BaseRemotableOperation<
                 {
                     EntityName: 'MJ: Split Test Run Observations',
                     ExtraFilter: `SplitTestID='${escapedId}'`,
-                    Fields: ['ID', 'SplitTestVariantID', 'AgentRunID', 'PromptRunID', 'SamplingDisposition', 'Status', 'ExposedAt', 'CompletedAt', 'DurationMS', 'CostUSD', 'ErrorCode', 'Configuration'],
+                    Fields: ['ID', 'SplitTestVariantID', 'SplitTestAssignmentID', 'IsPrimarySubjectObservation', 'AgentRunID', 'PromptRunID', 'SamplingDisposition', 'Status', 'ExposedAt', 'CompletedAt', 'DurationMS', 'CostUSD', 'ErrorCode', 'Configuration'],
                     IgnoreMaxRows: true,
                     ResultType: 'simple',
                     BypassCache: true,
@@ -568,12 +645,14 @@ export class TestingGetCanaryReportOperation extends BaseRemotableOperation<
             user,
         );
 
-        if (!testRes.Success) {
-            throw new RemoteOperationError('QUERY_FAILED', testRes.ErrorMessage ?? 'Failed to read split test.');
-        }
+        assertQuerySucceeded(testRes, 'MJ: Split Tests');
         if (!testRes.Results || testRes.Results.length === 0) {
             throw new RemoteOperationError('NOT_FOUND', `Split test '${input.SplitTestID}' was not found.`);
         }
+        assertQuerySucceeded(variantsRes, 'MJ: Split Test Variants');
+        assertQuerySucceeded(goalsRes, 'MJ: Split Test Goals');
+        assertQuerySucceeded(obsRes, 'MJ: Split Test Run Observations');
+        assertQuerySucceeded(snapRes, 'MJ: Split Test Snapshots');
 
         const splitTest = testRes.Results[0] as unknown as ReportSplitTestRow;
         const aiConfig = parseSplitTestConfig(splitTest.Configuration)?.aiExperiment;
@@ -598,9 +677,14 @@ export class TestingGetCanaryReportOperation extends BaseRemotableOperation<
         const obsByVariant = GroupByUUID(includedObservations, (o) => o.SplitTestVariantID);
         const scoredObsIds = new Set(scores.filter((s) => s.Status === 'Scored').map((s) => s.ObservationID.toLowerCase()));
 
+        // Compute SRM over distinct SplitTestAssignmentID per non-holdout variant so repeat
+        // invocations under User/Conversation stickiness do not trigger false SRM alerts.
         const nonHoldoutVariants = variants.filter((v) => !v.IsHoldout);
         const srm = ComputeSampleRatioMismatch(
-            nonHoldoutVariants.map((v) => (obsByVariant.Get(v.ID) ?? []).length),
+            nonHoldoutVariants.map((v) => {
+                const vObs = obsByVariant.Get(v.ID) ?? [];
+                return new Set(vObs.map((o) => (o.SplitTestAssignmentID || o.ID).toLowerCase())).size;
+            }),
             nonHoldoutVariants.map((v) => v.TrafficWeight),
             DEFAULT_SRM_ALPHA,
         );
@@ -650,16 +734,14 @@ export class TestingGetCanaryReportOperation extends BaseRemotableOperation<
             {
                 EntityName: 'MJ: Split Test Run Scores',
                 ExtraFilter: `ObservationID IN (${validIds.join(',')})`,
-                Fields: ['ID', 'ObservationID', 'SplitTestGoalID', 'Status', 'Passed', 'Score'],
+                Fields: ['ID', 'ObservationID', 'SplitTestGoalID', 'ScorerHash', 'Status', 'Passed', 'Score', 'ScoredAt'],
                 IgnoreMaxRows: true,
                 ResultType: 'simple',
                 BypassCache: true,
             },
             user,
         );
-        if (!res.Success) {
-            throw new RemoteOperationError('QUERY_FAILED', res.ErrorMessage ?? 'Failed to read canary run scores.');
-        }
+        assertQuerySucceeded(res, 'MJ: Split Test Run Scores');
         return res.Results ?? [];
     }
 }

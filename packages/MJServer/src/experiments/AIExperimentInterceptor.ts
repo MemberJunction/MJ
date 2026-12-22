@@ -54,6 +54,7 @@ import {
     UUIDsEqual,
 } from '@memberjunction/global';
 import { InstallNodeAsyncAIExperimentContextTracker } from './NodeAsyncAIExperimentContextTracker.js';
+import { AIExperimentScoringService } from '../services/AIExperimentScoringService.js';
 
 /** Hash bucket modulus providing 0.01% routing resolution (basis points 0..9999). */
 const HASH_BUCKET_MODULUS = 10_000;
@@ -450,6 +451,8 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
         }
         try {
             const writeUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, user);
+            let completedSplitTestId: string | null = null;
+            let shouldPublishScores = false;
             await ServerOperationScopeManager.Instance.RunWithAuthority(
                 {
                     operationKey: AI_EXPERIMENT_COMPLETE_OBSERVATION_OP,
@@ -501,9 +504,35 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
                     const saved = await obs.Save();
                     if (!saved) {
                         LogError(`ServerAIExperimentInterceptor.CompleteObservation save failed: ${obs.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                        return;
+                    }
+                    if (
+                        (obs.Status === 'Completed' || obs.Status === 'Failed') &&
+                        obs.SamplingDisposition !== 'Excluded' &&
+                        IsValidUUID(obs.SplitTestID)
+                    ) {
+                        completedSplitTestId = obs.SplitTestID;
+                        shouldPublishScores = true;
                     }
                 },
             );
+            if (shouldPublishScores && completedSplitTestId) {
+                try {
+                    await AIExperimentScoringService.Instance.PublishObservationScores(
+                        provider,
+                        writeUser,
+                        event.ObservationId,
+                        completedSplitTestId,
+                        { RefreshSnapshots: true },
+                    );
+                } catch (pubErr) {
+                    LogError(
+                        `ServerAIExperimentInterceptor.CompleteObservation scoring publish failed: ${pubErr instanceof Error ? pubErr.message : String(pubErr)}`,
+                        undefined,
+                        pubErr,
+                    );
+                }
+            }
         } catch (err) {
             LogError(`ServerAIExperimentInterceptor.CompleteObservation failed: ${err instanceof Error ? err.message : String(err)}`, undefined, err);
         }

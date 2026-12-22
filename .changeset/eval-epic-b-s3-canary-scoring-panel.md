@@ -1,9 +1,9 @@
 ---
-"@memberjunction/split-tests": patch
-"@memberjunction/server": patch
-"@memberjunction/server-bootstrap": patch
-"@memberjunction/ng-testing": patch
-"@memberjunction/integration-test-suite": patch
+"@memberjunction/split-tests": minor
+"@memberjunction/server": minor
+"@memberjunction/server-bootstrap": minor
+"@memberjunction/ng-testing": minor
+"@memberjunction/integration-test-suite": minor
 ---
 
 Add live AI canary async scoring, end-to-end `EvaluatedDenominator` statistics, read-only `Testing.GetCanaryReport`, standalone Angular canary widgets, and deterministic integration test coverage (Contract B Slice B/S-3):

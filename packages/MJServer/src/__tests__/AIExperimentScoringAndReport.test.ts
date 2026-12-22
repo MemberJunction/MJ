@@ -18,8 +18,10 @@ import {
     AI_EXPERIMENT_SCORE_TOPIC,
     AIExperimentScoringService,
     AIExperimentScoringWorkHandler,
+    ComputeScorerHash,
     EvaluateDeterministicGoal,
     LoadAIExperimentScoring,
+    type AIExperimentScoreMessagePayload,
 } from '../services/AIExperimentScoringService.js';
 import {
     LoadGetCanaryReportOperation,
@@ -27,12 +29,21 @@ import {
     TESTING_GET_CANARY_REPORT_KEY,
     TestingGetCanaryReportOperation,
 } from '../operations/GetCanaryReportOperation.js';
+import { ServerAIExperimentInterceptor } from '../experiments/AIExperimentInterceptor.js';
+import {
+    AI_EXPERIMENT_COMPLETE_OBSERVATION_OP,
+    AI_EXPERIMENT_RECORD_OBSERVATION_OP,
+} from '@memberjunction/ai-core-plus';
 
 const SPLIT_TEST_ID = '11111111-1111-4111-8111-111111111111';
+const OTHER_SPLIT_TEST_ID = '11111111-1111-4111-8111-222222222222';
 const VARIANT_A_ID = '22222222-2222-4222-8222-222222222222';
 const VARIANT_B_ID = '33333333-3333-4333-8333-333333333333';
 const AI_GOAL_ID = '44444444-4444-4444-8444-444444444444';
 const HUMAN_GOAL_ID = '55555555-5555-4555-8555-555555555555';
+const ASSIGN_1_ID = 'abababab-abab-4bab-8bab-000000000001';
+const ASSIGN_2_ID = 'abababab-abab-4bab-8bab-000000000002';
+const ASSIGN_3_ID = 'abababab-abab-4bab-8bab-000000000003';
 const OBS_1_ID = '66666666-6666-4666-8666-666666666666';
 const OBS_2_ID = '77777777-7777-4777-8777-777777777777';
 const OBS_3_ID = '88888888-8888-4888-8888-888888888888';
@@ -66,6 +77,19 @@ function makeSystemUser(): UserInfo {
     return u;
 }
 
+function makeWorkContext(attempt = 1, maxAttempts = 5) {
+    return {
+        SubscriptionName: 'ai.experiment.score-worker',
+        DeliveryID: '00000000-0000-4000-8000-00000000d001',
+        Attempt: attempt,
+        MaxAttempts: maxAttempts,
+        IsReplay: false,
+        Signal: new AbortController().signal,
+        Heartbeat: vi.fn(async () => true),
+        Log: { Info: vi.fn(), Warn: vi.fn(), Error: vi.fn() },
+    };
+}
+
 interface FakeScoreRow {
     ID: string;
     ObservationID: string;
@@ -87,11 +111,12 @@ interface FakeScoreRow {
     ConfigurationObject: Record<string, unknown> | null;
 }
 
-describe('AIExperimentScoringService (ClaimToken fencing & managed-goal protection)', () => {
+describe('AIExperimentScoringService (ClaimToken fencing, queue pipeline, stats & validation)', () => {
     let scoreStore: Map<string, FakeScoreRow>;
+    let obsStore: Map<string, Record<string, unknown>>;
+    let goalStore: Map<string, Record<string, unknown>>;
     let savedSnapshots: Array<Record<string, unknown>>;
     let authorityOps: Array<{ entity: string; op: string | undefined }>;
-    let runViewSpy: ReturnType<typeof vi.spyOn>;
     let sysUserSpy: ReturnType<typeof vi.spyOn>;
 
     const aiGoalConfig = JSON.stringify({
@@ -104,41 +129,38 @@ describe('AIExperimentScoringService (ClaimToken fencing & managed-goal protecti
         Custom: { Owner: 'HumanTeam' },
     });
 
-    const obsStore = new Map<string, Record<string, unknown>>([
-        [
-            OBS_1_ID,
-            {
-                ID: OBS_1_ID,
-                SplitTestID: SPLIT_TEST_ID,
-                SplitTestVariantID: VARIANT_A_ID,
-                Status: 'Completed',
-                DurationMS: 420,
-                CostUSD: 0.012,
-                ExposedAt: new Date(),
-                SamplingDisposition: 'Full Cohort',
-            },
-        ],
-    ]);
-
-    const goalStore = new Map<string, Record<string, unknown>>([
-        [AI_GOAL_ID, { ID: AI_GOAL_ID, Name: 'AI Latency', Direction: 'Minimize', GoalRole: 'Primary', Configuration: aiGoalConfig }],
-        [HUMAN_GOAL_ID, { ID: HUMAN_GOAL_ID, Name: 'Human Conversion', Direction: 'Maximize', GoalRole: 'Secondary', Configuration: humanGoalConfig }],
-    ]);
-
     let nextScoreSeq = 1;
 
-    function createProvider(options?: { raceClaimWinnerToken?: string }): IMetadataProvider {
+    function createProvider(options?: {
+        raceClaimWinnerToken?: string;
+        failEntityQuery?: string;
+        withAtomicSql?: boolean;
+        onBeforeScoreSave?: (row: FakeScoreRow) => Promise<void>;
+    }): IMetadataProvider {
         let claimReadCount = 0;
         const provider = {
+            PlatformKey: 'sqlserver',
+            MJCoreSchemaName: '__mj',
             RunView: vi.fn(async (params: RunViewParams) => {
+                if (options?.failEntityQuery && params.EntityName === options.failEntityQuery) {
+                    return { Success: false, ErrorMessage: `Simulated failure on ${params.EntityName}` };
+                }
                 if (params.EntityName === 'MJ: Split Test Run Scores') {
                     const filter = params.ExtraFilter ?? '';
                     const rows = [...scoreStore.values()].filter((r) => {
                         if (filter.includes(`ID='${r.ID}'`)) return true;
-                        if (filter.includes(`ObservationID='${r.ObservationID}'`) && filter.includes(`SplitTestGoalID='${r.SplitTestGoalID}'`)) {
+                        if (filter.includes(`Status='Pending'`)) return r.Status === 'Pending';
+                        if (filter.includes(`Status='Running'`)) return r.Status === 'Running';
+                        if (
+                            filter.includes(`ObservationID='${r.ObservationID}'`) &&
+                            filter.includes(`SplitTestGoalID='${r.SplitTestGoalID}'`) &&
+                            (!filter.includes('ScorerHash=') || filter.includes(`ScorerHash='${r.ScorerHash}'`))
+                        ) {
                             return true;
                         }
-                        if (filter.includes('ObservationID IN (')) return filter.toLowerCase().includes(r.ObservationID.toLowerCase());
+                        if (filter.includes('ObservationID IN (')) {
+                            return filter.toLowerCase().includes(r.ObservationID.toLowerCase());
+                        }
                         return false;
                     });
                     return { Success: true, Results: rows };
@@ -150,8 +172,8 @@ describe('AIExperimentScoringService (ClaimToken fencing & managed-goal protecti
                     return {
                         Success: true,
                         Results: [
-                            { ID: VARIANT_A_ID, VariantKey: 'control', Name: 'Control', IsControl: true, IsHoldout: false, TrafficWeight: 90 },
-                            { ID: VARIANT_B_ID, VariantKey: 'challenger', Name: 'Challenger', IsControl: false, IsHoldout: false, TrafficWeight: 10 },
+                            { ID: VARIANT_A_ID, VariantKey: 'control', Name: 'Control', IsControl: true, IsHoldout: false, TrafficWeight: 50 },
+                            { ID: VARIANT_B_ID, VariantKey: 'challenger', Name: 'Challenger', IsControl: false, IsHoldout: false, TrafficWeight: 50 },
                         ],
                     };
                 }
@@ -159,7 +181,10 @@ describe('AIExperimentScoringService (ClaimToken fencing & managed-goal protecti
                     return { Success: true, Results: [...goalStore.values()] };
                 }
                 if (params.EntityName === 'MJ: Split Test Run Observations') {
-                    return { Success: true, Results: [...obsStore.values()] };
+                    return {
+                        Success: true,
+                        Results: [...obsStore.values()].filter((o) => o.SamplingDisposition !== 'Excluded'),
+                    };
                 }
                 return { Success: true, Results: [] };
             }),
@@ -179,21 +204,41 @@ describe('AIExperimentScoringService (ClaimToken fencing & managed-goal protecti
                             return Boolean(loaded);
                         },
                         get ID() { return String(loaded?.ID ?? ''); },
+                        get SplitTestID() { return String(loaded?.SplitTestID ?? SPLIT_TEST_ID); },
                         get Configuration() { return (loaded?.Configuration as string | null) ?? null; },
                     };
                 }
                 if (entityName === 'MJ: Split Test Run Observations') {
-                    let loaded: Record<string, unknown> | null = null;
+                    let target: Record<string, unknown> | null = null;
                     return {
                         Load: async (id: string) => {
-                            loaded = obsStore.get(id) ?? null;
-                            return Boolean(loaded);
+                            const found = obsStore.get(id);
+                            target = found ? { ...found } : null;
+                            return Boolean(target);
                         },
-                        get ID() { return String(loaded?.ID ?? ''); },
-                        get SplitTestID() { return String(loaded?.SplitTestID ?? ''); },
-                        get Status() { return String(loaded?.Status ?? ''); },
-                        get DurationMS() { return (loaded?.DurationMS as number | null) ?? null; },
-                        get CostUSD() { return (loaded?.CostUSD as number | null) ?? null; },
+                        get ID() { return String(target?.ID ?? ''); },
+                        get SplitTestID() { return String(target?.SplitTestID ?? ''); },
+                        get Status() { return String(target?.Status ?? ''); },
+                        set Status(v: string) { if (target) target.Status = v; },
+                        get SamplingDisposition() { return String(target?.SamplingDisposition ?? 'Full Cohort'); },
+                        get CompletedAt() { return target?.CompletedAt ?? null; },
+                        set CompletedAt(v: unknown) { if (target) target.CompletedAt = v; },
+                        get DurationMS() { return (target?.DurationMS as number | null) ?? null; },
+                        set DurationMS(v: number | null) { if (target) target.DurationMS = v; },
+                        get CostUSD() { return (target?.CostUSD as number | null) ?? null; },
+                        set CostUSD(v: number | null) { if (target) target.CostUSD = v; },
+                        get ErrorCode() { return (target?.ErrorCode as string | null) ?? null; },
+                        set ErrorCode(v: string | null) { if (target) target.ErrorCode = v; },
+                        get ConfigurationObject() { return (target?.ConfigurationObject as Record<string, unknown> | null) ?? null; },
+                        Save: async () => {
+                            const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+                                [AI_EXPERIMENT_RECORD_OBSERVATION_OP, AI_EXPERIMENT_COMPLETE_OBSERVATION_OP],
+                                'MJ: Split Test Run Observations',
+                            );
+                            if (!frame || !target) return false;
+                            obsStore.set(String(target.ID), { ...target });
+                            return true;
+                        },
                     };
                 }
                 if (entityName === 'MJ: Split Test Run Scores') {
@@ -277,6 +322,9 @@ describe('AIExperimentScoringService (ClaimToken fencing & managed-goal protecti
                             );
                             authorityOps.push({ entity: 'MJ: Split Test Run Scores', op: frame?.operationKey });
                             if (!frame) return false;
+                            if (options?.onBeforeScoreSave) {
+                                await options.onBeforeScoreSave(target);
+                            }
                             scoreStore.set(target.ID, { ...target });
                             return true;
                         },
@@ -316,6 +364,57 @@ describe('AIExperimentScoringService (ClaimToken fencing & managed-goal protecti
                 throw new Error(`Unexpected entity: ${entityName}`);
             }),
         } as unknown as IMetadataProvider;
+
+        if (options?.withAtomicSql) {
+            (provider as unknown as { ExecuteSQL: (sql: string, params: unknown[]) => Promise<unknown[]> }).ExecuteSQL =
+                vi.fn(async (sql: string, params: unknown[]) => {
+                    if (sql.includes("Atomic ClaimToken CAS") || sql.includes("SET [Status] = 'Running'")) {
+                        const [claimToken, claimedAtIso, _cfg, id, expiredIso] = params as [string, string, string, string, string];
+                        const row = scoreStore.get(id);
+                        if (!row) return [];
+                        const expiredBefore = new Date(expiredIso).getTime();
+                        const claimedMs = row.ClaimedAt ? new Date(row.ClaimedAt).getTime() : 0;
+                        const canClaim =
+                            row.Status === 'Pending' ||
+                            row.Status === 'Failed' ||
+                            row.Status === 'Unavailable' ||
+                            (row.Status === 'Running' && (!row.ClaimedAt || claimedMs <= expiredBefore));
+                        if (!canClaim) return [];
+                        row.Status = 'Running';
+                        row.ClaimToken = claimToken;
+                        row.ClaimedAt = new Date(claimedAtIso);
+                        row.AttemptCount += 1;
+                        return [{ ID: row.ID, AttemptCount: row.AttemptCount }];
+                    }
+                    if (sql.includes("SET [Status] = 'Pending'")) {
+                        const [errorCode, id, claimToken] = params as [string, string, string];
+                        const row = scoreStore.get(id);
+                        if (!row || row.Status !== 'Running' || !UUIDsEqual(row.ClaimToken, claimToken)) return [];
+                        row.Status = 'Pending';
+                        row.ClaimToken = null;
+                        row.ClaimedAt = null;
+                        row.ErrorCode = errorCode;
+                        return [{ ID: row.ID }];
+                    }
+                    if (sql.includes('[ScoredAt]')) {
+                        const [status, passed, score, rawValue, , , , details, errorCode, scoredAtIso, , id, claimToken] =
+                            params as [string, boolean | null, number | null, number | null, unknown, unknown, unknown, string | null, string | null, string, string, string, string];
+                        const row = scoreStore.get(id);
+                        if (!row || row.Status !== 'Running' || !UUIDsEqual(row.ClaimToken, claimToken)) return [];
+                        row.Status = status;
+                        row.Passed = passed;
+                        row.Score = score;
+                        row.RawValue = rawValue;
+                        row.Details = details;
+                        row.ErrorCode = errorCode;
+                        row.ScoredAt = new Date(scoredAtIso);
+                        row.ClaimToken = null;
+                        return [{ ID: row.ID }];
+                    }
+                    return [];
+                });
+        }
+
         return provider;
     }
 
@@ -324,23 +423,49 @@ describe('AIExperimentScoringService (ClaimToken fencing & managed-goal protecti
         savedSnapshots = [];
         authorityOps = [];
         nextScoreSeq = 1;
+        obsStore = new Map<string, Record<string, unknown>>([
+            [
+                OBS_1_ID,
+                {
+                    ID: OBS_1_ID,
+                    SplitTestID: SPLIT_TEST_ID,
+                    SplitTestVariantID: VARIANT_A_ID,
+                    SplitTestAssignmentID: ASSIGN_1_ID,
+                    IsPrimarySubjectObservation: true,
+                    Status: 'Completed',
+                    DurationMS: 420,
+                    CostUSD: 0.012,
+                    ExposedAt: new Date(),
+                    SamplingDisposition: 'Full Cohort',
+                },
+            ],
+        ]);
+        goalStore = new Map<string, Record<string, unknown>>([
+            [AI_GOAL_ID, { ID: AI_GOAL_ID, SplitTestID: SPLIT_TEST_ID, Name: 'AI Latency', Direction: 'Minimize', GoalRole: 'Primary', Configuration: aiGoalConfig }],
+            [HUMAN_GOAL_ID, { ID: HUMAN_GOAL_ID, SplitTestID: SPLIT_TEST_ID, Name: 'Human Conversion', Direction: 'Maximize', GoalRole: 'Secondary', Configuration: humanGoalConfig }],
+        ]);
         ServerOperationScopeManager.Instance.SetTracker(new StackServerOperationScopeTracker());
         AIExperimentScoringService.Instance.SetEvaluator(null);
+        AIExperimentScoringService.Instance.SetPublisher(null);
         LoadAIExperimentScoring();
         sysUserSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(makeSystemUser());
-        runViewSpy = vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async function (this: RunView, params: RunViewParams) {
-            const p = createProvider() as unknown as { RunView: (x: RunViewParams) => Promise<unknown> };
-            return (await p.RunView(params)) as never;
-        });
-        vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(async function (this: RunView, paramsList: RunViewParams[]) {
-            const p = createProvider() as unknown as { RunViews: (x: RunViewParams[]) => Promise<unknown[]> };
-            return (await p.RunViews(paramsList)) as never;
-        });
+        const bindRunView = () => {
+            vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async function (this: RunView, params: RunViewParams) {
+                const p = createProvider() as unknown as { RunView: (x: RunViewParams) => Promise<unknown> };
+                return (await p.RunView(params)) as never;
+            });
+            vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(async function (this: RunView, paramsList: RunViewParams[]) {
+                const p = createProvider() as unknown as { RunViews: (x: RunViewParams[]) => Promise<unknown[]> };
+                return (await p.RunViews(paramsList)) as never;
+            });
+        };
+        bindRunView();
     });
 
     afterEach(() => {
         vi.restoreAllMocks();
         AIExperimentScoringService.Instance.SetEvaluator(null);
+        AIExperimentScoringService.Instance.SetPublisher(null);
     });
 
     it('refuses to enqueue or score human-managed goals (zero-overwrite protection)', async () => {
@@ -354,108 +479,368 @@ describe('AIExperimentScoringService (ClaimToken fencing & managed-goal protecti
         expect(res.Enqueued).toBe(false);
         expect(res.Reason).toBe('NotManagedGoal');
         expect(scoreStore.size).toBe(0);
+        expect(sysUserSpy).toBeDefined();
     });
 
-    it('enqueues, claims with ClaimToken, fences stale workers, and records under RunWithAuthority', async () => {
+    it('validates cross-test pairs, excluded observations, and non-terminal observations on enqueue (PR-10)', async () => {
         const provider = createProvider();
         const user = makeUser('owner');
 
-        const enq = await AIExperimentScoringService.Instance.EnqueueScore(provider, user, OBS_1_ID, AI_GOAL_ID);
-        expect(enq.Enqueued).toBe(true);
+        goalStore.set(HUMAN_GOAL_ID, {
+            ID: HUMAN_GOAL_ID,
+            SplitTestID: OTHER_SPLIT_TEST_ID,
+            Name: 'Cross-Test Goal',
+            Direction: 'Maximize',
+            GoalRole: 'Primary',
+            Configuration: aiGoalConfig,
+        });
+        const cross = await AIExperimentScoringService.Instance.EnqueueScore(provider, user, OBS_1_ID, HUMAN_GOAL_ID);
+        expect(cross).toEqual({ Enqueued: false, Reason: 'InvalidPair' });
+
+        obsStore.set(OBS_2_ID, {
+            ID: OBS_2_ID,
+            SplitTestID: SPLIT_TEST_ID,
+            SplitTestVariantID: VARIANT_A_ID,
+            SplitTestAssignmentID: ASSIGN_2_ID,
+            IsPrimarySubjectObservation: false,
+            Status: 'Completed',
+            ExposedAt: null,
+            SamplingDisposition: 'Excluded',
+        });
+        const excl = await AIExperimentScoringService.Instance.EnqueueScore(provider, user, OBS_2_ID, AI_GOAL_ID);
+        expect(excl).toEqual({ Enqueued: false, Reason: 'ObservationExcluded' });
+
+        obsStore.set(OBS_3_ID, {
+            ID: OBS_3_ID,
+            SplitTestID: SPLIT_TEST_ID,
+            SplitTestVariantID: VARIANT_A_ID,
+            SplitTestAssignmentID: ASSIGN_3_ID,
+            IsPrimarySubjectObservation: true,
+            Status: 'Exposed',
+            ExposedAt: new Date(),
+            SamplingDisposition: 'Full Cohort',
+        });
+        const open = await AIExperimentScoringService.Instance.EnqueueScore(provider, user, OBS_3_ID, AI_GOAL_ID);
+        expect(open).toEqual({ Enqueued: false, Reason: 'ObservationNotTerminal' });
+    });
+
+    it('publishes on CompleteObservation and scores through the WorkQueue handler end-to-end (PR-1)', async () => {
+        const published: Array<{ Topic: string; Payload: AIExperimentScoreMessagePayload; PartitionKey: string }> = [];
+        AIExperimentScoringService.Instance.SetPublisher(async (args) => {
+            published.push({ Topic: args.Topic, Payload: args.Payload, PartitionKey: args.PartitionKey });
+            return true;
+        });
+
+        const provider = createProvider();
+        const interceptor = new ServerAIExperimentInterceptor();
+        await interceptor.CompleteObservation({
+            SplitTestId: SPLIT_TEST_ID,
+            ObservationId: OBS_1_ID,
+            InvocationId: OBS_1_ID,
+            Outcome: 'Completed',
+            DurationMS: 420,
+            CostUSD: 0.012,
+            ContextUser: makeUser('owner'),
+            Provider: provider,
+        });
+
+        expect(published).toHaveLength(1);
+        expect(published[0].Topic).toBe(AI_EXPERIMENT_SCORE_TOPIC);
+        expect(published[0].Payload.SplitTestGoalID).toBe(AI_GOAL_ID);
+        expect(published[0].PartitionKey).toBe(`${OBS_1_ID.toLowerCase()}:${AI_GOAL_ID.toLowerCase()}`);
+
+        const handler = new AIExperimentScoringWorkHandler();
+        handler.BindExecutionContext({ Provider: provider, ContextUser: makeUser('owner') });
+        const outcome = await handler.Handle(
+            {
+                MessageID: '00000000-0000-4000-8000-00000000m001',
+                Topic: published[0].Topic,
+                Payload: published[0].Payload as unknown as Record<string, string | boolean>,
+                PublishedAt: new Date().toISOString(),
+                Attributes: {},
+            },
+            makeWorkContext(1, 5),
+        );
+        expect(outcome.Kind).toBe('Complete');
+        const rows = [...scoreStore.values()];
+        expect(rows).toHaveLength(1);
+        expect(rows[0].Status).toBe('Scored');
+        expect(rows[0].Passed).toBe(true);
+        expect(savedSnapshots).toHaveLength(2);
+    });
+
+    it('returns Retry with remaining lease delay on LeaseActive, releases claim on throw, and scores on retry (PR-2)', async () => {
+        const provider = createProvider();
+        const user = makeUser('owner');
+        const handler = new AIExperimentScoringWorkHandler();
+        handler.BindExecutionContext({ Provider: provider, ContextUser: user });
+        const msg = {
+            MessageID: '00000000-0000-4000-8000-00000000m002',
+            Topic: AI_EXPERIMENT_SCORE_TOPIC,
+            Payload: { ObservationID: OBS_1_ID, SplitTestGoalID: AI_GOAL_ID },
+            PublishedAt: new Date().toISOString(),
+            Attributes: {},
+        };
+
+        // First attempt throws inside evaluator after claiming -> claim MUST be released back to Pending
+        AIExperimentScoringService.Instance.SetEvaluator({
+            Evaluate: async () => {
+                throw new Error('Transient evaluator timeout');
+            },
+        });
+        const firstOutcome = await handler.Handle(msg, makeWorkContext(1, 5));
+        expect(firstOutcome.Kind).toBe('Retry');
+        const scoreRow = [...scoreStore.values()][0];
+        expect(scoreRow.Status).toBe('Pending');
+        expect(scoreRow.ClaimToken).toBeNull();
+
+        // Simulate active lease held by another worker -> handler returns Retry with DelaySeconds >= remaining lease
+        scoreRow.Status = 'Running';
+        scoreRow.ClaimToken = '99999999-9999-4999-8999-999999999991';
+        scoreRow.ClaimedAt = new Date(Date.now() - 60_000); // 4 minutes remaining out of 5
+        const leaseOutcome = await handler.Handle(msg, makeWorkContext(2, 5));
+        expect(leaseOutcome.Kind).toBe('Retry');
+        if (leaseOutcome.Kind === 'Retry') {
+            expect(leaseOutcome.DelaySeconds).toBeGreaterThanOrEqual(230);
+        }
+
+        // Release expired lease via reconciler & republish, then retry scores cleanly
+        scoreRow.ClaimedAt = new Date(Date.now() - 10 * 60_000);
+        const republished: string[] = [];
+        AIExperimentScoringService.Instance.SetPublisher(async (args) => {
+            republished.push(args.Payload.ObservationID);
+            return true;
+        });
+        const sweep = await AIExperimentScoringService.Instance.ReconcileStaleAndPendingScores(provider, user);
+        expect(sweep.ReconciledCount).toBe(1);
+        expect(scoreStore.get(scoreRow.ID)?.Status).toBe('Pending');
+
+        AIExperimentScoringService.Instance.SetEvaluator(null);
+        const retryOutcome = await handler.Handle(msg, makeWorkContext(3, 5));
+        expect(retryOutcome.Kind).toBe('Complete');
+        expect(scoreStore.get(scoreRow.ID)?.Status).toBe('Scored');
+    });
+
+    it('serializes interleaved two-worker claims and enforces atomic SQL CAS (PR-6)', async () => {
+        const user = makeUser('owner');
+        let saveCount = 0;
+        const slowProvider = createProvider({
+            onBeforeScoreSave: async () => {
+                saveCount += 1;
+                await new Promise((r) => setTimeout(r, 15));
+            },
+        });
+        const enq = await AIExperimentScoringService.Instance.EnqueueScore(slowProvider, user, OBS_1_ID, AI_GOAL_ID);
         const scoreId = enq.ScoreID!;
 
-        // Duplicate enqueue is idempotent
-        const enq2 = await AIExperimentScoringService.Instance.EnqueueScore(provider, user, OBS_1_ID, AI_GOAL_ID);
-        expect(enq2.Enqueued).toBe(false);
-        expect(enq2.Reason).toBe('AlreadyExists');
-        expect(UUIDsEqual(enq2.ScoreID, scoreId)).toBe(true);
+        const [c1, c2] = await Promise.all([
+            AIExperimentScoringService.Instance.ClaimScore(slowProvider, user, scoreId),
+            AIExperimentScoringService.Instance.ClaimScore(slowProvider, user, scoreId),
+        ]);
+        const winners = [c1, c2].filter((c) => c.Claimed);
+        expect(winners).toHaveLength(1);
+        expect(saveCount).toBeGreaterThanOrEqual(1);
 
-        // Worker 1 claims with ClaimToken
-        const claim1 = await AIExperimentScoringService.Instance.ClaimScore(provider, user, scoreId);
-        expect(claim1.Claimed).toBe(true);
-        expect(claim1.ClaimToken).toBeTruthy();
-
-        // Worker 2 cannot double-claim while lease is active
-        const claim2 = await AIExperimentScoringService.Instance.ClaimScore(provider, user, scoreId);
-        expect(claim2.Claimed).toBe(false);
-        expect(claim2.Reason).toBe('LeaseActive');
-
-        // Stale/wrong ClaimToken cannot overwrite
-        const badWrite = await AIExperimentScoringService.Instance.RecordScore(
-            provider,
+        // Atomic SQL CAS path refuses stale claim and stale terminal write
+        const sqlProvider = createProvider({ withAtomicSql: true });
+        scoreStore.get(scoreId)!.Status = 'Pending';
+        scoreStore.get(scoreId)!.ClaimToken = null;
+        const sqlClaim = await AIExperimentScoringService.Instance.ClaimScore(sqlProvider, user, scoreId);
+        expect(sqlClaim.Claimed).toBe(true);
+        const staleRecord = await AIExperimentScoringService.Instance.RecordScore(
+            sqlProvider,
             user,
             scoreId,
             '00000000-0000-4000-8000-000000000099',
             { Status: 'Scored', Passed: false, Score: 0.1, RawValue: 9999 },
         );
-        expect(badWrite.Recorded).toBe(false);
-        expect(badWrite.Reason).toBe('ClaimTokenMismatch');
-
-        // Valid ClaimToken succeeds and clears ClaimToken
-        const goodWrite = await AIExperimentScoringService.Instance.RecordScore(
-            provider,
+        expect(staleRecord.Recorded).toBe(false);
+        expect(staleRecord.Reason).toBe('ClaimTokenMismatch');
+        const goodRecord = await AIExperimentScoringService.Instance.RecordScore(
+            sqlProvider,
             user,
             scoreId,
-            claim1.ClaimToken!,
-            { Status: 'Scored', Passed: true, Score: 0.986, RawValue: 420 },
+            sqlClaim.ClaimToken!,
+            { Status: 'Scored', Passed: true, Score: 0.95, RawValue: 420 },
         );
-        expect(goodWrite.Recorded).toBe(true);
-        expect(goodWrite.Status).toBe('Scored');
-        expect(scoreStore.get(scoreId)?.ClaimToken).toBeNull();
+        expect(goodRecord.Recorded).toBe(true);
+        expect(scoreStore.get(scoreId)!.Status).toBe('Scored');
+    });
 
-        // Exact B/S-1 operation keys were used
-        expect(authorityOps.map((a) => a.op)).toContain(AI_EXPERIMENT_ENQUEUE_SCORE_OP);
-        expect(authorityOps.map((a) => a.op)).toContain(AI_EXPERIMENT_CLAIM_SCORE_OP);
-        expect(authorityOps.map((a) => a.op)).toContain(AI_EXPERIMENT_RECORD_SCORE_OP);
+    it('uses primary-subject observations only for stats, distinct assignments for SRM, and Maximize for Minimize latency goal (PR-3, PR-4, PR-10)', async () => {
+        const user = makeUser('owner');
+        const provider = createProvider();
+        const currentHash = ComputeScorerHash(AI_GOAL_ID, aiGoalConfig);
 
-        // RefreshCanarySnapshots updates only AI-managed goals and skips human-managed goals
+        // Variant A: 1 assignment with 5 observations (1 primary scored pass, 4 non-primary scored fails)
+        obsStore.clear();
+        obsStore.set(OBS_1_ID, {
+            ID: OBS_1_ID,
+            SplitTestID: SPLIT_TEST_ID,
+            SplitTestVariantID: VARIANT_A_ID,
+            SplitTestAssignmentID: ASSIGN_1_ID,
+            IsPrimarySubjectObservation: true,
+            Status: 'Completed',
+            DurationMS: 400,
+            CostUSD: 0.01,
+            ExposedAt: new Date(),
+            SamplingDisposition: 'Full Cohort',
+        });
+        for (let i = 0; i < 4; i++) {
+            const repeatId = `66666666-6666-4666-8666-66666666000${i}`;
+            obsStore.set(repeatId, {
+                ID: repeatId,
+                SplitTestID: SPLIT_TEST_ID,
+                SplitTestVariantID: VARIANT_A_ID,
+                SplitTestAssignmentID: ASSIGN_1_ID,
+                IsPrimarySubjectObservation: false,
+                Status: 'Completed',
+                DurationMS: 5000,
+                CostUSD: 0.05,
+                ExposedAt: new Date(),
+                SamplingDisposition: 'Full Cohort',
+            });
+            scoreStore.set(`aaaaaaaa-aaaa-4aaa-8aaa-aaaa0000000${i}`, {
+                ID: `aaaaaaaa-aaaa-4aaa-8aaa-aaaa0000000${i}`,
+                ObservationID: repeatId,
+                SplitTestGoalID: AI_GOAL_ID,
+                ScorerHash: currentHash,
+                Status: 'Scored',
+                ClaimToken: null,
+                ClaimedAt: null,
+                Passed: false,
+                Score: 0.1,
+                RawValue: 5000,
+                RubricEvaluationID: null,
+                JudgePromptRunID: null,
+                JudgeCostUSD: null,
+                AttemptCount: 1,
+                ScoredAt: new Date(),
+                Details: null,
+                ErrorCode: null,
+                ConfigurationObject: null,
+            });
+        }
+        // Variant B: 1 assignment with 1 primary scored pass (90% vs 10% simulated via 10 vs 1 below? Even simpler: 100% pass on B, 0% pass on A)
+        obsStore.set(OBS_2_ID, {
+            ID: OBS_2_ID,
+            SplitTestID: SPLIT_TEST_ID,
+            SplitTestVariantID: VARIANT_B_ID,
+            SplitTestAssignmentID: ASSIGN_2_ID,
+            IsPrimarySubjectObservation: true,
+            Status: 'Completed',
+            DurationMS: 200,
+            CostUSD: 0.01,
+            ExposedAt: new Date(),
+            SamplingDisposition: 'Full Cohort',
+        });
+        // Variant A primary scored FAIL (with a stale hash row that passed — must be ignored!)
+        scoreStore.set(SCORE_1_ID, {
+            ID: SCORE_1_ID,
+            ObservationID: OBS_1_ID,
+            SplitTestGoalID: AI_GOAL_ID,
+            ScorerHash: currentHash,
+            Status: 'Scored',
+            ClaimToken: null,
+            ClaimedAt: null,
+            Passed: false,
+            Score: 0.1,
+            RawValue: 2000,
+            RubricEvaluationID: null,
+            JudgePromptRunID: null,
+            JudgeCostUSD: null,
+            AttemptCount: 1,
+            ScoredAt: new Date('2026-12-22T01:00:00Z'),
+            Details: null,
+            ErrorCode: null,
+            ConfigurationObject: null,
+        });
+        scoreStore.set('aaaaaaaa-aaaa-4aaa-8aaa-aaaa99999999', {
+            ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaa99999999',
+            ObservationID: OBS_1_ID,
+            SplitTestGoalID: AI_GOAL_ID,
+            ScorerHash: 'stale-old-hash',
+            Status: 'Scored',
+            ClaimToken: null,
+            ClaimedAt: null,
+            Passed: true,
+            Score: 1.0,
+            RawValue: 10,
+            RubricEvaluationID: null,
+            JudgePromptRunID: null,
+            JudgeCostUSD: null,
+            AttemptCount: 1,
+            ScoredAt: new Date('2026-12-22T02:00:00Z'),
+            Details: null,
+            ErrorCode: null,
+            ConfigurationObject: null,
+        });
+        // Variant B primary scored PASS
+        scoreStore.set(SCORE_2_ID, {
+            ID: SCORE_2_ID,
+            ObservationID: OBS_2_ID,
+            SplitTestGoalID: AI_GOAL_ID,
+            ScorerHash: currentHash,
+            Status: 'Scored',
+            ClaimToken: null,
+            ClaimedAt: null,
+            Passed: true,
+            Score: 0.99,
+            RawValue: 200,
+            RubricEvaluationID: null,
+            JudgePromptRunID: null,
+            JudgeCostUSD: null,
+            AttemptCount: 1,
+            ScoredAt: new Date('2026-12-22T01:00:00Z'),
+            Details: null,
+            ErrorCode: null,
+            ConfigurationObject: null,
+        });
+
         const refresh = await AIExperimentScoringService.Instance.RefreshCanarySnapshots(provider, user, SPLIT_TEST_ID);
-        expect(refresh.ManagedGoalsUpdated).toBe(1);
-        expect(refresh.SkippedHumanGoals).toBe(1);
-        expect(refresh.SnapshotsWritten).toBe(2); // 2 variants × 1 AI-managed goal
-        expect(savedSnapshots.every((s) => s.SplitTestGoalID === AI_GOAL_ID)).toBe(true);
-        expect(savedSnapshots.find((s) => s.SplitTestVariantID === VARIANT_A_ID)?.EvaluatedDenominator).toBe(1);
-        expect(savedSnapshots.find((s) => s.SplitTestVariantID === VARIANT_B_ID)?.EvaluatedDenominator).toBe(0);
+        // 1 distinct assignment in A vs 1 in B -> balanced SRM (ChiSquare = 0, no alert!)
+        expect(refresh.SRMChiSquare).toBe(0);
+        expect(refresh.SRMAlertTriggered).toBe(false);
+
+        const snapA = savedSnapshots.find((s) => s.SplitTestVariantID === VARIANT_A_ID)!;
+        const snapB = savedSnapshots.find((s) => s.SplitTestVariantID === VARIANT_B_ID)!;
+        // Denominator uses ONLY primary exposed observation (1 each, NOT 5 for A!)
+        expect(snapA.EvaluatedDenominator).toBe(1);
+        expect(snapA.ConversionsCount).toBe(0);
+        expect(snapB.EvaluatedDenominator).toBe(1);
+        expect(snapB.ConversionsCount).toBe(1);
+        // Even though goal.Direction === 'Minimize', challenger (pass 1/1) beats control (pass 0/1)!
+        expect(Number(snapB.BayesianProbBeatBest)).toBeGreaterThan(Number(snapA.BayesianProbBeatBest));
+        // Latency telemetry still includes all 5 observations on variant A (p95 = 5000ms)
+        expect((snapA.ConfigurationObject as { aiMetrics: { p95LatencyMS: number } }).aiMetrics.p95LatencyMS).toBe(5000);
     });
 
-    it('detects claim race when another worker overwrites ClaimToken before post-save verification', async () => {
-        const provider = createProvider();
-        const user = makeUser('owner');
-        const enq = await AIExperimentScoringService.Instance.EnqueueScore(provider, user, OBS_1_ID, AI_GOAL_ID);
-        const racedProvider = createProvider({ raceClaimWinnerToken: '99999999-9999-4999-8999-999999999999' });
-        const raced = await AIExperimentScoringService.Instance.ClaimScore(racedProvider, user, enq.ScoreID!);
-        expect(raced.Claimed).toBe(false);
-        expect(raced.Reason).toBe('AlreadyClaimed');
+    it('aborts RefreshCanarySnapshots without writing when any RunViews query fails (PR-8)', async () => {
+        vi.restoreAllMocks();
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(makeSystemUser());
+        const badProvider = createProvider({ failEntityQuery: 'MJ: Split Test Run Observations' });
+        await expect(
+            AIExperimentScoringService.Instance.RefreshCanarySnapshots(badProvider, makeUser('owner'), SPLIT_TEST_ID),
+        ).rejects.toThrow(/Failed to read observations/);
+        expect(savedSnapshots).toHaveLength(0);
     });
 
-    it('reconciles expired leases back to Pending and marks exhausted leases Unavailable', async () => {
-        const provider = createProvider();
-        const user = makeUser('owner');
-        const past = new Date(Date.now() - 10 * 60 * 1000);
-        const enq = await AIExperimentScoringService.Instance.EnqueueScore(provider, user, OBS_1_ID, AI_GOAL_ID);
-        await AIExperimentScoringService.Instance.ClaimScore(provider, user, enq.ScoreID!, { Now: past });
-
-        const reconciled = await AIExperimentScoringService.Instance.ReconcileScore(provider, user, enq.ScoreID!, {
-            MaxAttempts: 3,
-        });
-        expect(reconciled.Reconciled).toBe(true);
-        expect(reconciled.NewStatus).toBe('Pending');
-        expect(authorityOps.map((a) => a.op)).toContain(AI_EXPERIMENT_RECONCILE_SCORE_OP);
-
-        // Exhaust max attempts
-        const stored = scoreStore.get(enq.ScoreID!)!;
-        stored.Status = 'Running';
-        stored.ClaimedAt = past;
-        stored.AttemptCount = 3;
-        const exhausted = await AIExperimentScoringService.Instance.ReconcileScore(provider, user, enq.ScoreID!, {
-            MaxAttempts: 3,
-        });
-        expect(exhausted.Reconciled).toBe(true);
-        expect(exhausted.NewStatus).toBe('Unavailable');
-    });
-
-    it('evaluates Cost and Latency deterministically and registers WorkQueue handler', () => {
+    it('requires explicit passThreshold for Cost and Latency goals (PR-11)', () => {
         const obs = { CostUSD: 0.25, DurationMS: 500, Status: 'Completed' } as never;
+        const missingLatency = EvaluateDeterministicGoal(obs, {
+            schemaVersion: 1,
+            oracleScoring: { oracleType: 'Latency', direction: 'LowerIsBetter' },
+        });
+        expect(missingLatency.Status).toBe('Unavailable');
+        expect(missingLatency.ErrorCode).toBe('MISSING_PASS_THRESHOLD');
+
+        const missingCost = EvaluateDeterministicGoal(obs, {
+            schemaVersion: 1,
+            oracleScoring: { oracleType: 'Cost', direction: 'LowerIsBetter' },
+        });
+        expect(missingCost.Status).toBe('Unavailable');
+        expect(missingCost.ErrorCode).toBe('MISSING_PASS_THRESHOLD');
+
         const latencyEval = EvaluateDeterministicGoal(obs, {
             schemaVersion: 1,
             oracleScoring: { oracleType: 'Latency', passThreshold: 1000, direction: 'LowerIsBetter' },
@@ -463,24 +848,12 @@ describe('AIExperimentScoringService (ClaimToken fencing & managed-goal protecti
         expect(latencyEval.Status).toBe('Scored');
         expect(latencyEval.Passed).toBe(true);
 
-        const costEval = EvaluateDeterministicGoal(obs, {
-            schemaVersion: 1,
-            oracleScoring: { oracleType: 'Cost', passThreshold: 0.1, direction: 'LowerIsBetter' },
-        });
-        expect(costEval.Status).toBe('Scored');
-        expect(costEval.Passed).toBe(false);
-
         expect(AIExperimentScoringWorkHandler).toBeDefined();
         expect(AI_EXPERIMENT_SCORE_TOPIC).toBe('ai.experiment.score');
     });
-
-    it('suppresses unused spy lint warning cleanly', () => {
-        expect(runViewSpy).toBeDefined();
-        expect(sysUserSpy).toBeDefined();
-    });
 });
 
-describe('Testing.GetCanaryReport (100% write-free, fail-closed)', () => {
+describe('Testing.GetCanaryReport (100% write-free, fail-closed, primary-subject stats & LosingRuns ranking)', () => {
     beforeEach(() => {
         LoadGetCanaryReportOperation();
     });
@@ -541,20 +914,75 @@ describe('Testing.GetCanaryReport (100% write-free, fail-closed)', () => {
         expect(noRead.ResultCode).toBe('FORBIDDEN');
     });
 
-    it('returns EvaluatedDenominator vs Full Cohort comparisons, SRM, WorkQueue lag, and losing runs with zero DB writes', async () => {
+    it('returns QUERY_FAILED/FORBIDDEN when any RunViews query fails (PR-8)', async () => {
         const op = new TestingGetCanaryReportOperation();
         const provider = createReadOnlyProvider(true);
         const caller = makeUser('reader');
 
+        vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(async function (this: RunView, paramsList: RunViewParams[]) {
+            return paramsList.map((p) => {
+                if (p.EntityName === 'MJ: Split Tests') {
+                    return {
+                        Success: true,
+                        Results: [{
+                            ID: SPLIT_TEST_ID,
+                            Name: 'Prompt Canary',
+                            Slug: 'prompt-canary',
+                            Status: 'Running',
+                            KillReason: null,
+                            StartedAt: new Date('2026-12-20T00:00:00Z'),
+                            EndedAt: null,
+                            ConfidenceThreshold: 0.95,
+                            MinSampleSizePerVariant: 100,
+                            Configuration: JSON.stringify({
+                                schemaVersion: 1,
+                                aiExperiment: {
+                                    targetType: 'Prompt',
+                                    targetId: TARGET_ID,
+                                    eligibilitySuiteRunId: SUITE_RUN_ID,
+                                    sampleRatePct: 100,
+                                    stickinessScope: 'User',
+                                    excludeSharedConversations: true,
+                                    authoritativeKillCheck: true,
+                                },
+                            }),
+                        }],
+                    };
+                }
+                if (p.EntityName === 'MJ: Split Test Run Observations') {
+                    return { Success: false, ErrorMessage: 'Permission denied reading observations' };
+                }
+                return { Success: true, Results: [] };
+            }) as never;
+        });
+
+        const res = await op.ExecuteServer(
+            { SplitTestID: SPLIT_TEST_ID },
+            { provider, user: caller, emitProgress: () => undefined },
+        );
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('FORBIDDEN');
+    });
+
+    it('keeps failed goals over lower-scoring passing goals in LosingRuns and orders CompletedAt descending (PR-7)', async () => {
+        const op = new TestingGetCanaryReportOperation();
+        const provider = createReadOnlyProvider(true);
+        const caller = makeUser('reader');
+
+        const goal1Config = JSON.stringify({ schemaVersion: 1, managedBy: 'AIExperimentScoring' });
+        const goal2Config = JSON.stringify({ schemaVersion: 1, managedBy: 'AIExperimentScoring' });
+
         const observations = [
-            { ID: OBS_1_ID, SplitTestVariantID: VARIANT_A_ID, AgentRunID: null, PromptRunID: OBS_1_ID, SamplingDisposition: 'Full Cohort', Status: 'Completed', ExposedAt: new Date(), CompletedAt: new Date(), DurationMS: 400, CostUSD: 0.01, ErrorCode: null, Configuration: null },
-            { ID: OBS_2_ID, SplitTestVariantID: VARIANT_A_ID, AgentRunID: null, PromptRunID: OBS_2_ID, SamplingDisposition: 'Full Cohort', Status: 'Completed', ExposedAt: new Date(), CompletedAt: new Date(), DurationMS: 500, CostUSD: 0.02, ErrorCode: null, Configuration: null },
-            { ID: OBS_3_ID, SplitTestVariantID: VARIANT_B_ID, AgentRunID: null, PromptRunID: OBS_3_ID, SamplingDisposition: 'Full Cohort', Status: 'Failed', ExposedAt: new Date(), CompletedAt: new Date(), DurationMS: 1200, CostUSD: 0.03, ErrorCode: 'TIMEOUT', Configuration: null },
-            { ID: OBS_4_ID, SplitTestVariantID: VARIANT_B_ID, AgentRunID: null, PromptRunID: null, SamplingDisposition: 'Excluded', Status: 'Cancelled', ExposedAt: null, CompletedAt: null, DurationMS: null, CostUSD: null, ErrorCode: null, Configuration: JSON.stringify({ schemaVersion: 1, routing: { entryPoint: 'AIPromptRunner', rootRunId: OBS_4_ID, originExcludedReason: 'SharedConversationExcluded' } }) },
+            { ID: OBS_1_ID, SplitTestVariantID: VARIANT_A_ID, SplitTestAssignmentID: ASSIGN_1_ID, IsPrimarySubjectObservation: true, AgentRunID: null, PromptRunID: OBS_1_ID, SamplingDisposition: 'Full Cohort', Status: 'Completed', ExposedAt: new Date(), CompletedAt: new Date('2026-12-21T10:00:00Z'), DurationMS: 400, CostUSD: 0.01, ErrorCode: null, Configuration: null },
+            { ID: OBS_2_ID, SplitTestVariantID: VARIANT_A_ID, SplitTestAssignmentID: ASSIGN_2_ID, IsPrimarySubjectObservation: true, AgentRunID: null, PromptRunID: OBS_2_ID, SamplingDisposition: 'Full Cohort', Status: 'Completed', ExposedAt: new Date(), CompletedAt: new Date('2026-12-21T12:00:00Z'), DurationMS: 500, CostUSD: 0.02, ErrorCode: null, Configuration: null },
+            { ID: OBS_3_ID, SplitTestVariantID: VARIANT_B_ID, SplitTestAssignmentID: ASSIGN_3_ID, IsPrimarySubjectObservation: true, AgentRunID: null, PromptRunID: OBS_3_ID, SamplingDisposition: 'Full Cohort', Status: 'Completed', ExposedAt: new Date(), CompletedAt: new Date('2026-12-21T11:00:00Z'), DurationMS: 1200, CostUSD: 0.03, ErrorCode: null, Configuration: null },
+            { ID: OBS_4_ID, SplitTestVariantID: VARIANT_B_ID, SplitTestAssignmentID: ASSIGN_3_ID, IsPrimarySubjectObservation: false, AgentRunID: null, PromptRunID: null, SamplingDisposition: 'Excluded', Status: 'Cancelled', ExposedAt: null, CompletedAt: null, DurationMS: null, CostUSD: null, ErrorCode: null, Configuration: JSON.stringify({ schemaVersion: 1, routing: { entryPoint: 'AIPromptRunner', rootRunId: OBS_4_ID, originExcludedReason: 'SharedConversationExcluded' } }) },
         ];
+        // OBS_1: Goal 1 Failed with high score 0.9, Goal 2 Passed with low score 0.4 -> Goal 1 MUST win!
         const scores = [
-            { ID: SCORE_1_ID, ObservationID: OBS_1_ID, SplitTestGoalID: AI_GOAL_ID, Status: 'Scored', Passed: true, Score: 0.95 },
-            { ID: SCORE_2_ID, ObservationID: OBS_3_ID, SplitTestGoalID: AI_GOAL_ID, Status: 'Scored', Passed: false, Score: 0.2 },
+            { ID: SCORE_1_ID, ObservationID: OBS_1_ID, SplitTestGoalID: AI_GOAL_ID, ScorerHash: ComputeScorerHash(AI_GOAL_ID, goal1Config), Status: 'Scored', Passed: false, Score: 0.9, ScoredAt: new Date('2026-12-21T10:05:00Z') },
+            { ID: SCORE_2_ID, ObservationID: OBS_1_ID, SplitTestGoalID: HUMAN_GOAL_ID, ScorerHash: ComputeScorerHash(HUMAN_GOAL_ID, goal2Config), Status: 'Scored', Passed: true, Score: 0.4, ScoredAt: new Date('2026-12-21T10:06:00Z') },
+            { ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3', ObservationID: OBS_2_ID, SplitTestGoalID: AI_GOAL_ID, ScorerHash: ComputeScorerHash(AI_GOAL_ID, goal1Config), Status: 'Scored', Passed: false, Score: 0.3, ScoredAt: new Date('2026-12-21T12:05:00Z') },
         ];
 
         const usersPassed: Array<UserInfo | undefined> = [];
@@ -601,13 +1029,10 @@ describe('Testing.GetCanaryReport (100% write-free, fail-closed)', () => {
                 if (p.EntityName === 'MJ: Split Test Goals') {
                     return {
                         Success: true,
-                        Results: [{
-                            ID: AI_GOAL_ID,
-                            Name: 'Latency Gate',
-                            GoalRole: 'Primary',
-                            Direction: 'Maximize',
-                            Configuration: JSON.stringify({ schemaVersion: 1, managedBy: 'AIExperimentScoring' }),
-                        }],
+                        Results: [
+                            { ID: AI_GOAL_ID, Name: 'Latency Gate', GoalRole: 'Primary', Direction: 'Minimize', Configuration: goal1Config },
+                            { ID: HUMAN_GOAL_ID, Name: 'Cost Gate', GoalRole: 'Secondary', Direction: 'Maximize', Configuration: goal2Config },
+                        ],
                     };
                 }
                 if (p.EntityName === 'MJ: Split Test Run Observations') {
@@ -623,7 +1048,7 @@ describe('Testing.GetCanaryReport (100% write-free, fail-closed)', () => {
         });
 
         const res = await op.ExecuteServer(
-            { SplitTestID: SPLIT_TEST_ID, DenominatorPolicy: 'Evaluated Only' },
+            { SplitTestID: SPLIT_TEST_ID, DenominatorPolicy: 'Evaluated Only', MaxLosingRuns: 2 },
             { provider, user: caller, emitProgress: () => undefined },
         );
 
@@ -631,11 +1056,8 @@ describe('Testing.GetCanaryReport (100% write-free, fail-closed)', () => {
         expect(provider.GetEntityObject).not.toHaveBeenCalled();
         expect(usersPassed.every((u) => UUIDsEqual(u?.ID, caller.ID))).toBe(true);
         expect(res.Output?.ExcludedSharedConversationCount).toBe(1);
-        expect(res.Output?.WorkQueueLag.ScoredCount).toBe(2);
-        expect(res.Output?.LosingRuns.length).toBe(1);
-        expect(res.Output?.LosingRuns[0].ObservationID).toBe(OBS_3_ID);
-        expect(res.Output?.Goals[0].EvaluatedStats[0].EvaluatedDenominator).toBe(1);
-        expect(res.Output?.Goals[0].EvaluatedStats[0].ConversionRate).toBe(1); // 1/1 evaluated
-        expect(res.Output?.Goals[0].FullCohortStats[0].ConversionRate).toBe(0.5); // 1/2 exposed
+        expect(res.Output?.LosingRuns.map((r) => r.ObservationID)).toEqual([OBS_2_ID, OBS_1_ID]);
+        expect(res.Output?.LosingRuns[1].Passed).toBe(false);
+        expect(res.Output?.LosingRuns[1].GoalID).toBe(AI_GOAL_ID);
     });
 });

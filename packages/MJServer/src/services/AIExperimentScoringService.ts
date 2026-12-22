@@ -28,13 +28,17 @@ import {
     IsValidUUID,
     RegisterClass,
     SafeJSONParse,
+    ShutdownRegistry,
     UUIDsEqual,
+    type IShutdownable,
 } from '@memberjunction/global';
 import {
     LogError,
+    LogStatus,
     RunView,
     ServerOperationScopeManager,
     WellKnownUserSource,
+    type ExecuteSQLOptions,
     type IMetadataProvider,
     type IRunViewProvider,
     type UserInfo,
@@ -57,7 +61,7 @@ import {
     IsAIManagedGoalConfig,
     RoundToSixDecimals,
 } from '@memberjunction/split-tests';
-import { BaseWorkHandler } from '@memberjunction/work-queue-engine';
+import { BaseWorkHandler, WorkQueueEngine } from '@memberjunction/work-queue-engine';
 import {
     Outcome,
     type WorkContext,
@@ -65,6 +69,7 @@ import {
     type WorkMessage,
     type WorkOutcome,
 } from '@memberjunction/work-queue-core';
+import { EnsureWorkQueueConfigured } from './TaskGraphWorkQueueService.js';
 
 /** Authorized `ServerOperationScopeManager` keys matching B/S-1 entity metadata. */
 export const AI_EXPERIMENT_ENQUEUE_SCORE_OP = 'AIExperimentScoring.EnqueueScore' as const;
@@ -96,6 +101,13 @@ const P50_QUANTILE = 0.5;
 /** Percentile rank for p95 latency summary. */
 const P95_QUANTILE = 0.95;
 
+/** Default batch limit when reconciling stuck Running or Pending score rows. */
+const DEFAULT_RECONCILE_BATCH_SIZE = 200;
+/** Default interval (2 minutes) for the background score reconciler sweep. */
+export const AI_EXPERIMENT_SCORE_RECONCILE_INTERVAL_MS = 2 * 60 * 1000;
+/** Allowed terminal observation statuses eligible for async canary scoring. */
+const SCORABLE_OBSERVATION_STATUSES = new Set<MJSplitTestRunObservationEntity['Status']>(['Completed', 'Failed']);
+
 /** Payload dispatched onto the `ai.experiment.score` WorkQueue topic. */
 export interface AIExperimentScoreMessagePayload {
     ObservationID: string;
@@ -104,11 +116,36 @@ export interface AIExperimentScoreMessagePayload {
     RefreshSnapshots?: boolean;
 }
 
+/** Optional publisher seam for tests; production defaults to `WorkQueueEngine.Instance.PublishAs`. */
+export type AIExperimentScorePublisher = (args: {
+    Topic: string;
+    Payload: AIExperimentScoreMessagePayload;
+    PartitionKey: string;
+    DeduplicationKey: string;
+    CorrelationID?: string;
+    Provider: IMetadataProvider;
+    ContextUser: UserInfo;
+}) => Promise<boolean>;
+
+/** Summary returned by {@link AIExperimentScoringService.PublishObservationScores}. */
+export interface PublishObservationScoresResult {
+    PublishedCount: number;
+    SkippedGoalCount: number;
+    FailedCount: number;
+}
+
 /** Result of an enqueue attempt for an `(ObservationID, SplitTestGoalID, ScorerHash)` triple. */
 export interface EnqueueScoreResult {
     Enqueued: boolean;
     ScoreID?: string;
-    Reason?: 'NotManagedGoal' | 'AlreadyExists' | 'InvalidInput' | 'ObservationNotFound';
+    Reason?:
+        | 'NotManagedGoal'
+        | 'AlreadyExists'
+        | 'InvalidInput'
+        | 'ObservationNotFound'
+        | 'InvalidPair'
+        | 'ObservationExcluded'
+        | 'ObservationNotTerminal';
 }
 
 /** Result of a `ClaimToken`-fenced claim attempt. */
@@ -117,6 +154,7 @@ export interface ClaimScoreResult {
     ScoreID: string;
     ClaimToken?: string;
     AttemptCount?: number;
+    RemainingLeaseSeconds?: number;
     Reason?: 'NotFound' | 'NotManagedGoal' | 'AlreadyTerminal' | 'AlreadyClaimed' | 'LeaseActive';
 }
 
@@ -174,9 +212,44 @@ export interface RefreshCanarySnapshotsResult {
     FrozenScoreCohortHash: string;
 }
 
+/** Summary returned by {@link AIExperimentScoringService.ReconcileStaleAndPendingScores}. */
+export interface ReconcileSweepResult {
+    ReconciledCount: number;
+    ExhaustedCount: number;
+    RepublishedCount: number;
+}
+
+/** Minimal provider interface for atomic database compare-and-swap updates on `SplitTestRunScore`. */
+interface SqlCapableProvider extends IMetadataProvider {
+    readonly PlatformKey?: string;
+    readonly MJCoreSchemaName?: string;
+    QuoteIdentifier?(name: string): string;
+    BuildParameterPlaceholder?(index: number): string;
+    ExecuteSQL<T>(sql: string, parameters?: unknown[], options?: ExecuteSQLOptions, contextUser?: UserInfo): Promise<T[]>;
+}
+
+function isSqlCapableProvider(provider: IMetadataProvider): provider is SqlCapableProvider {
+    return 'ExecuteSQL' in provider && typeof (provider as { ExecuteSQL?: unknown }).ExecuteSQL === 'function';
+}
+
+function quoteIdent(provider: SqlCapableProvider, name: string): string {
+    if (typeof provider.QuoteIdentifier === 'function') {
+        return provider.QuoteIdentifier(name);
+    }
+    return provider.PlatformKey === 'postgresql' ? `"${name}"` : `[${name}]`;
+}
+
+function paramPlaceholder(provider: SqlCapableProvider, index: number): string {
+    if (typeof provider.BuildParameterPlaceholder === 'function') {
+        return provider.BuildParameterPlaceholder(index);
+    }
+    return provider.PlatformKey === 'postgresql' ? `$${index}` : `@p${index}`;
+}
+
 interface ObservationTelemetryRow {
     ID: string;
     SplitTestVariantID: string;
+    SplitTestAssignmentID: string;
     IsPrimarySubjectObservation: boolean;
     Status: MJSplitTestRunObservationEntity['Status'];
     SamplingDisposition: MJSplitTestRunObservationEntity['SamplingDisposition'];
@@ -189,10 +262,12 @@ interface ScoreSummaryRow {
     ID: string;
     ObservationID: string;
     SplitTestGoalID: string;
+    ScorerHash?: string | null;
     Status: MJSplitTestRunScoreEntity['Status'];
     Passed: boolean | null;
     Score: number | null;
     RawValue: number | null;
+    ScoredAt?: Date | string | null;
 }
 
 interface GoalRow {
@@ -237,6 +312,45 @@ function computeQuantile(values: readonly number[], quantile: number): number | 
     return sorted[index];
 }
 
+function toTimestampMs(value: Date | string | null | undefined): number {
+    if (!value) {
+        return 0;
+    }
+    const ms = value instanceof Date ? value.getTime() : new Date(value).getTime();
+    return Number.isFinite(ms) ? ms : 0;
+}
+
+function isNewerScoredRow(candidate: ScoreSummaryRow, current: ScoreSummaryRow): boolean {
+    const candMs = toTimestampMs(candidate.ScoredAt);
+    const currMs = toTimestampMs(current.ScoredAt);
+    if (candMs !== currMs) {
+        return candMs > currMs;
+    }
+    return candidate.ID.toLowerCase() > current.ID.toLowerCase();
+}
+
+function selectCurrentScoredByObservation(
+    goalScores: readonly ScoreSummaryRow[],
+    expectedScorerHash: string,
+): Map<string, ScoreSummaryRow> {
+    const scoredByObs = new Map<string, ScoreSummaryRow>();
+    for (const sc of goalScores) {
+        if (sc.Status !== 'Scored') {
+            continue;
+        }
+        // When ScorerHash is present, exclude stale rows produced by an earlier goal configuration.
+        if (sc.ScorerHash && sc.ScorerHash !== expectedScorerHash) {
+            continue;
+        }
+        const key = sc.ObservationID.toLowerCase();
+        const prev = scoredByObs.get(key);
+        if (!prev || isNewerScoredRow(sc, prev)) {
+            scoredByObs.set(key, sc);
+        }
+    }
+    return scoredByObs;
+}
+
 /** Deterministic SHA-256 scorer identity derived from goal ID and scorer configuration. */
 export function ComputeScorerHash(goalId: string, rawGoalConfig: string | null | undefined): string {
     return createHash('sha256')
@@ -253,6 +367,11 @@ export function ComputeFrozenScoreCohortHash(scoreIds: readonly string[]): strin
 /**
  * Built-in deterministic evaluator for `Cost` and `Latency` oracle goals plus safe
  * `Unavailable` handling when a custom judge/rubric evaluator has not been wired.
+ *
+ * NOTE: `Rubric`, `DecisionJudge`, and `LLMJudge` evaluators ship in the Judge Calibration
+ * slice (B/S-4) and attach via {@link AIExperimentScoringService.SetEvaluator}.
+ * For `Cost` and `Latency`, an explicit finite `oracleScoring.passThreshold` is required
+ * (no fallback default is guessed so a Latency goal never silently compares against 0.5 ms).
  */
 export function EvaluateDeterministicGoal(
     observation: MJSplitTestRunObservationEntity,
@@ -260,7 +379,7 @@ export function EvaluateDeterministicGoal(
 ): AIExperimentEvaluationOutput {
     const oracle = goalConfig.oracleScoring;
     const oracleType = oracle?.oracleType ?? 'Rubric';
-    const passThreshold = oracle?.passThreshold ?? 0.5;
+    const passThreshold = oracle?.passThreshold;
 
     if (oracleType === 'Cost') {
         const rawCost = observation.CostUSD;
@@ -272,6 +391,17 @@ export function EvaluateDeterministicGoal(
                 RawValue: null,
                 ErrorCode: 'MISSING_COST_USD',
                 Details: 'Observation has no CostUSD telemetry.',
+                EvaluatorMeta: { oracleType, rubricVersionId: oracle?.rubricVersionId },
+            };
+        }
+        if (passThreshold === undefined || passThreshold === null || !Number.isFinite(passThreshold)) {
+            return {
+                Status: 'Unavailable',
+                Passed: null,
+                Score: null,
+                RawValue: rawCost,
+                ErrorCode: 'MISSING_PASS_THRESHOLD',
+                Details: 'Cost oracle goal requires an explicit numeric oracleScoring.passThreshold (USD).',
                 EvaluatorMeta: { oracleType, rubricVersionId: oracle?.rubricVersionId },
             };
         }
@@ -297,6 +427,17 @@ export function EvaluateDeterministicGoal(
                 RawValue: null,
                 ErrorCode: 'MISSING_DURATION_MS',
                 Details: 'Observation has no DurationMS telemetry.',
+                EvaluatorMeta: { oracleType, rubricVersionId: oracle?.rubricVersionId },
+            };
+        }
+        if (passThreshold === undefined || passThreshold === null || !Number.isFinite(passThreshold)) {
+            return {
+                Status: 'Unavailable',
+                Passed: null,
+                Score: null,
+                RawValue: rawDuration,
+                ErrorCode: 'MISSING_PASS_THRESHOLD',
+                Details: 'Latency oracle goal requires an explicit numeric oracleScoring.passThreshold (ms).',
                 EvaluatorMeta: { oracleType, rubricVersionId: oracle?.rubricVersionId },
             };
         }
@@ -330,6 +471,8 @@ export function EvaluateDeterministicGoal(
  */
 export class AIExperimentScoringService extends BaseSingleton<AIExperimentScoringService> {
     private evaluator: AIExperimentScoreEvaluator | null = null;
+    private publisher: AIExperimentScorePublisher | null = null;
+    private readonly scoreLocks = new Map<string, Promise<void>>();
 
     protected constructor() {
         super();
@@ -339,14 +482,81 @@ export class AIExperimentScoringService extends BaseSingleton<AIExperimentScorin
         return super.getInstance<AIExperimentScoringService>();
     }
 
-    /** Installs an optional model-agnostic evaluator for Rubric/DecisionJudge/LLMJudge goals. */
+    /**
+     * Installs an optional model-agnostic evaluator for Rubric/DecisionJudge/LLMJudge goals.
+     * The built-in judge/rubric evaluator ships in the Judge Calibration slice (B/S-4).
+     */
     public SetEvaluator(evaluator: AIExperimentScoreEvaluator | null): void {
         this.evaluator = evaluator;
     }
 
+    /** Installs an optional WorkQueue publisher seam (used by tests; production uses WorkQueueEngine). */
+    public SetPublisher(publisher: AIExperimentScorePublisher | null): void {
+        this.publisher = publisher;
+    }
+
+    /**
+     * Publishes one `ai.experiment.score` WorkQueue message per AI-managed goal for a completed
+     * (or failed) non-excluded canary observation. Messages are partitioned exclusively by
+     * `(ObservationID, SplitTestGoalID)` and deduplicated per `(ObservationID, SplitTestGoalID, ScorerHash)`.
+     */
+    public async PublishObservationScores(
+        provider: IMetadataProvider,
+        callerUser: UserInfo,
+        observationId: string,
+        splitTestId: string,
+        options?: { RefreshSnapshots?: boolean },
+    ): Promise<PublishObservationScoresResult> {
+        if (!IsValidUUID(observationId) || !IsValidUUID(splitTestId)) {
+            return { PublishedCount: 0, SkippedGoalCount: 0, FailedCount: 0 };
+        }
+        const writeUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, callerUser);
+        const rv = new RunView(asRunViewProvider(provider));
+        const goalsRes = await rv.RunView<GoalRow>(
+            {
+                EntityName: 'MJ: Split Test Goals',
+                ExtraFilter: `SplitTestID='${EscapeSQLString(splitTestId)}'`,
+                Fields: ['ID', 'Name', 'Direction', 'GoalRole', 'Configuration'],
+                IgnoreMaxRows: true,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            writeUser,
+        );
+        if (!goalsRes.Success) {
+            throw new Error(`Failed to load goals for scoring dispatch on split test '${splitTestId}': ${goalsRes.ErrorMessage ?? 'unknown error'}`);
+        }
+        const goals = goalsRes.Results ?? [];
+        const refreshSnapshots = options?.RefreshSnapshots ?? true;
+        let publishedCount = 0;
+        let skippedGoalCount = 0;
+        let failedCount = 0;
+
+        for (const goal of goals) {
+            if (!IsAIManagedGoalConfig(parseGoalConfig(goal.Configuration))) {
+                skippedGoalCount += 1;
+                continue;
+            }
+            const scorerHash = ComputeScorerHash(goal.ID, goal.Configuration);
+            const ok = await this.publishScoreMessage({
+                ObservationID: observationId,
+                SplitTestGoalID: goal.ID,
+                ScorerHash: scorerHash,
+                RefreshSnapshots: refreshSnapshots,
+            }, splitTestId, provider, writeUser);
+            if (ok) {
+                publishedCount += 1;
+            } else {
+                failedCount += 1;
+            }
+        }
+        return { PublishedCount: publishedCount, SkippedGoalCount: skippedGoalCount, FailedCount: failedCount };
+    }
+
     /**
      * Enqueues a `Pending` `MJ: Split Test Run Scores` row for an observation + goal pair.
-     * Strictly refuses human-managed goals (managed-goal zero-overwrite protection).
+     * Strictly refuses human-managed goals (managed-goal zero-overwrite protection), cross-test
+     * pairs, excluded observations, and non-terminal observations.
      */
     public async EnqueueScore(
         provider: IMetadataProvider,
@@ -367,6 +577,15 @@ export class AIExperimentScoringService extends BaseSingleton<AIExperimentScorin
         const obs = await this.loadObservation(provider, writeUser, observationId);
         if (!obs) {
             return { Enqueued: false, Reason: 'ObservationNotFound' };
+        }
+        if (!UUIDsEqual(goal.SplitTestID, obs.SplitTestID)) {
+            return { Enqueued: false, Reason: 'InvalidPair' };
+        }
+        if (obs.SamplingDisposition === 'Excluded') {
+            return { Enqueued: false, Reason: 'ObservationExcluded' };
+        }
+        if (!SCORABLE_OBSERVATION_STATUSES.has(obs.Status)) {
+            return { Enqueued: false, Reason: 'ObservationNotTerminal' };
         }
 
         const scorerHash = scorerHashOverride?.trim() || ComputeScorerHash(goal.ID, goal.Configuration);
@@ -399,7 +618,7 @@ export class AIExperimentScoringService extends BaseSingleton<AIExperimentScorin
                     timing: { queuedAt: new Date().toISOString(), attemptCount: 0 },
                 };
                 if (!(await score.Save())) {
-                    // Concurrent enqueue may have won unique constraint on (ObservationID, SplitTestGoalID, ScorerHash).
+                    // Concurrent enqueue may have won unique constraint on (ObservationID, SplitTestGoalID).
                     const winner = await this.findExistingScore(provider, writeUser, observationId, goalId, scorerHash);
                     if (winner) {
                         return { Enqueued: false, ScoreID: winner.ID, Reason: 'AlreadyExists' };
@@ -413,7 +632,8 @@ export class AIExperimentScoringService extends BaseSingleton<AIExperimentScorin
 
     /**
      * Atomically claims a `Pending` (or lease-expired `Running`) score row using a fresh UUID
-     * `ClaimToken`, then re-reads with `BypassCache: true` to confirm ownership before returning.
+     * `ClaimToken`. Uses a database compare-and-swap UPDATE when the provider supports
+     * `ExecuteSQL`, and serializes per `scoreId` with a local mutex fallback on non-SQL providers.
      */
     public async ClaimScore(
         provider: IMetadataProvider,
@@ -428,72 +648,158 @@ export class AIExperimentScoringService extends BaseSingleton<AIExperimentScorin
         const leaseTimeoutMs = options?.LeaseTimeoutMs ?? DEFAULT_LEASE_TIMEOUT_MS;
         const writeUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, callerUser);
 
-        return await ServerOperationScopeManager.Instance.RunWithAuthority(
-            {
-                operationKey: AI_EXPERIMENT_CLAIM_SCORE_OP,
-                source: 'ServerEngine',
-                allowedEntities: ['MJ: Split Test Run Scores'],
-                userId: writeUser.ID,
-                targetRecordId: scoreId,
-            },
-            async () => {
-                const score = await this.loadFreshScore(provider, writeUser, scoreId);
-                if (!score) {
-                    return { Claimed: false, ScoreID: scoreId, Reason: 'NotFound' };
-                }
-                const goal = await this.loadGoal(provider, writeUser, score.SplitTestGoalID);
-                if (!goal || !IsAIManagedGoalConfig(parseGoalConfig(goal.Configuration))) {
-                    return { Claimed: false, ScoreID: scoreId, Reason: 'NotManagedGoal' };
-                }
-                if (score.Status === 'Scored' || score.Status === 'Excluded') {
-                    return { Claimed: false, ScoreID: scoreId, Reason: 'AlreadyTerminal' };
-                }
-                if (score.Status === 'Running') {
-                    const claimedAtMs = score.ClaimedAt ? new Date(score.ClaimedAt).getTime() : 0;
-                    if (now.getTime() - claimedAtMs < leaseTimeoutMs) {
-                        return { Claimed: false, ScoreID: scoreId, Reason: 'LeaseActive' };
+        return await this.withScoreLock(scoreId, async () =>
+            await ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: AI_EXPERIMENT_CLAIM_SCORE_OP,
+                    source: 'ServerEngine',
+                    allowedEntities: ['MJ: Split Test Run Scores'],
+                    userId: writeUser.ID,
+                    targetRecordId: scoreId,
+                },
+                async () => {
+                    const score = await this.loadFreshScore(provider, writeUser, scoreId);
+                    if (!score) {
+                        return { Claimed: false, ScoreID: scoreId, Reason: 'NotFound' };
                     }
-                }
+                    const goal = await this.loadGoal(provider, writeUser, score.SplitTestGoalID);
+                    if (!goal || !IsAIManagedGoalConfig(parseGoalConfig(goal.Configuration))) {
+                        return { Claimed: false, ScoreID: scoreId, Reason: 'NotManagedGoal' };
+                    }
+                    if (score.Status === 'Scored' || score.Status === 'Excluded') {
+                        return { Claimed: false, ScoreID: scoreId, Reason: 'AlreadyTerminal' };
+                    }
+                    if (score.Status === 'Running') {
+                        const claimedAtMs = score.ClaimedAt ? new Date(score.ClaimedAt).getTime() : 0;
+                        const elapsedMs = now.getTime() - claimedAtMs;
+                        if (elapsedMs < leaseTimeoutMs) {
+                            const remainingSec = Math.max(1, Math.ceil((leaseTimeoutMs - elapsedMs) / 1000));
+                            return {
+                                Claimed: false,
+                                ScoreID: scoreId,
+                                Reason: 'LeaseActive',
+                                RemainingLeaseSeconds: remainingSec,
+                            };
+                        }
+                    }
 
-                const claimToken = randomUUID();
-                const nextAttempt = (score.AttemptCount ?? 0) + 1;
-                score.Status = 'Running';
-                score.ClaimToken = claimToken;
-                score.ClaimedAt = now;
-                score.AttemptCount = nextAttempt;
-                const existingCfg = score.ConfigurationObject ?? { schemaVersion: SCORE_CONFIG_SCHEMA_VERSION };
-                score.ConfigurationObject = {
-                    ...existingCfg,
-                    timing: {
-                        ...(existingCfg.timing ?? {}),
-                        startedAt: now.toISOString(),
-                        attemptCount: nextAttempt,
-                    },
-                };
+                    const claimToken = randomUUID();
+                    const nextAttempt = (score.AttemptCount ?? 0) + 1;
+                    const existingCfg = score.ConfigurationObject ?? { schemaVersion: SCORE_CONFIG_SCHEMA_VERSION };
+                    const nextConfig = {
+                        ...existingCfg,
+                        timing: {
+                            ...(existingCfg.timing ?? {}),
+                            startedAt: now.toISOString(),
+                            attemptCount: nextAttempt,
+                        },
+                    };
 
-                if (!(await score.Save())) {
-                    return { Claimed: false, ScoreID: scoreId, Reason: 'AlreadyClaimed' };
-                }
+                    if (isSqlCapableProvider(provider)) {
+                        const expiredBefore = new Date(now.getTime() - leaseTimeoutMs);
+                        const cas = await this.executeAtomicClaimSQL(
+                            provider,
+                            writeUser,
+                            scoreId,
+                            claimToken,
+                            now,
+                            expiredBefore,
+                            JSON.stringify(nextConfig),
+                        );
+                        if (!cas) {
+                            return { Claimed: false, ScoreID: scoreId, Reason: 'AlreadyClaimed' };
+                        }
+                        return {
+                            Claimed: true,
+                            ScoreID: cas.ID,
+                            ClaimToken: claimToken,
+                            AttemptCount: cas.AttemptCount,
+                        };
+                    }
 
-                // Re-read authoritatively so duplicate workers racing on the same row are fenced.
-                const verified = await this.loadFreshScore(provider, writeUser, scoreId);
-                if (!verified || verified.Status !== 'Running' || !UUIDsEqual(verified.ClaimToken, claimToken)) {
-                    return { Claimed: false, ScoreID: scoreId, Reason: 'AlreadyClaimed' };
-                }
+                    score.Status = 'Running';
+                    score.ClaimToken = claimToken;
+                    score.ClaimedAt = now;
+                    score.AttemptCount = nextAttempt;
+                    score.ConfigurationObject = nextConfig;
 
-                return {
-                    Claimed: true,
-                    ScoreID: verified.ID,
-                    ClaimToken: claimToken,
-                    AttemptCount: nextAttempt,
-                };
-            },
+                    if (!(await score.Save())) {
+                        return { Claimed: false, ScoreID: scoreId, Reason: 'AlreadyClaimed' };
+                    }
+
+                    // Re-read authoritatively so duplicate workers racing on the same row are fenced.
+                    const verified = await this.loadFreshScore(provider, writeUser, scoreId);
+                    if (!verified || verified.Status !== 'Running' || !UUIDsEqual(verified.ClaimToken, claimToken)) {
+                        return { Claimed: false, ScoreID: scoreId, Reason: 'AlreadyClaimed' };
+                    }
+
+                    return {
+                        Claimed: true,
+                        ScoreID: verified.ID,
+                        ClaimToken: claimToken,
+                        AttemptCount: nextAttempt,
+                    };
+                },
+            ),
+        );
+    }
+
+    /**
+     * Releases an in-flight claim back to `Pending` when evaluation or persistence throws after
+     * acquiring a lease, so WorkQueue retries immediately instead of waiting out the full lease.
+     */
+    public async ReleaseClaim(
+        provider: IMetadataProvider,
+        callerUser: UserInfo,
+        scoreId: string,
+        claimToken: string,
+        reason?: string,
+    ): Promise<boolean> {
+        if (!IsValidUUID(scoreId) || !IsValidUUID(claimToken)) {
+            return false;
+        }
+        const writeUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, callerUser);
+        return await this.withScoreLock(scoreId, async () =>
+            await ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: AI_EXPERIMENT_RECONCILE_SCORE_OP,
+                    source: 'ServerEngine',
+                    allowedEntities: ['MJ: Split Test Run Scores'],
+                    userId: writeUser.ID,
+                    targetRecordId: scoreId,
+                },
+                async () => {
+                    if (isSqlCapableProvider(provider)) {
+                        const released = await this.executeAtomicReleaseSQL(
+                            provider,
+                            writeUser,
+                            scoreId,
+                            claimToken,
+                            (reason ?? 'RETRY_RELEASED').slice(0, MAX_ERROR_CODE_LENGTH),
+                        );
+                        return released;
+                    }
+                    const score = await this.loadFreshScore(provider, writeUser, scoreId);
+                    if (!score || score.Status !== 'Running' || !UUIDsEqual(score.ClaimToken, claimToken)) {
+                        return false;
+                    }
+                    score.Status = 'Pending';
+                    score.ClaimToken = null;
+                    score.ClaimedAt = null;
+                    score.ErrorCode = 'RETRY_RELEASED';
+                    if (reason) {
+                        score.Details = reason;
+                    }
+                    return await score.Save();
+                },
+            ),
         );
     }
 
     /**
      * Records a terminal evaluation outcome only when the persisted row is still `Running`
      * AND matches the caller's `ClaimToken` (prevents duplicate/stale workers from overwriting).
+     * Uses atomic SQL CAS when supported, with a per-`scoreId` mutex fallback on non-SQL providers.
      */
     public async RecordScore(
         provider: IMetadataProvider,
@@ -508,65 +814,97 @@ export class AIExperimentScoringService extends BaseSingleton<AIExperimentScorin
         }
         const writeUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, callerUser);
 
-        return await ServerOperationScopeManager.Instance.RunWithAuthority(
-            {
-                operationKey: AI_EXPERIMENT_RECORD_SCORE_OP,
-                source: 'ServerEngine',
-                allowedEntities: ['MJ: Split Test Run Scores'],
-                userId: writeUser.ID,
-                targetRecordId: scoreId,
-            },
-            async () => {
-                const score = await this.loadFreshScore(provider, writeUser, scoreId);
-                if (!score) {
-                    return { Recorded: false, ScoreID: scoreId, Reason: 'NotFound' };
-                }
-                const goal = await this.loadGoal(provider, writeUser, score.SplitTestGoalID);
-                if (!goal || !IsAIManagedGoalConfig(parseGoalConfig(goal.Configuration))) {
-                    return { Recorded: false, ScoreID: scoreId, Reason: 'NotManagedGoal' };
-                }
-                if (score.Status !== 'Running') {
-                    return { Recorded: false, ScoreID: scoreId, Reason: 'NotRunning' };
-                }
-                if (!UUIDsEqual(score.ClaimToken, claimToken)) {
-                    return { Recorded: false, ScoreID: scoreId, Reason: 'ClaimTokenMismatch' };
-                }
+        return await this.withScoreLock(scoreId, async () =>
+            await ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: AI_EXPERIMENT_RECORD_SCORE_OP,
+                    source: 'ServerEngine',
+                    allowedEntities: ['MJ: Split Test Run Scores'],
+                    userId: writeUser.ID,
+                    targetRecordId: scoreId,
+                },
+                async () => {
+                    const score = await this.loadFreshScore(provider, writeUser, scoreId);
+                    if (!score) {
+                        return { Recorded: false, ScoreID: scoreId, Reason: 'NotFound' };
+                    }
+                    const goal = await this.loadGoal(provider, writeUser, score.SplitTestGoalID);
+                    if (!goal || !IsAIManagedGoalConfig(parseGoalConfig(goal.Configuration))) {
+                        return { Recorded: false, ScoreID: scoreId, Reason: 'NotManagedGoal' };
+                    }
+                    if (score.Status !== 'Running') {
+                        return { Recorded: false, ScoreID: scoreId, Reason: 'NotRunning' };
+                    }
+                    if (!UUIDsEqual(score.ClaimToken, claimToken)) {
+                        return { Recorded: false, ScoreID: scoreId, Reason: 'ClaimTokenMismatch' };
+                    }
 
-                score.Status = evaluation.Status;
-                score.Passed = evaluation.Passed;
-                score.Score = clampUnitScore(evaluation.Score);
-                score.RawValue = evaluation.RawValue !== null && Number.isFinite(evaluation.RawValue) ? evaluation.RawValue : null;
-                score.RubricEvaluationID = evaluation.RubricEvaluationID && IsValidUUID(evaluation.RubricEvaluationID)
-                    ? evaluation.RubricEvaluationID
-                    : null;
-                score.JudgePromptRunID = evaluation.JudgePromptRunID && IsValidUUID(evaluation.JudgePromptRunID)
-                    ? evaluation.JudgePromptRunID
-                    : null;
-                score.JudgeCostUSD =
-                    evaluation.JudgeCostUSD !== null && evaluation.JudgeCostUSD !== undefined && Number.isFinite(evaluation.JudgeCostUSD)
-                        ? Math.max(0, evaluation.JudgeCostUSD)
+                    const clampedScore = clampUnitScore(evaluation.Score);
+                    const safeRaw = evaluation.RawValue !== null && Number.isFinite(evaluation.RawValue) ? evaluation.RawValue : null;
+                    const rubricEvalId = evaluation.RubricEvaluationID && IsValidUUID(evaluation.RubricEvaluationID)
+                        ? evaluation.RubricEvaluationID
                         : null;
-                score.Details = evaluation.Details ?? null;
-                score.ErrorCode = evaluation.ErrorCode ? evaluation.ErrorCode.slice(0, MAX_ERROR_CODE_LENGTH) : null;
-                score.ScoredAt = now;
-                score.ClaimToken = null;
-                const existingCfg = score.ConfigurationObject ?? { schemaVersion: SCORE_CONFIG_SCHEMA_VERSION };
-                score.ConfigurationObject = {
-                    ...existingCfg,
-                    evaluator: evaluation.EvaluatorMeta ?? existingCfg.evaluator,
-                    evidence: evaluation.Evidence ?? existingCfg.evidence,
-                    timing: {
-                        ...(existingCfg.timing ?? {}),
-                        finishedAt: now.toISOString(),
-                        attemptCount: score.AttemptCount,
-                    },
-                };
+                    const judgePromptRunId = evaluation.JudgePromptRunID && IsValidUUID(evaluation.JudgePromptRunID)
+                        ? evaluation.JudgePromptRunID
+                        : null;
+                    const judgeCost =
+                        evaluation.JudgeCostUSD !== null && evaluation.JudgeCostUSD !== undefined && Number.isFinite(evaluation.JudgeCostUSD)
+                            ? Math.max(0, evaluation.JudgeCostUSD)
+                            : null;
+                    const errorCode = evaluation.ErrorCode ? evaluation.ErrorCode.slice(0, MAX_ERROR_CODE_LENGTH) : null;
+                    const existingCfg = score.ConfigurationObject ?? { schemaVersion: SCORE_CONFIG_SCHEMA_VERSION };
+                    const nextConfig = {
+                        ...existingCfg,
+                        evaluator: evaluation.EvaluatorMeta ?? existingCfg.evaluator,
+                        evidence: evaluation.Evidence ?? existingCfg.evidence,
+                        timing: {
+                            ...(existingCfg.timing ?? {}),
+                            finishedAt: now.toISOString(),
+                            attemptCount: score.AttemptCount,
+                        },
+                    };
 
-                if (!(await score.Save())) {
-                    throw new Error(`Failed to record score '${scoreId}': ${score.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-                }
-                return { Recorded: true, ScoreID: score.ID, Status: score.Status };
-            },
+                    if (isSqlCapableProvider(provider)) {
+                        const updated = await this.executeAtomicRecordSQL(provider, writeUser, {
+                            ScoreID: scoreId,
+                            ClaimToken: claimToken,
+                            Status: evaluation.Status,
+                            Passed: evaluation.Passed,
+                            Score: clampedScore,
+                            RawValue: safeRaw,
+                            RubricEvaluationID: rubricEvalId,
+                            JudgePromptRunID: judgePromptRunId,
+                            JudgeCostUSD: judgeCost,
+                            Details: evaluation.Details ?? null,
+                            ErrorCode: errorCode,
+                            ScoredAt: now,
+                            ConfigurationJSON: JSON.stringify(nextConfig),
+                        });
+                        if (!updated) {
+                            return { Recorded: false, ScoreID: scoreId, Reason: 'ClaimTokenMismatch' };
+                        }
+                        return { Recorded: true, ScoreID: score.ID, Status: evaluation.Status };
+                    }
+
+                    score.Status = evaluation.Status;
+                    score.Passed = evaluation.Passed;
+                    score.Score = clampedScore;
+                    score.RawValue = safeRaw;
+                    score.RubricEvaluationID = rubricEvalId;
+                    score.JudgePromptRunID = judgePromptRunId;
+                    score.JudgeCostUSD = judgeCost;
+                    score.Details = evaluation.Details ?? null;
+                    score.ErrorCode = errorCode;
+                    score.ScoredAt = now;
+                    score.ClaimToken = null;
+                    score.ConfigurationObject = nextConfig;
+
+                    if (!(await score.Save())) {
+                        throw new Error(`Failed to record score '${scoreId}': ${score.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                    }
+                    return { Recorded: true, ScoreID: score.ID, Status: score.Status };
+                },
+            ),
         );
     }
 
@@ -585,59 +923,157 @@ export class AIExperimentScoringService extends BaseSingleton<AIExperimentScorin
         const maxAttempts = options?.MaxAttempts ?? DEFAULT_MAX_SCORE_ATTEMPTS;
         const writeUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, callerUser);
 
-        return await ServerOperationScopeManager.Instance.RunWithAuthority(
-            {
-                operationKey: AI_EXPERIMENT_RECONCILE_SCORE_OP,
-                source: 'ServerEngine',
-                allowedEntities: ['MJ: Split Test Run Scores'],
-                userId: writeUser.ID,
-                targetRecordId: scoreId,
-            },
-            async () => {
-                const score = await this.loadFreshScore(provider, writeUser, scoreId);
-                if (!score) {
-                    return { Reconciled: false, ScoreID: scoreId, Reason: 'NotFound' };
-                }
-                if (score.Status !== 'Running') {
-                    return { Reconciled: false, ScoreID: scoreId, Reason: 'NotRunning' };
-                }
-                const claimedAtMs = score.ClaimedAt ? new Date(score.ClaimedAt).getTime() : 0;
-                if (now.getTime() - claimedAtMs < leaseTimeoutMs) {
-                    return { Reconciled: false, ScoreID: scoreId, Reason: 'LeaseStillActive' };
-                }
+        return await this.withScoreLock(scoreId, async () =>
+            await ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: AI_EXPERIMENT_RECONCILE_SCORE_OP,
+                    source: 'ServerEngine',
+                    allowedEntities: ['MJ: Split Test Run Scores'],
+                    userId: writeUser.ID,
+                    targetRecordId: scoreId,
+                },
+                async () => {
+                    const score = await this.loadFreshScore(provider, writeUser, scoreId);
+                    if (!score) {
+                        return { Reconciled: false, ScoreID: scoreId, Reason: 'NotFound' };
+                    }
+                    if (score.Status !== 'Running') {
+                        return { Reconciled: false, ScoreID: scoreId, Reason: 'NotRunning' };
+                    }
+                    const claimedAtMs = score.ClaimedAt ? new Date(score.ClaimedAt).getTime() : 0;
+                    if (now.getTime() - claimedAtMs < leaseTimeoutMs) {
+                        return { Reconciled: false, ScoreID: scoreId, Reason: 'LeaseStillActive' };
+                    }
 
-                const exhausted = (score.AttemptCount ?? 0) >= maxAttempts;
-                const newStatus: MJSplitTestRunScoreEntity['Status'] = exhausted ? 'Unavailable' : 'Pending';
-                score.Status = newStatus;
-                score.ClaimToken = null;
-                score.ErrorCode = exhausted ? 'LEASE_EXPIRED_EXHAUSTED' : 'LEASE_RECONCILED';
-                const existingCfg = score.ConfigurationObject ?? { schemaVersion: SCORE_CONFIG_SCHEMA_VERSION };
-                score.ConfigurationObject = {
-                    ...existingCfg,
-                    reconciliation: {
-                        ambiguousDispatch: true,
-                        reconciledBy: options?.ReconciledBy ?? 'AIExperimentScoringService',
-                        reconciledAt: now.toISOString(),
-                    },
-                };
+                    const exhausted = (score.AttemptCount ?? 0) >= maxAttempts;
+                    const newStatus: MJSplitTestRunScoreEntity['Status'] = exhausted ? 'Unavailable' : 'Pending';
+                    score.Status = newStatus;
+                    score.ClaimToken = null;
+                    score.ClaimedAt = null;
+                    score.ErrorCode = exhausted ? 'LEASE_EXPIRED_EXHAUSTED' : 'LEASE_RECONCILED';
+                    const existingCfg = score.ConfigurationObject ?? { schemaVersion: SCORE_CONFIG_SCHEMA_VERSION };
+                    score.ConfigurationObject = {
+                        ...existingCfg,
+                        reconciliation: {
+                            ambiguousDispatch: true,
+                            reconciledBy: options?.ReconciledBy ?? 'AIExperimentScoringService',
+                            reconciledAt: now.toISOString(),
+                        },
+                    };
 
-                if (!(await score.Save())) {
-                    throw new Error(`Failed to reconcile score '${scoreId}': ${score.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-                }
-                return { Reconciled: true, ScoreID: score.ID, NewStatus: newStatus };
-            },
+                    if (!(await score.Save())) {
+                        throw new Error(`Failed to reconcile score '${scoreId}': ${score.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                    }
+                    return { Reconciled: true, ScoreID: score.ID, NewStatus: newStatus };
+                },
+            ),
         );
+    }
+
+    /**
+     * Scheduled sweep reconciling lease-expired `Running` rows and republishing `Pending` rows
+     * onto the `ai.experiment.score` WorkQueue topic so crashed or failed deliveries recover.
+     */
+    public async ReconcileStaleAndPendingScores(
+        provider: IMetadataProvider,
+        callerUser: UserInfo,
+        options?: { LeaseTimeoutMs?: number; MaxAttempts?: number; BatchSize?: number; Now?: Date },
+    ): Promise<ReconcileSweepResult> {
+        const now = options?.Now ?? new Date();
+        const leaseTimeoutMs = options?.LeaseTimeoutMs ?? DEFAULT_LEASE_TIMEOUT_MS;
+        const maxAttempts = options?.MaxAttempts ?? DEFAULT_MAX_SCORE_ATTEMPTS;
+        const batchSize = options?.BatchSize ?? DEFAULT_RECONCILE_BATCH_SIZE;
+        const writeUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, callerUser);
+        const rv = new RunView(asRunViewProvider(provider));
+
+        const staleCutoffIso = new Date(now.getTime() - leaseTimeoutMs).toISOString();
+        const [staleRes, pendingRes] = await rv.RunViews<Record<string, unknown>>(
+            [
+                {
+                    EntityName: 'MJ: Split Test Run Scores',
+                    ExtraFilter: `Status='Running' AND ClaimedAt <= '${EscapeSQLString(staleCutoffIso)}'`,
+                    Fields: ['ID'],
+                    MaxRows: batchSize,
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+                {
+                    EntityName: 'MJ: Split Test Run Scores',
+                    ExtraFilter: `Status='Pending'`,
+                    Fields: ['ID', 'ObservationID', 'SplitTestGoalID', 'ScorerHash'],
+                    MaxRows: batchSize,
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+            ],
+            writeUser,
+        );
+
+        let reconciledCount = 0;
+        let exhaustedCount = 0;
+        if (staleRes.Success && staleRes.Results) {
+            for (const row of staleRes.Results as Array<{ ID: string }>) {
+                const res = await this.ReconcileScore(provider, writeUser, row.ID, {
+                    LeaseTimeoutMs: leaseTimeoutMs,
+                    MaxAttempts: maxAttempts,
+                    ReconciledBy: 'AIExperimentScoreReconciler',
+                    Now: now,
+                });
+                if (res.Reconciled) {
+                    if (res.NewStatus === 'Pending') {
+                        reconciledCount += 1;
+                    } else {
+                        exhaustedCount += 1;
+                    }
+                }
+            }
+        }
+
+        let republishedCount = 0;
+        if (pendingRes.Success && pendingRes.Results) {
+            for (const row of pendingRes.Results as Array<{
+                ID: string;
+                ObservationID: string;
+                SplitTestGoalID: string;
+                ScorerHash?: string;
+            }>) {
+                const ok = await this.publishScoreMessage(
+                    {
+                        ObservationID: row.ObservationID,
+                        SplitTestGoalID: row.SplitTestGoalID,
+                        ScorerHash: row.ScorerHash,
+                        RefreshSnapshots: true,
+                    },
+                    undefined,
+                    provider,
+                    writeUser,
+                );
+                if (ok) {
+                    republishedCount += 1;
+                }
+            }
+        }
+
+        return { ReconciledCount: reconciledCount, ExhaustedCount: exhaustedCount, RepublishedCount: republishedCount };
     }
 
     /**
      * End-to-end WorkQueue execution for a single `(ObservationID, SplitTestGoalID)` score item:
      * enqueue (idempotent) → `ClaimToken`-fenced claim → evaluate → `ClaimToken`-fenced write.
+     * On any error thrown after acquiring the claim, releases the claim back to `Pending` before
+     * rethrowing so the WorkQueue retry proceeds immediately instead of hitting `LeaseActive`.
      */
     public async ProcessScoreWorkItem(
         provider: IMetadataProvider,
         callerUser: UserInfo,
         payload: AIExperimentScoreMessagePayload,
-    ): Promise<{ Handled: boolean; ScoreID?: string; Status?: MJSplitTestRunScoreEntity['Status']; SkippedReason?: string }> {
+    ): Promise<{
+        Handled: boolean;
+        ScoreID?: string;
+        Status?: MJSplitTestRunScoreEntity['Status'];
+        SkippedReason?: string;
+        RemainingLeaseSeconds?: number;
+    }> {
         const enqueue = await this.EnqueueScore(provider, callerUser, payload.ObservationID, payload.SplitTestGoalID, payload.ScorerHash);
         const scoreId = enqueue.ScoreID;
         if (!scoreId) {
@@ -646,36 +1082,58 @@ export class AIExperimentScoringService extends BaseSingleton<AIExperimentScorin
 
         const claim = await this.ClaimScore(provider, callerUser, scoreId);
         if (!claim.Claimed || !claim.ClaimToken) {
-            return { Handled: false, ScoreID: scoreId, SkippedReason: claim.Reason ?? 'ClaimSkipped' };
+            return {
+                Handled: false,
+                ScoreID: scoreId,
+                SkippedReason: claim.Reason ?? 'ClaimSkipped',
+                RemainingLeaseSeconds: claim.RemainingLeaseSeconds,
+            };
         }
 
         const writeUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, callerUser);
-        const obs = await this.loadObservation(provider, writeUser, payload.ObservationID);
-        const goal = await this.loadGoal(provider, writeUser, payload.SplitTestGoalID);
-        const goalConfig = parseGoalConfig(goal?.Configuration);
-        if (!obs || !goal || !goalConfig || !IsAIManagedGoalConfig(goalConfig)) {
-            return { Handled: false, ScoreID: scoreId, SkippedReason: 'NotManagedGoal' };
+        try {
+            const obs = await this.loadObservation(provider, writeUser, payload.ObservationID);
+            const goal = await this.loadGoal(provider, writeUser, payload.SplitTestGoalID);
+            const goalConfig = parseGoalConfig(goal?.Configuration);
+            if (!obs || !goal || !goalConfig || !IsAIManagedGoalConfig(goalConfig)) {
+                await this.ReleaseClaim(provider, writeUser, scoreId, claim.ClaimToken, 'NotManagedGoal');
+                return { Handled: false, ScoreID: scoreId, SkippedReason: 'NotManagedGoal' };
+            }
+
+            const evaluation = this.evaluator
+                ? await this.evaluator.Evaluate({ Observation: obs, Goal: goal, GoalConfig: goalConfig, Provider: provider, ContextUser: writeUser })
+                : EvaluateDeterministicGoal(obs, goalConfig);
+
+            const recorded = await this.RecordScore(provider, writeUser, scoreId, claim.ClaimToken, evaluation);
+            if (!recorded.Recorded) {
+                return { Handled: false, ScoreID: scoreId, SkippedReason: recorded.Reason ?? 'RecordSkipped' };
+            }
+
+            if (payload.RefreshSnapshots) {
+                await this.RefreshCanarySnapshots(provider, writeUser, obs.SplitTestID);
+            }
+
+            return { Handled: true, ScoreID: scoreId, Status: recorded.Status };
+        } catch (err) {
+            const reason = err instanceof Error ? err.message : String(err);
+            await this.ReleaseClaim(provider, writeUser, scoreId, claim.ClaimToken, reason).catch((releaseErr) => {
+                LogError(`AIExperimentScoringService.ReleaseClaim failed for '${scoreId}': ${releaseErr instanceof Error ? releaseErr.message : String(releaseErr)}`);
+            });
+            throw err;
         }
-
-        const evaluation = this.evaluator
-            ? await this.evaluator.Evaluate({ Observation: obs, Goal: goal, GoalConfig: goalConfig, Provider: provider, ContextUser: writeUser })
-            : EvaluateDeterministicGoal(obs, goalConfig);
-
-        const recorded = await this.RecordScore(provider, writeUser, scoreId, claim.ClaimToken, evaluation);
-        if (!recorded.Recorded) {
-            return { Handled: false, ScoreID: scoreId, SkippedReason: recorded.Reason ?? 'RecordSkipped' };
-        }
-
-        if (payload.RefreshSnapshots) {
-            await this.RefreshCanarySnapshots(provider, writeUser, obs.SplitTestID);
-        }
-
-        return { Handled: true, ScoreID: scoreId, Status: recorded.Status };
     }
 
     /**
      * Computes and persists `EvaluatedDenominator` snapshots strictly for AI-managed goals
      * on a canary split test. Human-managed goals are strictly skipped (zero-overwrite protection).
+     *
+     * Statistical invariants:
+     * - Conversion denominators, posteriors, and z-tests include ONLY exposed primary-subject
+     *   observations (`IsPrimarySubjectObservation === true && ExposedAt !== null`).
+     * - SRM counts distinct `SplitTestAssignmentID` per non-holdout variant.
+     * - Latency, cost, and error-rate telemetry include ALL included observations.
+     * - Pass-rate statistics always evaluate with `Direction: 'Maximize'` because
+     *   `oracleScoring.direction` already determines `Passed`.
      */
     public async RefreshCanarySnapshots(
         provider: IMetadataProvider,
@@ -716,7 +1174,7 @@ export class AIExperimentScoringService extends BaseSingleton<AIExperimentScorin
                 {
                     EntityName: 'MJ: Split Test Run Observations',
                     ExtraFilter: `SplitTestID='${escapedId}' AND SamplingDisposition <> 'Excluded'`,
-                    Fields: ['ID', 'SplitTestVariantID', 'IsPrimarySubjectObservation', 'Status', 'SamplingDisposition', 'DurationMS', 'CostUSD', 'ExposedAt'],
+                    Fields: ['ID', 'SplitTestVariantID', 'SplitTestAssignmentID', 'IsPrimarySubjectObservation', 'Status', 'SamplingDisposition', 'DurationMS', 'CostUSD', 'ExposedAt'],
                     IgnoreMaxRows: true,
                     ResultType: 'simple',
                     BypassCache: true,
@@ -725,9 +1183,22 @@ export class AIExperimentScoringService extends BaseSingleton<AIExperimentScorin
             writeUser,
         );
 
-        if (!testRes.Success || !testRes.Results || testRes.Results.length === 0) {
+        if (!testRes.Success) {
+            throw new Error(`Failed to read split test '${splitTestId}' for snapshot refresh: ${testRes.ErrorMessage ?? 'unknown error'}`);
+        }
+        if (!testRes.Results || testRes.Results.length === 0) {
             throw new Error(`Split test '${splitTestId}' was not found for snapshot refresh.`);
         }
+        if (!variantsRes.Success) {
+            throw new Error(`Failed to read variants for snapshot refresh: ${variantsRes.ErrorMessage ?? 'unknown error'}`);
+        }
+        if (!goalsRes.Success) {
+            throw new Error(`Failed to read goals for snapshot refresh: ${goalsRes.ErrorMessage ?? 'unknown error'}`);
+        }
+        if (!obsRes.Success) {
+            throw new Error(`Failed to read observations for snapshot refresh: ${obsRes.ErrorMessage ?? 'unknown error'}`);
+        }
+
         const splitTestRow = testRes.Results[0] as unknown as Pick<MJSplitTestEntity, 'ID' | 'ConfidenceThreshold'>;
         const variants = (variantsRes.Results ?? []) as unknown as MJSplitTestVariantEntity[];
         const goals = (goalsRes.Results ?? []) as unknown as GoalRow[];
@@ -742,8 +1213,12 @@ export class AIExperimentScoringService extends BaseSingleton<AIExperimentScorin
         const scoredIds = scores.filter((s) => s.Status === 'Scored').map((s) => s.ID);
         const frozenHash = ComputeFrozenScoreCohortHash(scoredIds);
 
-        const srmObserved = variants.filter((v) => !v.IsHoldout).map((v) => (obsByVariant.Get(v.ID) ?? []).length);
-        const srmWeights = variants.filter((v) => !v.IsHoldout).map((v) => v.TrafficWeight);
+        const nonHoldoutVariants = variants.filter((v) => !v.IsHoldout);
+        const srmObserved = nonHoldoutVariants.map((v) => {
+            const vObs = obsByVariant.Get(v.ID) ?? [];
+            return new Set(vObs.map((o) => (o.SplitTestAssignmentID || o.ID).toLowerCase())).size;
+        });
+        const srmWeights = nonHoldoutVariants.map((v) => v.TrafficWeight);
         const srm = ComputeSampleRatioMismatch(srmObserved, srmWeights, DEFAULT_SRM_ALPHA);
 
         const scoresByGoal = GroupByUUID(scores, (s) => s.SplitTestGoalID);
@@ -759,21 +1234,18 @@ export class AIExperimentScoringService extends BaseSingleton<AIExperimentScorin
             },
             async () => {
                 for (const goal of managedGoals) {
+                    const expectedScorerHash = ComputeScorerHash(goal.ID, goal.Configuration);
                     const goalScores = scoresByGoal.Get(goal.ID) ?? [];
-                    const scoredByObs = new Map<string, ScoreSummaryRow>();
-                    for (const sc of goalScores) {
-                        if (sc.Status === 'Scored') {
-                            scoredByObs.set(sc.ObservationID.toLowerCase(), sc);
-                        }
-                    }
+                    const scoredByObs = selectCurrentScoredByObservation(goalScores, expectedScorerHash);
 
                     const metricInputs = variants.map((variant) => {
                         const vObs = obsByVariant.Get(variant.ID) ?? [];
-                        const exposedCount = vObs.filter((o) => o.ExposedAt !== null).length;
+                        const distinctAssignments = new Set(vObs.map((o) => (o.SplitTestAssignmentID || o.ID).toLowerCase())).size;
+                        const primaryExposedObs = vObs.filter((o) => o.IsPrimarySubjectObservation === true && o.ExposedAt !== null);
                         let evaluatedCount = 0;
                         let conversionsCount = 0;
                         let valueSum = 0;
-                        for (const o of vObs) {
+                        for (const o of primaryExposedObs) {
                             const sc = scoredByObs.get(o.ID.toLowerCase());
                             if (!sc) {
                                 continue;
@@ -791,16 +1263,18 @@ export class AIExperimentScoringService extends BaseSingleton<AIExperimentScorin
                             VariantKey: variant.VariantKey,
                             IsControl: variant.IsControl,
                             IsHoldout: variant.IsHoldout,
-                            AssignedCount: vObs.length,
-                            ExposedCount: exposedCount,
+                            AssignedCount: distinctAssignments,
+                            ExposedCount: primaryExposedObs.length,
                             EvaluatedDenominator: evaluatedCount,
                             ConversionsCount: conversionsCount,
                             ValueSum: RoundToSixDecimals(valueSum),
                         };
                     });
 
+                    // Pass/fail AI-managed goals already apply oracle.direction when computing Passed,
+                    // so pass-rate posteriors and z-tests must always maximize pass rate.
                     const detailed = ComputeGoalStatisticsDetailed(metricInputs, {
-                        Direction: goal.Direction,
+                        Direction: 'Maximize',
                         CredibleLevel: splitTestRow.ConfidenceThreshold ?? DEFAULT_CONFIDENCE_THRESHOLD,
                         Seed: HashStringToSeed(`${splitTestId}:${goal.ID}`),
                     });
@@ -866,6 +1340,175 @@ export class AIExperimentScoringService extends BaseSingleton<AIExperimentScorin
             SRMAlertTriggered: srm.AlertTriggered,
             FrozenScoreCohortHash: frozenHash,
         };
+    }
+
+    private async publishScoreMessage(
+        payload: AIExperimentScoreMessagePayload,
+        splitTestId: string | undefined,
+        provider: IMetadataProvider,
+        writeUser: UserInfo,
+    ): Promise<boolean> {
+        const partitionKey = `${payload.ObservationID.toLowerCase()}:${payload.SplitTestGoalID.toLowerCase()}`;
+        const deduplicationKey = `ai-exp-score:${partitionKey}:${(payload.ScorerHash ?? 'default').slice(0, 16)}`;
+
+        if (this.publisher) {
+            return await this.publisher({
+                Topic: AI_EXPERIMENT_SCORE_TOPIC,
+                Payload: payload,
+                PartitionKey: partitionKey,
+                DeduplicationKey: deduplicationKey,
+                CorrelationID: splitTestId,
+                Provider: provider,
+                ContextUser: writeUser,
+            });
+        }
+
+        try {
+            await EnsureWorkQueueConfigured(AI_EXPERIMENT_SCORE_TOPIC, writeUser, provider);
+            const results = await WorkQueueEngine.Instance.PublishAs<WorkJson>(
+                AI_EXPERIMENT_SCORE_TOPIC,
+                [
+                    {
+                        Payload: {
+                            ObservationID: payload.ObservationID,
+                            SplitTestGoalID: payload.SplitTestGoalID,
+                            ...(payload.ScorerHash ? { ScorerHash: payload.ScorerHash } : {}),
+                            ...(payload.RefreshSnapshots !== undefined ? { RefreshSnapshots: payload.RefreshSnapshots } : {}),
+                        },
+                        PartitionKey: partitionKey,
+                        DeduplicationKey: deduplicationKey,
+                        ...(splitTestId ? { CorrelationID: splitTestId } : {}),
+                    },
+                ],
+                { ContextUser: writeUser, Provider: provider },
+            );
+            const first = results[0];
+            if (!first || first.Status === 'Rejected') {
+                LogError(`AIExperimentScoringService: publish to '${AI_EXPERIMENT_SCORE_TOPIC}' rejected: ${first?.Error ?? 'unknown'}`);
+                return false;
+            }
+            return true;
+        } catch (err) {
+            LogError(`AIExperimentScoringService: publish to '${AI_EXPERIMENT_SCORE_TOPIC}' failed: ${err instanceof Error ? err.message : String(err)}`, undefined, err);
+            return false;
+        }
+    }
+
+    private async withScoreLock<T>(scoreId: string, fn: () => Promise<T>): Promise<T> {
+        const key = scoreId.toLowerCase();
+        const prev = this.scoreLocks.get(key) ?? Promise.resolve();
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const chained = prev.then(() => gate);
+        this.scoreLocks.set(key, chained);
+        await prev;
+        try {
+            return await fn();
+        } finally {
+            release();
+            if (this.scoreLocks.get(key) === chained) {
+                this.scoreLocks.delete(key);
+            }
+        }
+    }
+
+    private async executeAtomicClaimSQL(
+        provider: SqlCapableProvider,
+        user: UserInfo,
+        scoreId: string,
+        claimToken: string,
+        now: Date,
+        expiredBefore: Date,
+        configJson: string,
+    ): Promise<{ ID: string; AttemptCount: number } | null> {
+        const schema = quoteIdent(provider, provider.MJCoreSchemaName ?? '__mj');
+        const table = quoteIdent(provider, 'SplitTestRunScore');
+        const isPg = provider.PlatformKey === 'postgresql';
+        const p = (i: number) => paramPlaceholder(provider, i);
+        const returning = isPg ? ' RETURNING "ID", "AttemptCount"' : '';
+        const output = isPg ? '' : ' OUTPUT INSERTED.[ID], INSERTED.[AttemptCount]';
+        const sql = `UPDATE ${schema}.${table} SET ${quoteIdent(provider, 'Status')} = 'Running', ${quoteIdent(provider, 'ClaimToken')} = ${p(1)}, ${quoteIdent(provider, 'ClaimedAt')} = ${p(2)}, ${quoteIdent(provider, 'AttemptCount')} = ${quoteIdent(provider, 'AttemptCount')} + 1, ${quoteIdent(provider, 'Configuration')} = ${p(3)}${output} WHERE ${quoteIdent(provider, 'ID')} = ${p(4)} AND (${quoteIdent(provider, 'Status')} IN ('Pending', 'Failed', 'Unavailable') OR (${quoteIdent(provider, 'Status')} = 'Running' AND (${quoteIdent(provider, 'ClaimedAt')} IS NULL OR ${quoteIdent(provider, 'ClaimedAt')} <= ${p(5)})))${returning}`;
+        const rows = await provider.ExecuteSQL<{ ID: string; AttemptCount: number }>(
+            sql,
+            [claimToken, now.toISOString(), configJson, scoreId, expiredBefore.toISOString()],
+            { isMutation: true, description: 'Atomic ClaimToken CAS for SplitTestRunScore' },
+            user,
+        );
+        return rows && rows.length > 0 ? rows[0] : null;
+    }
+
+    private async executeAtomicReleaseSQL(
+        provider: SqlCapableProvider,
+        user: UserInfo,
+        scoreId: string,
+        claimToken: string,
+        errorCode: string,
+    ): Promise<boolean> {
+        const schema = quoteIdent(provider, provider.MJCoreSchemaName ?? '__mj');
+        const table = quoteIdent(provider, 'SplitTestRunScore');
+        const isPg = provider.PlatformKey === 'postgresql';
+        const p = (i: number) => paramPlaceholder(provider, i);
+        const returning = isPg ? ' RETURNING "ID"' : '';
+        const output = isPg ? '' : ' OUTPUT INSERTED.[ID]';
+        const sql = `UPDATE ${schema}.${table} SET ${quoteIdent(provider, 'Status')} = 'Pending', ${quoteIdent(provider, 'ClaimToken')} = NULL, ${quoteIdent(provider, 'ClaimedAt')} = NULL, ${quoteIdent(provider, 'ErrorCode')} = ${p(1)}${output} WHERE ${quoteIdent(provider, 'ID')} = ${p(2)} AND ${quoteIdent(provider, 'Status')} = 'Running' AND ${quoteIdent(provider, 'ClaimToken')} = ${p(3)}${returning}`;
+        const rows = await provider.ExecuteSQL<{ ID: string }>(
+            sql,
+            [errorCode, scoreId, claimToken],
+            { isMutation: true, description: 'Atomic ClaimToken release for SplitTestRunScore' },
+            user,
+        );
+        return Boolean(rows && rows.length > 0);
+    }
+
+    private async executeAtomicRecordSQL(
+        provider: SqlCapableProvider,
+        user: UserInfo,
+        args: {
+            ScoreID: string;
+            ClaimToken: string;
+            Status: MJSplitTestRunScoreEntity['Status'];
+            Passed: boolean | null;
+            Score: number | null;
+            RawValue: number | null;
+            RubricEvaluationID: string | null;
+            JudgePromptRunID: string | null;
+            JudgeCostUSD: number | null;
+            Details: string | null;
+            ErrorCode: string | null;
+            ScoredAt: Date;
+            ConfigurationJSON: string;
+        },
+    ): Promise<boolean> {
+        const schema = quoteIdent(provider, provider.MJCoreSchemaName ?? '__mj');
+        const table = quoteIdent(provider, 'SplitTestRunScore');
+        const isPg = provider.PlatformKey === 'postgresql';
+        const p = (i: number) => paramPlaceholder(provider, i);
+        const returning = isPg ? ' RETURNING "ID"' : '';
+        const output = isPg ? '' : ' OUTPUT INSERTED.[ID]';
+        const sql = `UPDATE ${schema}.${table} SET ${quoteIdent(provider, 'Status')} = ${p(1)}, ${quoteIdent(provider, 'Passed')} = ${p(2)}, ${quoteIdent(provider, 'Score')} = ${p(3)}, ${quoteIdent(provider, 'RawValue')} = ${p(4)}, ${quoteIdent(provider, 'RubricEvaluationID')} = ${p(5)}, ${quoteIdent(provider, 'JudgePromptRunID')} = ${p(6)}, ${quoteIdent(provider, 'JudgeCostUSD')} = ${p(7)}, ${quoteIdent(provider, 'Details')} = ${p(8)}, ${quoteIdent(provider, 'ErrorCode')} = ${p(9)}, ${quoteIdent(provider, 'ScoredAt')} = ${p(10)}, ${quoteIdent(provider, 'ClaimToken')} = NULL, ${quoteIdent(provider, 'Configuration')} = ${p(11)}${output} WHERE ${quoteIdent(provider, 'ID')} = ${p(12)} AND ${quoteIdent(provider, 'Status')} = 'Running' AND ${quoteIdent(provider, 'ClaimToken')} = ${p(13)}${returning}`;
+        const rows = await provider.ExecuteSQL<{ ID: string }>(
+            sql,
+            [
+                args.Status,
+                args.Passed,
+                args.Score,
+                args.RawValue,
+                args.RubricEvaluationID,
+                args.JudgePromptRunID,
+                args.JudgeCostUSD,
+                args.Details,
+                args.ErrorCode,
+                args.ScoredAt.toISOString(),
+                args.ConfigurationJSON,
+                args.ScoreID,
+                args.ClaimToken,
+            ],
+            { isMutation: true, description: 'Atomic ClaimToken-fenced terminal write for SplitTestRunScore' },
+            user,
+        );
+        return Boolean(rows && rows.length > 0);
     }
 
     private async loadGoal(
@@ -957,7 +1600,7 @@ export class AIExperimentScoringService extends BaseSingleton<AIExperimentScorin
             {
                 EntityName: 'MJ: Split Test Run Scores',
                 ExtraFilter: `ObservationID IN (${validIds.join(',')})`,
-                Fields: ['ID', 'ObservationID', 'SplitTestGoalID', 'Status', 'Passed', 'Score', 'RawValue'],
+                Fields: ['ID', 'ObservationID', 'SplitTestGoalID', 'ScorerHash', 'Status', 'Passed', 'Score', 'RawValue', 'ScoredAt'],
                 IgnoreMaxRows: true,
                 ResultType: 'simple',
                 BypassCache: true,
@@ -987,8 +1630,35 @@ export class AIExperimentScoringWorkHandler extends BaseWorkHandler<WorkJson> {
                 this.ContextUser,
                 parsed,
             );
-            if (!result.Handled && result.SkippedReason === 'NotManagedGoal') {
-                return Outcome.DeadLetter('Skipped human-managed goal (managed-goal zero-overwrite protection).');
+            if (!result.Handled) {
+                switch (result.SkippedReason) {
+                    case 'NotManagedGoal':
+                        return Outcome.DeadLetter('Skipped human-managed goal (managed-goal zero-overwrite protection).');
+                    case 'InvalidPair':
+                    case 'ObservationExcluded':
+                    case 'InvalidInput':
+                        return Outcome.DeadLetter(`Rejected invalid canary score work item (${result.SkippedReason}).`);
+                    case 'LeaseActive': {
+                        const delaySec = Math.max(
+                            1,
+                            result.RemainingLeaseSeconds ?? Math.ceil(DEFAULT_LEASE_TIMEOUT_MS / 1000),
+                        );
+                        return context.Attempt < context.MaxAttempts
+                            ? Outcome.Retry(`Score lease still active; retrying after ${delaySec}s.`, delaySec)
+                            : Outcome.DeadLetter('Score lease remained active through max attempts.');
+                    }
+                    case 'AlreadyTerminal':
+                        return Outcome.Complete();
+                    case 'AlreadyClaimed':
+                    case 'RecordSkipped':
+                    case 'ObservationNotTerminal':
+                    case 'ObservationNotFound':
+                        return context.Attempt < context.MaxAttempts
+                            ? Outcome.Retry(`Score item deferred (${result.SkippedReason}).`)
+                            : Outcome.DeadLetter(`Score item exhausted retries (${result.SkippedReason}).`);
+                    default:
+                        return Outcome.Complete();
+                }
             }
             return Outcome.Complete();
         } catch (err) {
@@ -996,6 +1666,103 @@ export class AIExperimentScoringWorkHandler extends BaseWorkHandler<WorkJson> {
             LogError(`AIExperimentScoringWorkHandler failed: ${reason}`, undefined, err);
             return context.Attempt < context.MaxAttempts ? Outcome.Retry(reason) : Outcome.DeadLetter(reason);
         }
+    }
+}
+
+/**
+ * Periodic background reconciler sweeping expired `Running` canary score leases and
+ * republishing `Pending` score rows to `ai.experiment.score`. Registered with `ShutdownRegistry`.
+ */
+export class AIExperimentScoreReconciler implements IShutdownable {
+    public readonly ShutdownName = 'AIExperimentScoreReconciler';
+    private timer: ReturnType<typeof setInterval> | null = null;
+    private running: Promise<void> | null = null;
+
+    public constructor(
+        private readonly providerSource: { CreateProvider(): Promise<IMetadataProvider>; ReleaseProvider?(provider: IMetadataProvider): Promise<void> },
+        private readonly contextUser: UserInfo,
+        private readonly intervalMs: number = AI_EXPERIMENT_SCORE_RECONCILE_INTERVAL_MS,
+    ) {}
+
+    public Start(): void {
+        if (this.timer) {
+            return;
+        }
+        this.timer = setInterval(() => {
+            void this.RunOnce();
+        }, this.intervalMs);
+        this.timer.unref?.();
+        ShutdownRegistry.Instance.Register(this);
+    }
+
+    public Stop(): void {
+        if (this.timer) {
+            clearInterval(this.timer);
+            this.timer = null;
+            ShutdownRegistry.Instance.Unregister(this);
+        }
+    }
+
+    public async Shutdown(): Promise<void> {
+        this.Stop();
+        await this.running;
+    }
+
+    public async RunOnce(): Promise<ReconcileSweepResult> {
+        if (this.running) {
+            return { ReconciledCount: 0, ExhaustedCount: 0, RepublishedCount: 0 };
+        }
+        let sweepResult: ReconcileSweepResult = { ReconciledCount: 0, ExhaustedCount: 0, RepublishedCount: 0 };
+        this.running = (async () => {
+            const provider = await this.providerSource.CreateProvider();
+            try {
+                sweepResult = await AIExperimentScoringService.Instance.ReconcileStaleAndPendingScores(
+                    provider,
+                    this.contextUser,
+                );
+                if (sweepResult.ReconciledCount > 0 || sweepResult.ExhaustedCount > 0 || sweepResult.RepublishedCount > 0) {
+                    LogStatus(
+                        `[AIExperimentScoring] Reconciled ${sweepResult.ReconciledCount}, exhausted ${sweepResult.ExhaustedCount}, republished ${sweepResult.RepublishedCount} score row(s).`,
+                    );
+                }
+            } finally {
+                await this.providerSource.ReleaseProvider?.(provider);
+            }
+        })().catch((err: unknown) => {
+            LogError(`[AIExperimentScoring] Reconcile sweep failed: ${err instanceof Error ? err.message : String(err)}`);
+        });
+        try {
+            await this.running;
+        } finally {
+            this.running = null;
+        }
+        return sweepResult;
+    }
+}
+
+let activeScoreReconciler: AIExperimentScoreReconciler | null = null;
+
+/** Starts the process-wide canary score reconciler on background-worker nodes (idempotent). */
+export function StartAIExperimentScoreReconciler(
+    providerSource: { CreateProvider(): Promise<IMetadataProvider>; ReleaseProvider?(provider: IMetadataProvider): Promise<void> },
+    contextUser: UserInfo,
+    intervalMs: number = AI_EXPERIMENT_SCORE_RECONCILE_INTERVAL_MS,
+): AIExperimentScoreReconciler {
+    if (activeScoreReconciler) {
+        return activeScoreReconciler;
+    }
+    const reconciler = new AIExperimentScoreReconciler(providerSource, contextUser, intervalMs);
+    reconciler.Start();
+    activeScoreReconciler = reconciler;
+    return reconciler;
+}
+
+/** Stops and forgets the active canary score reconciler. */
+export async function StopAIExperimentScoreReconciler(): Promise<void> {
+    const running = activeScoreReconciler;
+    activeScoreReconciler = null;
+    if (running) {
+        await running.Shutdown();
     }
 }
 
