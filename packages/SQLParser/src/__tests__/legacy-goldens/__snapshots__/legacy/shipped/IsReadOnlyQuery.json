@@ -23,6 +23,7 @@
   "shipped/SQL/demos/recent-entity-changes.sql": {"IsReadOnly":true,"Reason":null},
   "shipped/SQL/demos/user-activity-summary.pg.sql": {"IsReadOnly":true,"Reason":null},
   "shipped/SQL/demos/user-activity-summary.sql": {"IsReadOnly":true,"Reason":null},
+  "shipped/SQL/entity-records-by-tag.pg.sql": {"IsReadOnly":true,"Reason":null},
   "shipped/SQL/entity-records-by-tag.sql": {"IsReadOnly":true,"Reason":null},
   "shipped/SQL/external-change-detection/detect-creations.pg.sql": {"IsReadOnly":true,"Reason":null},
   "shipped/SQL/external-change-detection/detect-creations.sql": {"IsReadOnly":true,"Reason":null},
@@ -82,6 +83,8 @@
   "shipped/SQL/server-installed-version-history.sql": {"IsReadOnly":true,"Reason":null},
   "shipped/SQL/tag-aggregates.pg.sql": {"IsReadOnly":true,"Reason":null},
   "shipped/SQL/tag-aggregates.sql": {"IsReadOnly":true,"Reason":null},
+  "shipped/SQL/tag-distribution-for-entity.pg.sql": {"IsReadOnly":true,"Reason":null},
   "shipped/SQL/tag-distribution-for-entity.sql": {"IsReadOnly":true,"Reason":null},
+  "shipped/SQL/tags-for-entity-record.pg.sql": {"IsReadOnly":true,"Reason":null},
   "shipped/SQL/tags-for-entity-record.sql": {"IsReadOnly":true,"Reason":null}
 }

@@ -193,6 +193,9 @@ jobs:
             # script itself lives in scripts/ — without this entry a detector-only PR never
             # runs its tests.
             scripts/check-pg-migration-content.mjs
+            # The PG stored-query parity guard (guards job) validates metadata/queries/**.
+            scripts/check-pg-query-parity.mjs
+            metadata/queries/**
             scripts/sync-pg-metadata-support-objects.mjs
             migrations-pg/v5/R__RefreshMetadata.pg-only.sql
             .github/scripts/validate-package-repository.sh
@@ -458,6 +461,13 @@ jobs:
       - name: AI prompt-model route guard
         if: ${{ !cancelled() }}
         run: node .github/scripts/check-prompt-model-routes.mjs
+
+      # Every stored query in metadata/queries/ must have a PostgreSQL variant in
+      # relatedEntities["MJ: Query SQLs"] pointing to a non-empty .pg.sql file with
+      # no T-SQLisms, and no orphaned .pg.sql files may exist on disk. Pure file check.
+      - name: PostgreSQL stored-query parity guard
+        if: ${{ !cancelled() }}
+        run: node scripts/check-pg-query-parity.mjs --self-test && node scripts/check-pg-query-parity.mjs
 
       # Repo-wide compliance scanners. They live in packages/MJGlobal/src/__tests__ for historical
       # reasons but scan `packages/**` off disk and assert about every package, so they belong here
