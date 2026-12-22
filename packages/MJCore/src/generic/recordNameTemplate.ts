@@ -2,7 +2,9 @@ import { NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/glo
 import { SQLDialect } from '@memberjunction/sql-dialect';
 import type { EntityFieldInfo, EntityInfo } from './entityInfo';
 import { HasGuardedRecordReads, UserReadsEveryRecord } from './recordReadability';
+import { RecordNameViewSources, type RecordNameRead, type RecordNameViewColumn } from './recordNameViewSources';
 import type { UserInfo } from './securityInfo';
+import { ImpersonationEntityPolicy } from './impersonationEntityPolicy';
 
 /**
  * Error thrown when a record-name template string cannot be parsed according to the template grammar.
@@ -822,7 +824,7 @@ export class RecordNameTemplate {
 
     /**
      * True when `entity`'s template-derived column must be withheld from `user` (D-11):
-     * invalid template, missing user, any hop target failing {@link UserReadsEveryRecord},
+     * invalid template, missing user, any hop target failing {@link UserMayJoinUnfiltered},
      * any source field denied to `user`, or any virtual-column provenance edge failing the same checks.
      */
     public static IsWithheldFor(
@@ -842,77 +844,43 @@ export class RecordNameTemplate {
         } catch {
             return true;
         }
-        const visitedTemplateIDs = new UUIDSet();
-        return RecordNameTemplate.AreResolvedPartsWithheld(resolved, user, lookup, visitedTemplateIDs);
+        const walk = new RecordNameReadWalk(lookup, true);
+        walk.AddTemplate(resolved);
+        return walk.IsWithheldFor(user);
     }
 
     /**
-     * Walks all parts of `resolved` recursively to check D-11 readability and field security.
+     * True when a view column CodeGen recorded ({@link RecordNameViewSources}) reads anything `user`
+     * may not, judged as {@link IsWithheldFor} judges a template. A recorded entity or field that no
+     * longer exists withholds the column from everyone: what the view holds can no longer be checked.
      */
-    protected static AreResolvedPartsWithheld(
-        resolved: ResolvedRecordNameTemplate,
-        user: UserInfo,
-        lookup: RecordNameEntityLookup,
-        visitedTemplateIDs: UUIDSet
+    public static IsViewColumnWithheldFor(
+        column: RecordNameViewColumn,
+        user: UserInfo | null | undefined,
+        lookup: RecordNameEntityLookup
     ): boolean {
-        if (visitedTemplateIDs.Has(resolved.Entity.ID)) {
-            return false;
+        if (!user) {
+            return true;
         }
-        visitedTemplateIDs.Add(resolved.Entity.ID);
-
-        for (const part of resolved.Parts) {
-            if (RecordNameTemplate.IsPartWithheld(part, resolved.Entity, user, lookup, visitedTemplateIDs)) {
-                return true;
-            }
-        }
-        return false;
+        const walk = new RecordNameReadWalk(lookup, true);
+        walk.AddRecordedReads(column);
+        return walk.IsWithheldFor(user);
     }
 
     /**
-     * Checks D-11 withholding conditions for one resolved part and its recursive targets.
+     * Everything the SQL of `entity`'s template reads, through every nested template and foreign-key
+     * name column. Empty when the entity has no template; throws when the template does not resolve.
      */
-    protected static IsPartWithheld(
-        part: ResolvedRecordNamePart,
-        ownerEntity: EntityInfo,
-        user: UserInfo,
-        lookup: RecordNameEntityLookup,
-        visitedTemplateIDs: UUIDSet
-    ): boolean {
-        let current = ownerEntity;
-        for (const hop of part.Hops) {
-            if (RecordNameTemplate.IsFieldDeniedForRead(current, hop.FKField.Name, user)) {
-                return true;
-            }
-            if (!UserReadsEveryRecord(hop.Target, user)) {
-                return true;
-            }
-            current = hop.Target;
+    public static CollectReads(entity: EntityInfo, lookup: RecordNameEntityLookup): RecordNameRead[] {
+        if (!entity.HasRecordNameTemplate) {
+            return [];
         }
-
-        if (part.Terminal.Kind === 'Column') {
-            if (RecordNameTemplate.IsFieldDeniedForRead(part.Terminal.Target, part.Terminal.Field.Name, user)) {
-                return true;
-            }
-            return RecordNameTemplate.IsProvenanceWithheld(
-                part.Terminal.Target,
-                part.Terminal.Field,
-                user,
-                lookup,
-                visitedTemplateIDs
-            );
+        const walk = new RecordNameReadWalk(lookup, false);
+        walk.AddTemplate(RecordNameTemplate.Resolve(entity, lookup));
+        if (walk.Unresolved) {
+            throw new RecordNameTemplateValidationError(entity.Name, '', 'UnknownField', `The template of "${entity.Name}" reads an entity that is not in metadata.`);
         }
-
-        if (part.Terminal.Via === 'Template' && part.Terminal.InlinedTemplate) {
-            return RecordNameTemplate.AreResolvedPartsWithheld(
-                part.Terminal.InlinedTemplate,
-                user,
-                lookup,
-                visitedTemplateIDs
-            );
-        }
-
-        const nameFields = part.Terminal.NameFields ?? RecordNameTemplate.RecordNameFieldsOf(part.Terminal.Target);
-        return nameFields.some((nf) => RecordNameTemplate.IsFieldDeniedForRead(part.Terminal.Target, nf.Name, user));
+        return walk.Reads;
     }
 
     /**
@@ -924,11 +892,12 @@ export class RecordNameTemplate {
      * its path:
      * - a foreign-key field or the terminal source field is denied to the user by field-level
      *   security (any field on an entity with field security applying, when there is no user);
-     * - the user cannot read a hop target, or an IS-A ancestor of one;
+     * - the user cannot read a hop target, or an IS-A ancestor of one, or an impersonation session
+     *   keeps them out of it;
      * - a hop target's reads are decided by server code ({@link HasGuardedRecordReads}) and the
      *   caller is not the system user;
      * - the terminal column is a foreign-key name column whose provenance the user may not read
-     *   ({@link IsProvenanceWithheld}): the view column reads its target without that target's
+     *   ({@link RecordNameReadWalk}): the view column reads its target without that target's
      *   row filter, so a row filter there withholds it too.
      *
      * A template terminal is judged by its own parts: the SQL builder asks again for each of them.
@@ -975,7 +944,10 @@ export class RecordNameTemplate {
             return false;
         }
         const nameFields = terminal.NameFields ?? RecordNameTemplate.RecordNameFieldsOf(terminal.Target);
-        return nameFields.some((nf) => RecordNameTemplate.IsFieldClosedForLookup(terminal.Target, nf.Name, user));
+        return nameFields.some((nf) =>
+            RecordNameTemplate.IsFieldClosedForLookup(terminal.Target, nf.Name, user)
+            || RecordNameTemplate.IsProvenanceClosedForLookup(terminal.Target, nf, user, isSystemUser, lookup, visitedTemplateIDs)
+        );
     }
 
     /** Field-security check for the record-name API: with no user, any field of an entity under field security is closed. */
@@ -986,6 +958,18 @@ export class RecordNameTemplate {
         return !user || RecordNameTemplate.IsFieldDeniedForRead(entity, fieldName, user);
     }
 
+    /**
+     * Whether `user` may see values a view reads from `entity` with no row filter: they can read
+     * every record of it, and no impersonation session keeps them out of it.
+     */
+    public static UserMayJoinUnfiltered(entity: EntityInfo, user: UserInfo): boolean {
+        return UserReadsEveryRecord(entity, user) && !RecordNameTemplate.IsForbiddenWhileImpersonating(entity, user);
+    }
+
+    private static IsForbiddenWhileImpersonating(entity: EntityInfo, user: UserInfo): boolean {
+        return [entity, ...(entity.ParentChain ?? [])].some((e) => ImpersonationEntityPolicy.Instance.IsForbidden(e, user));
+    }
+
     /** Whether the record-name API may not join `target` at all for this caller (see {@link IsPartWithheldForLookup}). */
     protected static IsTargetClosedForLookup(target: EntityInfo, user: UserInfo | null | undefined, isSystemUser: boolean): boolean {
         if (!isSystemUser && HasGuardedRecordReads(target)) {
@@ -994,12 +978,13 @@ export class RecordNameTemplate {
         if (!user) {
             return false;
         }
-        return [target, ...(target.ParentChain ?? [])].some((e) => !e.GetUserPermisions(user).CanRead);
+        return RecordNameTemplate.IsForbiddenWhileImpersonating(target, user)
+            || [target, ...(target.ParentChain ?? [])].some((e) => !e.GetUserPermisions(user).CanRead);
     }
 
     /**
      * The provenance check of {@link IsPartWithheldForLookup}. With a user it is
-     * {@link IsProvenanceWithheld}; with none (trusted server code) the edge is closed only by
+     * {@link RecordNameReadWalk}; with none (trusted server code) the edge is closed only by
      * field security, guarded reads, or a closed part of the target's own template.
      */
     protected static IsProvenanceClosedForLookup(
@@ -1011,7 +996,9 @@ export class RecordNameTemplate {
         visitedTemplateIDs: UUIDSet
     ): boolean {
         if (user) {
-            return RecordNameTemplate.IsProvenanceWithheld(ownerEntity, field, user, lookup, visitedTemplateIDs);
+            const walk = new RecordNameReadWalk(lookup, true);
+            walk.AddField(ownerEntity, field.Name);
+            return walk.IsWithheldFor(user);
         }
         const fk = RecordNameTemplate.FindProvenanceFK(ownerEntity, field.Name);
         if (!fk || !fk.RelatedEntityID) {
@@ -1051,46 +1038,6 @@ export class RecordNameTemplate {
         return inlined
             ? inlined.Parts.some((p) => RecordNameTemplate.IsPartClosedWithoutUser(p, inlined.Entity, isSystemUser, lookup, visitedTemplateIDs))
             : false;
-    }
-
-    /**
-     * Checks the virtual-column provenance edge: when `field` is an FK's `RelatedEntityNameFieldMap`
-     * on `ownerEntity`, the FK field, its related entity's readability, and its name source must all be readable.
-     */
-    protected static IsProvenanceWithheld(
-        ownerEntity: EntityInfo,
-        field: EntityFieldInfo,
-        user: UserInfo,
-        lookup: RecordNameEntityLookup,
-        visitedTemplateIDs: UUIDSet
-    ): boolean {
-        const fk = RecordNameTemplate.FindProvenanceFK(ownerEntity, field.Name);
-        if (!fk || !fk.RelatedEntityID) {
-            return false;
-        }
-        if (RecordNameTemplate.IsFieldDeniedForRead(ownerEntity, fk.Name, user)) {
-            return true;
-        }
-        const target = RecordNameTemplate.LookupEntityByID(lookup, fk.RelatedEntityID);
-        if (!target) {
-            return true;
-        }
-        if (!UserReadsEveryRecord(target, user)) {
-            return true;
-        }
-        if (target.HasRecordNameTemplate) {
-            if (visitedTemplateIDs.Has(target.ID)) {
-                return false;
-            }
-            try {
-                const targetResolved = RecordNameTemplate.Resolve(target, lookup);
-                return RecordNameTemplate.AreResolvedPartsWithheld(targetResolved, user, lookup, visitedTemplateIDs);
-            } catch {
-                return true;
-            }
-        }
-        const nameFields = RecordNameTemplate.RecordNameFieldsOf(target);
-        return nameFields.some((nf) => RecordNameTemplate.IsFieldDeniedForRead(target, nf.Name, user));
     }
 
     /**
@@ -1220,7 +1167,7 @@ export class RecordNameTemplate {
     /**
      * Finds the FK field on `ownerEntity` whose `RelatedEntityNameFieldMap` equals `fieldName`.
      */
-    protected static FindProvenanceFK(ownerEntity: EntityInfo, fieldName: string): EntityFieldInfo | undefined {
+    public static FindProvenanceFK(ownerEntity: EntityInfo, fieldName: string): EntityFieldInfo | undefined {
         const norm = fieldName.trim().toLowerCase();
         return ownerEntity.ForeignKeys.find(
             (fk) => (fk.RelatedEntityNameFieldMap ?? '').trim().toLowerCase() === norm
@@ -1230,7 +1177,7 @@ export class RecordNameTemplate {
     /**
      * Checks whether `fieldName` is in `entity.GetDeniedReadFields(user)` (case-insensitive).
      */
-    protected static IsFieldDeniedForRead(entity: EntityInfo, fieldName: string, user: UserInfo): boolean {
+    public static IsFieldDeniedForRead(entity: EntityInfo, fieldName: string, user: UserInfo): boolean {
         if (!entity.FieldLevelSecurityApplies) {
             return false;
         }
@@ -1256,13 +1203,158 @@ export class RecordNameTemplate {
     /**
      * Resolves an entity by ID using `lookup.EntityByID` with a fallback scan of `lookup.Entities`.
      */
-    protected static LookupEntityByID(lookup: RecordNameEntityLookup, entityID: string): EntityInfo | undefined {
+    public static LookupEntityByID(lookup: RecordNameEntityLookup, entityID: string): EntityInfo | undefined {
         const direct = lookup.EntityByID(entityID);
         if (direct) {
             return direct;
         }
         return lookup.Entities?.find((e) => UUIDsEqual(e.ID, entityID));
     }
+}
+
+/**
+ * Collects everything record-name SQL reads: the fields, and the entities it joins, through every
+ * nested template and foreign-key name column. One walk serves both the check of what a user may see
+ * and the record CodeGen keeps of a generated view, so the two cannot disagree.
+ */
+class RecordNameReadWalk {
+    /** True when the walk reached something it could not identify; the value is then withheld from everyone. */
+    public Unresolved = false;
+    private readonly byEntity = new UUIDMap<{ Entity: EntityInfo; EveryRecord: boolean; Fields: Set<string> }>();
+    private readonly templates = new UUIDSet();
+
+    /**
+     * @param useViewRecords also follow what CodeGen recorded about each view column on the way
+     *        ({@link RecordNameViewSources}), which can differ from the current templates
+     */
+    constructor(
+        private readonly lookup: RecordNameEntityLookup,
+        private readonly useViewRecords: boolean
+    ) {}
+
+    /** The reads found so far, in the order they were reached. */
+    public get Reads(): RecordNameRead[] {
+        return [...this.byEntity.Values()].map((r) => ({ Entity: r.Entity.Name, EveryRecord: r.EveryRecord, Fields: [...r.Fields] }));
+    }
+
+    public AddTemplate(resolved: ResolvedRecordNameTemplate): void {
+        if (this.templates.Has(resolved.Entity.ID)) {
+            return;
+        }
+        this.templates.Add(resolved.Entity.ID);
+        for (const part of resolved.Parts) {
+            let current = resolved.Entity;
+            for (const hop of part.Hops) {
+                this.AddField(current, hop.FKField.Name);
+                this.addJoinedEntity(hop.Target);
+                current = hop.Target;
+            }
+            const terminal = part.Terminal;
+            if (terminal.Kind === 'Column') {
+                this.AddField(terminal.Target, terminal.Field.Name);
+            } else if (terminal.Via === 'Template' && terminal.InlinedTemplate) {
+                this.AddTemplate(terminal.InlinedTemplate);
+            } else {
+                this.addNameFields(terminal.Target, terminal.NameFields);
+            }
+        }
+    }
+
+    /** Adds one field and, when it is a foreign key's name column, everything that column's own SQL reads. */
+    public AddField(entity: EntityInfo, fieldName: string): void {
+        const fields = this.readOf(entity).Fields;
+        if (fields.has(fieldName)) {
+            return;
+        }
+        fields.add(fieldName);
+        if (this.useViewRecords) {
+            this.addViewRecord(entity, fieldName);
+        }
+        const fk = RecordNameTemplate.FindProvenanceFK(entity, fieldName);
+        if (!fk?.RelatedEntityID) {
+            return;
+        }
+        this.AddField(entity, fk.Name);
+        const target = RecordNameTemplate.LookupEntityByID(this.lookup, fk.RelatedEntityID);
+        if (!target) {
+            this.Unresolved = true;
+            return;
+        }
+        this.addJoinedEntity(target);
+        if (!target.HasRecordNameTemplate) {
+            this.addNameFields(target);
+            return;
+        }
+        try {
+            this.AddTemplate(RecordNameTemplate.Resolve(target, this.lookup));
+        } catch {
+            this.Unresolved = true;
+        }
+    }
+
+    /** Adds the reads CodeGen recorded for a generated view column. */
+    public AddRecordedReads(column: RecordNameViewColumn): void {
+        for (const read of column.Reads) {
+            const entity = this.entityByName(read.Entity);
+            if (!entity) {
+                this.Unresolved = true;
+                continue;
+            }
+            if (read.EveryRecord) {
+                this.addJoinedEntity(entity);
+            }
+            for (const field of read.Fields) {
+                if (entity.FieldByName(field)) {
+                    this.AddField(entity, field);
+                } else {
+                    this.Unresolved = true;
+                }
+            }
+        }
+    }
+
+    /** True when `user` may not read something the walk reached, or the walk could not identify something. */
+    public IsWithheldFor(user: UserInfo): boolean {
+        return this.Unresolved || [...this.byEntity.Values()].some((r) =>
+            (r.EveryRecord && !RecordNameTemplate.UserMayJoinUnfiltered(r.Entity, user))
+            || [...r.Fields].some((f) => RecordNameTemplate.IsFieldDeniedForRead(r.Entity, f, user))
+        );
+    }
+
+    private addViewRecord(entity: EntityInfo, fieldName: string): void {
+        const columns = RecordNameViewSources.For(entity);
+        if (columns === null) {
+            this.Unresolved ||= RecordNameViewSources.PossibleColumnNames(entity).some((n) => sameName(n, fieldName));
+            return;
+        }
+        columns.filter((c) => sameName(c.Name, fieldName)).forEach((c) => this.AddRecordedReads(c));
+    }
+
+    private addNameFields(target: EntityInfo, nameFields?: readonly EntityFieldInfo[]): void {
+        const fields = nameFields ?? this.lookup.NameFieldsOf?.(target) ?? RecordNameTemplate.RecordNameFieldsOf(target);
+        fields.forEach((f) => this.AddField(target, f.Name));
+    }
+
+    private addJoinedEntity(entity: EntityInfo): void {
+        this.readOf(entity).EveryRecord = true;
+    }
+
+    private readOf(entity: EntityInfo): { Entity: EntityInfo; EveryRecord: boolean; Fields: Set<string> } {
+        let read = this.byEntity.Get(entity.ID);
+        if (!read) {
+            read = { Entity: entity, EveryRecord: false, Fields: new Set<string>() };
+            this.byEntity.Set(entity.ID, read);
+        }
+        return read;
+    }
+
+    private entityByName(name: string): EntityInfo | undefined {
+        return this.lookup.EntityByName?.(name) ?? this.lookup.Entities?.find((e) => sameName(e.Name, name));
+    }
+}
+
+function sameName(a: string, b: string): boolean {
+    return a.trim().toLowerCase() === b.trim().toLowerCase();
 }
 
 /**

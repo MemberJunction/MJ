@@ -9,13 +9,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 vi.mock('mssql', () => ({}));
 
 import '../Database/providers/sqlserver/SQLServerCodeGenProvider';
-import { EntityInfo, RecordNameTemplate, type UserInfo } from '@memberjunction/core';
+import { EntityInfo, RecordNameTemplate, RecordNameViewSources, type UserInfo } from '@memberjunction/core';
 import { ManageMetadataBase } from '../Database/manage-metadata';
 import { RecordNameTemplateCodeGen, type RecordNameFieldRow } from '../Database/recordNameTemplateCodeGen';
 import type { CodeGenConnection, CodeGenQueryResult } from '../Database/codeGenDatabaseProvider';
 import { SQLLogging } from '../Misc/sql_logging';
 import {
-    APPLICATIONS, CATEGORIES, ROLES, APP_ROLES_ID, AppRolesFixture, InstallMetadata, MakeEntity, type EntityFixture, type FieldFixture,
+    APPLICATIONS, CATEGORIES, ROLES, APP_ROLES_ID, ROLE_NOTES_ID, AppRolesFixture, TargetOf, InstallMetadata, MakeEntity, type EntityFixture, type FieldFixture,
 } from './fixtures/recordNameTemplateFixtures';
 
 const USER = {} as unknown as UserInfo;
@@ -40,17 +40,21 @@ interface FakeDatabase {
     fieldReads: RecordNameFieldRow[][];
     viewColumns: string[];
     entityRows: Array<Record<string, unknown>>;
+    settingRows: Array<{ EntityID: string; Value: string }>;
 }
 
 function fakeDatabase(): FakeDatabase {
     const db: FakeDatabase = {
-        queries: [], fieldReads: [], viewColumns: [], entityRows: [],
+        queries: [], fieldReads: [], viewColumns: [], entityRows: [], settingRows: [],
         pool: undefined as unknown as CodeGenConnection,
     };
     const respond = (sql: string): CodeGenQueryResult => {
         db.queries.push(sql);
         if (sql.includes('information_schema.columns')) {
             return { recordset: db.viewColumns.map((c) => ({ schema_name: '__mj', view_name: 'vwApplicationRoles', column_name: c })) } as CodeGenQueryResult;
+        }
+        if (sql.includes('[EntitySetting]')) {
+            return { recordset: db.settingRows } as CodeGenQueryResult;
         }
         if (sql.includes('[EntityField]')) {
             const rows = db.fieldReads.length > 1 ? db.fieldReads.shift()! : db.fieldReads[0] ?? [];
@@ -293,6 +297,81 @@ describe('SyncRecordNameTemplateFields', () => {
     });
 });
 
+describe('SyncRecordNameViewSources', () => {
+    const NOTES: EntityFixture = {
+        ID: ROLE_NOTES_ID, Name: 'AAA Role Notes', BaseTable: 'AAARoleNote',
+        Fields: [{ Name: 'ID' }, { Name: 'ApplicationRoleID', FK: { Target: TargetOf(AppRolesFixture(null)), NameMap: 'ApplicationRole' } }],
+    };
+    const OWN_READS = [
+        { Entity: 'Application Roles', EveryRecord: false, Fields: ['ApplicationID', 'RoleID'] },
+        { Entity: 'Applications', EveryRecord: true, Fields: ['Name'] },
+        { Entity: 'Roles', EveryRecord: true, Fields: ['Name'] },
+    ];
+    const OWN_VALUE = RecordNameViewSources.Serialize([{ Name: 'RecordName', Reads: OWN_READS }]);
+
+    function installWithNotes(template: string | null): { roles: EntityInfo; notes: EntityInfo } {
+        installed = [APPLICATIONS, CATEGORIES, ROLES, AppRolesFixture(template), NOTES].map(MakeEntity);
+        restore = InstallMetadata(installed);
+        return { roles: installed[3], notes: installed[4] };
+    }
+
+    it('records what the own column and a referrer name column read, in guarded inserts', async () => {
+        const { roles, notes } = installWithNotes(TEMPLATE);
+
+        const result = await new TestManageMetadata().SyncRecordNameViewSources(fakeDatabase().pool, [roles, notes], new Set(), []);
+
+        expect(result).toEqual({ Success: true, Failures: [] });
+        expect(executed).toHaveLength(2);
+        expect(executed[0]).toContain('IF NOT EXISTS');
+        expect(executed[0]).toContain(`'${APP_ROLES_ID}', '${RecordNameViewSources.SettingName}', '${OWN_VALUE}'`);
+        const referrer = RecordNameViewSources.Serialize([{ Name: 'ApplicationRole', Reads: OWN_READS.map((r) => ({ ...r, EveryRecord: true })) }]);
+        expect(executed[1]).toContain(`'${ROLE_NOTES_ID}', '${RecordNameViewSources.SettingName}', '${referrer}'`);
+    });
+
+    it('writes nothing when the record already matches', async () => {
+        const { roles } = installWithNotes(TEMPLATE);
+        const db = fakeDatabase();
+        db.settingRows = [{ EntityID: APP_ROLES_ID.toUpperCase(), Value: OWN_VALUE }];
+        await new TestManageMetadata().SyncRecordNameViewSources(db.pool, [roles], new Set(), []);
+        expect(executed).toEqual([]);
+    });
+
+    it('updates a record that differs and deletes the record of a view with no template column left', async () => {
+        const changed = installWithNotes('{RoleID}');
+        const db = fakeDatabase();
+        db.settingRows = [{ EntityID: APP_ROLES_ID, Value: OWN_VALUE }];
+        await new TestManageMetadata().SyncRecordNameViewSources(db.pool, [changed.roles], new Set(), []);
+        expect(executed).toHaveLength(1);
+        expect(executed[0]).toMatch(/^UPDATE .*\[EntitySetting\]/);
+        restore();
+
+        executed = [];
+        const cleared = installWithNotes(null);
+        await new TestManageMetadata().SyncRecordNameViewSources(db.pool, [cleared.roles], new Set(), []);
+        expect(executed).toHaveLength(1);
+        expect(executed[0]).toMatch(/^DELETE FROM .*\[EntitySetting\]/);
+        expect(executed[0]).toContain(`'${APP_ROLES_ID}'`);
+    });
+
+    it('keeps the old record of an entity whose view failed or whose schema is out of scope', async () => {
+        const { roles } = installWithNotes(null);
+        const db = fakeDatabase();
+        db.settingRows = [{ EntityID: APP_ROLES_ID, Value: OWN_VALUE }];
+        const mm = new TestManageMetadata();
+        await mm.SyncRecordNameViewSources(db.pool, [roles], new Set(['Application Roles']), []);
+        await mm.SyncRecordNameViewSources(db.pool, [roles], new Set(), ['__mj']);
+        expect(executed).toEqual([]);
+    });
+
+    it('fails, without writing or deleting, when the stored records cannot be read', async () => {
+        const { roles } = installWithNotes(null);
+        const pool = { query: async () => { throw new Error('connection reset'); } } as unknown as CodeGenConnection;
+        const result = await new TestManageMetadata().SyncRecordNameViewSources(pool, [roles], new Set(), []);
+        expect(result.Success).toBe(false);
+        expect(executed).toEqual([]);
+    });
+});
+
 describe('pin conflict (pre-flight)', () => {
     it('refuses a template when another field is pinned as the name field, naming the field', () => {
         const entity = install(AppRolesFixture(TEMPLATE, [{ Name: 'Code', IsNameField: true, AutoUpdateIsNameField: false }]));
@@ -364,37 +443,54 @@ describe('VirtualEntities RecordNameTemplate sync (compare-first)', () => {
     });
 });
 
-describe('Entities[] refusal (D-3)', () => {
-    it('records a placement problem, never writes RecordNameTemplate, and still applies the other attributes', async () => {
-        vi.spyOn(ManageMetadataBase, 'GetSoftPKFKConfig').mockReturnValue({
-            Entities: [{ BaseTable: 'Organization', SchemaName: 'crm', RecordNameTemplate: '{Name}', TrackRecordChanges: true }],
-        });
+describe('Entities[] RecordNameTemplate (D-3)', () => {
+    const ORGANIZATION = { ID: '50000000-0000-0000-0000-000000000001', Name: 'Organizations' };
+
+    async function run(entry: Record<string, unknown>, stored: Record<string, unknown>): Promise<number> {
+        vi.spyOn(ManageMetadataBase, 'GetSoftPKFKConfig').mockReturnValue({ Entities: [entry] });
         const db = fakeDatabase();
-        db.entityRows = [{ ID: '50000000-0000-0000-0000-000000000001', Name: 'Organizations', TrackRecordChanges: false }];
+        db.entityRows = [{ ...ORGANIZATION, ...stored }];
+        return (await new TestManageMetadata().ProcessEntityConfigs(db.pool)).updatedCount;
+    }
 
-        const result = await new TestManageMetadata().ProcessEntityConfigs(db.pool);
+    it('sets the template of an app table, N-prefixed for non-ASCII text', async () => {
+        const updated = await run({ BaseTable: 'Organization', SchemaName: 'crm', RecordNameTemplate: '{Name} · {City}' }, { RecordNameTemplate: null });
 
-        expect(result.updatedCount).toBe(1);
-        expect(ManageMetadataBase.RecordNameTemplatePlacementProblems).toHaveLength(1);
-        expect(ManageMetadataBase.RecordNameTemplatePlacementProblems[0]).toMatchObject({ EntityName: 'crm.Organization', Reason: 'Placement' });
-        expect(db.queries.join('\n')).not.toContain('RecordNameTemplate');
+        expect(updated).toBe(1);
+        expect(ManageMetadataBase.RecordNameTemplatePlacementProblems).toEqual([]);
+        expect(executed).toHaveLength(1);
+        expect(executed[0]).toContain("[RecordNameTemplate] = N'{Name} · {City}'");
+        expect(executed[0]).toContain(`WHERE [ID] = '${ORGANIZATION.ID}'`);
+    });
+
+    it('clears the template for a blank value, and writes nothing when it is already clear or equal', async () => {
+        const entry = { BaseTable: 'Organization', SchemaName: 'crm' };
+        expect(await run({ ...entry, RecordNameTemplate: '  ' }, { RecordNameTemplate: '{Name}' })).toBe(1);
+        expect(executed[0]).toContain('[RecordNameTemplate] = NULL');
+        executed = [];
+        expect(await run({ ...entry, RecordNameTemplate: '' }, { RecordNameTemplate: null })).toBe(0);
+        expect(await run({ ...entry, RecordNameTemplate: '{Name}' }, { RecordNameTemplate: '{Name}' })).toBe(0);
+        expect(executed).toEqual([]);
+    });
+
+    it.each([
+        ['a core entity', { BaseTable: 'ApplicationRole', SchemaName: '__MJ', RecordNameTemplate: '{RoleID}' }, 'core'],
+        ['a value that is not text', { BaseTable: 'Organization', SchemaName: 'crm', RecordNameTemplate: 7 }, 'must be text'],
+    ])('refuses %s by name, and still applies the other attributes', async (_label, entry, reason) => {
+        expect(await run({ ...entry, TrackRecordChanges: true }, { TrackRecordChanges: false })).toBe(1);
+
+        const problems = ManageMetadataBase.RecordNameTemplatePlacementProblems;
+        expect(problems).toHaveLength(1);
+        expect(problems[0]).toMatchObject({ EntityName: `${entry.SchemaName}.${entry.BaseTable}`, Reason: 'Placement' });
+        expect(problems[0].Message).toContain(reason);
         expect(executed).toHaveLength(1);
         expect(executed[0]).toContain('[TrackRecordChanges] = 1');
         expect(executed[0]).not.toContain('RecordNameTemplate');
-
-        const problems = RecordNameTemplateCodeGen.Validate([], RecordNameTemplate.CreateLookup([]), ManageMetadataBase.RecordNameTemplatePlacementProblems);
-        expect(problems.map((p) => p.Reason)).toEqual(['Placement']);
+        expect(RecordNameTemplateCodeGen.Validate([], RecordNameTemplate.CreateLookup([]), problems).map((p) => p.Reason)).toEqual(['Placement']);
     });
 
-    it('records nothing for an entry without the key', async () => {
-        vi.spyOn(ManageMetadataBase, 'GetSoftPKFKConfig').mockReturnValue({
-            Entities: [{ BaseTable: 'Organization', SchemaName: 'crm', TrackRecordChanges: true }],
-        });
-        const db = fakeDatabase();
-        db.entityRows = [{ ID: '50000000-0000-0000-0000-000000000001', Name: 'Organizations', TrackRecordChanges: true }];
-
-        await new TestManageMetadata().ProcessEntityConfigs(db.pool);
-
+    it('records nothing for a core entry without the key', async () => {
+        await run({ BaseTable: 'ApplicationRole', SchemaName: '__mj', TrackRecordChanges: true }, { TrackRecordChanges: true });
         expect(ManageMetadataBase.RecordNameTemplatePlacementProblems).toEqual([]);
     });
 });

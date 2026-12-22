@@ -8,7 +8,7 @@
  * sees. These tests pin each MJCore point, for BOTH column kinds, with a restricted user who is
  * denied the template's terminal field, and an admin who is not.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { BaseEntity } from '../generic/baseEntity';
 import { EntityInfo, FieldPermissionAccess, FieldSecurityError } from '../generic/entityInfo';
 import { ProjectEntityValuesForUser } from '../generic/entityValueFieldSecurity';
@@ -18,6 +18,9 @@ import { GetIndexRestrictedFieldNames } from '../generic/indexRestrictedFields';
 import type { IEntityDataProvider, IMetadataProvider } from '../generic/interfaces';
 import { Metadata } from '../generic/metadata';
 import { ProviderBase } from '../generic/providerBase';
+import { ImpersonationEntityPolicy } from '../generic/impersonationEntityPolicy';
+import { RecordNameTemplate } from '../generic/recordNameTemplate';
+import { RecordNameViewSources } from '../generic/recordNameViewSources';
 import { UserInfo, UserRoleInfo } from '../generic/securityInfo';
 import { RunViewParams } from '../views/runView';
 import { TestMetadataProvider } from './mocks/TestMetadataProvider';
@@ -309,5 +312,167 @@ describe.each(COLUMNS)('$label', ({ entityName, column, plainColumn }) => {
         const e = entityNamed(entityName);
         expect(GetIndexRestrictedFieldNames(e).has(column.toLowerCase())).toBe(true);
         expect(GetIndexRestrictedFieldNames(e).has(plainColumn.toLowerCase())).toBe(false);
+    });
+});
+
+/**
+ * The view keeps its old expression from the moment a template is edited until CodeGen rebuilds it.
+ * CodeGen records what each view reads, and the columns stay withheld by that record too.
+ */
+describe('a template edited after its view was generated', () => {
+    const OWN_SOURCES = {
+        Name: OWN_COLUMN,
+        Reads: [{ Entity: TEMPLATE_ENTITY, EveryRecord: false, Fields: ['ActionID'] }, { Entity: 'Test Actions', EveryRecord: true, Fields: ['Name'] }],
+    };
+    const REFERRER_SOURCES = {
+        Name: REFERRER_COLUMN,
+        Reads: [{ Entity: TEMPLATE_ENTITY, EveryRecord: true, Fields: ['ActionID'] }, { Entity: 'Test Actions', EveryRecord: true, Fields: ['Name'] }],
+    };
+
+    function editedWorld(template: string | null, ownValue: string | null, referrerValue: string | null): RecordNameWorldProvider {
+        const built = buildWorld();
+        const setting = (e: EntityInfo, value: string | null) =>
+            value === null ? [] : [{ ID: `${e.ID}-s`, EntityID: e.ID, Name: RecordNameViewSources.SettingName, Value: value }];
+        const rebuild = (e: EntityInfo, templateText: string | null, value: string | null): EntityInfo =>
+            new EntityInfo({
+                ID: e.ID, Name: e.Name, SchemaName: e.SchemaName, BaseTable: e.BaseTable, BaseView: e.BaseView,
+                BaseViewGenerated: true, IncludeInAPI: true, RecordNameTemplate: templateText,
+                Permissions: everyRoleReads(e.ID), EntitySettings: setting(e, value),
+                Fields: e.Fields.map((f) => ({
+                    ID: f.ID, EntityID: e.ID, Entity: e.Name, Sequence: f.Sequence, Name: f.Name, CodeName: f.CodeName, Type: f.Type,
+                    IsPrimaryKey: f.IsPrimaryKey, IsVirtual: f.IsVirtual, RelatedEntityID: f.RelatedEntityID,
+                    RelatedEntityNameFieldMap: f.RelatedEntityNameFieldMap, EntityFieldPermissions: [],
+                })),
+            });
+        return new RecordNameWorldProvider([built.actions, rebuild(built.template, template, ownValue), rebuild(built.referrer, null, referrerValue)]);
+    }
+
+    const recorded = (column: object): string => JSON.stringify({ Columns: [column] });
+
+    it.each([['cleared', null], ['changed', '{Label}']])('keeps both columns withheld from the restricted user when the template is %s', (_label, template) => {
+        const p = editedWorld(template, recorded(OWN_SOURCES), recorded(REFERRER_SOURCES));
+        const own = p.EntityByName(TEMPLATE_ENTITY)!;
+        const ref = p.EntityByName(REFERRER_ENTITY)!;
+        expect(own.EffectiveReadFieldSecurityApplies).toBe(true);
+        expect(own.GetEffectiveDeniedReadFields(restricted).has('recordname')).toBe(true);
+        expect(ref.GetEffectiveDeniedReadFields(restricted).has('entity action')).toBe(true);
+        expect(own.GetEffectiveDeniedReadFields(admin).size).toBe(0);
+        expect(ref.GetEffectiveDeniedReadFields(admin).size).toBe(0);
+        expect(own.GetRecordNameDerivedFieldNames().has('recordname')).toBe(true);
+    });
+
+    it('withholds by the current template as well as by the record', () => {
+        const harmless = { Name: OWN_COLUMN, Reads: [{ Entity: TEMPLATE_ENTITY, EveryRecord: false, Fields: ['Label'] }] };
+        const own = editedWorld('{ActionID}', recorded(harmless), null).EntityByName(TEMPLATE_ENTITY)!;
+        expect(own.GetEffectiveDeniedReadFields(restricted).has('recordname')).toBe(true);
+    });
+
+    it.each([
+        ['is not JSON', 'nope'],
+        ['has the wrong shape', '{"Columns":[{"Name":"RecordName"}]}'],
+        ['names an entity that no longer exists', JSON.stringify({ Columns: [{ Name: OWN_COLUMN, Reads: [{ Entity: 'Gone', EveryRecord: true, Fields: [] }] }] })],
+        ['names a field that no longer exists', JSON.stringify({ Columns: [{ Name: OWN_COLUMN, Reads: [{ Entity: 'Test Actions', EveryRecord: true, Fields: ['Gone'] }] }] })],
+    ])('withholds the column from everyone when the record %s', (_label, value) => {
+        const own = editedWorld(null, value, null).EntityByName(TEMPLATE_ENTITY)!;
+        expect(own.GetEffectiveDeniedReadFields(admin).has('recordname')).toBe(true);
+    });
+
+    it('serves a source column through another view by what that view was built from', () => {
+        // The referrer's template reads its FK name column, which the target's old template still fills.
+        const p = editedWorld('{Label}', recorded(OWN_SOURCES), recorded(REFERRER_SOURCES));
+        const ref = p.EntityByName(REFERRER_ENTITY)!;
+        ref.RecordNameTemplate = `{${REFERRER_COLUMN}}`;
+        expect(RecordNameTemplate.IsWithheldFor(ref, restricted, p)).toBe(true);
+        expect(RecordNameTemplate.IsWithheldFor(ref, admin, p)).toBe(false);
+        const part = RecordNameTemplate.Resolve(ref, p).Parts[0];
+        expect(RecordNameTemplate.IsPartWithheldForLookup(part, ref, restricted, false, p)).toBe(true);
+        expect(RecordNameTemplate.IsPartWithheldForLookup(part, ref, admin, false, p)).toBe(false);
+    });
+
+    it('records the same reads the check walks, and round-trips them', () => {
+        const p = editedWorld('{ActionID}', null, null);
+        const reads = RecordNameTemplate.CollectReads(p.EntityByName(TEMPLATE_ENTITY)!, p);
+        expect(reads).toEqual(OWN_SOURCES.Reads);
+        const column = { Name: OWN_COLUMN, Reads: reads };
+        expect(RecordNameViewSources.Parse(RecordNameViewSources.Serialize([column]))).toEqual([column]);
+    });
+});
+
+describe('a name field that is itself a foreign-key name column', () => {
+    it('is withheld when the entity it borrows from is not readable, in the view and in the API', () => {
+        const actions = buildWorld().actions;
+        const middle = entity('21000000-0000-0000-0000-000000000004', 'Test Middle', [
+            { Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true },
+            { Name: 'ActionID', Type: 'uniqueidentifier', RelatedEntityID: ACTIONS_ID, RelatedEntityNameFieldMap: 'Action' },
+            { Name: 'Action', IsVirtual: true, IsNameField: true },
+        ]);
+        const top = entity('21000000-0000-0000-0000-000000000005', 'Test Top', [
+            { Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true },
+            { Name: 'MiddleID', Type: 'uniqueidentifier', RelatedEntityID: middle.ID },
+        ], { RecordNameTemplate: '{MiddleID}' });
+        const p = new RecordNameWorldProvider([actions, middle, top]);
+        const part = RecordNameTemplate.Resolve(top, p).Parts[0];
+        expect(RecordNameTemplate.IsWithheldFor(top, restricted, p)).toBe(true);
+        expect(RecordNameTemplate.IsWithheldFor(top, admin, p)).toBe(false);
+        expect(RecordNameTemplate.IsPartWithheldForLookup(part, top, restricted, false, p)).toBe(true);
+        expect(RecordNameTemplate.IsPartWithheldForLookup(part, top, admin, false, p)).toBe(false);
+    });
+});
+
+describe('an API key whose row filters arrive after the first read', () => {
+    it('withholds the column as soon as the filter is attached to the same user object', () => {
+        const p = new RecordNameWorldProvider(buildWorld().all);
+        const own = p.EntityByName(TEMPLATE_ENTITY)!;
+        const actions = p.EntityByName('Test Actions')!;
+        const user = buildUser(ADMIN_ROLE, 'api-user');
+        expect(own.GetEffectiveDeniedReadFields(user).size).toBe(0);
+        user.APIKeyRowFilters = [{ EntityID: actions.ID, PermissionType: 'Read', FilterID: '22000000-0000-0000-0000-000000000001' }];
+        expect(own.GetEffectiveDeniedReadFields(user).has('recordname')).toBe(true);
+        user.APIKeyRowFilters = undefined;
+        expect(own.GetEffectiveDeniedReadFields(user).size).toBe(0);
+    });
+});
+
+describe('an impersonation session that may not read an entity inside the template', () => {
+    const impersonator = (): UserInfo => {
+        const user = buildUser(ADMIN_ROLE, 'target-user');
+        user.ImpersonationContext = { ActorUserID: 'actor', TargetUserID: user.ID, APIKeyID: 'key', Mode: 'ViewAs' };
+        return user;
+    };
+    const world = () => {
+        const p = new RecordNameWorldProvider(buildWorld().all);
+        const own = p.EntityByName(TEMPLATE_ENTITY)!;
+        return { p, own, ref: p.EntityByName(REFERRER_ENTITY)!, part: RecordNameTemplate.Resolve(own, p).Parts[0] };
+    };
+    afterEach(() => ImpersonationEntityPolicy.Instance.Clear());
+
+    it('withholds both view columns and the API part, and only for the impersonating user', () => {
+        ImpersonationEntityPolicy.Instance.Register({ IsImpersonated: () => false, IsForbiddenEntity: (e) => e.Name === 'Test Actions' });
+        const { p, own, ref, part } = world();
+        const user = impersonator();
+        expect(own.GetEffectiveDeniedReadFields(user).has('recordname')).toBe(true);
+        expect(ref.GetEffectiveDeniedReadFields(user).has('entity action')).toBe(true);
+        expect(RecordNameTemplate.IsPartWithheldForLookup(part, own, user, false, p)).toBe(true);
+        expect(own.GetEffectiveDeniedReadFields(admin).size).toBe(0);
+        expect(RecordNameTemplate.IsPartWithheldForLookup(part, own, admin, false, p)).toBe(false);
+    });
+
+    it('withholds nothing when the policy allows every entity, and everything when no policy is registered', () => {
+        const { own } = world();
+        expect(own.GetEffectiveDeniedReadFields(impersonator()).has('recordname')).toBe(true);
+        ImpersonationEntityPolicy.Instance.Register({ IsImpersonated: () => false, IsForbiddenEntity: () => false });
+        expect(own.GetEffectiveDeniedReadFields(impersonator()).size).toBe(0);
+    });
+
+    it('re-checks when the session starts, on a user object that was already read and is never stamped', () => {
+        let inRequest = false;
+        ImpersonationEntityPolicy.Instance.Register({ IsImpersonated: () => inRequest, IsForbiddenEntity: () => true });
+        const { own } = world();
+        const user = buildUser(ADMIN_ROLE, 'reused-user');
+        expect(own.GetEffectiveDeniedReadFields(user).size).toBe(0);
+        inRequest = true;
+        expect(own.GetEffectiveDeniedReadFields(user).has('recordname')).toBe(true);
+        inRequest = false;
+        expect(own.GetEffectiveDeniedReadFields(user).size).toBe(0);
     });
 });

@@ -33,6 +33,8 @@ export * from "./generic/providerBase";
 export * from "./generic/entityDocumentSelection";
 export * from "./generic/entityRecordNameCache";
 export * from "./generic/recordNameTemplate";
+export * from "./generic/recordNameViewSources";
+export * from "./generic/impersonationEntityPolicy";
 export * from "./generic/entityRecordNameLookup";
 export * from "./generic/recordChangeFieldSecurity";
 export * from "./generic/recordReadability";

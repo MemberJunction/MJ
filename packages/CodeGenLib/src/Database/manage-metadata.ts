@@ -12,7 +12,7 @@ import { QueryParameterProcessor, type QueryTemplateInput } from '@memberjunctio
 // and the SS code path silently fails.
 import './providers/sqlserver/SQLServerCodeGenProvider';
 import { configInfo, DbPlatform, EntityPermission, GetSettingValue, MjCoreSchema, OutputDir, ResolveAdditionalSchemaInfoPath } from '../Config/config';
-import { ApplicationInfo, RecordNameTemplate, CodeNameFromString, EntityFieldExtendedType, EntityFieldInfo, EntityInfo, type EntityConfigurableAtCreationAttribute, ExternalDataSourceReadRouter, ExternalSchemaObject, ExtractActualDefaultValue, FieldCategoryInfo, LogError, LogStatus, Metadata, ParseEntityConfiguration, ResolveTrackUserAuditColumns, ResolveUserAuditColumnsNullable, RunQuerySQLFilterManager, SeverityType, UserInfo, type IEntityConfiguration } from "@memberjunction/core";
+import { ApplicationInfo, RecordNameTemplate, type RecordNameViewColumn, RecordNameViewSources, CodeNameFromString, EntityFieldExtendedType, EntityFieldInfo, EntityInfo, type EntityConfigurableAtCreationAttribute, ExternalDataSourceReadRouter, ExternalSchemaObject, ExtractActualDefaultValue, FieldCategoryInfo, LogError, LogStatus, Metadata, ParseEntityConfiguration, ResolveTrackUserAuditColumns, ResolveUserAuditColumnsNullable, RunQuerySQLFilterManager, SeverityType, UserInfo, type IEntityConfiguration } from "@memberjunction/core";
 import { MJApplicationEntity, MJEntityFieldSchema, MJQueryParameterEntity } from "@memberjunction/core-entities";
 import { logError, LogMessage, logStatus, LogWarning, StartSpinner, UpdateSpinner, SucceedSpinner } from "../Misc/status_logging";
 import { SQLUtilityBase } from "./sql";
@@ -377,6 +377,9 @@ export interface ISARelationshipConfig {
    /** Optional schema name for table-name lookups (defaults to MJ core schema if not provided) */
    SchemaName?: string;
 }
+
+/** Namespace of the deterministic `EntitySetting` IDs CodeGen writes. */
+const ENTITY_SETTING_NAMESPACE = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
 
 /**
  * Configuration for setting arbitrary Entity-table attributes on a specific entity,
@@ -2348,26 +2351,36 @@ export class ManageMetadataBase {
    }
 
    /**
+    * The `RecordNameTemplate` an `Entities[]` entry sets: the text, or null to clear it (blank counts
+    * as null). `undefined` when the entry has no such key, or when it is refused: templates of core
+    * entities come only from core metadata (D-3), and the value must be text. A refusal is a placement
+    * problem that fails the record-name pre-flight; the entry's other attributes still apply.
+    */
+   protected configuredRecordNameTemplate(ec: EntityConfig): string | null | undefined {
+      const value = ec.RecordNameTemplate;
+      if (value === undefined) {
+         return undefined;
+      }
+      const isCore = ec.SchemaName.trim().toLowerCase() === MjCoreSchema().trim().toLowerCase();
+      if (!isCore && (value === null || typeof value === 'string')) {
+         return value?.trim() ? value : null;
+      }
+      const reason = isCore
+         ? `which is not allowed for a core entity. Set it in the entity's own metadata.`
+         : `which must be text, or null to clear it.`;
+      const message = `additionalSchemaInfo Entities[] entry "${ec.SchemaName}.${ec.BaseTable}" sets RecordNameTemplate, ${reason}`;
+      logError(`    > Entities config: ${message}`);
+      ManageMetadataBase.RecordNameTemplatePlacementProblems.push({ EntityName: `${ec.SchemaName}.${ec.BaseTable}`, Path: '', Reason: 'Placement', Message: message });
+      return undefined;
+   }
+
+   /**
     * Processes Entity attribute configurations from the additionalSchemaInfo config.
     * For each entry in the top-level "Entities" array, looks up the entity by
     * BaseTable + SchemaName and applies any declared attribute updates to the Entity table.
     * Reserved keys (BaseTable, SchemaName, AutoAddPermissions) are excluded from the UPDATE statement.
     * Must run AFTER entities are created.
     */
-   /**
-    * D-3: an `Entities[]` entry may not set `RecordNameTemplate`. Records a placement problem that
-    * fails the record-name pre-flight with a named error; the entry's other attributes still apply.
-    */
-   protected refuseRecordNameTemplateInEntitiesConfig(ec: EntityConfig): void {
-      if (!Object.prototype.hasOwnProperty.call(ec, 'RecordNameTemplate')) {
-         return;
-      }
-      const message = `additionalSchemaInfo Entities[] entry "${ec.SchemaName}.${ec.BaseTable}" sets RecordNameTemplate, which is not allowed there. ` +
-         `Set it in the entity's own metadata, or, for a virtual entity this config declares, on its VirtualEntities[] entry.`;
-      logError(`    > Entities config: ${message}`);
-      ManageMetadataBase.RecordNameTemplatePlacementProblems.push({ EntityName: `${ec.SchemaName}.${ec.BaseTable}`, Path: '', Reason: 'Placement', Message: message });
-   }
-
    protected async processEntityConfigs(pool: CodeGenConnection, excludeSchemas: string[] = []): Promise<{ success: boolean; updatedCount: number }> {
       const config = ManageMetadataBase.getSoftPKFKConfig();
       if (!config) return { success: true, updatedCount: 0 };
@@ -2378,17 +2391,20 @@ export class ManageMetadataBase {
       let updatedCount = 0;
       const schema = MjCoreSchema();
       // AutoAddPermissions is a creation-time option, not an Entity column (see resolveCreationTimeAutoAddPermissions).
-      // RecordNameTemplate is refused in Entities[] (D-3): it is never written from here.
+      // RecordNameTemplate has its own rules (see configuredRecordNameTemplate).
       const reservedKeys = new Set(['BaseTable', 'SchemaName', 'AutoAddPermissions', 'RecordNameTemplate']);
 
       for (const ec of entityConfigs) {
-         this.refuseRecordNameTemplateInEntitiesConfig(ec);
+         const template = this.configuredRecordNameTemplate(ec);
          if (!this.isSchemaInScope(ec.SchemaName, excludeSchemas)) {
             continue;
          }
          try {
             // Collect the attribute columns to update (everything except BaseTable/SchemaName)
             const attrs = Object.entries(ec).filter(([key]) => !reservedKeys.has(key));
+            if (template !== undefined) {
+               attrs.push(['RecordNameTemplate', template]);
+            }
             if (attrs.length === 0) {
                logStatus(`    > Entities config: "${ec.SchemaName}.${ec.BaseTable}" has no attributes to set — skipping`);
                continue;
@@ -2431,7 +2447,7 @@ export class ManageMetadataBase {
                } else if (typeof value === 'string') {
                   const curStr = curVal === null || curVal === undefined ? '' : String(curVal);
                   differs = curStr !== value;
-                  litVal = `'${value.replace(/'/g, "''")}'`;
+                  litVal = this.textLit(value);
                } else if (value === null) {
                   differs = curVal !== null && curVal !== undefined;
                   litVal = 'NULL';
@@ -6329,6 +6345,71 @@ export class ManageMetadataBase {
          logError(`Error syncing RecordName template fields: ${e instanceof Error ? e.message : String(e)}`);
          return { Success: false, Failures: [] };
       }
+   }
+
+   /**
+    * Stores, for each of `entities` whose base view CodeGen just wrote, what the view's record-name
+    * columns read ({@link RecordNameViewSources}), compare-first: a new or changed record is written,
+    * and one whose view no longer has such a column is deleted. Read security withholds the columns by
+    * this record until the next run, so an entity in `viewFailedEntityNames`, which still has its old
+    * view, keeps its old record.
+    */
+   public async SyncRecordNameViewSources(
+      pool: CodeGenConnection,
+      entities: EntityInfo[],
+      viewFailedEntityNames: ReadonlySet<string>,
+      excludeSchemas: string[]
+   ): Promise<{ Success: boolean; Failures: RecordNameTemplateFailure[] }> {
+      const built = entities.filter(e => this.isSchemaInScope(e.SchemaName, excludeSchemas) && RecordNameTemplateCodeGen.IsViewOwnedByCodeGen(e) && !viewFailedEntityNames.has(e.Name));
+      const failures: RecordNameTemplateFailure[] = [];
+      if (built.length === 0) {
+         return { Success: true, Failures: failures };
+      }
+      try {
+         const stored = await this.loadRecordNameViewSources(pool);
+         const lookup = RecordNameTemplateCodeGen.CreateLookup(new Metadata().Entities); // global-provider-ok: codegen runs offline against a single provider
+         for (const entity of built) {
+            let columns: RecordNameViewColumn[];
+            try {
+               columns = RecordNameTemplateCodeGen.ViewSourceColumns(entity, lookup);
+            } catch (e) {
+               failures.push({ EntityName: entity.Name, Cause: `what its record-name columns read could not be recorded: ${e instanceof Error ? e.message : String(e)}` });
+               continue;
+            }
+            const sql = this.recordNameViewSourcesSQL(entity.ID, columns.length > 0 ? RecordNameViewSources.Serialize(columns) : null, stored.Get(entity.ID) ?? null);
+            if (sql) {
+               await this.logSQLAndExecute(pool, sql, `Record what the record-name columns of "${entity.Name}" read`);
+            }
+         }
+         return { Success: true, Failures: failures };
+      } catch (e) {
+         logError(`Error recording what record-name columns read: ${e instanceof Error ? e.message : String(e)}`);
+         return { Success: false, Failures: failures };
+      }
+   }
+
+   private async loadRecordNameViewSources(pool: CodeGenConnection): Promise<UUIDMap<string>> {
+      const result = await this.runQuery(pool, `SELECT ${this.qi('EntityID')}, ${this.qi('Value')} FROM ${this.qs(MjCoreSchema(), 'EntitySetting')} WHERE ${this.qi('Name')} = '${RecordNameViewSources.SettingName}'`);
+      return new UUIDMap<string>((result.recordset as CodeGenQueryRow[]).map((r): [string, string] => [String(r.EntityID), String(r.Value ?? '')]));
+   }
+
+   /** The statement that takes an entity's record from `stored` to `wanted`, or null when they match. */
+   private recordNameViewSourcesSQL(entityID: string, wanted: string | null, stored: string | null): string | null {
+      if (wanted === stored) {
+         return null;
+      }
+      const table = this.qs(MjCoreSchema(), 'EntitySetting');
+      const where = `${this.qi('EntityID')} = '${entityID}' AND ${this.qi('Name')} = '${RecordNameViewSources.SettingName}'`;
+      if (wanted === null) {
+         return `DELETE FROM ${table} WHERE ${where}`;
+      }
+      if (stored !== null) {
+         return `UPDATE ${table} SET ${this.qi('Value')} = ${this.textLit(wanted)}, ${this.qi(EntityInfo.UpdatedAtFieldName)} = ${this.utcNow()} WHERE ${where}`;
+      }
+      const id = uuidv5(`${entityID.toLowerCase()}|${RecordNameViewSources.SettingName}`, ENTITY_SETTING_NAMESPACE);
+      return this.conditionalInsert(`SELECT 1 FROM ${table} WHERE ${where}`,
+         `INSERT INTO ${table} (${['ID', 'EntityID', 'Name', 'Value', EntityInfo.CreatedAtFieldName, EntityInfo.UpdatedAtFieldName].map(c => this.qi(c)).join(', ')})
+          VALUES ('${id}', '${entityID}', '${RecordNameViewSources.SettingName}', ${this.textLit(wanted)}, ${this.utcNow()}, ${this.utcNow()})`);
    }
 
    /** Reads the current EntityField rows and view columns of `entities` for the D-25 plan. */
@@ -12516,8 +12597,6 @@ WHERE
       _entityName?: string
    ): Promise<void> {
       if (!categoryInfo || Object.keys(categoryInfo).length === 0) return;
-
-      const ENTITY_SETTING_NAMESPACE = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
 
       // Upsert FieldCategoryInfo (new format)
       const checkNewSQL = `SELECT ${this.qi('ID')}, ${this.qi('Value')} FROM ${this.qs(MjCoreSchema(), 'EntitySetting')} WHERE ${this.qi('EntityID')} = '${entityId}' AND ${this.qi('Name')} = 'FieldCategoryInfo'`;

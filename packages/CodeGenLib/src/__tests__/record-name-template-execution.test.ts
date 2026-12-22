@@ -405,11 +405,14 @@ describe('failed entities are left out of the orphan-field prune and the RecordN
         const mm = new ManageMetadataBase();
         const failure: RecordNameTemplateFailure = { EntityName: 'AAA Role Notes', Cause: 'no column' };
         const sync = vi.spyOn(mm, 'SyncRecordNameTemplateFields').mockResolvedValue({ Success: true, Failures: [failure] });
+        const sourceFailure: RecordNameTemplateFailure = { EntityName: 'Roles', Cause: 'not recorded' };
+        const sources = vi.spyOn(mm, 'SyncRecordNameViewSources').mockResolvedValue({ Success: true, Failures: [sourceFailure] });
 
         expect(await gen.SyncFields(mm, installed)).toBe(true);
 
         expect([...sync.mock.calls[0][2]]).toEqual(['Application Roles']);
-        expect(gen.RecordNameTemplateFailures.map((f) => f.EntityName)).toEqual(['Application Roles', 'AAA Role Notes']);
+        expect([...sources.mock.calls[0][2]]).toEqual(['Application Roles']);
+        expect(gen.RecordNameTemplateFailures.map((f) => f.EntityName)).toEqual(['Application Roles', 'AAA Role Notes', 'Roles']);
         expect(gen.ViewFailed.has('AAA Role Notes')).toBe(false);
     });
 

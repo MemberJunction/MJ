@@ -35,7 +35,8 @@ import { EntityLifecyclePolicyEngine, type IEntityLifecyclePolicy } from "./enti
 import { DocumentNumberingEngine, type IDocumentNumberPolicy } from "./documentNumberingEngine"
 import { CrossEntityPolicyEngine, type IDeclarativeParentStateLockPolicy } from "./crossEntityPolicyEngine"
 import { IsUnscopedAnonymousMagicLinkUser } from "./rlsSessionIdentity"
-import { UserReadsEveryRecord } from "./recordReadability"
+import { ImpersonationEntityPolicy } from "./impersonationEntityPolicy"
+import { RecordNameViewSources } from "./recordNameViewSources"
 import {
     RecordNameTemplate,
     RecordNameTemplateParseError,
@@ -3350,6 +3351,7 @@ type RecordNameWithheldSurfaceMemoEntry = {
     entitiesLen: number;
     fieldsRef: EntityFieldInfo[];
     templateText: string | null;
+    viewSources: string | null;
     hasSurface: boolean;
 };
 
@@ -3360,6 +3362,9 @@ type RecordNameWithheldMemoEntry = {
     entitiesLen: number;
     fieldsRef: EntityFieldInfo[];
     templateText: string | null;
+    viewSources: string | null;
+    apiKeyRowFilters: UserInfo['APIKeyRowFilters'];
+    impersonated: boolean;
     rolesKey: string;
     withheld: Set<string>;
 };
@@ -7131,6 +7136,7 @@ export class EntityInfo extends BaseInfo {
         const entitiesLen = entities?.length ?? 0;
         const fields = this.Fields;
         const templateText = this.RecordNameTemplate;
+        const viewSources = RecordNameViewSources.ValueFor(this);
         const cached = _entityRecordNameWithheldSurfaceCache.get(this);
         if (
             cached &&
@@ -7139,12 +7145,13 @@ export class EntityInfo extends BaseInfo {
             cached.entitiesRef === entities &&
             cached.entitiesLen === entitiesLen &&
             cached.fieldsRef === fields &&
-            cached.templateText === templateText
+            cached.templateText === templateText &&
+            cached.viewSources === viewSources
         ) {
             return cached.hasSurface;
         }
 
-        let hasSurface = this.RecordNameTemplateColumnName !== null;
+        let hasSurface = this.RecordNameTemplateColumnName !== null || RecordNameViewSources.For(this)?.length !== 0;
         if (!hasSurface) {
             const lookup = this.buildRecordNameLookup(provider);
             for (const fk of this.ForeignKeys) {
@@ -7166,6 +7173,7 @@ export class EntityInfo extends BaseInfo {
             entitiesLen,
             fieldsRef: fields,
             templateText,
+            viewSources,
             hasSurface,
         });
         return hasSurface;
@@ -7242,7 +7250,9 @@ export class EntityInfo extends BaseInfo {
         const entitiesLen = entities?.length ?? 0;
         const fields = this.Fields;
         const templateText = this.RecordNameTemplate;
+        const viewSources = RecordNameViewSources.ValueFor(this);
         const rolesKey = userRolesKey(user);
+        const impersonated = ImpersonationEntityPolicy.Instance.IsImpersonated(user);
         let byUser = _entityRecordNameWithheldCache.get(this);
         if (!byUser) {
             byUser = new WeakMap<UserInfo, RecordNameWithheldMemoEntry>();
@@ -7257,6 +7267,9 @@ export class EntityInfo extends BaseInfo {
             cached.entitiesLen === entitiesLen &&
             cached.fieldsRef === fields &&
             cached.templateText === templateText &&
+            cached.viewSources === viewSources &&
+            cached.apiKeyRowFilters === user.APIKeyRowFilters &&
+            cached.impersonated === impersonated &&
             cached.rolesKey === rolesKey
         ) {
             return cached.withheld;
@@ -7270,6 +7283,9 @@ export class EntityInfo extends BaseInfo {
             entitiesLen,
             fieldsRef: fields,
             templateText,
+            viewSources,
+            apiKeyRowFilters: user.APIKeyRowFilters,
+            impersonated,
             rolesKey,
             withheld,
         });
@@ -7287,63 +7303,66 @@ export class EntityInfo extends BaseInfo {
         if (!this.HasRecordNameWithheldFieldsSurface) {
             return derived;
         }
-        const ownCol = this.RecordNameTemplateColumnName;
-        if (ownCol) {
-            derived.add(ownCol.toLowerCase());
+        const recorded = RecordNameViewSources.For(this);
+        const names = recorded === null ? RecordNameViewSources.PossibleColumnNames(this) : recorded.map((c) => c.Name);
+        if (this.RecordNameTemplateColumnName) {
+            names.push(this.RecordNameTemplateColumnName);
         }
         const lookup = this.buildRecordNameLookup(MetadataProviderFor(this));
-        for (const fk of this.ForeignKeys) {
-            const aliasName = fk.RelatedEntityNameFieldMap?.trim();
-            if (!aliasName || !this.lookupEntityForRecordName(lookup, fk.RelatedEntityID)?.HasRecordNameTemplate) {
-                continue;
-            }
-            derived.add(aliasName.toLowerCase());
-            const aliasField = this.FieldByName(aliasName);
-            if (aliasField?.CodeName) {
-                derived.add(aliasField.CodeName.trim().toLowerCase());
-            }
-        }
+        names.push(...this.templatedForeignKeyNames(lookup).map((t) => t.Alias));
+        names.forEach((n) => this.addFieldNames(derived, n));
         return derived;
+    }
+
+    /** The name column of every foreign key whose target has a template, with that target. */
+    private templatedForeignKeyNames(lookup: RecordNameEntityLookup): Array<{ Alias: string; Target: EntityInfo }> {
+        return this.ForeignKeys.flatMap((fk) => {
+            const alias = fk.RelatedEntityNameFieldMap?.trim();
+            const target = alias ? this.lookupEntityForRecordName(lookup, fk.RelatedEntityID) : undefined;
+            return alias && target?.HasRecordNameTemplate ? [{ Alias: alias, Target: target }] : [];
+        });
+    }
+
+    /** Adds a field's lowercased `Name`, and its `CodeName` when the field exists. */
+    private addFieldNames(names: Set<string>, fieldName: string): void {
+        names.add(fieldName.trim().toLowerCase());
+        const codeName = this.FieldByName(fieldName)?.CodeName;
+        if (codeName) {
+            names.add(codeName.trim().toLowerCase());
+        }
     }
 
     private computeRecordNameWithheldFields(
         user: UserInfo | null | undefined,
         provider: IMetadataProvider | undefined
     ): Set<string> {
-        const withheld = new Set<string>();
         const lookup = this.buildRecordNameLookup(provider);
+        const recorded = RecordNameViewSources.For(this);
+        if (recorded === null) {
+            this.logRecordNameTemplateErrorOnce(new Error(`the "${RecordNameViewSources.SettingName}" setting cannot be read; run CodeGen to write it again. Its record-name columns are withheld until then`));
+            return this.GetRecordNameDerivedFieldNames();
+        }
 
+        const withheld = new Set<string>();
         try {
             const ownCol = this.RecordNameTemplateColumnName;
             if (ownCol && RecordNameTemplate.IsWithheldFor(this, user, lookup)) {
-                withheld.add(ownCol.trim().toLowerCase());
+                this.addFieldNames(withheld, ownCol);
             }
-
-            for (const fk of this.ForeignKeys) {
-                const aliasName = fk.RelatedEntityNameFieldMap?.trim();
-                if (!aliasName) {
-                    continue;
+            for (const { Alias, Target } of this.templatedForeignKeyNames(lookup)) {
+                if (!user || !RecordNameTemplate.UserMayJoinUnfiltered(Target, user) || RecordNameTemplate.IsWithheldFor(Target, user, lookup)) {
+                    this.addFieldNames(withheld, Alias);
                 }
-                const target = this.lookupEntityForRecordName(lookup, fk.RelatedEntityID);
-                if (!target || !target.HasRecordNameTemplate) {
-                    continue;
-                }
-                if (!user || !UserReadsEveryRecord(target, user) || RecordNameTemplate.IsWithheldFor(target, user, lookup)) {
-                    withheld.add(aliasName.toLowerCase());
-                    const aliasField = this.FieldByName(aliasName);
-                    if (aliasField?.CodeName) {
-                        withheld.add(aliasField.CodeName.trim().toLowerCase());
-                    }
+            }
+            for (const column of recorded) {
+                if (RecordNameTemplate.IsViewColumnWithheldFor(column, user, lookup)) {
+                    this.addFieldNames(withheld, column.Name);
                 }
             }
         } catch (err) {
             this.logRecordNameTemplateErrorOnce(err);
-            const ownCol = this.RecordNameTemplateColumnName;
-            if (ownCol) {
-                withheld.add(ownCol.trim().toLowerCase());
-            }
+            return this.GetRecordNameDerivedFieldNames();
         }
-
         return withheld;
     }
 

@@ -1330,14 +1330,16 @@ export class SQLCodeGenBase {
 
     /**
      * Runs the D-25 field sync over `entities` and records its template failures (a template view
-     * missing its column). Entities whose view failed this pass are skipped entirely.
+     * missing its column), then stores what each view's record-name columns read. Entities whose
+     * view failed this pass are skipped entirely.
      */
     protected async SyncRecordNameTemplateFields(pool: CodeGenConnection, manageMD: ManageMetadataBase, entities: EntityInfo[], currentUser: UserInfo): Promise<boolean> {
         const result = await manageMD.SyncRecordNameTemplateFields(pool, entities, this.viewFailedEntityNames, configInfo.excludeSchemas, currentUser);
-        for (const failure of result.Failures) {
+        const sources = await manageMD.SyncRecordNameViewSources(pool, entities, this.viewFailedEntityNames, configInfo.excludeSchemas);
+        for (const failure of [...result.Failures, ...sources.Failures]) {
             this.RecordRecordNameTemplateFailure(failure.EntityName, failure.Cause, false);
         }
-        return result.Success;
+        return result.Success && sources.Success;
     }
 
     /**

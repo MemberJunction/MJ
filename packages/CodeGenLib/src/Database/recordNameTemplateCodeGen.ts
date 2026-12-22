@@ -4,6 +4,7 @@ import {
     RecordNameTemplate,
     RecordNameTemplateParseError,
     RecordNameTemplateValidationError,
+    type RecordNameViewColumn,
     type RecordNameEntityLookup,
     type RecordNameJoinAllocator,
     type RecordNameJoinRelation,
@@ -309,6 +310,29 @@ export class RecordNameTemplateCodeGen {
         }
         const field = RecordNameTemplateCodeGen.NameFieldExcludingLeftover(target);
         return field ? { Kind: 'NameField', Field: field } : { Kind: 'None' };
+    }
+
+    /**
+     * The columns of `entity`'s generated view that carry record-name template SQL, with everything
+     * each reads, in the form {@link RecordNameViewSources} stores: the entity's own template column
+     * and every foreign-key name column whose target has one. Throws when a template does not resolve.
+     */
+    public static ViewSourceColumns(entity: EntityInfo, lookup: RecordNameEntityLookup): RecordNameViewColumn[] {
+        const columns: RecordNameViewColumn[] = [];
+        if (RecordNameTemplateCodeGen.EmitsTemplateColumn(entity)) {
+            columns.push({ Name: RecordNameTemplate.ColumnNameFor(entity), Reads: RecordNameTemplate.CollectReads(entity, lookup) });
+        }
+        for (const fk of entity.ForeignKeys) {
+            const name = (fk._RelatedEntityNameFieldMap || fk.RelatedEntityNameFieldMap)?.trim();
+            const target = name && fk.IncludeRelatedEntityNameFieldInBaseView ? lookup.EntityByID(fk.RelatedEntityID) : undefined;
+            if (!name || !target || !RecordNameTemplateCodeGen.EmitsTemplateColumn(target)) {
+                continue;
+            }
+            // The name join reads the target's rows unfiltered, so the reader must see all of them.
+            const reads = RecordNameTemplate.CollectReads(target, lookup).map((r) => (r.Entity === target.Name ? { ...r, EveryRecord: true } : r));
+            columns.push({ Name: name, Reads: reads.some((r) => r.Entity === target.Name) ? reads : [{ Entity: target.Name, EveryRecord: true, Fields: [] }, ...reads] });
+        }
+        return columns;
     }
 
     /**
