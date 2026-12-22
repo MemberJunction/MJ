@@ -8,6 +8,8 @@ interface QueuedAnnouncement {
   Message: string;
   Politeness: MJAnnouncerPoliteness;
   Duration: number | undefined;
+  /** Set by `AnnounceLatest`: a newer message with the same key takes this one's place while it waits. */
+  Key: string | null;
   /** Settles when the message is shown, or when it is cleared before that. */
   Shown: Promise<void>;
   MarkShown: () => void;
@@ -36,8 +38,13 @@ const VISUALLY_HIDDEN_CSS =
  *
  * `LiveAnnouncer` alone keeps only the latest message: a second one sent within its 100ms delay
  * replaces the first, which is then never read. This service queues instead, so messages from
- * unrelated components do not cancel each other. For fast-changing progress, announce milestones
- * rather than every step, since each queued message is read in turn.
+ * unrelated components do not cancel each other. Each queued message is read in turn, so for a
+ * value that changes quickly (a position while reordering, a result count while typing) use
+ * {@link AnnounceLatest}, which keeps only the newest.
+ *
+ * Code that calls `LiveAnnouncer` directly writes to the same region. A queued message it overwrites
+ * before the message was written is announced again afterwards. One it overwrites after that is
+ * cut short, so send announcements through this service.
  */
 @Injectable({ providedIn: 'root' })
 export class MJAnnouncerService implements OnDestroy {
@@ -67,8 +74,8 @@ export class MJAnnouncerService implements OnDestroy {
 
   /**
    * Announces a message to assistive technology, after any already waiting. An `assertive` message
-   * goes ahead of waiting polite ones. Blank strings are ignored, and a message identical to the
-   * one it would follow in line is announced once.
+   * goes ahead of waiting polite ones. Blank strings are ignored. A message identical to the one it
+   * would follow in line, with that one not yet written to the live region, is announced once.
    *
    * @returns a promise that settles when the message is shown, or cleared before that.
    */
@@ -77,20 +84,70 @@ export class MJAnnouncerService implements OnDestroy {
     politeness: MJAnnouncerPoliteness = 'polite',
     duration?: number,
   ): Promise<void> {
-    if (!message.trim() || this.destroyed) {
+    return this.enqueue(this.createItem(message, politeness, duration, null));
+  }
+
+  /**
+   * Announces the newest value of something that changes quickly. A message sent earlier under the
+   * same `key` and not yet written to the live region is dropped and this one takes its place in
+   * line, so a burst of updates ends with the last one instead of replaying each.
+   *
+   * @param key names what is changing, for example `'card-grid-reorder'`. Messages with different
+   * keys do not replace each other.
+   * @returns a promise that settles when the message is shown, or replaced or cleared before that.
+   */
+  public AnnounceLatest(
+    key: string,
+    message: string,
+    politeness: MJAnnouncerPoliteness = 'polite',
+  ): Promise<void> {
+    return this.enqueue(this.createItem(message, politeness, undefined, key));
+  }
+
+  private enqueue(item: QueuedAnnouncement): Promise<void> {
+    if (!item.Message.trim() || this.destroyed) {
       return Promise.resolve();
     }
-    const position = this.positionFor(politeness);
-    const ahead = this.waiting[position - 1];
-    if (ahead?.Message === message && ahead.Politeness === politeness) {
+    if (item.Key !== null && this.replaceSameKey(item)) {
+      return item.Shown;
+    }
+    const position = this.positionFor(item.Politeness);
+    const ahead = position === 0 ? this.unwrittenCurrent() : this.waiting[position - 1];
+    if (ahead && this.isSameAnnouncement(ahead, item)) {
       return ahead.Shown;
     }
-    const item = this.createItem(message, politeness, duration);
     this.waiting.splice(position, 0, item);
     if (!this.current) {
       this.showNext();
     }
     return item.Shown;
+  }
+
+  /** Puts `item` where an unwritten message with its key is, and settles that message. */
+  private replaceSameKey(item: QueuedAnnouncement): boolean {
+    const index = this.waiting.findIndex((waiting) => waiting.Key === item.Key);
+    const replaced = index !== -1 ? this.waiting[index] : this.unwrittenCurrent();
+    if (replaced?.Key !== item.Key) {
+      return false;
+    }
+    if (index !== -1) {
+      this.waiting[index] = item;
+    } else {
+      // LiveAnnouncer has not written the current message yet, and a new announce() replaces it.
+      this.current = item;
+      this.write(item);
+    }
+    replaced.MarkShown();
+    return true;
+  }
+
+  /** The current message while `LiveAnnouncer` has still to write it. */
+  private unwrittenCurrent(): QueuedAnnouncement | undefined {
+    return this.currentIsPending && this.current ? this.current : undefined;
+  }
+
+  private isSameAnnouncement(a: QueuedAnnouncement, b: QueuedAnnouncement): boolean {
+    return a.Message === b.Message && a.Politeness === b.Politeness && a.Duration === b.Duration;
   }
 
   /** Clears the live region and drops every message still waiting. */
@@ -121,10 +178,11 @@ export class MJAnnouncerService implements OnDestroy {
     message: string,
     politeness: MJAnnouncerPoliteness,
     duration: number | undefined,
+    key: string | null,
   ): QueuedAnnouncement {
     let markShown = (): void => undefined;
     const shown = new Promise<void>((resolve) => (markShown = resolve));
-    return { Message: message, Politeness: politeness, Duration: duration, Shown: shown, MarkShown: markShown };
+    return { Message: message, Politeness: politeness, Duration: duration, Key: key, Shown: shown, MarkShown: markShown };
   }
 
   /** Where a new message joins the line: an assertive one ahead of the first waiting polite one. */
@@ -137,9 +195,12 @@ export class MJAnnouncerService implements OnDestroy {
     const item = this.waiting.shift() ?? null;
     this.current = item;
     this.currentIsPending = item !== null;
-    if (!item) {
-      return;
+    if (item) {
+      this.write(item);
     }
+  }
+
+  private write(item: QueuedAnnouncement): void {
     this.ensureVisuallyHiddenStyles();
     const shown =
       item.Duration === undefined
@@ -158,10 +219,21 @@ export class MJAnnouncerService implements OnDestroy {
       return;
     }
     this.currentIsPending = false;
-    item.MarkShown();
+    if (this.wasWritten(item)) {
+      item.MarkShown();
+    } else {
+      // A direct LiveAnnouncer caller replaced the write. Its message gets its turn, then this one.
+      this.waiting.unshift(item);
+    }
     this.ngZone.runOutsideAngular(() => {
       this.nextTimer = setTimeout(() => this.showNext(), MJAnnouncerService.MIN_DISPLAY_MS);
     });
+  }
+
+  /** `LiveAnnouncer` resolves one shared promise for whichever message it wrote last. */
+  private wasWritten(item: QueuedAnnouncement): boolean {
+    const region = this.doc?.querySelector('.cdk-live-announcer-element');
+    return !region || region.textContent === item.Message;
   }
 
   private ensureVisuallyHiddenStyles(): void {

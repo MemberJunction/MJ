@@ -587,7 +587,7 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
         const reorderedEvents: { placementId: string; targetIndex: number; orderedIds: string[] }[] = [];
         viewer.CardGridPlacementReordered.subscribe(e => reorderedEvents.push(e));
         const announcer = TestBed.inject(MJAnnouncerService);
-        const announceSpy = vi.spyOn(announcer, 'Announce');
+        const announceSpy = vi.spyOn(announcer, 'AnnounceLatest');
 
         const dragBar2 = card2.querySelector('.card-grid-customize-bar') as HTMLElement;
 
@@ -666,7 +666,10 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             targetIndex: 0,
             orderedIds: ['c2', 'c1', 'c3'],
         }]);
-        expect(announceSpy).toHaveBeenCalledWith('Moved Beta to position 1 of 3', 'polite');
+        expect(announceSpy).toHaveBeenCalledWith('card-grid-reorder', 'Moved Beta to position 1 of 3');
+        // The spy shows the call; the live region shows what a screen reader is given.
+        await announceSpy.mock.results[announceSpy.mock.results.length - 1]?.value;
+        expect(document.body.querySelector('.cdk-live-announcer-element')?.textContent).toBe('Moved Beta to position 1 of 3');
         expect(viewer.ResolvedCardGrid?.Placements.map(p => p.placementId)).toEqual(['c2', 'c1', 'c3']);
         expect(fixture.nativeElement.querySelector('.card-grid-drag-ghost')).toBeNull();
         // Sync mocked hit-test geometry with the newly committed ['c2', 'c1', 'c3'] DOM layout
@@ -1740,7 +1743,7 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             // Local private live-region markup was replaced by the shared MJAnnouncerService.
             expect(fixture.nativeElement.querySelectorAll('[data-card-grid-live-region="true"]').length).toBe(0);
             const announcer = TestBed.inject(MJAnnouncerService);
-            const announceSpy = vi.spyOn(announcer, 'Announce');
+            const announceSpy = vi.spyOn(announcer, 'AnnounceLatest');
             const flushLastAnnouncement = async (): Promise<void> => {
                 const lastResult = announceSpy.mock.results[announceSpy.mock.results.length - 1];
                 if (lastResult?.type === 'return') {
@@ -1779,7 +1782,7 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             expect(viewer.ResolvedCardGrid?.Placements.map(p => p.placementId)).toEqual(['k2', 'k1', 'k3']);
             expect(domOrder()).toEqual(['k2', 'k1', 'k3']);
             expect(cssOrder()).toEqual(['0', '1', '2']);
-            expect(announceSpy).toHaveBeenLastCalledWith('Moved Alpha to position 2 of 3', 'polite');
+            expect(announceSpy).toHaveBeenLastCalledWith('card-grid-reorder', 'Moved Alpha to position 2 of 3');
             await flushLastAnnouncement();
             const liveRegion = cdkLiveRegion();
             expect(liveRegion).not.toBeNull();
@@ -1800,7 +1803,7 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             expect(cssOrder()).toEqual(['0', '1', '2']);
             expect(cardBtn('k1', 'down').disabled).toBe(true);
             expect(cardBtn('k1', 'up').disabled).toBe(false);
-            expect(announceSpy).toHaveBeenLastCalledWith('Moved Alpha to position 3 of 3', 'polite');
+            expect(announceSpy).toHaveBeenLastCalledWith('card-grid-reorder', 'Moved Alpha to position 3 of 3');
             await flushLastAnnouncement();
             expect(cdkLiveRegion()?.textContent).toBe('Moved Alpha to position 3 of 3');
             expect(document.activeElement).toBe(cardBtn('k1', 'up'));
@@ -1812,7 +1815,7 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             fixture.detectChanges();
 
             expect(domOrder()).toEqual(['k2', 'k1', 'k3']);
-            expect(announceSpy).toHaveBeenLastCalledWith('Moved Alpha to position 2 of 3', 'polite');
+            expect(announceSpy).toHaveBeenLastCalledWith('card-grid-reorder', 'Moved Alpha to position 2 of 3');
             await flushLastAnnouncement();
             expect(cdkLiveRegion()?.textContent).toBe('Moved Alpha to position 2 of 3');
             expect(document.activeElement).toBe(cardBtn('k1', 'up'));
@@ -1825,7 +1828,7 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             expect(domOrder()).toEqual(['k1', 'k2', 'k3']);
             expect(cardBtn('k1', 'up').disabled).toBe(true);
             expect(cardBtn('k1', 'down').disabled).toBe(false);
-            expect(announceSpy).toHaveBeenLastCalledWith('Moved Alpha to position 1 of 3', 'polite');
+            expect(announceSpy).toHaveBeenLastCalledWith('card-grid-reorder', 'Moved Alpha to position 1 of 3');
             await flushLastAnnouncement();
             expect(cdkLiveRegion()?.textContent).toBe('Moved Alpha to position 1 of 3');
             expect(document.activeElement).toBe(cardBtn('k1', 'down'));
@@ -1834,7 +1837,7 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             cardBtn('k1', 'down').click(); // ['k2', 'k1', 'k3']
             await settle();
             fixture.detectChanges();
-            expect(announceSpy).toHaveBeenLastCalledWith('Moved Alpha to position 2 of 3', 'polite');
+            expect(announceSpy).toHaveBeenLastCalledWith('card-grid-reorder', 'Moved Alpha to position 2 of 3');
             await flushLastAnnouncement();
             expect(cdkLiveRegion()?.textContent).toBe('Moved Alpha to position 2 of 3');
 
@@ -1854,7 +1857,7 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             cardBtn('k1', 'down').click();
             await settle();
             fixture.detectChanges();
-            expect(announceSpy).toHaveBeenLastCalledWith('Moved Alpha to position 2 of 3', 'polite');
+            expect(announceSpy).toHaveBeenLastCalledWith('card-grid-reorder', 'Moved Alpha to position 2 of 3');
             await flushLastAnnouncement();
             expect(reannounced).toEqual(['Moved Alpha to position 2 of 3']);
 
@@ -1865,7 +1868,7 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             cardBtn('k1', 'down').click();
             await settle();
             fixture.detectChanges();
-            expect(announceSpy).toHaveBeenLastCalledWith('Moved Alpha to position 2 of 3', 'polite');
+            expect(announceSpy).toHaveBeenLastCalledWith('card-grid-reorder', 'Moved Alpha to position 2 of 3');
             await flushLastAnnouncement();
             expect(reannounced).toEqual(Array(2).fill('Moved Alpha to position 2 of 3'));
         } finally {
@@ -1925,7 +1928,7 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             standaloneFixture.detectChanges();
 
             const announcer = TestBed.inject(MJAnnouncerService);
-            const announceSpy = vi.spyOn(announcer, 'Announce');
+            const announceSpy = vi.spyOn(announcer, 'AnnounceLatest');
 
             const zUpBtn = standaloneFixture.nativeElement.querySelector(
                 '.card-grid-item[data-placement-id="z-unlocked"] [data-move-up]',
@@ -1940,7 +1943,7 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             expect(standaloneDomOrder).toEqual(['z-unlocked', 'a-locked']);
             expect(standaloneFixture.componentInstance.ResolvedCardGrid?.Placements.map(p => p.placementId)).toEqual(['z-unlocked', 'a-locked']);
             expect(standaloneFixture.nativeElement.querySelector('[data-card-grid-live-region="true"]')).toBeNull();
-            expect(announceSpy).toHaveBeenLastCalledWith('Moved Movable Card to position 1 of 2', 'polite');
+            expect(announceSpy).toHaveBeenLastCalledWith('card-grid-reorder', 'Moved Movable Card to position 1 of 2');
             const lastResult = announceSpy.mock.results[announceSpy.mock.results.length - 1];
             if (lastResult?.type === 'return') {
                 await (lastResult.value as Promise<void>);

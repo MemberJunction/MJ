@@ -218,6 +218,101 @@ describe('MJAnnouncerService (DOM)', () => {
     });
   });
 
+  describe('AnnounceLatest', () => {
+    it('announces only the final message of a burst sent under one key', async () => {
+      vi.useFakeTimers();
+      const service = TestBed.inject(MJAnnouncerService);
+      const shown = recordShown();
+
+      for (let position = 2; position <= 9; position++) {
+        void service.AnnounceLatest('reorder', `Moved Alpha to position ${position} of 10`);
+      }
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(shown).toEqual(['Moved Alpha to position 9 of 10']);
+    });
+
+    it('replaces the waiting message of the same key in place, and settles the one it replaced', async () => {
+      vi.useFakeTimers();
+      const service = TestBed.inject(MJAnnouncerService);
+      const shown = recordShown();
+
+      void service.Announce('Saving');
+      await vi.advanceTimersByTimeAsync(100);
+      const replaced = service.AnnounceLatest('reorder', 'Moved Alpha to position 2 of 3');
+      void service.Announce('Saved');
+      void service.AnnounceLatest('filter', '12 results');
+      void service.AnnounceLatest('reorder', 'Moved Alpha to position 3 of 3');
+      await expect(replaced).resolves.toBeUndefined();
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(shown).toEqual(['Saving', 'Moved Alpha to position 3 of 3', 'Saved', '12 results']);
+    });
+
+    it('announces a later message of the same key once the earlier one has been shown', async () => {
+      vi.useFakeTimers();
+      const service = TestBed.inject(MJAnnouncerService);
+      const shown = recordShown();
+
+      void service.AnnounceLatest('reorder', 'Moved Alpha to position 2 of 3');
+      await vi.advanceTimersByTimeAsync(1000);
+      void service.AnnounceLatest('reorder', 'Moved Alpha to position 3 of 3');
+      await vi.advanceTimersByTimeAsync(1000);
+
+      expect(shown).toEqual(['Moved Alpha to position 2 of 3', 'Moved Alpha to position 3 of 3']);
+    });
+  });
+
+  describe('code that calls LiveAnnouncer directly', () => {
+    it('does not lose a queued message it overwrote before the message was written', async () => {
+      vi.useFakeTimers();
+      const service = TestBed.inject(MJAnnouncerService);
+      const liveAnnouncer = TestBed.inject(LiveAnnouncer);
+      const shown = recordShown();
+      let resolvedWith = '';
+
+      void service.Announce('Moved Alpha to position 2 of 3').then(() => (resolvedWith = getLiveRegion()?.textContent ?? ''));
+      await vi.advanceTimersByTimeAsync(50);
+      void liveAnnouncer.announce('Snackbar: saved');
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(shown).toEqual(['Snackbar: saved', 'Moved Alpha to position 2 of 3']);
+      expect(resolvedWith).toBe('Moved Alpha to position 2 of 3');
+    });
+  });
+
+  describe('identical messages', () => {
+    it('announces a message once when the same one is about to be written', async () => {
+      vi.useFakeTimers();
+      const service = TestBed.inject(MJAnnouncerService);
+      const shown = recordShown();
+
+      const first = service.Announce('3 results');
+      const repeat = service.Announce('3 results');
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(shown).toEqual(['3 results']);
+      await expect(Promise.all([first, repeat])).resolves.toBeDefined();
+    });
+
+    it('keeps both when they ask for different durations', async () => {
+      vi.useFakeTimers();
+      const service = TestBed.inject(MJAnnouncerService);
+      const announceSpy = vi.spyOn(TestBed.inject(LiveAnnouncer), 'announce');
+
+      void service.Announce('Loading');
+      void service.Announce('Saved');
+      void service.Announce('Saved', 'polite', 3000);
+      await vi.advanceTimersByTimeAsync(2000);
+
+      expect(announceSpy.mock.calls).toEqual([
+        ['Loading', 'polite'],
+        ['Saved', 'polite'],
+        ['Saved', 'polite', 3000],
+      ]);
+    });
+  });
+
   it('forwards optional auto-clear duration to CDK LiveAnnouncer', async () => {
     vi.useFakeTimers();
     const service = TestBed.inject(MJAnnouncerService);

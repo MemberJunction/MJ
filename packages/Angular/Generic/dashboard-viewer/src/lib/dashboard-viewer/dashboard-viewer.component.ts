@@ -184,6 +184,9 @@ const CARD_GRID_MOBILE_BREAKPOINT_PX = 768;
     encapsulation: ViewEncapsulation.None
 })
 export class DashboardViewerComponent extends BaseAngularComponent implements OnDestroy {
+    /** Reorder announcements share one key, so a newer one replaces an older one still waiting to be read. */
+    private static readonly CARD_GRID_REORDER_ANNOUNCEMENT_KEY = 'card-grid-reorder';
+
     // ========================================
     // Inputs
     // ========================================
@@ -2898,7 +2901,11 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             ?? null;
         const label = resolvedPlacement ? this.GetCardGridPlacementTitle(resolvedPlacement) : placementId;
         const position = Math.min(Math.max(targetIndex + 1, 1), totalCount);
-        void this.announcer?.Announce(`Moved ${label} to position ${position} of ${totalCount}`, 'polite');
+        // Latest wins: a held move key ends with where the card landed, not a replay of every step.
+        void this.announcer?.AnnounceLatest(
+            DashboardViewerComponent.CARD_GRID_REORDER_ANNOUNCEMENT_KEY,
+            `Moved ${label} to position ${position} of ${totalCount}`,
+        );
     }
 
     /** Restores keyboard focus to the active move button (or its opposite at a boundary) after DOM reorder. */
