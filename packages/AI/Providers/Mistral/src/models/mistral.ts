@@ -1,7 +1,7 @@
 import { BaseLLM, ChatParams, ChatResult, ChatResultChoice, ChatMessageRole, ClassifyParams, ClassifyResult, SummarizeParams, SummarizeResult, ModelUsage, ChatMessage, NormalizeFinishReason } from '@memberjunction/ai';
 import { RegisterClass, ToJSONSafe } from '@memberjunction/global';
 import { Mistral, HTTPClient } from "@mistralai/mistralai";
-import {
+import type {
     ChatCompletionChoice,
     ContentChunk,
     ResponseFormat,
@@ -233,7 +233,7 @@ export class MistralLLM extends BaseLLM {
         }
         const model = (params.model ?? '').trim().toLowerCase();
         if (model.startsWith('magistral')) {
-            request.promptMode = MistralPromptMode.Reasoning;
+            request.promptMode = 'reasoning';
             console.warn(
                 `MistralLLM: mapping effortLevel='${params.effortLevel}' to promptMode='reasoning' for '${params.model}' ` +
                 `(granular reasoning_effort is not supported by @mistralai/mistralai v1.14.0 outbound schema).`
