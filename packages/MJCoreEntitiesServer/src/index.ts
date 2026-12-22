@@ -49,6 +49,15 @@ export * from './custom/anonymousOwnershipKeyGuard';
 export * from './custom/MJConversationEntityServer.server';
 export * from './custom/RestrictedFieldCommentClassifier';
 export * from './custom/AnchoredConversationReadSecurityHook';
+export {
+    BuildCandidatePredicate,
+    BuildCheckedPredicate,
+    BuildConversationReadScope,
+    BuildDirectPredicate,
+    BuildReadablePredicate,
+    NO_ROWS_PREDICATE
+} from './custom/AnchoredConversationReadScope';
+export type { AnchoredScopeKind, ConversationReadScope } from './custom/AnchoredConversationReadScope';
 export * from './custom/MJProjectEntityServer.server';
 export * from './custom/MJAIAgentSessionBridgeParticipantEntityServer.server';
 export * from './custom/MJAIRemoteBrowserProviderEntityServer.server';
