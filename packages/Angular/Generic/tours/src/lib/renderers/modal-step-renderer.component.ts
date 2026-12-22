@@ -75,7 +75,7 @@ import { TourProgressRailComponent, TourStepHeaderComponent } from './tour-step-
       }
 
       @if (ShowModeSelector) {
-        <div class="mjt-mode-grid" role="radiogroup" aria-label="Choose how you want to tour">
+        <div class="mjt-mode-grid" role="group" aria-label="Choose how you want to tour">
           <button
             type="button"
             class="mjt-mode-card"
@@ -251,10 +251,11 @@ export class ModalStepRenderer extends BaseTourStepRenderer<IModalStepConfig> im
   }
 
   public OnPrimary(): void {
-    const enableVoice = this.ShowModeSelector ? this.selectedMode() === 'voice' : null;
+    const shouldEnableVoice =
+      this.ShowModeSelector && this.selectedMode() === 'voice' && !this.VoiceGuideActive;
     this.NextRequested.emit({ StepKey: this.Step.StepKey });
-    if (enableVoice !== null) {
-      this.VoiceGuideToggled.emit(enableVoice);
+    if (shouldEnableVoice) {
+      this.VoiceGuideToggled.emit(true);
     }
   }
 

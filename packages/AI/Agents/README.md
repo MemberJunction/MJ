@@ -158,7 +158,7 @@ An agent can ask a fast decision model typed questions in seven places on its ow
 | Memory Manager note gate | on by default; a run turns it off with `data.enableDecisionGate: false` |
 | Memory Manager dedupe and contradiction decisions | run `data.memoryDecisionMode`: `'Shadow'` by default, `'Prompt'` or `'Decision'` |
 
-The Memory Manager ships with `decisionsEnabled: true`, and Sage with `decisionsEnabled: true` and `decisionDiscovery: true` (`metadata/agents`). The Memory Manager's decisions ask its `decisionPromptName` on the run's execution scope.
+The Memory Manager ships with `decisionsEnabled: true`, and Sage with `decisionsEnabled: true` and `decisionDiscovery: true` (`metadata/agents`). Decision discovery and the note gate act on a fitted calibration, so they ask the prompt named by `calibratedDecisionPromptName` (default `Calibrated Decision`: Jev, then LLM Decision). The other uses, the Memory Manager's dedupe and contradiction decisions included, ask `decisionPromptName` (default `Default Decision`: Gemini Decision 2, then Jev, then LLM Decision). All run on the run's execution scope.
 
 Set it in an agent's `AgentTypePromptParams` (`{"decisionsEnabled": true, "finishIfMode": "shadow"}`) or for one run in `data.__agentTypePromptParams`. Uses someone placed explicitly do not read it: a Flow or task-graph Decision step, the Run Decision action, and other direct callers of `AgentDecisionService`. See the [Decision Models guide](./docs/loop-agent-decisions.md).
 
