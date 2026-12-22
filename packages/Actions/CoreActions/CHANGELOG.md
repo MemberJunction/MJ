@@ -1,5 +1,78 @@
 # Change Log - @memberjunction/core-actions
 
+## 6.1.13
+
+### Patch Changes
+
+- 8e4f9a4: Security fix in file storage access (backport of #5175).
+- 1a1be62: Security fix in action run checks (#6783).
+  - The action run authorization policy is shared code in `@memberjunction/actions-base` (`EvaluateActionRunAuthorization`, `CheckActionRunAuthorization`, `ActionClassAuthorizesCaller`). `@memberjunction/server` re-exports the first two from its old path.
+  - `TaskGraph.Submit` refuses a graph that names an action the user may not run, and the dispatcher checks again before it runs each action (action steps and loop body actions), checking the user who submitted the graph. An action bound to the submitting agent run (or one of its parent runs, for the same user) or to the durable entity-action binding that submitted the graph needs no authorization of the user. Magic Link sessions cannot call `TaskGraph.Submit`.
+  - `TaskGraph.Cancel` and `TaskGraph.GetStatus` accept only a UUID as the workflow run ID, and only from the run's owner or an Owner-type user.
+  - Test Runtime Action tests only Runtime actions (`NOT_RUNTIME_ACTION` otherwise) that the caller may run (`NOT_AUTHORIZED` otherwise). Inline code needs an Owner-type caller; anyone else gets `OWNER_REQUIRED` and nothing runs.
+
+- a632e2d: Security fix in server package versions and message limits (#6784).
+  - Raises the minimum versions of `body-parser` (2.4.0, and 1.20.9 for the copy Express 4 uses), `ws` (8.23.0), `express-rate-limit` (8.2.2) and `@modelcontextprotocol/sdk` (1.32.2). Root `pnpm.overrides` keep older copies out of the lock file.
+  - Each WebSocket server MJAPI creates now has a message size limit and closes the socket with code 1009 when a client sends a larger message: 1 MiB on the GraphQL subscriptions socket, 2 MiB on the realtime proxy tunnel, and 64 KiB on the Twilio and Vonage media sockets.
+  - The MCP Server hands `POST /mcp/messages` requests straight to the SDK transport, which refuses a body larger than 4 MB.
+  - From `@modelcontextprotocol/sdk` 1.32.0, MCP HTTP/SSE client transports only follow redirects that stay on the same origin. Configure MCP server URLs with their final host and port.
+
+- 15a657f: Security fix in the Execute Agent action.
+- Updated dependencies [8e4f9a4]
+- Updated dependencies [7f658bc]
+- Updated dependencies [1a1be62]
+- Updated dependencies [a632e2d]
+- Updated dependencies [656c48c]
+- Updated dependencies [ce4ac8b]
+- Updated dependencies [f8c91c3]
+- Updated dependencies [3fa1f82]
+- Updated dependencies [849e9c6]
+- Updated dependencies [3504ef6]
+- Updated dependencies [c7fed43]
+- Updated dependencies [aac2d8c]
+- Updated dependencies [8e2aa00]
+- Updated dependencies [330836f]
+- Updated dependencies [fd24b36]
+- Updated dependencies [15a657f]
+  - @memberjunction/storage@6.1.13
+  - @memberjunction/search-engine@6.1.13
+  - @memberjunction/core-entities-server@6.1.13
+  - @memberjunction/ai-agents@6.1.13
+  - @memberjunction/aiengine@6.1.13
+  - @memberjunction/core-entities@6.1.13
+  - @memberjunction/actions-base@6.1.13
+  - @memberjunction/ai-mcp-client@6.1.13
+  - @memberjunction/core@6.1.13
+  - @memberjunction/generic-database-provider@6.1.13
+  - @memberjunction/content-autotagging@6.1.13
+  - @memberjunction/esignature@6.1.13
+  - @memberjunction/ai-agent-manager@6.1.13
+  - @memberjunction/record-set-processor@6.1.13
+  - @memberjunction/ai-prompts@6.1.13
+  - @memberjunction/ai-vector-sync@6.1.13
+  - @memberjunction/sqlserver-dataprovider@6.1.13
+  - @memberjunction/ai-engine-base@6.1.13
+  - @memberjunction/clustering-engine@6.1.13
+  - @memberjunction/ai-core-plus@6.1.13
+  - @memberjunction/actions@6.1.13
+  - @memberjunction/communication-types@6.1.13
+  - @memberjunction/communication-engine@6.1.13
+  - @memberjunction/external-change-detection@6.1.13
+  - @memberjunction/integration-engine@6.1.13
+  - @memberjunction/lists@6.1.13
+  - @memberjunction/react-linter@6.1.13
+  - @memberjunction/geo-core@6.1.13
+  - @memberjunction/code-execution@6.1.13
+  - @memberjunction/interactive-component-types@6.1.13
+  - @memberjunction/record-set-processor-base@6.1.13
+  - @memberjunction/ai@6.1.13
+  - @memberjunction/ai-betty-bot@6.1.13
+  - @memberjunction/lists-base@6.1.13
+  - @memberjunction/export-engine@6.1.13
+  - @memberjunction/global@6.1.13
+  - @memberjunction/network-utils@6.1.13
+  - @memberjunction/sql-dialect@6.1.13
+
 ## 6.1.12
 
 ### Patch Changes

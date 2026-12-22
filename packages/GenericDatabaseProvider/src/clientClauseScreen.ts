@@ -1,6 +1,7 @@
-import { EntityPermissionType, IsPlatformSQL, type EntityInfo, type PlatformSQL, type UserInfo } from '@memberjunction/core';
-import { FindForbiddenFunctionCalls, IsKeyword, LexSQL, SignificantTokens, SQLParser } from '@memberjunction/sql-parser';
-import { PostgreSQLDialect, SQLServerDialect, type SQLParserDialect } from '@memberjunction/sql-dialect';
+import { EntityPermissionType, IsPlatformSQL, IsPostRunViewProtectedEntity, RecordChangeFieldSecurityProjector, RecordChangeJSONPayloadFields, RecordChangeProsePayloadField, type EntityInfo, type PlatformSQL, type UserInfo } from '@memberjunction/core';
+import { FindForbiddenFunctionCalls, IsKeyword, LexSQL, SignificantTokens, SQLParser, type SQLLexToken } from '@memberjunction/sql-parser';
+import { IdentifierMatches, PostgreSQLDialect, SQLServerDialect, type SQLParserDialect } from '@memberjunction/sql-dialect';
+import { IsSystemUser } from './systemUser.js';
 
 /** A client-supplied SQL fragment: plain text, or a set of per-platform variants. */
 export type ClientClauseText = string | PlatformSQL | null | undefined;
@@ -37,7 +38,18 @@ export interface ClientClauseScreenOptions {
      * provider checks again per item (an aggregate expression), that per-item check refuses it.
      */
     LeaveUnparseableToProvider?: boolean;
+    /**
+     * The entity whose view the clause filters or sorts. Its columns can be named without a
+     * qualifier, so {@link ClientClauseScreen.AssertNoRestrictedColumns} checks the clause against it.
+     */
+    TargetEntity?: EntityInfo | null;
 }
+
+/** The `MJ: Record Changes` columns a client filter or sort may not name. */
+const RECORD_CHANGE_PAYLOAD_COLUMNS: readonly string[] = [...RecordChangeJSONPayloadFields, RecordChangeProsePayloadField];
+
+/** A character other than printable ASCII, a tab or a line break. */
+const NON_PLAIN_ASCII = /[^\t\n\r\x20-\x7E]/;
 
 /** True when `provider` can screen client SQL clauses. */
 export function IsClientClauseScreeningProvider(provider: object | null | undefined): provider is ClientClauseScreeningProvider {
@@ -180,6 +192,7 @@ export class ClientClauseScreen {
         const fragment = ClientClauseScreen.toDialectQuoting(clause, dialect);
         ClientClauseScreen.AssertNoIdentifierAliasNames(fragment, dialect, label);
         ClientClauseScreen.AssertNoForbiddenFunctionCalls(fragment, dialect, label);
+        ClientClauseScreen.AssertNoRestrictedColumns(options?.TargetEntity, fragment, dialect, label, user);
         const wrapped =
             label === 'OrderBy'
                 ? `SELECT 1 FROM __mj_clause_screen ORDER BY ${fragment}`
@@ -210,7 +223,8 @@ export class ClientClauseScreen {
         clauses: ClientViewClauseSet,
         entities: readonly EntityInfo[],
         dialect: SQLParserDialect,
-        user?: UserInfo,
+        user: UserInfo | undefined,
+        targetEntity: EntityInfo | null | undefined,
     ): void {
         const labelled: Array<[string, ClientClauseText]> = [
             ['ExtraFilter', clauses.ExtraFilter],
@@ -219,7 +233,7 @@ export class ClientClauseScreen {
         ];
         for (const [label, value] of labelled) {
             for (const variant of ClientClauseScreen.clauseVariants(value, label, dialect)) {
-                ClientClauseScreen.AssertClauseUsesEntityBaseViews(variant.Text, label, entities, variant.Dialect, user);
+                ClientClauseScreen.AssertClauseUsesEntityBaseViews(variant.Text, label, entities, variant.Dialect, user, { TargetEntity: targetEntity });
             }
         }
     }
@@ -339,12 +353,80 @@ export class ClientClauseScreen {
     }
 
     /**
+     * Refuses a filter or sort on `MJ: Record Changes` that names `ChangesJSON`, `FullRecordJSON` or
+     * `ChangesDescription`, for every caller except the system user. A name is matched in any case,
+     * bracketed or quoted, and with or without a qualifier (`rc.FullRecordJSON`); text inside a
+     * string literal is not a name. Outside string literals the clause may use only printable ASCII
+     * characters, tabs and line breaks. Filter on Entity, EntityID, RecordID, Type or ChangedAt instead.
+     */
+    public static AssertNoRestrictedColumns(
+        target: EntityInfo | null | undefined,
+        clause: string,
+        dialect: SQLParserDialect,
+        label: string,
+        user: UserInfo | undefined,
+    ): void {
+        if (!target || !RecordChangeFieldSecurityProjector.IsRecordChangesEntity(target) || IsSystemUser(user)) return;
+        const names = [...RECORD_CHANGE_PAYLOAD_COLUMNS, target.BaseView].filter(Boolean);
+        const tokens = LexSQL(clause, dialect);
+        const refused = tokens.find(
+            (t, i) =>
+                ((t.Kind === 'word' || t.Kind === 'identifier') && names.some((n) => ClientClauseScreen.namesColumn(t.Text, n))) ||
+                (t.Kind !== 'string' && NON_PLAIN_ASCII.test(t.Text)) ||
+                (t.Kind === 'operator' && t.Text === '*') ||
+                (t.Kind === 'number' && label === 'OrderBy') ||
+                ClientClauseScreen.isUnicodeEscapePrefix(t, tokens[i + 1]),
+        );
+        if (refused) {
+            throw new Error(`Invalid ${label}: '${refused.Text}' cannot be used in a filter or sort on entity '${target.Name}'`);
+        }
+    }
+
+    /**
+     * Whether an identifier token may name `column`: by {@link IdentifierMatches}, or when both are
+     * equal after {@link foldIdentifier}.
+     */
+    private static namesColumn(token: string, column: string): boolean {
+        const name = ClientClauseScreen.StripIdentifierQuotes(token);
+        return IdentifierMatches(name, column) || ClientClauseScreen.foldIdentifier(name) === ClientClauseScreen.foldIdentifier(column);
+    }
+
+    /**
+     * An identifier reduced to the form a database collation may compare it in: Unicode
+     * compatibility decomposition, combining marks and control, format and default-ignorable
+     * characters removed, case folded through upper case, and surrounding spaces trimmed. The same
+     * folding as `FoldIdentifier` in `@memberjunction/core` on later lines.
+     */
+    private static foldIdentifier(name: string): string {
+        return name.normalize('NFKD').replace(/[\p{M}\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '').toLowerCase().toUpperCase().toLowerCase().trim();
+    }
+
+    /**
+     * True for `U&` written directly before a quoted name or string (`U&"..."`, `U&'...'`), a
+     * form whose text the lexer does not decode. A clause on `MJ: Record Changes` may not use it.
+     */
+    private static isUnicodeEscapePrefix(token: SQLLexToken, next: SQLLexToken | undefined): boolean {
+        return token.Kind === 'word' && token.Text.toLowerCase() === 'u' && next?.Kind === 'operator' && next.Text.startsWith('&') && next.Start === token.End;
+    }
+
+    /**
      * Refuses an entity whose read `user` holds under a row filter (role row-level security or an
      * API-key row filter) or with denied fields. SQL that reads the entity's base view directly, such
      * as a subquery in a client clause or an ad-hoc query, applies neither; RunView on that entity
-     * does. For any other entity, a granted read covers every row and field of its base view.
+     * does. An entity whose row-level access a server RunView hook enforces
+     * ({@link IsPostRunViewProtectedEntity}) is refused for every user. `MJ: Record Changes` is
+     * refused for every caller except the system user; read it with RunView. For any other entity,
+     * a granted read covers every row and field of its base view.
      */
     public static AssertUnscopedRead(entity: EntityInfo, user: UserInfo, label: string): void {
+        if (RecordChangeFieldSecurityProjector.IsRecordChangesEntity(entity) && !IsSystemUser(user)) {
+            throw new Error(`Invalid ${label}: entity '${entity.Name}' must be read with RunView`);
+        }
+        if (IsPostRunViewProtectedEntity(entity.Name)) {
+            throw new Error(
+                `Invalid ${label}: entity '${entity.Name}' enforces row-level access in server RunView hooks — SQL that reads its base view directly cannot apply them; read that entity with RunView`,
+            );
+        }
         if (entity.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '').length > 0) {
             throw new Error(
                 `Invalid ${label}: entity '${entity.Name}' is row-level-security filtered for you — SQL that reads its base view directly cannot apply that filter; read that entity with RunView`,
@@ -419,6 +501,38 @@ export class ClientClauseScreen {
         }
         const source = name ? `the table function '${[relation.SchemaName, name].filter(Boolean).join('.')}'` : 'a row source it cannot identify';
         throw new Error(`Invalid ${label}: a subquery may read only entity base views, not ${source}`);
+    }
+
+    /**
+     * The full screen for a whole caller-written statement (ad-hoc SQL), run on the SQL as it will
+     * execute: one read statement, no write or DDL at any depth, no name reserved for the parser,
+     * every SELECT accounted for, and every FROM item that is not a CTE in scope an entity base view
+     * `user` can read unscoped ({@link AssertUnscopedRead}). Base tables, system catalogs and table
+     * functions are refused. Throws on the first refusal.
+     */
+    public static AssertStatementReadsUnscopedEntityViews(
+        sql: string,
+        entities: readonly EntityInfo[],
+        dialect: SQLParserDialect,
+        user: UserInfo,
+        label: string,
+    ): void {
+        ClientClauseScreen.AssertNoIdentifierAliasNames(sql, dialect, label);
+        const parser = new SQLParser(sql, dialect);
+        if (!parser.IsValid || parser.HasWriteStatement || parser.StatementKind !== 'select') {
+            throw new Error(`Invalid ${label}: not a safe read-only statement — refusing under uncertainty`);
+        }
+        if (ClientClauseScreen.AstContainsWriteNode(parser.AST)) {
+            throw new Error(`Invalid ${label}: write/DDL nested in a subquery is not permitted`);
+        }
+        const reads = ClientClauseScreen.CollectStatementReads(parser);
+        ClientClauseScreen.AssertEverySelectAccountedFor(sql, dialect, reads, label);
+        const allowed = ClientClauseScreen.BuildEntityBaseViewAllowList(entities);
+        for (const relation of reads.Relations) {
+            if (relation.IsCTEReference) continue;
+            const entity = ClientClauseScreen.AssertRelationReadable(allowed, relation, label, user);
+            if (entity) ClientClauseScreen.AssertUnscopedRead(entity, user, label);
+        }
     }
 
     /** Visits one node of the parse tree. */

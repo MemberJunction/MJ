@@ -33,6 +33,7 @@ import {
     InMemoryLocalStorageProvider,
     Metadata,
     RunView,
+    IsPostRunViewProtectedEntity,
     RunViewParams,
     IsMaterializedDataSource,
     RunViewResult,
@@ -74,9 +75,10 @@ import {
     ExternalDataSourceReadRouter,
     resolveQueryResultEnricher,
     QueryInfo,
+    RecordChangeFieldSecurityProjector,
 } from '@memberjunction/core';
 
-import { EscapeSQLString, IsValidUUID, MJGlobal, NormalizeUUID, SQLExpressionValidator, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsEncryptedSentinel, IsValidUUID, MJGlobal, NormalizeUUID, SQLExpressionValidator, UUIDsEqual } from '@memberjunction/global';
 import { QueryPagingEngine } from './queryPagingEngine.js';
 // QueryParameterProcessor is now called internally by RenderPipeline
 import { createHash } from 'node:crypto';
@@ -109,6 +111,7 @@ import { ActionResult, BuildEntityChangeContext } from '@memberjunction/actions-
 import { TransactionFrameTracker } from './TransactionFrameTracker';
 import { TransactionAffinity, type TransactionMembership } from './TransactionAffinity.js';
 import { ClientClauseScreen, type ClientClauseScreeningProvider } from './clientClauseScreen.js';
+import { IsSystemUser } from './systemUser.js';
 import { EncryptionEngine } from '@memberjunction/encryption';
 import { GeoCodeSyncService, GeocodeResult } from '@memberjunction/geo-core';
 
@@ -767,6 +770,72 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return superPatches;
     }
 
+    /** Delete snapshots captured by {@link Delete}, keyed by the entity being deleted. */
+    private readonly _deleteSnapshots = new WeakMap<BaseEntity, Record<string, unknown>>();
+
+    /**
+     * Deletes a record. When the entity has encrypted fields, the snapshot its delete Record Change
+     * carries is captured here first, with those fields in their encrypted form, so a restore from
+     * it gives the value back. `GenerateDeleteSQL` is synchronous, so the snapshot is handed to it
+     * through {@link RecordChangeDeleteSnapshot}.
+     */
+    public override async Delete(entity: BaseEntity, options: EntityDeleteOptions, user: UserInfo): Promise<boolean> {
+        const captured = await this.captureDeleteSnapshot(entity, options, user);
+        try {
+            return await super.Delete(entity, options, user);
+        } finally {
+            if (captured) this._deleteSnapshots.delete(entity);
+        }
+    }
+
+    /** Stores the delete snapshot with encrypted fields in their encrypted form; true when it stored one. */
+    private async captureDeleteSnapshot(entity: BaseEntity, options: EntityDeleteOptions | undefined, user: UserInfo): Promise<boolean> {
+        if (!this.ShouldTrackRecordChanges(entity.EntityInfo) || options?.SkipRecordChanges === true || options?.ReplayOnly === true) {
+            return false;
+        }
+        if (!entity.IsSaved || entity.EntityInfo.EncryptedFields.length === 0) {
+            return false;
+        }
+        this._deleteSnapshots.set(entity, await this.encryptSnapshotFields(entity.GetAll(true), entity, user));
+        return true;
+    }
+
+    /**
+     * A copy of `snapshot` with each encrypted field's clear value encrypted as a save stores it,
+     * so a restore from the snapshot gives the value back. When encryption fails the clear values
+     * stay in the copy, and the Record Change masks them.
+     */
+    private async encryptSnapshotFields(snapshot: Record<string, unknown>, entity: BaseEntity, user: UserInfo): Promise<Record<string, unknown>> {
+        const fieldValues = new Map<EntityFieldInfo, unknown>();
+        for (const f of entity.EntityInfo.EncryptedFields) {
+            if (f.Name in snapshot) fieldValues.set(f, snapshot[f.Name]);
+        }
+        if (fieldValues.size === 0) {
+            return snapshot;
+        }
+        try {
+            await this.EncryptFieldValuesForSave(entity, fieldValues, user, false);
+        } catch (e) {
+            LogError(`Record Change snapshot of ${entity.EntityInfo.Name}: encrypted fields are masked because encryption failed: ${e instanceof Error ? e.message : String(e)}`);
+            return snapshot;
+        }
+        const encrypted = { ...snapshot };
+        for (const [f, v] of fieldValues) {
+            encrypted[f.Name] = v;
+        }
+        return encrypted;
+    }
+
+    /**
+     * The record snapshot a delete's Record Change carries: the snapshot {@link Delete} captured,
+     * else `values` (the object's own values).
+     */
+    protected RecordChangeDeleteSnapshot(entity: BaseEntity, values: Record<string, unknown>): Record<string, unknown> {
+        // Optional chaining: a provider built without running its constructor (a test host made
+        // with Object.create) has no snapshot map, and then there is nothing captured.
+        return this._deleteSnapshots?.get(entity) ?? values;
+    }
+
     protected override async OnBeforeDeleteExecute(entity: BaseEntity, user: UserInfo, options: EntityDeleteOptions): Promise<void> {
         if (false === options?.SkipEntityActions)
             await this.HandleEntityActions(entity, 'delete', true, user, options?.OriginatingEntityActionIDs);
@@ -893,19 +962,23 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * For each field marked with `Encrypt=true`:
      * - If `EncryptionKeyID` is null → throws an error (misconfiguration)
      * - If value is null/undefined → skips (nothing to encrypt)
+     * - If value is the masked placeholder (`ENCRYPTED_SENTINEL`) → an update leaves the
+     *   stored value in place (the field is removed from the map) and a create stores null
      * - If value is already encrypted → skips (prevents double-encryption)
      * - Otherwise → encrypts the value using the configured key
      *
      * @param entity The entity being saved
      * @param fieldValues Map of field info to current values — values are mutated in-place
      * @param contextUser User context for encryption operations
+     * @param isNew True for a create; defaults to whether the entity is not yet saved
      * @throws Error if a field is marked for encryption but has no EncryptionKeyID configured
      * @throws Error if encryption fails (to prevent storing unencrypted sensitive data)
      */
     protected async EncryptFieldValuesForSave(
         entity: BaseEntity,
         fieldValues: Map<EntityFieldInfo, unknown>,
-        contextUser?: UserInfo
+        contextUser?: UserInfo,
+        isNew: boolean = !entity.IsSaved
     ): Promise<void> {
         // Lazy-load encryption engine only when needed
         let encryptionEngine: EncryptionEngine | null = null;
@@ -925,6 +998,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
 
             if (value === null || value === undefined) continue;
+
+            if (typeof value === 'string' && IsEncryptedSentinel(value)) {
+                this.dropMaskedPlaceholder(fieldValues, field, isNew);
+                continue;
+            }
 
             // Lazy-load encryption engine on first encrypted field
             if (!encryptionEngine) {
@@ -956,6 +1034,18 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     );
                 }
             }
+        }
+    }
+
+    /**
+     * Keeps the masked placeholder out of the database: an update omits the field so the stored
+     * value stays, and a create stores null.
+     */
+    private dropMaskedPlaceholder(fieldValues: Map<EntityFieldInfo, unknown>, field: EntityFieldInfo, isNew: boolean): void {
+        if (isNew) {
+            fieldValues.set(field, null);
+        } else {
+            fieldValues.delete(field);
         }
     }
 
@@ -1337,7 +1427,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
 
         // 2. Encrypt — between coercion and rendering, mutates the map in place.
-        await this.EncryptFieldValuesForSave(entity, fieldValueMap, user);
+        await this.EncryptFieldValuesForSave(entity, fieldValueMap, user, isNew);
 
         // 3. Render the provider-specific binding.
         const binding = this.RenderSaveCallBinding(entity, fieldValueMap, isUpdate, spName);
@@ -1856,6 +1946,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
 
             this.CheckUserReadPermissions(entityInfo.Name, user);
+            const aggregateRefusal = this.recordChangesAggregateRefusal(params, entityInfo, user) ?? this.protectedAggregateRefusal(params, entityInfo, user);
+            if (aggregateRefusal) throw new Error(aggregateRefusal);
 
             // ── External data source dispatch ──
             // Entities backed by an external data source are proxied live through a
@@ -1963,7 +2055,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // screens block. Auto-generated clauses (FilterState / SmartFilter / nested
                 // {%UserView%} templates) are written against entity base views, which the screens
                 // permit when the running user reads each of those entities unscoped.
-                this.ScreenStoredViewWhereClause(viewEntity, renderedWhere, user);
+                this.ScreenStoredViewWhereClause(viewEntity, renderedWhere, user, entityInfo);
                 const isCustomWhereClause = !!viewEntity.CustomWhereClause; // truthy — the DB may hand back true or 1
                 if (!isCustomWhereClause && !this.ValidateUserProvidedSQLClause(renderedWhere)) {
                     throw new Error(`Invalid view WhereClause for view '${viewEntity.Name ?? viewEntity.ID}': contains one or more forbidden keywords`);
@@ -2111,7 +2203,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             if (orderBy.length > 0 && !usingKeyset && !orderByIsPkFallback) {
                 this.AssertClauseFragmentIsSingleStatement(orderBy, 'OrderBy');
                 // No caller OrderBy means the sort came from the saved view's stored sort state.
-                if (!params.OrderBy && viewEntity) this.ScreenStoredViewOrderBy(orderBy, user);
+                if (!params.OrderBy && viewEntity) this.ScreenStoredViewOrderBy(orderBy, user, entityInfo);
             }
 
             // View run logging (SQL Server-specific, others return null)
@@ -2278,6 +2370,28 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 ErrorMessage: e instanceof Error ? e.message : String(e),
             } as RunViewResult<T>;
         }
+    }
+
+    /**
+     * The refusal for an aggregate run on a PostRunView-protected entity by anyone but the system
+     * user, or null. The hook filters rows, and an aggregate's value is computed in SQL from rows it
+     * never sees.
+     */
+    protected protectedAggregateRefusal(params: RunViewParams, entityInfo: EntityInfo, user: UserInfo | undefined): string | null {
+        if (!params.Aggregates?.length || !IsPostRunViewProtectedEntity(entityInfo.Name) || IsSystemUser(user)) {
+            return null;
+        }
+        return `Access denied: aggregates are not available on entity '${entityInfo.Name}', whose row-level access is enforced by a server RunView hook.`;
+    }
+
+    /**
+     * A PostRunView-protected entity's results depend on the caller and on other tables, so they are
+     * never kept in the server cache.
+     */
+    protected override IsServerCacheAllowedForEntity(params: RunViewParams): boolean {
+        const entity = this.ResolveRunViewEntitySync(params);
+        if (entity && IsPostRunViewProtectedEntity(entity.Name)) return false;
+        return super.IsServerCacheAllowedForEntity(params);
     }
 
     protected override async InternalRunViews<T = unknown>(params: RunViewParams[], contextUser?: UserInfo): Promise<RunViewResult<T>[]> {
@@ -2703,13 +2817,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * SECURITY — the full client-clause screen ({@link ClientClauseScreen.AssertClauseUsesEntityBaseViews})
      * against this provider's entities and dialect, with `contextUser` as the acting user. With
      * `entityInfo`, the clause is screened in the form this provider runs a client clause for that
-     * entity ({@link TransformExternalSQLClause}). Server code that hands client SQL text to RunView
-     * outside the API entry points calls this: ad-hoc list sources (`ListOperations`) and the
+     * entity ({@link TransformExternalSQLClause}) and checked against that entity's restricted
+     * columns ({@link ClientClauseScreen.AssertNoRestrictedColumns}). Server code that hands client
+     * SQL text to RunView outside the API entry points calls this: ad-hoc list sources (`ListOperations`) and the
      * saved-view save gate (`MJUserViewEntityServer`).
      */
     public ScreenClientClause(clause: string | null | undefined, label: string, contextUser?: UserInfo, entityInfo?: EntityInfo): void {
         const text = clause && entityInfo ? this.TransformExternalSQLClause(clause, entityInfo) : clause;
-        ClientClauseScreen.AssertClauseUsesEntityBaseViews(text, label, this.Entities, this.Dialect, contextUser);
+        ClientClauseScreen.AssertClauseUsesEntityBaseViews(text, label, this.Entities, this.Dialect, contextUser, { TargetEntity: entityInfo });
     }
 
     /**
@@ -2720,18 +2835,18 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * request body, is not trusted. The exemption tests `instanceof BaseEntity`, so a second copy of
      * `@memberjunction/core` in the process makes loaded custom views fail closed, not open.
      */
-    protected ScreenStoredViewWhereClause(viewEntity: MJUserViewEntityExtended, renderedWhere: string, user: UserInfo): void {
+    protected ScreenStoredViewWhereClause(viewEntity: MJUserViewEntityExtended, renderedWhere: string, user: UserInfo, entityInfo: EntityInfo): void {
         if (viewEntity instanceof BaseEntity && !!viewEntity.CustomWhereClause) return; // truthy — the DB may hand back true or 1
         this.AssertClauseFragmentIsSingleStatement(renderedWhere, 'view WhereClause');
-        this.ScreenClientClause(renderedWhere, 'view WhereClause', user);
+        ClientClauseScreen.AssertClauseUsesEntityBaseViews(renderedWhere, 'view WhereClause', this.Entities, this.Dialect, user, { TargetEntity: entityInfo });
     }
 
     /**
      * SECURITY — screens the ORDER BY a saved view builds from its stored SortState / GridState with
      * the full client-clause screen. Any user who can save a view can write those.
      */
-    protected ScreenStoredViewOrderBy(orderBy: string, user: UserInfo): void {
-        this.ScreenClientClause(orderBy, 'OrderBy', user);
+    protected ScreenStoredViewOrderBy(orderBy: string, user: UserInfo, entityInfo: EntityInfo): void {
+        ClientClauseScreen.AssertClauseUsesEntityBaseViews(orderBy, 'OrderBy', this.Entities, this.Dialect, user, { TargetEntity: entityInfo });
     }
 
     /**************************************************************************/
@@ -2842,6 +2957,18 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return Math.abs(clientDate.getTime() - serverDate.getTime()) < 1000;
     }
 
+    /**
+     * The refusal message for a view request with `Aggregates` on `MJ: Record Changes` from any
+     * caller except the system user, or null when the request may run. Read change history with
+     * RunView rows.
+     */
+    protected recordChangesAggregateRefusal(params: RunViewParams, entityInfo: EntityInfo, user: UserInfo): string | null {
+        if (!params.Aggregates?.length || !RecordChangeFieldSecurityProjector.IsRecordChangesEntity(entityInfo) || IsSystemUser(user)) {
+            return null;
+        }
+        return `Access denied: aggregates are not available on entity '${entityInfo.Name}'; read it with RunView.`;
+    }
+
     /**************************************************************************/
     // RunViewsWithCacheCheck — Shared Implementation
     /**************************************************************************/
@@ -2905,6 +3032,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     gateRejectedByIndex.set(i, gateError instanceof Error ? gateError.message : String(gateError));
                     continue;
                 }
+                // Refused here, before any cached or database leg runs.
+                const gateEntity = this.ResolveRunViewEntitySync(p);
+                const aggregateRefusal = gateEntity ? this.protectedAggregateRefusal(p, gateEntity, user) : null;
+                if (aggregateRefusal) {
+                    gateRejectedByIndex.set(i, aggregateRefusal);
+                    continue;
+                }
                 const widenEntity = p.EntityName ? this.EntityByName(p.EntityName) : null;
                 if (widenEntity && this.runViewCacheEligible(p)) {
                     const requested = p.Fields && p.Fields.length > 0
@@ -2961,6 +3095,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // path a user lacking permission could receive rows another user warmed into the cache.
                 try {
                     this.CheckUserReadPermissions(entityInfo.Name, user);
+                    const aggregateRefusal = this.recordChangesAggregateRefusal(item.params, entityInfo, user);
+                    if (aggregateRefusal) throw new Error(aggregateRefusal);
                 } catch (e) {
                     errorResults.push({ viewIndex: i, status: 'error', errorMessage: e instanceof Error ? e.message : String(e) });
                     continue;
@@ -2971,6 +3107,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // standard execution path, which dispatches to the external driver and TTL-caches
                 // correctly via runFullQueryAndCacheResult. Mirrors the AfterKey bypass above.
                 if (entityInfo.ExternalDataSourceID) {
+                    itemsWithoutCacheCheck.push({ index: i, item });
+                    continue;
+                }
+
+                // A PostRunView-protected entity filters rows per caller from other tables, whose
+                // changes the COUNT/MAX status check cannot see: never answer 'current' or with a
+                // differential, always run the full query and its PostRunView hooks.
+                if (IsPostRunViewProtectedEntity(entityInfo.Name)) {
                     itemsWithoutCacheCheck.push({ index: i, item });
                     continue;
                 }
@@ -3145,26 +3289,27 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
 
             for (const item of allResults) {
-                const rowBearing = item as { viewIndex: number; results?: T[]; rowCount?: number };
-                if (!Array.isArray(rowBearing.results)) {
-                    continue;
-                }
+                const rowBearing = item as { viewIndex: number; results?: T[]; rowCount?: number; differentialData?: { updatedRows?: unknown[] } };
                 const viewParams = params[rowBearing.viewIndex]?.params;
                 if (!viewParams) {
                     continue;
                 }
-                const hooked = await this.RunPostRunViewHooks(
-                    viewParams,
-                    {
-                        Success: true,
-                        Results: rowBearing.results,
-                        RowCount: rowBearing.results.length,
-                        TotalRowCount: rowBearing.rowCount ?? rowBearing.results.length,
-                    } as unknown as RunViewResult<T>,
-                    user,
-                );
-                if (hooked && Array.isArray(hooked.Results)) {
-                    rowBearing.results = hooked.Results as T[];
+                if (Array.isArray(rowBearing.results)) {
+                    const hooked = await this.rowsPassingPostRunViewHooks(viewParams, rowBearing.results, rowBearing.rowCount, user);
+                    rowBearing.results = hooked.rows;
+                    rowBearing.rowCount = hooked.totalRowCount;
+                    if (hooked.error !== null) {
+                        Object.assign(item, { status: 'error', errorMessage: hooked.error, results: undefined, rowCount: undefined, aggregateResults: undefined });
+                        continue;
+                    }
+                }
+                if (Array.isArray(rowBearing.differentialData?.updatedRows)) {
+                    rowBearing.differentialData.updatedRows = (await this.rowsPassingPostRunViewHooks(
+                        viewParams,
+                        rowBearing.differentialData.updatedRows,
+                        undefined,
+                        user,
+                    )).rows;
                 }
             }
 
@@ -3284,6 +3429,26 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         // miss. The subset/aggregate differential gate routes aggregate-bearing params through
         // THIS path, which makes the omission total rather than occasional.
         return { viewIndex, status: 'stale', results: result.Results, maxUpdatedAt, rowCount: result.TotalRowCount, aggregateResults: result.AggregateResults };
+    }
+
+    /** Runs the PostRunView hooks over `rows` for `viewParams` and returns the rows they keep, their total count, and the hooks' error message (null when they succeed). */
+    private async rowsPassingPostRunViewHooks<R>(
+        viewParams: RunViewParams,
+        rows: R[],
+        totalRowCount: number | undefined,
+        user: UserInfo | undefined,
+    ): Promise<{ rows: R[]; totalRowCount: number; error: string | null }> {
+        const hooked = await this.RunPostRunViewHooks(
+            viewParams,
+            { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: totalRowCount ?? rows.length } as unknown as RunViewResult<R>,
+            user,
+        );
+        if (!hooked || !Array.isArray(hooked.Results)) {
+            return { rows, totalRowCount: totalRowCount ?? rows.length, error: null };
+        }
+        const kept = hooked.Results as R[];
+        const error = hooked.Success === false ? hooked.ErrorMessage || 'the read hooks failed' : null;
+        return { rows: kept, totalRowCount: typeof hooked.TotalRowCount === 'number' ? hooked.TotalRowCount : kept.length, error };
     }
 
     /**
@@ -4614,6 +4779,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             RequireReadStatement: true,
             ...(usePaging ? { Paging: { StartRow: startRow, MaxRows: params.MaxRows! } } : {}),
         });
+        this.AssertAdhocReadAllowed(rendered.Trace.AfterTemplates, contextUser);
         const options = this.adhocSQLOptions(params);
         if (!usePaging) {
             const { result, executionTime } = await this.executeQueryWithTiming(rendered.FinalSQL, contextUser, undefined, options);
@@ -4627,6 +4793,27 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         ]);
         const rows = dataResult ?? [];
         return { rows, totalRowCount: total ?? startRow + rows.length, executionTime: Date.now() - start };
+    }
+
+    /**
+     * SECURITY — what ad-hoc SQL may read, checked in the provider so that every in-process caller
+     * (agents, data contexts, actions, resolvers) is covered. `sql` is the rendered statement,
+     * before the server's own paging wrap. Every table it reads must be an entity base view the
+     * caller can read unscoped: CanRead with no row-level filter and no denied field, because raw
+     * SQL applies neither ({@link ClientClauseScreen.AssertStatementReadsUnscopedEntityViews}).
+     * The system user runs the server's own SQL and is not checked, but only when passed
+     * explicitly: a run with no acting user is refused.
+     *
+     * @throws Error when the caller may not run `sql`
+     */
+    protected AssertAdhocReadAllowed(sql: string, contextUser?: UserInfo): void {
+        if (!contextUser) {
+            throw new Error('Invalid ad-hoc SQL: no acting user was passed — refusing');
+        }
+        if (IsSystemUser(contextUser)) {
+            return;
+        }
+        ClientClauseScreen.AssertStatementReadsUnscopedEntityViews(sql, this.Entities, ClientClauseScreen.DialectFor(this), contextUser, 'ad-hoc SQL');
     }
 
     /**
@@ -4849,6 +5036,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         try {
             const resolved = this.resolveSpecParameters(spec, contextUser);
             finalSQL = resolved.finalSQL;
+            // Checked on the rendering that runs.
+            this.AssertAdhocReadAllowed(resolved.renderResult.Trace.AfterTemplates, contextUser);
 
             // Execute
             const { result, executionTime } = await this.executeQueryWithTiming(finalSQL, contextUser, undefined, CALLER_SQL_OPTIONS);
@@ -5117,9 +5306,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     /**
      * A primary key value as a SQL literal: quoted with embedded quotes escaped, or a plain number
      * for a key that takes no quotes. These statements are built as text, and a key value can come
-     * from the client, so an unquoted value that isn't a number throws.
+     * from the client, so an unquoted value that isn't a number throws, and a value for a UUID key
+     * that isn't a well-formed UUID throws.
      */
     protected RenderPrimaryKeyLiteral(field: EntityFieldInfo | undefined, value: unknown, entityName: string): string {
+        if (field?.IsUniqueIdentifier) {
+            return `'${this.ValidatedUUIDKeyValue(value, field.Name, entityName)}'`;
+        }
         if (field?.NeedsQuotes) {
             return `'${String(value).replace(/'/g, "''")}'`;
         }
@@ -5128,6 +5321,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             throw new Error(`Invalid non-numeric value provided for numeric key field ${field?.Name} on entity ${entityName}`);
         }
         return raw;
+    }
+
+    /**
+     * The UUID text of a UUID key value, trimmed and without surrounding braces. Throws when the
+     * value is not a well-formed UUID, so no SQL is built from it.
+     */
+    protected ValidatedUUIDKeyValue(value: unknown, fieldName: string, entityName: string): string {
+        const text = typeof value === 'string' ? value.trim() : '';
+        const unbraced = text.startsWith('{') && text.endsWith('}') ? text.slice(1, -1) : text;
+        if (!IsValidUUID(unbraced) || unbraced !== unbraced.trim()) {
+            throw new Error(`Invalid UUID value provided for key field ${fieldName} on entity ${entityName}`);
+        }
+        return unbraced;
     }
 
     /**

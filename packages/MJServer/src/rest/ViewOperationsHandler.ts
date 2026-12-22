@@ -1,5 +1,5 @@
 import { 
-    BaseEntity, LogError, Metadata, RunView, RunViewParams, 
+    BaseEntity, EntityInfo, LogError, Metadata, ProjectEntityValueRowsForUser, RunView, RunViewParams, 
     RunViewResult, UserInfo, type IRunViewProvider 
 } from '@memberjunction/core';
 import { EscapeSQLString } from '@memberjunction/global';
@@ -10,6 +10,43 @@ import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
  * These functions handle running views through the REST API
  */
 export class ViewOperationsHandler {
+    /**
+     * A saved view named by ViewID or ViewName must belong to the entity the request names, since
+     * the permission check and the output projection both key on that entity.
+     */
+    private static async validateViewMatchesEntity(
+        params: RunViewParams,
+        entity: EntityInfo,
+        runView: RunView,
+        user: UserInfo,
+    ): Promise<void> {
+        if (!params.ViewID && !params.ViewName) {
+            return;
+        }
+        const filter = params.ViewID
+            ? `ID='${EscapeSQLString(params.ViewID)}'`
+            : `Name='${EscapeSQLString(params.ViewName!)}'`;
+        const viewRes = await runView.RunView<{ Entity?: string }>(
+            {
+                EntityName: 'MJ: User Views',
+                ExtraFilter: filter,
+                Fields: ['Entity'],
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            user,
+        );
+        const viewRow = viewRes.Success ? viewRes.Results?.[0] : undefined;
+        if (!viewRow?.Entity) {
+            throw new Error(`Referenced User View '${params.ViewID ?? params.ViewName}' was not found`);
+        }
+        if (viewRow.Entity.trim().toLowerCase() !== entity.Name.trim().toLowerCase()) {
+            throw new Error(
+                `EntityName '${entity.Name}' does not match resolved User View entity '${viewRow.Entity}'`,
+            );
+        }
+    }
+
     /**
      * Run a view and return results
      */
@@ -37,11 +74,12 @@ export class ViewOperationsHandler {
             // Sanitize and validate parameters against the provider that runs the view
             const runView = new RunView();
             this.sanitizeRunViewParams(params, md, runView.ProviderToUse, user);
+            await this.validateViewMatchesEntity(params, entity, runView, user);
             
             // Execute the view
             const result = await runView.RunView(params, user);
             
-            return { success: true, result };
+            return { success: true, result: this.projectResult(result, entity, user, md) };
         } catch (error) {
             LogError(error);
             return { success: false, error: (error as Error)?.message || 'Unknown error' };
@@ -56,6 +94,7 @@ export class ViewOperationsHandler {
             // Validate and sanitize each set of parameters against the provider that runs the views
             const md = new Metadata(); // global-provider-ok: REST endpoint — no per-request provider injection in REST middleware yet
             const runView = new RunView();
+            const entities: EntityInfo[] = [];
             for (const params of paramsArray) {
                 // Validate entity exists
                 const entity = md.Entities.find(e => e.Name === params.EntityName);
@@ -77,12 +116,15 @@ export class ViewOperationsHandler {
                 
                 // Sanitize parameters
                 this.sanitizeRunViewParams(params, md, runView.ProviderToUse, user);
+                await this.validateViewMatchesEntity(params, entity, runView, user);
+                entities.push(entity);
             }
             
             // Execute the views
             const results = await runView.RunViews(paramsArray, user);
             
-            return { success: true, results };
+            const projected = results?.map((r, i) => this.projectResult(r, entities[i], user, md));
+            return { success: true, results: projected?.some((r, i) => r !== results[i]) ? projected : results };
         } catch (error) {
             LogError(error);
             return { success: false, error: (error as Error)?.message || 'Unknown error' };
@@ -109,9 +151,10 @@ export class ViewOperationsHandler {
             // Sanitize and validate parameters against the provider that runs the view
             const runView = new RunView();
             this.sanitizeRunViewParams(params, md, runView.ProviderToUse, user);
+            await this.validateViewMatchesEntity(params, entity, runView, user);
             
             // Execute the view
-            return await runView.RunView(params, user);
+            return this.projectResult(await runView.RunView(params, user), entity, user, md);
         } catch (error) {
             LogError(error);
             throw error;
@@ -175,6 +218,19 @@ export class ViewOperationsHandler {
     }
     
     /**
+     * The result with its rows projected for `user` the way the GraphQL resolvers project them
+     * (encrypted-field rule and Record Changes payload masking). The same result object comes back
+     * when no row needed changing.
+     */
+    private static projectResult(result: RunViewResult, entity: EntityInfo, user: UserInfo, md: Metadata): RunViewResult {
+        if (!result?.Results?.length) {
+            return result;
+        }
+        const rows = ProjectEntityValueRowsForUser(md, entity, result.Results as Record<string, unknown>[], user) ?? result.Results;
+        return rows === result.Results ? result : { ...result, Results: rows };
+    }
+
+    /**
      * Sanitize and validate RunViewParams. Client filter and sort text passes the same clause
      * screen as the GraphQL RunView resolvers, parsed in the dialect of `provider`, the provider
      * that runs the view.
@@ -212,8 +268,8 @@ export class ViewOperationsHandler {
             params.StartRow = Number.isFinite(parsed) ? Math.max(0, Math.floor(parsed as number)) : undefined;
         }
         
-        // Default ResultType if not provided
-        if (!params.ResultType) {
+        // Plain rows only on the wire, so every row passes through projectResult; a count carries no row.
+        if (params.ResultType !== 'count_only') {
             params.ResultType = 'simple';
         }
 
@@ -222,6 +278,7 @@ export class ViewOperationsHandler {
             md.Entities,
             ClientClauseScreen.DialectFor(provider),
             user,
+            md.Entities.find((e) => e.Name.trim().toLowerCase() === params.EntityName.trim().toLowerCase()),
         );
     }
 }

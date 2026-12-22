@@ -1,5 +1,74 @@
 # @memberjunction/integration-test-suite
 
+## 6.1.13
+
+### Patch Changes
+
+- 3fa1f82: Only an Owner may now create, change or delete the records that define access: Entity Permissions, Entity Field Permissions, Row Level Security Filters, Authorizations, Authorization Roles, Action Authorizations and Application Roles, and only an Owner may turn an entity's EnableFieldLevelSecurity on or off. On MJ: Users, no save or delete may leave the platform without an active Owner other than the system user, and only an Owner may change the EmployeeID, LinkedRecordType, LinkedEntityID and LinkedEntityRecordID links on a user record. Metadata sync and CodeGen run as the system user and are unaffected. Deployments where people who are not Owners manage permissions, apps or authorizations need to make those people Owners.
+- Updated dependencies [8e4f9a4]
+- Updated dependencies [7f658bc]
+- Updated dependencies [1a1be62]
+- Updated dependencies [656c48c]
+- Updated dependencies [ce4ac8b]
+- Updated dependencies [3fa1f82]
+- Updated dependencies [3504ef6]
+- Updated dependencies [c7fed43]
+- Updated dependencies [aac2d8c]
+- Updated dependencies [8e2aa00]
+- Updated dependencies [330836f]
+- Updated dependencies [fd24b36]
+- Updated dependencies [15a657f]
+- Updated dependencies [120569d]
+  - @memberjunction/storage@6.1.13
+  - @memberjunction/search-engine@6.1.13
+  - @memberjunction/ai-agents@6.1.13
+  - @memberjunction/aiengine@6.1.13
+  - @memberjunction/server-bootstrap-lite@6.1.13
+  - @memberjunction/core-entities@6.1.13
+  - @memberjunction/actions-base@6.1.13
+  - @memberjunction/task-graph@6.1.13
+  - @memberjunction/core@6.1.13
+  - @memberjunction/generic-database-provider@6.1.13
+  - @memberjunction/content-autotagging@6.1.13
+  - @memberjunction/codegen-lib@6.1.13
+  - @memberjunction/metadata-sync@6.1.13
+  - @memberjunction/ai-agent-harness@6.1.13
+  - @memberjunction/predictive-studio@6.1.13
+  - @memberjunction/record-set-processor@6.1.13
+  - @memberjunction/scheduling-engine@6.1.13
+  - @memberjunction/testing-engine@6.1.13
+  - @memberjunction/ai-prompts@6.1.13
+  - @memberjunction/communication-ms-graph@6.1.13
+  - @memberjunction/queue@6.1.13
+  - @memberjunction/sqlserver-dataprovider@6.1.13
+  - @memberjunction/templates@6.1.13
+  - @memberjunction/testing-integration@6.1.13
+  - @memberjunction/ai-engine-base@6.1.13
+  - @memberjunction/ai-core-plus@6.1.13
+  - @memberjunction/ai-bridge-base@6.1.13
+  - @memberjunction/ai-bridge-server@6.1.13
+  - @memberjunction/api-keys@6.1.13
+  - @memberjunction/actions@6.1.13
+  - @memberjunction/communication-types@6.1.13
+  - @memberjunction/communication-engine@6.1.13
+  - @memberjunction/notifications@6.1.13
+  - @memberjunction/communication-sendgrid@6.1.13
+  - @memberjunction/conversations-runtime@6.1.13
+  - @memberjunction/graphql-dataprovider@6.1.13
+  - @memberjunction/open-app-engine@6.1.13
+  - @memberjunction/query-processor@6.1.13
+  - @memberjunction/templates-base-types@6.1.13
+  - @memberjunction/auth-providers@6.1.13
+  - @memberjunction/communication-expo-push@6.1.13
+  - @memberjunction/communication-gmail@6.1.13
+  - @memberjunction/communication-twilio@6.1.13
+  - @memberjunction/record-set-processor-base@6.1.13
+  - @memberjunction/redis-provider@6.1.13
+  - @memberjunction/ai@6.1.13
+  - @memberjunction/predictive-studio-core@6.1.13
+  - @memberjunction/global@6.1.13
+  - @memberjunction/unit-testing@6.1.13
+
 ## 6.1.12
 
 ### Patch Changes

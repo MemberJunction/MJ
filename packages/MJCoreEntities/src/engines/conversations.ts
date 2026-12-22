@@ -17,6 +17,7 @@ import {
 } from "../generated/entity_subclasses";
 import { ArtifactMetadataEngine } from "./artifacts";
 import { ResourcePermissionEngine } from "../custom/ResourcePermissions/ResourcePermissionEngine";
+import { CONVERSATION_DELETE_REFUSED_REASON, ConversationDeleteAllowed } from "../custom/ConversationWriteAccess";
 
 /**
  * `MJ: Resource Types.ID` for Conversations. Conversations that the current
@@ -571,6 +572,16 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
     }
 
     /**
+     * True when the user may delete the conversation for everyone: they own it, hold an
+     * Owner-level grant on it, or are in the Developer or Integration role. An Edit grant
+     * is not enough. Mirrors the server's delete gate in `MJConversationEntityServer`, so
+     * the UI never offers a delete the server would refuse.
+     */
+    public CanDeleteConversation(conversation: MJConversationEntity, user: UserInfo): boolean {
+        return ConversationDeleteAllowed(conversation.UserID, user, this.GetSharedByInfo(conversation.ID)?.Level ?? null);
+    }
+
+    /**
      * Guard flag: set true while the engine itself is performing a mutation.
      * Prevents the entity event handler from re-processing our own saves/deletes,
      * which would cause redundant cache updates or infinite loops.
@@ -608,6 +619,56 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
     // ========================================================================
 
     /**
+     * Returns an `ExtraFilter` for `MJ: Conversations` that matches exactly the conversations
+     * {@link LoadConversations} shows the user: owned by the user or shared with them, not
+     * archived, and (unless `includeApplicationScoped`) Global or Both scope.
+     *
+     * Use it anywhere that reads conversations for display (search, pickers) so those reads
+     * cannot show more than the conversation list does. It is not capped, unlike the list load.
+     *
+     * @param environmentId - The environment to filter conversations by
+     * @param contextUser - The user whose conversations to match
+     * @param options - `includeApplicationScoped` also matches app-scoped conversations
+     */
+    public async GetVisibleConversationsFilter(
+        environmentId: string,
+        contextUser: UserInfo,
+        options?: { includeApplicationScoped?: boolean }
+    ): Promise<string> {
+        await ResourcePermissionEngine.Instance.Config(false, contextUser);
+        const sharedConversationIds = ResourcePermissionEngine.Instance
+            .GetUserAvailableResources(contextUser, CONVERSATIONS_RESOURCE_TYPE_ID)
+            .map((p) => p.ResourceRecordID);
+        return this.buildVisibleConversationsFilter(environmentId, contextUser.ID, sharedConversationIds, options);
+    }
+
+    /**
+     * The conversation-list filter: owned by `userId` or in `sharedConversationIds`, in the
+     * environment, not archived, and Global or Both scope unless `includeApplicationScoped`.
+     */
+    private buildVisibleConversationsFilter(
+        environmentId: string,
+        userId: string,
+        sharedConversationIds: string[],
+        options?: { includeApplicationScoped?: boolean }
+    ): string {
+        const ownershipClause = `UserID='${userId}'`;
+        const sharedClause =
+            sharedConversationIds.length > 0
+                ? ` OR ID IN (${sharedConversationIds.map((id) => `'${id}'`).join(',')})`
+                : '';
+        // Default main-chat view shows Global + Both. App-scoped
+        // conversations live inside their owning Application's embedded
+        // surface and are filtered out here. Callers that want to surface
+        // them (e.g. an "Include app conversations" toggle) pass
+        // includeApplicationScoped=true to drop the scope predicate.
+        const scopeClause = options?.includeApplicationScoped
+            ? ''
+            : ` AND ApplicationScope IN ('Global', 'Both')`;
+        return `EnvironmentID='${environmentId}' AND (${ownershipClause}${sharedClause}) AND (IsArchived IS NULL OR IsArchived=0)${scopeClause}`;
+    }
+
+    /**
      * Loads conversations from the database for the given user and environment.
      * Results are cached and emitted via Conversations$.
      *
@@ -638,20 +699,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         const sharedConversationIds = sharedPermissions.map((p) => p.ResourceRecordID);
 
         const rv = new RunView();
-        const ownershipClause = `UserID='${contextUser.ID}'`;
-        const sharedClause =
-            sharedConversationIds.length > 0
-                ? ` OR ID IN (${sharedConversationIds.map((id) => `'${id}'`).join(',')})`
-                : '';
-        // Default main-chat view shows Global + Both. App-scoped
-        // conversations live inside their owning Application's embedded
-        // surface and are filtered out here. Callers that want to surface
-        // them (e.g. an "Include app conversations" toggle) pass
-        // includeApplicationScoped=true to drop the scope predicate.
-        const scopeClause = options?.includeApplicationScoped
-            ? ''
-            : ` AND ApplicationScope IN ('Global', 'Both')`;
-        const filter = `EnvironmentID='${environmentId}' AND (${ownershipClause}${sharedClause}) AND (IsArchived IS NULL OR IsArchived=0)${scopeClause}`;
+        const filter = this.buildVisibleConversationsFilter(environmentId, contextUser.ID, sharedConversationIds, options);
 
         const result = await rv.RunView<MJConversationEntity>(
             {
@@ -1082,7 +1130,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
      * @param id - The conversation ID to delete
      * @param contextUser - The current user context
      * @returns true if successful
-     * @throws Error if conversation not found or delete fails
+     * @throws Error if conversation not found, the user may not delete it ({@link CanDeleteConversation}), or delete fails
      */
     public async DeleteConversation(id: string, contextUser: UserInfo): Promise<boolean> {
         // Try to use the cached entity object first to avoid a DB round-trip
@@ -1095,6 +1143,11 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             if (!loaded) {
                 throw new Error('Conversation not found');
             }
+        }
+
+        // Refuse before the optimistic removal below, so a refused conversation never leaves the list.
+        if (!this.CanDeleteConversation(conversation, contextUser)) {
+            throw new Error(CONVERSATION_DELETE_REFUSED_REASON);
         }
 
         // Remove from the list and cache BEFORE calling Delete(), because
@@ -1216,6 +1269,8 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
 
     /**
      * Deletes multiple conversations in a batch operation with per-item error tracking.
+     * Conversations the user may not delete ({@link CanDeleteConversation}) are reported
+     * as failed, by name, without a delete.
      *
      * @param ids - Array of conversation IDs to delete
      * @param contextUser - The current user context
@@ -1268,6 +1323,10 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         try {
             for (const entity of entitiesToDelete) {
                 const name = entity.Name || 'Unknown';
+                if (!this.CanDeleteConversation(entity, contextUser)) {
+                    failed.push({ ID: entity.ID, Name: name, Error: CONVERSATION_DELETE_REFUSED_REASON });
+                    continue;
+                }
                 try {
                     // Use DeleteConversation which handles Load + Delete properly
                     // and removes from list/cache on success

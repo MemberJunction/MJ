@@ -42,6 +42,7 @@ import {
     type TransactionGroupBase,
 } from '@memberjunction/core';
 import { LexSQL } from '@memberjunction/sql-parser';
+import { SystemUserID } from '../systemUser.js';
 import { PostgreSQLDialect, SQLServerDialect, type DatabasePlatform, type SQLParserDialect } from '@memberjunction/sql-dialect';
 
 const ENTITY_NAME = 'Widgets';
@@ -327,5 +328,71 @@ describe('GenericDatabaseProvider.RunViewCore — aggregate expressions', () => 
             [100, undefined],
             [101, undefined],
         ]);
+    });
+});
+
+/** `MJ: Record Changes` with its payload columns, readable with no row filter or denied field. */
+function recordChangesEntity(): EntityInfo {
+    const fields = ['ID', 'EntityID', 'RecordID', 'ChangesJSON', 'ChangesDescription', 'FullRecordJSON'].map((name) => ({ Name: name, CodeName: name }));
+    const id = fields[0];
+    return {
+        ...widgetsEntity(),
+        ID: 'ENT-RecordChanges',
+        Name: 'MJ: Record Changes',
+        CodeName: 'RecordChanges',
+        BaseView: 'vwRecordChanges',
+        Fields: fields,
+        PrimaryKeys: [id],
+        FirstPrimaryKey: id,
+        FieldByName: (n: string) => fields.find((f) => f.Name.toLowerCase() === n.trim().toLowerCase()),
+        EnableFieldLevelSecurity: false,
+    } as unknown as EntityInfo;
+}
+
+describe('GenericDatabaseProvider — aggregates on Record Changes', () => {
+    const systemUser = new UserInfo(null as unknown as IMetadataProvider, { ID: SystemUserID, Email: 'system@example.com' });
+    const aggregates = [{ expression: 'MAX(FullRecordJSON)', alias: 'Latest' }];
+
+    it('refuses aggregates on Record Changes for non-system users', async () => {
+        const provider = new AggregateTestProvider('sqlserver', [recordChangesEntity()]);
+
+        const result = await provider.RunViewAs({ EntityName: 'MJ: Record Changes', Aggregates: aggregates }, user);
+
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toMatch(/aggregates are not available on entity 'MJ: Record Changes'/);
+        expect(provider.ExecutedSQL).toEqual([]);
+    });
+
+    it('refuses aggregates on Record Changes for non-system users through RunViewsWithCacheCheck', async () => {
+        const provider = new AggregateTestProvider('sqlserver', [recordChangesEntity()]);
+
+        const response = await provider.RunViewsWithCacheCheck(
+            [
+                { params: { EntityName: 'MJ: Record Changes', BypassCache: true, Aggregates: aggregates } },
+                { params: { EntityName: 'MJ: Record Changes', Aggregates: aggregates }, cacheStatus: { maxUpdatedAt: '2020-01-01T00:00:00Z', rowCount: 0 } },
+            ],
+            user,
+        );
+
+        expect(response.results.map((r) => r.status)).toEqual(['error', 'error']);
+        expect(provider.ExecutedSQL.some((sql) => sql.includes('Agg_'))).toBe(false);
+    });
+
+    it('allows aggregates on Record Changes for the system user', async () => {
+        const provider = new AggregateTestProvider('sqlserver', [recordChangesEntity()]);
+
+        const result = await provider.RunViewAs({ EntityName: 'MJ: Record Changes', Aggregates: aggregates }, systemUser);
+
+        expect(result.Success).toBe(true);
+        expect(result.AggregateResults?.map((a) => [a.alias, a.value])).toEqual([['Latest', 100]]);
+    });
+
+    it('still runs a plain RunView of Record Changes for non-system users', async () => {
+        const provider = new AggregateTestProvider('sqlserver', [recordChangesEntity()]);
+
+        const result = await provider.RunViewAs({ EntityName: 'MJ: Record Changes' }, user);
+
+        expect(result.Success).toBe(true);
+        expect(provider.ExecutedSQL.some((sql) => sql.includes('vwRecordChanges'))).toBe(true);
     });
 });

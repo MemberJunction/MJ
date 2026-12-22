@@ -5,7 +5,15 @@ vi.mock('sql-formatter', () => ({
     format: (sql: string) => sql,
 }));
 
-import { DatabasePlatform, DeleteSQLResult, ExecuteSQLOptions, QueryExecutionSpec, RunQueryParams, RunQueryResult, SaveSQLResult } from '@memberjunction/core';
+import { DatabasePlatform, DeleteSQLResult, ExecuteSQLOptions, QueryExecutionSpec, RunQueryParams, RunQueryResult, SaveSQLResult, UserInfo } from '@memberjunction/core';
+import { SystemUserID } from '../systemUser';
+
+/**
+ * These tests cover how ad-hoc SQL is rendered, paged and run, over tables that are not entity
+ * views, so they run as the system user; what a caller may read is covered in
+ * adhocSQL.readCheck.test.ts.
+ */
+const systemUser = new UserInfo(undefined, { ID: SystemUserID, Name: 'System', Email: 'system@example.com', IsActive: true, UserRoles: [] });
 
 /** A provider that records the SQL it is asked to run and answers from a queue. */
 class AdhocTestProvider extends GenericDatabaseProviderTestBase {
@@ -42,11 +50,11 @@ class AdhocTestProvider extends GenericDatabaseProviderTestBase {
     }
 
     public RunAdhoc(params: RunQueryParams): Promise<RunQueryResult> {
-        return this.InternalRunQuery(params);
+        return this.InternalRunQuery(params, systemUser);
     }
 
     public RunSpec(spec: QueryExecutionSpec): Promise<RunQueryResult> {
-        return this.InternalExecuteQueryFromSpec(spec);
+        return this.InternalExecuteQueryFromSpec(spec, systemUser);
     }
 }
 
@@ -183,6 +191,28 @@ describe('caller-supplied SQL may not call functions that read around the checks
             expect(result.ErrorMessage).toMatch(new RegExp(`may not call ${name}`));
             expect(provider.Executed).toEqual([]);
         }
+    });
+
+    it('decodes escaped identifiers before checking function names on the ad-hoc path', async () => {
+        for (const sql of [
+            String.raw`SELECT CAST(U&"\0071uery_to_xml"('select 1', true, false, '') AS text) AS X`,
+            String.raw`SELECT CAST(u&"\+000071uery_to_xml"('select 1', true, false, '') AS text) AS X`,
+            String.raw`SELECT CAST(U&"#0071uery_to_xml" UESCAPE '#' ('select 1', true, false, '') AS text) AS X`,
+        ]) {
+            const provider = new AdhocTestProvider('postgresql');
+            const result = await provider.RunAdhoc({ SQL: sql, MaxRows: 1 });
+            expect(result.Success).toBe(false);
+            expect(result.ErrorMessage).toMatch(/may not call query_to_xml/);
+            expect(provider.Executed).toEqual([]);
+        }
+    });
+
+    it('still runs escaped string literals and quoted names that are not calls on the ad-hoc path', async () => {
+        const provider = new AdhocTestProvider('postgresql');
+        const result = await provider.RunAdhoc({ SQL: String.raw`SELECT U&'query_to_xml(\0028' AS "A", "query_to_xml" FROM t`, MaxRows: 1 });
+        expect(result.ErrorMessage).toBeFalsy();
+        expect(result.Success).toBe(true);
+        expect(provider.Executed.length).toBeGreaterThan(0);
     });
 
     it('refuses OPENROWSET on the spec path', async () => {

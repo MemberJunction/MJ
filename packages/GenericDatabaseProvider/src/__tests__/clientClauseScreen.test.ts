@@ -8,6 +8,7 @@ import type { EntityInfo, UserInfo } from '@memberjunction/core';
 import { PostgreSQLDialect, SQLServerDialect, type SQLParserDialect } from '@memberjunction/sql-dialect';
 import { SQLParser } from '@memberjunction/sql-parser';
 import { ClientClauseScreen, IsClientClauseScreeningProvider, type ClientViewClauseSet, type StatementRelation } from '../clientClauseScreen';
+import { SystemUserID } from '../systemUser';
 
 const MSSQL = new SQLServerDialect();
 const PG = new PostgreSQLDialect();
@@ -94,6 +95,22 @@ describe('ClientClauseScreen.AssertClauseUsesEntityBaseViews', () => {
         expect(leave('COUNT(*)')).not.toThrow();
         expect(leave("COUNT(*) AS [a'] ; SELECT 1 AS [b'], COUNT(*)")).toThrow(/multiple statements/);
         expect(leave('COUNT(*) + (SELECT COUNT(*) FROM __mj.[User])')).toThrow(/entity base view/);
+    });
+});
+
+describe('ClientClauseScreen — Record Changes base view', () => {
+    const entities = [...ENTITIES, entity('MJ: Record Changes', '__mj', 'vwRecordChanges')];
+    const subquery = `ID IN (SELECT RecordID FROM [__mj].[vwRecordChanges] WHERE FullRecordJSON LIKE '%x%')`;
+
+    it('refuses a subquery over the Record Changes view in another entity filter for non-system users', () => {
+        expect(() => ClientClauseScreen.AssertClauseUsesEntityBaseViews(subquery, 'ExtraFilter', entities, MSSQL, USER)).toThrow(
+            /entity 'MJ: Record Changes' must be read with RunView/,
+        );
+    });
+
+    it('allows that subquery for the system user', () => {
+        const systemUser = { ID: SystemUserID } as UserInfo;
+        expect(() => ClientClauseScreen.AssertClauseUsesEntityBaseViews(subquery, 'ExtraFilter', entities, MSSQL, systemUser)).not.toThrow();
     });
 });
 
@@ -401,6 +418,26 @@ describe('ClientClauseScreen — functions whose reads the screen cannot see', (
     it('still allows ordinary functions, and a forbidden name in a literal or as a column', () => {
         expect(screen(`lower([Name]) = 'table_to_xml(' AND length([Name]) > 0 AND [lo_size] > 0`, 'ExtraFilter', PG)).not.toThrow();
         expect(screen(`LOWER([Name]) = 'OPENQUERY(' AND LEN([Name]) > 0`)).not.toThrow();
+    });
+
+    const ESCAPED_CALLS = [
+        String.raw`position('x' in CAST(U&"\0071uery_to_xml"('select 1', true, true, '') AS text)) > 0`,
+        String.raw`length(pg_catalog.u&"\+000070g_read_file"('x')) > 0`,
+        String.raw`position('x' in CAST(U&"!0071uery_to_xml" UESCAPE '!' ('select 1', true, true, '') AS text)) > 0`,
+    ];
+
+    it('decodes escaped identifiers before checking function names in a filter on PostgreSQL', () => {
+        for (const clause of ESCAPED_CALLS) {
+            expect(screen(clause, 'ExtraFilter', PG)).toThrow(/may not call (query_to_xml|pg_read_file)/);
+        }
+    });
+
+    it('refuses a filter that calls set_config on PostgreSQL', () => {
+        expect(screen(`set_config('mj.user_id', 'x', true) = 'x'`, 'ExtraFilter', PG)).toThrow(/may not call set_config/);
+    });
+
+    it('still allows quoted names that are not calls on PostgreSQL', () => {
+        expect(screen(`"Name" = 'query_to_xml(' AND "query_to_xml" > 0`, 'ExtraFilter', PG)).not.toThrow();
     });
 });
 

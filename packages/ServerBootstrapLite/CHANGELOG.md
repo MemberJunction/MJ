@@ -1,5 +1,104 @@
 # @memberjunction/server-bootstrap-lite
 
+## 6.1.13
+
+### Patch Changes
+
+- 8e4f9a4: Security fix in file storage access (backport of #5175).
+- 3fa1f82: Only an Owner may now create, change or delete the records that define access: Entity Permissions, Entity Field Permissions, Row Level Security Filters, Authorizations, Authorization Roles, Action Authorizations and Application Roles, and only an Owner may turn an entity's EnableFieldLevelSecurity on or off. On MJ: Users, no save or delete may leave the platform without an active Owner other than the system user, and only an Owner may change the EmployeeID, LinkedRecordType, LinkedEntityID and LinkedEntityRecordID links on a user record. Metadata sync and CodeGen run as the system user and are unaffected. Deployments where people who are not Owners manage permissions, apps or authorizations need to make those people Owners.
+- Updated dependencies [8e4f9a4]
+- Updated dependencies [7f658bc]
+- Updated dependencies [1a1be62]
+- Updated dependencies [a632e2d]
+- Updated dependencies [656c48c]
+- Updated dependencies [ce4ac8b]
+- Updated dependencies [f8c91c3]
+- Updated dependencies [3fa1f82]
+- Updated dependencies [849e9c6]
+- Updated dependencies [3504ef6]
+- Updated dependencies [c7fed43]
+- Updated dependencies [aac2d8c]
+- Updated dependencies [8e2aa00]
+- Updated dependencies [330836f]
+- Updated dependencies [fd24b36]
+- Updated dependencies [15a657f]
+- Updated dependencies [120569d]
+  - @memberjunction/storage@6.1.13
+  - @memberjunction/search-engine@6.1.13
+  - @memberjunction/core-actions@6.1.13
+  - @memberjunction/core-entities-server@6.1.13
+  - @memberjunction/ai-agents@6.1.13
+  - @memberjunction/core-entities@6.1.13
+  - @memberjunction/actions-base@6.1.13
+  - @memberjunction/task-graph@6.1.13
+  - @memberjunction/doc-utils@6.1.13
+  - @memberjunction/core@6.1.13
+  - @memberjunction/generic-database-provider@6.1.13
+  - @memberjunction/content-autotagging@6.1.13
+  - @memberjunction/ai-agent-harness@6.1.13
+  - @memberjunction/ai-agent-manager@6.1.13
+  - @memberjunction/ai-form-builder@6.1.13
+  - @memberjunction/predictive-studio@6.1.13
+  - @memberjunction/record-set-processor@6.1.13
+  - @memberjunction/scheduling-engine@6.1.13
+  - @memberjunction/testing-engine@6.1.13
+  - @memberjunction/ai-prompts@6.1.13
+  - @memberjunction/ai-reranker@6.1.13
+  - @memberjunction/ai-vector-dupe@6.1.13
+  - @memberjunction/ai-vectors-pinecone@6.1.13
+  - @memberjunction/queue@6.1.13
+  - @memberjunction/templates@6.1.13
+  - @memberjunction/ai-engine-base@6.1.13
+  - @memberjunction/ai-core-plus@6.1.13
+  - @memberjunction/tag-engine-base@6.1.13
+  - @memberjunction/ai-recommendations-rex@6.1.13
+  - @memberjunction/actions-apollo@6.1.13
+  - @memberjunction/actions-bizapps-accounting@6.1.13
+  - @memberjunction/actions-bizapps-crm@6.1.13
+  - @memberjunction/actions-bizapps-formbuilders@6.1.13
+  - @memberjunction/actions-bizapps-lms@6.1.13
+  - @memberjunction/actions-bizapps-social@6.1.13
+  - @memberjunction/actions@6.1.13
+  - @memberjunction/communication-types@6.1.13
+  - @memberjunction/encryption@6.1.13
+  - @memberjunction/react-linter@6.1.13
+  - @memberjunction/record-comparison@6.1.13
+  - @memberjunction/scheduling-actions@6.1.13
+  - @memberjunction/scheduling-engine-base@6.1.13
+  - @memberjunction/geo-core@6.1.13
+  - @memberjunction/ai-vectors-memory@6.1.13
+  - @memberjunction/ai-vectors-qdrant@6.1.13
+  - @memberjunction/ai-vectors-sqlserver@6.1.13
+  - @memberjunction/ai-vectors-pgvector@6.1.13
+  - @memberjunction/data-context-server@6.1.13
+  - @memberjunction/ai-provider-bundle@6.1.13
+  - @memberjunction/ai-anthropic@6.1.13
+  - @memberjunction/ai-assemblyai@6.1.13
+  - @memberjunction/ai-azure@6.1.13
+  - @memberjunction/ai-bedrock@6.1.13
+  - @memberjunction/ai-betty-bot@6.1.13
+  - @memberjunction/ai-blackforestlabs@6.1.13
+  - @memberjunction/ai-cerebras@6.1.13
+  - @memberjunction/ai-cohere@6.1.13
+  - @memberjunction/ai-elevenlabs@6.1.13
+  - @memberjunction/ai-fireworks@6.1.13
+  - @memberjunction/ai-gemini@6.1.13
+  - @memberjunction/ai-groq@6.1.13
+  - @memberjunction/ai-heygen@6.1.13
+  - @memberjunction/ai-inception@6.1.13
+  - @memberjunction/ai-inworld@6.1.13
+  - @memberjunction/ai-lmstudio@6.1.13
+  - @memberjunction/ai-llamacpp@6.1.13
+  - @memberjunction/ai-local-embeddings@6.1.13
+  - @memberjunction/ai-minimax@6.1.13
+  - @memberjunction/ai-mistral@6.1.13
+  - @memberjunction/ai-ollama@6.1.13
+  - @memberjunction/ai-openai@6.1.13
+  - @memberjunction/ai-openrouter@6.1.13
+  - @memberjunction/ai-vertex@6.1.13
+  - @memberjunction/ai-zhipu@6.1.13
+  - @memberjunction/ai-xai@6.1.13
+
 ## 6.1.12
 
 ### Patch Changes

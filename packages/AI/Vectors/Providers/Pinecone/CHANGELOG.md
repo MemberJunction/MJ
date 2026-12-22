@@ -1,5 +1,20 @@
 # Change Log - @memberjunction/ai-vectors-pinecone
 
+## 6.1.13
+
+### Patch Changes
+
+- Updated dependencies [8e4f9a4]
+- Updated dependencies [656c48c]
+- Updated dependencies [ce4ac8b]
+- Updated dependencies [3504ef6]
+- Updated dependencies [c7fed43]
+  - @memberjunction/aiengine@6.1.13
+  - @memberjunction/core@6.1.13
+  - @memberjunction/ai-vectors@6.1.13
+  - @memberjunction/ai-vectordb@6.1.13
+  - @memberjunction/global@6.1.13
+
 ## 6.1.12
 
 ### Patch Changes

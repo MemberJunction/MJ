@@ -1,5 +1,5 @@
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
-import { RegisterClass, UUIDsEqual } from "@memberjunction/global";
+import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDsEqual } from "@memberjunction/global";
 import { BaseAction } from '@memberjunction/actions';
 import { Metadata, RunView } from "@memberjunction/core";
 import { UserCache } from "@memberjunction/generic-database-provider";
@@ -45,6 +45,14 @@ export class CheckUserPermissionAction extends BaseAction {
                 };
             }
 
+            if (userID && !IsValidUUID(userID)) {
+                return {
+                    Success: false,
+                    ResultCode: 'INVALID_PARAMETER',
+                    Message: 'UserID must be a UUID'
+                };
+            }
+
             let hasPermission = false;
             const userRoles: string[] = [];
 
@@ -60,11 +68,18 @@ export class CheckUserPermissionAction extends BaseAction {
                     break;
 
                 case 'Authorization':
+                    if (!userID) {
+                        return {
+                            Success: false,
+                            ResultCode: 'INVALID_PARAMETER',
+                            Message: 'UserID must be a UUID'
+                        };
+                    }
                     // Check authorization roles
                     const authRv = new RunView();
                     const authResult = await authRv.RunView({
                         EntityName: 'MJ: Authorization Roles',
-                        ExtraFilter: `RoleID IN (SELECT RoleID FROM ${(params.Provider ?? Metadata.Provider).ConfigData.MJCoreSchemaName}.vwUserRoles WHERE UserID='${userID}') AND AuthorizationID IN (SELECT ID FROM ${(params.Provider ?? Metadata.Provider).ConfigData.MJCoreSchemaName}.vwAuthorizations WHERE Name='${permissionName}')`,
+                        ExtraFilter: `RoleID IN (SELECT RoleID FROM ${(params.Provider ?? Metadata.Provider).ConfigData.MJCoreSchemaName}.vwUserRoles WHERE UserID='${userID}') AND AuthorizationID IN (SELECT ID FROM ${(params.Provider ?? Metadata.Provider).ConfigData.MJCoreSchemaName}.vwAuthorizations WHERE Name='${EscapeSQLString(permissionName)}')`,
                         ResultType: 'simple'
                     }, currentUser);
 

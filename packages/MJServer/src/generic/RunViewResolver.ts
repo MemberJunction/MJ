@@ -1206,6 +1206,7 @@ export class RunViewResolver extends ResolverBase {
           },
           provider,
           user,
+          item.params.EntityName,
         );
       }
 
@@ -1254,8 +1255,21 @@ export class RunViewResolver extends ResolverBase {
 
       const response = await sqlProvider.RunViewsWithCacheCheck(coreParams, userPayload.userRecord);
 
-      // Transform results to include processed data rows
-      const transformedResults: RunViewWithCacheCheckResultOutput[] = response.results.map((result, index) => {
+      // Transform results to include processed data rows (applying API encryption policy on copies)
+      const protectRawRows = async (
+        entity: EntityInfo,
+        rows: object[]
+      ): Promise<Record<string, unknown>[]> => {
+        const typedRows = rows as Record<string, unknown>[];
+        if (!typedRows.length || !entity.EncryptedFields.some((field) => !field.AllowDecryptInAPI)) {
+          return typedRows;
+        }
+        const shallowCopies = typedRows.map((row) => ({ ...row }));
+        await this.ArrayFilterEncryptedFieldsForAPI(entity.Name, shallowCopies, user, provider, 'Name');
+        return shallowCopies;
+      };
+
+      const transformedResults: RunViewWithCacheCheckResultOutput[] = await Promise.all(response.results.map(async (result, index) => {
         const inputItem = input[index];
         const entity = inputItem.params.EntityName ? provider.EntityByName(inputItem.params.EntityName) : undefined;
 
@@ -1269,8 +1283,9 @@ export class RunViewResolver extends ResolverBase {
 
         if (result.status === 'differential' && result.differentialData && entity) {
           // Process differential data into GraphQL-compatible format
+          const filteredUpdatedRows = await protectRawRows(entity, result.differentialData.updatedRows as object[]);
           const processedUpdatedRows = this.processRawData(
-            result.differentialData.updatedRows as Record<string, unknown>[],
+            filteredUpdatedRows,
             entity.ID,
             entity
           );
@@ -1290,7 +1305,8 @@ export class RunViewResolver extends ResolverBase {
 
         if (result.status === 'stale' && result.results && entity) {
           // Process raw data into GraphQL-compatible format (full refresh)
-          const processedRows = this.processRawData(result.results as Record<string, unknown>[], entity.ID, entity);
+          const filteredRows = await protectRawRows(entity, result.results as object[]);
+          const processedRows = this.processRawData(filteredRows, entity.ID, entity);
           return {
             viewIndex: result.viewIndex,
             status: result.status,
@@ -1313,7 +1329,7 @@ export class RunViewResolver extends ResolverBase {
           rowCount: result.rowCount,
           errorMessage: result.errorMessage,
         };
-      });
+      }));
 
       return {
         success: response.success,
