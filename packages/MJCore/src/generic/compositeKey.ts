@@ -481,6 +481,9 @@ function splitResourceUrl(raw: string): { path: string; query: Map<string, strin
     const q = trimmed.indexOf('?');
     const path = q === -1 ? trimmed : trimmed.slice(0, q);
     const search = q === -1 ? '' : trimmed.slice(q + 1);
+    // Use a Map instead of dynamic bracket writes on an object so URL-supplied keys
+    // (`__proto__`, `constructor`, etc.) stay ordinary map entries and satisfy CodeQL's
+    // `js/remote-property-injection` check.
     const query = new Map<string, string>();
     if (search.length > 0) {
         new URLSearchParams(search).forEach((value, key) => {
