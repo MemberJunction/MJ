@@ -3169,6 +3169,17 @@
           "primaryKey": {
             "ID": "60A1C989-A562-4F2B-B3F5-3206BAA23319"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT247 - Eval Trials, Pareto Frontier and Judge Calibration",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "4EE77655-1ECF-4619-9B8A-DAAC38C0735F"
+          }
         }
       ]
     },

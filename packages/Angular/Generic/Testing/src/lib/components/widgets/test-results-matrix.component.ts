@@ -91,6 +91,12 @@ export interface MatrixColumnClickEvent {
                     <span>Test</span>
                   </div>
                 </th>
+                @if (ShowTrialMetrics && HasTrialMetrics) {
+                  <th class="metric-header">pass&#64;{{ SelectedPassK }}</th>
+                  <th class="metric-header">pass^{{ SelectedPassK }}</th>
+                  <th class="metric-header">Cost</th>
+                  <th class="metric-header">Latency</th>
+                }
                 @for (col of data.columns; track trackColumn(i, col); let i = $index) {
                   <th class="run-header"
                     [class.highlighted]="highlightedColumn === col.suiteRunId"
@@ -131,8 +137,26 @@ export interface MatrixColumnClickEvent {
                     (click)="onRowHeaderClick(row)">
                     <div class="test-name-content" [title]="row.testName">
                       <span class="test-name-text">{{ row.testName }}</span>
+                      @if ((row.retryCount ?? 0) > 0 || (row.disagreementCount ?? 0) > 0) {
+                        <div class="row-badges">
+                          @if ((row.retryCount ?? 0) > 0) {
+                            <span class="matrix-mini-badge retry-badge" [title]="row.retryCount + ' retries'">R{{ row.retryCount }}</span>
+                          }
+                          @if ((row.disagreementCount ?? 0) > 0) {
+                            <span class="matrix-mini-badge disagree-badge" [title]="row.disagreementCount + ' judge disagreements'">
+                              <i class="fas fa-scale-unbalanced"></i> {{ row.disagreementCount }}
+                            </span>
+                          }
+                        </div>
+                      }
                     </div>
                   </td>
+                  @if (ShowTrialMetrics && HasTrialMetrics) {
+                    <td class="metric-cell">{{ FormatPassMetric(row.passAtK?.[SelectedPassK]) }}</td>
+                    <td class="metric-cell">{{ FormatPassMetric(row.passHatK?.[SelectedPassK]) }}</td>
+                    <td class="metric-cell">{{ FormatCostMetric(row.totalCostUSD) }}</td>
+                    <td class="metric-cell">{{ FormatLatencyMetric(row.medianLatencyMs, row.p95LatencyMs) }}</td>
+                  }
                   @for (col of data.columns; track trackColumn($index, col)) {
                     <td class="result-cell"
                       [class.highlighted]="highlightedColumn === col.suiteRunId"
@@ -145,6 +169,12 @@ export interface MatrixColumnClickEvent {
                           <span class="cell-score">
                             {{ ((getCell(row.testId, col)?.score ?? 0) * 100).toFixed(0) }}%
                           </span>
+                        }
+                        @if ((getCell(row.testId, col)?.retryCount ?? 0) > 0) {
+                          <span class="cell-flag cell-retry-flag" aria-label="Retried">R{{ getCell(row.testId, col)?.retryCount }}</span>
+                        }
+                        @if (getCell(row.testId, col)?.hasDisagreement || getCell(row.testId, col)?.flaggedForCalibration) {
+                          <span class="cell-flag cell-disagree-flag" aria-label="Oracle disagreement">!</span>
                         }
                       </div>
                     </td>
@@ -450,6 +480,80 @@ export interface MatrixColumnClickEvent {
       color: var(--mj-border-strong);
     }
 
+    .metric-header {
+      padding: 10px 8px;
+      text-align: center;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--mj-text-secondary);
+      border-left: 1px solid var(--mj-border-default);
+      white-space: nowrap;
+    }
+
+    .metric-cell {
+      padding: 6px 8px;
+      text-align: center;
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      color: var(--mj-text-secondary);
+      border-bottom: 1px solid var(--mj-bg-surface-sunken);
+      border-left: 1px solid var(--mj-bg-surface-sunken);
+      white-space: nowrap;
+    }
+
+    .row-badges {
+      display: flex;
+      gap: 4px;
+      margin-top: 2px;
+    }
+
+    .matrix-mini-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 1px 5px;
+      border-radius: var(--mj-radius-full);
+      font-size: 10px;
+      font-weight: 600;
+    }
+
+    .retry-badge {
+      background: var(--mj-status-warning-bg);
+      color: var(--mj-status-warning-text);
+    }
+
+    .disagree-badge {
+      background: var(--mj-status-error-bg);
+      color: var(--mj-status-error-text);
+    }
+
+    .cell-content {
+      position: relative;
+    }
+
+    .cell-flag {
+      position: absolute;
+      top: -4px;
+      right: -4px;
+      padding: 0 3px;
+      border-radius: var(--mj-radius-full);
+      font-size: 9px;
+      font-weight: 700;
+      line-height: 14px;
+    }
+
+    .cell-retry-flag {
+      background: var(--mj-status-warning-bg);
+      color: var(--mj-status-warning-text);
+    }
+
+    .cell-disagree-flag {
+      background: var(--mj-status-error-bg);
+      color: var(--mj-status-error-text);
+      left: -4px;
+      right: auto;
+    }
+
     /* Legend */
     .matrix-legend {
       display: flex;
@@ -572,6 +676,12 @@ export class TestResultsMatrixComponent {
 
   /** Show legend below matrix */
   @Input() ShowLegend = true;
+
+  /** Show optional trial metric summary columns (`pass@k`, `pass^k`, cost, latency) when provided */
+  @Input() ShowTrialMetrics = true;
+
+  /** Active `k` value displayed for `pass@k` and `pass^k` summary columns */
+  @Input() SelectedPassK = 1;
 
   /** @deprecated Use {@link ShowLegend}. */
   @Input() set showLegend(value: TestResultsMatrixComponent['ShowLegend']) {
@@ -729,7 +839,45 @@ export class TestResultsMatrixComponent {
     if (cell.score != null) tooltip += `\nScore: ${(cell.score * 100).toFixed(1)}%`;
     if (cell.duration != null) tooltip += `\nDuration: ${cell.duration.toFixed(1)}s`;
     if (cell.cost != null) tooltip += `\nCost: $${cell.cost.toFixed(4)}`;
+    if ((cell.retryCount ?? 0) > 0) tooltip += `\nRetries: ${cell.retryCount}`;
+    if (cell.hasDisagreement || cell.flaggedForCalibration) tooltip += `\nJudge disagreement flagged`;
     return tooltip;
+  }
+
+  /** Returns true when any row carries trial metrics (`pass@k`, `pass^k`, cost, or latency). */
+  get HasTrialMetrics(): boolean {
+    if (!this.Data?.rows) {
+      return false;
+    }
+    return this.Data.rows.some(
+      r =>
+        r.passAtK != null ||
+        r.passHatK != null ||
+        r.totalCostUSD != null ||
+        r.medianLatencyMs != null ||
+        r.p95LatencyMs != null
+    );
+  }
+
+  /** Formats a [0, 1] pass@k or pass^k metric as a percentage string. */
+  public FormatPassMetric(value: number | undefined): string {
+    return typeof value === 'number' && Number.isFinite(value) ? `${(value * 100).toFixed(0)}%` : '—';
+  }
+
+  /** Formats a USD cost value compactly. */
+  public FormatCostMetric(value: number | null | undefined): string {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+    return `$${value.toFixed(value < 0.1 ? 3 : 2)}`;
+  }
+
+  /** Formats median/p95 latency in ms or seconds. */
+  public FormatLatencyMetric(medianMs: number | null | undefined, p95Ms: number | null | undefined): string {
+    if (typeof medianMs !== 'number' || !Number.isFinite(medianMs)) return '—';
+    const med = `${Math.round(medianMs)}ms`;
+    if (typeof p95Ms === 'number' && Number.isFinite(p95Ms)) {
+      return `${med} / ${Math.round(p95Ms)}ms`;
+    }
+    return med;
   }
 
   /** @deprecated Use {@link GetCellTooltip}. */

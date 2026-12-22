@@ -7,6 +7,7 @@
 
 // Main engine
 export * from './engine/TestEngine';
+export * from './engine/TrialScheduler';
 
 // Base classes
 export * from './drivers/BaseTestDriver';
@@ -39,6 +40,7 @@ export * from './oracles/LLMJudgeOracle';
 export * from './oracles/inline-rubric';
 export * from './oracles/promote-criteria';
 export * from './oracles/DecisionJudgeOracle';
+export * from './oracles/DecisionJudgeCalibration';
 export * from './oracles/ExactMatchOracle';
 export * from './oracles/SQLValidatorOracle';
 export * from './oracles/RubricOracle';

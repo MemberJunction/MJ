@@ -22,7 +22,9 @@ import {
     MJTestRubricEntity
 } from '@memberjunction/core-entities';
 import { BaseSingleton, MJGlobal, UUIDsEqual } from '@memberjunction/global';
-import { TestEngineBase } from '@memberjunction/testing-engine-base';
+import { ProjectParallelParentCost, TestEngineBase, type TrialRunMetadata } from '@memberjunction/testing-engine-base';
+import { TrialScheduler, DEFAULT_SEQUENTIAL_TRIAL_DELAY_MS } from './TrialScheduler';
+import { FlagOracleDisagreementForCalibration } from '../oracles/DecisionJudgeCalibration';
 import { BaseTestDriver } from '../drivers/BaseTestDriver';
 import { IOracle } from '../oracles/IOracle';
 import { SchemaValidatorOracle } from '../oracles/SchemaValidatorOracle';
@@ -396,6 +398,15 @@ export class TestEngine extends BaseSingleton<TestEngine> {
             const skippedTests = testResults.filter(r => r.status === 'Skipped').length;
             const avgScore = MeanExecutedScore(testResults);
 
+            const costProjection = ProjectParallelParentCost(
+                testResults.map(r => ({
+                    TestRunId: r.testRunId,
+                    CostUSD: r.totalCost,
+                    ParentTrialGroupId: r.trial?.parentTrialGroupId,
+                    IsParallelParent: false,
+                }))
+            );
+
             const result: TestSuiteRunResult = {
                 suiteRunId: suiteRun.ID,
                 suiteId: suite.ID,
@@ -408,7 +419,7 @@ export class TestEngine extends BaseSingleton<TestEngine> {
                 averageScore: avgScore,
                 testResults,
                 durationMs: Date.now() - startTime,
-                totalCost: testResults.reduce((sum, r) => sum + r.totalCost, 0),
+                totalCost: costProjection.TotalCostUSD,
                 startedAt: suiteRun.StartedAt!,
                 completedAt: suiteRun.CompletedAt!
             };
@@ -870,7 +881,8 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         sequence?: number | null,
         tags?: string | null,
         provider?: IMetadataProvider,
-        runContextExtras?: Record<string, unknown>
+        runContextExtras?: Record<string, unknown>,
+        trialMetadata?: TrialRunMetadata
     ): Promise<MJTestRunEntity> {
         const md = (provider ?? new Metadata()) as unknown as IMetadataProvider;
         const testRun = await md.GetEntityObject<MJTestRunEntity>('MJ: Test Runs', contextUser);
@@ -893,6 +905,16 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         // Set tags if provided
         if (tags) {
             testRun.Tags = tags;
+        }
+
+        // Persist strongly-typed trial metadata in ConfigurationObject when present
+        if (trialMetadata) {
+            const existing = testRun.ConfigurationObject;
+            testRun.ConfigurationObject = {
+                schemaVersion: existing?.schemaVersion ?? 1,
+                ...(existing ?? {}),
+                trial: trialMetadata,
+            };
         }
 
         // Set execution context fields for cross-server aggregation
@@ -993,6 +1015,9 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         if ((result.status === 'Timeout' || result.status === 'Error') && result.errorMessage) {
             testRun.ErrorMessage = result.errorMessage;
         }
+
+        // Persist DecisionJudge vs LLMJudge disagreement telemetry when both judges ran
+        FlagOracleDisagreementForCalibration(testRun, result.oracleResults);
 
         const saved = await testRun.Save();
         if (!saved) {
@@ -1115,7 +1140,15 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         suiteRun.ErrorTests = errorTests;
         suiteRun.SkippedTests = skippedTests;
         suiteRun.TotalTests = totalTests;
-        suiteRun.TotalCostUSD = testResults.reduce((sum, r) => sum + r.totalCost, 0);
+        const costProjection = ProjectParallelParentCost(
+            testResults.map(r => ({
+                TestRunId: r.testRunId,
+                CostUSD: r.totalCost,
+                ParentTrialGroupId: r.trial?.parentTrialGroupId,
+                IsParallelParent: false,
+            }))
+        );
+        suiteRun.TotalCostUSD = costProjection.TotalCostUSD;
         suiteRun.TotalDurationSeconds = (Date.now() - startTime) / 1000;
         suiteRun.CompletedAt = new Date();
         suiteRun.Score = MeanExecutedScore(testResults);
@@ -1127,7 +1160,9 @@ export class TestEngine extends BaseSingleton<TestEngine> {
     }
 
     /**
-     * Run a test multiple times for statistical analysis.
+     * Run a test multiple times using bounded-parallel {@link TrialScheduler}.
+     * Honors `maxConcurrency`, `passAtKValues`, `budgetCapUSD`, deterministic `seed`,
+     * and `abortSignal`.
      * @private
      */
     private async runRepeatedTest(
@@ -1137,43 +1172,71 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         contextUser: UserInfo,
         suiteRunId: string | null | undefined,
         suiteTestSequence: number | null | undefined,
-        startTime: number,
+        _startTime: number,
         tags?: string,
         suiteVariablesJson?: string | null,
         workerIndex?: number,
         suiteContext?: Record<string, unknown>
     ): Promise<TestRunResult[]> {
-        const results: TestRunResult[] = [];
+        this.log(
+            `Running test ${repeatCount} times via TrialScheduler (maxConcurrency=${options.maxConcurrency ?? 1})`,
+            options.verbose
+        );
 
-        this.log(`Running test ${repeatCount} times for statistical analysis`, options.verbose);
-
-        // Each iteration creates its own test run, so a rubric oracle records a separate evaluation.
-        for (let iteration = 1; iteration <= repeatCount; iteration++) {
-            this.log(`Running iteration ${iteration} of ${repeatCount}`, options.verbose);
-
-            const result = await this.runSingleTestIteration(
-                test,
-                suiteRunId,
-                iteration,
-                options,
-                contextUser,
-                Date.now(), // Each iteration gets its own start time
-                tags,
-                suiteVariablesJson,
-                workerIndex,
-                suiteContext
-            );
-
-            results.push(result);
-
-            // Small delay between iterations to avoid rate limiting
-            if (iteration < repeatCount) {
-                await new Promise(resolve => setTimeout(resolve, 100));
+        const scheduler = new TrialScheduler();
+        const scheduled = await scheduler.Run(
+            {
+                KTrials: repeatCount,
+                MaxConcurrency: options.maxConcurrency,
+                PassAtKValues: options.passAtKValues,
+                BudgetCapUSD: options.budgetCapUSD,
+                EstimatedCostPerTrialUSD: options.estimatedCostPerTrialUSD,
+                Seed: options.seed,
+                AbortSignal: options.abortSignal,
+                ParentTrialGroupId: options.parentTrialGroupId,
+                SequentialDelayMs: DEFAULT_SEQUENTIAL_TRIAL_DELAY_MS,
+            },
+            async (trialCtx) => {
+                this.log(`Running iteration ${trialCtx.Index} of ${trialCtx.Total}`, options.verbose);
+                const trialOptions: TestRunOptions = {
+                    ...options,
+                    abortSignal: trialCtx.AbortSignal,
+                    seed: trialCtx.Seed ?? options.seed,
+                    parentTrialGroupId: trialCtx.ParentTrialGroupId,
+                    RunContextExtras: {
+                        ...(options.RunContextExtras ?? {}),
+                        trial: trialCtx.TrialMetadata,
+                    },
+                };
+                return await this.runSingleTestIteration(
+                    test,
+                    suiteRunId,
+                    trialCtx.Index,
+                    trialOptions,
+                    contextUser,
+                    Date.now(), // Each iteration gets its own start time
+                    tags,
+                    suiteVariablesJson,
+                    workerIndex,
+                    suiteContext,
+                    trialCtx.TrialMetadata
+                );
             }
+        );
+
+        if (scheduled.BudgetExceeded) {
+            this.log(
+                `TrialScheduler stopped early due to budgetCapUSD (${scheduled.CompletedCount}/${repeatCount} completed, spent $${scheduled.Summary.TotalCostUSD.toFixed(4)})`
+            );
+        }
+        if (scheduled.Aborted) {
+            this.log(
+                `TrialScheduler stopped early due to AbortSignal (${scheduled.CompletedCount}/${repeatCount} completed)`
+            );
         }
 
-        this.log(`Completed ${repeatCount} iterations`, options.verbose);
-        return results;
+        this.log(`Completed ${scheduled.CompletedCount}/${repeatCount} iterations`, options.verbose);
+        return scheduled.Results;
     }
 
     /**
@@ -1190,7 +1253,8 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         tags?: string,
         suiteVariablesJson?: string | null,
         workerIndex?: number,
-        suiteContext?: Record<string, unknown>
+        suiteContext?: Record<string, unknown>,
+        trialMetadata?: TrialRunMetadata
     ): Promise<TestRunResult> {
         // Get test type
         const testType = this.GetTestTypeByID(test.TypeID);
@@ -1247,7 +1311,16 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         }
 
         // Create TestRun entity
-        const testRun = await this.createTestRun(test, contextUser, suiteRunId, sequence, tags, undefined, options.RunContextExtras);
+        const testRun = await this.createTestRun(
+            test,
+            contextUser,
+            suiteRunId,
+            sequence,
+            tags,
+            undefined,
+            options.RunContextExtras,
+            trialMetadata
+        );
 
         // Set up log accumulation
         const logMessages: TestLogMessage[] = [];
@@ -1386,6 +1459,13 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         }
         if (driverResult.replay !== undefined) {
             result.replay = driverResult.replay;
+        }
+        if (trialMetadata) {
+            result.trial = trialMetadata;
+        }
+        const oracleDisagreement = testRun.ConfigurationObject?.oracleDisagreement;
+        if (oracleDisagreement) {
+            result.oracleDisagreement = oracleDisagreement;
         }
 
         // Add sequence if this is a repeated test iteration

@@ -9,6 +9,8 @@ import { MJButtonDirective, MJEmptyStateComponent, MJAlertComponent, MJAccordion
 import { ContainerDirectivesModule } from '@memberjunction/ng-container-directives';
 import { RubricScoringFormComponent } from '@memberjunction/ng-rubrics';
 import { TestingRubricResultComponent } from './components/testing-rubric-result.component';
+import { ParetoFrontierWidgetComponent } from './components/widgets/pareto-frontier-widget.component';
+import { JudgeCalibrationWidgetComponent } from './components/widgets/judge-calibration-widget.component';
 
 // Components
 import { TestFeedbackDialogComponent } from './components/test-feedback-dialog.component';
@@ -45,7 +47,9 @@ import { ExecutionContextComponent } from './components/widgets/execution-contex
     MJAccordionModule,
     ContainerDirectivesModule,
     RubricScoringFormComponent,
-    TestingRubricResultComponent
+    TestingRubricResultComponent,
+    ParetoFrontierWidgetComponent,
+    JudgeCalibrationWidgetComponent
   ],
   exports: [
     TestFeedbackDialogComponent,
@@ -58,7 +62,9 @@ import { ExecutionContextComponent } from './components/widgets/execution-contex
     EvaluationModeToggleComponent,
     ReviewStatusIndicatorComponent,
     ExecutionContextComponent,
-    TestingRubricResultComponent
+    TestingRubricResultComponent,
+    ParetoFrontierWidgetComponent,
+    JudgeCalibrationWidgetComponent
   ],
   providers: [
     // TestingDialogService, TestingExecutionService, and EvaluationPreferencesService

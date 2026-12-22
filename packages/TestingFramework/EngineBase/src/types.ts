@@ -151,6 +151,44 @@ export interface TestRunOptions {
    * captured during `mj test benchmark`).
    */
   RunContextExtras?: Record<string, unknown>;
+
+  /**
+   * Maximum number of trials to run concurrently when executing repeated tests (`RepeatCount > 1`
+   * or `repeatCountOverride > 1`). Defaults to 1 (sequential).
+   */
+  maxConcurrency?: number;
+
+  /**
+   * Values of `k` to compute unbiased `pass@k` and `pass^k` metrics for during repeated trial runs.
+   */
+  passAtKValues?: number[];
+
+  /**
+   * Cumulative USD budget cap enforced BEFORE spawning each new trial so budgets cannot run away
+   * under concurrency.
+   */
+  budgetCapUSD?: number;
+
+  /**
+   * Conservative per-trial cost reservation in USD used by the pre-spawn budget guard while
+   * concurrent trials are still in flight.
+   */
+  estimatedCostPerTrialUSD?: number;
+
+  /**
+   * Base deterministic seed used to derive per-trial seeds (`DeriveTrialSeed(seed, trialIndex)`).
+   */
+  seed?: number;
+
+  /**
+   * Optional AbortSignal propagated to the TrialScheduler to cancel unstarted trials cleanly.
+   */
+  abortSignal?: AbortSignal;
+
+  /**
+   * Optional identifier grouping sibling trial runs (persisted in `TestRun.ConfigurationObject.trial.parentTrialGroupId`).
+   */
+  parentTrialGroupId?: string;
 }
 
 /**
@@ -387,6 +425,28 @@ export interface TestRunResult {
    * on pure-LLM runs. See {@link ReplayTelemetry}.
    */
   replay?: ReplayTelemetry;
+
+  /**
+   * Trial coordinates persisted in `TestRun.ConfigurationObject.trial` for repeated/parallel trials.
+   */
+  trial?: {
+    index: number;
+    total: number;
+    parentTrialGroupId?: string;
+    seed?: number;
+  };
+
+  /**
+   * Structured DecisionJudge vs LLMJudge disagreement payload persisted in
+   * `TestRun.ConfigurationObject.oracleDisagreement` when both judges ran.
+   */
+  oracleDisagreement?: {
+    hasDisagreement: boolean;
+    decisionScore?: number;
+    llmJudgeScore?: number;
+    delta?: number;
+    flaggedForCalibration?: boolean;
+  };
 }
 
 /**

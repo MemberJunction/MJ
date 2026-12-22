@@ -1,0 +1,162 @@
+<div class="jcw-shell">
+  <div class="jcw-header">
+    <div class="jcw-title-group">
+      <h3 class="jcw-title">
+        <i class="fa-solid fa-scale-balanced jcw-title-icon"></i>
+        <span>{{ Title }}</span>
+      </h3>
+      <span class="jcw-health-badge" [ngClass]="HealthToneClass">{{ HealthLabel }}</span>
+      <span class="jcw-ref-label">DecisionJudge vs. {{ ReferenceLabel }}</span>
+    </div>
+
+    <div class="jcw-actions">
+      <button
+        mjButton
+        [variant]="ShowConfusionMatrix ? 'secondary' : 'outline'"
+        size="sm"
+        (click)="ToggleConfusionMatrix()">
+        Confusion Matrix
+      </button>
+      <button
+        mjButton
+        variant="primary"
+        size="sm"
+        [disabled]="!Metrics || Metrics.SampleCount === 0"
+        (click)="EmitReCalibrate()">
+        Re-Calibrate Fit
+      </button>
+    </div>
+  </div>
+
+  @if (!Metrics || Metrics.SampleCount === 0) {
+    <mj-empty-state
+      Icon="fa-solid fa-scale-balanced"
+      Title="No Calibration Samples"
+      Message="Run paired DecisionJudge and reference evaluations to measure agreement and disagreement drift." />
+  } @else {
+    <!-- KPI summary strip -->
+    <div class="jcw-kpi-grid">
+      <div class="jcw-kpi">
+        <span class="jcw-kpi-label">Balanced Agreement</span>
+        <span class="jcw-kpi-value">{{ FormatPct(Metrics.BalancedAgreementRate) }}</span>
+      </div>
+      <div class="jcw-kpi">
+        <span class="jcw-kpi-label">Cohen's &kappa;</span>
+        <span class="jcw-kpi-value">{{ FormatScalar(Metrics.CohensKappa) }}</span>
+      </div>
+      <div class="jcw-kpi">
+        <span class="jcw-kpi-label">Pearson r</span>
+        <span class="jcw-kpi-value">{{ FormatScalar(Metrics.PearsonR) }}</span>
+      </div>
+      <div class="jcw-kpi">
+        <span class="jcw-kpi-label">Spearman &rho;</span>
+        <span class="jcw-kpi-value">{{ FormatScalar(Metrics.SpearmanRho) }}</span>
+      </div>
+      <div class="jcw-kpi">
+        <span class="jcw-kpi-label">Mean |&Delta;|</span>
+        <span class="jcw-kpi-value">{{ FormatScalar(Metrics.MeanAbsDelta) }}</span>
+      </div>
+    </div>
+
+    <!-- Threshold control -->
+    <div class="jcw-threshold-bar">
+      <label class="jcw-threshold-label" for="jcw-threshold-slider">
+        Decision Pass Threshold:
+        <strong>{{ DecisionThreshold.toFixed(2) }}</strong>
+      </label>
+      <input
+        id="jcw-threshold-slider"
+        class="jcw-slider"
+        type="range"
+        min="0.05"
+        max="0.95"
+        step="0.05"
+        [ngModel]="DecisionThreshold"
+        (ngModelChange)="OnThresholdInput($event)" />
+      <span class="jcw-threshold-meta">
+        Disagree &ge; {{ DisagreementThreshold.toFixed(2) }} · Flag &ge; {{ CalibrationFlagThreshold.toFixed(2) }}
+        · {{ Metrics.FlaggedCount }} flagged / {{ Metrics.SampleCount }}
+      </span>
+    </div>
+
+    <div class="jcw-body">
+      <!-- 2x2 confusion matrix -->
+      @if (ShowConfusionMatrix) {
+        <div class="jcw-panel">
+          <div class="jcw-panel-title">Confusion Matrix (n = {{ Metrics.SampleCount }})</div>
+          <div class="jcw-cm-grid" role="table" aria-label="DecisionJudge confusion matrix">
+            <div class="jcw-cm-corner"></div>
+            <div class="jcw-cm-head">{{ ReferenceLabel }} Pass</div>
+            <div class="jcw-cm-head">{{ ReferenceLabel }} Fail</div>
+
+            <div class="jcw-cm-head">DJ Pass</div>
+            <div class="jcw-cm-cell jcw-cm-good">
+              <span class="jcw-cm-num">{{ Metrics.Confusion.TruePositive }}</span>
+              <span class="jcw-cm-tag">TP</span>
+            </div>
+            <div class="jcw-cm-cell jcw-cm-bad">
+              <span class="jcw-cm-num">{{ Metrics.Confusion.FalsePositive }}</span>
+              <span class="jcw-cm-tag">FP</span>
+            </div>
+
+            <div class="jcw-cm-head">DJ Fail</div>
+            <div class="jcw-cm-cell jcw-cm-warn">
+              <span class="jcw-cm-num">{{ Metrics.Confusion.FalseNegative }}</span>
+              <span class="jcw-cm-tag">FN</span>
+            </div>
+            <div class="jcw-cm-cell jcw-cm-good">
+              <span class="jcw-cm-num">{{ Metrics.Confusion.TrueNegative }}</span>
+              <span class="jcw-cm-tag">TN</span>
+            </div>
+          </div>
+        </div>
+      }
+
+      <!-- Disagreement queue -->
+      <div class="jcw-panel jcw-queue-panel">
+        <div class="jcw-queue-header">
+          <span class="jcw-panel-title">Disagreement Queue ({{ FilteredRows.length }})</span>
+          <div class="jcw-filters" role="group" aria-label="Filter disagreement queue">
+            <button mjButton [variant]="Filter === 'all' ? 'primary' : 'outline'" size="sm" (click)="SetFilter('all')">All</button>
+            <button mjButton [variant]="Filter === 'flagged' ? 'primary' : 'outline'" size="sm" (click)="SetFilter('flagged')">Flagged ({{ Metrics.FlaggedCount }})</button>
+            <button mjButton [variant]="Filter === 'open' ? 'primary' : 'outline'" size="sm" (click)="SetFilter('open')">Open</button>
+            <button mjButton [variant]="Filter === 'high-delta' ? 'primary' : 'outline'" size="sm" (click)="SetFilter('high-delta')">High &Delta;</button>
+          </div>
+        </div>
+
+        @if (FilteredRows.length === 0) {
+          <div class="jcw-empty-filter">No evaluations match the selected filter.</div>
+        } @else {
+          <div class="jcw-queue-list">
+            @for (row of FilteredRows; track row.Item.Id) {
+              <button
+                type="button"
+                class="jcw-queue-row"
+                [class.jcw-row-selected]="SelectedConflictId === row.Item.Id"
+                [class.jcw-row-flagged]="row.FlaggedForCalibration"
+                (click)="SelectConflict(row)">
+                <div class="jcw-row-main">
+                  <span class="jcw-row-title">{{ row.Item.CriterionKey || row.Item.Id }}</span>
+                  @if (row.Item.RunId) {
+                    <span class="jcw-row-meta">{{ row.Item.RunId }}</span>
+                  }
+                </div>
+                <div class="jcw-row-scores">
+                  <span>DJ {{ row.Item.DecisionScore.toFixed(2) }}</span>
+                  <span>{{ ReferenceLabel }} {{ row.Item.ReferenceScore.toFixed(2) }}</span>
+                  <span
+                    class="jcw-delta-pill"
+                    [class.jcw-tone-error]="row.FlaggedForCalibration"
+                    [class.jcw-tone-warning]="row.HasDisagreement && !row.FlaggedForCalibration"
+                    [class.jcw-tone-success]="!row.HasDisagreement">
+                    &Delta; {{ row.Delta.toFixed(2) }}
+                  </span>
+                </div>
+              </button>
+            }
+          </div>
+        }
+      </div>
+    </div>
+  }
+</div>

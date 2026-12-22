@@ -17,6 +17,8 @@ export * from './lib/components/widgets/test-status-badge.component';
 export * from './lib/components/widgets/score-indicator.component';
 export * from './lib/components/widgets/cost-display.component';
 export * from './lib/components/widgets/test-results-matrix.component';
+export * from './lib/components/widgets/pareto-frontier-widget.component';
+export * from './lib/components/widgets/judge-calibration-widget.component';
 export * from './lib/components/widgets/evaluation-badge.component';
 export * from './lib/components/widgets/evaluation-mode-toggle.component';
 export * from './lib/components/widgets/review-status-indicator.component';
