@@ -6,19 +6,16 @@ MemberJunction SVG visualization actions now support interactive features includ
 
 ## Features
 
-### 1. **Interactive Tooltips**
+### 1. **Native Tooltips (Script-Free)**
 - Hover over nodes/elements to see contextual information
-- Server-generated JavaScript (no external dependencies)
-- Automatic positioning that follows mouse cursor
-- Semi-transparent background for readability
+- Emits native SVG `<title>` elements alongside `data-tooltip` attributes
+- Works after `SVGUtils.SanitizeSVG` without inline JavaScript or CSP exceptions
+- Host-side viewers can also read `data-tooltip` for richer custom tooltip UI
 
-### 2. **Pan and Zoom**
-- **Mouse Wheel:** Scroll to zoom in/out
-- **Click + Drag:** Pan around the visualization
-- **Touch Gestures:** Pinch-to-zoom and two-finger pan on mobile
-- **Zoom Controls:** Optional +/- buttons and reset button
-- **Zoom Limits:** Configurable min (0.5x) and max (3x) scale
-- **Smart Zooming:** Zooms toward mouse cursor position
+### 2. **Pan and Zoom (Host-Side Contract)**
+- Inline `<script>` elements are stripped by `SVGUtils.SanitizeSVG` by design, so the SVG actions do **not** embed pan/zoom JavaScript or interactive SVG buttons.
+- When `EnablePanZoom` is `true`, the actions wrap content in `<g id="pan-zoom-container">`, annotate the root `<svg>` with `data-pan-zoom="true"`, `data-pan-zoom-container="pan-zoom-container"`, `data-pan-zoom-min-scale="0.5"`, `data-pan-zoom-max-scale="3"` (and `data-zoom-controls="true"` when `ShowZoomControls` is `true`), and return a warning in `result.warnings`.
+- Host-side viewers read these attributes to attach mouse wheel zoom, drag pan, touch gestures, and optional zoom controls safely outside the SVG markup.
 
 ### 3. **Scrolling Containers**
 - Wrap large visualizations in scrollable div
@@ -169,15 +166,15 @@ Content-Security-Policy: script-src 'self' 'nonce-abc123';
 ## Security
 
 ### Safe by Design
-- ✅ All JavaScript is server-generated
-- ✅ No user input in script content
-- ✅ Scoped to SVG element only
-- ✅ Event listeners are properly cleaned up
+- ✅ All SVG output passes through `SVGUtils.SanitizeSVG` (DOMPurify)
+- ✅ No inline `<script>` tags or event handler attributes are preserved
+- ✅ Tooltips use native SVG `<title>` elements plus `data-tooltip` attributes
+- ✅ Pan/zoom uses declarative `data-pan-zoom*` / `data-zoom-controls` metadata for host-side viewers
 
 ### Sanitization
+- ✅ All `<script>` tags and inline event handlers removed
 - ✅ External script sources blocked
 - ✅ External hrefs blocked (except #anchors and mailto:)
-- ⚠️ Inline `<script>` tags preserved (intentional for interactivity)
 
 ## Performance
 
@@ -360,27 +357,25 @@ Wraps SVG in scrollable HTML div container.
 
 ---
 
-#### `addTooltipSupport(svg, doc)`
-Adds interactive tooltip support to SVG.
+#### `AddTooltipSupport(svg, doc)`
+Adds script-free tooltip support to SVG elements carrying `data-tooltip`.
 
 **Parameters:**
 - `svg` (SVGElement): The SVG element to enhance
 - `doc` (Document): The document context
 
-**Side Effects:** Appends tooltip elements and script to SVG
+**Side Effects:** Inserts a native SVG `<title>` child inside each `[data-tooltip]` element (if one is not already present) while keeping `data-tooltip` intact for host-side viewers.
 
 ---
 
-#### `generatePanZoomScript(containerId, minScale, maxScale, showControls)`
-Generates self-contained pan/zoom JavaScript.
+#### `AddPanZoomMetadata(svg, options)`
+Annotates the root `<svg>` element with declarative `data-pan-zoom*` and optional `data-zoom-controls` metadata for host-side pan/zoom viewers.
 
 **Parameters:**
-- `containerId` (string): ID of group to transform (default: 'pan-zoom-container')
-- `minScale` (number): Minimum zoom level (default: 0.5)
-- `maxScale` (number): Maximum zoom level (default: 3)
-- `showControls` (boolean): Show zoom buttons (default: false)
+- `svg` (SVGElement): The root SVG element to annotate
+- `options`: `{ containerId?: string; minScale?: number; maxScale?: number; showControls?: boolean }`
 
-**Returns:** `<script>` tag string with pan/zoom implementation
+**Returns:** Warning message explaining that inline `<script>` tags are stripped by `SVGUtils.SanitizeSVG`.
 
 ---
 

@@ -131,15 +131,16 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
 
             // Generate diagram based on type
             let svg: string;
+            const warnings: string[] = [];
             switch (diagramType) {
                 case 'flow':
-                    svg = await this.renderSketchFlow(params, viewBox, branding, title, roughOptions, enableTooltips, enablePanZoom, showZoomControls);
+                    svg = await this.renderSketchFlow(params, viewBox, branding, title, roughOptions, enableTooltips, enablePanZoom, showZoomControls, warnings);
                     break;
                 case 'org':
-                    svg = await this.renderSketchOrg(params, viewBox, branding, title, roughOptions, enableTooltips, enablePanZoom, showZoomControls);
+                    svg = await this.renderSketchOrg(params, viewBox, branding, title, roughOptions, enableTooltips, enablePanZoom, showZoomControls, warnings);
                     break;
                 case 'er':
-                    svg = await this.renderSketchER(params, viewBox, branding, title, roughOptions, enableTooltips, enablePanZoom, showZoomControls);
+                    svg = await this.renderSketchER(params, viewBox, branding, title, roughOptions, enableTooltips, enablePanZoom, showZoomControls, warnings);
                     break;
                 default:
                     return {
@@ -161,6 +162,7 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
                 svg,
                 width,
                 height,
+                warnings: warnings.length > 0 ? warnings : undefined,
             };
         } catch (error) {
             return {
@@ -182,7 +184,8 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
         roughOptions: any,
         enableTooltips: boolean,
         enablePanZoom: boolean,
-        showZoomControls: boolean
+        showZoomControls: boolean,
+        warnings: string[]
     ): Promise<string> {
         // Parse nodes and edges
         const nodesParam = this.getParamValue(params, 'Nodes');
@@ -367,19 +370,14 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
             this.addTitle(doc, svg, title, vb.width, GetFontSpec(branding.font));
         }
 
-        // Add interactivity
+        // Add interactivity (script-free so it survives SVGUtils.SanitizeSVG)
         if (enableTooltips) {
-            SVGUtils.addTooltipSupport(svg, doc);
+            SVGUtils.AddTooltipSupport(svg, doc);
         }
 
-        if (enablePanZoom) {
-            const panZoomScript = doc.createElementNS(ns, 'script');
-            panZoomScript.setAttribute('type', 'text/javascript');
-            panZoomScript.textContent = SVGUtils.GeneratePanZoomScriptBody('pan-zoom-container', 0.5, 3, showZoomControls);
-            svg.appendChild(panZoomScript);
-        }
+        this.applyPanZoomMetadata(svg, enablePanZoom, showZoomControls, warnings);
 
-        return SVGUtils.sanitizeSVG(svg.outerHTML);
+        return SVGUtils.SanitizeSVG(svg.outerHTML);
     }
 
     /**
@@ -393,7 +391,8 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
         roughOptions: any,
         enableTooltips: boolean,
         enablePanZoom: boolean,
-        showZoomControls: boolean
+        showZoomControls: boolean,
+        warnings: string[]
     ): Promise<string> {
         // Parse org tree
         const nodesParam = this.getParamValue(params, 'Nodes');
@@ -524,19 +523,14 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
             this.addTitle(doc, svg, title, vb.width, GetFontSpec(branding.font));
         }
 
-        // Add interactivity
+        // Add interactivity (script-free so it survives SVGUtils.SanitizeSVG)
         if (enableTooltips) {
-            SVGUtils.addTooltipSupport(svg, doc);
+            SVGUtils.AddTooltipSupport(svg, doc);
         }
 
-        if (enablePanZoom) {
-            const panZoomScript = doc.createElementNS(ns, 'script');
-            panZoomScript.setAttribute('type', 'text/javascript');
-            panZoomScript.textContent = SVGUtils.GeneratePanZoomScriptBody('pan-zoom-container', 0.5, 3, showZoomControls);
-            svg.appendChild(panZoomScript);
-        }
+        this.applyPanZoomMetadata(svg, enablePanZoom, showZoomControls, warnings);
 
-        return SVGUtils.sanitizeSVG(svg.outerHTML);
+        return SVGUtils.SanitizeSVG(svg.outerHTML);
     }
 
     /**
@@ -550,7 +544,8 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
         roughOptions: any,
         enableTooltips: boolean,
         enablePanZoom: boolean,
-        showZoomControls: boolean
+        showZoomControls: boolean,
+        warnings: string[]
     ): Promise<string> {
         // Parse tables and relations
         const nodesParam = this.getParamValue(params, 'Nodes');
@@ -732,19 +727,40 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
             this.addTitle(doc, svg, title, vb.width, GetFontSpec(branding.font));
         }
 
-        // Add interactivity
+        // Add interactivity (script-free so it survives SVGUtils.SanitizeSVG)
         if (enableTooltips) {
-            SVGUtils.addTooltipSupport(svg, doc);
+            SVGUtils.AddTooltipSupport(svg, doc);
         }
 
+        this.applyPanZoomMetadata(svg, enablePanZoom, showZoomControls, warnings);
+
+        return SVGUtils.SanitizeSVG(svg.outerHTML);
+    }
+
+    /**
+     * Annotates the SVG with script-free pan/zoom metadata and records warnings explaining
+     * that inline scripts are stripped by SVG sanitization.
+     */
+    private applyPanZoomMetadata(
+        svg: SVGElement,
+        enablePanZoom: boolean,
+        showZoomControls: boolean,
+        warnings: string[]
+    ): void {
         if (enablePanZoom) {
-            const panZoomScript = doc.createElementNS(ns, 'script');
-            panZoomScript.setAttribute('type', 'text/javascript');
-            panZoomScript.textContent = SVGUtils.GeneratePanZoomScriptBody('pan-zoom-container', 0.5, 3, showZoomControls);
-            svg.appendChild(panZoomScript);
+            const warning = SVGUtils.AddPanZoomMetadata(svg, {
+                containerId: 'pan-zoom-container',
+                minScale: 0.5,
+                maxScale: 3,
+                showControls: showZoomControls,
+            });
+            warnings.push(warning);
+        } else if (showZoomControls) {
+            warnings.push(
+                'ShowZoomControls requires EnablePanZoom and a host-side viewer because ' +
+                'SVG sanitization strips <script> elements.'
+            );
         }
-
-        return SVGUtils.sanitizeSVG(svg.outerHTML);
     }
 
     /**
