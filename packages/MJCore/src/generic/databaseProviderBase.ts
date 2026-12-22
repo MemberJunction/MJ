@@ -2628,6 +2628,11 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                                 delete snapshot[f.Name];
                             }
                         }
+                        for (const field of entity.Fields) {
+                            if (field.CreateSuppressed) {
+                                delete snapshot[field.Name];
+                            }
+                        }
                     }
                     return snapshot;
                 };
