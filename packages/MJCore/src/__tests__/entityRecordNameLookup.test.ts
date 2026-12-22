@@ -386,8 +386,17 @@ describe('EntityRecordNameLookup (set-based record names)', () => {
             expect(results.map((r) => EntityRecordNameResult.IsLookupFailure(r))).toEqual([true, false, true]);
         });
 
-        it('answers a single-record lookup whose query threw with an empty name', async () => {
-            provider.Answer = () => { throw new Error('timeout'); };
+        it('rejects a single-record lookup whose query threw, without the database error text', async () => {
+            provider.Answer = () => { throw new Error('timeout on server db-7'); };
+
+            const lookup = provider.GetEntityRecordName('Tags', key('Code', 'x'), admin);
+
+            await expect(lookup).rejects.toThrow(/name.*'Tags'.*could not be looked up/i);
+            await expect(lookup).rejects.not.toThrow(/db-7/);
+        });
+
+        it('answers a single-record lookup of a missing record with an empty name', async () => {
+            provider.Answer = () => [];
 
             expect(await provider.GetEntityRecordName('Tags', key('Code', 'x'), admin)).toBe('');
         });

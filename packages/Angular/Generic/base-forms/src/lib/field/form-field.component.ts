@@ -1722,6 +1722,22 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   /** Cached result from GetEntityRecordName. undefined = not yet resolved. */
   private _resolvedFKName: string | null | undefined = undefined;
 
+  /** Whether the last name lookup failed, as opposed to answering that the record has no name to show */
+  private _fkNameFailed = false;
+
+  /** True while the linked record's name could not be loaded; the field shows its key and a Retry. */
+  get FKNameLookupFailed(): boolean {
+    return this._fkNameFailed && this._resolvedFKName === null;
+  }
+
+  /** Looks the linked record's name up again after a failure. */
+  OnFKNameRetryClick(event: MouseEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this._resolvedFKName = undefined;
+    this.resolveFKNameAsync();
+  }
+
   /** Tracks which FK value we resolved so we can invalidate on record change */
   private _resolvedFKValue: unknown = undefined;
 
@@ -1776,6 +1792,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     const currentEntityRef = this.IsPolymorphicFK ? this.polymorphicEntityRefValue : null;
     const seq = ++this._fkResolveSeq;
     this._fkNameLoading = true;
+    this._fkNameFailed = false;
     this._resolvedFKValue = fkValue;
     this._resolvedFKEntityRef = currentEntityRef;
 
@@ -1795,7 +1812,9 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
       .catch(() => {
         if (this._destroyed || seq !== this._fkResolveSeq) return;
         this._resolvedFKName = null;
+        this._fkNameFailed = true;
         this._fkNameLoading = false;
+        this.cdr.markForCheck();
       });
   }
 

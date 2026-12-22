@@ -182,4 +182,28 @@ describe('MjRecordLinkDirective & MjRecordLinkComponent (DOM)', () => {
         expect(record.Get('CurrentOrganizationName')).toBe('Acme Renamed via Quick Edit');
         expect(fieldBtn.textContent?.trim()).toBe('Acme Renamed via Quick Edit');
     });
+
+    it('shows the key with a retry when the name lookup fails, and the name once the retry answers', async () => {
+        const lookup = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue('Acme International');
+        const provider = { ...MOCK_PROVIDER, Entities: MOCK_ENTITIES, GetEntityRecordName: lookup } as unknown as IMetadataProvider;
+        const fixture = renderComponentFixture(MjRecordLinkComponent, {
+            declarations: [MjRecordLinkDirective, MjRecordLinkComponent],
+            imports: [CommonModule],
+            providers: [{ provide: MjRecordPreviewPopoverService, useValue: { RequestOpen: vi.fn(), RequestClose: vi.fn(), CloseImmediately: vi.fn() } }],
+            inputs: { EntityName: 'MJ_BizApps_Common: Organizations', RecordID: 'org-9', Provider: provider }
+        });
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        fixture.detectChanges();
+
+        expect(query(fixture, '.mj-record-link__label')?.textContent).toBe('org-9');
+        const retry = query(fixture, 'button.mj-record-link__retry-btn') as HTMLButtonElement;
+        expect(retry.getAttribute('aria-label')).toBe('The name could not be loaded. Retry');
+        retry.click();
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        fixture.detectChanges();
+
+        expect(lookup).toHaveBeenCalledTimes(2);
+        expect(query(fixture, '.mj-record-link__label')?.textContent).toBe('Acme International');
+        expect(query(fixture, '.mj-record-link__retry-btn')).toBeNull();
+    });
 });

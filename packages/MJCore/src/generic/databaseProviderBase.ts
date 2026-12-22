@@ -2405,7 +2405,8 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     /**
      * Retrieves the display name for a single entity record, through the set-based
      * {@link InternalGetEntityRecordNames}. An empty string when there is no name to show: a
-     * missing record, one the user may not see, a withheld name, an invalid key, or a failed lookup.
+     * missing record, one the user may not see, a withheld name, or an invalid key.
+     * @throws When the lookup failed.
      */
     protected async InternalGetEntityRecordName(
         entityName: string,
@@ -2413,6 +2414,9 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         contextUser?: UserInfo,
     ): Promise<string> {
         const [result] = await this.InternalGetEntityRecordNames([{ EntityName: entityName, CompositeKey: compositeKey }], contextUser);
+        if (EntityRecordNameResult.IsLookupFailure(result)) {
+            throw EntityRecordNameResult.LookupFailureError(entityName);
+        }
         return result?.Success ? result.RecordName ?? '' : '';
     }
 

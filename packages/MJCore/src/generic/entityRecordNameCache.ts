@@ -115,19 +115,17 @@ export class EntityRecordNameCache {
 
     /**
      * What a single lookup answers for `outcome`: the server's result, or `staleName` when the
-     * lookup failed and a stale name is held. Throws the outcome's error when the lookup was denied,
-     * or failed with no stale name to fall back on.
+     * lookup failed and a stale name is held. Throws when the lookup was denied, or failed (its
+     * request did, or the server answered that its own query did) with no stale name to fall back on.
      */
     public static ResolveSingleOutcome(input: EntityRecordNameInput, outcome: EntityRecordNameFetchOutcome, staleName: string | undefined): EntityRecordNameResult {
-        if (outcome.Kind === 'Answered') {
-            return EntityRecordNameResult.IsLookupFailure(outcome.Result) && staleName
-                ? EntityRecordNameCache.cachedResult(input, staleName)
-                : outcome.Result;
+        if (outcome.Kind === 'Answered' && !EntityRecordNameResult.IsLookupFailure(outcome.Result)) {
+            return outcome.Result;
         }
-        if (outcome.Kind === 'Failed' && staleName) {
+        if (outcome.Kind !== 'Denied' && staleName) {
             return EntityRecordNameCache.cachedResult(input, staleName);
         }
-        throw outcome.Error;
+        throw outcome.Kind === 'Answered' ? EntityRecordNameResult.LookupFailureError(input.EntityName) : outcome.Error;
     }
 
     /**
@@ -144,7 +142,9 @@ export class EntityRecordNameCache {
                 ? EntityRecordNameCache.cachedResult(input, staleName)
                 : { EntityName: input.EntityName, CompositeKey: input.CompositeKey, Success: false, Status: EntityRecordNameResult.ErrorStatus };
         }
-        return EntityRecordNameCache.ResolveSingleOutcome(input, outcome, staleName);
+        return EntityRecordNameResult.IsLookupFailure(outcome.Result) && staleName
+            ? EntityRecordNameCache.cachedResult(input, staleName)
+            : outcome.Result;
     }
 
     /** The cached entry for a record, stale or not, or `undefined` when none is cached. */

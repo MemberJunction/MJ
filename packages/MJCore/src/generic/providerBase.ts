@@ -1997,6 +1997,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * @param contextUser - The acting user; field- and row-level security are applied for them
      * @param forceRefresh - Bypass any cache. This provider has none, so it always looks up.
      * @returns The display name of the record, or an empty string if not found or not readable
+     * @throws When the lookup itself failed
      */
     public async GetEntityRecordName(entityName: string, compositeKey: CompositeKey, contextUser?: UserInfo, forceRefresh: boolean = false): Promise<string> {
         return this.InternalGetEntityRecordName(entityName, compositeKey, contextUser);
@@ -2019,7 +2020,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * @param entityName - The name of the entity
      * @param compositeKey - The primary key value(s) for the record
      * @param contextUser - Optional user context for permissions
-     * @returns The display name of the record or null if not found
+     * @returns The display name of the record, or an empty value if not found or not readable
+     * @throws When the lookup itself failed
      */
     protected abstract InternalGetEntityRecordName(entityName: string, compositeKey: CompositeKey, contextUser?: UserInfo): Promise<string>;
 

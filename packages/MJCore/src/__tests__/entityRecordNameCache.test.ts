@@ -444,6 +444,23 @@ describe('EntityRecordNameCache', () => {
             expect(() => EntityRecordNameCache.ResolveSingleOutcome(ACCOUNT_1, failed('down'), undefined)).toThrow('down');
         });
 
+        it('a single lookup the server answered as failed throws without a stale name, and returns the stale one with it', () => {
+            const lookupFailed: EntityRecordNameFetchOutcome = {
+                Kind: 'Answered',
+                Result: { ...ACCOUNT_1, Success: false, Status: EntityRecordNameResult.ErrorStatus },
+            };
+            expect(() => EntityRecordNameCache.ResolveSingleOutcome(ACCOUNT_1, lookupFailed, undefined)).toThrow(/could not be looked up/);
+            expect(EntityRecordNameCache.ResolveSingleOutcome(ACCOUNT_1, lookupFailed, 'Stale').RecordName).toBe('Stale');
+        });
+
+        it('a batch item the server answered as failed keeps the failure status and does not throw', () => {
+            const result = EntityRecordNameCache.ResolveBatchOutcome(ACCOUNT_1, {
+                Kind: 'Answered',
+                Result: { ...ACCOUNT_1, Success: false, Status: EntityRecordNameResult.ErrorStatus },
+            }, undefined);
+            expect(EntityRecordNameResult.IsLookupFailure(result)).toBe(true);
+        });
+
         it('a denied single lookup throws even with a stale name', () => {
             expect(() => EntityRecordNameCache.ResolveSingleOutcome(ACCOUNT_1, denied('nope'), 'Stale')).toThrow('nope');
         });

@@ -4689,6 +4689,9 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             return null;
         }
         const result = await this.querySingleRecordName(entityName, primaryKey);
+        if (EntityRecordNameResult.IsLookupFailure(result)) {
+            throw EntityRecordNameResult.LookupFailureError(entityName);
+        }
         return result.Success ? result.RecordName : undefined;
     }
 

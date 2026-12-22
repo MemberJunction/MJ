@@ -23,6 +23,7 @@ vi.mock('@memberjunction/core-entities', () => ({
 }));
 
 import { MjFormFieldComponent } from './form-field.component';
+import { MjRecordLinkDirective } from '../links/record-link.directive';
 
 // ---- Inert child stubs (template compile only) ----
 
@@ -123,7 +124,7 @@ const neverAnswers: RunViewFn = () => new Promise<RunViewResult>(() => undefined
 
 function renderField(provider: IMetadataProvider, inputs: Record<string, unknown> = {}): ComponentFixture<MjFormFieldComponent> {
   return renderComponentFixture(MjFormFieldComponent, {
-    declarations: [MjFormFieldComponent],
+    declarations: [MjFormFieldComponent, MjRecordLinkDirective],
     imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
     inputs: { Record: makeDeal(), FieldName: 'ContactID', EditMode: true, Provider: provider, ...inputs },
   });
@@ -221,5 +222,50 @@ describe('mj-form-field FK lookup failure', () => {
 
     expect(f.componentInstance.FKSearchError).toBeNull();
     expect(f.componentInstance.ShowFKDropdown).toBe(false);
+  });
+});
+
+describe('mj-form-field linked record name lookup failure', () => {
+  function dealLinkedTo(contactID: string): BaseEntity {
+    const record = makeDeal();
+    record.SetMany({ ContactID: contactID }, true, true);
+    return record;
+  }
+
+  function nameProvider(lookup: () => Promise<string>): IMetadataProvider {
+    const provider = providerWith(succeeded);
+    provider.GetEntityRecordName = lookup;
+    return provider;
+  }
+
+  /** Lets the lookup's promise chain finish (a rejection takes more turns than an answer), then renders. */
+  async function afterLookup(fixture: ComponentFixture<MjFormFieldComponent>): Promise<void> {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    fixture.detectChanges();
+  }
+
+  for (const EditMode of [false, true]) {
+    it(`says the name could not be loaded and retries it (${EditMode ? 'edit' : 'read'} mode)`, async () => {
+      const lookup = vi.fn<() => Promise<string>>().mockRejectedValueOnce(new Error('offline')).mockResolvedValue('Pat Example');
+      const f = renderField(nameProvider(lookup), { Record: dealLinkedTo(CONTACT_ROW.ID), EditMode });
+      await afterLookup(f);
+
+      expect(text(f, '.mj-fk-name-error')).toContain('name could not be loaded');
+      const retry = query(f, '.mj-fk-name-error button') as HTMLButtonElement;
+      expect(retry.getAttribute('aria-label')).toBe('Retry loading the name of Primary Contact');
+      retry.click();
+      await afterLookup(f);
+
+      expect(lookup).toHaveBeenCalledTimes(2);
+      expect(query(f, '.mj-fk-name-error')).toBeNull();
+      expect(f.componentInstance.FKDisplayName).toBe('Pat Example');
+    });
+  }
+
+  it('does not call a record with no name a failure', async () => {
+    const f = renderField(nameProvider(async () => ''), { Record: dealLinkedTo(CONTACT_ROW.ID), EditMode: false });
+    await afterLookup(f);
+
+    expect(query(f, '.mj-fk-name-error')).toBeNull();
   });
 });
