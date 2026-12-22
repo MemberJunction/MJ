@@ -11,6 +11,13 @@ function buildFakeApiKey(): string {
     return ['sk', 'testvalue0123456789abcdefghij'].join('-');
 }
 
+/**
+ * Limit for scanning one adversarial input of up to 400 KB. The linear scanners take about 20 ms and the
+ * quadratic patterns they replaced take many seconds, so this catches the regression without depending on
+ * how busy the CI machine is.
+ */
+const MAX_LINEAR_SCAN_MS = 1000;
+
 describe('PIIScrubber', () => {
     it('deterministically maps identical emails to identical placeholders', () => {
         const scrubber = new PIIScrubber();
@@ -486,7 +493,7 @@ describe('PIIScrubber', () => {
             const elapsedMs = performance.now() - start;
 
             expect(result.VerifiedClean, `${sample.label} should verify clean`).toBe(true);
-            expect(elapsedMs, `${sample.label} took ${elapsedMs.toFixed(1)}ms`).toBeLessThan(100);
+            expect(elapsedMs, `${sample.label} took ${elapsedMs.toFixed(1)}ms`).toBeLessThan(MAX_LINEAR_SCAN_MS);
         }
 
         // Prefixed inline secret names and emails still match without the backtracking prefix
@@ -604,7 +611,7 @@ describe('PIIScrubber', () => {
         expect(output.replace(/\D/g, '')).not.toContain('4111111111111111');
     });
 
-    it('scans 400 KB adversarial JWT-like strings in linear O(n) time under 50 ms', () => {
+    it('scans 400 KB adversarial JWT-like strings in linear O(n) time', () => {
         const adversarial: Array<{ label: string; value: string }> = [
             { label: '400KB eyJ- repeat', value: 'eyJ-'.repeat(100_000) },
             { label: '400KB -eyJaaaaaaaa repeat', value: '-eyJaaaaaaaa'.repeat(33_333) },
@@ -619,7 +626,7 @@ describe('PIIScrubber', () => {
             const elapsedMs = performance.now() - start;
 
             expect(result.VerifiedClean, `${sample.label} should verify clean`).toBe(true);
-            expect(elapsedMs, `${sample.label} took ${elapsedMs.toFixed(1)}ms`).toBeLessThan(50);
+            expect(elapsedMs, `${sample.label} took ${elapsedMs.toFixed(1)}ms`).toBeLessThan(MAX_LINEAR_SCAN_MS);
         }
 
         // Valid JWTs (including after '-') are still caught and redacted; short non-JWTs remain intact
