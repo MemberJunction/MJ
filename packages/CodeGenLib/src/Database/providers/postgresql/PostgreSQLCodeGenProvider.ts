@@ -190,11 +190,8 @@ WHERE con.contype = 'f'
 
         const dpConfig = new PostgreSQLProviderConfigData(
             {
-                Host: pgConfig.Host,
+                ...pgConfig,
                 Port: pgConfig.Port ?? 5432,
-                Database: pgConfig.Database,
-                User: pgConfig.User,
-                Password: pgConfig.Password,
             },
             coreSchema,
             1, // checkRefreshIntervalSeconds: must be > 0 to trigger initial metadata load

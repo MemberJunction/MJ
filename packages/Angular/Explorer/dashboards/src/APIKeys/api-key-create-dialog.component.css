@@ -452,6 +452,21 @@
 }
 
 /* No-scopes alert — positioning only; box chrome owned by <mj-alert> */
+.no-scopes-configured {
+    margin-top: 8px;
+}
+
+.no-scopes-configured p {
+    margin: 0 0 12px 0;
+    line-height: 1.5;
+}
+
+.go-to-scopes-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
 .noscope-spacing {
     margin-top: 16px;
 }

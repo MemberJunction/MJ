@@ -224,7 +224,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Enable interactive tooltips on hover (requires inline SVG embedding)",
+            "Description": "Emit script-free native SVG <title> hover tooltips and data-tooltip attributes (no inline <script> is embedded because SVG sanitization strips scripts).",
             "IsRequired": false
           },
           "primaryKey": {
@@ -243,7 +243,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Enable pan and zoom interactivity (mouse wheel, drag, touch gestures)",
+            "Description": "Emit declarative data-pan-zoom* metadata and wrap content in #pan-zoom-container for a host-side viewer; does not embed inline pan/zoom scripts because SVG sanitization strips <script> elements.",
             "IsRequired": false
           },
           "primaryKey": {
@@ -262,7 +262,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Show zoom control buttons (+/-/reset) when pan/zoom is enabled",
+            "Description": "Emit data-zoom-controls='true' metadata for a host-side viewer when EnablePanZoom is true; does not embed clickable zoom buttons because SVG sanitization strips <script> elements.",
             "IsRequired": false
           },
           "primaryKey": {
