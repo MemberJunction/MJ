@@ -315,8 +315,8 @@ class InMemoryCacheStorage implements ILocalStorageProvider {
     return map;
   }
 
-  public async GetItem(key: string, category?: string): Promise<string | null> {
-    return this.bucket(category).get(key) ?? null;
+  public async GetItem<T = unknown>(key: string, category?: string): Promise<T | null> {
+    return (this.bucket(category).get(key) as T | undefined) ?? null;
   }
 
   public async GetItems<T = unknown>(keys: string[], category?: string): Promise<Map<string, T | null>> {
@@ -328,8 +328,8 @@ class InMemoryCacheStorage implements ILocalStorageProvider {
     return out;
   }
 
-  public async SetItem(key: string, value: string, category?: string): Promise<void> {
-    this.bucket(category).set(key, value);
+  public async SetItem<T = unknown>(key: string, value: T, category?: string): Promise<void> {
+    this.bucket(category).set(key, value as string);
   }
 
   public async Remove(key: string, category?: string): Promise<void> {
@@ -430,7 +430,8 @@ class FakeHostProvider {
     }
 
     this.runViewCalls.push({ params, cacheHit: false });
-    const idMatch = /ID\s*=\s*'([^']+)'/i.exec(params.ExtraFilter ?? '');
+    const extraFilter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
+    const idMatch = /ID\s*=\s*'([^']+)'/i.exec(extraFilter);
     const row = idMatch
       ? this.dbRows.get(`${params.EntityName}:${idMatch[1].toLowerCase()}`)
       : undefined;
