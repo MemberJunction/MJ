@@ -264,6 +264,12 @@ const scheduledJobsSchema = z.object({
    * step and its new server code going live. Minimum 1.
    */
   missingDriverGraceMinutes: z.number().min(1).optional().default(360),
+  /**
+   * Fallback interval in milliseconds between database reconcile probes for scheduled jobs written
+   * without a pub/sub notification (e.g. when Redis is unavailable or rows are modified via raw SQL).
+   * Default 300000 (5 minutes); 0 disables the reconcile probe.
+   */
+  jobReconcileIntervalMs: z.number().min(0).optional().default(300000),
 });
 
 /**
@@ -1668,7 +1674,8 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
     defaultLockTimeout: 600000,
     staleLockCleanupInterval: 300000,
     routineIndexRefreshMinutes: 60,
-    missingDriverGraceMinutes: 360
+    missingDriverGraceMinutes: 360,
+    jobReconcileIntervalMs: 300000
   },
 
   // Event-loop stall monitor defaults (MJ #5510) — on; warns on a >=1s stall, 5s sampling window
