@@ -924,8 +924,8 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
      *
      * - unchanged — nothing was invalidated anywhere during the gap, so the cache is kept
      * - advanced — something changed and this process cannot know what, so everything is dropped
-     * - this process mutated while disconnected — the epoch is bumped so siblings flush too, and
-     *   the cache is dropped here as well
+     * - this process mutated while disconnected — the epoch is bumped and a flush is published so
+     *   siblings flush too, and the cache is dropped here as well
      *
      * An epoch that cannot be read is treated as advanced: without evidence of correctness, flush.
      *
@@ -960,6 +960,7 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             if (dirty) {
                 // Make siblings flush: our writes never reached them.
                 current = await this._client.incr(this.buildEpochKey());
+                await this.publishFlushToSiblings(current);
                 if (this._mutationVersion === mutationVersion) {
                     this._mutatedWhileDisconnected = false;
                 }
@@ -997,9 +998,30 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             this.requestLocalFlush();
         } catch (err) {
             // Could not establish correctness; flush rather than trust.
-            LogError(`[Redis] reconciliation could not read the epoch (${(err as Error).message}) — flushing local cache to be safe`);
+            LogError(`[Redis] reconciliation could not complete (${(err as Error).message}) — flushing local cache to be safe`);
             this.requestLocalFlush();
         }
+    }
+
+    /**
+     * Publishes a `category_cleared` event per shared category, so servers whose subscriber stayed
+     * connected flush too. They compare epochs only when they reconnect.
+     *
+     * @throws when a publish fails, so the caller keeps the mutation flag for the next recovery
+     * @internal
+     */
+    private async publishFlushToSiblings(epoch: number): Promise<void> {
+        await Promise.all(RECONCILED_CATEGORIES.map((category) => {
+            const event: CacheChangedEvent = {
+                CacheKey: category,
+                Category: category,
+                Action: 'category_cleared',
+                Timestamp: Date.now(),
+                SourceServerId: MJGlobal.Instance.ProcessUUID,
+                Epoch: epoch,
+            };
+            return this._client.publish(this._pubSubChannel, JSON.stringify(event));
+        }));
     }
 
     /**

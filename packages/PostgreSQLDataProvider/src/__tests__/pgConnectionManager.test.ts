@@ -409,4 +409,48 @@ describe('PGConnectionManager', () => {
             expect(result.rows).toBeDefined();
         });
     });
+
+    describe('Initialize replaced by a newer Initialize', () => {
+        const config = { Host: 'localhost', Database: 'testdb', User: 'user', Password: 'pass' };
+        let settleSecond: { resolve: () => void; reject: (e: Error) => void };
+
+        beforeEach(() => {
+            const PoolClass = pg.Pool as unknown as {
+                instances: unknown[];
+                onConstruct: ((pool: { connect: unknown }) => void) | undefined;
+            };
+            PoolClass.onConstruct = (pool) => {
+                if (PoolClass.instances.length !== 2) return;
+                pool.connect = vi.fn(() => new Promise((resolve, reject) => {
+                    settleSecond = {
+                        resolve: () => resolve({ query: vi.fn().mockResolvedValue({ rows: [] }), release: vi.fn() }),
+                        reject,
+                    };
+                }));
+            };
+        });
+
+        it('resolves only once the newer call has connected', async () => {
+            let firstSettled = false;
+            const first = manager.Initialize(config).then(() => { firstSettled = true; });
+            const second = manager.Initialize(config);
+            await new Promise(resolve => setTimeout(resolve, 0));
+            expect(firstSettled).toBe(false);
+
+            settleSecond.resolve();
+            await Promise.all([first, second]);
+            expect(manager.IsConnected).toBe(true);
+        });
+
+        it('rejects with the error of the newer call', async () => {
+            const first = manager.Initialize(config);
+            const second = manager.Initialize({ ...config, Database: 'bad' });
+            const outcomes = Promise.allSettled([first, second]);
+            await new Promise(resolve => setTimeout(resolve, 0));
+            settleSecond.reject(new Error('bad database'));
+
+            expect((await outcomes).map(o => (o.status === 'rejected' ? String(o.reason) : o.status)))
+                .toEqual(['Error: bad database', 'Error: bad database']);
+        });
+    });
 });

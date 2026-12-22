@@ -123,6 +123,8 @@ export class MockTransaction {
   public readonly parent: MockConnectionPool;
   public begun = false;
   public aborted = false;
+  /** The request the driver is running on this transaction; it refuses commit and rollback meanwhile. */
+  public _activeRequest?: unknown;
   public readonly savepoints = new Set<string>();
 
   constructor(parent: MockConnectionPool) {
@@ -145,6 +147,7 @@ export class MockTransaction {
     if (!this.begun) {
       throw Object.assign(new Error('Transaction has not begun. Call begin() first.'), { code: 'ENOTBEGUN' });
     }
+    this.assertNoActiveRequest('commit');
     mssqlState.Events.push({ kind: 'commit' });
     this.begun = false;
   }
@@ -156,9 +159,16 @@ export class MockTransaction {
     if (!this.begun) {
       throw Object.assign(new Error('Transaction has not begun. Call begin() first.'), { code: 'ENOTBEGUN' });
     }
+    this.assertNoActiveRequest('rollback');
     mssqlState.Events.push({ kind: 'rollback' });
     this.begun = false;
     this.savepoints.clear();
+  }
+
+  private assertNoActiveRequest(action: string): void {
+    if (this._activeRequest) {
+      throw Object.assign(new Error(`Can't ${action} transaction. There is a request in progress.`), { code: 'EREQINPROG' });
+    }
   }
 
   /** Server-side abort (trigger THROW, deadlock, XACT_ABORT). Next statement is ENOTBEGUN; commit/rollback are EABORT. */
@@ -180,6 +190,15 @@ export class MockRequest {
   public input(name: string, typeOrValue: unknown, value?: unknown): this {
     this.boundInputs.push(arguments.length >= 3 ? { name, type: typeOrValue, value } : { name, value: typeOrValue });
     return this;
+  }
+
+  /** Stops the request; the driver releases the transaction a moment later. */
+  public cancel(): boolean {
+    const tx = this.parent;
+    if (tx instanceof MockTransaction) {
+      setTimeout(() => { tx._activeRequest = null; }, 0);
+    }
+    return true;
   }
 
   public async query(sqlText: string): Promise<MockQueryResult> {

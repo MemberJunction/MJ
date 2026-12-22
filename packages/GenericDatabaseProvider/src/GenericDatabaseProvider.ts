@@ -14821,10 +14821,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * (that would re-enter the mutex).
      */
     public async ResetTransactionState(): Promise<void> {
-        await this.WithTransactionLock(async () => {
+        await this.withBatchAccounting(async (cacheWork) => {
             await this.abandonDoomedTransaction();
-            this._openBatchLevels = 0;
-            await LocalCacheManager.Instance.AbandonEntityEventBatch(this);
+            this.abandonBatch(cacheWork);
         });
     }
 
@@ -14846,8 +14845,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         // Claimed before the first await (the lock's): see TransactionAffinity.Claim for why.
         const membership = this._affinity.Claim();
         try {
-            await this.WithTransactionLock(async () => {
-                await this.beginTransactionCore(membership);
+            await this.withBatchAccounting(async (cacheWork) => {
+                await this.beginTransactionCore(membership, cacheWork);
                 LocalCacheManager.Instance.BeginEntityEventBatch(this);
                 this._openBatchLevels++;
             });
@@ -14872,18 +14871,41 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      */
     private _openBatchLevels = 0;
 
-    /** Closes one batch level, but only if this provider opened one. @internal */
-    private async endBatchLevelIfOpen(succeeded: boolean): Promise<void> {
+    /**
+     * Runs `fn` under the transaction lock, then waits for the cache work it started once the lock is
+     * released. The batch closes together with the depth change, while a slow cache store delays only
+     * this caller and not the other transactions on this provider.
+     */
+    private async withBatchAccounting<T>(fn: (cacheWork: Promise<void>[]) => Promise<T>): Promise<T> {
+        const cacheWork: Promise<void>[] = [];
+        try {
+            return await this.WithTransactionLock(() => fn(cacheWork));
+        } finally {
+            await Promise.all(cacheWork);
+        }
+    }
+
+    /**
+     * Closes one batch level, but only if this provider opened one. The level closes synchronously;
+     * the cache work that follows is added to `cacheWork`. @internal
+     */
+    private endBatchLevelIfOpen(succeeded: boolean, cacheWork: Promise<void>[]): void {
         if (this._openBatchLevels <= 0) {
             return;
         }
         this._openBatchLevels--;
-        await LocalCacheManager.Instance.EndEntityEventBatch(this, succeeded);
+        cacheWork.push(LocalCacheManager.Instance.EndEntityEventBatch(this, succeeded));
+    }
+
+    /** Drops every open batch level synchronously; the invalidation is added to `cacheWork`. @internal */
+    private abandonBatch(cacheWork: Promise<void>[]): void {
+        this._openBatchLevels = 0;
+        cacheWork.push(LocalCacheManager.Instance.AbandonEntityEventBatch(this));
     }
 
     public async CommitTransaction(): Promise<void> {
         // null = not the outermost commit, so nothing drains and the subclass hook does not run.
-        const committedTasks = await this.WithTransactionLock(async (): Promise<PostCommitEntry[] | null> => {
+        const committedTasks = await this.withBatchAccounting(async (cacheWork): Promise<PostCommitEntry[] | null> => {
             const wasDoomed = this._doomed;
             const outermost = this._transactionDepth === 1;
             let tasks: PostCommitEntry[];
@@ -14891,10 +14913,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 tasks = await this.commitTransactionCore();
             } catch (e) {
                 // The commit failed: settle the batch as a failure so affected slots are invalidated.
-                await this.endBatchLevelIfOpen(false);
+                this.endBatchLevelIfOpen(false, cacheWork);
                 throw e;
             }
-            await this.endBatchLevelIfOpen(!wasDoomed);
+            this.endBatchLevelIfOpen(!wasDoomed, cacheWork);
             if (outermost) {
                 this.BumpTransactionEpoch();
             }
@@ -14907,19 +14929,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     public async RollbackTransaction(): Promise<void> {
-        await this.WithTransactionLock(async () => {
+        await this.withBatchAccounting(async (cacheWork) => {
             try {
                 await this.rollbackTransactionCore();
             } finally {
                 if (this._transactionDepth === 0) {
                     this.BumpTransactionEpoch();
                 }
-                await this.endBatchLevelIfOpen(false);
+                this.endBatchLevelIfOpen(false, cacheWork);
             }
         });
     }
 
-    private async beginTransactionCore(membership: TransactionMembership): Promise<void> {
+    private async beginTransactionCore(membership: TransactionMembership, cacheWork: Promise<void>[]): Promise<void> {
         if (this._doomed) {
             throw new DoomedTransactionError();
         }
@@ -14965,8 +14987,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             if (this._transactionDepth === 0 || !this.HasPhysicalTransaction) {
                 this.clearTransactionState();
                 if (this._openBatchLevels > 0) {
-                    this._openBatchLevels = 0;
-                    await LocalCacheManager.Instance.AbandonEntityEventBatch(this);
+                    this.abandonBatch(cacheWork);
                 }
                 await this.OnBeginFailedAtDepthZero();
             }

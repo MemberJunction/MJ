@@ -1318,28 +1318,26 @@ describe('RedisLocalStorageProvider', () => {
                 await p.Disconnect();
             });
 
-            it('keeps a concurrent subscriber routable when an existing subscriber unsubscribes mid-subscribe', async () => {
-                const p = new RedisLocalStorageProvider({
-                    enablePubSub: true,
-                    enableLogging: false,
-                    keyPrefix: 'mj',
-                });
-                const handlerA = vi.fn();
-                const handlerB = vi.fn();
-                const unsubA = await p.SubscribeToChannel('race-chan', handlerA);
-                const subscriber = subscriberOf(p);
+            it('keeps a concurrent subscriber routable when an existing subscriber unsubscribes at any point of its subscribe', async () => {
+                const delivered: boolean[] = [];
+                // One microtask later each round, so every await inside the second subscribe is hit.
+                for (let microtasks = 0; microtasks < 7; microtasks++) {
+                    const p = new RedisLocalStorageProvider({ enablePubSub: true, enableLogging: false, keyPrefix: 'mj' });
+                    const handlerA = vi.fn();
+                    const handlerB = vi.fn();
+                    const unsubA = await p.SubscribeToChannel('race-chan', handlerA);
 
-                const subB = p.SubscribeToChannel('race-chan', handlerB);
-                await Promise.resolve();
-                unsubA();
-                const unsubB = await subB;
+                    const subB = p.SubscribeToChannel('race-chan', handlerB);
+                    for (let i = 0; i < microtasks; i++) await Promise.resolve();
+                    unsubA();
+                    await subB;
 
-                subscriber._simulateMessage('mj:race-chan', 'after-existing-race');
-
-                expect(handlerA).not.toHaveBeenCalled();
-                expect(handlerB).toHaveBeenCalledWith('after-existing-race');
-                unsubB();
-                await p.Disconnect();
+                    subscriberOf(p)._simulateMessage('mj:race-chan', 'message');
+                    expect(handlerA).not.toHaveBeenCalled();
+                    delivered.push(handlerB.mock.calls.length === 1);
+                    await p.Disconnect();
+                }
+                expect(delivered).toEqual(Array(7).fill(true));
             });
 
             it('re-subscribes when a shared pending handler set is detached before a concurrent subscriber resumes', async () => {

@@ -640,6 +640,51 @@ describe('RedisLocalStorageProvider — surviving an outage', () => {
             expect(provider.LastSeenEpoch).toBe(8);
         });
 
+        /** The `category_cleared` events this process published, as siblings receive them. */
+        function publishedClears(client: MockRedis): Array<{ Category: string; Epoch: number; SourceServerId: string }> {
+            return client.publish.mock.calls
+                .map((call: unknown[]) => JSON.parse(String(call[1])))
+                .filter((event: { Action: string }) => event.Action === 'category_cleared');
+        }
+
+        it('publishes a clear of every shared category with the new epoch after mutating while disconnected', async () => {
+            const { provider, client } = await withSubscriber();
+            client._setEpoch(7);
+
+            client._fire('close');
+            await provider.SetItem('k', 'v', 'RunViewCache');
+            client._fire('connect');
+            client._fire('ready');
+            await settle();
+            await settle();
+
+            const clears = publishedClears(client);
+            expect(clears.map(e => e.Category).sort()).toEqual(['DatasetCache', 'Metadata', 'RunQueryCache', 'RunViewCache', 'default']);
+            expect(new Set(clears.map(e => e.Epoch))).toEqual(new Set([8]));
+            expect(new Set(clears.map(e => e.SourceServerId))).toEqual(new Set([MOCK_PROCESS_UUID]));
+        });
+
+        it('publishes the clear again on the next recovery when publishing it failed', async () => {
+            const { provider, client } = await withSubscriber();
+            client._fire('close');
+            await provider.SetItem('k', 'v', 'RunViewCache');
+            client.publish.mockRejectedValue(new Error('connection lost'));
+            client._fire('connect');
+            client._fire('ready');
+            await settle();
+            await settle();
+
+            client.publish.mockReset();
+            client.publish.mockResolvedValue(1);
+            client._fire('close');
+            client._fire('connect');
+            client._fire('ready');
+            await settle();
+            await settle();
+
+            expect(publishedClears(client)).toHaveLength(5);
+        });
+
         /**
          * A counter that reads LOWER than what this process last saw is not "no change" — the key is
          * gone (cleared, evicted under maxmemory, or a different instance), so what happened while

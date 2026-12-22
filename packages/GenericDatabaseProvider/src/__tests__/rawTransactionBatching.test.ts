@@ -390,4 +390,54 @@ describe('a batch whose owner goes away is abandoned, not leaked', () => {
         expect(provider.CurrentTransactionDepth).toBe(1);
         expect(manager.IsBatchingEntityEvents(provider)).toBe(true);
     });
+
+    describe('while the cache store is stalled', () => {
+        let store: RecordingStore;
+        let release: () => void;
+
+        beforeEach(async () => {
+            delete GetGlobalObjectStore()['___SINGLETON__LocalCacheManager'];
+            store = new RecordingStore();
+            await LocalCacheManager.Instance.Initialize(store as never);
+            await LocalCacheManager.Instance.SetRunViewResult(FINGERPRINT, PARAMS, [{ ID: '1' }], '');
+            const stalled = new Promise<void>(resolve => { release = resolve; });
+            const setItem = store.SetItem.bind(store);
+            const remove = store.Remove.bind(store);
+            store.SetItem = async (key, value) => { await stalled; return setItem(key, value); };
+            store.Remove = async (key) => { await stalled; return remove(key); };
+        });
+
+        const endings: Array<[string, (p: TxProvider) => Promise<void>]> = [
+            ['commit', p => p.CommitTransaction()],
+            ['rollback', p => p.RollbackTransaction()],
+            ['reset', p => p.ResetTransactionState()],
+            ['failed commit', async p => {
+                p.FailCommitPhysical = true;
+                await p.CommitTransaction().catch(() => undefined);
+            }],
+        ];
+
+        it.each(endings)('a %s lets another transaction begin, and itself waits for the cache', async (_name, end) => {
+            const provider = new TxProvider();
+            await provider.BeginTransaction();
+            raise(provider, 'save', { ID: '2' });
+            await settle();
+
+            let ended = false;
+            const ending = end(provider).then(() => { ended = true; });
+            for (let i = 0; i < 5; i++) await settle();
+
+            let began = false;
+            const second = provider.BeginTransaction().then(() => { began = true; });
+            for (let i = 0; i < 5; i++) await settle();
+            const whileStalled = { began, ended };
+
+            release();
+            await Promise.all([ending, second]);
+            expect(whileStalled).toEqual({ began: true, ended: false });
+            expect(provider.CurrentTransactionDepth).toBe(1);
+            expect(LocalCacheManager.Instance.IsBatchingEntityEvents(provider)).toBe(true);
+            await provider.RollbackTransaction();
+        });
+    });
 });

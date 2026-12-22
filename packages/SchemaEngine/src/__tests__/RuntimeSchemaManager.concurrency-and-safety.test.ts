@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { RuntimeSchemaManager } from '../RuntimeSchemaManager.js';
+import { RSUError, RuntimeSchemaManager } from '../RuntimeSchemaManager.js';
 import type { RSUObserverEvent, RSUPipelineInput, RSUPipelineStep } from '../RuntimeSchemaManager.js';
 
 interface RSMInternals {
@@ -156,7 +156,7 @@ describe('RuntimeSchemaManager concurrency and pipeline safety', () => {
   });
 
   describe('concurrent RunPipelineBatch serialization', () => {
-    it('keeps GetStatus().Running true and prevents observer interleaving when a second batch fails validation concurrently', async () => {
+    it('keeps GetStatus().Running true and publishes nothing for a second batch that fails validation concurrently', async () => {
       const rsm = RuntimeSchemaManager.Instance;
       const priv = rsm as unknown as RSMInternals;
       vi.spyOn(priv, 'rsuLog').mockImplementation(() => undefined);
@@ -211,14 +211,15 @@ describe('RuntimeSchemaManager concurrency and pipeline safety', () => {
       expect(rsm.GetStatus().Running).toBe(true);
       expect(events).toEqual(['run.start']);
 
-      releaseCodeGen();
-      const [res1, res2] = await Promise.all([run1, run2]);
-
-      expect(res1.SuccessCount).toBe(1);
+      // The invalid batch is answered while run 1 is still active.
+      const res2 = await run2;
       expect(res2.FailureCount).toBe(1);
       expect(res2.Results[0].ErrorStep).toBe('ValidateSQL');
-      // Strict sequential run boundaries: run.start -> run.end -> run.start -> run.end.
-      expect(events).toEqual(['run.start', 'run.end', 'run.start', 'run.end']);
+
+      releaseCodeGen();
+      const res1 = await run1;
+      expect(res1.SuccessCount).toBe(1);
+      expect(events).toEqual(['run.start', 'run.end']);
       expect(rsm.GetStatus().Running).toBe(false);
     });
 
@@ -296,6 +297,99 @@ describe('RuntimeSchemaManager concurrency and pipeline safety', () => {
 
       expect(timeline.indexOf('run1:compile')).toBeLessThan(timeline.indexOf('run2:migrate'));
       expect(rsm.IsOutOfSync).toBe(false);
+    });
+  });
+
+  describe('batches waiting behind an active pipeline', () => {
+    let releaseActive: () => void;
+    let migrated: string[];
+
+    /** Starts a batch that stays in CodeGen until `releaseActive` is called. */
+    async function startActiveBatch(over: Partial<RSUPipelineInput> = {}) {
+      const rsm = RuntimeSchemaManager.Instance;
+      const priv = rsm as unknown as RSMInternals;
+      const gate = new Promise<void>((resolve) => { releaseActive = resolve; });
+      migrated = [];
+      vi.spyOn(priv, 'validateEnvironment').mockResolvedValue(true);
+      vi.spyOn(priv, 'writeMigrationFile').mockResolvedValue('/tmp/x.sql');
+      vi.spyOn(priv, 'executeMigration').mockImplementation(async (sql) => { migrated.push(sql); return true; });
+      vi.spyOn(priv, 'registerPendingWork').mockResolvedValue({ IDs: new Map(), Errors: new Map() });
+      vi.spyOn(priv, 'writeAdditionalSchemaInfo').mockResolvedValue(0);
+      const codeGen = vi.spyOn(priv, 'runCodeGen').mockImplementation(async () => { await gate; return true; });
+      vi.spyOn(priv, 'verifyEntitiesExist').mockResolvedValue(undefined);
+      vi.spyOn(priv, 'compileTypeScript').mockResolvedValue(true);
+      vi.spyOn(priv, 'gitCommitAndPRForCycle').mockResolvedValue('rsu/branch');
+      vi.spyOn(priv, 'writePostRestartFiles').mockResolvedValue(undefined);
+      const restart = vi.spyOn(priv, 'restartMJAPI').mockResolvedValue(true);
+      const log = vi.spyOn(priv, 'rsuLog').mockImplementation(() => undefined);
+      const run = rsm.RunPipelineBatch([makeInput({ Description: 'active', ...over })]);
+      await vi.waitFor(() => expect(codeGen).toHaveBeenCalled());
+      return { rsm, priv, run, restart, log };
+    }
+
+    it('answers at once when RSU was disabled', async () => {
+      const { rsm, run } = await startActiveBatch();
+      delete process.env.ALLOW_RUNTIME_SCHEMA_UPDATE;
+      const answer = rsm.RunPipelineBatch([makeInput()]);
+      const first = await Promise.race([answer, new Promise<null>((resolve) => setTimeout(() => resolve(null), 100))]);
+      releaseActive();
+      await Promise.all([run, answer]);
+      expect(first?.Results[0].ErrorStep).toBe('ValidateEnvironment');
+    });
+
+    it('logs and publishes that a batch is queued, and counts it in GetStatus', async () => {
+      const { rsm, run, log } = await startActiveBatch({ SkipRestart: true });
+      const events: RSUObserverEvent[] = [];
+      rsm.PipelineObserver = (event) => { events.push(event); };
+      const queued = rsm.RunPipelineBatch([makeInput({ Description: 'waiting', SkipRestart: true })]);
+
+      expect(rsm.GetStatus().QueuedBatches).toBe(1);
+      expect(events).toEqual([expect.objectContaining({ Kind: 'run.queued', Descriptions: ['waiting'], QueuedBatches: 1 })]);
+      expect(log.mock.calls.some(([line]) => /queued/.test(line) && /waiting/.test(line))).toBe(true);
+
+      releaseActive();
+      await Promise.all([run, queued]);
+      expect(rsm.GetStatus().QueuedBatches).toBe(0);
+    });
+
+    it('refuses every waiting batch, and one that arrives later, once the restart is issued', async () => {
+      const { rsm, run, restart } = await startActiveBatch();
+      let finishRestart!: () => void;
+      restart.mockImplementation(async () => {
+        await new Promise<void>((resolve) => { finishRestart = resolve; });
+        return true;
+      });
+      const waiting = Promise.allSettled([rsm.RunPipelineBatch([makeInput()]), rsm.RunPipelineBatch([makeInput()])]);
+      releaseActive();
+      await vi.waitFor(() => expect(restart).toHaveBeenCalled());
+      const late = Promise.allSettled([rsm.RunPipelineBatch([makeInput()])]);
+      finishRestart();
+      await run;
+
+      const outcomes = [...(await waiting), ...(await late)];
+      expect(outcomes.map((o) => (o.status === 'rejected' ? o.reason : o.status))).toEqual([
+        expect.objectContaining({ Code: 'RESTARTING' }),
+        expect.objectContaining({ Code: 'RESTARTING' }),
+        expect.objectContaining({ Code: 'RESTARTING' }),
+      ]);
+      expect(outcomes.every((o) => o.status === 'rejected' && o.reason instanceof RSUError)).toBe(true);
+      expect(migrated).toHaveLength(1);
+
+      const next = await rsm.RunPipelineBatch([makeInput({ SkipRestart: true })]);
+      expect(next.SuccessCount).toBe(1);
+    });
+
+    it('gives up with CONCURRENT after RSU_PIPELINE_WAIT_TIMEOUT_MS and never runs', async () => {
+      process.env.RSU_PIPELINE_WAIT_TIMEOUT_MS = '30';
+      const { rsm, run } = await startActiveBatch({ SkipRestart: true });
+      const queued = rsm.RunPipelineBatch([makeInput({ SkipRestart: true })]).then(() => 'ran', (e: unknown) => e);
+      const outcome = await Promise.race([queued, new Promise((resolve) => setTimeout(() => resolve('still waiting'), 300))]);
+      releaseActive();
+      await Promise.all([run, queued]);
+
+      expect(outcome).toMatchObject({ Code: 'CONCURRENT' });
+      expect(migrated).toHaveLength(1);
+      expect(rsm.GetStatus()).toMatchObject({ Running: false, QueuedBatches: 0 });
     });
   });
 

@@ -171,12 +171,16 @@ describe('SQLServerDataProvider - commit/rollback routed through the instance SQ
       transaction: handle,
     });
 
-    await expect(commit).rejects.toThrow(/did not go through the instance SQL queue/);
-    await expect(late).rejects.toThrow(/ambient transaction ended before this query ran/);
+    await Promise.all([
+      expect(commit).rejects.toThrow(/did not go through the instance SQL queue/),
+      expect(late).rejects.toThrow(/ambient transaction ended before this query ran/),
+    ]);
     expect(mssqlState.Queries).toHaveLength(0);
+    // The driver returns the connection to the pool on rollback.
+    expect(mssqlState.EventKinds()).toEqual(['begin', 'rollback']);
   });
 
-  it('rejects a queued ambient query when rollback fails on waitForActiveRequest timeout', async () => {
+  it('cancels a request that outlives the wait, rolls back, and rejects a query queued behind the rollback', async () => {
     await provider.BeginTransaction();
     const handle = provider._transaction!;
     (provider as unknown as { _activeRequestWaitMs: number })._activeRequestWaitMs = 40;
@@ -189,9 +193,25 @@ describe('SQLServerDataProvider - commit/rollback routed through the instance SQ
       transaction: handle,
     });
 
-    await expect(rollback).rejects.toThrow(/did not go through the instance SQL queue/);
-    await expect(late).rejects.toThrow(/ambient transaction ended before this query ran/);
+    await Promise.all([rollback, expect(late).rejects.toThrow(/ambient transaction ended before this query ran/)]);
     expect(mssqlState.Queries).toHaveLength(0);
+    expect(mssqlState.EventKinds()).toEqual(['begin', 'rollback']);
+    expect(provider._transaction).toBeNull();
+  });
+
+  it('completes the rollback when cancelling the request makes the server end the transaction', async () => {
+    await provider.BeginTransaction();
+    const tx = provider._transaction as unknown as MockTransaction & { _aborted?: boolean };
+    (provider as unknown as { _activeRequestWaitMs: number })._activeRequestWaitMs = 40;
+    tx._activeRequest = {
+      cancel: () => {
+        tx.abortServerSide();
+        tx._aborted = true;
+        return true;
+      },
+    };
+
+    await provider.RollbackTransaction();
     expect(provider._transaction).toBeNull();
   });
 

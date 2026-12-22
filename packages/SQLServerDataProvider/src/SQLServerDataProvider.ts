@@ -750,6 +750,8 @@ type SQLQueueItem = SQLQueueQuery | SQLQueueAction;
 
 interface InternalMSSQLTransaction extends sql.Transaction {
   _activeRequest?: sql.Request | null;
+  /** True once the server ended the transaction; the driver then leaves `_activeRequest` set. */
+  _aborted?: boolean;
 }
 
 export class SQLServerDataProvider
@@ -944,10 +946,17 @@ export class SQLServerDataProvider
   // Instance SQL execution queue for serializing transaction queries
   // Non-transactional queries bypass this queue for maximum parallelism
   /**
-   * How long commit/rollback wait for a request that bypassed the instance SQL queue before failing
-   * loudly. Instance-level so a test can shorten it; production leaves the default.
+   * How long commit/rollback wait for a request that bypassed the instance SQL queue. After that,
+   * commit fails loudly and rollback cancels the request. Instance-level so a test can shorten it;
+   * production leaves the default.
    */
   protected _activeRequestWaitMs = 2000;
+
+  /**
+   * How long a rollback waits for a request it cancelled. The driver closes the connection itself when
+   * the server does not confirm a cancel within 5 seconds, so this is a little longer than that.
+   */
+  protected _cancelledRequestWaitMs = 6000;
 
   /**
    * The instance SQL queue: a strictly serial `concatMap` over everything that touches the ambient
@@ -4626,19 +4635,67 @@ IF ${varName} IS NOT NULL
     if (!tx._activeRequest) {
       return;
     }
+    if (await this.activeRequestEnded(this._transaction, timeoutMs)) {
+      return;
+    }
+    // Do NOT fall through to commit: with a request still in flight mssql rejects it
+    // ("Can't commit transaction. There is a request in progress."), which names a symptom rather than
+    // the cause. Commit runs INSIDE the serial queue, so a request can only still be here if it
+    // bypassed the queue; say that (#4447).
+    throw new Error(
+      `A request is still in flight on the transaction after ${timeoutMs}ms; it did not go through ` +
+      `the instance SQL queue. Await every query issued on the transaction before committing or rolling back.`
+    );
+  }
+
+  /**
+   * Waits up to `timeoutMs` for the request in flight on `transaction`. Returns false when it is still
+   * running. A transaction the server ended has nothing in flight.
+   */
+  private async activeRequestEnded(transaction: sql.Transaction, timeoutMs: number): Promise<boolean> {
+    const tx = transaction as InternalMSSQLTransaction;
     const start = Date.now();
-    while (tx._activeRequest) {
+    while (tx._activeRequest && !tx._aborted) {
       if (Date.now() - start > timeoutMs) {
-        // Do NOT fall through to commit/rollback: with a request still in flight mssql rejects both
-        // ("Can't commit transaction. There is a request in progress."), and the original error then
-        // named a symptom rather than the cause. Commit and rollback run INSIDE the serial queue, so a
-        // request can only still be here if it bypassed the queue; say that (#4447).
-        throw new Error(
-          `A request is still in flight on the transaction after ${timeoutMs}ms; it did not go through ` +
-          `the instance SQL queue. Await every query issued on the transaction before committing or rolling back.`
-        );
+        return false;
       }
       await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    }
+    return true;
+  }
+
+  /**
+   * Cancels the request still in flight on `transaction` and waits until the driver releases it, so the
+   * transaction can be rolled back and its connection returned to the pool. Works on the handle it is
+   * given, because abandon clears the ambient handle first.
+   * @returns True when a request was cancelled.
+   */
+  private async cancelActiveRequest(transaction: sql.Transaction): Promise<boolean> {
+    const tx = transaction as InternalMSSQLTransaction;
+    const active = tx._activeRequest;
+    if (!active || tx._aborted) {
+      return false;
+    }
+    LogError('A request was still in flight when its transaction had to be rolled back; cancelling it. Await every query issued on the transaction before ending it.');
+    active.cancel();
+    if (!(await this.activeRequestEnded(transaction, this._cancelledRequestWaitMs))) {
+      throw new Error(`The request in flight on the transaction did not stop within ${this._cancelledRequestWaitMs}ms of being cancelled, so the transaction could not be rolled back.`);
+    }
+    return true;
+  }
+
+  /**
+   * Rolls `transaction` back. A cancel can make the server end the transaction by itself; the driver has
+   * then already returned the connection, and its EABORT answer means there is nothing left to undo.
+   */
+  private async rollbackHandle(transaction: sql.Transaction, afterCancel: boolean): Promise<void> {
+    try {
+      await transaction.rollback();
+    } catch (e) {
+      const code = e && typeof e === 'object' && 'code' in e ? String(e.code) : '';
+      if (!afterCancel || code !== 'EABORT') {
+        throw e;
+      }
     }
   }
 
@@ -4686,8 +4743,9 @@ IF ${varName} IS NOT NULL
     if (stale) {
       try {
         await this.enqueueTransactionAction('abandon', stale, async () => {
+          const cancelled = await this.cancelActiveRequest(stale);
           await this.clearRLSSessionContextOnTransaction(stale);
-          await stale.rollback();
+          await this.rollbackHandle(stale, cancelled);
         });
       } catch (e) {
         const code = e && typeof e === 'object' && 'code' in e ? String((e as { code: unknown }).code) : '';
@@ -4706,9 +4764,10 @@ IF ${varName} IS NOT NULL
     try {
       await this.enqueueTransactionAction('rollback', transaction, async () => {
         try {
-          await this.waitForActiveRequest();
+          await this.activeRequestEnded(transaction, this._activeRequestWaitMs);
+          const cancelled = await this.cancelActiveRequest(transaction);
           await this.clearRLSSessionContextOnTransaction(transaction);
-          await transaction.rollback();
+          await this.rollbackHandle(transaction, cancelled);
         } finally {
           this._endedHandles.add(transaction);
           if (this._transaction === transaction) {
