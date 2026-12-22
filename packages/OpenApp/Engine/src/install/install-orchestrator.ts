@@ -27,6 +27,7 @@ import { CreateAppTempDir } from './temp-dir.js';
 import { RunAppMigrations, type SkywayDatabaseConfig } from './migration-runner.js';
 import { AddAppPackages, RemoveAppPackages, RunPackageInstallAsync, BumpPrefixedDependencies, PreflightAppPackages, ListPackageStepFiles, type AppPackageGroups, type PackageManagerOptions, type PackageManagerType, type VersionStrategy, type WorkspaceTarget } from './package-manager.js';
 import { RestoreFileSnapshot, SnapshotFiles } from './file-snapshot.js';
+import { ResolveClientPackagePath } from './workspace-paths.js';
 import { CheckWorkspacePackages, DetectDevWorkspaceParent, DiscoverWorkspacePackages } from './workspace-packages.js';
 import { BuildHookResolutionBases, ResolveHookModule } from './hook-module-resolver.js';
 import { AddServerDynamicPackages, AddClientDynamicPackages, AddPublicPages, CheckPublicPageSlugConflicts, RemoveServerDynamicPackages, PruneDynamicPackagesNotInManifest, ToggleServerDynamicPackages, AddEntityPackageMapping, RemoveEntityPackageMapping, AddExcludeSchema, RemoveExcludeSchema } from './config-manager.js';
@@ -46,6 +47,7 @@ import {
   CheckSchemaSharedByOtherApps,
   type SchemaShareCheck,
   FindDependentApps,
+  FindDependentAppRanges,
   ListInstalledApps,
   UpdateAppRecord,
   SetAppStep,
@@ -1141,6 +1143,51 @@ export async function DropSchemaAndReport(
 // UPGRADE FLOW
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** True when a declared dependency version range places no constraint on the version. */
+function IsUnconstrainedVersionRange(range: string | null | undefined): boolean {
+  const trimmed = (range ?? '').trim();
+  return trimmed === '' || trimmed === '*' || trimmed.toLowerCase() === 'latest';
+}
+
+/**
+ * Checks whether already-installed dependent apps still accept the target upgrade version.
+ * Returns a failure message when any dependent's recorded version range would be violated
+ * and `force` is false; emits a warning via `OnWarn` and returns undefined when `force` is true.
+ */
+async function CheckDependentAppCompatibility(
+  appName: string,
+  targetVersion: string,
+  force: boolean | undefined,
+  context: OrchestratorContext,
+): Promise<string | undefined> {
+  const dependents = (await FindDependentAppRanges(context.ContextUser, appName)) ?? [];
+  const incompatible: Array<{ AppName: string; VersionRange: string }> = [];
+
+  for (const dep of dependents) {
+    if (dep.AppName === appName || IsUnconstrainedVersionRange(dep.VersionRange)) {
+      continue;
+    }
+    const compat = CheckDependencyVersionCompatibility(targetVersion, dep.VersionRange);
+    if (!compat.Compatible) {
+      incompatible.push(dep);
+    }
+  }
+
+  if (incompatible.length === 0) {
+    return undefined;
+  }
+
+  const details = incompatible.map((d) => `${d.AppName} (requires '${d.VersionRange}')`).join(', ');
+  const message =
+    `Upgrading '${appName}' to v${targetVersion} violates version requirements of dependent app(s): ${details}.`;
+
+  if (force) {
+    context.Callbacks?.OnWarn?.('Validate', `${message} Continuing because --force was specified.`);
+    return undefined;
+  }
+  return `${message} Use --force to override.`;
+}
+
 /**
  * Executes the upgrade flow for an installed Open App.
  */
@@ -1258,6 +1305,13 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
     // A source that requires a strategy (a local folder: 'workspace') overrides both.
     const effectiveUpgradeVersion = explicitUpgradeVersion ? targetVersion.replace(/^v/, '') : manifest.version;
     const effectiveUpgradeStrategy: VersionStrategy | undefined = appSource.PackageVersionStrategy ?? (explicitUpgradeVersion ? 'exact' : context.VersionStrategy);
+
+    // Reverse dependency check: verify already-installed dependent apps still accept the target version
+    // before touching npm, dependencies, the database, or host files (#6329).
+    const dependentError = await CheckDependentAppCompatibility(options.AppName, effectiveUpgradeVersion, options.Force, context);
+    if (dependentError) {
+      return BuildFailureResult('Upgrade', options.AppName, targetVersion, 'Schema', startTime, dependentError);
+    }
 
     // Before migrations, dependency installs or any file change: an expired npm token found here
     // leaves the host untouched instead of half-upgraded (#5517).
@@ -1386,15 +1440,18 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
     if (!IsStepDone(UPGRADE_STEP_ORDER, resumeCheckpoint, 'PackagesInstalled')) {
       // The previous version is still installed and runnable, so when the package install fails
       // the true state is the one before this step: put the files it changed back (#5517).
-      const packageFiles = SnapshotFiles(
-        ListPackageStepFiles({
+      const clientDir = join(context.RepoRoot, ResolveClientPackagePath(context.RepoRoot, context.ClientPackagePath));
+      const packageFiles = SnapshotFiles([
+        ...ListPackageStepFiles({
           RepoRoot: context.RepoRoot,
           ServerPackagePath: context.ServerPackagePath,
           ClientPackagePath: context.ClientPackagePath,
           AdditionalTargets: context.AdditionalTargets,
           PackageManager: context.PackageManager,
         }),
-      );
+        join(clientDir, 'src', 'app', 'generated', 'class-registrations-manifest.ts'),
+        join(clientDir, 'src', 'app', 'generated', 'public-pages.generated.ts'),
+      ]);
       // The record still holds the previous version's manifest here (it is rewritten in Step 9),
       // also on a resumed attempt, so its pins can be told apart from the host's own deps.
       const replaced = await ResolveReplacedPackages(existingApp, context);
@@ -3422,9 +3479,18 @@ async function HandlePackageInstallation(
   const prefix = manifest.packages?.prefix;
   if (prefix) {
     const bareVersion = packageVersion ?? manifest.version;
-    const updatedCount = BumpPrefixedDependencies(context.RepoRoot, prefix, bareVersion);
-    if (updatedCount > 0) {
-      context.Callbacks?.OnProgress?.('Packages', `Bumped ${updatedCount} workspace package.json file(s) with prefix '${prefix}' to ${bareVersion}`);
+    try {
+      const updatedCount = BumpPrefixedDependencies(context.RepoRoot, prefix, bareVersion);
+      if (updatedCount > 0) {
+        context.Callbacks?.OnProgress?.('Packages', `Bumped ${updatedCount} workspace package.json file(s) with prefix '${prefix}' to ${bareVersion}`);
+      }
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        Success: false,
+        PackageJsonUpdated: true,
+        ErrorMessage: `Failed to update workspace dependencies with prefix '${prefix}': ${message}`,
+      };
     }
   }
 
