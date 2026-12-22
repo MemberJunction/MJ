@@ -39,8 +39,13 @@ const MAX_TRACKED_EGRESS_IDS = 50;
 /** Maximum SQL Server retries when two instances race on the initial INSERT into LiveKitRoomRegistry. */
 const MAX_SQLSERVER_CAS_RETRIES = 2;
 
-/** Maximum CAS retries when concurrent room state updates race on RoomStateJSON. */
+/** Maximum CAS retries when concurrent room state updates race on different egress IDs in TryMarkEgressProcessed. */
 const MAX_EGRESS_CAS_RETRIES = 3;
+
+/**
+ * Maximum CAS retries when host and egress-outcome writes from several instances race on RoomStateJSON. Every retry
+ * re-reads the row, so a write gives up only after it loses six races in a row.
+ */
 const MAX_ROOM_STATE_CAS_RETRIES = 5;
 
 /** Core SQL schema fallback if the active provider does not declare ConfigData.MJCoreSchemaName. */
