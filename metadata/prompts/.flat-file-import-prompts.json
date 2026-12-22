@@ -8,6 +8,8 @@
       "Status": "Active",
       "ResponseFormat": "JSON",
       "OutputType": "object",
+      "OutputExample": "{\"Suggestions\":[{\"SourceFileName\":\"customers.csv\",\"SourceSheetName\":\"customers\",\"SourceColumn\":\"email_addr\",\"SuggestedEntityName\":\"Customers\",\"SuggestedFieldName\":\"Email\",\"Confidence\":0.95,\"Rationale\":\"Column header and email samples match Customers.Email\"}]}",
+      "TemplateDataCapture": "None",
       "ValidationBehavior": "None",
       "SelectionStrategy": "Specific",
       "PowerPreference": "Lowest",

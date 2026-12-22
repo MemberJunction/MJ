@@ -61,6 +61,13 @@ export class RunFlatFileImportAction extends BaseAction {
 
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
         try {
+            if (!params.ContextUser) {
+                return {
+                    Success: false,
+                    ResultCode: 'ACCESS_DENIED',
+                    Message: 'ContextUser is required to execute a flat file import.',
+                };
+            }
             const companyIntegrationID = GetActionStringParam(params, 'CompanyIntegrationID');
             if (!companyIntegrationID) {
                 return {

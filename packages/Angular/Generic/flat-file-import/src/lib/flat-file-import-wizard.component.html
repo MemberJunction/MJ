@@ -4,7 +4,7 @@
     Icon="fa-solid fa-file-import"
     Subtitle="Drop CSV or Excel files, confirm smart column mappings, validate before writing, and track imports">
 
-    <div meta class="header-meta-strip">
+    <div meta class="r">
       @if (ParsedSheets.length > 0) {
         <mj-stat-badge [Count]="ParsedSheets.length" Label="sheets"></mj-stat-badge>
         <mj-stat-badge [Count]="TotalUploadedRows" Label="rows"></mj-stat-badge>
@@ -14,12 +14,12 @@
       }
     </div>
 
-    <div actions class="header-actions-strip">
+    <div actions class="r">
       @if (ShowIntegrationPicker) {
-        <label class="integration-picker-label" for="ffi-integration-select">Connection</label>
+        <label class="m" for="ffi-integration-select">Connection</label>
         <select
           id="ffi-integration-select"
-          class="ffi-select ffi-select--compact"
+          class="ctl sm"
           aria-label="Target Company Integration"
           [disabled]="IsImporting"
           [ngModel]="SelectedIntegrationID ?? ''"
@@ -33,7 +33,7 @@
       <mj-refresh-button [Loading]="IsLoading" (Clicked)="RefreshHistory()"></mj-refresh-button>
     </div>
 
-    <div toolbar class="wizard-stepper" role="tablist" aria-label="Import wizard steps">
+    <div toolbar class="r" role="tablist" aria-label="Import wizard steps">
       @for (stepDef of Steps; track stepDef.Step) {
         <button
           mjButton
@@ -57,7 +57,7 @@
   </mj-page-header>
 
   <mj-page-body>
-    <div class="ffi-wizard">
+    <div class="w">
       @if (ErrorMessage) {
         <mj-alert
           Variant="error"
@@ -75,7 +75,7 @@
           [Message]="RetryBanner"
           Dismissible
           (Dismissed)="OnRetryBannerDismissed()">
-          <button mjButton variant="flat" size="sm" type="button" (click)="CancelQueuedRetry()">Cancel Retry</button>
+          <button actions mjButton variant="flat" size="sm" type="button" (click)="CancelQueuedRetry()">Cancel Retry</button>
         </mj-alert>
       }
 
@@ -96,18 +96,18 @@
              STEP 1: Upload & Inspect Files
              ================================================================ -->
         @if (CurrentStep === 1) {
-          <section id="ffi-step-panel-1" role="tabpanel" class="ffi-panel" data-section="step-upload">
+          <section id="ffi-step-panel-1" role="tabpanel" class="c" data-section="step-upload">
             <div
               class="dropzone"
               [class.dropzone--active]="IsDragOver"
               (dragover)="OnDragOver($event)"
               (dragleave)="OnDragLeave()"
               (drop)="OnDrop($event)">
-              <div class="dropzone-icon">
+              <div class="dz-i">
                 <i class="fa-solid fa-file-arrow-up" aria-hidden="true"></i>
               </div>
-              <h2 class="dropzone-title">Drop CSV, TSV, or Excel files here</h2>
-              <p class="dropzone-subtitle">
+              <h2 class="dz-t">Drop CSV, TSV, or Excel files here</h2>
+              <p class="dz-s">
                 Upload a single combined spreadsheet or multiple related files (for example, Customers and Orders) to link them automatically.
               </p>
               <input
@@ -125,7 +125,7 @@
             </div>
 
             @if (MatchedSavedLayout) {
-              <div class="saved-layout-banner" data-banner="saved-layout-match">
+              <div data-banner="saved-layout-match">
                 <mj-alert
                   Variant="success"
                   Title="Saved Layout Matched"
@@ -135,8 +135,8 @@
             }
 
             @if (UploadedFiles.length > 0) {
-              <div class="sheet-cards-header">
-                <h3 class="section-title">
+              <div class="rb">
+                <h3 class="t">
                   <i class="fa-solid fa-table" aria-hidden="true"></i>
                   Parsed Files &amp; Sheets ({{ ParsedSheets.length }})
                 </h3>
@@ -146,20 +146,20 @@
                 </button>
               </div>
 
-              <div class="sheet-card-grid">
+              <div class="g1">
                 @for (file of UploadedFiles; track file.FileName) {
                   @for (sheet of file.Sheets; track GetSheetKey(sheet)) {
-                    <article class="sheet-card" data-card="parsed-sheet">
-                      <div class="sheet-card-top">
-                        <div class="sheet-card-title-group">
-                          <span class="sheet-file-name">{{ file.FileName }}</span>
-                          <span class="sheet-meta-text">
+                    <article class="card" data-card="parsed-sheet">
+                      <div class="rb">
+                        <div class="c4">
+                          <span class="b fn">{{ file.FileName }}</span>
+                          <span class="m">
                             Sheet: {{ sheet.SheetName }} &middot; {{ sheet.Format.toUpperCase() }} &middot; {{ FormatSize(file.SizeBytes) }}
                           </span>
                         </div>
-                        <div class="sheet-card-badges">
+                        <div class="r">
                           @if (IsSheetMatchedBySavedLayout(sheet)) {
-                            <span class="pill pill--success" data-badge="saved-layout">
+                            <span class="status-badge status-badge--success" data-badge="saved-layout">
                               <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
                               Saved Layout Matched
                             </span>
@@ -176,20 +176,20 @@
                         </div>
                       </div>
 
-                      <div class="sheet-counts-row">
-                        <span class="count-chip">
+                      <div class="r">
+                        <span class="cnt">
                           <strong>{{ sheet.RowCount | number }}</strong> rows
                         </span>
-                        <span class="count-chip">
+                        <span class="cnt">
                           <strong>{{ sheet.Columns.length }}</strong> columns
                         </span>
                       </div>
 
-                      <div class="column-chip-list">
+                      <div class="r">
                         @for (col of sheet.Columns; track col.Name) {
-                          <span class="column-chip" [title]="'Sample: ' + (col.SampleValues[0] || 'empty')">
-                            <span class="column-chip-name">{{ col.Name }}</span>
-                            <span class="column-chip-type">{{ col.InferredType }}</span>
+                          <span class="cc" [title]="'Sample: ' + (col.SampleValues[0] || 'empty')">
+                            <span class="b">{{ col.Name }}</span>
+                            <span class="ct">{{ col.InferredType }}</span>
                           </span>
                         }
                       </div>
@@ -199,7 +199,7 @@
               </div>
             }
 
-            <div class="step-footer">
+            <div class="r ft">
               <button
                 mjButton
                 variant="primary"
@@ -223,19 +223,19 @@
              STEP 2: Review & Map Columns
              ================================================================ -->
         @if (CurrentStep === 2) {
-          <section id="ffi-step-panel-2" role="tabpanel" class="ffi-panel" data-section="step-mapping">
-            <div class="mapping-toolbar">
-              <div class="field-group field-group--grow">
-                <label class="field-label" for="ffi-layout-name">Import Layout Name</label>
+          <section id="ffi-step-panel-2" role="tabpanel" class="c" data-section="step-mapping">
+            <div class="box re">
+              <div class="c4 gr">
+                <label class="lbl" for="ffi-layout-name">Import Layout Name</label>
                 <input
                   id="ffi-layout-name"
                   type="text"
-                  class="ffi-input"
+                  class="ctl"
                   placeholder="e.g. Monthly Orders Import"
                   [(ngModel)]="LayoutName" />
               </div>
 
-              <div class="switch-row">
+              <div class="sw">
                 <mj-switch
                   AriaLabel="Save mapping for this layout"
                   InputId="ffi-save-layout-switch"
@@ -244,7 +244,7 @@
                   OnLabel="On"
                   OffLabel="Off">
                 </mj-switch>
-                <label class="switch-label" for="ffi-save-layout-switch">Save mapping for this layout</label>
+                <label class="swl" for="ffi-save-layout-switch">Save mapping for this layout</label>
               </div>
 
               <button
@@ -286,18 +286,18 @@
                 [Message]="'Circular dependency detected across: ' + LoadOrder.CycleEntities.join(', ') + '. Remove one cyclic parent reference before importing.'">
               </mj-alert>
             } @else if (LoadOrder.Layers.length > 0) {
-              <div class="load-order-strip" data-section="load-order-preview">
-                <span class="load-order-title">
+              <div class="lo" data-section="load-order-preview">
+                <span class="ll">
                   <i class="fa-solid fa-diagram-project" aria-hidden="true"></i>
                   FK Load Order
                 </span>
-                <div class="load-order-layers">
+                <div class="r">
                   @for (layerNum of GetUniqueLayerNumbers(); track layerNum; let last = $last) {
-                    <span class="layer-chip" [attr.data-layer]="layerNum + 1">
+                    <span class="lc" [attr.data-layer]="layerNum + 1">
                       <strong>Layer {{ layerNum + 1 }}:</strong> {{ GetLayerEntities(layerNum).join(', ') }}
                     </span>
                     @if (!last) {
-                      <i class="fa-solid fa-arrow-right layer-arrow" aria-hidden="true"></i>
+                      <i class="fa-solid fa-arrow-right ll" aria-hidden="true"></i>
                     }
                   }
                 </div>
@@ -305,14 +305,14 @@
             }
 
             @for (slice of EditableSlices; track slice.SliceID) {
-              <article class="slice-card" [attr.data-slice-id]="slice.SliceID">
-                <div class="slice-card-header">
-                  <div class="slice-selectors">
-                    <div class="field-group">
-                      <label class="field-label" [attr.for]="'ffi-sheet-' + slice.SliceID">Source Sheet</label>
+              <article class="card" [attr.data-slice-id]="slice.SliceID">
+                <div class="rb">
+                  <div class="re">
+                    <div class="c4">
+                      <label class="lbl" [attr.for]="'ffi-sheet-' + slice.SliceID">Source Sheet</label>
                       <select
                         [id]="'ffi-sheet-' + slice.SliceID"
-                        class="ffi-select"
+                        class="ctl"
                         aria-label="Source sheet for slice"
                         [ngModel]="GetSliceSheetKey(slice)"
                         (ngModelChange)="OnSliceSheetChange(slice, $event)">
@@ -322,11 +322,11 @@
                       </select>
                     </div>
 
-                    <div class="field-group">
-                      <label class="field-label" [attr.for]="'ffi-entity-' + slice.SliceID">Target Entity</label>
+                    <div class="c4">
+                      <label class="lbl" [attr.for]="'ffi-entity-' + slice.SliceID">Target Entity</label>
                       <select
                         [id]="'ffi-entity-' + slice.SliceID"
-                        class="ffi-select"
+                        class="ctl"
                         aria-label="Target entity for slice"
                         [ngModel]="slice.TargetEntityName"
                         (ngModelChange)="OnSliceEntityChange(slice, $event)">
@@ -352,8 +352,8 @@
                 </div>
 
                 <!-- Column Mappings Table -->
-                <div class="table-wrap">
-                  <table class="ffi-table">
+                <div class="tw">
+                  <table>
                     <thead>
                       <tr>
                         <th>Source Column</th>
@@ -366,16 +366,16 @@
                     <tbody>
                       @for (col of slice.ColumnMappings; track col.SourceColumn) {
                         <tr>
-                          <td class="cell-strong">{{ col.SourceColumn }}</td>
+                          <td class="b">{{ col.SourceColumn }}</td>
                           <td>
-                            <span class="column-chip-type">{{ col.InferredType }}</span>
+                            <span class="ct">{{ col.InferredType }}</span>
                             @if (col.SampleValue) {
-                              <span class="sample-preview">{{ col.SampleValue }}</span>
+                              <span class="m sp">{{ col.SampleValue }}</span>
                             }
                           </td>
                           <td>
                             <select
-                              class="ffi-select ffi-select--table"
+                              class="ctl sf"
                               [attr.aria-label]="'Destination field for ' + col.SourceColumn"
                               [ngModel]="col.DestinationField"
                               (ngModelChange)="OnColumnDestinationChange(slice, col, $event)">
@@ -389,16 +389,16 @@
                           </td>
                           <td>
                             <span
-                              class="pill"
-                              [class.pill--success]="col.BadgeKind === 'saved-layout' || col.BadgeKind === 'exact'"
-                              [class.pill--info]="col.BadgeKind === 'smart' || col.BadgeKind === 'ai'"
-                              [class.pill--neutral]="col.BadgeKind === 'manual' || col.BadgeKind === 'unmapped'"
+                              class="status-badge"
+                              [class.status-badge--success]="col.BadgeKind === 'saved-layout' || col.BadgeKind === 'exact'"
+                              [class.status-badge--info]="col.BadgeKind === 'smart' || col.BadgeKind === 'ai'"
+                              [class.status-badge--muted]="col.BadgeKind === 'manual' || col.BadgeKind === 'unmapped'"
                               [title]="col.Rationale || ''">
                               {{ GetBadgeLabel(col.BadgeKind) }}
                             </span>
                           </td>
                           <td>
-                            <label class="checkbox-label">
+                            <label class="chk">
                               <input
                                 type="checkbox"
                                 [checked]="col.IsExternalKey"
@@ -413,9 +413,9 @@
                 </div>
 
                 <!-- Cross-Entity Parent Reference Links -->
-                <div class="sub-panel">
-                  <div class="sub-panel-header">
-                    <span class="sub-panel-title">
+                <div class="box sub">
+                  <div class="rb">
+                    <span class="st">
                       <i class="fa-solid fa-link" aria-hidden="true"></i>
                       Parent References (Foreign Keys)
                     </span>
@@ -431,21 +431,21 @@
                   </div>
 
                   @if (slice.ReferenceMappings.length > 0) {
-                    <div class="ref-rows">
+                    <div class="c8">
                       @for (ref of slice.ReferenceMappings; track $index; let idx = $index) {
-                        <div class="ref-row">
+                        <div class="r">
                           <select
-                            class="ffi-select"
+                            class="ctl"
                             aria-label="Foreign key field"
-                            [(ngModel)]="ref.DestinationField"
-                            (ngModelChange)="OnReferenceChanged()">
+                            [ngModel]="ref.DestinationField"
+                            (ngModelChange)="OnReferenceFieldChange(slice, ref, $event)">
                             <option value="">-- FK Field --</option>
                             @for (fk of GetReferenceFieldOptions(slice.TargetEntityName); track fk.Name) {
                               <option [value]="fk.Name">{{ fk.Name }}</option>
                             }
                           </select>
                           <select
-                            class="ffi-select"
+                            class="ctl"
                             aria-label="Parent entity"
                             [(ngModel)]="ref.ParentEntityName"
                             (ngModelChange)="OnReferenceChanged()">
@@ -455,7 +455,7 @@
                             }
                           </select>
                           <select
-                            class="ffi-select"
+                            class="ctl"
                             aria-label="Source parent key column"
                             [(ngModel)]="ref.SourceParentKeyColumn"
                             (ngModelChange)="OnReferenceChanged()">
@@ -464,7 +464,7 @@
                               <option [value]="col.SourceColumn">{{ col.SourceColumn }}</option>
                             }
                           </select>
-                          <label class="checkbox-label">
+                          <label class="chk">
                             <input
                               type="checkbox"
                               [(ngModel)]="ref.IsRequired"
@@ -487,9 +487,9 @@
                 </div>
 
                 <!-- Grouped-Row Expansion -->
-                <div class="sub-panel">
-                  <div class="sub-panel-header">
-                    <span class="sub-panel-title">
+                <div class="box sub">
+                  <div class="rb">
+                    <span class="st">
                       <i class="fa-solid fa-arrows-split-up-and-left" aria-hidden="true"></i>
                       Grouped-Row Expansion
                     </span>
@@ -503,12 +503,12 @@
                   </div>
 
                   @if (slice.ExpansionEnabled) {
-                    <div class="expansion-grid">
-                      <div class="field-group">
-                        <label class="field-label" [attr.for]="'ffi-qty-' + slice.SliceID">Quantity Column</label>
+                    <div class="g2">
+                      <div class="c4">
+                        <label class="lbl" [attr.for]="'ffi-qty-' + slice.SliceID">Quantity Column</label>
                         <select
                           [id]="'ffi-qty-' + slice.SliceID"
-                          class="ffi-select"
+                          class="ctl"
                           aria-label="Quantity column for row expansion"
                           [(ngModel)]="slice.QuantityColumn"
                           (ngModelChange)="OnReferenceChanged()">
@@ -519,11 +519,11 @@
                         </select>
                       </div>
 
-                      <div class="field-group">
-                        <label class="field-label" [attr.for]="'ffi-seq-' + slice.SliceID">Sequence Field (optional)</label>
+                      <div class="c4">
+                        <label class="lbl" [attr.for]="'ffi-seq-' + slice.SliceID">Sequence Field (optional)</label>
                         <select
                           [id]="'ffi-seq-' + slice.SliceID"
-                          class="ffi-select"
+                          class="ctl"
                           aria-label="Sequence field name"
                           [(ngModel)]="slice.SequenceFieldName"
                           (ngModelChange)="OnReferenceChanged()">
@@ -534,11 +534,11 @@
                         </select>
                       </div>
 
-                      <div class="field-group field-group--full">
-                        <span class="field-label">Split Amount Columns (cent-exact proportional split)</span>
-                        <div class="split-col-chips">
+                      <div class="c4 fl">
+                        <span class="lbl">Split Amount Columns (cent-exact proportional split)</span>
+                        <div class="r">
                           @for (col of slice.ColumnMappings; track col.SourceColumn) {
-                            <label class="checkbox-chip">
+                            <label class="ck">
                               <input
                                 type="checkbox"
                                 [checked]="slice.SplitAmountColumns.includes(col.SourceColumn)"
@@ -554,7 +554,7 @@
               </article>
             }
 
-            <div class="step-footer">
+            <div class="r ft">
               <button
                 mjButton
                 variant="primary"
@@ -577,42 +577,43 @@
              STEP 3: Pre-Flight Validation (Dry Run)
              ================================================================ -->
         @if (CurrentStep === 3) {
-          <section id="ffi-step-panel-3" role="tabpanel" class="ffi-panel" data-section="step-preflight">
+          <section id="ffi-step-panel-3" role="tabpanel" class="c" data-section="step-preflight">
             @if (DryRunReport) {
-              <div class="kpi-grid">
+              <div class="g3">
                 <div class="kpi-card">
-                  <span class="kpi-value" data-kpi="input-rows">{{ DryRunReport.TotalInputRows | number }}</span>
-                  <span class="kpi-label">Input Rows</span>
+                  <span class="kv" data-kpi="input-rows">{{ DryRunReport.TotalInputRows | number }}</span>
+                  <span class="kl">Input Rows</span>
                 </div>
                 <div class="kpi-card">
-                  <span class="kpi-value" data-kpi="planned-records">{{ DryRunReport.TotalPlannedRecords | number }}</span>
-                  <span class="kpi-label">Planned Records</span>
+                  <span class="kv" data-kpi="planned-records">{{ DryRunReport.TotalPlannedRecords | number }}</span>
+                  <span class="kl">Planned Records</span>
                 </div>
                 <div class="kpi-card">
-                  <span class="kpi-value" data-kpi="expanded-rows">{{ DryRunReport.ExpandedRecordCount | number }}</span>
-                  <span class="kpi-label">Expanded Rows</span>
+                  <span class="kv" data-kpi="expanded-rows">{{ DryRunReport.ExpandedRecordCount | number }}</span>
+                  <span class="kl">Expanded Rows</span>
                 </div>
                 <div class="kpi-card" [class.kpi-card--error]="DryRunReport.ErrorCount > 0">
-                  <span class="kpi-value" data-kpi="error-count">{{ DryRunReport.ErrorCount | number }}</span>
-                  <span class="kpi-label">Errors</span>
+                  <span class="kv" data-kpi="error-count">{{ DryRunReport.ErrorCount | number }}</span>
+                  <span class="kl">Errors</span>
                 </div>
                 <div class="kpi-card" [class.kpi-card--warning]="DryRunReport.WarningCount > 0">
-                  <span class="kpi-value" data-kpi="warning-count">{{ DryRunReport.WarningCount | number }}</span>
-                  <span class="kpi-label">Warnings</span>
+                  <span class="kv" data-kpi="warning-count">{{ DryRunReport.WarningCount | number }}</span>
+                  <span class="kl">Warnings</span>
                 </div>
               </div>
 
-              <div class="preflight-gate-bar">
-                <div class="switch-row">
+              <div class="box">
+                <div class="sw">
                   <mj-switch
                     AriaLabel="Block import on validation errors"
                     InputId="ffi-reject-errors-switch"
+                    [Disabled]="IsImporting"
                     [ngModel]="RejectOnValidationError"
                     (ngModelChange)="OnRejectOnErrorChange($event)"
                     OnLabel="On"
                     OffLabel="Off">
                   </mj-switch>
-                  <label class="switch-label" for="ffi-reject-errors-switch">
+                  <label class="swl" for="ffi-reject-errors-switch">
                     All-or-nothing pre-flight gate (block writes if any validation error is found)
                   </label>
                 </div>
@@ -642,12 +643,12 @@
                 </mj-alert>
               }
 
-              <h3 class="section-title">
+              <h3 class="t">
                 <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
                 Load-Layer Breakdown
               </h3>
-              <div class="table-wrap">
-                <table class="ffi-table">
+              <div class="tw">
+                <table>
                   <thead>
                     <tr>
                       <th>Layer</th>
@@ -661,11 +662,11 @@
                     @for (row of DryRunReport.PerEntityCounts; track row.EntityName) {
                       <tr>
                         <td>Layer {{ row.Layer + 1 }}</td>
-                        <td class="cell-strong">{{ row.EntityName }}</td>
+                        <td class="b">{{ row.EntityName }}</td>
                         <td>{{ row.RecordCount | number }}</td>
                         <td>{{ row.ErrorCount | number }}</td>
                         <td>
-                          <span class="pill" [class.pill--success]="row.ErrorCount === 0" [class.pill--error]="row.ErrorCount > 0">
+                          <span class="status-badge" [class.status-badge--success]="row.ErrorCount === 0" [class.status-badge--error]="row.ErrorCount > 0">
                             {{ row.ErrorCount === 0 ? 'Ready' : 'Needs Attention' }}
                           </span>
                         </td>
@@ -675,12 +676,12 @@
                 </table>
               </div>
 
-              <div class="issues-header">
-                <h3 class="section-title">
+              <div class="rb">
+                <h3 class="t">
                   <i class="fa-solid fa-clipboard-check" aria-hidden="true"></i>
                   Validation Issues ({{ DryRunReport.Issues.length }})
                 </h3>
-                <div class="filter-pills" role="group" aria-label="Filter validation issues">
+                <div class="r" role="group" aria-label="Filter validation issues">
                   <button
                     mjButton
                     variant="flat"
@@ -715,22 +716,22 @@
               </div>
 
               @if (GetFilteredIssues().length === 0) {
-                <p class="empty-hint">No validation issues match the selected filter.</p>
+                <p class="hint">No validation issues match the selected filter.</p>
               } @else {
                 @if (GetFilteredIssues().length > MaxDisplayedIssues) {
-                  <p class="empty-hint" data-notice="issues-truncated">
+                  <p class="hint" data-notice="issues-truncated">
                     Showing first {{ MaxDisplayedIssues | number }} of {{ GetFilteredIssues().length | number }} matching issues.
                   </p>
                 }
-                <div class="issue-list" data-list="validation-issues">
+                <div class="c8" data-list="validation-issues">
                   @for (issue of GetVisibleIssues(); track $index) {
-                    <div class="issue-row" [class.issue-row--error]="issue.Severity === 'error'" [class.issue-row--warning]="issue.Severity === 'warning'">
-                      <span class="pill" [class.pill--error]="issue.Severity === 'error'" [class.pill--warning]="issue.Severity === 'warning'">
+                    <div class="ir issue-row" [class.issue-row--error]="issue.Severity === 'error'" [class.issue-row--warning]="issue.Severity === 'warning'">
+                      <span class="status-badge" [class.status-badge--error]="issue.Severity === 'error'" [class.status-badge--warning]="issue.Severity === 'warning'">
                         {{ issue.Severity }}
                       </span>
-                      <div class="issue-body">
-                        <div class="issue-message">{{ issue.Message }}</div>
-                        <div class="issue-meta">
+                      <div class="c4">
+                        <div class="msg">{{ issue.Message }}</div>
+                        <div class="im">
                           @if (issue.FileName) { <span>{{ issue.FileName }}</span> }
                           @if (issue.RowNumber > 0) { <span>Row {{ issue.RowNumber }}</span> }
                           @if (issue.ColumnName) { <span>Col: {{ issue.ColumnName }}</span> }
@@ -749,7 +750,7 @@
               </mj-empty-state>
             }
 
-            <div class="step-footer">
+            <div class="r ft">
               <button
                 mjButton
                 variant="primary"
@@ -781,47 +782,47 @@
              STEP 4: Import Outcome & Past Imports History
              ================================================================ -->
         @if (CurrentStep === 4) {
-          <section id="ffi-step-panel-4" role="tabpanel" class="ffi-panel" data-section="step-results">
+          <section id="ffi-step-panel-4" role="tabpanel" class="c" data-section="step-results">
             @if (LastImportResult) {
-              <div class="outcome-section" data-section="import-outcome">
+              <div class="c" data-section="import-outcome">
                 <mj-alert
                   [Variant]="LastImportResult.Success ? 'success' : 'error'"
                   [Title]="LastImportResult.Success ? 'Import Completed' : (LastImportResult.RejectedByPreflight ? 'Rejected by Pre-Flight' : 'Import Completed with Errors')"
                   [Message]="LastImportResult.Message">
                   @if (LastImportResult.LayoutSaved) {
-                    <span class="pill pill--success">Layout Saved for Reuse</span>
+                    <span class="status-badge status-badge--success">Layout Saved for Reuse</span>
                   }
                   @if (LastImportResult.RetryOfRunID) {
-                    <span class="pill pill--info">Incremental Retry of {{ LastImportResult.RetryOfRunID }}</span>
+                    <span class="status-badge status-badge--info">Incremental Retry of {{ LastImportResult.RetryOfRunID }}</span>
                   }
                 </mj-alert>
 
-                <div class="kpi-grid">
+                <div class="g3">
                   <div class="kpi-card">
-                    <span class="kpi-value" data-outcome="processed">{{ LastImportResult.RecordsProcessed | number }}</span>
-                    <span class="kpi-label">Processed</span>
+                    <span class="kv" data-outcome="processed">{{ LastImportResult.RecordsProcessed | number }}</span>
+                    <span class="kl">Processed</span>
                   </div>
                   <div class="kpi-card">
-                    <span class="kpi-value" data-outcome="created">{{ LastImportResult.RecordsCreated | number }}</span>
-                    <span class="kpi-label">Created</span>
+                    <span class="kv" data-outcome="created">{{ LastImportResult.RecordsCreated | number }}</span>
+                    <span class="kl">Created</span>
                   </div>
                   <div class="kpi-card">
-                    <span class="kpi-value" data-outcome="updated">{{ LastImportResult.RecordsUpdated | number }}</span>
-                    <span class="kpi-label">Updated</span>
+                    <span class="kv" data-outcome="updated">{{ LastImportResult.RecordsUpdated | number }}</span>
+                    <span class="kl">Updated</span>
                   </div>
                   <div class="kpi-card">
-                    <span class="kpi-value" data-outcome="skipped">{{ LastImportResult.RecordsSkipped | number }}</span>
-                    <span class="kpi-label">Skipped</span>
+                    <span class="kv" data-outcome="skipped">{{ LastImportResult.RecordsSkipped | number }}</span>
+                    <span class="kl">Skipped</span>
                   </div>
                   <div class="kpi-card" [class.kpi-card--error]="LastImportResult.RecordsErrored > 0">
-                    <span class="kpi-value" data-outcome="errored">{{ LastImportResult.RecordsErrored | number }}</span>
-                    <span class="kpi-label">Errored</span>
+                    <span class="kv" data-outcome="errored">{{ LastImportResult.RecordsErrored | number }}</span>
+                    <span class="kl">Errored</span>
                   </div>
                 </div>
 
                 @if (LastImportResult.EntityResults.length > 0) {
-                  <div class="table-wrap">
-                    <table class="ffi-table">
+                  <div class="tw">
+                    <table>
                       <thead>
                         <tr>
                           <th>Layer</th>
@@ -837,7 +838,7 @@
                         @for (res of LastImportResult.EntityResults; track res.EntityName) {
                           <tr>
                             <td>Layer {{ res.Layer + 1 }}</td>
-                            <td class="cell-strong">{{ res.EntityName }}</td>
+                            <td class="b">{{ res.EntityName }}</td>
                             <td>{{ res.RecordsProcessed | number }}</td>
                             <td>{{ res.RecordsCreated | number }}</td>
                             <td>{{ res.RecordsUpdated | number }}</td>
@@ -850,17 +851,17 @@
                   </div>
                 }
                 @if (LastImportResult.Errors.length > 0) {
-                  <h3 class="section-title">
+                  <h3 class="t">
                     <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
                     Record Errors ({{ LastImportResult.Errors.length }})
                   </h3>
-                  <div class="issue-list" data-list="import-errors">
+                  <div class="c8" data-list="import-errors">
                     @for (err of LastImportResult.Errors; track $index) {
-                      <div class="issue-row issue-row--error">
-                        <span class="pill pill--error">{{ err.ErrorCode }}</span>
-                        <div class="issue-body">
-                          <div class="issue-message">{{ err.ErrorMessage }}</div>
-                          <div class="issue-meta">
+                      <div class="ir issue-row issue-row--error">
+                        <span class="status-badge status-badge--error">{{ err.ErrorCode }}</span>
+                        <div class="c4">
+                          <div class="msg">{{ err.ErrorMessage }}</div>
+                          <div class="im">
                             @if (err.EntityName) { <span>Entity: {{ err.EntityName }}</span> }
                             @if (err.SourceRowNumber > 0) { <span>Row {{ err.SourceRowNumber }}</span> }
                             @if (err.ExternalID) { <span>Key: {{ err.ExternalID }}</span> }
@@ -873,9 +874,9 @@
               </div>
             }
 
-            <div class="history-section" data-section="past-imports">
-              <div class="sub-panel-header">
-                <h3 class="section-title">
+            <div class="c" data-section="past-imports">
+              <div class="rb">
+                <h3 class="t">
                   <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
                   Past Imports
                 </h3>
@@ -885,7 +886,7 @@
                 </button>
               </div>
 
-              <p class="retry-callout">
+              <p class="hint">
                 <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
                 Retrying an interrupted or failed import is idempotent — already-synced unchanged rows are skipped automatically with zero duplicates.
               </p>
@@ -897,8 +898,8 @@
                   Message="Completed and interrupted flat-file imports will appear here for tracking and one-click retry.">
                 </mj-empty-state>
               } @else {
-                <div class="table-wrap">
-                  <table class="ffi-table">
+                <div class="tw">
+                  <table>
                     <thead>
                       <tr>
                         <th>Integration</th>
@@ -912,7 +913,7 @@
                     <tbody>
                       @for (run of RecentRuns; track run.RunID) {
                         <tr [attr.data-run-id]="run.RunID">
-                          <td class="cell-strong">{{ run.IntegrationName }}</td>
+                          <td class="b">{{ run.IntegrationName }}</td>
                           <td>
                             <span [class]="GetRunStatusBadgeClass(run.StatusColor)">{{ run.Status }}</span>
                           </td>
@@ -942,7 +943,7 @@
               }
             </div>
 
-            <div class="step-footer">
+            <div class="r ft">
               <button mjButton variant="primary" type="button" (click)="ResetWizardForNewImport()">
                 <i class="fa-solid fa-plus" aria-hidden="true"></i>
                 Start New Import

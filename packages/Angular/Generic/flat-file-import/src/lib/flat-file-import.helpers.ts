@@ -448,6 +448,7 @@ export function BuildActionFilesPayload(
         FileName: src.FileName,
         ContentText: serializeSampleCsv(sheet, MAX_PREVIEW_SAMPLE_ROWS),
         Format: 'csv' as const,
+        Delimiter: ',',
         SheetName: sheet.SheetName,
         HasHeaderRow: true,
       }));
@@ -830,11 +831,12 @@ export function MergeAiSuggestionsIntoSlices(
     return aiSlices;
   }
 
+  // Only treat explicit user edits (manual/saved-layout column overrides, row expansion, or forcePreserveExisting)
+  // as customization — auto-wired heuristic ReferenceMappings should not block AI from improving slice mappings.
   const hasUserCustomization =
     forcePreserveExisting ||
     existingSlices.some(
       s =>
-        s.ReferenceMappings.length > 0 ||
         s.ExpansionEnabled ||
         s.ColumnMappings.some(cm => cm.BadgeKind === 'manual' || cm.BadgeKind === 'saved-layout')
     );
@@ -842,35 +844,38 @@ export function MergeAiSuggestionsIntoSlices(
     return aiSlices;
   }
 
-  const aiBySheetAndEntity = new Map<string, FlatFileColumnSuggestion[]>();
-  const unscopedByEntity = new Map<string, FlatFileColumnSuggestion[]>();
-  for (const s of suggestions) {
-    const entityLower = s.SuggestedEntityName.toLowerCase();
-    if (!s.SourceFileName && !s.SourceSheetName) {
-      const list = unscopedByEntity.get(entityLower) ?? [];
-      list.push(s);
-      unscopedByEntity.set(entityLower, list);
-      continue;
-    }
-    const key = `${BuildFlatFileSheetKey(s.SourceFileName ?? '', s.SourceSheetName ?? '')}::${entityLower}`;
-    const list = aiBySheetAndEntity.get(key) ?? [];
-    list.push(s);
-    aiBySheetAndEntity.set(key, list);
+  const aiSlicesBySheetKey = new Map<string, FlatFileEditableSlice[]>();
+  for (const aiSlice of aiSlices) {
+    if (aiSlice.TargetEntityName.trim().length === 0) continue;
+    const sheetKey = BuildFlatFileSheetKey(aiSlice.SourceFileName, aiSlice.SourceSheetName);
+    const list = aiSlicesBySheetKey.get(sheetKey) ?? [];
+    list.push(aiSlice);
+    aiSlicesBySheetKey.set(sheetKey, list);
   }
 
   const existingKeys = new Set<string>();
   const usedSliceIds = new Set(existingSlices.map(s => s.SliceID));
-  const merged = existingSlices.map(slice => {
-    const entityLower = slice.TargetEntityName.toLowerCase();
-    const entityKey = `${BuildFlatFileSheetKey(slice.SourceFileName, slice.SourceSheetName)}::${entityLower}`;
+  const merged: FlatFileEditableSlice[] = [];
+  for (const slice of existingSlices) {
+    const sheetKey = BuildFlatFileSheetKey(slice.SourceFileName, slice.SourceSheetName);
+    const entityLower = slice.TargetEntityName.trim().toLowerCase();
+    // Replace completely unmapped placeholder slices when AI identified one or more target entities for that sheet.
+    const isUnmappedPlaceholder =
+      entityLower.length === 0 &&
+      !slice.ExpansionEnabled &&
+      slice.ReferenceMappings.length === 0 &&
+      slice.ColumnMappings.every(cm => cm.BadgeKind !== 'manual' && cm.BadgeKind !== 'saved-layout');
+    if (isUnmappedPlaceholder && (aiSlicesBySheetKey.get(sheetKey)?.length ?? 0) > 0) {
+      continue;
+    }
+
+    const entityKey = `${sheetKey}::${entityLower}`;
     existingKeys.add(entityKey);
-    const scopedMatches = aiBySheetAndEntity.get(entityKey) ?? [];
-    const unscopedMatches = (unscopedByEntity.get(entityLower) ?? []).filter(s =>
-      slice.ColumnMappings.some(cm => cm.SourceColumn.toLowerCase() === s.SourceColumn.toLowerCase())
-    );
-    const matching = [...scopedMatches, ...unscopedMatches];
+
+    const matching = suggestions.filter(s => matchesSuggestionToEditableSlice(s, slice, entityLower));
     if (matching.length === 0) {
-      return slice;
+      merged.push(slice);
+      continue;
     }
     const entity = findEntityDescriptor(entities, slice.TargetEntityName, slice.TargetEntityID);
     const fkFieldNames = new Set(
@@ -903,8 +908,8 @@ export function MergeAiSuggestionsIntoSlices(
         BadgeKind: MapSuggestionBadgeKind(hit.MatchedBy, undefined, true),
       };
     });
-    return { ...slice, ColumnMappings: updatedCols };
-  });
+    merged.push({ ...slice, ColumnMappings: updatedCols });
+  }
 
   let addedSeq = existingSlices.length + 1;
   for (const aiSlice of aiSlices) {
@@ -921,6 +926,31 @@ export function MergeAiSuggestionsIntoSlices(
     merged.push({ ...aiSlice, SliceID: nextId });
   }
   return merged;
+}
+
+function matchesSuggestionToEditableSlice(
+  suggestion: FlatFileColumnSuggestion,
+  slice: FlatFileEditableSlice,
+  entityLower: string
+): boolean {
+  if (suggestion.SuggestedEntityName.toLowerCase() !== entityLower) {
+    return false;
+  }
+  if (
+    suggestion.SourceFileName &&
+    suggestion.SourceFileName.toLowerCase() !== slice.SourceFileName.toLowerCase()
+  ) {
+    return false;
+  }
+  if (
+    suggestion.SourceSheetName &&
+    suggestion.SourceSheetName.toLowerCase() !== slice.SourceSheetName.toLowerCase()
+  ) {
+    return false;
+  }
+  return slice.ColumnMappings.some(
+    cm => cm.SourceColumn.toLowerCase() === suggestion.SourceColumn.toLowerCase()
+  );
 }
 
 function convertEditableSliceToSpec(slice: FlatFileEditableSlice): FlatFileEntitySliceSpec {

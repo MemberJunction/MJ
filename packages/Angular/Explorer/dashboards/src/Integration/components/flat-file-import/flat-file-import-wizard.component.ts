@@ -100,7 +100,7 @@ export class FlatFileImportWizardComponent
       ID: integration.ID,
       Name: integration.Name,
       IntegrationTypeName: integration.Integration ?? null,
-      IsActive: Boolean(integration.IsActive),
+      IsActive: integration.IsActive !== false,
       Configuration: integration.Configuration,
     }));
   };
@@ -109,18 +109,19 @@ export class FlatFileImportWizardComponent
     limit: number,
     companyIntegrationID: string | null
   ): Promise<FlatFileRecentRunSummary[]> => {
-    const runs = await this.dataService.LoadRecentRuns(
-      limit,
-      this.RunViewToUse,
-      companyIntegrationID
-    );
+    const runs = companyIntegrationID
+      ? await this.dataService.LoadRecentRuns(limit, this.RunViewToUse, companyIntegrationID)
+      : await this.dataService.LoadRecentRuns(limit, this.RunViewToUse, null, 'Flat File Import');
     const filtered = companyIntegrationID
       ? runs.filter(
           run =>
             Boolean(run.CompanyIntegrationID) &&
             UUIDsEqual(run.CompanyIntegrationID, companyIntegrationID)
         )
-      : runs;
+      : runs.filter(run => {
+          const typeLower = (run.IntegrationType ?? run.IntegrationName ?? '').trim().toLowerCase();
+          return !typeLower || typeLower.includes('flat file');
+        });
     return filtered.map(run => {
       const typeLower = (run.IntegrationType ?? run.IntegrationName ?? '').trim().toLowerCase();
       const isFlatFile = !typeLower || typeLower.includes('flat file');
@@ -154,6 +155,7 @@ export class FlatFileImportWizardComponent
 
   override ngOnInit(): void {
     super.ngOnInit();
+    this.dataService.Provider = this.ProviderToUse;
     this.NotifyLoadComplete();
   }
 

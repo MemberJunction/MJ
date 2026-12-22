@@ -38,8 +38,8 @@ import {
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const WIZARD_CSS_PATH = join(TEST_DIR, 'flat-file-import-wizard.component.css');
-/** Maximum component CSS budget enforced for the flat-file import wizard stylesheet (8 KB). */
-const MAX_CSS_BYTES = 8192;
+/** Maximum component CSS budget enforced for the flat-file import wizard stylesheet (MJExplorer 6 KB anyComponentStyle budget). */
+const MAX_CSS_BYTES = 6144;
 
 const CUSTOMERS_ENTITY: FlatFileEntityDescriptor = {
   ID: '11111111-1111-4111-8111-111111111111',
@@ -477,7 +477,7 @@ describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
 
     expect(instance.SelectedIntegrationID).toBe(DEFAULT_INTEGRATION_ID);
     expect(instance.AvailableEntities.map(e => e.Name)).toEqual(['Customers']);
-    expect(Query(fixture, '.integration-picker')).toBeNull();
+    expect(Query(fixture, '#ffi-integration-select')).toBeNull();
   });
 
   it('uploads files via UploadFileToStorageFn and sends StoragePath instead of inline bytes to RunImport', async () => {
@@ -1127,5 +1127,182 @@ describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
     });
     await instance.RunImport();
     expect(loadIntegrations).toHaveBeenCalledWith(true);
+  });
+
+  it('covers Pass 5 fixes (part 1): CSS :host/6KB budget, picker DOM visibility, AI deadlock reset, and LoadInitialData resilience', async () => {
+    const css = readFileSync(WIZARD_CSS_PATH, 'utf8');
+    expect(css).toContain(':host{display:block;height:100%}');
+    expect(Buffer.byteLength(css, 'utf8')).toBeLessThanOrEqual(6144);
+
+    let resolveAi!: (outcome: FlatFilePreviewActionOutcome) => void;
+    const hangingAi = vi.fn(
+      () =>
+        new Promise<FlatFilePreviewActionOutcome>(res => {
+          resolveAi = res;
+        })
+    );
+    const { fixture, instance } = await renderWidget({ showIntegrationPicker: true, previewImportFn: hangingAi });
+    expect(Query(fixture, '#ffi-integration-select')).not.toBeNull();
+
+    // Mid-flight SelectIntegration resets IsSuggestingWithAi (no permanent deadlock)
+    instance.HandleParsedFiles([{ FileName: 'customers.csv', ContentText: 'CustomerCode,FullName\nC1,Alice' }]);
+    const aiPromise = instance.RequestAiSuggestions();
+    expect(instance.IsSuggestingWithAi).toBe(true);
+    instance.SelectIntegration(null);
+    expect(instance.IsSuggestingWithAi).toBe(false);
+    resolveAi({ Success: true, Message: 'late', MatchedSavedLayout: null, Suggestions: [] });
+    await aiPromise;
+    expect(instance.IsSuggestingWithAi).toBe(false);
+
+    // LoadInitialData preserves AvailableEntities and Summaries when LoadRecentRunsFn fails
+    instance.LoadRecentRunsFn = vi.fn(async () => {
+      throw new Error('history timeout');
+    });
+    await instance.LoadInitialData();
+    expect(instance.AvailableEntities.length).toBeGreaterThan(0);
+    expect(instance.Summaries.length).toBeGreaterThan(0);
+    expect(instance.ErrorMessage).toContain('history timeout');
+  });
+
+  it('covers Pass 5 fixes (part 2): TargetEntityNames parent/self-ref lookups, OnReferenceFieldChange, and 0-key record-map skip', async () => {
+    const selfCategoryEntity: FlatFileEntityDescriptor = {
+      ID: '44444444-4444-4444-8444-444444444444',
+      Name: 'Categories',
+      Fields: [
+        { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true, IsReadOnly: true },
+        { Name: 'Code', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+        { Name: 'ParentID', Type: 'uniqueidentifier', AllowsNull: true, HasDefault: false, IsPrimaryKey: false, RelatedEntityID: '44444444-4444-4444-8444-444444444444', RelatedEntityName: 'Categories' },
+      ],
+    };
+    const parentLookupSpy = vi.fn(async () => new Map([['Customers', new Set(['cust-99'])]]));
+    const { instance } = await renderWidget({ targetEntityNames: ['Orders'] });
+    instance.EntityDescriptors = [...DEFAULT_ENTITIES, selfCategoryEntity];
+    instance.TargetEntityNames = ['Orders'];
+    instance.LoadExistingParentKeysFn = parentLookupSpy;
+    instance.HandleParsedFiles([
+      { FileName: 'orders.csv', ContentText: 'OrderNumber,CustomerCode,TotalAmount\nORD-1,CUST-99,50.00' },
+    ]);
+    const orderSlice = instance.EditableSlices[0];
+    expect(instance.GetAvailableParentEntities(orderSlice)).toContain('Customers');
+    instance.AddReferenceMapping(orderSlice);
+    orderSlice.ReferenceMappings[0].SourceParentKeyColumn = 'CustomerCode';
+    await instance.RevalidatePreflight();
+    expect(parentLookupSpy).toHaveBeenCalledTimes(1);
+    expect(instance.DryRunReport?.IsValid).toBe(true);
+
+    // Self-ref entity appears in GetAvailableParentEntities and OnReferenceFieldChange syncs ParentEntityName & IsRequired
+    instance.TargetEntityNames = ['Categories', 'Orders'];
+    instance.ClearAllFiles();
+    instance.HandleParsedFiles([{ FileName: 'cats.csv', ContentText: 'Code,ParentCode\nA,\n' }]);
+    const catSlice = instance.EditableSlices[0];
+    instance.OnSliceEntityChange(catSlice, 'Categories');
+    expect(instance.GetAvailableParentEntities(catSlice)).toContain('Categories');
+    instance.AddReferenceMapping(catSlice);
+    catSlice.ReferenceMappings[0].ParentEntityName = '';
+    catSlice.ReferenceMappings[0].IsRequired = true;
+    instance.OnReferenceFieldChange(catSlice, catSlice.ReferenceMappings[0], 'ParentID');
+    expect(catSlice.ReferenceMappings[0].ParentEntityName).toBe('Categories');
+    expect(catSlice.ReferenceMappings[0].IsRequired).toBe(false);
+
+    // All-blank optional parent reference column skips remote record-map query (totalReferencedKeys === 0)
+    parentLookupSpy.mockClear();
+    catSlice.ReferenceMappings[0].SourceParentKeyColumn = 'ParentCode';
+    await instance.RevalidatePreflight();
+    expect(parentLookupSpy).not.toHaveBeenCalled();
+  });
+
+  it('covers Pass 5 fixes (part 3): SelectIntegration layout switching, uncovered heuristics, RetryImport Step 2 routing, and partial MergeAiSuggestionsIntoSlices', async () => {
+    const layoutB = createSavedCustomerLayout();
+    layoutB.LayoutID = 'LAYOUT-B';
+    layoutB.Name = 'Integration B Customers';
+    const { instance } = await renderWidget({ savedLayouts: [] });
+    instance.Summaries = [
+      { ID: DEFAULT_INTEGRATION_ID, Name: 'CSV A', IntegrationTypeName: 'Flat File Import', IsActive: true, Configuration: null },
+      { ID: 'CI-20000000-0000-4000-8000-000000000002', Name: 'CSV B', IntegrationTypeName: 'Flat File Import', IsActive: true, Configuration: JSON.stringify({ [FLAT_FILE_SAVED_LAYOUTS_KEY]: [layoutB] }) },
+    ];
+    instance.HandleParsedFiles([
+      { FileName: 'customers.csv', ContentText: 'CustomerCode,FullName,Email\nC1,Alice,a@example.com' },
+    ]);
+    expect(instance.MatchedSavedLayout).toBeNull();
+    instance.SelectIntegration('CI-20000000-0000-4000-8000-000000000002');
+    expect(instance.MatchedSavedLayout?.LayoutID).toBe('LAYOUT-B');
+
+    // Adding a 2nd file after saved layout matched still computes heuristic mappings for the uncovered Orders sheet
+    instance.HandleParsedFiles([
+      { FileName: 'orders.csv', ContentText: 'OrderNumber,TotalAmount\nORD-1,99.00' },
+    ]);
+    const ordersSlice = instance.EditableSlices.find(s => s.SourceFileName === 'orders.csv');
+    expect(ordersSlice?.TargetEntityName).toBe('Orders');
+
+    // MergeAiSuggestionsIntoSlices matches partial sheet-scoped suggestions and replaces unmapped placeholder slices
+    const unmappedSheet = instance.ParsedSheets.find(s => s.FileName === 'orders.csv')!;
+    const mergedPartial = MergeAiSuggestionsIntoSlices(
+      [
+        {
+          SliceID: 's-empty',
+          SourceFileName: 'orders.csv',
+          SourceSheetName: 'orders',
+          TargetEntityName: '',
+          ColumnMappings: unmappedSheet.Columns.map(c => ({
+            SourceColumn: c.Name,
+            InferredType: c.InferredType,
+            SampleValue: '',
+            DestinationField: '',
+            IsExternalKey: false,
+            BadgeKind: 'unmapped',
+          })),
+          ReferenceMappings: [],
+          ExpansionEnabled: false,
+          QuantityColumn: '',
+          SplitAmountColumns: [],
+          SequenceFieldName: '',
+        },
+      ],
+      [unmappedSheet],
+      [
+        {
+          SourceFileName: 'orders.csv',
+          SourceColumn: 'OrderNumber',
+          SuggestedEntityName: 'Orders',
+          SuggestedFieldName: 'OrderNumber',
+          Confidence: 0.92,
+          Rationale: 'AI match',
+          MatchedBy: 'ai',
+        },
+      ],
+      DEFAULT_ENTITIES,
+      true
+    );
+    expect(mergedPartial).toHaveLength(1);
+    expect(mergedPartial[0].TargetEntityName).toBe('Orders');
+
+    // RetryImport routes to Step 2 when uploaded file has unmapped slice, and preserves ActiveRetryRunID on RejectedByPreflight
+    instance.ClearAllFiles();
+    instance.HandleParsedFiles([{ FileName: 'unknown.csv', ContentText: 'Foo,Bar\n1,2' }]);
+    instance.EditableSlices[0].TargetEntityName = '';
+    await instance.RetryImport('RUN-0001-FAILED');
+    expect(instance.CurrentStep).toBe(2);
+    expect(instance.ActiveRetryRunID).toBe('RUN-0001-FAILED');
+
+    instance.ClearAllFiles();
+    instance.HandleParsedFiles([{ FileName: 'customers.csv', ContentText: 'CustomerCode,FullName\nC1,Alice' }]);
+    await instance.RetryImport('RUN-0001-FAILED');
+    instance.ExecuteImportFn = async () => ({
+      Success: false,
+      Message: 'Server preflight failed',
+      RejectedByPreflight: true,
+      DryRunOnly: false,
+      RecordsProcessed: 0,
+      RecordsCreated: 0,
+      RecordsUpdated: 0,
+      RecordsSkipped: 0,
+      RecordsErrored: 0,
+      LayoutSaved: false,
+      EntityResults: [],
+      Errors: [],
+      DurationMs: 1,
+    });
+    await instance.RunImport();
+    expect(instance.ActiveRetryRunID).toBe('RUN-0001-FAILED');
   });
 });

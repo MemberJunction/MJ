@@ -1,4 +1,4 @@
-import type { EntityInfo } from '@memberjunction/core';
+import type { EntityFieldInfo, EntityInfo } from '@memberjunction/core';
 import {
     ParseCellAddress,
     SpreadsheetEngine,
@@ -48,52 +48,101 @@ const CURRENCY_SYMBOLS = new Set<string>(['$', '€', '£', '¥', '₹']);
 
 /**
  * Normalizes a column header or field name to lowercase snake_case using a single linear pass.
- * Preserves Unicode letters/digits (diacritics stripped via NFKD for Latin scripts) while
- * collapsing whitespace and punctuation runs into single underscores.
+ * Preserves Unicode letters/digits/combining marks (stripping Latin diacritics only when a
+ * code point decomposes to ASCII Latin letters) while collapsing whitespace and punctuation
+ * runs into single underscores.
  */
 export function NormalizeColumnName(raw: string): string {
-    const trimmed = raw.trim().normalize('NFKD');
+    const trimmed = raw.trim().normalize('NFC');
     if (trimmed.length === 0) {
         return '';
     }
-    const chars: string[] = [];
-    let lastWasUnderscore = true;
-    for (let i = 0; i < trimmed.length; i++) {
-        const ch = trimmed[i];
-        const code = ch.charCodeAt(0);
-        // Skip combining diacritical marks introduced by NFKD decomposition (e.g. 'é' -> 'e' + '\u0301')
-        if (code >= 0x0300 && code <= 0x036f) {
+
+    type NormalizedUnitKind = 'upper' | 'lower' | 'digit' | 'unicode' | 'sep';
+    const units: Array<{ Char: string; Kind: NormalizedUnitKind }> = [];
+
+    for (const ch of trimmed) {
+        const cp = ch.codePointAt(0) ?? 0;
+        // Skip stray Latin combining diacritical marks (U+0300..U+036F) not absorbed by NFC.
+        if (cp >= 0x0300 && cp <= 0x036f) {
             continue;
         }
-        const isUpper = code >= 65 && code <= 90;
-        const isLower = code >= 97 && code <= 122;
-        const isDigit = code >= 48 && code <= 57;
-        const isUnicodeWord = !isUpper && !isLower && !isDigit && code > 127 && UNICODE_LETTER_OR_DIGIT.test(ch);
-
-        if (isUpper || isLower || isDigit || isUnicodeWord) {
-            if (isUpper && i > 0 && !lastWasUnderscore) {
-                const prevCode = trimmed.charCodeAt(i - 1);
-                const prevIsLowerOrDigit = (prevCode >= 97 && prevCode <= 122) || (prevCode >= 48 && prevCode <= 57);
-                const nextIsLower = i + 1 < trimmed.length && trimmed.charCodeAt(i + 1) >= 97 && trimmed.charCodeAt(i + 1) <= 122;
-                const prevIsUpper = prevCode >= 65 && prevCode <= 90;
-                if (prevIsLowerOrDigit || (prevIsUpper && nextIsLower)) {
-                    chars.push('_');
+        if (cp >= 65 && cp <= 90) {
+            units.push({ Char: ch, Kind: 'upper' });
+        } else if (cp >= 97 && cp <= 122) {
+            units.push({ Char: ch, Kind: 'lower' });
+        } else if (cp >= 48 && cp <= 57) {
+            units.push({ Char: ch, Kind: 'digit' });
+        } else {
+            const foldedLatin = foldLatinDiacriticCodePoint(ch);
+            if (foldedLatin !== null) {
+                for (let j = 0; j < foldedLatin.length; j++) {
+                    const c = foldedLatin[j];
+                    const code = c.charCodeAt(0);
+                    units.push({
+                        Char: c,
+                        Kind: code >= 65 && code <= 90 ? 'upper' : 'lower',
+                    });
                 }
+            } else if (UNICODE_WORD_CHAR.test(ch)) {
+                units.push({ Char: ch, Kind: 'unicode' });
+            } else {
+                units.push({ Char: '_', Kind: 'sep' });
             }
-            chars.push(ch.toLowerCase());
-            lastWasUnderscore = false;
-        } else if (!lastWasUnderscore) {
-            chars.push('_');
-            lastWasUnderscore = true;
         }
     }
+
+    const chars: string[] = [];
+    let lastWasUnderscore = true;
+    for (let i = 0; i < units.length; i++) {
+        const unit = units[i];
+        if (unit.Kind === 'sep') {
+            if (!lastWasUnderscore) {
+                chars.push('_');
+                lastWasUnderscore = true;
+            }
+            continue;
+        }
+        if (unit.Kind === 'upper' && i > 0 && !lastWasUnderscore) {
+            const prev = units[i - 1];
+            const next = i + 1 < units.length ? units[i + 1] : null;
+            const prevIsLowerOrDigit = prev.Kind === 'lower' || prev.Kind === 'digit';
+            const prevIsUpper = prev.Kind === 'upper';
+            const nextIsLower = next?.Kind === 'lower';
+            if (prevIsLowerOrDigit || (prevIsUpper && nextIsLower)) {
+                chars.push('_');
+            }
+        }
+        chars.push(unit.Char.toLowerCase());
+        lastWasUnderscore = false;
+    }
+
     while (chars.length > 0 && chars[chars.length - 1] === '_') {
         chars.pop();
     }
     return chars.join('');
 }
 
-const UNICODE_LETTER_OR_DIGIT = /^[\p{L}\p{N}]$/u;
+const UNICODE_WORD_CHAR = /^[\p{L}\p{N}\p{M}]$/u;
+
+function foldLatinDiacriticCodePoint(ch: string): string | null {
+    const decomposed = ch.normalize('NFKD');
+    let base = '';
+    let sawLatinMark = false;
+    for (const unit of decomposed) {
+        const cp = unit.codePointAt(0) ?? 0;
+        if (cp >= 0x0300 && cp <= 0x036f) {
+            sawLatinMark = true;
+            continue;
+        }
+        if ((cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122)) {
+            base += unit;
+        } else {
+            return null;
+        }
+    }
+    return sawLatinMark && base.length > 0 ? base : null;
+}
 
 /**
  * Computes a deterministic 64-bit FNV-1a hex fingerprint over normalized column headers.
@@ -212,27 +261,35 @@ export function ProfileColumns(
 /**
  * Adapts a live MJ {@link EntityInfo} metadata instance into a {@link FlatFileEntityDescriptor}
  * so the flat-file planner works identically against live metadata and test fixtures.
+ * Merges inherited IS-A parent fields ({@link EntityInfo.AllParentFields}) and treats
+ * `Disabled` fields as read-only so pre-flight matches `BaseEntity.SetMany` writability.
  */
 export function BuildEntityDescriptorFromEntityInfo(entity: EntityInfo): FlatFileEntityDescriptor {
-    const fields: FlatFileEntityFieldDescriptor[] = entity.Fields.map(field => ({
-        Name: field.Name,
-        DisplayName: field.DisplayName || field.Name,
-        Type: field.Type,
-        AllowsNull: Boolean(field.AllowsNull),
-        HasDefault: Boolean(field.HasDefaultValue),
-        IsPrimaryKey: Boolean(field.IsPrimaryKey),
-        AutoIncrement: Boolean(field.AutoIncrement),
-        IsReadOnly: Boolean(field.ReadOnly),
-        IsVirtual: Boolean(field.IsVirtual),
-        MaxLength: field.MaxLength > 0 ? field.MaxLength : null,
-        Precision: field.Precision ?? null,
-        Scale: field.Scale ?? null,
-        RelatedEntityID: field.RelatedEntityID || null,
-        RelatedEntityName: field.RelatedEntity || null,
-        RelatedEntityFieldName: field.RelatedEntityFieldName || null,
-        IsUnique: Boolean(field.IsUnique),
-        Description: field.Description || null,
-    }));
+    const fields: FlatFileEntityFieldDescriptor[] = [];
+    const indexByNameLower = new Map<string, number>();
+
+    for (const field of entity.Fields) {
+        const desc = mapEntityFieldToDescriptor(field, false);
+        indexByNameLower.set(field.Name.toLowerCase(), fields.length);
+        fields.push(desc);
+    }
+
+    if (entity.IsChildType && Array.isArray(entity.AllParentFields)) {
+        for (const parentField of entity.AllParentFields) {
+            const lower = parentField.Name.toLowerCase();
+            const parentDesc = mapEntityFieldToDescriptor(parentField, true);
+            const existingIdx = indexByNameLower.get(lower);
+            if (existingIdx !== undefined) {
+                const existing = fields[existingIdx];
+                if (existing.IsVirtual || existing.IsReadOnly) {
+                    fields[existingIdx] = parentDesc;
+                }
+            } else {
+                indexByNameLower.set(lower, fields.length);
+                fields.push(parentDesc);
+            }
+        }
+    }
 
     return {
         ID: entity.ID,
@@ -241,6 +298,32 @@ export function BuildEntityDescriptorFromEntityInfo(entity: EntityInfo): FlatFil
         SchemaName: entity.SchemaName || undefined,
         Description: entity.Description || null,
         Fields: fields,
+    };
+}
+
+function mapEntityFieldToDescriptor(
+    field: EntityFieldInfo,
+    isInheritedParentField: boolean
+): FlatFileEntityFieldDescriptor {
+    const isDisabled = field.Status === 'Disabled';
+    return {
+        Name: field.Name,
+        DisplayName: field.DisplayName || field.Name,
+        Type: field.Type,
+        AllowsNull: Boolean(field.AllowsNull),
+        HasDefault: Boolean(field.HasDefaultValue),
+        IsPrimaryKey: Boolean(field.IsPrimaryKey),
+        AutoIncrement: Boolean(field.AutoIncrement),
+        IsReadOnly: Boolean(field.ReadOnly) || isDisabled,
+        IsVirtual: isInheritedParentField ? false : Boolean(field.IsVirtual),
+        MaxLength: field.MaxLength > 0 ? field.MaxLength : null,
+        Precision: field.Precision ?? null,
+        Scale: field.Scale ?? null,
+        RelatedEntityID: field.RelatedEntityID || null,
+        RelatedEntityName: field.RelatedEntity || null,
+        RelatedEntityFieldName: field.RelatedEntityFieldName || null,
+        IsUnique: Boolean(field.IsUnique),
+        Description: field.Description || null,
     };
 }
 
@@ -262,7 +345,7 @@ export function IsUuidString(value: string): boolean {
     return true;
 }
 
-const DISALLOWED_EMAIL_CHARS = new Set(['<', '>', ';', ',', '"', "'", '(', ')', '[', ']', '{', '}', '\\']);
+const DISALLOWED_EMAIL_CHARS = new Set(['<', '>', ';', ',', '"', "'", '(', ')', '[', ']', '{', '}', '\\', ':', '/']);
 
 /**
  * Validates whether a trimmed string resembles an email address using linear character checks.
@@ -327,17 +410,21 @@ export function ParseNumericString(raw: string): { Value: number; IsCurrency: bo
         return null;
     }
 
-    const cleaned = stripValidThousandsCommas(s);
-    if (cleaned === null) {
+    const normalized = normalizeNumericToken(s);
+    if (normalized === null) {
         return null;
     }
 
-    const parsed = Number(cleaned);
+    const parsed = Number(normalized.Cleaned);
     if (!Number.isFinite(parsed)) {
         return null;
     }
     const finalValue = negative ? -parsed : parsed;
-    const isInteger = !isCurrency && !cleaned.includes('.') && Number.isInteger(finalValue);
+    const isInteger =
+        !isCurrency &&
+        !normalized.HasExponent &&
+        !normalized.Cleaned.includes('.') &&
+        Number.isInteger(finalValue);
     return { Value: finalValue, IsCurrency: isCurrency, IsInteger: isInteger };
 }
 
@@ -849,6 +936,9 @@ function convertWorksheetToParsedSheet(
     );
 }
 
+/** Maximum Excel 1900-system serial date (9999-12-31). */
+const MAX_EXCEL_DATE_SERIAL = 2_958_465;
+
 function extractSpreadsheetCellValue(cell: SpreadsheetCellSpec): FlatFileCellValue {
     const chosen =
         cell.Formula && cell.ComputedValue !== undefined && cell.ComputedValue !== null
@@ -857,24 +947,38 @@ function extractSpreadsheetCellValue(cell: SpreadsheetCellSpec): FlatFileCellVal
     if (
         typeof chosen === 'number' &&
         Number.isFinite(chosen) &&
+        chosen >= 0 &&
+        chosen <= MAX_EXCEL_DATE_SERIAL &&
         (cell.Style?.FormatType === 'date' || cell.Style?.FormatType === 'datetime')
     ) {
-        return convertExcelSerialToIso(chosen, cell.Style.FormatType);
+        const converted = convertExcelSerialToIso(chosen, cell.Style.FormatType);
+        if (converted !== null) {
+            return converted;
+        }
     }
     return normalizeCellValue(chosen);
 }
 
 /**
  * Converts an Excel 1900-system serial date/datetime number into an ISO-8601 string
- * preserving full second precision for datetime cells.
+ * preserving full second precision for datetime cells and keeping date-only cells anchored
+ * to their whole-day value (never rolling forward at 23:59:59.999).
  */
-function convertExcelSerialToIso(serial: number, formatType: 'date' | 'datetime'): string {
+function convertExcelSerialToIso(serial: number, formatType: 'date' | 'datetime'): string | null {
+    if (!Number.isFinite(serial) || serial < 0 || serial > MAX_EXCEL_DATE_SERIAL) {
+        return null;
+    }
     const wholeDays = Math.floor(serial);
-    const fracDay = serial - wholeDays;
     // Excel's 1900 date system includes the fictitious 1900-02-29 (serial 60).
     const epochMs = wholeDays < 60 ? Date.UTC(1899, 11, 31) : Date.UTC(1899, 11, 30);
-    const totalMs = epochMs + wholeDays * 86_400_000 + Math.round(fracDay * 86_400_000);
+    const totalMs =
+        formatType === 'date'
+            ? epochMs + wholeDays * 86_400_000
+            : epochMs + wholeDays * 86_400_000 + Math.round((serial - wholeDays) * 86_400_000);
     const dt = new Date(totalMs);
+    if (!Number.isFinite(dt.getTime())) {
+        return null;
+    }
     const yyyy = String(dt.getUTCFullYear()).padStart(4, '0');
     const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
     const dd = String(dt.getUTCDate()).padStart(2, '0');
@@ -997,6 +1101,52 @@ function isHexCharCode(code: number): boolean {
         (code >= 65 && code <= 70) ||
         (code >= 97 && code <= 102)
     );
+}
+
+function normalizeNumericToken(raw: string): { Cleaned: string; HasExponent: boolean } | null {
+    const expIdx = findExponentSeparatorIndex(raw);
+    if (expIdx !== -1) {
+        if (raw.includes(',')) {
+            return null;
+        }
+        const mantissaRaw = raw.slice(0, expIdx);
+        const expRaw = raw.slice(expIdx + 1);
+        if (mantissaRaw.length === 0 || expRaw.length === 0) {
+            return null;
+        }
+        const cleanedMantissa = stripValidThousandsCommas(mantissaRaw);
+        if (cleanedMantissa === null) {
+            return null;
+        }
+        let expDigits = expRaw;
+        if (expDigits.startsWith('+') || expDigits.startsWith('-')) {
+            expDigits = expDigits.slice(1);
+        }
+        if (expDigits.length === 0 || !areAllAsciiDigits(expDigits)) {
+            return null;
+        }
+        return { Cleaned: `${cleanedMantissa}e${expRaw}`, HasExponent: true };
+    }
+
+    const cleaned = stripValidThousandsCommas(raw);
+    if (cleaned === null) {
+        return null;
+    }
+    return { Cleaned: cleaned, HasExponent: false };
+}
+
+function findExponentSeparatorIndex(raw: string): number {
+    let found = -1;
+    for (let i = 0; i < raw.length; i++) {
+        const ch = raw[i];
+        if (ch === 'e' || ch === 'E') {
+            if (found !== -1) {
+                return -1;
+            }
+            found = i;
+        }
+    }
+    return found;
 }
 
 function stripValidThousandsCommas(raw: string): string | null {

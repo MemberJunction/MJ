@@ -1,4 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { BaseAction } from '@memberjunction/actions';
 import { ActionParam, RunActionParams } from '@memberjunction/actions-base';
@@ -17,10 +20,17 @@ import {
     type FlatFilePreviewResult,
 } from '@memberjunction/integration-engine';
 import {
+    AddActionOutputParam,
+    ParseFilesJsonParam,
+    ParseMappingSpecJsonParam,
+    ParseTargetEntityNamesParam,
+} from '../FlatFileActionHelpers.js';
+import {
     AssertCompanyIntegrationIsFlatFile,
     CreateMJFileStorageContentLoader,
     CreateMJFlatFileAiSuggestionProvider,
     FLAT_FILE_COLUMN_MAPPING_PROMPT_NAME,
+    FLAT_FILE_INTEGRATION_ID,
     ResolveStoredFlatFileInputs,
     type FlatFileStoredContentLoader,
 } from '../FlatFileActionRuntimeAdapters.js';
@@ -692,10 +702,10 @@ describe('Flat-File Import MJ Actions', () => {
             expect(passedParams.templateMessageRole).toBe('system');
             expect(passedParams.conversationMessages).toHaveLength(1);
             expect(passedParams.conversationMessages?.[0].role).toBe('user');
-            expect(String(passedParams.conversationMessages?.[0].content)).toContain('<untrusted_source_sheets>');
-            expect(passedParams.data).toHaveProperty('SourceSheetsJson');
-            expect(passedParams.data).toHaveProperty('TargetEntitiesJson');
-            expect(passedParams.data).toHaveProperty('ExpectedJsonSchema');
+            const userMsg = String(passedParams.conversationMessages?.[0].content);
+            expect(userMsg).toContain('<untrusted_source_sheets>');
+            expect(userMsg).toContain('[{"FileName":"f.csv","SheetName":"f","Columns":[]}]');
+            expect(passedParams.data).toBeUndefined();
             expect(JSON.parse(output)).toMatchObject({
                 Suggestions: [{ SourceColumn: 'col_a', SuggestedEntityName: 'Customers', SuggestedFieldName: 'CustomerCode' }],
             });
@@ -874,6 +884,232 @@ describe('Flat-File Import MJ Actions', () => {
             expect(result.Success).toBe(true);
             expect(previewSpy).toHaveBeenCalledTimes(1);
             expect(configSpy).not.toHaveBeenCalled();
+        });
+
+        it('covers Pass 5 fixes: metadata OutputExample & outputTrustLevel & LogValue, nchar-padded AddActionOutputParam, literal % & 4x-encoded paths, streaming bounds & aggregate budget, IsActive/exact integration check, missing ContextUser fail-closed, SheetsJSON without RowSourceNumbers, and strict param validation', async () => {
+            // 1. Metadata validation: OutputExample + TemplateDataCapture + outputTrustLevel + LogValue: false
+            const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..');
+            const promptsMeta = JSON.parse(
+                readFileSync(resolve(repoRoot, 'metadata/prompts/.flat-file-import-prompts.json'), 'utf8')
+            ) as Array<{ fields: Record<string, unknown> }>;
+            expect(typeof promptsMeta[0].fields['OutputExample']).toBe('string');
+            expect(JSON.parse(String(promptsMeta[0].fields['OutputExample']))).toHaveProperty('Suggestions');
+            expect(promptsMeta[0].fields['TemplateDataCapture']).toBe('None');
+
+            const actionsMeta = JSON.parse(
+                readFileSync(resolve(repoRoot, 'metadata/actions/.flat-file-import-actions.json'), 'utf8')
+            ) as Array<{
+                fields: { Name: string; Config?: Record<string, unknown> };
+                relatedEntities: { 'MJ: Action Params': Array<{ fields: { Name: string; LogValue?: boolean } }> };
+            }>;
+            const previewMeta = actionsMeta.find(a => a.fields.Name === 'Preview Flat File Import');
+            const runMeta = actionsMeta.find(a => a.fields.Name === 'Run Flat File Import');
+            expect(previewMeta?.fields.Config?.['outputTrustLevel']).toBe('Untrusted');
+            expect(runMeta?.fields.Config?.['outputTrustLevel']).toBe('SemiTrusted');
+            const previewParams = previewMeta?.relatedEntities['MJ: Action Params'] ?? [];
+            expect(previewParams.find(p => p.fields.Name === 'DryRunReportJSON')?.fields.LogValue).toBe(false);
+            expect(previewParams.find(p => p.fields.Name === 'SuggestionsJSON')?.fields.LogValue).toBe(false);
+
+            // 2. AddActionOutputParam normalizes SQL Server nchar(10)-padded Output/Both stubs and preserves 'Both'
+            const paddedParams = new RunActionParams();
+            paddedParams.Params = [
+                { Name: 'SheetsJSON', Type: 'Output    ' as ActionParam['Type'], Value: null } as ActionParam,
+                { Name: 'SharedFlag', Type: 'Both      ' as ActionParam['Type'], Value: null } as ActionParam,
+            ];
+            AddActionOutputParam(paddedParams, 'SheetsJSON', '[]');
+            AddActionOutputParam(paddedParams, 'SharedFlag', true);
+            expect(paddedParams.Params).toHaveLength(2);
+            expect(paddedParams.Params[0].Type).toBe('Output');
+            expect(paddedParams.Params[0].Value).toBe('[]');
+            expect(paddedParams.Params[1].Type).toBe('Both');
+            expect(paddedParams.Params[1].Value).toBe(true);
+
+            // 3. Literal % filenames accepted while 4x-encoded traversal rejected; streaming bounds + fallback + aggregate cap
+            vi.spyOn(FileStorageEngine.Instance, 'Config').mockResolvedValue(undefined);
+            vi.spyOn(FileStorageEngine.Instance, 'ResolveStorageAccount').mockReturnValue({
+                account: { ID: VALID_STORAGE_ACCOUNT_ID, Name: 'Primary', ProviderID: VALID_STORAGE_PROVIDER_ID },
+                provider: { ID: VALID_STORAGE_PROVIDER_ID, IsActive: true },
+            } as unknown as ReturnType<typeof FileStorageEngine.Instance.ResolveStorageAccount>);
+            vi.spyOn(StorageAccessEvaluator.Instance, 'AssertAccountAccess').mockResolvedValue(undefined);
+            vi.spyOn(StorageAccessEvaluator.Instance, 'AssertTrackedObjectsReadable').mockResolvedValue(undefined);
+
+            const makeFakeStream = (chunks: Uint8Array[]) => ({
+                destroy: vi.fn(),
+                on: vi.fn(),
+                [Symbol.asyncIterator]: async function* () {
+                    for (const c of chunks) yield c;
+                },
+            });
+            const fakeDriver = {
+                SupportsStreaming: true,
+                GetObjectMetadata: vi.fn(async (req: { fullPath: string }) => {
+                    if (req.fullPath.includes('empty')) return { size: 0, isDirectory: false };
+                    return { size: 10, isDirectory: false }; // Lies small even for oversized stream!
+                }),
+                GetObjectStream: vi.fn(async (req: { fullPath: string }) => {
+                    if (req.fullPath.includes('range-fail')) {
+                        throw new Error('416 Range Not Satisfiable');
+                    }
+                    if (req.fullPath.includes('oversized')) {
+                        return { Stream: makeFakeStream([Buffer.from('12345678901234567890')]) };
+                    }
+                    return { Stream: makeFakeStream([Buffer.from('Code\nA1\n')]) };
+                }),
+                GetObject: vi.fn(async (req: { fullPath: string }) => {
+                    if (req.fullPath.includes('empty')) return Buffer.from('');
+                    return Buffer.from('Code\nFALLBACK\n');
+                }),
+            };
+            vi.spyOn(FileStorageEngine.Instance, 'GetDriver').mockResolvedValue(
+                fakeDriver as unknown as Awaited<ReturnType<typeof FileStorageEngine.Instance.GetDriver>>
+            );
+
+            // Literal '%' filename succeeds
+            const pctFiles = await ResolveStoredFlatFileInputs(
+                [{ FileName: '50% off.csv', StoragePath: 'imports/50% off.csv', StorageAccountID: VALID_STORAGE_ACCOUNT_ID }],
+                makeTestUser()
+            );
+            expect(pctFiles[0].ContentText).toBe('Code\nA1\n');
+
+            // 4x-encoded traversal rejected
+            await expect(
+                ResolveStoredFlatFileInputs(
+                    [{ FileName: 'bad.csv', StoragePath: '%2525252e%2525252e/etc/passwd', StorageAccountID: VALID_STORAGE_ACCOUNT_ID }],
+                    makeTestUser()
+                )
+            ).rejects.toThrow(/path traversal|unsafe encoding/i);
+
+            // Streaming catches oversized payload even when HEAD metadata reported small size
+            await expect(
+                ResolveStoredFlatFileInputs(
+                    [{ FileName: 'oversized.csv', StoragePath: 'imports/oversized.csv', StorageAccountID: VALID_STORAGE_ACCOUNT_ID }],
+                    makeTestUser(),
+                    undefined,
+                    { MaxFileBytes: 12 }
+                )
+            ).rejects.toThrow(/exceeds the maximum allowed size/i);
+
+            // Streaming error (e.g. Google Workspace / 416) and 0-byte objects fall back cleanly to GetObject
+            const fallbackFiles = await ResolveStoredFlatFileInputs(
+                [
+                    { FileName: 'range-fail.csv', StoragePath: 'imports/range-fail.csv', StorageAccountID: VALID_STORAGE_ACCOUNT_ID },
+                    { FileName: 'empty.csv', StoragePath: 'imports/empty.csv', StorageAccountID: VALID_STORAGE_ACCOUNT_ID },
+                ],
+                makeTestUser()
+            );
+            expect(fallbackFiles[0].ContentText).toBe('Code\nFALLBACK\n');
+            expect(fallbackFiles[1].ContentText).toBe('');
+
+            // Shared aggregate MaxTotalBytes caps combined size across multiple stored files
+            await expect(
+                ResolveStoredFlatFileInputs(
+                    [
+                        { FileName: 'f1.csv', StoragePath: 'imports/f1.csv', StorageAccountID: VALID_STORAGE_ACCOUNT_ID },
+                        { FileName: 'f2.csv', StoragePath: 'imports/f2.csv', StorageAccountID: VALID_STORAGE_ACCOUNT_ID },
+                    ],
+                    makeTestUser(),
+                    undefined,
+                    { MaxFileBytes: 100, MaxTotalBytes: 12 }
+                )
+            ).rejects.toThrow(/exceeds/i);
+
+            // 4. AssertCompanyIntegrationIsFlatFile rejects inactive and substring-lookalike connections, accepts canonical ID
+            const testCiId = '11111111-1111-4111-8111-111111111111';
+            const makeCiMd = (ciObj: Record<string, unknown>, intObj?: Record<string, unknown>) =>
+                ({
+                    Entities: [],
+                    GetEntityObject: vi.fn(async (name: string) =>
+                        name === 'MJ: Company Integrations'
+                            ? { ...ciObj, Load: vi.fn(async () => true) }
+                            : { ...(intObj ?? {}), Load: vi.fn(async () => Boolean(intObj)) }
+                    ),
+                }) as unknown as IMetadataProvider;
+
+            await expect(
+                AssertCompanyIntegrationIsFlatFile(
+                    testCiId,
+                    makeTestUser(),
+                    makeCiMd({ IntegrationID: FLAT_FILE_INTEGRATION_ID, Integration: 'Flat File Import', IsActive: false })
+                )
+            ).rejects.toThrow(/inactive/i);
+
+            await expect(
+                AssertCompanyIntegrationIsFlatFile(
+                    testCiId,
+                    makeTestUser(),
+                    makeCiMd({ IntegrationID: '99999999-9999-4999-8999-999999999999', Integration: 'My Flat File Export Sync', IsActive: true })
+                )
+            ).rejects.toThrow(/not configured for Flat File Import/i);
+
+            await expect(
+                AssertCompanyIntegrationIsFlatFile(
+                    testCiId,
+                    makeTestUser(),
+                    makeCiMd({ IntegrationID: FLAT_FILE_INTEGRATION_ID.toLowerCase(), Integration: 'Custom Label', IsActive: true })
+                )
+            ).resolves.toBeUndefined();
+
+            // 5. Missing ContextUser fails closed with ACCESS_DENIED on both actions
+            const noUserParams = new RunActionParams();
+            noUserParams.Params = [];
+            const previewNoUser = await new PreviewFlatFileImportAction().Run(noUserParams);
+            expect(previewNoUser.Success).toBe(false);
+            expect(previewNoUser.ResultCode).toBe('ACCESS_DENIED');
+            const runNoUser = await new RunFlatFileImportAction().Run(noUserParams);
+            expect(runNoUser.Success).toBe(false);
+            expect(runNoUser.ResultCode).toBe('ACCESS_DENIED');
+
+            // 6. PreviewFlatFileImportAction omits RowSourceNumbers from SheetsJSON
+            const stripOrch = new FlatFileImportOrchestrator({
+                LayoutStore: { LoadLayouts: vi.fn(async () => []), SaveLayout: vi.fn(async () => undefined) },
+                RecordMapStore: { LoadByEntity: vi.fn(async () => new Map()), Upsert: vi.fn(async () => undefined) },
+            });
+            vi.spyOn(stripOrch, 'PreviewImport').mockResolvedValue({
+                Sheets: [{
+                    FileName: 's.csv',
+                    SheetName: 's',
+                    Format: 'csv',
+                    Headers: ['Code'],
+                    Columns: [],
+                    Rows: [{ Code: 'A1' }],
+                    RowSourceNumbers: [2],
+                    RowCount: 1,
+                    Fingerprint: { Hash: 'h1', NormalizedHeaders: ['code'], ColumnCount: 1, SheetName: 's' },
+                }],
+                MatchedSavedLayout: null,
+                Suggestions: [],
+                Plan: null,
+                DryRun: null,
+                LoadOrder: { Layers: [], OrderedEntityNames: [], HasCycles: false, CycleEntities: [], SelfReferencingEntities: [] },
+            });
+            const stripParams = makeActionParams({ FilesJSON: VALID_FILES_JSON, UseAiSuggestions: 'false' });
+            await new PreviewFlatFileImportAction(stripOrch).Run(stripParams);
+            const sheetsParam = stripParams.Params.find(p => p.Name === 'SheetsJSON');
+            const serializedSheets = JSON.parse(String(sheetsParam?.Value)) as Array<Record<string, unknown>>;
+            expect(serializedSheets[0]['Rows']).toEqual([]);
+            expect(serializedSheets[0]).not.toHaveProperty('RowSourceNumbers');
+
+            // 7. Strict helper validation rejects malformed types and empty TargetEntityNames JSON arrays
+            expect(ParseFilesJsonParam(JSON.stringify([{ FileName: 'a.csv', ContentText: 'x', HasHeaderRow: 'false' }])).ErrorMessage).toMatch(/HasHeaderRow/i);
+            expect(ParseFilesJsonParam(JSON.stringify([{ FileName: 'a.csv', ContentText: 'x', Delimiter: ',,' }])).ErrorMessage).toMatch(/Delimiter/i);
+            expect(ParseFilesJsonParam(JSON.stringify([{ FileName: 'a.csv', ContentText: 'x', StorageAccountID: 123 }])).ErrorMessage).toMatch(/StorageAccountID/i);
+            expect(ParseTargetEntityNamesParam('[]').ErrorMessage).toMatch(/empty/i);
+            expect(ParseTargetEntityNamesParam('[123]').ErrorMessage).toMatch(/string/i);
+            expect(
+                ParseMappingSpecJsonParam(JSON.stringify({
+                    Version: '1.0',
+                    EntitySlices: [{ TargetEntityName: 'Customers', ExternalKeyColumns: 'Code' }],
+                })).ErrorMessage
+            ).toMatch(/ExternalKeyColumns/i);
+            expect(
+                ParseMappingSpecJsonParam(JSON.stringify({
+                    Version: '1.0',
+                    EntitySlices: [{
+                        TargetEntityName: 'Customers',
+                        ReferenceMappings: [{ DestinationField: 'ParentID', ParentEntityName: 'Customers', SourceParentKeyColumn: 'P', IsRequired: 'false' }],
+                    }],
+                })).ErrorMessage
+            ).toMatch(/IsRequired/i);
         });
     });
 });

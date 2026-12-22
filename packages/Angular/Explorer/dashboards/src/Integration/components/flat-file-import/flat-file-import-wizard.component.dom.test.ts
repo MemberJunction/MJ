@@ -221,8 +221,14 @@ describe('FlatFileImportWizardComponent (Explorer L3 Host DOM)', () => {
 
     const host = fixture.componentInstance;
     const allRuns = await host.LoadRecentRunsCallback(20, null);
-    expect(allRuns.find(r => r.RunID === 'RUN-FF-FAILED')?.CanRetry).toBe(true);
-    expect(allRuns.find(r => r.RunID === 'RUN-SF-FAILED')?.CanRetry).toBe(false);
+    expect(dataService.LoadRecentRuns).toHaveBeenLastCalledWith(
+      20,
+      expect.anything(),
+      null,
+      'Flat File Import'
+    );
+    expect(allRuns.map(r => r.RunID)).toEqual(['RUN-FF-FAILED']);
+    expect(allRuns[0]?.CanRetry).toBe(true);
 
     dataService.LoadIntegrationSummaries.mockClear();
     dataService.LoadRecentRuns.mockClear();

@@ -91,6 +91,7 @@ interface ResolvedFlatFileSheet {
 export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
     private contentLoader?: FlatFileContentLoader;
     private inMemorySources: FlatFileSourceDescriptor[] = [];
+    private inMemoryVersion = 0;
 
     constructor(
         contentLoader?: FlatFileContentLoader,
@@ -100,6 +101,7 @@ export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
         this.contentLoader = contentLoader;
         if (inMemorySources) {
             this.inMemorySources = [...inMemorySources];
+            this.inMemoryVersion = 1;
         }
     }
 
@@ -121,11 +123,14 @@ export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
     /** Replaces the in-memory flat-file sources inspected by this connector instance. */
     public SetInMemorySources(sources: readonly FlatFileSourceDescriptor[]): void {
         this.inMemorySources = [...sources];
+        this.inMemoryVersion++;
+        this.invalidateSheetCache();
     }
 
     /** Configures an injectable loader callback for resolving external file references. */
     public SetContentLoader(loader: FlatFileContentLoader | undefined): void {
         this.contentLoader = loader;
+        this.invalidateSheetCache();
     }
 
     /**
@@ -143,7 +148,8 @@ export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
                     Message: 'No flat-file sources configured on CompanyIntegration.Configuration or supplied in memory.',
                 };
             }
-            const sheets = await this.loadAllSheets(descriptors, companyIntegration, contextUser);
+            // Always bypass cached sheets on TestConnection so storage availability and ACLs are checked live.
+            const sheets = await this.loadAllSheets(descriptors, companyIntegration, contextUser, true);
             if (sheets.length === 0) {
                 return {
                     Success: false,
@@ -200,11 +206,11 @@ export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
         }
 
         const keyColumnSet = new Set(
-            (matched.Descriptor.KeyColumns ?? []).map(col => col.toLowerCase())
+            (matched.Descriptor.KeyColumns ?? []).map(col => col.trim().toLowerCase())
         );
 
         return matched.Sheet.Columns.map(col => {
-            const isConfiguredKey = keyColumnSet.has(col.Name.toLowerCase());
+            const isConfiguredKey = keyColumnSet.has(col.Name.trim().toLowerCase());
             const isProvablyUnique =
                 col.NonNullCount > 0 &&
                 col.NullCount === 0 &&
@@ -237,10 +243,14 @@ export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
      */
     public async FetchChanges(ctx: FetchContext): Promise<FetchBatchResult> {
         const descriptors = this.resolveSourceDescriptors(ctx.CompanyIntegration);
+        const offset = Math.max(0, ctx.CurrentOffset ?? 0);
+        // Refresh from source at offset 0 so updated storage files are never hidden behind a stale instance cache;
+        // reuse the parsed sheet across subsequent paginated calls (offset > 0) for the same user/config.
         const resolvedSheets = await this.loadAllSheets(
             descriptors,
             ctx.CompanyIntegration,
-            ctx.ContextUser
+            ctx.ContextUser,
+            offset === 0
         );
         const matched = this.findSheetByObjectName(resolvedSheets, ctx.ObjectName);
         if (!matched) {
@@ -248,7 +258,6 @@ export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
         }
 
         const totalRows = matched.Sheet.Rows.length;
-        const offset = Math.max(0, ctx.CurrentOffset ?? 0);
         const batchSize =
             ctx.BatchSize && ctx.BatchSize > 0 ? ctx.BatchSize : DEFAULT_FLAT_FILE_FETCH_BATCH_SIZE;
         const slice = matched.Sheet.Rows.slice(offset, offset + batchSize);
@@ -281,15 +290,24 @@ export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
     private cachedSheetsKey: string | null = null;
     private cachedSheets: ResolvedFlatFileSheet[] | null = null;
 
+    private invalidateSheetCache(): void {
+        this.cachedSheetsKey = null;
+        this.cachedSheets = null;
+    }
+
     private async loadAllSheets(
         descriptors: readonly FlatFileSourceDescriptor[],
         companyIntegration: MJCompanyIntegrationEntity,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        bypassCache: boolean = false
     ): Promise<ResolvedFlatFileSheet[]> {
-        const cacheKey = `${companyIntegration.ID ?? ''}::${
-            this.inMemorySources.length > 0 ? `mem:${this.inMemorySources.length}` : companyIntegration.Configuration ?? ''
-        }`;
-        if (this.cachedSheets && this.cachedSheetsKey === cacheKey) {
+        const userScope = contextUser?.ID ?? '';
+        const sourceScope =
+            this.inMemorySources.length > 0
+                ? `mem:v${this.inMemoryVersion}:${this.inMemorySources.length}`
+                : companyIntegration.Configuration ?? '';
+        const cacheKey = `${userScope}::${companyIntegration.ID ?? ''}::${sourceScope}`;
+        if (!bypassCache && this.cachedSheets && this.cachedSheetsKey === cacheKey) {
             return this.cachedSheets;
         }
         const parsedPairs: Array<{ Descriptor: FlatFileSourceDescriptor; Sheets: FlatFileParsedSheet[] }> = [];
@@ -374,6 +392,19 @@ export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
         );
         if (qualified) {
             return qualified;
+        }
+        // Match slice-disambiguated keys ('FileName::SheetName::SliceID' or 'SheetName::SliceID') emitted by SyncFlatFileLayoutToEntityMaps.
+        const lastSepIdx = lower.lastIndexOf('::');
+        if (lastSepIdx > 0) {
+            const withoutSlice = lower.slice(0, lastSepIdx);
+            const bySliceBase = sheets.find(
+                s =>
+                    s.ObjectName.toLowerCase() === withoutSlice ||
+                    `${s.Sheet.FileName}::${s.Sheet.SheetName}`.toLowerCase() === withoutSlice
+            );
+            if (bySliceBase) {
+                return bySliceBase;
+            }
         }
         // Bare sheet name fallback only when unambiguous across all configured sources.
         const bySheet = sheets.filter(s => s.Sheet.SheetName.toLowerCase() === lower);

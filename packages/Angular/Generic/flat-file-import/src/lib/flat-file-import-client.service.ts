@@ -98,7 +98,7 @@ export class FlatFileImportClientService {
     const rv = new RunView(this.asRunViewProvider(provider));
     const filter = companyIntegrationID
       ? `CompanyIntegrationID='${EscapeSQLString(companyIntegrationID)}'`
-      : '';
+      : `Integration='Flat File Import'`;
     const res = await rv.RunView<SimpleCompanyIntegrationRunRow>({
       EntityName: 'MJ: Company Integration Runs',
       Fields: ['ID', 'CompanyIntegrationID', 'Integration', 'Status', 'TotalRecords', 'StartedAt', 'RunByUser'],

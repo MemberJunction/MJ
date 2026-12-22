@@ -10,7 +10,8 @@
       "Status": "Active",
       "IconClass": "fa-solid fa-file-magnifying-glass",
       "Config": {
-        "sideEffectLevel": "read"
+        "sideEffectLevel": "read",
+        "outputTrustLevel": "Untrusted"
       }
     },
     "relatedEntities": {
@@ -109,7 +110,8 @@
             "ValueType": "Scalar",
             "IsArray": false,
             "Description": "JSON object containing MatchedSavedLayout and ranked FlatFileColumnSuggestion entries",
-            "IsRequired": false
+            "IsRequired": false,
+            "LogValue": false
           },
           "primaryKey": {
             "ID": "C18031DA-C282-48F1-8E52-54B20BAD09BF"
@@ -123,7 +125,8 @@
             "ValueType": "Scalar",
             "IsArray": false,
             "Description": "JSON-serialized FlatFileDryRunReport with load order, per-entity counts, and validation issues",
-            "IsRequired": false
+            "IsRequired": false,
+            "LogValue": false
           },
           "primaryKey": {
             "ID": "4CC1E84A-3ED9-47BD-A9B9-0D07A60B4899"
@@ -192,6 +195,17 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "ResultCode": "ACCESS_DENIED",
+            "IsSuccess": false,
+            "Description": "The caller lacks a valid ContextUser or permission required to preview the flat file import"
+          },
+          "primaryKey": {
+            "ID": "9E4B17C2-8B10-4D4B-A31F-62E8B45B07A1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "ResultCode": "UNEXPECTED_ERROR",
             "IsSuccess": false,
             "Description": "An unexpected error occurred while previewing the flat file import"
@@ -217,7 +231,8 @@
       "Status": "Active",
       "IconClass": "fa-solid fa-file-import",
       "Config": {
-        "disallowWhenTainted": true
+        "disallowWhenTainted": true,
+        "outputTrustLevel": "SemiTrusted"
       }
     },
     "relatedEntities": {
@@ -472,6 +487,17 @@
           },
           "primaryKey": {
             "ID": "52F493B0-D1F1-4D71-8B3D-20D6A512FC03"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ACCESS_DENIED",
+            "IsSuccess": false,
+            "Description": "The caller lacks a valid ContextUser or permission required to execute the flat file import"
+          },
+          "primaryKey": {
+            "ID": "C71F48B5-3E92-498E-96C3-44D27C9D15B8"
           }
         },
         {

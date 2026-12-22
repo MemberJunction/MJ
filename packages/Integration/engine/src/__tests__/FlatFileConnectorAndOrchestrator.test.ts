@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { BaseEntity, CompositeKey, EntityFieldInfo, EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { MJCompanyIntegrationEntity } from '@memberjunction/core-entities';
+import { IsValidUUID } from '@memberjunction/global';
 import type {
     FlatFileEntityDescriptor,
     FlatFileMappingSpec,
@@ -8,6 +9,7 @@ import type {
 } from '@memberjunction/integration-engine-base';
 import {
     CreateMJFlatFileRunLogger,
+    FLAT_FILE_DIRECT_RUN_TYPE,
     FlatFileImportOrchestrator,
     FlatFileIntegrationConnector,
     ParseFlatFileSourcesFromConfig,
@@ -725,29 +727,56 @@ describe('FlatFileImportOrchestrator', () => {
         expect(layoutFailRes.LayoutSaved).toBe(false);
         expect(hLayout.RunEvents).toContain('finish:run-1:Success');
 
-        // 3. Aborting exception inside run still calls FinishRun('Failed')
-        const hAbort = createInMemoryHarness();
-        const abortOrch = new FlatFileImportOrchestrator({
-            RecordWriter: hAbort.MakeWriter(),
-            RecordMapStore: hAbort.RecordMapStore,
-            LayoutStore: hAbort.LayoutStore,
+        // 3. Throwing LogRecordDetail is isolated (does NOT double-count RecordsErrored or abort import),
+        //    while AbortSignal cancellation finalizes the run as 'Cancelled' with accurate committed counts.
+        const hLogDrop = createInMemoryHarness();
+        const logDropOrch = new FlatFileImportOrchestrator({
+            RecordWriter: hLogDrop.MakeWriter(),
+            RecordMapStore: hLogDrop.RecordMapStore,
+            LayoutStore: hLogDrop.LayoutStore,
             RunLogger: {
-                ...hAbort.RunLogger,
+                ...hLogDrop.RunLogger,
                 LogRecordDetail: async () => {
                     throw new Error('run detail db drop');
                 },
             },
         });
+        const logDropRes = await logDropOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-FLAT-001',
+            Files: [{ FileName: 'customers.csv', ContentText: csv }],
+            MappingSpec: spec,
+            Entities: createCommerceEntities(),
+            ContextUser: makeTestUser(),
+        });
+        expect(logDropRes.Success).toBe(true);
+        expect(logDropRes.RecordsCreated).toBe(1);
+        expect(logDropRes.RecordsErrored).toBe(0);
+        expect(hLogDrop.RunEvents).toContain('finish:run-1:Success');
+
+        const hAbort = createInMemoryHarness();
+        const abortController = new AbortController();
+        const abortOrch = new FlatFileImportOrchestrator({
+            RecordWriter: async input => {
+                const res = await hAbort.MakeWriter()(input);
+                abortController.abort();
+                return res;
+            },
+            RecordMapStore: hAbort.RecordMapStore,
+            LayoutStore: hAbort.LayoutStore,
+            RunLogger: hAbort.RunLogger,
+        });
+        const twoRowCsv = 'CustCode,FirstName,Email\nC-1,Alice,a@example.com\nC-2,Bob,b@example.com\n';
         await expect(
             abortOrch.ExecuteImport({
                 CompanyIntegrationID: 'CI-FLAT-001',
-                Files: [{ FileName: 'customers.csv', ContentText: csv }],
+                Files: [{ FileName: 'customers.csv', ContentText: twoRowCsv }],
                 MappingSpec: spec,
                 Entities: createCommerceEntities(),
+                AbortSignal: abortController.signal,
                 ContextUser: makeTestUser(),
             })
-        ).rejects.toThrow('run detail db drop');
-        expect(hAbort.RunEvents).toContain('finish:run-1:Failed');
+        ).rejects.toThrow(/cancelled/i);
+        expect(hAbort.RunEvents).toContain('finish:run-1:Cancelled');
 
         // 4. Throwing AI provider falls back softly to heuristics
         const aiFallbackOrch = new FlatFileImportOrchestrator({
@@ -1360,5 +1389,267 @@ describe('FlatFileImportOrchestrator', () => {
         // Loader called only once per source file across DiscoverObjects + DiscoverFields due to sheet cache
         expect(multiLoader).toHaveBeenCalledTimes(2);
         await expect(multiConn.DiscoverFields(multiCi, 'Sheet1', makeTestUser())).rejects.toThrow(/ambiguous/i);
+    });
+
+    it('covers Pass 5 fixes: UUID OwnerToken + HeartbeatAt + RenewLease + RunType, INSERT NOT NULL DB defaults, multi-sheet UpsertSavedFlatFileLayout coexistence, connector cache invalidation/user scoping, permission checks, and existing self-ref ordering', async () => {
+        // 1. CreateMJFlatFileRunLogger emits valid UUID OwnerToken, HeartbeatAt, RunType='flat-file-direct', and RenewLease refreshes timestamps
+        const runStub: Record<string, unknown> = {
+            ID: '11111111-2222-4333-8444-555555555555',
+            CompanyIntegrationID: '',
+            Status: 'In Progress',
+            StartedAt: null,
+            EndedAt: null,
+            TotalRecords: 0,
+            ConfigData: null,
+            OwnerToken: null,
+            HeartbeatAt: null,
+            LeaseExpiresAt: null,
+            Load: vi.fn(async () => true),
+            Save: vi.fn(async () => true),
+            LatestResult: null,
+        };
+        const leaseMd: Pick<IMetadataProvider, 'Entities' | 'GetEntityObject'> = {
+            Entities: [],
+            GetEntityObject: vi.fn(async () => runStub as unknown as BaseEntity) as IMetadataProvider['GetEntityObject'],
+        };
+        const logger = CreateMJFlatFileRunLogger(leaseMd as IMetadataProvider);
+        const runId = await logger.StartRun(
+            { CompanyIntegrationID: 'CI-FLAT-001', LayoutName: 'UUID Lease', TotalPlannedRecords: 2 },
+            makeTestUser()
+        );
+        expect(IsValidUUID(String(runStub['OwnerToken']))).toBe(true);
+        expect(runStub['HeartbeatAt']).toBeInstanceOf(Date);
+        expect(JSON.parse(String(runStub['ConfigData']))).toMatchObject({ RunType: FLAT_FILE_DIRECT_RUN_TYPE });
+        const initialLease = (runStub['LeaseExpiresAt'] as Date).getTime();
+        await new Promise(resolve => setTimeout(resolve, 5));
+        await logger.RenewLease?.(runId, makeTestUser());
+        expect((runStub['LeaseExpiresAt'] as Date).getTime()).toBeGreaterThanOrEqual(initialLease);
+
+        // 2. defaultWriteRecord omits null on INSERT for NOT NULL DB-default columns and canonicalizes field names
+        const setManyPayloads: Array<Record<string, unknown>> = [];
+        const entityStub = {
+            EntityInfo: {
+                ID: '10000000-0000-4000-8000-000000000001',
+                Name: 'Items',
+                PrimaryKeys: [{ Name: 'ID' }],
+                IsChildType: true,
+                Fields: [
+                    { Name: 'ID', AllowsNull: false, HasDefaultValue: true, IsPrimaryKey: true, ReadOnly: true, IsVirtual: false },
+                    { Name: 'Status', AllowsNull: false, HasDefaultValue: true, IsPrimaryKey: false, ReadOnly: false, IsVirtual: false },
+                    { Name: 'Code', AllowsNull: false, HasDefaultValue: false, IsPrimaryKey: false, ReadOnly: false, IsVirtual: false },
+                ],
+                AllParentFields: [
+                    { Name: 'ParentLabel', AllowsNull: true, HasDefaultValue: false, IsPrimaryKey: false, ReadOnly: false, IsVirtual: false },
+                ],
+            },
+            PrimaryKey: { KeyValuePairs: [{ FieldName: 'ID', Value: 'ITEM-UUID-1' }] },
+            Dirty: true,
+            InnerLoad: vi.fn(async () => false),
+            NewRecord: vi.fn(),
+            GetFieldByName: vi.fn(() => undefined),
+            SetMany: vi.fn((payload: Record<string, unknown>) => {
+                setManyPayloads.push(payload);
+            }),
+            Save: vi.fn(async () => true),
+            LatestResult: null,
+        };
+        const writeMd: Pick<IMetadataProvider, 'Entities' | 'GetEntityObject'> = {
+            Entities: [],
+            GetEntityObject: vi.fn(async () => entityStub as unknown as BaseEntity) as IMetadataProvider['GetEntityObject'],
+        };
+        const defaultWriterOrch = new FlatFileImportOrchestrator({
+            MetadataProvider: writeMd as IMetadataProvider,
+            RecordMapStore: {
+                LoadByEntity: vi.fn(async () => new Map()),
+                Upsert: vi.fn(async () => undefined),
+            },
+        });
+        const insertRes = await defaultWriterOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-FLAT-001',
+            Files: [{ FileName: 'items.csv', ContentText: 'Code,Status,ParentLabel\nI-1,,Gold\n' }],
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-items',
+                Name: 'Defaults Test',
+                RejectOnValidationError: true,
+                EntitySlices: [
+                    {
+                        SliceID: 's-items',
+                        SourceFileName: 'items.csv',
+                        SourceSheetName: 'items',
+                        TargetEntityName: 'Items',
+                        ExternalKeyColumns: ['Code'],
+                        FieldMappings: [
+                            { SourceColumn: 'Code', DestinationField: 'code' },
+                            { SourceColumn: 'Status', DestinationField: 'Status' },
+                            { SourceColumn: 'ParentLabel', DestinationField: 'parentlabel' },
+                        ],
+                    },
+                ],
+            },
+            Entities: [
+                {
+                    ID: '10000000-0000-4000-8000-000000000001',
+                    Name: 'Items',
+                    Fields: [
+                        { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true, IsReadOnly: true },
+                        { Name: 'Code', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+                        { Name: 'Status', Type: 'nvarchar', AllowsNull: false, HasDefault: true, IsPrimaryKey: false },
+                        { Name: 'ParentLabel', Type: 'nvarchar', AllowsNull: true, HasDefault: false, IsPrimaryKey: false },
+                    ],
+                },
+            ],
+            ContextUser: makeTestUser(),
+        });
+        expect(insertRes.Success).toBe(true);
+        expect(setManyPayloads[0]).not.toHaveProperty('Status');
+        expect(setManyPayloads[0]).toMatchObject({ Code: 'I-1', ParentLabel: 'Gold' });
+
+        // 3. UpsertSavedFlatFileLayout preserves distinct multi-sheet layouts sharing sheets[0] FingerprintHash
+        const singleLayout: FlatFileSavedLayout = {
+            LayoutID: 'fp-shared',
+            Name: 'Customers Only',
+            FingerprintHash: 'fp-shared',
+            NormalizedHeaders: ['code'],
+            UpdatedAt: '2026-12-20T00:00:00Z',
+            UsageCount: 1,
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-shared',
+                Name: 'Customers Only',
+                RejectOnValidationError: true,
+                EntitySlices: [{ SliceID: 's1', SourceFileName: 'c.csv', SourceSheetName: 'c', TargetEntityName: 'Customers', ExternalKeyColumns: ['code'], FieldMappings: [] }],
+            },
+        };
+        const multiLayoutA: FlatFileSavedLayout = {
+            ...singleLayout,
+            LayoutID: 'multi-aaaa',
+            Name: 'Customers + Orders',
+            MappingSpec: {
+                ...singleLayout.MappingSpec,
+                Name: 'Customers + Orders',
+                EntitySlices: [
+                    ...singleLayout.MappingSpec.EntitySlices,
+                    { SliceID: 's2', SourceFileName: 'o.csv', SourceSheetName: 'o', TargetEntityName: 'Orders', ExternalKeyColumns: ['ord'], FieldMappings: [] },
+                ],
+            },
+        };
+        const multiLayoutB: FlatFileSavedLayout = {
+            ...multiLayoutA,
+            LayoutID: 'multi-bbbb',
+            Name: 'Customers + Invoices',
+        };
+        let cfg = UpsertSavedFlatFileLayout(null, singleLayout);
+        cfg = UpsertSavedFlatFileLayout(cfg, multiLayoutA);
+        cfg = UpsertSavedFlatFileLayout(cfg, multiLayoutB);
+        expect(ReadSavedFlatFileLayouts(cfg).map(l => l.LayoutID)).toEqual(['fp-shared', 'multi-aaaa', 'multi-bbbb']);
+
+        // 4. FlatFileIntegrationConnector cache invalidation on SetInMemorySources, cross-user isolation, and FileName::SheetName::SliceID resolution
+        const conn = new FlatFileIntegrationConnector(undefined, [{ FileName: 'a.csv', ContentText: 'Code\nOLD\n' }]);
+        const emptyCi = makeCompanyIntegration(null);
+        const firstBatch = await conn.FetchChanges({ CompanyIntegration: emptyCi, ObjectName: 'a.csv::a::slice-1', ContextUser: makeTestUser('user-a') });
+        expect(firstBatch.Records[0].Fields['Code']).toBe('OLD');
+        conn.SetInMemorySources([{ FileName: 'a.csv', ContentText: 'Code\nNEW\n' }]);
+        const secondBatch = await conn.FetchChanges({ CompanyIntegration: emptyCi, ObjectName: 'a.csv::a::slice-1', ContextUser: makeTestUser('user-a') });
+        expect(secondBatch.Records[0].Fields['Code']).toBe('NEW');
+
+        const userLoader = vi.fn(async (_d: unknown, _ci: unknown, user: UserInfo) => ({
+            ContentText: `Code\n${user.ID}\n`,
+        }));
+        const scopedConn = new FlatFileIntegrationConnector(userLoader);
+        const storageCi = makeCompanyIntegration(JSON.stringify({ flatFileSources: [{ FileName: 'u.csv', StoragePath: 'imports/u.csv' }] }));
+        await scopedConn.DiscoverObjects(storageCi, makeTestUser('user-1'));
+        await scopedConn.DiscoverObjects(storageCi, makeTestUser('user-2'));
+        expect(userLoader).toHaveBeenCalledTimes(2);
+
+        // 5. ExecuteImport enforces CanCreate || CanUpdate permission even when MappingSpec explicitly names entity
+        const readOnlyEntityInfo = {
+            ID: '10000000-0000-4000-8000-000000000001',
+            Name: 'Customers',
+            Fields: [],
+            GetUserPermisions: vi.fn(() => ({ CanRead: true, CanCreate: false, CanUpdate: false })),
+        } as unknown as EntityInfo;
+        const permOrch = new FlatFileImportOrchestrator({
+            MetadataProvider: {
+                Entities: [readOnlyEntityInfo],
+                GetEntityObject: vi.fn(),
+            } as unknown as IMetadataProvider,
+        });
+        await expect(
+            permOrch.ExecuteImport({
+                CompanyIntegrationID: 'CI-FLAT-001',
+                Files: [{ FileName: 'c.csv', ContentText: 'Code\nC1\n' }],
+                MappingSpec: {
+                    Version: '1.0',
+                    LayoutFingerprintHash: 'fp',
+                    Name: 'Perm Test',
+                    RejectOnValidationError: true,
+                    EntitySlices: [{ SliceID: 's1', SourceFileName: 'c.csv', SourceSheetName: 'c', TargetEntityName: 'Customers', ExternalKeyColumns: ['Code'], FieldMappings: [] }],
+                },
+                ContextUser: makeTestUser(),
+            })
+        ).rejects.toThrow(/Access denied/i);
+
+        // 6. Self-referencing batch with pre-existing parent A updated to point to new child B -> orders B before A cleanly
+        const hSelf = createInMemoryHarness();
+        await hSelf.RecordMapStore.Upsert(
+            {
+                CompanyIntegrationID: 'CI-FLAT-001',
+                EntityID: '55555555-5555-4555-8555-555555555555',
+                EntityName: 'Categories',
+                ExternalSystemRecordID: 'CAT-A',
+                EntityRecordID: 'MJ-CAT-A',
+                ContentHash: 'old-hash',
+                Origin: 'Created',
+            },
+            makeTestUser()
+        );
+        const selfEntity: FlatFileEntityDescriptor = {
+            ID: '55555555-5555-4555-8555-555555555555',
+            Name: 'Categories',
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true, IsReadOnly: true },
+                { Name: 'Code', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+                { Name: 'ParentID', Type: 'uniqueidentifier', AllowsNull: true, HasDefault: false, IsPrimaryKey: false, RelatedEntityName: 'Categories' },
+            ],
+        };
+        const selfWriteOrder: string[] = [];
+        const baseSelfWriter = hSelf.MakeWriter();
+        const selfOrch = new FlatFileImportOrchestrator({
+            RecordWriter: async input => {
+                selfWriteOrder.push(input.ExternalID);
+                return baseSelfWriter(input);
+            },
+            RecordMapStore: hSelf.RecordMapStore,
+            LayoutStore: hSelf.LayoutStore,
+        });
+        const selfRes = await selfOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-FLAT-001',
+            Files: [{ FileName: 'cats.csv', ContentText: 'Code,ParentCode\nCAT-A,CAT-B\nCAT-B,CAT-A\n' }],
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-cats',
+                Name: 'Self Ref Existing',
+                RejectOnValidationError: true,
+                EntitySlices: [
+                    {
+                        SliceID: 's-cats',
+                        SourceFileName: 'cats.csv',
+                        SourceSheetName: 'cats',
+                        TargetEntityName: 'Categories',
+                        ExternalKeyColumns: ['Code'],
+                        FieldMappings: [{ SourceColumn: 'Code', DestinationField: 'Code' }],
+                        ReferenceMappings: [{ DestinationField: 'ParentID', ParentEntityName: 'Categories', SourceParentKeyColumn: 'ParentCode', IsRequired: false }],
+                    },
+                ],
+            },
+            Entities: [selfEntity],
+            ContextUser: makeTestUser(),
+        });
+        expect(selfRes.Success).toBe(true);
+        expect(selfRes.RecordsProcessed).toBe(2);
+        expect(selfRes.RecordsErrored).toBe(0);
+        // Existing CAT-A's edge from CAT-B is satisfied pre-batch, so new CAT-B runs BEFORE CAT-A!
+        expect(selfWriteOrder).toEqual(['CAT-B', 'CAT-A']);
     });
 });

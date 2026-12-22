@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import type { EntityFieldInfo, EntityInfo } from '@memberjunction/core';
 import {
     FormatCellAddress,
     SpreadsheetEngine,
@@ -6,6 +7,7 @@ import {
 } from '@memberjunction/core-entities';
 import {
     BuildAiColumnMappingPromptPayload,
+    BuildEntityDescriptorFromEntityInfo,
     BuildFlatFileSheetKey,
     CoerceFlatFileValueForSqlType,
     ComputeEntityLoadOrder,
@@ -23,6 +25,7 @@ import {
     ParseFlatFileActionResult,
     ParseFlatFileInput,
     ParseFlatFilePreviewActionResult,
+    ParseFlatFileSavedLayout,
     ParseNumericString,
     ParseXlsxBytes,
     RebindMappingSpecToSheets,
@@ -1354,5 +1357,220 @@ describe('Layout Fingerprints, Heuristics & AI Suggestion Validation', () => {
             '0': { Name: 'RecordsUpdated', Type: 'Output', Value: 4 },
         });
         expect(parsedAction.RecordsUpdated).toBe(4);
+    });
+
+    it('covers Pass 5 fixes: Unicode NFC NormalizeColumnName, IS-A AllParentFields + Disabled + UUID FK-PKs, weighted saved-layout assignment, per-mapping transforms, AI raw JSON + sanitized collisions, Excel/scientific parsing, PII redaction, expansion cap, and result parser edge cases', () => {
+        // 1. Unicode NFC + dakuten/handakuten + Latin camelCase boundaries
+        expect(NormalizeColumnName('顧客コード')).toBe('顧客コード');
+        expect(NormalizeColumnName('顧客コート')).toBe('顧客コート');
+        expect(NormalizeColumnName('顧客コード')).not.toBe(NormalizeColumnName('顧客コート'));
+        expect(NormalizeColumnName('が')).not.toBe(NormalizeColumnName('か'));
+        expect(NormalizeColumnName('か\u3099')).toBe('が');
+        expect(NormalizeColumnName('CaféName')).toBe('cafe_name');
+        expect(NormalizeColumnName('สวัสดี')).toBe('สวัสดี');
+
+        // 2. IS-A AllParentFields + Disabled fields + UUID FK-PK join table writability
+        const childEntityStub = {
+            ID: '11111111-2222-4333-8444-555555555555',
+            Name: 'VIP Customers',
+            DisplayName: 'VIP Customers',
+            SchemaName: 'dbo',
+            Description: null,
+            IsChildType: true,
+            Fields: [
+                { Name: 'ID', DisplayName: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefaultValue: true, IsPrimaryKey: true, AutoIncrement: false, ReadOnly: true, IsVirtual: false, MaxLength: 16, Status: 'Active' },
+                { Name: 'FullName', DisplayName: 'Full Name', Type: 'nvarchar', AllowsNull: false, HasDefaultValue: false, IsPrimaryKey: false, AutoIncrement: false, ReadOnly: true, IsVirtual: true, MaxLength: 100, Status: 'Active' },
+                { Name: 'LegacyDisabled', DisplayName: 'Legacy', Type: 'nvarchar', AllowsNull: true, HasDefaultValue: false, IsPrimaryKey: false, AutoIncrement: false, ReadOnly: false, IsVirtual: false, MaxLength: 50, Status: 'Disabled' },
+            ] as EntityFieldInfo[],
+            AllParentFields: [
+                { Name: 'FullName', DisplayName: 'Full Name', Type: 'nvarchar', AllowsNull: false, HasDefaultValue: false, IsPrimaryKey: false, AutoIncrement: false, ReadOnly: false, IsVirtual: false, MaxLength: 100, Status: 'Active' },
+                { Name: 'ParentTier', DisplayName: 'Parent Tier', Type: 'nvarchar', AllowsNull: true, HasDefaultValue: false, IsPrimaryKey: false, AutoIncrement: false, ReadOnly: false, IsVirtual: false, MaxLength: 50, Status: 'Active' },
+            ] as EntityFieldInfo[],
+        } as EntityInfo;
+        const childDesc = BuildEntityDescriptorFromEntityInfo(childEntityStub);
+        expect(childDesc.Fields.find(f => f.Name === 'FullName')?.IsReadOnly).toBe(false);
+        expect(childDesc.Fields.find(f => f.Name === 'ParentTier')?.IsReadOnly).toBe(false);
+        expect(childDesc.Fields.find(f => f.Name === 'LegacyDisabled')?.IsReadOnly).toBe(true);
+
+        const joinEntity: FlatFileEntityDescriptor = {
+            ID: '99999999-1111-4111-8111-111111111111',
+            Name: 'OrderProducts',
+            Fields: [
+                { Name: 'OrderID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: false, IsPrimaryKey: true, RelatedEntityID: ORDER_ENTITY_ID_UPPER, RelatedEntityName: 'Orders' },
+                { Name: 'ProductID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: false, IsPrimaryKey: true, RelatedEntityID: CUSTOMER_ENTITY_ID_UPPER, RelatedEntityName: 'Products' },
+            ],
+        };
+        const joinSheet = ParseDelimitedText(
+            'OrderID,ProductID\n11111111-1111-4111-8111-111111111111,22222222-2222-4222-8222-222222222222\n',
+            { FileName: 'join.csv', SheetName: 'join' }
+        );
+        const joinPlan = SplitAndLinkRows([joinSheet], {
+            Version: '1.0',
+            LayoutFingerprintHash: joinSheet.Fingerprint.Hash,
+            Name: 'Join Table',
+            RejectOnValidationError: true,
+            EntitySlices: [
+                {
+                    SliceID: 's-join',
+                    SourceFileName: 'join.csv',
+                    SourceSheetName: 'join',
+                    TargetEntityName: 'OrderProducts',
+                    ExternalKeyColumns: ['OrderID', 'ProductID'],
+                    FieldMappings: [
+                        { SourceColumn: 'OrderID', DestinationField: 'OrderID' },
+                        { SourceColumn: 'ProductID', DestinationField: 'ProductID' },
+                    ],
+                },
+            ],
+        }, [joinEntity]);
+        expect(joinPlan.DryRun.IsValid).toBe(true);
+
+        // 3. Weighted saved-layout matching (exact keys never evicted on 3+ schema-compatible sheets; synthetic DefaultValue cols not required; empty EntitySlices returns null)
+        const sA = ParseDelimitedText('Code,Name\n1,A\n', { FileName: 'a.csv', SheetName: 'a' });
+        const sB = ParseDelimitedText('Code,Name\n2,B\n', { FileName: 'b.csv', SheetName: 'b' });
+        const sC = ParseDelimitedText('Code,Name\n3,C\n', { FileName: 'c.csv', SheetName: 'c' });
+        const threeSheetLayout: FlatFileSavedLayout = {
+            LayoutID: 'three-sheet',
+            Name: 'Three Sheets',
+            FingerprintHash: sA.Fingerprint.Hash,
+            NormalizedHeaders: sA.Fingerprint.NormalizedHeaders,
+            UpdatedAt: '2026-12-20T00:00:00Z',
+            UsageCount: 1,
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: sA.Fingerprint.Hash,
+                Name: 'Three Sheets',
+                RejectOnValidationError: true,
+                EntitySlices: [
+                    { SliceID: 's1', SourceFileName: 'a.csv', SourceSheetName: 'a', TargetEntityName: 'Customers', ExternalKeyColumns: ['Code'], FieldMappings: [{ SourceColumn: 'Code', DestinationField: 'CustomerCode' }, { SourceColumn: 'SyntheticCol', DestinationField: 'FullName', DefaultValue: 'Fallback' }] },
+                    { SliceID: 's2', SourceFileName: 'b.csv', SourceSheetName: 'b', TargetEntityName: 'Customers', ExternalKeyColumns: ['Code'], FieldMappings: [{ SourceColumn: 'Code', DestinationField: 'CustomerCode' }] },
+                    { SliceID: 's3', SourceFileName: 'c.csv', SourceSheetName: 'c', TargetEntityName: 'Customers', ExternalKeyColumns: ['Code'], FieldMappings: [{ SourceColumn: 'Code', DestinationField: 'CustomerCode' }] },
+                ],
+            },
+        };
+        const assigned3 = ResolveSavedLayoutSheetAssignments(threeSheetLayout, [sC, sB, sA]);
+        expect(assigned3?.get(BuildFlatFileSheetKey('a.csv', 'a'))?.FileName).toBe('a.csv');
+        expect(assigned3?.get(BuildFlatFileSheetKey('b.csv', 'b'))?.FileName).toBe('b.csv');
+        expect(assigned3?.get(BuildFlatFileSheetKey('c.csv', 'c'))?.FileName).toBe('c.csv');
+        expect(ResolveSavedLayoutSheetAssignments({ ...threeSheetLayout, MappingSpec: { ...threeSheetLayout.MappingSpec, EntitySlices: [] } }, [sA])).toBeNull();
+        expect(ParseFlatFileSavedLayout({ ...threeSheetLayout, MappingSpec: { ...threeSheetLayout.MappingSpec, EntitySlices: [] } })).toBeNull();
+
+        // 4. Invalid transform step validation & per-mapping transform lookup
+        const txSheet = ParseDelimitedText('Code,FirstName\nC1,  alice  \n', { FileName: 'tx.csv', SheetName: 'tx' });
+        const txPlan = SplitAndLinkRows([txSheet], {
+            Version: '1.0',
+            LayoutFingerprintHash: txSheet.Fingerprint.Hash,
+            Name: 'Bad Step',
+            RejectOnValidationError: true,
+            EntitySlices: [
+                {
+                    SliceID: 's-tx',
+                    SourceFileName: 'tx.csv',
+                    SourceSheetName: 'tx',
+                    TargetEntityName: 'Customers',
+                    ExternalKeyColumns: ['Code'],
+                    FieldMappings: [
+                        { SourceColumn: 'Code', DestinationField: 'CustomerCode' },
+                        { SourceColumn: 'FirstName', DestinationField: 'FirstName', TransformPipelineJson: '[null]' },
+                    ],
+                },
+            ],
+        }, createCommerceEntities());
+        expect(txPlan.DryRun.Issues.some(i => i.Code === 'INVALID_TRANSFORM_PIPELINE')).toBe(true);
+
+        // 5. AI raw JSON containing ``` in Rationale + >80-char sanitized header collision sentinel
+        const aiRawWithTicks = JSON.stringify({
+            Suggestions: [{
+                SourceFileName: 'tx.csv',
+                SourceSheetName: 'tx',
+                SourceColumn: 'FirstName',
+                SuggestedEntityName: 'Customers',
+                SuggestedFieldName: 'FirstName',
+                Confidence: 0.9,
+                Rationale: 'Matches ```FirstName``` directly',
+            }],
+        });
+        const parsedRawAi = ParseAiColumnMappingSuggestions(aiRawWithTicks, [txSheet], createCommerceEntities());
+        expect(parsedRawAi).toHaveLength(1);
+        expect(parsedRawAi[0].Rationale).toContain('```FirstName```');
+
+        const prefix80 = 'A'.repeat(80);
+        const colA = `${prefix80}_ONE`;
+        const colB = `${prefix80}_TWO`;
+        const longHeaderSheet = ParseDelimitedText(`${colA},${colB}\n1,2\n`, { FileName: 'long.csv', SheetName: 'long' });
+        const collidingAi = ParseAiColumnMappingSuggestions(
+            JSON.stringify({
+                Suggestions: [{
+                    SourceFileName: 'long.csv',
+                    SourceSheetName: 'long',
+                    SourceColumn: `${prefix80}...`,
+                    SuggestedEntityName: 'Customers',
+                    SuggestedFieldName: 'FirstName',
+                    Confidence: 0.9,
+                }],
+            }),
+            [longHeaderSheet],
+            createCommerceEntities()
+        );
+        expect(collidingAi).toHaveLength(0);
+
+        // 6. Excel date-only 23:59:59.999 stays on same day; scientific notation numeric parsing
+        const edgeWb = buildWorkbookFromRows([
+            { Name: 'Dates', Rows: [['D', 'BadD'], [45397.99999, -5]] },
+        ]);
+        edgeWb.Worksheets[0].Cells['A2'].Style = { FormatType: 'date' };
+        edgeWb.Worksheets[0].Cells['B2'].Style = { FormatType: 'date' };
+        const edgeParsed = ParseXlsxBytes(SpreadsheetEngine.Instance.ExportToXlsxBytes(edgeWb, true, { SkipEvaluate: true }), 'edge.xlsx');
+        expect(edgeParsed[0].Rows[0]['D']).toBe('2024-04-15');
+        expect(edgeParsed[0].Rows[0]['BadD']).toBe(-5);
+
+        expect(ParseNumericString('1e-5')).toEqual({ Value: 1e-5, IsCurrency: false, IsInteger: false });
+        expect(ParseNumericString('1.23E+08')).toEqual({ Value: 1.23e8, IsCurrency: false, IsInteger: false });
+        expect(ParseNumericString('1,000e2')).toBeNull();
+        expect(IsEmailString('http://user@example.com')).toBe(false);
+
+        // 7. Embedded PII redaction in AI samples without mangling ISO timestamps
+        const piiSheet = ParseDelimitedText(
+            'Note,CreatedAt\n"SSN 123-45-6789 key sk_live_abc123",2025-01-15 10:30:00\n"Call (555) 123-4567 card 4532 1234 5678 9012",2025-01-16 09:00:00\n',
+            { FileName: 'pii.csv', SheetName: 'pii' }
+        );
+        const piiPayload = BuildAiColumnMappingPromptPayload([piiSheet], createCommerceEntities());
+        const noteSamples = piiPayload.SourceSheets[0].Columns[0].SampleValues;
+        expect(noteSamples[0]).toContain('[ssn]');
+        expect(noteSamples[0]).toContain('[redacted]');
+        expect(noteSamples[0]).not.toContain('123-45-6789');
+        expect(noteSamples[1]).toContain('[phone]');
+        expect(noteSamples[1]).toContain('[number]');
+        expect(piiPayload.SourceSheets[0].Columns[1].SampleValues[0]).toBe('2025-01-15 10:30:00');
+
+        // 8. ExpandGroupedRows total ceiling & empty suffix format fallback
+        expect(FormatExpandedExternalId('ORD-1', 2, '')).toBe('ORD-1#2');
+        const hugeRows = Array.from({ length: 300 }, (_, i) => ({ Code: `R-${i}`, Qty: 1000 }));
+        const cappedExp = ExpandGroupedRows(hugeRows, { QuantityColumn: 'Qty', MaxExpansionPerRow: 1000 });
+        expect(cappedExp.Issues.some(i => i.Code === 'EXPANSION_TOTAL_LIMIT_EXCEEDED')).toBe(true);
+        expect(cappedExp.Rows.length).toBeLessThanOrEqual(250_000);
+
+        // 9. Action result parser edge cases: empty string fallback, untrimmed SheetName, Confidence clamping, outer failure preserved
+        const edgePreview = ParseFlatFilePreviewActionResult(true, 'ok', [
+            {
+                Name: 'SuggestionsJSON',
+                Type: 'Output',
+                Value: JSON.stringify({
+                    MatchedSavedLayout: null,
+                    Suggestions: [
+                        { SourceSheetName: ' Sheet 1 ', SourceColumn: 'A', SuggestedEntityName: 'Customers', SuggestedFieldName: 'FirstName', Confidence: '' },
+                        { SourceColumn: 'B', SuggestedEntityName: 'Customers', SuggestedFieldName: 'Email', Confidence: 9.5 },
+                    ],
+                }),
+            },
+        ]);
+        expect(edgePreview.Suggestions[0].SourceSheetName).toBe(' Sheet 1 ');
+        expect(edgePreview.Suggestions[0].Confidence).toBe(0.75);
+        expect(edgePreview.Suggestions[1].Confidence).toBe(1);
+
+        const outerFailOutcome = ParseFlatFileActionResult(false, 'Outer error', [
+            { Name: 'ImportResultJSON', Type: 'Output', Value: JSON.stringify({ Success: true, RecordsCreated: 0 }) },
+        ]);
+        expect(outerFailOutcome.Success).toBe(false);
     });
 });

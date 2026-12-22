@@ -127,13 +127,14 @@ export function ParseFlatFilePreviewActionResult(
                 rawMatchedBy === 'type-hint'
                     ? rawMatchedBy
                     : 'ai';
+            const clampedConfidence = Math.max(0, Math.min(1, readNumberValue(item['Confidence'], 0.75)));
             suggestions.push({
                 SourceFileName: readStringValue(item['SourceFileName']) || undefined,
-                SourceSheetName: readStringValue(item['SourceSheetName']) || undefined,
+                SourceSheetName: readRawStringValue(item['SourceSheetName']) || undefined,
                 SourceColumn: sourceCol,
                 SuggestedEntityName: targetEntity,
                 SuggestedFieldName: targetField,
-                Confidence: readNumberValue(item['Confidence'], 0.75),
+                Confidence: clampedConfidence,
                 Rationale: readStringValue(item['Rationale']) || 'Suggested by AI prompt',
                 MatchedBy: matchedBy,
             });
@@ -294,6 +295,9 @@ function parseSavedMappingSpec(raw: unknown): FlatFileMappingSpec | null {
         const slice = parseSavedSlice(raw['EntitySlices'][i], i);
         if (slice) slices.push(slice);
     }
+    if (slices.length === 0) {
+        return null;
+    }
     return {
         Version: '1.0',
         LayoutFingerprintHash: readStringValue(raw['LayoutFingerprintHash']),
@@ -316,7 +320,7 @@ function parseSavedSlice(raw: unknown, index: number): FlatFileEntitySliceSpec |
     return {
         SliceID: readStringValue(raw['SliceID']) || `slice-${index + 1}`,
         SourceFileName: readStringValue(raw['SourceFileName']),
-        SourceSheetName: readStringValue(raw['SourceSheetName']),
+        SourceSheetName: readRawStringValue(raw['SourceSheetName']),
         TargetEntityName: targetEntityName,
         TargetEntityID: readStringValue(raw['TargetEntityID']) || undefined,
         ExternalKeyColumns: externalKeys,
@@ -381,7 +385,7 @@ function parseSavedRowExpansion(raw: unknown): FlatFileRowExpansionRule | undefi
         SplitAmountColumns: splitCols,
         SequenceFieldName: readStringValue(raw['SequenceFieldName']) || undefined,
         MaxExpansionPerRow: typeof raw['MaxExpansionPerRow'] === 'number' ? raw['MaxExpansionPerRow'] : undefined,
-        ExternalIdSuffixFormat: readStringValue(raw['ExternalIdSuffixFormat']) || undefined,
+        ExternalIdSuffixFormat: readRawStringValue(raw['ExternalIdSuffixFormat']) || undefined,
     };
 }
 
@@ -393,7 +397,7 @@ function parseExecutionOutcomeObject(
     if (!obj) return null;
     const entityResults = parseEntityOutcomes(obj['EntityResults']);
     const errors = parseImportErrors(obj['Errors']);
-    const success = readBooleanValue(obj['Success'], fallbackSuccess);
+    const success = fallbackSuccess ? readBooleanValue(obj['Success'], true) : false;
 
     return {
         Success: success,
@@ -453,10 +457,16 @@ function readStringValue(value: unknown): string {
     return typeof value === 'string' ? value.trim() : '';
 }
 
+function readRawStringValue(value: unknown): string {
+    return typeof value === 'string' ? value : '';
+}
+
 function readNumberValue(value: unknown, fallback: number): number {
     if (typeof value === 'number' && Number.isFinite(value)) return value;
     if (typeof value === 'string') {
-        const parsed = Number(value);
+        const trimmed = value.trim();
+        if (trimmed.length === 0) return fallback;
+        const parsed = Number(trimmed);
         if (Number.isFinite(parsed)) return parsed;
     }
     return fallback;

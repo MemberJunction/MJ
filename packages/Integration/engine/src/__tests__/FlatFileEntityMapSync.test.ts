@@ -441,7 +441,11 @@ describe('SyncFlatFileLayoutToEntityMaps', () => {
             EntityID: '22222222-2222-4222-8222-222222222222',
             Status: 'Active',
             SyncEnabled: true,
-            Configuration: JSON.stringify({ FlatFileSliceID: 'removed-slice' }),
+            Configuration: JSON.stringify({
+                FlatFileSliceID: 'removed-slice',
+                LayoutID: 'layout-customers-v1',
+                LayoutFingerprintHash: 'fp-cust-123',
+            }),
             LatestResult: { CompleteMessage: '' },
             Save: vi.fn(async () => true),
         };
@@ -503,9 +507,9 @@ describe('SyncFlatFileLayoutToEntityMaps', () => {
             Status: 'Active',
             SyncEnabled: true,
             Configuration: JSON.stringify({
-                FlatFileLayoutID: 'layout-orders-v1',
+                LayoutID: 'layout-orders-v1',
                 FlatFileSliceID: 'slice-orders',
-                LayoutFingerprintHash: 'fp-orders-999',
+                LayoutFingerprintHash: 'fp-cust-123',
             }),
             LatestResult: { CompleteMessage: '' },
             Save: vi.fn(async () => true),
@@ -518,7 +522,7 @@ describe('SyncFlatFileLayoutToEntityMaps', () => {
             Status: 'Active',
             SyncEnabled: true,
             Configuration: JSON.stringify({
-                FlatFileLayoutID: 'layout-customers-v1',
+                LayoutID: 'layout-customers-v1',
                 FlatFileSliceID: 'slice-removed',
                 LayoutFingerprintHash: 'fp-cust-123',
             }),
@@ -581,5 +585,102 @@ describe('SyncFlatFileLayoutToEntityMaps', () => {
             'customers.csv::customers::slice-cust',
             'customers.csv::customers::slice-cust-secondary',
         ]);
+    });
+
+    it('covers Pass 5 fixes: preserves ::SliceID under 500-char clamp, avoids overwriting active maps owned by another layout, preserves unowned legacy maps, and merges IS-A AllParentFields', async () => {
+        const harness = createFakeMetadataAndRunView();
+        // Add IS-A parent field onto Customers entity metadata
+        const custEntity = harness.mdProvider.Entities[0] as unknown as Record<string, unknown>;
+        custEntity['IsChildType'] = true;
+        custEntity['AllParentFields'] = [
+            { Name: 'ParentTier', DisplayNameOrName: 'Parent Tier', AllowsNull: false, HasDefaultValue: false, DefaultValue: null, ReadOnly: false, IsVirtual: false },
+        ];
+
+        const otherOwnedSameKey = {
+            ID: 'EM-OTHER-OWNED',
+            CompanyIntegrationID: '11111111-1111-4111-8111-111111111111',
+            ExternalObjectName: 'customers.csv::customers',
+            EntityID: '11111111-1111-4111-8111-111111111111',
+            Status: 'Active',
+            SyncEnabled: true,
+            Configuration: JSON.stringify({
+                LayoutID: 'other-layout-v2',
+                FlatFileSliceID: 'slice-other',
+                LayoutFingerprintHash: 'fp-cust-123',
+            }),
+            LatestResult: { CompleteMessage: '' },
+            Save: vi.fn(async () => true),
+        };
+        const legacyUnowned = {
+            ID: 'EM-LEGACY-UNOWNED',
+            CompanyIntegrationID: '11111111-1111-4111-8111-111111111111',
+            ExternalObjectName: 'legacy.csv::legacy',
+            EntityID: '11111111-1111-4111-8111-111111111111',
+            Status: 'Active',
+            SyncEnabled: true,
+            Configuration: JSON.stringify({ FlatFileSliceID: 'legacy-slice' }),
+            LatestResult: { CompleteMessage: '' },
+            Save: vi.fn(async () => true),
+        };
+
+        const rvProvider: IRunViewProvider = {
+            RunView: async <T = Record<string, unknown>>(params: RunViewParams): Promise<RunViewResult<T>> => ({
+                Success: true,
+                ErrorMessage: '',
+                Results: (params.EntityName === 'MJ: Company Integration Entity Maps'
+                    ? [otherOwnedSameKey, legacyUnowned]
+                    : []) as T[],
+                TotalRowCount: 2,
+                ExecutionTime: 1,
+                RowCount: 2,
+                UserViewRunID: '',
+            }),
+            RunViews: async () => [],
+        };
+
+        const layout = createSampleLayout();
+        layout.MappingSpec.EntitySlices[0].FieldMappings.push({
+            SourceColumn: 'Tier',
+            DestinationField: 'ParentTier',
+        });
+        await SyncFlatFileLayoutToEntityMaps(
+            '11111111-1111-4111-8111-111111111111',
+            layout,
+            makeTestUser(),
+            harness.mdProvider,
+            rvProvider
+        );
+
+        // Other layout's active EntityMap with the same sheet+entity was NOT overwritten, and legacy unowned map was NOT deactivated
+        expect(otherOwnedSameKey.Save).not.toHaveBeenCalled();
+        expect(legacyUnowned.Status).toBe('Active');
+        expect(legacyUnowned.Save).not.toHaveBeenCalled();
+        expect(harness.createdEntityMaps[0].ExternalObjectName).toContain('::layout-customers-v1');
+        const parentTierFieldMap = harness.createdFieldMaps.find(f => f.DestinationFieldName === 'ParentTier');
+        expect(parentTierFieldMap?.DestinationFieldLabel).toBe('Parent Tier');
+        expect(parentTierFieldMap?.IsRequired).toBe(true);
+
+        // 500-char clamp keeps ::SliceID suffix intact on colliding slices with >495-char base names
+        const longHarness = createFakeMetadataAndRunView();
+        const longLayout = createSampleLayout();
+        const longName = `${'x'.repeat(495)}.csv`;
+        longLayout.MappingSpec.EntitySlices[0].SourceFileName = longName;
+        longLayout.MappingSpec.EntitySlices.push({
+            ...longLayout.MappingSpec.EntitySlices[0],
+            SliceID: 'slice-second',
+        });
+        await SyncFlatFileLayoutToEntityMaps(
+            '11111111-1111-4111-8111-111111111111',
+            longLayout,
+            makeTestUser(),
+            longHarness.mdProvider,
+            longHarness.rvProvider
+        );
+        const longNames = longHarness.createdEntityMaps.map(em => em.ExternalObjectName);
+        expect(longNames[0].length).toBeLessThanOrEqual(500);
+        expect(longNames[1].length).toBeLessThanOrEqual(500);
+        expect(longNames[0]).toMatch(/::slice-cust$/);
+        expect(longNames[1]).toMatch(/::slice-second$/);
+        expect(longNames[0]).not.toBe(longNames[1]);
     });
 });

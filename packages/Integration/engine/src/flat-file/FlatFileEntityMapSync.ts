@@ -21,6 +21,8 @@ import {
 
 /** Maximum column width of CompanyIntegrationEntityMap.ExternalObjectName (NVARCHAR(500)). */
 const MAX_EXTERNAL_OBJECT_NAME_LENGTH = 500;
+/** Maximum column width of CompanyIntegrationEntityMap.ExternalObjectLabel and FieldMap field-name columns (NVARCHAR(500)). */
+const MAX_MAP_TEXT_LENGTH = 500;
 
 /** Outcome returned after synchronizing a saved flat-file layout into native MJ Integration maps. */
 export interface FlatFileEntityMapSyncResult {
@@ -96,12 +98,26 @@ export async function SyncFlatFileLayoutToEntityMaps(
 
         const baseObjectName = resolveBaseExternalObjectName(slice, i);
         const collidesWithinLayout = (basePairCounts.get(buildEntityMapKey(baseObjectName, entityInfo.ID)) ?? 0) > 1;
-        const externalObjectName = clampExternalObjectName(
-            collidesWithinLayout ? `${baseObjectName}::${slice.SliceID || `slice-${i + 1}`}` : baseObjectName
-        );
-        const entityMapKey = buildEntityMapKey(externalObjectName, entityInfo.ID);
+        const sliceSuffix = `::${slice.SliceID || `slice-${i + 1}`}`;
+        let externalObjectName = collidesWithinLayout
+            ? clampExternalObjectName(baseObjectName, sliceSuffix)
+            : clampExternalObjectName(baseObjectName);
+        let entityMapKey = buildEntityMapKey(externalObjectName, entityInfo.ID);
+        let existingMap = existingMapsByKey.get(entityMapKey);
+
+        // Never overwrite an active EntityMap owned by a different flat-file layout sharing the same sheet/entity pair.
+        if (
+            existingMap &&
+            existingMap.Status !== 'Inactive' &&
+            isOwnedByDifferentFlatFileLayout(existingMap, layout)
+        ) {
+            const layoutSuffix = `${collidesWithinLayout ? sliceSuffix : ''}::${(layout.LayoutID || `layout-${i + 1}`).slice(0, 32)}`;
+            externalObjectName = clampExternalObjectName(baseObjectName, layoutSuffix);
+            entityMapKey = buildEntityMapKey(externalObjectName, entityInfo.ID);
+            existingMap = existingMapsByKey.get(entityMapKey);
+        }
+
         activeEntityMapKeys.add(entityMapKey);
-        const existingMap = existingMapsByKey.get(entityMapKey);
 
         const entityMap = await upsertEntityMap(
             md,
@@ -162,45 +178,76 @@ function resolveDbProvider(
 ): DatabaseProviderBase | null {
     if (md instanceof DatabaseProviderBase) return md;
     if (rv instanceof DatabaseProviderBase) return rv;
+    if (md instanceof Metadata) {
+        const unwrapped = Metadata.Provider; // global-provider-ok: Metadata instances proxy Metadata.Provider; unwrap caller-supplied Metadata wrapper to inspect Dialect
+        return unwrapped instanceof DatabaseProviderBase ? unwrapped : null;
+    }
     if (md || rv) return null;
     const fallback = md ?? Metadata.Provider;
     return fallback instanceof DatabaseProviderBase ? fallback : null;
+}
+
+function parseFlatFileMapOwnership(
+    entityMap: MJCompanyIntegrationEntityMapEntity
+): { IsFlatFile: boolean; LayoutID: string; FingerprintHash: string } {
+    if (!entityMap.Configuration) {
+        return { IsFlatFile: false, LayoutID: '', FingerprintHash: '' };
+    }
+    try {
+        const parsed: unknown = JSON.parse(entityMap.Configuration);
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return { IsFlatFile: false, LayoutID: '', FingerprintHash: '' };
+        }
+        const cfg = parsed as Record<string, unknown>;
+        const sliceId = typeof cfg['FlatFileSliceID'] === 'string' ? cfg['FlatFileSliceID'].trim() : '';
+        if (sliceId.length === 0) {
+            return { IsFlatFile: false, LayoutID: '', FingerprintHash: '' };
+        }
+        const mapLayoutId = typeof cfg['LayoutID'] === 'string' ? cfg['LayoutID'].trim() : '';
+        const mapFingerprint =
+            typeof cfg['LayoutFingerprintHash'] === 'string' ? cfg['LayoutFingerprintHash'].trim() : '';
+        return { IsFlatFile: true, LayoutID: mapLayoutId, FingerprintHash: mapFingerprint };
+    } catch {
+        return { IsFlatFile: false, LayoutID: '', FingerprintHash: '' };
+    }
+}
+
+function isOwnedByDifferentFlatFileLayout(
+    entityMap: MJCompanyIntegrationEntityMapEntity,
+    layout: FlatFileSavedLayout
+): boolean {
+    const ownership = parseFlatFileMapOwnership(entityMap);
+    if (!ownership.IsFlatFile) {
+        return false;
+    }
+    if (!ownership.LayoutID && !ownership.FingerprintHash) {
+        return false;
+    }
+    return !belongsToSyncedFlatFileLayout(entityMap, layout);
 }
 
 function belongsToSyncedFlatFileLayout(
     entityMap: MJCompanyIntegrationEntityMapEntity,
     layout: FlatFileSavedLayout
 ): boolean {
-    if (!entityMap.Configuration) {
+    const ownership = parseFlatFileMapOwnership(entityMap);
+    if (!ownership.IsFlatFile) {
         return false;
     }
-    try {
-        const parsed: unknown = JSON.parse(entityMap.Configuration);
-        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            return false;
-        }
-        const cfg = parsed as Record<string, unknown>;
-        const sliceId = typeof cfg['FlatFileSliceID'] === 'string' ? cfg['FlatFileSliceID'].trim() : '';
-        if (sliceId.length === 0) {
-            return false;
-        }
-        const mapLayoutId = typeof cfg['LayoutID'] === 'string' ? cfg['LayoutID'].trim() : '';
-        const mapFingerprint =
-            typeof cfg['LayoutFingerprintHash'] === 'string' ? cfg['LayoutFingerprintHash'].trim() : '';
-        // If neither layout ID nor fingerprint was recorded on the existing flat-file map, treat it as belonging to this layout.
-        if (!mapLayoutId && !mapFingerprint) {
-            return true;
-        }
-        if (mapLayoutId && layout.LayoutID && mapLayoutId.toLowerCase() === layout.LayoutID.trim().toLowerCase()) {
-            return true;
-        }
-        if (mapFingerprint && layout.FingerprintHash && mapFingerprint === layout.FingerprintHash) {
-            return true;
-        }
-        return false;
-    } catch {
-        return false;
+    const targetLayoutId = layout.LayoutID?.trim() ?? '';
+    // When both the map and the synced layout have explicit LayoutIDs, compare LayoutIDs directly
+    // (never fall through to FingerprintHash, which two multi-sheet layouts sharing sheets[0] both hold).
+    if (ownership.LayoutID && targetLayoutId) {
+        return ownership.LayoutID.toLowerCase() === targetLayoutId.toLowerCase();
     }
+    // Legacy maps lacking both LayoutID and LayoutFingerprintHash are not deactivated when syncing a named LayoutID.
+    if (!ownership.LayoutID && !ownership.FingerprintHash) {
+        return targetLayoutId.length === 0;
+    }
+    if (ownership.FingerprintHash && layout.FingerprintHash) {
+        return ownership.FingerprintHash === layout.FingerprintHash;
+    }
+    return false;
 }
 
 function buildEntityMapKey(externalObjectName: string, entityID: string): string {
@@ -267,10 +314,17 @@ function resolveBaseExternalObjectName(slice: FlatFileEntitySliceSpec, index: nu
     return sheet || file || slice.SliceID || `flat-file-slice-${index + 1}`;
 }
 
-function clampExternalObjectName(name: string): string {
-    return name.length > MAX_EXTERNAL_OBJECT_NAME_LENGTH
-        ? name.slice(0, MAX_EXTERNAL_OBJECT_NAME_LENGTH)
-        : name;
+function clampString(value: string, maxLength: number): string {
+    return value.length > maxLength ? value.slice(0, maxLength) : value;
+}
+
+function clampExternalObjectName(baseName: string, suffix?: string): string {
+    if (!suffix) {
+        return clampString(baseName, MAX_EXTERNAL_OBJECT_NAME_LENGTH);
+    }
+    const clampedSuffix = clampString(suffix, MAX_EXTERNAL_OBJECT_NAME_LENGTH);
+    const maxBaseLength = Math.max(0, MAX_EXTERNAL_OBJECT_NAME_LENGTH - clampedSuffix.length);
+    return `${clampString(baseName, maxBaseLength)}${clampedSuffix}`;
 }
 
 async function upsertEntityMap(
@@ -304,7 +358,10 @@ async function upsertEntityMap(
         entityMap.DeleteBehavior = 'DoNothing';
     }
 
-    entityMap.ExternalObjectLabel = slice.SourceSheetName || slice.SourceFileName || externalObjectName;
+    entityMap.ExternalObjectLabel = clampString(
+        slice.SourceSheetName || slice.SourceFileName || externalObjectName,
+        MAX_MAP_TEXT_LENGTH
+    );
     entityMap.SyncEnabled = true;
     entityMap.Priority = priority;
     entityMap.Status = 'Active';
@@ -363,13 +420,22 @@ async function syncFieldMapsForEntityMap(
     const entityFieldsByName = new Map(
         entityInfo.Fields.map(f => [f.Name.trim().toLowerCase(), f])
     );
+    if (entityInfo.IsChildType && Array.isArray(entityInfo.AllParentFields)) {
+        for (const parentField of entityInfo.AllParentFields) {
+            const lower = parentField.Name.trim().toLowerCase();
+            const existing = entityFieldsByName.get(lower);
+            if (!existing || existing.IsVirtual || existing.ReadOnly) {
+                entityFieldsByName.set(lower, parentField);
+            }
+        }
+    }
 
     const activeKeys = new Set<string>();
     let count = 0;
     for (let i = 0; i < mappings.length; i++) {
         const fm = mappings[i];
-        const sourceCol = fm.SourceColumn.trim();
-        const destField = fm.DestinationField.trim();
+        const sourceCol = clampString(fm.SourceColumn.trim(), MAX_MAP_TEXT_LENGTH);
+        const destField = clampString(fm.DestinationField.trim(), MAX_MAP_TEXT_LENGTH);
         if (!sourceCol || !destField) {
             continue;
         }
@@ -396,8 +462,8 @@ async function syncFieldMapsForEntityMap(
             fieldMap.Direction = 'SourceToDest';
         }
 
-        fieldMap.SourceFieldLabel = sourceCol;
-        fieldMap.DestinationFieldLabel = entityField?.DisplayNameOrName ?? destField;
+        fieldMap.SourceFieldLabel = clampString(sourceCol, MAX_MAP_TEXT_LENGTH);
+        fieldMap.DestinationFieldLabel = clampString(entityField?.DisplayNameOrName ?? destField, MAX_MAP_TEXT_LENGTH);
         fieldMap.TransformPipeline = fm.TransformPipelineJson ?? null;
         fieldMap.IsKeyField = Boolean(fm.IsKeyField);
         const hasDefault = entityField

@@ -450,19 +450,22 @@ export class IntegrationDataService {
   }
 
   async LoadCompanyIntegrations(forceRefresh = false): Promise<MJCompanyIntegrationEntity[]> {
-    await IntegrationEngineBase.Instance.Config(forceRefresh);
+    await IntegrationEngineBase.Instance.Config(forceRefresh, undefined, this.Provider);
     return IntegrationEngineBase.Instance.CompanyIntegrations;
   }
 
   async LoadRecentRuns(
     limit: number = 20,
     provider?: IRunViewProvider | null,
-    companyIntegrationID?: string | null
+    companyIntegrationID?: string | null,
+    integrationName?: string | null
   ): Promise<ActivityFeedItem[]> {
     const rv = this.createRunView(provider);
     const extraFilter = companyIntegrationID
       ? `CompanyIntegrationID='${EscapeSQLString(companyIntegrationID)}'`
-      : '';
+      : integrationName
+        ? `Integration='${EscapeSQLString(integrationName)}'`
+        : '';
     const result = await rv.RunView<IntegrationRunRow>({
       EntityName: 'MJ: Company Integration Runs',
       ExtraFilter: extraFilter,

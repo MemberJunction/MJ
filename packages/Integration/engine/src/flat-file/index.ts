@@ -10,6 +10,7 @@ export type {
 } from './FlatFileConnector.js';
 
 export {
+    FLAT_FILE_DIRECT_RUN_TYPE,
     FLAT_FILE_SAVED_LAYOUTS_CONFIG_KEY,
     ReadSavedFlatFileLayouts,
     UpsertSavedFlatFileLayout,

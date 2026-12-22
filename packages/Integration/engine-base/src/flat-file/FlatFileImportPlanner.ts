@@ -26,6 +26,7 @@ import type {
     FlatFileEntitySliceSpec,
     FlatFileExpandedRowsResult,
     FlatFileExpandedWorkingRow,
+    FlatFileFieldMappingEntry,
     FlatFileImportPlan,
     FlatFileLoadOrderResult,
     FlatFileMappingSpec,
@@ -42,6 +43,9 @@ import type {
 
 /** Default upper limit on expanded child records per source row when MaxExpansionPerRow is unset. */
 const DEFAULT_MAX_EXPANSION_PER_ROW = 1000;
+
+/** Upper bound on total expanded working rows across an entire sheet to prevent OOM on large Quantity products. */
+const MAX_TOTAL_EXPANDED_ROWS = 250_000;
 
 /** Minimum heuristic confidence score required to emit a column mapping suggestion. */
 const MIN_SUGGESTION_CONFIDENCE = 0.5;
@@ -193,10 +197,11 @@ export function FormatExpandedExternalId(
     expansionIndex: number,
     suffixFormat: string = '#{n}'
 ): string {
-    if (suffixFormat.includes('{n}')) {
-        return `${baseId}${suffixFormat.replaceAll('{n}', () => String(expansionIndex))}`;
+    const effectiveFormat = suffixFormat.length > 0 ? suffixFormat : '#{n}';
+    if (effectiveFormat.includes('{n}')) {
+        return `${baseId}${effectiveFormat.replaceAll('{n}', () => String(expansionIndex))}`;
     }
-    return `${baseId}${suffixFormat}${expansionIndex}`;
+    return `${baseId}${effectiveFormat}${expansionIndex}`;
 }
 
 /**
@@ -217,6 +222,7 @@ export function ExpandGroupedRows(
         rawMax !== undefined && Number.isFinite(rawMax) && rawMax >= 1
             ? Math.floor(rawMax)
             : DEFAULT_MAX_EXPANSION_PER_ROW;
+    const trimmedSeqField = rule.SequenceFieldName?.trim();
     const outputRows: FlatFileExpandedWorkingRow[] = [];
     const issues: FlatFileValidationIssue[] = [];
     let expandedRecordCount = 0;
@@ -242,6 +248,20 @@ export function ExpandGroupedRows(
         }
 
         const quantity = qtyResult.Quantity;
+        if (outputRows.length + quantity > MAX_TOTAL_EXPANDED_ROWS) {
+            issues.push({
+                Severity: 'error',
+                Code: 'EXPANSION_TOTAL_LIMIT_EXCEEDED',
+                Message: `Total expanded row count exceeds maximum allowed (${MAX_TOTAL_EXPANDED_ROWS.toLocaleString()}) at row ${sourceRowNumber}.`,
+                FileName: fileName,
+                SheetName: sheetName,
+                RowNumber: sourceRowNumber,
+                ColumnName: rule.QuantityColumn,
+                EntityName: entityName,
+            });
+            break;
+        }
+
         const splitMap = computeProportionalSplits(
             row,
             rule.SplitAmountColumns ?? [],
@@ -266,8 +286,8 @@ export function ExpandGroupedRows(
                 setOwnProp(values, colName, perRowAmounts[seq - 1]);
             }
             // Populate SequenceFieldName on working values only when it does not collide with an existing source CSV column.
-            if (rule.SequenceFieldName && !Object.prototype.hasOwnProperty.call(row, rule.SequenceFieldName)) {
-                setOwnProp<FlatFileCellValue>(values, rule.SequenceFieldName, seq);
+            if (trimmedSeqField && !Object.prototype.hasOwnProperty.call(row, trimmedSeqField)) {
+                setOwnProp<FlatFileCellValue>(values, trimmedSeqField, seq);
             }
             outputRows.push({
                 SourceRowNumber: sourceRowNumber,
@@ -1144,8 +1164,8 @@ function parseSliceFieldTransforms(
     sheet: FlatFileParsedSheet,
     canonicalEntityName: string,
     issues: FlatFileValidationIssue[]
-): Map<string, TransformStep[]> {
-    const map = new Map<string, TransformStep[]>();
+): Map<FlatFileFieldMappingEntry, TransformStep[]> {
+    const map = new Map<FlatFileFieldMappingEntry, TransformStep[]>();
     for (const fm of slice.FieldMappings) {
         const rawJson = fm.TransformPipelineJson?.trim();
         if (!rawJson) continue;
@@ -1165,7 +1185,29 @@ function parseSliceFieldTransforms(
                 });
                 continue;
             }
-            map.set(fm.DestinationField, parsed as TransformStep[]);
+            const invalidIdx = parsed.findIndex(
+                step =>
+                    typeof step !== 'object' ||
+                    step === null ||
+                    Array.isArray(step) ||
+                    typeof (step as Record<string, unknown>)['Type'] !== 'string' ||
+                    ((step as Record<string, unknown>)['Type'] as string).trim().length === 0
+            );
+            if (invalidIdx !== -1) {
+                issues.push({
+                    Severity: 'error',
+                    Code: 'INVALID_TRANSFORM_PIPELINE',
+                    Message: `TransformPipelineJson for '${canonicalEntityName}.${fm.DestinationField}' has an invalid step at index ${invalidIdx} (expected object with non-empty string Type).`,
+                    FileName: sheet.FileName,
+                    SheetName: sheet.SheetName,
+                    RowNumber: 0,
+                    ColumnName: fm.SourceColumn,
+                    EntityName: canonicalEntityName,
+                    FieldName: fm.DestinationField,
+                });
+                continue;
+            }
+            map.set(fm, parsed as TransformStep[]);
         } catch (err) {
             issues.push({
                 Severity: 'error',
@@ -1304,7 +1346,7 @@ function composeExternalId(
 function extractPlannedFields(
     workingRow: FlatFileExpandedWorkingRow,
     slice: FlatFileEntitySliceSpec,
-    parsedTransforms: ReadonlyMap<string, TransformStep[]>,
+    parsedTransforms: ReadonlyMap<FlatFileFieldMappingEntry, TransformStep[]>,
     fileName: string,
     sheetName: string,
     canonicalEntityName: string,
@@ -1313,7 +1355,7 @@ function extractPlannedFields(
     const fields: Record<string, unknown> = {};
     for (const fm of slice.FieldMappings) {
         let effectiveVal: unknown = getOwnProp(workingRow.Values, fm.SourceColumn);
-        const steps = parsedTransforms.get(fm.DestinationField);
+        const steps = parsedTransforms.get(fm);
         if (steps && steps.length > 0) {
             try {
                 const transformed = PREFLIGHT_TRANSFORM_ENGINE.ExecutePipeline(
@@ -1350,7 +1392,7 @@ function extractPlannedFields(
         }
     }
 
-    const seqField = slice.RowExpansion?.SequenceFieldName;
+    const seqField = slice.RowExpansion?.SequenceFieldName?.trim();
     if (seqField && workingRow.ExpansionIndex !== undefined) {
         setOwnProp(fields, seqField, workingRow.ExpansionIndex);
     }
@@ -1554,18 +1596,20 @@ function isWritableImportField(field: FlatFileEntityFieldDescriptor): boolean {
     if (field.Name.toLowerCase().startsWith('__mj_')) {
         return false;
     }
-    if (field.IsPrimaryKey) {
-        const lowerType = field.Type.toLowerCase();
-        const isAutoGenPk =
-            Boolean(field.AutoIncrement) ||
-            Boolean(field.HasDefault) ||
-            isUuidSqlType(lowerType);
-        return !isAutoGenPk;
-    }
-    // IS-A inherited parent fields have IsVirtual = true and IsReadOnly = false (writable via BaseEntity.SetMany).
     if (field.IsReadOnly === true) {
         return false;
     }
+    if (field.IsPrimaryKey) {
+        const lowerType = field.Type.toLowerCase();
+        // Composite-PK join tables and 1:1 FK-PK entities carry UUID primary keys that reference a parent entity and MUST be writable.
+        const isFkPrimaryKey = Boolean(field.RelatedEntityID || field.RelatedEntityName);
+        const isAutoGenPk =
+            Boolean(field.AutoIncrement) ||
+            Boolean(field.HasDefault) ||
+            (isUuidSqlType(lowerType) && !isFkPrimaryKey);
+        return !isAutoGenPk;
+    }
+    // IS-A inherited parent fields have IsVirtual = true and IsReadOnly = false (writable via BaseEntity.SetMany).
     if (field.IsVirtual === true && field.IsReadOnly === undefined) {
         return false;
     }
@@ -1998,7 +2042,8 @@ function checkValueMatchesFieldType(
         if (bigVal === null) {
             return `value '${String(value)}' is not a valid integer.`;
         }
-        if (bigVal < SQL_BIGINT_MIN || bigVal > SQL_BIGINT_MAX) {
+        const minBigInt = typeLower === 'bigserial' ? 1n : SQL_BIGINT_MIN;
+        if (bigVal < minBigInt || bigVal > SQL_BIGINT_MAX) {
             return `value '${bigVal.toString()}' is out of range for ${field.Type}.`;
         }
         return null;
@@ -2190,7 +2235,10 @@ export function ResolveSavedLayoutSheetAssignments(
             RequiredCols: new Set<string>(),
         };
         for (const fm of slice.FieldMappings) {
-            addRequired(entry.RequiredCols, fm.SourceColumn);
+            // Synthetic columns supplied solely via DefaultValue or a TransformPipelineJson are not required in the uploaded sheet headers.
+            if ((fm.DefaultValue === undefined || fm.DefaultValue === null) && !fm.TransformPipelineJson) {
+                addRequired(entry.RequiredCols, fm.SourceColumn);
+            }
         }
         for (const keyCol of slice.ExternalKeyColumns) {
             addRequired(entry.RequiredCols, keyCol);
@@ -2208,10 +2256,7 @@ export function ResolveSavedLayoutSheetAssignments(
     }
 
     const requirements = Array.from(slicesBySheet.values());
-    if (requirements.length === 0) {
-        return new Map();
-    }
-    if (sheets.length < requirements.length) {
+    if (requirements.length === 0 || sheets.length < requirements.length) {
         return null;
     }
 
@@ -2222,74 +2267,125 @@ export function ResolveSavedLayoutSheetAssignments(
         Headers: new Set(s.Fingerprint.NormalizedHeaders),
     }));
 
-    const candidatesPerReq = requirements.map(req => {
-        const exactKeyMatches: number[] = [];
-        const sameNameCoverMatches: number[] = [];
-        const headerCoverMatches: number[] = [];
+    const INF_COST = 1_000_000_000;
+    const EXACT_KEY_COST = 0;
+    const SAME_NAME_COST = 10;
+    const HEADER_COVER_COST = 100;
 
-        for (let i = 0; i < uploadedMeta.length; i++) {
-            const up = uploadedMeta[i];
+    const costMatrix: number[][] = requirements.map(req =>
+        uploadedMeta.map(up => {
             if (req.RequiredCols.size === 0) {
                 if (up.SheetKey === req.SheetKey) {
-                    exactKeyMatches.push(i);
-                } else if (requirements.length === 1 && sheets.length === 1) {
-                    headerCoverMatches.push(i);
-                } else if (requirements.length === 1 && up.Sheet.Fingerprint.Hash === layout.FingerprintHash) {
-                    headerCoverMatches.push(i);
+                    return EXACT_KEY_COST;
                 }
-                continue;
+                if (requirements.length === 1 && sheets.length === 1) {
+                    return HEADER_COVER_COST;
+                }
+                if (requirements.length === 1 && up.Sheet.Fingerprint.Hash === layout.FingerprintHash) {
+                    return HEADER_COVER_COST;
+                }
+                return INF_COST;
             }
-            let coversAll = true;
             for (const col of req.RequiredCols) {
                 if (!up.Headers.has(col)) {
-                    coversAll = false;
-                    break;
+                    return INF_COST;
                 }
             }
-            if (!coversAll) {
-                continue;
-            }
             if (up.SheetKey === req.SheetKey) {
-                exactKeyMatches.push(i);
-            } else if (req.SheetNameLower && up.SheetNameLower === req.SheetNameLower) {
-                sameNameCoverMatches.push(i);
-            } else {
-                headerCoverMatches.push(i);
+                return EXACT_KEY_COST;
             }
-        }
-        return [...exactKeyMatches, ...sameNameCoverMatches, ...headerCoverMatches];
-    });
-
-    const assignedReqBySheet = new Array<number>(uploadedMeta.length).fill(-1);
-    const tryAssign = (reqIdx: number, visited: boolean[]): boolean => {
-        for (const sheetIdx of candidatesPerReq[reqIdx]) {
-            if (visited[sheetIdx]) continue;
-            visited[sheetIdx] = true;
-            if (
-                assignedReqBySheet[sheetIdx] === -1 ||
-                tryAssign(assignedReqBySheet[sheetIdx], visited)
-            ) {
-                assignedReqBySheet[sheetIdx] = reqIdx;
-                return true;
+            if (req.SheetNameLower && up.SheetNameLower === req.SheetNameLower) {
+                return SAME_NAME_COST;
             }
-        }
-        return false;
-    };
+            return HEADER_COVER_COST;
+        })
+    );
 
-    for (let reqIdx = 0; reqIdx < requirements.length; reqIdx++) {
-        if (!tryAssign(reqIdx, new Array<boolean>(uploadedMeta.length).fill(false))) {
-            return null;
-        }
+    const matchedSheetByReq = solveMinCostSheetAssignment(costMatrix, INF_COST);
+    if (!matchedSheetByReq) {
+        return null;
     }
 
     const assignment = new Map<string, FlatFileParsedSheet>();
-    for (let sheetIdx = 0; sheetIdx < assignedReqBySheet.length; sheetIdx++) {
-        const reqIdx = assignedReqBySheet[sheetIdx];
-        if (reqIdx >= 0) {
-            assignment.set(requirements[reqIdx].SheetKey, uploadedMeta[sheetIdx].Sheet);
-        }
+    for (let reqIdx = 0; reqIdx < requirements.length; reqIdx++) {
+        assignment.set(requirements[reqIdx].SheetKey, uploadedMeta[matchedSheetByReq[reqIdx]].Sheet);
     }
     return assignment;
+}
+
+/**
+ * Exact rectangular Hungarian (Kuhn-Munkres) minimum-cost assignment for `rows <= cols`.
+ * Ensures exact-key and same-sheet-name matches are strictly preferred over generic
+ * header-cover matches without failing when a feasible complete assignment exists.
+ */
+function solveMinCostSheetAssignment(costMatrix: readonly (readonly number[])[], infCost: number): number[] | null {
+    const rowCount = costMatrix.length;
+    const colCount = rowCount > 0 ? costMatrix[0].length : 0;
+    if (rowCount === 0 || colCount < rowCount) {
+        return null;
+    }
+
+    const u = new Array<number>(rowCount + 1).fill(0);
+    const v = new Array<number>(colCount + 1).fill(0);
+    const p = new Array<number>(colCount + 1).fill(0);
+    const way = new Array<number>(colCount + 1).fill(0);
+
+    for (let i = 1; i <= rowCount; i++) {
+        p[0] = i;
+        let j0 = 0;
+        const minv = new Array<number>(colCount + 1).fill(Number.POSITIVE_INFINITY);
+        const used = new Array<boolean>(colCount + 1).fill(false);
+
+        do {
+            used[j0] = true;
+            const i0 = p[j0];
+            let delta = Number.POSITIVE_INFINITY;
+            let j1 = 0;
+            for (let j = 1; j <= colCount; j++) {
+                if (used[j]) continue;
+                const cur = costMatrix[i0 - 1][j - 1] - u[i0] - v[j];
+                if (cur < minv[j]) {
+                    minv[j] = cur;
+                    way[j] = j0;
+                }
+                if (minv[j] < delta) {
+                    delta = minv[j];
+                    j1 = j;
+                }
+            }
+            if (j1 === 0) {
+                return null;
+            }
+            for (let j = 0; j <= colCount; j++) {
+                if (used[j]) {
+                    u[p[j]] += delta;
+                    v[j] -= delta;
+                } else {
+                    minv[j] -= delta;
+                }
+            }
+            j0 = j1;
+        } while (p[j0] !== 0);
+
+        do {
+            const j1 = way[j0];
+            p[j0] = p[j1];
+            j0 = j1;
+        } while (j0 !== 0);
+    }
+
+    const matchedColByRow = new Array<number>(rowCount).fill(-1);
+    for (let j = 1; j <= colCount; j++) {
+        if (p[j] > 0) {
+            const r = p[j] - 1;
+            const c = j - 1;
+            if (costMatrix[r][c] >= infCost) {
+                return null;
+            }
+            matchedColByRow[r] = c;
+        }
+    }
+    return matchedColByRow.every(c => c >= 0) ? matchedColByRow : null;
 }
 
 function findMatchingSavedLayout(
@@ -2300,20 +2396,25 @@ function findMatchingSavedLayout(
         return null;
     }
     const sheetHashes = new Set(sheets.map(s => s.Fingerprint.Hash));
-    const candidates = savedLayouts.filter(layout => {
+    const candidates: Array<{ Layout: FlatFileSavedLayout; MatchedSheetCount: number }> = [];
+    for (const layout of savedLayouts) {
         if (!layout.FingerprintHash || !sheetHashes.has(layout.FingerprintHash)) {
-            return false;
+            continue;
         }
-        return ResolveSavedLayoutSheetAssignments(layout, sheets) !== null;
-    });
+        const assignments = ResolveSavedLayoutSheetAssignments(layout, sheets);
+        if (assignments !== null && assignments.size > 0) {
+            candidates.push({ Layout: layout, MatchedSheetCount: assignments.size });
+        }
+    }
     if (candidates.length === 0) {
         return null;
     }
     candidates.sort((a, b) => {
-        if (b.UsageCount !== a.UsageCount) return b.UsageCount - a.UsageCount;
-        return b.UpdatedAt.localeCompare(a.UpdatedAt);
+        if (b.MatchedSheetCount !== a.MatchedSheetCount) return b.MatchedSheetCount - a.MatchedSheetCount;
+        if (b.Layout.UsageCount !== a.Layout.UsageCount) return b.Layout.UsageCount - a.Layout.UsageCount;
+        return b.Layout.UpdatedAt.localeCompare(a.Layout.UpdatedAt);
     });
-    return candidates[0];
+    return candidates[0].Layout;
 }
 
 /**
@@ -2596,10 +2697,10 @@ function sanitizeSampleForAiPrompt(raw: string): string {
     if (looksLikePhoneNumber(trimmed)) {
         return '[phone]';
     }
-    const maskedEmails = maskEmbeddedEmails(trimmed);
-    const truncated = maskedEmails.length > MAX_AI_SAMPLE_VALUE_LENGTH
-        ? `${maskedEmails.slice(0, MAX_AI_SAMPLE_VALUE_LENGTH)}...`
-        : maskedEmails;
+    const redacted = redactEmbeddedPiiAndSecrets(maskEmbeddedEmails(trimmed));
+    const truncated = redacted.length > MAX_AI_SAMPLE_VALUE_LENGTH
+        ? `${redacted.slice(0, MAX_AI_SAMPLE_VALUE_LENGTH)}...`
+        : redacted;
     return neutralizeAngleBrackets(truncated);
 }
 
@@ -2732,6 +2833,118 @@ function maskEmbeddedEmails(value: string): string {
     return out;
 }
 
+const SECRET_BOUNDARY_CHARS = new Set([' ', ',', ';', ':', '(', ')', '[', ']', '{', '}', '<', '>', '"', "'", '|', '=']);
+
+function redactEmbeddedPiiAndSecrets(value: string): string {
+    const tokensRedacted = redactEmbeddedWordTokens(value);
+    return redactEmbeddedNumericSpans(tokensRedacted);
+}
+
+function redactEmbeddedWordTokens(value: string): string {
+    let out = '';
+    let start = 0;
+    let redactNextToken = false;
+    for (let i = 0; i <= value.length; i++) {
+        const isEnd = i === value.length;
+        const ch = isEnd ? '' : value[i];
+        if (isEnd || SECRET_BOUNDARY_CHARS.has(ch)) {
+            if (i > start) {
+                const token = value.slice(start, i);
+                const lower = token.toLowerCase();
+                if (redactNextToken) {
+                    out += '[redacted]';
+                    redactNextToken = false;
+                } else if (lower === 'bearer' || lower === 'basic') {
+                    out += token;
+                    redactNextToken = ch === ' ';
+                } else if (looksLikeSecretToken(token)) {
+                    out += '[redacted]';
+                } else if (looksLikeSsn(token)) {
+                    out += '[ssn]';
+                } else {
+                    out += token;
+                }
+            }
+            if (!isEnd) {
+                out += ch;
+                if (ch !== ' ') {
+                    redactNextToken = false;
+                }
+            }
+            start = i + 1;
+        }
+    }
+    return out;
+}
+
+function isNumericSpanChar(ch: string): boolean {
+    const code = ch.charCodeAt(0);
+    return (
+        (code >= 48 && code <= 57) ||
+        ch === '-' ||
+        ch === ' ' ||
+        ch === '(' ||
+        ch === ')' ||
+        ch === '+' ||
+        ch === '.'
+    );
+}
+
+function isNumericSpanStart(ch: string): boolean {
+    const code = ch.charCodeAt(0);
+    return (code >= 48 && code <= 57) || ch === '(' || ch === '+';
+}
+
+function redactEmbeddedNumericSpans(value: string): string {
+    let out = '';
+    let i = 0;
+    while (i < value.length) {
+        if (!isNumericSpanStart(value[i])) {
+            out += value[i];
+            i++;
+            continue;
+        }
+        // Leave ISO date prefixes (YYYY-MM-DD) untouched so timestamps like '2025-01-15 10:30:00' are not misclassified as phone numbers.
+        if (i + 10 <= value.length && IsDateOnlyString(value.slice(i, i + 10))) {
+            out += value.slice(i, i + 10);
+            i += 10;
+            continue;
+        }
+        let end = i + 1;
+        while (end < value.length && isNumericSpanChar(value[end])) {
+            end++;
+        }
+        // Trim trailing non-digit characters from the candidate span so surrounding whitespace/punctuation is preserved.
+        let trimEnd = end;
+        while (trimEnd > i) {
+            const c = value.charCodeAt(trimEnd - 1);
+            if (c >= 48 && c <= 57) break;
+            trimEnd--;
+        }
+        const candidate = value.slice(i, trimEnd);
+        if (candidate.length >= 10) {
+            if (looksLikeSsn(candidate)) {
+                out += '[ssn]';
+                i = trimEnd;
+                continue;
+            }
+            if (looksLikeCardOrAccountNumber(candidate)) {
+                out += '[number]';
+                i = trimEnd;
+                continue;
+            }
+            if (looksLikePhoneNumber(candidate)) {
+                out += '[phone]';
+                i = trimEnd;
+                continue;
+            }
+        }
+        out += value.slice(i, end);
+        i = end;
+    }
+    return out;
+}
+
 function parseAiResponsePayload(
     rawResponse: string | Record<string, unknown> | unknown[]
 ): Record<string, unknown> | null {
@@ -2741,12 +2954,24 @@ function parseAiResponsePayload(
     if (typeof rawResponse !== 'string') {
         return rawResponse;
     }
-    const stripped = stripMarkdownCodeFence(rawResponse.trim());
-    if (stripped.length === 0) {
+    const trimmed = rawResponse.trim();
+    if (trimmed.length === 0) {
         return null;
     }
+    const direct = tryParseAiJsonText(trimmed);
+    if (direct !== null) {
+        return direct;
+    }
+    const stripped = stripMarkdownCodeFence(trimmed);
+    if (stripped.length === 0 || stripped === trimmed) {
+        return null;
+    }
+    return tryParseAiJsonText(stripped);
+}
+
+function tryParseAiJsonText(text: string): Record<string, unknown> | null {
     try {
-        const parsed: unknown = JSON.parse(stripped);
+        const parsed: unknown = JSON.parse(text);
         if (Array.isArray(parsed)) {
             return { Suggestions: parsed };
         }
@@ -2795,14 +3020,48 @@ interface ValidHeaderTarget {
     SheetName: string;
 }
 
+function addHeaderTargetWithCollisionSentinel(
+    map: Map<string, ValidHeaderTarget | null>,
+    key: string,
+    target: ValidHeaderTarget
+): void {
+    if (!map.has(key)) {
+        map.set(key, target);
+        return;
+    }
+    const existing = map.get(key);
+    if (
+        existing &&
+        (existing.Header !== target.Header ||
+            existing.FileName !== target.FileName ||
+            existing.SheetName !== target.SheetName)
+    ) {
+        map.set(key, null);
+    }
+}
+
+function addSheetHeaderMapWithCollisionSentinel(
+    map: Map<string, Map<string, ValidHeaderTarget | null> | null>,
+    key: string,
+    headerMap: Map<string, ValidHeaderTarget | null>
+): void {
+    if (!map.has(key)) {
+        map.set(key, headerMap);
+        return;
+    }
+    if (map.get(key) !== headerMap) {
+        map.set(key, null);
+    }
+}
+
 function buildValidHeaderLookup(
     sheets: readonly FlatFileParsedSheet[]
 ): {
-    ByFileAndSheet: Map<string, Map<string, ValidHeaderTarget>>;
-    ByUniqueSheet: Map<string, Map<string, ValidHeaderTarget>>;
-    ByUniqueFile: Map<string, Map<string, ValidHeaderTarget>>;
+    ByFileAndSheet: Map<string, Map<string, ValidHeaderTarget | null> | null>;
+    ByUniqueSheet: Map<string, Map<string, ValidHeaderTarget | null>>;
+    ByUniqueFile: Map<string, Map<string, ValidHeaderTarget | null>>;
 } {
-    const byFileAndSheet = new Map<string, Map<string, ValidHeaderTarget>>();
+    const byFileAndSheet = new Map<string, Map<string, ValidHeaderTarget | null> | null>();
     const sheetCounts = new Map<string, number>();
     const fileCounts = new Map<string, number>();
     for (const sheet of sheets) {
@@ -2820,30 +3079,28 @@ function buildValidHeaderLookup(
         }
     }
 
-    const byUniqueSheet = new Map<string, Map<string, ValidHeaderTarget>>();
-    const byUniqueFile = new Map<string, Map<string, ValidHeaderTarget>>();
+    const byUniqueSheet = new Map<string, Map<string, ValidHeaderTarget | null>>();
+    const byUniqueFile = new Map<string, Map<string, ValidHeaderTarget | null>>();
     for (const sheet of sheets) {
-        const headerMap = new Map<string, ValidHeaderTarget>();
+        const headerMap = new Map<string, ValidHeaderTarget | null>();
         for (const header of sheet.Headers) {
             const target: ValidHeaderTarget = {
                 Header: header,
                 FileName: sheet.FileName,
                 SheetName: sheet.SheetName,
             };
-            headerMap.set(header.toLowerCase(), target);
+            addHeaderTargetWithCollisionSentinel(headerMap, header.toLowerCase(), target);
             const sanitizedHeader = sanitizeMetadataForAiPrompt(header).toLowerCase();
-            if (!headerMap.has(sanitizedHeader)) {
-                headerMap.set(sanitizedHeader, target);
-            }
+            addHeaderTargetWithCollisionSentinel(headerMap, sanitizedHeader, target);
         }
         const rawFile = sheet.FileName;
         const sanFile = sanitizeMetadataForAiPrompt(sheet.FileName);
         const rawSheet = sheet.SheetName;
         const sanSheet = sanitizeMetadataForAiPrompt(sheet.SheetName);
-        byFileAndSheet.set(BuildFlatFileSheetKey(rawFile, rawSheet), headerMap);
-        byFileAndSheet.set(BuildFlatFileSheetKey(sanFile, sanSheet), headerMap);
-        byFileAndSheet.set(BuildFlatFileSheetKey(rawFile, sanSheet), headerMap);
-        byFileAndSheet.set(BuildFlatFileSheetKey(sanFile, rawSheet), headerMap);
+        addSheetHeaderMapWithCollisionSentinel(byFileAndSheet, BuildFlatFileSheetKey(rawFile, rawSheet), headerMap);
+        addSheetHeaderMapWithCollisionSentinel(byFileAndSheet, BuildFlatFileSheetKey(sanFile, sanSheet), headerMap);
+        addSheetHeaderMapWithCollisionSentinel(byFileAndSheet, BuildFlatFileSheetKey(rawFile, sanSheet), headerMap);
+        addSheetHeaderMapWithCollisionSentinel(byFileAndSheet, BuildFlatFileSheetKey(sanFile, rawSheet), headerMap);
 
         if ((sheetCounts.get(rawSheet.toLowerCase()) ?? 0) === 1) {
             byUniqueSheet.set(rawSheet.toLowerCase(), headerMap);
@@ -2865,20 +3122,6 @@ function buildGlobalHeaderLookup(
     sheets: readonly FlatFileParsedSheet[]
 ): Map<string, ValidHeaderTarget | null> {
     const all = new Map<string, ValidHeaderTarget | null>();
-    const addEntry = (key: string, target: ValidHeaderTarget): void => {
-        if (!all.has(key)) {
-            all.set(key, target);
-            return;
-        }
-        const existing = all.get(key);
-        if (
-            existing &&
-            (existing.FileName !== target.FileName || existing.SheetName !== target.SheetName)
-        ) {
-            // Mark ambiguous across sheets so multi-sheet suggestions without SourceFileName/SourceSheetName are rejected rather than mis-attributed.
-            all.set(key, null);
-        }
-    };
     for (const sheet of sheets) {
         for (const header of sheet.Headers) {
             const target: ValidHeaderTarget = {
@@ -2886,8 +3129,8 @@ function buildGlobalHeaderLookup(
                 FileName: sheet.FileName,
                 SheetName: sheet.SheetName,
             };
-            addEntry(header.toLowerCase(), target);
-            addEntry(sanitizeMetadataForAiPrompt(header).toLowerCase(), target);
+            addHeaderTargetWithCollisionSentinel(all, header.toLowerCase(), target);
+            addHeaderTargetWithCollisionSentinel(all, sanitizeMetadataForAiPrompt(header).toLowerCase(), target);
         }
     }
     return all;
@@ -2915,9 +3158,9 @@ function buildEntityFieldLookup(
 function validateSingleAiSuggestion(
     item: Record<string, unknown>,
     validHeadersBySheet: {
-        ByFileAndSheet: ReadonlyMap<string, ReadonlyMap<string, ValidHeaderTarget>>;
-        ByUniqueSheet: ReadonlyMap<string, ReadonlyMap<string, ValidHeaderTarget>>;
-        ByUniqueFile: ReadonlyMap<string, ReadonlyMap<string, ValidHeaderTarget>>;
+        ByFileAndSheet: ReadonlyMap<string, ReadonlyMap<string, ValidHeaderTarget | null> | null>;
+        ByUniqueSheet: ReadonlyMap<string, ReadonlyMap<string, ValidHeaderTarget | null>>;
+        ByUniqueFile: ReadonlyMap<string, ReadonlyMap<string, ValidHeaderTarget | null>>;
     },
     allValidHeaders: ReadonlyMap<string, ValidHeaderTarget | null>,
     entityFieldLookup: ReadonlyMap<string, { EntityName: string; FieldsByLower: ReadonlyMap<string, string> }>

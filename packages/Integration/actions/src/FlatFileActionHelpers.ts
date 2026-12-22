@@ -89,12 +89,18 @@ export function AddActionOutputParam(
         params.Params = [];
     }
     const nameLower = name.toLowerCase();
-    const existingIdx = params.Params.findIndex(
-        p => p.Name.trim().toLowerCase() === nameLower && (p.Type === 'Output' || p.Type === 'Both')
-    );
+    // Normalize Type via trim().toLowerCase() because SQL Server nchar(10) ActionParam.Type values arrive right-padded (e.g. 'Output    ', 'Both      ').
+    const existingIdx = params.Params.findIndex(p => {
+        const typeLower = typeof p.Type === 'string' ? p.Type.trim().toLowerCase() : '';
+        return p.Name.trim().toLowerCase() === nameLower && (typeLower === 'output' || typeLower === 'both');
+    });
+    const existingTypeLower =
+        existingIdx >= 0 && typeof params.Params[existingIdx].Type === 'string'
+            ? params.Params[existingIdx].Type.trim().toLowerCase()
+            : 'output';
     const plainParam = {
         Name: name,
-        Type: 'Output' as const,
+        Type: (existingTypeLower === 'both' ? 'Both' : 'Output') as ActionParam['Type'],
         Value: value,
     } as ActionParam;
     if (existingIdx >= 0) {
@@ -214,11 +220,16 @@ export function ParseTargetEntityNamesParam(
             if (!Array.isArray(parsed)) {
                 return { ErrorMessage: "Parameter 'TargetEntityNames' JSON must be an array of entity names." };
             }
-            const names = parsed
-                .filter((item): item is string => typeof item === 'string')
+            if (parsed.some(item => typeof item !== 'string')) {
+                return { ErrorMessage: "Parameter 'TargetEntityNames' JSON array must contain only non-empty entity name strings." };
+            }
+            const names = (parsed as string[])
                 .map(s => s.trim())
                 .filter(s => s.length > 0);
-            return { Names: names.length > 0 ? names : undefined };
+            if (names.length === 0) {
+                return { ErrorMessage: "Parameter 'TargetEntityNames' JSON array cannot be empty; omit the parameter to inspect all accessible entities." };
+            }
+            return { Names: names };
         } catch (err) {
             return {
                 ErrorMessage: `Parameter 'TargetEntityNames' is not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
@@ -253,14 +264,53 @@ function parseSingleInputFile(
         typeof obj['StoragePath'] === 'string' && obj['StoragePath'].trim().length > 0
             ? obj['StoragePath'].trim()
             : undefined;
+    const rawStorageAccountID = obj['StorageAccountID'];
+    if (rawStorageAccountID !== undefined && rawStorageAccountID !== null && typeof rawStorageAccountID !== 'string') {
+        return {
+            ErrorMessage: `FilesJSON[${index}] ('${fileName}') 'StorageAccountID' must be a UUID string.`,
+        };
+    }
     const storageAccountID =
-        typeof obj['StorageAccountID'] === 'string' && obj['StorageAccountID'].trim().length > 0
-            ? obj['StorageAccountID'].trim()
+        typeof rawStorageAccountID === 'string' && rawStorageAccountID.trim().length > 0
+            ? rawStorageAccountID.trim()
             : undefined;
+
+    const rawStorageAccountName = obj['StorageAccountName'];
+    if (rawStorageAccountName !== undefined && rawStorageAccountName !== null && typeof rawStorageAccountName !== 'string') {
+        return {
+            ErrorMessage: `FilesJSON[${index}] ('${fileName}') 'StorageAccountName' must be a string.`,
+        };
+    }
     const storageAccountName =
-        typeof obj['StorageAccountName'] === 'string' && obj['StorageAccountName'].trim().length > 0
-            ? obj['StorageAccountName'].trim()
+        typeof rawStorageAccountName === 'string' && rawStorageAccountName.trim().length > 0
+            ? rawStorageAccountName.trim()
             : undefined;
+
+    if (obj['HasHeaderRow'] !== undefined && obj['HasHeaderRow'] !== null && typeof obj['HasHeaderRow'] !== 'boolean') {
+        return {
+            ErrorMessage: `FilesJSON[${index}] ('${fileName}') 'HasHeaderRow' must be a boolean.`,
+        };
+    }
+    if (obj['SheetName'] !== undefined && obj['SheetName'] !== null && typeof obj['SheetName'] !== 'string') {
+        return {
+            ErrorMessage: `FilesJSON[${index}] ('${fileName}') 'SheetName' must be a string.`,
+        };
+    }
+    let delimiter: string | undefined;
+    if (obj['Delimiter'] !== undefined && obj['Delimiter'] !== null && obj['Delimiter'] !== '') {
+        if (
+            typeof obj['Delimiter'] !== 'string' ||
+            obj['Delimiter'].length !== 1 ||
+            obj['Delimiter'] === '"' ||
+            obj['Delimiter'] === '\r' ||
+            obj['Delimiter'] === '\n'
+        ) {
+            return {
+                ErrorMessage: `FilesJSON[${index}] ('${fileName}') 'Delimiter' must be a single non-quote, non-newline character.`,
+            };
+        }
+        delimiter = obj['Delimiter'];
+    }
 
     if (contentText === undefined && contentBase64 === undefined && storagePath === undefined) {
         return {
@@ -319,7 +369,7 @@ function parseSingleInputFile(
             StorageAccountID: storageAccountID,
             StorageAccountName: storageAccountName,
             Format: format,
-            Delimiter: typeof obj['Delimiter'] === 'string' ? obj['Delimiter'] : undefined,
+            Delimiter: delimiter,
             SheetName: typeof obj['SheetName'] === 'string' ? obj['SheetName'] : undefined,
             HasHeaderRow: typeof obj['HasHeaderRow'] === 'boolean' ? obj['HasHeaderRow'] : undefined,
         },
@@ -345,8 +395,18 @@ function parseSliceEntry(
         typeof s['SliceID'] === 'string' && s['SliceID'].trim().length > 0
             ? s['SliceID'].trim()
             : `slice-${index + 1}`;
+    if (s['ExternalKeyColumns'] !== undefined && s['ExternalKeyColumns'] !== null) {
+        if (
+            !Array.isArray(s['ExternalKeyColumns']) ||
+            s['ExternalKeyColumns'].some(c => typeof c !== 'string')
+        ) {
+            return {
+                ErrorMessage: `MappingSpecJSON.EntitySlices[${index}].ExternalKeyColumns must be an array of column name strings.`,
+            };
+        }
+    }
     const extKeyCols = Array.isArray(s['ExternalKeyColumns'])
-        ? s['ExternalKeyColumns'].filter((c): c is string => typeof c === 'string')
+        ? (s['ExternalKeyColumns'] as string[])
         : [];
     const fieldMappings = parseFieldMappingsArray(s['FieldMappings'], index);
     if (fieldMappings.ErrorMessage) {
@@ -523,11 +583,16 @@ function parseReferenceMappingsArray(
                 ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].ReferenceMappings[${i}] requires non-empty string 'DestinationField', 'ParentEntityName', and 'SourceParentKeyColumn'.`,
             };
         }
+        if (r['IsRequired'] !== undefined && r['IsRequired'] !== null && typeof r['IsRequired'] !== 'boolean') {
+            return {
+                ErrorMessage: `MappingSpecJSON.EntitySlices[${sliceIndex}].ReferenceMappings[${i}].IsRequired must be a boolean.`,
+            };
+        }
         out.push({
             DestinationField: r['DestinationField'],
             ParentEntityName: r['ParentEntityName'],
             SourceParentKeyColumn: r['SourceParentKeyColumn'],
-            IsRequired: Boolean(r['IsRequired']),
+            IsRequired: r['IsRequired'] === true,
         });
     }
     return { Entries: out };

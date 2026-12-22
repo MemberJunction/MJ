@@ -60,6 +60,13 @@ export class PreviewFlatFileImportAction extends BaseAction {
 
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
         try {
+            if (!params.ContextUser) {
+                return {
+                    Success: false,
+                    ResultCode: 'ACCESS_DENIED',
+                    Message: 'ContextUser is required to preview a flat file import.',
+                };
+            }
             const filesRaw = GetActionStringParam(params, 'FilesJSON');
             if (!filesRaw) {
                 return {
@@ -185,8 +192,11 @@ export class PreviewFlatFileImportAction extends BaseAction {
         preview: FlatFilePreviewResult,
         isValid: boolean
     ): void {
-        // Omit raw Rows from action output JSON to avoid serializing/logging entire uploaded datasets.
-        const sheetSummaries = preview.Sheets.map(sheet => ({ ...sheet, Rows: [] }));
+        // Omit raw Rows and per-row RowSourceNumbers from action output JSON to avoid serializing/logging large payloads.
+        const sheetSummaries = preview.Sheets.map(({ RowSourceNumbers: _rowSourceNumbers, ...rest }) => ({
+            ...rest,
+            Rows: [],
+        }));
         AddActionOutputParam(params, 'SheetsJSON', JSON.stringify(sheetSummaries));
         AddActionOutputParam(
             params,
