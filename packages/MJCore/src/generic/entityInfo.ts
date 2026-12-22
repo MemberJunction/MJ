@@ -645,6 +645,25 @@ export class FieldSecurityError extends Error {
 }
 
 /**
+ * Key that marks a failed view result (or cache-check item) whose message is a field-security
+ * refusal, so a transport that replaces failure messages with a fixed one can let it through.
+ * A symbol key is never serialized and cannot be produced by database text; it is enumerable so
+ * an object spread keeps it.
+ */
+export const FieldSecurityRefusalKey: unique symbol = Symbol.for('MemberJunction.FieldSecurityRefusal');
+
+/** Marks `result` as carrying a field-security refusal and returns it. */
+export function MarkFieldSecurityRefusal<T extends object>(result: T): T {
+    (result as Record<symbol, unknown>)[FieldSecurityRefusalKey] = true;
+    return result;
+}
+
+/** True when `result` was marked by {@link MarkFieldSecurityRefusal}. */
+export function IsFieldSecurityRefusal(result: unknown): boolean {
+    return typeof result === 'object' && result !== null && (result as Record<symbol, unknown>)[FieldSecurityRefusalKey] === true;
+}
+
+/**
  * Field-level (column-level) security settings. Maps an entity FIELD to a role, carrying three
  * independent trinary verbs — Read, Update and Create. One row per (field, role).
  *

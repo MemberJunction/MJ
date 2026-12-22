@@ -1,7 +1,7 @@
 import { Arg, Ctx, Field, InputType, Int, ObjectType, PubSubEngine, Query, Resolver } from 'type-graphql';
 import { AppContext } from '../types.js';
 import { ResolverBase } from './ResolverBase.js';
-import { LogError, LogStatus, EntityInfo, FieldSecurityError, RunViewWithCacheCheckResult, RunViewsWithCacheCheckResponse, RunViewWithCacheCheckParams, AggregateResult, CompositeKey } from '@memberjunction/core';
+import { LogError, LogStatus, EntityInfo, FieldSecurityError, IsFieldSecurityRefusal, RunViewWithCacheCheckResult, RunViewsWithCacheCheckResponse, RunViewWithCacheCheckParams, AggregateResult, CompositeKey } from '@memberjunction/core';
 import { ClientSafeViewFailure, VIEW_QUERY_FAILED_MESSAGE } from './viewQueryFailure.js';
 
 import { UUIDsEqual } from '@memberjunction/global';
@@ -1384,7 +1384,7 @@ export class RunViewResolver extends ResolverBase {
     return {
       ...response,
       errorMessage: safe(response.errorMessage),
-      results: response.results?.map((r) => (r.errorMessage ? { ...r, errorMessage: safe(r.errorMessage) } : r)),
+      results: response.results?.map((r) => (r.errorMessage && !IsFieldSecurityRefusal(r) ? { ...r, errorMessage: safe(r.errorMessage) } : r)),
     };
   }
 

@@ -1,6 +1,7 @@
 import { BaseEntity, EntityInfo, IMetadataProvider, LoadRecordPassingReadHooks, LogError, Metadata, ProjectEntityValueRowsForUser, ProjectEntityValuesForUser, RunView, RunQuery, UserInfo, CompositeKey} from "@memberjunction/core";
 import { ClientClauseScreen, UserCache } from "@memberjunction/generic-database-provider";
 import { a2aServerSettings } from './config.js';
+import { RunViewForClient } from './viewQueryFailure.js';
 
 export interface OperationResult {
     success: boolean;
@@ -274,12 +275,12 @@ export class EntityOperations {
                 entity,
             );
             const rv = new RunView();
-            const queryResult = await rv.RunView({
+            const queryResult = await RunViewForClient(rv.RunView({
                 EntityName: entity.Name,
                 ExtraFilter: parameters.extraFilter,
                 OrderBy: parameters.orderBy,
                 Fields: parameters.fields,
-            }, this.contextUser);
+            }, this.contextUser), entity.Name);
             const rows = ProjectEntityValueRowsForUser(this.provider, entity, queryResult.Results, this.contextUser) ?? queryResult.Results;
             
             return { success: true, result: rows === queryResult.Results ? queryResult : { ...queryResult, Results: rows } };
