@@ -358,8 +358,12 @@ export class EntityField {
 
                 const tsType = this._entityFieldInfo.TSType;
 
-                // Special handling for bit/Boolean types - treat truthy values as equivalent
+                // Special handling for bit/Boolean types - treat truthy values as equivalent,
+                // while keeping null/undefined/NaN distinct from false
                 if (tsType === EntityFieldTSType.Boolean) {
+                    if (oldNull || curNull) {
+                        return true;
+                    }
                     // Convert both values to boolean for comparison
                     const oldBool = this.convertToBoolean(oldCompare);
                     const newBool = this.convertToBoolean(newCompare);

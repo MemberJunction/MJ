@@ -116,9 +116,10 @@ import {
     OllamaLLM,
 } from '@memberjunction/ai-ollama';
 
-// @memberjunction/ai-openai (7 classes)
+// @memberjunction/ai-openai (8 classes)
 import {
     OpenAIAudioGenerator,
+    OpenAICompatibleLLM,
     OpenAIDecision,
     OpenAIEmbedding,
     OpenAIImageGenerator,
@@ -1969,7 +1970,7 @@ import {
  * enough to trip TS2590; the exported array is their concatenation.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_0: any[] = [
+const CLASS_REGISTRATIONS_1: any[] = [
     AnthropicLLM,
     AzureEmbedding,
     AzureLLM,
@@ -2004,6 +2005,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     OllamaEmbedding,
     OllamaLLM,
     OpenAIAudioGenerator,
+    OpenAICompatibleLLM,
     OpenAIDecision,
     OpenAIEmbedding,
     OpenAIImageGenerator,
@@ -2169,11 +2171,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIVendorEntity,
     MJAIVendorTypeDefinitionEntity,
     MJAIVendorTypeEntity,
-    MJAPIApplicationEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_1: any[] = [
+const CLASS_REGISTRATIONS_2: any[] = [
+    MJAPIApplicationEntity,
     MJAPIApplicationScopeEntity,
     MJAPIKeyApplicationEntity,
     MJAPIKeyEntity,
@@ -2373,11 +2375,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJEntityUniqueKeyEntity,
     MJEnvironmentEntity,
     MJEnvironmentEntityExtended,
-    MJErrorLogEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_2: any[] = [
+const CLASS_REGISTRATIONS_3: any[] = [
+    MJErrorLogEntity,
     MJExperimentEntity,
     MJExperimentSessionEntity,
     MJExperimentSessionIterationEntity,
@@ -2577,11 +2579,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJSearchProviderEntity,
     MJSearchScopeEntity,
     MJSearchScopeEntityEntity,
-    MJSearchScopeExternalIndexEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_3: any[] = [
+const CLASS_REGISTRATIONS_4: any[] = [
+    MJSearchScopeExternalIndexEntity,
     MJSearchScopeGraphEntity,
     MJSearchScopePermissionEntity,
     MJSearchScopeProviderEntity,
@@ -2781,11 +2783,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     GetLearnWorldsUserDetailsAction,
     GetLearnWorldsUserProgressAction,
     GetLearnWorldsUsersAction,
-    GetQuizResultsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
+const CLASS_REGISTRATIONS_5: any[] = [
+    GetQuizResultsAction,
     GetUserEnrollmentsAction,
     OnboardLearnerAction,
     SSOLoginAction,
@@ -2985,11 +2987,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AgentSkillsHelper,
     AgentStepExecutionHelper,
     AgentSubAgentHelper,
-    ArtifactWorkspaceChannelServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
+const CLASS_REGISTRATIONS_6: any[] = [
+    ArtifactWorkspaceChannelServer,
     CSVToolLibrary,
     CardsChannelServer,
     ChatStepHandler,
@@ -3189,11 +3191,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJFieldSuggestionEntityServer,
     MJFileEntityServer,
     MJGraphConceptEntityServer,
-    MJGraphContradictionSweepVerdictEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
+const CLASS_REGISTRATIONS_7: any[] = [
+    MJGraphContradictionSweepVerdictEntityServer,
     MJGraphDecisionClassEntityServer,
     MJGraphEdgeEntityServer,
     MJGraphEdgeProviderEntityServer,
@@ -3393,11 +3395,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     GitHubCreateOrUpdateIssueAction,
     GitHubCreatePullRequestAction,
     GitHubGetPullRequestContextAction,
-    GitHubGetRepositoryContextAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
+const CLASS_REGISTRATIONS_8: any[] = [
+    GitHubGetRepositoryContextAction,
     GitHubGetWorkflowRunAndLogsAction,
     GitHubListRepositoryTreeAction,
     GitHubMergePullRequestAction,
@@ -3592,7 +3594,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const CLASS_REGISTRATIONS: any[] = [
-    ...CLASS_REGISTRATIONS_0,
     ...CLASS_REGISTRATIONS_1,
     ...CLASS_REGISTRATIONS_2,
     ...CLASS_REGISTRATIONS_3,
@@ -3600,13 +3601,14 @@ export const CLASS_REGISTRATIONS: any[] = [
     ...CLASS_REGISTRATIONS_5,
     ...CLASS_REGISTRATIONS_6,
     ...CLASS_REGISTRATIONS_7,
+    ...CLASS_REGISTRATIONS_8,
 ];
 
 /** Marker constant indicating the manifest has been loaded. */
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1590;
+export const CLASS_REGISTRATIONS_COUNT = 1591;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

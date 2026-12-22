@@ -838,11 +838,18 @@ export class AgentPromptExecutionHelper {
                 };
             }
 
+            // Payloads are persisted separately via PayloadAtStart/PayloadAtEnd (through
+            // SerializePayloadAtStart/SerializePayloadAtEnd); omit them from OutputData.nextStep
+            // so unsummarized or sensitive payloads are never duplicated or leaked here.
+            const nextStepForOutput: BaseAgentNextStep<P> & { reasoning: string } = {
+                ...updatedNextStep,
+                reasoning: ctx.MessagingHelper.GetNextStepReasoning(ctx, updatedNextStep),
+            };
+            delete nextStepForOutput.newPayload;
+            delete nextStepForOutput.previousPayload;
+
             const outputData = {
-                nextStep: {
-                    ...updatedNextStep,
-                    reasoning: ctx.MessagingHelper.GetNextStepReasoning(ctx, updatedNextStep),
-                },
+                nextStep: nextStepForOutput,
                 ...(currentStepPayloadChangeResult && {
                     payloadChangeResult: currentStepPayloadChangeResult,
                 }),

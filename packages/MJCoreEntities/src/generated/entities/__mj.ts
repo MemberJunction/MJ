@@ -23866,13 +23866,13 @@ export class MJAIModelPriceUnitTypeEntity extends BaseEntity<MJAIModelPriceUnitT
  *
  * Two kinds of type live here, and the distinction is the whole point of the file:
  *
- * 1. **Shared modality sections** (`MJAIModelTypeEntity_LLMConfigurationSettings`, `MJAIModelTypeEntity_RealtimeConfigurationSettings`,
- *    `MJAIModelTypeEntity_VisionConfigurationSettings`, `MJAIModelTypeEntity_AudioConfigurationSettings`, `MJAIModelTypeEntity_DecisionConfigurationSettings`,
- *    `MJAIModelTypeEntity_PrivacyConfigurationSettings`, `MJAIModelTypeEntity_EmbeddingConfigurationSettings`) —
+ * 1. **Shared modality sections** (`LLMConfigurationSettings`, `RealtimeConfigurationSettings`,
+ *    `VisionConfigurationSettings`, `AudioConfigurationSettings`, `DecisionConfigurationSettings`,
+ *    `PrivacyConfigurationSettings`, `EmbeddingConfigurationSettings`) —
  *    what "the LLM configuration"
  *    MEANS, defined once and reused by every layer that carries a configuration bag.
- * 2. **Per-table outer types** (`MJAIModelTypeEntity_IAIModelConfiguration`, `MJAIModelTypeEntity_IAIPromptConfiguration`,
- *    `MJAIModelTypeEntity_IAIPromptModelConfiguration`) — one per `JSONType`, so each table names its own type even
+ * 2. **Per-table outer types** (`IAIModelConfiguration`, `IAIPromptConfiguration`,
+ *    `IAIPromptModelConfiguration`) — one per `JSONType`, so each table names its own type even
  *    though they compose the same sections.
  *
  * ```
@@ -23939,7 +23939,7 @@ export interface MJAIModelTypeEntity_LLMConfigurationSettings {
     /**
      * **Catalog layers only.** Whether prompts run against this model default to native tool calling
      * when they express no preference of their own. POLICY flag — subordinate to
-     * {@link MJAIModelTypeEntity_LLMConfigurationSettings.SupportsNativeToolCalling}.
+     * {@link LLMConfigurationSettings.SupportsNativeToolCalling}.
      */
     DefaultToNativeToolCalling?: boolean | null;
 
@@ -23957,7 +23957,7 @@ export interface MJAIModelTypeEntity_LLMConfigurationSettings {
      * else — completion, chat, delegation, payload changes — is the JSON envelope. `'implicit'` is the
      * implicit protocol: sub-agents, `payload_change_request` and `ask_user` are tools too, a tool call
      * continues the loop, and plain text with no call ends the turn as task completion. Consulted only
-     * when the gate resolves native; subordinate to {@link MJAIModelTypeEntity_LLMConfigurationSettings.SupportsNativeToolCalling}.
+     * when the gate resolves native; subordinate to {@link LLMConfigurationSettings.SupportsNativeToolCalling}.
      */
     NativeControlFlow?: 'envelope' | 'implicit' | null;
 
@@ -23997,6 +23997,72 @@ export interface MJAIModelTypeEntity_LLMConfigurationSettings {
      * Consumed by the loop agent's trailing runtime-state layout.
      */
     PrefixPromptCache?: boolean | null;
+
+    /**
+     * **Catalog layers only.** Endpoint, authentication, and compatibility settings for the
+     * metadata-driven `OpenAICompatibleLLM` driver (`@memberjunction/ai-openai`). Set vendor-wide
+     * defaults (`BaseURL`, `APIKeyEnvSuffix`, `Headers`) under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+     * and override per-model quirks (e.g. `FixedTemperature`, `MirrorMaxTokens`) on the
+     * `AIModelVendor.ModelConfiguration` row.
+     */
+    OpenAICompatible?: MJAIModelTypeEntity_OpenAICompatibleProviderSettings | null;
+}
+
+/**
+ * Metadata-driven configuration for {@link OpenAICompatibleLLM} (`@memberjunction/ai-openai`).
+ * Enables onboarding any OpenAI-compatible inference vendor purely via metadata (with zero new
+ * provider packages). Set vendor-wide fields under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+ * and override per-model behavior on `AIModelVendor.ModelConfiguration.LLM.OpenAICompatible`.
+ */
+export interface MJAIModelTypeEntity_OpenAICompatibleProviderSettings {
+    /**
+     * Base URL of the OpenAI-compatible API (e.g. `'https://api.subq.ai/v1'`).
+     * Must use `https://` unless `AllowInsecureLocalHTTP` is explicitly `true` for a loopback host
+     * (`localhost`, `127.0.0.1`, `[::1]`).
+     */
+    BaseURL?: string | null;
+    /**
+     * Suffix appended to `AI_VENDOR_API_KEY__` when resolving legacy environment API keys
+     * (e.g. `'SubQ'` resolves `AI_VENDOR_API_KEY__SUBQ`, matched case-insensitively).
+     * Never falls back to `AI_VENDOR_API_KEY__OPENAILLM` or `OPENAI_API_KEY`.
+     */
+    APIKeyEnvSuffix?: string | null;
+    /**
+     * Optional non-secret static HTTP headers forwarded on every request to this endpoint
+     * (e.g. `HTTP-Referer`, `X-Title`). Never store credentials here.
+     */
+    Headers?: Record<string, string> | null;
+    /**
+     * When set (e.g. `1` for SubQ Savant reasoning models), any non-matching `temperature`
+     * passed by callers is normalized to this value so the endpoint does not reject it with HTTP 400.
+     * Omitted (`undefined`) temperatures remain unset.
+     */
+    FixedTemperature?: number | null;
+    /**
+     * When `true`, callers' `maxOutputTokens` is also mirrored onto the legacy `max_tokens` body
+     * field alongside `max_completion_tokens` (for hosts that ignore `max_completion_tokens`).
+     */
+    MirrorMaxTokens?: boolean | null;
+    /**
+     * When `false`, drops `response_format` if the request also declares `tools` (for routers
+     * whose upstream providers reject combining both). Absent / `true` sends both.
+     */
+    SupportsResponseFormatWithTools?: boolean | null;
+    /**
+     * When `false`, omits `stream_options: { include_usage: true }` on streaming requests.
+     * Absent / `true` requests trailing streaming usage.
+     */
+    IncludeStreamingUsage?: boolean | null;
+    /**
+     * When `true`, explicitly ensures deprecated `functions` / `function_call` fields are never
+     * sent and only modern `tools` / `tool_choice` are used.
+     */
+    RejectsLegacyFunctions?: boolean | null;
+    /**
+     * Permits `http://` ONLY for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) such as local
+     * vLLM or oMLX servers. Non-loopback `http://` is always rejected.
+     */
+    AllowInsecureLocalHTTP?: boolean | null;
 }
 
 /**
@@ -24098,7 +24164,7 @@ export type MJAIModelTypeEntity_RealtimeModalityKey = MJAIModelTypeEntity_Realti
 export type MJAIModelTypeEntity_RealtimeTrackUsageBasis = 'tokens' | 'seconds' | 'frames' | 'bytes';
 
 /**
- * One directional stream of one modality, as {@link MJAIModelTypeEntity_RealtimeConfigurationSettings.RequestedTracks}
+ * One directional stream of one modality, as {@link RealtimeConfigurationSettings.RequestedTracks}
  * requests it. Mirrors the track descriptor in `@memberjunction/ai` (`realtimeTracks.ts`).
  */
 export interface MJAIModelTypeEntity_RealtimeTrackDescriptor {
@@ -24151,7 +24217,7 @@ export interface MJAIModelTypeEntity_RealtimeToolingSettings {
  * as no price.
  */
 export interface MJAIModelTypeEntity_RealtimeUnitPrice {
-    /** The amount charged per {@link MJAIModelTypeEntity_RealtimeUnitPrice.Unit}. Never negative. */
+    /** The amount charged per {@link RealtimeUnitPrice.Unit}. Never negative. */
     Price?: number | null;
     /**
      * The billing unit, named as in `MJ: AI Model Price Unit Types`. `'Per Minute'`: one minute.
@@ -24372,7 +24438,7 @@ export interface MJAIModelTypeEntity_DecisionCalibrationEntry {
  * provider truncate or reject it. Each limit is a property of the model itself: set it on the catalog
  * layers (`MJ: AI Models`, `MJ: AI Model Vendors`). Absent means no limit is declared. A decision always
  * needs at least two Choice options or Score levels; that minimum belongs to `BaseDecision`, not to this
- * bag. `Calibrations` holds the model's fitted calibrations ({@link MJAIModelTypeEntity_DecisionCalibrationEntry}).
+ * bag. `Calibrations` holds the model's fitted calibrations ({@link DecisionCalibrationEntry}).
  */
 export interface MJAIModelTypeEntity_DecisionConfigurationSettings {
     /** The most questions one call may carry. */
@@ -24675,13 +24741,13 @@ export class MJAIModelTypeEntity extends BaseEntity<MJAIModelTypeEntityType> {
  *
  * Two kinds of type live here, and the distinction is the whole point of the file:
  *
- * 1. **Shared modality sections** (`MJAIModelVendorEntity_LLMConfigurationSettings`, `MJAIModelVendorEntity_RealtimeConfigurationSettings`,
- *    `MJAIModelVendorEntity_VisionConfigurationSettings`, `MJAIModelVendorEntity_AudioConfigurationSettings`, `MJAIModelVendorEntity_DecisionConfigurationSettings`,
- *    `MJAIModelVendorEntity_PrivacyConfigurationSettings`, `MJAIModelVendorEntity_EmbeddingConfigurationSettings`) —
+ * 1. **Shared modality sections** (`LLMConfigurationSettings`, `RealtimeConfigurationSettings`,
+ *    `VisionConfigurationSettings`, `AudioConfigurationSettings`, `DecisionConfigurationSettings`,
+ *    `PrivacyConfigurationSettings`, `EmbeddingConfigurationSettings`) —
  *    what "the LLM configuration"
  *    MEANS, defined once and reused by every layer that carries a configuration bag.
- * 2. **Per-table outer types** (`MJAIModelVendorEntity_IAIModelConfiguration`, `MJAIModelVendorEntity_IAIPromptConfiguration`,
- *    `MJAIModelVendorEntity_IAIPromptModelConfiguration`) — one per `JSONType`, so each table names its own type even
+ * 2. **Per-table outer types** (`IAIModelConfiguration`, `IAIPromptConfiguration`,
+ *    `IAIPromptModelConfiguration`) — one per `JSONType`, so each table names its own type even
  *    though they compose the same sections.
  *
  * ```
@@ -24748,7 +24814,7 @@ export interface MJAIModelVendorEntity_LLMConfigurationSettings {
     /**
      * **Catalog layers only.** Whether prompts run against this model default to native tool calling
      * when they express no preference of their own. POLICY flag — subordinate to
-     * {@link MJAIModelVendorEntity_LLMConfigurationSettings.SupportsNativeToolCalling}.
+     * {@link LLMConfigurationSettings.SupportsNativeToolCalling}.
      */
     DefaultToNativeToolCalling?: boolean | null;
 
@@ -24766,7 +24832,7 @@ export interface MJAIModelVendorEntity_LLMConfigurationSettings {
      * else — completion, chat, delegation, payload changes — is the JSON envelope. `'implicit'` is the
      * implicit protocol: sub-agents, `payload_change_request` and `ask_user` are tools too, a tool call
      * continues the loop, and plain text with no call ends the turn as task completion. Consulted only
-     * when the gate resolves native; subordinate to {@link MJAIModelVendorEntity_LLMConfigurationSettings.SupportsNativeToolCalling}.
+     * when the gate resolves native; subordinate to {@link LLMConfigurationSettings.SupportsNativeToolCalling}.
      */
     NativeControlFlow?: 'envelope' | 'implicit' | null;
 
@@ -24806,6 +24872,72 @@ export interface MJAIModelVendorEntity_LLMConfigurationSettings {
      * Consumed by the loop agent's trailing runtime-state layout.
      */
     PrefixPromptCache?: boolean | null;
+
+    /**
+     * **Catalog layers only.** Endpoint, authentication, and compatibility settings for the
+     * metadata-driven `OpenAICompatibleLLM` driver (`@memberjunction/ai-openai`). Set vendor-wide
+     * defaults (`BaseURL`, `APIKeyEnvSuffix`, `Headers`) under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+     * and override per-model quirks (e.g. `FixedTemperature`, `MirrorMaxTokens`) on the
+     * `AIModelVendor.ModelConfiguration` row.
+     */
+    OpenAICompatible?: MJAIModelVendorEntity_OpenAICompatibleProviderSettings | null;
+}
+
+/**
+ * Metadata-driven configuration for {@link OpenAICompatibleLLM} (`@memberjunction/ai-openai`).
+ * Enables onboarding any OpenAI-compatible inference vendor purely via metadata (with zero new
+ * provider packages). Set vendor-wide fields under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+ * and override per-model behavior on `AIModelVendor.ModelConfiguration.LLM.OpenAICompatible`.
+ */
+export interface MJAIModelVendorEntity_OpenAICompatibleProviderSettings {
+    /**
+     * Base URL of the OpenAI-compatible API (e.g. `'https://api.subq.ai/v1'`).
+     * Must use `https://` unless `AllowInsecureLocalHTTP` is explicitly `true` for a loopback host
+     * (`localhost`, `127.0.0.1`, `[::1]`).
+     */
+    BaseURL?: string | null;
+    /**
+     * Suffix appended to `AI_VENDOR_API_KEY__` when resolving legacy environment API keys
+     * (e.g. `'SubQ'` resolves `AI_VENDOR_API_KEY__SUBQ`, matched case-insensitively).
+     * Never falls back to `AI_VENDOR_API_KEY__OPENAILLM` or `OPENAI_API_KEY`.
+     */
+    APIKeyEnvSuffix?: string | null;
+    /**
+     * Optional non-secret static HTTP headers forwarded on every request to this endpoint
+     * (e.g. `HTTP-Referer`, `X-Title`). Never store credentials here.
+     */
+    Headers?: Record<string, string> | null;
+    /**
+     * When set (e.g. `1` for SubQ Savant reasoning models), any non-matching `temperature`
+     * passed by callers is normalized to this value so the endpoint does not reject it with HTTP 400.
+     * Omitted (`undefined`) temperatures remain unset.
+     */
+    FixedTemperature?: number | null;
+    /**
+     * When `true`, callers' `maxOutputTokens` is also mirrored onto the legacy `max_tokens` body
+     * field alongside `max_completion_tokens` (for hosts that ignore `max_completion_tokens`).
+     */
+    MirrorMaxTokens?: boolean | null;
+    /**
+     * When `false`, drops `response_format` if the request also declares `tools` (for routers
+     * whose upstream providers reject combining both). Absent / `true` sends both.
+     */
+    SupportsResponseFormatWithTools?: boolean | null;
+    /**
+     * When `false`, omits `stream_options: { include_usage: true }` on streaming requests.
+     * Absent / `true` requests trailing streaming usage.
+     */
+    IncludeStreamingUsage?: boolean | null;
+    /**
+     * When `true`, explicitly ensures deprecated `functions` / `function_call` fields are never
+     * sent and only modern `tools` / `tool_choice` are used.
+     */
+    RejectsLegacyFunctions?: boolean | null;
+    /**
+     * Permits `http://` ONLY for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) such as local
+     * vLLM or oMLX servers. Non-loopback `http://` is always rejected.
+     */
+    AllowInsecureLocalHTTP?: boolean | null;
 }
 
 /**
@@ -24907,7 +25039,7 @@ export type MJAIModelVendorEntity_RealtimeModalityKey = MJAIModelVendorEntity_Re
 export type MJAIModelVendorEntity_RealtimeTrackUsageBasis = 'tokens' | 'seconds' | 'frames' | 'bytes';
 
 /**
- * One directional stream of one modality, as {@link MJAIModelVendorEntity_RealtimeConfigurationSettings.RequestedTracks}
+ * One directional stream of one modality, as {@link RealtimeConfigurationSettings.RequestedTracks}
  * requests it. Mirrors the track descriptor in `@memberjunction/ai` (`realtimeTracks.ts`).
  */
 export interface MJAIModelVendorEntity_RealtimeTrackDescriptor {
@@ -24960,7 +25092,7 @@ export interface MJAIModelVendorEntity_RealtimeToolingSettings {
  * as no price.
  */
 export interface MJAIModelVendorEntity_RealtimeUnitPrice {
-    /** The amount charged per {@link MJAIModelVendorEntity_RealtimeUnitPrice.Unit}. Never negative. */
+    /** The amount charged per {@link RealtimeUnitPrice.Unit}. Never negative. */
     Price?: number | null;
     /**
      * The billing unit, named as in `MJ: AI Model Price Unit Types`. `'Per Minute'`: one minute.
@@ -25181,7 +25313,7 @@ export interface MJAIModelVendorEntity_DecisionCalibrationEntry {
  * provider truncate or reject it. Each limit is a property of the model itself: set it on the catalog
  * layers (`MJ: AI Models`, `MJ: AI Model Vendors`). Absent means no limit is declared. A decision always
  * needs at least two Choice options or Score levels; that minimum belongs to `BaseDecision`, not to this
- * bag. `Calibrations` holds the model's fitted calibrations ({@link MJAIModelVendorEntity_DecisionCalibrationEntry}).
+ * bag. `Calibrations` holds the model's fitted calibrations ({@link DecisionCalibrationEntry}).
  */
 export interface MJAIModelVendorEntity_DecisionConfigurationSettings {
     /** The most questions one call may carry. */
@@ -25676,13 +25808,13 @@ export class MJAIModelVendorEntity extends BaseEntity<MJAIModelVendorEntityType>
  *
  * Two kinds of type live here, and the distinction is the whole point of the file:
  *
- * 1. **Shared modality sections** (`MJAIModelEntity_LLMConfigurationSettings`, `MJAIModelEntity_RealtimeConfigurationSettings`,
- *    `MJAIModelEntity_VisionConfigurationSettings`, `MJAIModelEntity_AudioConfigurationSettings`, `MJAIModelEntity_DecisionConfigurationSettings`,
- *    `MJAIModelEntity_PrivacyConfigurationSettings`, `MJAIModelEntity_EmbeddingConfigurationSettings`) —
+ * 1. **Shared modality sections** (`LLMConfigurationSettings`, `RealtimeConfigurationSettings`,
+ *    `VisionConfigurationSettings`, `AudioConfigurationSettings`, `DecisionConfigurationSettings`,
+ *    `PrivacyConfigurationSettings`, `EmbeddingConfigurationSettings`) —
  *    what "the LLM configuration"
  *    MEANS, defined once and reused by every layer that carries a configuration bag.
- * 2. **Per-table outer types** (`MJAIModelEntity_IAIModelConfiguration`, `MJAIModelEntity_IAIPromptConfiguration`,
- *    `MJAIModelEntity_IAIPromptModelConfiguration`) — one per `JSONType`, so each table names its own type even
+ * 2. **Per-table outer types** (`IAIModelConfiguration`, `IAIPromptConfiguration`,
+ *    `IAIPromptModelConfiguration`) — one per `JSONType`, so each table names its own type even
  *    though they compose the same sections.
  *
  * ```
@@ -25749,7 +25881,7 @@ export interface MJAIModelEntity_LLMConfigurationSettings {
     /**
      * **Catalog layers only.** Whether prompts run against this model default to native tool calling
      * when they express no preference of their own. POLICY flag — subordinate to
-     * {@link MJAIModelEntity_LLMConfigurationSettings.SupportsNativeToolCalling}.
+     * {@link LLMConfigurationSettings.SupportsNativeToolCalling}.
      */
     DefaultToNativeToolCalling?: boolean | null;
 
@@ -25767,7 +25899,7 @@ export interface MJAIModelEntity_LLMConfigurationSettings {
      * else — completion, chat, delegation, payload changes — is the JSON envelope. `'implicit'` is the
      * implicit protocol: sub-agents, `payload_change_request` and `ask_user` are tools too, a tool call
      * continues the loop, and plain text with no call ends the turn as task completion. Consulted only
-     * when the gate resolves native; subordinate to {@link MJAIModelEntity_LLMConfigurationSettings.SupportsNativeToolCalling}.
+     * when the gate resolves native; subordinate to {@link LLMConfigurationSettings.SupportsNativeToolCalling}.
      */
     NativeControlFlow?: 'envelope' | 'implicit' | null;
 
@@ -25807,6 +25939,72 @@ export interface MJAIModelEntity_LLMConfigurationSettings {
      * Consumed by the loop agent's trailing runtime-state layout.
      */
     PrefixPromptCache?: boolean | null;
+
+    /**
+     * **Catalog layers only.** Endpoint, authentication, and compatibility settings for the
+     * metadata-driven `OpenAICompatibleLLM` driver (`@memberjunction/ai-openai`). Set vendor-wide
+     * defaults (`BaseURL`, `APIKeyEnvSuffix`, `Headers`) under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+     * and override per-model quirks (e.g. `FixedTemperature`, `MirrorMaxTokens`) on the
+     * `AIModelVendor.ModelConfiguration` row.
+     */
+    OpenAICompatible?: MJAIModelEntity_OpenAICompatibleProviderSettings | null;
+}
+
+/**
+ * Metadata-driven configuration for {@link OpenAICompatibleLLM} (`@memberjunction/ai-openai`).
+ * Enables onboarding any OpenAI-compatible inference vendor purely via metadata (with zero new
+ * provider packages). Set vendor-wide fields under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+ * and override per-model behavior on `AIModelVendor.ModelConfiguration.LLM.OpenAICompatible`.
+ */
+export interface MJAIModelEntity_OpenAICompatibleProviderSettings {
+    /**
+     * Base URL of the OpenAI-compatible API (e.g. `'https://api.subq.ai/v1'`).
+     * Must use `https://` unless `AllowInsecureLocalHTTP` is explicitly `true` for a loopback host
+     * (`localhost`, `127.0.0.1`, `[::1]`).
+     */
+    BaseURL?: string | null;
+    /**
+     * Suffix appended to `AI_VENDOR_API_KEY__` when resolving legacy environment API keys
+     * (e.g. `'SubQ'` resolves `AI_VENDOR_API_KEY__SUBQ`, matched case-insensitively).
+     * Never falls back to `AI_VENDOR_API_KEY__OPENAILLM` or `OPENAI_API_KEY`.
+     */
+    APIKeyEnvSuffix?: string | null;
+    /**
+     * Optional non-secret static HTTP headers forwarded on every request to this endpoint
+     * (e.g. `HTTP-Referer`, `X-Title`). Never store credentials here.
+     */
+    Headers?: Record<string, string> | null;
+    /**
+     * When set (e.g. `1` for SubQ Savant reasoning models), any non-matching `temperature`
+     * passed by callers is normalized to this value so the endpoint does not reject it with HTTP 400.
+     * Omitted (`undefined`) temperatures remain unset.
+     */
+    FixedTemperature?: number | null;
+    /**
+     * When `true`, callers' `maxOutputTokens` is also mirrored onto the legacy `max_tokens` body
+     * field alongside `max_completion_tokens` (for hosts that ignore `max_completion_tokens`).
+     */
+    MirrorMaxTokens?: boolean | null;
+    /**
+     * When `false`, drops `response_format` if the request also declares `tools` (for routers
+     * whose upstream providers reject combining both). Absent / `true` sends both.
+     */
+    SupportsResponseFormatWithTools?: boolean | null;
+    /**
+     * When `false`, omits `stream_options: { include_usage: true }` on streaming requests.
+     * Absent / `true` requests trailing streaming usage.
+     */
+    IncludeStreamingUsage?: boolean | null;
+    /**
+     * When `true`, explicitly ensures deprecated `functions` / `function_call` fields are never
+     * sent and only modern `tools` / `tool_choice` are used.
+     */
+    RejectsLegacyFunctions?: boolean | null;
+    /**
+     * Permits `http://` ONLY for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) such as local
+     * vLLM or oMLX servers. Non-loopback `http://` is always rejected.
+     */
+    AllowInsecureLocalHTTP?: boolean | null;
 }
 
 /**
@@ -25908,7 +26106,7 @@ export type MJAIModelEntity_RealtimeModalityKey = MJAIModelEntity_RealtimeWellKn
 export type MJAIModelEntity_RealtimeTrackUsageBasis = 'tokens' | 'seconds' | 'frames' | 'bytes';
 
 /**
- * One directional stream of one modality, as {@link MJAIModelEntity_RealtimeConfigurationSettings.RequestedTracks}
+ * One directional stream of one modality, as {@link RealtimeConfigurationSettings.RequestedTracks}
  * requests it. Mirrors the track descriptor in `@memberjunction/ai` (`realtimeTracks.ts`).
  */
 export interface MJAIModelEntity_RealtimeTrackDescriptor {
@@ -25961,7 +26159,7 @@ export interface MJAIModelEntity_RealtimeToolingSettings {
  * as no price.
  */
 export interface MJAIModelEntity_RealtimeUnitPrice {
-    /** The amount charged per {@link MJAIModelEntity_RealtimeUnitPrice.Unit}. Never negative. */
+    /** The amount charged per {@link RealtimeUnitPrice.Unit}. Never negative. */
     Price?: number | null;
     /**
      * The billing unit, named as in `MJ: AI Model Price Unit Types`. `'Per Minute'`: one minute.
@@ -26182,7 +26380,7 @@ export interface MJAIModelEntity_DecisionCalibrationEntry {
  * provider truncate or reject it. Each limit is a property of the model itself: set it on the catalog
  * layers (`MJ: AI Models`, `MJ: AI Model Vendors`). Absent means no limit is declared. A decision always
  * needs at least two Choice options or Score levels; that minimum belongs to `BaseDecision`, not to this
- * bag. `Calibrations` holds the model's fitted calibrations ({@link MJAIModelEntity_DecisionCalibrationEntry}).
+ * bag. `Calibrations` holds the model's fitted calibrations ({@link DecisionCalibrationEntry}).
  */
 export interface MJAIModelEntity_DecisionConfigurationSettings {
     /** The most questions one call may carry. */
@@ -27403,13 +27601,13 @@ export class MJAIPromptCategoryEntity extends BaseEntity<MJAIPromptCategoryEntit
  *
  * Two kinds of type live here, and the distinction is the whole point of the file:
  *
- * 1. **Shared modality sections** (`MJAIPromptModelEntity_LLMConfigurationSettings`, `MJAIPromptModelEntity_RealtimeConfigurationSettings`,
- *    `MJAIPromptModelEntity_VisionConfigurationSettings`, `MJAIPromptModelEntity_AudioConfigurationSettings`, `MJAIPromptModelEntity_DecisionConfigurationSettings`,
- *    `MJAIPromptModelEntity_PrivacyConfigurationSettings`, `MJAIPromptModelEntity_EmbeddingConfigurationSettings`) —
+ * 1. **Shared modality sections** (`LLMConfigurationSettings`, `RealtimeConfigurationSettings`,
+ *    `VisionConfigurationSettings`, `AudioConfigurationSettings`, `DecisionConfigurationSettings`,
+ *    `PrivacyConfigurationSettings`, `EmbeddingConfigurationSettings`) —
  *    what "the LLM configuration"
  *    MEANS, defined once and reused by every layer that carries a configuration bag.
- * 2. **Per-table outer types** (`MJAIPromptModelEntity_IAIModelConfiguration`, `MJAIPromptModelEntity_IAIPromptConfiguration`,
- *    `MJAIPromptModelEntity_IAIPromptModelConfiguration`) — one per `JSONType`, so each table names its own type even
+ * 2. **Per-table outer types** (`IAIModelConfiguration`, `IAIPromptConfiguration`,
+ *    `IAIPromptModelConfiguration`) — one per `JSONType`, so each table names its own type even
  *    though they compose the same sections.
  *
  * ```
@@ -27476,7 +27674,7 @@ export interface MJAIPromptModelEntity_LLMConfigurationSettings {
     /**
      * **Catalog layers only.** Whether prompts run against this model default to native tool calling
      * when they express no preference of their own. POLICY flag — subordinate to
-     * {@link MJAIPromptModelEntity_LLMConfigurationSettings.SupportsNativeToolCalling}.
+     * {@link LLMConfigurationSettings.SupportsNativeToolCalling}.
      */
     DefaultToNativeToolCalling?: boolean | null;
 
@@ -27494,7 +27692,7 @@ export interface MJAIPromptModelEntity_LLMConfigurationSettings {
      * else — completion, chat, delegation, payload changes — is the JSON envelope. `'implicit'` is the
      * implicit protocol: sub-agents, `payload_change_request` and `ask_user` are tools too, a tool call
      * continues the loop, and plain text with no call ends the turn as task completion. Consulted only
-     * when the gate resolves native; subordinate to {@link MJAIPromptModelEntity_LLMConfigurationSettings.SupportsNativeToolCalling}.
+     * when the gate resolves native; subordinate to {@link LLMConfigurationSettings.SupportsNativeToolCalling}.
      */
     NativeControlFlow?: 'envelope' | 'implicit' | null;
 
@@ -27534,6 +27732,72 @@ export interface MJAIPromptModelEntity_LLMConfigurationSettings {
      * Consumed by the loop agent's trailing runtime-state layout.
      */
     PrefixPromptCache?: boolean | null;
+
+    /**
+     * **Catalog layers only.** Endpoint, authentication, and compatibility settings for the
+     * metadata-driven `OpenAICompatibleLLM` driver (`@memberjunction/ai-openai`). Set vendor-wide
+     * defaults (`BaseURL`, `APIKeyEnvSuffix`, `Headers`) under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+     * and override per-model quirks (e.g. `FixedTemperature`, `MirrorMaxTokens`) on the
+     * `AIModelVendor.ModelConfiguration` row.
+     */
+    OpenAICompatible?: MJAIPromptModelEntity_OpenAICompatibleProviderSettings | null;
+}
+
+/**
+ * Metadata-driven configuration for {@link OpenAICompatibleLLM} (`@memberjunction/ai-openai`).
+ * Enables onboarding any OpenAI-compatible inference vendor purely via metadata (with zero new
+ * provider packages). Set vendor-wide fields under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+ * and override per-model behavior on `AIModelVendor.ModelConfiguration.LLM.OpenAICompatible`.
+ */
+export interface MJAIPromptModelEntity_OpenAICompatibleProviderSettings {
+    /**
+     * Base URL of the OpenAI-compatible API (e.g. `'https://api.subq.ai/v1'`).
+     * Must use `https://` unless `AllowInsecureLocalHTTP` is explicitly `true` for a loopback host
+     * (`localhost`, `127.0.0.1`, `[::1]`).
+     */
+    BaseURL?: string | null;
+    /**
+     * Suffix appended to `AI_VENDOR_API_KEY__` when resolving legacy environment API keys
+     * (e.g. `'SubQ'` resolves `AI_VENDOR_API_KEY__SUBQ`, matched case-insensitively).
+     * Never falls back to `AI_VENDOR_API_KEY__OPENAILLM` or `OPENAI_API_KEY`.
+     */
+    APIKeyEnvSuffix?: string | null;
+    /**
+     * Optional non-secret static HTTP headers forwarded on every request to this endpoint
+     * (e.g. `HTTP-Referer`, `X-Title`). Never store credentials here.
+     */
+    Headers?: Record<string, string> | null;
+    /**
+     * When set (e.g. `1` for SubQ Savant reasoning models), any non-matching `temperature`
+     * passed by callers is normalized to this value so the endpoint does not reject it with HTTP 400.
+     * Omitted (`undefined`) temperatures remain unset.
+     */
+    FixedTemperature?: number | null;
+    /**
+     * When `true`, callers' `maxOutputTokens` is also mirrored onto the legacy `max_tokens` body
+     * field alongside `max_completion_tokens` (for hosts that ignore `max_completion_tokens`).
+     */
+    MirrorMaxTokens?: boolean | null;
+    /**
+     * When `false`, drops `response_format` if the request also declares `tools` (for routers
+     * whose upstream providers reject combining both). Absent / `true` sends both.
+     */
+    SupportsResponseFormatWithTools?: boolean | null;
+    /**
+     * When `false`, omits `stream_options: { include_usage: true }` on streaming requests.
+     * Absent / `true` requests trailing streaming usage.
+     */
+    IncludeStreamingUsage?: boolean | null;
+    /**
+     * When `true`, explicitly ensures deprecated `functions` / `function_call` fields are never
+     * sent and only modern `tools` / `tool_choice` are used.
+     */
+    RejectsLegacyFunctions?: boolean | null;
+    /**
+     * Permits `http://` ONLY for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) such as local
+     * vLLM or oMLX servers. Non-loopback `http://` is always rejected.
+     */
+    AllowInsecureLocalHTTP?: boolean | null;
 }
 
 /**
@@ -27635,7 +27899,7 @@ export type MJAIPromptModelEntity_RealtimeModalityKey = MJAIPromptModelEntity_Re
 export type MJAIPromptModelEntity_RealtimeTrackUsageBasis = 'tokens' | 'seconds' | 'frames' | 'bytes';
 
 /**
- * One directional stream of one modality, as {@link MJAIPromptModelEntity_RealtimeConfigurationSettings.RequestedTracks}
+ * One directional stream of one modality, as {@link RealtimeConfigurationSettings.RequestedTracks}
  * requests it. Mirrors the track descriptor in `@memberjunction/ai` (`realtimeTracks.ts`).
  */
 export interface MJAIPromptModelEntity_RealtimeTrackDescriptor {
@@ -27688,7 +27952,7 @@ export interface MJAIPromptModelEntity_RealtimeToolingSettings {
  * as no price.
  */
 export interface MJAIPromptModelEntity_RealtimeUnitPrice {
-    /** The amount charged per {@link MJAIPromptModelEntity_RealtimeUnitPrice.Unit}. Never negative. */
+    /** The amount charged per {@link RealtimeUnitPrice.Unit}. Never negative. */
     Price?: number | null;
     /**
      * The billing unit, named as in `MJ: AI Model Price Unit Types`. `'Per Minute'`: one minute.
@@ -27909,7 +28173,7 @@ export interface MJAIPromptModelEntity_DecisionCalibrationEntry {
  * provider truncate or reject it. Each limit is a property of the model itself: set it on the catalog
  * layers (`MJ: AI Models`, `MJ: AI Model Vendors`). Absent means no limit is declared. A decision always
  * needs at least two Choice options or Score levels; that minimum belongs to `BaseDecision`, not to this
- * bag. `Calibrations` holds the model's fitted calibrations ({@link MJAIPromptModelEntity_DecisionCalibrationEntry}).
+ * bag. `Calibrations` holds the model's fitted calibrations ({@link DecisionCalibrationEntry}).
  */
 export interface MJAIPromptModelEntity_DecisionConfigurationSettings {
     /** The most questions one call may carry. */
@@ -30377,13 +30641,13 @@ export class MJAIPromptTypeEntity extends BaseEntity<MJAIPromptTypeEntityType> {
  *
  * Two kinds of type live here, and the distinction is the whole point of the file:
  *
- * 1. **Shared modality sections** (`MJAIPromptEntity_LLMConfigurationSettings`, `MJAIPromptEntity_RealtimeConfigurationSettings`,
- *    `MJAIPromptEntity_VisionConfigurationSettings`, `MJAIPromptEntity_AudioConfigurationSettings`, `MJAIPromptEntity_DecisionConfigurationSettings`,
- *    `MJAIPromptEntity_PrivacyConfigurationSettings`, `MJAIPromptEntity_EmbeddingConfigurationSettings`) —
+ * 1. **Shared modality sections** (`LLMConfigurationSettings`, `RealtimeConfigurationSettings`,
+ *    `VisionConfigurationSettings`, `AudioConfigurationSettings`, `DecisionConfigurationSettings`,
+ *    `PrivacyConfigurationSettings`, `EmbeddingConfigurationSettings`) —
  *    what "the LLM configuration"
  *    MEANS, defined once and reused by every layer that carries a configuration bag.
- * 2. **Per-table outer types** (`MJAIPromptEntity_IAIModelConfiguration`, `MJAIPromptEntity_IAIPromptConfiguration`,
- *    `MJAIPromptEntity_IAIPromptModelConfiguration`) — one per `JSONType`, so each table names its own type even
+ * 2. **Per-table outer types** (`IAIModelConfiguration`, `IAIPromptConfiguration`,
+ *    `IAIPromptModelConfiguration`) — one per `JSONType`, so each table names its own type even
  *    though they compose the same sections.
  *
  * ```
@@ -30450,7 +30714,7 @@ export interface MJAIPromptEntity_LLMConfigurationSettings {
     /**
      * **Catalog layers only.** Whether prompts run against this model default to native tool calling
      * when they express no preference of their own. POLICY flag — subordinate to
-     * {@link MJAIPromptEntity_LLMConfigurationSettings.SupportsNativeToolCalling}.
+     * {@link LLMConfigurationSettings.SupportsNativeToolCalling}.
      */
     DefaultToNativeToolCalling?: boolean | null;
 
@@ -30468,7 +30732,7 @@ export interface MJAIPromptEntity_LLMConfigurationSettings {
      * else — completion, chat, delegation, payload changes — is the JSON envelope. `'implicit'` is the
      * implicit protocol: sub-agents, `payload_change_request` and `ask_user` are tools too, a tool call
      * continues the loop, and plain text with no call ends the turn as task completion. Consulted only
-     * when the gate resolves native; subordinate to {@link MJAIPromptEntity_LLMConfigurationSettings.SupportsNativeToolCalling}.
+     * when the gate resolves native; subordinate to {@link LLMConfigurationSettings.SupportsNativeToolCalling}.
      */
     NativeControlFlow?: 'envelope' | 'implicit' | null;
 
@@ -30508,6 +30772,72 @@ export interface MJAIPromptEntity_LLMConfigurationSettings {
      * Consumed by the loop agent's trailing runtime-state layout.
      */
     PrefixPromptCache?: boolean | null;
+
+    /**
+     * **Catalog layers only.** Endpoint, authentication, and compatibility settings for the
+     * metadata-driven `OpenAICompatibleLLM` driver (`@memberjunction/ai-openai`). Set vendor-wide
+     * defaults (`BaseURL`, `APIKeyEnvSuffix`, `Headers`) under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+     * and override per-model quirks (e.g. `FixedTemperature`, `MirrorMaxTokens`) on the
+     * `AIModelVendor.ModelConfiguration` row.
+     */
+    OpenAICompatible?: MJAIPromptEntity_OpenAICompatibleProviderSettings | null;
+}
+
+/**
+ * Metadata-driven configuration for {@link OpenAICompatibleLLM} (`@memberjunction/ai-openai`).
+ * Enables onboarding any OpenAI-compatible inference vendor purely via metadata (with zero new
+ * provider packages). Set vendor-wide fields under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+ * and override per-model behavior on `AIModelVendor.ModelConfiguration.LLM.OpenAICompatible`.
+ */
+export interface MJAIPromptEntity_OpenAICompatibleProviderSettings {
+    /**
+     * Base URL of the OpenAI-compatible API (e.g. `'https://api.subq.ai/v1'`).
+     * Must use `https://` unless `AllowInsecureLocalHTTP` is explicitly `true` for a loopback host
+     * (`localhost`, `127.0.0.1`, `[::1]`).
+     */
+    BaseURL?: string | null;
+    /**
+     * Suffix appended to `AI_VENDOR_API_KEY__` when resolving legacy environment API keys
+     * (e.g. `'SubQ'` resolves `AI_VENDOR_API_KEY__SUBQ`, matched case-insensitively).
+     * Never falls back to `AI_VENDOR_API_KEY__OPENAILLM` or `OPENAI_API_KEY`.
+     */
+    APIKeyEnvSuffix?: string | null;
+    /**
+     * Optional non-secret static HTTP headers forwarded on every request to this endpoint
+     * (e.g. `HTTP-Referer`, `X-Title`). Never store credentials here.
+     */
+    Headers?: Record<string, string> | null;
+    /**
+     * When set (e.g. `1` for SubQ Savant reasoning models), any non-matching `temperature`
+     * passed by callers is normalized to this value so the endpoint does not reject it with HTTP 400.
+     * Omitted (`undefined`) temperatures remain unset.
+     */
+    FixedTemperature?: number | null;
+    /**
+     * When `true`, callers' `maxOutputTokens` is also mirrored onto the legacy `max_tokens` body
+     * field alongside `max_completion_tokens` (for hosts that ignore `max_completion_tokens`).
+     */
+    MirrorMaxTokens?: boolean | null;
+    /**
+     * When `false`, drops `response_format` if the request also declares `tools` (for routers
+     * whose upstream providers reject combining both). Absent / `true` sends both.
+     */
+    SupportsResponseFormatWithTools?: boolean | null;
+    /**
+     * When `false`, omits `stream_options: { include_usage: true }` on streaming requests.
+     * Absent / `true` requests trailing streaming usage.
+     */
+    IncludeStreamingUsage?: boolean | null;
+    /**
+     * When `true`, explicitly ensures deprecated `functions` / `function_call` fields are never
+     * sent and only modern `tools` / `tool_choice` are used.
+     */
+    RejectsLegacyFunctions?: boolean | null;
+    /**
+     * Permits `http://` ONLY for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) such as local
+     * vLLM or oMLX servers. Non-loopback `http://` is always rejected.
+     */
+    AllowInsecureLocalHTTP?: boolean | null;
 }
 
 /**
@@ -30609,7 +30939,7 @@ export type MJAIPromptEntity_RealtimeModalityKey = MJAIPromptEntity_RealtimeWell
 export type MJAIPromptEntity_RealtimeTrackUsageBasis = 'tokens' | 'seconds' | 'frames' | 'bytes';
 
 /**
- * One directional stream of one modality, as {@link MJAIPromptEntity_RealtimeConfigurationSettings.RequestedTracks}
+ * One directional stream of one modality, as {@link RealtimeConfigurationSettings.RequestedTracks}
  * requests it. Mirrors the track descriptor in `@memberjunction/ai` (`realtimeTracks.ts`).
  */
 export interface MJAIPromptEntity_RealtimeTrackDescriptor {
@@ -30662,7 +30992,7 @@ export interface MJAIPromptEntity_RealtimeToolingSettings {
  * as no price.
  */
 export interface MJAIPromptEntity_RealtimeUnitPrice {
-    /** The amount charged per {@link MJAIPromptEntity_RealtimeUnitPrice.Unit}. Never negative. */
+    /** The amount charged per {@link RealtimeUnitPrice.Unit}. Never negative. */
     Price?: number | null;
     /**
      * The billing unit, named as in `MJ: AI Model Price Unit Types`. `'Per Minute'`: one minute.
@@ -30883,7 +31213,7 @@ export interface MJAIPromptEntity_DecisionCalibrationEntry {
  * provider truncate or reject it. Each limit is a property of the model itself: set it on the catalog
  * layers (`MJ: AI Models`, `MJ: AI Model Vendors`). Absent means no limit is declared. A decision always
  * needs at least two Choice options or Score levels; that minimum belongs to `BaseDecision`, not to this
- * bag. `Calibrations` holds the model's fitted calibrations ({@link MJAIPromptEntity_DecisionCalibrationEntry}).
+ * bag. `Calibrations` holds the model's fitted calibrations ({@link DecisionCalibrationEntry}).
  */
 export interface MJAIPromptEntity_DecisionConfigurationSettings {
     /** The most questions one call may carry. */
@@ -34011,13 +34341,13 @@ export class MJAIVendorTypeEntity extends BaseEntity<MJAIVendorTypeEntityType> {
  *
  * Two kinds of type live here, and the distinction is the whole point of the file:
  *
- * 1. **Shared modality sections** (`MJAIVendorEntity_LLMConfigurationSettings`, `MJAIVendorEntity_RealtimeConfigurationSettings`,
- *    `MJAIVendorEntity_VisionConfigurationSettings`, `MJAIVendorEntity_AudioConfigurationSettings`, `MJAIVendorEntity_DecisionConfigurationSettings`,
- *    `MJAIVendorEntity_PrivacyConfigurationSettings`, `MJAIVendorEntity_EmbeddingConfigurationSettings`) —
+ * 1. **Shared modality sections** (`LLMConfigurationSettings`, `RealtimeConfigurationSettings`,
+ *    `VisionConfigurationSettings`, `AudioConfigurationSettings`, `DecisionConfigurationSettings`,
+ *    `PrivacyConfigurationSettings`, `EmbeddingConfigurationSettings`) —
  *    what "the LLM configuration"
  *    MEANS, defined once and reused by every layer that carries a configuration bag.
- * 2. **Per-table outer types** (`MJAIVendorEntity_IAIModelConfiguration`, `MJAIVendorEntity_IAIPromptConfiguration`,
- *    `MJAIVendorEntity_IAIPromptModelConfiguration`) — one per `JSONType`, so each table names its own type even
+ * 2. **Per-table outer types** (`IAIModelConfiguration`, `IAIPromptConfiguration`,
+ *    `IAIPromptModelConfiguration`) — one per `JSONType`, so each table names its own type even
  *    though they compose the same sections.
  *
  * ```
@@ -34084,7 +34414,7 @@ export interface MJAIVendorEntity_LLMConfigurationSettings {
     /**
      * **Catalog layers only.** Whether prompts run against this model default to native tool calling
      * when they express no preference of their own. POLICY flag — subordinate to
-     * {@link MJAIVendorEntity_LLMConfigurationSettings.SupportsNativeToolCalling}.
+     * {@link LLMConfigurationSettings.SupportsNativeToolCalling}.
      */
     DefaultToNativeToolCalling?: boolean | null;
 
@@ -34102,7 +34432,7 @@ export interface MJAIVendorEntity_LLMConfigurationSettings {
      * else — completion, chat, delegation, payload changes — is the JSON envelope. `'implicit'` is the
      * implicit protocol: sub-agents, `payload_change_request` and `ask_user` are tools too, a tool call
      * continues the loop, and plain text with no call ends the turn as task completion. Consulted only
-     * when the gate resolves native; subordinate to {@link MJAIVendorEntity_LLMConfigurationSettings.SupportsNativeToolCalling}.
+     * when the gate resolves native; subordinate to {@link LLMConfigurationSettings.SupportsNativeToolCalling}.
      */
     NativeControlFlow?: 'envelope' | 'implicit' | null;
 
@@ -34142,6 +34472,72 @@ export interface MJAIVendorEntity_LLMConfigurationSettings {
      * Consumed by the loop agent's trailing runtime-state layout.
      */
     PrefixPromptCache?: boolean | null;
+
+    /**
+     * **Catalog layers only.** Endpoint, authentication, and compatibility settings for the
+     * metadata-driven `OpenAICompatibleLLM` driver (`@memberjunction/ai-openai`). Set vendor-wide
+     * defaults (`BaseURL`, `APIKeyEnvSuffix`, `Headers`) under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+     * and override per-model quirks (e.g. `FixedTemperature`, `MirrorMaxTokens`) on the
+     * `AIModelVendor.ModelConfiguration` row.
+     */
+    OpenAICompatible?: MJAIVendorEntity_OpenAICompatibleProviderSettings | null;
+}
+
+/**
+ * Metadata-driven configuration for {@link OpenAICompatibleLLM} (`@memberjunction/ai-openai`).
+ * Enables onboarding any OpenAI-compatible inference vendor purely via metadata (with zero new
+ * provider packages). Set vendor-wide fields under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+ * and override per-model behavior on `AIModelVendor.ModelConfiguration.LLM.OpenAICompatible`.
+ */
+export interface MJAIVendorEntity_OpenAICompatibleProviderSettings {
+    /**
+     * Base URL of the OpenAI-compatible API (e.g. `'https://api.subq.ai/v1'`).
+     * Must use `https://` unless `AllowInsecureLocalHTTP` is explicitly `true` for a loopback host
+     * (`localhost`, `127.0.0.1`, `[::1]`).
+     */
+    BaseURL?: string | null;
+    /**
+     * Suffix appended to `AI_VENDOR_API_KEY__` when resolving legacy environment API keys
+     * (e.g. `'SubQ'` resolves `AI_VENDOR_API_KEY__SUBQ`, matched case-insensitively).
+     * Never falls back to `AI_VENDOR_API_KEY__OPENAILLM` or `OPENAI_API_KEY`.
+     */
+    APIKeyEnvSuffix?: string | null;
+    /**
+     * Optional non-secret static HTTP headers forwarded on every request to this endpoint
+     * (e.g. `HTTP-Referer`, `X-Title`). Never store credentials here.
+     */
+    Headers?: Record<string, string> | null;
+    /**
+     * When set (e.g. `1` for SubQ Savant reasoning models), any non-matching `temperature`
+     * passed by callers is normalized to this value so the endpoint does not reject it with HTTP 400.
+     * Omitted (`undefined`) temperatures remain unset.
+     */
+    FixedTemperature?: number | null;
+    /**
+     * When `true`, callers' `maxOutputTokens` is also mirrored onto the legacy `max_tokens` body
+     * field alongside `max_completion_tokens` (for hosts that ignore `max_completion_tokens`).
+     */
+    MirrorMaxTokens?: boolean | null;
+    /**
+     * When `false`, drops `response_format` if the request also declares `tools` (for routers
+     * whose upstream providers reject combining both). Absent / `true` sends both.
+     */
+    SupportsResponseFormatWithTools?: boolean | null;
+    /**
+     * When `false`, omits `stream_options: { include_usage: true }` on streaming requests.
+     * Absent / `true` requests trailing streaming usage.
+     */
+    IncludeStreamingUsage?: boolean | null;
+    /**
+     * When `true`, explicitly ensures deprecated `functions` / `function_call` fields are never
+     * sent and only modern `tools` / `tool_choice` are used.
+     */
+    RejectsLegacyFunctions?: boolean | null;
+    /**
+     * Permits `http://` ONLY for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) such as local
+     * vLLM or oMLX servers. Non-loopback `http://` is always rejected.
+     */
+    AllowInsecureLocalHTTP?: boolean | null;
 }
 
 /**
@@ -34243,7 +34639,7 @@ export type MJAIVendorEntity_RealtimeModalityKey = MJAIVendorEntity_RealtimeWell
 export type MJAIVendorEntity_RealtimeTrackUsageBasis = 'tokens' | 'seconds' | 'frames' | 'bytes';
 
 /**
- * One directional stream of one modality, as {@link MJAIVendorEntity_RealtimeConfigurationSettings.RequestedTracks}
+ * One directional stream of one modality, as {@link RealtimeConfigurationSettings.RequestedTracks}
  * requests it. Mirrors the track descriptor in `@memberjunction/ai` (`realtimeTracks.ts`).
  */
 export interface MJAIVendorEntity_RealtimeTrackDescriptor {
@@ -34296,7 +34692,7 @@ export interface MJAIVendorEntity_RealtimeToolingSettings {
  * as no price.
  */
 export interface MJAIVendorEntity_RealtimeUnitPrice {
-    /** The amount charged per {@link MJAIVendorEntity_RealtimeUnitPrice.Unit}. Never negative. */
+    /** The amount charged per {@link RealtimeUnitPrice.Unit}. Never negative. */
     Price?: number | null;
     /**
      * The billing unit, named as in `MJ: AI Model Price Unit Types`. `'Per Minute'`: one minute.
@@ -34517,7 +34913,7 @@ export interface MJAIVendorEntity_DecisionCalibrationEntry {
  * provider truncate or reject it. Each limit is a property of the model itself: set it on the catalog
  * layers (`MJ: AI Models`, `MJ: AI Model Vendors`). Absent means no limit is declared. A decision always
  * needs at least two Choice options or Score levels; that minimum belongs to `BaseDecision`, not to this
- * bag. `Calibrations` holds the model's fitted calibrations ({@link MJAIVendorEntity_DecisionCalibrationEntry}).
+ * bag. `Calibrations` holds the model's fitted calibrations ({@link DecisionCalibrationEntry}).
  */
 export interface MJAIVendorEntity_DecisionConfigurationSettings {
     /** The most questions one call may carry. */
