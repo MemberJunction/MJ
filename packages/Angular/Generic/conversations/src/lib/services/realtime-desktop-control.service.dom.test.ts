@@ -194,13 +194,13 @@ describe('RealtimeDesktopControlService', () => {
   });
 
   it('wakes the live realtime session once per LeaseId on pending -> active approval and handles pending -> denied', async () => {
-    let stateListener: ((snapshot: Record<string, unknown>) => void) | null = null;
+    const listenerRef: { fn: ((snapshot: Record<string, unknown>) => void) | null } = { fn: null };
     const bridge = {
       ...createFakeBridge(),
       OnStateChanged: vi.fn((listener: (snapshot: Record<string, unknown>) => void) => {
-        stateListener = listener;
+        listenerRef.fn = listener;
         return () => {
-          stateListener = null;
+          listenerRef.fn = null;
         };
       }),
     };
@@ -221,23 +221,23 @@ describe('RealtimeDesktopControlService', () => {
     expect(session.RequestSpokenOpening).not.toHaveBeenCalled();
 
     // User clicks Allow -> bridge emits active lease
-    stateListener?.({ ActiveLease: { LeaseId: 'lease-approved-1', Status: 'active' } });
+    listenerRef.fn?.({ ActiveLease: { LeaseId: 'lease-approved-1', Status: 'active' } });
     expect(session.RequestSpokenOpening).toHaveBeenCalledTimes(1);
     expect(session.RequestSpokenOpening).toHaveBeenCalledWith(expect.stringContaining('run_goal'));
 
     // Duplicate pending -> active for the same LeaseId does NOT re-fire
-    stateListener?.({ PendingLease: { LeaseId: 'lease-approved-1', Status: 'pending' } });
-    stateListener?.({ ActiveLease: { LeaseId: 'lease-approved-1', Status: 'active' } });
+    listenerRef.fn?.({ PendingLease: { LeaseId: 'lease-approved-1', Status: 'pending' } });
+    listenerRef.fn?.({ ActiveLease: { LeaseId: 'lease-approved-1', Status: 'active' } });
     expect(session.RequestSpokenOpening).toHaveBeenCalledTimes(1);
 
     // New lease approved with a new LeaseId DOES notify
-    stateListener?.({ PendingLease: { LeaseId: 'lease-approved-2', Status: 'pending' } });
-    stateListener?.({ ActiveLease: { LeaseId: 'lease-approved-2', Status: 'active' } });
+    listenerRef.fn?.({ PendingLease: { LeaseId: 'lease-approved-2', Status: 'pending' } });
+    listenerRef.fn?.({ ActiveLease: { LeaseId: 'lease-approved-2', Status: 'active' } });
     expect(session.RequestSpokenOpening).toHaveBeenCalledTimes(2);
 
     // Denial notifies gracefully so the agent can respond instead of hanging
-    stateListener?.({ PendingLease: { LeaseId: 'lease-denied-1', Status: 'pending' } });
-    stateListener?.({ PendingLease: { LeaseId: 'lease-denied-1', Status: 'denied' } });
+    listenerRef.fn?.({ PendingLease: { LeaseId: 'lease-denied-1', Status: 'pending' } });
+    listenerRef.fn?.({ PendingLease: { LeaseId: 'lease-denied-1', Status: 'denied' } });
     expect(session.RequestSpokenOpening).toHaveBeenCalledTimes(3);
     expect(session.RequestSpokenOpening).toHaveBeenLastCalledWith(expect.stringContaining('declined desktop control'));
 
@@ -245,8 +245,8 @@ describe('RealtimeDesktopControlService', () => {
     session.Active$.next(false);
     session.Active$.next(true);
     session.Captures$.next({ Camera: { Status: 'off' }, Screen: { Status: 'on' } });
-    stateListener?.({ PendingLease: { LeaseId: 'lease-approved-2', Status: 'pending' } });
-    stateListener?.({ ActiveLease: { LeaseId: 'lease-approved-2', Status: 'active' } });
+    listenerRef.fn?.({ PendingLease: { LeaseId: 'lease-approved-2', Status: 'pending' } });
+    listenerRef.fn?.({ ActiveLease: { LeaseId: 'lease-approved-2', Status: 'active' } });
     expect(session.RequestSpokenOpening).toHaveBeenCalledTimes(4);
 
     service.ngOnDestroy();
@@ -276,7 +276,7 @@ describe('RealtimeDesktopControlService', () => {
   });
 
   it('wakes the live session when screen share starts and avoids double-firing when lease is already active from picker', async () => {
-    let stateListener: ((snapshot: Record<string, unknown>) => void) | null = null;
+    const listenerRef: { fn: ((snapshot: Record<string, unknown>) => void) | null } = { fn: null };
     const bridge = {
       ...createFakeBridge(),
       GetState: vi.fn(async () => ({
@@ -285,9 +285,9 @@ describe('RealtimeDesktopControlService', () => {
         ActiveLease: { LeaseId: 'lease-picker-1', Status: 'active' },
       })),
       OnStateChanged: vi.fn((listener: (snapshot: Record<string, unknown>) => void) => {
-        stateListener = listener;
+        listenerRef.fn = listener;
         return () => {
-          stateListener = null;
+          listenerRef.fn = null;
         };
       }),
     };
@@ -304,8 +304,8 @@ describe('RealtimeDesktopControlService', () => {
     expect(session.RequestSpokenOpening).toHaveBeenCalledWith(expect.stringContaining('Screen sharing is now active'));
 
     // A subsequent pending -> active echo for the exact same picker LeaseId must NOT double-fire
-    stateListener?.({ PendingLease: { LeaseId: 'lease-picker-1', Status: 'pending' } });
-    stateListener?.({ ActiveLease: { LeaseId: 'lease-picker-1', Status: 'active' } });
+    listenerRef.fn?.({ PendingLease: { LeaseId: 'lease-picker-1', Status: 'pending' } });
+    listenerRef.fn?.({ ActiveLease: { LeaseId: 'lease-picker-1', Status: 'active' } });
     expect(session.RequestSpokenOpening).toHaveBeenCalledTimes(1);
 
     service.ngOnDestroy();

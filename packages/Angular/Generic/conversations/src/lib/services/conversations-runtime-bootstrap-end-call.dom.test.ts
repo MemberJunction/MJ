@@ -12,13 +12,15 @@ describe('ConversationsRuntimeBootstrap EndVoiceCall tool', () => {
 
   it('registers EndVoiceCall on active voice sessions, waits for goodbye audio drain, then ends the call', async () => {
     vi.useFakeTimers();
-    let registeredTool: { Name: string; IncludeInSurfaceSnapshot?: boolean; Handler: (p?: Record<string, unknown>) => Record<string, unknown> } | null = null;
+    const registered: {
+      tool: { Name: string; IncludeInSurfaceSnapshot?: boolean; Handler: (p?: Record<string, unknown>) => Record<string, unknown> } | null;
+    } = { tool: null };
     const active$ = new BehaviorSubject(false);
     const connectionState$ = new BehaviorSubject<string>('listening');
     const endSession = vi.fn(async () => undefined);
     const unregister = vi.fn();
     const register = vi.fn((tools: ReadonlyArray<{ Name: string; IncludeInSurfaceSnapshot?: boolean; Handler: (p?: Record<string, unknown>) => Record<string, unknown> }>) => {
-      registeredTool = tools[0] ?? null;
+      registered.tool = tools[0] ?? null;
     });
 
     TestBed.resetTestingModule();
@@ -45,10 +47,10 @@ describe('ConversationsRuntimeBootstrap EndVoiceCall tool', () => {
 
     active$.next(true);
     expect(register).toHaveBeenCalledTimes(1);
-    expect(registeredTool?.Name).toBe('EndVoiceCall');
-    expect(registeredTool?.IncludeInSurfaceSnapshot).toBe(true);
+    expect(registered.tool?.Name).toBe('EndVoiceCall');
+    expect(registered.tool?.IncludeInSurfaceSnapshot).toBe(true);
 
-    const res = registeredTool!.Handler(undefined);
+    const res = registered.tool!.Handler(undefined);
     expect(res['Success']).toBe(true);
     expect(res['EndingCall']).toBe(true);
     expect(endSession).not.toHaveBeenCalled();

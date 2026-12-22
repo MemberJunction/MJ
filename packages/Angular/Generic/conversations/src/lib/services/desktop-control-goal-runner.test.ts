@@ -474,7 +474,7 @@ describe('RunDesktopControlGoal', () => {
     try {
       const bridge = createBridge('active');
       let callIndex = 0;
-      const executeGql = vi.fn(async () => {
+      const executeGql = vi.fn(async (_query: string, _variables?: Record<string, unknown>) => {
         callIndex += 1;
         if (callIndex === 19) {
           return {
@@ -498,11 +498,15 @@ describe('RunDesktopControlGoal', () => {
           },
         };
       });
+      const provider: DesktopGoalPromptProvider = {
+        ExecuteGQL: <T>(query: string, variables?: Record<string, unknown>) =>
+          executeGql(query, variables) as Promise<T>,
+      };
 
       const promise = RunDesktopControlGoal({
         Goal: 'Open Displays and select Larger Text',
         Bridge: bridge,
-        Provider: { ExecuteGQL: executeGql },
+        Provider: provider,
       });
       await vi.runAllTimersAsync();
       const result = await promise;
@@ -513,7 +517,8 @@ describe('RunDesktopControlGoal', () => {
       expect(executeGql).toHaveBeenCalledTimes(19);
 
       // Final call sees at most the 12 most recent executed steps (Steps 7..18)
-      const lastMessages = JSON.parse((executeGql.mock.calls[18][1] as Record<string, unknown>)['messages'] as string) as Array<{
+      const lastVars = executeGql.mock.calls[18][1];
+      const lastMessages = JSON.parse(String(lastVars?.['messages'])) as Array<{
         content: Array<{ text?: string; content: string }>;
       }>;
       const lastPromptText = lastMessages[0].content[0].content;
@@ -530,7 +535,7 @@ describe('RunDesktopControlGoal', () => {
     try {
       const bridge = createBridge('active');
       let callIndex = 0;
-      const executeGql = vi.fn(async () => {
+      const executeGql = vi.fn(async (_query: string, _variables?: Record<string, unknown>) => {
         callIndex += 1;
         return {
           RunAIPrompt: {
@@ -545,11 +550,15 @@ describe('RunDesktopControlGoal', () => {
           },
         };
       });
+      const provider: DesktopGoalPromptProvider = {
+        ExecuteGQL: <T>(query: string, variables?: Record<string, unknown>) =>
+          executeGql(query, variables) as Promise<T>,
+      };
 
       const promise = RunDesktopControlGoal({
         Goal: 'Open Displays',
         Bridge: bridge,
-        Provider: { ExecuteGQL: executeGql },
+        Provider: provider,
         MaxSteps: 3,
       });
       await vi.runAllTimersAsync();
