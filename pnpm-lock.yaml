@@ -18402,6 +18402,9 @@ importers:
       '@memberjunction/ai':
         specifier: 6.3.0-edge.6
         version: link:../../AI/Core
+      '@memberjunction/ai-agent-harness':
+        specifier: 6.3.0-edge.6
+        version: link:../../AI/AgentHarness
       '@memberjunction/ai-agents':
         specifier: 6.3.0-edge.6
         version: link:../../AI/Agents
@@ -18441,6 +18444,9 @@ importers:
       '@memberjunction/testing-engine-base':
         specifier: 6.3.0-edge.6
         version: link:../EngineBase
+      '@memberjunction/testing-harbor':
+        specifier: 6.3.0-edge.6
+        version: link:../Harbor
       debug:
         specifier: ^4.4.3
         version: 4.4.3(supports-color@5.5.0)
@@ -18780,6 +18786,9 @@ importers:
       '@memberjunction/testing-engine-base':
         specifier: 6.3.0-edge.6
         version: link:../EngineBase
+      '@memberjunction/testing-harbor':
+        specifier: 6.3.0-edge.6
+        version: link:../Harbor
       '@memberjunction/testing-integration':
         specifier: 6.3.0-edge.6
         version: link:../testing-integration

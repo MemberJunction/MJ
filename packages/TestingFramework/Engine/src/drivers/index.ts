@@ -7,3 +7,4 @@ export * from './AgentEvalDriver';
 export * from './PromptEvalDriver';
 export * from './DecisionEvalDriver';
 export * from './PinnedDecisionRunner';
+export * from './HarborTaskDriver';

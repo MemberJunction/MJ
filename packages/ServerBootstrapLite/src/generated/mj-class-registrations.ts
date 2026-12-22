@@ -1875,10 +1875,11 @@ import {
     UpdateScheduledJobAction,
 } from '@memberjunction/scheduling-actions';
 
-// @memberjunction/testing-engine (4 classes)
+// @memberjunction/testing-engine (5 classes)
 import {
     AgentEvalDriver,
     DecisionEvalDriver,
+    HarborTaskDriver,
     PromptEvalDriver,
     RubricCalibrationTestDriver,
 } from '@memberjunction/testing-engine';
@@ -3531,6 +3532,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     UpdateScheduledJobAction,
     AgentEvalDriver,
     DecisionEvalDriver,
+    HarborTaskDriver,
     PromptEvalDriver,
     RubricCalibrationTestDriver,
     DecisionFeaturePipelineDriver,
@@ -3612,7 +3614,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1593;
+export const CLASS_REGISTRATIONS_COUNT = 1594;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
