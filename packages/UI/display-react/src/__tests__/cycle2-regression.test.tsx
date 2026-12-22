@@ -169,8 +169,11 @@ describe('Cycle 2 Regression Suite (F-1..F-9)', () => {
         OnAfterNodeReparent={onTreeReparent}
       />,
     );
-    fireEvent.pointerDown(tCont.querySelector('[data-node-id="x"]')!);
-    fireEvent.pointerUp(tCont.querySelector('[data-node-id="y"]')!);
+    const treeItemX = tCont.querySelector('[data-node-id="x"]')!;
+    const treeItemY = tCont.querySelector('[data-node-id="y"]')!;
+    fireEvent.dragStart(treeItemX);
+    fireEvent.dragOver(treeItemY);
+    fireEvent.drop(treeItemY);
     expect(onTreeReparent).toHaveBeenCalledTimes(1);
     expect(onTreeReparent.mock.calls[0]![0].NewParentId).toBe('y');
     cleanup();
@@ -186,8 +189,9 @@ describe('Cycle 2 Regression Suite (F-1..F-9)', () => {
     );
     const pill = screen.getByRole('button', { name: 'Standup' });
     const targetCell = cCont.querySelector('[data-calendar-day="2026-05-12"]')!;
-    fireEvent.pointerDown(pill);
-    fireEvent.pointerUp(targetCell);
+    fireEvent.dragStart(pill);
+    fireEvent.dragOver(targetCell);
+    fireEvent.drop(targetCell);
     expect(onCalMove).toHaveBeenCalledTimes(1);
   });
 
@@ -507,5 +511,202 @@ describe('Cycle 2 Regression Suite (F-1..F-9)', () => {
     const tsv = ExportRecordsToTsv(records, ['Amount', 'Note']);
     expect(tsv).toContain('\n-5\t');
     expect(tsv).toContain("'=HYPERLINK");
+  });
+
+  it('F-10: Aborted drags clear state on dragend/pointercancel across all 4 widgets, drop path works, and Gantt SVG handles set touch-action: none', () => {
+    const firePointer = (target: EventTarget, type: 'pointerdown' | 'pointerup' | 'pointercancel', clientX: number) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'clientX', { value: clientX });
+      act(() => {
+        target.dispatchEvent(ev);
+      });
+    };
+
+    // --- CalendarDisplay: no conflicting pointer path, abort on dragend & pointercancel, real onDrop ---
+    const onCalMove = vi.fn();
+    const { container: cCont } = render(
+      <CalendarDisplay
+        Data={[{ ID: 'ev1', Name: 'Standup', StartDate: '2026-05-10' }]}
+        InitialDate={new Date(2026, 4, 1)}
+        Config={{ startFieldName: 'StartDate', titleField: 'Name', mode: 'month' }}
+        OnAfterCalendarEventMove={onCalMove}
+      />,
+    );
+    const pill = screen.getByRole('button', { name: 'Standup' });
+    const day12 = cCont.querySelector('[data-calendar-day="2026-05-12"]')!;
+    const day14 = cCont.querySelector('[data-calendar-day="2026-05-14"]')!;
+
+    // Conflicting pointerdown -> pointerup path is removed
+    fireEvent.pointerDown(pill);
+    fireEvent.pointerUp(day12);
+    expect(onCalMove).not.toHaveBeenCalled();
+
+    // dragStart -> dragEnd -> click/pointerUp/drop must NOT move
+    fireEvent.dragStart(pill);
+    fireEvent.dragEnd(pill);
+    fireEvent.click(day12);
+    fireEvent.pointerUp(day12);
+    fireEvent.drop(day12);
+    expect(onCalMove).not.toHaveBeenCalled();
+
+    // dragStart -> pointerCancel (element) & window dragend/pointercancel -> must NOT move
+    fireEvent.dragStart(pill);
+    fireEvent.pointerCancel(pill);
+    fireEvent.click(day12);
+    fireEvent.drop(day12);
+    expect(onCalMove).not.toHaveBeenCalled();
+
+    fireEvent.dragStart(pill);
+    act(() => { window.dispatchEvent(new Event('dragend')); });
+    fireEvent.drop(day12);
+    expect(onCalMove).not.toHaveBeenCalled();
+
+    fireEvent.dragStart(pill);
+    act(() => { window.dispatchEvent(new Event('pointercancel')); });
+    fireEvent.drop(day12);
+    expect(onCalMove).not.toHaveBeenCalled();
+
+    // Real HTML5 dragStart -> dragOver -> drop moves once and clears state
+    fireEvent.dragStart(pill);
+    fireEvent.dragOver(day14);
+    fireEvent.drop(day14);
+    expect(onCalMove).toHaveBeenCalledTimes(1);
+    fireEvent.drop(day12);
+    expect(onCalMove).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    // --- TreeView: no conflicting pointer path, abort on dragend & pointercancel, real onDrop ---
+    const onTreeReparent = vi.fn();
+    const { container: tCont } = render(
+      <TreeView
+        Data={[]}
+        Nodes={[
+          { ID: 'r', Name: 'Root', ParentID: null },
+          { ID: 'x', Name: 'Item X', ParentID: 'r' },
+          { ID: 'y', Name: 'Item Y', ParentID: 'r' },
+        ]}
+        OnAfterNodeReparent={onTreeReparent}
+      />,
+    );
+    const itemX = tCont.querySelector('[data-node-id="x"]')!;
+    const itemY = tCont.querySelector('[data-node-id="y"]')!;
+
+    // Conflicting pointerdown -> pointerup path is removed
+    fireEvent.pointerDown(itemX);
+    fireEvent.pointerUp(itemY);
+    expect(onTreeReparent).not.toHaveBeenCalled();
+
+    // dragStart -> dragEnd -> click/pointerUp/drop must NOT reparent
+    fireEvent.dragStart(itemX);
+    fireEvent.dragEnd(itemX);
+    fireEvent.click(itemY);
+    fireEvent.pointerUp(itemY);
+    fireEvent.drop(itemY);
+    expect(onTreeReparent).not.toHaveBeenCalled();
+
+    // dragStart -> pointerCancel (element) & window dragend/pointercancel -> must NOT reparent
+    fireEvent.dragStart(itemX);
+    fireEvent.pointerCancel(itemX);
+    fireEvent.click(itemY);
+    fireEvent.drop(itemY);
+    expect(onTreeReparent).not.toHaveBeenCalled();
+
+    fireEvent.dragStart(itemX);
+    act(() => { window.dispatchEvent(new Event('dragend')); });
+    fireEvent.drop(itemY);
+    expect(onTreeReparent).not.toHaveBeenCalled();
+
+    fireEvent.dragStart(itemX);
+    act(() => { window.dispatchEvent(new Event('pointercancel')); });
+    fireEvent.drop(itemY);
+    expect(onTreeReparent).not.toHaveBeenCalled();
+
+    // Real HTML5 dragStart -> dragOver -> drop reparents once and clears state
+    fireEvent.dragStart(itemX);
+    fireEvent.dragOver(itemY);
+    fireEvent.drop(itemY);
+    expect(onTreeReparent).toHaveBeenCalledTimes(1);
+    expect(onTreeReparent.mock.calls[0]![0].NewParentId).toBe('y');
+    fireEvent.drop(itemY);
+    expect(onTreeReparent).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    // --- HierarchyTree: abort on pointercancel & dragend (element + window) ---
+    const onHierReparent = vi.fn();
+    const { container: hCont } = render(
+      <HierarchyTree
+        Data={[]}
+        Nodes={[
+          { ID: 'root', Name: 'Root', ParentID: null },
+          { ID: 'a', Name: 'Node A', ParentID: 'root' },
+          { ID: 'b', Name: 'Node B', ParentID: 'root' },
+        ]}
+        OnAfterNodeReparent={onHierReparent}
+      />,
+    );
+    const nodeA = hCont.querySelector('[data-node-id="a"]')!;
+    const nodeB = hCont.querySelector('[data-node-id="b"]')!;
+
+    fireEvent.pointerDown(nodeA);
+    fireEvent.pointerCancel(nodeA);
+    fireEvent.click(nodeB);
+    fireEvent.pointerUp(nodeB);
+    expect(onHierReparent).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(nodeA);
+    fireEvent.dragEnd(nodeA);
+    fireEvent.click(nodeB);
+    fireEvent.pointerUp(nodeB);
+    expect(onHierReparent).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(nodeA);
+    act(() => { window.dispatchEvent(new Event('pointercancel')); });
+    fireEvent.pointerUp(nodeB);
+    expect(onHierReparent).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(nodeA);
+    act(() => { window.dispatchEvent(new Event('dragend')); });
+    fireEvent.pointerUp(nodeB);
+    expect(onHierReparent).not.toHaveBeenCalled();
+
+    // Real pointerDown -> pointerUp still works
+    fireEvent.pointerDown(nodeA);
+    fireEvent.pointerUp(nodeB);
+    expect(onHierReparent).toHaveBeenCalledTimes(1);
+    expect(onHierReparent.mock.calls[0]![0].NewParentId).toBe('b');
+    cleanup();
+
+    // --- GanttChart: abort on pointercancel & dragend, touch-action: none on SVG handles ---
+    const onGanttReschedule = vi.fn();
+    const { container: gCont } = render(
+      <GanttChart
+        Data={[
+          { ID: 't1', Name: 'Alpha', StartDate: '2026-06-01', EndDate: '2026-06-05', ProgressPct: 20 },
+          { ID: 'm1', Name: 'Gate', StartDate: '2026-06-06', EndDate: '2026-06-06', ProgressPct: 0 },
+        ]}
+        Config={{ startDateField: 'StartDate', endDateField: 'EndDate', progressField: 'ProgressPct', zoomLevel: 'week' }}
+        OnAfterTaskReschedule={onGanttReschedule}
+      />,
+    );
+    const bar1 = gCont.querySelector('[data-gantt-bar="t1"]') as HTMLElement | SVGElement;
+    const progressHandle = gCont.querySelector('[data-gantt-progress-handle="t1"]') as SVGElement;
+    const resizeHandle = gCont.querySelector('[data-gantt-resize-handle="t1"]') as SVGElement;
+    const linkHandle = gCont.querySelector('[data-gantt-link-handle="t1"]') as SVGElement;
+    const milestone = gCont.querySelector('polygon') as SVGElement;
+    const splitter = screen.getByRole('separator', { name: 'Resize WBS pane' }) as HTMLElement;
+
+    for (const handle of [bar1, progressHandle, resizeHandle, linkHandle, milestone, splitter]) {
+      expect(handle.style.touchAction).toBe('none');
+    }
+
+    firePointer(bar1, 'pointerdown', 100);
+    firePointer(window, 'pointercancel', 144);
+    firePointer(window, 'pointerup', 144);
+    expect(onGanttReschedule).not.toHaveBeenCalled();
+
+    firePointer(bar1, 'pointerdown', 100);
+    act(() => { window.dispatchEvent(new Event('dragend')); });
+    firePointer(window, 'pointerup', 144);
+    expect(onGanttReschedule).not.toHaveBeenCalled();
   });
 });

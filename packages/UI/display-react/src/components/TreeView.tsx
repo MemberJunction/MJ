@@ -141,12 +141,20 @@ export const TreeView = forwardRef<DisplayWidgetHandle, TreeViewProps>(function 
     return layout.Nodes[0]?.ID ?? null;
   }, [activeNodeId, layout.Nodes]);
 
+  const clearDrag = useCallback(() => {
+    draggingNodeRef.current = null;
+    setDraggingNodeId(null);
+  }, []);
+
   useEffect(() => {
     if (!draggingNodeId) return;
-    const cancelDrag = () => setDraggingNodeId(null);
-    window.addEventListener('pointerup', cancelDrag);
-    return () => window.removeEventListener('pointerup', cancelDrag);
-  }, [Boolean(draggingNodeId)]);
+    window.addEventListener('dragend', clearDrag);
+    window.addEventListener('pointercancel', clearDrag);
+    return () => {
+      window.removeEventListener('dragend', clearDrag);
+      window.removeEventListener('pointercancel', clearDrag);
+    };
+  }, [Boolean(draggingNodeId), clearDrag]);
 
   const focusNodeAt = useCallback(
     (index: number) => {
@@ -354,29 +362,28 @@ export const TreeView = forwardRef<DisplayWidgetHandle, TreeViewProps>(function 
                 style={{ paddingLeft: `${8 + node.Depth * 18}px` }}
                 onClick={() => selectNode(node)}
                 onFocus={() => setActiveNodeId(node.ID)}
-                onDragStart={() => {
-                  if (AllowReparent && !ReadOnly) setDraggingNodeId(node.ID);
+                onDragStart={(e) => {
+                  if (e.target !== e.currentTarget && (e.target as Element).closest('button,input,a')) return;
+                  if (AllowReparent && !ReadOnly) {
+                    if (e.dataTransfer) {
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', node.ID);
+                    }
+                    draggingNodeRef.current = node.ID;
+                    setDraggingNodeId(node.ID);
+                  }
                 }}
+                onDragEnd={clearDrag}
+                onPointerCancel={clearDrag}
                 onDragOver={(e) => {
                   if (AllowReparent && !ReadOnly) e.preventDefault();
                 }}
                 onDrop={(e) => {
                   e.preventDefault();
+                  e.stopPropagation();
                   const draggedId = draggingNodeRef.current;
+                  clearDrag();
                   if (draggedId && draggedId !== node.ID) reparentNode(draggedId, node.ID);
-                  setDraggingNodeId(null);
-                }}
-                onPointerDown={(e) => {
-                  if (e.target !== e.currentTarget && (e.target as Element).closest('button,input,a')) return;
-                  if (AllowReparent && !ReadOnly) setDraggingNodeId(node.ID);
-                }}
-                onPointerUp={(e) => {
-                  const draggedId = draggingNodeRef.current;
-                  if (draggedId && draggedId !== node.ID) {
-                    e.stopPropagation();
-                    reparentNode(draggedId, node.ID);
-                  }
-                  setDraggingNodeId(null);
                 }}
                 onKeyDown={(e) => handleKeyDown(e, node, idx)}
               >

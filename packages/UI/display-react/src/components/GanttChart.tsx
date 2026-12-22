@@ -414,6 +414,16 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
     [CommitSelection],
   );
 
+  const startDrag = useCallback((next: ActiveDragState) => {
+    dragStateRef.current = next;
+    setDragState(next);
+  }, []);
+
+  const clearDragState = useCallback(() => {
+    dragStateRef.current = null;
+    setDragState(null);
+  }, []);
+
   // Window pointer tracking for drag-reschedule, resize, progress, link, and splitter
   useEffect(() => {
     if (!dragState) return;
@@ -429,7 +439,7 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
     };
     const handlePointerUp = (e: PointerEvent) => {
       const current = dragStateRef.current;
-      setDragState(null);
+      clearDragState();
       if (!current || current.Mode === 'split') return;
       const deltaPx =
         Number.isFinite(e.clientX) && Number.isFinite(current.StartClientX)
@@ -456,11 +466,15 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
     };
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', clearDragState);
+    window.addEventListener('dragend', clearDragState);
     return () => {
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', clearDragState);
+      window.removeEventListener('dragend', clearDragState);
     };
-  }, [Boolean(dragState), viewport.PixelsPerDay, rescheduleTask, resizeTask, setProgress, createLink, tasks]);
+  }, [Boolean(dragState), clearDragState, viewport.PixelsPerDay, rescheduleTask, resizeTask, setProgress, createLink, tasks]);
 
   const handleExport = useCallback(
     (format: DisplayExportFormat): string => {
@@ -792,9 +806,10 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
               aria-valuemax={MAX_SPLIT_WIDTH_PX}
               aria-valuenow={splitWidthPx}
               tabIndex={0}
+              style={{ touchAction: 'none' }}
               onPointerDown={(e: ReactPointerEvent<HTMLDivElement>) => {
                 e.preventDefault();
-                setDragState({
+                startDrag({
                   Mode: 'split',
                   TaskId: '',
                   StartClientX: e.clientX,
@@ -804,6 +819,8 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
                   DeltaPx: 0,
                 });
               }}
+              onPointerCancel={clearDragState}
+              onDragEnd={clearDragState}
               onKeyDown={(e) => {
                 if (e.key === 'ArrowLeft') setSplitWidthPx((w) => ClampNumber(w - 20, MIN_SPLIT_WIDTH_PX, MAX_SPLIT_WIDTH_PX));
                 if (e.key === 'ArrowRight') setSplitWidthPx((w) => ClampNumber(w + 20, MIN_SPLIT_WIDTH_PX, MAX_SPLIT_WIDTH_PX));
@@ -959,9 +976,15 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
                           onClick={() => selectTask(node.ID)}
                           onPointerDown={(e) => {
                             if (ReadOnly || mergedConfig.allowDragReschedule === false) return;
-                            setDragState({ Mode: 'move', TaskId: node.ID, StartClientX: e.clientX, StartSplitWidth: splitWidthPx, BarStartX: baseX, BarWidthPx: baseW, DeltaPx: 0 });
+                            startDrag({ Mode: 'move', TaskId: node.ID, StartClientX: e.clientX, StartSplitWidth: splitWidthPx, BarStartX: baseX, BarWidthPx: baseW, DeltaPx: 0 });
                           }}
+                          onPointerCancel={clearDragState}
+                          onDragEnd={clearDragState}
                           onKeyDown={(e) => handleRowKeyDown(e as unknown as ReactKeyboardEvent<HTMLElement>, node)}
+                          style={{
+                            cursor: ReadOnly || mergedConfig.allowDragReschedule === false ? 'pointer' : 'grab',
+                            touchAction: ReadOnly || mergedConfig.allowDragReschedule === false ? undefined : 'none',
+                          }}
                         />
                       ) : RenderTaskBar ? (
                         <foreignObject x={x} y={barY} width={w} height={BAR_HEIGHT_PX}>
@@ -976,10 +999,15 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
                           onClick={() => selectTask(node.ID)}
                           onPointerDown={(e) => {
                             if (ReadOnly || mergedConfig.allowDragReschedule === false) return;
-                            setDragState({ Mode: 'move', TaskId: node.ID, StartClientX: e.clientX, StartSplitWidth: splitWidthPx, BarStartX: baseX, BarWidthPx: baseW, DeltaPx: 0 });
+                            startDrag({ Mode: 'move', TaskId: node.ID, StartClientX: e.clientX, StartSplitWidth: splitWidthPx, BarStartX: baseX, BarWidthPx: baseW, DeltaPx: 0 });
                           }}
+                          onPointerCancel={clearDragState}
+                          onDragEnd={clearDragState}
                           onKeyDown={(e) => handleRowKeyDown(e as unknown as ReactKeyboardEvent<HTMLElement>, node)}
-                          style={{ cursor: ReadOnly || mergedConfig.allowDragReschedule === false ? 'pointer' : 'grab' }}
+                          style={{
+                            cursor: ReadOnly || mergedConfig.allowDragReschedule === false ? 'pointer' : 'grab',
+                            touchAction: ReadOnly || mergedConfig.allowDragReschedule === false ? undefined : 'none',
+                          }}
                         >
                           <rect x={x} y={barY} width={w} height={BAR_HEIGHT_PX} rx={4} fill={fill} />
                           {node.ProgressPct > 0 && (
@@ -1000,11 +1028,13 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
                               r={4}
                               fill="var(--mj-display-accent)"
                               data-gantt-progress-handle={node.ID}
-                              style={{ cursor: 'ew-resize' }}
+                              style={{ cursor: 'ew-resize', touchAction: 'none' }}
                               onPointerDown={(e) => {
                                 e.stopPropagation();
-                                setDragState({ Mode: 'progress', TaskId: node.ID, StartClientX: e.clientX, StartSplitWidth: splitWidthPx, BarStartX: baseX, BarWidthPx: baseW, DeltaPx: 0 });
+                                startDrag({ Mode: 'progress', TaskId: node.ID, StartClientX: e.clientX, StartSplitWidth: splitWidthPx, BarStartX: baseX, BarWidthPx: baseW, DeltaPx: 0 });
                               }}
+                              onPointerCancel={clearDragState}
+                              onDragEnd={clearDragState}
                             />
                           )}
                           {/* Pointer resize handle on right edge */}
@@ -1017,11 +1047,13 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
                               rx={2}
                               fill="transparent"
                               data-gantt-resize-handle={node.ID}
-                              style={{ cursor: 'ew-resize' }}
+                              style={{ cursor: 'ew-resize', touchAction: 'none' }}
                               onPointerDown={(e) => {
                                 e.stopPropagation();
-                                setDragState({ Mode: 'resize', TaskId: node.ID, StartClientX: e.clientX, StartSplitWidth: splitWidthPx, BarStartX: baseX, BarWidthPx: baseW, DeltaPx: 0 });
+                                startDrag({ Mode: 'resize', TaskId: node.ID, StartClientX: e.clientX, StartSplitWidth: splitWidthPx, BarStartX: baseX, BarWidthPx: baseW, DeltaPx: 0 });
                               }}
+                              onPointerCancel={clearDragState}
+                              onDragEnd={clearDragState}
                             />
                           )}
                           {/* Pointer link connector dot */}
@@ -1033,11 +1065,13 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
                               fill="var(--mj-display-bg-elevated)"
                               stroke="var(--mj-display-border-strong)"
                               data-gantt-link-handle={node.ID}
-                              style={{ cursor: 'crosshair' }}
+                              style={{ cursor: 'crosshair', touchAction: 'none' }}
                               onPointerDown={(e) => {
                                 e.stopPropagation();
-                                setDragState({ Mode: 'link', TaskId: node.ID, StartClientX: e.clientX, StartSplitWidth: splitWidthPx, BarStartX: baseX, BarWidthPx: baseW, DeltaPx: 0 });
+                                startDrag({ Mode: 'link', TaskId: node.ID, StartClientX: e.clientX, StartSplitWidth: splitWidthPx, BarStartX: baseX, BarWidthPx: baseW, DeltaPx: 0 });
                               }}
+                              onPointerCancel={clearDragState}
+                              onDragEnd={clearDragState}
                             />
                           )}
                           {node.Variance && (

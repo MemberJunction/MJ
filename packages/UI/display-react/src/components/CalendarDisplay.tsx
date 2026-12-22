@@ -107,12 +107,20 @@ export const CalendarDisplay = forwardRef<DisplayWidgetHandle, CalendarDisplayPr
   draggingEventRef.current = draggingEvent;
   const [, setRefreshTick] = useState(0);
 
+  const clearDrag = useCallback(() => {
+    draggingEventRef.current = null;
+    setDraggingEvent(null);
+  }, []);
+
   useEffect(() => {
     if (!draggingEvent) return;
-    const cancel = () => setDraggingEvent(null);
-    window.addEventListener('pointerup', cancel);
-    return () => window.removeEventListener('pointerup', cancel);
-  }, [Boolean(draggingEvent)]);
+    window.addEventListener('dragend', clearDrag);
+    window.addEventListener('pointercancel', clearDrag);
+    return () => {
+      window.removeEventListener('dragend', clearDrag);
+      window.removeEventListener('pointercancel', clearDrag);
+    };
+  }, [Boolean(draggingEvent), clearDrag]);
 
   const fields = useMemo(
     () => CalendarPlacementEngine.ResolveFields(resolvedSchema, mergedConfig.startFieldName, mergedConfig.endFieldName),
@@ -258,12 +266,19 @@ export const CalendarDisplay = forwardRef<DisplayWidgetHandle, CalendarDisplayPr
         style={getPillStyle(it)}
         onClick={() => handleEventClick(it, key)}
         onKeyDown={(e) => handlePillKeyDown(e, it, key)}
-        onDragStart={() => {
-          if (canDrag) setDraggingEvent({ Item: it, EventKey: key });
+        onDragStart={(e) => {
+          if (canDrag) {
+            if (e.dataTransfer) {
+              e.dataTransfer.effectAllowed = 'move';
+              e.dataTransfer.setData('text/plain', key);
+            }
+            const next = { Item: it, EventKey: key };
+            draggingEventRef.current = next;
+            setDraggingEvent(next);
+          }
         }}
-        onPointerDown={() => {
-          if (canDrag) setDraggingEvent({ Item: it, EventKey: key });
-        }}
+        onDragEnd={clearDrag}
+        onPointerCancel={clearDrag}
       >
         {RenderEvent ? RenderEvent(it, key) : ReadFieldText(it.Record, titleField, key)}
       </button>
@@ -371,19 +386,10 @@ export const CalendarDisplay = forwardRef<DisplayWidgetHandle, CalendarDisplayPr
                   onDrop={(e) => {
                     e.preventDefault();
                     const dragged = draggingEventRef.current;
+                    clearDrag();
                     if (dragged) {
                       const deltaDays = CalendarDayDelta(dragged.Item.FirstDay, day);
                       attemptMoveEvent(dragged.Item, dragged.EventKey, deltaDays);
-                      setDraggingEvent(null);
-                    }
-                  }}
-                  onPointerUp={(e) => {
-                    const dragged = draggingEventRef.current;
-                    if (dragged) {
-                      e.stopPropagation();
-                      const deltaDays = CalendarDayDelta(dragged.Item.FirstDay, day);
-                      attemptMoveEvent(dragged.Item, dragged.EventKey, deltaDays);
-                      setDraggingEvent(null);
                     }
                   }}
                 >

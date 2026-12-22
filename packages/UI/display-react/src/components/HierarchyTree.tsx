@@ -259,12 +259,22 @@ export const HierarchyTree = forwardRef<DisplayWidgetHandle, HierarchyTreeProps>
     [ReadOnly, mergedConfig.allowDragDropReparent, nodesInput, OnBeforeNodeReparent, OnAfterNodeReparent, Announce],
   );
 
+  const clearDrag = useCallback(() => {
+    draggingNodeRef.current = null;
+    setDraggingNodeId(null);
+  }, []);
+
   useEffect(() => {
     if (!draggingNodeId) return;
-    const cancelDrag = () => setDraggingNodeId(null);
-    window.addEventListener('pointerup', cancelDrag);
-    return () => window.removeEventListener('pointerup', cancelDrag);
-  }, [Boolean(draggingNodeId)]);
+    window.addEventListener('pointerup', clearDrag);
+    window.addEventListener('pointercancel', clearDrag);
+    window.addEventListener('dragend', clearDrag);
+    return () => {
+      window.removeEventListener('pointerup', clearDrag);
+      window.removeEventListener('pointercancel', clearDrag);
+      window.removeEventListener('dragend', clearDrag);
+    };
+  }, [Boolean(draggingNodeId), clearDrag]);
 
   const handleExport = useCallback(
     (format: DisplayExportFormat): string => {
@@ -427,17 +437,20 @@ export const HierarchyTree = forwardRef<DisplayWidgetHandle, HierarchyTreeProps>
                     onClick={() => selectNode(node)}
                     onPointerDown={() => {
                       if (!ReadOnly && mergedConfig.allowDragDropReparent !== false) {
+                        draggingNodeRef.current = node.ID;
                         setDraggingNodeId(node.ID);
                       }
                     }}
                     onPointerUp={(e) => {
                       const draggedId = draggingNodeRef.current;
+                      clearDrag();
                       if (draggedId && draggedId !== node.ID) {
                         e.stopPropagation();
                         reparentNode(draggedId, node.ID);
                       }
-                      setDraggingNodeId(null);
                     }}
+                    onPointerCancel={clearDrag}
+                    onDragEnd={clearDrag}
                     onKeyDown={(e) => handleNodeKeyDown(e, node)}
                     style={{ cursor: ReadOnly || mergedConfig.allowDragDropReparent === false ? 'pointer' : 'grab' }}
                   >
