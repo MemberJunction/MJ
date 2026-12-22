@@ -57,7 +57,7 @@ export interface PipelineVersionRefusal {
 }
 
 /** The fields of a version row the run gate reads. */
-export type VersionGateFields = VersionActivationFields & Pick<MJFeaturePipelineVersionEntity, 'GoldenSetTestID'>;
+export type VersionGateFields = VersionActivationFields & Pick<MJFeaturePipelineVersionEntity, 'GoldenSetTestID' | 'Metric'>;
 
 /** A golden-set evaluation: the metric value with its Wilson interval, the number of cases and the details JSON. */
 export interface GoldenSetResult {
@@ -364,6 +364,7 @@ export class FeaturePipelineVersionService extends BaseSingleton<FeaturePipeline
         const judged: VersionGateFields = existing || {
             Version: this.NextVersionNumber(versions), Status: 'Candidate', Gated: !!p.Activation,
             Threshold: p.Activation?.Threshold || null, GoldenSetTestID: p.Activation?.GoldenSetTestID || null,
+            Metric: p.Activation?.Metric || null,
             ResultValue: null, GoldenSetTestRunID: null, ResultDetails: null,
         };
         const refusal = this.DescribeRefusal(judged, versions, p);
@@ -379,7 +380,7 @@ export class FeaturePipelineVersionService extends BaseSingleton<FeaturePipeline
         return row.Status === 'Active' ? null : this.UngatedRefusal(row, versions, p);
     }
 
-    /** Why a gated pipeline may not run this version (refused, or no passing stored result); null when it may. */
+    /** Why a gated pipeline may not run this version (refused, or no passing stored result for the active gate); null when it may. */
     protected GatedRefusal(row: VersionGateFields, activation: DataFeatureActivation | undefined): string | null {
         if (row.Status === 'Refused') {
             // a wrong required case is not fixed by lowering the threshold, so that remedy is offered only for a low result
@@ -387,10 +388,21 @@ export class FeaturePipelineVersionService extends BaseSingleton<FeaturePipeline
                 ? '' : `, or the pipeline's Activation.Threshold and run the golden-set test again`;
             return `Feature Pipeline version v${row.Version} was refused activation: ${MJFeaturePipelineVersionEntityExtended.DescribeShortfall(row, String(row.ResultValue))}. Change the prompt, model, parameters or spec (the Feature Pipeline Version Steward evaluates the new version automatically)${thresholdRemedy}.`;
         }
-        if (MJFeaturePipelineVersionEntityExtended.HasPassingResult(row)) {
+        if (MJFeaturePipelineVersionEntityExtended.HasPassingResult(row) && this.SatisfiesActivation(row, activation)) {
             return null;
         }
-        return `Feature Pipeline version v${row.Version} is not activated: run its golden-set test (MJ: Tests ID ${activation?.GoldenSetTestID || row.GoldenSetTestID}) to evaluate it against the threshold ${activation?.Threshold || row.Threshold}. The Feature Pipeline Version Steward job runs it on its next run unless the pipeline sets Unattended.AutoEvaluate = false.`;
+        return `Feature Pipeline version v${row.Version} is not activated: run its golden-set test (MJ: Tests ID ${activation?.GoldenSetTestID || row.GoldenSetTestID}) to evaluate it against the threshold ${activation?.Threshold ?? row.Threshold}. The Feature Pipeline Version Steward job runs it on its next run unless the pipeline sets Unattended.AutoEvaluate = false.`;
+    }
+
+    /** Whether a stored passing result matches the current Activation test and metric and meets its threshold. */
+    protected SatisfiesActivation(row: VersionGateFields, activation: DataFeatureActivation | undefined): boolean {
+        if (!activation) {
+            return true;
+        }
+        return UUIDsEqual(row.GoldenSetTestID, activation.GoldenSetTestID)
+            && row.Metric === activation.Metric
+            && typeof row.ResultValue === 'number'
+            && row.ResultValue >= activation.Threshold;
     }
 
     /** Why an ungated pipeline may not activate this version (another is Active and the run is scheduled or on-change); null when it may. */
@@ -508,11 +520,15 @@ export class FeaturePipelineVersionService extends BaseSingleton<FeaturePipeline
     }
 
     /**
-     * Takes an update and range lock on the pipeline's version rows until the transaction ends (it covers a first
-     * registration too). Raw SQL: no provider API takes a row lock. SQL Server only; elsewhere the work runs unlocked.
+     * Takes a transaction-scoped lock on the pipeline's version rows until the transaction ends (covering a first
+     * registration too). Uses `UPDLOCK, HOLDLOCK` on SQL Server and a transaction advisory lock plus `FOR UPDATE`
+     * on PostgreSQL.
      */
     protected async LockVersions(recordProcessID: string, user: UserInfo, provider: IMetadataProvider): Promise<void> {
-        if (!(provider instanceof DatabaseProviderBase) || provider.PlatformKey !== 'sqlserver') {
+        if (!(provider instanceof DatabaseProviderBase)) {
+            return;
+        }
+        if (provider.PlatformKey !== 'sqlserver' && provider.PlatformKey !== 'postgresql') {
             return;
         }
         const entity = provider.EntityByName('MJ: Feature Pipeline Versions');
@@ -520,8 +536,26 @@ export class FeaturePipelineVersionService extends BaseSingleton<FeaturePipeline
             throw new Error("Entity 'MJ: Feature Pipeline Versions' not found in metadata");
         }
         const table = provider.Dialect.QuoteSchema(entity.SchemaName, entity.BaseTable);
+        const param = provider.Dialect.ParameterPlaceholder(0);
+        if (provider.PlatformKey === 'postgresql') {
+            const idCol = provider.Dialect.QuoteIdentifier('ID');
+            const rpCol = provider.Dialect.QuoteIdentifier('RecordProcessID');
+            await provider.ExecuteSQL(
+                `SELECT pg_advisory_xact_lock(hashtextextended(lower(concat_ws('|', 'mj-feature-pipeline-versions', ${param}::text)), 0))`,
+                [recordProcessID],
+                { description: 'Lock Feature Pipeline versions (advisory)' },
+                user
+            );
+            await provider.ExecuteSQL<{ ID: string }>(
+                `SELECT ${idCol} FROM ${table} WHERE ${rpCol} = ${param} FOR UPDATE`,
+                [recordProcessID],
+                { description: 'Lock Feature Pipeline versions' },
+                user
+            );
+            return;
+        }
         await provider.ExecuteSQL<{ ID: string }>(
-            `SELECT ID FROM ${table} WITH (UPDLOCK, HOLDLOCK) WHERE RecordProcessID = ${provider.Dialect.ParameterPlaceholder(0)}`,
+            `SELECT ID FROM ${table} WITH (UPDLOCK, HOLDLOCK) WHERE RecordProcessID = ${param}`,
             [recordProcessID],
             { description: 'Lock Feature Pipeline versions' },
             user

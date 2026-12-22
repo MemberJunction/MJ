@@ -303,6 +303,84 @@ describe('FeatureValueCacheService model rows and binding-scoped Human rows', ()
             expect(err).toBeInstanceOf(FeatureValueSaveError);
             expect(err).toMatchObject({ RecordID: 'r1', ProviderMessage: duplicate });
         });
+
+        it('wraps speculative insert in a nested savepoint inside a PostgreSQL ambient transaction so conflict recovery never hits 25P02', async () => {
+            let depth = 1;
+            let aborted = false;
+            let abortedAtDepth: number | null = null;
+            const events: string[] = [];
+
+            const pgProvider = {
+                SupportsEntityTransactions: true,
+                get IsInTransaction(): boolean {
+                    return depth > 0;
+                },
+                BeginEntityTransaction: async (): Promise<EntityTransactionScope> => {
+                    if (aborted) {
+                        throw new Error('25P02: current transaction is aborted');
+                    }
+                    depth++;
+                    const myDepth = depth;
+                    events.push(`savepoint:begin:${myDepth}`);
+                    return {
+                        IsNested: true,
+                        Commit: async (): Promise<void> => {
+                            if (aborted) {
+                                throw new Error('25P02: cannot release savepoint');
+                            }
+                            events.push(`savepoint:commit:${myDepth}`);
+                            depth--;
+                        },
+                        Rollback: async (): Promise<void> => {
+                            events.push(`savepoint:rollback:${myDepth}`);
+                            if (abortedAtDepth !== null && abortedAtDepth >= myDepth) {
+                                aborted = false;
+                                abortedAtDepth = null;
+                            }
+                            depth--;
+                        },
+                    };
+                },
+                GetEntityObject: vi.fn(async () => {
+                    store.Seed({ RecordProcessID: null, Source: 'Model', MLModelScoringBindingID: BIND, RecordID: 'r1', FeatureName: 'ChurnRisk', EffectiveAsOf: DAY1, ValueNumeric: 0.1, MLScoringRunID: OTHER_RUN });
+                    const row = store.NewRow();
+                    const origSave = row.Save.bind(row);
+                    row.Save = async (): Promise<boolean> => {
+                        if (aborted) {
+                            row.LatestResult = { CompleteMessage: '25P02: current transaction is aborted' };
+                            return false;
+                        }
+                        store.FailNextSave('duplicate key value violates unique constraint "UQ_FeatureValue_ModelRow"');
+                        const ok = await origSave();
+                        if (!ok) {
+                            aborted = true;
+                            abortedAtDepth = depth;
+                        }
+                        return ok;
+                    };
+                    return row;
+                }),
+            } as Partial<IMetadataProvider> as IMetadataProvider;
+
+            const origRunView = FakeRunView.prototype.RunView;
+            const runViewSpy = vi.spyOn(FakeRunView.prototype, 'RunView').mockImplementation(async function (this: FakeRunView, params: RunViewParams) {
+                if (aborted) {
+                    return { Success: false, Results: [], ErrorMessage: '25P02: current transaction is aborted' };
+                }
+                return origRunView.call(this, params);
+            });
+
+            try {
+                const out = await svc.RecordModelValues(ModelRef({ Rows: [Row('r1', 0.7)], Provider: pgProvider }));
+                expect(out).toEqual({ Inserted: 0, Replaced: 1 });
+                expect(aborted).toBe(false);
+                expect(depth).toBe(1);
+                expect(events).toEqual(['savepoint:begin:2', 'savepoint:rollback:2']);
+                expect(store.Rows('Model').map((r) => [r.RecordID, r.ValueNumeric, r.MLScoringRunID])).toEqual([['r1', 0.7, RUN]]);
+            } finally {
+                runViewSpy.mockRestore();
+            }
+        });
     });
 
     it('refuses a RecordProcessID null without a binding ID before reading', async () => {

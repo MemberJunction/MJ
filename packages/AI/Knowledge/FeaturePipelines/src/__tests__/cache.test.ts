@@ -504,6 +504,81 @@ describe('FeatureValueCacheService', () => {
                 await expect(failure).rejects.toMatchObject({ ProviderMessage: 'deadlock victim' });
                 expect(MockRunView.calls).toHaveLength(1);
             });
+
+            it('wraps speculative InsertOpen save in a nested savepoint inside a PostgreSQL ambient transaction so conflict recovery never hits 25P02', async () => {
+                let depth = 0;
+                let aborted = false;
+                let abortedAtDepth: number | null = null;
+                const events: string[] = [];
+
+                MockRunView.queue = [[], [stored('Director')]];
+                const origRunView = MockRunView.prototype.RunView;
+                const runViewSpy = vi.spyOn(MockRunView.prototype, 'RunView').mockImplementation(async function (this: InstanceType<typeof MockRunView>, viewParams: RunViewParams) {
+                    if (aborted) {
+                        return { Success: false, Results: [], ErrorMessage: '25P02: current transaction is aborted' };
+                    }
+                    return origRunView.call(this, viewParams);
+                });
+
+                const pgProvider = {
+                    SupportsEntityTransactions: true,
+                    get IsInTransaction(): boolean {
+                        return depth > 0;
+                    },
+                    BeginEntityTransaction: async (): Promise<EntityTransactionScope> => {
+                        if (aborted) {
+                            throw new Error('25P02: current transaction is aborted');
+                        }
+                        depth++;
+                        const myDepth = depth;
+                        events.push(`tx:begin:${myDepth}`);
+                        return {
+                            IsNested: myDepth > 1,
+                            Commit: async (): Promise<void> => {
+                                if (aborted) {
+                                    throw new Error('25P02: cannot commit/release in aborted transaction');
+                                }
+                                events.push(`tx:commit:${myDepth}`);
+                                depth--;
+                            },
+                            Rollback: async (): Promise<void> => {
+                                events.push(`tx:rollback:${myDepth}`);
+                                if (abortedAtDepth !== null && abortedAtDepth >= myDepth) {
+                                    aborted = false;
+                                    abortedAtDepth = null;
+                                }
+                                depth--;
+                            },
+                        };
+                    },
+                    RunQuery: vi.fn(),
+                    EntityByID: vi.fn(() => undefined),
+                    GetEntityObject: vi.fn().mockResolvedValue({
+                        NewRecord: vi.fn(),
+                        Save: vi.fn().mockImplementation(async () => {
+                            if (aborted) {
+                                return false;
+                            }
+                            aborted = true;
+                            abortedAtDepth = depth;
+                            return false;
+                        }),
+                        LatestResult: { CompleteMessage: 'duplicate key value violates unique constraint "UQ_FeatureValue_OpenPipeline"' },
+                    }),
+                } as Partial<IMetadataProvider> as IMetadataProvider;
+
+                try {
+                    const outcome = await FeatureValueCacheService.Instance.RecordFeatureValues(params(pgProvider));
+                    expect(outcome).toEqual({ Upserted: 0, Unchanged: 1, Closed: 0, Previous: { SeniorityLevel: null } });
+                    expect(aborted).toBe(false);
+                    expect(depth).toBe(0);
+                    expect(events).toContain('tx:begin:2');
+                    expect(events).toContain('tx:rollback:2');
+                    expect(events.at(-1)).toBe('tx:commit:1');
+                } finally {
+                    runViewSpy.mockRestore();
+                }
+            });
         });
     });
 

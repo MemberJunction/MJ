@@ -7,7 +7,7 @@
 
 import { BaseSingleton, Canonicalize, ComputeContentHashAsync, EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { CompositeKey, IMetadataProvider, LogError, Metadata, RunInEntityTransaction, RunView, type RunViewParams, StampRecordAsSystem, UserInfo } from '@memberjunction/core';
-import { MetadataProviderCapabilities } from '@memberjunction/record-set-processor-base';
+import { MetadataProviderCapabilities, type TransactionalMetadataProvider } from '@memberjunction/record-set-processor-base';
 import type { ValueConstraint } from '../spec/value-constraint.js';
 import { FeatureValueKey, type FeatureValueSource } from '../spec/feature-value-key.js';
 import type { MJFeatureValueCacheEntity, MJFeatureValueEntity } from '@memberjunction/core-entities';
@@ -517,11 +517,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
     protected async WriteValues(params: RecordFeatureValuesParams, sourceUserID: string | null): Promise<RecordFeatureValuesOutcome> {
         FeatureValueCacheService.AssertKeyedWriteScope(params);
         const keyed = await this.KeyOutputs(params);
-        const computedAt = new Date();
-        const stamp: FeatureValueWriteStamp = {
-            ComputedAt: computedAt, EffectiveAsOf: FeatureValueEffectiveDating.EffectiveAsOf(params.inputAsOf || null, computedAt), SourceUserID: sourceUserID,
-        };
-        return this.InWriteUnit(params.provider, (unit) => this.WriteLocked({ ...params, provider: unit }, keyed, stamp));
+        return this.InWriteUnit(params.provider, (unit) => this.WriteLocked({ ...params, provider: unit }, keyed, sourceUserID));
     }
 
     /**
@@ -549,13 +545,20 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
     }
 
     /**
-     * The write under the open-row locks, on the unit's provider: lock, read the open rows and the latest Pipeline
-     * values, then write each output in turn (sequentially: the unit's transaction belongs to one async scope).
+     * The write under the open-row locks, on the unit's provider: lock, capture the post-lock write timestamp, read
+     * the latest Pipeline values, then write each output in turn (sequentially: the unit's transaction belongs to one
+     * async scope).
      */
-    protected async WriteLocked(params: RecordFeatureValuesParams, keyed: Array<{ out: FeatureValueOutputItem; keyHash: string }>, stamp: FeatureValueWriteStamp): Promise<RecordFeatureValuesOutcome> {
+    protected async WriteLocked(params: RecordFeatureValuesParams, keyed: Array<{ out: FeatureValueOutputItem; keyHash: string }>, sourceUserID: string | null): Promise<RecordFeatureValuesOutcome> {
         const provider = params.provider;
         const names = keyed.map((k) => k.out.featureName);
         const open = await this.LockOpenRows(this.RecordRefOf(params), params.source, names);
+        const computedAt = new Date();
+        const stamp: FeatureValueWriteStamp = {
+            ComputedAt: computedAt,
+            EffectiveAsOf: FeatureValueEffectiveDating.EffectiveAsOf(params.inputAsOf || null, computedAt),
+            SourceUserID: sourceUserID,
+        };
         const previous = await this.LoadLatestPipelineValues(params, provider);
         const outcome: RecordFeatureValuesOutcome = { Upserted: 0, Unchanged: 0, Closed: 0, Previous: {} };
         for (const { out, keyHash } of keyed) {
@@ -713,11 +716,11 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
         fv.NewRecord();
         this.AssignModelKeyColumns(fv, params, row);
         this.AssignModelValueColumns(fv, params, row);
-        const failure = await this.SaveFailure(fv);
+        const failure = await this.SaveFailureInSavepoint(fv, params.Provider);
         if (failure === null) {
             return 'Inserted';
         }
-        const concurrent = failure.includes(FeatureValueCacheService.ModelRowIndexName)
+        const concurrent = failure.toLowerCase().includes(FeatureValueCacheService.ModelRowIndexName.toLowerCase())
             ? (await this.LoadModelRows({ ...params, Rows: [row] })).get(FeatureValueCacheService.recordKey(row.RecordID))
             : undefined;
         if (!concurrent) {
@@ -810,11 +813,12 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
             await this.RefreshIfSuperseded(params, out, typed, open, latestID, stamp);
             return { Result: 'Unchanged', Closed: false };
         }
-        const effectiveAsOf = FeatureValueCacheService.StartAfter(open, stamp.EffectiveAsOf);
+        const computedAt = FeatureValueCacheService.ComputedAtAfter(open, stamp.ComputedAt);
+        const effectiveAsOf = FeatureValueCacheService.StartAfter(open, params.inputAsOf ? stamp.EffectiveAsOf : computedAt);
         if (open) {
             await this.CloseRow(open, effectiveAsOf, out.featureName, params.recordID);
         }
-        const result = await this.InsertOpen(params, provider, out, keyHash, typed, { ...stamp, EffectiveAsOf: effectiveAsOf });
+        const result = await this.InsertOpen(params, provider, out, keyHash, typed, { ...stamp, ComputedAt: computedAt, EffectiveAsOf: effectiveAsOf });
         return { Result: result, Closed: !!open };
     }
 
@@ -828,6 +832,17 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
     }
 
     /**
+     * The computation timestamp of a new or refreshed row: `wanted`, or one millisecond after the open row's
+     * `ComputedAt` when that is not earlier, so the active row always orders ahead of the closed row it replaces.
+     */
+    protected static ComputedAtAfter(open: MJFeatureValueEntity | undefined, wanted: Date): Date {
+        const openComputedAt = open?.ComputedAt ? new Date(open.ComputedAt) : null;
+        return openComputedAt && openComputedAt.getTime() >= wanted.getTime()
+            ? new Date(openComputedAt.getTime() + 1)
+            : wanted;
+    }
+
+    /**
      * An unchanged open row that is not the feature's latest Pipeline value (another version wrote since, and this
      * version is Active again) gets this run's `ComputedAt` and run links, so it is the latest again. It touches no range column.
      */
@@ -836,7 +851,8 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
         if (params.source !== 'Pipeline' || !latestID || UUIDsEqual(latestID, open.ID)) {
             return;
         }
-        this.AssignValueColumns(open, params, out, typed, stamp);
+        const computedAt = FeatureValueCacheService.ComputedAtAfter(open, stamp.ComputedAt);
+        this.AssignValueColumns(open, params, out, typed, { ...stamp, ComputedAt: computedAt });
         await this.SaveOrThrow(open, out.featureName, params.recordID);
     }
 
@@ -854,11 +870,12 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
     protected async InsertOpen(params: RecordFeatureValuesParams, provider: IMetadataProvider, out: FeatureValueOutputItem, keyHash: string,
         typed: TypedFeatureValue, stamp: FeatureValueWriteStamp): Promise<FeatureValueWriteResult> {
         const fv = await this.NewRow(params, provider, out, keyHash, typed, stamp);
-        const failure = await this.SaveFailure(fv);
+        const failure = await this.SaveFailureInSavepoint(fv, provider);
         if (failure === null) {
             return 'Upserted';
         }
-        const onOpenIndex = FeatureValueCacheService.OpenRowIndexNames.some((name) => failure.includes(name));
+        const lowerFailure = failure.toLowerCase();
+        const onOpenIndex = FeatureValueCacheService.OpenRowIndexNames.some((name) => lowerFailure.includes(name.toLowerCase()));
         if (onOpenIndex && (await this.ConcurrentInsertHolds(params, provider, out.featureName, typed))) {
             return 'Unchanged';
         }
@@ -902,6 +919,41 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
 
     /** The unique indexes on an open row (its identity, its key): a second open row of either fails on them. */
     protected static readonly OpenRowIndexNames: readonly string[] = ['UQ_FeatureValue_OpenPipeline', 'UQ_FeatureValue_OpenHuman', 'UQ_FeatureValue_ValueKey'];
+
+    /** True when `provider` is inside an ambient transaction that needs a nested savepoint around fallible SQL writes. */
+    private static shouldGuardWithSavepoint(provider: IMetadataProvider): provider is IMetadataProvider & TransactionalMetadataProvider {
+        return MetadataProviderCapabilities.IsTransactionalProvider(provider)
+            && provider.SupportsEntityTransactions === true
+            && 'IsInTransaction' in provider
+            && provider.IsInTransaction === true;
+    }
+
+    /**
+     * Saves a row inside a nested savepoint when `provider` is in an ambient transaction, rolling back the savepoint
+     * on failure so conflict-recovery queries execute in a healthy transaction.
+     */
+    protected async SaveFailureInSavepoint(fv: MJFeatureValueEntity, provider: IMetadataProvider): Promise<string | null> {
+        if (!FeatureValueCacheService.shouldGuardWithSavepoint(provider)) {
+            return this.SaveFailure(fv);
+        }
+        const savepoint = await provider.BeginEntityTransaction();
+        try {
+            const failure = await this.SaveFailure(fv);
+            if (failure === null) {
+                await savepoint.Commit();
+            } else {
+                await savepoint.Rollback();
+            }
+            return failure;
+        } catch (error) {
+            try {
+                await savepoint.Rollback();
+            } catch {
+                // Keep the original error when rollback also fails.
+            }
+            throw error;
+        }
+    }
 
     /** Saves a row through the write path's authorisation; null when it saved, else the provider's message (a rejected save included). */
     protected async SaveFailure(fv: MJFeatureValueEntity): Promise<string | null> {
@@ -1009,11 +1061,12 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
         if (names.length === 0) {
             return rows;
         }
+        const openOnly = p.ExcludeProcessRunID ? '' : ' AND EffectiveTo IS NULL';
         const exclude = p.ExcludeProcessRunID
             ? ` AND (ProcessRunID IS NULL OR ProcessRunID <> '${EscapeSQLString(p.ExcludeProcessRunID)}')`
             : '';
         const recordFilter = `${FeatureValueCacheService.RecordScopeFilter(p.RecordProcessID, p.MLModelScoringBindingID)} AND EntityID = '${EscapeSQLString(p.EntityID)}'`
-            + ` AND RecordID = '${EscapeSQLString(p.RecordID)}'${FeatureValueCacheService.SourceFilter('Pipeline')} AND Role = 'Champion'${exclude}`;
+            + ` AND RecordID = '${EscapeSQLString(p.RecordID)}'${FeatureValueCacheService.SourceFilter('Pipeline')} AND Role = 'Champion'${openOnly}${exclude}`;
         const shape = FeatureValueCacheService.LatestValueViewShape();
         const results = await RunView.FromMetadataProvider(p.Provider).RunViews<LatestFeatureValueRow & Pick<MJFeatureValueEntity, 'ID' | 'ValueKeyHash'>>(names.map((name) => ({
             ...shape,
@@ -1064,10 +1117,12 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
         const exclude = p.ExcludeProcessRunID
             ? ` AND (ProcessRunID IS NULL OR ProcessRunID <> '${EscapeSQLString(p.ExcludeProcessRunID)}')`
             : '';
+        const openOnly = p.Source === 'Human' || (p.Source === 'Pipeline' && !p.ExcludeProcessRunID)
+            ? ' AND EffectiveTo IS NULL'
+            : '';
         const res = await RunView.FromMetadataProvider(p.Provider).RunView<LatestFeatureValueRow>({
             ...FeatureValueCacheService.LatestValueViewShape(),
-            ExtraFilter: `${FeatureValueCacheService.RecordFeatureFilter(p)}${FeatureValueCacheService.SourceFilter(p.Source)} AND Role = 'Champion'${exclude}`
-                + (p.Source === 'Human' ? ' AND EffectiveTo IS NULL' : ''),
+            ExtraFilter: `${FeatureValueCacheService.RecordFeatureFilter(p)}${FeatureValueCacheService.SourceFilter(p.Source)} AND Role = 'Champion'${openOnly}${exclude}`,
             MaxRows: 1,
             SkipTotalRowCount: true,
         }, p.ContextUser);
