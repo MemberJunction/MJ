@@ -280,6 +280,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   private remoteUpdatePillTimer: ReturnType<typeof setTimeout> | null = null;
   private remoteRefreshInFlight = false;
   private lastLocalSaveAt = 0;
+  private localSaveEpoch = 0;
 
   // ---- Internal State ----
 
@@ -322,6 +323,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   ActiveVersionPreview: FormVersionPreviewState | null = null;
   private activePreviewSourceChange: MJRecordChangeEntity | null = null;
   private liveRecordPreviewStash: Map<string, { value: unknown; oldValue: unknown }> | null = null;
+  private pendingRemoteRefreshRecord: BaseEntity | null = null;
   private previewableChangesCache: MJRecordChangeEntity[] = [];
 
   /** Unique list of field diffs for the active version preview banner chips */
@@ -3340,11 +3342,13 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
 
       try {
         this.lastLocalSaveAt = Date.now();
+        this.localSaveEpoch++;
         const saved = await this.Fc.SaveRecord(true);
         if (!saved) {
           return false;
         }
         this.lastLocalSaveAt = Date.now();
+        this.localSaveEpoch++;
         this.recordRefresh.ClearAllConflicts();
 
         // After successful save, refresh version count badge and record changes drawer
@@ -3352,6 +3356,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
         return true;
       } finally {
         this.lastLocalSaveAt = Date.now();
+        this.localSaveEpoch++;
         // Use microtask timing to avoid ExpressionChangedAfterItHasBeenCheckedError
         await Promise.resolve();
         this.ngZone.run(() => {
@@ -3463,6 +3468,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
 
         if (entityEvt.type === 'save' && entityEvt.baseEntity === record) {
           this.lastLocalSaveAt = Date.now();
+          this.localSaveEpoch++;
           return;
         }
 
@@ -3486,7 +3492,14 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
           }
         }
 
-        if (!matchesCurrentRecord || this.IsSaving || this.remoteRefreshInFlight) return;
+        if (!matchesCurrentRecord || this.IsSaving) return;
+
+        if (this.ActiveVersionPreview || this.liveRecordPreviewStash) {
+          this.pendingRemoteRefreshRecord = record;
+          return;
+        }
+
+        if (this.remoteRefreshInFlight) return;
 
         this.ngZone.run(() => {
           if (this.EffectiveEditMode || this.EffectiveIsDirty) {
@@ -3530,12 +3543,21 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   }
 
   private async performLiveRemoteRefresh(record: BaseEntity): Promise<void> {
+    if (this.ActiveVersionPreview || this.liveRecordPreviewStash) {
+      this.pendingRemoteRefreshRecord = record;
+      return;
+    }
     if (this.remoteRefreshInFlight || this.destroyed) return;
     this.remoteRefreshInFlight = true;
     try {
       const beforeValues: Record<string, unknown> = { ...record.GetAll() };
       const refreshed = await record.Refresh();
-      if (!refreshed || this.destroyed) return;
+      if (!refreshed || this.destroyed || this.EffectiveRecord !== record) return;
+
+      if (this.ActiveVersionPreview || this.liveRecordPreviewStash) {
+        this.syncPreviewStashWithRefreshedRecord(record);
+        return;
+      }
 
       const afterValues: Record<string, unknown> = record.GetAll();
       const changedFieldSet = new Set<string>();
@@ -3598,7 +3620,22 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
    *   edit, update `OldValue` to the new server baseline, and raise a {@link FormFieldConflict}.
    */
   public async PerformLiveEditModeMerge(record: BaseEntity): Promise<void> {
-    if (this.remoteRefreshInFlight || this.destroyed) return;
+    if (this.ActiveVersionPreview || this.liveRecordPreviewStash) {
+      this.pendingRemoteRefreshRecord = record;
+      return;
+    }
+    if (
+      this.remoteRefreshInFlight ||
+      this.destroyed ||
+      this.IsSaving ||
+      this.EffectiveRecord !== record ||
+      (!this.EffectiveEditMode && !this.EffectiveIsDirty)
+    ) {
+      return;
+    }
+
+    const startSaveEpoch = this.localSaveEpoch;
+    const startLastLocalSaveAt = this.lastLocalSaveAt;
     this.remoteRefreshInFlight = true;
     try {
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
@@ -3618,7 +3655,19 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
         SkipTotalRowCount: true,
       });
 
-      if (!result?.Success || !Array.isArray(result.Results) || result.Results.length === 0 || this.destroyed) {
+      if (
+        !result?.Success ||
+        !Array.isArray(result.Results) ||
+        result.Results.length === 0 ||
+        this.destroyed ||
+        this.IsSaving ||
+        this.EffectiveRecord !== record ||
+        this.ActiveVersionPreview ||
+        this.liveRecordPreviewStash ||
+        this.localSaveEpoch !== startSaveEpoch ||
+        this.lastLocalSaveAt !== startLastLocalSaveAt ||
+        (!this.EffectiveEditMode && !this.EffectiveIsDirty)
+      ) {
         return;
       }
 
@@ -4353,14 +4402,60 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     this.recordChangesDrawer?.OpenRestoreForChange(targetChange);
   }
 
-  OnExitVersionPreview(): void {
-    this.restoreLiveRecordFromPreviewStash(this.EffectiveRecord);
+  private syncPreviewStashWithRefreshedRecord(record: BaseEntity): void {
+    if (!Array.isArray(record.Fields)) return;
+    this.liveRecordPreviewStash = new Map();
+    for (const field of record.Fields) {
+      this.liveRecordPreviewStash.set(field.Name, {
+        value: field.Value,
+        oldValue: field.OldValue,
+      });
+    }
+    if (this.activePreviewSourceChange) {
+      this.OnPreviewVersionSelected({
+        Change: this.activePreviewSourceChange,
+        Index: this.ActiveVersionPreview?.CurrentIndex,
+        TotalCount: this.ActiveVersionPreview?.TotalRestoreableCount,
+      });
+    } else if (this.ActiveVersionPreview?.SnapshotValues) {
+      const snapshot = this.ActiveVersionPreview.SnapshotValues;
+      for (const field of record.Fields) {
+        if (field.Name.startsWith('__mj_') || field.EntityFieldInfo?.IsPrimaryKey) continue;
+        if (field.Name in snapshot) {
+          if (field.ReadOnly && typeof field.ResetNeverSetFlag === 'function') {
+            field.ResetNeverSetFlag();
+          }
+          field.Value = snapshot[field.Name];
+          if (typeof field.ResetOldValue === 'function') {
+            field.ResetOldValue();
+          }
+        }
+      }
+      this.Fc?.cdr?.markForCheck();
+      this.cdr.markForCheck();
+    }
+  }
+
+  OnExitVersionPreview(skipPendingRefresh = false): void {
+    const record = this.EffectiveRecord;
+    this.restoreLiveRecordFromPreviewStash(record);
     this.activePreviewSourceChange = null;
     this.PreviewChangedFieldChips = [];
+    this.ActiveVersionPreview = null;
     this.recordRefresh.SetVersionPreview(null);
     this.scheduleChromeResolve();
     this.Fc?.cdr?.markForCheck();
     this.cdr.markForCheck();
+
+    const pendingRecord = this.pendingRemoteRefreshRecord;
+    this.pendingRemoteRefreshRecord = null;
+    if (!skipPendingRefresh && pendingRecord && pendingRecord === record && !this.destroyed && !this.IsSaving) {
+      if (this.EffectiveEditMode || this.EffectiveIsDirty) {
+        void this.PerformLiveEditModeMerge(record);
+      } else {
+        void this.performLiveRemoteRefresh(record);
+      }
+    }
   }
 
   private async onSingleFieldRestoreRequested(req: FormSingleFieldRestoreRequest): Promise<void> {
@@ -4464,7 +4559,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   async OnRestoreRequested(event: RestoreVersionEvent): Promise<void> {
     const record = this.EffectiveRecord;
     if (!record) return;
-    this.OnExitVersionPreview();
+    this.OnExitVersionPreview(true);
 
     try {
       // Apply each selected snapshot field

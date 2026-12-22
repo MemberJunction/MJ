@@ -371,6 +371,8 @@ export class FormRecordMetadataOverridesCoordinatorService implements OnDestroy 
   }
 
   public ngOnDestroy(): void {
+    this.loadGeneration++;
+    this.isLoading = false;
     this.changedSubject.complete();
   }
 
@@ -392,6 +394,7 @@ export class FormRecordMetadataOverridesCoordinatorService implements OnDestroy 
     provider: IMetadataProvider,
     forceReload = false,
   ): Promise<void> {
+    const generation = ++this.loadGeneration;
     this.record = record;
     this.provider = provider;
     this.canRead = CanUserReadMetadataOverrides(provider);
@@ -412,10 +415,18 @@ export class FormRecordMetadataOverridesCoordinatorService implements OnDestroy 
     const recordId = record.PrimaryKey.ToRecordID();
     const cacheKey = `${NormalizeUUID(record.EntityInfo.ID)}|${recordId.toLowerCase()}`;
     if (!forceReload && this.isLoaded && this.loadedKey === cacheKey) {
+      if (this.isLoading) {
+        this.isLoading = false;
+        this.changedSubject.next();
+      }
       return;
     }
 
-    const generation = ++this.loadGeneration;
+    if (this.loadedKey !== cacheKey) {
+      this.summariesByField = new Map();
+    }
+    this.loadedKey = null;
+    this.isLoaded = false;
     this.isLoading = true;
     this.changedSubject.next();
 
@@ -428,27 +439,30 @@ export class FormRecordMetadataOverridesCoordinatorService implements OnDestroy 
         IgnoreMaxRows: true,
       });
 
-      if (generation !== this.loadGeneration) {
+      if (generation !== this.loadGeneration || this.record !== record) {
         return;
       }
 
       if (result.Success && Array.isArray(result.Results)) {
         this.summariesByField = BuildFieldMetadataOverrideSummaries(result.Results);
         this.loadedKey = cacheKey;
+        this.isLoaded = true;
       } else {
         this.summariesByField = new Map();
+        this.loadedKey = null;
+        this.isLoaded = false;
         if (result.ErrorMessage) {
           LogError(`Failed loading Metadata Overrides for ${record.EntityInfo.Name}: ${result.ErrorMessage}`);
         }
       }
-      this.isLoaded = true;
     } catch (err) {
-      if (generation === this.loadGeneration) {
+      if (generation === this.loadGeneration && this.record === record) {
         LogError(
           `Error loading Metadata Overrides: ${err instanceof Error ? err.message : String(err)}`,
         );
         this.summariesByField = new Map();
-        this.isLoaded = true;
+        this.loadedKey = null;
+        this.isLoaded = false;
       }
     } finally {
       if (generation === this.loadGeneration) {
